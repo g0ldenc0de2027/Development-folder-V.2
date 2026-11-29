@@ -186,15 +186,23 @@ try {
         [Console]::OutputEncoding = $originalEncoding
     }
     if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate tracked JSON configuration' }
-    $jsonFiles = @($jsonFiles + $trackedConfig | Sort-Object -CaseSensitive -Unique)
-    foreach ($relative in $jsonFiles) {
+    $seenConfig = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($relative in ($jsonFiles + $trackedConfig)) {
+        if (!$seenConfig.Add($relative)) { continue }
         $path = Join-Path $repoRoot $relative
         Assert-DirectoryChainWithoutReparsePoints (Split-Path -Parent $path)
         $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
         if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Invalid JSON configuration file: $relative"
         }
-        $null = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -ErrorAction Stop
+        $json = Get-Content -LiteralPath $path -Raw -Encoding utf8
+        if ([string]::IsNullOrWhiteSpace($json)) { throw "Empty JSON configuration: $relative" }
+        try {
+            $document = [System.Text.Json.JsonDocument]::Parse($json)
+            $document.Dispose()
+        } catch {
+            throw "Invalid JSON configuration ${relative}: $($_.Exception.Message)"
+        }
     }
 
     . (Join-Path $repoRoot 'scripts/ide-cache.ps1')
