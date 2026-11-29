@@ -79,7 +79,7 @@ function Update-CbrUsdRateSnapshot {
     while (![IO.File]::Exists("`$Path.ready")) {
         if (`$CancellationToken.WaitHandle.WaitOne(20)) { return @{state='unavailable'} }
     }
-    @{state='current'; snapshot=@{ratePerUsd=[decimal]80;effectiveDate='2026-11-27'}}
+    @{state='current'; snapshot=@{ratePerUsd=[decimal]80;effectiveDate='2026-11-20'}}
 }
 "@
     [IO.File]::WriteAllText((Join-Path $lib 'ProjectCbrFx.psm1'), $fixture)
@@ -130,7 +130,15 @@ function Update-CbrUsdRateSnapshot {
     if ($auto.cost.exchange.forecast.state -cne 'current' -or $auto.cost.values.forecast.totalUsd[1] -ne 1000 -or
         $auto.cost.values.plan.totalUsd[1] -ne 800 -or $fixed.cost.values.forecast.totalUsd[1] -ne 640 -or
         $fixed.cost.exchange.forecast.source -cne 'manual') { throw 'PRG-014 invalid FX projection after recovery' }
+    if ($auto.cost.asOf -cne '2026-11-27' -or
+        $auto.cost.exchange.forecast.effectiveDate -cne '2026-11-20' -or
+        [string]$auto.cost.exchange.forecast.effectiveDate -cge [string]$auto.cost.asOf -or
+        $auto.cost.exchange.forecast.rubPerUsd -ne 80 -or
+        $auto.cost.exchange.forecast.state -cne 'current') {
+        throw 'PRG-014 cost snapshot date and older official rate date must be separate and paired with the same snapshot'
+    }
     'PASS: PRG-014 automatic forecast recovers while plan and manual quote stay pinned'
+    'PASS: PRG-014 cost snapshot date and earlier official rate effective date stay separate and paired with the rate'
 } finally {
     if ($process) {
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
