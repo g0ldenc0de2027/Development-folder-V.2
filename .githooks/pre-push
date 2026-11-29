@@ -38,6 +38,26 @@ if ! pwsh -NoLogo -NoProfile -File "$repo_root/scripts/task-worktree-audit.ps1" 
     echo "pre-push: task worktree audit blocked publish" >&2
     exit 1
 fi
+parse_task_ref() {
+    task_ref_error=
+    task_ref=$1
+    case "$task_ref" in refs/heads/task/T-*) ;; *) return 1 ;; esac
+    task_branch=${task_ref#refs/heads/task/T-}
+    task_digits=${task_branch%%-*}
+    case "$task_digits" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#task_digits}" -ge 3 ] || return 1
+    task_id=T-$task_digits
+    task_slug=
+    if [ "$task_digits" = "$task_branch" ]; then return 0; fi
+    task_slug=${task_branch#*-}
+    case "$task_slug" in
+        ''|-*|*-|*--*|*[!a-z0-9-]*)
+            task_ref_error='task branch slug must use lowercase letters, digits and single hyphens'
+            return 1
+            ;;
+        *) ;;
+    esac
+}
 current_ref=$(git symbolic-ref --quiet HEAD) || {
     echo "pre-push: detached HEAD is not allowed" >&2
     exit 1
@@ -45,22 +65,18 @@ current_ref=$(git symbolic-ref --quiet HEAD) || {
 bootstrap=false
 case "$current_ref" in
     refs/heads/main) bootstrap=true ;;
-    refs/heads/task/T-[0-9][0-9][0-9]) ;;
-    refs/heads/task/T-[0-9][0-9][0-9]-*)
-        task_slug=${current_ref#refs/heads/task/T-[0-9][0-9][0-9]-}
-        case "$task_slug" in
-            ''|-*|*-|*--*|*[!a-z0-9-]*)
-                echo "pre-push: task branch slug must use lowercase letters, digits and single hyphens" >&2
-                exit 1
-                ;;
-            *) ;;
-        esac
+    *)
+        if ! parse_task_ref "$current_ref"; then
+            if [ -n "$task_ref_error" ]; then
+                echo "pre-push: $task_ref_error" >&2
+            else
+                echo "pre-push: only task/T-NNN or wider IDs with an optional lowercase slug may be pushed" >&2
+            fi
+            exit 1
+        fi
         ;;
-    *) echo "pre-push: only task/T-NNN or task/T-NNN-lowercase-slug branches may be pushed" >&2; exit 1 ;;
 esac
 
-task_branch=${current_ref#refs/heads/task/}
-task_id=${task_branch%${task_branch#?????}}
 push_range=
 outgoing_sha=
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
