@@ -22,6 +22,16 @@ function Read-Field([string]$Card, [string]$Label) {
     $match.Groups['value'].Value.Trim().Trim('*')
 }
 
+function Read-TaskTableField([string]$Card, [string]$Label) {
+    $pattern = '(?m)^[ \t]*\|[ \t]*' + [regex]::Escape($Label) + '[ \t]*\|(?<value>[^|\r\n]*)\|[ \t]*\r?$'
+    $intro = [regex]::Split($Card, '(?m)^##[ \t]+', 0)[0]
+    $tables = [regex]::Matches($intro, '(?m)^\|[ \t]*Поле[ \t]*\|[ \t]*Значение[ \t]*\|[ \t]*\r?\n\|[ \t]*-{3,}[ \t]*\|[ \t]*-{3,}[ \t]*\|[ \t]*\r?\n(?<rows>(?:\|[^\r\n]+\|[ \t]*(?:\r?\n|$))*)')
+    if ($tables.Count -ne 1) { return '' }
+    $rows = [regex]::Matches($tables[0].Groups['rows'].Value, $pattern)
+    if ($rows.Count -eq 1) { return $rows[0].Groups['value'].Value.Trim() }
+    return ''
+}
+
 function Assert-PlainPath([string]$Path, [bool]$Directory) {
     $cursor = Get-Item -LiteralPath $Path -Force
     if ($cursor.PSIsContainer -ne $Directory) { throw 'WRONG_PATH_TYPE' }
@@ -49,7 +59,17 @@ function Read-ObservedInstant($value) {
 
 function Read-Card([IO.FileInfo]$File, [string]$Source) {
     Assert-PlainPath $File.FullName $false
-    $bytes = [IO.File]::ReadAllBytes($File.FullName)
+    $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+    $stream = [IO.File]::Open($File.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+    try {
+        $length = $stream.Length
+        if ($length -gt 1MB) { throw 'CARD_SIZE_LIMIT' }
+        $bytes = [byte[]]::new([int]$length)
+        $stream.ReadExactly($bytes)
+        if ($stream.ReadByte() -ne -1) { throw 'CARD_SIZE_CHANGED' }
+    } finally {
+        $stream.Dispose()
+    }
     $card = $utf8.GetString($bytes).TrimStart([char]0xFEFF)
     $title = [regex]::Match($card, '(?m)^# (.+)').Groups[1].Value.Trim()
     $head = Read-Field $card 'PR_HEAD_SHA'
@@ -68,6 +88,18 @@ function Read-Card([IO.FileInfo]$File, [string]$Source) {
         ForEach-Object Value | Select-Object -Unique)
     $status = Read-Field $card 'Статус'
     $assignee = Read-Field $card 'Исполнитель'
+    if (!$status) {
+        $status = switch -CaseSensitive -Exact (Read-TaskTableField $card 'Статус') {
+            'новая' { 'draft' }
+            'в работе' { 'in_progress' }
+            'на проверке' { 'in_review' }
+            'возвращена' { 'in_progress' }
+            'готово' { 'closed' }
+            'отменена' { 'cancelled' }
+            default { '' }
+        }
+    }
+    if (!$assignee) { $assignee = Read-TaskTableField $card 'Исполнитель' }
     if (!$assignee) {
         $assignee = [regex]::Match($card, '(?im)\bИсполнитель(?: и координатор)?:(?:\*\*)?[ \t]*([^.\r\n·]+)').Groups[1].Value.Trim()
     }
@@ -238,8 +270,10 @@ function Read-EvidenceSnapshot($Project) {
         $stream.ReadExactly($bytes)
         if ($stream.ReadByte() -ne -1) { throw 'EVIDENCE_SIZE_CHANGED' }
     } finally { $stream.Dispose() }
-    $data = $utf8.GetString($bytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 16
-    if ($data -isnot [Collections.IDictionary] -or $data['schemaVersion'] -ne 1 -or
+    $data = $utf8.GetString($bytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 16 -NoEnumerate
+    if ($data -isnot [Collections.IDictionary] -or
+        ($data['schemaVersion'] -isnot [int] -and $data['schemaVersion'] -isnot [long]) -or
+        $data['schemaVersion'] -ne 1 -or
         $data['projectId'] -cne $Project.id -or $data['tasks'] -isnot [array]) { throw 'INVALID_EVIDENCE' }
     $items = @{}
     $sha = '\A[0-9a-f]{40}\z'
@@ -478,7 +512,9 @@ function Read-WeightedProgress($Entry) {
     if (!$Entry.Contains('progress')) { return @{ state = 'unconfigured' } }
     try {
         $data = $Entry.progress
-        if ($data -isnot [Collections.IDictionary] -or $data.schemaVersion -cne 1 -or
+        if ($data -isnot [Collections.IDictionary] -or
+            ($data['schemaVersion'] -isnot [int] -and $data['schemaVersion'] -isnot [long]) -or
+            $data['schemaVersion'] -ne 1 -or
             $data.baselines -isnot [array] -or $data.decisions -isnot [array] -or
             $data.decisionsComplete -isnot [bool]) { throw 'INVALID_PROGRESS_SNAPSHOT' }
         if (!$data.decisionsComplete) { return @{ state = 'incomplete' } }
@@ -794,8 +830,6 @@ try {
                     try {
                         Assert-PlainPath $project.historyPath $false
                         $history = Read-ProjectHistory -Path $project.historyPath -ProjectId $project.id
-                        $result = Get-ProjectPeriodEvents -ProjectId $project.id -Period $period -Events $history.events
-                        $coverage = Get-ProjectHistoryCoverage $period $history.coverage @($result.totals.Keys)
                         $state = 'readable'
                     } catch {
                         $result = $null
@@ -808,16 +842,22 @@ try {
                     if ($null -ne $project.decisionView) {
                         $events += @($project.decisionView.eventHistory)
                         if (!$project.decisionView.unmappedItems.Count) { $intervals += @($project.decisionView.coverage) }
-                        $state = 'readable'
+                        $state = if ($state -ceq 'unavailable') { 'partial' } else { 'readable' }
                     }
                     $history = @{ events = $events; coverage = $intervals }
-                    if ($state -ceq 'readable') {
-                        $result = Get-ProjectPeriodEvents -ProjectId $project.id -Period $period -Events $events
-                        $coverage = Get-ProjectHistoryCoverage $period $intervals @($result.totals.Keys)
+                }
+                if ($state -cin 'readable','partial') {
+                    try {
+                        $result = Get-ProjectPeriodEvents -ProjectId $project.id -Period $period -Events $history.events
+                        $coverage = Get-ProjectHistoryCoverage $period $history.coverage @($result.totals.Keys)
+                    } catch {
+                        $result = $null
+                        $coverage = $null
+                        $state = 'unavailable'
                     }
                 }
                 try {
-                    $remainingWork = Get-RemainingWorkView $project $period $zone $(if ($state -ceq 'readable') { $history })
+                    $remainingWork = Get-RemainingWorkView $project $period $zone $(if ($state -cin 'readable','partial') { $history })
                 } catch {
                     $remainingWork = @{ state = 'invalid'; points = @() }
                 }
@@ -835,7 +875,7 @@ try {
                     })
                     queue = if ($queue) { @{ updated = $queue.updated; stale = $queue.stale } } else { $null }
                 }
-                $periodResponse = @{ projectId = $project.id; sourceFreshness = $sourceFreshness; period = $periodView; historyState = $state; report = $result; coverage = $coverage; remainingWork = $remainingWork; historyReadAt = if ($state -ceq 'readable') { [DateTimeOffset]::UtcNow } else { $null } }
+                $periodResponse = @{ projectId = $project.id; sourceFreshness = $sourceFreshness; period = $periodView; historyState = $state; report = $result; coverage = $coverage; remainingWork = $remainingWork; historyReadAt = if ($state -cin 'readable','partial') { [DateTimeOffset]::UtcNow } else { $null } }
                 if ($project.decisionsPath) {
                     $periodResponse.frame = $project.decisionFrame
                     $periodResponse.journalState = $project.decisionState
