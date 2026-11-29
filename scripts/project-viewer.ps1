@@ -776,9 +776,17 @@ try {
     $listener.Start()
     Write-Output "$origin$prefix"
     while ($listener.IsListening) {
-        $context = $listener.GetContext()
+        try {
+            $context = $listener.GetContext()
+        } catch [Net.HttpListenerException] {
+            if (!$listener.IsListening) { break }
+            # Windows сообщает об обрыве соединения до передачи контекста.
+            if ($_.Exception.NativeErrorCode -notin 64, 995, 1236) { throw }
+            continue
+        }
         $request = $context.Request
         $response = $context.Response
+        $writeStarted = $false
         try {
             $response.Headers['Cache-Control'] = 'no-store'
             $response.Headers['X-Content-Type-Options'] = 'nosniff'
@@ -915,11 +923,25 @@ try {
             } else { $response.StatusCode = 404; continue }
             $bytes = $utf8.GetBytes($body)
             $response.ContentLength64 = $bytes.Length
+            $writeStarted = $true
             $response.OutputStream.Write($bytes, 0, $bytes.Length)
         } catch {
-            if ($response.OutputStream.CanWrite) { $response.StatusCode = 500 }
+            $failureType = $_.Exception.GetType().Name
+            try {
+                if ($writeStarted) { $response.Abort() }
+                else {
+                    $response.ContentLength64 = 0
+                    $response.StatusCode = 500
+                }
+            } catch {
+                try { [System.Console]::Error.WriteLine('HTTP error response could not be sent: ' + $_.Exception.GetType().Name) } catch {}
+            }
+            try { [System.Console]::Error.WriteLine('HTTP request failed: ' + $failureType) } catch {}
         } finally {
-            $response.Close()
+            try { $response.Close() }
+            catch {
+                try { [System.Console]::Error.WriteLine('HTTP response could not be closed: ' + $_.Exception.GetType().Name) } catch {}
+            }
         }
     }
 } finally {
