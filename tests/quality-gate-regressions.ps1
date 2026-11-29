@@ -1,3 +1,6 @@
+#Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -28,6 +31,73 @@ $projectSpec = Get-Content -LiteralPath (Join-Path $repoRoot 'spec/ТЗ.md') -Ra
 $kbSpec = Get-Content -LiteralPath (Join-Path $repoRoot 'spec/local-knowledge.md') -Raw
 $runtimePolicy = Get-Content -LiteralPath (Join-Path $repoRoot 'config/runtime-support.json') -Raw | ConvertFrom-Json
 $scopeVerifierSource = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/verify-task-scope.ps1') -Raw
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$fixtureTempParent = [IO.Path]::GetFullPath($TempRoot)
+Assert-GitFixtureTempRoot $fixtureTempParent
+$fixtureTempRoot = Join-Path $fixtureTempParent ('quality-gate-helper-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureTempRoot
+try {
+    $missingPath = Join-Path $fixtureTempRoot 'missing'
+    $missingRejected = $false
+    try { Assert-GitFixtureTempRoot $missingPath } catch { $missingRejected = $true }
+    if (!$missingRejected -or (Test-Path -LiteralPath $missingPath)) { throw 'Git fixture temp helper accepted or created a missing root' }
+
+    $repositoryRejected = $false
+    try { Assert-GitFixtureTempRoot $repoRoot } catch {
+        if ($_.Exception.Message -notlike '*outside every Git repository*') { throw }
+        $repositoryRejected = $true
+    }
+    if (!$repositoryRejected) { throw 'Git fixture temp helper accepted a repository root' }
+
+    $junctionTarget = Join-Path $fixtureTempRoot 'junction-target'
+    [IO.Directory]::CreateDirectory($junctionTarget) | Out-Null
+    $junction = Join-Path $fixtureTempRoot 'junction'
+    $null = New-Item -ItemType Junction -Path $junction -Target $junctionTarget
+    $junctionRejected = $false
+    try {
+        try { Assert-GitFixtureTempRoot $junction } catch {
+            if ($_.Exception.Message -notlike '*without reparse points*') { throw }
+            $junctionRejected = $true
+        }
+    } finally {
+        [IO.Directory]::Delete($junction)
+    }
+    if (!$junctionRejected) { throw 'Git fixture temp helper accepted a junction root' }
+
+    $controlPath = Join-Path $fixtureTempRoot 'keep.txt'
+    [IO.File]::WriteAllText($controlPath, 'keep')
+    $child = Join-Path $fixtureTempRoot 'child'
+    New-GitFixtureTempDirectory $child
+    Remove-GitFixtureTempDirectory $child
+    if ((Test-Path -LiteralPath $child) -or [IO.File]::ReadAllText($controlPath) -cne 'keep') {
+        throw 'Fixture cleanup removed a parent control file or left its owned child'
+    }
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureTempRoot
+}
+Write-Output 'PASS: shared Git fixture temp helper rejects unsafe roots and preserves parent control files'
+
+$sharedTempHarnesses = @(
+    'project-cbr-fx-regressions.ps1'
+    'project-merge-history-regressions.ps1'
+    'project-decision-journal-regressions.ps1'
+)
+foreach ($name in $sharedTempHarnesses) {
+    $source = Get-Content -LiteralPath (Join-Path $PSScriptRoot $name) -Raw
+    if ($source -notmatch 'git-fixture-temp\.ps1' -or $source -notmatch 'New-GitFixtureTempDirectory' -or
+        $source -notmatch 'New-GitFixtureTempDirectory \$\w+\r?\ntry \{' -or
+        $source -notmatch 'Remove-GitFixtureTempDirectory' -or
+        $source -match '\[IO\.Path\]::GetTempFileName|\[IO\.Directory\]::CreateTempSubdirectory') {
+        throw "Shared TempRoot harness contract missing: $name"
+    }
+    $invocation = "& `$pwsh -NoLogo -NoProfile -File (Join-Path `$repoRoot 'tests/$name') -TempRoot `$temporaryRoot"
+    if (!$qualityGateSource.Contains($invocation)) { throw "Quality gate does not pass its validated TempRoot to $name" }
+}
+$ideCacheSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ide-cache-regressions.ps1') -Raw
+$nestedGateInvocation = "& pwsh -NoLogo -NoProfile -File (Join-Path `$fixture 'tests/quality-gate-regressions.ps1') -TempRoot `$temp 2>&1"
+if ([regex]::Matches($ideCacheSource, [regex]::Escape($nestedGateInvocation)).Count -ne 3) {
+    throw 'IDE-cache fixture must pass its validated TempRoot to all three nested quality-gate runs'
+}
 if ($scopeVerifierSource -notmatch '(?m)^#Requires -Version 7\.6$' -or $scopeVerifierSource -notmatch 'verify-runtime\.ps1' -or $scopeVerifierSource -notmatch 'core\.quotepath=false') {
     throw 'Task scope guard must share the runtime baseline and preserve raw Unicode paths'
 }

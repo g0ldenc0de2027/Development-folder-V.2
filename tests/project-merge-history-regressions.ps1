@@ -1,9 +1,16 @@
 #Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$scriptPath = Join-Path $PSScriptRoot '../scripts/sync-project-merge-history.ps1'
-$history = [IO.Path]::GetTempFileName()
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$parent = [IO.Path]::GetFullPath($TempRoot)
+Assert-GitFixtureTempRoot $parent
+$fixture = Join-Path $parent ('project-merge-history-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixture
 try {
+    $scriptPath = Join-Path $PSScriptRoot '../scripts/sync-project-merge-history.ps1'
+    $history = Join-Path $fixture 'history.json'
     [IO.File]::WriteAllText($history, '{"schemaVersion":1,"projectId":"demo","events":[{"sourceId":"owner","eventId":"a","taskId":"T-001","type":"accepted","at":"2026-11-01T01:00:00Z"}],"coverage":[]}')
     $mock = @{}
     $mock.response = '[[{"number":1,"state":"closed","base":{"ref":"main"},"head":{"ref":"task/T-001-demo"},"merged_at":"2026-11-01T00:00:00Z"}],[{"number":2,"state":"closed","base":{"ref":"main"},"head":{"ref":"task/T-002-demo"},"merged_at":"2026-11-02T00:00:00Z"}],[]]'
@@ -59,5 +66,5 @@ try {
     $replacementHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($changed)))
     Assert-Refusal 'MERGE_HISTORY_CHANGED' $replacementHash
 } finally {
-    [IO.File]::Delete($history)
+    Remove-GitFixtureTempDirectory $fixture
 }

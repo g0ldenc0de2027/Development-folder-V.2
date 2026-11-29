@@ -1,19 +1,28 @@
 #Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-Import-Module (Join-Path $root 'scripts/lib/ProjectDecisionJournal.psm1')
-Import-Module (Join-Path $root 'scripts/lib/ProjectProgress.psm1')
-Import-Module (Join-Path $root 'scripts/lib/ProjectPeriod.psm1')
-$writer = Join-Path $root 'scripts/update-project-owner-decisions.ps1'
-$directory = [IO.Directory]::CreateTempSubdirectory('decision-journal-')
-$path = Join-Path $directory.FullName 'decisions.json'
-
-function Assert-Journal($Condition, [string]$Message) {
-    if (!$Condition) { throw $Message }
-}
-
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$parent = [IO.Path]::GetFullPath($TempRoot)
+Assert-GitFixtureTempRoot $parent
+$fixture = Join-Path $parent ('decision-journal-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixture
 try {
+    $journalDirectory = Join-Path $fixture 'journal'
+    [IO.Directory]::CreateDirectory($journalDirectory) | Out-Null
+    $directory = [IO.DirectoryInfo]::new($journalDirectory)
+    $root = Split-Path -Parent $PSScriptRoot
+    Import-Module (Join-Path $root 'scripts/lib/ProjectDecisionJournal.psm1')
+    Import-Module (Join-Path $root 'scripts/lib/ProjectProgress.psm1')
+    Import-Module (Join-Path $root 'scripts/lib/ProjectPeriod.psm1')
+    $writer = Join-Path $root 'scripts/update-project-owner-decisions.ps1'
+    $path = Join-Path $directory.FullName 'decisions.json'
+
+    function Assert-Journal($Condition, [string]$Message) {
+        if (!$Condition) { throw $Message }
+    }
+
     [IO.File]::WriteAllText($path, '{"schemaVersion":1,"projectId":"demo","events":[],"coverage":[]}')
     $baselines = @(@{
         projectId = 'demo'; version = 'v1'; approvedAt = '2026-11-27T08:00:00Z'
@@ -135,6 +144,5 @@ try {
     Assert-Journal (@($directory.GetFiles()).Count -eq 1) 'Unexpected staged files'
     'PASS: publish, replay, conflict, writer contention, replacement failure, revoke and cleanup'
 } finally {
-    [IO.File]::Delete($path)
-    $directory.Delete()
+    Remove-GitFixtureTempDirectory $fixture
 }

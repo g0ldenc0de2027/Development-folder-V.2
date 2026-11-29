@@ -1,11 +1,15 @@
 #Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$parent = [IO.Path]::GetFullPath($TempRoot)
+Assert-GitFixtureTempRoot $parent
 $root = Join-Path $parent ('project-fx-' + [guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory($root)
-$process = $null
+New-GitFixtureTempDirectory $root
 try {
+    $process = $null
     $module = Import-Module (Join-Path $PSScriptRoot '../scripts/lib/ProjectCbrFx.psm1') -PassThru
     $typeFixture = Join-Path $root 'cache-types.json'
     $today = [DateOnly]::FromDateTime([DateTime]::UtcNow)
@@ -151,12 +155,12 @@ function Update-CbrUsdRateSnapshot {
         $fixed.cost.exchange.forecast.source -cne 'manual') { throw 'PRG-014 invalid FX projection after recovery' }
     'PASS: PRG-014 automatic forecast recovers while plan and manual quote stay pinned'
 } finally {
-    if ($process) {
-        if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-        $process.Dispose()
+    try {
+        if ($process) {
+            if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+            $process.Dispose()
+        }
+    } finally {
+        Remove-GitFixtureTempDirectory $root
     }
-    if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($root)) -cne [IO.Path]::TrimEndingDirectorySeparator($parent)) {
-        throw 'Unexpected fixture location'
-    }
-    [IO.Directory]::Delete($root, $true)
 }

@@ -48,7 +48,8 @@ try {
     if ($LASTEXITCODE -eq 0) { $head = $mergeParent.Trim() }
     & git -C $fixture checkout --quiet --detach $head
     if ($LASTEXITCODE -ne 0) { throw 'Fixture checkout failed' }
-    foreach ($rel in @('.gitignore','scripts/ide-cache.ps1','scripts/quality-gate.ps1','tests/quality-gate-regressions.ps1','tests/task-scope-regressions.ps1',
+    foreach ($rel in @('.gitignore','scripts/ide-cache.ps1','scripts/quality-gate.ps1','tests/quality-gate-regressions.ps1','tests/task-scope-regressions.ps1','tests/ide-cache-regressions.ps1',
+        'tests/project-cbr-fx-regressions.ps1','tests/project-merge-history-regressions.ps1','tests/project-decision-journal-regressions.ps1',
         'spec/portfolio-kb-agent-workflow.md','specification-system/tz_state.md','docs/handoff.md')) {
         $to=Join-Path $fixture $rel
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
@@ -126,18 +127,18 @@ public static class V2ProjectedFixture {
         [IO.Directory]::Delete($projected)
     }
 
-    $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') 2>&1)
+    $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') -TempRoot $temp 2>&1)
     if ($LASTEXITCODE -ne 0) { throw ('Ignored VS cache blocked hygiene: ' + ($output -join [char]10)) }
     $normal=Join-Path $fixture 'fixture-source.json'
     [IO.File]::WriteAllText($normal,('{'+$crlf+'}'+$crlf),$utf8)
-    $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') 2>&1)
+    $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') -TempRoot $temp 2>&1)
     if ($LASTEXITCODE -eq 0 -or -not (($output -join [char]10).Contains('Expected LF-only'))) {
         throw 'Ordinary untracked file escaped hygiene'
     }
     [IO.File]::Delete($normal)
     & git -C $fixture add -f -- 'knowledge/.vs/ProjectSettings.json'
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage tracked cache fixture' }
-    $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') 2>&1)
+    $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') -TempRoot $temp 2>&1)
     if ($LASTEXITCODE -eq 0 -or -not (($output -join [char]10).Contains('Tracked .vs cache files are not permitted'))) {
         throw 'Tracked VS cache was not rejected'
     }
