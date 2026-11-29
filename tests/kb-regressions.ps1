@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
@@ -11,6 +11,7 @@ $scratch=Join-Path ([IO.Path]::GetFullPath($TempRoot)) ('kb-t004-'+[guid]::NewGu
 $fixture=Join-Path $scratch 'проект с пробелами'
 $other=Join-Path $scratch 'перенос общей базы'
 $utf8=[Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding=$utf8
 $passed=0
 $catalog=$null
 $script:policyPaths=@(
@@ -68,6 +69,22 @@ function Add-Module {
 }
 function Save-Catalog {
     Write-Text (Join-Path $fixture 'knowledge/catalog.json') ($script:catalog|ConvertTo-Json -Depth 12)
+}
+function Set-LinkedGitMarker([string]$PointerMode = 'absolute') {
+    $admin = Join-Path $scratch ('git-admin-'+[guid]::NewGuid().ToString('N'))
+    $common = Join-Path $admin '.git'
+    $gitDirectory = Join-Path $common 'worktrees/fixture'
+    [void][IO.Directory]::CreateDirectory((Join-Path $common 'objects'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $common 'refs'))
+    [void][IO.Directory]::CreateDirectory($gitDirectory)
+    Write-Text (Join-Path $common 'HEAD') "ref: refs/heads/main`n"
+    Write-Text (Join-Path $common 'config') ''
+    Write-Text (Join-Path $admin '.etalon.json') (@{knowledge_base=$other}|ConvertTo-Json)
+    Write-Text (Join-Path $gitDirectory 'commondir') "../..`n"
+    Write-Text (Join-Path $gitDirectory 'gitdir') ((Join-Path $fixture '.git')+"`n")
+    $pointer = if ($PointerMode -ceq 'relative') { [IO.Path]::GetRelativePath($fixture,$gitDirectory) } else { $gitDirectory }
+    Write-Text (Join-Path $fixture '.git') ("gitdir: $pointer`n")
+    return $admin
 }
 function Run([string[]]$Arguments,[int]$Expected=0,[string]$ErrorCode='') {
     $errorFile=Join-Path $scratch ([guid]::NewGuid().ToString('N')+'.stderr')
@@ -687,6 +704,107 @@ try {
         Write-Text (Join-Path $fixture '.etalon.json') '{"knowledge_base":42}'
         $null=Run @('doctor') 1 'KB_SHARED_PATH_INVALID'
     }
+    Case 'LKB-007 dangling local marker fails closed' {
+        $marker=Join-Path $fixture '.etalon.json'
+        [IO.File]::Delete($marker)
+        $target=Join-Path $scratch ('dangling-local-target-'+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($target)
+        $null=New-Item -ItemType Junction -Path $marker -Target $target
+        try {
+            [IO.Directory]::Delete($target)
+            $null=Run @('doctor') 1 'KB_REPARSE_POINT'
+        } finally { [IO.Directory]::Delete($marker, $false) }
+    }
+    Case 'LKB-007 linked worktree discovers the common marker' {
+        [IO.Directory]::CreateDirectory($other)|Out-Null
+        foreach($mode in @('absolute','relative')){
+            Set-LinkedGitMarker $mode | Out-Null
+            $d=(Run @('doctor')).result
+            if($d.source -cne 'git-common-marker' -or $d.sharedStatus -cne 'available_not_validated'){throw "common marker discovery: $mode"}
+        }
+    }
+    Case 'LKB-007 local marker takes precedence over common marker' {
+        $local=Join-Path $scratch ('local-base-'+[guid]::NewGuid().ToString('N'))
+        [IO.Directory]::CreateDirectory($local)|Out-Null
+        [IO.Directory]::CreateDirectory($other)|Out-Null
+        Write-Text (Join-Path $fixture '.etalon.json') (@{knowledge_base=$local}|ConvertTo-Json)
+        Set-LinkedGitMarker | Out-Null
+        $d=(Run @('doctor')).result
+        if($d.source -cne 'local-marker' -or $d.sharedStatus -cne 'available_not_validated'){throw 'local marker precedence'}
+    }
+    Case 'LKB-007 local null marker blocks common fallback' {
+        Set-LinkedGitMarker | Out-Null
+        Write-Text (Join-Path $fixture '.etalon.json') 'null'
+        $d=(Run @('doctor')).result
+        if($d.source -cne 'local-marker' -or $d.sharedStatus -cne 'not_configured'){throw 'local null marker fallback'}
+        [IO.File]::Delete((Join-Path $fixture '.etalon.json'))
+    }
+    Case 'LKB-007 environment takes precedence over both markers' {
+        $environmentBase=Join-Path $scratch ('environment-base-'+[guid]::NewGuid().ToString('N'))
+        [IO.Directory]::CreateDirectory($environmentBase)|Out-Null
+        [IO.Directory]::CreateDirectory($other)|Out-Null
+        Write-Text (Join-Path $fixture '.etalon.json') (@{knowledge_base=$other}|ConvertTo-Json)
+        Set-LinkedGitMarker | Out-Null
+        try {$env:ETALON_KNOWLEDGE_BASE=$environmentBase; $d=(Run @('doctor')).result}
+        finally {$env:ETALON_KNOWLEDGE_BASE=$null}
+        if($d.source -cne 'environment' -or $d.sharedStatus -cne 'available_not_validated'){throw 'environment precedence'}
+    }
+    Case 'LKB-007 unverified Git pointer fails closed' {
+        $fake=Join-Path $scratch ('not-git-'+[guid]::NewGuid().ToString('N'))
+        [IO.Directory]::CreateDirectory($fake)|Out-Null
+        Write-Text (Join-Path $fake '.etalon.json') (@{knowledge_base=$other}|ConvertTo-Json)
+        Write-Text (Join-Path $fixture '.git') "gitdir: $fake`n"
+        $null=Run @('doctor') 1 'KB_GIT_CONTEXT_INVALID'
+    }
+    Case 'LKB-007 malformed Git pointer fails closed' {
+        Write-Text (Join-Path $fixture '.git') 'not-a-git-pointer'
+        $null=Run @('doctor') 1 'KB_GIT_CONTEXT_INVALID'
+    }
+    Case 'LKB-007 reparse .git fails closed' {
+        [IO.File]::Delete((Join-Path $fixture '.etalon.json'))
+        [IO.File]::Delete((Join-Path $fixture '.git'))
+        $target=Join-Path $scratch ('git-marker-target-'+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($target)
+        $junction=Join-Path $fixture '.git'
+        $null=New-Item -ItemType Junction -Path $junction -Target $target
+        try { $null=Run @('doctor') 1 'KB_GIT_CONTEXT_INVALID' }
+        finally { [IO.Directory]::Delete($junction, $false) }
+    }
+    Case 'LKB-007 common Git path rejects a reparse ancestor' {
+        $admin=Set-LinkedGitMarker
+        $alias=Join-Path $scratch ('git-alias-'+[guid]::NewGuid().ToString('N'))
+        $null=New-Item -ItemType Junction -Path $alias -Target $admin
+        try {
+            Write-Text (Join-Path $fixture '.git') "gitdir: $(Join-Path $alias '.git/worktrees/fixture')`n"
+            $null=Run @('doctor') 1 'KB_GIT_CONTEXT_INVALID'
+        } finally { [IO.Directory]::Delete($alias) }
+    }
+    Case 'LKB-007 oversized common marker fails closed' {
+        $admin=Set-LinkedGitMarker
+        Write-Text (Join-Path $admin '.etalon.json') ('x'*65537)
+        $null=Run @('doctor') 1 'KB_FILE_TOO_LARGE'
+    }
+    Case 'LKB-007 common marker rejects a hard-link alias' {
+        $admin=Set-LinkedGitMarker
+        $marker=Join-Path $admin '.etalon.json'
+        $external=Join-Path $scratch ('external-marker-'+[guid]::NewGuid().ToString('N')+'.json')
+        Write-Text $external (@{knowledge_base=$other}|ConvertTo-Json)
+        [IO.File]::Delete($marker)
+        $null=New-Item -ItemType HardLink -Path $marker -Target $external
+        $null=Run @('doctor') 1 'KB_HARDLINK'
+    }
+    Case 'LKB-007 dangling common marker fails closed' {
+        $admin=Set-LinkedGitMarker
+        $marker=Join-Path $admin '.etalon.json'
+        [IO.File]::Delete($marker)
+        $target=Join-Path $scratch ('dangling-common-target-'+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($target)
+        $null=New-Item -ItemType Junction -Path $marker -Target $target
+        try {
+            [IO.Directory]::Delete($target)
+            $null=Run @('doctor') 1 'KB_REPARSE_POINT'
+        } finally { [IO.Directory]::Delete($marker, $false) }
+    }
     # Owner contract: preserve approved rule numbers and the exact ten locales.
     $modules=@(Get-ChildItem -LiteralPath (Join-Path $repo 'rules/modules') -Filter '*.md' -File)
     if($modules.Count -ne 7){throw 'owner contract: seven thematic modules'}
@@ -700,7 +818,7 @@ try {
     if(($locales -join ',') -cne 'ru,en,zh-Hans,hi,es,ar,fr,bn,pt-BR,de'){throw 'owner contract: locale set'}
     $script:passed++
     Write-Output 'PASS: LKB-001 owner rule and locale contract'
-    if ($passed -ne 73) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 73, got " + $passed) }
+    if ($passed -ne 85) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 85, got " + $passed) }
     Write-Output ('KB-REGRESSIONS: '+$passed+' passed, 0 failed')
     exit 0
 } catch {

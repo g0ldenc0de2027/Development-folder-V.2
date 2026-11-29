@@ -57,6 +57,15 @@ function Get-GitIdentityWorktreeContext {
     return [pscustomobject]@{ Root=$root; GitDir=$gitDir; CommonDir=$commonDir; Index=(Join-Path $gitDir 'index') }
 }
 
+function Get-GitRepositoryCommonRoot {
+    param([Parameter(Mandatory)][string]$RepositoryRoot)
+    $context = Get-GitIdentityWorktreeContext -RepositoryRoot $RepositoryRoot
+    foreach ($relative in @('HEAD','config','objects','refs')) {
+        Assert-GitIdentityNoReparsePath -Path (Join-Path $context.CommonDir $relative) -RequireExists
+    }
+    return $context.CommonDir
+}
+
 function Convert-GitIdentityEnvironmentPath {
     param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][string]$BasePath)
     $value = $Path.Trim().Trim('"')
@@ -521,4 +530,4 @@ function Assert-GitCommitIdentity {
     return $true
 }
 
-Export-ModuleMember -Function Assert-GitWorktreeIdentity,Set-GitWorktreeIdentity,Assert-GitCommitIdentity,Get-GitIdentityPolicy,Initialize-GitWorktreeConfig,Assert-GitWorktreeEnvironment
+Export-ModuleMember -Function Assert-GitWorktreeIdentity,Set-GitWorktreeIdentity,Assert-GitCommitIdentity,Get-GitIdentityPolicy,Initialize-GitWorktreeConfig,Assert-GitWorktreeEnvironment,Get-GitRepositoryCommonRoot

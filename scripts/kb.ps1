@@ -221,9 +221,11 @@ function Safe-Path([string]$Relative) {
     }
     return $current
 }
-function Read-Bytes([string]$Relative, [int]$Maximum = 262144, [switch]$CheckHardLinks) {
-    $path = Safe-Path $Relative
+function Read-FileBytes([string]$Path, [int]$Maximum = 262144, [switch]$CheckHardLinks) {
+    if (-not [IO.Path]::IsPathFullyQualified($Path)) { Fail 'KB_PATH_INVALID' }
+    $path = [IO.Path]::GetFullPath($Path)
     if (-not [IO.File]::Exists($path)) { Fail 'KB_FILE_MISSING' }
+    if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Fail 'KB_REPARSE_POINT' }
     $stream = [IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
         if ($CheckHardLinks) { Assert-NoHardLinkAliases $path $stream }
@@ -240,6 +242,36 @@ function Read-Bytes([string]$Relative, [int]$Maximum = 262144, [switch]$CheckHar
         [Array]::Copy($buffer,$bytes,$count)
         return ,$bytes
     } finally { $stream.Dispose() }
+}
+function Read-Bytes([string]$Relative, [int]$Maximum = 262144, [switch]$CheckHardLinks) {
+    return ,(Read-FileBytes (Safe-Path $Relative) $Maximum -CheckHardLinks:$CheckHardLinks)
+}
+function Get-KbCommonGitRoot([string]$Root) {
+    $dotGit = Join-Path $Root '.git'
+    if (-not (Test-Path -LiteralPath $dotGit)) { return $null }
+    $dotGitItem = Get-Item -LiteralPath $dotGit -Force
+    if (($dotGitItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Fail 'KB_GIT_CONTEXT_INVALID' }
+    if ($dotGitItem.PSIsContainer) { return $null }
+    try {
+        Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force -DisableNameChecking
+        $commonDirectory = [string](Get-GitRepositoryCommonRoot -RepositoryRoot $Root)
+    } catch { Fail 'KB_GIT_CONTEXT_INVALID' }
+    if ([string]::IsNullOrWhiteSpace($commonDirectory)) { Fail 'KB_GIT_CONTEXT_INVALID' }
+    $commonDirectory = [IO.Path]::GetFullPath($commonDirectory)
+    try { $script:KbVolumeFormat = Assert-SupportedVolume $commonDirectory }
+    catch { Fail 'KB_GIT_CONTEXT_INVALID' }
+    if ([IO.Path]::GetFileName($commonDirectory.TrimEnd([IO.Path]::DirectorySeparatorChar,[IO.Path]::AltDirectorySeparatorChar)) -ceq '.git') {
+        return [IO.Path]::GetDirectoryName($commonDirectory)
+    }
+    return $commonDirectory
+}
+function Read-SharedMarker([string]$MarkerRoot) {
+    $path = Join-Path $MarkerRoot '.etalon.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $item = Get-Item -LiteralPath $path -Force
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Fail 'KB_REPARSE_POINT' }
+    if ($item.PSIsContainer) { Fail 'KB_FILE_MISSING' }
+    return @{ value = Parse-Json (Read-FileBytes $path 65536 -CheckHardLinks) }
 }
 function Assert-JsonNode($Node, [int]$Depth = 0) {
     if ($Depth -gt 16) { Fail 'KB_JSON_DEPTH' }
@@ -491,9 +523,22 @@ try {
         $source = 'environment'
         if ([string]::IsNullOrWhiteSpace($location)) {
             $source = 'none'
-            if ([IO.File]::Exists((Join-Path $root '.etalon.json'))) {
+            $marker = $null
+            $markerRecord = Read-SharedMarker $root
+            if ($null -ne $markerRecord) {
                 $source = 'local-marker'
-                $marker = Parse-Json (Read-Bytes '.etalon.json' 65536 -CheckHardLinks)
+                $marker = $markerRecord.value
+            } else {
+                $commonRoot = Get-KbCommonGitRoot $root
+                if ($null -ne $commonRoot) {
+                    $markerRecord = Read-SharedMarker $commonRoot
+                    if ($null -ne $markerRecord) {
+                        $source = 'git-common-marker'
+                        $marker = $markerRecord.value
+                    }
+                }
+            }
+            if ($null -ne $marker) {
                 if ($marker -isnot [Collections.IDictionary]) { Fail 'KB_SHARED_PATH_INVALID' }
                 if (@($marker.Keys) -ccontains 'knowledge_base') {
                     if ($null -ne $marker['knowledge_base'] -and $marker['knowledge_base'] -isnot [string]) { Fail 'KB_SHARED_PATH_INVALID' }
