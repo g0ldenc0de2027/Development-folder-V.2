@@ -24,7 +24,10 @@ function Read-Field([string]$Card, [string]$Label) {
 
 function Read-TaskTableField([string]$Card, [string]$Label) {
     $pattern = '(?m)^[ \t]*\|[ \t]*' + [regex]::Escape($Label) + '[ \t]*\|(?<value>[^|\r\n]*)\|[ \t]*\r?$'
-    $rows = [regex]::Matches($Card, $pattern)
+    $intro = [regex]::Split($Card, '(?m)^##[ \t]+', 0)[0]
+    $tables = [regex]::Matches($intro, '(?m)^\|[ \t]*Поле[ \t]*\|[ \t]*Значение[ \t]*\|[ \t]*\r?\n\|[ \t]*-{3,}[ \t]*\|[ \t]*-{3,}[ \t]*\|[ \t]*\r?\n(?<rows>(?:\|[^\r\n]+\|[ \t]*(?:\r?\n|$))*)')
+    if ($tables.Count -ne 1) { return '' }
+    $rows = [regex]::Matches($tables[0].Groups['rows'].Value, $pattern)
     if ($rows.Count -eq 1) { return $rows[0].Groups['value'].Value.Trim() }
     return ''
 }

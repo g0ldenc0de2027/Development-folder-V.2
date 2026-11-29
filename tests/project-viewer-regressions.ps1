@@ -46,6 +46,9 @@ try {
             "| Статус | $($entry.Key) |", '| Исполнитель | Codex |') -join [char]10
         [IO.File]::WriteAllText((Join-Path $root "other/tasks/$id-table.md"), $card)
     }
+    $exampleOnly = @('# T-919', '## Пример', '~~~markdown', '| Поле | Значение |', '|---|---|',
+        '| Статус | готово |', '| Исполнитель | Codex |', '~~~') -join [char]10
+    [IO.File]::WriteAllText((Join-Path $root 'other/tasks/T-919-example.md'), $exampleOnly)
     $conflictingCard = @('# T-918', '| Поле | Значение |', '|---|---|',
         '| Статус | готово |', '| Статус | на проверке |', '| Исполнитель | Codex |') -join [char]10
     [IO.File]::WriteAllText((Join-Path $root 'other/tasks/T-918-table.md'), $conflictingCard)
@@ -349,6 +352,8 @@ CI_HEAD_SHA: $old
         Assert-That ($task.versions[0].status -ceq $entry.Value -and
             $task.versions[0].assignee -ceq 'Codex') "Etalon table: $($entry.Key)"
     }
+    $exampleTask = $first[1].tasks | Where-Object id -CEQ 'T-919'
+    Assert-That ($exampleTask.versions[0].status -ceq '' -and $exampleTask.versions[0].assignee -ceq '') 'Etalon table: example does not set task metadata'
     $conflictingTask = $first[1].tasks | Where-Object id -CEQ 'T-918'
     Assert-That ($conflictingTask.versions[0].status -ceq '') 'Etalon table: conflicting status is unknown'
     Assert-That ($first[1].tasks[0].versions[0].assignee -ceq 'Kimi' -and $first[1].tasks[0].versions[0].status -ceq 'merged') 'PTR-002 Markdown list status and inline assignee'
