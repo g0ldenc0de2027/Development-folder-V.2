@@ -33,6 +33,25 @@ try {
     $a = Join-Path $root 'Проект А/tasks/T-001-test.md'
     $b = Join-Path $root 'copy/tasks/T-001-test.md'
     $c = Join-Path $root 'other/tasks/T-001-test.md'
+    $tableStatuses = [ordered]@{
+        'новая' = 'draft'; 'в работе' = 'in_progress'; 'на проверке' = 'in_review'
+        'возвращена' = 'in_progress'; 'готово' = 'closed'; 'отменена' = 'cancelled'
+        'неизвестный статус' = ''
+    }
+    $idNumber = 910
+    foreach ($entry in $tableStatuses.GetEnumerator()) {
+        $idNumber++
+        $id = "T-$idNumber"
+        $card = @("# $id", '| Поле | Значение |', '|---|---|',
+            "| Статус | $($entry.Key) |", '| Исполнитель | Codex |') -join [char]10
+        [IO.File]::WriteAllText((Join-Path $root "other/tasks/$id-table.md"), $card)
+    }
+    $exampleOnly = @('# T-919', '## Пример', '~~~markdown', '| Поле | Значение |', '|---|---|',
+        '| Статус | готово |', '| Исполнитель | Codex |', '~~~') -join [char]10
+    [IO.File]::WriteAllText((Join-Path $root 'other/tasks/T-919-example.md'), $exampleOnly)
+    $conflictingCard = @('# T-918', '| Поле | Значение |', '|---|---|',
+        '| Статус | готово |', '| Статус | на проверке |', '| Исполнитель | Codex |') -join [char]10
+    [IO.File]::WriteAllText((Join-Path $root 'other/tasks/T-918-table.md'), $conflictingCard)
     $head = 'a' * 40
     $old = 'b' * 40
     $sample = @"
@@ -144,6 +163,11 @@ CI_HEAD_SHA: $old
         $config.projects[-1].progress.baselines[0].projectId = "bad-cost-$i"
         $config.projects[-1].progress.decisions[0].projectId = "bad-cost-$i"
     }
+    $invalidProgress = $config.projects[0].progress | ConvertTo-Json -Depth 8 | ConvertFrom-Json -AsHashtable
+    $invalidProgress.schemaVersion = '1'
+    $invalidProgress.baselines[0].projectId = 'bad-progress'
+    $invalidProgress.decisions[0].projectId = 'bad-progress'
+    $config.projects += @{ id = 'bad-progress'; name = 'Invalid progress'; roots = @('other'); progress = $invalidProgress }
     $journalFixture = Join-Path $root 'owner-journal.json'
     $journalBaseline = @{ projectId = 'journal'; version = 'v1'; approvedAt = '2026-01-01T00:00:00Z'
         items = @(@{ id = 'result-a'; criteriaVersion = 'v1'; weight = 3 }, @{ id = 'result-b'; criteriaVersion = 'v1'; weight = 2 }) }
@@ -154,7 +178,7 @@ CI_HEAD_SHA: $old
     }) }
     [IO.File]::WriteAllText($journalFixture, ($journalDocument | ConvertTo-Json -Depth 8))
     $config.projects += @{
-        id = 'journal'; name = 'Журнал'; roots = @('other'); decisionsPath = 'owner-journal.json'
+        id = 'journal'; name = 'Журнал'; roots = @('other'); decisionsPath = 'owner-journal.json'; historyPath = 'journal-activity.json'
         decisionTaskByItem = @{ 'result-a' = 'T-001'; 'result-b' = 'T-001' }
         progress = @{ schemaVersion = 1; asOf = '2026-01-01T08:00:00Z'; baselines = @($journalBaseline) }
     }
@@ -197,6 +221,8 @@ CI_HEAD_SHA: $old
     Assert-That ($longPeriod.remainingWork.state -ceq 'available' -and $longPeriod.remainingWork.points.Count -eq 1 -and
         $longPeriod.remainingWork.points[0].date -ceq '2026-01-01' -and
         $longPeriod.remainingWork.points[0].remainingWeight -eq 2) 'PRG-008 journal cutoff bounds the chart when the requested period extends past the snapshot'
+    Assert-That ($journalPeriod.historyState -ceq 'partial' -and $journalPeriod.journalState -ceq 'readable' -and
+        $journalPeriod.coverage.accepted.complete -and !$journalPeriod.coverage.merged.complete) 'PTR-VIS-005 unavailable activity history preserves confirmed journal metrics with a partial status'
     $cardVersion = $journalSummary.tasks[0].versions[0].hash
     $journalCard = Invoke-RestMethod ($url + "card?project=journal&task=T-001&version=$cardVersion&frame=$frame") -TimeoutSec 10
     Assert-That ($journalCard.ownerDecisions[0].status -ceq 'accepted' -and
@@ -268,6 +294,17 @@ CI_HEAD_SHA: $old
     Move-Item -LiteralPath $offlineHistory -Destination $history
     $restoredPeriod = Invoke-RestMethod $periodUri -TimeoutSec 10
     Assert-That ($restoredPeriod.report.totals.accepted -eq 1) 'PTR-VIS-005 restored history does not duplicate events'
+    $validHistoryJson = [IO.File]::ReadAllText($history)
+    try {
+        foreach ($version in 'true', '"1"', '1.0', '[1]') {
+            $invalidHistoryJson = $validHistoryJson -replace '("schemaVersion"\s*:\s*)1', ('${1}' + $version)
+            [IO.File]::WriteAllText($history, $invalidHistoryJson)
+            $invalidPeriod = Invoke-RestMethod $periodUri -TimeoutSec 10
+            Assert-That ($invalidPeriod.historyState -ceq 'unavailable' -and $null -eq $invalidPeriod.report) "T-154 history rejects schemaVersion $version"
+        }
+    } finally {
+        [IO.File]::WriteAllText($history, $validHistoryJson)
+    }
     $first = Invoke-RestMethod ($url + 'summary') -TimeoutSec 10
     Assert-That ($first[0].weightedProgress.state -ceq 'available' -and $first[0].weightedProgress.percent -eq 37.5 -and
         $first[0].weightedProgress.remainingWeight -eq 5 -and $first[1].weightedProgress.state -ceq 'unconfigured') 'PRG-003 weighted progress is isolated by project'
@@ -278,6 +315,8 @@ CI_HEAD_SHA: $old
         $forecast.latestDeltaDays -eq 1) 'PRG-007 scenario range and plan deltas reach the project summary'
     Assert-That ($first[1].dateForecast.state -ceq 'not_assessed' -and
         $first[1].dateForecast.reason -ceq 'configuration_unavailable') 'PRG-008 forecast settings are isolated by project'
+    $invalidProgress = $first | Where-Object id -CEQ 'bad-progress'
+    Assert-That ($invalidProgress.weightedProgress.state -ceq 'invalid') 'T-154 progress rejects a string schema version'
     $invalidCosts = @($first | Where-Object id -Like 'bad-cost-*')
     Assert-That ($invalidCosts.Count -eq 3 -and @($invalidCosts | Where-Object { $_.cost.state -cne 'invalid' }).Count -eq 0) 'PRG-014 rejects boolean, string and floating-point JSON schema versions'
     Assert-That (@($invalidCosts | Where-Object { $_.dateForecast.reason -cne 'invalid_configuration' }).Count -eq 0) 'PRG-011 forecast rejects non-integer schema versions'
@@ -289,6 +328,18 @@ CI_HEAD_SHA: $old
         $rates.plan.source -ceq 'manual' -and $rates.forecast.rubPerUsd -eq 80 -and
         $rates.forecast.effectiveDate -ceq '2026-01-02' -and $rates.forecast.source -ceq 'manual') 'PRG-014 HTTP exposes independent plan and forecast rates'
     $view = $first[0].tasks[0].evidence
+    $validEvidenceJson = [IO.File]::ReadAllText($evidenceFile)
+    try {
+        foreach ($version in 'true', '"1"', '1.0', '[1]') {
+            $invalidEvidenceJson = $validEvidenceJson -replace '("schemaVersion"\s*:\s*)1', ('${1}' + $version)
+            [IO.File]::WriteAllText($evidenceFile, $invalidEvidenceJson)
+            $invalidEvidence = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{Origin = $origin} -TimeoutSec 10
+            $candidate = $invalidEvidence[0].tasks[0].evidence
+            Assert-That ($candidate.state -ceq 'stale' -and $candidate.record.headSha -ceq $view.record.headSha) "T-154 evidence rejects schemaVersion $version"
+        }
+    } finally {
+        [IO.File]::WriteAllText($evidenceFile, $validEvidenceJson)
+    }
     Assert-That ($view.state -ceq 'readable' -and $view.record.ci.current -and $view.record.review.current -and
         !$view.record.ownerAcceptance -and $view.record.mergeSha -and !$first[1].tasks[0].evidence -and
         (($view | ConvertTo-Json -Depth 8) -notmatch 'evidence\.json')) 'PTR-VIS-007 isolated evidence and independent acceptance'
@@ -316,7 +367,7 @@ CI_HEAD_SHA: $old
     Assert-That ($recovered[0].tasks[0].evidence.state -ceq 'readable' -and
         $recovered[0].tasks[0].evidence.record.ownerAcceptance.status -ceq 'accepted') 'PTR-VIS-007 recovery and explicit acceptance'
     Assert-That ($first[0].historyConfigured -and !$first[1].historyConfigured) 'PTR-VIS-005 summary distinguishes history configuration by project'
-    Assert-That ($first.Count -eq (4 + [int][bool]$V2Root + $badVersions.Count) -and $first[1].tasks[0].versions[0].status -eq 'merged') 'PTR-001 independent projects'
+    Assert-That ($first.Count -eq (5 + [int][bool]$V2Root + $badVersions.Count) -and $first[1].tasks[0].versions[0].status -eq 'merged') 'PTR-001 independent projects'
     $timeline = $first[0].timeline
     Assert-That ($timeline.startDate -ceq '2026-11-20' -and $timeline.timeZone -ceq 'UTC' -and
         $timeline.today -in @([DateTime]::UtcNow.ToString('yyyy-MM-dd'), [DateTime]::UtcNow.AddDays(-1).ToString('yyyy-MM-dd')) -and
@@ -328,6 +379,17 @@ CI_HEAD_SHA: $old
             Where-Object Name -CMatch '^T-[0-9]{3,}(?:-[^.]+)?\.md$').Count
         Assert-That ($expected -gt 0 -and $first[2].tasks.Count -eq $expected -and !$first[2].sources[0].error) 'PTR-001 real V2 checkout'
     }
+    $idNumber = 910
+    foreach ($entry in $tableStatuses.GetEnumerator()) {
+        $idNumber++
+        $task = $first[1].tasks | Where-Object id -CEQ "T-$idNumber"
+        Assert-That ($task.versions[0].status -ceq $entry.Value -and
+            $task.versions[0].assignee -ceq 'Codex') "Etalon table: $($entry.Key)"
+    }
+    $exampleTask = $first[1].tasks | Where-Object id -CEQ 'T-919'
+    Assert-That ($exampleTask.versions[0].status -ceq '' -and $exampleTask.versions[0].assignee -ceq '') 'Etalon table: example does not set task metadata'
+    $conflictingTask = $first[1].tasks | Where-Object id -CEQ 'T-918'
+    Assert-That ($conflictingTask.versions[0].status -ceq '') 'Etalon table: conflicting status is unknown'
     Assert-That ($first[1].tasks[0].versions[0].assignee -ceq 'Kimi' -and $first[1].tasks[0].versions[0].status -ceq 'merged') 'PTR-002 Markdown list status and inline assignee'
     Assert-That ($first[1].tasks[0].versions[0].sources[0].path -ceq (Get-Item -LiteralPath $c).FullName) 'PTR-003 native source path'
     $version = $first[0].tasks[0].versions[0]
@@ -402,6 +464,18 @@ CI_HEAD_SHA: $old
     Assert-That (!$restored[0].queue.stale -and $restored[0].tasks[0].assignments[0].comparison -eq 'match') 'T-101 queue recovered'
     Assert-That (!$restored[0].sources[0].error -and $restored[0].tasks[0].versions.Count -eq 2 -and
         $restored[0].tasks[0].versions.sources.stale -notcontains $true) 'PTR-005 source recovered'
+
+    $limitCard = "# T-001 — Граница размера`nСтатус: in_progress`n"
+    $limitCard += 'x' * (1MB - [Text.Encoding]::UTF8.GetByteCount($limitCard))
+    [IO.File]::WriteAllText($a, $limitCard)
+    $atLimit = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{ Origin = $origin } -TimeoutSec 10
+    $limitVersion = $atLimit[0].tasks[0].versions | Where-Object title -CEQ 'T-001 — Граница размера'
+    Assert-That ($null -ne $limitVersion -and !$atLimit[0].sources[0].error) 'LOW-01 reads a card at the byte limit'
+    [IO.File]::AppendAllText($a, 'x')
+    $oversized = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{ Origin = $origin } -TimeoutSec 10
+    $retained = $oversized[0].tasks[0].versions | Where-Object hash -CEQ $limitVersion.hash
+    Assert-That ($oversized[0].sources[0].error -and $null -ne $retained -and
+        $retained.sources.stale -contains $true) 'LOW-01 preserves the last valid version when a card exceeds the byte limit'
 } finally {
     if ($process) {
         if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
