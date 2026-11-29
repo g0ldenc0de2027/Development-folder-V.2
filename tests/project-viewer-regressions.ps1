@@ -33,6 +33,25 @@ try {
     $a = Join-Path $root 'Проект А/tasks/T-001-test.md'
     $b = Join-Path $root 'copy/tasks/T-001-test.md'
     $c = Join-Path $root 'other/tasks/T-001-test.md'
+    $tableStatuses = [ordered]@{
+        'новая' = 'draft'; 'в работе' = 'in_progress'; 'на проверке' = 'in_review'
+        'возвращена' = 'in_progress'; 'готово' = 'closed'; 'отменена' = 'cancelled'
+        'неизвестный статус' = ''
+    }
+    $idNumber = 910
+    foreach ($entry in $tableStatuses.GetEnumerator()) {
+        $idNumber++
+        $id = "T-$idNumber"
+        $card = @("# $id", '| Поле | Значение |', '|---|---|',
+            "| Статус | $($entry.Key) |", '| Исполнитель | Codex |') -join [char]10
+        [IO.File]::WriteAllText((Join-Path $root "other/tasks/$id-table.md"), $card)
+    }
+    $exampleOnly = @('# T-919', '## Пример', '~~~markdown', '| Поле | Значение |', '|---|---|',
+        '| Статус | готово |', '| Исполнитель | Codex |', '~~~') -join [char]10
+    [IO.File]::WriteAllText((Join-Path $root 'other/tasks/T-919-example.md'), $exampleOnly)
+    $conflictingCard = @('# T-918', '| Поле | Значение |', '|---|---|',
+        '| Статус | готово |', '| Статус | на проверке |', '| Исполнитель | Codex |') -join [char]10
+    [IO.File]::WriteAllText((Join-Path $root 'other/tasks/T-918-table.md'), $conflictingCard)
     $head = 'a' * 40
     $old = 'b' * 40
     $sample = @"
@@ -356,6 +375,17 @@ CI_HEAD_SHA: $old
             Where-Object Name -CMatch '^T-[0-9]{3,}(?:-[^.]+)?\.md$').Count
         Assert-That ($expected -gt 0 -and $first[2].tasks.Count -eq $expected -and !$first[2].sources[0].error) 'PTR-001 real V2 checkout'
     }
+    $idNumber = 910
+    foreach ($entry in $tableStatuses.GetEnumerator()) {
+        $idNumber++
+        $task = $first[1].tasks | Where-Object id -CEQ "T-$idNumber"
+        Assert-That ($task.versions[0].status -ceq $entry.Value -and
+            $task.versions[0].assignee -ceq 'Codex') "Etalon table: $($entry.Key)"
+    }
+    $exampleTask = $first[1].tasks | Where-Object id -CEQ 'T-919'
+    Assert-That ($exampleTask.versions[0].status -ceq '' -and $exampleTask.versions[0].assignee -ceq '') 'Etalon table: example does not set task metadata'
+    $conflictingTask = $first[1].tasks | Where-Object id -CEQ 'T-918'
+    Assert-That ($conflictingTask.versions[0].status -ceq '') 'Etalon table: conflicting status is unknown'
     Assert-That ($first[1].tasks[0].versions[0].assignee -ceq 'Kimi' -and $first[1].tasks[0].versions[0].status -ceq 'merged') 'PTR-002 Markdown list status and inline assignee'
     Assert-That ($first[1].tasks[0].versions[0].sources[0].path -ceq (Get-Item -LiteralPath $c).FullName) 'PTR-003 native source path'
     $version = $first[0].tasks[0].versions[0]

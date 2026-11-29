@@ -22,6 +22,16 @@ function Read-Field([string]$Card, [string]$Label) {
     $match.Groups['value'].Value.Trim().Trim('*')
 }
 
+function Read-TaskTableField([string]$Card, [string]$Label) {
+    $pattern = '(?m)^[ \t]*\|[ \t]*' + [regex]::Escape($Label) + '[ \t]*\|(?<value>[^|\r\n]*)\|[ \t]*\r?$'
+    $intro = [regex]::Split($Card, '(?m)^##[ \t]+', 0)[0]
+    $tables = [regex]::Matches($intro, '(?m)^\|[ \t]*Поле[ \t]*\|[ \t]*Значение[ \t]*\|[ \t]*\r?\n\|[ \t]*-{3,}[ \t]*\|[ \t]*-{3,}[ \t]*\|[ \t]*\r?\n(?<rows>(?:\|[^\r\n]+\|[ \t]*(?:\r?\n|$))*)')
+    if ($tables.Count -ne 1) { return '' }
+    $rows = [regex]::Matches($tables[0].Groups['rows'].Value, $pattern)
+    if ($rows.Count -eq 1) { return $rows[0].Groups['value'].Value.Trim() }
+    return ''
+}
+
 function Assert-PlainPath([string]$Path, [bool]$Directory) {
     $cursor = Get-Item -LiteralPath $Path -Force
     if ($cursor.PSIsContainer -ne $Directory) { throw 'WRONG_PATH_TYPE' }
@@ -78,6 +88,18 @@ function Read-Card([IO.FileInfo]$File, [string]$Source) {
         ForEach-Object Value | Select-Object -Unique)
     $status = Read-Field $card 'Статус'
     $assignee = Read-Field $card 'Исполнитель'
+    if (!$status) {
+        $status = switch -CaseSensitive -Exact (Read-TaskTableField $card 'Статус') {
+            'новая' { 'draft' }
+            'в работе' { 'in_progress' }
+            'на проверке' { 'in_review' }
+            'возвращена' { 'in_progress' }
+            'готово' { 'closed' }
+            'отменена' { 'cancelled' }
+            default { '' }
+        }
+    }
+    if (!$assignee) { $assignee = Read-TaskTableField $card 'Исполнитель' }
     if (!$assignee) {
         $assignee = [regex]::Match($card, '(?im)\bИсполнитель(?: и координатор)?:(?:\*\*)?[ \t]*([^.\r\n·]+)').Groups[1].Value.Trim()
     }
