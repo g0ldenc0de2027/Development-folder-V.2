@@ -781,7 +781,6 @@ try {
             if (!$listener.IsListening) { break }
             # Windows сообщает об обрыве соединения до передачи контекста.
             if ($_.Exception.NativeErrorCode -notin 64, 995, 1236) { throw }
-            Write-Verbose 'HTTP request disconnected before dispatch.'
             continue
         }
         $request = $context.Request
@@ -926,7 +925,7 @@ try {
             $writeStarted = $true
             $response.OutputStream.Write($bytes, 0, $bytes.Length)
         } catch {
-            Write-Verbose ('HTTP request failed: ' + $_.Exception.GetType().Name)
+            $failureType = $_.Exception.GetType().Name
             try {
                 if ($writeStarted) { $response.Abort() }
                 else {
@@ -934,11 +933,14 @@ try {
                     $response.StatusCode = 500
                 }
             } catch {
-                Write-Verbose ('HTTP error response could not be sent: ' + $_.Exception.GetType().Name)
+                try { [System.Console]::Error.WriteLine('HTTP error response could not be sent: ' + $_.Exception.GetType().Name) } catch {}
             }
+            try { [System.Console]::Error.WriteLine('HTTP request failed: ' + $failureType) } catch {}
         } finally {
             try { $response.Close() }
-            catch { Write-Verbose ('HTTP response could not be closed: ' + $_.Exception.GetType().Name) }
+            catch {
+                try { [System.Console]::Error.WriteLine('HTTP response could not be closed: ' + $_.Exception.GetType().Name) } catch {}
+            }
         }
     }
 } finally {
