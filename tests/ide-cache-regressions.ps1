@@ -48,7 +48,7 @@ try {
     if ($LASTEXITCODE -eq 0) { $head = $mergeParent.Trim() }
     & git -C $fixture checkout --quiet --detach $head
     if ($LASTEXITCODE -ne 0) { throw 'Fixture checkout failed' }
-    foreach ($rel in @('.gitignore','scripts/ide-cache.ps1','scripts/quality-gate.ps1','tests/quality-gate-regressions.ps1','tests/task-scope-regressions.ps1',
+    foreach ($rel in @('.gitignore','scripts/ide-cache.ps1','scripts/quality-gate.ps1','scripts/verify-runtime.ps1','tests/quality-gate-regressions.ps1','tests/task-scope-regressions.ps1',
         'spec/portfolio-kb-agent-workflow.md','specification-system/tz_state.md','docs/handoff.md')) {
         $to=Join-Path $fixture $rel
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
@@ -89,9 +89,10 @@ try {
         [IO.Directory]::Delete($junction)
     }
 
-    $projected = Join-Path $fixture 'fixture-projected'
+    $projected = Join-Path $fixture 'knowledge/fixture-projected'
     $projectedSource = Join-Path $projected 'probe.ps1'
     [IO.Directory]::CreateDirectory($projected) | Out-Null
+    $projectedTemp = $null
     try {
         Add-Type -TypeDefinition @"
 using System;
@@ -117,13 +118,51 @@ public static class V2ProjectedFixture {
             if ($projectedSource -notin @(Get-ProjectFiles $fixture | ForEach-Object FullName)) {
                 throw 'Source scan skipped a ProjFS directory'
             }
-            Write-Output 'PASS: source scan entered ProjFS and excluded a junction'
+            & git -C $fixture add -- 'knowledge/fixture-projected/probe.ps1'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not track the ProjFS probe script' }
+            $projectedTemp = Join-Path $temp ('p-' + [guid]::NewGuid().ToString('N').Substring(0, 16))
+            [IO.Directory]::CreateDirectory($projectedTemp) | Out-Null
+            $tempInstance = [guid]::NewGuid()
+            $tempMarkResult = [V2ProjectedFixture]::PrjMarkDirectoryAsPlaceholder(
+                $projectedTemp, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$tempInstance)
+            if ($tempMarkResult -ne 0) { throw "ProjFS temporary-root fixture unavailable (HRESULT $tempMarkResult)" }
+            [IO.Directory]::CreateDirectory((Join-Path $projectedTemp 'nested')) | Out-Null
+            $savedGateGitEnvironment = @{}
+            foreach ($name in @('GIT_CONFIG_NOSYSTEM','GIT_CONFIG_GLOBAL')) {
+                $savedGateGitEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+                Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+            }
+            try {
+                $gateOutput = @(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'scripts/quality-gate.ps1') -PowerShellSyntaxOnly -TemporaryRoot $projectedTemp 2>&1)
+            } finally {
+                foreach ($name in $savedGateGitEnvironment.Keys) {
+                    $value = [string]$savedGateGitEnvironment[$name]
+                    if ([string]::IsNullOrEmpty($value)) {
+                        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+                    } else {
+                        [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+                    }
+                }
+            }
+            if ($LASTEXITCODE -ne 0 -or ($gateOutput -join [char]10) -notmatch 'POWERSHELL-SCAN-MANIFEST=[^\r\n]*knowledge/fixture-projected/probe\.ps1' -or
+                ($gateOutput -join [char]10) -notmatch 'QUALITY-GATE-SYNTAX=PASS') {
+                throw ('Production gate rejected ProjFS content or temporary root: ' + ($gateOutput -join [char]10))
+            }
+            Write-Output 'PASS: production gate entered ProjFS content and temporary root while source scan excluded a junction'
         } else {
-            Write-Output ('NOT COVERED: ProjFS fixture unavailable (HRESULT {0})' -f $markResult)
+            throw "ProjFS fixture unavailable (HRESULT $markResult)"
         }
     } finally {
-        [IO.File]::Delete($projectedSource)
-        [IO.Directory]::Delete($projected)
+        & git -C $fixture update-index --force-remove -- 'knowledge/fixture-projected/probe.ps1'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not remove the ProjFS probe from the fixture index' }
+        if ([IO.File]::Exists($projectedSource)) { [IO.File]::Delete($projectedSource) }
+        if ([IO.Directory]::Exists($projected)) { [IO.Directory]::Delete($projected) }
+        if ($null -ne $projectedTemp -and [IO.Directory]::Exists($projectedTemp)) {
+            $projectedTempItem = Get-Item -LiteralPath $projectedTemp -Force
+            if (($projectedTempItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -and
+                -not (Test-ProjectedDirectory $projectedTemp)) { throw 'Unsafe ProjFS temporary-root cleanup' }
+            Remove-Item -LiteralPath $projectedTemp -Recurse -Force
+        }
     }
 
     $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') 2>&1)
@@ -138,8 +177,8 @@ public static class V2ProjectedFixture {
     & git -C $fixture add -f -- 'knowledge/.vs/ProjectSettings.json'
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage tracked cache fixture' }
     $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') 2>&1)
-    if ($LASTEXITCODE -eq 0 -or -not (($output -join [char]10).Contains('Tracked .vs cache files are not permitted'))) {
-        throw 'Tracked VS cache was not rejected'
+    if ($LASTEXITCODE -eq 0 -or ($output -join [char]10) -notmatch 'Tracked[\s\S]*\.vs[\s\S]*cache files[\s\S]*not[\s\S]*permitted') {
+        throw ('Tracked VS cache was not rejected: ' + ($output -join [char]10))
     }
     $afterHead=(& git -C $source rev-parse --verify HEAD).Trim()
     $afterBranch=(& git -C $source symbolic-ref --quiet HEAD) -join [char]10

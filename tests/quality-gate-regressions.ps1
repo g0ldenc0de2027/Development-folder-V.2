@@ -1,8 +1,83 @@
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $repoRoot 'scripts/ide-cache.ps1')
+function Invoke-GateSubprocess {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [switch]$GitCommand,
+        [hashtable]$EnvironmentOverrides
+    )
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $FilePath
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $startInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    foreach ($argument in $Arguments) { $null = $startInfo.ArgumentList.Add($argument) }
+    $gitEnvironmentNames = @($startInfo.Environment.Keys | Where-Object { [string]$_ -like 'GIT_*' })
+    foreach ($name in $gitEnvironmentNames) { $null = $startInfo.Environment.Remove($name) }
+    if ($GitCommand) {
+        $null = $startInfo.Environment.Add('GIT_CONFIG_NOSYSTEM', '1')
+        $null = $startInfo.Environment.Add('GIT_CONFIG_GLOBAL', (Join-Path $repoRoot 'config/git-empty.config'))
+    }
+    if ($null -ne $EnvironmentOverrides) {
+        foreach ($name in $EnvironmentOverrides.Keys) { $startInfo.Environment[[string]$name] = [string]$EnvironmentOverrides[$name] }
+    }
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    $started = $false
+    $stdOutTask = $null
+    $stdErrTask = $null
+    try {
+        $null = $process.Start()
+        $started = $true
+        $stdOutTask = $process.StandardOutput.ReadToEndAsync()
+        $stdErrTask = $process.StandardError.ReadToEndAsync()
+        $timeoutMilliseconds = 120000
+        $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMilliseconds)
+        if (-not $process.WaitForExit($timeoutMilliseconds)) {
+            throw 'Quality gate subprocess timed out'
+        }
+        $remainingMilliseconds = [Math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+        if (-not $stdOutTask.Wait($remainingMilliseconds)) {
+            throw 'Quality gate standard output did not close before the deadline'
+        }
+        $remainingMilliseconds = [Math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+        if (-not $stdErrTask.Wait($remainingMilliseconds)) {
+            throw 'Quality gate standard error did not close before the deadline'
+        }
+        $output = @(
+            ($stdOutTask.Result -split '\r?\n') +
+                ($stdErrTask.Result -split '\r?\n')
+        )
+        return [pscustomobject]@{ Output = $output; ExitCode = $process.ExitCode }
+    } catch {
+        if ($started) {
+            if (-not $process.HasExited) {
+                try { $null = $process.Kill($true) } catch { }
+                try { $null = $process.WaitForExit(5000) } catch { }
+            }
+            foreach ($reader in @($process.StandardOutput, $process.StandardError)) {
+                try { $reader.Close() } catch { }
+            }
+            foreach ($readTask in @($stdOutTask, $stdErrTask)) {
+                if ($null -ne $readTask) {
+                    try { $null = $readTask.Wait(5000) } catch { }
+                }
+            }
+        }
+        throw
+    } finally {
+        $process.Dispose()
+    }
+}
 $processEnvironment = [Environment]::GetEnvironmentVariables('Process')
 $emptyGitContext = @(
     foreach ($name in @('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_PREFIX','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_NAMESPACE','GIT_CEILING_DIRECTORIES','GIT_DISCOVERY_ACROSS_FILESYSTEM')) {
@@ -185,11 +260,12 @@ if (
     throw 'Repository scanner path fixtures must exclude exact local scratch directories without matching similarly named paths'
 }
 foreach ($scratchPath in @('.work/T-SCRATCH/private.md', '.manus/T-SCRATCH/private.md')) {
-    & git -C $repoRoot check-ignore --quiet -- $scratchPath 2>$null
-    $ignoreExit = $LASTEXITCODE
+    $gitCommand = (Get-Command git -ErrorAction Stop).Source
+    $ignoreResult = Invoke-GateSubprocess -GitCommand -FilePath $gitCommand -Arguments @('-C', $repoRoot, 'check-ignore', '--quiet', '--', $scratchPath)
+    $ignoreExit = $ignoreResult.ExitCode
     if ($ignoreExit -ne 0) {
-        $ignoreEvidence = @(& git -C $repoRoot check-ignore -v -- $scratchPath 2>&1)
-        $ignoreDiagnostic = ($ignoreEvidence -join ' ').Trim()
+        $ignoreEvidence = Invoke-GateSubprocess -GitCommand -FilePath $gitCommand -Arguments @('-C', $repoRoot, 'check-ignore', '-v', '--', $scratchPath)
+        $ignoreDiagnostic = ($ignoreEvidence.Output -join ' ').Trim()
         $gitEnvironment = [Environment]::GetEnvironmentVariables('Process')
         $gitEnvironmentState = @(
             foreach ($name in @('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_PREFIX','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_NAMESPACE','GIT_CEILING_DIRECTORIES','GIT_DISCOVERY_ACROSS_FILESYSTEM')) {
@@ -202,17 +278,17 @@ foreach ($scratchPath in @('.work/T-SCRATCH/private.md', '.manus/T-SCRATCH/priva
                 $name + '=' + $state
             }
         ) -join ','
-        $gitProbe = @(& git -C $repoRoot rev-parse --is-inside-work-tree 2>&1)
-        $gitProbeExit = $LASTEXITCODE
-        throw ('Git must ignore local scratch path ' + $scratchPath + ' (exit ' + $ignoreExit + '; repo ' + $repoRoot + '; evidence ' + $ignoreDiagnostic + '; env ' + $gitEnvironmentState + '; repo probe exit ' + $gitProbeExit + ': ' + ($gitProbe -join ' ') + ')')
+        $gitProbe = Invoke-GateSubprocess -GitCommand -FilePath $gitCommand -Arguments @('-C', $repoRoot, 'rev-parse', '--is-inside-work-tree')
+        throw ('Git must ignore local scratch path ' + $scratchPath + ' (exit ' + $ignoreExit + '; repo ' + $repoRoot + '; evidence ' + $ignoreDiagnostic + '; env ' + $gitEnvironmentState + '; repo probe exit ' + $gitProbe.ExitCode + ': ' + ($gitProbe.Output -join ' ') + ')')
     }
 }
 foreach ($nearMatchPath in @('.workflows/keep.md', '.manuscript/keep.md')) {
-    & git -C $repoRoot check-ignore --quiet -- $nearMatchPath 2>$null
-    if ($LASTEXITCODE -eq 0) { throw ('Git ignore must not match the similar directory ' + $nearMatchPath) }
+    $nearMatchResult = Invoke-GateSubprocess -GitCommand -FilePath $gitCommand -Arguments @('-C', $repoRoot, 'check-ignore', '--quiet', '--', $nearMatchPath)
+    if ($nearMatchResult.ExitCode -eq 0) { throw ('Git ignore must not match the similar directory ' + $nearMatchPath) }
 }
-$trackedScratchFiles = @(& git -C $repoRoot ls-files --cached -- .work/ .manus/)
-if ($LASTEXITCODE -ne 0 -or $trackedScratchFiles.Count -gt 0) {
+$trackedScratchResult = Invoke-GateSubprocess -GitCommand -FilePath $gitCommand -Arguments @('-C', $repoRoot, 'ls-files', '--cached', '--', '.work/', '.manus/')
+$trackedScratchFiles = @($trackedScratchResult.Output | Where-Object { $_ })
+if ($trackedScratchResult.ExitCode -ne 0 -or $trackedScratchFiles.Count -gt 0) {
     throw 'Local scratch paths must not contain tracked files'
 }
 $qualityGate = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/quality-gate.ps1') -Raw
@@ -224,26 +300,828 @@ $scanAssignments = @($gateAst.FindAll({
 }, $true))
 if ($scanAssignments.Count -ne 1) { throw 'Expected one PowerShell scan input assignment' }
 $scanAssignment = $scanAssignments[0]
+$scanTry = $scanAssignment.Parent.Parent
+$topLevelScanTries = @($gateAst.EndBlock.Statements | Where-Object { [object]::ReferenceEquals($_, $scanTry) })
+if ($topLevelScanTries.Count -ne 1 -or
+    $scanTry -isnot [System.Management.Automation.Language.TryStatementAst] -or
+    $scanAssignment.Parent -isnot [System.Management.Automation.Language.StatementBlockAst] -or
+    -not [object]::ReferenceEquals($scanAssignment.Parent, $scanTry.Body)) {
+    throw 'PowerShell scan must execute in the reachable top-level gate try block'
+}
+$trapStatements = @($gateAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.TrapStatementAst]
+}, $true))
+if ($trapStatements.Count -ne 0) {
+    throw 'Quality gate must reject trap statements that can suppress syntax failures'
+}
+$nonFunctionStatements = @($gateAst.EndBlock.Statements | Where-Object { $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] })
+$scriptExitStatements = @($gateAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.ExitStatementAst] }, $true))
+$environmentExitInvocations = @($gateAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+        $node.Expression.Extent.Text -match '^\[(?:System\.)?Environment\]$' -and
+        $node.Member.Value -ieq 'Exit'
+}, $true))
+$dynamicCodeInvocations = @($gateAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+        $node.Member.Value -in @('Create','Invoke','InvokeReturnAsIs','InvokeScript','ParseInput','GetScriptBlock')
+}, $true))
+$scriptBlockConversions = @($gateAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.ConvertExpressionAst] -and
+        $node.Type.TypeName.FullName -iin @('scriptblock','System.Management.Automation.ScriptBlock')
+}, $true))
+$sessionStateVariableMutations = @($gateAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+        $node.Member.Value -in @('Set','SetValue','Remove','Clear') -and
+        $node.Extent.Text -match '(?i)SessionState\s*\.\s*PSVariable'
+}, $true))
+$scriptReturnStatements = @($nonFunctionStatements | ForEach-Object {
+    $_.FindAll({ param($node) $node -is [System.Management.Automation.Language.ReturnStatementAst] }, $true)
+})
+$scriptBreakStatements = @($nonFunctionStatements | ForEach-Object {
+    $_.FindAll({ param($node) $node -is [System.Management.Automation.Language.BreakStatementAst] }, $true)
+})
+$scriptContinueStatements = @($nonFunctionStatements | ForEach-Object {
+    $_.FindAll({ param($node) $node -is [System.Management.Automation.Language.ContinueStatementAst] }, $true)
+})
+$gateExitAssignments = @($gateAst.FindAll({
+    param($node)
+    if ($node -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+        $node.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]) { return $false }
+    $variableName = ($node.Left.VariablePath.UserPath -split ':', 2)[-1]
+    $variableName -ieq 'gateExit'
+}, $true))
+$dynamicGateExitCommands = @($gateAst.FindAll({
+    param($node)
+    if ($node -isnot [System.Management.Automation.Language.CommandAst]) { return $false }
+    $commandName = [string]$node.GetCommandName()
+    if ([string]::IsNullOrWhiteSpace($commandName) -and $node.CommandElements.Count -gt 0) {
+        $commandName = [string]$node.CommandElements[0].Extent.Text
+    }
+    $commandName = $commandName.Trim([char[]]@(0x27,0x22,0x60))
+    $commandName = ($commandName -split '\\')[-1]
+    if ($commandName -in @('Set-Variable','New-Variable','Remove-Variable','Clear-Variable','Invoke-Expression','Invoke-Command','sv','nv','rv','clv','iex','icm')) { return $true }
+    if ($commandName -in @('Set-Item','Remove-Item','Clear-Item','si','ri','cli')) {
+        return $node.Extent.Text -match '(?i)(?:gateExit|repoRoot|PowerShellSyntaxOnly)'
+    }
+    return $false
+}, $true))
+$invalidContinueStatements = @($scriptContinueStatements | Where-Object {
+    $node = $_
+    $enclosedByLoop = $false
+    for ($parent = $node.Parent; $null -ne $parent; $parent = $parent.Parent) {
+        if ($parent -is [System.Management.Automation.Language.ForeachStatementAst] -or
+            $parent -is [System.Management.Automation.Language.ForStatementAst] -or
+            $parent -is [System.Management.Automation.Language.WhileStatementAst] -or
+            $parent -is [System.Management.Automation.Language.DoWhileStatementAst] -or
+            $parent -is [System.Management.Automation.Language.DoUntilStatementAst]) {
+            $enclosedByLoop = $true
+            break
+        }
+    }
+    -not $enclosedByLoop
+})
+$finalGateStatement = $gateAst.EndBlock.Statements[-1]
+if ($environmentExitInvocations.Count -ne 0) {
+    throw 'Quality gate must not allow process termination through static Environment.Exit calls'
+}
+if ($dynamicGateExitCommands.Count -ne 0 -or $dynamicCodeInvocations.Count -ne 0 -or
+    $scriptBlockConversions.Count -ne 0 -or $sessionStateVariableMutations.Count -ne 0) {
+    throw 'Quality gate must not allow dynamic writes or dynamic execution that can reset gate exit state'
+}
+if ($scriptReturnStatements.Count -ne 0 -or $scriptExitStatements.Count -ne 1 -or
+    $scriptBreakStatements.Count -ne 0 -or $invalidContinueStatements.Count -ne 0 -or
+    -not [object]::ReferenceEquals($scriptExitStatements[0], $finalGateStatement) -or
+    $finalGateStatement.Extent.Text -cne 'exit $gateExit') {
+    throw 'Quality gate must not allow script-level early return, exit, break or continue before its final checked exit'
+}
+$expectedGateTail = @(
+    'if ($gateExit -eq 0) {'
+    '    if ($PowerShellSyntaxOnly) {'
+    "        Write-Output 'QUALITY-GATE-SYNTAX=PASS'"
+    '    } else {'
+    "        Write-Output 'QUALITY-GATE=PASS'"
+    '    }'
+    '}'
+    'exit $gateExit'
+) -join [char]10
+$actualGateTail = @($gateAst.EndBlock.Statements[-2].Extent.Text, $finalGateStatement.Extent.Text) -join [char]10
+if ($actualGateTail -cne $expectedGateTail) {
+    throw 'Quality gate final PASS and exit tail must distinguish syntax-only success and remain fail-closed'
+}
+if ($gateExitAssignments.Count -ne 3) {
+    throw 'Quality gate must whitelist every gate exit-state assignment'
+}
+$initialGateExitAssignment = $gateExitAssignments[0]
+$initialGateExitStatements = @($gateAst.EndBlock.Statements | Where-Object { [object]::ReferenceEquals($_, $initialGateExitAssignment) })
+$mainTryIndex = [Array]::IndexOf($gateAst.EndBlock.Statements, $scanTry)
+if ($initialGateExitStatements.Count -ne 1 -or $initialGateExitAssignment.Right.Extent.Text -cne '0' -or
+    $mainTryIndex -lt 1 -or [Array]::IndexOf($gateAst.EndBlock.Statements, $initialGateExitAssignment) -ge $mainTryIndex) {
+    throw 'Quality gate must initialize a successful exit state once before the main try'
+}
+$criticalVariableAssignments = @($gateAst.FindAll({
+    param($node)
+    if ($node -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+        $node.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]) { return $false }
+    $variableName = ($node.Left.VariablePath.UserPath -split ':', 2)[-1]
+    $variableName -in @('repoRoot','PowerShellSyntaxOnly')
+}, $true))
+$repoRootAssignments = @($criticalVariableAssignments | Where-Object { (($_.Left.VariablePath.UserPath -split ':', 2)[-1]) -ieq 'repoRoot' })
+$syntaxOnlyAssignments = @($criticalVariableAssignments | Where-Object { (($_.Left.VariablePath.UserPath -split ':', 2)[-1]) -ieq 'PowerShellSyntaxOnly' })
+$initialRepoRootStatements = @($gateAst.EndBlock.Statements | Where-Object { $repoRootAssignments.Count -eq 1 -and [object]::ReferenceEquals($_, $repoRootAssignments[0]) })
+if ($repoRootAssignments.Count -ne 1 -or $syntaxOnlyAssignments.Count -ne 0 -or $initialRepoRootStatements.Count -ne 1 -or
+    [Array]::IndexOf($gateAst.EndBlock.Statements, $repoRootAssignments[0]) -ge $mainTryIndex -or
+    $repoRootAssignments[0].Extent.Text -cne '$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot ''..'')).Path') {
+    throw 'Quality gate must bind its repository root once before the main try and never reassign syntax-only mode'
+}
+if ($scanTry.CatchClauses.Count -ne 1) { throw 'Quality gate must have one fail-closed main catch block' }
+$gateCatchStatements = @($scanTry.CatchClauses[0].Body.Statements)
+if ($gateCatchStatements.Count -ne 2 -or
+    $gateCatchStatements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or
+    $gateCatchStatements[1] -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $gateCatchStatements[1].Left.Extent.Text -cne '$gateExit' -or
+    $gateCatchStatements[1].Right.Extent.Text -cne '1' -or
+    -not [object]::ReferenceEquals($gateCatchStatements[1], $gateExitAssignments[1])) {
+    throw 'Quality gate main catch must report failure and set a nonzero exit code'
+}
+$finallyStatements = @($scanTry.Finally.Statements)
+if ($finallyStatements.Count -ne 1 -or $finallyStatements[0] -isnot [System.Management.Automation.Language.IfStatementAst] -or
+    $finallyStatements[0].Clauses.Count -ne 1 -or $finallyStatements[0].Clauses[0].Item1.Extent.Text -cne '$temporaryRootCreated' -or
+    $finallyStatements[0].Clauses[0].Item2 -isnot [System.Management.Automation.Language.StatementBlockAst] -or
+    @($finallyStatements[0].Clauses[0].Item2.Statements).Count -ne 1 -or
+    $finallyStatements[0].Clauses[0].Item2.Statements[0] -isnot [System.Management.Automation.Language.TryStatementAst]) {
+    throw 'Quality gate cleanup finally must not alter control flow outside its ownership-checked cleanup'
+}
+$cleanupTry = $finallyStatements[0].Clauses[0].Item2.Statements[0]
+$cleanupCatchStatements = @($cleanupTry.CatchClauses[0].Body.Statements)
+$finallyGateExitAssignments = @($scanTry.Finally.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -match '^\$(?:script:)?gateExit$'
+}, $true))
+if ($cleanupTry.CatchClauses.Count -ne 1 -or $cleanupCatchStatements.Count -ne 2 -or
+    $cleanupCatchStatements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or
+    $cleanupCatchStatements[1] -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $cleanupCatchStatements[1].Left.Extent.Text -cne '$gateExit' -or $cleanupCatchStatements[1].Right.Extent.Text -cne '1' -or
+    $finallyGateExitAssignments.Count -ne 1 -or -not [object]::ReferenceEquals($finallyGateExitAssignments[0], $gateExitAssignments[2])) {
+    throw 'Quality gate cleanup failures must set a nonzero exit code and never reset it to success'
+}
 $scanExpression = $scanAssignment.Right
-if ($scanAssignment.Parent.Parent -isnot [System.Management.Automation.Language.TryStatementAst] -or
-    $scanExpression -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+if ($scanExpression -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
     $scanExpression.Expression -isnot [System.Management.Automation.Language.ArrayExpressionAst]) {
     throw 'PowerShell scan input must be assigned directly in the gate try block'
 }
 $scanStatements = $scanExpression.Expression.SubExpression.Statements
 if ($scanStatements.Count -ne 1 -or
-    $scanStatements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or
-    $scanStatements[0].PipelineElements[0] -isnot [System.Management.Automation.Language.CommandAst] -or
-    $scanStatements[0].PipelineElements[0].GetCommandName() -ine 'Get-ProjectFiles') {
-    throw 'PowerShell scan input must start with Get-ProjectFiles'
+    $scanStatements[0] -isnot [System.Management.Automation.Language.ForeachStatementAst] -or
+    $scanStatements[0].Variable.VariablePath.UserPath -cne 'relativePath' -or
+    $scanStatements[0].Condition.Extent.Text -cne '$trackedScriptPaths') {
+    throw 'PowerShell scan input must materialize every tracked script without path or extension filtering'
 }
-$qualityGatePathSeparatorClass = '[' + ([string][char]92 * 2) + '/]'
-$qualityGateExclusionPattern = '(^|' + $qualityGatePathSeparatorClass + ')(\.git|\.worktrees|\.work|\.manus|temp)(' + $qualityGatePathSeparatorClass + '|$)'
+$scanSelectionStatements = @($scanStatements[0].Body.Statements)
+$expectedProjectedFileGuard = @(
+    '$item.PSIsContainer -or'
+    '                (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -and'
+    '                 -not (Test-ProjectedFileSystemItem $item.FullName))'
+) -join [char]10
+if ($scanSelectionStatements.Count -ne 5 -or
+    $scanSelectionStatements[0] -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $scanSelectionStatements[0].Left.Extent.Text -cne '$path' -or
+    $scanSelectionStatements[0].Right.Extent.Text -cne 'Join-Path $repoRoot $relativePath' -or
+    $scanSelectionStatements[1] -isnot [System.Management.Automation.Language.PipelineAst] -or
+    $scanSelectionStatements[1].PipelineElements.Count -ne 1 -or
+    $scanSelectionStatements[1].PipelineElements[0] -isnot [System.Management.Automation.Language.CommandAst] -or
+    $scanSelectionStatements[1].PipelineElements[0].GetCommandName() -ine 'Assert-DirectoryChainWithoutReparsePoints' -or
+    $scanSelectionStatements[1].Extent.Text -cne 'Assert-DirectoryChainWithoutReparsePoints (Split-Path -Parent $path)' -or
+    $scanSelectionStatements[2] -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $scanSelectionStatements[2].Left.Extent.Text -cne '$item' -or
+    $scanSelectionStatements[2].Right.Extent.Text -cne 'Get-Item -LiteralPath $path -Force -ErrorAction Stop' -or
+    $scanSelectionStatements[3] -isnot [System.Management.Automation.Language.IfStatementAst] -or
+    $scanSelectionStatements[3].Clauses.Count -ne 1 -or
+    $scanSelectionStatements[3].Clauses[0].Item1.Extent.Text -cne $expectedProjectedFileGuard -or
+    $scanSelectionStatements[3].Clauses[0].Item2 -isnot [System.Management.Automation.Language.StatementBlockAst] -or
+    @($scanSelectionStatements[3].Clauses[0].Item2.Statements).Count -ne 1 -or
+    $scanSelectionStatements[3].Clauses[0].Item2.Statements[0] -isnot [System.Management.Automation.Language.ThrowStatementAst] -or
+    $scanSelectionStatements[3].Clauses[0].Item2.Statements[0].Extent.Text -cne 'throw "Invalid PowerShell script file: $relativePath"' -or
+    $scanSelectionStatements[4] -isnot [System.Management.Automation.Language.PipelineAst] -or
+    $scanSelectionStatements[4].Extent.Text -cne '$item') {
+    throw 'PowerShell scan input must validate and return each tracked file without selective bypasses'
+}
+$scanManifestAssignments = @($gateAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -ceq '$scanManifest'
+}, $true))
+$expectedManifestExpression = "@(`$scriptFiles | ForEach-Object { [System.IO.Path]::GetRelativePath(`$repoRoot, `$_.FullName).Replace('\','/') })"
+if ($scanManifestAssignments.Count -ne 1 -or
+    $scanManifestAssignments[0].Right.Extent.Text -cne $expectedManifestExpression) {
+    throw 'PowerShell syntax-only manifest must be derived from the parsed scriptFiles collection'
+}
+$scanManifestBranch = $scanManifestAssignments[0].Parent.Parent
+if ($scanManifestBranch -isnot [System.Management.Automation.Language.IfStatementAst] -or
+    $scanManifestBranch.Clauses.Count -ne 1 -or $scanManifestBranch.Clauses[0].Item1.Extent.Text -cne '$PowerShellSyntaxOnly' -or
+    -not [object]::ReferenceEquals($scanManifestAssignments[0].Parent, $scanManifestBranch.Clauses[0].Item2)) {
+    throw 'PowerShell syntax-only manifest must be emitted only from the syntax-only branch'
+}
+$scanManifestPipelines = @($scanManifestBranch.Clauses[0].Item2.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.PipelineAst] -and
+        $node.Extent.Text -ceq "Write-Output ('POWERSHELL-SCAN-MANIFEST=' + (ConvertTo-Json -InputObject `$scanManifest -Compress))"
+}, $true))
+if ($scanManifestPipelines.Count -ne 1) {
+    throw 'PowerShell syntax-only manifest output must use the parsed scriptFiles manifest'
+}
+$scanBodyStatements = @($scanTry.Body.Statements)
+$scanAssignmentIndex = [Array]::IndexOf($scanBodyStatements, $scanAssignment)
+if ($scanAssignmentIndex -lt 0 -or $scanAssignmentIndex + 2 -ge $scanBodyStatements.Count) {
+    throw 'PowerShell scan input, nonempty guard and parse loop must be adjacent'
+}
+$scanGuard = $scanBodyStatements[$scanAssignmentIndex + 1]
+$parseLoop = $scanBodyStatements[$scanAssignmentIndex + 2]
+if ($scanGuard -isnot [System.Management.Automation.Language.IfStatementAst] -or
+    $scanGuard.Clauses.Count -ne 1 -or $scanGuard.Clauses[0].Item1.Extent.Text -cne '$scriptFiles.Count -eq 0' -or
+    $scanGuard.Clauses[0].Item2 -isnot [System.Management.Automation.Language.StatementBlockAst] -or
+    @($scanGuard.Clauses[0].Item2.Statements).Count -ne 1 -or
+    $scanGuard.Clauses[0].Item2.Statements[0] -isnot [System.Management.Automation.Language.ThrowStatementAst] -or
+    $scanGuard.Clauses[0].Item2.Statements[0].Extent.Text -cne "throw 'PowerShell syntax scan found no repository scripts'") {
+    throw 'PowerShell scan must fail closed immediately after selecting its input'
+}
+if ($parseLoop -isnot [System.Management.Automation.Language.ForeachStatementAst] -or
+    $parseLoop.Variable.VariablePath.UserPath -cne 'file' -or
+    $parseLoop.Condition.Extent.Text -cne '$scriptFiles') {
+    throw 'PowerShell ParseFile invocation must be bound to the executable script scan loop'
+}
+$parseLoopStatements = @($parseLoop.Body.Statements)
+if ($parseLoopStatements.Count -ne 4) {
+    throw 'PowerShell scan loop must contain only initialization, ParseFile and its error guard'
+}
+if ($parseLoopStatements[0] -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $parseLoopStatements[0].Left.Extent.Text -cne '$tokens' -or $parseLoopStatements[0].Right.Extent.Text -cne '$null' -or
+    $parseLoopStatements[1] -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $parseLoopStatements[1].Left.Extent.Text -cne '$parseErrors' -or $parseLoopStatements[1].Right.Extent.Text -cne '$null') {
+    throw 'PowerShell scan loop must initialize fresh parser state for every file'
+}
+$parsePipeline = $parseLoopStatements[2]
+if ($parsePipeline -isnot [System.Management.Automation.Language.PipelineAst] -or
+    $parsePipeline.PipelineElements.Count -ne 2 -or
+    $parsePipeline.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+    $parsePipeline.PipelineElements[1] -isnot [System.Management.Automation.Language.CommandAst] -or
+    $parsePipeline.PipelineElements[1].GetCommandName() -ine 'Out-Null') {
+    throw 'PowerShell ParseFile invocation must execute directly in the script scan loop'
+}
+$parseInvocations = @($gateAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+        $node.Expression.Extent.Text -ceq '[System.Management.Automation.Language.Parser]' -and
+        $node.Member.Value -ceq 'ParseFile' -and
+        $node.Arguments.Count -eq 3 -and
+        $node.Arguments[0].Extent.Text -ceq '$file.FullName' -and
+        $node.Arguments[1].Extent.Text -ceq '[ref]$tokens' -and
+        $node.Arguments[2].Extent.Text -ceq '[ref]$parseErrors'
+}, $true))
+if ($parseInvocations.Count -ne 1 -or -not [object]::ReferenceEquals($parsePipeline.PipelineElements[0].Expression, $parseInvocations[0])) {
+    throw 'PowerShell syntax scan must invoke the real three-argument ParseFile for each selected script'
+}
+$parseErrorGuard = $parseLoopStatements[3]
+if ($parseErrorGuard -isnot [System.Management.Automation.Language.IfStatementAst] -or
+    $parseErrorGuard.Clauses.Count -ne 1 -or $parseErrorGuard.Clauses[0].Item1.Extent.Text -cne '$parseErrors.Count -gt 0' -or
+    $parseErrorGuard.Clauses[0].Item2 -isnot [System.Management.Automation.Language.StatementBlockAst] -or
+    @($parseErrorGuard.Clauses[0].Item2.Statements).Count -ne 2 -or
+    $parseErrorGuard.Clauses[0].Item2.Statements[0] -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $parseErrorGuard.Clauses[0].Item2.Statements[0].Left.Extent.Text -cne '$summary' -or
+    $parseErrorGuard.Clauses[0].Item2.Statements[1] -isnot [System.Management.Automation.Language.ThrowStatementAst] -or
+    $parseErrorGuard.Clauses[0].Item2.Statements[1].Extent.Text -notmatch '^throw\s+"PowerShell parse error in ') {
+    throw 'PowerShell syntax scan must throw inside the parse-error guard without skipping files'
+}
+$gateRegressionPwsh = (Get-Command pwsh -ErrorAction Stop).Source
+$scanGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+    '-NoLogo','-NoProfile','-File',(Join-Path $repoRoot 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$TempRoot
+)
+$scanGateOutput = $scanGateResult.Output
+$scanGateExit = $scanGateResult.ExitCode
+$scanGateOutputText = $scanGateOutput -join [Environment]::NewLine
+if ($scanGateExit -ne 0 -or -not $scanGateOutputText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+    $scanGateOutputText.Contains('QUALITY-GATE=PASS')) {
+    throw 'Executed production quality gate syntax-only path must pass without claiming a full gate pass: ' + $scanGateOutputText
+}
+$scanManifestLines = @($scanGateOutput | Where-Object { "$_" -match '^POWERSHELL-SCAN-MANIFEST=' })
+if ($scanManifestLines.Count -ne 1) { throw 'Production syntax-only path must emit exactly one complete scan manifest' }
+$scanManifestJson = "$($scanManifestLines[0])".Substring('POWERSHELL-SCAN-MANIFEST='.Length)
+$selectedScriptPaths = @(ConvertFrom-Json -InputObject $scanManifestJson -ErrorAction Stop)
+if ($selectedScriptPaths.Count -eq 0) { throw 'Production syntax-only scan manifest must not be empty' }
+$selectedScriptSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($scriptPath in $selectedScriptPaths) { [void]$selectedScriptSet.Add([string]$scriptPath) }
+$inventoryResult = Invoke-GateSubprocess -GitCommand -FilePath (Get-Command git -ErrorAction Stop).Source -Arguments @(
+    '-C', $repoRoot, '-c', 'core.quotePath=false', 'ls-files', '--', ':(icase,glob)**/*.ps1', ':(icase,glob)**/*.psm1'
+)
+$trackedScriptPaths = @($inventoryResult.Output | Where-Object { $_ })
+$inventoryExit = $inventoryResult.ExitCode
+if ($inventoryExit -ne 0 -or $trackedScriptPaths.Count -eq 0 -or
+    $selectedScriptPaths.Count -ne $trackedScriptPaths.Count -or
+    @($trackedScriptPaths | Where-Object { !$selectedScriptSet.Contains($_) }).Count -gt 0) {
+    throw 'Executed production PowerShell syntax scan must include every tracked .ps1 and .psm1 file exactly once'
+}
+$jsonManifestLines = @($scanGateOutput | Where-Object { "$_" -match '^JSON-SCAN-MANIFEST=' })
+if ($jsonManifestLines.Count -ne 1) { throw 'Production syntax-only path must emit exactly one JSON manifest' }
+$selectedJsonPaths = @(ConvertFrom-Json -InputObject "$($jsonManifestLines[0])".Substring('JSON-SCAN-MANIFEST='.Length) -ErrorAction Stop)
+$jsonInventoryResult = Invoke-GateSubprocess -GitCommand -FilePath (Get-Command git -ErrorAction Stop).Source -Arguments @(
+    '-C', $repoRoot, '-c', 'core.quotePath=false', 'ls-files', '--', ':(icase,glob)**/*.json'
+)
+$trackedJsonPaths = @($jsonInventoryResult.Output | Where-Object { $_ })
+$selectedJsonSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($jsonPath in $selectedJsonPaths) { [void]$selectedJsonSet.Add([string]$jsonPath) }
+if ($jsonInventoryResult.ExitCode -ne 0 -or $trackedJsonPaths.Count -eq 0 -or
+    $selectedJsonPaths.Count -ne $trackedJsonPaths.Count -or
+    @($trackedJsonPaths | Where-Object { !$selectedJsonSet.Contains($_) }).Count -gt 0) {
+    throw 'Executed production JSON syntax scan must include every tracked JSON file exactly once'
+}
+foreach ($mandatoryJson in @('config/github/repository.json','config/github/main-ruleset.json','config/github/actions-policy.json','config/security/tools.json')) {
+    if ($mandatoryJson -notin $selectedJsonPaths) { throw "Required JSON manifest was omitted: $mandatoryJson" }
+}
+if (-not $qualityGate.Contains('$jsonBytes = [IO.File]::ReadAllBytes($path)') -or
+    -not $qualityGate.Contains('[Text.UTF8Encoding]::new($false, $true).GetString($jsonBytes)') -or
+    -not $qualityGate.Contains("':(icase,glob)**/*.json'") -or
+    -not $qualityGate.Contains("GIT_CONFIG_GLOBAL'] = Join-Path `$repoRoot 'config/git-empty.config'") -or
+    -not $qualityGate.Contains('$start.WorkingDirectory = $repoRoot') -or
+    -not $qualityGate.Contains('$null = Get-IsolatedProjectFiles') -or
+    -not $qualityGate.Contains('Test-ProjectedFileSystemItem') -or
+    -not $qualityGate.Contains('const uint ProjFsTag = 0x9000001c') -or
+    -not $qualityGate.Contains("'for-each-ref', '--count=1', '--format=%(refname)'") -or
+    -not $qualityGate.Contains("'log', '--format=', '--max-count=1', '--all', 'HEAD'") -or
+    -not $qualityGate.Contains('Invoke-NativeGitConsumer -Executable $gitleaks')) {
+    throw 'Quality gate must strictly decode all tracked JSON and isolate every direct Git consumer'
+}
+. (Join-Path $repoRoot 'tests/git-fixture-temp.ps1')
+$trapMutationRoot = Join-Path ([IO.Path]::GetFullPath($TempRoot)) ('t' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+New-GitFixtureTempDirectory $trapMutationRoot
+try {
+    $hostileHome = Join-Path $trapMutationRoot 'hostile-home'
+    [void][IO.Directory]::CreateDirectory($hostileHome)
+    $malformedGitConfig = Join-Path $hostileHome 'malformed.config'
+    [IO.File]::WriteAllText($malformedGitConfig, '[broken', [Text.UTF8Encoding]::new($false))
+    $gitConfigPath = $malformedGitConfig.Replace('\','/')
+    [IO.File]::WriteAllText((Join-Path $hostileHome '.gitconfig'), "[include]`n path = $gitConfigPath`n", [Text.UTF8Encoding]::new($false))
+    $hostileEnvironment = @{ HOME = $hostileHome; USERPROFILE = $hostileHome; XDG_CONFIG_HOME = (Join-Path $hostileHome '.config') }
+    $poisonControl = Invoke-GateSubprocess -FilePath (Get-Command git -ErrorAction Stop).Source -Arguments @('config','--get','include.path') -EnvironmentOverrides $hostileEnvironment
+    if ($poisonControl.ExitCode -eq 0) { throw 'Hostile Git config control must fail before gate isolation is tested' }
+    $hostileGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+        '-NoLogo','-NoProfile','-File',(Join-Path $repoRoot 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+    ) -EnvironmentOverrides $hostileEnvironment
+    $hostileGateText = $hostileGateResult.Output -join [Environment]::NewLine
+    if ($hostileGateResult.ExitCode -ne 0 -or -not $hostileGateText.Contains('QUALITY-GATE-SYNTAX=PASS')) {
+        throw 'Production gate must ignore hostile user Git configuration: ' + $hostileGateText
+    }
+    $savedTrapGitEnvironment = @{}
+    try {
+        foreach ($name in @(Get-ChildItem Env: | Where-Object Name -Like 'GIT_*' | ForEach-Object Name)) {
+            $savedTrapGitEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        }
+        $env:GIT_CONFIG_NOSYSTEM = '1'
+        $env:GIT_CONFIG_GLOBAL = Join-Path $repoRoot 'config/git-empty.config'
+        $trapMutationRepo = Join-Path $trapMutationRoot 'repo'
+        & git clone --quiet --local --no-hardlinks --no-checkout --template= $repoRoot $trapMutationRepo
+        if ($LASTEXITCODE -ne 0) { throw 'Selective trap mutation fixture clone failed' }
+        & git -C $trapMutationRepo checkout --quiet --detach HEAD
+        if ($LASTEXITCODE -ne 0) { throw 'Selective trap mutation fixture checkout failed' }
+        foreach ($relative in @('scripts/quality-gate.ps1','scripts/verify-runtime.ps1','tests/quality-gate-regressions.ps1')) {
+            $destination = Join-Path $trapMutationRepo $relative
+            Copy-Item -LiteralPath (Join-Path $repoRoot $relative) -Destination $destination -Force
+        }
+        $sourceHead = (& git -C $repoRoot rev-parse --verify HEAD).Trim()
+        $sourceBranch = (& git -C $repoRoot symbolic-ref --quiet HEAD) -join [char]10
+        $sourceStatus = @(& git --no-optional-locks -C $repoRoot status --porcelain=v1 --untracked-files=all) -join [char]10
+        $sourceIndexPath = ((& git -C $repoRoot rev-parse --path-format=absolute --git-path index) -join '').Trim()
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sourceIndexPath -PathType Leaf)) { throw ('Could not snapshot source Git index: exit ' + $LASTEXITCODE + '; path ' + $sourceIndexPath + '; IO exists ' + [IO.File]::Exists($sourceIndexPath)) }
+        $sourceIndexHash = (Get-FileHash -LiteralPath $sourceIndexPath -Algorithm SHA256).Hash
+
+        $trapInsertionPoint = "    Write-Output 'QUALITY-GATE: validating configuration and PowerShell syntax'"
+        if ([regex]::Matches($qualityGate, [Text.RegularExpressions.Regex]::Escape($trapInsertionPoint)).Count -ne 1) {
+            throw 'Selective trap mutation insertion point is not unique'
+        }
+        $selectiveTrap = '    trap { if ($_.Exception.Message -like ''PowerShell parse error in *'') { continue } else { break } }'
+        $mutatedGateSource = $qualityGate.Replace($trapInsertionPoint, $selectiveTrap + [char]10 + $trapInsertionPoint)
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $mutatedGateSource, [Text.UTF8Encoding]::new($false))
+        $invalidTrapScript = Join-Path $trapMutationRepo 'tests/trap-invalid.ps1'
+        [IO.File]::WriteAllText($invalidTrapScript, 'function TrapSyntaxFixture {', [Text.UTF8Encoding]::new($false))
+        & git -C $trapMutationRepo add -- 'tests/trap-invalid.ps1'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not track the selective trap invalid-syntax fixture' }
+        $trapGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $trapGateText = $trapGateResult.Output -join [Environment]::NewLine
+        if ($trapGateResult.ExitCode -ne 0 -or -not $trapGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            $trapGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Selective trap mutation must demonstrate the fail-open control: ' + $trapGateText
+        }
+        $trapRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $trapRegressionText = $trapRegressionResult.Output -join [Environment]::NewLine
+        if ($trapRegressionResult.ExitCode -eq 0 -or -not $trapRegressionText.Contains('Quality gate must reject trap statements that can suppress syntax failures')) {
+            throw 'Current regression must reject the selective trap mutation: ' + $trapRegressionText
+        }
+
+        $selectivePathExpression = $scanSelectionStatements[0].Right.Extent.Text
+        $selectiveManifestAssignment = $scanManifestAssignments[0].Extent.Text
+        if ([regex]::Matches($qualityGate, [Text.RegularExpressions.Regex]::Escape($selectivePathExpression)).Count -ne 1 -or
+            [regex]::Matches($qualityGate, [Text.RegularExpressions.Regex]::Escape($selectiveManifestAssignment)).Count -ne 1) {
+            throw 'Selective scan mutation insertion points are not unique'
+        }
+        $selectivePathReplacement = "Join-Path `$repoRoot 'scripts/quality-gate.ps1'"
+        $selectiveManifestReplacement = '$scanManifest = $trackedScriptPaths'
+        $selectiveGateSource = $qualityGate.Replace($selectivePathExpression, $selectivePathReplacement)
+        $selectiveGateSource = $selectiveGateSource.Replace($selectiveManifestAssignment, $selectiveManifestReplacement)
+        $selectiveGateSource = $selectiveGateSource.Replace($trapInsertionPoint, "    Write-Output 'SELECTIVE-SCAN-MUTATION'" + [char]10 + $trapInsertionPoint)
+        $selectiveGatePath = Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'
+        [IO.File]::WriteAllText($selectiveGatePath, $selectiveGateSource, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::ReadAllText($selectiveGatePath) -cne $selectiveGateSource -or
+            $selectiveGateSource -notmatch [regex]::Escape($selectivePathReplacement) -or
+            $selectiveGateSource -notmatch [regex]::Escape($selectiveManifestReplacement)) {
+            throw 'Selective scan mutation was not written completely'
+        }
+        $selectiveGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',$selectiveGatePath,'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $selectiveGateText = $selectiveGateResult.Output -join [Environment]::NewLine
+        $selectiveManifestLine = @($selectiveGateResult.Output | Where-Object { "$_" -match '^POWERSHELL-SCAN-MANIFEST=' })
+        if ($selectiveGateResult.ExitCode -ne 0 -or -not $selectiveGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            $selectiveGateText.Contains('QUALITY-GATE=PASS') -or
+            -not $selectiveGateText.Contains('SELECTIVE-SCAN-MUTATION') -or
+            $selectiveManifestLine.Count -ne 1 -or !$selectiveManifestLine[0].Contains('tests/trap-invalid.ps1')) {
+            throw 'Selective scan and forged manifest mutation must demonstrate the fail-open control: ' + $selectiveGateText
+        }
+        $selectiveRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $selectiveRegressionText = $selectiveRegressionResult.Output -join [Environment]::NewLine
+        if ($selectiveRegressionResult.ExitCode -eq 0 -or -not $selectiveRegressionText.Contains('PowerShell scan input must validate and return each tracked file without selective bypasses')) {
+            throw 'Current regression must reject selective scanning with a forged manifest: ' + $selectiveRegressionText
+        }
+
+        $cleanupFinallyExtent = $scanTry.Finally.Extent.Text
+        if ([regex]::Matches($qualityGate, [Text.RegularExpressions.Regex]::Escape($cleanupFinallyExtent)).Count -ne 1) { throw 'Cleanup finally mutation insertion point is not unique' }
+        $resetGateSource = $qualityGate.Replace($cleanupFinallyExtent, "{$([char]10)        `$gateExit = 0" + $cleanupFinallyExtent.Substring(1))
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $resetGateSource, [Text.UTF8Encoding]::new($false))
+        $resetGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $resetGateText = $resetGateResult.Output -join [Environment]::NewLine
+        if ($resetGateResult.ExitCode -ne 0 -or -not $resetGateText.Contains('QUALITY-GATE=FAIL') -or
+            -not $resetGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or $resetGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Cleanup exit-state reset mutation must demonstrate the fail-open control: ' + $resetGateText
+        }
+        $resetRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $resetRegressionText = $resetRegressionResult.Output -join [Environment]::NewLine
+        if ($resetRegressionResult.ExitCode -eq 0 -or -not $resetRegressionText.Contains('Quality gate must whitelist every gate exit-state assignment')) {
+            throw 'Current regression must reject a cleanup success reset: ' + $resetRegressionText
+        }
+
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $qualityGate, [Text.UTF8Encoding]::new($false))
+        foreach ($extension in @('ps1', 'psm1')) {
+            if ($extension -eq 'psm1') {
+                & git -C $trapMutationRepo rm --quiet --force -- 'tests/trap-invalid.ps1'
+                if ($LASTEXITCODE -ne 0) { throw 'Could not replace the invalid script fixture with an invalid module fixture' }
+                $invalidTrapScript = Join-Path $trapMutationRepo 'tests/trap-invalid.psm1'
+                [IO.File]::WriteAllText($invalidTrapScript, 'function TrapSyntaxFixture {', [Text.UTF8Encoding]::new($false))
+                & git -C $trapMutationRepo add -- 'tests/trap-invalid.psm1'
+                if ($LASTEXITCODE -ne 0) { throw 'Could not track the invalid module fixture' }
+            }
+            $invalidGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+                '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+            )
+            $invalidGateText = $invalidGateResult.Output -join [Environment]::NewLine
+            if ($invalidGateResult.ExitCode -eq 0 -or $invalidGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+                $invalidGateText -notmatch ('PowerShell parse error in .*tests' + $directorySeparatorClass + 'trap-invalid\.' + $extension)) {
+                throw "Real production gate must reject a tracked invalid .$extension file: " + $invalidGateText
+            }
+        }
+
+        $dynamicResetGateSource = $qualityGate.Replace($cleanupFinallyExtent, "{$([char]10)        Set-Variable -Name gateExit -Value 0 -Scope Script" + $cleanupFinallyExtent.Substring(1))
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $dynamicResetGateSource, [Text.UTF8Encoding]::new($false))
+        $dynamicResetGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $dynamicResetGateText = $dynamicResetGateResult.Output -join [Environment]::NewLine
+        if ($dynamicResetGateResult.ExitCode -ne 0 -or -not $dynamicResetGateText.Contains('QUALITY-GATE=FAIL') -or
+            -not $dynamicResetGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or $dynamicResetGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Dynamic gate exit-state reset mutation must demonstrate the fail-open control: ' + $dynamicResetGateText
+        }
+        $dynamicResetRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $dynamicResetRegressionText = $dynamicResetRegressionResult.Output -join [Environment]::NewLine
+        if ($dynamicResetRegressionResult.ExitCode -eq 0 -or -not $dynamicResetRegressionText.Contains('Quality gate must not allow dynamic writes or dynamic execution that can reset gate exit state')) {
+            throw 'Current regression must reject a dynamic gate exit-state reset: ' + $dynamicResetRegressionText
+        }
+
+        $bracedResetGateSource = $qualityGate.Replace($cleanupFinallyExtent, "{$([char]10)        `${gateExit} = 0" + $cleanupFinallyExtent.Substring(1))
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $bracedResetGateSource, [Text.UTF8Encoding]::new($false))
+        $bracedResetGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $bracedResetGateText = $bracedResetGateResult.Output -join [Environment]::NewLine
+        if ($bracedResetGateResult.ExitCode -ne 0 -or -not $bracedResetGateText.Contains('QUALITY-GATE=FAIL') -or
+            -not $bracedResetGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or $bracedResetGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Braced gate exit-state reset mutation must demonstrate the fail-open control: ' + $bracedResetGateText
+        }
+        $bracedResetRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $bracedResetRegressionText = $bracedResetRegressionResult.Output -join [Environment]::NewLine
+        if ($bracedResetRegressionResult.ExitCode -eq 0 -or -not $bracedResetRegressionText.Contains('Quality gate must whitelist every gate exit-state assignment')) {
+            throw 'Current regression must reject a braced gate exit-state reset: ' + $bracedResetRegressionText
+        }
+
+        $scopedResetGateSource = $qualityGate.Replace($cleanupFinallyExtent, "{$([char]10)        `$script:gateExit = 0" + $cleanupFinallyExtent.Substring(1))
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $scopedResetGateSource, [Text.UTF8Encoding]::new($false))
+        $scopedResetGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $scopedResetGateText = $scopedResetGateResult.Output -join [Environment]::NewLine
+        if ($scopedResetGateResult.ExitCode -ne 0 -or -not $scopedResetGateText.Contains('QUALITY-GATE=FAIL') -or
+            -not $scopedResetGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or $scopedResetGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Scoped gate exit-state reset mutation must demonstrate the fail-open control: ' + $scopedResetGateText
+        }
+        $scopedResetRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $scopedResetRegressionText = $scopedResetRegressionResult.Output -join [Environment]::NewLine
+        if ($scopedResetRegressionResult.ExitCode -eq 0 -or -not $scopedResetRegressionText.Contains('Quality gate must whitelist every gate exit-state assignment')) {
+            throw 'Current regression must reject a scoped gate exit-state reset: ' + $scopedResetRegressionText
+        }
+
+        & git -C $trapMutationRepo rm --quiet --force -- 'tests/trap-invalid.psm1'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not remove the invalid module fixture before function-exit mutation' }
+        $functionExitInsertion = "    Write-Output 'QUALITY-GATE: validating configuration and PowerShell syntax'"
+        $functionExitGateSource = $qualityGate.Replace($functionExitInsertion,
+            "    function GateExitMutation { exit 0 }" + [char]10 +
+            "    GateExitMutation" + [char]10 + $functionExitInsertion)
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $functionExitGateSource, [Text.UTF8Encoding]::new($false))
+        $functionExitGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $functionExitGateText = $functionExitGateResult.Output -join [Environment]::NewLine
+        if ($functionExitGateResult.ExitCode -ne 0 -or $functionExitGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            $functionExitGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Function exit mutation must demonstrate early successful process termination: ' + $functionExitGateText
+        }
+        $functionExitRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $functionExitRegressionText = $functionExitRegressionResult.Output -join [Environment]::NewLine
+        if ($functionExitRegressionResult.ExitCode -eq 0 -or
+            -not $functionExitRegressionText.Contains('Quality gate must not allow script-level early return, exit, break or continue')) {
+            throw 'Current regression must reject function exits: ' + $functionExitRegressionText
+        }
+
+        $environmentExitGateSource = $qualityGate.Replace($functionExitInsertion,
+            "    if (-not `$PowerShellSyntaxOnly) { [Environment]::Exit(0) }" + [char]10 + $functionExitInsertion)
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $environmentExitGateSource, [Text.UTF8Encoding]::new($false))
+        $environmentExitGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-TemporaryRoot',$trapMutationRoot
+        )
+        $environmentExitGateText = $environmentExitGateResult.Output -join [Environment]::NewLine
+        if ($environmentExitGateResult.ExitCode -ne 0 -or $environmentExitGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            $environmentExitGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Environment.Exit mutation must demonstrate early successful process termination: ' + $environmentExitGateText
+        }
+        $environmentExitRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $environmentExitRegressionText = $environmentExitRegressionResult.Output -join [Environment]::NewLine
+        if ($environmentExitRegressionResult.ExitCode -eq 0 -or
+            -not $environmentExitRegressionText.Contains('Quality gate must not allow process termination through static Environment.Exit calls')) {
+            throw 'Current regression must reject static Environment.Exit calls: ' + $environmentExitRegressionText
+        }
+
+        $syntaxModeGateSource = $qualityGate.Replace($functionExitInsertion,
+            "    `$PowerShellSyntaxOnly = `$true" + [char]10 + $functionExitInsertion)
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $syntaxModeGateSource, [Text.UTF8Encoding]::new($false))
+        $syntaxModeGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-TemporaryRoot',$trapMutationRoot
+        )
+        $syntaxModeGateText = $syntaxModeGateResult.Output -join [Environment]::NewLine
+        if ($syntaxModeGateResult.ExitCode -ne 0 -or -not $syntaxModeGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            $syntaxModeGateText.Contains('QUALITY-GATE=PASS')) {
+            throw 'Syntax-only reassignment mutation must demonstrate the full-gate bypass: ' + $syntaxModeGateText
+        }
+        $syntaxModeRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $syntaxModeRegressionText = $syntaxModeRegressionResult.Output -join [Environment]::NewLine
+        if ($syntaxModeRegressionResult.ExitCode -eq 0 -or -not $syntaxModeRegressionText.Contains('Quality gate must bind its repository root once before the main try and never reassign syntax-only mode')) {
+            throw 'Current regression must reject syntax-only reassignment: ' + $syntaxModeRegressionText
+        }
+
+        $criticalStateMutations = [ordered]@{
+            ScopedSyntaxOnly = @'
+    $script:PowerShellSyntaxOnly = $true
+'@
+            ModuleQualifiedSetVariable = @'
+    Microsoft.PowerShell.Utility\Set-Variable -Name PowerShellSyntaxOnly -Value $true -Scope Script
+'@
+            LiteralPathSetItem = @'
+    Set-Item -LiteralPath 'Variable:\PowerShellSyntaxOnly' -Value $true
+'@
+            ModuleQualifiedSetItem = @'
+    Microsoft.PowerShell.Management\Set-Item -LiteralPath Variable:\PowerShellSyntaxOnly -Value $true
+'@
+            DynamicScriptBlockCast = @'
+    & ([scriptblock]'$script:PowerShellSyntaxOnly = $true')
+'@
+            ParseInputGetScriptBlock = @'
+    $mutationCode = '$script:PowerShellSyntaxOnly = $true'
+    $mutationTokens = $null
+    $mutationErrors = $null
+    & ([System.Management.Automation.Language.Parser]::ParseInput($mutationCode, [ref]$mutationTokens, [ref]$mutationErrors).GetScriptBlock())
+'@
+            SessionStateVariableSet = @'
+    $ExecutionContext.SessionState.PSVariable.Set('PowerShellSyntaxOnly', $true)
+'@
+        }
+        foreach ($mutation in $criticalStateMutations.GetEnumerator()) {
+            $mutatedGateSource = $qualityGate.Replace($functionExitInsertion,
+                $functionExitInsertion + [char]10 + $mutation.Value)
+            [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $mutatedGateSource, [Text.UTF8Encoding]::new($false))
+            $mutationGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+                '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-TemporaryRoot',$trapMutationRoot
+            )
+            $mutationGateText = $mutationGateResult.Output -join [Environment]::NewLine
+            if ($mutation.Key -eq 'DynamicScriptBlockCast') {
+                if ($mutationGateResult.ExitCode -eq 0 -or $mutationGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+                    $mutationGateText.Contains('QUALITY-GATE=PASS')) {
+                    throw 'Dynamic scriptblock cast mutation must remain non-executable: ' + $mutationGateText
+                }
+            } elseif ($mutationGateResult.ExitCode -ne 0 -or -not $mutationGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+                $mutationGateText.Contains('QUALITY-GATE=PASS')) {
+                throw "Critical-state mutation must demonstrate the full-gate bypass ($($mutation.Key)): " + $mutationGateText
+            }
+            $mutationRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+                '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+            )
+            $mutationRegressionText = $mutationRegressionResult.Output -join [Environment]::NewLine
+            $expectedFailure = if ($mutation.Key -eq 'ScopedSyntaxOnly') {
+                'Quality gate must bind its repository root once before the main try and never reassign syntax-only mode'
+            } else {
+                'Quality gate must not allow dynamic writes or dynamic execution that can reset gate exit state'
+            }
+            if ($mutationRegressionResult.ExitCode -eq 0 -or -not $mutationRegressionText.Contains($expectedFailure)) {
+                throw "Current regression must reject the $($mutation.Key) mutation: " + $mutationRegressionText
+            }
+        }
+
+        $cleanMutationRepo = Join-Path $trapMutationRoot 'clean-repo'
+        & git clone --quiet --local --no-hardlinks --no-checkout --template= $repoRoot $cleanMutationRepo
+        if ($LASTEXITCODE -ne 0) { throw 'Clean repository-root mutation fixture clone failed' }
+        & git -C $cleanMutationRepo checkout --quiet --detach HEAD
+        if ($LASTEXITCODE -ne 0) { throw 'Clean repository-root mutation fixture checkout failed' }
+        $cleanMutationRootLiteral = $cleanMutationRepo.Replace('\','/').Replace("'", "''")
+        $repositoryRootGateSource = $qualityGate.Replace($functionExitInsertion,
+            "    `$repoRoot = '$cleanMutationRootLiteral'" + [char]10 + $functionExitInsertion)
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $repositoryRootGateSource, [Text.UTF8Encoding]::new($false))
+        $repositoryRootGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $repositoryRootGateText = $repositoryRootGateResult.Output -join [Environment]::NewLine
+        if ($repositoryRootGateResult.ExitCode -ne 0 -or -not $repositoryRootGateText.Contains('QUALITY-GATE-SYNTAX=PASS')) {
+            throw 'Repository-root reassignment mutation must scan the clean fixture: ' + $repositoryRootGateText
+        }
+        $repositoryRootRegressionResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'tests/quality-gate-regressions.ps1'),'-TempRoot',$trapMutationRoot
+        )
+        $repositoryRootRegressionText = $repositoryRootRegressionResult.Output -join [Environment]::NewLine
+        if ($repositoryRootRegressionResult.ExitCode -eq 0 -or -not $repositoryRootRegressionText.Contains('Quality gate must bind its repository root once before the main try and never reassign syntax-only mode')) {
+            throw 'Current regression must reject repository-root reassignment: ' + $repositoryRootRegressionText
+        }
+
+        [IO.File]::WriteAllText((Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'), $qualityGate, [Text.UTF8Encoding]::new($false))
+        $invalidJsonPath = Join-Path $trapMutationRepo 'config/gate-regression/nested/invalid.json'
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($invalidJsonPath))
+        [IO.File]::WriteAllText($invalidJsonPath, '{"broken":', [Text.UTF8Encoding]::new($false))
+        & git -C $trapMutationRepo add -- 'config/gate-regression/nested/invalid.json'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not track the malformed JSON fixture' }
+        $invalidJsonGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $invalidJsonGateText = $invalidJsonGateResult.Output -join [Environment]::NewLine
+        if ($invalidJsonGateResult.ExitCode -eq 0 -or $invalidJsonGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            -not $invalidJsonGateText.Contains('Invalid JSON configuration config/gate-regression/nested/invalid.json')) {
+            throw 'Real production gate must reject malformed nested tracked JSON: ' + $invalidJsonGateText
+        }
+        [IO.File]::WriteAllBytes($invalidJsonPath, [byte[]]@(0x7b,0x22,0x78,0x22,0x3a,0x22,0xff,0x22,0x7d))
+        $invalidUtf8GateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $invalidUtf8GateText = $invalidUtf8GateResult.Output -join [Environment]::NewLine
+        if ($invalidUtf8GateResult.ExitCode -eq 0 -or $invalidUtf8GateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            -not $invalidUtf8GateText.Contains('Invalid UTF-8 JSON configuration config/gate-regression/nested/invalid.json')) {
+            throw 'Real production gate must reject invalid UTF-8 in tracked JSON: ' + $invalidUtf8GateText
+        }
+        $bomEncodings = @(
+            [Text.UnicodeEncoding]::new($false, $true),
+            [Text.UnicodeEncoding]::new($true, $true),
+            [Text.UTF32Encoding]::new($false, $true),
+            [Text.UTF8Encoding]::new($true, $true)
+        )
+        foreach ($encoding in $bomEncodings) {
+            $encodedJson = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes('{}'))
+            [IO.File]::WriteAllBytes($invalidJsonPath, $encodedJson)
+            $bomGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+                '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+            )
+            $bomGateText = $bomGateResult.Output -join [Environment]::NewLine
+            if ($bomGateResult.ExitCode -eq 0 -or $bomGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+                -not $bomGateText.Contains('Invalid UTF-8 JSON configuration config/gate-regression/nested/invalid.json')) {
+                throw "Real production gate must reject BOM-marked non-UTF-8 or UTF-8 JSON ($($encoding.EncodingName)): " + $bomGateText
+            }
+        }
+        [IO.File]::WriteAllText($invalidJsonPath, '{}', [Text.UTF8Encoding]::new($false))
+        $mandatoryJsonPath = Join-Path $trapMutationRepo 'config/security/tools.json'
+        Remove-Item -LiteralPath $mandatoryJsonPath -Force
+        $missingManifestGateResult = Invoke-GateSubprocess -FilePath $gateRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',(Join-Path $trapMutationRepo 'scripts/quality-gate.ps1'),'-PowerShellSyntaxOnly','-TemporaryRoot',$trapMutationRoot
+        )
+        $missingManifestGateText = $missingManifestGateResult.Output -join [Environment]::NewLine
+        if ($missingManifestGateResult.ExitCode -eq 0 -or $missingManifestGateText.Contains('QUALITY-GATE-SYNTAX=PASS') -or
+            -not $missingManifestGateText.Contains('Missing required JSON configuration: config/security/tools.json')) {
+            throw 'Real production gate must keep mandatory JSON manifests required: ' + $missingManifestGateText
+        }
+        & git -C $trapMutationRepo checkout HEAD -- 'config/security/tools.json'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not restore the mandatory JSON manifest fixture' }
+
+        $afterHead = (& git -C $repoRoot rev-parse --verify HEAD).Trim()
+        $afterBranch = (& git -C $repoRoot symbolic-ref --quiet HEAD) -join [char]10
+        $afterStatus = @(& git --no-optional-locks -C $repoRoot status --porcelain=v1 --untracked-files=all) -join [char]10
+        $afterIndexHash = (Get-FileHash -LiteralPath $sourceIndexPath -Algorithm SHA256).Hash
+        if ($afterHead -cne $sourceHead -or $afterBranch -cne $sourceBranch -or $afterStatus -cne $sourceStatus -or
+            $afterIndexHash -cne $sourceIndexHash) {
+            throw 'Source Git state changed during mutation fixtures'
+        }
+    } finally {
+        Remove-Item Env:GIT_CONFIG_NOSYSTEM,Env:GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
+        foreach ($name in $savedTrapGitEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedTrapGitEnvironment[$name], 'Process')
+        }
+    }
+} finally {
+    Remove-GitFixtureTempDirectory $trapMutationRoot
+}
+$parseFixtureRoot = Join-Path ([IO.Path]::GetFullPath($TempRoot)) ('gate-parse-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $parseFixtureRoot
+try {
+    $validScript = Join-Path $parseFixtureRoot 'syntax-valid.ps1'
+    $validModule = Join-Path $parseFixtureRoot 'syntax-valid.psm1'
+    $invalidScript = Join-Path $parseFixtureRoot 'syntax-invalid.ps1'
+    $invalidModule = Join-Path $parseFixtureRoot 'syntax-invalid.psm1'
+    [IO.File]::WriteAllText($validScript, 'function SyntaxFixture {}', [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($validModule, 'function SyntaxFixture {}', [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($invalidScript, 'function SyntaxFixture {', [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($invalidModule, 'function SyntaxFixture {', [Text.UTF8Encoding]::new($false))
+    $parseSource = @($scanGuard, $parseLoop | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine
+    $parseSourceTokens = $null
+    $parseSourceErrors = $null
+    $parseSourceAst = [System.Management.Automation.Language.Parser]::ParseInput($parseSource, [ref]$parseSourceTokens, [ref]$parseSourceErrors)
+    if ($parseSourceErrors.Count -gt 0 -or @($parseSourceAst.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.ExitStatementAst] -or
+            $node -is [System.Management.Automation.Language.ReturnStatementAst]
+    }, $true)).Count -gt 0) {
+        throw 'PowerShell parse loop source must be executable without early return or process exit'
+    }
+    $invokeParse = {
+        param([IO.FileInfo[]]$Files)
+        $scriptFiles = $Files
+        . ([scriptblock]::Create($parseSource))
+    }
+    & $invokeParse @([IO.FileInfo]::new($validScript), [IO.FileInfo]::new($validModule))
+    foreach ($invalidFixture in @($invalidScript, $invalidModule)) {
+        $parseFailure = ''
+        try { & $invokeParse @([IO.FileInfo]::new($invalidFixture)) }
+        catch { $parseFailure = $_.Exception.Message }
+        if (-not $parseFailure.StartsWith('PowerShell parse error in ', [StringComparison]::Ordinal)) {
+            throw 'Executed PowerShell parse loop must reject invalid .ps1 and .psm1 syntax'
+        }
+    }
+} finally {
+    Remove-GitFixtureTempDirectory $parseFixtureRoot
+}
+Write-Output ('PASS: PowerShell syntax scan covers {0} tracked files and rejects invalid .ps1/.psm1 syntax' -f $trackedScriptPaths.Count)
+$ideCacheSource = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/ide-cache.ps1') -Raw
 $taskScopeRegressionSource = Get-Content -LiteralPath (Join-Path $repoRoot 'tests/task-scope-regressions.ps1') -Raw
-$expectedPathFilterSource = '$relativePath -notmatch ' + [char]39 + $qualityGateExclusionPattern + [char]39
 if (
-    -not $qualityGate.Contains('[System.IO.Path]::GetRelativePath($repoRoot, $_.FullName)') -or
-    -not $qualityGate.Contains($expectedPathFilterSource) -or
+    -not $qualityGate.Contains("'ls-files', '--', ':(icase,glob)**/*.ps1', ':(icase,glob)**/*.psm1'") -or
+    -not $qualityGate.Contains('[switch]$PowerShellSyntaxOnly') -or
+    -not $qualityGate.Contains('POWERSHELL-SCAN-MANIFEST=') -or
+    -not $qualityGate.Contains('JSON-SCAN-MANIFEST=') -or
+    -not $ideCacheSource.Contains('function Get-ProjectFiles') -or
+    -not $ideCacheSource.Contains("'.git','.worktrees','.work','.manus','temp','.vs'") -or
     -not $qualityGate.Contains('[string]$TemporaryRoot = [System.IO.Path]::GetTempPath()') -or
     ([regex]::Matches($qualityGate, 'Assert-TemporaryRootOutsideRepository')).Count -lt 2 -or
     -not $qualityGate.Contains('Get-ChildItem Env: | Where-Object { $_.Name -match ''^GIT_'' }') -or
@@ -254,24 +1132,21 @@ if (
     -not $taskScopeRegressionSource.Contains('$sourceStateAfter.GitConfigFingerprint -cne $sourceStateBefore.GitConfigFingerprint') -or
     $qualityGate -notmatch 'if \(\$scriptFiles\.Count -eq 0\)'
 ) {
-    throw 'Quality gate must use relative worktree path exclusions and fail when no scripts are scanned'
+    throw 'Quality gate must scan the complete tracked PowerShell inventory and retain temporary-root and cache exclusions'
 }
 $scopeRegressionPwsh = (Get-Command pwsh -ErrorAction Stop).Source
-$previousOutputEncoding = [Console]::OutputEncoding
-try {
-    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    $gitCommonDirectory = ((& git -C $repoRoot rev-parse --path-format=absolute --git-common-dir 2>$null) -join '').Trim()
-    $gitCommonDirectoryExit = $LASTEXITCODE
-} finally {
-    [Console]::OutputEncoding = $previousOutputEncoding
-}
+$gitCommonResult = Invoke-GateSubprocess -GitCommand -FilePath $gitCommand -Arguments @('-C', $repoRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+$gitCommonDirectory = ($gitCommonResult.Output -join '').Trim()
+$gitCommonDirectoryExit = $gitCommonResult.ExitCode
 if ($gitCommonDirectoryExit -ne 0 -or -not (Test-Path -LiteralPath $gitCommonDirectory -PathType Container)) {
     throw 'Unable to locate the Git common directory for TempRoot safety regressions'
 }
 $unsafeScopeTempRoot = Join-Path $repoRoot ('temp/T-SCOPE-REJECT-' + [guid]::NewGuid().ToString('N'))
-$scopeOutput = @(& $scopeRegressionPwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/task-scope-regressions.ps1') -TempRoot $unsafeScopeTempRoot 2>&1)
-$scopeExit = $LASTEXITCODE
-$scopeOutputText = $scopeOutput -join [Environment]::NewLine
+$scopeResult = Invoke-GateSubprocess -FilePath $scopeRegressionPwsh -Arguments @(
+    '-NoLogo','-NoProfile','-File',(Join-Path $repoRoot 'tests/task-scope-regressions.ps1'),'-TempRoot',$unsafeScopeTempRoot
+)
+$scopeExit = $scopeResult.ExitCode
+$scopeOutputText = $scopeResult.Output -join [Environment]::NewLine
 if (
     $scopeExit -eq 0 -or
     -not $scopeOutputText.Contains('Task scope regression TempRoot must be outside every Git repository') -or
@@ -280,9 +1155,11 @@ if (
     throw 'Task-scope suite must refuse an in-repository TempRoot before creating fixtures'
 }
 $unsafeBareScopeTempRoot = Join-Path $gitCommonDirectory ('T-SCOPE-REJECT-' + [guid]::NewGuid().ToString('N'))
-$scopeOutput = @(& $scopeRegressionPwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/task-scope-regressions.ps1') -TempRoot $unsafeBareScopeTempRoot 2>&1)
-$scopeExit = $LASTEXITCODE
-$scopeOutputText = $scopeOutput -join [Environment]::NewLine
+$scopeResult = Invoke-GateSubprocess -FilePath $scopeRegressionPwsh -Arguments @(
+    '-NoLogo','-NoProfile','-File',(Join-Path $repoRoot 'tests/task-scope-regressions.ps1'),'-TempRoot',$unsafeBareScopeTempRoot
+)
+$scopeExit = $scopeResult.ExitCode
+$scopeOutputText = $scopeResult.Output -join [Environment]::NewLine
 if (
     $scopeExit -eq 0 -or
     -not $scopeOutputText.Contains('Task scope regression TempRoot must be outside every Git repository') -or
@@ -292,9 +1169,11 @@ if (
 }
 
 $unsafeGateTempRoot = Join-Path $repoRoot ('temp/T-GATE-REJECT-' + [guid]::NewGuid().ToString('N'))
-$gateOutput = @(& $scopeRegressionPwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/quality-gate.ps1') -BaseRef origin/main -TemporaryRoot $unsafeGateTempRoot 2>&1)
-$gateExit = $LASTEXITCODE
-$gateOutputText = $gateOutput -join [Environment]::NewLine
+$gateResult = Invoke-GateSubprocess -FilePath $scopeRegressionPwsh -Arguments @(
+    '-NoLogo','-NoProfile','-File',(Join-Path $repoRoot 'scripts/quality-gate.ps1'),'-BaseRef','origin/main','-TemporaryRoot',$unsafeGateTempRoot
+)
+$gateExit = $gateResult.ExitCode
+$gateOutputText = $gateResult.Output -join [Environment]::NewLine
 if (
     $gateExit -eq 0 -or
     -not $gateOutputText.Contains('QUALITY-GATE: temporary root must be outside the source repository') -or
@@ -303,9 +1182,11 @@ if (
     throw 'Quality gate must refuse an in-repository TEMP before creating artifacts'
 }
 $unsafeBareGateTempRoot = Join-Path $gitCommonDirectory ('T-GATE-REJECT-' + [guid]::NewGuid().ToString('N'))
-$gateOutput = @(& $scopeRegressionPwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/quality-gate.ps1') -BaseRef origin/main -TemporaryRoot $unsafeBareGateTempRoot 2>&1)
-$gateExit = $LASTEXITCODE
-$gateOutputText = $gateOutput -join [Environment]::NewLine
+$gateResult = Invoke-GateSubprocess -FilePath $scopeRegressionPwsh -Arguments @(
+    '-NoLogo','-NoProfile','-File',(Join-Path $repoRoot 'scripts/quality-gate.ps1'),'-BaseRef','origin/main','-TemporaryRoot',$unsafeBareGateTempRoot
+)
+$gateExit = $gateResult.ExitCode
+$gateOutputText = $gateResult.Output -join [Environment]::NewLine
 if (
     $gateExit -eq 0 -or
     -not $gateOutputText.Contains('QUALITY-GATE: temporary root must be outside the source repository') -or
@@ -318,11 +1199,14 @@ foreach ($fixtureSuite in @('git-identity-regressions.ps1','task-worktree-regres
     $fixturePath = Join-Path $repoRoot ('tests/' + $fixtureSuite)
     foreach ($unsafeRoot in @($repoRoot,$gitCommonDirectory)) {
         $before = @([IO.Directory]::EnumerateFileSystemEntries($unsafeRoot) | Sort-Object -CaseSensitive)
-        $fixtureOutput = @(& $scopeRegressionPwsh -NoLogo -NoProfile -File $fixturePath -TempRoot $unsafeRoot 2>&1)
-        $fixtureExit = $LASTEXITCODE
+        $fixtureResult = Invoke-GateSubprocess -FilePath $scopeRegressionPwsh -Arguments @(
+            '-NoLogo','-NoProfile','-File',$fixturePath,'-TempRoot',$unsafeRoot
+        )
+        $fixtureExit = $fixtureResult.ExitCode
+        $fixtureOutputText = $fixtureResult.Output -join [Environment]::NewLine
         $after = @([IO.Directory]::EnumerateFileSystemEntries($unsafeRoot) | Sort-Object -CaseSensitive)
         if ($fixtureExit -eq 0 -or ($before -join [char]10) -cne ($after -join [char]10) -or
-            ($fixtureOutput -join [Environment]::NewLine) -notlike '*Git fixture TempRoot must be outside every Git repository*') {
+            $fixtureOutputText -notlike '*Git fixture TempRoot must be outside every Git repository*') {
             throw "Direct Git fixture did not reject a repository TempRoot: $fixtureSuite"
         }
     }
