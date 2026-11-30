@@ -137,8 +137,13 @@ by, at (UTC timestamp), contentSha256, evidence. Metadata by — заявлен�
 
 Capture создаёт уникальный draft envelope в ignored data/knowledge/inbox; catalog
 не меняется. Файлы .part после сбоя не являются опубликованными предложениями.
-Автоматический admission/recovery stage не реализован; такие файлы сохраняются
-для отдельного разбора. Inbox резервируется отдельно от Git.
+Собственный .part удаляется при ошибке записи, flush, dispose или финального move;
+первичная ошибка сохраняется, а ранее существовавший .part не удаляется. Очистка
+best-effort: если удаление тоже завершится ошибкой, .part остаётся для отдельного
+разбора. Детектор очевидных секретов распознаёт современные префиксы токенов, но
+остаётся эвристикой и не гарантирует отсутствие секретов. Автоматический
+admission/recovery stage не реализован; такие файлы сохраняются для отдельного
+разбора. Inbox резервируется отдельно от Git.
 
 ## Канон правил
 
@@ -233,10 +238,10 @@ KB_POLICY_LOCK means a malformed/unsupported package. Restore a reviewed package
 Missing or null knowledge_base is not configured; a non-string location is invalid.
 The coverage map openly lists missing application-stack, translation-validation and security-watch capabilities.
 
-Capture schema 2 требует заявленные source, scope, author, runtime; автор не аутентифицирован. Старые конверты schema 1 не переписываются. Check проверяет записи и правила на ограниченные признаки секретов и отклоняет неучтённые Markdown-файлы верхнего уровня knowledge/records; это не проверка PII и не гарантия отсутствия всех секретов. Draft возвращается со своим статусом и не является проверенным знанием.
+Capture schema 2 требует заявленные source, scope, author, runtime; автор не аутентифицирован. Старые конверты schema 1 не переписываются. Capture best-effort удаляет собственный .part после ошибки записи, flush, dispose или move без маскировки первичной ошибки; ранее существовавший .part сохраняется, а при ошибке самой очистки файл остаётся для отдельного разбора. Check проверяет записи и правила на ограниченные признаки секретов, включая современные префиксы токенов, и отклоняет неучтённые Markdown-файлы верхнего уровня knowledge/records; это не проверка PII и не гарантия отсутствия всех секретов. Draft возвращается со своим статусом и не является проверенным знанием.
 
 ## Сверка выбранной коллекции
 
 Для check, search, get и context передайте `-ExpectedCollectionId <UUID>`, полученный из доверенной конфигурации. При несовпадении CLI возвращает `KB_COLLECTION_ID_MISMATCH` с пустым stdout. При отсутствующем корне возвращается KB_ROOT_UNAVAILABLE. Перенос коллекции сохраняет её ID. Используйте параметр в каждом вызове чтения.
 
-Capture schema 2 requires declared source, scope, author and runtime. The author identity is unauthenticated and schema 1 proposals are preserved as written. Check rejects uncatalogued top-level Markdown records and scans records and rules for common secret patterns. The scan does not establish absence of secrets or personal data. Treat draft records as unreviewed.
+Capture schema 2 requires declared source, scope, author and runtime. The author identity is unauthenticated and schema 1 proposals are preserved as written. Capture removes its own .part on a best-effort basis after write, flush, dispose or final move failure while preserving the primary error and any pre-existing .part; if cleanup itself fails, the file remains for separate review. Check rejects uncatalogued top-level Markdown records and scans records and rules for common secret patterns, including modern token prefixes. The scan does not establish absence of secrets or personal data. Treat draft records as unreviewed.
