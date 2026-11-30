@@ -11,6 +11,7 @@
 - `scripts/github/configure-local.ps1`
 - `.githooks/pre-auto-gc`
 - `tests/git-object-secret-scan-regressions.ps1`
+- `tests/quality-gate-regressions.ps1`
 - `docs/github-workflow.md`
 - `docs/handoff.md`
 - `rules/modules/05-security.md`
