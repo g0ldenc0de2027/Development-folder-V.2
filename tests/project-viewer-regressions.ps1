@@ -226,14 +226,38 @@ CI_HEAD_SHA: $old
     $viewerAst = [Management.Automation.Language.Parser]::ParseFile($viewerPath, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count) { throw 'Cannot parse project viewer' }
     $evidenceFunction = $viewerAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Read-EvidenceSnapshot' }, $true)
-    $shareAssignment = $evidenceFunction.Body.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -ceq '$share' }, $true)
-    $streamAssignment = $evidenceFunction.Body.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -ceq '$stream' }, $true)
-    if (!$shareAssignment -or ($shareAssignment.Right.Extent.Text -replace '\s+', '') -cne '[IO.FileShare]::Read-bor[IO.FileShare]::Delete' -or !$streamAssignment) {
-        throw 'Evidence reader must construct the delete-sharing stream mode'
+    if (!$evidenceFunction) { throw 'Cannot locate evidence snapshot reader' }
+    $shareAssignments = @($evidenceFunction.Body.FindAll({ param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+        (($node.Left.VariablePath.UserPath -split ':')[-1]) -ieq 'share'
+    }, $true))
+    $streamAssignments = @($evidenceFunction.Body.FindAll({ param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+        (($node.Left.VariablePath.UserPath -split ':')[-1]) -ieq 'stream'
+    }, $true))
+    if ($shareAssignments.Count -ne 1 -or $streamAssignments.Count -ne 1) {
+        throw 'Evidence reader must assign share and stream exactly once'
+    }
+    $shareAssignment = $shareAssignments[0]
+    $streamAssignment = $streamAssignments[0]
+    if ($shareAssignment.Operator -ne [Management.Automation.Language.TokenKind]::Equals -or
+        $shareAssignment.Left.Extent.Text -cne '$share' -or
+        ($shareAssignment.Right.Extent.Text -replace '\s+', '') -cne '[IO.FileShare]::Read-bor[IO.FileShare]::Delete' -or
+        $streamAssignment.Operator -ne [Management.Automation.Language.TokenKind]::Equals -or
+        $streamAssignment.Left.Extent.Text -cne '$stream') {
+        throw 'Evidence reader must construct the delete-sharing stream mode with exact assignments'
+    }
+    $evidenceStatements = @($evidenceFunction.Body.EndBlock.Statements)
+    $shareIndex = [Array]::IndexOf($evidenceStatements, $shareAssignment)
+    $streamIndex = [Array]::IndexOf($evidenceStatements, $streamAssignment)
+    if ($shareIndex -lt 0 -or $streamIndex -ne $shareIndex + 1) {
+        throw 'Evidence reader must assign delete-sharing immediately before opening the stream'
     }
     $openCalls = @($streamAssignment.FindAll({ param($node)
         $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
-        $node.Expression.Extent.Text -ceq '[IO.File]' -and $node.Member.Extent.Text -ceq 'Open'
+        $node.Expression.Extent.Text -ceq '[IO.File]' -and [string]$node.Member.Value -ieq 'Open'
     }, $true))
     if ($streamAssignment.Right -isnot [Management.Automation.Language.CommandExpressionAst] -or $openCalls.Count -ne 1) {
         throw 'Evidence reader must open the snapshot through File.Open'
