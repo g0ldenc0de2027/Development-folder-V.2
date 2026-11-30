@@ -38,6 +38,14 @@ Scope guard не создаёт изоляцию ОС и не аутентифи
 
 pre-commit и pre-push запускают тот же глобальный audit. Изменения в соседних деревьях блокируют commit/publish; автоматического удаления, reset, clean и stash нет. После interruption сначала восстановите handoff и проверьте worktree. Bare admin repository не используйте для git status.
 
+## Переносимые канонические Git hooks (`<git-common-dir>/hooks/`)
+
+Чтобы любой worktree (включая старые ветки без актуального `.githooks/`) всегда исполнял канонические правила `main` и не ломался при переносе каталога на другой диск или ПК, `scripts/github/configure-local.ps1` через `scripts/github/install-portable-hooks.ps1` снимает `core.hooksPath` и устанавливает переносимые POSIX `sh`-shims (`pre-commit`, `pre-push`, `pre-auto-gc`) в общий `<git-common-dir>/hooks/`.
+
+- Shims не содержат абсолютных путей: при каждом вызове они через `git worktree list --porcelain` находят канонический worktree ветки `refs/heads/main` (либо primary non-bare worktree при отсутствии bare-admin), отклоняют `reparse point` / symlink и делегируют исполнение в `<main>/.githooks/<hook>`.
+- Канонические `.githooks/pre-commit` и `.githooks/pre-push` запускают `verify-git-hook-context.ps1`, `task-worktree-audit.ps1`, `verify-git-identity.ps1` и `configure-local.ps1` из своего канонического корня относительно вызываемого worktree `-RepositoryRoot` (а при отсутствии `config/worktree-quarantine.json` в старом worktree используют канонический файл из `main`).
+- Проверка состояния без изменений выполняется через `pwsh -NoLogo -NoProfile -File scripts/github/install-portable-hooks.ps1 -VerifyOnly`. При переносе всего каталога достаточно выполнить `git worktree repair` без перенастройки hooks.
+
 ## Git maintenance и all-object secret scan
 
 Любой `gc`, `prune`, `repack`, `maintenance run` и `reflog expire` выполняется только через `scripts/invoke-git-maintenance.ps1`. Wrapper сначала запускает `scripts/scan-git-objects.ps1` и только после PASS выполняет фиксированную maintenance-команду; находки или ошибки инвентаризации, чтения, экспорта либо Gitleaks блокируют maintenance fail-closed.

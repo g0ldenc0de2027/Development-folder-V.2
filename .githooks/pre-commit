@@ -16,7 +16,19 @@ repo_root=$(cygpath -aw "$hook_pwd") || {
     echo "pre-commit: worktree path could not be converted safely" >&2
     exit 1
 }
-if ! pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-git-hook-context.ps1" -RepositoryRoot "$repo_root"; then
+gate_root=$repo_root
+case "$0" in
+    */*)
+        hook_script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || hook_script_dir=
+        if [ -n "$hook_script_dir" ] && [ -f "$hook_script_dir/../scripts/verify-git-hook-context.ps1" ]; then
+            gate_root=$(cygpath -aw "$hook_script_dir/..") || {
+                echo "pre-commit: canonical gate path could not be converted safely" >&2
+                exit 1
+            }
+        fi
+        ;;
+esac
+if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-hook-context.ps1" -RepositoryRoot "$repo_root"; then
     echo "pre-commit: Git hook context gate blocked commit" >&2
     exit 1
 fi
@@ -31,11 +43,18 @@ case "$branch" in
         ;;
 esac
 
-if ! pwsh -NoLogo -NoProfile -File "$repo_root/scripts/task-worktree-audit.ps1" -Mode Commit; then
-    echo "pre-commit: task worktree audit blocked commit" >&2
-    exit 1
+if [ -f "$repo_root/config/worktree-quarantine.json" ]; then
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Commit -RepositoryRoot "$repo_root"; then
+        echo "pre-commit: task worktree audit blocked commit" >&2
+        exit 1
+    fi
+else
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Commit -RepositoryRoot "$repo_root" -QuarantineConfigPath "$gate_root/config/worktree-quarantine.json"; then
+        echo "pre-commit: task worktree audit blocked commit" >&2
+        exit 1
+    fi
 fi
-if pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext; then
+if pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext; then
     exit 0
 else
     verify_status=$?
@@ -49,12 +68,12 @@ if [ "$verify_status" -ne 24 ]; then
     exit 1
 fi
 echo "pre-commit: identity is missing or invalid; verifying GitHub account and repairing this worktree" >&2
-if ! pwsh -NoLogo -NoProfile -File "$repo_root/scripts/github/configure-local.ps1" -IdentityOnly -HookContext; then
+if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/github/configure-local.ps1" -IdentityOnly -HookContext -RepositoryRoot "$repo_root"; then
     echo "pre-commit: worktree identity repair failed; commit remains blocked" >&2
     exit 1
 fi
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
-if ! pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext; then
+if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext; then
     echo "pre-commit: repaired identity did not verify; commit remains blocked" >&2
     exit 1
 fi
