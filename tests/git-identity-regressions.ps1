@@ -1032,7 +1032,37 @@ function Assert-GitWorktreeEnvironment {
             throw 'REPOSITORY_FORMAT_VERSION_NOT_UPGRADED_TO_1'
         }
     }
-    if ($passed -ne 38) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 38, got ' + $passed) }
+    Case 'GIT-ID-039 Assert-GitCommitIdentity allows GitHub merge committer only on multi-parent merge commits' {
+        $mergeTree = Invoke-GitFixture -Directory $worktree -Arguments @('rev-parse', ($script:good + '^{tree}'))
+        $env:GIT_AUTHOR_NAME = 'synthetic-owner'
+        $env:GIT_AUTHOR_EMAIL = '123456+synthetic-owner@users.noreply.github.com'
+        $env:GIT_COMMITTER_NAME = 'GitHub'
+        $env:GIT_COMMITTER_EMAIL = 'noreply@github.com'
+        $env:GIT_AUTHOR_DATE = '2026-01-01T00:00:00Z'
+        $env:GIT_COMMITTER_DATE = '2026-01-01T00:00:00Z'
+        try {
+            $mergeSha = Invoke-GitFixture -Directory $worktree -Arguments @('commit-tree',$mergeTree,'-p',$script:good,'-p',$base,'-m','Merge main into task branch') -GitEnvironment @{
+                GIT_AUTHOR_NAME='synthetic-owner'
+                GIT_AUTHOR_EMAIL='123456+synthetic-owner@users.noreply.github.com'
+                GIT_COMMITTER_NAME='GitHub'
+                GIT_COMMITTER_EMAIL='noreply@github.com'
+            }
+            $singleParentSha = Invoke-GitFixture -Directory $worktree -Arguments @('commit-tree',$mergeTree,'-p',$script:good,'-m','Spoofed GitHub committer on single parent') -GitEnvironment @{
+                GIT_AUTHOR_NAME='synthetic-owner'
+                GIT_AUTHOR_EMAIL='123456+synthetic-owner@users.noreply.github.com'
+                GIT_COMMITTER_NAME='GitHub'
+                GIT_COMMITTER_EMAIL='noreply@github.com'
+            }
+        } finally {
+            foreach ($name in @('GIT_AUTHOR_NAME','GIT_AUTHOR_EMAIL','GIT_COMMITTER_NAME','GIT_COMMITTER_EMAIL','GIT_AUTHOR_DATE','GIT_COMMITTER_DATE')) {
+                Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue
+            }
+        }
+        ExpectFailure { Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @("$base..$mergeSha") } 'GIT_IDENTITY_COMMITTER_NAME_MISMATCH'
+        $null = Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @("$base..$mergeSha") -AllowGitHubMergeCommitter
+        ExpectFailure { Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @("$base..$singleParentSha") -AllowGitHubMergeCommitter } 'GIT_IDENTITY_COMMITTER_NAME_MISMATCH'
+    }
+    if ($passed -ne 39) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 39, got ' + $passed) }
     Write-Output ('GIT-IDENTITY-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {
