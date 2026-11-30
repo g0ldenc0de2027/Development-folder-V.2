@@ -19,12 +19,16 @@ if ($policy.schemaVersion -ne 1) {
 $version = $PSVersionTable.PSVersion
 $powerShellPolicy = $policy.powerShell
 $minimumPowerShell = [version]$powerShellPolicy.minimumVersion
-$preRelease = [string]$PSVersionTable['Prerelease']
+if ($minimumPowerShell.Build -lt 0) {
+    throw "Unsupported PowerShell minimumVersion '$($powerShellPolicy.minimumVersion)'; major.minor.patch is required."
+}
+$minimumSemVer = [System.Management.Automation.SemanticVersion]::new($minimumPowerShell.Major, $minimumPowerShell.Minor, $minimumPowerShell.Build)
+$preRelease = [string]$version.PreReleaseLabel
 if (
     $version.Major -ne [int]$powerShellPolicy.major -or
     $version.Minor -ne [int]$powerShellPolicy.minor -or
-    $version -lt $minimumPowerShell -or
-    $preRelease
+    ([System.Management.Automation.SemanticVersion]$version) -lt $minimumSemVer -or
+    -not [string]::IsNullOrWhiteSpace($preRelease)
 ) {
     throw "PowerShell $minimumPowerShell or newer stable servicing update in the $($powerShellPolicy.major).$($powerShellPolicy.minor) $($powerShellPolicy.channel) line is required; found $version."
 }
