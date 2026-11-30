@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Проекты и задачи</title>
-<style>
+<style nonce="{{CSP_NONCE}}">
 :root {color-scheme:light dark; font:15px system-ui; --accent:#175eaa; --line:#89929b; --surface:#f2f6fa}
 @media(prefers-color-scheme:dark){:root{--accent:#9acaff;--surface:#202b38}}
 body{margin:0;padding:clamp(1rem,4vw,3rem);max-width:100rem}
@@ -109,7 +109,7 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 <header><h2 id="card-title"></h2><div><button id="refresh-card">Обновить</button> <button id="close">Закрыть</button></div></header>
 <div id="versions"></div>
 </dialog>
-<script>
+<script nonce="{{CSP_NONCE}}">
 'use strict';
 const byId = id => document.getElementById(id);
 const node = (tag, text) => {
