@@ -127,7 +127,7 @@ function Get-SourceGitState {
     }
 }
 
-function Assert-Scope([int]$ExpectedExit, [string]$ExpectedMessage, [string]$ExpectedSummary = '', [switch]$UseFixtureGitContext, [string]$BaseRef = 'main', [string]$ExpectedHeadSha) {
+function Assert-Scope([int]$ExpectedExit, [string]$ExpectedMessage, [string]$ExpectedSummary = '', [switch]$UseFixtureGitContext, [string]$BaseRef = 'main', [string]$ExpectedHeadSha, [string]$TaskId = 'T-008') {
     $verifier = Join-Path $taskWorktree 'scripts/verify-task-scope.ps1'
     $savedEnvironment = Clear-GitHookEnvironment
     try {
@@ -142,7 +142,7 @@ function Assert-Scope([int]$ExpectedExit, [string]$ExpectedMessage, [string]$Exp
             [Environment]::SetEnvironmentVariable('GIT_CEILING_DIRECTORIES', $scratch, 'Process')
             [Environment]::SetEnvironmentVariable('GIT_DISCOVERY_ACROSS_FILESYSTEM', '0', 'Process')
         }
-        $scopeArguments = @('-TaskId','T-008','-BaseRef',$BaseRef)
+        $scopeArguments = @('-TaskId',$TaskId,'-BaseRef',$BaseRef)
         if ($ExpectedHeadSha) { $scopeArguments += @('-ExpectedHeadSha',$ExpectedHeadSha) }
         $output = @(& $pwsh -NoLogo -NoProfile -File $verifier @scopeArguments 2>&1)
         $exitCode = $LASTEXITCODE
@@ -459,6 +459,29 @@ try {
     $passed++
     Write-Output 'PASS: scope accepts the documented task ID with a lowercase hyphenated slug'
 
+    $wideCardPath = Join-Path $taskWorktree 'tasks/T-1000-scope-fixture.md'
+    $wideCard = ($fixtureCard -replace 'T-008','T-1000') + '- `tasks/T-1000-scope-fixture.md`' + "`n"
+    Write-Text $wideCardPath $wideCard
+    $null = Invoke-Git $taskWorktree @('add','--all')
+    $null = Invoke-Git $taskWorktree @('commit','-m','test(scope): add wider task card')
+    $wideBranchCreated = $false
+    try {
+        $null = Invoke-Git $taskWorktree @('branch','-m','task/T-1000-scope-fixture')
+        $wideBranchCreated = $true
+        Assert-Scope 0 'TASK-SCOPE=PASS' 'TASK-SCOPE=PASS (3 changed paths; 4 allowed paths)' -TaskId 'T-1000'
+    }
+    finally {
+        if ($wideBranchCreated) { $null = Invoke-Git $taskWorktree @('branch','-m','task/T-008-scope-fixture') }
+        if (Test-Path -LiteralPath $wideCardPath -PathType Leaf) {
+            Remove-Item -LiteralPath $wideCardPath -Force
+            $null = Invoke-Git $taskWorktree @('add','--all')
+            $null = Invoke-Git $taskWorktree @('commit','-m','test(scope): remove wider task card')
+        }
+    }
+    Assert-Scope 0 'TASK-SCOPE=PASS' 'TASK-SCOPE=PASS (2 changed paths; 3 allowed paths)'
+    $passed++
+    Write-Output 'PASS: scope accepts a four-digit task ID and matching task card'
+
     $null = Invoke-Git $taskWorktree @('branch', '-m', 'task/T-008-scope_fixture')
     Assert-Scope 1 'Current branch does not match the task ID'
     $passed++
@@ -486,7 +509,7 @@ try {
     $passed++
     Write-Output 'PASS: scope rejects wildcard syntax in a task card'
 
-    if ($passed -ne 11) { throw ('Expected 11 task-scope cases; found ' + $passed) }
+    if ($passed -ne 12) { throw ('Expected 12 task-scope cases; found ' + $passed) }
     Write-Output ("TASK-SCOPE-REGRESSIONS: {0} passed, 0 failed" -f $passed)
 } finally {
     try {

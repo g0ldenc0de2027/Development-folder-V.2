@@ -310,13 +310,84 @@ try {
             finally { if (Test-Path -LiteralPath $orphan -PathType Container) { Remove-Item -LiteralPath $orphan -Recurse -Force } }
         }
     }
-    Case 'task directory and branch IDs must match' {
-        Invoke-Git $mainTree @('branch','-m','task/T-019-worktree-mismatch') | Out-Null
+    Case 'variable-width task directory and branch IDs must match' {
+        $wideTree = Join-Path $admin '.worktrees/T-1000'
+        Invoke-Git $admin @('worktree','add','--quiet','-b','task/T-1000-width',$wideTree,'main') | Out-Null
+        Invoke-Git $wideTree @('config','--worktree','core.bare','false') | Out-Null
         try {
-            $result = Assert-AuditExit 1 'TASK_ID_MISMATCH_AUDIT'
-            if ($result.Output -notmatch 'task branch/worktree ID mismatch') { throw 'TASK_ID_MISMATCH_REASON_MISSING' }
+            $clean = Assert-AuditExit 0 'WIDE_TASK_ID_AUDIT'
+            if ($clean.Output -notmatch 'CLEAN: \.worktrees/T-1000') { throw 'WIDE_TASK_ID_CLEAN_MARKER_MISSING' }
+            Invoke-Git $wideTree @('branch','-m','task/T-1001-worktree-mismatch') | Out-Null
+            try {
+                $result = Assert-AuditExit 1 'WIDE_TASK_ID_MISMATCH_AUDIT'
+                if ($result.Output -notmatch 'task branch/worktree ID mismatch') { throw 'WIDE_TASK_ID_MISMATCH_REASON_MISSING' }
+            }
+            finally { Invoke-Git $wideTree @('branch','-m','task/T-1000-width') | Out-Null }
         }
-        finally { Invoke-Git $mainTree @('branch','-m','task/T-018-worktree-guard') | Out-Null }
+        finally { Invoke-Git $admin @('worktree','remove','--force',$wideTree) | Out-Null }
+    }
+    Case 'pre-push parser accepts wider task IDs and rejects malformed refs' {
+        $prePush = [IO.File]::ReadAllText((Join-Path $repoRoot '.githooks/pre-push'))
+        $parserMatch = [regex]::Match($prePush,'(?ms)^parse_task_ref\(\) \{\r?\n.*?^\}')
+        if (-not $parserMatch.Success) { throw 'PRE_PUSH_TASK_PARSER_MISSING' }
+        $parserPath = Join-Path $scratch 'task-ref-parser.sh'
+        $parserScript = @'
+#!/bin/sh
+set -eu
+__PARSER__
+parse_task_ref "$1"
+printf '%s\n' "$task_id"
+'@
+        $parserScript = $parserScript.Replace('__PARSER__',$parserMatch.Value).Replace("`r`n","`n")
+        [IO.File]::WriteAllText($parserPath,$parserScript,$utf8)
+        $shCommand = Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($shCommand) {
+            $sh = $shCommand.Source
+        } else {
+            $gitExe = (Get-Command git -ErrorAction Stop).Source
+            $execPathOutput = @(& git --exec-path 2>$null)
+            $sh = $null
+            foreach ($startPath in @($gitExe, ([string]($execPathOutput | Select-Object -First 1)).Trim())) {
+                if ([string]::IsNullOrWhiteSpace($startPath)) { continue }
+                $cursor = [IO.Path]::GetFullPath($startPath)
+                if (Test-Path -LiteralPath $cursor -PathType Leaf) { $cursor = [IO.Path]::GetDirectoryName($cursor) }
+                while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+                    $candidate = Join-Path $cursor 'bin/sh.exe'
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $sh = $candidate; break }
+                    $parent = [IO.Directory]::GetParent($cursor)
+                    if ($null -eq $parent -or $parent.FullName.Equals($cursor, [StringComparison]::OrdinalIgnoreCase)) { break }
+                    $cursor = $parent.FullName
+                }
+                if ($sh) { break }
+            }
+            if (-not $sh) { throw 'GIT_FOR_WINDOWS_SH_NOT_FOUND' }
+        }
+        foreach ($case in @(
+            @{ Ref='refs/heads/task/T-008'; Exit=0; Id='T-008' }
+            @{ Ref='refs/heads/task/T-1000'; Exit=0; Id='T-1000' }
+            @{ Ref='refs/heads/task/T-1000-width'; Exit=0; Id='T-1000' }
+            @{ Ref='refs/heads/task/T-123456-width'; Exit=0; Id='T-123456' }
+            @{ Ref='refs/heads/task/T-1000-123'; Exit=0; Id='T-1000' }
+            @{ Ref='refs/heads/task/T-10-width'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-1000-'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-1000--width'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-1000-width-'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-1000-Width'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-1000-width_name'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/X-1000-width'; Exit=1; Id='' }
+            @{ Ref='refs/heads/main'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-1000-width--extra'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-'; Exit=1; Id='' }
+            @{ Ref='refs/heads/task/T-1000--'; Exit=1; Id='' }
+        )) {
+            $result = Invoke-NativeProcess $sh @($parserPath,$case.Ref)
+            if ($result.ExitCode -ne $case.Exit) {
+                throw ('PRE_PUSH_TASK_PARSER_EXIT_MISMATCH:' + $case.Ref + ':' + $result.Output + $result.Error)
+            }
+            if ($case.Exit -eq 0 -and $result.Output.Trim() -cne $case.Id) {
+                throw ('PRE_PUSH_TASK_PARSER_ID_MISMATCH:' + $case.Ref + ':' + $result.Output)
+            }
+        }
     }
     Case 'task branches require matching paths but external diagnostic worktrees remain supported' {
         $diagnostic = Join-Path $scratch 'diagnostic'
@@ -824,7 +895,7 @@ try {
         Invoke-Git $movedOldT013 @('checkout','--','README.md') | Out-Null
     }
 
-    if ($passed -ne 31) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 31, got ' + $passed) }
+    if ($passed -ne 32) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 32, got ' + $passed) }
     Write-Output ('TASK-WORKTREE-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

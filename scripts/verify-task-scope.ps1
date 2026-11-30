@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^T-[0-9]{3}$')][string]$TaskId,
+    [Parameter(Mandatory)][ValidatePattern('^T-[0-9]{3,}$')][string]$TaskId,
     [string]$BaseRef = 'origin/main',
     [ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$ExpectedHeadSha
 )

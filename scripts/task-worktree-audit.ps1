@@ -326,8 +326,8 @@ try {
                 continue
             }
         }
-        $taskBranch = [regex]::Match([string]$record.Branch, '^task/(?<id>T-[0-9]{3})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$')
-        $taskPath = [regex]::Match($relativeWorktree, '^\.worktrees/(?<id>T-[0-9]{3})$', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $taskBranch = [regex]::Match([string]$record.Branch, '^task/(?<id>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$')
+        $taskPath = [regex]::Match($relativeWorktree, '^\.worktrees/(?<id>T-[0-9]{3,})$', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
         if (
             ($record.Branch -clike 'task/*' -and -not $taskBranch.Success) -or
             ($taskBranch.Success -and (-not $taskPath.Success -or $taskPath.Groups['id'].Value -ine $taskBranch.Groups['id'].Value)) -or
