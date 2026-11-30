@@ -761,7 +761,120 @@ printf '%s\n' "$task_id"
         Remove-Item -LiteralPath $mainHookScripts -Force
     }
 
-    if ($passed -ne 30) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 30, got ' + $passed) }
+    Case 'portable hook shims block T-013 commit and push without worktree-local hooks' {
+        $emptyHooks = Join-Path $scratch 'empty-hooks-portable'
+        [IO.Directory]::CreateDirectory($emptyHooks) | Out-Null
+        $portableRemote = Join-Path $scratch 'portable-remote.git'
+        $portableSeed = Join-Path $scratch 'portable-seed'
+        $portableAdmin = Join-Path $scratch 'portable-admin'
+        $portableMain = Join-Path $portableAdmin '.worktrees/main'
+        $portableOldT013 = Join-Path $portableAdmin '.worktrees/T-013'
+
+        Invoke-Git $scratch @('init','--bare','--quiet',$portableRemote) | Out-Null
+        Invoke-Git $scratch @('init','--quiet','-b','main',$portableSeed) | Out-Null
+        Invoke-Git $portableSeed @('config','user.name','Fixture Seed') | Out-Null
+        Invoke-Git $portableSeed @('config','user.email','fixture@example.invalid') | Out-Null
+        Write-Text (Join-Path $portableSeed 'README.md') ('legacy t013 baseline' + [Environment]::NewLine)
+        $portableRepoPolicy = @{ commitIdentity = @{ login = 'FixtureOwner'; userId = '1' } } | ConvertTo-Json -Depth 4
+        Write-Text (Join-Path $portableSeed 'config/github/repository.json') ($portableRepoPolicy + "`n")
+        Invoke-Git $portableSeed @('add','README.md','config/github/repository.json') | Out-Null
+        Invoke-Git $portableSeed @('-c',('core.hooksPath=' + $emptyHooks),'commit','--quiet','-m','test: legacy baseline without hooks') | Out-Null
+        $legacyCommit = Invoke-Git $portableSeed @('rev-parse','HEAD')
+        Invoke-Git $portableSeed @('branch','task/T-013-agent-orchestration-research',$legacyCommit) | Out-Null
+
+        foreach ($rel in @(
+            '.githooks/pre-commit',
+            '.githooks/pre-push',
+            '.githooks/pre-auto-gc',
+            'scripts/task-worktree-audit.ps1',
+            'scripts/verify-git-hook-context.ps1',
+            'scripts/verify-git-identity.ps1',
+            'scripts/github/configure-local.ps1',
+            'scripts/github/install-portable-hooks.ps1',
+            'scripts/lib/GitIdentity.psm1',
+            'config/git-empty.config'
+        )) {
+            $dest = Join-Path $portableSeed $rel
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $repoRoot $rel) -Destination $dest
+        }
+        Write-Text (Join-Path $portableSeed 'config/worktree-quarantine.json') ("{`"schemaVersion`":1,`"quarantines`":[]}`n")
+        Invoke-Git $portableSeed @('add','.') | Out-Null
+        Invoke-Git $portableSeed @('-c',('core.hooksPath=' + $emptyHooks),'commit','--quiet','-m','test: canonical main with portable hooks') | Out-Null
+        $mainCommit = Invoke-Git $portableSeed @('rev-parse','HEAD')
+        Invoke-Git $portableSeed @('remote','add','origin',$portableRemote) | Out-Null
+        Invoke-Git $portableSeed @('-c',('core.hooksPath=' + $emptyHooks),'push','--quiet','origin','main') | Out-Null
+
+        Invoke-Git $scratch @('clone','--bare','--quiet',$portableRemote,$portableAdmin) | Out-Null
+        Invoke-Git $portableAdmin @('fetch','--quiet',$portableSeed,'refs/heads/main:refs/heads/main','refs/heads/task/T-013-agent-orchestration-research:refs/heads/task/T-013-agent-orchestration-research') | Out-Null
+        Invoke-Git $portableAdmin @('config','--local','core.bare','true') | Out-Null
+        Invoke-Git $portableAdmin @('config','--local','extensions.worktreeconfig','true') | Out-Null
+        Invoke-Git $portableAdmin @('config','--local','core.longpaths','true') | Out-Null
+        Invoke-Git $portableAdmin @('config','--local','remote.origin.url',$portableRemote) | Out-Null
+
+        Invoke-Git $portableAdmin @('worktree','add','--quiet',$portableMain,'main') | Out-Null
+        Invoke-Git $portableMain @('config','--worktree','core.bare','false') | Out-Null
+        Invoke-Git $portableAdmin @('worktree','add','--quiet',$portableOldT013,'task/T-013-agent-orchestration-research') | Out-Null
+        Invoke-Git $portableOldT013 @('config','--worktree','core.bare','false') | Out-Null
+        Invoke-Git $portableOldT013 @('config','--worktree','user.name','FixtureOwner') | Out-Null
+        Invoke-Git $portableOldT013 @('config','--worktree','user.email','1+FixtureOwner@users.noreply.github.com') | Out-Null
+
+        if (Test-Path -LiteralPath (Join-Path $portableOldT013 '.githooks')) { throw 'PORTABLE_FIXTURE_T013_UNEXPECTED_HOOKS' }
+        if (Test-Path -LiteralPath (Join-Path $portableOldT013 'scripts')) { throw 'PORTABLE_FIXTURE_T013_UNEXPECTED_SCRIPTS' }
+
+        $installer = Join-Path $portableMain 'scripts/github/install-portable-hooks.ps1'
+        $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
+        $installResult = Invoke-NativeProcess $pwsh @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableMain)
+        if ($installResult.ExitCode -ne 0) { throw ('PORTABLE_HOOK_INSTALL_FAILED:' + $installResult.Output + $installResult.Error) }
+        $verifyResult = Invoke-NativeProcess $pwsh @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableMain,'-VerifyOnly')
+        if ($verifyResult.ExitCode -ne 0) { throw ('PORTABLE_HOOK_VERIFY_FAILED:' + $verifyResult.Output + $verifyResult.Error) }
+
+        $git = (Get-Command git -ErrorAction Stop).Source
+        Write-Text (Join-Path $portableOldT013 'README.md') ('mutated legacy t013' + [Environment]::NewLine)
+        Invoke-Git $portableOldT013 @('add','README.md') | Out-Null
+        $commitBlock = Invoke-NativeProcess $git @('-C',$portableOldT013,'commit','-m','test: must block commit without local hooks') -HookProcess
+        $commitText = [string]::Join([Environment]::NewLine,@($commitBlock.Output,$commitBlock.Error))
+        if ($commitBlock.ExitCode -eq 0 -or $commitText -notmatch 'T-013 is a read-only recovery source') {
+            throw ('PORTABLE_T013_COMMIT_NOT_BLOCKED:' + $commitText)
+        }
+        Invoke-Git $portableOldT013 @('reset','--quiet','HEAD','--','README.md') | Out-Null
+        Invoke-Git $portableOldT013 @('checkout','--','README.md') | Out-Null
+
+        $pushBlock = Invoke-NativeProcess $git @('-C',$portableOldT013,'push','origin','task/T-013-agent-orchestration-research') -HookProcess
+        $pushText = [string]::Join([Environment]::NewLine,@($pushBlock.Output,$pushBlock.Error))
+        if ($pushBlock.ExitCode -eq 0 -or $pushText -notmatch 'T-013 is a read-only recovery source') {
+            throw ('PORTABLE_T013_PUSH_NOT_BLOCKED:' + $pushText)
+        }
+        $pushedTaskRefs = Invoke-Git $portableRemote @('for-each-ref','refs/heads/task/')
+        if (-not [string]::IsNullOrWhiteSpace($pushedTaskRefs)) { throw 'PORTABLE_T013_PUSH_MODIFIED_REMOTE' }
+        $null = $mainCommit
+    }
+    Case 'portable hook shims keep working after relocating repository directory' {
+        $portableAdmin = Join-Path $scratch 'portable-admin'
+        $movedAdmin = Join-Path $scratch 'portable-admin-relocated'
+        $movedMain = Join-Path $movedAdmin '.worktrees/main'
+        $movedOldT013 = Join-Path $movedAdmin '.worktrees/T-013'
+        Move-Item -LiteralPath $portableAdmin -Destination $movedAdmin -ErrorAction Stop
+        Invoke-Git $movedAdmin @('worktree','repair',$movedMain,$movedOldT013) | Out-Null
+
+        $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
+        $movedInstaller = Join-Path $movedMain 'scripts/github/install-portable-hooks.ps1'
+        $verifyMoved = Invoke-NativeProcess $pwsh @('-NoLogo','-NoProfile','-File',$movedInstaller,'-RepositoryRoot',$movedMain,'-VerifyOnly')
+        if ($verifyMoved.ExitCode -ne 0) { throw ('PORTABLE_HOOK_VERIFY_AFTER_MOVE_FAILED:' + $verifyMoved.Output + $verifyMoved.Error) }
+
+        $git = (Get-Command git -ErrorAction Stop).Source
+        Write-Text (Join-Path $movedOldT013 'README.md') ('mutated after relocate' + [Environment]::NewLine)
+        Invoke-Git $movedOldT013 @('add','README.md') | Out-Null
+        $relocatedCommitBlock = Invoke-NativeProcess $git @('-C',$movedOldT013,'commit','-m','test: must block after relocate') -HookProcess
+        $relocatedCommitText = [string]::Join([Environment]::NewLine,@($relocatedCommitBlock.Output,$relocatedCommitBlock.Error))
+        if ($relocatedCommitBlock.ExitCode -eq 0 -or $relocatedCommitText -notmatch 'T-013 is a read-only recovery source') {
+            throw ('PORTABLE_T013_RELOCATED_COMMIT_NOT_BLOCKED:' + $relocatedCommitText)
+        }
+        Invoke-Git $movedOldT013 @('reset','--quiet','HEAD','--','README.md') | Out-Null
+        Invoke-Git $movedOldT013 @('checkout','--','README.md') | Out-Null
+    }
+
+    if ($passed -ne 32) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 32, got ' + $passed) }
     Write-Output ('TASK-WORKTREE-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

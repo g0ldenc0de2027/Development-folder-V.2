@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+if ! command -v pwsh >/dev/null 2>&1; then
+    echo "pre-auto-gc: PowerShell 7 is required" >&2
+    exit 1
+fi
+repo_root=$(git rev-parse --show-toplevel) || {
+    echo "pre-auto-gc: repository root could not be resolved" >&2
+    exit 1
+}
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || {
+    echo "pre-auto-gc: hook directory could not be resolved" >&2
+    exit 1
+}
+script_root=$(CDPATH= cd -- "$hook_dir/.." && pwd) || {
+    echo "pre-auto-gc: script root could not be resolved" >&2
+    exit 1
+}
+if ! pwsh -NoLogo -NoProfile -File "$script_root/scripts/verify-git-hook-context.ps1" -RepositoryRoot "$repo_root"; then
+    echo "pre-auto-gc: Git hook context verification failed; automatic GC is blocked" >&2
+    exit 1
+fi
+prune_status=0
+prune_values=$(git -C "$repo_root" config --get-all gc.pruneExpire 2>/dev/null) || prune_status=$?
+case "$prune_status:$prune_values" in
+    0:2.weeks.ago|1:) ;;
+    *)
+        echo "pre-auto-gc: unsafe gc.pruneExpire; automatic GC is blocked" >&2
+        exit 1
+        ;;
+esac
+if ! pwsh -NoLogo -NoProfile -File "$script_root/scripts/scan-git-objects.ps1" -RepositoryRoot "$repo_root" -Quiet; then
+    echo "pre-auto-gc: all-object secret scan failed; automatic GC is blocked" >&2
+    exit 1
+fi

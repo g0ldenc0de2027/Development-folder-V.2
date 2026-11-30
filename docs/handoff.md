@@ -1,5 +1,7 @@
 # Handoff — Development Folder V2
 
+- T-163/A30-P0-01: добавлен `scripts/github/install-portable-hooks.ps1` (режим установки и `-VerifyOnly`), `scripts/github/configure-local.ps1` снимает `core.hooksPath` и ставит переносимые shims (`pre-commit`, `pre-push`, `pre-auto-gc`) в общий `<git-common-dir>/hooks/` без абсолютных путей, `.githooks/pre-commit` и `.githooks/pre-push` делегируют аудит и identity-проверку каноническим скриптам из `main` с сохранением контекста целевого worktree; в `tests/task-worktree-regressions.ps1` добавлены 2 регрессии (блокировка `T-013` без локальных хуков и устойчивость после переноса + `git worktree repair`, всего 31/31). Зона, приёмка и состояние — [T-163](../tasks/T-163-canonical-portable-hooks.md).
+- LOW-08/T-161: capture best-effort удаляет только собственный `.part` при ошибке записи, flush, dispose или move; первичная ошибка не маскируется, ранее существовавший файл сохраняется, а при сбое самой очистки `.part` остаётся для отдельного разбора. Детектор obvious-secret дополнен современными префиксами токенов, но остаётся эвристикой. Зона, приёмка и состояние — [T-161](../tasks/T-161-kb-secret-capture-cleanup.md).
 - Контракт точного чтения записи локальной БЗ и оставшаяся работа с параметрами описаны в [T-060](../tasks/T-060-kb-get-query.md).
 - Текущие ревизии, обсуждения и статусы проверяйте в [списке PR V2](https://github.com/g0ldenc0de2027/Development-folder-V.2/pulls).
 - Состояние проверок сверяйте в [GitHub Actions V2](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions) по точной ревизии.
@@ -9,6 +11,13 @@
 - Динамика подтверждённого остатка по датам и условия воспроизведения описаны в [T-121](../tasks/T-121-viewer-remaining-work.md).
 
 - Исправления по аудиту V2 начаты с жизненного цикла временного каталога gate. Зона, приёмка и оставшиеся части замечания описаны в [T-058](../tasks/T-058-gate-temp-ownership.md).
+
+## Текущий handoff — T-162 / SEC-03, 2026-11-30
+
+- Реализован fail-closed all-object secret scan перед Git maintenance: strict OID/type/size inventory, binary-exact raw export, единый NUL-to-LF scan-stream с OID/type/size-заголовками, pinned Gitleaks и JSON attestation без секретов/абсолютных рабочих путей.
+- `invoke-git-maintenance.ps1` принимает только фиксированные операции, отклоняет explicit object-store overrides, выполняет scan до `gc/prune/repack/maintenance/reflog-expire`, принудительно задаёт prune grace `2.weeks.ago` и агрегирует ошибки cleanup с основной ошибкой; `pre-auto-gc` проверяет Git hook context, отклоняет object-store overrides и небезопасный `gc.pruneExpire`, а `configure-local.ps1` отключает implicit maintenance и закрепляет prune grace.
+- Локальные регрессии: **32/32 PASS**, включая binary ZIP filename, hostile `gc.pruneExpire=now`, реальный `git gc --auto` с `GIT_OBJECT_DIRECTORY`, проекцию выше границы binary/decimal megabyte, общий Git I/O timeout с cleanup, exit/report inconsistency и фактическое истечение старых reflog entries через `--all`. Evidence: `АУДИТЫ/REMEDIATION_EVIDENCE/T162_targeted-regressions-reviewfix-v12_2026-11-30_HungerG.log`. Первый реальный scan T-162 worktree: 5 822 объекта, 1 543 unreachable, 0 находок; после review-fix повторный реальный scan завершился успешно за 60 секунд при `GitTimeoutSeconds=180` (production default — 600 секунд).
+- Статус: implementation и review-fix внесены; независимое review ранее вернуло `REQUEST_CHANGES` и выявило no-op `reflog expire`, отсутствие общего Git I/O deadline, недискриминационный MB-тест и непокрытый exit/report inconsistency. Эти замечания исправлены, 32/32 целевых регрессий подтверждены evidence log. Полный quality gate на staged diff `9003bc6e31736e84665e94e5849af89fc75b0d3a8474c483b9c225bec3d0b0c4` завершился `QUALITY-GATE=PASS`; evidence `АУДИТЫ/REMEDIATION_EVIDENCE/T162_full-quality-gate-reviewfix-v2_2026-11-30_HungerG.log`, SHA-256 `5cf7f83337082f116bcc04132551529afed150d3fce95608b8c08971c11a0aa1`. Независимое read-only review этого fingerprint вернуло `APPROVE` без блокирующих замечаний. Commit/push/PR и exact-head hosted CI не выполнены; PR не сливать без отдельного решения владельца и текущего SHA-tuple evidence.
 
 ## Исторический Handoff — T-014
 

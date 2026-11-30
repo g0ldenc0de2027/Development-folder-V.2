@@ -202,7 +202,8 @@ function Assert-NoHardLinkAliases([string]$Path, [IO.FileStream]$Stream) {
     }
 }
 function Assert-NoObviousSecret([string]$Value) {
-    if ($Value -match '(?i)(-----BEGIN [A-Z ]*PRIVATE KEY|(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,})') { Fail 'KB_POSSIBLE_SECRET' }
+    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,})|(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
+    if ($Value -match $pattern) { Fail 'KB_POSSIBLE_SECRET' }
 }
 
 function Hash-Bytes([byte[]]$Bytes) {
@@ -554,9 +555,36 @@ try {
                 $null=Safe-Path 'data/knowledge/inbox'
                 $stage=Join-Path $inbox ($captureId+'.part')
                 $ready=Join-Path $inbox ($captureId+'.json')
-                $stream=[IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-                try { $stream.Write($bytes);$stream.Flush($true) } finally { $stream.Dispose() }
-                [IO.File]::Move($stage,$ready,$false)
+                $stageStream=$null
+                $stageCreated=$false
+                $stagePublished=$false
+                $primaryError=$null
+                $cleanupErrors=[Collections.Generic.List[Exception]]::new()
+                try {
+                    $stageStream=[IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                    $stageCreated=$true
+                    $stageStream.Write($bytes)
+                    $stageStream.Flush($true)
+                    $stageStream.Dispose()
+                    $stageStream=$null
+                    [IO.File]::Move($stage,$ready,$false)
+                    $stagePublished=$true
+                } catch {
+                    $primaryError=$_
+                    throw
+                } finally {
+                    if ($null -ne $stageStream) {
+                        try { $stageStream.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+                    }
+                    if ($stageCreated -and -not $stagePublished) {
+                        try {
+                            if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+                        } catch { $cleanupErrors.Add($_.Exception) }
+                    }
+                    if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+                        throw [AggregateException]::new('KB capture cleanup failed',$cleanupErrors)
+                    }
+                }
                 $result=@{id=$captureId;projectId=$catalog.projectId;status='draft';admitted=$false;sha256=(Hash-Bytes $bytes);file=('data/knowledge/inbox/'+$captureId+'.json')}
             }
         }
