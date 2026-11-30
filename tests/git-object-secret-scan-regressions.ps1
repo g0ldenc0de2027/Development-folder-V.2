@@ -279,7 +279,12 @@ function Enable-AutoGcFixture {
     New-LooseBlobSet $Root 6800 -ObjectDirectory $ObjectDirectory
 }
 
+$savedGitEnvironment = @{}
 try {
+    foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) } | Sort-Object -Unique)) {
+        $savedGitEnvironment[[string]$name] = [Environment]::GetEnvironmentVariable([string]$name,'Process')
+        Remove-Item -LiteralPath ('Env:' + [string]$name) -ErrorAction Stop
+    }
     $root = New-TestRepository
     $cleanBlob = Write-Blob $Root 'synthetic harmless dangling content'
     $attestationPath = Join-Path $scratch 'attestation.json'
@@ -605,6 +610,11 @@ try {
     if ($passed -ne 32) { throw ("GIT-OBJECT-SECRET-SCAN-REGRESSION-COUNT-MISMATCH: expected 32, got " + $passed) }
     Write-Output "GIT-OBJECT-SECRET-SCAN-REGRESSIONS: $passed passed, 0 failed"
 } finally {
+    foreach ($name in $savedGitEnvironment.Keys) {
+        $value = $savedGitEnvironment[$name]
+        if ($null -eq $value) { Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable([string]$name,[string]$value,'Process') }
+    }
     if ([IO.Directory]::Exists($scratch)) {
         $marker = Get-Item -LiteralPath $scratchOwnershipMarker -Force -ErrorAction Stop
         if ($marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
