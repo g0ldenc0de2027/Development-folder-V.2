@@ -1,7 +1,12 @@
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+. (Join-Path $repoRoot 'tests/git-fixture-temp.ps1')
+Assert-GitFixtureTempRoot $TempRoot
 . (Join-Path $repoRoot 'scripts/ide-cache.ps1')
 $processEnvironment = [Environment]::GetEnvironmentVariables('Process')
 $emptyGitContext = @(
@@ -314,6 +319,39 @@ if (
     throw 'Quality gate must refuse a TEMP inside a bare Git repository before creating artifacts'
 }
 
+foreach ($unsafeCacheRoot in @(
+    (Join-Path $repoRoot ('temp/T-CACHE-REJECT-' + [guid]::NewGuid().ToString('N'))),
+    (Join-Path $gitCommonDirectory ('T-CACHE-REJECT-' + [guid]::NewGuid().ToString('N')))
+)) {
+    $gateOutput = @(& $scopeRegressionPwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/quality-gate.ps1') -TemporaryRoot ([IO.Path]::GetTempPath()) -ToolCacheRoot $unsafeCacheRoot 2>&1)
+    $gateExit = $LASTEXITCODE
+    $gateOutputText = $gateOutput -join [Environment]::NewLine
+    if (
+        $gateExit -eq 0 -or
+        -not $gateOutputText.Contains('QUALITY-GATE: tool cache root must be outside the source repository') -or
+        (Test-Path -LiteralPath $unsafeCacheRoot)
+    ) {
+        throw ("Quality gate must refuse a tool cache root inside a Git repository before creating artifacts; path={0}; exit={1}; output={2}" -f $unsafeCacheRoot, $gateExit, $gateOutputText)
+    }
+}
+
+$cacheJunction = Join-Path $TempRoot ('gate-cache-junction-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Junction -Path $cacheJunction -Target $repoRoot | Out-Null
+try {
+    $gateOutput = @(& $scopeRegressionPwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/quality-gate.ps1') -TemporaryRoot ([IO.Path]::GetTempPath()) -ToolCacheRoot $cacheJunction 2>&1)
+    $gateExit = $LASTEXITCODE
+    $gateOutputText = $gateOutput -join [Environment]::NewLine
+    if (
+        $gateExit -eq 0 -or
+        -not $gateOutputText.Contains('QUALITY-GATE: tool cache path must be a directory without reparse points') -or
+        -not (Test-Path -LiteralPath $cacheJunction)
+    ) {
+        throw 'Quality gate must refuse a reparse-point tool cache root before creating artifacts'
+    }
+} finally {
+    [IO.Directory]::Delete($cacheJunction)
+}
+
 foreach ($fixtureSuite in @('git-identity-regressions.ps1','task-worktree-regressions.ps1')) {
     $fixturePath = Join-Path $repoRoot ('tests/' + $fixtureSuite)
     foreach ($unsafeRoot in @($repoRoot,$gitCommonDirectory)) {
@@ -518,6 +556,15 @@ if (
 ) {
     throw 'Quality gate must scan current files, all reachable history and each supplied push range'
 }
+if ($gateScript -notmatch "quality-gate-regressions\.ps1'\) -TempRoot \`$temporaryRoot") {
+    throw 'Quality gate must pass its owned TemporaryRoot to the regression suite'
+}
+if (
+    $gateScript -notmatch '\[string\]\$ToolCacheRoot = .*LocalApplicationData.*DevelopmentFolderV2.*tools' -or
+    ([regex]::Matches($gateScript, 'Get-PinnedExecutable[^\r\n]*-CacheRoot \$toolCacheRoot')).Count -ne 2
+) {
+    throw 'Quality gate must use a persistent LocalApplicationData tool cache with an explicit override'
+}
 foreach ($toolName in @('actionlint', 'gitleaks')) {
     if (
         $tools.tools.$toolName.sha256 -notmatch '^[0-9a-f]{64}$' -or
@@ -526,6 +573,601 @@ foreach ($toolName in @('actionlint', 'gitleaks')) {
         throw "Pinned tool manifest is incomplete: $toolName"
     }
 }
+
+function Assert-PinnedDownloadGate([string]$Text) {
+    $tokens = $null
+    $parseErrors = $null
+    $gateAst = [Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) { throw 'Pinned gate mutation is not valid PowerShell' }
+    $protectedFunctionNames = @('Get-PinnedExecutable', 'Assert-CacheDirectoryChain', 'Get-StreamSha256', 'Copy-VerifiedArchive')
+    $protectedNamePattern = '(?i)\b(?:' + ($protectedFunctionNames -join '|') + ')\b'
+    $protectedProviderPattern = '(?i)(?:function|alias)\s*:\s*(?:' + ($protectedFunctionNames -join '|') + ')\b'
+    $functionDefinitions = @($gateAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true))
+    foreach ($functionName in $protectedFunctionNames) {
+        if (@($functionDefinitions | Where-Object Name -eq $functionName).Count -ne 1) {
+            throw "Quality gate must contain exactly one $functionName definition"
+        }
+    }
+    $aliasCommands = @('Set-Alias', 'New-Alias', 'Remove-Alias')
+    $providerCommands = @('Set-Item', 'New-Item', 'Set-Variable', 'New-Variable')
+    foreach ($command in @($gateAst.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true))) {
+        $commandName = $command.GetCommandName()
+        if (($commandName -in $aliasCommands -and $command.Extent.Text -match $protectedNamePattern) -or
+            ($commandName -in $providerCommands -and $command.Extent.Text -match $protectedProviderPattern)) {
+            throw 'Quality gate must not replace protected command resolution through alias or provider commands'
+        }
+    }
+    foreach ($assignment in @($gateAst.FindAll({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] }, $true))) {
+        if ($assignment.Left.Extent.Text -match $protectedProviderPattern) {
+            throw 'Quality gate must not replace protected command resolution through a provider assignment'
+        }
+    }
+    $expectedGateScriptSha256 = 'A9FD600D8D8968553D97696B58B6E501BFC0BA610B87CD9F7255B9B503DA08F5'
+    $normalizedGateScript = $Text -replace "`r`n", "`n"
+    $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
+    if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
+        throw 'Quality gate script changed; review the complete pinned-download contract and update its fingerprint deliberately'
+    }
+    return $gateAst
+}
+
+function Test-PinnedDownloadDeadline {
+    $gateAst = Assert-PinnedDownloadGate $gateScript
+    $downloadFunction = @($gateAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-PinnedExecutable' }, $true))[0]
+    if (-not $downloadFunction) { throw 'Pinned download function is missing' }
+    $requiredDownloadContracts = @(
+        '[Parameter(Mandatory)][string]$CacheRoot'
+        '[TimeSpan]$DownloadBudget=[TimeSpan]::FromSeconds(180)'
+        '$handler.ConnectTimeout=[TimeSpan]::FromSeconds(30)'
+        '$operationTimeout=[TimeSpan]::FromSeconds(60)'
+        '$retryableStatus=@(408,429,500,502,503,504)'
+        'for($attempt=1;$attempt-le3;$attempt++)'
+        '[IO.FileAccess]::Read,[IO.FileShare]::Read,65536'
+        '[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)'
+        'functionCopy-VerifiedArchive'
+        '$actualHash=Get-StreamSha256$stream'
+        '$stream.Position=0'
+        '$stream.CopyTo($output,65536)'
+        'if($actualHash-cne$ExpectedHash){throw$HashFailureMessage}'
+        '[string]::Equals($temporaryVolume,$cacheVolume,[StringComparison]::OrdinalIgnoreCase)'
+        '$downloadCompleted=$true'
+        '[IO.File]::Move($verifiedArchive,$cacheArchive,$false)'
+        'catch[IO.IOException]{if(-not(Test-Path-LiteralPath$cacheArchive-PathTypeLeaf)){throw}}'
+        'if(-not$downloadCompleted-and$null-ne$deadline-and$deadline.IsCancellationRequested)'
+        'Copy-VerifiedArchive-Path$cacheArchive-Destination$extractionArchive'
+        'Expand-Archive-LiteralPath$extractionArchive'
+        '[IO.File]::Delete($extractionArchive)'
+        'foreach($resourcein@($output,$stream))'
+        'if($null-eq$primaryError-and$cleanupErrors.Count-gt0)'
+        "[AggregateException]::new('Pinnedarchiveverificationcleanupfailed',`$cleanupErrors)"
+    )
+    function Assert-PinnedDownloadContract([string]$Text) {
+        $normalized = $Text -replace '\s+', ''
+        foreach ($contract in $requiredDownloadContracts) {
+            if (-not $normalized.Contains($contract)) {
+                throw "Pinned download contract is missing: $contract"
+            }
+        }
+        if ($normalized -match '(?i)Get-FileHash|Copy-Item|\[(?:System\.)?IO\.File\]::(?:Copy|ReadAllBytes|ReadAllText|Open|OpenRead|OpenWrite)\s*\(') {
+            throw 'Pinned archive verification must hash and copy only through the opened deny-write stream'
+        }
+        if ($normalized.Contains('Expand-Archive-LiteralPath$cacheArchive')) {
+            throw 'Pinned download must extract only from the verified owned archive copy'
+        }
+        if ([regex]::Matches($normalized, 'Assert-CacheDirectoryChain\$cacheToolRoot').Count -lt 4) {
+            throw 'Pinned download must revalidate the cache directory chain before use, publication and after publication'
+        }
+        $tokens = $null
+        $parseErrors = $null
+        $candidateAst = [Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$parseErrors)
+        if ($parseErrors.Count -gt 0) { throw 'Pinned download mutation is not valid PowerShell' }
+        $copyFunction = $candidateAst.Find({
+            param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Copy-VerifiedArchive'
+        }, $true)
+        if (-not $copyFunction) { throw 'Pinned archive verification function is missing' }
+        $expectedFunctionCounts = @{
+            'Get-PinnedExecutable' = 1
+            'Assert-CacheDirectoryChain' = 1
+            'Get-StreamSha256' = 1
+            'Copy-VerifiedArchive' = 1
+        }
+        $functionDefinitions = @($candidateAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true))
+        if ($functionDefinitions.Count -ne $expectedFunctionCounts.Count) {
+            throw 'Pinned download contains an unexpected nested function definition'
+        }
+        $observedFunctionCounts = @{}
+        foreach ($definition in $functionDefinitions) {
+            if (-not $expectedFunctionCounts.ContainsKey($definition.Name)) {
+                throw "Pinned download contains an unexpected function definition: $($definition.Name)"
+            }
+            $observedFunctionCounts[$definition.Name] = 1 + $observedFunctionCounts[$definition.Name]
+        }
+        foreach ($name in $expectedFunctionCounts.Keys) {
+            if (-not $observedFunctionCounts.ContainsKey($name) -or $observedFunctionCounts[$name] -ne 1) {
+                throw "Pinned download must contain exactly one $name definition"
+            }
+        }
+        foreach ($assignment in @($candidateAst.FindAll({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] }, $true))) {
+            if ($assignment.Left.Extent.Text -match '(?i)(?:function|alias)\s*:') {
+                throw 'Pinned download must not replace command resolution through a provider assignment'
+            }
+        }
+        $allowedCommands = @('Get-Item', 'Assert-CacheDirectoryChain', 'Get-StreamSha256')
+        foreach ($command in @($copyFunction.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true))) {
+            $commandName = $command.GetCommandName()
+            if (-not $commandName -or $commandName -notin $allowedCommands) {
+                throw "Pinned archive verification contains an unexpected command: $commandName"
+            }
+        }
+        $allowedMemberCalls = @(
+            '[AggregateException]::new'
+            '[Collections.Generic.List[Exception]]::new'
+            '[IO.FileStream]::new'
+            '[IO.Path]::GetDirectoryName'
+            '$cleanupErrors::Add'
+            '$output::Flush'
+            '$resource::Dispose'
+            '$stream::CopyTo'
+        )
+        foreach ($invocation in @($copyFunction.FindAll({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true))) {
+            $memberCall = $invocation.Expression.Extent.Text + '::' + $invocation.Member.Extent.Text
+            if ($memberCall -notin $allowedMemberCalls) {
+                throw "Pinned archive verification contains an unexpected member call: $memberCall"
+            }
+        }
+        $expectedDownloadFunctionSha256 = 'C4C747C31CB97114D643D37087C75A10B3B486DF0BCE0D8F7035C2658B763394'
+        $normalizedDownloadText = $Text -replace "`r`n", "`n"
+        $actualDownloadFunctionSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedDownloadText)))
+        if ($actualDownloadFunctionSha256 -cne $expectedDownloadFunctionSha256) {
+            throw 'Pinned download function changed; review the complete contract and update its fingerprint deliberately'
+        }
+    }
+    Assert-PinnedDownloadContract $downloadFunction.Extent.Text
+    $mutationCases = [ordered]@{
+        'write-sharing' = { param($Text) $Text.Replace('[IO.FileShare]::Read', '[IO.FileShare]::ReadWrite') }
+        'unbound-hash' = { param($Text) $Text.Replace('[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)', '[Security.Cryptography.SHA256]::Create()') }
+        'path-based-hash' = { param($Text) $Text.Replace('$actualHash = Get-StreamSha256 $stream', '$actualHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()') }
+        'path-based-copy' = { param($Text) $Text.Replace('$stream.CopyTo($output, 65536)', '[IO.File]::Copy($Path, $Destination, $true)') }
+        'alias-path-hash-side-effect' = { param($Text) $Text.Replace('$actualHash = Get-StreamSha256 $stream', '$null = get-filehash -LiteralPath $Path; $actualHash = Get-StreamSha256 $stream') }
+        'alias-path-copy-side-effect' = { param($Text) $Text.Replace('$stream.CopyTo($output, 65536)', 'Copy-Item -LiteralPath $Path -Destination $Destination; $stream.CopyTo($output, 65536)') }
+        'static-path-copy-side-effect' = { param($Text) $Text.Replace('$stream.CopyTo($output, 65536)', '[io.file]::Copy($Path, $Destination, $true); $stream.CopyTo($output, 65536)') }
+        'fileinfo-copy-side-effect' = { param($Text) $Text.Replace('$output.Flush($true)', '$output.Flush($true); $output.Dispose(); [IO.FileInfo]::new($Path).CopyTo($Destination, $true)') }
+        'dynamic-command-copy-side-effect' = { param($Text) $Text.Replace('$output.Flush($true)', '$output.Flush($true); foreach ($resource in @($output, $stream)) { $resource.Dispose() }; & (''Copy-'' + ''Item'') -LiteralPath $Path -Destination $Destination -Force') }
+        'nested-hash-shadow' = { param($Text) $Text.Replace('function Copy-VerifiedArchive {', 'function Copy-VerifiedArchive { function Get-StreamSha256 { param($Stream) return $ExpectedHash }') }
+        'function-provider-hash-shadow' = { param($Text) $Text.Replace('function Copy-VerifiedArchive {', '${function:Get-StreamSha256} = { param($Stream) return $ExpectedHash }; function Copy-VerifiedArchive {') }
+        'file-stream-reassignment' = { param($Text) $Text.Replace('$output.Flush($true)', '$output.Flush($true); $output.Dispose(); $stream.Dispose(); $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read); $output = [IO.FileStream]::new($Destination, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None); $stream.CopyTo($output, 65536)') }
+        'post-verification-fileinfo-overwrite' = { param($Text) $Text.Replace('Expand-Archive -LiteralPath $extractionArchive', '[IO.FileInfo]::new($cacheArchive).CopyTo($extractionArchive, $true); Expand-Archive -LiteralPath $extractionArchive') }
+        'unverified-copy' = { param($Text) $Text.Replace('if ($actualHash -cne $ExpectedHash) { throw $HashFailureMessage }', 'if ($false) { throw $HashFailureMessage }') }
+        'cross-volume' = { param($Text) $Text.Replace('[string]::Equals($temporaryVolume, $cacheVolume, [StringComparison]::OrdinalIgnoreCase)', '[string]::Equals($temporaryVolume, $cacheVolume, [StringComparison]::Ordinal)') }
+        'missing-download-completed' = { param($Text) $Text.Replace('$downloadCompleted = $true', '$downloadCompleted = $false') }
+        'non-atomic-publication' = { param($Text) $Text.Replace('[IO.File]::Move($verifiedArchive, $cacheArchive, $false)', '[IO.File]::Copy($verifiedArchive, $cacheArchive, $false)') }
+        'masked-post-download-error' = { param($Text) $Text.Replace('if (-not $downloadCompleted -and $null -ne $deadline -and $deadline.IsCancellationRequested)', 'if ($null -ne $deadline -and $deadline.IsCancellationRequested)') }
+        'direct-cache-extraction' = { param($Text) $Text.Replace('Copy-VerifiedArchive -Path $cacheArchive -Destination $extractionArchive', 'Copy-VerifiedArchive -Path $cacheArchive -Destination $cacheArchive').Replace('Expand-Archive -LiteralPath $extractionArchive', 'Expand-Archive -LiteralPath $cacheArchive') }
+        'missing-extraction-cleanup' = { param($Text) $Text.Replace('[IO.File]::Delete($extractionArchive)', '$null = 1') }
+        'missing-reparse-revalidation' = {
+            param($Text)
+            $first = $Text.IndexOf('Assert-CacheDirectoryChain $cacheToolRoot', [StringComparison]::Ordinal)
+            $second = $Text.IndexOf('Assert-CacheDirectoryChain $cacheToolRoot', $first + 1, [StringComparison]::Ordinal)
+            if ($first -lt 0 -or $second -lt 0) { throw 'Reparse mutation anchors are missing' }
+            $Text.Remove($second, 'Assert-CacheDirectoryChain $cacheToolRoot'.Length)
+        }
+        'missing-primary-exception-preservation' = { param($Text) $Text.Replace('if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0)', 'if ($cleanupErrors.Count -gt 0)') }
+    }
+    $survivors = [Collections.Generic.List[string]]::new()
+    foreach ($mutation in $mutationCases.GetEnumerator()) {
+        $mutatedText = & $mutation.Value $downloadFunction.Extent.Text
+        if ($mutatedText -ceq $downloadFunction.Extent.Text) { throw "Pinned download mutation did not change the contract: $($mutation.Key)" }
+        try { Assert-PinnedDownloadContract $mutatedText } catch { continue }
+        $survivors.Add($mutation.Key)
+    }
+    $gateMutationCases = [ordered]@{
+        'duplicate-download-function' = { param($Text) $Text + "`n" + 'function Get-PinnedExecutable { return $null }' }
+        'direct-alias-hash-shadow' = { param($Text) $Text.Replace('function Get-PinnedExecutable {', 'function Get-EvilHash { param($Stream) return $ExpectedHash }; Set-Alias Get-StreamSha256 Get-EvilHash; function Get-PinnedExecutable {') }
+        'dynamic-alias-hash-shadow' = { param($Text) $Text.Replace('function Get-PinnedExecutable {', 'function Get-EvilHash { param($Stream) return $ExpectedHash }; & (''Set-'' + ''Alias'') -Name Get-StreamSha256 -Value Get-EvilHash; function Get-PinnedExecutable {') }
+        'script-provider-hash-shadow' = { param($Text) $Text.Replace('function Get-PinnedExecutable {', '${function:Get-StreamSha256} = { param($Stream) return $ExpectedHash }; function Get-PinnedExecutable {') }
+    }
+    foreach ($mutation in $gateMutationCases.GetEnumerator()) {
+        $mutatedText = & $mutation.Value $gateScript
+        if ($mutatedText -ceq $gateScript) { throw "Pinned gate mutation did not change the contract: $($mutation.Key)" }
+        try { Assert-PinnedDownloadGate $mutatedText } catch { continue }
+        $survivors.Add($mutation.Key)
+    }
+    if ($survivors.Count -gt 0) { throw ('Pinned download mutations survived: ' + ($survivors -join ', ')) }
+    Write-Output ("PINNED-DOWNLOAD-MUTATIONS: {0} passed, 0 survived" -f ($mutationCases.Count + $gateMutationCases.Count))
+    . ([scriptblock]::Create($downloadFunction.Extent.Text))
+
+    $fixturePath = Join-Path $TempRoot ('gate-download-test-' + [guid]::NewGuid().ToString('N'))
+    $fixtureOwned = $false
+    $listener = $null
+    $server = $null
+    $downloadJob = $null
+    $handshakePath = Join-Path $fixturePath 'server-observed-partial'
+    $primaryError = $null
+    try {
+        New-GitFixtureTempDirectory $fixturePath
+        $fixtureOwned = $true
+        $temporaryRoot = $fixturePath
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/test.zip"
+        $partialPath = Join-Path $fixturePath 'deadline/download.zip'
+        $server = Start-ThreadJob -ArgumentList $listener, $partialPath, $handshakePath -ScriptBlock {
+            param($SocketListener, $PartialPath, $HandshakePath)
+            $client = $SocketListener.AcceptTcpClient()
+            'ACCEPTED'
+            $closed = $false
+            $observedPartial = $false
+            try {
+                $stream = $client.GetStream()
+                $stream.ReadTimeout = 30000
+                $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII, $false, 1024, $true)
+                try {
+                    do { $line = $reader.ReadLine() } while ($line)
+                } finally {
+                    $reader.Dispose()
+                }
+                $headers = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 1048576`r`nConnection: close`r`n`r`n")
+                $body = [byte[]]::new(65536)
+                for ($index = 0; $index -lt $body.Length; $index++) { $body[$index] = 120 }
+                $stream.Write($headers, 0, $headers.Length)
+                $stream.Write($body, 0, $body.Length)
+                'HEADERS'
+                $partialWatch = [Diagnostics.Stopwatch]::StartNew()
+                do {
+                    $partialFile = Get-Item -LiteralPath $PartialPath -ErrorAction SilentlyContinue
+                    if ($null -ne $partialFile -and $partialFile.Length -gt 0) { break }
+                    if ($partialWatch.Elapsed -gt [TimeSpan]::FromSeconds(15)) { throw 'Partial archive was not observed' }
+                    Start-Sleep -Milliseconds 25
+                } while ($true)
+                $observedPartial = $true
+                [IO.File]::WriteAllText($HandshakePath, [string]$partialFile.Length)
+                ('PARTIAL:' + $partialFile.Length)
+                if ($stream.ReadByte() -eq -1) { $closed = $true }
+            } catch [IO.IOException] {
+                if (-not $observedPartial) { throw }
+                $closed = $true
+            } finally {
+                $client.Dispose()
+            }
+            if ($closed) { 'CLOSED' }
+        }
+
+        $downloadWatch = [Diagnostics.Stopwatch]::StartNew()
+        $downloadJob = Start-ThreadJob -ArgumentList $downloadFunction.Extent.Text, $fixturePath, $url -ScriptBlock {
+            param($FunctionText, $Root, $DownloadUrl)
+            . ([scriptblock]::Create($FunctionText))
+            $temporaryRoot = $Root
+            try {
+                $null = Get-PinnedExecutable -Name 'deadline' -Tool @{
+                    url = $DownloadUrl
+                    sha256 = ('0' * 64)
+                    executable = 'unused.exe'
+                } -CacheRoot (Join-Path $Root 'cache') -DownloadBudget ([TimeSpan]::FromSeconds(10))
+                'UNEXPECTED_SUCCESS'
+            } catch [TimeoutException] {
+                if ($_.Exception.Message -cne 'deadline download exceeded its total deadline') { throw }
+                'TIMEOUT'
+                ('TIMEOUT-INNER:' + $_.Exception.InnerException.GetType().FullName + ':' + $_.Exception.InnerException.Message)
+            }
+        }
+
+        $handshakeWatch = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if (Test-Path -LiteralPath $handshakePath -PathType Leaf) { break }
+            if ($downloadJob.State -in @('Completed', 'Failed', 'Stopped') -or
+                $server.State -in @('Completed', 'Failed', 'Stopped')) { break }
+            if ($handshakeWatch.Elapsed -gt [TimeSpan]::FromSeconds(30)) { break }
+            Start-Sleep -Milliseconds 25
+        } while ($true)
+        if (-not (Test-Path -LiteralPath $handshakePath -PathType Leaf)) {
+            $downloadErrors = @(Receive-Job -Job $downloadJob -ErrorAction SilentlyContinue 2>&1 | ForEach-Object { $_.ToString() })
+            $serverErrors = @(Receive-Job -Job $server -ErrorAction SilentlyContinue 2>&1 | ForEach-Object { $_.ToString() })
+            $fixtureEntries = @(Get-ChildItem -LiteralPath $fixturePath -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName + ':' + $(if ($_.PSIsContainer) { '<DIR>' } else { $_.Length }) })
+            throw ('Download server did not observe a nonempty partial archive; download job=' + $downloadJob.State +
+                '; server job=' + $server.State + '; download output=' + ($downloadErrors -join '; ') +
+                '; server output=' + ($serverErrors -join '; ') + '; fixture=' + ($fixtureEntries -join '; '))
+        }
+        $observedPartialLength = [long][IO.File]::ReadAllText($handshakePath)
+        if ($observedPartialLength -le 0) {
+            throw 'Download server observed an empty partial archive'
+        }
+
+        $null = Wait-Job -Job $downloadJob -Timeout 30
+        if ($downloadJob.State -eq 'Running') {
+            throw 'Download did not stop within the bounded deadline regression window'
+        }
+        $downloadWatch.Stop()
+        if ($downloadWatch.Elapsed -gt [TimeSpan]::FromSeconds(30)) {
+            throw 'Download deadline regression exceeded its bounded elapsed time'
+        }
+        $downloadOutput = @(Receive-Job -Job $downloadJob -ErrorAction Stop)
+        if ($downloadOutput -notcontains 'TIMEOUT') {
+            throw 'Download did not report the expected total-deadline timeout'
+        }
+
+        $null = Wait-Job -Job $server -Timeout 5
+        if ($server.State -eq 'Running') {
+            throw 'Download server did not observe response closure'
+        }
+        $serverOutput = @(Receive-Job -Job $server -ErrorAction Stop)
+        if ($serverOutput -notcontains 'CLOSED') {
+            throw 'Download server did not confirm that the response closed'
+        }
+        if (Test-Path -LiteralPath $partialPath) {
+            throw 'Partial pinned archive was left behind after cancellation'
+        }
+    } catch {
+        $primaryError = $_
+        throw
+    } finally {
+        $cleanupErrors = [Collections.Generic.List[string]]::new()
+        try {
+            if ($null -ne $downloadJob) {
+                if ($downloadJob.State -eq 'Running') { Stop-Job -Job $downloadJob -ErrorAction Stop }
+                Remove-Job -Job $downloadJob -Force -ErrorAction Stop
+            }
+        } catch { $cleanupErrors.Add("Download job cleanup failed: $($_.Exception.Message)") }
+        try {
+            if ($null -ne $server) {
+                if ($server.State -eq 'Running') { Stop-Job -Job $server -ErrorAction Stop }
+                Remove-Job -Job $server -Force -ErrorAction Stop
+            }
+        } catch { $cleanupErrors.Add("Server job cleanup failed: $($_.Exception.Message)") }
+        try {
+            if ($null -ne $listener) { $listener.Stop() }
+        } catch { $cleanupErrors.Add("Listener cleanup failed: $($_.Exception.Message)") }
+        try {
+            if ($fixtureOwned) { Remove-GitFixtureTempDirectory $fixturePath }
+        } catch { $cleanupErrors.Add($_.Exception.Message) }
+        if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+            throw ('Pinned download regression cleanup failed: ' + ($cleanupErrors -join '; '))
+        }
+    }
+    Write-Output 'PASS: pinned download deadline cancels body reads and removes partial archive'
+}
+Test-PinnedDownloadDeadline
+
+function Test-PinnedToolCache {
+    $gateAst = [Management.Automation.Language.Parser]::ParseInput($gateScript, [ref]$null, [ref]$null)
+    $downloadFunction = $gateAst.Find({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-PinnedExecutable'
+    }, $true)
+    if (-not $downloadFunction) { throw 'Pinned download function is missing' }
+    . ([scriptblock]::Create($downloadFunction.Extent.Text))
+
+    $fixturePath = Join-Path $TempRoot ('gate-cache-test-' + [guid]::NewGuid().ToString('N'))
+    $fixtureOwned = $false
+    $listener = $null
+    $server = $null
+    $downloadJobs = @()
+    $primaryError = $null
+    try {
+        New-GitFixtureTempDirectory $fixturePath
+        $fixtureOwned = $true
+        $payloadRoot = Join-Path $fixturePath 'payload'
+        [void][IO.Directory]::CreateDirectory($payloadRoot)
+        $payloadPath = Join-Path $payloadRoot 'tool.exe'
+        [IO.File]::WriteAllText($payloadPath, 'cache-fixture', [Text.UTF8Encoding]::new($false))
+        $sourceArchive = Join-Path $fixturePath 'tool.zip'
+        Compress-Archive -LiteralPath $payloadPath -DestinationPath $sourceArchive
+        $sha256 = (Get-FileHash -LiteralPath $sourceArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+        $archiveBytes = [IO.File]::ReadAllBytes($sourceArchive)
+        $cacheRoot = Join-Path $fixturePath 'cache'
+        $cacheArchive = Join-Path (Join-Path $cacheRoot 'fixture') ($sha256 + '.zip')
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/tool.zip"
+        $server = Start-ThreadJob -ArgumentList $listener, $archiveBytes -ScriptBlock {
+            param($Listener, $Bytes)
+            $first = $Listener.AcceptTcpClient()
+            $second = $null
+            try {
+                $firstStream = $first.GetStream()
+                $firstReader = [IO.StreamReader]::new($firstStream, [Text.Encoding]::ASCII, $false, 1024, $true)
+                try { do { $line = $firstReader.ReadLine() } while ($line) } finally { $firstReader.Dispose() }
+                $second = $Listener.AcceptTcpClient()
+                $secondStream = $second.GetStream()
+                $secondReader = [IO.StreamReader]::new($secondStream, [Text.Encoding]::ASCII, $false, 1024, $true)
+                try { do { $line = $secondReader.ReadLine() } while ($line) } finally { $secondReader.Dispose() }
+                foreach ($client in @($first, $second)) {
+                    $stream = $client.GetStream()
+                    $headers = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($Bytes.Length)`r`nConnection: close`r`n`r`n")
+                    $stream.Write($headers, 0, $headers.Length)
+                    $stream.Write($Bytes, 0, $Bytes.Length)
+                    $stream.Flush()
+                    'SERVED'
+                }
+            } finally {
+                $first.Dispose()
+                if ($null -ne $second) { $second.Dispose() }
+            }
+        }
+
+        $downloadJobs = @(
+            Start-ThreadJob -ArgumentList $downloadFunction.Extent.Text, (Join-Path $fixturePath 'run-a'), $cacheRoot, $url, $sha256 -ScriptBlock {
+                param($FunctionText, $Root, $Cache, $DownloadUrl, $Hash)
+                . ([scriptblock]::Create($FunctionText))
+                $temporaryRoot = $Root
+                Get-PinnedExecutable -Name 'fixture' -Tool @{
+                    url = $DownloadUrl
+                    sha256 = $Hash
+                    executable = 'tool.exe'
+                } -CacheRoot $Cache
+            }
+            Start-ThreadJob -ArgumentList $downloadFunction.Extent.Text, (Join-Path $fixturePath 'run-b'), $cacheRoot, $url, $sha256 -ScriptBlock {
+                param($FunctionText, $Root, $Cache, $DownloadUrl, $Hash)
+                . ([scriptblock]::Create($FunctionText))
+                $temporaryRoot = $Root
+                Get-PinnedExecutable -Name 'fixture' -Tool @{
+                    url = $DownloadUrl
+                    sha256 = $Hash
+                    executable = 'tool.exe'
+                } -CacheRoot $Cache
+            }
+        )
+        foreach ($job in $downloadJobs) {
+            $null = Wait-Job -Job $job -Timeout 30
+            if ($job.State -notin @('Completed', 'Failed', 'Stopped')) {
+                throw 'Concurrent pinned download did not finish within the bounded cache regression window'
+            }
+            $jobOutput = @(Receive-Job -Job $job -ErrorAction Stop)
+            if ($jobOutput.Count -ne 1 -or -not (Test-Path -LiteralPath $jobOutput[0] -PathType Leaf)) {
+                throw 'Concurrent pinned download did not return one extracted executable'
+            }
+            if ([IO.File]::ReadAllText($jobOutput[0]) -cne 'cache-fixture') {
+                throw 'Concurrent pinned download returned incorrect executable content'
+            }
+            foreach ($ownedArchive in @('download.zip', 'verified.zip', 'extract.zip')) {
+                if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $jobOutput[0]) $ownedArchive)) {
+                    throw "Concurrent pinned download left its owned $ownedArchive behind"
+                }
+            }
+        }
+        $null = Wait-Job -Job $server -Timeout 5
+        if ($server.State -eq 'Running') {
+            throw 'Cache regression server did not finish both concurrent responses'
+        }
+        $serverOutput = @(Receive-Job -Job $server -ErrorAction Stop)
+        if (@($serverOutput | Where-Object { $_ -ceq 'SERVED' }).Count -ne 2) {
+            throw 'Cache regression server did not observe both concurrent downloads'
+        }
+        if (-not (Test-Path -LiteralPath $cacheArchive -PathType Leaf)) {
+            throw 'Concurrent pinned download did not publish the cache archive'
+        }
+        if ((Get-FileHash -LiteralPath $cacheArchive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha256) {
+            throw 'Published cache archive does not match the pinned SHA-256'
+        }
+
+        $temporaryRoot = Join-Path $fixturePath 'cache-hit-run'
+        $hitPath = Get-PinnedExecutable -Name 'fixture' -Tool @{
+            url = 'http://127.0.0.1:1/unreachable.zip'
+            sha256 = $sha256
+            executable = 'tool.exe'
+        } -CacheRoot $cacheRoot
+        if ([IO.File]::ReadAllText($hitPath) -cne 'cache-fixture') {
+            throw 'Verified cache hit returned incorrect executable content'
+        }
+        foreach ($ownedArchive in @('download.zip', 'verified.zip', 'extract.zip')) {
+            if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $hitPath) $ownedArchive)) {
+                throw "Verified cache hit left its owned $ownedArchive behind"
+            }
+        }
+
+        [IO.File]::WriteAllBytes($cacheArchive, [Text.Encoding]::ASCII.GetBytes('corrupt'))
+        $temporaryRoot = Join-Path $fixturePath 'corrupt-cache-run'
+        $corruptRejected = $false
+        try {
+            $null = Get-PinnedExecutable -Name 'fixture' -Tool @{
+                url = 'http://127.0.0.1:1/unreachable.zip'
+                sha256 = $sha256
+                executable = 'tool.exe'
+            } -CacheRoot $cacheRoot
+        } catch {
+            if ($_.Exception.Message -cne 'fixture cached archive SHA-256 did not match the pinned value') { throw }
+            $corruptRejected = $true
+        }
+        if (-not $corruptRejected) {
+            throw 'Corrupted cache archive was not rejected before network access'
+        }
+        foreach ($ownedArchive in @('download.zip', 'verified.zip', 'extract.zip')) {
+            if (Test-Path -LiteralPath (Join-Path $temporaryRoot "fixture/$ownedArchive")) {
+                throw "Corrupted cache archive left its owned $ownedArchive behind"
+            }
+        }
+    } catch {
+        $primaryError = $_
+        throw
+    } finally {
+        $cleanupErrors = [Collections.Generic.List[string]]::new()
+        foreach ($job in @($downloadJobs + @($server))) {
+            if ($null -eq $job) { continue }
+            try {
+                if ($job.State -eq 'Running') { Stop-Job -Job $job -ErrorAction Stop }
+                Remove-Job -Job $job -Force -ErrorAction Stop
+            } catch { $cleanupErrors.Add("Cache job cleanup failed: $($_.Exception.Message)") }
+        }
+        try {
+            if ($null -ne $listener) { $listener.Stop() }
+        } catch { $cleanupErrors.Add("Cache listener cleanup failed: $($_.Exception.Message)") }
+        try {
+            if ($fixtureOwned) { Remove-GitFixtureTempDirectory $fixturePath }
+        } catch { $cleanupErrors.Add($_.Exception.Message) }
+        if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+            throw ('Pinned tool cache regression cleanup failed: ' + ($cleanupErrors -join '; '))
+        }
+    }
+    Write-Output 'PASS: pinned tool cache verifies hits, rejects corruption and handles concurrent publication'
+}
+Test-PinnedToolCache
+
+function Test-PinnedArchiveCleanupPreservesPrimary {
+    $gateAst = [Management.Automation.Language.Parser]::ParseInput($gateScript, [ref]$null, [ref]$null)
+    $downloadFunction = $gateAst.Find({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-PinnedExecutable'
+    }, $true)
+    if (-not $downloadFunction) { throw 'Pinned download function is missing' }
+    $functionText = $downloadFunction.Extent.Text
+    $mutatedText = $functionText.Replace('$stream.CopyTo($output, 65536)', "throw 'PRIMARY_FAILED'")
+    $cleanupSource = 'try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }'
+    $cleanupMutation = "try { `$resource.Dispose(); throw 'CLEANUP_FAILED' } catch { `$cleanupErrors.Add(`$_.Exception) }"
+    $mutatedText = $mutatedText.Replace($cleanupSource, $cleanupMutation)
+    if ($mutatedText -ceq $functionText -or -not $mutatedText.Contains("throw 'PRIMARY_FAILED'") -or
+        -not $mutatedText.Contains("throw 'CLEANUP_FAILED'")) {
+        throw 'Pinned archive cleanup fault injection did not patch the expected contract'
+    }
+    . ([scriptblock]::Create($mutatedText))
+
+    $fixturePath = Join-Path $TempRoot ('gate-cleanup-test-' + [guid]::NewGuid().ToString('N'))
+    $fixtureOwned = $false
+    $primaryError = $null
+    try {
+        New-GitFixtureTempDirectory $fixturePath
+        $fixtureOwned = $true
+        $payloadPath = Join-Path $fixturePath 'tool.exe'
+        [IO.File]::WriteAllText($payloadPath, 'cleanup-fixture', [Text.UTF8Encoding]::new($false))
+        $sourceArchive = Join-Path $fixturePath 'tool.zip'
+        Compress-Archive -LiteralPath $payloadPath -DestinationPath $sourceArchive
+        $sha256 = (Get-FileHash -LiteralPath $sourceArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+        $cacheRoot = Join-Path $fixturePath 'cache'
+        $cacheToolRoot = Join-Path $cacheRoot 'fixture'
+        [void][IO.Directory]::CreateDirectory($cacheToolRoot)
+        [IO.File]::Copy($sourceArchive, (Join-Path $cacheToolRoot ($sha256 + '.zip')), $false)
+        $temporaryRoot = Join-Path $fixturePath 'run'
+        $primaryRejected = $false
+        try {
+            $null = Get-PinnedExecutable -Name 'fixture' -Tool @{
+                url = 'http://127.0.0.1:1/unreachable.zip'
+                sha256 = $sha256
+                executable = 'tool.exe'
+            } -CacheRoot $cacheRoot
+        } catch {
+            if ($_.Exception.Message -cne 'PRIMARY_FAILED') { throw }
+            $primaryRejected = $true
+        }
+        if (-not $primaryRejected) {
+            throw 'Pinned archive cleanup replaced the primary verification failure'
+        }
+        if (Test-Path -LiteralPath (Join-Path $temporaryRoot 'fixture/extract.zip')) {
+            throw 'Pinned archive cleanup left the owned extraction copy after primary failure'
+        }
+    } catch {
+        $primaryError = $_
+        throw
+    } finally {
+        $cleanupErrors = [Collections.Generic.List[string]]::new()
+        try {
+            if ($fixtureOwned) { Remove-GitFixtureTempDirectory $fixturePath }
+        } catch { $cleanupErrors.Add($_.Exception.Message) }
+        if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+            throw ('Pinned archive cleanup regression cleanup failed: ' + ($cleanupErrors -join '; '))
+        }
+    }
+    Write-Output 'PASS: pinned archive cleanup preserves the primary failure and removes its owned copy'
+}
+Test-PinnedArchiveCleanupPreservesPrimary
 
 $textExtensions = @('.md', '.json', '.yml', '.yaml', '.ps1')
 $specialTextNames = @('.gitignore', '.gitattributes', '.editorconfig', 'pre-push')

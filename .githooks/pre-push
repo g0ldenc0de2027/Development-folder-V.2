@@ -18,7 +18,19 @@ repo_root=$(cygpath -aw "$hook_pwd") || {
     echo "pre-push: worktree path could not be converted safely" >&2
     exit 1
 }
-if ! pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-git-hook-context.ps1" -RepositoryRoot "$repo_root"; then
+gate_root=$repo_root
+case "$0" in
+    */*)
+        hook_script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || hook_script_dir=
+        if [ -n "$hook_script_dir" ] && [ -f "$hook_script_dir/../scripts/verify-git-hook-context.ps1" ]; then
+            gate_root=$(cygpath -aw "$hook_script_dir/..") || {
+                echo "pre-push: canonical gate path could not be converted safely" >&2
+                exit 1
+            }
+        fi
+        ;;
+esac
+if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-hook-context.ps1" -RepositoryRoot "$repo_root"; then
     echo "pre-push: Git hook context gate blocked push" >&2
     exit 1
 fi
@@ -34,9 +46,16 @@ if [ -n "$worktree_status" ]; then
     echo "pre-push: current worktree is not clean; preserve and commit all task changes before publishing" >&2
     exit 1
 fi
-if ! pwsh -NoLogo -NoProfile -File "$repo_root/scripts/task-worktree-audit.ps1" -Mode Publish; then
-    echo "pre-push: task worktree audit blocked publish" >&2
-    exit 1
+if [ -f "$repo_root/config/worktree-quarantine.json" ]; then
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Publish -RepositoryRoot "$repo_root"; then
+        echo "pre-push: task worktree audit blocked publish" >&2
+        exit 1
+    fi
+else
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Publish -RepositoryRoot "$repo_root" -QuarantineConfigPath "$gate_root/config/worktree-quarantine.json"; then
+        echo "pre-push: task worktree audit blocked publish" >&2
+        exit 1
+    fi
 fi
 current_ref=$(git symbolic-ref --quiet HEAD) || {
     echo "pre-push: detached HEAD is not allowed" >&2
@@ -116,17 +135,17 @@ if [ "$bootstrap" = true ]; then
     bootstrap_gate="$repo_root/scripts/github/verify-bootstrap-push.ps1"
     pwsh -NoLogo -NoProfile -File "$bootstrap_gate" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -CommitSha "$outgoing_sha"
     # No published main exists yet. Verify the whole root history without exclusions.
-    pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -CommitRange "$outgoing_sha"
+    pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -CommitRange "$outgoing_sha"
     pwsh -NoLogo -NoProfile -File "$repo_root/scripts/quality-gate.ps1" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -PushRange "$outgoing_sha"
     exec pwsh -NoLogo -NoProfile -File "$bootstrap_gate" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -CommitSha "$outgoing_sha"
 fi
 
 if [ -z "$outgoing_sha" ]; then
-    pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -RemoteName "$remote_name"
+    pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -RemoteName "$remote_name"
     exec pwsh -NoLogo -NoProfile -File "$repo_root/scripts/quality-gate.ps1" -RemoteName "$remote_name" -RemoteUrl "$remote_url"
 fi
 
-published_main=$(pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -RemoteName "$remote_name" -RemoteUrl "$remote_url" -CommitRange "$push_range" -PassThruPublishedMainSha)
+published_main=$(pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -RemoteName "$remote_name" -RemoteUrl "$remote_url" -CommitRange "$push_range" -PassThruPublishedMainSha)
 published_main=$(printf '%s' "$published_main" | tr -d '\r')
 case "$published_main" in
     ''|*[!0123456789abcdef]*) echo "pre-push: verified live main SHA is invalid" >&2; exit 1 ;;
