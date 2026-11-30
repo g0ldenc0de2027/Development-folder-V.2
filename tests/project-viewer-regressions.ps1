@@ -276,6 +276,15 @@ CI_HEAD_SHA: $old
     $parseErrors = $null
     $viewerAst = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count) { throw 'Cannot parse project viewer' }
+    $viewerSource = [IO.File]::ReadAllText($script)
+    if ($viewerSource -match "['`"]unsafe-inline['`"]") { throw 'Viewer CSP must not allow unsafe inline scripts or styles' }
+    if ($viewerSource -notmatch '\[Security\.Cryptography\.RandomNumberGenerator\]::GetBytes\(16\)') { throw 'Viewer must generate a 16-byte CSP nonce' }
+    if ($viewerSource -notmatch "script-src 'nonce-\`$nonce'; style-src 'nonce-\`$nonce'") { throw 'Viewer CSP must bind scripts and styles to the response nonce' }
+    $argsReferences = @($viewerAst.FindAll({ param($node)
+        $node -is [Management.Automation.Language.VariableExpressionAst] -and
+        $node.VariablePath.UserPath -ieq 'args'
+    }, $true))
+    if ($argsReferences.Count -ne 0) { throw 'Viewer must not use the automatic $args variable' }
     $listenerLoops = @($viewerAst.FindAll({ param($node)
         if ($node -isnot [Management.Automation.Language.WhileStatementAst]) { return $false }
         $conditionCalls = @($node.Condition.FindAll({ param($inner)
@@ -804,6 +813,23 @@ CI_HEAD_SHA: $old
     $url = $pending.Result
     if (!$url) { throw ($process.StandardError.ReadToEnd()) }
     $origin = "http://127.0.0.1:$port"
+    $pageResponses = @(foreach ($requestIndex in 1..2) { Invoke-WebRequest $url -TimeoutSec 10 })
+    $summaryResponse = Invoke-WebRequest ($url + 'summary') -TimeoutSec 10
+    $missingResponse = Invoke-WebRequest ($url + 'missing') -SkipHttpErrorCheck -TimeoutSec 10
+    Assert-That ($summaryResponse.StatusCode -eq 200 -and $missingResponse.StatusCode -eq 404) 'LOW-07 nonce checks include successful JSON and error responses'
+    $nonces = @(foreach ($response in @($pageResponses[0], $pageResponses[1], $summaryResponse, $missingResponse)) {
+        $responseCsp = [string]$response.Headers['Content-Security-Policy']
+        $responseNonceMatch = [regex]::Match($responseCsp, "script-src 'nonce-([A-F0-9]{32})'; style-src 'nonce-([A-F0-9]{32})'")
+        Assert-That ($responseNonceMatch.Success -and $responseNonceMatch.Groups[1].Value -ceq $responseNonceMatch.Groups[2].Value -and
+            $responseCsp -notmatch 'unsafe-inline' -and $response.Content.Contains('{{CSP_NONCE}}') -eq $false -and
+            [string]$response.Headers['Cache-Control'] -ceq 'no-store') 'LOW-07 every HTML, JSON and error response has a matching nonce CSP and no-store policy'
+        $responseNonceMatch.Groups[1].Value
+    })
+    Assert-That (@($nonces | Select-Object -Unique).Count -eq 4) 'LOW-07 every viewer response uses a fresh nonce'
+    foreach ($responseIndex in 0..1) {
+        Assert-That ($pageResponses[$responseIndex].Content.Contains('<style nonce="' + $nonces[$responseIndex] + '">') -and
+            $pageResponses[$responseIndex].Content.Contains('<script nonce="' + $nonces[$responseIndex] + '">')) 'LOW-07 CSP and HTML share the response nonce'
+    }
     $journalSummary = (Invoke-RestMethod ($url + 'summary') -TimeoutSec 10) | Where-Object id -CEQ 'journal'
     Assert-That ($journalSummary.weightedProgress.percent -eq 60 -and $journalSummary.journal.state -ceq 'readable' -and
         $journalSummary.journal.PSObject.Properties.Name -notcontains 'path') 'PRG-003 loads a confirmed journal snapshot without a path'

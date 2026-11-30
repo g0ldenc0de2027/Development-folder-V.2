@@ -791,7 +791,8 @@ try {
             $response.Headers['Cache-Control'] = 'no-store'
             $response.Headers['X-Content-Type-Options'] = 'nosniff'
             $response.Headers['Referrer-Policy'] = 'no-referrer'
-            $response.Headers['Content-Security-Policy'] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            $nonce = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16))
+            $response.Headers['Content-Security-Policy'] = "default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
             $path = $request.Url.AbsolutePath
             $method = $request.HttpMethod
             if ($request.UserHostName -cne "127.0.0.1:$Port" -or !$path.StartsWith($prefix, [StringComparison]::Ordinal)) {
@@ -802,7 +803,7 @@ try {
             $response.ContentType = 'application/json; charset=utf-8'
             if ($method -eq 'GET' -and !$route) {
                 $response.ContentType = 'text/html; charset=utf-8'
-                $body = $page
+                $body = $page.Replace('{{CSP_NONCE}}', $nonce)
             } elseif (($method -eq 'GET' -and $route -eq 'summary') -or
                 ($method -eq 'POST' -and $route -eq 'refresh' -and $request.Headers['Origin'] -ceq $origin)) {
                 if ($method -eq 'POST') { Update-Projects; Update-Queue; Update-Evidence; Update-DecisionJournals }
@@ -812,7 +813,7 @@ try {
                 if (!$project) { $response.StatusCode = 404; continue }
                 if (!(Test-DecisionFrame $project $request $response)) { continue }
                 $zone = if ($project.timeline) { $project.timeline.zone } else { [TimeZoneInfo]::Utc }
-                $args = @{TimeZone = $zone; SnapshotAt = [DateTimeOffset]::UtcNow}
+                $periodArgs = @{TimeZone = $zone; SnapshotAt = [DateTimeOffset]::UtcNow}
                 try {
                     $from = $request.QueryString['from']
                     $through = $request.QueryString['through']
@@ -820,13 +821,13 @@ try {
                     if ($null -ne $from -or $null -ne $through) {
                         if ($null -ne $days) { throw 'PROJECT_PERIOD_MIXED_FILTERS' }
                         $culture = [Globalization.CultureInfo]::InvariantCulture
-                        $args.From = [DateOnly]::ParseExact($from, 'yyyy-MM-dd', $culture)
-                        $args.Through = [DateOnly]::ParseExact($through, 'yyyy-MM-dd', $culture)
+                        $periodArgs.From = [DateOnly]::ParseExact($from, 'yyyy-MM-dd', $culture)
+                        $periodArgs.Through = [DateOnly]::ParseExact($through, 'yyyy-MM-dd', $culture)
                     } elseif ($null -ne $days) {
                         if ($days -cnotin '1','3','7','30') { throw 'PROJECT_PERIOD_INVALID_DAYS' }
-                        $args.Days = [int]$days
+                        $periodArgs.Days = [int]$days
                     }
-                    $period = Get-ProjectPeriod @args
+                    $period = Get-ProjectPeriod @periodArgs
                 } catch {
                     $response.StatusCode = 400
                     continue
