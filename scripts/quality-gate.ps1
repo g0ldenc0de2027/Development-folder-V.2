@@ -4,7 +4,8 @@ param(
     [string]$RemoteName,
     [string]$RemoteUrl,
     [string[]]$PushRange,
-    [string]$TemporaryRoot = [System.IO.Path]::GetTempPath()
+    [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
+    [string]$ToolCacheRoot = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'DevelopmentFolderV2', 'tools')
 )
 
 Set-StrictMode -Version Latest
@@ -19,13 +20,13 @@ $temporaryRootCreated = $false
 $gateExit = 0
 $taskScopeGitDirByteBudget = 200
 
-function Assert-DirectoryChainWithoutReparsePoints([string]$Path) {
+function Assert-DirectoryChainWithoutReparsePoints([string]$Path, [string]$Label = 'QUALITY-GATE: temporary path') {
     $directory = [IO.DirectoryInfo]::new($Path)
     while ($null -ne $directory) {
         try {
             $item = Get-Item -LiteralPath $directory.FullName -Force -ErrorAction Stop
             if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw "QUALITY-GATE: temporary path must be a directory without reparse points: $($directory.FullName)"
+                throw "$Label must be a directory without reparse points: $($directory.FullName)"
             }
         }
         catch [System.Management.Automation.ItemNotFoundException] {
@@ -35,23 +36,28 @@ function Assert-DirectoryChainWithoutReparsePoints([string]$Path) {
     }
 }
 
-function Assert-TemporaryRootOutsideRepository {
+function Assert-DirectoryOutsideRepository {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][string]$DirectoryLabel
+    )
     $separators = [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
     $repoFull = [IO.Path]::GetFullPath($repoRoot).TrimEnd($separators)
-    $candidate = $temporaryBaseRoot.TrimEnd($separators)
+    $candidate = [IO.Path]::GetFullPath($Path).TrimEnd($separators)
     $repoPrefix = $repoFull + [IO.Path]::DirectorySeparatorChar
     if ([string]::Equals($candidate, $repoFull, [StringComparison]::OrdinalIgnoreCase) -or $candidate.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'QUALITY-GATE: temporary root must be outside the source repository and every Git repository'
+        throw "$Label must be outside the source repository and every Git repository"
     }
 
-    Assert-DirectoryChainWithoutReparsePoints $temporaryBaseRoot
+    Assert-DirectoryChainWithoutReparsePoints $candidate $DirectoryLabel
     $probe = $candidate
     while (-not [IO.Directory]::Exists($probe)) {
         $parent = Split-Path -Parent $probe
         if ([string]::IsNullOrWhiteSpace($parent) -or [string]::Equals($parent, $probe, [StringComparison]::OrdinalIgnoreCase)) { break }
         $probe = $parent
     }
-    if (-not [IO.Directory]::Exists($probe)) { throw 'QUALITY-GATE: temporary root has no existing parent directory' }
+    if (-not [IO.Directory]::Exists($probe)) { throw "$Label has no existing parent directory" }
 
     $gitEnvironmentNames = @(
         'GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_PREFIX','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY',
@@ -73,23 +79,18 @@ function Assert-TemporaryRootOutsideRepository {
                 (Test-Path -LiteralPath (Join-Path $probe 'refs') -PathType Container)
             )
             if ((Test-Path -LiteralPath $gitMarker) -or $bareRepositoryMarkers) {
-                throw 'QUALITY-GATE: temporary root must be outside the source repository and every Git repository'
+                throw "$Label must be outside the source repository and every Git repository"
             }
             $gitRoot = @(& git -C $probe rev-parse --show-toplevel 2>$null)
             $gitRootExit = $LASTEXITCODE
             $bareState = @(& git -C $probe rev-parse --is-bare-repository 2>$null)
             $bareStateExit = $LASTEXITCODE
             if ($gitRootExit -eq 0 -or ($bareStateExit -eq 0 -and ($bareState -join '').Trim() -eq 'true')) {
-                throw 'QUALITY-GATE: temporary root must be outside the source repository and every Git repository'
+                throw "$Label must be outside the source repository and every Git repository"
             }
             $parent = Split-Path -Parent $probe
             if ([string]::IsNullOrWhiteSpace($parent) -or [string]::Equals($parent, $probe, [StringComparison]::OrdinalIgnoreCase)) { break }
             $probe = $parent
-        }
-        $gitDirProbe = [IO.Path]::GetFullPath((Join-Path $temporaryRoot ('ts-' + ('0' * 32) + '\repo\.git\worktrees\wt')))
-        $gitDirUtf8Bytes = [Text.Encoding]::UTF8.GetByteCount($gitDirProbe)
-        if ($gitDirUtf8Bytes -gt $taskScopeGitDirByteBudget) {
-            throw ("QUALITY-GATE: temporary root would exceed Git for Windows GIT_DIR limit ({0} UTF-8 bytes); choose a shorter TemporaryRoot." -f $taskScopeGitDirByteBudget)
         }
     } finally {
         foreach ($name in $gitEnvironmentNames) {
@@ -100,6 +101,15 @@ function Assert-TemporaryRootOutsideRepository {
                 [Environment]::SetEnvironmentVariable($name, $savedValue, 'Process')
             }
         }
+    }
+}
+
+function Assert-TemporaryRootOutsideRepository {
+    Assert-DirectoryOutsideRepository -Path $temporaryBaseRoot -Label 'QUALITY-GATE: temporary root' -DirectoryLabel 'QUALITY-GATE: temporary path'
+    $gitDirProbe = [IO.Path]::GetFullPath((Join-Path $temporaryRoot ('ts-' + ('0' * 32) + '\repo\.git\worktrees\wt')))
+    $gitDirUtf8Bytes = [Text.Encoding]::UTF8.GetByteCount($gitDirProbe)
+    if ($gitDirUtf8Bytes -gt $taskScopeGitDirByteBudget) {
+        throw ("QUALITY-GATE: temporary root would exceed Git for Windows GIT_DIR limit ({0} UTF-8 bytes); choose a shorter TemporaryRoot." -f $taskScopeGitDirByteBudget)
     }
 }
 
@@ -120,110 +130,225 @@ function Get-PinnedExecutable {
     param(
         [Parameter(Mandatory)]$Tool,
         [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$CacheRoot,
         [TimeSpan]$DownloadBudget = [TimeSpan]::FromSeconds(180)
     )
     if ($Tool.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
         throw "$Name has an invalid SHA-256 pin"
     }
-    $toolRoot = Join-Path $temporaryRoot $Name
-    [void][IO.Directory]::CreateDirectory($toolRoot)
-    $archive = Join-Path $toolRoot 'download.zip'
-    $retryableStatus = @(408, 429, 500, 502, 503, 504)
-    $handler = $null
-    $client = $null
-    $deadline = $null
-    $operation = $null
-    $response = $null
-    $inputStream = $null
-    $outputStream = $null
-    $archiveCreated = $false
-    $completed = $false
-    $primaryError = $null
-    try {
-        $handler = [Net.Http.SocketsHttpHandler]::new()
-        $handler.ConnectTimeout = [TimeSpan]::FromSeconds(30)
-        $handler.MaxAutomaticRedirections = 5
-        $handler.MaxResponseDrainSize = 0
-        $client = [Net.Http.HttpClient]::new($handler)
-        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
-        $deadline = [Threading.CancellationTokenSource]::new($DownloadBudget)
-        $operationTimeout = [TimeSpan]::FromSeconds(60)
-        for ($attempt = 1; $attempt -le 3; $attempt++) {
-            $operation = $null
-            $response = $null
-            $inputStream = $null
-            $outputStream = $null
-            $attemptPrimaryError = $null
-            try {
-                $operation = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($deadline.Token)
-                $operation.CancelAfter($operationTimeout)
-                $response = $client.GetAsync($Tool.url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $operation.Token).GetAwaiter().GetResult()
-                $status = [int]$response.StatusCode
-                if ($attempt -lt 3 -and $status -in $retryableStatus) {
-                    Write-Warning "$Name download returned HTTP $status (attempt $attempt/3); retrying"
-                } else {
-                    $null = $response.EnsureSuccessStatusCode()
-                    $inputStream = $response.Content.ReadAsStream($deadline.Token)
-                    $outputStream = [IO.FileStream]::new($archive, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 65536, $true)
-                    $archiveCreated = $true
-                    $buffer = [byte[]]::new(65536)
-                    do {
-                        $operation.CancelAfter($operationTimeout)
-                        $count = $inputStream.ReadAsync($buffer, 0, $buffer.Length, $operation.Token).GetAwaiter().GetResult()
-                        if ($count -gt 0) {
-                            $null = $outputStream.WriteAsync($buffer, 0, $count, $deadline.Token).GetAwaiter().GetResult()
-                        }
-                    } while ($count -gt 0)
-                    $null = $outputStream.FlushAsync($deadline.Token).GetAwaiter().GetResult()
-                    $deadline.Token.ThrowIfCancellationRequested()
-                    $completed = $true
-                    break
+    if ($Name -notmatch '^[a-z0-9][a-z0-9._-]*$') {
+        throw "$Name has an invalid cache name"
+    }
+    function Assert-CacheDirectoryChain([string]$Path) {
+        $directory = [IO.DirectoryInfo]::new($Path)
+        while ($null -ne $directory) {
+            if ([IO.Directory]::Exists($directory.FullName)) {
+                $item = Get-Item -LiteralPath $directory.FullName -Force -ErrorAction Stop
+                if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "QUALITY-GATE: tool cache path must be a directory without reparse points: $($directory.FullName)"
                 }
-            } catch {
-                $attemptPrimaryError = $_
-                throw
-            } finally {
-                $cleanupErrors = [Collections.Generic.List[Exception]]::new()
-                foreach ($resource in @($outputStream, $inputStream, $response, $operation)) {
-                    if ($null -ne $resource) {
-                        try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+            }
+            $directory = $directory.Parent
+        }
+    }
+    function Get-StreamSha256([IO.Stream]$Stream) {
+        $Stream.Position = 0
+        $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+        try {
+            $buffer = [byte[]]::new(65536)
+            while (($count = $Stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $hasher.AppendData($buffer, 0, $count)
+            }
+            return [Convert]::ToHexString($hasher.GetHashAndReset()).ToLowerInvariant()
+        } finally { $hasher.Dispose() }
+    }
+    function Copy-VerifiedArchive {
+        param(
+            [Parameter(Mandatory)][string]$Path,
+            [Parameter(Mandatory)][string]$Destination,
+            [Parameter(Mandatory)][string]$ExpectedHash,
+            [Parameter(Mandatory)][string]$HashFailureMessage
+        )
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "$Name archive is not a regular file"
+        }
+        $stream = $null
+        $output = $null
+        $primaryError = $null
+        $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+        try {
+            $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 65536, [IO.FileOptions]::SequentialScan)
+            Assert-CacheDirectoryChain ([IO.Path]::GetDirectoryName($Path))
+            $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "$Name archive is not a regular file"
+            }
+            $actualHash = Get-StreamSha256 $stream
+            if ($actualHash -cne $ExpectedHash) { throw $HashFailureMessage }
+            $stream.Position = 0
+            $output = [IO.FileStream]::new($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 65536, $true)
+            $stream.CopyTo($output, 65536)
+            $output.Flush($true)
+        } catch {
+            $primaryError = $_
+            throw
+        } finally {
+            foreach ($resource in @($output, $stream)) {
+                if ($null -ne $resource) {
+                    try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+                }
+            }
+            if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+                throw [AggregateException]::new('Pinned archive verification cleanup failed', $cleanupErrors)
+            }
+        }
+    }
+    $sha256 = $Tool.sha256.ToLowerInvariant()
+    $cacheRoot = [IO.Path]::GetFullPath($CacheRoot)
+    $cacheToolRoot = Join-Path $cacheRoot $Name
+    $cacheArchive = Join-Path $cacheToolRoot ($sha256 + '.zip')
+    $toolRoot = Join-Path $temporaryRoot $Name
+    $extractionArchive = Join-Path $toolRoot 'extract.zip'
+    $temporaryVolume = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($temporaryRoot)).TrimEnd([char[]]@('\','/'))
+    $cacheVolume = [IO.Path]::GetPathRoot($cacheRoot).TrimEnd([char[]]@('\','/'))
+    if (![string]::Equals($temporaryVolume, $cacheVolume, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "QUALITY-GATE: tool cache root must be on the same volume as TemporaryRoot for atomic publication"
+    }
+    Assert-CacheDirectoryChain $cacheRoot
+    [void][IO.Directory]::CreateDirectory($toolRoot)
+    [void][IO.Directory]::CreateDirectory($cacheToolRoot)
+    Assert-CacheDirectoryChain $cacheToolRoot
+
+    $cacheHit = $false
+    if (Test-Path -LiteralPath $cacheArchive) {
+        $cacheItem = Get-Item -LiteralPath $cacheArchive -Force -ErrorAction Stop
+        if ($cacheItem.PSIsContainer -or ($cacheItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "$Name cached archive is not a regular file"
+        }
+        $cacheHit = $true
+    }
+
+    if (-not $cacheHit) {
+        $archive = Join-Path $toolRoot 'download.zip'
+        $verifiedArchive = Join-Path $toolRoot 'verified.zip'
+        $archiveExisted = Test-Path -LiteralPath $archive
+        $retryableStatus = @(408, 429, 500, 502, 503, 504)
+        $handler = $null
+        $client = $null
+        $deadline = $null
+        $operation = $null
+        $response = $null
+        $inputStream = $null
+        $outputStream = $null
+        $downloadCompleted = $false
+        $primaryError = $null
+        try {
+            $handler = [Net.Http.SocketsHttpHandler]::new()
+            $handler.ConnectTimeout = [TimeSpan]::FromSeconds(30)
+            $handler.MaxAutomaticRedirections = 5
+            $handler.MaxResponseDrainSize = 0
+            $client = [Net.Http.HttpClient]::new($handler)
+            $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+            $deadline = [Threading.CancellationTokenSource]::new($DownloadBudget)
+            $operationTimeout = [TimeSpan]::FromSeconds(60)
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                $operation = $null
+                $response = $null
+                $inputStream = $null
+                $outputStream = $null
+                $attemptPrimaryError = $null
+                try {
+                    $operation = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($deadline.Token)
+                    $operation.CancelAfter($operationTimeout)
+                    $response = $client.GetAsync($Tool.url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $operation.Token).GetAwaiter().GetResult()
+                    $status = [int]$response.StatusCode
+                    if ($attempt -lt 3 -and $status -in $retryableStatus) {
+                        Write-Warning "$Name download returned HTTP $status (attempt $attempt/3); retrying"
+                    } else {
+                        $null = $response.EnsureSuccessStatusCode()
+                        $inputStream = $response.Content.ReadAsStream($deadline.Token)
+                        $outputStream = [IO.FileStream]::new($archive, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 65536, $true)
+                        $buffer = [byte[]]::new(65536)
+                        do {
+                            $operation.CancelAfter($operationTimeout)
+                            $count = $inputStream.ReadAsync($buffer, 0, $buffer.Length, $operation.Token).GetAwaiter().GetResult()
+                            if ($count -gt 0) {
+                                $null = $outputStream.WriteAsync($buffer, 0, $count, $deadline.Token).GetAwaiter().GetResult()
+                            }
+                        } while ($count -gt 0)
+                        $null = $outputStream.FlushAsync($deadline.Token).GetAwaiter().GetResult()
+                        $deadline.Token.ThrowIfCancellationRequested()
+                        $downloadCompleted = $true
+                        break
+                    }
+                } catch {
+                    $attemptPrimaryError = $_
+                    throw
+                } finally {
+                    $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+                    foreach ($resource in @($outputStream, $inputStream, $response, $operation)) {
+                        if ($null -ne $resource) {
+                            try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+                        }
+                    }
+                    $outputStream = $null
+                    $inputStream = $null
+                    $response = $null
+                    $operation = $null
+                    if ($null -eq $attemptPrimaryError -and $cleanupErrors.Count -gt 0) {
+                        throw [AggregateException]::new('Pinned download response cleanup failed', $cleanupErrors)
                     }
                 }
-                $outputStream = $null
-                $inputStream = $null
-                $response = $null
-                $operation = $null
-                if ($null -eq $attemptPrimaryError -and $cleanupErrors.Count -gt 0) {
-                    throw [AggregateException]::new('Pinned download response cleanup failed', $cleanupErrors)
+                $null = [Threading.Tasks.Task]::Delay([TimeSpan]::FromSeconds($attempt), $deadline.Token).GetAwaiter().GetResult()
+            }
+            Copy-VerifiedArchive -Path $archive -Destination $verifiedArchive -ExpectedHash $sha256 -HashFailureMessage "$Name archive SHA-256 did not match the pinned value"
+            Assert-CacheDirectoryChain $cacheToolRoot
+            try {
+                [IO.File]::Move($verifiedArchive, $cacheArchive, $false)
+            } catch [IO.IOException] {
+                if (-not (Test-Path -LiteralPath $cacheArchive -PathType Leaf)) { throw }
+            }
+            Assert-CacheDirectoryChain $cacheToolRoot
+        } catch {
+            $primaryError = $_
+            if (-not $downloadCompleted -and $null -ne $deadline -and $deadline.IsCancellationRequested) {
+                throw [TimeoutException]::new("$Name download exceeded its total deadline", $_.Exception)
+            }
+            throw
+        } finally {
+            $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+            foreach ($resource in @($client, $handler, $deadline)) {
+                if ($null -ne $resource) {
+                    try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
                 }
             }
-            $null = [Threading.Tasks.Task]::Delay([TimeSpan]::FromSeconds($attempt), $deadline.Token).GetAwaiter().GetResult()
-        }
-    } catch {
-        $primaryError = $_
-        if ($null -ne $deadline -and $deadline.IsCancellationRequested) {
-            throw [TimeoutException]::new("$Name download exceeded its total deadline", $_.Exception)
-        }
-        throw
-    } finally {
-        $cleanupErrors = [Collections.Generic.List[Exception]]::new()
-        foreach ($resource in @($client, $handler, $deadline)) {
-            if ($null -ne $resource) {
-                try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+            if (-not $archiveExisted -and (Test-Path -LiteralPath $archive)) {
+                try { [IO.File]::Delete($archive) } catch { $cleanupErrors.Add($_.Exception) }
+            }
+            if (Test-Path -LiteralPath $verifiedArchive) {
+                try { [IO.File]::Delete($verifiedArchive) } catch { $cleanupErrors.Add($_.Exception) }
+            }
+            if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+                throw [AggregateException]::new('Pinned download cleanup failed', $cleanupErrors)
             }
         }
-        if (-not $completed -and $archiveCreated) {
-            try { [IO.File]::Delete($archive) } catch { $cleanupErrors.Add($_.Exception) }
-        }
-        if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
-            throw [AggregateException]::new('Pinned download cleanup failed', $cleanupErrors)
+    }
+    $extractionError = $null
+    try {
+        Assert-CacheDirectoryChain $cacheToolRoot
+        Copy-VerifiedArchive -Path $cacheArchive -Destination $extractionArchive -ExpectedHash $sha256 -HashFailureMessage "$Name cached archive SHA-256 did not match the pinned value"
+        Expand-Archive -LiteralPath $extractionArchive -DestinationPath $toolRoot -Force
+    } catch {
+        $extractionError = $_
+        throw
+    } finally {
+        if (Test-Path -LiteralPath $extractionArchive) {
+            try { [IO.File]::Delete($extractionArchive) } catch {
+                if ($null -eq $extractionError) { throw }
+            }
         }
     }
-    $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualHash -ne $Tool.sha256.ToLowerInvariant()) {
-        throw "$Name archive SHA-256 did not match the pinned value"
-    }
-    Expand-Archive -LiteralPath $archive -DestinationPath $toolRoot -Force
     $executable = Get-ChildItem -LiteralPath $toolRoot -Filter $Tool.executable -File -Recurse | Select-Object -First 1
     if (-not $executable) {
         throw "$Name executable was not found in the verified archive"
@@ -233,6 +358,8 @@ function Get-PinnedExecutable {
 
 try {
     Assert-TemporaryRootOutsideRepository
+    $toolCacheRoot = [IO.Path]::GetFullPath($ToolCacheRoot)
+    Assert-DirectoryOutsideRepository -Path $toolCacheRoot -Label 'QUALITY-GATE: tool cache root' -DirectoryLabel 'QUALITY-GATE: tool cache path'
     & (Join-Path $PSScriptRoot 'verify-runtime.ps1')
     $null = Get-Command git -ErrorAction Stop
     if (-not [IO.Directory]::Exists($temporaryBaseRoot)) {
@@ -350,8 +477,8 @@ try {
     & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-forecast-regressions.ps1')
     if ($LASTEXITCODE -ne 0) { throw "project-forecast-regressions.ps1 failed with exit code $LASTEXITCODE" }
 
-    $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint'
-    $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks'
+    $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
+    $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
 
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
