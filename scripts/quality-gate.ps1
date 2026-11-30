@@ -278,6 +278,10 @@ try {
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
     Write-Output 'PASS: actionlint'
 
+    Write-Output 'QUALITY-GATE: running all-object secret scan regressions'
+    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/git-object-secret-scan-regressions.ps1') -GitleaksPath $gitleaks -TempRoot $temporaryRoot
+    if ($LASTEXITCODE -ne 0) { throw "git-object-secret-scan-regressions.ps1 failed with exit code $LASTEXITCODE" }
+
     Write-Output 'QUALITY-GATE: scanning current files and Git history for secrets'
     Invoke-NativeChecked -Executable $gitleaks -Arguments @('dir', '--redact=100', '--no-banner', $repoRoot) -Label 'Gitleaks working-tree scan'
 
@@ -351,7 +355,9 @@ try {
         $pushLogOptions = '--no-textconv --full-history ' + ($normalizedPushRanges -join ' ')
         Invoke-NativeChecked -Executable $gitleaks -Arguments @('git', '--redact=100', '--no-banner', ('--log-opts=' + $pushLogOptions), $repoRoot) -Label 'Gitleaks pushed-history scan'
     }
-    Write-Output 'PASS: Gitleaks working tree, reachable history and supplied push ranges'
+    Write-Output 'QUALITY-GATE: scanning all Git objects for secrets'
+    & (Join-Path $PSScriptRoot 'scan-git-objects.ps1') -RepositoryRoot $repoRoot -GitPath (Get-Command git).Source -GitleaksPath $gitleaks -TemporaryRoot $temporaryRoot -Quiet
+    Write-Output 'PASS: Gitleaks working tree, reachable history, supplied push ranges and all objects'
 
     if (-not $BaseRef -and $env:PR_BASE_BRANCH) {
         $BaseRef = 'origin/' + $env:PR_BASE_BRANCH
