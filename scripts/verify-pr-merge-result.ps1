@@ -29,12 +29,17 @@ $null = Get-Command git -ErrorAction Stop
 
 function Invoke-GitReadOnly {
     param([Parameter(Mandatory)][string[]]$Arguments)
-    $output = @(& git -C $repositoryRoot @Arguments 2>$null)
+    $output = @(& git --no-replace-objects -C $repositoryRoot @Arguments 2>$null)
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         throw 'PR_MERGE_RESULT_GIT_READ_FAILED'
     }
     return ($output -join '').Trim()
+}
+
+$replaceRefs = Invoke-GitReadOnly @('for-each-ref', '--format=%(refname)', 'refs/replace')
+if (-not [string]::IsNullOrWhiteSpace($replaceRefs)) {
+    throw 'PR_MERGE_RESULT_REPLACE_REFS_FORBIDDEN'
 }
 
 $resolvedTest = Invoke-GitReadOnly @('rev-parse', '--verify', ($test + '^{commit}'))

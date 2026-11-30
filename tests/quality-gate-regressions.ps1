@@ -72,9 +72,18 @@ if (
     $runtimeVerifier -notmatch 'DisplayVersion' -or
     $runtimeVerifier -notmatch 'BuildBranch' -or
     $runtimeVerifier -notmatch 'InstallationType' -or
-    $runtimeVerifier -notmatch '\$build -ne \[int\]\$policy\.ci\.build'
+    $runtimeVerifier -notmatch '\$build -ne \[int\]\$policy\.ci\.build' -or
+    $runtimeVerifier -match '\$PSVersionTable\[[''"]Prerelease[''"]\]' -or
+    $runtimeVerifier -notmatch '\$version\.PreReleaseLabel' -or
+    $runtimeVerifier -notmatch 'SemanticVersion'
 ) {
-    throw 'Runtime verifier must enforce the shared PowerShell, OS release, branch, architecture, and exact CI baseline'
+    throw 'Runtime verifier must enforce the shared PowerShell, SemVer PreReleaseLabel, OS release, branch, architecture, and exact CI baseline'
+}
+foreach ($blockedPreRelease in @('7.6.10-rc.1', '7.6.11-rc.1')) {
+    $parsedPreRelease = [System.Management.Automation.SemanticVersion]::Parse($blockedPreRelease)
+    if ([string]::IsNullOrWhiteSpace([string]$parsedPreRelease.PreReleaseLabel)) {
+        throw "SemanticVersion must expose PreReleaseLabel for prerelease build: $blockedPreRelease"
+    }
 }
 $developerModeOffset = $runtimeVerifier.IndexOf("    'developer' {", [StringComparison]::Ordinal)
 $ciModeOffset = $runtimeVerifier.IndexOf("    'ci' {", [StringComparison]::Ordinal)

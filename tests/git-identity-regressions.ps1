@@ -980,7 +980,59 @@ function Assert-GitWorktreeEnvironment {
             }
         }
     }
-    if ($passed -ne 35) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 35, got ' + $passed) }
+    Case 'GIT-ID-036 hook falls back to common repo config before classifying missing worktree drift' {
+        $pwsh = Join-Path $PSHOME 'pwsh.exe'
+        $verifyScript = Join-Path $repoRoot 'scripts/verify-git-identity.ps1'
+        Invoke-GitFixture -Directory $worktree -Arguments @('config','--worktree','--unset-all','user.name') | Out-Null
+        Invoke-GitFixture -Directory $worktree -Arguments @('config','--worktree','--unset-all','user.email') | Out-Null
+        try {
+            $matchingResult = Invoke-GitProcess -Executable $pwsh -WorkingDirectory $worktree -Arguments @('-NoLogo','-NoProfile','-File',$verifyScript,'-RepositoryRoot',$worktree,'-HookContext') -Environment @{
+                GIT_AUTHOR_NAME='Scope Fixture'
+                GIT_AUTHOR_EMAIL='scope@example.invalid'
+                GIT_COMMITTER_NAME='Scope Fixture'
+                GIT_COMMITTER_EMAIL='scope@example.invalid'
+            }
+            if ($matchingResult.ExitCode -ne 24 -or $matchingResult.StdErr -notmatch 'GIT_IDENTITY_WORKTREE_NAME_MISMATCH') {
+                throw ('MISSING_WORKTREE_CONFIG_DID_NOT_RETURN_REPAIRABLE_EXIT_24:' + $matchingResult.ExitCode + ':' + $matchingResult.StdErr)
+            }
+            $overrideResult = Invoke-GitProcess -Executable $pwsh -WorkingDirectory $worktree -Arguments @('-NoLogo','-NoProfile','-File',$verifyScript,'-RepositoryRoot',$worktree,'-HookContext') -Environment @{
+                GIT_AUTHOR_NAME='Untrusted Name'
+                GIT_AUTHOR_EMAIL='scope@example.invalid'
+                GIT_COMMITTER_NAME='Scope Fixture'
+                GIT_COMMITTER_EMAIL='scope@example.invalid'
+            }
+            if ($overrideResult.ExitCode -ne 23 -or $overrideResult.StdErr -notmatch 'GIT_IDENTITY_ENVIRONMENT_OVERRIDE:GIT_AUTHOR_NAME') {
+                throw ('UNMATCHED_ENV_DID_NOT_RETURN_EXIT_23:' + $overrideResult.ExitCode + ':' + $overrideResult.StdErr)
+            }
+        } finally {
+            $null = Set-GitWorktreeIdentity -RepositoryRoot $worktree -Login 'synthetic-owner' -UserId '123456'
+        }
+    }
+    Case 'GIT-ID-037 commit identity rejects refs/replace entries fail-closed' {
+        $replaceRef = 'refs/replace/' + $script:good
+        Invoke-GitFixture -Directory $worktree -Arguments @('update-ref',$replaceRef,$base) | Out-Null
+        try {
+            ExpectFailure { Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @($base + '..' + $script:good) } 'GIT_IDENTITY_REPLACE_REFS_FORBIDDEN'
+        } finally {
+            Invoke-GitFixture -Directory $worktree -Arguments @('update-ref','-d',$replaceRef) | Out-Null
+        }
+    }
+    Case 'GIT-ID-038 Initialize-GitWorktreeConfig sets repositoryformatversion 1' {
+        $formatRepo = Join-Path $scratch 'format-version-repo'
+        Invoke-GitFixture -Directory $scratch -Arguments @('init','--quiet',$formatRepo) | Out-Null
+        Invoke-GitFixture -Directory $formatRepo -Arguments @('config','--local','core.repositoryformatversion','0') | Out-Null
+        Invoke-GitFixture -Directory $formatRepo -Arguments @('config','user.name','Format Fixture') | Out-Null
+        Invoke-GitFixture -Directory $formatRepo -Arguments @('config','user.email','format@example.invalid') | Out-Null
+        WriteText (Join-Path $formatRepo 'config/github/repository.json') (@{commitIdentity=@{login='format-owner';userId='123456'}} | ConvertTo-Json -Depth 4)
+        WriteText (Join-Path $formatRepo 'README.md') 'Repository format version fixture.'
+        Invoke-GitFixture -Directory $formatRepo -Arguments @('add','.') | Out-Null
+        Invoke-GitFixture -Directory $formatRepo -Arguments @('commit','--quiet','-m','test: format version fixture') | Out-Null
+        $null = Initialize-GitWorktreeConfig -RepositoryRoot $formatRepo
+        if ((Invoke-GitFixture -Directory $formatRepo -Arguments @('config','--local','--get','core.repositoryformatversion')) -cne '1') {
+            throw 'REPOSITORY_FORMAT_VERSION_NOT_UPGRADED_TO_1'
+        }
+    }
+    if ($passed -ne 38) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 38, got ' + $passed) }
     Write-Output ('GIT-IDENTITY-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

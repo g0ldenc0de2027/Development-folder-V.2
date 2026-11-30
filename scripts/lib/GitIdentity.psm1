@@ -154,7 +154,13 @@ function Assert-GitWorktreeEnvironment {
         $unmatchedIdentityEnvironment = [Collections.Generic.List[string]]::new()
         if ($HookContext) {
             $configuredName = Get-GitIdentityConfigValue -RepositoryRoot $context.Root -Arguments @('config','--worktree','--get','user.name')
+            if ([string]::IsNullOrEmpty($configuredName)) {
+                $configuredName = Get-GitIdentityConfigValue -RepositoryRoot $context.Root -Arguments @('config','--get','user.name')
+            }
             $configuredEmail = Get-GitIdentityConfigValue -RepositoryRoot $context.Root -Arguments @('config','--worktree','--get','user.email')
+            if ([string]::IsNullOrEmpty($configuredEmail)) {
+                $configuredEmail = Get-GitIdentityConfigValue -RepositoryRoot $context.Root -Arguments @('config','--get','user.email')
+            }
             foreach ($name in $mismatches) {
                 $value = [Environment]::GetEnvironmentVariable($name,'Process')
                 $configured = if ($name -match '_NAME$') { $configuredName } else { $configuredEmail }
@@ -188,6 +194,7 @@ function Invoke-GitIdentityProcess {
     $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     $start.ArgumentList.Add('--no-pager')
+    $start.ArgumentList.Add('--no-replace-objects')
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     foreach ($name in @($start.Environment.Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) })) {
         $null = $start.Environment.Remove([string]$name)
@@ -397,6 +404,10 @@ function Initialize-GitWorktreeConfig {
         throw 'GIT_IDENTITY_SHARED_CORE_BARE_UNSAFE'
     }
 
+    $formatVersion = Get-GitIdentityAdminConfigValue -GitDirectory $commonDir -Arguments @('config','--local','--get','core.repositoryformatversion')
+    if ([string]::IsNullOrWhiteSpace($formatVersion) -or $formatVersion -ceq '0') {
+        $null = Invoke-GitIdentityAdminCommand -GitDirectory $commonDir -Arguments @('config','--local','core.repositoryformatversion','1')
+    }
     if ($extensionValues.Count -eq 0 -or $extensionValues[0] -cne 'true') {
         $null = Invoke-GitIdentityCommand -RepositoryRoot $root -Arguments @('config','--local','extensions.worktreeConfig','true')
     }
@@ -486,6 +497,10 @@ function Assert-GitCommitIdentity {
     $root = [IO.Path]::GetFullPath($RepositoryRoot)
     $null = Assert-GitWorktreeEnvironment -RepositoryRoot $root
     $policy = Get-GitIdentityPolicy -RepositoryRoot $root
+    $replaceRefs = Invoke-GitIdentityCommand -RepositoryRoot $root -Arguments @('for-each-ref','--format=%(refname)','refs/replace')
+    if (-not [string]::IsNullOrWhiteSpace($replaceRefs)) {
+        throw 'GIT_IDENTITY_REPLACE_REFS_FORBIDDEN'
+    }
     $shaPattern = '(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})'
     if ($RemoteName -and $RemoteName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$') { throw 'GIT_IDENTITY_REMOTE_NAME_INVALID' }
     foreach ($rangeArgument in $CommitRange) {
