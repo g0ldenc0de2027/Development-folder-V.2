@@ -340,7 +340,28 @@ printf '%s\n' "$task_id"
 '@
         $parserScript = $parserScript.Replace('__PARSER__',$parserMatch.Value).Replace("`r`n","`n")
         [IO.File]::WriteAllText($parserPath,$parserScript,$utf8)
-        $sh = (Get-Command sh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $shCommand = Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($shCommand) {
+            $sh = $shCommand.Source
+        } else {
+            $gitExe = (Get-Command git -ErrorAction Stop).Source
+            $execPathOutput = @(& git --exec-path 2>$null)
+            $sh = $null
+            foreach ($startPath in @($gitExe, ([string]($execPathOutput | Select-Object -First 1)).Trim())) {
+                if ([string]::IsNullOrWhiteSpace($startPath)) { continue }
+                $cursor = [IO.Path]::GetFullPath($startPath)
+                if (Test-Path -LiteralPath $cursor -PathType Leaf) { $cursor = [IO.Path]::GetDirectoryName($cursor) }
+                while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+                    $candidate = Join-Path $cursor 'bin/sh.exe'
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $sh = $candidate; break }
+                    $parent = [IO.Directory]::GetParent($cursor)
+                    if ($null -eq $parent -or $parent.FullName.Equals($cursor, [StringComparison]::OrdinalIgnoreCase)) { break }
+                    $cursor = $parent.FullName
+                }
+                if ($sh) { break }
+            }
+            if (-not $sh) { throw 'GIT_FOR_WINDOWS_SH_NOT_FOUND' }
+        }
         foreach ($case in @(
             @{ Ref='refs/heads/task/T-008'; Exit=0; Id='T-008' }
             @{ Ref='refs/heads/task/T-1000'; Exit=0; Id='T-1000' }
