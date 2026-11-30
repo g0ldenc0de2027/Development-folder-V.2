@@ -38,6 +38,29 @@ Scope guard не создаёт изоляцию ОС и не аутентифи
 
 pre-commit и pre-push запускают тот же глобальный audit. Изменения в соседних деревьях блокируют commit/publish; автоматического удаления, reset, clean и stash нет. После interruption сначала восстановите handoff и проверьте worktree. Bare admin repository не используйте для git status.
 
+## Переносимые канонические Git hooks (`<git-common-dir>/hooks/`)
+
+Чтобы любой worktree (включая старые ветки без актуального `.githooks/`) всегда исполнял канонические правила `main` и не ломался при переносе каталога на другой диск или ПК, `scripts/github/configure-local.ps1` через `scripts/github/install-portable-hooks.ps1` снимает `core.hooksPath` и устанавливает переносимые POSIX `sh`-shims (`pre-commit`, `pre-push`, `pre-auto-gc`) в общий `<git-common-dir>/hooks/`.
+
+- Shims не содержат абсолютных путей: при каждом вызове они через `git worktree list --porcelain` находят канонический worktree ветки `refs/heads/main` (либо primary non-bare worktree при отсутствии bare-admin), отклоняют `reparse point` / symlink и делегируют исполнение в `<main>/.githooks/<hook>`.
+- Канонические `.githooks/pre-commit` и `.githooks/pre-push` запускают `verify-git-hook-context.ps1`, `task-worktree-audit.ps1`, `verify-git-identity.ps1` и `configure-local.ps1` из своего канонического корня относительно вызываемого worktree `-RepositoryRoot` (а при отсутствии `config/worktree-quarantine.json` в старом worktree используют канонический файл из `main`).
+- Проверка состояния без изменений выполняется через `pwsh -NoLogo -NoProfile -File scripts/github/install-portable-hooks.ps1 -VerifyOnly`. При переносе всего каталога достаточно выполнить `git worktree repair` без перенастройки hooks.
+
+## Git maintenance и all-object secret scan
+
+Любой `gc`, `prune`, `repack`, `maintenance run` и `reflog expire` выполняется только через `scripts/invoke-git-maintenance.ps1`. Wrapper сначала запускает `scripts/scan-git-objects.ps1` и только после PASS выполняет фиксированную maintenance-команду; находки или ошибки инвентаризации, чтения, экспорта либо Gitleaks блокируют maintenance fail-closed.
+
+Scanner перечисляет все объекты через `git --no-replace-objects cat-file --batch-all-objects`, проверяет OID, тип и размер, затем экспортирует raw payload binary-exact. OID дополнительно связывается с payload хешем `<type> <size>\0<payload>`. Все проекции объединяются в один scan-stream с OID/type/size-заголовками и NUL-to-LF заменой: Gitleaks проверяет один обычный текстовый файл, поэтому не может пропустить отдельный объект как распознанный archive/application file. Длина stream проверяется против суммы заголовков и payload. Attestation содержит counts, object format, projection и результат, но не секреты и не абсолютные рабочие пути.
+
+Переданный или загруженный бинарник Gitleaks проверяется по pinned archive и SHA-256; выполняется только копия, извлечённая из проверенного archive. `GITLEAKS_CONFIG` и `GITLEAKS_CONFIG_TOML` не наследуются, `.gitleaksignore` изолируется пустым файлом, `gitleaks:allow` не подавляет находки, archive-depth установлен в 100, а `--max-target-megabytes` рассчитывается в десятичных мегабайтах не ниже фактической длины stream. Общий 600-секундный deadline покрывает все Git subprocesses и batch reads; при timeout Git process завершается принудительно, а cleanup удаляет raw payloads. JSON report обязателен и валидируется даже при exit 0. Пустой, отсутствующий, `null` или несовместимый с exit code report блокирует maintenance fail-closed.
+
+Unreachable/dangling объекты не считаются повреждением: они входят в scan, а удаление выполняется отдельно и только после решения владельца. `configure-local.ps1` отключает implicit maintenance (`gc.auto=0`, `maintenance.auto=false`), закрепляет `gc.pruneExpire=2.weeks.ago` и проверяет наличие `pre-auto-gc`; hook сначала проверяет Git hook context и отклоняет `GIT_OBJECT_DIRECTORY`/`GIT_ALTERNATE_OBJECT_DIRECTORIES` и иные недопустимые `GIT_*` overrides, затем допускает автоматический GC только при отсутствующем или каноническом `gc.pruneExpire=2.weeks.ago` и блокируется при находках или ошибках scan. Git может вернуть exit 0 после abort hook, поэтому оператор проверяет сообщение hook и отсутствие нового pack/изменение объектов, а не только exit code. Wrapper также отклоняет explicit object-store overrides, принудительно задаёт `gc.pruneExpire=2.weeks.ago` для всех maintenance-команд, а `prune` дополнительно получает явный `--expire=2.weeks.ago`, поэтому mutable local config не отменить grace period. Операция `reflog-expire` использует `--all` и фактически удаляет старые entries во всех refs. Ошибки восстановления environment агрегируются с основной ошибкой. Это не заменяет запрет параллельного explicit maintenance. Произвольные Git-команды wrapper не принимает. Успешный scan не доказывает отсутствие секретов вне покрытия правил Gitleaks и не заменяет review.
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/scan-git-objects.ps1 -AttestationPath '<внешний-каталог>/git-object-scan.json'
+pwsh -NoLogo -NoProfile -File scripts/invoke-git-maintenance.ps1 -Operation prune
+```
+
 ## Соло-владелец, независимое review и граница доверия
 
 Владелец решил не добавлять внешний GitHub App и оставить себя корнем доверия. В live ruleset число обязательных human approvals равно нулю, CODEOWNERS review выключен и CODEOWNERS-файл отсутствует. Поэтому ручная проверка владельцем точного PR diff — организационный merge gate; GitHub её не обеспечивает.
