@@ -1,22 +1,28 @@
 [CmdletBinding()]
 param(
+    [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path,
     [switch]$IdentityOnly,
     [switch]$HookContext
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$scriptRepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$repoRoot = (Resolve-Path -LiteralPath $RepositoryRoot).Path
 Set-Location -LiteralPath $repoRoot
-$config = Get-Content -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Raw | ConvertFrom-Json -AsHashtable
-Import-Module (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Force
+$repoConfigPath = Join-Path $repoRoot 'config/github/repository.json'
+if (-not (Test-Path -LiteralPath $repoConfigPath -PathType Leaf)) {
+    $repoConfigPath = Join-Path $scriptRepoRoot 'config/github/repository.json'
+}
+$config = Get-Content -LiteralPath $repoConfigPath -Raw | ConvertFrom-Json -AsHashtable
+Import-Module (Join-Path $scriptRepoRoot 'scripts/lib/GitIdentity.psm1') -Force
 $null = Assert-GitWorktreeEnvironment -RepositoryRoot $repoRoot -HookContext:$HookContext
 foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) })) {
     Remove-Item -LiteralPath ('Env:' + [string]$name) -ErrorAction SilentlyContinue
 }
 $requiredHooks = @('.githooks/pre-commit','.githooks/pre-push','scripts/verify-git-hook-context.ps1')
-if (-not $IdentityOnly) { $requiredHooks += '.githooks/pre-auto-gc' }
+if (-not $IdentityOnly) { $requiredHooks += @('.githooks/pre-auto-gc','scripts/github/install-portable-hooks.ps1') }
 foreach ($hookPath in $requiredHooks) {
-    $fullHookPath = Join-Path $repoRoot $hookPath
+    $fullHookPath = Join-Path $scriptRepoRoot $hookPath
     if (-not (Test-Path -LiteralPath $fullHookPath -PathType Leaf)) { throw ('Required Git gate is missing: ' + $hookPath) }
 }
 $expectedRemoteUrl = "https://github.com/$($config.repository).git"
@@ -45,8 +51,8 @@ if ($IdentityOnly) {
 }
 
 # Repository-wide settings remain common; identity above is deliberately worktree-scoped.
-git -C $repoRoot config --local core.hooksPath .githooks
-if ($LASTEXITCODE -ne 0) { throw 'Could not configure repository-local hooksPath' }
+& (Join-Path $PSScriptRoot 'install-portable-hooks.ps1') -RepositoryRoot $repoRoot
+if ($LASTEXITCODE -ne 0) { throw 'Could not install portable repository Git hook shims' }
 git -C $repoRoot config --local fetch.prune true
 if ($LASTEXITCODE -ne 0) { throw 'Could not configure fetch.prune' }
 git -C $repoRoot config --local gc.auto 0
