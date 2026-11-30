@@ -78,7 +78,7 @@ function Run([string[]]$Arguments,[int]$Expected=0,[string]$ErrorCode='') {
     if($ErrorCode -and -not $err.Contains($ErrorCode)){throw "Expected error code $ErrorCode; got $err"}
     if($exit -eq 0){return (($output -join [Environment]::NewLine)|ConvertFrom-Json -Depth 30)}
 }
-function Run-Captured([string[]]$Arguments,[string]$Root=$fixture,[System.Collections.IDictionary]$Environment=@{}) {
+function Run-Captured([string[]]$Arguments,[string]$Root=$fixture,[System.Collections.IDictionary]$Environment=@{},[string]$CliPath=$cli) {
     $start=[Diagnostics.ProcessStartInfo]::new()
     $start.FileName=$pwsh
     $start.UseShellExecute=$false
@@ -86,7 +86,7 @@ function Run-Captured([string[]]$Arguments,[string]$Root=$fixture,[System.Collec
     $start.RedirectStandardOutput=$true
     $start.RedirectStandardError=$true
     foreach($name in $Environment.Keys){$start.Environment[[string]$name]=[string]$Environment[$name]}
-    foreach($argument in (@('-NoLogo','-NoProfile','-File',$cli,'-ProjectRoot',$Root)+$Arguments)) { $start.ArgumentList.Add([string]$argument) }
+    foreach($argument in (@('-NoLogo','-NoProfile','-File',$CliPath,'-ProjectRoot',$Root)+$Arguments)) { $start.ArgumentList.Add([string]$argument) }
     $process=[Diagnostics.Process]::new()
     $stdout=[IO.MemoryStream]::new()
     $stderr=[IO.MemoryStream]::new()
@@ -103,6 +103,32 @@ function Run-Captured([string[]]$Arguments,[string]$Root=$fixture,[System.Collec
         $stdout.Dispose()
         $stderr.Dispose()
     }
+}
+function Capture-Arguments([string]$Text='Synthetic capture') {
+    return @('capture','-Title','Test','-Text',$Text,'-Source','synthetic','-Scope','fixture','-Author','fixture','-Runtime','test')
+}
+function New-FaultCli([string]$Name,[System.Collections.IDictionary]$Replacements) {
+    $faultRoot=Join-Path $scratch ('fault-'+$Name+'-'+[guid]::NewGuid().ToString('N'))
+    $scriptRoot=Join-Path $faultRoot 'scripts'
+    $configRoot=Join-Path $faultRoot 'config'
+    [IO.Directory]::CreateDirectory($scriptRoot)|Out-Null
+    [IO.Directory]::CreateDirectory($configRoot)|Out-Null
+    Copy-Item -LiteralPath $cli -Destination (Join-Path $scriptRoot 'kb.ps1')
+    Copy-Item -LiteralPath (Join-Path $repo 'scripts/verify-runtime.ps1') -Destination (Join-Path $scriptRoot 'verify-runtime.ps1')
+    Copy-Item -LiteralPath (Join-Path $repo 'config/runtime-support.json') -Destination (Join-Path $configRoot 'runtime-support.json')
+    $faultCli=Join-Path $scriptRoot 'kb.ps1'
+    $text=[IO.File]::ReadAllText($faultCli)
+    foreach($find in $Replacements.Keys) {
+        if(-not $text.Contains([string]$find)){throw "Fault pattern not found: $find"}
+        $text=$text.Replace([string]$find,[string]$Replacements[$find])
+    }
+    [IO.File]::WriteAllText($faultCli,$text,$utf8)
+    return $faultCli
+}
+function Get-PartFiles {
+    $inbox=Join-Path $fixture 'data/knowledge/inbox'
+    if(-not (Test-Path -LiteralPath $inbox -PathType Container)){return @()}
+    return @(Get-ChildItem -LiteralPath $inbox -Filter '*.part' -File)
 }
 function Case([string]$Name,[scriptblock]$Body) {
     Reset-Fixture
@@ -570,7 +596,7 @@ try {
         $before=Hash (Join-Path $fixture 'knowledge/catalog.json')
         $a=(Run @('capture','-Title','Новый урок','-Text','Проверить порядок событий','-Source','synthetic','-Scope','fixture','-Author','fixture','-Runtime','test')).result
         $b=(Run @('capture','-Title','Другой урок','-Text','Проверить другой результат','-Source','synthetic','-Scope','fixture','-Author','fixture','-Runtime','test')).result
-        if($a.id -eq $b.id -or $a.admitted -or -not(Test-Path -LiteralPath (Join-Path $fixture $a.file))){throw 'capture'}
+        if($a.id -eq $b.id -or $a.admitted -or -not(Test-Path -LiteralPath (Join-Path $fixture $a.file)) -or @(Get-PartFiles).Count -ne 0){throw 'capture'}
         $envelope=Get-Content -LiteralPath (Join-Path $fixture $a.file) -Raw | ConvertFrom-Json
         $rawEnvelope=Get-Content -LiteralPath (Join-Path $fixture $a.file) -Raw
         if($envelope.schemaVersion -ne 2 -or $envelope.source -cne 'synthetic' -or $envelope.scope -cne 'fixture' -or $envelope.author -cne 'fixture' -or $envelope.runtime -cne 'test' -or $rawEnvelope -notmatch '"createdAt"\s*:\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"'){throw 'provenance'}
@@ -582,6 +608,92 @@ try {
     Case 'LKB-006 obvious secret candidate refusal' {
         $value='password'+'='+'syntheticvalueonly123'
         $null=Run @('capture','-Title','Test','-Text',$value,'-Source','synthetic','-Scope','fixture','-Author','fixture','-Runtime','test') 1 'KB_POSSIBLE_SECRET'
+    }
+    Case 'LOW-08 modern secret prefixes are refused' {
+        $values=@(
+            ('github'+'_pat_'+('A'*36)),
+            ('gh'+'p_'+('B'*36)),
+            ('sk'+'-proj-'+('C'*36)),
+            ('sk'+'-ant-'+('D'*36)),
+            ('gl'+'pat-'+('E'*36)),
+            ('npm'+'_'+('F'*36)),
+            ('hf'+'_'+('G'*36)),
+            ('AK'+'IA'+('A'*9)+'Z1234567'),
+            ('AS'+'IA'+('B'*9)+'Y7654321'),
+            ('xox'+'b-'+('J'*20)),
+            ('sk'+'_live_'+('K'*24)),
+            ('rk'+'_test_'+('L'*24)),
+            ('AI'+'za'+('M'*35)),
+            ('S'+'G.'+('N'*20)+'.'+('O'*20))
+        )
+        for($index=0;$index -lt $values.Count;$index++) {
+            try {$null=Run (Capture-Arguments $values[$index]) 1 'KB_POSSIBLE_SECRET'}
+            catch { throw "modern secret prefix case $index was not refused" }
+        }
+        if(@(Get-PartFiles).Count -ne 0){throw 'secret refusal left a part file'}
+    }
+    Case 'LOW-08 modern secret in an existing record is refused' {
+        $value='gl'+'pat-'+('P'*36)
+        Write-Text (Join-Path $fixture 'knowledge/records/alpha.md') $value
+        $script:catalog.records[0].contentSha256=Hash (Join-Path $fixture 'knowledge/records/alpha.md')
+        Save-Catalog; $null=Run @('check') 1 'KB_POSSIBLE_SECRET'
+    }
+    Case 'LOW-08 short prefix-like values remain allowed' {
+        $value='github_pat_short ghp_short sk-proj-short sk-ant-short glpat-short npm_short hf_short AKIA1234 ASIA1234 xoxb-short sk_live_short rk_test_short AIza123 SG.short'
+        $result=Run (Capture-Arguments $value)
+        if($result.result.status -ne 'draft' -or @(Get-PartFiles).Count -ne 0){throw 'short prefix-like value was refused or left residue'}
+    }
+    $faultCases=@(
+        @{Name='write';Find='$stageStream.Write($bytes)';Replacement="throw 'KB_TEST_WRITE'";Code='KB_TEST_WRITE'},
+        @{Name='flush';Find='$stageStream.Flush($true)';Replacement="throw 'KB_TEST_FLUSH'";Code='KB_TEST_FLUSH'},
+        @{Name='dispose';Find='                    $stageStream.Dispose()';Replacement="throw 'KB_TEST_DISPOSE'";Code='KB_TEST_DISPOSE'},
+        @{Name='move';Find='[IO.File]::Move($stage,$ready,$false)';Replacement="throw 'KB_TEST_MOVE'";Code='KB_TEST_MOVE'}
+    )
+    foreach($fault in $faultCases) {
+        Case ('LOW-08 capture removes part after '+$fault.Name+' failure') {
+            $replacements=@{}
+            $replacements[$fault.Find]=$fault.Replacement
+            $faultCli=New-FaultCli $fault.Name $replacements
+            $result=Run-Captured (Capture-Arguments) $fixture @{} $faultCli
+            if($result.exitCode -ne 1 -or $result.stderr.Trim() -cne $fault.Code -or @(Get-PartFiles).Count -ne 0){
+                throw "capture $($fault.Name) failure cleanup (exit=$($result.exitCode); error=$($result.stderr.Trim()))"
+            }
+        }
+    }
+    Case 'LOW-08 capture removes part when the ready file already exists' {
+        $faultCli=New-FaultCli 'ready-collision' @{
+            '$captureId=[guid]::NewGuid().ToString(''D'')'='$captureId=''00000000-0000-0000-0000-000000000001'''
+        }
+        $inbox=Join-Path $fixture 'data/knowledge/inbox'
+        [IO.Directory]::CreateDirectory($inbox)|Out-Null
+        $ready=Join-Path $inbox '00000000-0000-0000-0000-000000000001.json'
+        Write-Text $ready 'existing-ready-sentinel'
+        $result=Run-Captured (Capture-Arguments) $fixture @{} $faultCli
+        if($result.exitCode -ne 1 -or $result.stderr.Trim() -cne 'KB_INTERNAL_ERROR' -or @(Get-PartFiles).Count -ne 0 -or
+            [IO.File]::ReadAllText($ready) -cne 'existing-ready-sentinel'){throw 'ready collision cleanup or preservation'}
+    }
+    Case 'LOW-08 capture preserves a pre-existing part when CreateNew fails' {
+        $faultCli=New-FaultCli 'part-collision' @{
+            '$captureId=[guid]::NewGuid().ToString(''D'')'='$captureId=''00000000-0000-0000-0000-000000000001'''
+        }
+        $inbox=Join-Path $fixture 'data/knowledge/inbox'
+        [IO.Directory]::CreateDirectory($inbox)|Out-Null
+        $part=Join-Path $inbox '00000000-0000-0000-0000-000000000001.part'
+        Write-Text $part 'existing-part-sentinel'
+        $result=Run-Captured (Capture-Arguments) $fixture @{} $faultCli
+        if($result.exitCode -ne 1 -or $result.stderr.Trim() -cne 'KB_INTERNAL_ERROR' -or
+            [IO.File]::ReadAllText($part) -cne 'existing-part-sentinel' -or
+            (Test-Path -LiteralPath (Join-Path $inbox '00000000-0000-0000-0000-000000000001.json'))){throw 'pre-existing part was removed or replaced'}
+    }
+    Case 'LOW-08 capture cleanup failure does not mask the primary error' {
+        $faultCli=New-FaultCli 'primary-cleanup' @{
+            '$stageStream.Write($bytes)'="throw 'KB_TEST_PRIMARY'"
+            '[IO.File]::Delete($stage)'="throw 'KB_TEST_CLEANUP'"
+        }
+        $result=Run-Captured (Capture-Arguments) $fixture @{} $faultCli
+        if($result.exitCode -ne 1 -or $result.stderr.Trim() -cne 'KB_TEST_PRIMARY' -or @(Get-PartFiles).Count -ne 1){
+            throw 'cleanup failure masked the primary capture error'
+        }
     }
     Case 'LKB-007 no configured shared base' { $d=(Run @('doctor')).result; if($d.sharedStatus -ne 'not_configured' -or $d.source -ne 'none'){throw 'discovery'} }
     Case 'LKB-007 marker discovers arbitrary folder' {
@@ -700,7 +812,7 @@ try {
     if(($locales -join ',') -cne 'ru,en,zh-Hans,hi,es,ar,fr,bn,pt-BR,de'){throw 'owner contract: locale set'}
     $script:passed++
     Write-Output 'PASS: LKB-001 owner rule and locale contract'
-    if ($passed -ne 73) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 73, got " + $passed) }
+    if ($passed -ne 83) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 83, got " + $passed) }
     Write-Output ('KB-REGRESSIONS: '+$passed+' passed, 0 failed')
     exit 0
 } catch {
