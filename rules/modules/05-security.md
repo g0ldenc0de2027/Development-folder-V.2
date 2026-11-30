@@ -1,6 +1,6 @@
 # Безопасность
 
-Редакция 0.2.0 · 2026-11-15 · Codex, gpt-6.1-sol.
+Редакция 0.5.1 · 2026-11-30 · HungerG.
 Область и приоритет — [RULES](../RULES.md). Это нормативный текст, не отчёт о реализации.
 
 ## Правило 14. Безопасность и данные
@@ -18,6 +18,23 @@ install scripts разрешаются поштучно. Не импортиро
 Критическую/эксплуатируемую уязвимость разбирать немедленно, до новой функции;
 фиксировать affected scope и необходимое исправление. Сроки иных рисков — по тяжести.
 Hash, readonly flag, worktree и localhost не создают OS sandbox.
+
+Перед Git gc/prune/repack/maintenance/reflog-expire сканируются все Git objects, включая
+unreachable, dangling, reflog-only, index-only и stale-ref. Raw payload экспортируется
+binary-exact и связывается с inventoried OID хешем `<type> <size>\0<payload>`; все объекты
+объединяются в один NUL-to-LF scan-stream с OID/type/size-заголовками, что не позволяет
+Gitleaks пропустить отдельный объект как archive/application file. Бинарник Gitleaks
+проверяется по pinned archive и SHA-256; внешний config и `.gitleaksignore` не наследуются,
+allowlist-подавление отключено, общий deadline покрывает все Git subprocesses и batch reads,
+а валидный JSON report обязателен. Размерный лимит Gitleaks рассчитывается в десятичных
+мегабайтах не ниже фактической длины stream. Ошибки сканирования и cleanup закрывают
+maintenance fail-closed, сохраняя основную ошибку.
+Unreachable objects не считаются повреждением и удаляются только отдельным решением владельца.
+Implicit auto-maintenance отключается; автоматический GC дополнительно блокируется pre-auto-gc
+после проверки Git hook context, включая запрет object-store overrides и небезопасного
+`gc.pruneExpire`. Wrapper отклоняет explicit object-store overrides, принудительно задаёт
+prune grace `2.weeks.ago`, а `reflog-expire` использует `--all`; параллельный explicit
+maintenance запрещён. Scanner не гарантирует отсутствие секретов вне покрытия своих правил.
 
 Backup отделён от sync. Restore сначала staging и проверка актуальных прав/отзывов.
 Уже отправленный внешней модели текст нельзя технически вернуть из её контекста.

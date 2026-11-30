@@ -13,7 +13,9 @@ $null = Assert-GitWorktreeEnvironment -RepositoryRoot $repoRoot -HookContext:$Ho
 foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) })) {
     Remove-Item -LiteralPath ('Env:' + [string]$name) -ErrorAction SilentlyContinue
 }
-foreach ($hookPath in @('.githooks/pre-commit','.githooks/pre-push','scripts/verify-git-hook-context.ps1')) {
+$requiredHooks = @('.githooks/pre-commit','.githooks/pre-push','scripts/verify-git-hook-context.ps1')
+if (-not $IdentityOnly) { $requiredHooks += '.githooks/pre-auto-gc' }
+foreach ($hookPath in $requiredHooks) {
     $fullHookPath = Join-Path $repoRoot $hookPath
     if (-not (Test-Path -LiteralPath $fullHookPath -PathType Leaf)) { throw ('Required Git gate is missing: ' + $hookPath) }
 }
@@ -47,6 +49,12 @@ git -C $repoRoot config --local core.hooksPath .githooks
 if ($LASTEXITCODE -ne 0) { throw 'Could not configure repository-local hooksPath' }
 git -C $repoRoot config --local fetch.prune true
 if ($LASTEXITCODE -ne 0) { throw 'Could not configure fetch.prune' }
+git -C $repoRoot config --local gc.auto 0
+if ($LASTEXITCODE -ne 0) { throw 'Could not disable implicit Git GC' }
+git -C $repoRoot config --local gc.pruneExpire 2.weeks.ago
+if ($LASTEXITCODE -ne 0) { throw 'Could not configure the Git prune grace period' }
+git -C $repoRoot config --local maintenance.auto false
+if ($LASTEXITCODE -ne 0) { throw 'Could not disable implicit Git maintenance' }
 git -C $repoRoot config --local pull.ff only
 if ($LASTEXITCODE -ne 0) { throw 'Could not configure pull.ff' }
 git -C $repoRoot config --local push.default simple
