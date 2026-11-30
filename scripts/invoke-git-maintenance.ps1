@@ -7,6 +7,7 @@ param(
     [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
     [string]$GitPath = (Get-Command git -ErrorAction Stop).Source,
     [string]$GitleaksPath,
+    [string]$GitleaksArchivePath,
     [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
     [string]$AttestationPath
 )
@@ -31,6 +32,7 @@ $scannerArguments = @{
     Quiet = $true
 }
 if (-not [string]::IsNullOrWhiteSpace($GitleaksPath)) { $scannerArguments.GitleaksPath = $GitleaksPath }
+if (-not [string]::IsNullOrWhiteSpace($GitleaksArchivePath)) { $scannerArguments.GitleaksArchivePath = $GitleaksArchivePath }
 if (-not [string]::IsNullOrWhiteSpace($AttestationPath)) { $scannerArguments.AttestationPath = $AttestationPath }
 
 $savedGitEnvironment = @{}

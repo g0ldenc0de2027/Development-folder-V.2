@@ -479,13 +479,14 @@ try {
 
     $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
     $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
+    $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
 
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
     Write-Output 'PASS: actionlint'
 
     Write-Output 'QUALITY-GATE: running all-object secret scan regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/git-object-secret-scan-regressions.ps1') -GitleaksPath $gitleaks -TempRoot $temporaryRoot
+    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/git-object-secret-scan-regressions.ps1') -GitleaksPath $gitleaks -GitleaksArchivePath $gitleaksArchive -TempRoot $temporaryRoot
     if ($LASTEXITCODE -ne 0) { throw "git-object-secret-scan-regressions.ps1 failed with exit code $LASTEXITCODE" }
 
     Write-Output 'QUALITY-GATE: scanning current files and Git history for secrets'
@@ -562,7 +563,7 @@ try {
         Invoke-NativeChecked -Executable $gitleaks -Arguments @('git', '--redact=100', '--no-banner', ('--log-opts=' + $pushLogOptions), $repoRoot) -Label 'Gitleaks pushed-history scan'
     }
     Write-Output 'QUALITY-GATE: scanning all Git objects for secrets'
-    & (Join-Path $PSScriptRoot 'scan-git-objects.ps1') -RepositoryRoot $repoRoot -GitPath (Get-Command git).Source -GitleaksPath $gitleaks -TemporaryRoot $temporaryRoot -Quiet
+    & (Join-Path $PSScriptRoot 'scan-git-objects.ps1') -RepositoryRoot $repoRoot -GitPath (Get-Command git).Source -GitleaksPath $gitleaks -GitleaksArchivePath $gitleaksArchive -TemporaryRoot $temporaryRoot -Quiet
     Write-Output 'PASS: Gitleaks working tree, reachable history, supplied push ranges and all objects'
 
     if (-not $BaseRef -and $env:PR_BASE_BRANCH) {

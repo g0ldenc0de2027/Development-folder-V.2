@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$GitleaksPath,
+    [string]$GitleaksArchivePath,
     [string]$TempRoot = [System.IO.Path]::GetTempPath()
 )
 
@@ -145,10 +146,17 @@ function Run-Scanner {
         [System.Collections.IDictionary]$Environment = @{}
     )
     $arguments = @('-RepositoryRoot',$Root,'-GitPath',$gitExecutable,'-GitleaksPath',$GitleaksExecutable,'-TemporaryRoot',$scratch)
+    $childEnvironment = @{}
+    foreach ($name in $Environment.Keys) { $childEnvironment[[string]$name] = $Environment[$name] }
+    if ([string]::Equals($GitleaksExecutable, $GitleaksPath, [StringComparison]::OrdinalIgnoreCase)) {
+        if (-not [string]::IsNullOrWhiteSpace($GitleaksArchivePath)) { $arguments += @('-GitleaksArchivePath',$GitleaksArchivePath) }
+    } elseif (-not $childEnvironment.ContainsKey('GITLEAKS_ARCHIVE_PATH')) {
+        $childEnvironment['GITLEAKS_ARCHIVE_PATH'] = ''
+    }
     if ($GitTimeoutSeconds -gt 0) { $arguments += @('-GitTimeoutSeconds',[string]$GitTimeoutSeconds) }
     if ($Quiet) { $arguments += '-Quiet' }
     if ($AttestationPath) { $arguments += @('-AttestationPath',$AttestationPath) }
-    return Run-PowerShellFile -FilePath $Scanner -Arguments $arguments -WorkingDirectory $Root -Environment $Environment
+    return Run-PowerShellFile -FilePath $Scanner -Arguments $arguments -WorkingDirectory $Root -Environment $childEnvironment
 }
 
 function Run-Maintenance {
@@ -157,7 +165,9 @@ function Run-Maintenance {
         [Parameter(Mandatory)][string]$Operation,
         [System.Collections.IDictionary]$Environment = @{}
     )
-    return Run-PowerShellFile -FilePath $maintenance -Arguments @('-Operation',$Operation,'-RepositoryRoot',$Root,'-GitPath',$gitExecutable,'-GitleaksPath',$GitleaksPath,'-TemporaryRoot',$scratch) -WorkingDirectory $Root -Environment $Environment
+    $arguments = @('-Operation',$Operation,'-RepositoryRoot',$Root,'-GitPath',$gitExecutable,'-GitleaksPath',$GitleaksPath,'-TemporaryRoot',$scratch)
+    if (-not [string]::IsNullOrWhiteSpace($GitleaksArchivePath)) { $arguments += @('-GitleaksArchivePath',$GitleaksArchivePath) }
+    return Run-PowerShellFile -FilePath $maintenance -Arguments $arguments -WorkingDirectory $Root -Environment $Environment
 }
 
 function Assert-Exit {
@@ -248,6 +258,7 @@ function Run-AutoGc {
     $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     foreach ($argument in @('-C',$Root,'gc','--auto')) { $start.ArgumentList.Add($argument) }
     $start.Environment['GITLEAKS_PATH'] = $GitleaksPath
+    if (-not [string]::IsNullOrWhiteSpace($GitleaksArchivePath)) { $start.Environment['GITLEAKS_ARCHIVE_PATH'] = $GitleaksArchivePath }
     foreach ($name in $Environment.Keys) { $start.Environment[[string]$name] = [string]$Environment[$name] }
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start

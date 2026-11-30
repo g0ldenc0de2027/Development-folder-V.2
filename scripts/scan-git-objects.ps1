@@ -4,6 +4,7 @@ param(
     [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
     [string]$GitPath = (Get-Command git -ErrorAction Stop).Source,
     [string]$GitleaksPath,
+    [string]$GitleaksArchivePath,
     [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
     [string]$AttestationPath,
     [ValidateRange(1,3600)][int]$GitTimeoutSeconds = 600,
@@ -202,6 +203,23 @@ function Find-GitleaksArchive([string]$Executable) {
 function Assert-VerifiedGitleaksExecutable {
     param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)]$Tool,[Parameter(Mandatory)][string]$ScanDirectory)
     $archive = Find-GitleaksArchive $Executable
+    if ($null -eq $archive) {
+        $archiveCandidate = $null
+        if (-not [string]::IsNullOrWhiteSpace($GitleaksArchivePath)) {
+            $archiveCandidate = $GitleaksArchivePath
+        } else {
+            $archiveCandidate = [Environment]::GetEnvironmentVariable('GITLEAKS_ARCHIVE_PATH','Process')
+        }
+        if (-not [string]::IsNullOrWhiteSpace($archiveCandidate)) {
+            $resolvedArchive = [IO.Path]::GetFullPath($archiveCandidate)
+            if ([IO.File]::Exists($resolvedArchive)) {
+                $archiveItem = Get-Item -LiteralPath $resolvedArchive -Force -ErrorAction Stop
+                if (-not $archiveItem.PSIsContainer -and -not ($archiveItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    $archive = $resolvedArchive
+                }
+            }
+        }
+    }
     if ($null -eq $archive) { throw 'GIT_OBJECT_SCAN_GITLEAKS_UNVERIFIED' }
     $verifyDirectory = Join-Path $ScanDirectory ('verified-gitleaks-' + [guid]::NewGuid().ToString('N'))
     $verifiedExecutable = Expand-VerifiedGitleaksArchive -Archive $archive -Tool $Tool -Destination $verifyDirectory
