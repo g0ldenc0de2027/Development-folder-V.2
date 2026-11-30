@@ -1,5 +1,6 @@
 # Handoff — Development Folder V2
 
+- LOW-08/T-161: capture best-effort удаляет только собственный `.part` при ошибке записи, flush, dispose или move; первичная ошибка не маскируется, ранее существовавший файл сохраняется, а при сбое самой очистки `.part` остаётся для отдельного разбора. Детектор obvious-secret дополнен современными префиксами токенов, но остаётся эвристикой. Зона, приёмка и состояние — [T-161](../tasks/T-161-kb-secret-capture-cleanup.md).
 - Контракт точного чтения записи локальной БЗ и оставшаяся работа с параметрами описаны в [T-060](../tasks/T-060-kb-get-query.md).
 - Текущие ревизии, обсуждения и статусы проверяйте в [списке PR V2](https://github.com/g0ldenc0de2027/Development-folder-V.2/pulls).
 - Состояние проверок сверяйте в [GitHub Actions V2](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions) по точной ревизии.

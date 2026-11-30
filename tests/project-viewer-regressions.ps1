@@ -192,6 +192,85 @@ CI_HEAD_SHA: $old
     [IO.File]::WriteAllText($gapFixture, ($gap | ConvertTo-Json -Depth 8))
     $config.projects += @{id='gap';name='Gap';roots=@('other');decisionsPath='gap.json';progress=@{schemaVersion=1;asOf='2026-01-02T08:00:00Z';baselines=@($gapBaseline,$gapExpanded)}}
     $config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $registry -Encoding utf8
+    $modulePath = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/lib/ProjectPeriod.psm1')).Path
+    Import-Module $modulePath -Force
+    $replaceHistory = Join-Path $root 'history-replace.json'
+    $replaceNext = Join-Path $root 'history-replace-next.json'
+    $replaceDocument = @{
+        schemaVersion = 1; projectId = 'replace'
+        events = @(@{ at = '2026-01-01T00:00:00Z'; sourceId = 'local'; eventId = 'old'; taskId = 'T-001'; type = 'accepted' })
+        coverage = @()
+    }
+    [IO.File]::WriteAllText($replaceHistory, ($replaceDocument | ConvertTo-Json -Depth 8))
+    $replaceDocument.events[0].eventId = 'new'
+    [IO.File]::WriteAllText($replaceNext, ($replaceDocument | ConvertTo-Json -Depth 8))
+    $tokens = $null
+    $parseErrors = $null
+    $moduleAst = [Management.Automation.Language.Parser]::ParseFile($modulePath, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw 'Cannot parse ProjectPeriod module' }
+    $historyFunction = $moduleAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Read-ProjectHistory' }, $true)
+    $streamAssignment = $historyFunction.Body.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -ceq '$stream' }, $true)
+    if (!$streamAssignment) { throw 'Cannot locate history stream opening' }
+    $replaceBreakpoint = Set-PSBreakpoint -Script $modulePath -Line ($streamAssignment.Extent.EndLineNumber + 1) -Action {
+        [IO.File]::Replace($replaceNext, $replaceHistory, [NullString]::Value)
+    }
+    try {
+        $replacedSnapshot = Read-ProjectHistory -Path $replaceHistory -ProjectId 'replace'
+    } finally {
+        Remove-PSBreakpoint $replaceBreakpoint
+    }
+    Assert-That ($replacedSnapshot.events.Count -eq 1 -and $replacedSnapshot.events[0].EventId -ceq 'old') 'T-138 open history descriptor retains the previous snapshot during atomic replacement'
+    $nextSnapshot = Read-ProjectHistory -Path $replaceHistory -ProjectId 'replace'
+    Assert-That ($nextSnapshot.events.Count -eq 1 -and $nextSnapshot.events[0].EventId -ceq 'new') "T-138 next history open receives the replacement snapshot (actual=$($nextSnapshot.events[0].EventId))"
+    $viewerPath = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/project-viewer.ps1')).Path
+    $viewerAst = [Management.Automation.Language.Parser]::ParseFile($viewerPath, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw 'Cannot parse project viewer' }
+    $evidenceFunction = $viewerAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Read-EvidenceSnapshot' }, $true)
+    if (!$evidenceFunction) { throw 'Cannot locate evidence snapshot reader' }
+    $shareAssignments = @($evidenceFunction.Body.FindAll({ param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+        (($node.Left.VariablePath.UserPath -split ':')[-1]) -ieq 'share'
+    }, $true))
+    $streamAssignments = @($evidenceFunction.Body.FindAll({ param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+        (($node.Left.VariablePath.UserPath -split ':')[-1]) -ieq 'stream'
+    }, $true))
+    if ($shareAssignments.Count -ne 1 -or $streamAssignments.Count -ne 1) {
+        throw 'Evidence reader must assign share and stream exactly once'
+    }
+    $shareAssignment = $shareAssignments[0]
+    $streamAssignment = $streamAssignments[0]
+    if ($shareAssignment.Operator -ne [Management.Automation.Language.TokenKind]::Equals -or
+        $shareAssignment.Left.Extent.Text -cne '$share' -or
+        ($shareAssignment.Right.Extent.Text -replace '\s+', '') -cne '[IO.FileShare]::Read-bor[IO.FileShare]::Delete' -or
+        $streamAssignment.Operator -ne [Management.Automation.Language.TokenKind]::Equals -or
+        $streamAssignment.Left.Extent.Text -cne '$stream') {
+        throw 'Evidence reader must construct the delete-sharing stream mode with exact assignments'
+    }
+    $evidenceStatements = @($evidenceFunction.Body.EndBlock.Statements)
+    $shareIndex = [Array]::IndexOf($evidenceStatements, $shareAssignment)
+    $streamIndex = [Array]::IndexOf($evidenceStatements, $streamAssignment)
+    if ($shareIndex -lt 0 -or $streamIndex -ne $shareIndex + 1) {
+        throw 'Evidence reader must assign delete-sharing immediately before opening the stream'
+    }
+    $openCalls = @($streamAssignment.FindAll({ param($node)
+        $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
+        $node.Expression.Extent.Text -ceq '[IO.File]' -and [string]$node.Member.Value -ieq 'Open'
+    }, $true))
+    if ($streamAssignment.Right -isnot [Management.Automation.Language.CommandExpressionAst] -or $openCalls.Count -ne 1) {
+        throw 'Evidence reader must open the snapshot through File.Open'
+    }
+    $openCall = $openCalls[0]
+    if ($streamAssignment.Right.Extent.Text -cne $openCall.Extent.Text -or $openCall.Arguments.Count -ne 4 -or
+        $openCall.Arguments[0].Extent.Text -cne '$path' -or
+        $openCall.Arguments[1].Extent.Text -cne '[IO.FileMode]::Open' -or
+        $openCall.Arguments[2].Extent.Text -cne '[IO.FileAccess]::Read' -or
+        $openCall.Arguments[3].Extent.Text -cne '$share') {
+        throw 'Evidence reader must pass the delete-sharing mode to File.Open'
+    }
+    Assert-That $true 'T-138 evidence reader keeps delete-sharing during snapshot reads'
     $script = Join-Path $PSScriptRoot '../scripts/project-viewer.ps1'
     $tokens = $null
     $parseErrors = $null
