@@ -1,7 +1,12 @@
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+. (Join-Path $repoRoot 'tests/git-fixture-temp.ps1')
+Assert-GitFixtureTempRoot $TempRoot
 . (Join-Path $repoRoot 'scripts/ide-cache.ps1')
 $processEnvironment = [Environment]::GetEnvironmentVariables('Process')
 $emptyGitContext = @(
@@ -518,6 +523,9 @@ if (
 ) {
     throw 'Quality gate must scan current files, all reachable history and each supplied push range'
 }
+if ($gateScript -notmatch "quality-gate-regressions\.ps1'\) -TempRoot \`$temporaryRoot") {
+    throw 'Quality gate must pass its owned TemporaryRoot to the regression suite'
+}
 foreach ($toolName in @('actionlint', 'gitleaks')) {
     if (
         $tools.tools.$toolName.sha256 -notmatch '^[0-9a-f]{64}$' -or
@@ -534,67 +542,169 @@ function Test-PinnedDownloadDeadline {
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-PinnedExecutable'
     }, $true)
     if (-not $downloadFunction) { throw 'Pinned download function is missing' }
+    $downloadContract = $downloadFunction.Extent.Text -replace '\s+', ''
+    $requiredDownloadContracts = @(
+        '[TimeSpan]$DownloadBudget=[TimeSpan]::FromSeconds(180)'
+        '$handler.ConnectTimeout=[TimeSpan]::FromSeconds(30)'
+        '$operationTimeout=[TimeSpan]::FromSeconds(60)'
+        '$retryableStatus=@(408,429,500,502,503,504)'
+        'for($attempt=1;$attempt-le3;$attempt++)'
+    )
+    foreach ($contract in $requiredDownloadContracts) {
+        if (-not $downloadContract.Contains($contract)) {
+            throw "Pinned download contract is missing: $contract"
+        }
+    }
     . ([scriptblock]::Create($downloadFunction.Extent.Text))
 
-    $parent = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))
-    $temporaryRoot = [IO.Directory]::CreateTempSubdirectory('gate-download-test-').FullName
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $fixturePath = Join-Path $TempRoot ('gate-download-test-' + [guid]::NewGuid().ToString('N'))
+    $fixtureOwned = $false
+    $listener = $null
     $server = $null
-    $responded = [Threading.ManualResetEventSlim]::new()
+    $downloadJob = $null
+    $handshakePath = Join-Path $fixturePath 'server-observed-partial'
+    $primaryError = $null
     try {
+        New-GitFixtureTempDirectory $fixturePath
+        $fixtureOwned = $true
+        $temporaryRoot = $fixturePath
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $listener.Start()
         $url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/test.zip"
-        $server = Start-ThreadJob -ArgumentList $listener, $responded -ScriptBlock {
-            param($SocketListener, $Responded)
+        $partialPath = Join-Path $fixturePath 'deadline/download.zip'
+        $server = Start-ThreadJob -ArgumentList $listener, $partialPath, $handshakePath -ScriptBlock {
+            param($SocketListener, $PartialPath, $HandshakePath)
             $client = $SocketListener.AcceptTcpClient()
+            'ACCEPTED'
+            $closed = $false
+            $observedPartial = $false
             try {
                 $stream = $client.GetStream()
-                $stream.ReadTimeout = 3000
+                $stream.ReadTimeout = 30000
                 $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII, $false, 1024, $true)
                 try {
                     do { $line = $reader.ReadLine() } while ($line)
                 } finally {
                     $reader.Dispose()
                 }
-                $partial = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 20`r`nConnection: close`r`n`r`nx")
-                $stream.Write($partial, 0, $partial.Length)
-                $Responded.Set()
-                $null = $stream.ReadByte()
+                $headers = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 1048576`r`nConnection: close`r`n`r`n")
+                $body = [byte[]]::new(65536)
+                for ($index = 0; $index -lt $body.Length; $index++) { $body[$index] = 120 }
+                $stream.Write($headers, 0, $headers.Length)
+                $stream.Write($body, 0, $body.Length)
+                'HEADERS'
+                $partialWatch = [Diagnostics.Stopwatch]::StartNew()
+                do {
+                    $partialFile = Get-Item -LiteralPath $PartialPath -ErrorAction SilentlyContinue
+                    if ($null -ne $partialFile -and $partialFile.Length -gt 0) { break }
+                    if ($partialWatch.Elapsed -gt [TimeSpan]::FromSeconds(15)) { throw 'Partial archive was not observed' }
+                    Start-Sleep -Milliseconds 25
+                } while ($true)
+                $observedPartial = $true
+                [IO.File]::WriteAllText($HandshakePath, [string]$partialFile.Length)
+                ('PARTIAL:' + $partialFile.Length)
+                if ($stream.ReadByte() -eq -1) { $closed = $true }
             } catch [IO.IOException] {
-                if (-not $Responded.IsSet) { throw }
+                if (-not $observedPartial) { throw }
+                $closed = $true
             } finally {
                 $client.Dispose()
             }
+            if ($closed) { 'CLOSED' }
         }
 
-        $cancelled = $false
-        try {
-            $null = Get-PinnedExecutable -Name 'deadline' -Tool @{
-                url = $url
-                sha256 = ('0' * 64)
-                executable = 'unused.exe'
-            } -DownloadBudget ([TimeSpan]::FromSeconds(2))
-        } catch [TimeoutException] {
-            if ($_.Exception.Message -cne 'deadline download exceeded its total deadline') { throw }
-            $cancelled = $true
+        $downloadWatch = [Diagnostics.Stopwatch]::StartNew()
+        $downloadJob = Start-ThreadJob -ArgumentList $downloadFunction.Extent.Text, $fixturePath, $url -ScriptBlock {
+            param($FunctionText, $Root, $DownloadUrl)
+            . ([scriptblock]::Create($FunctionText))
+            $temporaryRoot = $Root
+            try {
+                $null = Get-PinnedExecutable -Name 'deadline' -Tool @{
+                    url = $DownloadUrl
+                    sha256 = ('0' * 64)
+                    executable = 'unused.exe'
+                } -DownloadBudget ([TimeSpan]::FromSeconds(10))
+                'UNEXPECTED_SUCCESS'
+            } catch [TimeoutException] {
+                if ($_.Exception.Message -cne 'deadline download exceeded its total deadline') { throw }
+                'TIMEOUT'
+                ('TIMEOUT-INNER:' + $_.Exception.InnerException.GetType().FullName + ':' + $_.Exception.InnerException.Message)
+            }
         }
-        if (-not $responded.IsSet -or -not $cancelled) {
-            throw 'Download did not exercise the deadline while reading a partial HTTP body'
+
+        $handshakeWatch = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if (Test-Path -LiteralPath $handshakePath -PathType Leaf) { break }
+            if ($downloadJob.State -in @('Completed', 'Failed', 'Stopped') -or
+                $server.State -in @('Completed', 'Failed', 'Stopped')) { break }
+            if ($handshakeWatch.Elapsed -gt [TimeSpan]::FromSeconds(30)) { break }
+            Start-Sleep -Milliseconds 25
+        } while ($true)
+        if (-not (Test-Path -LiteralPath $handshakePath -PathType Leaf)) {
+            $downloadErrors = @(Receive-Job -Job $downloadJob -ErrorAction SilentlyContinue 2>&1 | ForEach-Object { $_.ToString() })
+            $serverErrors = @(Receive-Job -Job $server -ErrorAction SilentlyContinue 2>&1 | ForEach-Object { $_.ToString() })
+            $fixtureEntries = @(Get-ChildItem -LiteralPath $fixturePath -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName + ':' + $_.Length })
+            throw ('Download server did not observe a nonempty partial archive; download job=' + $downloadJob.State +
+                '; server job=' + $server.State + '; download output=' + ($downloadErrors -join '; ') +
+                '; server output=' + ($serverErrors -join '; ') + '; fixture=' + ($fixtureEntries -join '; '))
         }
-        if (Test-Path -LiteralPath (Join-Path $temporaryRoot 'deadline/download.zip')) {
+        $observedPartialLength = [long][IO.File]::ReadAllText($handshakePath)
+        if ($observedPartialLength -le 0) {
+            throw 'Download server observed an empty partial archive'
+        }
+
+        $null = Wait-Job -Job $downloadJob -Timeout 30
+        if ($downloadJob.State -eq 'Running') {
+            throw 'Download did not stop within the bounded deadline regression window'
+        }
+        $downloadWatch.Stop()
+        if ($downloadWatch.Elapsed -gt [TimeSpan]::FromSeconds(30)) {
+            throw 'Download deadline regression exceeded its bounded elapsed time'
+        }
+        $downloadOutput = @(Receive-Job -Job $downloadJob -ErrorAction Stop)
+        if ($downloadOutput -notcontains 'TIMEOUT') {
+            throw 'Download did not report the expected total-deadline timeout'
+        }
+
+        $null = Wait-Job -Job $server -Timeout 5
+        if ($server.State -eq 'Running') {
+            throw 'Download server did not observe response closure'
+        }
+        $serverOutput = @(Receive-Job -Job $server -ErrorAction Stop)
+        if ($serverOutput -notcontains 'CLOSED') {
+            throw 'Download server did not confirm that the response closed'
+        }
+        if (Test-Path -LiteralPath $partialPath) {
             throw 'Partial pinned archive was left behind after cancellation'
         }
-        Write-Output 'PASS: pinned download deadline cancels body reads and removes partial archive'
+    } catch {
+        $primaryError = $_
+        throw
     } finally {
-        $listener.Stop()
-        if ($null -ne $server) { Remove-Job -Job $server -Force }
-        $responded.Dispose()
-        if ([IO.Path]::GetDirectoryName($temporaryRoot) -cne $parent -or
-            [IO.Path]::GetFileName($temporaryRoot) -notlike 'gate-download-test-*') {
-            throw 'Invalid download regression fixture path'
+        $cleanupErrors = [Collections.Generic.List[string]]::new()
+        try {
+            if ($null -ne $downloadJob) {
+                if ($downloadJob.State -eq 'Running') { Stop-Job -Job $downloadJob -ErrorAction Stop }
+                Remove-Job -Job $downloadJob -Force -ErrorAction Stop
+            }
+        } catch { $cleanupErrors.Add("Download job cleanup failed: $($_.Exception.Message)") }
+        try {
+            if ($null -ne $server) {
+                if ($server.State -eq 'Running') { Stop-Job -Job $server -ErrorAction Stop }
+                Remove-Job -Job $server -Force -ErrorAction Stop
+            }
+        } catch { $cleanupErrors.Add("Server job cleanup failed: $($_.Exception.Message)") }
+        try {
+            if ($null -ne $listener) { $listener.Stop() }
+        } catch { $cleanupErrors.Add("Listener cleanup failed: $($_.Exception.Message)") }
+        try {
+            if ($fixtureOwned) { Remove-GitFixtureTempDirectory $fixturePath }
+        } catch { $cleanupErrors.Add($_.Exception.Message) }
+        if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+            throw ('Pinned download regression cleanup failed: ' + ($cleanupErrors -join '; '))
         }
-        [IO.Directory]::Delete($temporaryRoot, $true)
     }
+    Write-Output 'PASS: pinned download deadline cancels body reads and removes partial archive'
 }
 Test-PinnedDownloadDeadline
 

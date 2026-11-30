@@ -129,20 +129,33 @@ function Get-PinnedExecutable {
     [void][IO.Directory]::CreateDirectory($toolRoot)
     $archive = Join-Path $toolRoot 'download.zip'
     $retryableStatus = @(408, 429, 500, 502, 503, 504)
-    $handler = [Net.Http.SocketsHttpHandler]::new()
-    $handler.ConnectTimeout = [TimeSpan]::FromSeconds(30)
-    $handler.MaxAutomaticRedirections = 5
-    $handler.MaxResponseDrainSize = 0
-    $client = [Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
-    $deadline = [Threading.CancellationTokenSource]::new($DownloadBudget)
-    $operationTimeout = [TimeSpan]::FromSeconds(60)
+    $handler = $null
+    $client = $null
+    $deadline = $null
+    $operation = $null
+    $response = $null
+    $inputStream = $null
+    $outputStream = $null
+    $archiveCreated = $false
     $completed = $false
+    $primaryError = $null
     try {
+        $handler = [Net.Http.SocketsHttpHandler]::new()
+        $handler.ConnectTimeout = [TimeSpan]::FromSeconds(30)
+        $handler.MaxAutomaticRedirections = 5
+        $handler.MaxResponseDrainSize = 0
+        $client = [Net.Http.HttpClient]::new($handler)
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+        $deadline = [Threading.CancellationTokenSource]::new($DownloadBudget)
+        $operationTimeout = [TimeSpan]::FromSeconds(60)
         for ($attempt = 1; $attempt -le 3; $attempt++) {
-            $operation = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($deadline.Token)
+            $operation = $null
             $response = $null
+            $inputStream = $null
+            $outputStream = $null
+            $attemptPrimaryError = $null
             try {
+                $operation = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($deadline.Token)
                 $operation.CancelAfter($operationTimeout)
                 $response = $client.GetAsync($Tool.url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $operation.Token).GetAwaiter().GetResult()
                 $status = [int]$response.StatusCode
@@ -152,38 +165,59 @@ function Get-PinnedExecutable {
                     $null = $response.EnsureSuccessStatusCode()
                     $inputStream = $response.Content.ReadAsStream($deadline.Token)
                     $outputStream = [IO.FileStream]::new($archive, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 65536, $true)
-                    try {
-                        $buffer = [byte[]]::new(65536)
-                        do {
-                            $operation.CancelAfter($operationTimeout)
-                            $count = $inputStream.ReadAsync($buffer, 0, $buffer.Length, $operation.Token).GetAwaiter().GetResult()
-                            if ($count -gt 0) {
-                                $null = $outputStream.WriteAsync($buffer, 0, $count, $deadline.Token).GetAwaiter().GetResult()
-                            }
-                        } while ($count -gt 0)
-                        $null = $outputStream.FlushAsync($deadline.Token).GetAwaiter().GetResult()
-                    } finally {
-                        $outputStream.Dispose()
-                    }
+                    $archiveCreated = $true
+                    $buffer = [byte[]]::new(65536)
+                    do {
+                        $operation.CancelAfter($operationTimeout)
+                        $count = $inputStream.ReadAsync($buffer, 0, $buffer.Length, $operation.Token).GetAwaiter().GetResult()
+                        if ($count -gt 0) {
+                            $null = $outputStream.WriteAsync($buffer, 0, $count, $deadline.Token).GetAwaiter().GetResult()
+                        }
+                    } while ($count -gt 0)
+                    $null = $outputStream.FlushAsync($deadline.Token).GetAwaiter().GetResult()
                     $deadline.Token.ThrowIfCancellationRequested()
                     $completed = $true
                     break
                 }
+            } catch {
+                $attemptPrimaryError = $_
+                throw
             } finally {
-                if ($null -ne $response) { $response.Dispose() }
-                $operation.Dispose()
+                $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+                foreach ($resource in @($outputStream, $inputStream, $response, $operation)) {
+                    if ($null -ne $resource) {
+                        try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+                    }
+                }
+                $outputStream = $null
+                $inputStream = $null
+                $response = $null
+                $operation = $null
+                if ($null -eq $attemptPrimaryError -and $cleanupErrors.Count -gt 0) {
+                    throw [AggregateException]::new('Pinned download response cleanup failed', $cleanupErrors)
+                }
             }
             $null = [Threading.Tasks.Task]::Delay([TimeSpan]::FromSeconds($attempt), $deadline.Token).GetAwaiter().GetResult()
         }
     } catch {
-        if ($deadline.IsCancellationRequested) {
+        $primaryError = $_
+        if ($null -ne $deadline -and $deadline.IsCancellationRequested) {
             throw [TimeoutException]::new("$Name download exceeded its total deadline", $_.Exception)
         }
         throw
     } finally {
-        $deadline.Dispose()
-        $client.Dispose()
-        if (-not $completed) { [IO.File]::Delete($archive) }
+        $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+        foreach ($resource in @($client, $handler, $deadline)) {
+            if ($null -ne $resource) {
+                try { $resource.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+            }
+        }
+        if (-not $completed -and $archiveCreated) {
+            try { [IO.File]::Delete($archive) } catch { $cleanupErrors.Add($_.Exception) }
+        }
+        if ($null -eq $primaryError -and $cleanupErrors.Count -gt 0) {
+            throw [AggregateException]::new('Pinned download cleanup failed', $cleanupErrors)
+        }
     }
     $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ne $Tool.sha256.ToLowerInvariant()) {
@@ -251,7 +285,7 @@ try {
 
     Write-Output 'QUALITY-GATE: running regression checks'
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/quality-gate-regressions.ps1')
+    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/quality-gate-regressions.ps1') -TempRoot $temporaryRoot
     $testExit = $LASTEXITCODE
     if ($testExit -ne 0) {
         throw "quality-gate-regressions.ps1 failed with exit code $testExit"
