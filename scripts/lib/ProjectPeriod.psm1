@@ -158,6 +158,7 @@ function Read-ProjectHistory {
         $data['projectId'] -cne $ProjectId -or $data['events'] -isnot [array]) {
         throw 'PROJECT_HISTORY_INVALID_DOCUMENT'
     }
+    $knownTypes = @('started', 'reported', 'reviewed', 'merged', 'added', 'accepted', 'acceptance_revoked')
     $events = @(foreach ($item in $data['events']) {
         if ($item -isnot [Collections.IDictionary]) { throw 'PROJECT_HISTORY_INVALID_EVENT' }
         $time = $item['at']
@@ -167,6 +168,12 @@ function Read-ProjectHistory {
                 [Globalization.DateTimeStyles]::None, [ref]$at)) { throw 'PROJECT_HISTORY_INVALID_TIMESTAMP' }
         foreach ($field in 'sourceId', 'eventId', 'taskId', 'type') {
             if ($item[$field] -isnot [string]) { throw 'PROJECT_HISTORY_INVALID_EVENT' }
+        }
+        if ($item['sourceId'] -cnotmatch '\A[a-z0-9][a-z0-9_-]{0,63}\z' -or
+            $item['eventId'] -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\z' -or
+            $item['taskId'] -cnotmatch '\AT-[0-9]{3,}\z' -or
+            $item['type'] -cnotin $knownTypes) {
+            throw 'PROJECT_HISTORY_INVALID_EVENT'
         }
         [pscustomobject]@{
             ProjectId = $ProjectId
@@ -180,6 +187,22 @@ function Read-ProjectHistory {
     $coverage = $data['coverage']
     if ($null -eq $coverage) { $coverage = @() }
     if ($coverage -isnot [array]) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
+    foreach ($interval in $coverage) {
+        if ($interval -isnot [Collections.IDictionary] -or $interval['type'] -isnot [string] -or $interval['type'] -cnotin $knownTypes) {
+            throw 'PROJECT_HISTORY_INVALID_COVERAGE'
+        }
+        $bounds = @(foreach ($key in 'from', 'until') {
+            $boundText = $interval[$key]
+            $boundAt = [DateTimeOffset]::MinValue
+            if ($boundText -isnot [string] -or $boundText -cnotmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})\z' -or
+                ![DateTimeOffset]::TryParse($boundText, [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::None, [ref]$boundAt)) {
+                throw 'PROJECT_HISTORY_INVALID_COVERAGE'
+            }
+            $boundAt.ToUniversalTime()
+        })
+        if ($bounds[0] -ge $bounds[1]) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
+    }
     @{ events = $events; coverage = $coverage }
 }
 

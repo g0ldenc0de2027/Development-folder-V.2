@@ -33,7 +33,7 @@ function Read-ProjectDecisionJournal {
         $stream.Dispose()
     }
 
-    $json = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    $json = [Text.UTF8Encoding]::new($false, $true).GetString($bytes).TrimStart([char]0xFEFF)
     $options = [Text.Json.JsonDocumentOptions]::new()
     $options.AllowDuplicateProperties = $false
     [Text.Json.JsonDocument]::Parse($json, $options).Dispose()

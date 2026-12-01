@@ -75,6 +75,11 @@ try {
             $empty.state -cne 'unavailable' -or (Get-FileHash -LiteralPath $cache).Hash -cne $hash) {
             throw 'PRG-014 provider altered cache after cancellation'
         }
+        $warm = Read-CbrUsdRateCache -Path $cache
+        $warmMissing = Read-CbrUsdRateCache -Path (Join-Path $root 'absent-cache.json')
+        if ($null -eq $warm -or $warm.state -cne 'stale' -or $warm.snapshot.ratePerUsd -ne 80 -or $null -ne $warmMissing) {
+            throw 'A30-P1-13 Read-CbrUsdRateCache did not return stale cache or null when missing'
+        }
         'PASS: PRG-014 real transport limits body time and preserves last validated cache'
     } finally {
         $server.Stop()

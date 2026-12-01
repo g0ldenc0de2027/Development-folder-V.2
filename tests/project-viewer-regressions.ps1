@@ -830,11 +830,40 @@ CI_HEAD_SHA: $old
         Assert-That ($pageResponses[$responseIndex].Content.Contains('<style nonce="' + $nonces[$responseIndex] + '">') -and
             $pageResponses[$responseIndex].Content.Contains('<script nonce="' + $nonces[$responseIndex] + '">')) 'LOW-07 CSP and HTML share the response nonce'
     }
+    Assert-That ($pageResponses[0].Content.Contains('План: труд и ИИ') -and
+        $pageResponses[0].Content.Contains('Остаток прогноза: труд и ИИ')) 'A30-P1-13 HTML renders separate native labor and AI cost rows'
+    $corruptHistoryPath = Join-Path $root 'corrupt-history.json'
+    foreach ($badEvent in @(
+        @{ at='2026-01-01T00:00:00Z'; sourceId='BAD'; eventId='e1'; taskId='T-001'; type='accepted' },
+        @{ at='2026-01-01T00:00:00Z'; sourceId='local'; eventId='e1'; taskId='BAD'; type='accepted' },
+        @{ at='2026-01-01T00:00:00Z'; sourceId='local'; eventId='e1'; taskId='T-001'; type='unknown_type' }
+    )) {
+        [IO.File]::WriteAllText($corruptHistoryPath, (@{ schemaVersion=1; projectId='corrupt'; events=@($badEvent); coverage=@() } | ConvertTo-Json -Depth 6))
+        $rejectedEvent = $false
+        try { $null = Read-ProjectHistory -Path $corruptHistoryPath -ProjectId 'corrupt' }
+        catch { if ($_.Exception.Message -cne 'PROJECT_HISTORY_INVALID_EVENT') { throw }; $rejectedEvent = $true }
+        Assert-That $rejectedEvent "A30-P1-10 Read-ProjectHistory rejects invalid event ($($badEvent.sourceId)/$($badEvent.taskId)/$($badEvent.type))"
+    }
+    [IO.File]::WriteAllText($corruptHistoryPath, (@{ schemaVersion=1; projectId='corrupt'; events=@(); coverage=@(@{ type='accepted'; from='2026-01-02T00:00:00Z'; until='2026-01-01T00:00:00Z' }) } | ConvertTo-Json -Depth 6))
+    $rejectedCoverage = $false
+    try { $null = Read-ProjectHistory -Path $corruptHistoryPath -ProjectId 'corrupt' }
+    catch { if ($_.Exception.Message -cne 'PROJECT_HISTORY_INVALID_COVERAGE') { throw }; $rejectedCoverage = $true }
+    Assert-That $rejectedCoverage 'A30-P1-10 Read-ProjectHistory rejects invalid coverage bounds'
+    [IO.File]::Delete($corruptHistoryPath)
     $journalSummary = (Invoke-RestMethod ($url + 'summary') -TimeoutSec 10) | Where-Object id -CEQ 'journal'
     Assert-That ($journalSummary.weightedProgress.percent -eq 60 -and $journalSummary.journal.state -ceq 'readable' -and
         $journalSummary.journal.PSObject.Properties.Name -notcontains 'path') 'PRG-003 loads a confirmed journal snapshot without a path'
     $frame = $journalSummary.frame
     $periodPath = $url + 'period?project=journal&from=2026-01-01&through=2026-01-01'
+    $journalActivityFile = Join-Path $root 'journal-activity.json'
+    try {
+        [IO.File]::WriteAllText($journalActivityFile, '{"schemaVersion":1,"projectId":"journal","events":[{"at":"2026-01-01T00:00:00Z","sourceId":"local","eventId":"e1","taskId":"BAD","type":"accepted"}],"coverage":[]}')
+        $corruptActivityPeriod = Invoke-RestMethod ($periodPath + "&frame=$frame") -TimeoutSec 10
+        Assert-That ($corruptActivityPeriod.historyState -ceq 'partial' -and $corruptActivityPeriod.journalState -ceq 'readable' -and
+            $corruptActivityPeriod.report.totals.accepted -eq 1 -and $corruptActivityPeriod.remainingWork.state -ceq 'available') 'A30-P1-10 corrupt activity history degrades to partial without HTTP 500 or losing owner decisions'
+    } finally {
+        if (Test-Path -LiteralPath $journalActivityFile) { [IO.File]::Delete($journalActivityFile) }
+    }
     $journalPeriod = Invoke-RestMethod ($periodPath + "&frame=$frame") -TimeoutSec 10
     Assert-That ($journalPeriod.report.totals.accepted -eq 1 -and $journalPeriod.journalGeneration -ceq $journalSummary.journal.generation) 'PRG-003 projects journal history from the summary snapshot'
     $longPeriod = Invoke-RestMethod ($url + "period?project=journal&from=2026-01-01&through=2026-01-02&frame=$frame") -TimeoutSec 10
@@ -1096,6 +1125,65 @@ CI_HEAD_SHA: $old
     $retained = $oversized[0].tasks[0].versions | Where-Object hash -CEQ $limitVersion.hash
     Assert-That ($oversized[0].sources[0].error -and $null -ne $retained -and
         $retained.sources.stale -contains $true) 'LOW-01 preserves the last valid version when a card exceeds the byte limit'
+
+    $mixedRoot = Join-Path $root 'mixed-tz'
+    [void][IO.Directory]::CreateDirectory((Join-Path $mixedRoot 'tasks'))
+    $mixedJournal = Join-Path $mixedRoot 'decisions.json'
+    $mixedBaseline1 = @{ projectId = 'mixed'; version = 'v1'; approvedAt = '2026-01-01T00:00:00Z'
+        items = @(@{ id = 'm1'; criteriaVersion = 'v1'; weight = 3 }) }
+    $mixedBaseline2 = @{ projectId = 'mixed'; version = 'v2'; previousVersion = 'v1'; approvedAt = '2026-01-01T09:00:00+03:00'
+        items = @(@{ id = 'm1'; criteriaVersion = 'v1'; weight = 3 }, @{ id = 'm2'; criteriaVersion = 'v1'; weight = 2 }) }
+    $mixedEvents = @(
+        @{ projectId = 'mixed'; eventId = 'd1'; itemId = 'm1'; scopeVersion = 'v1'; criteriaVersion = 'v1'
+            type = 'accepted'; at = '2026-01-01T03:00:00Z'; evidenceId = 'syn-1' },
+        @{ projectId = 'mixed'; eventId = 'd2'; itemId = 'm2'; scopeVersion = 'v2'; criteriaVersion = 'v1'
+            type = 'accepted'; at = '2026-01-01T07:00:00Z'; evidenceId = 'syn-2' }
+    )
+    $mixedCov = @(
+        @{ type = 'accepted'; from = '2026-01-01T00:00:00Z'; until = '2026-01-02T00:00:00Z' },
+        @{ type = 'acceptance_revoked'; from = '2026-01-01T00:00:00Z'; until = '2026-01-02T00:00:00Z' }
+    )
+    [IO.File]::WriteAllText($mixedJournal, (@{ schemaVersion = 1; projectId = 'mixed'; events = $mixedEvents; coverage = $mixedCov } | ConvertTo-Json -Depth 8))
+    $mixedRegistry = Join-Path $mixedRoot 'projects.json'
+    [IO.File]::WriteAllText($mixedRegistry + '.usd-rub.json', '{"schemaVersion":1,"source":"cbr","ratePerUsd":91.5,"effectiveDate":"2026-01-01","fetchedAtUtc":"2026-01-01T00:00:00.0000000+00:00"}')
+    @{
+        projects = @(@{
+            id = 'mixed'; name = 'Mixed'; roots = @('tasks')
+            decisionsPath = 'decisions.json'; decisionTaskByItem = @{ 'm1' = 'T-001' }
+            progress = @{ schemaVersion = 1; asOf = '2026-01-01T08:00:00Z'; baselines = @($mixedBaseline1, $mixedBaseline2) }
+            cost = @{
+                schemaVersion = 1; asOf = '2026-01-01'; scopeVersion = 'v2'; exchangeRateMode = 'cbr'
+                planHours = @(10, 10, 10); planAiRub = @(0, 0, 0); planAiUsd = @(10, 10, 10); planRubPerUsd = 90
+                remainingHours = @(10, 10, 10); remainingAiRub = @(0, 0, 0); remainingAiUsd = @(10, 10, 10)
+                confirmedLaborRub = 0; confirmedAiRub = 0; confirmedAiUsd = 0
+            }
+        })
+    } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $mixedRegistry -Encoding utf8
+    $mixedProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $mixedProbe.Start()
+    $mixedPort = $mixedProbe.LocalEndpoint.Port
+    $mixedProbe.Stop()
+    $mixedStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $mixedStart.UseShellExecute = $false
+    $mixedStart.RedirectStandardOutput = $true
+    $mixedStart.RedirectStandardError = $true
+    foreach ($argument in @('-NoLogo', '-NoProfile', '-File', $script, '-RegistryPath', $mixedRegistry, '-Port', "$mixedPort")) {
+        $mixedStart.ArgumentList.Add($argument)
+    }
+    $mixedProcess = [Diagnostics.Process]::Start($mixedStart)
+    try {
+        $mixedPending = $mixedProcess.StandardOutput.ReadLineAsync()
+        if (!$mixedPending.Wait(15000)) { throw 'Mixed viewer startup timed out' }
+        $mixedUrl = $mixedPending.Result
+        $mixedSummary = (Invoke-RestMethod ($mixedUrl + 'summary') -TimeoutSec 10)[0]
+        Assert-That ($mixedSummary.journal.unmappedCount -eq 1) 'Mixed fixture keeps unmapped item m2'
+        Assert-That ($mixedSummary.cost.exchange.forecast.rubPerUsd -eq 91.5) 'A30-P1-13 pre-warms CBR cache synchronously before first request'
+        $mixedPeriod = Invoke-RestMethod ($mixedUrl + "period?project=mixed&from=2026-01-01&through=2026-01-01&frame=$($mixedSummary.frame)") -TimeoutSec 10
+        Assert-That ($mixedPeriod.remainingWork.state -ceq 'available' -and $mixedPeriod.remainingWork.points[0].totalWeight -eq 5 -and $mixedPeriod.remainingWork.points[0].remainingWeight -eq 0) 'A30-P1-12 remainingWork keeps journal coverage even with unmappedItems and mixed baseline offsets'
+    } finally {
+        if (!$mixedProcess.HasExited) { $mixedProcess.Kill($true); $mixedProcess.WaitForExit(5000) | Out-Null }
+        $mixedProcess.Dispose()
+    }
 } finally {
     if ($process) {
         if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }

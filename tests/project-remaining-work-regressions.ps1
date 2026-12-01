@@ -83,3 +83,17 @@ Assert-That ($unconfirmed.points[0].state -ceq 'incomplete' -and !$unconfirmed.p
 
 $atMidnight = Get-ProjectRemainingWork -ProjectId demo -From '2026-11-20' -Through '2026-11-21' -SnapshotAt $boundary.at -TimeZone $moscow -Baselines @($first) -Decisions @($boundary) -Coverage $bounds
 Assert-That (($atMidnight.points.remainingWeight -join ',') -ceq '20,16') 'PRG-008 a midnight snapshot includes the decision on the new day only'
+
+$badOffPeriodReason = @{ projectId = 'demo'; version = 'v2-bad'; previousVersion = 'v1'
+    approvedAt = '2026-11-24T09:00:00Z'; reason = 123; items = $items + @((Item D 5)) }
+$threwInvalidReason = $false
+try {
+    $null = Get-ProjectRemainingWork -ProjectId demo -From '2026-11-20' -Through '2026-11-21' -SnapshotAt '2026-11-22T00:00:00Z' -TimeZone ([TimeZoneInfo]::Utc) -Baselines @($first, $badOffPeriodReason)
+} catch {
+    if ($_.Exception.Message -cne 'INVALID_SCOPE_CHANGE_REASON') { throw }
+    $threwInvalidReason = $true
+}
+Assert-That $threwInvalidReason 'A30-P1-12 validates scope-change reason even outside the queried period'
+
+$beforeAndAfterBaseline = Get-ProjectRemainingWork -ProjectId demo -From '2026-11-19' -Through '2026-11-25' -SnapshotAt '2026-11-26T00:00:00Z' -TimeZone ([TimeZoneInfo]::Utc) -Baselines @($first, $expanded) -Decisions $later -Coverage ($initial + $filled + $resumed)
+Assert-That ($beforeAndAfterBaseline.points[0].state -ceq 'not_assessed' -and -not $beforeAndAfterBaseline.points[0].scopeChanged -and $beforeAndAfterBaseline.points[5].scopeChanged -and $beforeAndAfterBaseline.points[5].scopeChanges[0].scopeVersion -ceq 'v2') 'A30-P1-12 aligns scopeChanges transitions across non-available days'

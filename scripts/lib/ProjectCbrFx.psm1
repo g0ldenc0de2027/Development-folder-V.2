@@ -127,4 +127,16 @@ function Update-CbrUsdRateSnapshot {
     }
 }
 
-Export-ModuleMember -Function Update-CbrUsdRateSnapshot
+function Read-CbrUsdRateCache {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $today = [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, $script:Moscow).DateTime)
+    $cached = Read-CbrCache $Path $today
+    if ($null -ne $cached) {
+        return @{ state = 'stale'; snapshot = $cached }
+    }
+    return $null
+}
+
+Export-ModuleMember -Function Update-CbrUsdRateSnapshot, Read-CbrUsdRateCache
