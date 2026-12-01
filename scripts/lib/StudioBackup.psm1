@@ -1,0 +1,352 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+
+$script:BackupUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$script:BackupZipUtf8 = [Text.UTF8Encoding]::new($false)
+
+$script:BackupSkipDirs = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@('.git', '.index', '.worktrees'),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
+$script:BackupSkipExtensions = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@('.sqlite', '.sqlite3', '.key', '.pem'),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
+function Get-BackupSha256Hex {
+    param([Parameter(Mandatory)][byte[]]$Bytes)
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+
+function Test-BackupSkippedPath {
+    param([Parameter(Mandatory)][string]$RelPath)
+
+    $norm = $RelPath.Replace('\', '/')
+    $segments = $norm.Split('/')
+    for ($i = 0; $i -lt ($segments.Length - 1); $i++) {
+        if ($script:BackupSkipDirs.Contains($segments[$i])) { return $true }
+    }
+    $leaf = $segments[-1]
+    if ($leaf.Equals('.env', [StringComparison]::OrdinalIgnoreCase) -or
+        $leaf.StartsWith('.env.', [StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+    if ($leaf.Contains('.sqlite', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $ext = [IO.Path]::GetExtension($leaf)
+    if (-not [string]::IsNullOrEmpty($ext) -and $script:BackupSkipExtensions.Contains($ext)) {
+        return $true
+    }
+    return $false
+}
+
+function Add-BackupFileItem {
+    param(
+        [Parameter(Mandatory)][string]$ArchiveRelPath,
+        [Parameter(Mandatory)][string]$FullPath,
+        [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[object]]$List
+    )
+
+    $bytes = [IO.File]::ReadAllBytes($FullPath)
+    $List.Add([ordered]@{
+        path     = $ArchiveRelPath.Replace('\', '/')
+        fullPath = $FullPath
+        sha256   = Get-BackupSha256Hex -Bytes $bytes
+        bytes    = $bytes.LongLength
+    })
+}
+
+function Invoke-DfBackupRun {
+    <#
+    .SYNOPSIS
+    Creates a SHA-256 attested backup ZIP archive of Studio Control Plane state and extra paths.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$OutDir,
+        [string[]]$ExtraPaths = @(),
+        [switch]$DryRun
+    )
+
+    $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    if (-not [IO.Directory]::Exists($srcRoot)) { throw 'BACKUP_SOURCE_NOT_DIR' }
+
+    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist $false
+    $srcNorm = $srcRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    $destNorm = $destDir.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    if ($destNorm.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'BACKUP_OUTDIR_INSIDE_SOURCE'
+    }
+
+    $items = [Collections.Generic.List[object]]::new()
+    $seenArchivePaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($dirName in @('rules', 'config', 'knowledge', 'spec', 'tasks')) {
+        $dirPath = Join-Path $srcRoot $dirName
+        if (-not [IO.Directory]::Exists($dirPath)) { continue }
+        $subAttr = [IO.File]::GetAttributes($dirPath)
+        if (($subAttr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        foreach ($f in @(Get-ChildItem -LiteralPath $dirPath -Recurse -File -Force)) {
+            if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            $relFromSrc = [IO.Path]::GetRelativePath($srcRoot, $f.FullName).Replace('\', '/')
+            if (Test-BackupSkippedPath -RelPath $relFromSrc) { continue }
+            $archPath = "studio/$relFromSrc"
+            if ($seenArchivePaths.Add($archPath)) {
+                Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $f.FullName -List $items
+            }
+        }
+    }
+
+    foreach ($fileName in @('AGENTS.md', '.etalon.json')) {
+        $filePath = Join-Path $srcRoot $fileName
+        if (-not [IO.File]::Exists($filePath)) { continue }
+        $attr = [IO.File]::GetAttributes($filePath)
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        $archPath = "studio/$fileName"
+        if ($seenArchivePaths.Add($archPath)) {
+            Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $filePath -List $items
+        }
+    }
+
+    $extraIndex = 0
+    foreach ($rawExtra in @($ExtraPaths)) {
+        if ([string]::IsNullOrWhiteSpace($rawExtra)) { continue }
+        $extraIndex++
+        $safeExtra = Assert-KbLocalPath -Path $rawExtra -MustExist $true
+        $leaf = Split-Path -Leaf $safeExtra
+        if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = "extra-$extraIndex" }
+
+        if ([IO.Directory]::Exists($safeExtra)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $safeExtra -Recurse -File -Force)) {
+                if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                $rel = [IO.Path]::GetRelativePath($safeExtra, $f.FullName).Replace('\', '/')
+                if (Test-BackupSkippedPath -RelPath $rel) { continue }
+                $archPath = "extra/$extraIndex-$leaf/$rel"
+                if ($seenArchivePaths.Add($archPath)) {
+                    Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $f.FullName -List $items
+                }
+            }
+        } elseif ([IO.File]::Exists($safeExtra)) {
+            if (-not (Test-BackupSkippedPath -RelPath $leaf)) {
+                $archPath = "extra/$extraIndex-$leaf"
+                if ($seenArchivePaths.Add($archPath)) {
+                    Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $safeExtra -List $items
+                }
+            }
+        }
+    }
+
+    $sorted = @($items | Sort-Object -Property { $_['path'] })
+    [long]$totalBytes = 0
+    $manifestFiles = @($sorted | ForEach-Object {
+        $totalBytes += [long]$_['bytes']
+        [ordered]@{
+            path   = $_['path']
+            sha256 = $_['sha256']
+            bytes  = $_['bytes']
+        }
+    })
+
+    $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMdd-HHmmss')
+    $archiveName = "studio-backup-$stamp.zip"
+    if ([IO.File]::Exists((Join-Path $destDir $archiveName))) {
+        $archiveName = "studio-backup-$stamp-" + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.zip'
+    }
+    $archivePath = Join-Path $destDir $archiveName
+    $sidecarPath = "$archivePath.sha256.json"
+    $archiveSha256 = $null
+
+    if (-not $DryRun) {
+        if (-not [IO.Directory]::Exists($destDir)) {
+            [void][IO.Directory]::CreateDirectory($destDir)
+        }
+
+        $manifestObj = [ordered]@{
+            schemaVersion = 1
+            createdAtUtc  = [DateTimeOffset]::UtcNow.ToString('o')
+            fileCount     = $manifestFiles.Count
+            totalBytes    = $totalBytes
+            files         = $manifestFiles
+        }
+        $manifestBytes = $script:BackupUtf8.GetBytes((($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n")
+
+        $fs = [IO.File]::Open($archivePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            $zip = [IO.Compression.ZipArchive]::new($fs, [IO.Compression.ZipArchiveMode]::Create, $false, $script:BackupZipUtf8)
+            try {
+                $me = $zip.CreateEntry('BACKUP-MANIFEST.json', [IO.Compression.CompressionLevel]::Optimal)
+                $ms = $me.Open()
+                try { $ms.Write($manifestBytes, 0, $manifestBytes.Length) } finally { $ms.Dispose() }
+
+                foreach ($item in $sorted) {
+                    $ze = $zip.CreateEntry($item['path'], [IO.Compression.CompressionLevel]::Optimal)
+                    $zs = $ze.Open()
+                    try {
+                        $inFs = [IO.File]::OpenRead($item['fullPath'])
+                        try { $inFs.CopyTo($zs) } finally { $inFs.Dispose() }
+                    } finally {
+                        $zs.Dispose()
+                    }
+                }
+            } finally {
+                $zip.Dispose()
+            }
+        } finally {
+            $fs.Dispose()
+        }
+
+        $archiveSha256 = Get-BackupSha256Hex -Bytes ([IO.File]::ReadAllBytes($archivePath))
+        $sidecarObj = [ordered]@{
+            archiveFile   = $archiveName
+            archiveSha256 = $archiveSha256
+            fileCount     = $manifestFiles.Count
+            totalBytes    = $totalBytes
+        }
+        $sidecarJson = (($sidecarObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n") + "`n"
+        [IO.File]::WriteAllBytes($sidecarPath, $script:BackupUtf8.GetBytes($sidecarJson))
+    }
+
+    return [pscustomobject][ordered]@{
+        status        = if ($DryRun) { 'dry_run' } else { 'created' }
+        projectRoot   = $srcRoot
+        outDir        = $destDir
+        archiveFile   = $archiveName
+        archivePath   = $archivePath
+        sidecarPath   = $sidecarPath
+        archiveSha256 = $archiveSha256
+        fileCount     = $manifestFiles.Count
+        totalBytes    = $totalBytes
+        files         = $manifestFiles
+    }
+}
+
+function Test-DfBackupArchive {
+    <#
+    .SYNOPSIS
+    Safely verifies backup ZIP SHA-256 sidecar, zip-slip bounds, manifest completeness, and file hashes.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ArchivePath)
+
+    $zipPath = Assert-KbLocalPath -Path $ArchivePath -MustExist $true
+    if (-not [IO.File]::Exists($zipPath)) { throw 'BACKUP_ARCHIVE_MISSING' }
+
+    $actualZipSha = Get-BackupSha256Hex -Bytes ([IO.File]::ReadAllBytes($zipPath))
+    $sidecarPath = "$zipPath.sha256.json"
+    if ([IO.File]::Exists($sidecarPath)) {
+        $sidecar = [IO.File]::ReadAllText($sidecarPath, $script:BackupUtf8) | ConvertFrom-Json -AsHashtable
+        if (-not $sidecar.ContainsKey('archiveSha256') -or [string]$sidecar['archiveSha256'] -cne $actualZipSha) {
+            throw 'BACKUP_ARCHIVE_SHA_MISMATCH'
+        }
+    }
+
+    $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('df-backup-verify-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($tempDir)
+    $tempNorm = ([IO.Path]::GetFullPath($tempDir)).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+
+    try {
+        $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Read, $script:BackupZipUtf8)
+        try {
+            foreach ($entry in $zip.Entries) {
+                $rawEntryName = [string]$entry.FullName
+                if ([string]::IsNullOrWhiteSpace($rawEntryName)) { continue }
+                if ($rawEntryName.StartsWith('/') -or $rawEntryName.StartsWith('\') -or $rawEntryName -match '^[A-Za-z]:') {
+                    throw 'BACKUP_ZIP_SLIP_DETECTED'
+                }
+                $norm = $rawEntryName.Replace('\', '/')
+                if ($norm.Split('/') -contains '..') {
+                    throw 'BACKUP_ZIP_SLIP_DETECTED'
+                }
+
+                $targetPath = [IO.Path]::GetFullPath([IO.Path]::Combine($tempDir, $norm))
+                if (-not $targetPath.StartsWith($tempNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'BACKUP_ZIP_SLIP_DETECTED'
+                }
+
+                if ($norm.EndsWith('/')) {
+                    if (-not [IO.Directory]::Exists($targetPath)) {
+                        [void][IO.Directory]::CreateDirectory($targetPath)
+                    }
+                    continue
+                }
+
+                $parent = Split-Path -Parent $targetPath
+                if (-not [IO.Directory]::Exists($parent)) {
+                    [void][IO.Directory]::CreateDirectory($parent)
+                }
+                $es = $entry.Open()
+                try {
+                    $outFs = [IO.File]::Open($targetPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                    try { $es.CopyTo($outFs) } finally { $outFs.Dispose() }
+                } finally {
+                    $es.Dispose()
+                }
+            }
+        } finally {
+            $zip.Dispose()
+        }
+
+        $manifestPath = Join-Path $tempDir 'BACKUP-MANIFEST.json'
+        if (-not [IO.File]::Exists($manifestPath)) { throw 'BACKUP_MANIFEST_MISSING' }
+        $manifest = [IO.File]::ReadAllText($manifestPath, $script:BackupUtf8) | ConvertFrom-Json -AsHashtable
+        if (-not $manifest.ContainsKey('files')) { throw 'BACKUP_MANIFEST_INVALID' }
+
+        $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $verifiedFiles = 0
+        [long]$totalBytes = 0
+
+        foreach ($rec in @($manifest['files'])) {
+            $rel = ([string]$rec['path']).Replace('\', '/')
+            $expectedSha = [string]$rec['sha256']
+            if ($rel.StartsWith('/') -or ($rel.Split('/') -contains '..') -or $rel -match '^[A-Za-z]:') {
+                throw 'BACKUP_ZIP_SLIP_DETECTED'
+            }
+            $null = $expectedSet.Add($rel)
+            $full = [IO.Path]::GetFullPath([IO.Path]::Combine($tempDir, $rel))
+            if (-not $full.StartsWith($tempNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'BACKUP_ZIP_SLIP_DETECTED'
+            }
+            if (-not [IO.File]::Exists($full)) {
+                throw "BACKUP_FILE_MISSING:$rel"
+            }
+            $fileBytes = [IO.File]::ReadAllBytes($full)
+            $gotSha = Get-BackupSha256Hex -Bytes $fileBytes
+            if ($gotSha -cne $expectedSha) {
+                throw "BACKUP_FILE_SHA_MISMATCH:$rel"
+            }
+            $verifiedFiles++
+            $totalBytes += $fileBytes.LongLength
+        }
+
+        foreach ($f in @(Get-ChildItem -LiteralPath $tempDir -Recurse -File -Force)) {
+            $rel = [IO.Path]::GetRelativePath($tempDir, $f.FullName).Replace('\', '/')
+            if ($rel -ceq 'BACKUP-MANIFEST.json') { continue }
+            if (-not $expectedSet.Contains($rel)) {
+                throw "BACKUP_UNLISTED_FILE:$rel"
+            }
+        }
+
+        return [pscustomobject][ordered]@{
+            status        = 'pass'
+            archivePath   = $zipPath
+            archiveSha256 = $actualZipSha
+            verifiedFiles = $verifiedFiles
+            totalBytes    = $totalBytes
+        }
+    } finally {
+        if ([IO.Directory]::Exists($tempDir)) {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Export-ModuleMember -Function @(
+    'Invoke-DfBackupRun',
+    'Test-DfBackupArchive'
+)

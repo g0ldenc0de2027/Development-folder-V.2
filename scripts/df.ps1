@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.1'
+$cliVersion = '1.0.0-v3.2'
 
 function Fail([string]$Code) {
     throw $Code
@@ -218,7 +218,9 @@ switch ($commandKey) {
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server or emit IDE config manifest (start, manifest)' },
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
-                [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' }
+                [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' },
+                [ordered]@{ name = 'handover'; summary = 'Export a sanitized client handover archive, dossier, and SHA-256 manifest (-OutDir, -DryRun, -Json)' },
+                [ordered]@{ name = 'backup'; summary = 'Create or verify SHA-256 attested Studio Control Plane backups (run, verify)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -781,6 +783,59 @@ switch ($commandKey) {
         if ($parsed.Switches['DryRun']) { $newArgs['DryRun'] = $true }
         $newRes = New-DfProject @newArgs
         Write-OutputResult -Data $newRes -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'handover' {
+        Import-Module (Join-Path $PSScriptRoot 'lib/ProjectHandover.psm1') -Force
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_HANDOVER_MISSING:OutDir' }
+        $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
+        $handoverArgs = @{
+            ProjectRoot = $srcRoot
+            OutDir      = [string]$parsed.Values['OutDir']
+        }
+        if ($parsed.Values.Contains('MaxFileBytes')) { $handoverArgs['MaxFileBytes'] = [int]$parsed.Values['MaxFileBytes'] }
+        if ($parsed.Switches['DryRun']) { $handoverArgs['DryRun'] = $true }
+        $res = Export-DfHandoverPack @handoverArgs
+        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'backup' {
+        if ($rest.Count -lt 1) { Fail 'DF_BACKUP_SUBCOMMAND_REQUIRED' }
+        $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        Import-Module (Join-Path $PSScriptRoot 'lib/StudioBackup.psm1') -Force
+        switch ($sub) {
+            'run' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_BACKUP_MISSING:OutDir' }
+                $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
+                $bakArgs = @{
+                    ProjectRoot = $srcRoot
+                    OutDir      = [string]$parsed.Values['OutDir']
+                }
+                if ($parsed.Values.Contains('ExtraPaths') -and -not [string]::IsNullOrWhiteSpace([string]$parsed.Values['ExtraPaths'])) {
+                    $bakArgs['ExtraPaths'] = @(([string]$parsed.Values['ExtraPaths']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                }
+                if ($parsed.Switches['DryRun']) { $bakArgs['DryRun'] = $true }
+                $res = Invoke-DfBackupRun @bakArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'verify' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ArchivePath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('ArchivePath')) { Fail 'DF_BACKUP_MISSING:ArchivePath' }
+                $res = Test-DfBackupArchive -ArchivePath ([string]$parsed.Values['ArchivePath'])
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            default { Fail "DF_UNKNOWN_BACKUP_SUBCOMMAND:$sub" }
+        }
         break
     }
 

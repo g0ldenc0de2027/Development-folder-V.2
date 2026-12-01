@@ -1,0 +1,113 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Import-Module (Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1') -Force
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$zipUtf8 = [Text.UTF8Encoding]::new($false)
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-backup-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureRoot
+try {
+    $studioDir = Join-Path $fixtureRoot 'studio-ctrl'
+    foreach ($sub in @('rules', 'config', 'knowledge/records', 'spec', 'tasks', '.index', '.git')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $studioDir $sub))
+    }
+    [IO.File]::WriteAllText((Join-Path $studioDir 'AGENTS.md'), "# Agents Canon`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'rules/RULES.md'), "# Rules`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'config/settings.json'), "{`"mode`":`"local`"}`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'knowledge/records/заметка.md'), "# Памятка кириллицей`nТекст.`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'spec/delivery.md'), "# Delivery Spec`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'tasks/T-001.md'), "# T-001`n", $utf8)
+
+    # Files that must be skipped by backup collector
+    [IO.File]::WriteAllText((Join-Path $studioDir 'knowledge/data.sqlite'), 'db', $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'config/.env.secret'), 'SECRET=1', $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'config/priv.key'), 'KEY', $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir '.index/temp.db'), 'idx', $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir '.git/HEAD'), "ref: refs/heads/main`n", $utf8)
+
+    $extraDir = Join-Path $fixtureRoot 'extra-registry'
+    [void][IO.Directory]::CreateDirectory($extraDir)
+    [IO.File]::WriteAllText((Join-Path $extraDir 'viewer-registry.json'), "{`"projects`":[]}`n", $utf8)
+
+    # 1. DryRun
+    $dryOut = Join-Path $fixtureRoot 'bak-dry'
+    $dryRes = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $dryOut -ExtraPaths @($extraDir) -DryRun
+    Assert-That ($dryRes.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $dryOut) -and $dryRes.fileCount -eq 7) 'Invoke-DfBackupRun -DryRun counts 7 files without writing disk'
+
+    # 2. Real backup + UTF-8 Cyrillic file + verification
+    $bakOut = Join-Path $fixtureRoot 'bak-real'
+    $bakRes = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $bakOut -ExtraPaths @($extraDir)
+    Assert-That ($bakRes.status -ceq 'created' -and (Test-Path -LiteralPath $bakRes.archivePath) -and (Test-Path -LiteralPath $bakRes.sidecarPath)) 'Invoke-DfBackupRun creates backup ZIP and sha256 sidecar'
+
+    $pathsInBackup = @($bakRes.files | ForEach-Object { $_['path'] })
+    Assert-That ($pathsInBackup -ccontains 'studio/knowledge/records/заметка.md') 'Backup preserves Cyrillic filename in manifest'
+    Assert-That ($pathsInBackup -ccontains 'extra/1-extra-registry/viewer-registry.json') 'Backup captures ExtraPaths directory'
+    Assert-That (@($pathsInBackup | Where-Object { $_ -like '*.sqlite*' -or $_ -like '*.key' -or $_ -like '*.env*' -or $_ -like '*/.git/*' -or $_ -like '*/.index/*' }).Count -eq 0) 'Backup skips sqlite, keys, env, .git, and .index files'
+
+    $verRes = Test-DfBackupArchive -ArchivePath $bakRes.archivePath
+    Assert-That ($verRes.status -ceq 'pass' -and $verRes.verifiedFiles -eq 7 -and $verRes.archiveSha256 -ceq $bakRes.archiveSha256) 'Test-DfBackupArchive verifies clean archive and matches SHA-256'
+
+    # 3. Corrupted archive triggers sidecar SHA mismatch
+    $tamperSidecarZip = Join-Path $fixtureRoot 'tamper-sidecar.zip'
+    Copy-Item -LiteralPath $bakRes.archivePath -Destination $tamperSidecarZip -Force
+    Copy-Item -LiteralPath $bakRes.sidecarPath -Destination "$tamperSidecarZip.sha256.json" -Force
+    $b = [IO.File]::ReadAllBytes($tamperSidecarZip)
+    $b[$b.Length - 1] = $b[$b.Length - 1] -bxor 0x01
+    [IO.File]::WriteAllBytes($tamperSidecarZip, $b)
+    $shaMismatchErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $tamperSidecarZip } catch { $shaMismatchErr = ($_.Exception.Message -ceq 'BACKUP_ARCHIVE_SHA_MISMATCH') }
+    Assert-That $shaMismatchErr 'Test-DfBackupArchive detects tampered ZIP via sidecar SHA-256'
+
+    # 4. Tampered inner file without updating manifest fails BACKUP_FILE_SHA_MISMATCH
+    $innerZip = Join-Path $fixtureRoot 'tamper-inner.zip'
+    $z = [IO.Compression.ZipFile]::Open($innerZip, [IO.Compression.ZipArchiveMode]::Create, $zipUtf8)
+    try {
+        $realSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes("clean`n"))).ToLowerInvariant()
+        $mObj = @{ schemaVersion = 1; createdAtUtc = '2026-12-01T00:00:00Z'; fileCount = 1; totalBytes = 6; files = @(@{ path = 'studio/a.txt'; sha256 = $realSha; bytes = 6 }) }
+        $me = $z.CreateEntry('BACKUP-MANIFEST.json')
+        $ms = $me.Open(); $mb = $utf8.GetBytes(($mObj | ConvertTo-Json -Depth 6)); $ms.Write($mb, 0, $mb.Length); $ms.Dispose()
+        $fe = $z.CreateEntry('studio/a.txt')
+        $fs = $fe.Open(); $fb = $utf8.GetBytes("EVIL!`n"); $fs.Write($fb, 0, $fb.Length); $fs.Dispose()
+    } finally {
+        $z.Dispose()
+    }
+    $innerErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $innerZip } catch { $innerErr = ($_.Exception.Message -ceq 'BACKUP_FILE_SHA_MISMATCH:studio/a.txt') }
+    Assert-That $innerErr 'Test-DfBackupArchive detects tampered inner file SHA-256'
+
+    # 5. Zip-slip entry fails closed
+    $slipZip = Join-Path $fixtureRoot 'zip-slip.zip'
+    $sz = [IO.Compression.ZipFile]::Open($slipZip, [IO.Compression.ZipArchiveMode]::Create, $zipUtf8)
+    try {
+        $se = $sz.CreateEntry('../../evil.txt')
+        $ss = $se.Open(); $sb = $utf8.GetBytes("pwn`n"); $ss.Write($sb, 0, $sb.Length); $ss.Dispose()
+    } finally {
+        $sz.Dispose()
+    }
+    $slipErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $slipZip } catch { $slipErr = ($_.Exception.Message -ceq 'BACKUP_ZIP_SLIP_DETECTED') }
+    Assert-That $slipErr 'Test-DfBackupArchive rejects zip-slip traversal entries'
+
+    # 6. Path boundary guards
+    $insideErr = $false
+    try { $null = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir (Join-Path $studioDir 'backups') } catch { $insideErr = ($_.Exception.Message -ceq 'BACKUP_OUTDIR_INSIDE_SOURCE') }
+    Assert-That $insideErr 'Invoke-DfBackupRun blocks OutDir inside ProjectRoot'
+
+    $uncErr = $false
+    try { $null = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir '\\backup-nas\share\out' } catch { $uncErr = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }
+    Assert-That $uncErr 'Invoke-DfBackupRun blocks UNC destination fail-closed'
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureRoot
+}
