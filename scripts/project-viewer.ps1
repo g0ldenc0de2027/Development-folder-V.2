@@ -124,6 +124,7 @@ function Read-Card([IO.FileInfo]$File, [string]$Source) {
 
 function Update-Projects {
     foreach ($project in $projects) {
+        $project.historyCache = $null
         foreach ($source in $project.sources) {
             $source.error = $null
             try {
@@ -372,7 +373,33 @@ function Update-DecisionJournals {
     }
 }
 
+function Read-CachedProjectHistory($Project) {
+    Assert-PlainPath $Project.historyPath $false
+    $info = [IO.FileInfo]::new($Project.historyPath)
+    $bytes = [IO.File]::ReadAllBytes($Project.historyPath)
+    $sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    $cached = $Project.historyCache
+    if ($null -ne $cached -and $cached.path -ceq $Project.historyPath -and
+        $cached.length -eq $info.Length -and $cached.ticks -eq $info.LastWriteTimeUtc.Ticks -and
+        $cached.sha256 -ceq $sha256) {
+        return $cached.history
+    }
+    $parsed = Read-ProjectHistory -Path $Project.historyPath -ProjectId $Project.id
+    $Project.historyCache = @{
+        path = $Project.historyPath
+        length = $info.Length
+        ticks = $info.LastWriteTimeUtc.Ticks
+        sha256 = $sha256
+        history = $parsed
+    }
+    $parsed
+}
+
 function Get-Summary {
+    $sharedUnlinked = @(if ($queue) {
+        $queue.items.Values | Where-Object { !$boundAssignments.Contains($_.id) } |
+            Sort-Object id | ForEach-Object { Get-AssignmentView $_ }
+    })
     foreach ($project in $projects) {
         $tasks = @{}
         foreach ($source in $project.sources) {
@@ -419,7 +446,7 @@ function Get-Summary {
             } else { $null }
             sources = @($project.sources | ForEach-Object { @{ path = $_.path; error = $_.error; updated = $_.updated } })
             queue = if ($queue) { @{ id = $queue.id; stale = $queue.stale; updated = $queue.updated } } else { $null }
-            unlinkedAssignments = @(if ($queue) { $queue.items.Values | Where-Object { !$boundAssignments.Contains($_.id) } | Sort-Object id | ForEach-Object { Get-AssignmentView $_ } })
+            unlinkedAssignments = $sharedUnlinked
             tasks = @($tasks.Values | Sort-Object { $_.id.Length }, id | ForEach-Object {
                 $task = $_
                 $assignments = @(foreach ($assignmentId in $project.bindings[$task.id]) {
@@ -435,6 +462,9 @@ function Get-Summary {
                     action = if ($queue) { Get-TrackerAction $task $project $assignments } else { $null }
                 }
             })
+        }
+        if ($project.evidencePath) {
+            $summary.evidence = @{ state = $project.evidenceState }
         }
         if ($project.decisionsPath) {
             $summary.frame = $project.decisionFrame
@@ -845,6 +875,7 @@ $projects = @(foreach ($entry in $registry.projects) {
         } else { $null }
         evidence = $null
         evidenceState = 'unavailable'
+        historyCache = $null
         bindings = $bindings
         ownerActions = $ownerActions
         sources = @(foreach ($root in $entry.roots) {
@@ -960,10 +991,10 @@ try {
                 $coverage = $null
                 if ($project.historyPath) {
                     try {
-                        Assert-PlainPath $project.historyPath $false
-                        $history = Read-ProjectHistory -Path $project.historyPath -ProjectId $project.id
+                        $history = Read-CachedProjectHistory $project
                         $state = 'readable'
                     } catch {
+                        $project.historyCache = $null
                         $result = $null
                         $state = 'unavailable'
                     }
