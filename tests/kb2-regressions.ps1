@@ -1,0 +1,276 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Import-Module (Join-Path $repoRoot 'scripts/lib/KbIndex.psm1') -Force
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+function Invoke-DfCli {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $pwshExe = (Get-Process -Id $PID).Path
+    $dfScript = (Resolve-Path (Join-Path $repoRoot 'scripts/df.ps1')).Path
+    $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = $psi.StandardOutputEncoding
+    foreach ($name in @($psi.Environment.Keys)) {
+        if ($name.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) {
+            $null = $psi.Environment.Remove($name)
+        }
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    foreach ($a in (@('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfScript) + $Arguments)) {
+        $psi.ArgumentList.Add($a)
+    }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $out = $proc.StandardOutput.ReadToEnd()
+    $err = $proc.StandardError.ReadToEnd()
+    if (-not $proc.WaitForExit(180000)) {
+        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+        throw 'DF_KB2_TIMEOUT'
+    }
+    return [pscustomobject]@{ ExitCode = $proc.ExitCode; StdOut = $out; StdErr = $err }
+}
+
+function Get-Utf8Sha([string]$Path) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path))).ToLowerInvariant()
+}
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('kb2-reg-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureRoot
+try {
+    # Setup minimal isolated KB fixture with policy-lock.json + rules/
+    $projA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    $projB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    $corpusDir = Join-Path $fixtureRoot 'corpus'
+    [void][IO.Directory]::CreateDirectory((Join-Path $corpusDir 'knowledge/records'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $corpusDir 'data/knowledge/inbox'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $corpusDir 'rules'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'rules') -Destination $corpusDir -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts') -Destination $corpusDir -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config') -Destination $corpusDir -Recurse -Force
+
+    # Initial empty Schema 2 catalog
+    $initCat = @{
+        schemaVersion = 2
+        collectionId  = $projA
+        projectId     = $projA
+        records       = @()
+    } | ConvertTo-Json -Depth 6
+    [IO.File]::WriteAllText((Join-Path $corpusDir 'knowledge/catalog.json'), ($initCat -replace "`r`n","`n") + "`n", $utf8)
+
+    # 1. End-to-End "Лимонад-42" capture -> accept -> recall -> supersede -> recall + history
+    $cap1 = Invoke-DfCli -Arguments @(
+        'kb', 'capture', '-ProjectRoot', $corpusDir,
+        '-Title', 'Лимонад-42: выбор стека',
+        '-Text', 'Для проекта Лимонад-42 на старте выбран стек Astro и статическая генерация.',
+        '-Source', 'owner:2026-10-01', '-Scope', 'project', '-Author', 'owner', '-Runtime', 'test-suite'
+    )
+    Assert-That ($cap1.ExitCode -eq 0) 'KB2 Limonad-42 v1 captured to inbox'
+    $cap1Id = ($cap1.StdOut | ConvertFrom-Json).result.id
+
+    $acc1 = Invoke-DfCli -Arguments @(
+        'kb', 'accept', '-ProjectRoot', $corpusDir,
+        '-DraftId', $cap1Id, '-RecordId', 'limonad-42-v1', '-Kind', 'decision',
+        '-ValidFrom', '2026-10-01T10:00:00Z', '-Json'
+    )
+    Assert-That ($acc1.ExitCode -eq 0 -and ($acc1.StdOut | ConvertFrom-Json).status -ceq 'accepted') 'KB2 Limonad-42 v1 accepted and indexed'
+
+    $rec1 = Invoke-DfCli -Arguments @(
+        'kb', 'recall', '-ProjectRoot', $corpusDir, '-Query', 'Лимонад-42', '-AsOf', '2026-10-05T00:00:00Z', '-Json'
+    )
+    $rec1Obj = $rec1.StdOut | ConvertFrom-Json
+    Assert-That ($rec1.ExitCode -eq 0 -and $rec1Obj.totalMatches -eq 1 -and $rec1Obj.records[0].id -ceq 'limonad-42-v1' -and $rec1Obj.records[0].snippet.Contains('Astro')) 'KB2 recall finds Astro for Limonad-42 in fresh context'
+
+    $cap2 = Invoke-DfCli -Arguments @(
+        'kb', 'capture', '-ProjectRoot', $corpusDir,
+        '-Title', 'Лимонад-42: миграция на Next.js',
+        '-Text', 'Проект Лимонад-42 переведён на Next.js для серверного рендеринга.',
+        '-Source', 'owner:2026-10-21', '-Scope', 'project', '-Author', 'owner', '-Runtime', 'test-suite'
+    )
+    Assert-That ($cap2.ExitCode -eq 0) 'KB2 Limonad-42 v2 captured'
+    $cap2Id = ($cap2.StdOut | ConvertFrom-Json).result.id
+
+    $acc2 = Invoke-DfCli -Arguments @(
+        'kb', 'accept', '-ProjectRoot', $corpusDir,
+        '-DraftId', $cap2Id, '-RecordId', 'limonad-42-v2', '-Kind', 'observation',
+        '-Supersedes', 'limonad-42-v1', '-ValidFrom', '2026-10-21T12:00:00Z', '-Json'
+    )
+    Assert-That ($acc2.ExitCode -eq 0) 'KB2 Limonad-42 v2 accepted with supersedes=limonad-42-v1'
+
+    $recCur = (Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $corpusDir, '-Query', 'Лимонад-42', '-AsOf', '2026-11-01T00:00:00Z', '-Json')).StdOut | ConvertFrom-Json
+    Assert-That ($recCur.totalMatches -eq 1 -and $recCur.records[0].id -ceq 'limonad-42-v2' -and $recCur.records[0].supersedes -ceq 'limonad-42-v1') 'KB2 recall returns only Next.js as active after supersede'
+
+    $recHist = (Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $corpusDir, '-Query', 'Лимонад-42', '-IncludeWithdrawn', '-Json')).StdOut | ConvertFrom-Json
+    Assert-That ($recHist.totalMatches -eq 2) 'KB2 recall -IncludeWithdrawn preserves superseded Astro history'
+
+    $recEarly = (Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $corpusDir, '-Query', 'Лимонад-42', '-AsOf', '2026-10-10T00:00:00Z', '-IncludeWithdrawn', '-Json')).StdOut | ConvertFrom-Json
+    Assert-That (@($recEarly.records | Where-Object { $_.id -ceq 'limonad-42-v1' }).Count -eq 1) 'KB2 temporal point-in-time AsOf locates historical slice'
+
+    # 2 & 3 & 4 & 5: Write Schema 2 multi-project corpus for ACL, 2-hop graph, temporal edges, mental model staleness
+    $aclDir = Join-Path $fixtureRoot 'acl-corpus'
+    [void][IO.Directory]::CreateDirectory((Join-Path $aclDir 'knowledge/records'))
+    $fPub = Join-Path $aclDir 'knowledge/records/pub-guide.md'
+    $fSec = Join-Path $aclDir 'knowledge/records/proj-a-secret.md'
+    $fRes = Join-Path $aclDir 'knowledge/records/proj-a-restricted.md'
+    $fGraph1 = Join-Path $aclDir 'knowledge/records/demo-own.md'
+    $fGraph2 = Join-Path $aclDir 'knowledge/records/demo-stack.md'
+    $fMm = Join-Path $aclDir 'knowledge/records/mm-demo.md'
+
+    [IO.File]::WriteAllText($fPub, "# Общий портфельный гайд`nИспользуем единые стандарты кодирования и маркер AlphaSharedMarker.", $utf8)
+    [IO.File]::WriteAllText($fSec, "# Конфиденциальный бриф Клиента А`nСекретный стек BetaSecretToken и ключ BetaConfidentialMarker.", $utf8)
+    [IO.File]::WriteAllText($fRes, "# Строго ограниченный аудит Клиента А`nВнутренняя деталь GammaRestrictedMarker.", $utf8)
+    [IO.File]::WriteAllText($fGraph1, "# Владение Демо`nКлиент владеет проектом Демо.", $utf8)
+    [IO.File]::WriteAllText($fGraph2, "# Стек Демо`nПроект Демо использует Next.js и ЮKassa.", $utf8)
+    [IO.File]::WriteAllText($fMm, "# Ментальная модель Демо`nКраткая сводка проекта.", $utf8)
+
+    $cat2 = [ordered]@{
+        schemaVersion = 2
+        collectionId  = $projA
+        projectId     = $projA
+        records       = @(
+            [ordered]@{
+                id = 'pub-guide'; kind = 'reference'; title = 'Общий гайд'; status = 'accepted'
+                path = 'knowledge/records/pub-guide.md'; contentSha256 = (Get-Utf8Sha $fPub)
+                originProjectId = $projA; scope = 'portfolio'; classification = 'portfolio-general'
+                audience = @('portfolio:all'); recordedAt = '2026-10-01T00:00:00Z'
+                sources = @('owner:2026-10-01'); review = @{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = (Get-Utf8Sha $fPub); evidence = @('T-001') }
+            },
+            [ordered]@{
+                id = 'proj-a-secret'; kind = 'fact'; title = 'Конфиденциальный бриф А'; status = 'accepted'
+                path = 'knowledge/records/proj-a-secret.md'; contentSha256 = (Get-Utf8Sha $fSec)
+                originProjectId = $projA; scope = 'project'; classification = 'project-confidential'
+                audience = @("project:$projA", 'role:owner'); recordedAt = '2026-10-05T00:00:00Z'
+                validFrom = '2026-10-05T00:00:00Z'; validUntil = '2026-12-31T00:00:00Z'
+                sources = @('owner:2026-10-05'); review = @{ by = 'owner'; at = '2026-10-05T00:00:00Z'; contentSha256 = (Get-Utf8Sha $fSec); evidence = @('T-002') }
+                entities = @(@{ type = 'secret'; id = 'secret:a'; label = 'SecretA' })
+                relations = @(@{ from = 'client:a'; rel = 'HAS_SECRET'; to = 'secret:a' })
+            },
+            [ordered]@{
+                id = 'proj-a-restricted'; kind = 'fact'; title = 'Restricted запись А'; status = 'accepted'
+                path = 'knowledge/records/proj-a-restricted.md'; contentSha256 = (Get-Utf8Sha $fRes)
+                originProjectId = $projA; scope = 'project'; classification = 'restricted'
+                audience = @("project:$projA", 'role:owner'); recordedAt = '2026-10-06T00:00:00Z'
+                sources = @('owner:2026-10-06'); review = @{ by = 'owner'; at = '2026-10-06T00:00:00Z'; contentSha256 = (Get-Utf8Sha $fRes); evidence = @('T-003') }
+            },
+            [ordered]@{
+                id = 'demo-own'; kind = 'decision'; title = 'Владение проектом Демо'; status = 'accepted'
+                path = 'knowledge/records/demo-own.md'; contentSha256 = (Get-Utf8Sha $fGraph1)
+                originProjectId = $projA; scope = 'project'; classification = 'internal'
+                audience = @("project:$projA", 'role:owner'); recordedAt = '2026-10-01T00:00:00Z'
+                sources = @('owner:2026-10-01'); review = @{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = (Get-Utf8Sha $fGraph1); evidence = @('T-010') }
+                entities = @(
+                    @{ type = 'client'; id = 'client:demo-owner'; label = 'Клиент Демо' },
+                    @{ type = 'project'; id = 'project:demo-shop'; label = 'Магазин Демо' }
+                )
+                relations = @(
+                    @{ from = 'client:demo-owner'; rel = 'OWNS_PROJECT'; to = 'project:demo-shop'; validFrom = '2026-10-01T00:00:00Z'; validUntil = $null }
+                )
+            },
+            [ordered]@{
+                id = 'demo-stack'; kind = 'observation'; title = 'Актуальный стек Демо: Next.js'; status = 'accepted'
+                path = 'knowledge/records/demo-stack.md'; contentSha256 = (Get-Utf8Sha $fGraph2)
+                originProjectId = $projA; scope = 'project'; classification = 'internal'
+                audience = @("project:$projA", 'role:owner'); recordedAt = '2026-10-21T00:00:00Z'
+                validFrom = '2026-10-21T00:00:00Z'; validUntil = $null
+                sources = @('owner:2026-10-21'); review = @{ by = 'owner'; at = '2026-10-21T00:00:00Z'; contentSha256 = (Get-Utf8Sha $fGraph2); evidence = @('T-011') }
+                entities = @(
+                    @{ type = 'stack'; id = 'stack:nextjs'; label = 'Next.js' }
+                )
+                relations = @(
+                    @{ from = 'project:demo-shop'; rel = 'USES_STACK'; to = 'stack:nextjs'; validFrom = '2026-10-21T00:00:00Z'; validUntil = $null }
+                )
+            },
+            [ordered]@{
+                id = 'mm-demo'; kind = 'mental-model'; title = 'Ментальная модель Демо'; status = 'accepted'
+                path = 'knowledge/records/mm-demo.md'; contentSha256 = (Get-Utf8Sha $fMm)
+                originProjectId = $projA; scope = 'project'; classification = 'internal'
+                audience = @("project:$projA", 'role:owner'); recordedAt = '2026-10-21T01:00:00Z'
+                sources = @('derived:mm'); review = @{ by = 'owner'; at = '2026-10-21T01:00:00Z'; contentSha256 = (Get-Utf8Sha $fMm); evidence = @('T-012') }
+                derivedFrom = @(@{ recordId = 'demo-stack'; contentSha256 = (Get-Utf8Sha $fGraph2) })
+            }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $aclDir 'knowledge/catalog.json'), ($cat2 | ConvertTo-Json -Depth 12) + "`n", $utf8)
+    $built = Build-KbIndex -ProjectRoot $aclDir
+    Assert-That ($built.status -ceq 'ready' -and $built.recordCount -eq 6 -and $built.staleModels -eq 0) 'KB2 builds Schema 2 multi-project index'
+
+    # Cross-project negative ACL test (Project B sees portfolio-general ONLY, zero leaks on confidential/restricted/graph)
+    $ownSecret = Search-KbIndex -ProjectRoot $aclDir -Query 'BetaConfidentialMarker' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projA -CallerRole 'role:owner'
+    $leakSecret = Search-KbIndex -ProjectRoot $aclDir -Query 'BetaConfidentialMarker' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projB -CallerRole 'role:owner'
+    Assert-That ($ownSecret.totalMatches -eq 1 -and $leakSecret.totalMatches -eq 0 -and $leakSecret.records.Count -eq 0) 'KB2 ACL blocks Project B from seeing Project A confidential record'
+
+    $leakRest = Search-KbIndex -ProjectRoot $aclDir -Query 'GammaRestrictedMarker' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projB -CallerRole 'role:owner' -AllowRestricted
+    Assert-That ($leakRest.totalMatches -eq 0) 'KB2 ACL blocks Project B even with AllowRestricted'
+
+    $pubHit = Search-KbIndex -ProjectRoot $aclDir -Query 'AlphaSharedMarker' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projB -CallerRole 'role:executor'
+    Assert-That ($pubHit.totalMatches -eq 1 -and $pubHit.records[0].id -ceq 'pub-guide') 'KB2 ACL permits portfolio-general record across projects'
+
+    $ownNoRest = Search-KbIndex -ProjectRoot $aclDir -Query 'GammaRestrictedMarker' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projA -CallerRole 'role:owner'
+    $ownWithRest = Search-KbIndex -ProjectRoot $aclDir -Query 'GammaRestrictedMarker' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projA -CallerRole 'role:owner' -AllowRestricted
+    Assert-That ($ownNoRest.totalMatches -eq 0 -and $ownWithRest.totalMatches -eq 1) 'KB2 ACL gates restricted record on AllowRestricted'
+
+    # Temporal range test on proj-a-secret [2026-10-05, 2026-12-31)
+    $tooEarly = Search-KbIndex -ProjectRoot $aclDir -Query 'BetaConfidentialMarker' -AsOf '2026-10-01T00:00:00Z' -CallerProjectId $projA
+    $inWindow = Search-KbIndex -ProjectRoot $aclDir -Query 'BetaConfidentialMarker' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projA
+    $tooLate = Search-KbIndex -ProjectRoot $aclDir -Query 'BetaConfidentialMarker' -AsOf '2026-12-31T00:00:00Z' -CallerProjectId $projA
+    Assert-That ($tooEarly.totalMatches -eq 0 -and $inWindow.totalMatches -eq 1 -and $tooLate.totalMatches -eq 0) 'KB2 temporal window [validFrom, validUntil) enforced accurately'
+
+    # 2-hop graph walk + temporal edge check + cross-project graph isolation
+    $walk2 = Get-KbGraphWalk -ProjectRoot $aclDir -EntityId 'client:demo-owner' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projA
+    Assert-That ($walk2.count -eq 2 -and ($walk2.edges | Where-Object { $_.entityId -ceq 'stack:nextjs' -and $_.depth -eq 2 }).Count -eq 1) 'KB2 2-hop graph resolves client -> project -> stack'
+
+    $walkBeforeStack = Get-KbGraphWalk -ProjectRoot $aclDir -EntityId 'client:demo-owner' -AsOf '2026-10-10T00:00:00Z' -CallerProjectId $projA
+    Assert-That ($walkBeforeStack.count -eq 1 -and $walkBeforeStack.edges[0].entityId -ceq 'project:demo-shop') 'KB2 graph filters future edges at AsOf'
+
+    $walkB = Get-KbGraphWalk -ProjectRoot $aclDir -EntityId 'client:demo-owner' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projB
+    Assert-That ($walkB.count -eq 0) 'KB2 graph isolates Project A entities from Project B'
+
+    # Mental Model reflect <= 2048 B and staleness detection
+    $mm = Build-KbMentalModel -ProjectRoot $aclDir -CallerProjectId $projA -AsOf '2026-11-01T00:00:00Z'
+    Assert-That ($mm.byteSize -le 2048 -and $mm.summaryMarkdown.Contains('demo-stack') -and $mm.derivedFrom.Count -ge 1) 'KB2 reflect builds bounded <= 2048B mental model with derivedFrom'
+
+    $mmB = Build-KbMentalModel -ProjectRoot $aclDir -CallerProjectId $projB -AsOf '2026-11-01T00:00:00Z'
+    Assert-That (-not $mmB.summaryMarkdown.Contains('Beta') -and -not $mmB.summaryMarkdown.Contains('proj-a-secret')) 'KB2 reflect respects ACL isolation'
+
+    # Mutate demo-stack to trigger stale mental model detection
+    [IO.File]::WriteAllText($fGraph2, "# Стек Демо`nОбновлённая редакция.", $utf8)
+    $cat2.records[4].contentSha256 = (Get-Utf8Sha $fGraph2)
+    $cat2.records[4].review.contentSha256 = (Get-Utf8Sha $fGraph2)
+    [IO.File]::WriteAllText((Join-Path $aclDir 'knowledge/catalog.json'), ($cat2 | ConvertTo-Json -Depth 12) + "`n", $utf8)
+    $rebuilt = Build-KbIndex -ProjectRoot $aclDir
+    Assert-That ($rebuilt.staleModels -eq 1) 'KB2 detects stale mental-model when derivedFrom source SHA changes'
+
+    # 6. Real V2 Schema 1 corpus compatibility indexed into temp path (keeps repo clean)
+    $v2Index = Join-Path $fixtureRoot 'v2-index/kb.sqlite'
+    $v2Built = (Invoke-DfCli -Arguments @('kb', 'index', '-ProjectRoot', $repoRoot, '-IndexPath', $v2Index, '-Json')).StdOut | ConvertFrom-Json
+    Assert-That ($v2Built.status -ceq 'ready' -and $v2Built.recordCount -ge 20) 'KB2 indexes real V2 Schema 1 catalog cleanly'
+
+    $v2Search = (Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $repoRoot, '-IndexPath', $v2Index, '-Query', 'worktree', '-IncludeDrafts', '-Json')).StdOut | ConvertFrom-Json
+    Assert-That ($v2Search.totalMatches -ge 1 -and $v2Search.records[0].snippet) 'KB2 recalls Schema 1 real V2 corpus with BM25 snippets'
+
+    # 7. FTS5 metacharacter sanitization & UNC path rejection & tampered hash fail-closed
+    $sanitized = Search-KbIndex -ProjectRoot $repoRoot -IndexPath $v2Index -Query 'worktree* (AND) OR NOT ^' -IncludeDrafts
+    Assert-That ($sanitized.totalMatches -ge 1) 'KB2 sanitizes FTS5 metacharacters safely'
+
+    $uncFailed = $false
+    try { $null = Assert-KbLocalPath -Path '\\server\share\kb.sqlite' } catch { $uncFailed = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }
+    Assert-That $uncFailed 'KB2 rejects UNC path fail-closed'
+
+    $cat2.records[0].contentSha256 = '0' * 64
+    [IO.File]::WriteAllText((Join-Path $aclDir 'knowledge/catalog.json'), ($cat2 | ConvertTo-Json -Depth 12) + "`n", $utf8)
+    $hashFailed = $false
+    try { $null = Build-KbIndex -ProjectRoot $aclDir } catch { $hashFailed = ($_.Exception.Message -ceq 'KB2_HASH_MISMATCH') }
+    Assert-That $hashFailed 'KB2 rejects contentSha256 mismatch fail-closed'
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureRoot
+}

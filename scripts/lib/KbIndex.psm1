@@ -1,0 +1,1584 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+
+if (-not ('KbSqliteDb' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+internal static class KbSqliteNative
+{
+    public const int SQLITE_OK = 0;
+    public const int SQLITE_ROW = 100;
+    public const int SQLITE_DONE = 101;
+
+    public const int SQLITE_OPEN_READONLY = 0x00000001;
+    public const int SQLITE_OPEN_READWRITE = 0x00000002;
+    public const int SQLITE_OPEN_CREATE = 0x00000004;
+
+    public const int SQLITE_INTEGER = 1;
+    public const int SQLITE_FLOAT = 2;
+    public const int SQLITE_TEXT = 3;
+    public const int SQLITE_BLOB = 4;
+    public const int SQLITE_NULL = 5;
+
+    public static readonly IntPtr SQLITE_TRANSIENT = new IntPtr(-1);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_open_v2(byte[] filename, out IntPtr ppDb, int flags, IntPtr zVfs);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_close(IntPtr db);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr arg, out IntPtr errmsg);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern void sqlite3_free(IntPtr ptr);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_prepare_v2(IntPtr db, byte[] zSql, int nByte, out IntPtr ppStmt, out IntPtr pzTail);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_finalize(IntPtr pStmt);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_step(IntPtr pStmt);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_bind_parameter_index(IntPtr pStmt, byte[] zName);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_bind_null(IntPtr pStmt, int idx);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_bind_int64(IntPtr pStmt, int idx, long val);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_bind_double(IntPtr pStmt, int idx, double val);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_bind_text(IntPtr pStmt, int idx, byte[] zData, int nData, IntPtr xDel);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_column_count(IntPtr pStmt);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr sqlite3_column_name(IntPtr pStmt, int iCol);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_column_type(IntPtr pStmt, int iCol);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern long sqlite3_column_int64(IntPtr pStmt, int iCol);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern double sqlite3_column_double(IntPtr pStmt, int iCol);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr sqlite3_column_text(IntPtr pStmt, int iCol);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_column_bytes(IntPtr pStmt, int iCol);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr sqlite3_errmsg(IntPtr db);
+}
+
+public sealed class KbSqliteDb : IDisposable
+{
+    private IntPtr _db;
+
+    private KbSqliteDb(IntPtr db)
+    {
+        _db = db;
+    }
+
+    private static byte[] ToNullTerminatedUtf8(string value)
+    {
+        byte[] raw = Encoding.UTF8.GetBytes(value ?? string.Empty);
+        byte[] res = new byte[raw.Length + 1];
+        Buffer.BlockCopy(raw, 0, res, 0, raw.Length);
+        res[raw.Length] = 0;
+        return res;
+    }
+
+    private string GetLastError()
+    {
+        if (_db == IntPtr.Zero) return "Database closed";
+        IntPtr ptr = KbSqliteNative.sqlite3_errmsg(_db);
+        return ptr == IntPtr.Zero ? "Unknown SQLite error" : (Marshal.PtrToStringUTF8(ptr) ?? "Unknown SQLite error");
+    }
+
+    public static KbSqliteDb Open(string path, bool readOnly = false)
+    {
+        int flags = readOnly
+            ? KbSqliteNative.SQLITE_OPEN_READONLY
+            : (KbSqliteNative.SQLITE_OPEN_READWRITE | KbSqliteNative.SQLITE_OPEN_CREATE);
+        IntPtr db;
+        int rc = KbSqliteNative.sqlite3_open_v2(ToNullTerminatedUtf8(path), out db, flags, IntPtr.Zero);
+        if (rc != KbSqliteNative.SQLITE_OK)
+        {
+            string msg = db != IntPtr.Zero ? (Marshal.PtrToStringUTF8(KbSqliteNative.sqlite3_errmsg(db)) ?? "open failed") : ("rc=" + rc);
+            if (db != IntPtr.Zero) KbSqliteNative.sqlite3_close(db);
+            throw new InvalidOperationException("SQLite open failed: " + msg);
+        }
+        KbSqliteNative.sqlite3_busy_timeout(db, 5000);
+        return new KbSqliteDb(db);
+    }
+
+    public void Exec(string sql)
+    {
+        if (_db == IntPtr.Zero) throw new ObjectDisposedException("KbSqliteDb");
+        IntPtr errPtr;
+        int rc = KbSqliteNative.sqlite3_exec(_db, ToNullTerminatedUtf8(sql), IntPtr.Zero, IntPtr.Zero, out errPtr);
+        if (rc != KbSqliteNative.SQLITE_OK)
+        {
+            string msg = errPtr != IntPtr.Zero ? (Marshal.PtrToStringUTF8(errPtr) ?? "exec error") : GetLastError();
+            if (errPtr != IntPtr.Zero) KbSqliteNative.sqlite3_free(errPtr);
+            throw new InvalidOperationException("SQLite exec failed: " + msg);
+        }
+    }
+
+    private IntPtr PrepareAndBind(string sql, IDictionary parameters)
+    {
+        if (_db == IntPtr.Zero) throw new ObjectDisposedException("KbSqliteDb");
+        byte[] sqlBytes = Encoding.UTF8.GetBytes(sql);
+        IntPtr stmt;
+        IntPtr tail;
+        int rc = KbSqliteNative.sqlite3_prepare_v2(_db, sqlBytes, sqlBytes.Length, out stmt, out tail);
+        if (rc != KbSqliteNative.SQLITE_OK)
+        {
+            if (stmt != IntPtr.Zero) KbSqliteNative.sqlite3_finalize(stmt);
+            throw new InvalidOperationException("SQLite prepare failed: " + GetLastError());
+        }
+        try
+        {
+            if (parameters != null)
+            {
+                foreach (DictionaryEntry entry in parameters)
+                {
+                    string key = Convert.ToString(entry.Key) ?? string.Empty;
+                    if (!key.StartsWith(":") && !key.StartsWith("@")) key = ":" + key;
+                    int idx = KbSqliteNative.sqlite3_bind_parameter_index(stmt, ToNullTerminatedUtf8(key));
+                    if (idx <= 0) continue;
+                    object val = entry.Value;
+                    int brc;
+                    if (val == null || val is DBNull)
+                    {
+                        brc = KbSqliteNative.sqlite3_bind_null(stmt, idx);
+                    }
+                    else if (val is bool b)
+                    {
+                        brc = KbSqliteNative.sqlite3_bind_int64(stmt, idx, b ? 1L : 0L);
+                    }
+                    else if (val is sbyte || val is byte || val is short || val is ushort || val is int || val is uint || val is long)
+                    {
+                        brc = KbSqliteNative.sqlite3_bind_int64(stmt, idx, Convert.ToInt64(val));
+                    }
+                    else if (val is float || val is double || val is decimal)
+                    {
+                        brc = KbSqliteNative.sqlite3_bind_double(stmt, idx, Convert.ToDouble(val));
+                    }
+                    else
+                    {
+                        string text = Convert.ToString(val) ?? string.Empty;
+                        byte[] bytes = Encoding.UTF8.GetBytes(text);
+                        byte[] buf = bytes.Length == 0 ? new byte[1] : bytes;
+                        brc = KbSqliteNative.sqlite3_bind_text(stmt, idx, buf, bytes.Length, KbSqliteNative.SQLITE_TRANSIENT);
+                    }
+                    if (brc != KbSqliteNative.SQLITE_OK)
+                    {
+                        throw new InvalidOperationException("SQLite bind failed for " + key + ": " + GetLastError());
+                    }
+                }
+            }
+            return stmt;
+        }
+        catch
+        {
+            KbSqliteNative.sqlite3_finalize(stmt);
+            throw;
+        }
+    }
+
+    public void ExecuteNonQuery(string sql, IDictionary parameters = null)
+    {
+        IntPtr stmt = PrepareAndBind(sql, parameters);
+        try
+        {
+            int rc = KbSqliteNative.sqlite3_step(stmt);
+            if (rc != KbSqliteNative.SQLITE_DONE && rc != KbSqliteNative.SQLITE_ROW)
+            {
+                throw new InvalidOperationException("SQLite step failed: " + GetLastError());
+            }
+        }
+        finally
+        {
+            KbSqliteNative.sqlite3_finalize(stmt);
+        }
+    }
+
+    public List<Dictionary<string, object>> ExecuteQuery(string sql, IDictionary parameters = null)
+    {
+        IntPtr stmt = PrepareAndBind(sql, parameters);
+        try
+        {
+            var rows = new List<Dictionary<string, object>>();
+            int colCount = KbSqliteNative.sqlite3_column_count(stmt);
+            string[] names = new string[colCount];
+            for (int c = 0; c < colCount; c++)
+            {
+                names[c] = Marshal.PtrToStringUTF8(KbSqliteNative.sqlite3_column_name(stmt, c)) ?? ("col" + c);
+            }
+            while (true)
+            {
+                int rc = KbSqliteNative.sqlite3_step(stmt);
+                if (rc == KbSqliteNative.SQLITE_DONE) break;
+                if (rc != KbSqliteNative.SQLITE_ROW)
+                {
+                    throw new InvalidOperationException("SQLite query step failed: " + GetLastError());
+                }
+                var row = new Dictionary<string, object>(colCount, StringComparer.Ordinal);
+                for (int c = 0; c < colCount; c++)
+                {
+                    int ctype = KbSqliteNative.sqlite3_column_type(stmt, c);
+                    object value = null;
+                    if (ctype == KbSqliteNative.SQLITE_INTEGER)
+                    {
+                        value = KbSqliteNative.sqlite3_column_int64(stmt, c);
+                    }
+                    else if (ctype == KbSqliteNative.SQLITE_FLOAT)
+                    {
+                        value = KbSqliteNative.sqlite3_column_double(stmt, c);
+                    }
+                    else if (ctype == KbSqliteNative.SQLITE_TEXT)
+                    {
+                        int nBytes = KbSqliteNative.sqlite3_column_bytes(stmt, c);
+                        IntPtr ptr = KbSqliteNative.sqlite3_column_text(stmt, c);
+                        if (nBytes <= 0 || ptr == IntPtr.Zero)
+                        {
+                            value = string.Empty;
+                        }
+                        else
+                        {
+                            byte[] buf = new byte[nBytes];
+                            Marshal.Copy(ptr, buf, 0, nBytes);
+                            value = Encoding.UTF8.GetString(buf);
+                        }
+                    }
+                    else if (ctype == KbSqliteNative.SQLITE_BLOB)
+                    {
+                        int nBytes = KbSqliteNative.sqlite3_column_bytes(stmt, c);
+                        value = "<blob:" + nBytes + ">";
+                    }
+                    row[names[c]] = value;
+                }
+                rows.Add(row);
+            }
+            return rows;
+        }
+        finally
+        {
+            KbSqliteNative.sqlite3_finalize(stmt);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_db != IntPtr.Zero)
+        {
+            int rc = KbSqliteNative.sqlite3_close(_db);
+            _db = IntPtr.Zero;
+            if (rc != KbSqliteNative.SQLITE_OK)
+            {
+                throw new InvalidOperationException("SQLite close failed with code " + rc);
+            }
+        }
+    }
+}
+'@
+}
+
+$script:Kb2Utf8 = [Text.UTF8Encoding]::new($false, $true)
+$script:Kb2ValidKinds = @('decision','lesson','reference','research','fact','experience','observation','mental-model','recipe')
+$script:Kb2ValidStatuses = @('draft','reviewed','accepted','superseded','withdrawn')
+$script:Kb2ValidClassifications = @('portfolio-general','internal','project-confidential','restricted')
+$script:Kb2ValidScopes = @('project','portfolio')
+
+function Assert-KbLocalPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [bool]$MustExist = $false
+    )
+    if ([string]::IsNullOrWhiteSpace($Path) -or $Path -match '^[\\/]{2}' -or $Path -match '^\\\\\?\\') {
+        throw 'KB2_INVALID_PATH'
+    }
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    if ($fullPath -notmatch '\A[A-Za-z]:[\\/]' -or -not [IO.Path]::IsPathFullyQualified($fullPath)) {
+        throw 'KB2_INVALID_PATH'
+    }
+    $vol = [IO.Path]::GetPathRoot($fullPath)
+    if (-not [IO.Directory]::Exists($vol)) { throw 'KB2_ROOT_UNAVAILABLE' }
+
+    $cursor = $vol
+    foreach ($part in $fullPath.Substring($vol.Length).Split([IO.Path]::DirectorySeparatorChar, [StringSplitOptions]::RemoveEmptyEntries)) {
+        $cursor = [IO.Path]::Combine($cursor, $part)
+        try {
+            $attr = [IO.File]::GetAttributes($cursor)
+        } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+            if ($MustExist -and $cursor.Equals($fullPath, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'KB2_PATH_MISSING'
+            }
+            continue
+        }
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'KB2_REPARSE_POINT'
+        }
+    }
+    if ($MustExist -and -not (Test-Path -LiteralPath $fullPath)) {
+        throw 'KB2_PATH_MISSING'
+    }
+    return $fullPath
+}
+
+function Resolve-KbRelFile {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$RelativePath
+    )
+    if ($RelativePath -isnot [string] -or $RelativePath -notmatch '\A[a-zA-Z0-9._/-]+\z' -or
+        $RelativePath -match '(^|/)\.\.?(/|$)' -or $RelativePath.StartsWith('/') -or
+        $RelativePath.EndsWith('/') -or $RelativePath.Contains('//')) {
+        throw 'KB2_INVALID_REL_PATH'
+    }
+    $joined = [IO.Path]::GetFullPath((Join-Path $Root $RelativePath))
+    $prefix = [IO.Path]::TrimEndingDirectorySeparator($Root) + [IO.Path]::DirectorySeparatorChar
+    if (-not $joined.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'KB2_PATH_ESCAPE'
+    }
+    return (Assert-KbLocalPath -Path $joined -MustExist $true)
+}
+
+function ConvertTo-CanonicalUtc {
+    param([AllowNull()][object]$Value)
+    if ($null -eq $Value -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) {
+        return $null
+    }
+    if ($Value -isnot [string]) { throw 'KB2_INVALID_TIMESTAMP' }
+    $dto = [DateTimeOffset]::MinValue
+    if (-not [DateTimeOffset]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
+        throw 'KB2_INVALID_TIMESTAMP'
+    }
+    return $dto.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-BytesSha256([byte[]]$Bytes) {
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+
+function Assert-KbNoSecret([string]$Text) {
+    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,})|(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
+    if ($Text -match $pattern) { throw 'KB2_POSSIBLE_SECRET' }
+}
+
+function Read-KbCatalogNormalized {
+    param([Parameter(Mandatory)][string]$Root)
+    $fullRoot = Assert-KbLocalPath -Path $Root -MustExist $true
+    $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
+    $catalogBytes = [IO.File]::ReadAllBytes($catalogPath)
+    $catalogSha = Get-BytesSha256 $catalogBytes
+    $doc = $script:Kb2Utf8.GetString($catalogBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
+    if ($doc -isnot [Collections.IDictionary]) { throw 'KB2_CATALOG_INVALID' }
+
+    $sv = $doc['schemaVersion']
+    if ($sv -isnot [int] -and $sv -isnot [long]) { throw 'KB2_SCHEMA_VERSION' }
+    if ($sv -notin 1, 2) { throw 'KB2_SCHEMA_VERSION' }
+
+    $projectId = [string]$doc['projectId']
+    $g = [guid]::Empty
+    if (-not [guid]::TryParseExact($projectId, 'D', [ref]$g) -or $g -eq [guid]::Empty) {
+        throw 'KB2_INVALID_PROJECT_ID'
+    }
+    $collectionId = if ($doc.Contains('collectionId') -and -not [string]::IsNullOrWhiteSpace([string]$doc['collectionId'])) {
+        [string]$doc['collectionId']
+    } else { $projectId }
+
+    $rawRecords = @($doc['records'])
+    $normalized = [Collections.Generic.List[object]]::new()
+    $seenIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($rec in $rawRecords) {
+        if ($rec -isnot [Collections.IDictionary]) { throw 'KB2_RECORD_INVALID' }
+        $id = [string]$rec['id']
+        if ([string]::IsNullOrWhiteSpace($id) -or $id -cnotmatch '\A[a-z][a-z0-9-]{2,63}\z' -or -not $seenIds.Add($id)) {
+            throw 'KB2_RECORD_ID'
+        }
+        $kind = [string]$rec['kind']
+        if ($kind -cnotin $script:Kb2ValidKinds) { throw 'KB2_RECORD_KIND' }
+        $status = [string]$rec['status']
+        if ($status -cnotin $script:Kb2ValidStatuses) { throw 'KB2_RECORD_STATUS' }
+        $title = [string]$rec['title']
+        if ([string]::IsNullOrWhiteSpace($title)) { throw 'KB2_RECORD_TITLE' }
+
+        $relPath = [string]$rec['path']
+        if ($relPath -cnotmatch '\Aknowledge/records/[a-z0-9][a-z0-9-]*\.md\z') { throw 'KB2_RECORD_PATH' }
+        $absPath = Resolve-KbRelFile -Root $fullRoot -RelativePath $relPath
+        $bodyBytes = [IO.File]::ReadAllBytes($absPath)
+        $actualSha = Get-BytesSha256 $bodyBytes
+        $expectedSha = [string]$rec['contentSha256']
+        if ($actualSha -cne $expectedSha) { throw 'KB2_HASH_MISMATCH' }
+        $bodyMd = $script:Kb2Utf8.GetString($bodyBytes).TrimStart([char]0xFEFF)
+
+        $classification = if ($rec.Contains('classification') -and $null -ne $rec['classification']) {
+            [string]$rec['classification']
+        } else { 'internal' }
+        if ($classification -cnotin $script:Kb2ValidClassifications) { throw 'KB2_INVALID_CLASSIFICATION' }
+
+        $scope = if ($rec.Contains('scope') -and $null -ne $rec['scope']) {
+            [string]$rec['scope']
+        } else { 'project' }
+        if ($scope -cnotin $script:Kb2ValidScopes) { throw 'KB2_INVALID_SCOPE' }
+
+        $originProjectId = if ($rec.Contains('originProjectId') -and $null -ne $rec['originProjectId']) {
+            [string]$rec['originProjectId']
+        } else { $projectId }
+
+        $audience = if ($rec.Contains('audience') -and $null -ne $rec['audience']) {
+            @($rec['audience'] | ForEach-Object { [string]$_ })
+        } else {
+            @("project:$originProjectId", 'role:owner', 'role:lead-ai')
+        }
+
+        $review = $rec['review']
+        $recordedAt = if ($rec.Contains('recordedAt') -and $null -ne $rec['recordedAt']) {
+            ConvertTo-CanonicalUtc $rec['recordedAt']
+        } elseif ($null -ne $review -and $review -is [Collections.IDictionary] -and $null -ne $review['at']) {
+            ConvertTo-CanonicalUtc $review['at']
+        } else {
+            '1970-01-01T00:00:00.000Z'
+        }
+
+        $validFrom = if ($rec.Contains('validFrom') -and $null -ne $rec['validFrom']) {
+            ConvertTo-CanonicalUtc $rec['validFrom']
+        } else { $null }
+        $validUntil = if ($rec.Contains('validUntil') -and $null -ne $rec['validUntil']) {
+            ConvertTo-CanonicalUtc $rec['validUntil']
+        } else { $null }
+        $recheckAfter = if ($rec.Contains('recheckAfter') -and $null -ne $rec['recheckAfter']) {
+            [string]$rec['recheckAfter']
+        } else { $null }
+
+        $supersedes = if ($rec.Contains('supersedes') -and $null -ne $rec['supersedes']) { [string]$rec['supersedes'] } else { $null }
+        $supersededBy = if ($rec.Contains('supersededBy') -and $null -ne $rec['supersededBy']) { [string]$rec['supersededBy'] } else { $null }
+
+        $sources = @($rec['sources'] | ForEach-Object { [string]$_ })
+        $evidenceIds = if ($rec.Contains('evidenceIds') -and $null -ne $rec['evidenceIds']) {
+            @($rec['evidenceIds'] | ForEach-Object { [string]$_ })
+        } else { @() }
+        $entities = if ($rec.Contains('entities') -and $null -ne $rec['entities']) { @($rec['entities']) } else { @() }
+        $relations = if ($rec.Contains('relations') -and $null -ne $rec['relations']) { @($rec['relations']) } else { @() }
+        $derivedFrom = if ($rec.Contains('derivedFrom') -and $null -ne $rec['derivedFrom']) { @($rec['derivedFrom']) } else { @() }
+
+        $normalized.Add([pscustomobject]@{
+            id              = $id
+            kind            = $kind
+            title           = $title
+            status          = $status
+            relPath         = $relPath
+            contentSha256   = $actualSha
+            byteSize        = $bodyBytes.Length
+            bodyMarkdown    = $bodyMd
+            originProjectId = $originProjectId
+            scope           = $scope
+            classification  = $classification
+            audience        = $audience
+            recordedAt      = $recordedAt
+            validFrom       = $validFrom
+            validUntil      = $validUntil
+            recheckAfter    = $recheckAfter
+            supersedes      = $supersedes
+            supersededBy    = $supersededBy
+            sources         = $sources
+            evidenceIds     = $evidenceIds
+            entities        = $entities
+            relations       = $relations
+            derivedFrom     = $derivedFrom
+        })
+    }
+
+    return [pscustomobject]@{
+        projectRoot   = $fullRoot
+        schemaVersion = [int]$sv
+        projectId     = $projectId
+        collectionId  = $collectionId
+        catalogSha256 = $catalogSha
+        rawDocument   = $doc
+        records       = @($normalized)
+    }
+}
+
+$script:Kb2Ddl = @'
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE index_meta (
+    id                INTEGER PRIMARY KEY CHECK (id = 1),
+    collection_id     TEXT NOT NULL,
+    catalog_sha256    TEXT NOT NULL,
+    schema_version    INTEGER NOT NULL DEFAULT 2,
+    tokenizer_version TEXT NOT NULL DEFAULT 'unicode61-v1',
+    built_at          TEXT NOT NULL,
+    state             TEXT NOT NULL CHECK (state IN ('ready','stale','rebuilding','failed'))
+);
+
+CREATE TABLE records (
+    id                TEXT PRIMARY KEY,
+    kind              TEXT NOT NULL CHECK (kind IN (
+                          'decision','lesson','reference','research',
+                          'fact','experience','observation','mental-model','recipe'
+                      )),
+    title             TEXT NOT NULL,
+    body_markdown     TEXT NOT NULL,
+    rel_path          TEXT NOT NULL,
+    content_sha256    TEXT NOT NULL,
+    byte_size         INTEGER NOT NULL,
+    status            TEXT NOT NULL CHECK (status IN ('draft','reviewed','accepted','superseded','withdrawn')),
+    origin_project_id TEXT,
+    scope             TEXT NOT NULL CHECK (scope IN ('project','portfolio')),
+    classification    TEXT NOT NULL CHECK (classification IN (
+                          'portfolio-general','internal','project-confidential','restricted'
+                      )),
+    audience_json     TEXT NOT NULL,
+    recorded_at       TEXT NOT NULL,
+    valid_from        TEXT,
+    valid_until       TEXT,
+    recheck_after     TEXT,
+    supersedes        TEXT REFERENCES records(id) ON DELETE SET NULL,
+    superseded_by     TEXT REFERENCES records(id) ON DELETE SET NULL,
+    sources_json      TEXT NOT NULL,
+    evidence_json     TEXT NOT NULL,
+    is_stale          INTEGER NOT NULL DEFAULT 0 CHECK (is_stale IN (0,1))
+);
+
+CREATE INDEX idx_records_acl ON records (classification, scope, origin_project_id, status);
+CREATE INDEX idx_records_temporal ON records (valid_from, valid_until, recorded_at);
+
+CREATE TABLE record_audience (
+    record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+    principal TEXT NOT NULL,
+    PRIMARY KEY (record_id, principal)
+);
+CREATE INDEX idx_audience_principal ON record_audience (principal, record_id);
+
+CREATE VIRTUAL TABLE records_fts USING fts5(
+    id UNINDEXED,
+    title,
+    body_markdown,
+    content='records',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2 tokenchars ''_-'''
+);
+
+CREATE TRIGGER records_ai AFTER INSERT ON records BEGIN
+    INSERT INTO records_fts(rowid, id, title, body_markdown)
+    VALUES (new.rowid, new.id, new.title, new.body_markdown);
+END;
+
+CREATE TRIGGER records_ad AFTER DELETE ON records BEGIN
+    INSERT INTO records_fts(records_fts, rowid, id, title, body_markdown)
+    VALUES ('delete', old.rowid, old.id, old.title, old.body_markdown);
+END;
+
+CREATE TRIGGER records_au AFTER UPDATE ON records BEGIN
+    INSERT INTO records_fts(records_fts, rowid, id, title, body_markdown)
+    VALUES ('delete', old.rowid, old.id, old.title, old.body_markdown);
+    INSERT INTO records_fts(rowid, id, title, body_markdown)
+    VALUES (new.rowid, new.id, new.title, new.body_markdown);
+END;
+
+CREATE TABLE entities (
+    entity_id         TEXT PRIMARY KEY,
+    entity_type       TEXT NOT NULL,
+    label             TEXT NOT NULL,
+    origin_project_id TEXT,
+    scope             TEXT NOT NULL CHECK (scope IN ('project','portfolio')),
+    classification    TEXT NOT NULL CHECK (classification IN (
+                          'portfolio-general','internal','project-confidential','restricted'
+                      ))
+);
+
+CREATE TABLE relations (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_entity_id    TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    rel_type          TEXT NOT NULL,
+    to_entity_id      TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    source_record_id  TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+    valid_from        TEXT,
+    valid_until       TEXT,
+    UNIQUE (from_entity_id, rel_type, to_entity_id, source_record_id)
+);
+
+CREATE INDEX idx_rel_from ON relations (from_entity_id, rel_type, valid_from, valid_until);
+CREATE INDEX idx_rel_to ON relations (to_entity_id, rel_type, valid_from, valid_until);
+
+CREATE TABLE mental_models (
+    model_key          TEXT PRIMARY KEY,
+    record_id          TEXT NOT NULL UNIQUE REFERENCES records(id) ON DELETE CASCADE,
+    summary_markdown   TEXT NOT NULL,
+    byte_size          INTEGER NOT NULL,
+    source_hashes_json TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    is_stale           INTEGER NOT NULL DEFAULT 0 CHECK (is_stale IN (0,1))
+);
+'@
+
+function Build-KbIndex {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$IndexPath
+    )
+
+    $corpus = Read-KbCatalogNormalized -Root $ProjectRoot
+    if ([string]::IsNullOrWhiteSpace($IndexPath)) {
+        $IndexPath = Join-Path $corpus.projectRoot '.index/kb.sqlite'
+    }
+    $targetPath = Assert-KbLocalPath -Path $IndexPath -MustExist $false
+    $parentDir = Split-Path -Parent $targetPath
+    $null = Assert-KbLocalPath -Path $parentDir -MustExist $false
+    if (-not [IO.Directory]::Exists($parentDir)) {
+        [void][IO.Directory]::CreateDirectory($parentDir)
+    }
+
+    $stagingPath = "$targetPath.staging." + [guid]::NewGuid().ToString('N')
+    $shaById = @{}
+    foreach ($r in $corpus.records) { $shaById[$r.id] = $r.contentSha256 }
+
+    $entityCount = 0
+    $relationCount = 0
+    $staleModels = 0
+    $builtAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+
+    $db = [KbSqliteDb]::Open($stagingPath, $false)
+    $moved = $false
+    try {
+        $db.Exec('PRAGMA journal_mode = DELETE;')
+        $db.Exec($script:Kb2Ddl)
+        $db.Exec('BEGIN IMMEDIATE;')
+        try {
+            foreach ($rec in $corpus.records) {
+                $isStale = 0
+                foreach ($dep in $rec.derivedFrom) {
+                    if ($dep -is [Collections.IDictionary]) {
+                        $depId = [string]$dep['recordId']
+                        $depSha = [string]$dep['contentSha256']
+                        if (-not $shaById.ContainsKey($depId) -or $shaById[$depId] -cne $depSha) {
+                            $isStale = 1
+                            break
+                        }
+                    }
+                }
+
+                $db.ExecuteNonQuery(@'
+INSERT INTO records (
+    id, kind, title, body_markdown, rel_path, content_sha256, byte_size, status,
+    origin_project_id, scope, classification, audience_json,
+    recorded_at, valid_from, valid_until, recheck_after, supersedes, superseded_by,
+    sources_json, evidence_json, is_stale
+) VALUES (
+    :id, :kind, :title, :body, :rel_path, :sha, :bytes, :status,
+    :origin_project_id, :scope, :classification, :audience_json,
+    :recorded_at, :valid_from, :valid_until, :recheck_after, NULL, NULL,
+    :sources_json, :evidence_json, :is_stale
+);
+'@, @{
+                    id                = $rec.id
+                    kind              = $rec.kind
+                    title             = $rec.title
+                    body              = $rec.bodyMarkdown
+                    rel_path          = $rec.relPath
+                    sha               = $rec.contentSha256
+                    bytes             = [int64]$rec.byteSize
+                    status            = $rec.status
+                    origin_project_id = $rec.originProjectId
+                    scope             = $rec.scope
+                    classification    = $rec.classification
+                    audience_json     = (ConvertTo-Json -InputObject @($rec.audience) -Compress)
+                    recorded_at       = $rec.recordedAt
+                    valid_from        = $rec.validFrom
+                    valid_until       = $rec.validUntil
+                    recheck_after     = $rec.recheckAfter
+                    sources_json      = (ConvertTo-Json -InputObject @($rec.sources) -Compress)
+                    evidence_json     = (ConvertTo-Json -InputObject @($rec.evidenceIds) -Compress)
+                    is_stale          = $isStale
+                })
+
+                foreach ($principal in @($rec.audience | Select-Object -Unique)) {
+                    $db.ExecuteNonQuery('INSERT OR IGNORE INTO record_audience (record_id, principal) VALUES (:rid, :p);', @{
+                        rid = $rec.id
+                        p   = [string]$principal
+                    })
+                }
+            }
+
+            foreach ($rec in $corpus.records) {
+                if ($null -ne $rec.supersedes -or $null -ne $rec.supersededBy) {
+                    $db.ExecuteNonQuery(@'
+UPDATE records
+SET supersedes = CASE WHEN EXISTS(SELECT 1 FROM records WHERE id = :sup) THEN :sup ELSE NULL END,
+    superseded_by = CASE WHEN EXISTS(SELECT 1 FROM records WHERE id = :sup_by) THEN :sup_by ELSE NULL END
+WHERE id = :id;
+'@, @{
+                        id     = $rec.id
+                        sup    = $rec.supersedes
+                        sup_by = $rec.supersededBy
+                    })
+                }
+            }
+
+            $seenEntities = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($rec in $corpus.records) {
+                foreach ($ent in $rec.entities) {
+                    if ($ent -isnot [Collections.IDictionary]) { continue }
+                    $eid = [string]$ent['id']
+                    $etype = [string]$ent['type']
+                    $elabel = [string]$ent['label']
+                    if ([string]::IsNullOrWhiteSpace($eid) -or [string]::IsNullOrWhiteSpace($etype) -or [string]::IsNullOrWhiteSpace($elabel)) {
+                        throw 'KB2_INVALID_ENTITY'
+                    }
+                    if ($seenEntities.Add($eid)) {
+                        $db.ExecuteNonQuery(@'
+INSERT OR IGNORE INTO entities (entity_id, entity_type, label, origin_project_id, scope, classification)
+VALUES (:eid, :etype, :elabel, :origin_project_id, :scope, :classification);
+'@, @{
+                            eid               = $eid
+                            etype             = $etype
+                            elabel            = $elabel
+                            origin_project_id = $rec.originProjectId
+                            scope             = $rec.scope
+                            classification    = $rec.classification
+                        })
+                        $entityCount++
+                    }
+                }
+            }
+
+            foreach ($rec in $corpus.records) {
+                foreach ($rel in $rec.relations) {
+                    if ($rel -isnot [Collections.IDictionary]) { continue }
+                    $from = [string]$rel['from']
+                    $rtype = [string]$rel['rel']
+                    $to = [string]$rel['to']
+                    if ([string]::IsNullOrWhiteSpace($from) -or [string]::IsNullOrWhiteSpace($rtype) -or [string]::IsNullOrWhiteSpace($to)) {
+                        throw 'KB2_INVALID_RELATION'
+                    }
+                    foreach ($endpoint in @($from, $to)) {
+                        if ($seenEntities.Add($endpoint)) {
+                            $parts = $endpoint.Split(':', 2)
+                            $eType = if ($parts.Count -eq 2) { $parts[0] } else { 'entity' }
+                            $db.ExecuteNonQuery(@'
+INSERT OR IGNORE INTO entities (entity_id, entity_type, label, origin_project_id, scope, classification)
+VALUES (:eid, :etype, :elabel, :origin_project_id, :scope, :classification);
+'@, @{
+                                eid               = $endpoint
+                                etype             = $eType
+                                elabel            = $endpoint
+                                origin_project_id = $rec.originProjectId
+                                scope             = $rec.scope
+                                classification    = $rec.classification
+                            })
+                            $entityCount++
+                        }
+                    }
+                    $vFrom = if ($rel.Contains('validFrom') -and $null -ne $rel['validFrom']) { ConvertTo-CanonicalUtc $rel['validFrom'] } else { $rec.validFrom }
+                    $vUntil = if ($rel.Contains('validUntil') -and $null -ne $rel['validUntil']) { ConvertTo-CanonicalUtc $rel['validUntil'] } else { $rec.validUntil }
+                    $db.ExecuteNonQuery(@'
+INSERT OR IGNORE INTO relations (from_entity_id, rel_type, to_entity_id, source_record_id, valid_from, valid_until)
+VALUES (:from, :rtype, :to, :src, :vfrom, :vuntil);
+'@, @{
+                        from   = $from
+                        rtype  = $rtype
+                        to     = $to
+                        src    = $rec.id
+                        vfrom  = $vFrom
+                        vuntil = $vUntil
+                    })
+                    $relationCount++
+                }
+            }
+
+            foreach ($rec in $corpus.records) {
+                if ($rec.kind -cne 'mental-model') { continue }
+                $mmStale = 0
+                foreach ($dep in $rec.derivedFrom) {
+                    if ($dep -is [Collections.IDictionary]) {
+                        $depId = [string]$dep['recordId']
+                        $depSha = [string]$dep['contentSha256']
+                        if (-not $shaById.ContainsKey($depId) -or $shaById[$depId] -cne $depSha) {
+                            $mmStale = 1
+                            break
+                        }
+                    }
+                }
+                if ($mmStale -eq 1) { $staleModels++ }
+                $db.ExecuteNonQuery(@'
+INSERT INTO mental_models (model_key, record_id, summary_markdown, byte_size, source_hashes_json, updated_at, is_stale)
+VALUES (:mkey, :rid, :summary, :bytes, :hashes, :updated, :stale);
+'@, @{
+                    mkey    = "record:$($rec.id)"
+                    rid     = $rec.id
+                    summary = $rec.bodyMarkdown
+                    bytes   = [int64]$rec.byteSize
+                    hashes  = (ConvertTo-Json -InputObject @($rec.derivedFrom) -Compress)
+                    updated = $rec.recordedAt
+                    stale   = $mmStale
+                })
+            }
+
+            $db.ExecuteNonQuery(@'
+INSERT INTO index_meta (id, collection_id, catalog_sha256, schema_version, tokenizer_version, built_at, state)
+VALUES (1, :cid, :csha, 2, 'unicode61-v1', :built, 'ready');
+'@, @{
+                cid   = $corpus.collectionId
+                csha  = $corpus.catalogSha256
+                built = $builtAt
+            })
+            $db.Exec('COMMIT;')
+        } catch {
+            try { $db.Exec('ROLLBACK;') } catch {}
+            throw
+        }
+        $db.Dispose()
+
+        [IO.File]::Move($stagingPath, $targetPath, $true)
+        $moved = $true
+        foreach ($sidecar in @("$targetPath-wal", "$targetPath-shm")) {
+            if ([IO.File]::Exists($sidecar)) { [IO.File]::Delete($sidecar) }
+        }
+        $liveDb = [KbSqliteDb]::Open($targetPath, $false)
+        try {
+            $liveDb.Exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
+        } finally {
+            $liveDb.Dispose()
+        }
+    } finally {
+        $db.Dispose()
+        if (-not $moved -and [IO.File]::Exists($stagingPath)) {
+            [IO.File]::Delete($stagingPath)
+        }
+    }
+
+    return [pscustomobject][ordered]@{
+        status        = 'ready'
+        collectionId  = $corpus.collectionId
+        catalogSha256 = $corpus.catalogSha256
+        schemaVersion = $corpus.schemaVersion
+        recordCount   = $corpus.records.Count
+        entityCount   = $entityCount
+        relationCount = $relationCount
+        staleModels   = $staleModels
+        indexPath     = $targetPath
+        builtAt       = $builtAt
+    }
+}
+
+function Ensure-FreshKbIndex {
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$IndexPath
+    )
+    $corpus = Read-KbCatalogNormalized -Root $ProjectRoot
+    if ([string]::IsNullOrWhiteSpace($IndexPath)) {
+        $IndexPath = Join-Path $corpus.projectRoot '.index/kb.sqlite'
+    }
+    $targetPath = Assert-KbLocalPath -Path $IndexPath -MustExist $false
+    $needsBuild = -not [IO.File]::Exists($targetPath)
+    if (-not $needsBuild) {
+        try {
+            $checkDb = [KbSqliteDb]::Open($targetPath, $true)
+            try {
+                $meta = $checkDb.ExecuteQuery('SELECT catalog_sha256, schema_version, state FROM index_meta WHERE id = 1;')
+                if ($meta.Count -ne 1 -or [string]$meta[0]['catalog_sha256'] -cne $corpus.catalogSha256 -or
+                    [int64]$meta[0]['schema_version'] -ne 2 -or [string]$meta[0]['state'] -cne 'ready') {
+                    $needsBuild = $true
+                }
+            } finally {
+                $checkDb.Dispose()
+            }
+        } catch {
+            $needsBuild = $true
+        }
+    }
+    $state = 'ready'
+    if ($needsBuild) {
+        $null = Build-KbIndex -ProjectRoot $corpus.projectRoot -IndexPath $targetPath
+        $state = 'rebuilt'
+    }
+    return [pscustomobject]@{
+        corpus     = $corpus
+        indexPath  = $targetPath
+        indexState = $state
+    }
+}
+
+function Format-FtsMatchExpression {
+    param([Parameter(Mandatory)][string]$Query)
+    if ([string]::IsNullOrWhiteSpace($Query)) { throw 'KB2_QUERY_REQUIRED' }
+    if ($Query.Length -gt 512) { throw 'KB2_QUERY_TOO_LONG' }
+    $tokenMatches = [regex]::Matches($Query, '[\p{L}\p{N}_-]+')
+    if ($tokenMatches.Count -eq 0) { return $null }
+    $terms = foreach ($m in $tokenMatches) {
+        $clean = $m.Value.Replace('"', '')
+        if (-not [string]::IsNullOrWhiteSpace($clean)) { '"' + $clean + '"' }
+    }
+    $expr = ($terms -join ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($expr)) { return $null }
+    return $expr
+}
+
+function Get-CallerSqlParams {
+    param(
+        [Parameter(Mandatory)]$Corpus,
+        [string]$CallerProjectId,
+        [string]$CallerRole,
+        [bool]$AllowRestricted,
+        [string]$AsOf
+    )
+    $effProject = if ([string]::IsNullOrWhiteSpace($CallerProjectId)) { $Corpus.projectId } else { $CallerProjectId }
+    $effRole = if ([string]::IsNullOrWhiteSpace($CallerRole)) { 'role:owner' } elseif ($CallerRole.StartsWith('role:', [StringComparison]::Ordinal)) { $CallerRole } else { "role:$CallerRole" }
+    $effAsOf = if ([string]::IsNullOrWhiteSpace($AsOf)) {
+        [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    } else {
+        ConvertTo-CanonicalUtc $AsOf
+    }
+    return @{
+        caller_project_uuid = $effProject
+        caller_project      = "project:$effProject"
+        caller_role         = $effRole
+        allow_restricted    = $(if ($AllowRestricted) { 1 } else { 0 })
+        as_of               = $effAsOf
+    }
+}
+
+$script:Kb2AclRecordSql = @'
+(
+    (r.classification = 'portfolio-general' AND r.scope = 'portfolio')
+    OR (
+        (r.classification != 'restricted' OR :allow_restricted = 1)
+        AND (r.scope = 'portfolio' OR r.origin_project_id = :caller_project_uuid)
+        AND EXISTS (
+            SELECT 1 FROM record_audience ra
+            WHERE ra.record_id = r.id
+              AND ra.principal IN (:caller_project, :caller_role, 'portfolio:all')
+        )
+    )
+)
+'@
+
+function Get-KbGraphWalk {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$EntityId,
+        [string]$AsOf,
+        [string]$CallerProjectId,
+        [string]$CallerRole = 'role:owner',
+        [switch]$AllowRestricted,
+        [ValidateRange(1,4)][int]$MaxDepth = 2,
+        [string]$IndexPath
+    )
+
+    if ([string]::IsNullOrWhiteSpace($EntityId)) { throw 'KB2_ENTITY_ID_REQUIRED' }
+    $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
+    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
+    $params['start_entity_id'] = $EntityId
+    $params['max_depth'] = $MaxDepth
+
+    $sql = @"
+WITH RECURSIVE graph_walk(entity_id, depth, path_text, source_record_id, visited) AS (
+    SELECT e.entity_id, 0, e.label, NULL, '|' || e.entity_id || '|'
+    FROM entities e
+    WHERE e.entity_id = :start_entity_id
+      AND (
+          (e.classification = 'portfolio-general' AND e.scope = 'portfolio')
+          OR (
+              (e.classification != 'restricted' OR :allow_restricted = 1)
+              AND (e.scope = 'portfolio' OR e.origin_project_id = :caller_project_uuid)
+          )
+      )
+
+    UNION ALL
+
+    SELECT
+        e_next.entity_id,
+        gw.depth + 1,
+        gw.path_text || ' -> [' || rel.rel_type || '] -> ' || e_next.label,
+        rel.source_record_id,
+        gw.visited || e_next.entity_id || '|'
+    FROM graph_walk gw
+    JOIN relations rel ON rel.from_entity_id = gw.entity_id
+    JOIN records r ON r.id = rel.source_record_id
+    JOIN entities e_next ON e_next.entity_id = rel.to_entity_id
+    WHERE gw.depth < :max_depth
+      AND instr(gw.visited, '|' || e_next.entity_id || '|') = 0
+      AND r.status IN ('accepted', 'reviewed')
+      AND (rel.valid_from IS NULL OR rel.valid_from <= :as_of)
+      AND (rel.valid_until IS NULL OR rel.valid_until > :as_of)
+      AND (r.valid_from IS NULL OR r.valid_from <= :as_of)
+      AND (r.valid_until IS NULL OR r.valid_until > :as_of)
+      AND $($script:Kb2AclRecordSql)
+      AND (
+          (e_next.classification = 'portfolio-general' AND e_next.scope = 'portfolio')
+          OR (
+              (e_next.classification != 'restricted' OR :allow_restricted = 1)
+              AND (e_next.scope = 'portfolio' OR e_next.origin_project_id = :caller_project_uuid)
+          )
+      )
+)
+SELECT entity_id, depth, path_text, source_record_id
+FROM graph_walk
+WHERE depth > 0
+ORDER BY depth ASC, entity_id ASC;
+"@
+
+    $db = [KbSqliteDb]::Open($ensured.indexPath, $true)
+    try {
+        $rows = $db.ExecuteQuery($sql, $params)
+    } finally {
+        $db.Dispose()
+    }
+
+    $edges = @(foreach ($row in $rows) {
+        [pscustomobject][ordered]@{
+            entityId       = [string]$row['entity_id']
+            depth          = [int]$row['depth']
+            path           = [string]$row['path_text']
+            sourceRecordId = [string]$row['source_record_id']
+        }
+    })
+    return [pscustomobject][ordered]@{
+        startEntityId = $EntityId
+        asOf          = $params['as_of']
+        indexState    = $ensured.indexState
+        count         = $edges.Count
+        edges         = $edges
+    }
+}
+
+function Search-KbIndex {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$Query,
+        [string]$AsOf,
+        [string]$CallerProjectId,
+        [string]$CallerRole = 'role:owner',
+        [string]$EntityId,
+        [switch]$AllowRestricted,
+        [switch]$IncludeWithdrawn,
+        [switch]$IncludeDrafts,
+        [ValidateRange(1,100)][int]$Limit = 20,
+        [ValidateRange(512,2097152)][int]$MaxOutputBytes = 131072,
+        [string]$IndexPath
+    )
+
+    $ftsQuery = Format-FtsMatchExpression -Query $Query
+    $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
+    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
+    if ($null -eq $ftsQuery) {
+        return [pscustomobject][ordered]@{
+            collectionId  = $ensured.corpus.collectionId
+            catalogSha256 = $ensured.corpus.catalogSha256
+            indexState    = $ensured.indexState
+            asOf          = $params['as_of']
+            totalMatches  = 0
+            returned      = 0
+            truncated     = $false
+            records       = @()
+        }
+    }
+    $params['query'] = $ftsQuery
+    $params['include_history'] = $(if ($IncludeWithdrawn) { 1 } else { 0 })
+    $params['include_drafts'] = $(if ($IncludeDrafts) { 1 } else { 0 })
+
+    $whereClause = @"
+WHERE records_fts MATCH :query
+  AND (
+      (:include_history = 1 AND (:include_drafts = 1 OR r.status != 'draft'))
+      OR (
+          (:include_drafts = 1 AND r.status IN ('accepted', 'reviewed', 'draft'))
+          OR (:include_drafts = 0 AND r.status IN ('accepted', 'reviewed'))
+      )
+  )
+  AND (
+      :include_history = 1
+      OR (
+          (r.valid_from IS NULL OR r.valid_from <= :as_of)
+          AND (r.valid_until IS NULL OR r.valid_until > :as_of)
+      )
+  )
+  AND $($script:Kb2AclRecordSql)
+"@
+
+    $bm25Sql = @"
+SELECT
+    r.id, r.kind, r.title, r.status, r.classification, r.scope, r.origin_project_id,
+    r.rel_path, r.content_sha256, r.recorded_at, r.valid_from, r.valid_until,
+    r.supersedes, r.superseded_by, r.is_stale,
+    snippet(records_fts, 2, '[', ']', '...', 24) AS match_snippet,
+    bm25(records_fts, 1.0, 2.5, 1.0) AS bm25_score
+FROM records_fts
+JOIN records r ON r.rowid = records_fts.rowid
+$whereClause
+ORDER BY bm25_score ASC, r.id ASC
+LIMIT 100;
+"@
+
+    $temporalSql = @"
+SELECT r.id
+FROM records_fts
+JOIN records r ON r.rowid = records_fts.rowid
+$whereClause
+ORDER BY COALESCE(r.valid_from, r.recorded_at) DESC, r.recorded_at DESC, r.id ASC
+LIMIT 100;
+"@
+
+    $countSql = @"
+SELECT COUNT(*) AS cnt
+FROM records_fts
+JOIN records r ON r.rowid = records_fts.rowid
+$whereClause;
+"@
+
+    $db = [KbSqliteDb]::Open($ensured.indexPath, $true)
+    try {
+        $bm25Rows = $db.ExecuteQuery($bm25Sql, $params)
+        $tempRows = $db.ExecuteQuery($temporalSql, $params)
+        $cntRows = $db.ExecuteQuery($countSql, $params)
+    } finally {
+        $db.Dispose()
+    }
+
+    $totalMatches = [int]$cntRows[0]['cnt']
+    $byId = @{}
+    $rrf = @{}
+
+    for ($i = 0; $i -lt $bm25Rows.Count; $i++) {
+        $row = $bm25Rows[$i]
+        $id = [string]$row['id']
+        $byId[$id] = $row
+        $rrf[$id] = 1.0 / (60.0 + ($i + 1))
+    }
+    for ($i = 0; $i -lt $tempRows.Count; $i++) {
+        $id = [string]$tempRows[$i]['id']
+        if ($rrf.ContainsKey($id)) {
+            $rrf[$id] += 0.8 / (60.0 + ($i + 1))
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($EntityId)) {
+        $walk = Get-KbGraphWalk -ProjectRoot $ProjectRoot -EntityId $EntityId -AsOf $AsOf -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted:$AllowRestricted -IndexPath $ensured.indexPath
+        $graphRank = 0
+        foreach ($edge in $walk.edges) {
+            if ([string]::IsNullOrWhiteSpace($edge.sourceRecordId)) { continue }
+            $graphRank++
+            if ($rrf.ContainsKey($edge.sourceRecordId)) {
+                $rrf[$edge.sourceRecordId] += 0.9 / (60.0 + $graphRank)
+            }
+        }
+    }
+
+    $rankedIds = @($rrf.Keys | Sort-Object @{ Expression = { $rrf[$_] }; Descending = $true }, @{ Expression = { $_ }; Ascending = $true })
+    $results = [Collections.Generic.List[object]]::new()
+    foreach ($id in ($rankedIds | Select-Object -First $Limit)) {
+        $r = $byId[$id]
+        $item = [pscustomobject][ordered]@{
+            id              = [string]$r['id']
+            kind            = [string]$r['kind']
+            title           = [string]$r['title']
+            status          = [string]$r['status']
+            classification  = [string]$r['classification']
+            scope           = [string]$r['scope']
+            originProjectId = [string]$r['origin_project_id']
+            path            = [string]$r['rel_path']
+            contentSha256   = [string]$r['content_sha256']
+            recordedAt      = [string]$r['recorded_at']
+            validFrom       = $r['valid_from']
+            validUntil      = $r['valid_until']
+            supersedes      = $r['supersedes']
+            supersededBy    = $r['superseded_by']
+            isStale         = ([int64]$r['is_stale'] -eq 1)
+            snippet         = [string]$r['match_snippet']
+            rrfScore        = [math]::Round([double]$rrf[$id], 6)
+        }
+        $candidate = [pscustomobject][ordered]@{
+            collectionId  = $ensured.corpus.collectionId
+            catalogSha256 = $ensured.corpus.catalogSha256
+            indexState    = $ensured.indexState
+            asOf          = $params['as_of']
+            totalMatches  = $totalMatches
+            returned      = $results.Count + 1
+            truncated     = $false
+            records       = @($results) + @($item)
+        }
+        $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $candidate -Depth 10))
+        if ($bytes -gt $MaxOutputBytes -and $results.Count -gt 0) {
+            break
+        }
+        $results.Add($item)
+    }
+
+    $truncated = ($results.Count -lt $totalMatches)
+    return [pscustomobject][ordered]@{
+        collectionId  = $ensured.corpus.collectionId
+        catalogSha256 = $ensured.corpus.catalogSha256
+        indexState    = $ensured.indexState
+        asOf          = $params['as_of']
+        totalMatches  = $totalMatches
+        returned      = $results.Count
+        truncated     = $truncated
+        records       = @($results)
+    }
+}
+
+function Build-KbMentalModel {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$AsOf,
+        [string]$CallerProjectId,
+        [string]$CallerRole = 'role:owner',
+        [switch]$AllowRestricted,
+        [ValidateRange(256,8192)][int]$MaxBytes = 2048,
+        [string]$IndexPath
+    )
+
+    $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
+    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
+
+    $recSql = @"
+SELECT r.id, r.kind, r.title, r.content_sha256, r.recorded_at
+FROM records r
+WHERE r.kind IN ('decision', 'observation', 'fact')
+  AND r.status IN ('accepted', 'reviewed')
+  AND (r.valid_from IS NULL OR r.valid_from <= :as_of)
+  AND (r.valid_until IS NULL OR r.valid_until > :as_of)
+  AND $($script:Kb2AclRecordSql)
+ORDER BY r.recorded_at DESC, r.id ASC
+LIMIT 30;
+"@
+
+    $relSql = @"
+SELECT rel.from_entity_id, rel.rel_type, rel.to_entity_id, r.id AS source_record_id
+FROM relations rel
+JOIN records r ON r.id = rel.source_record_id
+WHERE r.status IN ('accepted', 'reviewed')
+  AND (rel.valid_from IS NULL OR rel.valid_from <= :as_of)
+  AND (rel.valid_until IS NULL OR rel.valid_until > :as_of)
+  AND (r.valid_from IS NULL OR r.valid_from <= :as_of)
+  AND (r.valid_until IS NULL OR r.valid_until > :as_of)
+  AND $($script:Kb2AclRecordSql)
+ORDER BY rel.from_entity_id ASC, rel.rel_type ASC, rel.to_entity_id ASC
+LIMIT 30;
+"@
+
+    $db = [KbSqliteDb]::Open($ensured.indexPath, $true)
+    try {
+        $recs = $db.ExecuteQuery($recSql, $params)
+        $rels = $db.ExecuteQuery($relSql, $params)
+    } finally {
+        $db.Dispose()
+    }
+
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add("# Mental Model ($($params['caller_project_uuid']))")
+    $lines.Add("AsOf: $($params['as_of'])")
+    $lines.Add('')
+    $lines.Add('## Актуальные решения и факты')
+    $derivedFrom = [Collections.Generic.List[object]]::new()
+    $currentBytes = $script:Kb2Utf8.GetByteCount(($lines -join "`n") + "`n")
+    if ($recs.Count -eq 0) {
+        $lines.Add('- Нет допущенных активных записей.')
+        $currentBytes = $script:Kb2Utf8.GetByteCount(($lines -join "`n") + "`n")
+    } else {
+        foreach ($r in $recs) {
+            $entry = "- [$($r['kind'])] $($r['id']): $($r['title'])"
+            $entryBytes = $script:Kb2Utf8.GetByteCount($entry + "`n")
+            if (($currentBytes + $entryBytes) -gt ($MaxBytes - 120)) { break }
+            $lines.Add($entry)
+            $currentBytes += $entryBytes
+            $derivedFrom.Add([pscustomobject][ordered]@{
+                recordId      = [string]$r['id']
+                contentSha256 = [string]$r['content_sha256']
+            })
+        }
+    }
+    if ($rels.Count -gt 0) {
+        $headerBytes = $script:Kb2Utf8.GetByteCount("`n## Активные связи`n")
+        if (($currentBytes + $headerBytes) -le $MaxBytes) {
+            $lines.Add('')
+            $lines.Add('## Активные связи')
+            $currentBytes += $headerBytes
+            foreach ($rl in $rels) {
+                $edgeLine = "- $($rl['from_entity_id']) --[$($rl['rel_type'])]--> $($rl['to_entity_id']) ($($rl['source_record_id']))"
+                $edgeBytes = $script:Kb2Utf8.GetByteCount($edgeLine + "`n")
+                if (($currentBytes + $edgeBytes) -gt $MaxBytes) { break }
+                $lines.Add($edgeLine)
+                $currentBytes += $edgeBytes
+            }
+        }
+    }
+
+    $markdown = ($lines -join "`n") + "`n"
+    $byteLen = $script:Kb2Utf8.GetByteCount($markdown)
+    return [pscustomobject][ordered]@{
+        projectId       = $params['caller_project_uuid']
+        asOf            = $params['as_of']
+        indexState      = $ensured.indexState
+        byteSize        = $byteLen
+        maxBytes        = $MaxBytes
+        derivedFrom     = @($derivedFrom)
+        summaryMarkdown = $markdown
+    }
+}
+
+function Invoke-KbAcceptDraft {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$DraftId,
+        [Parameter(Mandatory)][string]$RecordId,
+        [ValidateSet('decision','lesson','reference','research','fact','experience','observation','mental-model','recipe')][string]$Kind = 'observation',
+        [string]$Supersedes,
+        [ValidateSet('portfolio-general','internal','project-confidential','restricted')][string]$Classification = 'internal',
+        [ValidateSet('project','portfolio')][string]$Scope = 'project',
+        [string[]]$Audience,
+        [string]$ValidFrom,
+        [string]$IndexPath
+    )
+
+    if ($DraftId -cnotmatch '\A[a-zA-Z0-9-]{3,64}\z') { throw 'KB2_INVALID_DRAFT_ID' }
+    if ($RecordId -cnotmatch '\A[a-z][a-z0-9-]{2,63}\z') { throw 'KB2_RECORD_ID' }
+
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $draftPath = Resolve-KbRelFile -Root $fullRoot -RelativePath "data/knowledge/inbox/$DraftId.json"
+    $draft = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($draftPath)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
+    if ($draft -isnot [Collections.IDictionary]) { throw 'KB2_INVALID_DRAFT' }
+
+    $title = ([string]$draft['title']).Trim()
+    $text = ([string]$draft['text']).Trim()
+    $source = ([string]$draft['source']).Trim()
+    if ([string]::IsNullOrWhiteSpace($title) -or [string]::IsNullOrWhiteSpace($text)) {
+        throw 'KB2_EMPTY_DRAFT'
+    }
+    Assert-KbNoSecret ($title + "`n" + $text + "`n" + $source)
+
+    $corpus = Read-KbCatalogNormalized -Root $fullRoot
+    foreach ($existing in $corpus.records) {
+        if ($existing.id -ceq $RecordId) { throw 'KB2_RECORD_ALREADY_EXISTS' }
+    }
+
+    $nowUtc = [DateTimeOffset]::UtcNow
+    $recordedAt = $nowUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    $effValidFrom = if (-not [string]::IsNullOrWhiteSpace($ValidFrom)) {
+        ConvertTo-CanonicalUtc $ValidFrom
+    } else {
+        $nowUtc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    }
+
+    $relRecordPath = "knowledge/records/$RecordId.md"
+    $absRecordPath = Assert-KbLocalPath -Path (Join-Path $fullRoot $relRecordPath) -MustExist $false
+    $recDir = Split-Path -Parent $absRecordPath
+    if (-not [IO.Directory]::Exists($recDir)) { [void][IO.Directory]::CreateDirectory($recDir) }
+
+    $mdLines = [Collections.Generic.List[string]]::new()
+    $mdLines.Add("# $title")
+    $mdLines.Add('')
+    $mdLines.Add(($text -replace "`r`n", "`n"))
+    if (-not [string]::IsNullOrWhiteSpace($source)) {
+        $mdLines.Add('')
+        $mdLines.Add('## Источники')
+        $mdLines.Add('')
+        $mdLines.Add("- $source")
+    }
+    $mdBody = ($mdLines -join "`n") + "`n"
+    $mdBytes = $script:Kb2Utf8.GetBytes($mdBody)
+    [IO.File]::WriteAllBytes($absRecordPath, $mdBytes)
+    $newSha = Get-BytesSha256 $mdBytes
+
+    $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
+    $doc = [ordered]@{
+        schemaVersion = 2
+        collectionId  = $corpus.collectionId
+        projectId     = $corpus.projectId
+        records       = [Collections.Generic.List[object]]::new()
+    }
+
+    $derivedFrom = @()
+    $supFound = $false
+    foreach ($old in @($corpus.rawDocument['records'])) {
+        $copy = [ordered]@{}
+        foreach ($k in $old.Keys) { $copy[$k] = $old[$k] }
+        if (-not [string]::IsNullOrWhiteSpace($Supersedes) -and [string]$copy['id'] -ceq $Supersedes) {
+            $supFound = $true
+            $copy['status'] = 'superseded'
+            $copy['validUntil'] = $effValidFrom
+            $copy['supersededBy'] = $RecordId
+            $derivedFrom = @([ordered]@{ recordId = $Supersedes; contentSha256 = [string]$copy['contentSha256'] })
+        }
+        $doc.records.Add($copy)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Supersedes) -and -not $supFound) {
+        throw 'KB2_SUPERSEDES_NOT_FOUND'
+    }
+
+    $effAudience = if ($Audience -and $Audience.Count -gt 0) {
+        @($Audience)
+    } else {
+        @("project:$($corpus.projectId)", 'role:owner', 'role:lead-ai')
+    }
+    $sourcesList = if (-not [string]::IsNullOrWhiteSpace($source)) { @($source) } else { @("inbox:$DraftId") }
+
+    $newEntry = [ordered]@{
+        id              = $RecordId
+        kind            = $Kind
+        title           = $title
+        status          = 'accepted'
+        path            = $relRecordPath
+        contentSha256   = $newSha
+        originProjectId = $corpus.projectId
+        scope           = $Scope
+        classification  = $Classification
+        audience        = $effAudience
+        recordedAt      = $recordedAt
+        validFrom       = $effValidFrom
+        validUntil      = $null
+        supersedes      = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
+        supersededBy    = $null
+        sources         = $sourcesList
+        review          = [ordered]@{
+            by            = 'owner'
+            at            = $recordedAt
+            contentSha256 = $newSha
+            evidence      = @("inbox:$DraftId")
+        }
+        derivedFrom     = $derivedFrom
+    }
+    $doc.records.Add($newEntry)
+
+    $catalogJson = (($doc | ConvertTo-Json -Depth 16) -replace "`r`n", "`n").TrimEnd() + "`n"
+    [IO.File]::WriteAllBytes($catalogPath, $script:Kb2Utf8.GetBytes($catalogJson))
+
+    $indexResult = Build-KbIndex -ProjectRoot $fullRoot -IndexPath $IndexPath
+    return [pscustomobject][ordered]@{
+        status        = 'accepted'
+        draftId       = $DraftId
+        recordId      = $RecordId
+        kind          = $Kind
+        path          = $relRecordPath
+        contentSha256 = $newSha
+        supersedes    = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
+        catalogSha256 = $indexResult.catalogSha256
+        indexPath     = $indexResult.indexPath
+    }
+}
+
+function Invoke-KbCaptureDraft {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][string]$Text,
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Scope,
+        [Parameter(Mandatory)][string]$Author,
+        [Parameter(Mandatory)][string]$Runtime
+    )
+
+    foreach ($pair in @(
+        @($Title, 300, $false),
+        @($Text, 65536, $true),
+        @($Source, 1000, $false),
+        @($Scope, 300, $false),
+        @($Author, 300, $false),
+        @($Runtime, 300, $false)
+    )) {
+        $val = $pair[0]
+        $max = $pair[1]
+        $ml = $pair[2]
+        $bad = if ($ml) { '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u202A-\u202E\u2066-\u2069]' } else { '[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]' }
+        if ([string]::IsNullOrWhiteSpace($val) -or $val.Length -gt $max -or $val -match $bad) {
+            throw 'KB2_STRING_INVALID'
+        }
+    }
+    Assert-KbNoSecret ($Title + "`n" + $Text + "`n" + $Source + "`n" + $Scope + "`n" + $Author + "`n" + $Runtime)
+
+    $corpus = Read-KbCatalogNormalized -Root $ProjectRoot
+    $captureId = [guid]::NewGuid().ToString('D')
+    $proposal = [ordered]@{
+        schemaVersion = 2
+        id            = $captureId
+        projectId     = $corpus.projectId
+        createdAt     = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        status        = 'draft'
+        title         = $Title
+        text          = ($Text -replace "`r`n", "`n")
+        source        = $Source
+        scope         = $Scope
+        author        = $Author
+        runtime       = $Runtime
+    }
+    $serialized = (($proposal | ConvertTo-Json -Depth 8) -replace "`r`n", "`n").TrimEnd() + "`n"
+    $bytes = $script:Kb2Utf8.GetBytes($serialized)
+    if ($bytes.Length -gt 131072) { throw 'KB2_CAPTURE_TOO_LARGE' }
+
+    $inboxDir = Assert-KbLocalPath -Path (Join-Path $corpus.projectRoot 'data/knowledge/inbox') -MustExist $false
+    if (-not [IO.Directory]::Exists($inboxDir)) {
+        [void][IO.Directory]::CreateDirectory($inboxDir)
+    }
+    $null = Assert-KbLocalPath -Path $inboxDir -MustExist $true
+    $stage = Join-Path $inboxDir ($captureId + '.part')
+    $ready = Join-Path $inboxDir ($captureId + '.json')
+    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $moved = $false
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+        $stream.Dispose()
+        $stream = $null
+        [IO.File]::Move($stage, $ready, $false)
+        $moved = $true
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+        if (-not $moved -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+    }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        command       = 'capture'
+        result        = [pscustomobject][ordered]@{
+            id        = $captureId
+            projectId = $corpus.projectId
+            status    = 'draft'
+            admitted  = $false
+            sha256    = (Get-BytesSha256 $bytes)
+            file      = "data/knowledge/inbox/$captureId.json"
+        }
+    }
+}
+
+Export-ModuleMember -Function @(
+    'Assert-KbLocalPath',
+    'Build-KbIndex',
+    'Search-KbIndex',
+    'Get-KbGraphWalk',
+    'Build-KbMentalModel',
+    'Invoke-KbAcceptDraft',
+    'Invoke-KbCaptureDraft'
+)
