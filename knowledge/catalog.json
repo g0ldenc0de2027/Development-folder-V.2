@@ -22,7 +22,7 @@
       "title": "Карта проекта",
       "status": "draft",
       "path": "knowledge/records/project-map.md",
-      "contentSha256": "24b65a061f45cc0fc65d585d4b25d08491cc6cc254f62c4017edb07bcaefb5ff",
+      "contentSha256": "dff87e9e4038abf079f92cbabf7860a95fd3c6a5493b890768066e08a8397873",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
@@ -189,7 +189,7 @@
       "title": "Исследование: память агентов и операционная координация",
       "status": "draft",
       "path": "knowledge/records/agent-coordination-research.md",
-      "contentSha256": "6bd0421cbb65bc423edba67b51e93f418049e5b55e29ed1b483c71de69cd0684",
+      "contentSha256": "15a9ca5b7727d420dbb485c0868fd3d19b785030a44e6b69dcecc0c5fccd8964",
       "sources": [
         "task:T-009",
         "author:OpenAI Codex GPT-6",
@@ -256,7 +256,7 @@
       "title": "Исследование: память, синхронизация и local-first архитектура",
       "status": "draft",
       "path": "knowledge/records/agent-memory-sync-synthesis.md",
-      "contentSha256": "d1fc8ed09573666ea651b51449f0f7f2af7a0df34d7d0134aaa39ea9c2309f16",
+      "contentSha256": "fd58bc6b90cd555eeec8e409c0498d0484e11fa9721946f8542cf0be0527a58e",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -320,7 +320,7 @@
       "title": "Исследование: память, межагентная связь и выполнение",
       "status": "draft",
       "path": "knowledge/records/agent-memory-bridge-execution.md",
-      "contentSha256": "f8eddd4a23512475148f3ea3234a58c65f49b6d1eb5d38b6df82ee1352b61d06",
+      "contentSha256": "3769777e8c5f7192c136f2b91af41b138fee341cb5ba8c2cc5e498c37cfa38d0",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -355,6 +355,43 @@
         "repo:V2/tasks/T-014-bounded-kb-output.md@1abcd6edcd7c039d13399c6b8433890e99c1c7d5:71-72",
         "https://learn.microsoft.com/en-us/dotnet/api/system.io.filestream.read?view=net-8.0",
         "https://learn.microsoft.com/en-us/dotnet/standard/io/how-to-read-text-from-a-file"
+      ],
+      "review": null
+    },
+    {
+      "id": "agent-coordination-solutions",
+      "kind": "research",
+      "title": "Исследование: подборка решений и полномочия агентов (V2)",
+      "status": "draft",
+      "path": "knowledge/records/agent-coordination-solutions.md",
+      "contentSha256": "f2a47d70a6e53a354b82193a1f85bff97493ef208746fa52dae574bbfc86ef8f",
+      "sources": [
+        "task:T-009",
+        "author:OpenAI Codex GPT-6",
+        "bundle:agent-coordination-and-memory@2026-11-16;github:open-multi-agent/open-multi-agent@a1744e3b12692a52c21da27c6e3d1e0552a74e5e/tree=bf1fc100bad31291bfeb4037b013358b6bf9002b/repo_id=1197656406;github:BudEcosystem/taskgraph@679ae68d92afb6a7b8503762f656dd89b0d6483e/tree=f9f2d4d3daae9ecf2b46cd0dd125e5694ce515c8/repo_id=1173242603;github:xD4O/exocortex@e762971405073ec8489f0777a423e941e6e6e8c9/tree=412c40dc90d94f8f0a33ef87bdbeb187438df805/repo_id=1221935722",
+        "bundle:second-brain-coordination-recovery@2026-11-16;github:aliihsaad/the-vault@6ec2485b83bb2062bc052b780b01701a4c711b8c;github:a2578348864a-sys/Agent-Memory-OS@06ee0e599b4629ee9fc33b2325cea5e0153c1556;github:praxia-dev/praxia@689925604a95ba959962cf65ad15a86166ded6ec;github:Vexillon-ai/MIRA@f5b2db1f1f9453429cea45b045bec857716bfcc9;github:kalinbogatzevski/captain-memo@f04261f697a378fa4df5bc515fe811ccbb488cd7",
+        "bundle:portable-memory-and-provenance@2026-11-16;github:stancsz/second-brain@9d7b8c465562944dc062d6f388753fccf8ae3704;github:hyungchulc/memory-forest@a9f2ec1588d0865ddc49c4c2db5b64b8d3dca442;github:yibeichan/schist@a4b4bba7176f6386c95e519d266b38e893835f2c",
+        "bundle:local-agent-board-and-runtime@2026-11-16;github:asasemahmed/openboard@5d0ab6dbb19f0371d5e2a9498a9e418afc586eeb;github:MrBildo/collattice@665341ff557f0084c6178c5ad53f92cdc20ecae7;github:pbroom/agent-comms@1777b01f268f487c0594682dd27d93cb5b94c23a;github:useatrium/atrium@599870ce92c079375ba8d08bd4c2ced9af0c86c5",
+        "bundle:durable-workflow-and-task-ux@2026-11-16;github:openwop/openwop@3936a204d46cb314004faabc8ce8c9a7dfa8bcf8;github:Neko-Catpital-Labs/Invoker@54877e0d891a28b22c1a2351d3c56db5e5749bc8;github:XAGI-Lab/melra@ab59ffa134decd9613a378c7bd8a0e8d495c7e89;github:zepinto/agentic-kanban@abf401e22eb81c130c4505d0fce5b5c855191fa5",
+        "bundle:workflow-control-plane-and-portable-agent-memory@2026-11-16;github:taimen-ai/control-plane@c1c1ad195906cd3dadb8357677f1509019987dd1;github:xianlinyi/agent-memory@cede2457c3482096f81f680d2ebfc55b01d43608",
+        "bundle:targeted-backup-and-restore@2026-11-16;github:restic/restic@55abaa6de8cc82d563b916e2c46b31ce10ef8a2f;github:kopia/kopia@b6272a4ead04131cb09e3cfeb041f60410e97b05;issue-reported-advisory:GHSA-9rpx-2vhm-38v3",
+        "bundle:credential-brokering-and-authorization@2026-11-16;github:opensandbox-group/OpenSandbox@4ca105e813240d663cfa9a0c9ccb50b70624246a;github:agentcordon/agentcordon@85048420592b4b269373154f6a60754b75fd49c0;github:octo-sts/app@2354277b95554f40b34950cd130a64050ff12da1;tag:octo-sts/app@v0.5.3#0f177fde54f9318e33f0bba6abaea9463a7c3afd;github:modelcontextprotocol/modelcontextprotocol@ac00313ff7f5e9f47b0e0d1ebdf9c0ad6411380b;advisory:GHSA-h3qp-hwvr-9xcq"
+      ],
+      "review": null
+    },
+    {
+      "id": "agent-memory-sync-patterns",
+      "kind": "research",
+      "title": "Исследование: переносимая память, синхронизация между ПК и доставка событий",
+      "status": "draft",
+      "path": "knowledge/records/agent-memory-sync-patterns.md",
+      "contentSha256": "cbe4d9f18f400ef895690fc2de169d31cd23874addbdffe8f1d53f482aa2f9bf",
+      "sources": [
+        "task:T-009",
+        "owner:2026-11-15",
+        "author:OpenAI-Codex:GPT-6",
+        "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
+        "source-pins:embedded-in-extracted-sections"
       ],
       "review": null
     }
