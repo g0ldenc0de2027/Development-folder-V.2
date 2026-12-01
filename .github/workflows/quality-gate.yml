@@ -104,6 +104,37 @@ jobs:
           } else {
             Write-Output 'NOT APPLICABLE: current event is not pull_request'
           }
+
+      - name: Verify pull request task scope and commit identity
+        shell: pwsh
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+            $pwshExecutable = Join-Path $env:RUNNER_TEMP "pwsh-$($runtimePolicy.ci.powerShell.version)-x64/pwsh.exe"
+            if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
+              throw 'Pinned PowerShell executable is missing from RUNNER_TEMP'
+            }
+            if ($env:PR_HEAD_REF -cnotmatch '^task/(?<id>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$') {
+              throw "Pull request head ref '$($env:PR_HEAD_REF)' must match task/T-NNN[-lowercase-slug]"
+            }
+            $taskId = $Matches.id
+            & $pwshExecutable -NoLogo -NoProfile -File ./scripts/verify-task-scope.ps1 -TaskId $taskId -BaseRef $env:PR_BASE_SHA -HeadRef $env:PR_HEAD_REF -HeadSha $env:PR_HEAD_SHA -AllowDetachedCi
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+            $identityCheckCommand = 'Import-Module (Join-Path $env:GITHUB_WORKSPACE "scripts/lib/GitIdentity.psm1") -Force; $null = Assert-GitCommitIdentity -RepositoryRoot $env:GITHUB_WORKSPACE -CommitRange @("$($env:PR_BASE_SHA)..$($env:PR_HEAD_SHA)") -AllowGitHubMergeCommitter'
+            & $pwshExecutable -NoLogo -NoProfile -Command $identityCheckCommand
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          } else {
+            Write-Output 'NOT APPLICABLE: current event is not pull_request'
+          }
+
       - name: Run quality gate and record tested revisions
         shell: pwsh
         env:

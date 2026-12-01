@@ -509,7 +509,57 @@ try {
     $passed++
     Write-Output 'PASS: scope rejects wildcard syntax in a task card'
 
-    if ($passed -ne 12) { throw ('Expected 12 task-scope cases; found ' + $passed) }
+    $detachedRepo = Join-Path $scratch 'detached-ci'
+    [IO.Directory]::CreateDirectory((Join-Path $detachedRepo 'scripts')) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $detachedRepo 'tasks')) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $detachedRepo 'config')) | Out-Null
+    [IO.File]::Copy((Join-Path $repoRoot 'scripts/verify-runtime.ps1'), (Join-Path $detachedRepo 'scripts/verify-runtime.ps1'))
+    [IO.File]::Copy((Join-Path $repoRoot 'scripts/verify-task-scope.ps1'), (Join-Path $detachedRepo 'scripts/verify-task-scope.ps1'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/runtime-support.json'), (Join-Path $detachedRepo 'config/runtime-support.json'))
+    Write-Text (Join-Path $detachedRepo 'README.md') "Detached CI base`n"
+    $null = Invoke-Git $detachedRepo @('init', '--initial-branch=main')
+    $null = Invoke-Git $detachedRepo @('config', 'user.name', 'Scope Fixture')
+    $null = Invoke-Git $detachedRepo @('config', 'user.email', $fixtureEmail)
+    $null = Invoke-Git $detachedRepo @('add', '--all')
+    $null = Invoke-Git $detachedRepo @('commit', '-m', 'test(scope): detached ci base')
+    $detachedBase = ((Invoke-Git $detachedRepo @('rev-parse', 'HEAD')) | Select-Object -First 1).Trim()
+    $null = Invoke-Git $detachedRepo @('checkout', '-b', 'task/T-009-detached-ci')
+    Write-Text (Join-Path $detachedRepo 'README.md') "Detached CI change`n"
+    $detachedCard = [string]::Join("`n", @('# T-009 fixture', '', '## Зона файлов', '', '- `README.md`', '- `tasks/T-009-detached-ci.md`')) + "`n"
+    Write-Text (Join-Path $detachedRepo 'tasks/T-009-detached-ci.md') $detachedCard
+    $null = Invoke-Git $detachedRepo @('add', '--all')
+    $null = Invoke-Git $detachedRepo @('commit', '-m', 'test(scope): detached ci change')
+    $detachedHead = ((Invoke-Git $detachedRepo @('rev-parse', 'HEAD')) | Select-Object -First 1).Trim()
+    $null = Invoke-Git $detachedRepo @('checkout', '--detach', $detachedHead)
+    $detachedVerifier = Join-Path $detachedRepo 'scripts/verify-task-scope.ps1'
+    $savedDetachedEnv = Clear-GitHookEnvironment
+    try {
+        $detachedOut = @(& $pwsh -NoLogo -NoProfile -File $detachedVerifier -TaskId 'T-009' -BaseRef $detachedBase -HeadRef 'task/T-009-detached-ci' -HeadSha $detachedHead -AllowDetachedCi 2>&1)
+        if ($LASTEXITCODE -ne 0 -or -not ($detachedOut -join "`n").Contains('TASK-SCOPE=PASS (2 changed paths; 2 allowed paths)')) {
+            throw ("Detached CI mode must pass on valid detached checkout: " + ($detachedOut -join "`n"))
+        }
+        $passed++
+        Write-Output 'PASS: scope accepts valid detached CI checkout'
+
+        $badRefOut = @(& $pwsh -NoLogo -NoProfile -File $detachedVerifier -TaskId 'T-009' -BaseRef $detachedBase -HeadRef 'task/T-009-bad_slug' -HeadSha $detachedHead -AllowDetachedCi 2>&1)
+        if ($LASTEXITCODE -eq 0 -or -not ($badRefOut -join "`n").Contains('Current branch does not match the task ID')) {
+            throw 'Detached CI mode must still reject invalid HeadRef'
+        }
+        Write-Text (Join-Path $detachedRepo 'outside.txt') "Out of scope`n"
+        $null = Invoke-Git $detachedRepo @('add', '--all')
+        $null = Invoke-Git $detachedRepo @('commit', '-m', 'test(scope): detached ci out of scope')
+        $detachedOutOfScopeSha = ((Invoke-Git $detachedRepo @('rev-parse', 'HEAD')) | Select-Object -First 1).Trim()
+        $badScopeOut = @(& $pwsh -NoLogo -NoProfile -File $detachedVerifier -TaskId 'T-009' -BaseRef $detachedBase -HeadRef 'task/T-009-detached-ci' -HeadSha $detachedOutOfScopeSha -AllowDetachedCi 2>&1)
+        if ($LASTEXITCODE -eq 0 -or -not ($badScopeOut -join "`n").Contains('Out-of-scope paths:')) {
+            throw 'Detached CI mode must still reject out-of-scope paths'
+        }
+        $passed++
+        Write-Output 'PASS: detached CI mode rejects invalid HeadRef and out-of-scope paths'
+    } finally {
+        Restore-GitHookEnvironment $savedDetachedEnv
+    }
+
+    if ($passed -ne 14) { throw ('Expected 14 task-scope cases; found ' + $passed) }
     Write-Output ("TASK-SCOPE-REGRESSIONS: {0} passed, 0 failed" -f $passed)
 } finally {
     try {

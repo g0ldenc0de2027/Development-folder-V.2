@@ -493,7 +493,7 @@ function Set-GitWorktreeIdentity {
 }
 
 function Assert-GitCommitIdentity {
-    param([Parameter(Mandatory)][string]$RepositoryRoot,[Parameter(Mandatory)][string[]]$CommitRange,[string]$RemoteName,[string]$PublishedMainSha)
+    param([Parameter(Mandatory)][string]$RepositoryRoot,[Parameter(Mandatory)][string[]]$CommitRange,[string]$RemoteName,[string]$PublishedMainSha,[switch]$AllowGitHubMergeCommitter)
     $root = [IO.Path]::GetFullPath($RepositoryRoot)
     $null = Assert-GitWorktreeEnvironment -RepositoryRoot $root
     $policy = Get-GitIdentityPolicy -RepositoryRoot $root
@@ -522,14 +522,23 @@ function Assert-GitCommitIdentity {
         $listed = Invoke-GitIdentityCommand -RepositoryRoot $root -Arguments ($revArgs + @('--'))
         $commits = @($listed -split "`n" | Where-Object { $_ -match '^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$' })
         foreach ($sha in $commits) {
-            $format = '%H%x1f%an%x1f%ae%x1f%cn%x1f%ce'
+            $format = '%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%P'
             $record = Invoke-GitIdentityCommand -RepositoryRoot $root -Arguments @('show','-s',('--format='+$format),$sha)
             $fields = $record -split [char]31
-            if ($fields.Count -ne 5) { throw ('GIT_IDENTITY_COMMIT_METADATA_INVALID:'+$sha.Substring(0,12)) }
+            if ($fields.Count -ne 6) { throw ('GIT_IDENTITY_COMMIT_METADATA_INVALID:'+$sha.Substring(0,12)) }
             if ($fields[1] -cne $policy.Login) { throw ('GIT_IDENTITY_COMMIT_AUTHOR_NAME_MISMATCH:'+$sha.Substring(0,12)) }
             if ($fields[2] -cne $policy.Email) { throw ('GIT_IDENTITY_COMMIT_AUTHOR_EMAIL_MISMATCH:'+$sha.Substring(0,12)) }
-            if ($fields[3] -cne $policy.Login) { throw ('GIT_IDENTITY_COMMITTER_NAME_MISMATCH:'+$sha.Substring(0,12)) }
-            if ($fields[4] -cne $policy.Email) { throw ('GIT_IDENTITY_COMMITTER_EMAIL_MISMATCH:'+$sha.Substring(0,12)) }
+            $parents = @($fields[5] -split '\s+' | Where-Object { $_ })
+            $isTrustedGitHubMerge = (
+                $AllowGitHubMergeCommitter -and
+                $parents.Count -ge 2 -and
+                $fields[3] -ceq 'GitHub' -and
+                $fields[4] -ceq 'noreply@github.com'
+            )
+            if (-not $isTrustedGitHubMerge) {
+                if ($fields[3] -cne $policy.Login) { throw ('GIT_IDENTITY_COMMITTER_NAME_MISMATCH:'+$sha.Substring(0,12)) }
+                if ($fields[4] -cne $policy.Email) { throw ('GIT_IDENTITY_COMMITTER_EMAIL_MISMATCH:'+$sha.Substring(0,12)) }
+            }
         }
       }
     }

@@ -3,7 +3,10 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^T-[0-9]{3,}$')][string]$TaskId,
     [string]$BaseRef = 'origin/main',
-    [ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$ExpectedHeadSha
+    [ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$ExpectedHeadSha,
+    [switch]$AllowDetachedCi,
+    [string]$HeadRef,
+    [ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$HeadSha
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -23,21 +26,33 @@ function Invoke-Git([string[]]$Arguments) {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$branch = ((Invoke-Git @('-C',$repoRoot,'symbolic-ref','--quiet','--short','HEAD')) -join '').Trim()
 $expectedBranchPattern = '^task/' + [regex]::Escape($TaskId) + '(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$'
-if ($branch -cnotmatch $expectedBranchPattern) { throw 'Current branch does not match the task ID or the documented lowercase slug format' }
-$head = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--verify','HEAD')) -join '').Trim()
-if ($ExpectedHeadSha -and $head -cne $ExpectedHeadSha) { throw 'Current HEAD does not match the outgoing push SHA' }
+if ($AllowDetachedCi) {
+    if ([string]::IsNullOrWhiteSpace($HeadRef) -or [string]::IsNullOrWhiteSpace($HeadSha)) {
+        throw 'Detached CI mode requires HeadRef and HeadSha'
+    }
+    $branch = $HeadRef.Trim()
+    if ($branch -cnotmatch $expectedBranchPattern) { throw 'Current branch does not match the task ID or the documented lowercase slug format' }
+    $head = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--verify','--end-of-options',"${HeadSha}^{commit}")) -join '').Trim()
+    if ($ExpectedHeadSha -and $head -cne $ExpectedHeadSha) { throw 'Current HEAD does not match the outgoing push SHA' }
+} else {
+    $branch = ((Invoke-Git @('-C',$repoRoot,'symbolic-ref','--quiet','--short','HEAD')) -join '').Trim()
+    if ($branch -cnotmatch $expectedBranchPattern) { throw 'Current branch does not match the task ID or the documented lowercase slug format' }
+    $head = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--verify','HEAD')) -join '').Trim()
+    if ($ExpectedHeadSha -and $head -cne $ExpectedHeadSha) { throw 'Current HEAD does not match the outgoing push SHA' }
+}
 try {
     $base = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--verify','--end-of-options',"${BaseRef}^{commit}")) -join '').Trim()
 } catch {
     throw 'No local commit for the requested base. Fetch the verified base and retry.'
 }
 $null = Invoke-Git @('-C',$repoRoot,'merge-base',$base,$head)
-$gitDir = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--path-format=absolute','--git-dir')) -join '').Trim()
-$commonDir = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--path-format=absolute','--git-common-dir')) -join '').Trim()
-if ([string]::Equals([IO.Path]::GetFullPath($gitDir),[IO.Path]::GetFullPath($commonDir),[StringComparison]::OrdinalIgnoreCase)) {
-    throw 'A dedicated linked task worktree is required'
+if (-not $AllowDetachedCi) {
+    $gitDir = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--path-format=absolute','--git-dir')) -join '').Trim()
+    $commonDir = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--path-format=absolute','--git-common-dir')) -join '').Trim()
+    if ([string]::Equals([IO.Path]::GetFullPath($gitDir),[IO.Path]::GetFullPath($commonDir),[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'A dedicated linked task worktree is required'
+    }
 }
 
 $taskFiles = @(Invoke-Git @('-C',$repoRoot,'-c','core.quotepath=false','ls-tree','--name-only',$head,'tasks/') |
@@ -65,7 +80,12 @@ foreach ($change in $changes) {
 if ($outside.Count -gt 0) { throw ('Out-of-scope paths: ' + ($outside -join ', ')) }
 $status = @(Invoke-Git @('-C',$repoRoot,'--no-optional-locks','status','--porcelain=v1','--untracked-files=all','--ignore-submodules=none'))
 if ($status.Count -gt 0) { throw 'Working tree must be clean before push' }
-$observedHead = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--verify','HEAD')) -join '').Trim()
-$observedBranch = ((Invoke-Git @('-C',$repoRoot,'symbolic-ref','--quiet','--short','HEAD')) -join '').Trim()
-if ($observedHead -cne $head -or $observedBranch -cne $branch) { throw 'Task revision changed while checking scope' }
+if ($AllowDetachedCi) {
+    $observedHead = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--verify','--end-of-options',"${HeadSha}^{commit}")) -join '').Trim()
+    if ($observedHead -cne $head) { throw 'Task revision changed while checking scope' }
+} else {
+    $observedHead = ((Invoke-Git @('-C',$repoRoot,'rev-parse','--verify','HEAD')) -join '').Trim()
+    $observedBranch = ((Invoke-Git @('-C',$repoRoot,'symbolic-ref','--quiet','--short','HEAD')) -join '').Trim()
+    if ($observedHead -cne $head -or $observedBranch -cne $branch) { throw 'Task revision changed while checking scope' }
+}
 Write-Output ("TASK-SCOPE=PASS ({0} changed paths; {1} allowed paths)" -f $changes.Count,$scope.Count)

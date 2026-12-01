@@ -112,9 +112,12 @@ if (
     $workflow -notmatch 'Invoke-WebRequest.+TimeoutSec 180' -or
     $workflow -notmatch 'Get-FileHash.+SHA256' -or
     $workflow -notmatch '\$env:PATH = \(Split-Path -Parent \$pwshExecutable\)' -or
+    $workflow -notmatch '(?m)^\s*-\s*name:\s*Verify pull request task scope and commit identity\s*$' -or
+    $workflow -notmatch 'verify-task-scope\.ps1[^\r\n]*-AllowDetachedCi' -or
+    $workflow -notmatch 'Assert-GitCommitIdentity[^\r\n]*-AllowGitHubMergeCommitter' -or
     $workflow -notmatch 'quality-gate\.ps1'
 ) {
-    throw 'Hosted CI must use the Windows Server 2025 runner and a SHA-256-verified pinned PowerShell runtime'
+    throw 'Hosted CI must use the Windows Server 2025 runner, a SHA-256-verified pinned PowerShell runtime, and pull_request task scope and commit identity checks'
 }
 foreach ($supportDocument in @($agentsPolicy, $readme, $developmentGuide, $projectSpec, $kbSpec)) {
     if (
