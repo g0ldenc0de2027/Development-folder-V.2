@@ -1,0 +1,189 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+function Invoke-DfProcess {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $pwshExe = (Get-Process -Id $PID).Path
+    $dfScript = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/df.ps1')).Path
+    $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = $psi.StandardOutputEncoding
+    foreach ($name in @($psi.Environment.Keys)) {
+        if ($name.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) {
+            $null = $psi.Environment.Remove($name)
+        }
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    foreach ($arg in (@('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfScript) + $Arguments)) {
+        $psi.ArgumentList.Add($arg)
+    }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $proc.StandardError.ReadToEnd()
+    if (-not $proc.WaitForExit(180000)) {
+        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+        throw 'DF_TEST_TIMEOUT'
+    }
+    return [pscustomobject]@{
+        ExitCode = $proc.ExitCode
+        StdOut   = $stdout
+        StdErr   = $stderr
+    }
+}
+
+function Invoke-TestGit {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [Parameter(Mandatory)][string[]]$Args,
+        [string]$EmptyCfg
+    )
+    $gitExe = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $psi = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = $psi.StandardOutputEncoding
+    foreach ($name in @($psi.Environment.Keys)) {
+        if ($name.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) {
+            $null = $psi.Environment.Remove($name)
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($EmptyCfg)) {
+        $psi.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+        $psi.Environment['GIT_CONFIG_GLOBAL'] = $EmptyCfg
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    $psi.Environment['LC_ALL'] = 'C'
+    foreach ($a in (@('-C', $Dir) + $Args)) { $psi.ArgumentList.Add($a) }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $out = $proc.StandardOutput.ReadToEnd()
+    $err = $proc.StandardError.ReadToEnd()
+    $null = $proc.WaitForExit(30000)
+    if ($proc.ExitCode -ne 0) { throw "GIT_FIXTURE_FAILED ($($Args -join ' ')): $err" }
+    $out.Trim()
+}
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$emptyCfg = (Resolve-Path (Join-Path $repoRoot 'config/git-empty.config')).Path
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+
+# 1. df version -Json
+$verRes = Invoke-DfProcess -Arguments @('version', '-Json')
+Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
+$ver = $verRes.StdOut | ConvertFrom-Json
+Assert-That ($ver.cliVersion -ceq '1.0.0-v3.1' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+
+# 2. df help -Json
+$helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
+Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json exits 0'
+$help = $helpRes.StdOut | ConvertFrom-Json
+$cmdNames = @($help.commands | ForEach-Object name)
+Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,pr,viewer') 'df help exposes all 8 commands'
+
+# 3. Unknown command fails closed
+$bogusRes = Invoke-DfProcess -Arguments @('bogus')
+Assert-That ($bogusRes.ExitCode -ne 0) 'df bogus fails closed'
+
+# 4. df task list -Json
+$listRes = Invoke-DfProcess -Arguments @('task', 'list', '-Json')
+Assert-That ($listRes.ExitCode -eq 0) 'df task list -Json exits 0'
+$listData = $listRes.StdOut | ConvertFrom-Json
+Assert-That ($listData.count -ge 2 -and (@($listData.worktrees | Where-Object { $_.branch -ceq 'main' }).Count -eq 1)) 'df task list enumerates worktrees'
+
+# 5. df kb check delegates cleanly
+$kbRes = Invoke-DfProcess -Arguments @('kb', 'check')
+Assert-That ($kbRes.ExitCode -eq 0 -and ($kbRes.StdOut | ConvertFrom-Json).result.integrity -ceq 'pass') 'df kb check delegates and passes'
+
+# 6. df doctor -Json
+$statusClean = [string]::IsNullOrWhiteSpace((Invoke-TestGit -Dir $repoRoot -Args @('status', '--porcelain') -EmptyCfg $emptyCfg))
+$docRes = Invoke-DfProcess -Arguments @('doctor', '-Json')
+$docJson = $docRes.StdOut | ConvertFrom-Json
+if ($statusClean) {
+    Assert-That ($docRes.ExitCode -eq 0 -and $docJson.status -ceq 'pass' -and
+        $docJson.checks.runtime.pass -and $docJson.checks.worktreeAudit.pass -and
+        $docJson.checks.kbDoctor.pass -and $docJson.checks.kbCheck.pass) 'df doctor -Json passes all 4 subsystems on clean worktree'
+} else {
+    Assert-That ($docJson.checks.runtime.pass -and $docJson.checks.kbDoctor.pass -and
+        $docJson.checks.kbCheck.pass) 'df doctor -Json validates runtime and KB even before commit'
+}
+
+# 7. Isolated bare + main linked-worktree fixture for df task new (-DryRun, creation, duplicate & invalid)
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureRoot
+try {
+    $adminDir = Join-Path $fixtureRoot 'studio'
+    $bareGit = Join-Path $adminDir '.git'
+    $mainWt = Join-Path $adminDir '.worktrees/main'
+    [void][IO.Directory]::CreateDirectory($bareGit)
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $mainWt))
+
+    $null = Invoke-TestGit -Dir $bareGit -Args @('init', '--bare', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $bareGit -Args @('config', 'core.bare', 'true') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $bareGit -Args @('config', 'extensions.worktreeConfig', 'true') -EmptyCfg $emptyCfg
+
+    # Bootstrap main worktree with an initial commit
+    $seedDir = Join-Path $fixtureRoot 'seed'
+    [void][IO.Directory]::CreateDirectory($seedDir)
+    $null = Invoke-TestGit -Dir $seedDir -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $seedDir -Args @('config', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $seedDir -Args @('config', 'user.email', ('351911852+g0ldenc0de2027@' + 'users.noreply.github.com')) -EmptyCfg $emptyCfg
+    $policyDir = Join-Path $seedDir 'config/github'
+    [void][IO.Directory]::CreateDirectory($policyDir)
+    [IO.File]::WriteAllText((Join-Path $policyDir 'repository.json'), '{"repository":"g0ldenc0de2027/Development-folder-V.2","commitIdentity":{"login":"g0ldenc0de2027","userId":351911852}}' + "`n", $utf8)
+    $null = Invoke-TestGit -Dir $seedDir -Args @('add', 'config/github/repository.json') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $seedDir -Args @('commit', '-m', 'seed') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $seedDir -Args @('push', $bareGit, 'main:main') -EmptyCfg $emptyCfg
+
+    $null = Invoke-TestGit -Dir $adminDir -Args @('worktree', 'add', $mainWt, 'main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $mainWt -Args @('config', '--worktree', 'core.bare', 'false') -EmptyCfg $emptyCfg
+
+    # 7a. DryRun
+    $dryRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-999', '-Slug', 'demo-cli', '-Title', 'Demo CLI', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-DryRun', '-Json')
+    Assert-That ($dryRes.ExitCode -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $adminDir '.worktrees/T-999'))) 'df task new -DryRun leaves disk untouched'
+    $dryObj = $dryRes.StdOut | ConvertFrom-Json
+    Assert-That ($dryObj.status -ceq 'dry_run' -and $dryObj.branch -ceq 'task/T-999-demo-cli') 'df task new -DryRun returns planned tuple'
+
+    # 7b. Actual creation + worktreeConfig + LF/no-BOM card
+    $newRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-999', '-Slug', 'demo-cli', '-Title', 'Demo CLI', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-Json')
+    Assert-That ($newRes.ExitCode -eq 0) 'df task new creates worktree cleanly'
+    $newWt = Join-Path $adminDir '.worktrees/T-999'
+    $inside = Invoke-TestGit -Dir $newWt -Args @('rev-parse', '--is-inside-work-tree') -EmptyCfg $emptyCfg
+    $wtName = Invoke-TestGit -Dir $newWt -Args @('config', '--get', 'user.name') -EmptyCfg $emptyCfg
+    $wtLogin = Invoke-TestGit -Dir $newWt -Args @('config', '--get', 'etalon.identity.login') -EmptyCfg $emptyCfg
+    Assert-That ($inside -ceq 'true' -and $wtName -ceq 'g0ldenc0de2027' -and $wtLogin -ceq 'g0ldenc0de2027') 'df task new sets worktreeConfig and inside-work-tree'
+
+    $cardPath = Join-Path $newWt 'tasks/T-999-demo-cli.md'
+    $cardBytes = [IO.File]::ReadAllBytes($cardPath)
+    $hasBom = $cardBytes.Length -ge 3 -and $cardBytes[0] -eq 0xEF -and $cardBytes[1] -eq 0xBB -and $cardBytes[2] -eq 0xBF
+    $cardText = $utf8.GetString($cardBytes)
+    Assert-That (-not $hasBom -and ($cardText -notmatch "`r") -and $cardText.EndsWith("`n") -and
+        $cardText.Contains('## Зона файлов') -and $cardText.Contains('## Приёмка')) 'df task new writes LF-only UTF-8 no-BOM card'
+
+    # 7c. Duplicate fails closed
+    $dupRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-999', '-Slug', 'demo-cli', '-BaseRef', 'main', '-ProjectRoot', $mainWt)
+    Assert-That ($dupRes.ExitCode -ne 0) 'df task new refuses duplicate worktree'
+
+    # 7d. Invalid TaskId / Slug fail closed
+    $badIdRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-1', '-Slug', 'demo-cli', '-BaseRef', 'main', '-ProjectRoot', $mainWt)
+    $badSlugRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-998', '-Slug', 'Upper_Case', '-BaseRef', 'main', '-ProjectRoot', $mainWt)
+    Assert-That ($badIdRes.ExitCode -ne 0 -and $badSlugRes.ExitCode -ne 0) 'df task new refuses invalid TaskId and Slug'
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureRoot
+}
+
+# 8. scripts/df.cmd invocation via cmd.exe
+$cmdLauncher = (Resolve-Path (Join-Path $repoRoot 'scripts/df.cmd')).Path
+$cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
+Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.1') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
