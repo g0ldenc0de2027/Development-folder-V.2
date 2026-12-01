@@ -350,8 +350,10 @@ function Update-DecisionJournals {
             Assert-PlainPath $project.decisionsPath $false
             $candidate = Read-ProjectDecisionJournal -Path $project.decisionsPath -ProjectId $project.id -Baselines $project.progressInput.baselines
             $computed = Get-ProjectJournalProgress -Snapshot $candidate -ProjectId $project.id -Baselines $project.progressInput.baselines -AsOf $project.decisionAsOf
+            $asOfInstant = [DateTimeOffset]::Parse($project.decisionAsOf, [Globalization.CultureInfo]::InvariantCulture)
             $active = @($project.progressInput.baselines | Where-Object {
-                (Read-ObservedInstant $_['approvedAt']) -le $project.decisionAsOf
+                $approved = Read-ObservedInstant $_['approvedAt']
+                $null -ne $approved -and [DateTimeOffset]::Parse($approved, [Globalization.CultureInfo]::InvariantCulture) -le $asOfInstant
             } | Select-Object -Last 1)
             $items = @(if ($active.Count) { $active[0]['items'] })
             $viewArgs = @{ Snapshot = $candidate; TaskByItem = $project.decisionTaskByItem; AsOf = $project.decisionAsOf; ActiveItems = $items }
@@ -489,12 +491,12 @@ function Read-TimelineDate($Value) {
 function Get-RemainingWorkView($Project, $Period, $Zone, $History) {
     $data = $Project.progressInput
     if ($null -eq $data) { return @{ state = 'unconfigured'; points = @() } }
-    if ($null -eq $History) { return @{ state = 'incomplete'; points = @() } }
     if ($Project.decisionsPath) {
         # A coverage gap at the current cutoff can coexist with verified earlier points.
         if ($null -eq $Project.decisionSnapshot) { return @{ state = 'incomplete'; points = @() } }
         $cutoff = [DateTimeOffset]::Parse($Project.decisionAsOf, [Globalization.CultureInfo]::InvariantCulture)
     } else {
+        if ($null -eq $History) { return @{ state = 'incomplete'; points = @() } }
         if ($Project.weightedProgress.state -cne 'available') {
             return @{ state = 'incomplete'; points = @() }
         }
@@ -504,7 +506,11 @@ function Get-RemainingWorkView($Project, $Period, $Zone, $History) {
     $lastDate = [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($cutoff, $Zone).DateTime)
     if ($lastDate -gt $Period.Through) { $lastDate = $Period.Through }
     if ($lastDate -lt $Period.From) { return @{ state = 'before_period'; points = @() } }
-    $intervals = @($History.coverage | Where-Object { $_.type -cin 'accepted', 'acceptance_revoked' })
+    $intervals = if ($Project.decisionsPath) {
+        @($Project.decisionSnapshot.document.coverage | Where-Object { $_['type'] -cin 'accepted', 'acceptance_revoked' })
+    } else {
+        @($History.coverage | Where-Object { $_.type -cin 'accepted', 'acceptance_revoked' })
+    }
     $decisions = @(if ($Project.decisionsPath) { $Project.decisionSnapshot.document.events } else { $data.decisions })
     Get-ProjectRemainingWork -ProjectId $Project.id -From $Period.From -Through $lastDate -SnapshotAt $cutoff -TimeZone $Zone -Baselines $data.baselines -Decisions $decisions -Coverage $intervals -Checkpoint $data['checkpoint']
 }
@@ -755,10 +761,14 @@ $fxPending = $null
 try {
     if ($projects | Where-Object { $_.cost.ContainsKey('exchange') -and $_.cost.exchange.ContainsKey('forecast') -and
             $_.cost.exchange.forecast.source -ceq 'cbr' }) {
-        $fxCancel = [Threading.CancellationTokenSource]::new()
-        $fxWorker = [PowerShell]::Create()
         $fxModule = Join-Path $PSScriptRoot 'lib/ProjectCbrFx.psm1'
         $fxPath = $registryFile.FullName + '.usd-rub.json'
+        Import-Module -Name $fxModule
+        if (Get-Command Read-CbrUsdRateCache -ErrorAction SilentlyContinue) {
+            $fxState.latest = Read-CbrUsdRateCache -Path $fxPath
+        }
+        $fxCancel = [Threading.CancellationTokenSource]::new()
+        $fxWorker = [PowerShell]::Create()
         $null = $fxWorker.AddScript({
             param($Module, $Path, $State, $Token)
             $ErrorActionPreference = 'Stop'

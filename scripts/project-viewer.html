@@ -524,9 +524,11 @@ function renderCost(snapshot) {
   const amount = (value, currency) => value === null ? 'Нет данных' : format(value, currency);
   const rows = [
     ['Исходный план', range(plan.totalRub, 'RUB') + ' / ' + range(plan.totalUsd, 'USD')],
+    ['План: труд и ИИ', range(plan.laborRub, 'RUB') + ' + ' + range(plan.aiRub, 'RUB') + ' / ' + range(plan.aiUsd, 'USD')],
     ['Курс исходного плана', rateLabel(snapshot.exchange?.plan)],
     ['Подтверждённый труд', amount(confirmed.laborRub, 'RUB')],
     ['Подтверждённые расходы на ИИ', amount(confirmed.aiRub, 'RUB') + ' / ' + amount(confirmed.aiUsd, 'USD')],
+    ['Остаток прогноза: труд и ИИ', range(forecast.laborRub, 'RUB') + ' + ' + range(forecast.aiRub, 'RUB') + ' / ' + range(forecast.aiUsd, 'USD')],
     ['Прогноз итого', range(forecast.totalRub, 'RUB') + ' / ' + range(forecast.totalUsd, 'USD')],
     ['Курс прогноза', rateLabel(snapshot.exchange?.forecast)]
   ];

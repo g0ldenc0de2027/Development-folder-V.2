@@ -77,12 +77,12 @@ function Get-ProjectRemainingWork {
     $transitions = @(foreach ($baseline in $Baselines) {
         [decimal]$total = 0
         foreach ($item in $baseline['items']) { $total += [decimal]$item['weight'] }
+        $reason = $baseline['reason']
+        if ($null -ne $reason -and ($reason -isnot [string] -or $reason.Length -gt 240)) {
+            throw 'INVALID_SCOPE_CHANGE_REASON'
+        }
         $approvedAt = [DateTimeOffset]$baseline['approvedAt']
         if ($null -ne $previousBaseline -and $approvedAt -ge $period.StartUtc -and $approvedAt -lt $periodEnd) {
-            $reason = $baseline['reason']
-            if ($null -ne $reason -and ($reason -isnot [string] -or $reason.Length -gt 240)) {
-                throw 'INVALID_SCOPE_CHANGE_REASON'
-            }
             @{
                 approvedAt = [TimeZoneInfo]::ConvertTime($approvedAt, $TimeZone).ToString('o')
                 previousScopeVersion = $previousBaseline.version
@@ -107,14 +107,14 @@ function Get-ProjectRemainingWork {
             $snapshot = Get-ProjectProgress -ProjectId $ProjectId -AsOf $dayEnd.AddTicks(-1) -Baselines $Baselines -Decisions $Decisions
         }
         $point = @{ date = $day.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); state = $snapshot.state }
+        $point.scopeChanges = @(while ($transitionIndex -lt $transitions.Count -and
+            [DateTimeOffset]$transitions[$transitionIndex].approvedAt -lt $dayEnd) {
+            $transitions[$transitionIndex]
+            $transitionIndex++
+        })
+        $point.scopeChanged = $point.scopeChanges.Count -gt 0
         if ($snapshot.state -ceq 'available') {
             $point.scopeVersion = $snapshot.scopeVersion
-            $point.scopeChanges = @(while ($transitionIndex -lt $transitions.Count -and
-                [DateTimeOffset]$transitions[$transitionIndex].approvedAt -lt $dayEnd) {
-                $transitions[$transitionIndex]
-                $transitionIndex++
-            })
-            $point.scopeChanged = $point.scopeChanges.Count -gt 0
             $point.totalWeight = $snapshot.totalWeight
             $cumulative = @{StartUtc = $origin.ToUniversalTime(); EndUtc = $dayEnd}
             if ($null -ne $verifiedAt -and $verifiedAt -lt $dayEnd) {

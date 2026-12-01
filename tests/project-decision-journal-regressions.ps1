@@ -132,8 +132,12 @@ try {
     Assert-Journal ($atEnd.state -ceq 'incomplete' -and !$atEnd.ContainsKey('percent')) 'Inclusive cutoff counted unverified instant'
     $afterGap = Get-ProjectJournalProgress -Snapshot $snapshot -ProjectId demo -Baselines $baselines -AsOf ([DateTimeOffset]'2026-11-27T16:00:00Z')
     Assert-Journal ($afterGap.state -ceq 'incomplete' -and !$afterGap.ContainsKey('percent')) 'Known decision hid a gap in weighted progress'
+    $bomBytes = [byte[]](0xEF, 0xBB, 0xBF) + [IO.File]::ReadAllBytes($path)
+    [IO.File]::WriteAllBytes($path, $bomBytes)
+    $bomSnapshot = Read-ProjectDecisionJournal -Path $path -ProjectId demo -Baselines $baselines
+    Assert-Journal ($bomSnapshot.document.events.Count -eq 5) 'Decision journal with UTF-8 BOM failed to parse'
     Assert-Journal (@($directory.GetFiles()).Count -eq 1) 'Unexpected staged files'
-    'PASS: publish, replay, conflict, writer contention, replacement failure, revoke and cleanup'
+    'PASS: publish, replay, conflict, writer contention, replacement failure, revoke, BOM handling and cleanup'
 } finally {
     [IO.File]::Delete($path)
     $directory.Delete()
