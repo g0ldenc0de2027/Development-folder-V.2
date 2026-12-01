@@ -522,9 +522,9 @@ CI_HEAD_SHA: $old
     }
     $allowedLoopCommands = @(
         'Assert-PlainPath','ConvertTo-Json','Get-ProjectHistoryCoverage','Get-ProjectPeriod',
-        'Get-ProjectPeriodEvents','Get-RemainingWorkView','Get-Summary','Read-ProjectHistory',
-        'Select-Object','Sort-Object','Test-DecisionFrame','Update-DecisionJournals',
-        'Update-Evidence','Update-Projects','Update-Queue','Where-Object'
+        'Get-ProjectPeriodEvents','Get-RemainingWorkView','Get-Summary','Get-VelocityView',
+        'Read-ProjectHistory','Select-Object','Sort-Object','Test-DecisionFrame',
+        'Update-DecisionJournals','Update-Evidence','Update-Projects','Update-Queue','Where-Object'
     )
     $forbiddenViewerCommands = @(
         'Get-Variable','Set-Variable','New-Variable','Remove-Variable',
@@ -1180,6 +1180,14 @@ CI_HEAD_SHA: $old
         Assert-That ($mixedSummary.cost.exchange.forecast.rubPerUsd -eq 91.5) 'A30-P1-13 pre-warms CBR cache synchronously before first request'
         $mixedPeriod = Invoke-RestMethod ($mixedUrl + "period?project=mixed&from=2026-01-01&through=2026-01-01&frame=$($mixedSummary.frame)") -TimeoutSec 10
         Assert-That ($mixedPeriod.remainingWork.state -ceq 'available' -and $mixedPeriod.remainingWork.points[0].totalWeight -eq 5 -and $mixedPeriod.remainingWork.points[0].remainingWeight -eq 0) 'A30-P1-12 remainingWork keeps journal coverage even with unmappedItems and mixed baseline offsets'
+        $mixedVelocity = Invoke-RestMethod ($mixedUrl + 'velocity?project=mixed&window=24h') -TimeoutSec 10
+        Assert-That ($mixedVelocity.window.key -ceq '24h' -and $mixedVelocity.heatmap.rows.Count -eq 7 -and $mixedVelocity.bySize.Count -eq 4) 'VEL-01 GET /velocity returns 4-layer snapshot'
+        $badVelStatus = $null
+        try { $null = Invoke-WebRequest ($mixedUrl + 'velocity?project=mixed&window=bogus') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $badVelStatus = [int]$_.StatusCode } } catch {}
+        Assert-That ($badVelStatus -eq 400) 'VEL-01 GET /velocity rejects invalid window with HTTP 400'
+        $missingVelStatus = $null
+        try { $null = Invoke-WebRequest ($mixedUrl + 'velocity?project=missing&window=24h') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingVelStatus = [int]$_.StatusCode } } catch {}
+        Assert-That ($missingVelStatus -eq 404) 'VEL-01 GET /velocity rejects unknown project with HTTP 404'
     } finally {
         if (!$mixedProcess.HasExited) { $mixedProcess.Kill($true); $mixedProcess.WaitForExit(5000) | Out-Null }
         $mixedProcess.Dispose()
@@ -1193,3 +1201,4 @@ CI_HEAD_SHA: $old
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }
 if (Test-Path -LiteralPath $root) { throw 'Cleanup failed' }
+& (Join-Path $PSScriptRoot 'project-velocity-regressions.ps1')

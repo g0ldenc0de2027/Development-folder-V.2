@@ -37,6 +37,29 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 .weighted-fill { height: 100%; background: var(--progress-color); width: var(--progress-width); }
 .weighted-ends { display: flex; justify-content: space-between; font-size: .9rem; }
 .remaining-chart { display:block; width:100%; height:180px; }
+:root { --vel-ci: #6941c6; --vel-ok: #0e7a43; --vel-warn: #a15c07; --vel-heat-1: rgba(23,94,170,.22); --vel-heat-2: rgba(23,94,170,.45); --vel-heat-3: rgba(23,94,170,.72); --vel-heat-4: rgba(23,94,170,.95); }
+@media(prefers-color-scheme:dark){ :root { --vel-ci: #b692f6; --vel-ok: #73e2a7; --vel-warn: #fec84b; --vel-heat-1: rgba(154,202,255,.22); --vel-heat-2: rgba(154,202,255,.45); --vel-heat-3: rgba(154,202,255,.72); --vel-heat-4: rgba(154,202,255,.95); } }
+.velocity-panel { margin-block: 1rem; padding: clamp(.75rem, 2vw, 1.25rem); border: 1px solid var(--line); border-radius: .75rem; }
+.velocity-panel h3 { margin-block-start: 0; }
+.vel-windows { display: flex; flex-wrap: wrap; gap: .45rem; margin-block: .6rem; }
+.vel-windows button[aria-pressed="true"] { color: var(--accent); background: var(--surface); border-color: currentColor; font-weight: 600; }
+.vel-badge { display: inline-block; font-size: .75rem; font-weight: 600; padding: .1rem .4rem; border: 1px solid var(--line); border-radius: .35rem; margin-inline-start: .4rem; }
+.vel-sub { font-size: .88rem; opacity: .88; margin-top: .25rem; }
+.vel-svg { display: block; width: 100%; height: 220px; }
+.vel-bar { cursor: pointer; }
+.vel-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1rem; margin-block: 1rem; }
+.vel-heatmap th, .vel-heatmap td { padding: .25rem .3rem; text-align: center; font-size: .76rem; font-variant-numeric: tabular-nums; min-width: 1.5rem; }
+.heat-0 { background: transparent; }
+.heat-1 { background: var(--vel-heat-1); }
+.heat-2 { background: var(--vel-heat-2); }
+.heat-3 { background: var(--vel-heat-3); color: #fff; }
+.heat-4 { background: var(--vel-heat-4); color: #fff; }
+.cal-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .6rem; margin-block: .75rem; }
+.cal-inputs label { display: grid; gap: .2rem; align-items: start; font-size: .9rem; }
+.cal-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; margin-block: .75rem; }
+.cal-card { padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); }
+.cal-card h5 { margin: 0 0 .35rem; }
+.cal-value { font-size: 1.25rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 </style>
 <header><h1>Проекты и задачи</h1><button id="refresh">Обновить</button></header>
 <p id="notice" role="status"></p>
@@ -84,6 +107,66 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 </form>
 <p id="period-status" role="status"></p>
 <div id="period-result"></div>
+</section>
+<section id="velocity-section" class="velocity-panel" aria-labelledby="velocity-title">
+<h3 id="velocity-title">Темп и трудозатраты (Worklog &amp; Velocity)</h3>
+<div id="vel-windows" class="vel-windows" role="group" aria-label="Окно анализа темпа"></div>
+<form id="vel-form" class="tools">
+<span id="vel-custom" hidden>
+<label>С <input id="vel-from" type="date"></label>
+<label>По <input id="vel-through" type="date"></label>
+<button type="submit">Применить</button>
+</span>
+<label>Порог сессии (мин) <input id="vel-gap" type="number" min="15" max="120" value="35"></label>
+<button type="button" id="vel-refresh">Пересчитать</button>
+</form>
+<p id="vel-status" role="status"></p>
+<dl id="vel-kpi" class="metrics"></dl>
+<div id="vel-charts"></div>
+<div id="vel-hour-detail"></div>
+<section aria-labelledby="vel-heatmap-title">
+<h4 id="vel-heatmap-title">Ритм по часам суток (24×7)</h4>
+<div id="vel-heatmap" class="table"></div>
+</section>
+<div class="vel-grid2">
+<section aria-labelledby="vel-sizes-title">
+<h4 id="vel-sizes-title">Эталоны по размерам задач (S / M / L / XL)</h4>
+<div id="vel-sizes" class="table"></div>
+</section>
+<section aria-labelledby="vel-cats-title">
+<h4 id="vel-cats-title">Распределение по категориям</h4>
+<div id="vel-cats" class="table"></div>
+</section>
+</div>
+<section aria-labelledby="vel-worklog-title">
+<h4 id="vel-worklog-title">Журнал работ (Worklog)</h4>
+<div class="tools">
+<label>Поиск <input id="vel-filter-q" type="search" placeholder="Задача, PR или тема"></label>
+<label>Размер <select id="vel-filter-size"><option value="">Все</option><option value="S">S</option><option value="M">M</option><option value="L">L</option><option value="XL">XL</option></select></label>
+<label>Категория <select id="vel-filter-cat"><option value="">Все</option></select></label>
+</div>
+<div id="vel-worklog" class="table"></div>
+</section>
+<section aria-labelledby="vel-cal-title">
+<h4 id="vel-cal-title">Калибратор планирования (Факт → План)</h4>
+<div class="cal-inputs">
+<label>Задач S (до 50 LoC) <input id="cal-s" type="number" min="0" value="4"></label>
+<label>Задач M (51–250 LoC) <input id="cal-m" type="number" min="0" value="6"></label>
+<label>Задач L (251–800 LoC) <input id="cal-l" type="number" min="0" value="3"></label>
+<label>Задач XL (&gt; 800 LoC) <input id="cal-xl" type="number" min="0" value="1"></label>
+<label>Активных ч/день <input id="cal-hpd" type="number" min="0.5" max="24" step="0.5" value="4"></label>
+<label>Параллелизм <select id="cal-par"><option value="1">1x (последовательно)</option><option value="2">2x (конвейер)</option></select></label>
+<label>Ставка труда (₽/ч) <input id="cal-rate" type="number" min="0" step="100" value="1500"></label>
+<label>ИИ бюджет ($/PR) <input id="cal-ai" type="number" min="0" step="0.1" value="1.5"></label>
+<label>Курс (₽/$) <input id="cal-fx" type="number" min="1" step="0.5" value="95"></label>
+</div>
+<div id="cal-result" class="cal-cards"></div>
+<div class="tools">
+<button type="button" id="cal-download">Скачать JSON</button>
+<button type="button" id="cal-copy-md">Копировать Markdown-смету</button>
+<span id="cal-feedback" role="status"></span>
+</div>
+</section>
 </section>
 <section aria-labelledby="timeline-title">
 <h3 id="timeline-title">Этапы проекта</h3>
@@ -173,6 +256,7 @@ function showProject(id) {
   if (activeCard && activeCard.projectId !== id) byId('close').click();
   selected = id;
   clearPeriod();
+  clearVelocity();
   boardFilter = '';
   byId('stage').value = '';
   for (const control of controls) {
@@ -186,6 +270,9 @@ function showProject(id) {
     byId('period-range').value = '1';
     byId('period-custom').hidden = true;
     byId('period-form').requestSubmit();
+    velocityWindow = '24h';
+    renderVelocityWindowButtons();
+    loadVelocity();
   }
   else byId('projects').querySelector('button')?.focus();
 }
@@ -1003,7 +1090,10 @@ async function load(refresh) {
     projects = snapshot;
     hasSnapshot = true;
     render();
-    if (refresh && !byId('project').hidden) byId('period-form').requestSubmit();
+    if (refresh && !byId('project').hidden) {
+      byId('period-form').requestSubmit();
+      loadVelocity();
+    }
     if (focusedTask && !byId('card').open && !focusedTask.isConnected) restoreTaskFocus(focusedTask);
     if (activeCard && byId('card').open) {
       const project = projects.find(item => item.id === activeCard.projectId);
@@ -1048,6 +1138,463 @@ byId('card').addEventListener('close', () => {
   });
 });
 for (const id of controls) byId(id).addEventListener('input', renderRows);
+
+const velWindowDefs = [
+  ['1h', '1ч'], ['3h', '3ч'], ['12h', '12ч'], ['24h', '24ч'], ['48h', '48ч'],
+  ['3d', '3д'], ['7d', '7д'], ['30d', '30д'], ['all', 'Весь проект'], ['custom', 'Свои даты']
+];
+const sourceBadgeLabels = { exact: 'exact', estimated: 'estimated', partial: 'partial', unavailable: 'unavailable', readable: 'exact', unconfigured: 'unavailable', available: 'exact' };
+let velocityWindow = '24h';
+let velocityGeneration = 0;
+let velocitySnapshot;
+let selectedHourKey = '';
+
+function clearVelocity() {
+  velocityGeneration++;
+  velocitySnapshot = undefined;
+  selectedHourKey = '';
+  byId('vel-status').textContent = '';
+  byId('vel-kpi').replaceChildren();
+  byId('vel-charts').replaceChildren();
+  byId('vel-hour-detail').replaceChildren();
+  byId('vel-heatmap').replaceChildren();
+  byId('vel-sizes').replaceChildren();
+  byId('vel-cats').replaceChildren();
+  byId('vel-worklog').replaceChildren();
+  byId('cal-result').replaceChildren();
+  byId('cal-feedback').textContent = '';
+}
+
+function renderVelocityWindowButtons() {
+  byId('vel-custom').hidden = velocityWindow !== 'custom';
+  byId('vel-windows').replaceChildren(...velWindowDefs.map(([key, label]) => {
+    const btn = node('button', label);
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed', String(velocityWindow === key));
+    btn.addEventListener('click', () => {
+      velocityWindow = key;
+      renderVelocityWindowButtons();
+      if (key !== 'custom') loadVelocity();
+    });
+    return btn;
+  }));
+}
+
+function velTaskNode(project, taskId) {
+  if (!taskId) return node('span', '—');
+  const task = project?.tasks?.find(item => item.id === taskId);
+  if (!task) return node('span', taskId);
+  return taskButton(project, task);
+}
+
+function renderVelocityKpi(data) {
+  const {kpi, sources} = data;
+  const nf = (v, d = 1) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(v);
+  const delta = v => v == null ? '' : (v > 0 ? ' (+' + nf(v) + '%)' : ' (' + nf(v) + '%)');
+  const cards = [
+    ['Слито PR / задач', `${kpi.mergedPrs} PR · ${kpi.acceptedTasks} принято`, delta(kpi.deltaMergedPct) + ` · коммитов: ${kpi.commits}`, sources.git],
+    ['Объём изменений', `${kpi.filesChanged} ф. · +${nf(kpi.addedLines, 0)} / -${nf(kpi.deletedLines, 0)}`, `код+тесты: ${nf(kpi.codeSharePct)}% · доки: ${kpi.docsFiles} ф.`, sources.git],
+    ['Активное время', kpi.activeHours ? `${nf(kpi.activeHours)} ч` : '0 ч', `${kpi.sessionCount} сессий${delta(kpi.deltaActiveHoursPct)}`, kpi.activeTimeStatus],
+    ['Фактический темп', `${nf(kpi.prsPerActiveHour, 2)} PR/ч`, `${nf(kpi.locPerActiveHour, 0)} LoC/акт.ч`, kpi.activeTimeStatus],
+    ['Cycle Time (P50 / P80)', kpi.cycleTimeP50Minutes != null ? `${nf(kpi.cycleTimeP50Minutes)} / ${nf(kpi.cycleTimeP80Minutes)} мин` : 'Нет данных', kpi.cycleTimeStatus === 'exact' ? 'PR create → merge' : 'Подключите sync-project-ci-telemetry', kpi.cycleTimeStatus],
+    ['CI / Gate', kpi.ciRunsCount ? `${nf(kpi.ciTotalMinutes)} мин (${kpi.ciRunsCount})` : (kpi.ciStatus === 'exact' ? '0 runs' : 'Нет данных'), kpi.ciAvgMinutes != null ? `сред. ${nf(kpi.ciAvgMinutes)} мин · pass ${nf(kpi.ciPassRatePct ?? 0)}%` : 'Локальный режим без GitHub API', kpi.ciStatus],
+    ['Себестоимость PR', kpi.costPerPrRub != null ? `${nf(kpi.costPerPrRub, 0)} ₽` + (kpi.costPerPrUsd != null ? ` + $${nf(kpi.costPerPrUsd, 2)}` : '') : 'Нет ставок', 'По активным часам окна', kpi.costStatus]
+  ];
+  byId('vel-kpi').replaceChildren(...cards.map(([title, val, sub, src]) => {
+    const box = node('div');
+    const dt = node('dt', title);
+    const badge = node('span', sourceBadgeLabels[src] ?? src);
+    badge.className = 'vel-badge';
+    dt.append(badge);
+    box.append(dt, node('dd', val), node('div', sub));
+    box.lastElementChild.className = 'vel-sub';
+    return box;
+  }));
+}
+
+function renderHourInspector(project, hourly) {
+  const host = byId('vel-hour-detail');
+  const bucket = hourly.find(item => item.key === selectedHourKey);
+  if (!bucket) {
+    host.replaceChildren();
+    return;
+  }
+  const heading = node('h4', `Что сделано за ${bucket.date} ${bucket.label} (${bucket.commits} комм., ~${bucket.activeMinutes} акт. мин, CI ${bucket.ciMinutes} мин)`);
+  if (!bucket.items.length) {
+    host.replaceChildren(heading, node('p', 'За этот час зафиксированных коммитов нет.'));
+    return;
+  }
+  const list = node('ul');
+  for (const item of bucket.items) {
+    const li = node('li');
+    li.append(velTaskNode(project, item.taskId), ` · ${item.prNumber ? 'PR #' + item.prNumber + ' · ' : ''}[${item.size}] · ${item.subject} (+${item.added}/-${item.deleted}, ${item.files} ф.)`);
+    list.append(li);
+  }
+  host.replaceChildren(heading, list);
+}
+
+function renderVelocityCharts(project, data) {
+  const host = byId('vel-charts');
+  const ns = 'http://www.w3.org/2000/svg';
+  const isHourly = data.window.granularity === 'hour' && data.series.hourly.length > 0;
+  const rows = isHourly ? data.series.hourly : data.series.daily;
+  if (!rows.length) {
+    host.replaceChildren(node('p', 'За выбранное окно данных по коммитам нет.'));
+    byId('vel-hour-detail').replaceChildren();
+    return;
+  }
+  const title = node('h4', isHourly ? 'Почасовая активность (клик по столбцу — детали часа)' : 'Подневный темп с линией MA-3d');
+  const w = 960;
+  const h = 210;
+  const padL = 34;
+  const padB = 26;
+  const plotW = w - padL - 12;
+  const plotH = h - padB - 14;
+  const maxVal = Math.max(1, ...rows.map(r => Math.max(r.commits ?? 0, r.ma3 ?? 0)));
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('class', 'vel-svg');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', isHourly ? 'Почасовой график коммитов' : 'Подневный график коммитов и скользящего среднего');
+
+  const step = plotW / rows.length;
+  const barW = Math.max(4, Math.min(36, step * 0.68));
+  if (isHourly && !selectedHourKey) {
+    const nonEmpty = [...rows].reverse().find(r => r.commits > 0);
+    selectedHourKey = nonEmpty ? nonEmpty.key : rows[rows.length - 1].key;
+  }
+
+  const labelStep = rows.length > 24 ? Math.ceil(rows.length / 16) : (rows.length > 12 ? 2 : 1);
+  rows.forEach((row, idx) => {
+    const cx = padL + idx * step + (step - barW) / 2;
+    const val = row.commits ?? 0;
+    const barH = (val / maxVal) * plotH;
+    const rect = document.createElementNS(ns, 'rect');
+    rect.setAttribute('x', cx.toFixed(1));
+    rect.setAttribute('y', (14 + plotH - barH).toFixed(1));
+    rect.setAttribute('width', barW.toFixed(1));
+    rect.setAttribute('height', Math.max(2, barH).toFixed(1));
+    rect.setAttribute('fill', val > 0 ? 'var(--accent)' : 'var(--line)');
+    rect.setAttribute('fill-opacity', val > 0 ? '0.88' : '0.3');
+    if (isHourly) {
+      rect.setAttribute('class', 'vel-bar');
+      rect.setAttribute('tabindex', '0');
+      rect.setAttribute('aria-label', `${row.date} ${row.label}: ${val} коммитов`);
+      const pick = () => {
+        selectedHourKey = row.key;
+        renderHourInspector(project, data.series.hourly);
+      };
+      rect.addEventListener('click', pick);
+      rect.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    }
+    const tip = document.createElementNS(ns, 'title');
+    tip.textContent = isHourly
+      ? `${row.date} ${row.label} · ${val} комм. · ${row.activeMinutes} мин · CI ${row.ciMinutes} мин`
+      : `${row.date} · ${val} комм. · ${row.activeHours} ч · MA3 ${row.ma3}`;
+    rect.append(tip);
+    svg.append(rect);
+
+    if (idx % labelStep === 0 || idx === rows.length - 1) {
+      const txt = document.createElementNS(ns, 'text');
+      txt.setAttribute('x', (cx + barW / 2).toFixed(1));
+      txt.setAttribute('y', String(h - 6));
+      txt.setAttribute('text-anchor', 'middle');
+      txt.setAttribute('font-size', '10');
+      txt.setAttribute('fill', 'currentColor');
+      txt.textContent = isHourly ? row.label.slice(0, 2) : row.date.slice(5);
+      svg.append(txt);
+    }
+  });
+
+  if (!isHourly && rows.length > 1) {
+    const pts = rows.map((row, idx) => {
+      const x = padL + idx * step + step / 2;
+      const y = 14 + plotH - ((row.ma3 ?? 0) / maxVal) * plotH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+    const poly = document.createElementNS(ns, 'polyline');
+    poly.setAttribute('fill', 'none');
+    poly.setAttribute('stroke', 'var(--vel-ci)');
+    poly.setAttribute('stroke-width', '2.2');
+    poly.setAttribute('points', pts);
+    svg.append(poly);
+  }
+
+  for (const tick of [0, Math.ceil(maxVal / 2), maxVal]) {
+    const txt = document.createElementNS(ns, 'text');
+    txt.setAttribute('x', '28');
+    txt.setAttribute('y', (18 + plotH - (tick / maxVal) * plotH).toFixed(1));
+    txt.setAttribute('text-anchor', 'end');
+    txt.setAttribute('font-size', '10');
+    txt.setAttribute('fill', 'currentColor');
+    txt.textContent = String(tick);
+    svg.append(txt);
+  }
+
+  host.replaceChildren(title, svg);
+  if (isHourly) renderHourInspector(project, data.series.hourly);
+  else byId('vel-hour-detail').replaceChildren();
+}
+
+function renderVelocityHeatmap(heatmap) {
+  const maxCell = Math.max(1, ...heatmap.rows.flatMap(r => r.cells.map(c => c.count)));
+  const table = node('table');
+  table.className = 'vel-heatmap';
+  const thead = node('thead');
+  const hrow = node('tr');
+  hrow.append(node('th', 'День'));
+  for (const h of heatmap.hours) hrow.append(node('th', String(h).padStart(2, '0')));
+  thead.append(hrow);
+  const tbody = node('tbody');
+  for (const row of heatmap.rows) {
+    const tr = node('tr');
+    const th = node('th', row.day);
+    th.scope = 'row';
+    tr.append(th);
+    for (const cell of row.cells) {
+      const td = node('td', cell.count ? String(cell.count) : '·');
+      const level = cell.count === 0 ? 0 : Math.min(4, Math.ceil((cell.count / maxCell) * 4));
+      td.className = 'heat-' + level;
+      td.title = `${row.day} ${String(cell.hour).padStart(2, '0')}:00 — ${cell.count} событий (${cell.activeMinutes} акт. мин)`;
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  byId('vel-heatmap').replaceChildren(table);
+}
+
+function renderVelocityTables(project, data) {
+  const sTable = node('table');
+  const sHead = node('thead');
+  const sHr = node('tr');
+  for (const label of ['Размер', 'Задач', 'P50 мин', 'P80 мин', 'Сред. файлы / LoC', 'Сред. CI']) {
+    const th = node('th', label);
+    th.scope = 'col';
+    sHr.append(th);
+  }
+  sHead.append(sHr);
+  const sBody = node('tbody');
+  for (const row of data.bySize) {
+    const tr = node('tr');
+    for (const val of [
+      row.size, String(row.count),
+      row.p50Minutes != null ? String(row.p50Minutes) : '—',
+      row.p80Minutes != null ? String(row.p80Minutes) : '—',
+      row.count ? `${row.avgFiles} ф. / ${row.avgLoc}` : '—',
+      row.avgCiMinutes != null ? String(row.avgCiMinutes) + ' м' : '—'
+    ]) tr.append(node('td', val));
+    sBody.append(tr);
+  }
+  sTable.append(sHead, sBody);
+  byId('vel-sizes').replaceChildren(sTable);
+
+  const cTable = node('table');
+  const cHead = node('thead');
+  const cHr = node('tr');
+  for (const label of ['Категория', 'Событий', '+ Строк', '- Строк']) {
+    const th = node('th', label);
+    th.scope = 'col';
+    cHr.append(th);
+  }
+  cHead.append(cHr);
+  const cBody = node('tbody');
+  for (const row of data.byCategory) {
+    const tr = node('tr');
+    for (const val of [row.category, String(row.count), String(row.added), String(row.deleted)]) tr.append(node('td', val));
+    cBody.append(tr);
+  }
+  if (!data.byCategory.length) {
+    const tr = node('tr');
+    const td = node('td', 'Нет данных за окно');
+    td.colSpan = 4;
+    tr.append(td);
+    cBody.append(tr);
+  }
+  cTable.append(cHead, cBody);
+  byId('vel-cats').replaceChildren(cTable);
+
+  const catSel = byId('vel-filter-cat');
+  const prevCat = catSel.value;
+  const cats = [...new Set(data.items.map(i => i.category))].sort();
+  catSel.replaceChildren(new Option('Все', ''), ...cats.map(c => new Option(c, c)));
+  if (cats.includes(prevCat)) catSel.value = prevCat;
+  renderVelocityWorklogRows(project, data);
+}
+
+function renderVelocityWorklogRows(project, data) {
+  if (!data) return;
+  const q = byId('vel-filter-q').value.trim().toLocaleLowerCase('ru');
+  const sz = byId('vel-filter-size').value;
+  const cat = byId('vel-filter-cat').value;
+  const filtered = data.items.filter(item =>
+    (!sz || item.size === sz) && (!cat || item.category === cat) &&
+    (!q || (item.taskId ?? '').toLowerCase().includes(q) ||
+      String(item.prNumber ?? '').includes(q) ||
+      item.subject.toLocaleLowerCase('ru').includes(q))
+  );
+  const table = node('table');
+  const thead = node('thead');
+  const hrow = node('tr');
+  for (const label of ['Время', 'Задача / PR', 'Категория', 'Размер', 'Файлы', '+ / -', 'Актив. мин', 'CI мин', 'Тема']) {
+    const th = node('th', label);
+    th.scope = 'col';
+    hrow.append(th);
+  }
+  thead.append(hrow);
+  const tbody = node('tbody');
+  for (const item of filtered) {
+    const tr = node('tr');
+    tr.append(node('td', item.localTime));
+    const taskCell = node('td');
+    taskCell.append(velTaskNode(project, item.taskId));
+    if (item.prNumber) taskCell.append(' · #' + item.prNumber);
+    tr.append(taskCell, node('td', item.category), node('td', item.size), node('td', String(item.files)),
+      node('td', `+${item.added}/-${item.deleted}`), node('td', String(item.estMinutes)),
+      node('td', item.ciMinutes != null ? String(item.ciMinutes) : '—'), node('td', item.subject));
+    tbody.append(tr);
+  }
+  if (!filtered.length) {
+    const tr = node('tr');
+    const td = node('td', 'Подходящих записей в выбранном окне нет.');
+    td.colSpan = 9;
+    tr.append(td);
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  byId('vel-worklog').replaceChildren(table);
+}
+
+function computeCalibratorPlan() {
+  const counts = {
+    S: Math.max(0, Number(byId('cal-s').value) || 0),
+    M: Math.max(0, Number(byId('cal-m').value) || 0),
+    L: Math.max(0, Number(byId('cal-l').value) || 0),
+    XL: Math.max(0, Number(byId('cal-xl').value) || 0)
+  };
+  const totalTasks = counts.S + counts.M + counts.L + counts.XL;
+  const hpd = Math.max(0.5, Number(byId('cal-hpd').value) || 4);
+  const par = Math.max(1, Number(byId('cal-par').value) || 1);
+  const rateRub = Math.max(0, Number(byId('cal-rate').value) || 0);
+  const aiUsd = Math.max(0, Number(byId('cal-ai').value) || 0);
+  const fx = Math.max(1, Number(byId('cal-fx').value) || 95);
+  const base = velocitySnapshot?.plannerBaseline;
+  const mins = base?.minutesBySize ?? {
+    S: { p50: 15, p80: 25 }, M: { p50: 28, p80: 45 }, L: { p50: 55, p80: 90 }, XL: { p50: 110, p80: 175 }
+  };
+  const ciPerPr = base?.avgCiMinutesPerPr ?? 9.5;
+  let devP50Min = 0;
+  let devP80Min = 0;
+  for (const sz of ['S', 'M', 'L', 'XL']) {
+    devP50Min += counts[sz] * (mins[sz]?.p50 ?? 30);
+    devP80Min += counts[sz] * (mins[sz]?.p80 ?? 50);
+  }
+  const ciTotalMin = (totalTasks * ciPerPr) / par;
+  const scenarios = [
+    ['Оптимистичный (P50 / ' + par + 'x)', devP50Min / par, ciTotalMin * 0.7],
+    ['Реалистичный (P50 + CI)', devP50Min / par, ciTotalMin],
+    ['Консервативный (P80 + CI)', (devP80Min / par) * 1.1, ciTotalMin * 1.25]
+  ].map(([name, dMin, cMin]) => {
+    const devHours = +(dMin / 60).toFixed(2);
+    const ciHours = +(cMin / 60).toFixed(2);
+    const totalHours = +(devHours + ciHours).toFixed(2);
+    const workDays = +(totalHours / hpd).toFixed(1);
+    const laborRub = Math.round(totalHours * rateRub);
+    const totalAiUsd = +(totalTasks * aiUsd).toFixed(2);
+    const totalRub = Math.round(laborRub + totalAiUsd * fx);
+    return { name, devHours, ciHours, totalHours, workDays, laborRub, totalAiUsd, totalRub };
+  });
+  return { counts, totalTasks, hpd, par, rateRub, aiUsd, fx, ciPerPr, scenarios };
+}
+
+function renderCalibrator() {
+  const plan = computeCalibratorPlan();
+  const nf = (v, d = 1) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(v);
+  byId('cal-result').replaceChildren(...plan.scenarios.map(sc => {
+    const card = node('div');
+    card.className = 'cal-card';
+    card.append(
+      node('h5', sc.name),
+      node('div', `${nf(sc.totalHours, 1)} ч (~${nf(sc.workDays, 1)} дн.)`),
+      node('div', `Разработка: ${nf(sc.devHours, 1)} ч · CI/Gate: ${nf(sc.ciHours, 1)} ч`),
+      node('div', `Бюджет: ${nf(sc.totalRub, 0)} ₽ (труд ${nf(sc.laborRub, 0)} ₽ + ИИ $${nf(sc.totalAiUsd, 2)})`)
+    );
+    card.children[1].className = 'cal-value';
+    return card;
+  }));
+}
+
+async function loadVelocity() {
+  const project = projects.find(item => item.id === selected);
+  if (!project) return;
+  const gen = ++velocityGeneration;
+  const params = new URLSearchParams({ project: project.id, window: velocityWindow, gap: byId('vel-gap').value || '35' });
+  if (velocityWindow === 'custom') {
+    const f = byId('vel-from').value;
+    const t = byId('vel-through').value;
+    if (!f || !t || f > t) {
+      byId('vel-status').textContent = 'Укажите корректный диапазон дат для анализа темпа.';
+      return;
+    }
+    params.set('from', f);
+    params.set('through', t);
+  }
+  byId('vel-status').textContent = 'Расчёт темпа и трудозатрат…';
+  try {
+    const data = await request('velocity?' + params);
+    if (gen !== velocityGeneration) return;
+    velocitySnapshot = data;
+    const b = data.plannerBaseline;
+    if (b?.rateRub) byId('cal-rate').value = String(b.rateRub);
+    if (b?.rubPerUsd) byId('cal-fx').value = String(Math.round(b.rubPerUsd * 100) / 100);
+    byId('vel-status').textContent = `${data.window.key} · ${data.window.timeZone} · пауза сессии ≤ ${data.window.gapMinutes} мин · git: ${data.sources.git}, ci: ${data.sources.telemetry}, worklog: ${data.sources.worklog}`;
+    renderVelocityKpi(data);
+    renderVelocityCharts(project, data);
+    renderVelocityHeatmap(data.heatmap);
+    renderVelocityTables(project, data);
+    renderCalibrator();
+  } catch {
+    if (gen !== velocityGeneration) return;
+    byId('vel-status').textContent = 'Не удалось рассчитать метрики темпа.';
+  }
+}
+
+byId('vel-form').addEventListener('submit', e => { e.preventDefault(); loadVelocity(); });
+byId('vel-refresh').addEventListener('click', loadVelocity);
+for (const id of ['vel-filter-q', 'vel-filter-size', 'vel-filter-cat']) {
+  byId(id).addEventListener('input', () => renderVelocityWorklogRows(projects.find(item => item.id === selected), velocitySnapshot));
+}
+for (const id of ['cal-s', 'cal-m', 'cal-l', 'cal-xl', 'cal-hpd', 'cal-par', 'cal-rate', 'cal-ai', 'cal-fx']) {
+  byId(id).addEventListener('input', renderCalibrator);
+}
+byId('cal-download').addEventListener('click', () => {
+  const payload = { projectId: selected, velocity: velocitySnapshot?.kpi ?? null, plan: computeCalibratorPlan() };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+  const a = node('a');
+  a.href = url;
+  a.download = 'worklog-velocity-estimate.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+byId('cal-copy-md').addEventListener('click', async () => {
+  const plan = computeCalibratorPlan();
+  const lines = [
+    `### Смета и прогноз сроков (${selected ?? 'project'})`,
+    `Объём: S=${plan.counts.S}, M=${plan.counts.M}, L=${plan.counts.L}, XL=${plan.counts.XL} (всего ${plan.totalTasks} задач, ${plan.hpd} ч/д, ${plan.par}x)`,
+    '',
+    '| Сценарий | Часы (Всего) | Разработка / CI | Дней | Бюджет ₽ | ИИ $ |',
+    '| :--- | ---: | ---: | ---: | ---: | ---: |',
+    ...plan.scenarios.map(s => `| ${s.name} | ${s.totalHours} | ${s.devHours} / ${s.ciHours} | ${s.workDays} | ${s.totalRub} | ${s.totalAiUsd} |`)
+  ];
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    byId('cal-feedback').textContent = 'Markdown-смета скопирована.';
+  } catch {
+    byId('cal-feedback').textContent = 'Буфер обмена недоступен — используйте Скачать JSON.';
+  }
+});
+renderVelocityWindowButtons();
+
 load(false);
 </script>
 </html>
