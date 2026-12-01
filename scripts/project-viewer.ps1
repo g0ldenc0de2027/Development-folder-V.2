@@ -14,6 +14,8 @@ Import-Module (Join-Path $PSScriptRoot 'lib/ProjectProgress.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib/ProjectRemainingWork.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib/ProjectForecast.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib/ProjectCost.psm1')
+$velocityModule = Join-Path $PSScriptRoot 'lib/ProjectVelocity.psm1'
+if (Test-Path -LiteralPath $velocityModule) { Import-Module $velocityModule }
 
 function Read-Field([string]$Card, [string]$Label) {
     $marker = if ($Label -eq 'Статус') { '(?:-[ \t]+)?' } else { '' }
@@ -515,6 +517,102 @@ function Get-RemainingWorkView($Project, $Period, $Zone, $History) {
     Get-ProjectRemainingWork -ProjectId $Project.id -From $Period.From -Through $lastDate -SnapshotAt $cutoff -TimeZone $Zone -Baselines $data.baselines -Decisions $decisions -Coverage $intervals -Checkpoint $data['checkpoint']
 }
 
+function Get-VelocityView($Project, $Request, $Response) {
+    if (!(Get-Command Get-ProjectVelocityReport -ErrorAction SilentlyContinue)) {
+        $Response.StatusCode = 503
+        return $null
+    }
+    $window = $Request.QueryString['window']
+    if ([string]::IsNullOrWhiteSpace($window)) { $window = '24h' }
+    if ($window -cnotin @('1h', '3h', '12h', '24h', '48h', '3d', '7d', '30d', 'all', 'custom')) {
+        $Response.StatusCode = 400
+        return $null
+    }
+    $gap = 35
+    $gapParam = $Request.QueryString['gap']
+    if (![string]::IsNullOrWhiteSpace($gapParam)) {
+        $parsedGap = 0
+        if (![int]::TryParse($gapParam, [ref]$parsedGap) -or $parsedGap -lt 15 -or $parsedGap -gt 120) {
+            $Response.StatusCode = 400
+            return $null
+        }
+        $gap = $parsedGap
+    }
+    $from = $Request.QueryString['from']
+    $through = $Request.QueryString['through']
+    if ($window -ceq 'custom') {
+        if ([string]::IsNullOrWhiteSpace($from) -or [string]::IsNullOrWhiteSpace($through)) {
+            $Response.StatusCode = 400
+            return $null
+        }
+    } elseif ($null -ne $from -or $null -ne $through) {
+        $Response.StatusCode = 400
+        return $null
+    }
+
+    $zone = if ($Project.timeline) { $Project.timeline.zone } else { [TimeZoneInfo]::Utc }
+    $snapshotAt = [DateTimeOffset]::UtcNow
+    $historyEvents = @()
+    $historyState = 'unconfigured'
+    if ($Project.historyPath) {
+        try {
+            Assert-PlainPath $Project.historyPath $false
+            $hist = Read-ProjectHistory -Path $Project.historyPath -ProjectId $Project.id
+            $historyEvents = @($hist.events)
+            $historyState = 'readable'
+        } catch {
+            $historyState = 'unavailable'
+        }
+    }
+    if ($Project.decisionsPath -and $null -ne $Project.decisionView) {
+        $historyEvents = @($historyEvents | Where-Object Type -CNotIn 'accepted', 'acceptance_revoked') + @($Project.decisionView.eventHistory)
+        $historyState = if ($historyState -ceq 'unavailable') { 'partial' } else { 'readable' }
+    }
+
+    $telemetry = $null
+    $telemetryState = 'unconfigured'
+    if ($Project.telemetryPath) {
+        try {
+            $telemetry = Read-ProjectCiTelemetry -Path $Project.telemetryPath -ProjectId $Project.id
+            $telemetryState = 'readable'
+        } catch {
+            $telemetryState = 'unavailable'
+        }
+    }
+
+    $worklog = $null
+    $worklogState = 'unconfigured'
+    if ($Project.worklogPath) {
+        try {
+            $worklog = Read-ProjectWorklog -Path $Project.worklogPath -ProjectId $Project.id
+            $worklogState = 'readable'
+        } catch {
+            $worklogState = 'unavailable'
+        }
+    }
+
+    $costSnapshot = if ($Project.cost.ContainsKey('exchange') -and $Project.cost.exchange.ContainsKey('forecast') -and
+        $Project.cost.exchange.forecast.source -ceq 'cbr') {
+        Read-ProjectCostSnapshot $Project.registryEntry $fxState.latest
+    } else { $Project.cost }
+
+    try {
+        $roots = @($Project.sources | ForEach-Object { $_.path })
+        return Get-ProjectVelocityReport -ProjectId $Project.id -RepositoryRoots $roots -TimeZone $zone `
+            -SnapshotAt $snapshotAt -Window $window -From $from -Through $through -GapMinutes $gap `
+            -HistoryEvents $historyEvents -HistoryState $historyState `
+            -Telemetry $telemetry -TelemetryState $telemetryState `
+            -Worklog $worklog -WorklogState $worklogState `
+            -CostSnapshot $costSnapshot -CostConfig $Project.registryEntry['cost']
+    } catch {
+        if ($_.Exception.Message -cmatch '^VELOCITY_(?:INVALID_CUSTOM_RANGE|CUSTOM_NEEDS_DATES|INVALID_WINDOW)$') {
+            $Response.StatusCode = 400
+            return $null
+        }
+        throw
+    }
+}
+
 function Read-WeightedProgress($Entry) {
     if (!$Entry.Contains('progress')) { return @{ state = 'unconfigured' } }
     try {
@@ -731,6 +829,20 @@ $projects = @(foreach ($entry in $registry.projects) {
             if ($resolved -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_EVIDENCE_PATH' }
             $resolved
         }
+        telemetryPath = if ($entry.Contains('telemetryPath') -and $null -ne $entry['telemetryPath']) {
+            $path = $entry['telemetryPath']
+            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path)) { throw 'INVALID_PROJECT_TELEMETRY_PATH' }
+            $resolved = [IO.Path]::GetFullPath($path, $registryFile.DirectoryName)
+            if ($resolved -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_TELEMETRY_PATH' }
+            $resolved
+        } else { $null }
+        worklogPath = if ($entry.Contains('worklogPath') -and $null -ne $entry['worklogPath']) {
+            $path = $entry['worklogPath']
+            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path)) { throw 'INVALID_PROJECT_WORKLOG_PATH' }
+            $resolved = [IO.Path]::GetFullPath($path, $registryFile.DirectoryName)
+            if ($resolved -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_WORKLOG_PATH' }
+            $resolved
+        } else { $null }
         evidence = $null
         evidenceState = 'unavailable'
         bindings = $bindings
@@ -903,6 +1015,12 @@ try {
                     $periodResponse.journalGeneration = if ($null -ne $project.decisionSnapshot) { $project.decisionSnapshot.sha256 }
                 }
                 $body = $periodResponse | ConvertTo-Json -Depth 10 -Compress
+            } elseif ($method -eq 'GET' -and $route -eq 'velocity') {
+                $project = $projects | Where-Object { $_.id -ceq $request.QueryString['project'] }
+                if (!$project) { $response.StatusCode = 404; continue }
+                $velocity = Get-VelocityView $project $request $response
+                if ($null -eq $velocity) { continue }
+                $body = $velocity | ConvertTo-Json -Depth 12 -Compress
             } elseif ($method -eq 'GET' -and $route -eq 'report' -and $queue) {
                 $id = $request.QueryString['assignment']
                 $kind = $request.QueryString['copy']

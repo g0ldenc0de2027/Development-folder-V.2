@@ -6,19 +6,32 @@ function Get-ProjectPeriod {
         [Parameter(Mandatory)][DateTimeOffset]$SnapshotAt,
         [ValidateSet(1, 3, 7, 30)][int]$Days = 1,
         [Nullable[DateOnly]]$From,
-        [Nullable[DateOnly]]$Through
+        [Nullable[DateOnly]]$Through,
+        [Nullable[int]]$Hours,
+        [ValidateSet('day', 'hour')][string]$Granularity = 'day'
     )
 
     $today = [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($SnapshotAt, $TimeZone).DateTime)
-    if (($null -eq $From) -ne ($null -eq $Through)) { throw 'PROJECT_PERIOD_NEEDS_BOTH_DATES' }
-    if ($null -eq $From) {
-        $From = $today.AddDays(1 - $Days)
-        $Through = $today
+    if ($null -ne $Hours) {
+        if ($Hours -notin @(1, 3, 12, 24, 48)) { throw 'PROJECT_PERIOD_INVALID_HOURS' }
+        if ($null -ne $From -or $null -ne $Through -or $PSBoundParameters.ContainsKey('Days')) {
+            throw 'PROJECT_PERIOD_MIXED_FILTERS'
+        }
+        $end = $SnapshotAt.ToUniversalTime()
+        $start = $end.AddHours(-$Hours)
+        $From = [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($start, $TimeZone).DateTime)
+        $Through = [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($end, $TimeZone).DateTime)
+    } else {
+        if (($null -eq $From) -ne ($null -eq $Through)) { throw 'PROJECT_PERIOD_NEEDS_BOTH_DATES' }
+        if ($null -eq $From) {
+            $From = $today.AddDays(1 - $Days)
+            $Through = $today
+        }
+        if ($From -gt $Through -or $Through -gt $today) { throw 'PROJECT_PERIOD_INVALID_RANGE' }
+        $start = ConvertTo-ProjectDayBoundary $From $TimeZone
+        $end = if ($Through -eq $today) { $SnapshotAt.ToUniversalTime() }
+               else { ConvertTo-ProjectDayBoundary $Through.AddDays(1) $TimeZone }
     }
-    if ($From -gt $Through -or $Through -gt $today) { throw 'PROJECT_PERIOD_INVALID_RANGE' }
-    $start = ConvertTo-ProjectDayBoundary $From $TimeZone
-    $end = if ($Through -eq $today) { $SnapshotAt.ToUniversalTime() }
-           else { ConvertTo-ProjectDayBoundary $Through.AddDays(1) $TimeZone }
     [pscustomobject]@{
         From = $From
         Through = $Through
@@ -26,6 +39,8 @@ function Get-ProjectPeriod {
         EndUtc = $end
         SnapshotAt = $SnapshotAt.ToUniversalTime()
         TimeZone = $TimeZone.Id
+        Granularity = $Granularity
+        Hours = $Hours
     }
 }
 
@@ -101,13 +116,15 @@ function Get-ProjectPeriodEvents {
     $rows = @(foreach ($row in ($visible | Sort-Object At, SourceId, EventId -CaseSensitive)) {
         $last = $counted[$row.OutcomeKey]
         $included = $row.Type -cne 'accepted' -or ($last.SourceId -ceq $row.SourceId -and $last.EventId -ceq $row.EventId)
+        $localTime = [TimeZoneInfo]::ConvertTime($row.At, $zone)
         $view = [pscustomobject]@{
             sourceId = $row.SourceId
             eventId = $row.EventId
             taskId = $row.TaskId
             type = $row.Type
             at = $row.At
-            day = [TimeZoneInfo]::ConvertTime($row.At, $zone).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            day = $localTime.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            hour = $localTime.ToString('yyyy-MM-ddTHH', [Globalization.CultureInfo]::InvariantCulture)
             counted = $included
         }
         if ($null -ne $row.ItemId) { $view | Add-Member -NotePropertyName itemId -NotePropertyValue $row.ItemId }
@@ -116,17 +133,22 @@ function Get-ProjectPeriodEvents {
     $totals = [ordered]@{}
     foreach ($type in $knownTypes) { $totals[$type] = 0 }
     $days = [ordered]@{}
+    $hours = [ordered]@{}
     foreach ($row in $rows) {
         if (!$row.counted) { continue }
         $totals[$row.type]++
         if (!$days.Contains($row.day)) { $days[$row.day] = [ordered]@{} }
         if (!$days[$row.day].Contains($row.type)) { $days[$row.day][$row.type] = 0 }
         $days[$row.day][$row.type]++
+        if (!$hours.Contains($row.hour)) { $hours[$row.hour] = [ordered]@{} }
+        if (!$hours[$row.hour].Contains($row.type)) { $hours[$row.hour][$row.type] = 0 }
+        $hours[$row.hour][$row.type]++
     }
     [pscustomobject]@{
         projectId = $ProjectId
         totals = $totals
         days = $days
+        hours = $hours
         events = $rows
     }
 }
