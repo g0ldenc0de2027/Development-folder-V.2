@@ -1,6 +1,6 @@
 # T-085 — Уточнить настройку Git и исходы quality gate
 
-Статус: in_progress.
+Статус: merged.
 Источники: V2-DOC-GIT-BOOTSTRAP-PATCH-001 и V2-DOC-GATE-OUTCOME-PATCH-001.
 
 ## Зона файлов

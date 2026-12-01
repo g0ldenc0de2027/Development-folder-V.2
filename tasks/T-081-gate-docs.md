@@ -1,6 +1,6 @@
 # T-081 — Уточнить режимы и итоги quality gate
 
-Статус: in_progress.
+Статус: merged.
 Источник: WorkBuddy AI V2-DOC-GATE-SUMMARY-001.
 
 ## Зона файлов

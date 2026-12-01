@@ -19,7 +19,7 @@ Open decisions: supported operating systems; stack-profile inventory; portfolio 
 
 ## Срез T-005 — проектирование прогресса и ETA
 
-Черновик требований: spec/progress-requirements.md; DRAFT / NOT READY, реализация не допущена. Базовая линия и фактические данные для оценки всего V2 не утверждены. Очередь и дальнейшая интеграция — tasks/T-005-progress-requirements.md.
+Исходные общие требования: spec/progress-requirements.md; статус целевого расширения всего V2 остаётся DRAFT / NOT READY до закрытия open decisions. При этом одобренные владельцем срезы первого выпуска панели прогресса, остатка, прогноза, стоимости и Worklog & Velocity (`T-103`, `T-104`, `T-117..T-128`, `T-155`, `T-167`) явно допущены к реализации и зафиксированы в [состоянии спецификации](../spec/СОСТОЯНИЕ.md). Очередь и дальнейшая интеграция — tasks/T-005-progress-requirements.md.
 
 ## T-014 admission (2026-11-17)
 

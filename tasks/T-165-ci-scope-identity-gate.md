@@ -1,6 +1,6 @@
 # T-165 — Проверка task scope и commit identity на hosted CI (pull_request)
 
-Статус: in_progress
+Статус: merged
 Источник: A30-P1-07.
 
 ## Зона файлов

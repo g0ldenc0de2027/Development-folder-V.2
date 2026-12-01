@@ -1,6 +1,6 @@
 # T-160 — Nonce-CSP для проектного viewer
 
-Статус: in_progress
+Статус: merged
 Источник: LOW-07.
 
 ## Зона файлов

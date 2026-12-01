@@ -1,6 +1,6 @@
 # T-163 — Канонические переносимые Git hooks через shared common-dir
 
-Статус: in_progress
+Статус: merged
 Источник: A30-P0-01, PORT-01.
 
 ## Зона файлов

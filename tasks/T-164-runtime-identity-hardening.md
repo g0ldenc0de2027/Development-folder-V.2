@@ -1,6 +1,6 @@
 # T-164 — Усиление проверок runtime, Git identity, refs/replace и merge-result регрессий
 
-Статус: in_progress
+Статус: merged
 Источник: A30-P1-02, A30-P1-03, A30-P1-04, A30-P1-05, A30-P1-08.
 
 ## Зона файлов
