@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "tiers": {
+    "C1": {
+      "label": "Prototype / Utility",
+      "minCoveragePct": 70,
+      "maxSeverity": "high",
+      "requiresSbom": false,
+      "requiresMutationTests": false
+    },
+    "C2": {
+      "label": "Commercial Business App / API",
+      "minCoveragePct": 80,
+      "maxSeverity": "medium",
+      "requiresSbom": true,
+      "requiresMutationTests": false
+    },
+    "C3": {
+      "label": "Critical SaaS / Payments / PII",
+      "minCoveragePct": 90,
+      "maxSeverity": "low",
+      "requiresSbom": true,
+      "requiresMutationTests": true
+    }
+  },
+  "ndaLevels": [
+    "public",
+    "private-cloud-ai-ok",
+    "strict-local-only"
+  ],
+  "profiles": [
+    {
+      "id": "ts-web",
+      "category": "Web / SaaS",
+      "title": "TypeScript Web SPA (Vite + pnpm + Biome + Vitest)",
+      "miseTools": {
+        "node": "22",
+        "pnpm": "9"
+      },
+      "devcontainerExtensions": [
+        "biomejs.biome",
+        "ms-playwright.playwright"
+      ],
+      "ciCommands": [
+        "pnpm install --frozen-lockfile",
+        "pnpm exec tsc --noEmit",
+        "pnpm test"
+      ]
+    },
+    {
+      "id": "py-api",
+      "category": "Backend / API",
+      "title": "Python API Service (FastAPI + uv + ruff + mypy + pytest)",
+      "miseTools": {
+        "python": "3.12",
+        "uv": "latest"
+      },
+      "devcontainerExtensions": [
+        "ms-python.python",
+        "charliermarsh.ruff"
+      ],
+      "ciCommands": [
+        "uv sync --frozen",
+        "uv run ruff check .",
+        "uv run pytest"
+      ]
+    },
+    {
+      "id": "go-service",
+      "category": "Backend / Service",
+      "title": "Go HTTP Service (Go 1.23 + go vet + go test -race)",
+      "miseTools": {
+        "go": "1.23"
+      },
+      "devcontainerExtensions": [
+        "golang.go"
+      ],
+      "ciCommands": [
+        "go vet ./...",
+        "go test -race ./..."
+      ]
+    },
+    {
+      "id": "flutter-app",
+      "category": "Mobile & Desktop",
+      "title": "Flutter Cross-Platform App (Dart/Flutter analyze + widget tests)",
+      "miseTools": {},
+      "devcontainerExtensions": [
+        "Dart-Code.flutter"
+      ],
+      "ciCommands": [
+        "flutter analyze",
+        "flutter test"
+      ]
+    },
+    {
+      "id": "docker-infra",
+      "category": "Infrastructure & Containers",
+      "title": "Hardened Non-Root Docker & Compose Dev Environment",
+      "miseTools": {},
+      "devcontainerExtensions": [
+        "ms-azuretools.vscode-docker"
+      ],
+      "ciCommands": [
+        "docker compose -f compose.dev.yaml config"
+      ]
+    }
+  ]
+}

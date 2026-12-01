@@ -1,0 +1,536 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+
+$script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$script:McpServerVersion = '1.0.0-v3.2'
+$script:McpDefaultProtocolVersion = '2024-11-05'
+
+function Write-McpAuditEntry {
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$AuditLogPath,
+        [Parameter(Mandatory)][string]$Tool,
+        [AllowEmptyString()][string]$CallerProject = '',
+        [AllowEmptyString()][string]$CallerRole = '',
+        [Parameter(Mandatory)][string]$Status,
+        [int]$ResponseBytes = 0,
+        [string]$ErrorCode = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($AuditLogPath)) {
+        $AuditLogPath = Join-Path $ProjectRoot '.index/mcp-audit.jsonl'
+    }
+    $resolved = Assert-KbLocalPath -Path $AuditLogPath -MustExist $false
+    $dir = Split-Path -Parent $resolved
+    if (-not [IO.Directory]::Exists($dir)) {
+        [void][IO.Directory]::CreateDirectory($dir)
+    }
+    $record = [ordered]@{
+        at            = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        tool          = $Tool
+        callerProject = $CallerProject
+        callerRole    = $CallerRole
+        status        = $Status
+        bytes         = $ResponseBytes
+        errorCode     = $ErrorCode
+    }
+    $line = ($record | ConvertTo-Json -Compress) + "`n"
+    [IO.File]::AppendAllText($resolved, $line, $script:McpUtf8)
+}
+
+function Get-McpToolDefinitions {
+    @(
+        [ordered]@{
+            name        = 'project_brief'
+            description = 'Return compact project passport, NDA classification, active branch/HEAD, task summary, and deterministic mental model (<= 2048 B).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    callerProjectId = [ordered]@{ type = 'string' }
+                    callerRole      = [ordered]@{ type = 'string' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'kb_recall'
+            description = 'Search Dual-KB 2.0 via SQLite FTS5 BM25 + Temporal + Graph RRF with Default-Deny ACL and byte budget.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('query')
+                properties = [ordered]@{
+                    query           = [ordered]@{ type = 'string' }
+                    asOf            = [ordered]@{ type = 'string' }
+                    callerProjectId = [ordered]@{ type = 'string' }
+                    callerRole      = [ordered]@{ type = 'string' }
+                    entityId        = [ordered]@{ type = 'string' }
+                    allowRestricted = [ordered]@{ type = 'boolean' }
+                    includeWithdrawn= [ordered]@{ type = 'boolean' }
+                    includeDrafts   = [ordered]@{ type = 'boolean' }
+                    limit           = [ordered]@{ type = 'integer'; minimum = 1; maximum = 50 }
+                    maxOutputBytes  = [ordered]@{ type = 'integer'; minimum = 512; maximum = 131072 }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'kb_graph'
+            description = 'Traverse 1-2 hop entity relations with ACL and temporal edge filtering.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('entityId')
+                properties = [ordered]@{
+                    entityId        = [ordered]@{ type = 'string' }
+                    asOf            = [ordered]@{ type = 'string' }
+                    callerProjectId = [ordered]@{ type = 'string' }
+                    callerRole      = [ordered]@{ type = 'string' }
+                    maxDepth        = [ordered]@{ type = 'integer'; minimum = 1; maximum = 4 }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'kb_capture_draft'
+            description = 'Capture a draft observation into data/knowledge/inbox with secret check and retain_cron=false guard.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('title', 'text', 'source', 'scope', 'author', 'runtime')
+                properties = [ordered]@{
+                    title      = [ordered]@{ type = 'string' }
+                    text       = [ordered]@{ type = 'string' }
+                    source     = [ordered]@{ type = 'string' }
+                    scope      = [ordered]@{ type = 'string' }
+                    author     = [ordered]@{ type = 'string' }
+                    runtime    = [ordered]@{ type = 'string' }
+                    callerRole = [ordered]@{ type = 'string' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'task_get_context'
+            description = 'Read bounded task card metadata (status, Зона файлов, Приёмка) for a validated T-NNN task ID.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('taskId')
+                properties = [ordered]@{
+                    taskId = [ordered]@{ type = 'string'; pattern = '^T-[0-9]{3,}$' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'gate_run'
+            description = 'Run offline quick quality verification (PowerShell syntax AST + config JSON manifests + KB integrity check).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    level = [ordered]@{ type = 'string'; enum = @('fast', 'quick') }
+                }
+            }
+        }
+    )
+}
+
+function Read-ProjectPassport {
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+
+    $repoCfgPath = Join-Path $ProjectRoot 'config/github/repository.json'
+    $etalonPath = Join-Path $ProjectRoot '.etalon.json'
+    $repoSlug = $null
+    $tier = 'C2'
+    $nda = 'private-cloud-ai-ok'
+    $projectId = $null
+
+    if (Test-Path -LiteralPath $repoCfgPath -PathType Leaf) {
+        $repoCfg = [IO.File]::ReadAllText($repoCfgPath, $script:McpUtf8) | ConvertFrom-Json
+        $repoSlug = [string]$repoCfg.repository
+    }
+    if (Test-Path -LiteralPath $etalonPath -PathType Leaf) {
+        $et = [IO.File]::ReadAllText($etalonPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable
+        if ($et.Contains('projectId')) { $projectId = [string]$et['projectId'] }
+        if ($et.Contains('tier')) { $tier = [string]$et['tier'] }
+        if ($et.Contains('ndaLevel')) { $nda = [string]$et['ndaLevel'] }
+    }
+    return [pscustomobject][ordered]@{
+        projectRoot = $ProjectRoot
+        projectId   = $projectId
+        repository  = $repoSlug
+        tier        = $tier
+        ndaLevel    = $nda
+    }
+}
+
+function Invoke-McpToolCall {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [AllowNull()]$Arguments,
+        [Parameter(Mandatory)][hashtable]$Context
+    )
+
+    $projectRoot = Assert-KbLocalPath -Path $Context.ProjectRoot -MustExist $true
+    $indexPath = if ($Context.ContainsKey('IndexPath') -and -not [string]::IsNullOrWhiteSpace($Context.IndexPath)) {
+        [string]$Context.IndexPath
+    } else { Join-Path $projectRoot '.index/kb.sqlite' }
+    $auditPath = if ($Context.ContainsKey('AuditLogPath')) { [string]$Context.AuditLogPath } else { '' }
+    $argsDict = if ($Arguments -is [Collections.IDictionary]) { $Arguments } else { @{} }
+
+    $callerProject = if ($argsDict.Contains('callerProjectId') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['callerProjectId'])) {
+        [string]$argsDict['callerProjectId']
+    } elseif ($Context.ContainsKey('DefaultCallerProjectId')) {
+        [string]$Context.DefaultCallerProjectId
+    } else { '' }
+
+    $callerRole = if ($argsDict.Contains('callerRole') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['callerRole'])) {
+        [string]$argsDict['callerRole']
+    } elseif ($Context.ContainsKey('DefaultCallerRole')) {
+        [string]$Context.DefaultCallerRole
+    } else { 'role:lead-ai' }
+
+    $passport = Read-ProjectPassport -ProjectRoot $projectRoot
+
+    if ($argsDict.Contains('cloudEgress') -and $argsDict['cloudEgress'] -eq $true -and $passport.ndaLevel -ceq 'strict-local-only') {
+        Write-McpAuditEntry -ProjectRoot $projectRoot -AuditLogPath $auditPath -Tool $Name -CallerProject $callerProject -CallerRole $callerRole -Status 'denied' -ErrorCode 'MCP_NDA_EGRESS_BLOCKED'
+        throw 'MCP_NDA_EGRESS_BLOCKED'
+    }
+
+    try {
+        $payload = switch ($Name) {
+            'project_brief' {
+                $mm = Build-KbMentalModel -ProjectRoot $projectRoot -IndexPath $indexPath -CallerProjectId $callerProject -CallerRole $callerRole
+                $taskCount = 0
+                $tasksDir = Join-Path $projectRoot 'tasks'
+                if (Test-Path -LiteralPath $tasksDir -PathType Container) {
+                    $taskCount = @(Get-ChildItem -LiteralPath $tasksDir -File -Filter 'T-*.md').Count
+                }
+                [ordered]@{
+                    passport    = $passport
+                    taskFiles   = $taskCount
+                    mentalModel = $mm
+                }
+                break
+            }
+
+            'kb_recall' {
+                if (-not $argsDict.Contains('query') -or [string]::IsNullOrWhiteSpace([string]$argsDict['query'])) {
+                    throw 'MCP_KB_QUERY_REQUIRED'
+                }
+                $sArgs = @{
+                    ProjectRoot = $projectRoot
+                    IndexPath   = $indexPath
+                    Query       = [string]$argsDict['query']
+                    CallerRole  = $callerRole
+                }
+                if ($callerProject) { $sArgs['CallerProjectId'] = $callerProject }
+                if ($argsDict.Contains('asOf') -and $argsDict['asOf']) { $sArgs['AsOf'] = [string]$argsDict['asOf'] }
+                if ($argsDict.Contains('entityId') -and $argsDict['entityId']) { $sArgs['EntityId'] = [string]$argsDict['entityId'] }
+                if ($argsDict.Contains('allowRestricted') -and $argsDict['allowRestricted']) { $sArgs['AllowRestricted'] = $true }
+                if ($argsDict.Contains('includeWithdrawn') -and $argsDict['includeWithdrawn']) { $sArgs['IncludeWithdrawn'] = $true }
+                if ($argsDict.Contains('includeDrafts') -and $argsDict['includeDrafts']) { $sArgs['IncludeDrafts'] = $true }
+                if ($argsDict.Contains('limit') -and $argsDict['limit']) { $sArgs['Limit'] = [int]$argsDict['limit'] }
+                if ($argsDict.Contains('maxOutputBytes') -and $argsDict['maxOutputBytes']) { $sArgs['MaxOutputBytes'] = [int]$argsDict['maxOutputBytes'] }
+                Search-KbIndex @sArgs
+                break
+            }
+
+            'kb_graph' {
+                if (-not $argsDict.Contains('entityId') -or [string]::IsNullOrWhiteSpace([string]$argsDict['entityId'])) {
+                    throw 'MCP_KB_ENTITY_REQUIRED'
+                }
+                $gArgs = @{
+                    ProjectRoot = $projectRoot
+                    IndexPath   = $indexPath
+                    EntityId    = [string]$argsDict['entityId']
+                    CallerRole  = $callerRole
+                }
+                if ($callerProject) { $gArgs['CallerProjectId'] = $callerProject }
+                if ($argsDict.Contains('asOf') -and $argsDict['asOf']) { $gArgs['AsOf'] = [string]$argsDict['asOf'] }
+                if ($argsDict.Contains('maxDepth') -and $argsDict['maxDepth']) { $gArgs['MaxDepth'] = [int]$argsDict['maxDepth'] }
+                Get-KbGraphWalk @gArgs
+                break
+            }
+
+            'kb_capture_draft' {
+                $normRole = $callerRole.ToLowerInvariant()
+                if ($normRole -in @('cron', 'role:cron', 'background-cron')) {
+                    throw 'MCP_CRON_WRITE_FORBIDDEN'
+                }
+                foreach ($req in @('title', 'text', 'source', 'scope', 'author', 'runtime')) {
+                    if (-not $argsDict.Contains($req) -or [string]::IsNullOrWhiteSpace([string]$argsDict[$req])) {
+                        throw "MCP_CAPTURE_MISSING:$req"
+                    }
+                }
+                Invoke-KbCaptureDraft `
+                    -ProjectRoot $projectRoot `
+                    -Title ([string]$argsDict['title']) `
+                    -Text ([string]$argsDict['text']) `
+                    -Source ([string]$argsDict['source']) `
+                    -Scope ([string]$argsDict['scope']) `
+                    -Author ([string]$argsDict['author']) `
+                    -Runtime ([string]$argsDict['runtime'])
+                break
+            }
+
+            'task_get_context' {
+                $taskId = [string]$argsDict['taskId']
+                if ($taskId -cnotmatch '\AT-[0-9]{3,}\z') { throw 'MCP_INVALID_TASK_ID' }
+                $tasksDir = Assert-KbLocalPath -Path (Join-Path $projectRoot 'tasks') -MustExist $true
+                $cardFile = Get-ChildItem -LiteralPath $tasksDir -File -Filter "$taskId-*.md" | Select-Object -First 1
+                if ($null -eq $cardFile) {
+                    $cardFile = Get-ChildItem -LiteralPath $tasksDir -File -Filter "$taskId.md" | Select-Object -First 1
+                }
+                if ($null -eq $cardFile) { throw 'MCP_TASK_NOT_FOUND' }
+                $safeFile = Assert-KbLocalPath -Path $cardFile.FullName -MustExist $true
+                $raw = [IO.File]::ReadAllText($safeFile, $script:McpUtf8)
+                $titleMatch = [regex]::Match($raw, '(?m)^#\s+(.+)$')
+                $statusMatch = [regex]::Match($raw, '(?m)^Статус:\s*(\S+)')
+                $scopeMatch = [regex]::Match($raw, '(?ms)^## Зона файлов\s*\r?\n(?<body>.*?)(?=^## |\z)')
+                $scopePaths = @()
+                if ($scopeMatch.Success) {
+                    $scopePaths = @([regex]::Matches($scopeMatch.Groups['body'].Value, '(?m)^\s*-\s+`(?<p>[^`]+)`\s*$') | ForEach-Object { $_.Groups['p'].Value })
+                }
+                [ordered]@{
+                    taskId     = $taskId
+                    fileName   = $cardFile.Name
+                    title      = if ($titleMatch.Success) { $titleMatch.Groups[1].Value.Trim() } else { $taskId }
+                    status     = if ($statusMatch.Success) { $statusMatch.Groups[1].Value.Trim() } else { 'unknown' }
+                    scopePaths = $scopePaths
+                    byteSize   = [IO.File]::ReadAllBytes($safeFile).Length
+                }
+                break
+            }
+
+            'gate_run' {
+                $level = if ($argsDict.Contains('level') -and $argsDict['level']) { [string]$argsDict['level'] } else { 'quick' }
+                if ($level -cnotin @('fast', 'quick')) { throw 'MCP_INVALID_GATE_LEVEL' }
+
+                $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $projectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+                $psFiles = if ($scanDirs) { @(Get-ChildItem -LiteralPath $scanDirs -Filter '*.ps*' -Recurse -File) } else { @() }
+                $syntaxErrors = [Collections.Generic.List[string]]::new()
+                foreach ($f in $psFiles) {
+                    $t = $null; $e = $null
+                    $null = [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e)
+                    if ($e.Count -gt 0) { $syntaxErrors.Add($f.Name) }
+                }
+
+                $jsonErrors = [Collections.Generic.List[string]]::new()
+                $cfgDir = Join-Path $projectRoot 'config'
+                if (Test-Path -LiteralPath $cfgDir -PathType Container) {
+                    foreach ($jf in @(Get-ChildItem -LiteralPath $cfgDir -Filter '*.json' -Recurse -File)) {
+                        try { $null = [IO.File]::ReadAllText($jf.FullName, $script:McpUtf8) | ConvertFrom-Json -Depth 32 }
+                        catch { $jsonErrors.Add($jf.Name) }
+                    }
+                }
+
+                $kbPass = $true
+                try {
+                    $null = Build-KbIndex -ProjectRoot $projectRoot -IndexPath $indexPath
+                } catch {
+                    $kbPass = $false
+                }
+
+                [ordered]@{
+                    level        = $level
+                    status       = if ($syntaxErrors.Count -eq 0 -and $jsonErrors.Count -eq 0 -and $kbPass) { 'pass' } else { 'fail' }
+                    parsedPs     = $psFiles.Count
+                    syntaxErrors = @($syntaxErrors)
+                    jsonErrors   = @($jsonErrors)
+                    kbIndexReady = $kbPass
+                }
+                break
+            }
+
+            default { throw "MCP_UNKNOWN_TOOL:$Name" }
+        }
+
+        $json = ($payload | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
+        $byteLen = $script:McpUtf8.GetByteCount($json)
+        if ($byteLen -gt 131072) {
+            throw 'MCP_OUTPUT_BUDGET_EXCEEDED'
+        }
+        Write-McpAuditEntry -ProjectRoot $projectRoot -AuditLogPath $auditPath -Tool $Name -CallerProject $callerProject -CallerRole $callerRole -Status 'ok' -ResponseBytes $byteLen
+        return [ordered]@{
+            content = @([ordered]@{ type = 'text'; text = $json })
+            isError = $false
+        }
+    } catch {
+        $errCode = $_.Exception.Message
+        Write-McpAuditEntry -ProjectRoot $projectRoot -AuditLogPath $auditPath -Tool $Name -CallerProject $callerProject -CallerRole $callerRole -Status 'error' -ErrorCode $errCode
+        return [ordered]@{
+            content = @([ordered]@{ type = 'text'; text = (@{ error = $errCode } | ConvertTo-Json -Compress) })
+            isError = $true
+        }
+    }
+}
+
+function Invoke-McpRequest {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$RequestJson,
+        [Parameter(Mandatory)][hashtable]$Context
+    )
+
+    try {
+        $req = $RequestJson | ConvertFrom-Json -AsHashtable -Depth 20
+    } catch {
+        return ([ordered]@{
+            jsonrpc = '2.0'
+            id      = $null
+            error   = [ordered]@{ code = -32700; message = 'Parse error' }
+        } | ConvertTo-Json -Depth 8 -Compress)
+    }
+    if ($req -isnot [Collections.IDictionary]) {
+        return ([ordered]@{
+            jsonrpc = '2.0'
+            id      = $null
+            error   = [ordered]@{ code = -32600; message = 'Invalid Request' }
+        } | ConvertTo-Json -Depth 8 -Compress)
+    }
+
+    $hasId = $req.Contains('id')
+    $id = if ($hasId) { $req['id'] } else { $null }
+    $method = [string]$req['method']
+    $params = if ($req.Contains('params') -and $req['params'] -is [Collections.IDictionary]) { $req['params'] } else { @{} }
+
+    if (-not $hasId -and $method -like 'notifications/*') {
+        return $null
+    }
+
+    $response = switch ($method) {
+        'initialize' {
+            $proto = if ($params.Contains('protocolVersion') -and -not [string]::IsNullOrWhiteSpace([string]$params['protocolVersion'])) {
+                [string]$params['protocolVersion']
+            } else { $script:McpDefaultProtocolVersion }
+            [ordered]@{
+                jsonrpc = '2.0'
+                id      = $id
+                result  = [ordered]@{
+                    protocolVersion = $proto
+                    capabilities    = [ordered]@{
+                        tools = [ordered]@{ listChanged = $false }
+                    }
+                    serverInfo      = [ordered]@{
+                        name    = 'df-mcp'
+                        version = $script:McpServerVersion
+                    }
+                }
+            }
+            break
+        }
+
+        'ping' {
+            [ordered]@{ jsonrpc = '2.0'; id = $id; result = @{} }
+            break
+        }
+
+        'tools/list' {
+            [ordered]@{
+                jsonrpc = '2.0'
+                id      = $id
+                result  = [ordered]@{ tools = @(Get-McpToolDefinitions) }
+            }
+            break
+        }
+
+        'tools/call' {
+            $toolName = [string]$params['name']
+            $toolArgs = if ($params.Contains('arguments')) { $params['arguments'] } else { @{} }
+            $res = Invoke-McpToolCall -Name $toolName -Arguments $toolArgs -Context $Context
+            [ordered]@{
+                jsonrpc = '2.0'
+                id      = $id
+                result  = $res
+            }
+            break
+        }
+
+        default {
+            if (-not $hasId) { return $null }
+            [ordered]@{
+                jsonrpc = '2.0'
+                id      = $id
+                error   = [ordered]@{ code = -32601; message = "Method not found: $method" }
+            }
+            break
+        }
+    }
+
+    return ($response | ConvertTo-Json -Depth 16 -Compress)
+}
+
+function Invoke-DfAgentsSync {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$OutDir,
+        [switch]$DryRun
+    )
+
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $targetRoot = if ([string]::IsNullOrWhiteSpace($OutDir)) { $fullRoot } else { Assert-KbLocalPath -Path $OutDir -MustExist $false }
+    $lockPath = Join-Path $fullRoot 'rules/policy-lock.json'
+    $agentsPath = Join-Path $fullRoot 'AGENTS.md'
+    if (-not (Test-Path -LiteralPath $agentsPath -PathType Leaf)) { throw 'AGENTS_SYNC_SOURCE_MISSING' }
+
+    $lockSha = if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($lockPath))).ToLowerInvariant()
+    } else { 'none' }
+
+    $headerComment = "Auto-generated thin adapter from AGENTS.md (policy-lock sha256=$lockSha). Canonical rules live in AGENTS.md and rules/."
+    $coreBody = @(
+        '# Project Agent Instructions (Adapter)',
+        '',
+        "> $headerComment",
+        '',
+        '1. Read `AGENTS.md`, `README.md`, `docs/handoff.md`, and the active task card in `tasks/T-*.md` before edits.',
+        '2. Use `scripts/df.ps1` (`df doctor`, `df kb recall`, `df task new|scope|audit`) or MCP server `df-mcp` (`scripts/df-mcp.ps1`).',
+        '3. Never edit outside `## Зона файлов`, never commit secrets or personal paths, and preserve UTF-8 without BOM + LF.',
+        '4. Before merge, verify `scripts/github/check-squash-preflight.ps1` and wait for explicit owner acceptance.'
+    ) -join "`n"
+
+    $cursorBody = @(
+        '---',
+        'description: Canonical Development Folder core workflow and isolation adapter',
+        'alwaysApply: true',
+        '---',
+        '',
+        $coreBody
+    ) -join "`n"
+
+    $targets = [ordered]@{
+        'CLAUDE.md'                         = $coreBody + "`n"
+        'GEMINI.md'                         = $coreBody + "`n"
+        '.github/copilot-instructions.md'   = $coreBody + "`n"
+        '.cursor/rules/00-core.mdc'         = $cursorBody + "`n"
+    }
+
+    $written = [Collections.Generic.List[object]]::new()
+    foreach ($rel in $targets.Keys) {
+        $dest = Assert-KbLocalPath -Path (Join-Path $targetRoot $rel) -MustExist $false
+        $content = ($targets[$rel] -replace "`r`n", "`n")
+        $bytes = $script:McpUtf8.GetBytes($content)
+        $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        if (-not $DryRun) {
+            $parent = Split-Path -Parent $dest
+            if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+            [IO.File]::WriteAllBytes($dest, $bytes)
+        }
+        $written.Add([pscustomobject][ordered]@{
+            relativePath = $rel
+            fullPath     = $dest
+            byteSize     = $bytes.Length
+            sha256       = $sha
+        })
+    }
+
+    return [pscustomobject][ordered]@{
+        status           = if ($DryRun) { 'dry_run' } else { 'synced' }
+        projectRoot      = $fullRoot
+        outDir           = $targetRoot
+        policyLockSha256 = $lockSha
+        files            = @($written)
+    }
+}
+
+Export-ModuleMember -Function @(
+    'Get-McpToolDefinitions',
+    'Invoke-McpToolCall',
+    'Invoke-McpRequest',
+    'Invoke-DfAgentsSync'
+)

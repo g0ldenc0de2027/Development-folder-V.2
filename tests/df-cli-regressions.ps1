@@ -90,7 +90,16 @@ $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json exits 0'
 $help = $helpRes.StdOut | ConvertFrom-Json
 $cmdNames = @($help.commands | ForEach-Object name)
-Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,pr,viewer') 'df help exposes all 8 commands'
+Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,pr,viewer,mcp,agents,new') 'df help exposes all 11 commands'
+
+# 2b. df mcp manifest / agents sync -DryRun / new -ListProfiles
+$mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
+Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
+$agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
+$agData = $agDry.StdOut | ConvertFrom-Json
+Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'
+$profRes = Invoke-DfProcess -Arguments @('new', '-ListProfiles', '-Json')
+Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 5) 'df new -ListProfiles lists all 5 stack profiles'
 
 # 3. Unknown command fails closed
 $bogusRes = Invoke-DfProcess -Arguments @('bogus')

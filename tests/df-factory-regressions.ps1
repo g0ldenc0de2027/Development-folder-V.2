@@ -1,0 +1,83 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectFactory.psm1') -Force
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-factory-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureRoot
+try {
+    # 1. Profile catalog integrity
+    $catalog = Get-DfProjectProfiles -ControlPlaneRoot $repoRoot
+    Assert-That ($catalog.profiles.Count -eq 5 -and $catalog.tiers.Keys.Count -eq 3 -and $catalog.ndaLevels.Count -eq 3) 'ProjectFactory exposes 5 profiles, 3 tiers and 3 NDA levels'
+
+    # 2. DryRun writes nothing
+    $dry = New-DfProject -ControlPlaneRoot $repoRoot -Name 'demo-dry' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api') -Tier 'C2' -NdaLevel 'strict-local-only' -DryRun
+    Assert-That ($dry.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot 'demo-dry')) -and $dry.fileCount -ge 14) 'df new -DryRun leaves disk clean'
+
+    # 3. Multi-stack C3 project creation (ts-web + py-api + go-service + flutter-app + docker-infra)
+    $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra') -Tier 'C3' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
+    $projDir = $created.targetDir
+    Assert-That ($created.status -ceq 'created' -and (Test-Path -LiteralPath $projDir -PathType Container)) 'df new creates composite 5-profile C3 repository'
+
+    # Verify separation: NO V2 control plane clutter copied into generated product repo
+    foreach ($forbidden in @('scripts/project-viewer.ps1', 'scripts/project-viewer.html', 'scripts/lib/ProjectCbrFx.psm1')) {
+        Assert-That (-not (Test-Path -LiteralPath (Join-Path $projDir $forbidden))) "Generated repo excludes V2 Control Plane artifact $forbidden"
+    }
+
+    # Verify key generated files exist with LF + UTF-8 no BOM
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'pyproject.toml', 'go.mod', 'pubspec.yaml', 'Dockerfile', 'compose.dev.yaml')) {
+        $fp = Join-Path $projDir $rel
+        Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
+        $bytes = [IO.File]::ReadAllBytes($fp)
+        $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+        Assert-That (-not $hasBom -and ($utf8.GetString($bytes) -notmatch "`r")) "Generated file $rel is LF UTF-8 without BOM"
+    }
+
+    $miseText = [IO.File]::ReadAllText((Join-Path $projDir 'mise.toml'), $utf8)
+    Assert-That ($miseText.Contains('node = "22"') -and $miseText.Contains('python = "3.12"') -and $miseText.Contains('go = "1.23"') -and $miseText.Contains('DF_TIER = "C3"')) 'mise.toml pins runtimes and tier env cleanly'
+
+    $npmrcText = [IO.File]::ReadAllText((Join-Path $projDir '.npmrc'), $utf8)
+    Assert-That ($npmrcText.Contains('minimum-release-age=10080')) 'ts-web profile sets 7-day dependency quarantine in .npmrc'
+
+    $briefText = [IO.File]::ReadAllText((Join-Path $projDir 'spec/delivery-brief.md'), $utf8)
+    Assert-That ($briefText.Contains('Minimum Coverage:** 90%') -and $briefText.Contains('Mutation Tests Required:** True')) 'C3 delivery brief encodes 90% coverage and mutation testing'
+
+    # Verify git initialization and clean commit on main (strip any inherited GIT_* hook vars)
+    $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $psi = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = $utf8
+    foreach ($k in @($psi.Environment.Keys)) { if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) } }
+    $psi.ArgumentList.Add('-C'); $psi.ArgumentList.Add($projDir); $psi.ArgumentList.Add('symbolic-ref'); $psi.ArgumentList.Add('--short'); $psi.ArgumentList.Add('HEAD')
+    $pBranch = [Diagnostics.Process]::Start($psi); $branch = $pBranch.StandardOutput.ReadToEnd().Trim(); $null = $pBranch.WaitForExit(10000); $bExit = $pBranch.ExitCode; $pBranch.Dispose()
+    $psi.ArgumentList.Clear(); $psi.ArgumentList.Add('-C'); $psi.ArgumentList.Add($projDir); $psi.ArgumentList.Add('status'); $psi.ArgumentList.Add('--porcelain')
+    $pSt = [Diagnostics.Process]::Start($psi); $st = $pSt.StandardOutput.ReadToEnd().Trim(); $null = $pSt.WaitForExit(10000); $sExit = $pSt.ExitCode; $pSt.Dispose()
+    Assert-That ($bExit -eq 0 -and $sExit -eq 0 -and $branch -ceq 'main' -and [string]::IsNullOrWhiteSpace($st)) 'Generated repository has clean initial commit on main'
+
+    # 4. Fail-closed validations: duplicate non-empty dir, bad name, unknown profile, invalid NDA, UNC destination
+    $dupFailed = $false
+    try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web') } catch { $dupFailed = ($_.Exception.Message -ceq 'FACTORY_TARGET_NOT_EMPTY') }
+    Assert-That $dupFailed 'df new refuses existing non-empty destination'
+
+    $badName = $false
+    try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'Bad_Name' -Destination $fixtureRoot -Profiles @('ts-web') } catch { $badName = ($_.Exception.Message -ceq 'FACTORY_INVALID_PROJECT_NAME') }
+    Assert-That $badName 'df new rejects invalid project name'
+
+    $badProfile = $false
+    try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'ok-app' -Destination $fixtureRoot -Profiles @('cobol-legacy') } catch { $badProfile = ($_.Exception.Message -like 'FACTORY_UNKNOWN_PROFILE*') }
+    Assert-That $badProfile 'df new rejects unknown profile'
+
+    $badUnc = $false
+    try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'ok-app' -Destination '\\server\share\dest' -Profiles @('ts-web') } catch { $badUnc = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }
+    Assert-That $badUnc 'df new blocks UNC destination fail-closed'
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureRoot
+}
