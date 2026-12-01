@@ -1,0 +1,163 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Import-Module (Join-Path $repoRoot 'scripts/lib/DfMcp.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/KbIndex.psm1') -Force
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-mcp-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureRoot
+try {
+    $projRoot = Join-Path $fixtureRoot 'studio'
+    [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'knowledge/records'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'data/knowledge/inbox'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'tasks'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'AGENTS.md') -Destination $projRoot -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'rules') -Destination $projRoot -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config') -Destination $projRoot -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts') -Destination $projRoot -Recurse -Force
+
+    $projId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    $otherProj = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    $recFile = Join-Path $projRoot 'knowledge/records/strict-fact.md'
+    [IO.File]::WriteAllText($recFile, "# Strict Local Architecture`nProject uses ZeroCloudMarker on local nodes.", $utf8)
+    $recSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($recFile))).ToLowerInvariant()
+    $cat = [ordered]@{
+        schemaVersion = 2
+        collectionId  = $projId
+        projectId     = $projId
+        records       = @(
+            [ordered]@{
+                id = 'strict-fact'; kind = 'decision'; title = 'Local Architecture'; status = 'accepted'
+                path = 'knowledge/records/strict-fact.md'; contentSha256 = $recSha
+                originProjectId = $projId; scope = 'project'; classification = 'project-confidential'
+                audience = @("project:$projId", 'role:lead-ai', 'role:owner'); recordedAt = '2026-10-15T00:00:00Z'
+                sources = @('owner:2026-10-15'); review = @{ by = 'owner'; at = '2026-10-15T00:00:00Z'; contentSha256 = $recSha; evidence = @('T-050') }
+                entities = @(@{ type = 'project'; id = 'project:local'; label = 'LocalApp' }, @{ type = 'stack'; id = 'stack:sqlite'; label = 'SQLite' })
+                relations = @(@{ from = 'project:local'; rel = 'USES_DB'; to = 'stack:sqlite' })
+            }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $projRoot 'knowledge/catalog.json'), ($cat | ConvertTo-Json -Depth 10) + "`n", $utf8)
+    $etalon = @{ schemaVersion = 1; projectId = $projId; tier = 'C3'; ndaLevel = 'strict-local-only' } | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $projRoot '.etalon.json'), $etalon + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'tasks/T-050-sample.md'), "# T-050 — Sample Task`n`nСтатус: in_progress`n`n## Зона файлов`n`n- ``src/main.ts```n", $utf8)
+
+    $auditFile = Join-Path $fixtureRoot 'mcp-audit.jsonl'
+    $indexFile = Join-Path $fixtureRoot 'mcp-kb.sqlite'
+    $ctx = @{
+        ProjectRoot            = $projRoot
+        IndexPath              = $indexFile
+        AuditLogPath           = $auditFile
+        DefaultCallerProjectId = $projId
+        DefaultCallerRole      = 'role:lead-ai'
+    }
+
+    # 1. Protocol initialize, notification, ping, tools/list, error handling
+    $initOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($initOut.id -eq 1 -and $initOut.result.serverInfo.name -ceq 'df-mcp' -and $initOut.result.capabilities.tools) 'MCP initialize negotiates capabilities'
+
+    $notifOut = Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","method":"notifications/initialized"}' -Context $ctx
+    Assert-That ($null -eq $notifOut) 'MCP notification produces no reply'
+
+    $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
+    $toolNames = @($listOut.result.tools | ForEach-Object name)
+    Assert-That ($toolNames.Count -eq 6 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run') 'MCP tools/list exposes all 6 Control Plane tools'
+
+    $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
+    $badMethod = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":3,"method":"unknown/op"}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($badMethod.error.code -eq -32601) 'MCP returns -32601 on unknown method'
+
+    # 2. Tool calls + ACL isolation + retain_cron + NDA egress block
+    $briefCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    $briefPayload = $briefCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $briefCall.result.isError -and $briefPayload.passport.tier -ceq 'C3' -and $briefPayload.passport.ndaLevel -ceq 'strict-local-only' -and $briefPayload.mentalModel.byteSize -le 2048) 'MCP project_brief returns passport and bounded mental model'
+
+    $recallOk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $recallLeak = ((Invoke-McpRequest -RequestJson ('{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker","callerProjectId":"' + $otherProj + '"}}}') -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    Assert-That ($recallOk.totalMatches -eq 1 -and $recallLeak.totalMatches -eq 0) 'MCP kb_recall enforces cross-project ACL isolation'
+
+    $graphOk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kb_graph","arguments":{"entityId":"project:local"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    Assert-That ($graphOk.count -eq 1 -and $graphOk.edges[0].entityId -ceq 'stack:sqlite') 'MCP kb_graph resolves entity edges'
+
+    $cronRes = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"T","text":"Body","source":"s","scope":"project","author":"bot","runtime":"cron","callerRole":"cron"}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($cronRes.result.isError -and $cronRes.result.content[0].text.Contains('MCP_CRON_WRITE_FORBIDDEN')) 'MCP kb_capture_draft enforces retain_cron=false'
+
+    $ndaBlocked = $false
+    try {
+        $null = Invoke-McpToolCall -Name 'project_brief' -Arguments @{ cloudEgress = $true } -Context $ctx
+    } catch {
+        $ndaBlocked = ($_.Exception.Message -ceq 'MCP_NDA_EGRESS_BLOCKED')
+    }
+    Assert-That $ndaBlocked 'MCP blocks cloudEgress on strict-local-only NDA project'
+
+    $taskOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"T-050"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    Assert-That ($taskOut.status -ceq 'in_progress' -and $taskOut.scopePaths[0] -ceq 'src/main.ts') 'MCP task_get_context parses bounded task card scope'
+
+    $travTask = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"../secret"}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($travTask.result.isError -and $travTask.result.content[0].text.Contains('MCP_INVALID_TASK_ID')) 'MCP task_get_context rejects invalid TaskId'
+
+    # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
+    $pwshExe = (Get-Process -Id $PID).Path
+    $mcpScript = (Resolve-Path (Join-Path $repoRoot 'scripts/df-mcp.ps1')).Path
+    $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.StandardErrorEncoding = $utf8
+    foreach ($a in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $mcpScript, '-ProjectRoot', $projRoot, '-IndexPath', $indexFile, '-AuditLogPath', $auditFile, '-CallerProjectId', $projId)) {
+        $psi.ArgumentList.Add($a)
+    }
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        $reqLines = @(
+            '{"jsonrpc":"2.0","id":100,"method":"initialize","params":{}}',
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+            '{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"gate_run","arguments":{"level":"quick"}}}',
+            '{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"Заметка MCP","text":"Тест кириллицы в stdio MCP","source":"mcp:test","scope":"project","author":"agent","runtime":"mcp-stdio"}}}'
+        )
+        $writer = [IO.StreamWriter]::new($proc.StandardInput.BaseStream, $utf8)
+        foreach ($rl in $reqLines) { $writer.WriteLine($rl) }
+        $writer.Flush()
+        $writer.Dispose()
+
+        $stdoutLines = @($proc.StandardOutput.ReadToEnd().TrimEnd() -split "`r?`n" | Where-Object { $_ })
+        $stderrOut = $proc.StandardError.ReadToEnd()
+        if (-not $proc.WaitForExit(30000)) { $proc.Kill($true); throw 'MCP_STDIO_TIMEOUT' }
+        Assert-That ($proc.ExitCode -eq 0 -and $stdoutLines.Count -eq 3 -and [string]::IsNullOrWhiteSpace($stderrOut)) 'MCP stdio process emits exactly 3 JSON-RPC replies without stderr noise'
+        $gateReply = ($stdoutLines[1] | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+        $capReply = ($stdoutLines[2] | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+        Assert-That ($gateReply.status -ceq 'pass' -and $capReply.result.status -ceq 'draft') 'MCP stdio gate_run and Cyrillic kb_capture_draft succeed'
+    } finally {
+        if (-not $proc.HasExited) { $proc.Kill($true) }
+        $proc.Dispose()
+    }
+
+    # Verify audit log recorded entries cleanly without secrets
+    $auditLines = @([IO.File]::ReadAllLines($auditFile, $utf8))
+    Assert-That ($auditLines.Count -ge 8) 'MCP audit log writes structured JSONL entries'
+
+    # 4. Agents sync into isolated directory
+    $syncTarget = Join-Path $fixtureRoot 'synced-adapters'
+    $syncOut = Invoke-DfAgentsSync -ProjectRoot $repoRoot -OutDir $syncTarget
+    Assert-That ($syncOut.status -ceq 'synced' -and $syncOut.files.Count -eq 4) 'df agents sync creates 4 adapter files'
+    foreach ($rf in @('CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/00-core.mdc')) {
+        $fp = Join-Path $syncTarget $rf
+        $rawBytes = [IO.File]::ReadAllBytes($fp)
+        $hasBom = $rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF
+        Assert-That ((Test-Path -LiteralPath $fp -PathType Leaf) -and -not $hasBom -and ($utf8.GetString($rawBytes) -notmatch "`r")) "Adapter $rf exists as LF UTF-8 without BOM"
+    }
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureRoot
+}

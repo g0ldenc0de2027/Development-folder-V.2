@@ -215,7 +215,10 @@ switch ($commandKey) {
                 [ordered]@{ name = 'kb'; summary = 'Forward operations to scripts/kb.ps1 (check, search, get, context, capture, doctor)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick) or full quality gate (-Full)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status or run check-squash-preflight.ps1 (status, preflight)' },
-                [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' }
+                [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
+                [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server or emit IDE config manifest (start, manifest)' },
+                [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
+                [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -693,6 +696,91 @@ switch ($commandKey) {
             }
             default { Fail "DF_UNKNOWN_VIEWER_SUBCOMMAND:$sub" }
         }
+        break
+    }
+
+    'mcp' {
+        if ($rest.Count -lt 1) { Fail 'DF_MCP_SUBCOMMAND_REQUIRED' }
+        $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        switch ($sub) {
+            'start' {
+                $parsed = Parse-CliTokens -Tokens $subRest -ValueFlags @('ProjectRoot', 'IndexPath', 'AuditLogPath', 'CallerProjectId', 'CallerRole')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $mcpArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('IndexPath')) { $mcpArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                if ($parsed.Values.Contains('AuditLogPath')) { $mcpArgs['AuditLogPath'] = [string]$parsed.Values['AuditLogPath'] }
+                if ($parsed.Values.Contains('CallerProjectId')) { $mcpArgs['CallerProjectId'] = [string]$parsed.Values['CallerProjectId'] }
+                if ($parsed.Values.Contains('CallerRole')) { $mcpArgs['CallerRole'] = [string]$parsed.Values['CallerRole'] }
+                & (Join-Path $PSScriptRoot 'df-mcp.ps1') @mcpArgs
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                break
+            }
+            'manifest' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $mcpEntry = (Join-Path $ctx.ProjectRoot 'scripts/df-mcp.ps1')
+                $manifest = [ordered]@{
+                    mcpServers = [ordered]@{
+                        'df-studio' = [ordered]@{
+                            command = 'pwsh'
+                            args    = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $mcpEntry, '-ProjectRoot', $ctx.ProjectRoot)
+                        }
+                    }
+                }
+                Write-OutputResult -Data $manifest -AsJson $true
+                break
+            }
+            default { Fail "DF_UNKNOWN_MCP_SUBCOMMAND:$sub" }
+        }
+        break
+    }
+
+    'agents' {
+        if ($rest.Count -lt 1) { Fail 'DF_AGENTS_SUBCOMMAND_REQUIRED' }
+        $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        if ($sub -cne 'sync') { Fail "DF_UNKNOWN_AGENTS_SUBCOMMAND:$sub" }
+        Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        $syncArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+        if ($parsed.Values.Contains('OutDir')) { $syncArgs['OutDir'] = [string]$parsed.Values['OutDir'] }
+        if ($parsed.Switches['DryRun']) { $syncArgs['DryRun'] = $true }
+        $res = Invoke-DfAgentsSync @syncArgs
+        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'new' {
+        Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'NdaLevel', 'ClientName', 'ProjectRoot')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        if ($parsed.Switches['ListProfiles']) {
+            $listRes = Get-DfProjectProfiles -ControlPlaneRoot $ctx.ProjectRoot
+            Write-OutputResult -Data $listRes -AsJson ([bool]$parsed.Switches['Json'])
+            break
+        }
+        foreach ($req in @('Name', 'Destination', 'Profiles')) {
+            if (-not $parsed.Values.Contains($req)) { Fail "DF_NEW_MISSING:$req" }
+        }
+        $profList = @(([string]$parsed.Values['Profiles']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $newArgs = @{
+            ControlPlaneRoot = $ctx.ProjectRoot
+            Name             = [string]$parsed.Values['Name']
+            Destination      = [string]$parsed.Values['Destination']
+            Profiles         = $profList
+        }
+        if ($parsed.Values.Contains('Tier')) { $newArgs['Tier'] = [string]$parsed.Values['Tier'] }
+        if ($parsed.Values.Contains('NdaLevel')) { $newArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
+        if ($parsed.Values.Contains('ClientName')) { $newArgs['ClientName'] = [string]$parsed.Values['ClientName'] }
+        if ($parsed.Switches['DryRun']) { $newArgs['DryRun'] = $true }
+        $newRes = New-DfProject @newArgs
+        Write-OutputResult -Data $newRes -AsJson ([bool]$parsed.Switches['Json'])
         break
     }
 
