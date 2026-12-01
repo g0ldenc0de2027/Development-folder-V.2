@@ -84,15 +84,20 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 function Fail([string]$Code) { throw $Code }
 function Assert-SupportedVolume([string]$Path,[switch]$ReportMissingRoot) {
+    if ($Path -match '^[\\/]{2}') { Fail 'KB_LINK_ENUMERATION_UNAVAILABLE' }
     $fullPath = [IO.Path]::GetFullPath($Path)
     $volumeRoot = [IO.Path]::GetPathRoot($fullPath)
-    if ([string]::IsNullOrWhiteSpace($volumeRoot)) { Fail 'KB_LINK_ENUMERATION_UNAVAILABLE' }
+    if ([string]::IsNullOrWhiteSpace($volumeRoot) -or $volumeRoot -notmatch '\A[A-Za-z]:\\\z') { Fail 'KB_LINK_ENUMERATION_UNAVAILABLE' }
+    if (-not [IO.Directory]::Exists($volumeRoot)) {
+        if ($ReportMissingRoot) { Fail 'KB_ROOT_UNAVAILABLE' }
+        Fail 'KB_LINK_ENUMERATION_UNAVAILABLE'
+    }
     $current = $volumeRoot
     $relativePath = $fullPath.Substring($volumeRoot.Length)
     foreach ($part in $relativePath.Split([IO.Path]::DirectorySeparatorChar,[StringSplitOptions]::RemoveEmptyEntries)) {
-        $current = Join-Path $current $part
+        $current = [IO.Path]::Combine($current, $part)
         try { $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop }
-        catch [System.Management.Automation.ItemNotFoundException] {
+        catch [System.Management.Automation.ItemNotFoundException], [System.Management.Automation.DriveNotFoundException] {
             if ($ReportMissingRoot) { Fail 'KB_ROOT_UNAVAILABLE' }
             Fail 'KB_LINK_ENUMERATION_UNAVAILABLE'
         }
@@ -297,9 +302,11 @@ function Assert-Keys($Object, [string[]]$Expected) {
         if (@($Object.Keys) -cnotcontains $name) { Fail 'KB_SCHEMA_FIELDS' }
     }
 }
-function Assert-String($Value, [int]$Maximum = 300) {
+function Assert-String($Value, [int]$Maximum = 300, [switch]$AllowMultiline) {
+    $badPattern = if ($AllowMultiline) { '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u202A-\u202E\u2066-\u2069]' }
+                  else { '[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]' }
     if ($Value -isnot [string] -or [string]::IsNullOrWhiteSpace($Value) -or
-        $Value.Length -gt $Maximum -or $Value -match '[\x00-\x08\x0B\x0C\x0E-\x1F]') { Fail 'KB_STRING_INVALID' }
+        $Value.Length -gt $Maximum -or $Value -match $badPattern) { Fail 'KB_STRING_INVALID' }
 }
 function Load-Catalog([switch]$ValidateOnly) {
     $catalogBytes = Read-Bytes 'knowledge/catalog.json' 1048576 -CheckHardLinks
@@ -311,8 +318,7 @@ function Load-Catalog([switch]$ValidateOnly) {
     if ($catalog.projectId -isnot [string] -or -not [guid]::TryParseExact($catalog.projectId,'D',[ref]$guid) -or $guid -eq [guid]::Empty) { Fail 'KB_PROJECT_ID' }
     if ($null -ne $expectedId -and $guid -ne $expectedId) { Fail 'KB_COLLECTION_ID_MISMATCH' }
     if ($catalog.records -isnot [array] -or $catalog.records.Count -gt 1000) { Fail 'KB_RECORD_LIMIT' }
-    # Prefer one same-handle API query for large catalogs; safely fall back to fsutil when unavailable.
-    if ($catalog.records.Count -gt 24 -and $script:KbVolumeFormat -notin @('FAT','FAT32','EXFAT')) { Initialize-NativeLinkCounter }
+    # Native same-handle link counter is initialized at startup; fsutil remains the fallback when unavailable.
     $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $entries = [Collections.Generic.List[object]]::new()
@@ -323,15 +329,14 @@ function Load-Catalog([switch]$ValidateOnly) {
     $validQueryLength = -not $Query -or $Query.Length -le 512
     foreach ($record in $catalog.records) {
         Assert-Keys $record @('id','kind','title','status','path','contentSha256','sources','review')
-        Assert-String $record.id 64
-        if ($record.id -cnotmatch '^[a-z][a-z0-9-]{2,63}$' -or -not $ids.Add($record.id)) { Fail 'KB_RECORD_ID' }
+        if ($record.id -isnot [string] -or $record.id -cnotmatch '\A[a-z][a-z0-9-]{2,63}\z' -or -not $ids.Add($record.id)) { Fail 'KB_RECORD_ID' }
         Assert-String $record.title
         Assert-NoObviousSecret $record.title
         if ($record.kind -cnotin @('lesson','decision','reference','research')) { Fail 'KB_KIND' }
         if ($record.status -cnotin @('draft','reviewed','accepted','superseded','withdrawn')) { Fail 'KB_STATUS' }
-        Assert-String $record.path
-        if ($record.path -cnotmatch '\Aknowledge/records/[a-z0-9][a-z0-9-]*\.md\z' -or -not $paths.Add($record.path)) { Fail 'KB_PATH_INVALID' }
-        if ($record.contentSha256 -isnot [string] -or $record.contentSha256 -cnotmatch '^[a-f0-9]{64}$') { Fail 'KB_HASH_INVALID' }
+        if ($record.path -isnot [string] -or $record.path.Length -gt 300 -or
+            $record.path -cnotmatch '\Aknowledge/records/[a-z0-9][a-z0-9-]*\.md\z' -or -not $paths.Add($record.path)) { Fail 'KB_PATH_INVALID' }
+        if ($record.contentSha256 -isnot [string] -or $record.contentSha256 -cnotmatch '\A[a-f0-9]{64}\z') { Fail 'KB_HASH_INVALID' }
         if ($record.sources -isnot [array] -or $record.sources.Count -gt 30) { Fail 'KB_SOURCES_INVALID' }
         foreach ($source in $record.sources) { Assert-String $source 1000; Assert-NoObviousSecret $source }
         $bodyBytes = Read-Bytes $record.path -CheckHardLinks
@@ -342,7 +347,7 @@ function Load-Catalog([switch]$ValidateOnly) {
             Assert-Keys $record.review @('by','at','contentSha256','evidence')
             Assert-String $record.review.by
             Assert-NoObviousSecret $record.review.by
-            if ($record.review.at -isnot [string] -or $record.review.at -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$') { Fail 'KB_REVIEW_DATE' }
+            if ($record.review.at -isnot [string] -or $record.review.at -cnotmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z') { Fail 'KB_REVIEW_DATE' }
             $when = [DateTimeOffset]::MinValue
             if (-not [DateTimeOffset]::TryParse($record.review.at,[ref]$when) -or $when -gt [DateTimeOffset]::UtcNow) { Fail 'KB_REVIEW_DATE' }
             if ($record.review.contentSha256 -cne $record.contentSha256 -or
@@ -389,7 +394,7 @@ function Load-Catalog([switch]$ValidateOnly) {
 function Test-RecordSelection($Record, [string]$Body) {
     if (-not $IncludeWithdrawn -and $Record.status -cin @('withdrawn','superseded')) { return $false }
     if ($Id -and $Record.id -cne $Id) { return $false }
-    return (-not $Query -or ($Record.title+[Environment]::NewLine+$Body).Contains($Query,[StringComparison]::OrdinalIgnoreCase))
+    return (-not $Query -or $Record.title.Contains($Query,[StringComparison]::OrdinalIgnoreCase) -or $Body.Contains($Query,[StringComparison]::OrdinalIgnoreCase))
 }
 function Assert-SelectionQueryLength {
     if ($Query -and $Query.Length -gt 512) { Fail 'KB_QUERY_TOO_LONG' }
@@ -400,8 +405,7 @@ function Read-Rules {
     Assert-Keys $lock @('schemaVersion','packageId','version','files','sourceCollectionId')
     if (($lock.schemaVersion -isnot [long] -and $lock.schemaVersion -isnot [int]) -or
         $lock.schemaVersion -ne 2 -or $lock.packageId -cne 'development-folder-rules') { Fail 'KB_POLICY_LOCK' }
-    Assert-String $lock.version 40
-    if ($lock.version -cnotmatch '^\d+\.\d+\.\d+$') { Fail 'KB_POLICY_LOCK' }
+    if ($lock.version -isnot [string] -or $lock.version.Length -gt 40 -or $lock.version -cnotmatch '\A\d+\.\d+\.\d+\z') { Fail 'KB_POLICY_LOCK' }
     $sourceGuid = [guid]::Empty
     if ($lock.sourceCollectionId -isnot [string] -or -not [guid]::TryParseExact($lock.sourceCollectionId,'D',[ref]$sourceGuid) -or $sourceGuid -eq [guid]::Empty) { Fail 'KB_POLICY_LOCK' }
     $requiredPaths = @(
@@ -420,10 +424,10 @@ function Read-Rules {
     $files = [Collections.Generic.List[object]]::new()
     foreach ($entry in $lock.files) {
         Assert-Keys $entry @('path','sha256')
-        Assert-String $entry.path 200
-        if ($entry.path -cnotmatch '\Arules/(RULES\.md|COVERAGE\.md|modules/[0-9]{2}-[a-z0-9-]+\.md)\z' -or
+        if ($entry.path -isnot [string] -or $entry.path.Length -gt 200 -or
+            $entry.path -cnotmatch '\Arules/(RULES\.md|COVERAGE\.md|modules/[0-9]{2}-[a-z0-9-]+\.md)\z' -or
             -not $paths.Add($entry.path)) { Fail 'KB_POLICY_LOCK' }
-        if ($entry.sha256 -isnot [string] -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$') { Fail 'KB_POLICY_LOCK' }
+        if ($entry.sha256 -isnot [string] -or $entry.sha256 -cnotmatch '\A[a-f0-9]{64}\z') { Fail 'KB_POLICY_LOCK' }
         $bytes = Read-Bytes $entry.path -CheckHardLinks
         if ((Hash-Bytes $bytes) -cne $entry.sha256) { Fail 'KB_POLICY_CHANGED' }
         try { $body = $utf8.GetString($bytes) } catch { Fail 'KB_UTF8_INVALID' }
@@ -437,12 +441,24 @@ function Read-Rules {
     if ($index.Count -ne 1) { Fail 'KB_POLICY_LOCK' }
     # The full pinned package is returned: a link alone does not load a module.
     foreach ($file in $files) {
-        foreach ($link in [regex]::Matches($file.body,'\]\(([^)\r\n]+)\)')) {
+        $base = [IO.Path]::GetDirectoryName((Join-Path $root $file.path))
+        $matches = @([regex]::Matches($file.body,'\]\(([^)\r\n]+)\)')) + @([regex]::Matches($file.body,'(?m)^[ \t]*\[[^\]]+\]:[ \t]*<?([^>\s\r\n]+)>?'))
+        foreach ($link in $matches) {
             $target = $link.Groups[1].Value.Split('#')[0]
-            if ($target -match '^[a-zA-Z][a-zA-Z0-9+.-]*:' -or $target.StartsWith('#') -or -not $target) { continue }
-            $base = [IO.Path]::GetDirectoryName((Join-Path $root $file.path))
+            if (-not $target -or $target.StartsWith('#') -or $target -imatch '\A(?:https?|mailto):') { continue }
+            if ($target -match '\A[A-Za-z]:' -or $target -match '^[a-zA-Z][a-zA-Z0-9+.-]*:') { Fail 'KB_POLICY_LINK' }
             $resolved = [IO.Path]::GetRelativePath($root,[IO.Path]::GetFullPath((Join-Path $base $target))).Replace('\','/')
             if (-not $paths.Contains($resolved)) { Fail 'KB_POLICY_LINK' }
+        }
+    }
+    foreach ($dirRel in @('rules', 'rules/modules')) {
+        $dirPath = Safe-Path $dirRel
+        if (-not [IO.Directory]::Exists($dirPath)) { Fail 'KB_POLICY_LOCK' }
+        foreach ($diskFile in Get-ChildItem -LiteralPath $dirPath -File -Force) {
+            if (($diskFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Fail 'KB_REPARSE_POINT' }
+            $diskRel = "$dirRel/$($diskFile.Name)"
+            if ($diskRel -ceq 'rules/policy-lock.json') { continue }
+            if (-not $paths.Contains($diskRel)) { Fail 'KB_POLICY_LOCK' }
         }
     }
     return @{path=$index[0].path;sha256=$index[0].sha256;version=$lock.version
@@ -482,9 +498,12 @@ try {
             Fail 'KB_OPTION_NOT_SUPPORTED'
         }
     }
+    if ([string]::IsNullOrWhiteSpace($ProjectRoot)) { Fail 'KB_ROOT_UNAVAILABLE' }
+    if ($ProjectRoot -match '^[\\/]{2}') { Fail 'KB_ROOT_INVALID' }
     $root = [IO.Path]::GetFullPath($ProjectRoot)
     $script:KbVolumeFormat = Assert-SupportedVolume $root -ReportMissingRoot:($null -ne $expectedId)
     $script:HardLinkMode = 'fsutil'
+    if ($script:KbVolumeFormat -notin @('FAT','FAT32','EXFAT')) { Initialize-NativeLinkCounter }
     $rootItem = Get-Item -LiteralPath $root -Force
     if (-not $rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Fail 'KB_ROOT_INVALID' }
     if ($Command -eq 'doctor') {
@@ -492,9 +511,32 @@ try {
         $source = 'environment'
         if ([string]::IsNullOrWhiteSpace($location)) {
             $source = 'none'
+            $markerPath = $null
+            $markerSource = $null
             if ([IO.File]::Exists((Join-Path $root '.etalon.json'))) {
-                $source = 'local-marker'
-                $marker = Parse-Json (Read-Bytes '.etalon.json' 65536 -CheckHardLinks)
+                $markerPath = Safe-Path '.etalon.json'
+                $markerSource = 'local-marker'
+            } elseif ([IO.File]::Exists((Join-Path $root '.git')) -and
+                (Split-Path -Leaf (Split-Path -Parent $root)) -ceq '.worktrees') {
+                $adminRoot = Split-Path -Parent (Split-Path -Parent $root)
+                $candidateMarker = Join-Path $adminRoot '.etalon.json'
+                if ([IO.File]::Exists($candidateMarker)) {
+                    $null = Assert-SupportedVolume $candidateMarker
+                    $markerPath = $candidateMarker
+                    $markerSource = 'admin-root-marker'
+                }
+            }
+            if ($null -ne $markerPath) {
+                $source = $markerSource
+                $markerStream = [IO.File]::Open($markerPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+                try {
+                    if ($script:KbVolumeFormat -notin @('FAT','FAT32','EXFAT')) { Assert-NoHardLinkAliases $markerPath $markerStream }
+                    if ($markerStream.Length -gt 65536) { Fail 'KB_FILE_TOO_LARGE' }
+                    $mBuf = [byte[]]::new([int]$markerStream.Length)
+                    $mRead = $markerStream.Read($mBuf, 0, $mBuf.Length)
+                    if ($mRead -ne $mBuf.Length) { Fail 'KB_FILE_TOO_LARGE' }
+                } finally { $markerStream.Dispose() }
+                $marker = Parse-Json $mBuf
                 if ($marker -isnot [Collections.IDictionary]) { Fail 'KB_SHARED_PATH_INVALID' }
                 if (@($marker.Keys) -ccontains 'knowledge_base') {
                     if ($null -ne $marker['knowledge_base'] -and $marker['knowledge_base'] -isnot [string]) { Fail 'KB_SHARED_PATH_INVALID' }
@@ -504,8 +546,22 @@ try {
         }
         $status = 'not_configured'
         if (-not [string]::IsNullOrWhiteSpace($location)) {
-            if (-not [IO.Path]::IsPathFullyQualified($location)) { Fail 'KB_SHARED_PATH_INVALID' }
-            $status = if (Test-Path -LiteralPath $location -PathType Container) { 'available_not_validated' } else { 'unavailable' }
+            if ($location -match '^[\\/]{2}' -or $location -notmatch '\A[A-Za-z]:[\\/]' -or -not [IO.Path]::IsPathFullyQualified($location)) { Fail 'KB_SHARED_PATH_INVALID' }
+            $fullLoc = [IO.Path]::GetFullPath($location)
+            $locVol = [IO.Path]::GetPathRoot($fullLoc)
+            $curLoc = $locVol
+            foreach ($part in $fullLoc.Substring($locVol.Length).Split([IO.Path]::DirectorySeparatorChar,[StringSplitOptions]::RemoveEmptyEntries)) {
+                $curLoc = [IO.Path]::Combine($curLoc, $part)
+                try { $locAttr = [IO.File]::GetAttributes($curLoc) }
+                catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+                if (($locAttr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Fail 'KB_REPARSE_POINT' }
+            }
+            if ([IO.Directory]::Exists($fullLoc)) {
+                $null = Assert-SupportedVolume $fullLoc
+                $status = 'available_not_validated'
+            } else {
+                $status = 'unavailable'
+            }
         }
         $result = @{source=$source;sharedStatus=$status;federatedSearch='not_implemented';compatibility='not_verified'}
         if ($status -eq 'unavailable') { Fail 'KB_SHARED_UNAVAILABLE' }
@@ -539,7 +595,7 @@ try {
             }
             'capture' {
                 Assert-String $Title 300
-                Assert-String $Text 65536
+                Assert-String $Text 65536 -AllowMultiline
                 Assert-String $Source 1000
                 Assert-String $Scope 300
                 Assert-String $Author 300
@@ -589,7 +645,7 @@ try {
             }
         }
     }
-    $json=@{schemaVersion=1;command=$Command;result=$result} | ConvertTo-Json -Depth 20
+    $json = ([ordered]@{schemaVersion=1;command=$Command.ToLowerInvariant();result=$result} | ConvertTo-Json -Depth 20).Replace(([string][char]13+[char]10),[string][char]10)
     $responseByteCount=$utf8.GetByteCount($json)+1
     if ($Command -eq 'context' -and $responseByteCount -gt $MaxBytes) { Fail 'KB_CONTEXT_LIMIT' }
     if ($Command -in @('search','get') -and $responseByteCount -gt $MaxOutputBytes) { Fail 'KB_OUTPUT_LIMIT' }
@@ -599,7 +655,7 @@ try {
     exit 0
 } catch {
     $code=$_.Exception.Message
-    if ($code -cnotmatch '^KB_[A-Z0-9_]+$') { $code='KB_INTERNAL_ERROR' }
+    if ($code -cnotmatch '\AKB_[A-Z0-9_]+\z') { $code='KB_INTERNAL_ERROR' }
     [Console]::Error.WriteLine($code)
     exit 1
 }
