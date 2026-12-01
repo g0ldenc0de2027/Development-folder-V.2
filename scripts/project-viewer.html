@@ -4,8 +4,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Проекты и задачи</title>
 <style nonce="{{CSP_NONCE}}">
-:root {color-scheme:light dark; font:15px system-ui; --accent:#175eaa; --line:#89929b; --surface:#f2f6fa}
-@media(prefers-color-scheme:dark){:root{--accent:#9acaff;--surface:#202b38}}
+:root {color-scheme:light dark; font:15px system-ui; --accent:#175eaa; --line:#89929b; --surface:#f2f6fa; --progress-lightness:43%}
+@media(prefers-color-scheme:dark){:root{--accent:#9acaff;--surface:#202b38;--progress-lightness:58%}}
 body{margin:0;padding:clamp(1rem,4vw,3rem);max-width:100rem}
 header, .tools {display:flex;flex-wrap:wrap;gap:1rem;align-items:center}
 header{justify-content:space-between} h1,h2{margin:.5rem 0}
@@ -63,6 +63,7 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 </style>
 <header><h1>Проекты и задачи</h1><button id="refresh">Обновить</button></header>
 <p id="notice" role="status"></p>
+<main>
 <section id="portfolio" aria-labelledby="portfolio-title">
 <h2 id="portfolio-title">Проекты</h2><ul id="projects"></ul>
 <section aria-labelledby="owner-queue-title">
@@ -183,11 +184,12 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 
 <label>Вид <select id="view"><option value="list">Список</option><option value="board">Доска</option></select></label>
 <p id="count" aria-live="polite"></p>
-<div class="table" id="list-view"><table><thead><tr><th>Задача</th><th>Состояние</th><th>Исполнитель</th><th>Блокер</th><th>Следующее действие</th></tr></thead><tbody id="rows"></tbody></table></div><div class="board" id="board" hidden></div>
+<div class="table" id="list-view" tabindex="0" role="region" aria-label="Список задач"><table><thead><tr><th>Задача</th><th>Состояние</th><th>Исполнитель</th><th>Блокер</th><th>Следующее действие</th></tr></thead><tbody id="rows"></tbody></table></div><div class="board" id="board" hidden></div>
 </section>
 <section id="queue" hidden aria-labelledby="queue-title">
 <h2 id="queue-title">Задания без связи</h2><p id="queue-state" role="status"></p><div id="unlinked"></div>
 </section>
+</main>
 <dialog id="card" aria-labelledby="card-title">
 <header><h2 id="card-title"></h2><div><button id="refresh-card">Обновить</button> <button id="close">Закрыть</button></div></header>
 <div id="versions"></div>
@@ -292,7 +294,7 @@ function renderOwnerQueue() {
       entry.append(node('strong', project.name + ' · '), open,
         node('div', action + (task.action?.blocked ? ' · Заблокировано' : '')),
         node('div', 'Дата ожидания: нет даты' + (losesSource ? ' · Источник прочитан не полностью' : '')));
-      if (pending.some(version => version.links.length) || task.assignments?.length) {
+      if (pending.some(version => version.links.length) || task.assignments?.length || Boolean(task.evidence?.record)) {
         entry.append(node('div', 'Доказательства в карточке'));
       }
       entries.push(entry);
@@ -351,6 +353,11 @@ function render() {
     const warning = project.journal.state === 'stale' ? 'Снимок журнала устарел'
       : project.journal.state === 'unavailable' ? 'Журнал недоступен' : '';
     sources.push(node('li', 'Журнал решений · ' + sourceStatus(project.journal.readAt, warning)));
+  }
+  if (project.evidence) {
+    const evidenceStatus = project.evidence.state === 'stale' ? 'Снимок устарел · источник недоступен'
+      : project.evidence.state === 'unavailable' ? 'Источник недоступен' : 'Прочитано';
+    sources.push(node('li', 'Снимок доказательств · ' + evidenceStatus));
   }
   sources.push(node('li', project.historyConfigured
     ? 'Источник истории настроен · доступность и покрытие проверяются при построении отчёта'
@@ -572,7 +579,7 @@ function renderWeightedProgress(snapshot) {
   const fill = node('div');
   fill.className = 'weighted-fill';
   fill.style.setProperty('--progress-width', percent + '%');
-  fill.style.setProperty('--progress-color', 'hsl(' + percent * 1.25 + ' 70% 43%)');
+  fill.style.setProperty('--progress-color', 'hsl(' + percent * 1.25 + ' 70% var(--progress-lightness, 43%))');
   track.append(fill);
   const ends = node('div');
   ends.className = 'weighted-ends';
@@ -697,7 +704,9 @@ async function openCard(project, task) {
   let renderedDecisions = false;
   byId('card-title').textContent = task.id;
   const container = byId('versions');
-  container.replaceChildren(...task.unreadable.map(path => node('p', 'Ошибка чтения · ' + path)));
+  const decisionsSlot = node('div');
+  decisionsSlot.className = 'owner-decisions';
+  container.replaceChildren(decisionsSlot, ...task.unreadable.map(path => node('p', 'Ошибка чтения · ' + path)));
   if (task.action) {
     const action = task.action;
     container.append(node('p', action.text + (action.blocked ? ' · Заблокировано: сверка не подтверждена' : '') +
@@ -788,7 +797,7 @@ async function openCard(project, task) {
           const label = decision.status === 'accepted' ? 'Результат принят' : 'Приёмка отозвана';
           list.append(node('li', decision.itemId + ' · ' + label + ' · ' + new Date(decision.decidedAt).toLocaleString('ru')));
         }
-        container.prepend(list);
+        decisionsSlot.replaceChildren(list);
       }
     } catch (error) {
       if (generation !== viewGeneration) return;
@@ -958,7 +967,7 @@ function renderPeriod(snapshot) {
     if (!metric.complete) {
       const details = node('details');
       const intervals = node('ul');
-      for (const gap of metric.gaps) intervals.append(node('li', (gap.eventType ? eventLabels[gap.eventType] + ': ' : '') + instant(gap.from) + ' — ' + instant(gap.until)));
+      for (const gap of metric.gaps) intervals.append(node('li', (gap.eventType ? labels[gap.eventType] + ': ' : '') + instant(gap.from) + ' — ' + instant(gap.until)));
       details.append(node('summary', 'Пропуски истории'), intervals);
       item.append(details);
     }
@@ -1017,7 +1026,7 @@ byId('period-form').addEventListener('submit', async event => {
     const from = byId('period-from').value;
     const through = byId('period-through').value;
     if (!from || !through || from > through) {
-      byId('period-status').textContent = 'Укажи начало и конец периода';
+      byId('period-status').textContent = 'Укажите начало и конец периода';
       return;
     }
     params.set('from', from);
@@ -1037,7 +1046,7 @@ byId('period-form').addEventListener('submit', async event => {
     if (generation !== periodGeneration) return;
     byId('period-status').textContent = error.message === 'FRAME_CHANGED'
       ? 'Снимок обновился. Нажмите «Обновить».'
-      : 'Не удалось построить отчёт. Проверь даты.';
+      : 'Не удалось построить отчёт. Проверьте даты.';
   }
 });
 byId('period-download').addEventListener('click', () => {
@@ -1106,6 +1115,7 @@ async function load(refresh) {
     }
     byId('notice').textContent = projects.some(project =>
       project.queue?.stale || project.sources.some(source => source.error) ||
+      project.evidence?.state === 'stale' || project.evidence?.state === 'unavailable' ||
       project.journal?.state === 'stale' || project.journal?.state === 'unavailable')
       ? 'Часть источников прочитать не удалось.' : '';
   } catch {

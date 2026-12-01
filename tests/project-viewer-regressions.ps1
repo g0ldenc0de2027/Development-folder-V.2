@@ -523,7 +523,7 @@ CI_HEAD_SHA: $old
     $allowedLoopCommands = @(
         'Assert-PlainPath','ConvertTo-Json','Get-ProjectHistoryCoverage','Get-ProjectPeriod',
         'Get-ProjectPeriodEvents','Get-RemainingWorkView','Get-Summary','Get-VelocityView',
-        'Read-ProjectHistory','Select-Object','Sort-Object','Test-DecisionFrame',
+        'Read-CachedProjectHistory','Read-ProjectHistory','Select-Object','Sort-Object','Test-DecisionFrame',
         'Update-DecisionJournals','Update-Evidence','Update-Projects','Update-Queue','Where-Object'
     )
     $forbiddenViewerCommands = @(
@@ -832,6 +832,14 @@ CI_HEAD_SHA: $old
     }
     Assert-That ($pageResponses[0].Content.Contains('План: труд и ИИ') -and
         $pageResponses[0].Content.Contains('Остаток прогноза: труд и ИИ')) 'A30-P1-13 HTML renders separate native labor and AI cost rows'
+    Assert-That ($pageResponses[0].Content.Contains('<main>') -and $pageResponses[0].Content.Contains('</main>') -and
+        $pageResponses[0].Content.Contains('id="list-view" tabindex="0" role="region" aria-label="Список задач"') -and
+        $pageResponses[0].Content.Contains('--progress-lightness:58%') -and
+        $pageResponses[0].Content.Contains('labels[gap.eventType]') -and
+        $pageResponses[0].Content.Contains('decisionsSlot.replaceChildren(list)') -and
+        !$pageResponses[0].Content.Contains('container.prepend(list)') -and
+        !$pageResponses[0].Content.Contains('Укажи ') -and
+        !$pageResponses[0].Content.Contains('Проверь ')) 'T-171 HTML satisfies A11y landmarks, dark progress contrast, gap label and zero-CLS decision slot'
     $corruptHistoryPath = Join-Path $root 'corrupt-history.json'
     foreach ($badEvent in @(
         @{ at='2026-01-01T00:00:00Z'; sourceId='BAD'; eventId='e1'; taskId='T-001'; type='accepted' },
@@ -954,6 +962,24 @@ CI_HEAD_SHA: $old
     } finally {
         [IO.File]::WriteAllText($history, $validHistoryJson)
     }
+    $cachedPeriod1 = Invoke-RestMethod $periodUri -TimeoutSec 10
+    $cachedPeriod2 = Invoke-RestMethod $periodUri -TimeoutSec 10
+    Assert-That ($cachedPeriod1.historyState -ceq 'readable' -and $cachedPeriod2.historyState -ceq 'readable' -and
+        $cachedPeriod1.report.totals.accepted -eq 1 -and $cachedPeriod2.report.totals.accepted -eq 1) 'T-171 cached history serves consistent period reports'
+    $updatedHistory = $validHistoryJson | ConvertFrom-Json -AsHashtable -DateKind String
+    $updatedHistory.events += @{ at = '2026-01-01T12:00:00Z'; sourceId = 'local'; eventId = 'e2'; taskId = 'T-002'; type = 'accepted' }
+    try {
+        [IO.File]::WriteAllText($history, ($updatedHistory | ConvertTo-Json -Depth 6))
+        $invalidatedPeriod = Invoke-RestMethod $periodUri -TimeoutSec 10
+        Assert-That ($invalidatedPeriod.report.totals.accepted -eq 2) 'T-171 history cache invalidates when history.json changes'
+    } finally {
+        [IO.File]::WriteAllText($history, $validHistoryJson)
+    }
+    $badOrigin = Invoke-WebRequest ($url + 'refresh') -Method Post -Headers @{ Origin = 'http://evil.example' } -SkipHttpErrorCheck -TimeoutSec 10
+    Assert-That ($badOrigin.StatusCode -eq 404) 'T-171 POST /refresh rejects foreign Origin'
+    $afterRefresh = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{ Origin = $origin } -TimeoutSec 10
+    $afterRefreshPeriod = Invoke-RestMethod $periodUri -TimeoutSec 10
+    Assert-That ($afterRefresh.Count -gt 0 -and $afterRefreshPeriod.report.totals.accepted -eq 1) 'T-171 refresh clears history cache cleanly'
     $first = Invoke-RestMethod ($url + 'summary') -TimeoutSec 10
     Assert-That ($first[0].weightedProgress.state -ceq 'available' -and $first[0].weightedProgress.percent -eq 37.5 -and
         $first[0].weightedProgress.remainingWeight -eq 5 -and $first[1].weightedProgress.state -ceq 'unconfigured') 'PRG-003 weighted progress is isolated by project'
@@ -992,6 +1018,7 @@ CI_HEAD_SHA: $old
     Assert-That ($view.state -ceq 'readable' -and $view.record.ci.current -and $view.record.review.current -and
         !$view.record.ownerAcceptance -and $view.record.mergeSha -and !$first[1].tasks[0].evidence -and
         (($view | ConvertTo-Json -Depth 8) -notmatch 'evidence\.json')) 'PTR-VIS-007 isolated evidence and independent acceptance'
+    Assert-That ($first[0].evidence.state -ceq 'readable' -and $null -eq $first[1].PSObject.Properties['evidence']) 'T-171 summary exposes project-level evidence state when configured'
     $evidenceRow.baseSha = 'e' * 40
     $evidence | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $evidenceFile -Encoding utf8
     $changedEvidence = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{Origin = $origin} -TimeoutSec 10
@@ -1007,6 +1034,7 @@ CI_HEAD_SHA: $old
     $evidence | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $evidenceFile -Encoding utf8
     $staleEvidence = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{Origin = $origin} -TimeoutSec 10
     Assert-That ($staleEvidence[0].tasks[0].evidence.state -ceq 'stale' -and
+        $staleEvidence[0].evidence.state -ceq 'stale' -and
         $staleEvidence[0].tasks[0].evidence.record.baseSha -ceq $evidenceBase) 'PTR-VIS-007 invalid parents keep last snapshot'
     $evidenceCi.parents = @($evidenceBase, $evidenceHead)
     $evidenceRow.headSha = $evidenceHead
