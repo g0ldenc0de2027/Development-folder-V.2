@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
@@ -799,6 +799,104 @@ try {
         Write-Text (Join-Path $fixture '.etalon.json') '{"knowledge_base":42}'
         $null=Run @('doctor') 1 'KB_SHARED_PATH_INVALID'
     }
+    Case 'A30-P1-14 nonexistent drive and empty root fail with KB_ROOT_UNAVAILABLE' {
+        $missingDrive = 'Q:\nonexistent-kb-' + [guid]::NewGuid().ToString('N')
+        $rDrive = Run-Captured @('check', '-ExpectedCollectionId', $script:catalog.projectId) $missingDrive
+        if ($rDrive.exitCode -ne 1 -or $rDrive.stderr.Trim() -cne 'KB_ROOT_UNAVAILABLE') {
+            throw "Expected KB_ROOT_UNAVAILABLE for missing drive; got $($rDrive.stderr)"
+        }
+        $rEmpty = Run-Captured @('check') ''
+        if ($rEmpty.exitCode -ne 1 -or $rEmpty.stderr.Trim() -cne 'KB_ROOT_UNAVAILABLE') {
+            throw "Expected KB_ROOT_UNAVAILABLE for empty ProjectRoot; got $($rEmpty.stderr)"
+        }
+    }
+    Case 'A30-P1-14 doctor blocks UNC and Win32 device paths' {
+        foreach ($badPath in @('\\attacker\share\kb', '\\?\C:\kb')) {
+            Write-Text (Join-Path $fixture '.etalon.json') (@{knowledge_base=$badPath}|ConvertTo-Json)
+            $null = Run @('doctor') 1 'KB_SHARED_PATH_INVALID'
+            try {
+                $env:ETALON_KNOWLEDGE_BASE = $badPath
+                $null = Run @('doctor') 1 'KB_SHARED_PATH_INVALID'
+            } finally { $env:ETALON_KNOWLEDGE_BASE = $null }
+        }
+    }
+    Case 'A30-P1-14 strict regex anchors reject trailing newlines' {
+        $nl = [char]10
+        $script:catalog.records[0].id = 'alpha' + $nl
+        Save-Catalog; $null = Run @('check') 1 'KB_RECORD_ID'
+
+        Reset-Fixture
+        $script:catalog.records[0].contentSha256 += $nl
+        Save-Catalog; $null = Run @('check') 1 'KB_HASH_INVALID'
+
+        Reset-Fixture
+        $script:catalog.records[0].status = 'reviewed'
+        $script:catalog.records[0].review = @{
+            by = 'reviewer'; at = '2026-11-30T10:00:00Z' + $nl
+            contentSha256 = $script:catalog.records[0].contentSha256; evidence = @('ev:1')
+        }
+        Save-Catalog; $null = Run @('check') 1 'KB_REVIEW_DATE'
+
+        Reset-Fixture
+        $lockPath = Join-Path $fixture 'rules/policy-lock.json'
+        $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json -AsHashtable
+        $lock.version += $nl
+        Write-Text $lockPath ($lock | ConvertTo-Json -Depth 8)
+        $null = Run @('check') 1 'KB_POLICY_LOCK'
+
+        Reset-Fixture
+        $lock = Get-Content -LiteralPath (Join-Path $fixture 'rules/policy-lock.json') -Raw | ConvertFrom-Json -AsHashtable
+        $lock.files[0].sha256 += $nl
+        Write-Text (Join-Path $fixture 'rules/policy-lock.json') (Join-Path $fixture 'rules/policy-lock.json' | ForEach-Object { $lock | ConvertTo-Json -Depth 8 })
+        $null = Run @('check') 1 'KB_POLICY_LOCK'
+    }
+    Case 'A30-P2-13 stdout emits pure LF JSON and lowercase command' {
+        $res = Run-Captured @('SEARCH', '-Query', 'alpha')
+        if ($res.exitCode -ne 0) { throw "Unexpected SEARCH failure: $($res.stderr)" }
+        if ($res.stdoutBytes -contains 13) { throw 'Stdout JSON contained CR byte' }
+        $parsed = $utf8.GetString($res.stdoutBytes) | ConvertFrom-Json -Depth 12
+        if ($parsed.command -cne 'search') { throw "Expected lowercase 'search', got '$($parsed.command)'" }
+    }
+    Case 'A30-P2-13 search does not match across title and body boundary' {
+        $res = Run @('search', '-Query', "Title alpha`nПривет")
+        if ($res.result.totalMatches -ne 0) { throw 'Synthetic title+body concatenation false match' }
+    }
+    Case 'A30-P2-13 single-line metadata rejects newlines and BiDi overrides while capture text allows multiline' {
+        $null = Run @('capture', '-Title', "Bad`nTitle", '-Text', 'Body', '-Source', 's', '-Scope', 'sc', '-Author', 'a', '-Runtime', 'r') 1 'KB_STRING_INVALID'
+        $bidi = "Bad$([char]0x202E)Title"
+        $null = Run @('capture', '-Title', $bidi, '-Text', 'Body', '-Source', 's', '-Scope', 'sc', '-Author', 'a', '-Runtime', 'r') 1 'KB_STRING_INVALID'
+        $ok = (Run @('capture', '-Title', 'Valid single line', '-Text', "Line 1`nLine 2", '-Source', 's', '-Scope', 'sc', '-Author', 'a', '-Runtime', 'r')).result
+        if ($ok.status -cne 'draft') { throw 'Multiline capture body was unexpectedly refused' }
+    }
+    Case 'A30-P2-13 rules scan rejects orphan files and unsafe policy link schemes' {
+        Write-Text (Join-Path $fixture 'rules/modules/98-orphan.md') 'Orphan module.'
+        $null = Run @('check') 1 'KB_POLICY_LOCK'
+
+        foreach ($badLink in @('[f](file:///C:/secret.md)', '[w](C:/secret.md)', "[r]: modules/99.md`n[ref][r]")) {
+            Reset-Fixture
+            $idxPath = Join-Path $fixture 'rules/RULES.md'
+            $body = ([IO.File]::ReadAllText($idxPath)) + "`n" + $badLink + "`n"
+            Write-Text $idxPath $body
+            $lock = Get-Content -LiteralPath (Join-Path $fixture 'rules/policy-lock.json') -Raw | ConvertFrom-Json -AsHashtable
+            $lock.files[0].sha256 = Hash $idxPath
+            Write-Text (Join-Path $fixture 'rules/policy-lock.json') ($lock | ConvertTo-Json -Depth 8)
+            $null = Run @('check') 1 'KB_POLICY_LINK'
+        }
+    }
+    Case 'A30-P2-13 doctor discovers admin-root marker from linked worktree' {
+        [IO.Directory]::CreateDirectory($other) | Out-Null
+        $admin = Join-Path $scratch ('admin-wt-' + [guid]::NewGuid().ToString('N'))
+        $wt = Join-Path $admin '.worktrees/T-999'
+        [IO.Directory]::CreateDirectory($wt) | Out-Null
+        Write-Text (Join-Path $wt '.git') 'gitdir: ../../.git/worktrees/T-999'
+        Write-Text (Join-Path $admin '.etalon.json') (@{knowledge_base=$other}|ConvertTo-Json)
+        $res = Run-Captured @('doctor') $wt
+        if ($res.exitCode -ne 0) { throw "Linked worktree doctor failed: $($res.stderr)" }
+        $doc = ($utf8.GetString($res.stdoutBytes) | ConvertFrom-Json -Depth 8).result
+        if ($doc.source -cne 'admin-root-marker' -or $doc.sharedStatus -cne 'available_not_validated') {
+            throw "Unexpected linked-worktree doctor result: $($doc | ConvertTo-Json -Compress)"
+        }
+    }
     # Owner contract: preserve approved rule numbers and the exact ten locales.
     $modules=@(Get-ChildItem -LiteralPath (Join-Path $repo 'rules/modules') -Filter '*.md' -File)
     if($modules.Count -ne 7){throw 'owner contract: seven thematic modules'}
@@ -812,7 +910,7 @@ try {
     if(($locales -join ',') -cne 'ru,en,zh-Hans,hi,es,ar,fr,bn,pt-BR,de'){throw 'owner contract: locale set'}
     $script:passed++
     Write-Output 'PASS: LKB-001 owner rule and locale contract'
-    if ($passed -ne 83) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 83, got " + $passed) }
+    if ($passed -ne 91) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 91, got " + $passed) }
     Write-Output ('KB-REGRESSIONS: '+$passed+' passed, 0 failed')
     exit 0
 } catch {
