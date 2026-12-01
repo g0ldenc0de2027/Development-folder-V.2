@@ -1,6 +1,6 @@
 # T-084 — Ограничить ожидание Git при проверке атрибуции
 
-Статус: in_progress.
+Статус: merged.
 Источник: V2-GIT-TIMEOUT-002 и V2-GIT-TIMEOUT-CONTRACT-001.
 
 ## Зона файлов

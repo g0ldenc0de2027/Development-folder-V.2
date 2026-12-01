@@ -1,6 +1,6 @@
 # T-162 — All-object secret scan перед Git maintenance
 
-Статус: in_progress
+Статус: merged
 Источник: SEC-03.
 
 ## Зона файлов

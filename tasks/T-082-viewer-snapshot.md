@@ -1,6 +1,6 @@
 # T-082 — Сохранить рабочий снимок просмотрщика при ошибке
 
-Статус: in_progress.
+Статус: merged.
 Источник: V2-PTR-ERROR-001, V2-PTR-SUMMARY-CONTRACT-001 и V2-PTR-SNAPSHOT-FIXTURES-001.
 
 ## Зона файлов
