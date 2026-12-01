@@ -9,6 +9,7 @@ secrets/
 credentials.json
 .etalon.json
 data/
+.index/
 temp/
 .worktrees/
 .work/

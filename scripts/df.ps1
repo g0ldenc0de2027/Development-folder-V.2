@@ -198,7 +198,7 @@ function Write-OutputResult {
 }
 
 $command = if ($cliArgs.Count -gt 0) { [string]$cliArgs[0] } else { 'help' }
-$rest = if ($cliArgs.Count -gt 1) { @($cliArgs[1..($cliArgs.Count - 1)]) } else { @() }
+$rest = @(if ($cliArgs.Count -gt 1) { $cliArgs[1..($cliArgs.Count - 1)] })
 $commandKey = $command.Trim().ToLowerInvariant()
 
 switch ($commandKey) {
@@ -286,7 +286,7 @@ switch ($commandKey) {
     'task' {
         if ($rest.Count -lt 1) { Fail 'DF_TASK_SUBCOMMAND_REQUIRED' }
         $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
-        $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
 
         switch ($sub) {
             'new' {
@@ -450,6 +450,124 @@ switch ($commandKey) {
     }
 
     'kb' {
+        $kbSub = if ($rest.Count -gt 0) { ([string]$rest[0]).Trim().ToLowerInvariant() } else { 'check' }
+        $kbSubRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'accept', 'capture')) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/KbIndex.psm1') -Force
+            switch ($kbSub) {
+                'capture' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -ValueFlags @('Title', 'Text', 'Source', 'Scope', 'Author', 'Runtime', 'ProjectRoot')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    foreach ($req in @('Title', 'Text', 'Source', 'Scope', 'Author', 'Runtime')) {
+                        if (-not $parsed.Values.Contains($req)) { Fail "DF_KB_CAPTURE_MISSING:$req" }
+                    }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $res = Invoke-KbCaptureDraft `
+                        -ProjectRoot $ctx.ProjectRoot `
+                        -Title ([string]$parsed.Values['Title']) `
+                        -Text ([string]$parsed.Values['Text']) `
+                        -Source ([string]$parsed.Values['Source']) `
+                        -Scope ([string]$parsed.Values['Scope']) `
+                        -Author ([string]$parsed.Values['Author']) `
+                        -Runtime ([string]$parsed.Values['Runtime'])
+                    Write-OutputResult -Data $res -AsJson $true
+                    break
+                }
+                'index' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'IndexPath')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $idxArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                    if ($parsed.Values.Contains('IndexPath')) { $idxArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                    $res = Build-KbIndex @idxArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'recall' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeWithdrawn', 'IncludeDrafts', 'Json') -ValueFlags @('Query', 'AsOf', 'CallerProjectId', 'CallerRole', 'EntityId', 'Limit', 'MaxOutputBytes', 'ProjectRoot', 'IndexPath')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    if (-not $parsed.Values.Contains('Query')) { Fail 'DF_KB_QUERY_REQUIRED' }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $sArgs = @{
+                        ProjectRoot = $ctx.ProjectRoot
+                        Query       = [string]$parsed.Values['Query']
+                    }
+                    if ($parsed.Values.Contains('AsOf')) { $sArgs['AsOf'] = [string]$parsed.Values['AsOf'] }
+                    if ($parsed.Values.Contains('CallerProjectId')) { $sArgs['CallerProjectId'] = [string]$parsed.Values['CallerProjectId'] }
+                    if ($parsed.Values.Contains('CallerRole')) { $sArgs['CallerRole'] = [string]$parsed.Values['CallerRole'] }
+                    if ($parsed.Values.Contains('EntityId')) { $sArgs['EntityId'] = [string]$parsed.Values['EntityId'] }
+                    if ($parsed.Values.Contains('Limit')) { $sArgs['Limit'] = [int]$parsed.Values['Limit'] }
+                    if ($parsed.Values.Contains('MaxOutputBytes')) { $sArgs['MaxOutputBytes'] = [int]$parsed.Values['MaxOutputBytes'] }
+                    if ($parsed.Values.Contains('IndexPath')) { $sArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                    if ($parsed.Switches['AllowRestricted']) { $sArgs['AllowRestricted'] = $true }
+                    if ($parsed.Switches['IncludeWithdrawn']) { $sArgs['IncludeWithdrawn'] = $true }
+                    if ($parsed.Switches['IncludeDrafts']) { $sArgs['IncludeDrafts'] = $true }
+                    $res = Search-KbIndex @sArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'graph' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'Json') -ValueFlags @('EntityId', 'AsOf', 'CallerProjectId', 'CallerRole', 'MaxDepth', 'ProjectRoot', 'IndexPath')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    if (-not $parsed.Values.Contains('EntityId')) { Fail 'DF_KB_ENTITY_REQUIRED' }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $gArgs = @{
+                        ProjectRoot = $ctx.ProjectRoot
+                        EntityId    = [string]$parsed.Values['EntityId']
+                    }
+                    if ($parsed.Values.Contains('AsOf')) { $gArgs['AsOf'] = [string]$parsed.Values['AsOf'] }
+                    if ($parsed.Values.Contains('CallerProjectId')) { $gArgs['CallerProjectId'] = [string]$parsed.Values['CallerProjectId'] }
+                    if ($parsed.Values.Contains('CallerRole')) { $gArgs['CallerRole'] = [string]$parsed.Values['CallerRole'] }
+                    if ($parsed.Values.Contains('MaxDepth')) { $gArgs['MaxDepth'] = [int]$parsed.Values['MaxDepth'] }
+                    if ($parsed.Values.Contains('IndexPath')) { $gArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                    if ($parsed.Switches['AllowRestricted']) { $gArgs['AllowRestricted'] = $true }
+                    $res = Get-KbGraphWalk @gArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'reflect' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'Json') -ValueFlags @('AsOf', 'CallerProjectId', 'CallerRole', 'MaxBytes', 'ProjectRoot', 'IndexPath')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $rArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                    if ($parsed.Values.Contains('AsOf')) { $rArgs['AsOf'] = [string]$parsed.Values['AsOf'] }
+                    if ($parsed.Values.Contains('CallerProjectId')) { $rArgs['CallerProjectId'] = [string]$parsed.Values['CallerProjectId'] }
+                    if ($parsed.Values.Contains('CallerRole')) { $rArgs['CallerRole'] = [string]$parsed.Values['CallerRole'] }
+                    if ($parsed.Values.Contains('MaxBytes')) { $rArgs['MaxBytes'] = [int]$parsed.Values['MaxBytes'] }
+                    if ($parsed.Values.Contains('IndexPath')) { $rArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                    if ($parsed.Switches['AllowRestricted']) { $rArgs['AllowRestricted'] = $true }
+                    $res = Build-KbMentalModel @rArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'accept' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('Json') -ValueFlags @('DraftId', 'RecordId', 'Kind', 'Supersedes', 'Classification', 'Scope', 'Audience', 'ValidFrom', 'ProjectRoot', 'IndexPath')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    foreach ($req in @('DraftId', 'RecordId')) {
+                        if (-not $parsed.Values.Contains($req)) { Fail "DF_KB_ACCEPT_MISSING:$req" }
+                    }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $aArgs = @{
+                        ProjectRoot = $ctx.ProjectRoot
+                        DraftId     = [string]$parsed.Values['DraftId']
+                        RecordId    = [string]$parsed.Values['RecordId']
+                    }
+                    if ($parsed.Values.Contains('Kind')) { $aArgs['Kind'] = [string]$parsed.Values['Kind'] }
+                    if ($parsed.Values.Contains('Supersedes')) { $aArgs['Supersedes'] = [string]$parsed.Values['Supersedes'] }
+                    if ($parsed.Values.Contains('Classification')) { $aArgs['Classification'] = [string]$parsed.Values['Classification'] }
+                    if ($parsed.Values.Contains('Scope')) { $aArgs['Scope'] = [string]$parsed.Values['Scope'] }
+                    if ($parsed.Values.Contains('Audience')) {
+                        $aArgs['Audience'] = @(([string]$parsed.Values['Audience']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                    }
+                    if ($parsed.Values.Contains('ValidFrom')) { $aArgs['ValidFrom'] = [string]$parsed.Values['ValidFrom'] }
+                    if ($parsed.Values.Contains('IndexPath')) { $aArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                    $res = Invoke-KbAcceptDraft @aArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+            }
+            break
+        }
         $hasProjectRoot = $false
         foreach ($tok in $rest) {
             if ($tok -is [string] -and $tok -ieq '-ProjectRoot') { $hasProjectRoot = $true; break }
@@ -497,7 +615,7 @@ switch ($commandKey) {
     'pr' {
         if ($rest.Count -lt 1) { Fail 'DF_PR_SUBCOMMAND_REQUIRED' }
         $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
-        $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
         $ctx = Resolve-ProjectContext $null
         $repoCfg = Read-JsonIfExists (Join-Path $ctx.ProjectRoot 'config/github/repository.json')
         $repoSlug = if ($repoCfg) { [string]$repoCfg.repository } else { Fail 'DF_REPOSITORY_POLICY_MISSING' }
@@ -537,7 +655,7 @@ switch ($commandKey) {
     'viewer' {
         if ($rest.Count -lt 1) { Fail 'DF_VIEWER_SUBCOMMAND_REQUIRED' }
         $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
-        $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
 
         switch ($sub) {
             'start' {
