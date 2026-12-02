@@ -6,7 +6,7 @@
       "id": "local-first",
       "kind": "decision",
       "title": "ADR: локальная работа и переносимость",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/local-first.md",
       "contentSha256": "dc653db9e19c40428c389154201def120ce1b95bd506e1a3cca4b0096cd2c8f1",
       "sources": [
@@ -14,52 +14,84 @@
         "author:Codex:gpt-6.1-sol",
         "owner:2026-11-16"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "dc653db9e19c40428c389154201def120ce1b95bd506e1a3cca4b0096cd2c8f1",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "project-map",
       "kind": "reference",
       "title": "Карта проекта",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/project-map.md",
       "contentSha256": "dff87e9e4038abf079f92cbabf7860a95fd3c6a5493b890768066e08a8397873",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "dff87e9e4038abf079f92cbabf7860a95fd3c6a5493b890768066e08a8397873",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "swarm-boundaries",
       "kind": "decision",
       "title": "ADR: знания и оперативная память команды",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/swarm-boundaries.md",
       "contentSha256": "8efc883cde14538e430c7b7bf594b7abe2b79bd3539b393c0f10168e269fbc5c",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "8efc883cde14538e430c7b7bf594b7abe2b79bd3539b393c0f10168e269fbc5c",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "task-isolation",
       "kind": "lesson",
       "title": "Урок: отделять задачи до начала изменения",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/task-isolation.md",
       "contentSha256": "a4f0dc205edb22c41a321dd38b5de08365e1be653ddc7e24393cf13498fe8348",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "a4f0dc205edb22c41a321dd38b5de08365e1be653ddc7e24393cf13498fe8348",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "git-unicode-paths",
       "kind": "lesson",
       "title": "Урок: не зависеть от кодовой страницы консоли при чтении Git-путей",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/git-unicode-paths.md",
       "contentSha256": "0351c6d7d9eb2ae866d56c9a731b3de807905d7087857cab709803aa307a690d",
       "sources": [
@@ -68,13 +100,21 @@
         "git:7da6c0f4f4367ec9465eafd16acf249dc9a0e277",
         "https://github.com/g0ldenc0de2027/Development-folder-V.2/actions/runs/44901331572"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "0351c6d7d9eb2ae866d56c9a731b3de807905d7087857cab709803aa307a690d",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "git-windows-path-budget",
       "kind": "lesson",
       "title": "Урок: учитывать UTF-8 byte limit для GIT_DIR в Git for Windows",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/git-windows-path-budget.md",
       "contentSha256": "0f8cc3427275a008cd3127f08037501b58a402a30b612336a9e0f81a0c0c0060",
       "sources": [
@@ -82,13 +122,21 @@
         "test:tests/task-scope-regressions.ps1:2026-11-19",
         "upstream:git/git@7814e8a05a59c0cf5fb186661d1551c75d1299b5:setup.c"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "0f8cc3427275a008cd3127f08037501b58a402a30b612336a9e0f81a0c0c0060",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "git-fixture-config-isolation",
       "kind": "lesson",
       "title": "Урок: контролировать Git config после синтетических fixtures",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/git-fixture-config-isolation.md",
       "contentSha256": "2001066eb9374c61dc9b4a7c65cb05059c09409de52368a873876b229bf395ad",
       "sources": [
@@ -96,13 +144,21 @@
         "observed:2026-11-19",
         "test:tests/task-scope-regressions.ps1"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "2001066eb9374c61dc9b4a7c65cb05059c09409de52368a873876b229bf395ad",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "git-attribution-worktrees",
       "kind": "lesson",
       "title": "Урок: безопасная Git identity в linked worktrees",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/git-attribution-worktrees.md",
       "contentSha256": "5089a2cabe7555bb2fc76d5cac1bb74a8f2aebfd4317c836ae13701d303f7eb8",
       "sources": [
@@ -114,26 +170,42 @@
         "git:7da6c0f4f4367ec9465eafd16acf249dc9a0e277",
         "https://github.com/g0ldenc0de2027/Development-folder-V.2/actions/runs/44901331572"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "5089a2cabe7555bb2fc76d5cac1bb74a8f2aebfd4317c836ae13701d303f7eb8",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "task-worktree-recovery",
       "kind": "lesson",
       "title": "Урок: глобальный контроль состояния linked worktree",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/task-worktree-recovery.md",
       "contentSha256": "86b5e15a289396f23c31ac1153dff4499d80c9be7fc06add0553ae127ed49cee",
       "sources": [
         "owner:2026-11-18",
         "author:Codex:GPT-6"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "86b5e15a289396f23c31ac1153dff4499d80c9be7fc06add0553ae127ed49cee",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-workflow-research",
       "kind": "research",
       "title": "Исследование: второй мозг и мультиагентный контур — основы и навигация",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-workflow-research.md",
       "contentSha256": "fa8a9d70e2740c13615ce3e3e9f4cc532fe177203b2bbd55bab95f7e82e81ac0",
       "sources": [
@@ -163,13 +235,21 @@
         "bundle:second-brain-coordination-recovery@2026-11-16;github:aliihsaad/the-vault@6ec2485b83bb2062bc052b780b01701a4c711b8c;github:a2578348864a-sys/Agent-Memory-OS@06ee0e599b4629ee9fc33b2325cea5e0153c1556;github:praxia-dev/praxia@689925604a95ba959962cf65ad15a86166ded6ec;github:Vexillon-ai/MIRA@f5b2db1f1f9453429cea45b045bec857716bfcc9;github:kalinbogatzevski/captain-memo@f04261f697a378fa4df5bc515fe811ccbb488cd7",
         "bundle:openhands-execution-boundary@2026-11-16;github:OpenHands/software-agent-sdk@5e49ddac5765f5dee428e3c9055028e829ccacfd;locator:openhands-workspace/openhands/workspace/docker/workspace.py"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "fa8a9d70e2740c13615ce3e3e9f4cc532fe177203b2bbd55bab95f7e82e81ac0",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "progress-and-eta-research",
       "kind": "research",
       "title": "Исследование: проверяемый прогресс и прогноз завершения проекта",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/progress-and-eta-research.md",
       "contentSha256": "47fe6bae3a46ba1d6c01cd39edc26d2b434bbd5280a2906fd1b5dae6495d4f8a",
       "sources": [
@@ -181,13 +261,21 @@
         "github:ConnorBritain/agent-time@67fb4b3931b4e6c47a53402f24287c1743a25de2/tree=43e6d58bd6152dae73ea7ca84356ade4780b8bc6/repo_id=1294117486",
         "github:maxi-max-dev/agent-eta@5767fbe61082b896612e601d8c403dc42a34b13f/tree=e25dcb7bd582bb078b5077a993e97008db3638a8/repo_id=1410273332"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "47fe6bae3a46ba1d6c01cd39edc26d2b434bbd5280a2906fd1b5dae6495d4f8a",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-coordination-research",
       "kind": "research",
       "title": "Исследование: память агентов и операционная координация",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-coordination-research.md",
       "contentSha256": "15a9ca5b7727d420dbb485c0868fd3d19b785030a44e6b69dcecc0c5fccd8964",
       "sources": [
@@ -202,13 +290,21 @@
         "bundle:targeted-backup-and-restore@2026-11-16;github:restic/restic@55abaa6de8cc82d563b916e2c46b31ce10ef8a2f;github:kopia/kopia@b6272a4ead04131cb09e3cfeb041f60410e97b05;issue-reported-advisory:GHSA-9rpx-2vhm-38v3",
         "bundle:credential-brokering-and-authorization@2026-11-16;github:opensandbox-group/OpenSandbox@4ca105e813240d663cfa9a0c9ccb50b70624246a;github:agentcordon/agentcordon@85048420592b4b269373154f6a60754b75fd49c0;github:octo-sts/app@2354277b95554f40b34950cd130a64050ff12da1;tag:octo-sts/app@v0.5.3#0f177fde54f9318e33f0bba6abaea9463a7c3afd;github:modelcontextprotocol/modelcontextprotocol@ac00313ff7f5e9f47b0e0d1ebdf9c0ad6411380b;advisory:GHSA-h3qp-hwvr-9xcq"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "15a9ca5b7727d420dbb485c0868fd3d19b785030a44e6b69dcecc0c5fccd8964",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "credential-brokering-research",
       "kind": "research",
       "title": "Исследование: безопасный доступ AI-агентов к credentials",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/credential-brokering-research.md",
       "contentSha256": "b5b4a08634273ab342a23db207b5e3ad2e332684238346907cdd18be402e62af",
       "sources": [
@@ -216,13 +312,21 @@
         "author:OpenAI Codex GPT-6",
         "bundle:credential-brokering-and-authorization@2026-11-16;github:opensandbox-group/OpenSandbox@4ca105e813240d663cfa9a0c9ccb50b70624246a;github:agentcordon/agentcordon@85048420592b4b269373154f6a60754b75fd49c0;github:octo-sts/app@2354277b95554f40b34950cd130a64050ff12da1;tag:octo-sts/app@v0.5.3#0f177fde54f9318e33f0bba6abaea9463a7c3afd;github:modelcontextprotocol/modelcontextprotocol@ac00313ff7f5e9f47b0e0d1ebdf9c0ad6411380b;advisory:GHSA-h3qp-hwvr-9xcq"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "b5b4a08634273ab342a23db207b5e3ad2e332684238346907cdd18be402e62af",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "kb-system-architecture-research",
       "kind": "research",
       "title": "Исследование: архитектура проектной и общей БЗ, поиск и мультимодальный ввод",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/kb-system-architecture-research.md",
       "contentSha256": "3e5f4eb7fc98cc31e9a412302860a499fcbe288dec945671ca4b32f78d285e9c",
       "sources": [
@@ -232,13 +336,21 @@
         "shared-kb-head:283ec02c47b7a1228ebaf878f75d400dd734e406",
         "author:OpenAI-Codex:gpt-6.1-sol"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "3e5f4eb7fc98cc31e9a412302860a499fcbe288dec945671ca4b32f78d285e9c",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-workflow-coordination-r1",
       "kind": "research",
       "title": "Исследование: ранние GitHub-проходы по агентскому workflow",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-workflow-coordination-r1.md",
       "contentSha256": "56cfa5f89689cf3e2d451ad3066289871fe42572360170be628f79b7176d8141",
       "sources": [
@@ -248,13 +360,21 @@
         "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
         "source-pins:embedded-in-extracted-sections"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "56cfa5f89689cf3e2d451ad3066289871fe42572360170be628f79b7176d8141",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-memory-sync-synthesis",
       "kind": "research",
       "title": "Исследование: память, синхронизация и local-first архитектура",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-memory-sync-synthesis.md",
       "contentSha256": "fd58bc6b90cd555eeec8e409c0498d0484e11fa9721946f8542cf0be0527a58e",
       "sources": [
@@ -264,13 +384,21 @@
         "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
         "source-pins:embedded-in-extracted-sections"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "fd58bc6b90cd555eeec8e409c0498d0484e11fa9721946f8542cf0be0527a58e",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-workflow-source-ip",
       "kind": "research",
       "title": "Исследование: закреплённые источники, лицензии и shortlist",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-workflow-source-ip.md",
       "contentSha256": "8cdba9d11389047595935e3cf3357eb30e48bb3ae1e94dff3a79f3868c9fc541",
       "sources": [
@@ -280,13 +408,21 @@
         "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
         "source-pins:embedded-in-extracted-sections"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "8cdba9d11389047595935e3cf3357eb30e48bb3ae1e94dff3a79f3868c9fc541",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-admission-coordination",
       "kind": "research",
       "title": "Исследование: admission, доски и координация агентов",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-admission-coordination.md",
       "contentSha256": "ce5ae6a1555828096c2889f84fd47ae85640be684bd88036c13e317343c3df54",
       "sources": [
@@ -296,13 +432,21 @@
         "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
         "source-pins:embedded-in-extracted-sections"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "ce5ae6a1555828096c2889f84fd47ae85640be684bd88036c13e317343c3df54",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-source-review-runtime",
       "kind": "research",
       "title": "Исследование: source review, доставка задач и runtime boundaries",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-source-review-runtime.md",
       "contentSha256": "1602dd4e96c10761409feb4fd90f9e387b59f905496b7adb8a5b3e80f031aac0",
       "sources": [
@@ -312,13 +456,21 @@
         "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
         "source-pins:embedded-in-extracted-sections"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "1602dd4e96c10761409feb4fd90f9e387b59f905496b7adb8a5b3e80f031aac0",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-memory-bridge-execution",
       "kind": "research",
       "title": "Исследование: память, межагентная связь и выполнение",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-memory-bridge-execution.md",
       "contentSha256": "3769777e8c5f7192c136f2b91af41b138fee341cb5ba8c2cc5e498c37cfa38d0",
       "sources": [
@@ -328,13 +480,21 @@
         "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
         "source-pins:embedded-in-extracted-sections"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "3769777e8c5f7192c136f2b91af41b138fee341cb5ba8c2cc5e498c37cfa38d0",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "local-kb-file-ingestion",
       "kind": "research",
       "title": "Исследование: многоформатная локальная и портфельная БЗ",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/local-kb-file-ingestion-research-2026-11-18.md",
       "contentSha256": "2f600b7ec313b9ebf992e3797c68c337350176b0a29ad61d1aba9fd6bbb94332",
       "sources": [
@@ -356,13 +516,21 @@
         "https://learn.microsoft.com/en-us/dotnet/api/system.io.filestream.read?view=net-8.0",
         "https://learn.microsoft.com/en-us/dotnet/standard/io/how-to-read-text-from-a-file"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "2f600b7ec313b9ebf992e3797c68c337350176b0a29ad61d1aba9fd6bbb94332",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-coordination-solutions",
       "kind": "research",
       "title": "Исследование: подборка решений и полномочия агентов (V2)",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-coordination-solutions.md",
       "contentSha256": "f2a47d70a6e53a354b82193a1f85bff97493ef208746fa52dae574bbfc86ef8f",
       "sources": [
@@ -377,13 +545,21 @@
         "bundle:targeted-backup-and-restore@2026-11-16;github:restic/restic@55abaa6de8cc82d563b916e2c46b31ce10ef8a2f;github:kopia/kopia@b6272a4ead04131cb09e3cfeb041f60410e97b05;issue-reported-advisory:GHSA-9rpx-2vhm-38v3",
         "bundle:credential-brokering-and-authorization@2026-11-16;github:opensandbox-group/OpenSandbox@4ca105e813240d663cfa9a0c9ccb50b70624246a;github:agentcordon/agentcordon@85048420592b4b269373154f6a60754b75fd49c0;github:octo-sts/app@2354277b95554f40b34950cd130a64050ff12da1;tag:octo-sts/app@v0.5.3#0f177fde54f9318e33f0bba6abaea9463a7c3afd;github:modelcontextprotocol/modelcontextprotocol@ac00313ff7f5e9f47b0e0d1ebdf9c0ad6411380b;advisory:GHSA-h3qp-hwvr-9xcq"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "f2a47d70a6e53a354b82193a1f85bff97493ef208746fa52dae574bbfc86ef8f",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     },
     {
       "id": "agent-memory-sync-patterns",
       "kind": "research",
       "title": "Исследование: переносимая память, синхронизация между ПК и доставка событий",
-      "status": "draft",
+      "status": "accepted",
       "path": "knowledge/records/agent-memory-sync-patterns.md",
       "contentSha256": "cbe4d9f18f400ef895690fc2de169d31cd23874addbdffe8f1d53f482aa2f9bf",
       "sources": [
@@ -393,7 +569,15 @@
         "derived-from:agent-workflow-research@03a509d87fd8d41addca3f7a8a00833710e3d47df01f0a44a27732ad7856cac9",
         "source-pins:embedded-in-extracted-sections"
       ],
-      "review": null
+      "review": {
+        "by": "owner",
+        "at": "2026-12-02T08:00:00Z",
+        "contentSha256": "cbe4d9f18f400ef895690fc2de169d31cd23874addbdffe8f1d53f482aa2f9bf",
+        "evidence": [
+          "owner-review:T-179",
+          "kb-check:pass"
+        ]
+      }
     }
   ]
 }
