@@ -37,7 +37,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<path-to-regist
 
 Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command supports structured `-Json` output.
 
-- `df help` — lists all 14 supported commands (`df help -Json`).
+- `df help` — lists all 15 supported commands (`df help -Json`).
 - `df version` — prints CLI version, PowerShell version, active `HEAD`, branch, and repository metadata.
 - `df doctor` — runs all 4 health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`).
 - `df task` — manages isolated linked task worktrees:
@@ -47,7 +47,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df task audit`
   - `df task gc [-BaseRef origin/main] [-DryRun] [-Json]` — safely deletes only merged `task/*` branches (`git branch -d`) while preserving active worktrees, unmerged branches, and quarantined branches (`config/worktree-quarantine.json`, `T-013`).
 - `df kb` — interacts with Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`).
-- `df gate` — runs verification (`df gate -Quick` for fast syntax/JSON/KB checks, `df gate -Full` for the complete `quality-gate.ps1` suite).
+- `df gate` — runs verification (`df gate -Quick` for fast syntax/JSON/KB checks, `df gate -PushSize` for the 10 MiB / 40 MiB push-size and forbidden-artifact verifier `scripts/verify-push-size.ps1`, `df gate -Full` for the complete `quality-gate.ps1` suite).
 - `df pr` — inspects GitHub PR state and runs merge preflight (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
 - `df viewer` — controls the local dashboard (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
 - `df mcp` — runs the stdio JSON-RPC 2.0 Control Plane server (`df mcp start`, `df mcp manifest -Json` for IDE registration).
@@ -60,6 +60,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-DryRun] [-Json]`
   - `df backup verify -ArchivePath <zip> [-Json]`
 - `df deps` — runs offline supply-chain checks (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`).
+- `df profile` — manages multi-client Git identity and NDA profile vault entries (`df profile list|add|show|apply|remove -VaultPath <json>`).
 
 ## 4. Configuration
 

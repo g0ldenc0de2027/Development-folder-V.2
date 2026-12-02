@@ -83,14 +83,14 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $verRes = Invoke-DfProcess -Arguments @('version', '-Json')
 Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
 $ver = $verRes.StdOut | ConvertFrom-Json
-Assert-That ($ver.cliVersion -ceq '1.0.0-v3.4' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+Assert-That ($ver.cliVersion -ceq '1.0.0-v3.5' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
 
 # 2. df help -Json
 $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json exits 0'
 $help = $helpRes.StdOut | ConvertFrom-Json
 $cmdNames = @($help.commands | ForEach-Object name)
-Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,pr,viewer,mcp,agents,new,handover,backup,deps') 'df help exposes all 14 commands'
+Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,pr,viewer,mcp,agents,new,handover,backup,deps,profile') 'df help exposes all 15 commands'
 
 # 2b. df mcp manifest / agents sync -DryRun / new -ListProfiles
 $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
@@ -113,9 +113,14 @@ try {
     $hDry = Invoke-DfProcess -Arguments @('handover', '-ProjectRoot', $sampleProd, '-OutDir', $handoverOut, '-DryRun', '-Json')
     $bDry = Invoke-DfProcess -Arguments @('backup', 'run', '-OutDir', $backupOut, '-DryRun', '-Json')
     $dAud = Invoke-DfProcess -Arguments @('deps', 'audit', '-ProjectRoot', $sampleProd, '-Json')
+    $pVault = Join-Path $cliDryRoot 'profiles.json'
+    $pLst = Invoke-DfProcess -Arguments @('profile', 'list', '-VaultPath', $pVault, '-Json')
+    $psCheck = Invoke-DfProcess -Arguments @('gate', '-PushSize', '-BaseRef', 'origin/main', '-Json')
     Assert-That ($hDry.ExitCode -eq 0 -and ($hDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $handoverOut)) 'df handover -DryRun succeeds cleanly'
     Assert-That ($bDry.ExitCode -eq 0 -and ($bDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $backupOut)) 'df backup run -DryRun succeeds cleanly'
     Assert-That ($dAud.ExitCode -eq 0 -and ($dAud.StdOut | ConvertFrom-Json).status -ceq 'pass') 'df deps audit -Json succeeds cleanly'
+    Assert-That ($pLst.ExitCode -eq 0 -and ($pLst.StdOut | ConvertFrom-Json).count -eq 0) 'df profile list -Json succeeds cleanly'
+    Assert-That ($psCheck.ExitCode -eq 0 -and ($psCheck.StdOut | ConvertFrom-Json).status -ceq 'pass') 'df gate -PushSize -Json passes cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $cliDryRoot
 }
@@ -219,4 +224,4 @@ try {
 # 8. scripts/df.cmd invocation via cmd.exe
 $cmdLauncher = (Resolve-Path (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.4') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.5') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'

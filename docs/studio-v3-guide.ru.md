@@ -37,7 +37,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 
 Единая точка входа: `scripts/df.ps1` (или `scripts/df.cmd`). Все команды поддерживают структурированный вывод `-Json`.
 
-- `df help` — перечисляет доступные 14 команд и краткую справку (`df help -Json`).
+- `df help` — перечисляет доступные 15 команд и краткую справку (`df help -Json`).
 - `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
 - `df doctor` — диагностика по 4 контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`).
 - `df task` — полный жизненный цикл изолированных задач:
@@ -47,7 +47,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
   - `df task audit`
   - `df task gc [-BaseRef origin/main] [-DryRun] [-Json]` — безопасная уборка влитых веток `task/*` (`git branch -d`) с защитой активных worktrees, неслитых веток и карантина (`config/worktree-quarantine.json`, `T-013`).
 - `df kb` — операции с Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`).
-- `df gate` — локальные проверки качества (`df gate -Quick` для быстрого синтаксиса/KB/JSON, `df gate -Full` для полного конвейера `quality-gate.ps1`).
+- `df gate` — локальные проверки качества (`df gate -Quick` для быстрого синтаксиса/KB/JSON, `df gate -PushSize` для контроля лимита push 10 MiB / 40 MiB и запрещённых бинарников через `scripts/verify-push-size.ps1`, `df gate -Full` для полного конвейера `quality-gate.ps1`).
 - `df pr` — статус открытых PR и preflight перед слиянием (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
 - `df viewer` — управление панелью мониторинга (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
 - `df mcp` — локальный Control Plane по протоколу JSON-RPC 2.0 (`df mcp start`, `df mcp manifest -Json` для подключения IDE).
@@ -60,6 +60,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
   - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-DryRun] [-Json]`
   - `df backup verify -ArchivePath <zip> [-Json]`
 - `df deps` — аудит цепочки поставок (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`).
+- `df profile` — управление локальным хранилищем клиентских профилей Git identity и NDA (`df profile list|add|show|apply|remove -VaultPath <json>`).
 
 ## 4. Настройки
 

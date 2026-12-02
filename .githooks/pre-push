@@ -171,6 +171,9 @@ if [ "${#published_main}" -ne 40 ]; then
     exit 1
 fi
 pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-task-scope.ps1" -TaskId "$task_id" -BaseRef "$published_main" -ExpectedHeadSha "$outgoing_sha"
+if [ -f "$repo_root/scripts/verify-push-size.ps1" ]; then
+    pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-push-size.ps1" -RepositoryRoot "$repo_root" -BaseRef "$published_main" -PushRange "$push_range"
+fi
 pwsh -NoLogo -NoProfile -File "$repo_root/scripts/quality-gate.ps1" -BaseRef "$published_main" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -PushRange "$push_range"
 
 if [ "$(git symbolic-ref --quiet HEAD)" != "$current_ref" ] || [ "$(git rev-parse --verify HEAD)" != "$outgoing_sha" ]; then
