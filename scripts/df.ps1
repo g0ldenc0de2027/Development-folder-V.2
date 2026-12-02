@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.2'
+$cliVersion = '1.0.0-v3.3'
 
 function Fail([string]$Code) {
     throw $Code
@@ -220,7 +220,8 @@ switch ($commandKey) {
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
                 [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' },
                 [ordered]@{ name = 'handover'; summary = 'Export a sanitized client handover archive, dossier, and SHA-256 manifest (-OutDir, -DryRun, -Json)' },
-                [ordered]@{ name = 'backup'; summary = 'Create or verify SHA-256 attested Studio Control Plane backups (run, verify)' }
+                [ordered]@{ name = 'backup'; summary = 'Create or verify SHA-256 attested Studio Control Plane backups (run, verify)' },
+                [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning across stack profiles (audit)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -836,6 +837,22 @@ switch ($commandKey) {
             }
             default { Fail "DF_UNKNOWN_BACKUP_SUBCOMMAND:$sub" }
         }
+        break
+    }
+
+    'deps' {
+        if ($rest.Count -lt 1) { Fail 'DF_DEPS_SUBCOMMAND_REQUIRED' }
+        $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        if ($sub -cne 'audit') { Fail "DF_UNKNOWN_DEPS_SUBCOMMAND:$sub" }
+        Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Tier')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        $targetRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
+        $auditArgs = @{ ProjectRoot = $targetRoot }
+        if ($parsed.Values.Contains('Tier')) { $auditArgs['Tier'] = [string]$parsed.Values['Tier'] }
+        $res = Invoke-DfDepsAudit @auditArgs
+        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
         break
     }
 

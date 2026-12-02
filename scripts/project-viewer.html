@@ -4,18 +4,51 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Проекты и задачи</title>
 <style nonce="{{CSP_NONCE}}">
-:root {color-scheme:light dark; font:15px system-ui; --accent:#175eaa; --line:#89929b; --surface:#f2f6fa; --progress-lightness:43%}
-@media(prefers-color-scheme:dark){:root{--accent:#9acaff;--surface:#202b38;--progress-lightness:58%}}
-body{margin:0;padding:clamp(1rem,4vw,3rem);max-width:100rem}
-header, .tools {display:flex;flex-wrap:wrap;gap:1rem;align-items:center}
+:root {color-scheme:light dark; font:15px system-ui; --bg:#ffffff; --surface:#f2f6fa; --ink:#111827; --line:#6b7280; --accent:#14539e; --progress-lightness:43%}
+html[data-theme="light"] {color-scheme:light; --bg:#ffffff; --surface:#f2f6fa; --ink:#111827; --line:#6b7280; --progress-lightness:43%}
+html[data-theme="dark"] {color-scheme:dark; --bg:#0f172a; --surface:#1e293b; --ink:#f1f5f9; --line:#64748b; --progress-lightness:58%}
+@media(prefers-color-scheme:dark){html:not([data-theme="light"]){--bg:#0f172a;--surface:#1e293b;--ink:#f1f5f9;--line:#64748b;--accent:#7dd3fc;--progress-lightness:58%}}
+html[data-accent="blue"] {--accent:#14539e}
+html[data-accent="indigo"] {--accent:#3730a3}
+html[data-accent="purple"] {--accent:#6b21a8}
+html[data-accent="pink"] {--accent:#9d174d}
+html[data-accent="red"] {--accent:#b91c1c}
+html[data-accent="orange"] {--accent:#9a3412}
+html[data-accent="amber"] {--accent:#854d0e}
+html[data-accent="green"] {--accent:#166534}
+html[data-accent="teal"] {--accent:#115e59}
+html[data-theme="dark"][data-accent="blue"] {--accent:#7dd3fc}
+html[data-theme="dark"][data-accent="indigo"] {--accent:#a5b4fc}
+html[data-theme="dark"][data-accent="purple"] {--accent:#d8b4fe}
+html[data-theme="dark"][data-accent="pink"] {--accent:#f9a8d4}
+html[data-theme="dark"][data-accent="red"] {--accent:#fca5a5}
+html[data-theme="dark"][data-accent="orange"] {--accent:#fdba74}
+html[data-theme="dark"][data-accent="amber"] {--accent:#fcd34d}
+html[data-theme="dark"][data-accent="green"] {--accent:#86efac}
+html[data-theme="dark"][data-accent="teal"] {--accent:#5eead4}
+@media(prefers-color-scheme:dark){
+html:not([data-theme="light"])[data-accent="blue"]{--accent:#7dd3fc}
+html:not([data-theme="light"])[data-accent="indigo"]{--accent:#a5b4fc}
+html:not([data-theme="light"])[data-accent="purple"]{--accent:#d8b4fe}
+html:not([data-theme="light"])[data-accent="pink"]{--accent:#f9a8d4}
+html:not([data-theme="light"])[data-accent="red"]{--accent:#fca5a5}
+html:not([data-theme="light"])[data-accent="orange"]{--accent:#fdba74}
+html:not([data-theme="light"])[data-accent="amber"]{--accent:#fcd34d}
+html:not([data-theme="light"])[data-accent="green"]{--accent:#86efac}
+html:not([data-theme="light"])[data-accent="teal"]{--accent:#5eead4}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.001ms !important;transition-duration:0.001ms !important;scroll-behavior:auto !important}}
+body{margin:0;padding:clamp(1rem,4vw,3rem);max-width:100rem;background:var(--bg);color:var(--ink)}
+header, .tools, .hdr-controls {display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}
 header{justify-content:space-between} h1,h2{margin:.5rem 0}
-button,input,select{font:inherit;padding:.45rem .65rem} button{cursor:pointer}
+button,input,select{font:inherit;padding:.45rem .65rem;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:.35rem} button{cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 a,.task{color:var(--accent)} .task{background:none;border:0;text-align:start;padding:0;text-decoration:underline}
 label{display:inline-flex;align-items:center;gap:.4rem}.tools{margin:1rem 0}
 .table{overflow:auto;border:1px solid var(--line);border-radius:.6rem}
 table{width:100%;border-collapse:collapse;text-align:start} th,td{text-align:start;vertical-align:top;padding:.65rem;border-bottom:1px solid var(--line)}
 thead{background:var(--surface)} pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;background:var(--surface)}
-dialog{width:min(78rem,85vw);max-height:85vh;overflow:auto;border:1px solid var(--line);border-radius:.6rem}
+dialog{width:min(78rem,85vw);max-height:85vh;overflow:auto;border:1px solid var(--line);border-radius:.6rem;background:var(--bg);color:var(--ink)}
 li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 .board[hidden] { display: none; }
 .board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
@@ -61,41 +94,50 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 .cal-card h5 { margin: 0 0 .35rem; }
 .cal-value { font-size: 1.25rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 </style>
-<header><h1>Проекты и задачи</h1><button id="refresh">Обновить</button></header>
+<header>
+<h1 data-i18n="app.title">Проекты и задачи</h1>
+<div class="hdr-controls">
+<label><span data-i18n="ui.theme">Тема</span> <select id="ui-theme"><option value="system" data-i18n="theme.system">Системная</option><option value="light" data-i18n="theme.light">Светлая</option><option value="dark" data-i18n="theme.dark">Тёмная</option></select></label>
+<label><span data-i18n="ui.accent">Палитра</span> <select id="ui-accent"><option value="blue" data-i18n="accent.blue">Синяя</option><option value="indigo" data-i18n="accent.indigo">Индиго</option><option value="purple" data-i18n="accent.purple">Фиолетовая</option><option value="pink" data-i18n="accent.pink">Розовая</option><option value="red" data-i18n="accent.red">Красная</option><option value="orange" data-i18n="accent.orange">Оранжевая</option><option value="amber" data-i18n="accent.amber">Янтарная</option><option value="green" data-i18n="accent.green">Зелёная</option><option value="teal" data-i18n="accent.teal">Бирюзовая</option></select></label>
+<label><span data-i18n="ui.lang">Язык</span> <select id="ui-lang"><option value="ru">Русский (ru)</option><option value="en">English (en)</option><option value="zh-Hans" disabled>中文 (zh-Hans)</option><option value="hi" disabled>हिन्दी (hi)</option><option value="es" disabled>Español (es)</option><option value="ar" disabled>العربية (ar · RTL)</option><option value="fr" disabled>Français (fr)</option><option value="bn" disabled>বাংলা (bn)</option><option value="pt-BR" disabled>Português (pt-BR)</option><option value="de" disabled>Deutsch (de)</option></select></label>
+<label><span data-i18n="ui.autoRefresh">Авто</span> <select id="ui-autorefresh"><option value="0" data-i18n="refresh.off">Выкл</option><option value="30">30s</option><option value="60">60s</option></select></label>
+<button id="refresh" data-i18n="action.refresh">Обновить</button>
+</div>
+</header>
 <p id="notice" role="status"></p>
 <main>
 <section id="portfolio" aria-labelledby="portfolio-title">
-<h2 id="portfolio-title">Проекты</h2><ul id="projects"></ul>
+<h2 id="portfolio-title" data-i18n="section.projects">Проекты</h2><ul id="projects"></ul>
 <section aria-labelledby="owner-queue-title">
-<h3 id="owner-queue-title">Ожидают решения владельца</h3>
+<h3 id="owner-queue-title" data-i18n="section.ownerQueue">Ожидают решения владельца</h3>
 <ul id="owner-queue"></ul>
 </section>
 </section>
 <section id="project" hidden aria-labelledby="name">
-<button id="back">Все проекты</button><h2 id="name" tabindex="-1"></h2><ul id="sources"></ul>
+<button id="back" data-i18n="action.back">Все проекты</button><h2 id="name" tabindex="-1"></h2><ul id="sources"></ul>
 <section class="dashboard" aria-labelledby="progress-title">
-<h3 id="progress-title">Ход разработки</h3>
+<h3 id="progress-title" data-i18n="section.progress">Ход разработки</h3>
 <dl id="progress-totals" class="metrics"></dl>
 <p id="progress-freshness" hidden></p>
 <div id="progress-scale"></div>
 <section aria-labelledby="weighted-title">
-<h4 id="weighted-title">Готовность утверждённого объёма</h4>
+<h4 id="weighted-title" data-i18n="section.weighted">Готовность утверждённого объёма</h4>
 <p id="weighted-status"></p>
 <div id="weighted-scale"></div>
 </section>
 <section aria-labelledby="date-forecast-title">
-<h4 id="date-forecast-title">Прогноз завершения</h4>
+<h4 id="date-forecast-title" data-i18n="section.forecast">Прогноз завершения</h4>
 <p id="date-forecast"></p>
 </section>
 <section aria-labelledby="cost-title">
-<h4 id="cost-title">Стоимость разработки</h4>
+<h4 id="cost-title" data-i18n="section.cost">Стоимость разработки</h4>
 <p id="cost-status"></p>
 <dl id="cost-totals" class="metrics"></dl>
 </section>
 <div id="overview" aria-label="Фильтры сводки проекта"></div>
 </section>
 <section aria-labelledby="period-title">
-<h3 id="period-title">Работа за период</h3>
+<h3 id="period-title" data-i18n="section.period">Работа за период</h3>
 <form id="period-form" class="tools">
 <label>Период <select id="period-range">
 <option value="1">Сегодня</option><option value="3">3 дня</option>
@@ -110,7 +152,7 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 <div id="period-result"></div>
 </section>
 <section id="velocity-section" class="velocity-panel" aria-labelledby="velocity-title">
-<h3 id="velocity-title">Темп и трудозатраты (Worklog &amp; Velocity)</h3>
+<h3 id="velocity-title" data-i18n="section.velocity">Темп и трудозатраты (Worklog &amp; Velocity)</h3>
 <div id="vel-windows" class="vel-windows" role="group" aria-label="Окно анализа темпа"></div>
 <form id="vel-form" class="tools">
 <span id="vel-custom" hidden>
@@ -170,7 +212,7 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 </section>
 </section>
 <section aria-labelledby="timeline-title">
-<h3 id="timeline-title">Этапы проекта</h3>
+<h3 id="timeline-title" data-i18n="section.timeline">Этапы проекта</h3>
 <p id="project-dates"></p>
 <ul id="timeline"></ul>
 </section>
@@ -1605,6 +1647,145 @@ byId('cal-copy-md').addEventListener('click', async () => {
 });
 renderVelocityWindowButtons();
 
+const SUPPORTED_LOCALES = {
+  ru: { dir: 'ltr', active: true },
+  en: { dir: 'ltr', active: true },
+  'zh-Hans': { dir: 'ltr', active: false },
+  hi: { dir: 'ltr', active: false },
+  es: { dir: 'ltr', active: false },
+  ar: { dir: 'rtl', active: false },
+  fr: { dir: 'ltr', active: false },
+  bn: { dir: 'ltr', active: false },
+  'pt-BR': { dir: 'ltr', active: false },
+  de: { dir: 'ltr', active: false }
+};
+
+const I18N = {
+  ru: {
+    'app.title': 'Проекты и задачи',
+    'ui.theme': 'Тема',
+    'ui.accent': 'Палитра',
+    'ui.lang': 'Язык',
+    'ui.autoRefresh': 'Авто',
+    'theme.system': 'Системная',
+    'theme.light': 'Светлая',
+    'theme.dark': 'Тёмная',
+    'accent.blue': 'Синяя',
+    'accent.indigo': 'Индиго',
+    'accent.purple': 'Фиолетовая',
+    'accent.pink': 'Розовая',
+    'accent.red': 'Красная',
+    'accent.orange': 'Оранжевая',
+    'accent.amber': 'Янтарная',
+    'accent.green': 'Зелёная',
+    'accent.teal': 'Бирюзовая',
+    'refresh.off': 'Выкл',
+    'action.refresh': 'Обновить',
+    'action.back': 'Все проекты',
+    'section.projects': 'Проекты',
+    'section.ownerQueue': 'Ожидают решения владельца',
+    'section.progress': 'Ход разработки',
+    'section.weighted': 'Готовность утверждённого объёма',
+    'section.forecast': 'Прогноз завершения',
+    'section.cost': 'Стоимость разработки',
+    'section.period': 'Работа за период',
+    'section.velocity': 'Темп и трудозатраты (Worklog & Velocity)',
+    'section.timeline': 'Этапы проекта'
+  },
+  en: {
+    'app.title': 'Projects & Tasks',
+    'ui.theme': 'Theme',
+    'ui.accent': 'Accent',
+    'ui.lang': 'Language',
+    'ui.autoRefresh': 'Auto',
+    'theme.system': 'System',
+    'theme.light': 'Light',
+    'theme.dark': 'Dark',
+    'accent.blue': 'Blue',
+    'accent.indigo': 'Indigo',
+    'accent.purple': 'Purple',
+    'accent.pink': 'Pink',
+    'accent.red': 'Red',
+    'accent.orange': 'Orange',
+    'accent.amber': 'Amber',
+    'accent.green': 'Green',
+    'accent.teal': 'Teal',
+    'refresh.off': 'Off',
+    'action.refresh': 'Refresh',
+    'action.back': 'All projects',
+    'section.projects': 'Projects',
+    'section.ownerQueue': 'Awaiting Owner Decision',
+    'section.progress': 'Development Progress',
+    'section.weighted': 'Approved Scope Completion',
+    'section.forecast': 'Completion Forecast',
+    'section.cost': 'Development Cost',
+    'section.period': 'Work by Period',
+    'section.velocity': 'Velocity & Worklog',
+    'section.timeline': 'Project Milestones'
+  }
+};
+
+let autoRefreshTimer = null;
+
+function applyUiPrefs() {
+  const themeSel = byId('ui-theme');
+  const accentSel = byId('ui-accent');
+  const langSel = byId('ui-lang');
+  const autoSel = byId('ui-autorefresh');
+
+  const theme = ['system', 'light', 'dark'].includes(themeSel.value) ? themeSel.value : 'system';
+  const accent = ['blue', 'indigo', 'purple', 'pink', 'red', 'orange', 'amber', 'green', 'teal'].includes(accentSel.value) ? accentSel.value : 'blue';
+  const lang = I18N[langSel.value] ? langSel.value : 'ru';
+  const sec = Number(autoSel.value) || 0;
+
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.setAttribute('data-accent', accent);
+  document.documentElement.lang = lang;
+  document.documentElement.dir = SUPPORTED_LOCALES[lang]?.dir ?? 'ltr';
+
+  const dict = I18N[lang];
+  document.title = dict['app.title'];
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    const key = el.getAttribute('data-i18n');
+    if (key && Object.hasOwn(dict, key)) el.textContent = dict[key];
+  }
+
+  try {
+    localStorage.setItem('df.viewer.theme', theme);
+    localStorage.setItem('df.viewer.accent', accent);
+    localStorage.setItem('df.viewer.lang', lang);
+    localStorage.setItem('df.viewer.autoRefresh', String(sec));
+  } catch {}
+
+  if (autoRefreshTimer !== null) {
+    clearInterval(autoRefreshTimer);
+    autoRefreshTimer = null;
+  }
+  if (sec > 0) {
+    autoRefreshTimer = setInterval(() => {
+      if (!document.hidden && !byId('refresh').disabled) load(true);
+    }, sec * 1000);
+  }
+}
+
+function initUiPrefs() {
+  try {
+    const t = localStorage.getItem('df.viewer.theme');
+    const a = localStorage.getItem('df.viewer.accent');
+    const l = localStorage.getItem('df.viewer.lang');
+    const r = localStorage.getItem('df.viewer.autoRefresh');
+    if (t && ['system', 'light', 'dark'].includes(t)) byId('ui-theme').value = t;
+    if (a && ['blue', 'indigo', 'purple', 'pink', 'red', 'orange', 'amber', 'green', 'teal'].includes(a)) byId('ui-accent').value = a;
+    if (l && I18N[l]) byId('ui-lang').value = l;
+    if (r && ['0', '30', '60'].includes(r)) byId('ui-autorefresh').value = r;
+  } catch {}
+  for (const id of ['ui-theme', 'ui-accent', 'ui-lang', 'ui-autorefresh']) {
+    byId(id).addEventListener('change', applyUiPrefs);
+  }
+  applyUiPrefs();
+}
+
+initUiPrefs();
 load(false);
 </script>
 </html>

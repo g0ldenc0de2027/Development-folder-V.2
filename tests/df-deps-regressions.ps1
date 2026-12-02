@@ -1,0 +1,69 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectFactory.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/DepsAudit.psm1') -Force
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-deps-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureRoot
+try {
+    # 1. Clean 5-profile composite repo with lockfiles -> status 'pass'
+    $cleanParent = Join-Path $fixtureRoot 'clean'
+    [void][IO.Directory]::CreateDirectory($cleanParent)
+    $created = New-DfProject `
+        -ControlPlaneRoot $repoRoot `
+        -Name 'clean-app' `
+        -Destination $cleanParent `
+        -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra') `
+        -Tier 'C3' `
+        -NdaLevel 'strict-local-only'
+    $cleanDir = $created.targetDir
+    foreach ($lock in @('pnpm-lock.yaml', 'uv.lock', 'pubspec.lock')) {
+        [IO.File]::WriteAllText((Join-Path $cleanDir $lock), "lockfile-v1`n", $utf8)
+    }
+
+    $cleanAudit = Invoke-DfDepsAudit -ProjectRoot $cleanDir
+    Assert-That ($cleanAudit.status -ceq 'pass' -and $cleanAudit.detectedStacks.Count -eq 5 -and $cleanAudit.misePresent -and $cleanAudit.summary.errors -eq 0) 'Clean 5-profile repo passes Invoke-DfDepsAudit with 0 errors'
+
+    # 2. Violated repo across all 5 stacks -> status 'fail' with exact error codes
+    $badDir = Join-Path $fixtureRoot 'violated'
+    [void][IO.Directory]::CreateDirectory($badDir)
+    [IO.File]::WriteAllText((Join-Path $badDir 'package.json'), '{"name":"bad","dependencies":{"left-pad":"*"}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir '.npmrc'), "minimum-release-age=60`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir 'pyproject.toml'), '[project]' + "`n" + 'dependencies = ["requests==*"]' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir 'go.mod'), "module example.invalid/bad`n`ngo 1.20`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir 'pubspec.yaml'), "name: bad`ndependencies:`n  http: any`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir 'Dockerfile'), "FROM alpine:latest`nCMD [`"sh`"]`n", $utf8)
+
+    $badAudit = Invoke-DfDepsAudit -ProjectRoot $badDir -Tier 'C3'
+    $codes = @($badAudit.findings | ForEach-Object { $_['code'] })
+    Assert-That ($badAudit.status -ceq 'fail' -and $badAudit.tier -ceq 'C3') 'Violated repo returns status fail under tier C3'
+    foreach ($expectedCode in @(
+        'DEPS_NPMRC_QUARANTINE_MISSING',
+        'DEPS_NPMRC_SAVE_EXACT_MISSING',
+        'DEPS_TS_UNPINNED_VERSION',
+        'DEPS_PY_UNPINNED_VERSION',
+        'DEPS_GO_VERSION_TOO_OLD',
+        'DEPS_FLUTTER_ANY_VERSION',
+        'DEPS_DOCKER_FLOATING_TAG',
+        'DEPS_DOCKER_ROOT_USER'
+    )) {
+        Assert-That ($codes -ccontains $expectedCode) "DepsAudit reports expected finding $expectedCode"
+    }
+
+    # 3. UNC path fails closed
+    $uncErr = $false
+    try { $null = Invoke-DfDepsAudit -ProjectRoot '\\fileserver\share\repo' } catch { $uncErr = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }
+    Assert-That $uncErr 'Invoke-DfDepsAudit rejects UNC ProjectRoot fail-closed'
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureRoot
+}
