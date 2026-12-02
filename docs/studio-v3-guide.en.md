@@ -1,0 +1,97 @@
+# Development Folder V3 (Studio OS) User Guide
+
+Complete English reference guide per Rule 16 covering the unified `df` CLI, `df-mcp` Control Plane server, `df new` project factory, `df handover` client delivery engine, `df backup` verification, `df deps audit` supply-chain guard, and `project-viewer` Command Center UI.
+
+## 1. Installation
+
+- **Supported Host:** Windows 11 x64 (`26H2` build `26300`, `ge_release`) as defined in `config/runtime-support.json`.
+- **Required Toolchain:** `PowerShell 7.6 LTS` (`>= 7.6.10`), `Git for Windows`, and `GitHub CLI (gh)`. Audit binaries (`actionlint`, `gitleaks`) are pinned by SHA-256 in `config/security/tools.json`.
+- **Embedded Database:** Windows built-in `winsqlite3.dll` with FTS5 enabled (ships natively with Windows 11, no extra runtime needed).
+- **Initialize Local Worktree Policy:** Inside any fresh clone or linked task worktree run:
+
+```powershell
+pwsh -NoProfile -File scripts/github/configure-local.ps1
+```
+
+## 2. First Launch
+
+1. Validate runtime, worktree hygiene, and local knowledge base integrity in a single call:
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 doctor -Json
+```
+
+2. Build the Dual-KB 2.0 `SQLite FTS5` index and confirm `status: ready`:
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 kb index
+```
+
+3. Start the local Command Center UI (`project-viewer`):
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<path-to-registry.json>" -Port 8765
+```
+
+## 3. CLI Features and Commands
+
+Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command supports structured `-Json` output.
+
+- `df help` — lists all 14 supported commands (`df help -Json`).
+- `df version` — prints CLI version, PowerShell version, active `HEAD`, branch, and repository metadata.
+- `df doctor` — runs all 4 health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`).
+- `df task` — manages isolated linked task worktrees:
+  - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
+  - `df task list [-Json]`
+  - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
+  - `df task audit`
+  - `df task gc [-BaseRef origin/main] [-DryRun] [-Json]` — safely deletes only merged `task/*` branches (`git branch -d`) while preserving active worktrees, unmerged branches, and quarantined branches (`config/worktree-quarantine.json`, `T-013`).
+- `df kb` — interacts with Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`).
+- `df gate` — runs verification (`df gate -Quick` for fast syntax/JSON/KB checks, `df gate -Full` for the complete `quality-gate.ps1` suite).
+- `df pr` — inspects GitHub PR state and runs merge preflight (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
+- `df viewer` — controls the local dashboard (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
+- `df mcp` — runs the stdio JSON-RPC 2.0 Control Plane server (`df mcp start`, `df mcp manifest -Json` for IDE registration).
+- `df agents` — generates thin AI adapter entrypoints without duplicating canonical rules (`df agents sync [-OutDir <dir>] [-DryRun] [-Json]` writes `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/00-core.mdc`).
+- `df new` — scaffolds isolated polyglot product repositories:
+  - `df new -ListProfiles -Json` — lists all 5 stack profiles (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`), `C1/C2/C3` tiers, and NDA levels.
+  - `df new -Name <name> -Destination <dir> -Profiles ts-web,py-api -Tier C2 -NdaLevel strict-local-only [-ClientName <client>] [-DryRun] [-Json]`.
+- `df handover` — exports a sanitized client delivery archive (`df handover -OutDir <dir> [-ProjectRoot <dir>] [-MaxFileBytes <n>] [-DryRun] [-Json]`).
+- `df backup` — creates and verifies SHA-256 attested Studio Control Plane backups:
+  - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-DryRun] [-Json]`
+  - `df backup verify -ArchivePath <zip> [-Json]`
+- `df deps` — runs offline supply-chain checks (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`).
+
+## 4. Configuration
+
+- **Stack Profiles & Quality Tiers:** declared in `config/project-profiles.json` (`tiers`: `C1` >= `70%`, `C2` >= `80%`, `C3` >= `90%` test coverage; `ndaLevels`: `public`, `private-cloud-ai-ok`, `strict-local-only`).
+- **Project Passport (`.etalon.json`):** stores `projectId`, `name`, `clientName`, `tier`, `ndaLevel`, and `profiles`; consumed by `df-mcp`, `df handover`, and `df deps audit`.
+- **Command Center UI (`scripts/project-viewer.html`):**
+  - Provides `18` Design Token theme × accent combinations (Rule 7: `system|light|dark` × 9 accents `blue..teal`) meeting WCAG 2.2 AA (`>= 4.5:1`) contrast plus `prefers-reduced-motion`.
+  - Provides RU/EN localization across 29 keys (`SUPPORTED_LOCALES` covering all 10 Rule 15 locales including `ar` `rtl`) and visibility-aware auto-refresh (`Off / 30s / 60s`).
+
+## 5. Errors and Recovery
+
+- `TASK-SCOPE=FAIL`: modified files fall outside `## Зона файлов` in `tasks/T-NNN*.md`; revert unrelated files or update the task scope card.
+- `WORKTREE_AUDIT_*`: dirty sibling worktree or misconfigured worktree Git identity; run `df task audit` and re-run `scripts/github/configure-local.ps1` inside the affected worktree.
+- `KB2_INVALID_PATH` / `KB2_REPARSE_POINT`: fail-closed refusal of UNC network paths, Win32 device paths, or reparse points (junctions/symlinks); pass a direct local drive path.
+- `HANDOVER_SECRET_DETECTED:<file>` / `HANDOVER_OUTDIR_INSIDE_SOURCE`: handover export blocked due to a leaked secret/key pattern in source files or destination placed inside source root; remove the secret and target an external empty directory.
+- `BACKUP_ARCHIVE_SHA_MISMATCH` / `BACKUP_ZIP_SLIP_DETECTED`: backup archive digest mismatch or path traversal entry detected; discard corrupted archive and verify an earlier backup.
+- `MCP_NDA_EGRESS_BLOCKED` / `MCP_CRON_WRITE_FORBIDDEN`: `df-mcp` refused cloud egress on a `strict-local-only` project or blocked a direct write from background `cron`.
+
+## 6. Privacy and NDA
+
+- **Strict Local Perimeter (`strict-local-only`):** `df-mcp` denies any tool call requesting `cloudEgress: true`; `df kb recall` and `df kb graph` isolate knowledge by `projectId` and `audience`.
+- **Sanitized Client Handover (`df handover`):** automatically strips `.git`, `.worktrees`, `.index`, `.env*`, keys (`*.pem`, `*.key`), local databases (`*.sqlite*`), internal agent prompt shims (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`), and studio internals (`project-viewer.*`, `ProjectCbrFx.psm1`).
+- **Dependency Quarantine (`df deps audit`):** enforces `.npmrc` 7-day release quarantine (`minimum-release-age >= 10080`, `save-exact=true`), lockfile presence, pinned versions across all 5 stacks, and non-root / non-`:latest` `Dockerfile` rules.
+
+## 7. Support and Verification
+
+Run full local verification before publishing or approving a pull request merge:
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 gate -Full
+pwsh -NoProfile -File scripts/df.ps1 task scope -TaskId T-NNN
+pwsh -NoProfile -File scripts/df.ps1 pr preflight -Number <N> -HeadSha <head> -BaseSha <base> -MergeResultSha <merge> -RunId <run>
+```
+
+Inspect live PRs and CI workflow runs at the [V2 Pull Requests](https://github.com/g0ldenc0de2027/Development-folder-V.2/pulls) and [GitHub Actions](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions) pages.
