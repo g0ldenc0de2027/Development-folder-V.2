@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.4'
+$cliVersion = '1.0.0-v3.5'
 
 function Fail([string]$Code) {
     throw $Code
@@ -213,7 +213,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, and KB diagnostics (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, gc)' },
                 [ordered]@{ name = 'kb'; summary = 'Forward operations to scripts/kb.ps1 (check, search, get, context, capture, doctor)' },
-                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick) or full quality gate (-Full)' },
+                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status or run check-squash-preflight.ps1 (status, preflight)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server or emit IDE config manifest (start, manifest)' },
@@ -221,7 +221,8 @@ switch ($commandKey) {
                 [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' },
                 [ordered]@{ name = 'handover'; summary = 'Export a sanitized client handover archive, dossier, and SHA-256 manifest (-OutDir, -DryRun, -Json)' },
                 [ordered]@{ name = 'backup'; summary = 'Create or verify SHA-256 attested Studio Control Plane backups (run, verify)' },
-                [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning across stack profiles (audit)' }
+                [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning across stack profiles (audit)' },
+                [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -676,12 +677,22 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'Json') -ValueFlags @('ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        if ($parsed.Switches['Quick'] -and $parsed.Switches['Full']) { Fail 'DF_GATE_CONFLICTING_MODES' }
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'] | Where-Object { $_ }).Count
+        if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['Full']) {
             & (Join-Path $ctx.ProjectRoot 'scripts/quality-gate.ps1')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } elseif ($parsed.Switches['PushSize']) {
+            $psArgs = @{ RepositoryRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('BaseRef')) { $psArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+            if ($parsed.Values.Contains('PushRange')) { $psArgs['PushRange'] = [string]$parsed.Values['PushRange'] }
+            if ($parsed.Values.Contains('MaxBlobBytes')) { $psArgs['MaxBlobBytes'] = [long]$parsed.Values['MaxBlobBytes'] }
+            if ($parsed.Values.Contains('MaxTotalBytes')) { $psArgs['MaxTotalBytes'] = [long]$parsed.Values['MaxTotalBytes'] }
+            if ($parsed.Switches['Json']) { $psArgs['Json'] = $true }
+            & (Join-Path $PSScriptRoot 'verify-push-size.ps1') @psArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } else {
             $psFiles = @(Get-ChildItem -LiteralPath (Join-Path $ctx.ProjectRoot 'scripts'), (Join-Path $ctx.ProjectRoot 'tests') -Filter '*.ps*' -Recurse -File)
@@ -939,6 +950,84 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('Tier')) { $auditArgs['Tier'] = [string]$parsed.Values['Tier'] }
         $res = Invoke-DfDepsAudit @auditArgs
         Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'profile' {
+        if ($rest.Count -lt 1) { Fail 'DF_PROFILE_SUBCOMMAND_REQUIRED' }
+        $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        Import-Module (Join-Path $PSScriptRoot 'lib/StudioProfile.psm1') -Force
+        switch ($sub) {
+            'list' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('VaultPath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('VaultPath')) { Fail 'DF_PROFILE_MISSING:VaultPath' }
+                $res = Get-DfStudioProfiles -VaultPath ([string]$parsed.Values['VaultPath'])
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'show' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('VaultPath', 'Id')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('VaultPath', 'Id')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_PROFILE_MISSING:$req" }
+                }
+                $all = Get-DfStudioProfiles -VaultPath ([string]$parsed.Values['VaultPath'])
+                $hit = @($all.profiles | Where-Object { [string]$_['id'] -ceq [string]$parsed.Values['Id'] } | Select-Object -First 1)
+                if ($hit.Count -eq 0) { Fail ("PROFILE_NOT_FOUND:" + [string]$parsed.Values['Id']) }
+                Write-OutputResult -Data $hit[0] -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'add' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('VaultPath', 'Id', 'ClientName', 'Provider', 'GitAuthorName', 'GitAuthorEmail', 'SigningKeyRef', 'NdaLevel', 'DefaultTier')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('VaultPath', 'Id', 'ClientName', 'Provider', 'GitAuthorName', 'GitAuthorEmail')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_PROFILE_MISSING:$req" }
+                }
+                $addArgs = @{
+                    VaultPath      = [string]$parsed.Values['VaultPath']
+                    Id             = [string]$parsed.Values['Id']
+                    ClientName     = [string]$parsed.Values['ClientName']
+                    Provider       = [string]$parsed.Values['Provider']
+                    GitAuthorName  = [string]$parsed.Values['GitAuthorName']
+                    GitAuthorEmail = [string]$parsed.Values['GitAuthorEmail']
+                }
+                if ($parsed.Values.Contains('SigningKeyRef')) { $addArgs['SigningKeyRef'] = [string]$parsed.Values['SigningKeyRef'] }
+                if ($parsed.Values.Contains('NdaLevel')) { $addArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
+                if ($parsed.Values.Contains('DefaultTier')) { $addArgs['DefaultTier'] = [string]$parsed.Values['DefaultTier'] }
+                $res = Add-DfStudioProfile @addArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'apply' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('VaultPath', 'Id', 'RepoPath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('VaultPath', 'Id', 'RepoPath')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_PROFILE_MISSING:$req" }
+                }
+                $appArgs = @{
+                    VaultPath = [string]$parsed.Values['VaultPath']
+                    ProfileId = [string]$parsed.Values['Id']
+                    RepoPath  = [string]$parsed.Values['RepoPath']
+                }
+                if ($parsed.Switches['DryRun']) { $appArgs['DryRun'] = $true }
+                $res = Invoke-DfProfileApply @appArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'remove' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('VaultPath', 'Id')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('VaultPath', 'Id')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_PROFILE_MISSING:$req" }
+                }
+                $res = Remove-DfStudioProfile -VaultPath ([string]$parsed.Values['VaultPath']) -Id ([string]$parsed.Values['Id'])
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            default { Fail "DF_UNKNOWN_PROFILE_SUBCOMMAND:$sub" }
+        }
         break
     }
 
