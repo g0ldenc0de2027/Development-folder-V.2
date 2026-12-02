@@ -97,6 +97,26 @@ try {
         try { $null = & $verifyScript -RepositoryRoot $repo -PushRange "$artHeadBefore..$artSha" } catch { $artErr = $_.Exception.Message }
         Assert-That ($artErr -ceq "PUSH_ARTIFACT_FORBIDDEN:$artName") "verify-push-size blocks forbidden artifact $artName"
     }
+
+    # 6. Single-SHA PushRange honors BaseRef scoping instead of scanning full history
+    $singleOut = & $verifyScript -RepositoryRoot $repo -BaseRef $baseSha -PushRange $cleanSha -Json | ConvertFrom-Json
+    Assert-That ($singleOut.status -ceq 'pass' -and $singleOut.blobCount -eq 1 -and $singleOut.range -ceq "$baseSha..$cleanSha") 'verify-push-size scopes single-SHA PushRange to BaseRef'
+
+    # 7. Bulk OIDs (> pipe buffer) drain async without deadlock
+    $bulkRepo = Join-Path $fixtureRoot 'bulk-repo'
+    [void][IO.Directory]::CreateDirectory($bulkRepo)
+    $null = Invoke-SizeGit -Dir $bulkRepo -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-SizeGit -Dir $bulkRepo -Args @('config', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+    $null = Invoke-SizeGit -Dir $bulkRepo -Args @('config', 'user.email', ('351911852+g0ldenc0de2027@' + 'users.noreply.github.com')) -EmptyCfg $emptyCfg
+    for ($n = 0; $n -lt 400; $n++) {
+        $fname = ('f{0:D3}.txt' -f $n)
+        [IO.File]::WriteAllText((Join-Path $bulkRepo $fname), "item-$n`n", $utf8)
+    }
+    $null = Invoke-SizeGit -Dir $bulkRepo -Args @('add', '.') -EmptyCfg $emptyCfg
+    $null = Invoke-SizeGit -Dir $bulkRepo -Args @('commit', '-m', 'bulk 400 files') -EmptyCfg $emptyCfg
+    $bulkSha = Invoke-SizeGit -Dir $bulkRepo -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+    $bulkOut = & $verifyScript -RepositoryRoot $bulkRepo -PushRange $bulkSha -Json | ConvertFrom-Json
+    Assert-That ($bulkOut.status -ceq 'pass' -and $bulkOut.blobCount -eq 400) 'verify-push-size handles 400+ OIDs without stdin/stdout pipe deadlock'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

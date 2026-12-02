@@ -48,16 +48,18 @@ function Invoke-PushGit {
     }
 
     $p = [Diagnostics.Process]::Start($psi)
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
     if ($psi.RedirectStandardInput) {
         $p.StandardInput.Write($StdInText)
         $p.StandardInput.Close()
     }
-    $out = $p.StandardOutput.ReadToEnd()
-    $err = $p.StandardError.ReadToEnd()
     if (-not $p.WaitForExit(30000)) {
         try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
         throw 'PUSH_SIZE_GIT_TIMEOUT'
     }
+    $out = $outTask.GetAwaiter().GetResult()
+    $err = $errTask.GetAwaiter().GetResult()
     return [pscustomobject]@{
         ExitCode = $p.ExitCode
         StdOut   = $out
@@ -69,7 +71,14 @@ if (-not [string]::IsNullOrWhiteSpace($PushRange)) {
     if ($PushRange -cnotmatch '\A[0-9a-fA-F]{7,64}(?:\.\.[0-9a-fA-F]{7,64})?\z') {
         throw "PUSH_SIZE_INVALID_RANGE:$PushRange"
     }
-    $rangeSpec = $PushRange
+    if (-not $PushRange.Contains('..') -and -not [string]::IsNullOrWhiteSpace($BaseRef)) {
+        if ($BaseRef.StartsWith('-')) { throw "PUSH_SIZE_INVALID_BASEREF:$BaseRef" }
+        $chk = Invoke-PushGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-parse', '--verify', '--quiet', $BaseRef)
+        if ($chk.ExitCode -ne 0) { throw "PUSH_SIZE_BASEREF_MISSING:$BaseRef" }
+        $rangeSpec = "$BaseRef..$PushRange"
+    } else {
+        $rangeSpec = $PushRange
+    }
 } elseif (-not [string]::IsNullOrWhiteSpace($BaseRef)) {
     if ($BaseRef.StartsWith('-')) { throw "PUSH_SIZE_INVALID_BASEREF:$BaseRef" }
     $chk = Invoke-PushGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-parse', '--verify', '--quiet', $BaseRef)
