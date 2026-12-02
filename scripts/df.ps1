@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.3'
+$cliVersion = '1.0.0-v3.4'
 
 function Fail([string]$Code) {
     throw $Code
@@ -211,7 +211,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'help'; summary = 'Show available df commands and options (-Json)' },
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, and KB diagnostics (-ProjectRoot, -Json)' },
-                [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit)' },
+                [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, gc)' },
                 [ordered]@{ name = 'kb'; summary = 'Forward operations to scripts/kb.ps1 (check, search, get, context, capture, doctor)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick) or full quality gate (-Full)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status or run check-squash-preflight.ps1 (status, preflight)' },
@@ -447,6 +447,92 @@ switch ($commandKey) {
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 & (Join-Path $PSScriptRoot 'task-worktree-audit.ps1') -Mode Audit -RepositoryRoot $ctx.ProjectRoot
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                break
+            }
+
+            'gc' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('BaseRef', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $dryRun = [bool]$parsed.Switches['DryRun']
+
+                $baseRef = if ($parsed.Values.Contains('BaseRef')) {
+                    [string]$parsed.Values['BaseRef']
+                } else {
+                    $origChk = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-parse', '--verify', '--quiet', 'origin/main')
+                    if ($origChk.ExitCode -eq 0) { 'origin/main' } else { 'main' }
+                }
+                $baseVerify = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-parse', '--verify', '--quiet', $baseRef)
+                if ($baseVerify.ExitCode -ne 0) { Fail "DF_GC_INVALID_BASEREF:$baseRef" }
+
+                $activeBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                $wtListRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('worktree', 'list', '--porcelain')
+                if ($wtListRes.ExitCode -ne 0) { Fail 'DF_WORKTREE_LIST_FAILED' }
+                foreach ($line in @($wtListRes.StdOut -split "`r?`n")) {
+                    if ($line.StartsWith('branch refs/heads/', [StringComparison]::Ordinal)) {
+                        $null = $activeBranches.Add($line.Substring(18).Trim())
+                    }
+                }
+
+                $quarantinedBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                $qCfg = Read-JsonIfExists (Join-Path $ctx.ProjectRoot 'config/worktree-quarantine.json')
+                if ($null -ne $qCfg -and $null -ne $qCfg.quarantines) {
+                    foreach ($q in @($qCfg.quarantines)) {
+                        if ($q.branch) { $null = $quarantinedBranches.Add([string]$q.branch) }
+                    }
+                }
+
+                $refsRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('for-each-ref', '--format=%(refname:short)', 'refs/heads/task/')
+                if ($refsRes.ExitCode -ne 0) { Fail 'DF_GC_BRANCH_LIST_FAILED' }
+                $taskBranches = @($refsRes.StdOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+                $eligible = [Collections.Generic.List[string]]::new()
+                $deleted = [Collections.Generic.List[string]]::new()
+                $skippedActive = [Collections.Generic.List[string]]::new()
+                $skippedQuarantined = [Collections.Generic.List[string]]::new()
+                $skippedUnmerged = [Collections.Generic.List[string]]::new()
+
+                foreach ($br in $taskBranches) {
+                    if ($quarantinedBranches.Contains($br) -or $br -cmatch '\Atask/T-013(?:-|\z)') {
+                        $skippedQuarantined.Add($br)
+                        continue
+                    }
+                    if ($activeBranches.Contains($br)) {
+                        $skippedActive.Add($br)
+                        continue
+                    }
+                    $anc = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', '--is-ancestor', $br, $baseRef)
+                    if ($anc.ExitCode -eq 0) {
+                        $eligible.Add($br)
+                    } elseif ($anc.ExitCode -eq 1) {
+                        $skippedUnmerged.Add($br)
+                    } else {
+                        Fail "DF_GC_MERGE_BASE_FAILED:$br"
+                    }
+                }
+
+                if (-not $dryRun) {
+                    foreach ($br in $eligible) {
+                        $del = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('branch', '-d', $br)
+                        if ($del.ExitCode -ne 0) { Fail "DF_GC_DELETE_FAILED:$br" }
+                        $deleted.Add($br)
+                    }
+                    $pruneRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('worktree', 'prune')
+                    if ($pruneRes.ExitCode -ne 0) { Fail 'DF_GC_PRUNE_FAILED' }
+                }
+
+                $gcPayload = [ordered]@{
+                    status                = if ($dryRun) { 'dry_run' } else { 'cleaned' }
+                    baseRef               = $baseRef
+                    eligibleCount         = $eligible.Count
+                    deletedCount          = $deleted.Count
+                    eligible              = @($eligible)
+                    deleted               = @($deleted)
+                    skippedActiveWorktree = @($skippedActive)
+                    skippedQuarantined    = @($skippedQuarantined)
+                    skippedUnmerged       = @($skippedUnmerged)
+                }
+                Write-OutputResult -Data $gcPayload -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
 

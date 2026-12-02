@@ -1,0 +1,97 @@
+# Руководство пользователя Development Folder V3 (Studio OS)
+
+Полная справочная инструкция (RU) по Правилу 16 для единого CLI `df`, локального Control Plane `df-mcp`, фабрики проектов `df new`, клиентской сдачи `df handover`, верифицированных бэкапов `df backup`, аудита цепочки поставок `df deps audit` и панели мониторинга `project-viewer`.
+
+## 1. Установка
+
+- **Поддерживаемый хост:** Windows 11 x64 (`26H2` build `26300`, `ge_release`) согласно `config/runtime-support.json`.
+- **Обязательное ПО:** `PowerShell 7.6 LTS` (`>= 7.6.10`), `Git for Windows`, `GitHub CLI (gh)`. Внешние аудит-утилиты (`actionlint`, `gitleaks`) проверяются по SHA-256 через `config/security/tools.json`.
+- **Системная БД для БЗ 2.0:** встроенная Windows DLL `winsqlite3.dll` с модулем FTS5 (входит в состав Windows 11, дополнительных установок не требует).
+- **Инициализация worktree-политики:** в новом клоне или linked worktree выполните:
+
+```powershell
+pwsh -NoProfile -File scripts/github/configure-local.ps1
+```
+
+## 2. Первый запуск
+
+1. Проверьте готовность среды, worktree-аудит и целостность локальной базы знаний за 1 команду:
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 doctor -Json
+```
+
+2. Соберите локальный индекс БЗ 2.0 (`SQLite FTS5`) и убедитесь в наличии `status: ready`:
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 kb index
+```
+
+3. Запустите локальный Command Center UI (`project-viewer`):
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-registry.json>" -Port 8765
+```
+
+## 3. Функции и команды CLI
+
+Единая точка входа: `scripts/df.ps1` (или `scripts/df.cmd`). Все команды поддерживают структурированный вывод `-Json`.
+
+- `df help` — перечисляет доступные 14 команд и краткую справку (`df help -Json`).
+- `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
+- `df doctor` — диагностика по 4 контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`).
+- `df task` — полный жизненный цикл изолированных задач:
+  - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
+  - `df task list [-Json]`
+  - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
+  - `df task audit`
+  - `df task gc [-BaseRef origin/main] [-DryRun] [-Json]` — безопасная уборка влитых веток `task/*` (`git branch -d`) с защитой активных worktrees, неслитых веток и карантина (`config/worktree-quarantine.json`, `T-013`).
+- `df kb` — операции с Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`).
+- `df gate` — локальные проверки качества (`df gate -Quick` для быстрого синтаксиса/KB/JSON, `df gate -Full` для полного конвейера `quality-gate.ps1`).
+- `df pr` — статус открытых PR и preflight перед слиянием (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
+- `df viewer` — управление панелью мониторинга (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
+- `df mcp` — локальный Control Plane по протоколу JSON-RPC 2.0 (`df mcp start`, `df mcp manifest -Json` для подключения IDE).
+- `df agents` — синхронизация тонких адаптеров ИИ без дублирования канона (`df agents sync [-OutDir <dir>] [-DryRun] [-Json]` генерирует `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/00-core.mdc`).
+- `df new` — фабрика изолированных продуктовых репозиториев:
+  - `df new -ListProfiles -Json` — показывает 5 профилей (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`), тиры `C1/C2/C3` и классы NDA.
+  - `df new -Name <name> -Destination <dir> -Profiles ts-web,py-api -Tier C2 -NdaLevel strict-local-only [-ClientName <client>] [-DryRun] [-Json]`.
+- `df handover` — экспорт очищенного клиентского пакета (`df handover -OutDir <dir> [-ProjectRoot <dir>] [-MaxFileBytes <n>] [-DryRun] [-Json]`).
+- `df backup` — резервное копирование и проверка архивов Control Plane:
+  - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-DryRun] [-Json]`
+  - `df backup verify -ArchivePath <zip> [-Json]`
+- `df deps` — аудит цепочки поставок (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`).
+
+## 4. Настройки
+
+- **Стековые профили и классы качества:** задаются декларативно в `config/project-profiles.json` (`tiers`: `C1` от `70%`, `C2` от `80%`, `C3` от `90%` покрытия; `ndaLevels`: `public`, `private-cloud-ai-ok`, `strict-local-only`).
+- **Паспорт проекта (`.etalon.json`):** хранит `projectId`, `name`, `clientName`, `tier`, `ndaLevel` и `profiles`; используется сервером `df-mcp`, экспортёром `df handover` и аудитором `df deps audit`.
+- **UI Command Center (`scripts/project-viewer.html`):**
+  - Поддерживает `18` сочетаний темы и палитры (Правило 7: `system|light|dark` × 9 акцентов `blue..teal`) с контрастом не ниже `4.5:1` (WCAG 2.2 AA) и режимом `prefers-reduced-motion`.
+  - Поддерживает переключение языка `ru`/`en` и архитектуру для всех 10 утверждённых локалей (включая `ar` RTL) по Правилу 15, а также автообновление (`Выкл / 30s / 60s`) с паузой на скрытой вкладке.
+
+## 5. Ошибки и восстановление
+
+- `TASK-SCOPE=FAIL`: файлы изменены вне списка `## Зона файлов` активной карточки `tasks/T-NNN*.md`; перенесите правки или обновите согласованную зону карточки.
+- `WORKTREE_AUDIT_*`: незакоммиченный мусор в соседнем worktree или несовпадение worktree Git identity; выполните `df task audit` и при необходимости `scripts/github/configure-local.ps1` внутри проблемного worktree.
+- `KB2_INVALID_PATH` / `KB2_REPARSE_POINT`: команда заблокировала UNC-путь, устройство Win32 или точку повторной обработки (junction/symlink) по fail-closed политике безопасности — укажите обычный локальный путь на диске.
+- `HANDOVER_SECRET_DETECTED:<file>` / `HANDOVER_OUTDIR_INSIDE_SOURCE`: сдача заблокирована из-за обнаруженного токена/ключа в исходниках или попытки экспорта внутрь исходного репозитория; удалите секрет и выберите внешний пустой каталог.
+- `BACKUP_ARCHIVE_SHA_MISMATCH` / `BACKUP_ZIP_SLIP_DETECTED`: архив бэкапа повреждён или содержит traversal-пути; восстановите более ранний снимок и перепроверьте диск.
+- `MCP_NDA_EGRESS_BLOCKED` / `MCP_CRON_WRITE_FORBIDDEN`: сервер `df-mcp` заблокировал облачный вызов на проекте `strict-local-only` или попытку прямой записи в БЗ от фонового `cron`.
+
+## 6. Конфиденциальность и NDA
+
+- **Строгий локальный периметр (`strict-local-only`):** `df-mcp` блокирует вызовы с `cloudEgress: true`; `df kb recall` и `df kb graph` изолируют выдачу строго по `projectId` и `audience`.
+- **Санитизация клиентской сдачи (`df handover`):** при упаковке принудительно исключаются `.git`, `.worktrees`, `.index`, `.env*`, ключи `*.pem`/`*.key`, локальные БД `*.sqlite*`, внутренние инструкции агентов (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`) и артефакты студии (`project-viewer.*`, `ProjectCbrFx.psm1`).
+- **Карантин зависимостей (`df deps audit`):** проверяет наличие 7-дневного задержного окна в `.npmrc` (`minimum-release-age >= 10080`, `save-exact=true`), наличие lockfiles и запрет `FROM ...:latest` / `USER root` в `Dockerfile`.
+
+## 7. Поддержка и проверки
+
+Для полного локального подтверждения перед публикацией и merge используйте:
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 gate -Full
+pwsh -NoProfile -File scripts/df.ps1 task scope -TaskId T-NNN
+pwsh -NoProfile -File scripts/df.ps1 pr preflight -Number <N> -HeadSha <head> -BaseSha <base> -MergeResultSha <merge> -RunId <run>
+```
+
+Проверить состояние живых PR и запусков GitHub Actions можно в [списке PR репозитория](https://github.com/g0ldenc0de2027/Development-folder-V.2/pulls) и на [странице Actions](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions).

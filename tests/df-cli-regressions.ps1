@@ -83,7 +83,7 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $verRes = Invoke-DfProcess -Arguments @('version', '-Json')
 Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
 $ver = $verRes.StdOut | ConvertFrom-Json
-Assert-That ($ver.cliVersion -ceq '1.0.0-v3.3' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+Assert-That ($ver.cliVersion -ceq '1.0.0-v3.4' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
 
 # 2. df help -Json
 $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
@@ -207,6 +207,11 @@ try {
     $badIdRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-1', '-Slug', 'demo-cli', '-BaseRef', 'main', '-ProjectRoot', $mainWt)
     $badSlugRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-998', '-Slug', 'Upper_Case', '-BaseRef', 'main', '-ProjectRoot', $mainWt)
     Assert-That ($badIdRes.ExitCode -ne 0 -and $badSlugRes.ExitCode -ne 0) 'df task new refuses invalid TaskId and Slug'
+
+    # 7e. df task gc -DryRun smoke check
+    $gcDryRes = Invoke-DfProcess -Arguments @('task', 'gc', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-DryRun', '-Json')
+    $gcDryObj = $gcDryRes.StdOut | ConvertFrom-Json
+    Assert-That ($gcDryRes.ExitCode -eq 0 -and $gcDryObj.status -ceq 'dry_run' -and (@($gcDryObj.skippedActiveWorktree) -ccontains 'task/T-999-demo-cli')) 'df task gc -DryRun protects active worktree branch'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
@@ -214,4 +219,4 @@ try {
 # 8. scripts/df.cmd invocation via cmd.exe
 $cmdLauncher = (Resolve-Path (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.3') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.4') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
