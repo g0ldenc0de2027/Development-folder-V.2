@@ -83,7 +83,7 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $verRes = Invoke-DfProcess -Arguments @('version', '-Json')
 Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
 $ver = $verRes.StdOut | ConvertFrom-Json
-Assert-That ($ver.cliVersion -ceq '1.0.0-v3.6' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+Assert-That ($ver.cliVersion -ceq '1.0.0-v3.7' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
 
 # 2. df help -Json
 $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
@@ -97,7 +97,10 @@ $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
 Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
 $smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
-Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.6' -and $smokeObj.toolCount -eq 12) 'df mcp smoke -Json verifies live stdio MCP server'
+Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.7' -and $smokeObj.toolCount -eq 12) 'df mcp smoke -Json verifies live stdio MCP server'
+$quickRes = Invoke-DfProcess -Arguments @('gate', '-Quick', '-Json')
+$quickObj = $quickRes.StdOut | ConvertFrom-Json
+Assert-That ($quickRes.ExitCode -eq 0 -and $quickObj.mode -ceq 'quick' -and $quickObj.status -ceq 'pass' -and $quickObj.parsedFiles -ge 70 -and $quickObj.parsedJson -ge 5 -and $quickObj.kbCheck -ceq 'pass' -and $quickObj.mcpSmoke -ceq 'pass' -and $quickObj.mcpTools -eq 12 -and $quickObj.elapsedMs -lt 30000) 'df gate -Quick -Json verifies AST, JSON, KB, and MCP smoke rapidly'
 $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
 $agData = $agDry.StdOut | ConvertFrom-Json
 Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'
@@ -170,8 +173,8 @@ $relJson = $relRes.StdOut | ConvertFrom-Json
 $relChecksOk = (
     $relJson.mode -ceq 'release' -and
     $relJson.checks.versionParity.pass -and
-    $relJson.checks.versionParity.cliVersion -ceq '1.0.0-v3.6' -and
-    $relJson.checks.versionParity.mcpVersion -ceq '1.0.0-v3.6' -and
+    $relJson.checks.versionParity.cliVersion -ceq '1.0.0-v3.7' -and
+    $relJson.checks.versionParity.mcpVersion -ceq '1.0.0-v3.7' -and
     $relJson.checks.changelogEntry.pass -and
     $relJson.checks.changelogEntry.exists -and
     $relJson.checks.guidesParity.pass -and
@@ -275,4 +278,4 @@ try {
 # 8. scripts/df.cmd invocation via cmd.exe
 $cmdLauncher = (Resolve-Path (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.6') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.7') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
