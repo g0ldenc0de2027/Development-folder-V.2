@@ -81,28 +81,31 @@ try {
     # 2. Tool calls + ACL isolation + retain_cron + NDA egress block
     $briefCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
     $briefPayload = $briefCall.result.content[0].text | ConvertFrom-Json
-    Assert-That (-not $briefCall.result.isError -and $briefPayload.passport.tier -ceq 'C3' -and $briefPayload.passport.ndaLevel -ceq 'strict-local-only' -and $briefPayload.mentalModel.byteSize -le 2048) 'MCP project_brief returns passport and bounded mental model'
+    Assert-That (-not $briefCall.result.isError -and $briefPayload.passport.tier -ceq 'C3' -and $briefPayload.passport.ndaLevel -ceq 'strict-local-only' -and $briefPayload.mentalModel.byteSize -le 2048 -and ($briefPayload.PSObject.Properties.Name -contains 'branch') -and ($briefPayload.PSObject.Properties.Name -contains 'head')) 'MCP project_brief returns passport, git metadata keys, and bounded mental model'
 
     $recallOk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
-    $recallLeak = ((Invoke-McpRequest -RequestJson ('{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker","callerProjectId":"' + $otherProj + '"}}}') -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
-    Assert-That ($recallOk.totalMatches -eq 1 -and $recallLeak.totalMatches -eq 0) 'MCP kb_recall enforces cross-project ACL isolation'
+    $otherCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $otherProj; DefaultCallerRole = 'role:lead-ai' }
+    $recallLeak = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker"}}}' -Context $otherCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $spoofProj = (Invoke-McpRequest -RequestJson ('{"jsonrpc":"2.0","id":601,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker","callerProjectId":"' + $projId + '"}}}') -Context $otherCtx) | ConvertFrom-Json
+    Assert-That ($recallOk.totalMatches -eq 1 -and $recallLeak.totalMatches -eq 0 -and $spoofProj.result.isError -and ($spoofProj.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CALLER_PROJECT_FORBIDDEN') 'MCP kb_recall enforces cross-project ACL isolation and blocks callerProjectId spoofing'
 
     $graphOk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kb_graph","arguments":{"entityId":"project:local"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     Assert-That ($graphOk.count -eq 1 -and $graphOk.edges[0].entityId -ceq 'stack:sqlite') 'MCP kb_graph resolves entity edges'
 
-    $cronRes = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"T","text":"Body","source":"s","scope":"project","author":"bot","runtime":"cron","callerRole":"cron"}}}' -Context $ctx) | ConvertFrom-Json
-    Assert-That ($cronRes.result.isError -and $cronRes.result.content[0].text.Contains('MCP_CRON_WRITE_FORBIDDEN')) 'MCP kb_capture_draft enforces retain_cron=false'
+    $cronCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:cron' }
+    $cronRes = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"T","text":"Body","source":"s","scope":"project","author":"bot","runtime":"mcp"}}}' -Context $cronCtx) | ConvertFrom-Json
+    $cronEscalate = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":801,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"T","text":"Body","source":"s","scope":"project","author":"bot","runtime":"mcp","callerRole":"role:owner"}}}' -Context $cronCtx) | ConvertFrom-Json
+    $cronRuntime = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":802,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"T","text":"Body","source":"s","scope":"project","author":"bot","runtime":"cron"}}}' -Context $ctx) | ConvertFrom-Json
+    $restDenied = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":803,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker","allowRestricted":true}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($cronRes.result.isError -and ($cronRes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CRON_WRITE_FORBIDDEN' -and $cronEscalate.result.isError -and ($cronEscalate.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CALLER_ROLE_FORBIDDEN' -and $cronRuntime.result.isError -and $restDenied.result.isError -and ($restDenied.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_RESTRICTED_FORBIDDEN') 'MCP enforces retain_cron=false, blocks role escalation, and blocks allowRestricted for non-owner'
 
-    $ndaBlocked = $false
-    try {
-        $null = Invoke-McpToolCall -Name 'project_brief' -Arguments @{ cloudEgress = $true } -Context $ctx
-    } catch {
-        $ndaBlocked = ($_.Exception.Message -ceq 'MCP_NDA_EGRESS_BLOCKED')
-    }
-    Assert-That $ndaBlocked 'MCP blocks cloudEgress on strict-local-only NDA project'
+    $ndaCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":804,"method":"tools/call","params":{"name":"project_brief","arguments":{"cloudEgress":true}}}' -Context $ctx) | ConvertFrom-Json
+    $missingNameCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":805,"method":"tools/call","params":{}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($ndaCall.result.isError -and ($ndaCall.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED' -and $missingNameCall.error.code -eq -32602) 'MCP handles cloudEgress NDA block and missing params.name without crashing process'
 
+    [IO.File]::WriteAllText((Join-Path $projRoot 'tasks/T-050-sample.md'), "# T-050 — Sample Task`n`nСтатус: in_progress`n`n## Зона файлов`n`n- ``src/main.ts```n`n## Приёмка`n`n- Проверить шаг А`n", $utf8)
     $taskOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"T-050"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
-    Assert-That ($taskOut.status -ceq 'in_progress' -and $taskOut.scopePaths[0] -ceq 'src/main.ts') 'MCP task_get_context parses bounded task card scope'
+    Assert-That ($taskOut.status -ceq 'in_progress' -and $taskOut.scopePaths[0] -ceq 'src/main.ts' -and $taskOut.acceptance.Count -eq 1 -and $taskOut.acceptance[0] -ceq 'Проверить шаг А') 'MCP task_get_context parses bounded task card scope and acceptance'
 
     $travTask = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"../secret"}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($travTask.result.isError -and $travTask.result.content[0].text.Contains('MCP_INVALID_TASK_ID')) 'MCP task_get_context rejects invalid TaskId'
@@ -221,6 +224,15 @@ try {
         $hasBom = $rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF
         Assert-That ((Test-Path -LiteralPath $fp -PathType Leaf) -and -not $hasBom -and ($utf8.GetString($rawBytes) -notmatch "`r")) "Adapter $rf exists as LF UTF-8 without BOM"
     }
+
+    # Product repo agents sync does not emit Studio V2 script links
+    $prodSyncDir = Join-Path $fixtureRoot 'prod-sync'
+    [void][IO.Directory]::CreateDirectory($prodSyncDir)
+    [IO.File]::WriteAllText((Join-Path $prodSyncDir 'AGENTS.md'), "# Product Agents`n- Keep tests green.`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $prodSyncDir '.etalon.json'), '{"schemaVersion":1,"tier":"C3","ndaLevel":"strict-local-only"}' + "`n", $utf8)
+    $null = Invoke-DfAgentsSync -ProjectRoot $prodSyncDir
+    $prodClaude = [IO.File]::ReadAllText((Join-Path $prodSyncDir 'CLAUDE.md'), $utf8)
+    Assert-That (-not $prodClaude.Contains('scripts/df.ps1') -and $prodClaude.Contains('strict-local-only') -and $prodClaude.Contains('tier=C3')) 'df agents sync preserves product-repo context without Studio V2 script links'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -213,7 +213,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, gc)' },
-                [ordered]@{ name = 'kb'; summary = 'Forward operations to scripts/kb.ps1 (check, search, get, context, capture, doctor)' },
+                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status or run check-squash-preflight.ps1 (status, preflight)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
@@ -274,13 +274,13 @@ switch ($commandKey) {
         if ($wtAudit.ExitCode -ne 0) { $allOk = $false }
 
         $kbDoc = Invoke-PwshScript -ScriptPath (Join-Path $PSScriptRoot 'kb.ps1') -ScriptArgs @('doctor', '-ProjectRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
-        $kbDocData = if ($kbDoc.ExitCode -eq 0) { $kbDoc.StdOut | ConvertFrom-Json } else { $null }
-        $checks.kbDoctor = [ordered]@{ pass = ($kbDoc.ExitCode -eq 0); data = $kbDocData }
-        if ($kbDoc.ExitCode -ne 0) { $allOk = $false }
+        $kbDocData = if ($kbDoc.ExitCode -eq 0) { try { $kbDoc.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+        $checks.kbDoctor = [ordered]@{ pass = ($kbDoc.ExitCode -eq 0 -and $null -ne $kbDocData); data = $kbDocData }
+        if (-not $checks.kbDoctor.pass) { $allOk = $false }
 
         $kbChk = Invoke-PwshScript -ScriptPath (Join-Path $PSScriptRoot 'kb.ps1') -ScriptArgs @('check', '-ProjectRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
-        $kbChkData = if ($kbChk.ExitCode -eq 0) { $kbChk.StdOut | ConvertFrom-Json } else { $null }
-        $checks.kbCheck = [ordered]@{ pass = ($kbChk.ExitCode -eq 0 -and $null -ne $kbChkData -and $kbChkData.result.integrity -ceq 'pass'); data = $kbChkData }
+        $kbChkData = if ($kbChk.ExitCode -eq 0) { try { $kbChk.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+        $checks.kbCheck = [ordered]@{ pass = ($kbChk.ExitCode -eq 0 -and $null -ne $kbChkData -and $null -ne $kbChkData.result -and $kbChkData.result.integrity -ceq 'pass'); data = $kbChkData }
         if (-not $checks.kbCheck.pass) { $allOk = $false }
 
         if ($deep) {
@@ -753,7 +753,7 @@ switch ($commandKey) {
             Import-Module (Join-Path $PSScriptRoot 'lib/KbIndex.psm1') -Force
             switch ($kbSub) {
                 'capture' {
-                    $parsed = Parse-CliTokens -Tokens $kbSubRest -ValueFlags @('Title', 'Text', 'Source', 'Scope', 'Author', 'Runtime', 'ProjectRoot')
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('Json') -ValueFlags @('Title', 'Text', 'Source', 'Scope', 'Author', 'Runtime', 'ProjectRoot')
                     if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                     foreach ($req in @('Title', 'Text', 'Source', 'Scope', 'Author', 'Runtime')) {
                         if (-not $parsed.Values.Contains($req)) { Fail "DF_KB_CAPTURE_MISSING:$req" }
@@ -1004,7 +1004,7 @@ switch ($commandKey) {
                 if (-not $parsed.Values.Contains('RegistryPath')) { Fail 'DF_VIEWER_REGISTRY_REQUIRED' }
                 $port = if ($parsed.Values.Contains('Port')) { [int]$parsed.Values['Port'] } else { 8765 }
                 & (Join-Path $PSScriptRoot 'project-viewer.ps1') -RegistryPath ([string]$parsed.Values['RegistryPath']) -Port $port
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ((Test-Path Variable:LASTEXITCODE) -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
                 break
             }
             'sync' {
@@ -1051,7 +1051,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('CallerProjectId')) { $mcpArgs['CallerProjectId'] = [string]$parsed.Values['CallerProjectId'] }
                 if ($parsed.Values.Contains('CallerRole')) { $mcpArgs['CallerRole'] = [string]$parsed.Values['CallerRole'] }
                 & (Join-Path $PSScriptRoot 'df-mcp.ps1') @mcpArgs
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ((Test-Path Variable:LASTEXITCODE) -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
                 break
             }
             'manifest' {
