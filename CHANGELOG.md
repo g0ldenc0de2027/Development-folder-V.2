@@ -4,7 +4,22 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.9`.
+- Изменения после релиза `1.0.0-v3.10`.
+
+## 1.0.0-v3.10 — 2026-12-04
+
+### Hardening ядра CLI, MCP, KB2, Handover, Backup, Factory, Velocity и CI (`T-199`..`T-204`)
+- `df-mcp` (`scripts/lib/DfMcp.psm1`, `scripts/df-mcp.ps1`, `scripts/df.ps1`): усилена изоляция подпроцессов, Fail-Closed валидация параметров и обработка граничных ошибок MCP/CLI (`T-199`).
+- `ProjectVelocity.psm1`, `StudioProfile.psm1`, `ProjectHandover.psm1`, `StudioBackup.psm1`: асинхронный I/O для git, UTF-16/lossy & TOCTOU-защита сдачи, защита от zip-bomb / ADS / sidecar при проверке бэкапов (`T-200`), UTC/DST-безопасный расчёт `series.hourly`, точный diff и ограниченный кэш (`T-204`).
+- `ProjectFactory.psm1` и `DepsAudit.psm1`: зафиксирована версия `uv=0.6.14`, обновлены CI/шаблоны профилей, усилены проверки `.npmrc`/`pyproject.toml`/`go.mod`/`pubspec.yaml`/`Dockerfile` (`T-201`).
+- `KbIndex.psm1`: сохранение Schema 1 в `Invoke-KbAcceptDraft`, пре-валидация `-Supersedes`, атомарная запись `catalog.json`, восстановление исторических срезов `-AsOf`, жёсткий потолок `MaxOutputBytes`, очистка WAL и `sqlite3_close_v2` (`T-202`).
+- `verify-task-scope.ps1`, `verify-push-size.ps1`, `scripts/df.ps1`, `.github/workflows/quality-gate.yml`, `scripts/quality-gate.ps1`, `scripts/scan-git-objects.ps1`: `--no-replace-objects`, multi-commit squash cleanup в `df task gc`, tracked/staged push-size gate и `node --check` для JS в viewer CI, динамический glob `config/**/*.json` (`T-203`).
+
+### UI/A11y/RTL/i18n и гигиена документации (`T-205`, `T-206`, `T-207`)
+- `scripts/project-viewer.html` и `scripts/project-viewer.ps1`: контраст `--vel-heat-ink` >= `4.5:1` WCAG AA, LTR-полоса графиков в RTL и `<bdi>`, интерактивные `role="group"`/`role="button"`/`aria-pressed`, локализация `uiLocale()` across 38 keys × 10 locales = 380 strings, `CryptographicOperations::FixedTimeEquals` token guard и запрет UNC/`not local drive` в `entry.roots` (`T-205`).
+- Синхронизированы все 21 ранее влитые карточки V3 (`done`), обновлены записи БЗ Schema 1 (`project-map`, `local-first`) и документация V3 (`T-206`).
+- В `df doctor -Release` проверка `guidesParity` расширена контролем разделов `## 1.`..`## 7.` Правила 16 для обоих руководств RU и EN (`T-207`).
+- Версия CLI, MCP-сервера, `README.md`, `docs/handoff.md` и `spec/СОСТОЯНИЕ.md` синхронизирована на релизный срез `1.0.0-v3.10`.
 
 ## 1.0.0-v3.9 — 2026-12-03
 

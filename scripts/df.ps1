@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.9'
+$cliVersion = '1.0.0-v3.10'
 $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile')
 
 function Fail([string]$Code) {
@@ -364,12 +364,28 @@ switch ($commandKey) {
                 if ($null -eq $ruText -or $ruText -notmatch $cmdPat) { $missingRu.Add($cmdName) }
                 if ($null -eq $enText -or $enText -notmatch $cmdPat) { $missingEn.Add($cmdName) }
             }
-            $guidesOk = ($null -ne $ruText -and $null -ne $enText -and $missingRu.Count -eq 0 -and $missingEn.Count -eq 0)
+            $missingSectionsRu = [Collections.Generic.List[int]]::new()
+            $missingSectionsEn = [Collections.Generic.List[int]]::new()
+            foreach ($sec in 1..7) {
+                $secPat = '(?m)^##\s+' + $sec + '\.\s+'
+                if ($null -eq $ruText -or $ruText -notmatch $secPat) { [void]$missingSectionsRu.Add($sec) }
+                if ($null -eq $enText -or $enText -notmatch $secPat) { [void]$missingSectionsEn.Add($sec) }
+            }
+            $guidesOk = (
+                $null -ne $ruText -and
+                $null -ne $enText -and
+                $missingRu.Count -eq 0 -and
+                $missingEn.Count -eq 0 -and
+                $missingSectionsRu.Count -eq 0 -and
+                $missingSectionsEn.Count -eq 0
+            )
             $checks.guidesParity = [ordered]@{
-                pass         = $guidesOk
-                commandCount = $dfCommandNames.Count
-                missingRu    = @($missingRu)
-                missingEn    = @($missingEn)
+                pass              = $guidesOk
+                commandCount      = $dfCommandNames.Count
+                missingRu         = @($missingRu)
+                missingEn         = @($missingEn)
+                missingSectionsRu = @($missingSectionsRu)
+                missingSectionsEn = @($missingSectionsEn)
             }
             if (-not $guidesOk) { $allOk = $false }
 
