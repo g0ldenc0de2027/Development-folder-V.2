@@ -123,7 +123,8 @@ try {
     foreach ($modTok in @(
         @{ name = 'npm'; val = ('npm_' + ('X9yZ12ab' * 4)) },
         @{ name = 'google-api'; val = ('AIza' + ('AbCdEf12345' * 3) + 'Xy') },
-        @{ name = 'stripe-live'; val = ('sk_' + 'live_' + ('9876AbCd' * 3)) }
+        @{ name = 'stripe-live'; val = ('sk_' + 'live_' + ('9876AbCd' * 3)) },
+        @{ name = 'anthropic'; val = ('sk-' + 'ant-' + 'api03-' + ('AbCd1234' * 3)) }
     )) {
         [IO.File]::WriteAllText((Join-Path $prodDir 'src/modleak.ts'), "export const secret = `"$($modTok.val)`";`n", $utf8)
         $modErr = $false
@@ -131,6 +132,20 @@ try {
         Assert-That $modErr ("Export-DfHandoverPack refuses leaked $($modTok.name) token")
         Remove-Item -LiteralPath (Join-Path $prodDir 'src/modleak.ts') -Force
     }
+
+    # 5. UTF-16LE and non-UTF-8 text files must not bypass secret scanning
+    [IO.File]::WriteAllText((Join-Path $prodDir 'src/leak-utf16.txt'), "TOKEN=$fakeToken`n", [Text.Encoding]::Unicode)
+    $u16Err = $false
+    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-u16') } catch { $u16Err = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak-utf16.txt') }
+    Assert-That $u16Err 'Export-DfHandoverPack blocks secret inside UTF-16LE file'
+    Remove-Item -LiteralPath (Join-Path $prodDir 'src/leak-utf16.txt') -Force
+
+    $rawPayload = [byte[]]@(0x23, 0x20, 0xE9, 0x0A) + $utf8.GetBytes("KEY=$fakeToken`n")
+    [IO.File]::WriteAllBytes((Join-Path $prodDir 'src/leak-latin1.txt'), $rawPayload)
+    $l1Err = $false
+    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-l1') } catch { $l1Err = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak-latin1.txt') }
+    Assert-That $l1Err 'Export-DfHandoverPack blocks secret inside non-UTF-8 file'
+    Remove-Item -LiteralPath (Join-Path $prodDir 'src/leak-latin1.txt') -Force
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

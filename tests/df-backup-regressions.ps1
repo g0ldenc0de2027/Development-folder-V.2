@@ -91,10 +91,14 @@ try {
         $z.Dispose()
     }
     $innerErr = $false
-    try { $null = Test-DfBackupArchive -ArchivePath $innerZip } catch { $innerErr = ($_.Exception.Message -ceq 'BACKUP_FILE_SHA_MISMATCH:studio/a.txt') }
+    try { $null = Test-DfBackupArchive -ArchivePath $innerZip -AllowMissingSidecar } catch { $innerErr = ($_.Exception.Message -ceq 'BACKUP_FILE_SHA_MISMATCH:studio/a.txt') }
     Assert-That $innerErr 'Test-DfBackupArchive detects tampered inner file SHA-256'
 
-    # 5. Zip-slip entry fails closed
+    $missingSidecarErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $innerZip } catch { $missingSidecarErr = ($_.Exception.Message -ceq 'BACKUP_SIDECAR_MISSING') }
+    Assert-That $missingSidecarErr 'Test-DfBackupArchive rejects missing .sha256.json sidecar by default'
+
+    # 5. Zip-slip & NTFS ADS entries fail closed
     $slipZip = Join-Path $fixtureRoot 'zip-slip.zip'
     $sz = [IO.Compression.ZipFile]::Open($slipZip, [IO.Compression.ZipArchiveMode]::Create, $zipUtf8)
     try {
@@ -104,13 +108,29 @@ try {
         $sz.Dispose()
     }
     $slipErr = $false
-    try { $null = Test-DfBackupArchive -ArchivePath $slipZip } catch { $slipErr = ($_.Exception.Message -ceq 'BACKUP_ZIP_SLIP_DETECTED') }
+    try { $null = Test-DfBackupArchive -ArchivePath $slipZip -AllowMissingSidecar } catch { $slipErr = ($_.Exception.Message -ceq 'BACKUP_ZIP_SLIP_DETECTED') }
     Assert-That $slipErr 'Test-DfBackupArchive rejects zip-slip traversal entries'
+
+    $adsZip = Join-Path $fixtureRoot 'ads.zip'
+    $az = [IO.Compression.ZipFile]::Open($adsZip, [IO.Compression.ZipArchiveMode]::Create, $zipUtf8)
+    try {
+        $ae = $az.CreateEntry('studio/a.txt:secretStream')
+        $as = $ae.Open(); $ab = $utf8.GetBytes("ads`n"); $as.Write($ab, 0, $ab.Length); $as.Dispose()
+    } finally {
+        $az.Dispose()
+    }
+    $adsErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $adsZip -AllowMissingSidecar } catch { $adsErr = ($_.Exception.Message -ceq 'BACKUP_ZIP_SLIP_DETECTED') }
+    Assert-That $adsErr 'Test-DfBackupArchive rejects NTFS alternate data stream colon entries'
 
     # 6. Path boundary guards
     $insideErr = $false
     try { $null = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir (Join-Path $studioDir 'backups') } catch { $insideErr = ($_.Exception.Message -ceq 'BACKUP_OUTDIR_INSIDE_SOURCE') }
     Assert-That $insideErr 'Invoke-DfBackupRun blocks OutDir inside ProjectRoot'
+
+    $insideExtraErr = $false
+    try { $null = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir (Join-Path $extraDir 'backups') -ExtraPaths @($extraDir) } catch { $insideExtraErr = ($_.Exception.Message -ceq 'BACKUP_OUTDIR_INSIDE_EXTRA') }
+    Assert-That $insideExtraErr 'Invoke-DfBackupRun blocks OutDir inside ExtraPaths'
 
     $uncErr = $false
     try { $null = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir '\\backup-nas\share\out' } catch { $uncErr = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }

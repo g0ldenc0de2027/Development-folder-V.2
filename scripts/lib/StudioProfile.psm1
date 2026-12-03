@@ -28,22 +28,30 @@ function Invoke-ProfileGit {
     }
     $psi.Environment['GCM_INTERACTIVE'] = 'never'
     $psi.Environment['LC_ALL'] = 'C'
+    $psi.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
 
     foreach ($a in (@('--no-pager', '--no-optional-locks', '-C', $WorkingDirectory) + $Arguments)) {
         $psi.ArgumentList.Add($a)
     }
 
     $p = [Diagnostics.Process]::Start($psi)
-    $out = $p.StandardOutput.ReadToEnd()
-    $err = $p.StandardError.ReadToEnd()
-    if (-not $p.WaitForExit(30000)) {
-        try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
-        throw 'PROFILE_GIT_TIMEOUT'
-    }
-    return [pscustomobject]@{
-        ExitCode = $p.ExitCode
-        StdOut   = $out.Trim()
-        StdErr   = $err.Trim()
+    try {
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(30000)) {
+            try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
+            try { $null = [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask), 2000) } catch {}
+            throw 'PROFILE_GIT_TIMEOUT'
+        }
+        $out = $outTask.GetAwaiter().GetResult()
+        $err = $errTask.GetAwaiter().GetResult()
+        return [pscustomobject]@{
+            ExitCode = $p.ExitCode
+            StdOut   = $out.Trim()
+            StdErr   = $err.Trim()
+        }
+    } finally {
+        $p.Dispose()
     }
 }
 
@@ -57,13 +65,29 @@ function Read-ProfileVault {
             profiles      = [Collections.Generic.List[object]]::new()
         }
     }
-    $raw = [IO.File]::ReadAllText($safePath, $script:ProfileUtf8) | ConvertFrom-Json -AsHashtable
-    if ($null -eq $raw -or [int]$raw['schemaVersion'] -ne 1) {
+    try {
+        $raw = [IO.File]::ReadAllText($safePath, $script:ProfileUtf8) | ConvertFrom-Json -AsHashtable
+    } catch {
+        throw 'PROFILE_VAULT_INVALID'
+    }
+    if ($raw -isnot [Collections.IDictionary] -or -not $raw.ContainsKey('schemaVersion') -or ($null -eq $raw['schemaVersion'])) {
+        throw 'PROFILE_VAULT_INVALID'
+    }
+    [int]$sv = 0
+    if (-not [int]::TryParse([string]$raw['schemaVersion'], [ref]$sv) -or $sv -ne 1) {
+        throw 'PROFILE_VAULT_INVALID'
+    }
+    if (-not $raw.ContainsKey('profiles') -or $null -eq $raw['profiles']) {
+        throw 'PROFILE_VAULT_INVALID'
+    }
+    if ($raw['profiles'] -is [string] -or $raw['profiles'] -is [Collections.IDictionary]) {
         throw 'PROFILE_VAULT_INVALID'
     }
     $list = [Collections.Generic.List[object]]::new()
     foreach ($p in @($raw['profiles'])) {
-        if ($null -ne $p) { $list.Add($p) }
+        if ($null -eq $p) { continue }
+        if ($p -isnot [Collections.IDictionary]) { throw 'PROFILE_VAULT_INVALID' }
+        $list.Add($p)
     }
     return [ordered]@{
         schemaVersion = 1
@@ -235,9 +259,17 @@ function Invoke-DfProfileApply {
     }
 
     $wtCfgRes = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('config', '--bool', '--get', 'extensions.worktreeConfig')
-    $scopeFlag = if ($wtCfgRes.ExitCode -eq 0 -and $wtCfgRes.StdOut -ceq 'true') { '--worktree' } else { '--local' }
+    $hasWtConfig = ($wtCfgRes.ExitCode -eq 0 -and $wtCfgRes.StdOut -ceq 'true')
+    if (-not $hasWtConfig) {
+        $gdRes = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('rev-parse', '--path-format=absolute', '--git-dir')
+        $gcdRes = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('rev-parse', '--path-format=absolute', '--git-common-dir')
+        if ($gdRes.ExitCode -eq 0 -and $gcdRes.ExitCode -eq 0 -and $gdRes.StdOut -cne $gcdRes.StdOut) {
+            throw 'PROFILE_WORKTREE_CONFIG_REQUIRED'
+        }
+    }
+    $scopeFlag = if ($hasWtConfig) { '--worktree' } else { '--local' }
 
-    $etalonPath = Join-Path $repo '.etalon.json'
+    $etalonPath = Assert-KbLocalPath -Path (Join-Path $repo '.etalon.json') -MustExist $false
     $hasEtalon = [IO.File]::Exists($etalonPath)
 
     if (-not $DryRun) {
@@ -248,12 +280,17 @@ function Invoke-DfProfileApply {
             @('etalon.profile.provider', [string]$targetProfile['provider']),
             @('etalon.profile.nda', [string]$targetProfile['ndaLevel'])
         )
-        if (-not [string]::IsNullOrWhiteSpace([string]$targetProfile['signingKeyRef'])) {
+        $hasSigningKey = -not [string]::IsNullOrWhiteSpace([string]$targetProfile['signingKeyRef'])
+        if ($hasSigningKey) {
             $cfgPairs += ,@('user.signingkey', [string]$targetProfile['signingKeyRef'])
         }
         foreach ($pair in $cfgPairs) {
             $setRes = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('config', $scopeFlag, $pair[0], $pair[1])
             if ($setRes.ExitCode -ne 0) { throw ("PROFILE_GIT_CONFIG_FAILED:" + $pair[0]) }
+        }
+        if (-not $hasSigningKey) {
+            $unsetRes = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('config', $scopeFlag, '--unset-all', 'user.signingkey')
+            if ($unsetRes.ExitCode -notin @(0, 5)) { throw 'PROFILE_GIT_CONFIG_FAILED:user.signingkey' }
         }
 
         if ($hasEtalon) {

@@ -61,6 +61,16 @@ function Add-BackupFileItem {
     })
 }
 
+function Get-BackupFileSha256Hex {
+    param([Parameter(Mandatory)][string]$FilePath)
+    $fs = [IO.File]::OpenRead($FilePath)
+    try {
+        return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($fs)).ToLowerInvariant()
+    } finally {
+        $fs.Dispose()
+    }
+}
+
 function Invoke-DfBackupRun {
     <#
     .SYNOPSIS
@@ -119,8 +129,12 @@ function Invoke-DfBackupRun {
         if ([string]::IsNullOrWhiteSpace($rawExtra)) { continue }
         $extraIndex++
         $safeExtra = Assert-KbLocalPath -Path $rawExtra -MustExist $true
+        $extraFull = [IO.Path]::GetFullPath($safeExtra).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        if ($destNorm.StartsWith($extraFull, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'BACKUP_OUTDIR_INSIDE_EXTRA'
+        }
         $leaf = Split-Path -Leaf $safeExtra
-        if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = "extra-$extraIndex" }
+        if ([string]::IsNullOrWhiteSpace($leaf) -or $leaf.Contains(':')) { $leaf = "extra-$extraIndex" }
 
         if ([IO.Directory]::Exists($safeExtra)) {
             foreach ($f in @(Get-ChildItem -LiteralPath $safeExtra -Recurse -File -Force)) {
@@ -185,11 +199,14 @@ function Invoke-DfBackupRun {
                 try { $ms.Write($manifestBytes, 0, $manifestBytes.Length) } finally { $ms.Dispose() }
 
                 foreach ($item in $sorted) {
+                    $diskBytes = [IO.File]::ReadAllBytes($item['fullPath'])
+                    if ((Get-BackupSha256Hex -Bytes $diskBytes) -cne $item['sha256']) {
+                        throw "BACKUP_TOCTOU_MODIFIED:$($item['path'])"
+                    }
                     $ze = $zip.CreateEntry($item['path'], [IO.Compression.CompressionLevel]::Optimal)
                     $zs = $ze.Open()
                     try {
-                        $inFs = [IO.File]::OpenRead($item['fullPath'])
-                        try { $inFs.CopyTo($zs) } finally { $inFs.Dispose() }
+                        $zs.Write($diskBytes, 0, $diskBytes.Length)
                     } finally {
                         $zs.Dispose()
                     }
@@ -201,7 +218,7 @@ function Invoke-DfBackupRun {
             $fs.Dispose()
         }
 
-        $archiveSha256 = Get-BackupSha256Hex -Bytes ([IO.File]::ReadAllBytes($archivePath))
+        $archiveSha256 = Get-BackupFileSha256Hex -FilePath $archivePath
         $sidecarObj = [ordered]@{
             archiveFile   = $archiveName
             archiveSha256 = $archiveSha256
@@ -232,19 +249,29 @@ function Test-DfBackupArchive {
     Safely verifies backup ZIP SHA-256 sidecar, zip-slip bounds, manifest completeness, and file hashes.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$ArchivePath)
+    param(
+        [Parameter(Mandatory)][string]$ArchivePath,
+        [switch]$AllowMissingSidecar
+    )
 
     $zipPath = Assert-KbLocalPath -Path $ArchivePath -MustExist $true
     if (-not [IO.File]::Exists($zipPath)) { throw 'BACKUP_ARCHIVE_MISSING' }
 
-    $actualZipSha = Get-BackupSha256Hex -Bytes ([IO.File]::ReadAllBytes($zipPath))
+    $actualZipSha = Get-BackupFileSha256Hex -FilePath $zipPath
     $sidecarPath = "$zipPath.sha256.json"
     if ([IO.File]::Exists($sidecarPath)) {
         $sidecar = [IO.File]::ReadAllText($sidecarPath, $script:BackupUtf8) | ConvertFrom-Json -AsHashtable
         if (-not $sidecar.ContainsKey('archiveSha256') -or [string]$sidecar['archiveSha256'] -cne $actualZipSha) {
             throw 'BACKUP_ARCHIVE_SHA_MISMATCH'
         }
+    } elseif (-not $AllowMissingSidecar) {
+        throw 'BACKUP_SIDECAR_MISSING'
     }
+
+    $maxEntries = 20000
+    [long]$maxUncompressedBytes = 536870912
+    [long]$extractedBytesTotal = 0
+    $entryCount = 0
 
     $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('df-backup-verify-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($tempDir)
@@ -253,10 +280,13 @@ function Test-DfBackupArchive {
     try {
         $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Read, $script:BackupZipUtf8)
         try {
+            $buf = [byte[]]::new(65536)
             foreach ($entry in $zip.Entries) {
+                $entryCount++
+                if ($entryCount -gt $maxEntries) { throw 'BACKUP_ZIP_BOMB_DETECTED' }
                 $rawEntryName = [string]$entry.FullName
                 if ([string]::IsNullOrWhiteSpace($rawEntryName)) { continue }
-                if ($rawEntryName.StartsWith('/') -or $rawEntryName.StartsWith('\') -or $rawEntryName -match '^[A-Za-z]:') {
+                if ($rawEntryName.StartsWith('/') -or $rawEntryName.StartsWith('\') -or $rawEntryName.Contains(':')) {
                     throw 'BACKUP_ZIP_SLIP_DETECTED'
                 }
                 $norm = $rawEntryName.Replace('\', '/')
@@ -283,7 +313,13 @@ function Test-DfBackupArchive {
                 $es = $entry.Open()
                 try {
                     $outFs = [IO.File]::Open($targetPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-                    try { $es.CopyTo($outFs) } finally { $outFs.Dispose() }
+                    try {
+                        while (($read = $es.Read($buf, 0, $buf.Length)) -gt 0) {
+                            $extractedBytesTotal += $read
+                            if ($extractedBytesTotal -gt $maxUncompressedBytes) { throw 'BACKUP_ZIP_BOMB_DETECTED' }
+                            $outFs.Write($buf, 0, $read)
+                        }
+                    } finally { $outFs.Dispose() }
                 } finally {
                     $es.Dispose()
                 }
@@ -297,14 +333,14 @@ function Test-DfBackupArchive {
         $manifest = [IO.File]::ReadAllText($manifestPath, $script:BackupUtf8) | ConvertFrom-Json -AsHashtable
         if (-not $manifest.ContainsKey('files')) { throw 'BACKUP_MANIFEST_INVALID' }
 
-        $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         $verifiedFiles = 0
         [long]$totalBytes = 0
 
         foreach ($rec in @($manifest['files'])) {
             $rel = ([string]$rec['path']).Replace('\', '/')
             $expectedSha = [string]$rec['sha256']
-            if ($rel.StartsWith('/') -or ($rel.Split('/') -contains '..') -or $rel -match '^[A-Za-z]:') {
+            if ($rel.StartsWith('/') -or ($rel.Split('/') -contains '..') -or $rel.Contains(':')) {
                 throw 'BACKUP_ZIP_SLIP_DETECTED'
             }
             $null = $expectedSet.Add($rel)
@@ -322,6 +358,13 @@ function Test-DfBackupArchive {
             }
             $verifiedFiles++
             $totalBytes += $fileBytes.LongLength
+        }
+
+        if ($manifest.ContainsKey('fileCount') -and [int]$manifest['fileCount'] -ne $verifiedFiles) {
+            throw 'BACKUP_MANIFEST_INVALID'
+        }
+        if ($manifest.ContainsKey('totalBytes') -and [long]$manifest['totalBytes'] -ne $totalBytes) {
+            throw 'BACKUP_MANIFEST_INVALID'
         }
 
         foreach ($f in @(Get-ChildItem -LiteralPath $tempDir -Recurse -File -Force)) {
