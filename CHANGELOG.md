@@ -4,7 +4,17 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.7`.
+- Изменения после релиза `1.0.0-v3.8`.
+
+## 1.0.0-v3.8 — 2026-12-03
+
+### Качество шаблонов фабрики `df new` и сдача `df handover` (`T-191`, `T-192`)
+- В `scripts/lib/ProjectFactory.psm1` добавлены стартовые unit-тесты для всех прикладных стеков (`tests/index.test.ts`, `tests/test_app.py`, `cmd/server/main_test.go`, `test/main_test.dart`) и единый `.dockerignore`.
+- В `scripts/lib/ProjectHandover.psm1` исключён каталог `.vs/` и расширены паттерны сканера секретов (`npm_`, `AIza`, `xox[baprs]-`, `[sr]k_live_`), с покрытием в `tests/df-handover-regressions.ps1`.
+
+### Control Plane `df-mcp` на 14 инструментов (`T-193`, `T-194`)
+- В `scripts/lib/DfMcp.psm1` подключён `ProjectFactory.psm1` и добавлены инструменты #13 и #14: `profiles_catalog` и `project_scaffold_preview` (валидированы в `tests/df-mcp-regressions.ps1` и `tests/df-cli-regressions.ps1`).
+- Версия CLI, MCP-сервера, `README.md`, `docs/handoff.md` и `spec/СОСТОЯНИЕ.md` синхронизирована на релизный срез `1.0.0-v3.8`.
 
 ## 1.0.0-v3.7 — 2026-12-03
 
