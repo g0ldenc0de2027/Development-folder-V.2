@@ -219,11 +219,64 @@ try {
     Assert-VelocityEqual $reportWithTel.kpi.ciPassRatePct 100 'Pass rate = 100%'
     Assert-VelocityEqual $reportWithTel.kpi.activeTimeStatus 'partial' 'Mixed worklog + heuristic -> partial'
     Assert-VelocityTrue ($null -ne $reportWithTel.kpi.costPerPrRub) 'Cost per PR RUB computed when rateRub provided'
+    $hourlyCiSum = [Math]::Round((($reportWithTel.series.hourly | ForEach-Object { [double]$_.ciMinutes } | Measure-Object -Sum).Sum), 1)
+    Assert-VelocityEqual $hourlyCiSum 19.0 'series.hourly ciMinutes matches kpi.ciTotalMinutes without double counting'
 
     $reportAll = Get-ProjectVelocityReport -ProjectId 'demo' -RepositoryRoots @($repoDir) -TimeZone $msk `
         -SnapshotAt $now -Window 'all'
     Assert-VelocityEqual $reportAll.kpi.commits 3 'All window includes all 3 commits'
     Assert-VelocityTrue ($null -eq $reportAll.kpi.deltaMergedPct) 'All window sets deltaMergedPct to null'
+
+    # 6. T-204 Regressions: DST spring-forward grid alignment, in-session $diff, costPerPrUsd PR denom, bounded cache, custom <=366d cap
+    $nyTz = [TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
+    $dstSnap = [DateTimeOffset]::Parse('2026-03-08T10:00:00Z', [Globalization.CultureInfo]::InvariantCulture)
+    $dstRepo = Join-Path $fixtureRoot 'dst-repo'
+    [void][IO.Directory]::CreateDirectory($dstRepo)
+    & git -C $dstRepo init -q
+    & git -C $dstRepo config user.name 'Test Bot'
+    & git -C $dstRepo config user.email 'test@users.noreply.github.com'
+    foreach ($minOff in @(-100, -98, -96)) { # 08:20Z, 08:22Z, 08:24Z => 04:20..04:24 EDT after DST spring-forward (06:59Z -> 03:00 EDT)
+        $tsCommit = $dstSnap.AddMinutes($minOff).ToString('o')
+        $env:GIT_AUTHOR_DATE = $tsCommit
+        $env:GIT_COMMITTER_DATE = $tsCommit
+        $fn = Join-Path $dstRepo ("f_$minOff.txt")
+        [IO.File]::WriteAllText($fn, "data $minOff`n", [Text.UTF8Encoding]::new($false))
+        & git -C $dstRepo add -A
+        & git -C $dstRepo commit -q -m "feat: dst step $minOff (#20)"
+    }
+    Remove-Item Env:GIT_AUTHOR_DATE, Env:GIT_COMMITTER_DATE -ErrorAction SilentlyContinue
+    $fakeCostSnap = [pscustomobject]@{
+        state = 'available'
+        exchange = $null
+        values = [pscustomobject]@{ confirmed = [pscustomobject]@{ aiUsd = 10.0 } }
+    }
+    $dstRep = Get-ProjectVelocityReport -ProjectId 'dst' -RepositoryRoots @($dstRepo) -TimeZone $nyTz `
+        -SnapshotAt $dstSnap -Window '12h' -GapMinutes 45 -StartPadMinutes 15 -CostSnapshot $fakeCostSnap
+    $b04 = @($dstRep.series.hourly | Where-Object { $_.key -ceq '2026-03-08T04' })
+    Assert-VelocityTrue ($b04.Count -eq 1 -and $b04[0].commits -eq 3) 'DST spring-forward hourly grid aligns 2026-03-08T04 EDT bucket with commits'
+    $estSum = [Math]::Round((($dstRep.items | ForEach-Object { [double]$_.estMinutes } | Measure-Object -Sum).Sum), 1)
+    Assert-VelocityEqual $estSum 19.0 'In-session subsequent commits use exact diff without StartPadMinutes floor (15+2+2=19)'
+    Assert-VelocityEqual $dstRep.kpi.costPerPrUsd 10.0 'costPerPrUsd divides confirmed AI USD by unique PR count rather than raw commits'
+
+    # Bounded worklog cache retains 1 entry per repository root when HEAD moves
+    $env:GIT_AUTHOR_DATE = $dstSnap.AddMinutes(-20).ToString('o')
+    $env:GIT_COMMITTER_DATE = $dstSnap.AddMinutes(-20).ToString('o')
+    [IO.File]::WriteAllText((Join-Path $dstRepo 'extra.txt'), "extra`n", [Text.UTF8Encoding]::new($false))
+    & git -C $dstRepo add -A
+    & git -C $dstRepo commit -q -m 'feat: advance head (#21)'
+    Remove-Item Env:GIT_AUTHOR_DATE, Env:GIT_COMMITTER_DATE -ErrorAction SilentlyContinue
+    $null = Get-ProjectGitWorklog -RepositoryRoot $dstRepo
+    $cacheEntries = & (Get-Module ProjectVelocity) { param($r) @($script:GitWorklogCache.Keys | Where-Object { $_ -like "*$($r.ToUpperInvariant())*" }).Count } $dstRepo
+    Assert-VelocityEqual $cacheEntries 1 'GitWorklogCache bounds to 1 entry per repository root when HEAD advances'
+
+    $tooWide = $false
+    try {
+        $null = Get-ProjectVelocityReport -ProjectId 'dst' -RepositoryRoots @($dstRepo) -TimeZone $nyTz `
+            -SnapshotAt $dstSnap -Window 'custom' -From '2024-01-01' -Through '2026-03-08'
+    } catch {
+        $tooWide = ($_.Exception.Message -ceq 'VELOCITY_INVALID_CUSTOM_RANGE')
+    }
+    Assert-VelocityTrue $tooWide 'Custom window rejects spans wider than 366 days fail-closed'
 } finally {
     Remove-Item Env:GIT_AUTHOR_DATE, Env:GIT_COMMITTER_DATE, Env:GIT_CONFIG_NOSYSTEM, Env:GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
     foreach ($envName in $savedGitEnv.Keys) {

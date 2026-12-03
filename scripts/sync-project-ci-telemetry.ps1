@@ -84,9 +84,8 @@ $pageCount = [int][Math]::Ceiling($MaxRuns / 100.0)
 $seenRuns = [Collections.Generic.HashSet[long]]::new()
 $runs = [Collections.Generic.List[hashtable]]::new()
 for ($pageNum = 1; $pageNum -le $pageCount -and $runs.Count -lt $MaxRuns; $pageNum++) {
-    $perPage = [Math]::Min(100, $MaxRuns - $runs.Count)
     $encodedWf = [Uri]::EscapeDataString($WorkflowFile)
-    $runOut = & gh api --method GET "repos/$Repository/actions/workflows/$encodedWf/runs?per_page=$perPage&page=$pageNum"
+    $runOut = & gh api --method GET "repos/$Repository/actions/workflows/$encodedWf/runs?per_page=100&page=$pageNum"
     if ($LASTEXITCODE -ne 0) { throw 'CI_TELEMETRY_RUNS_FETCH_FAILED' }
     $runDoc = ConvertFrom-Json -InputObject ($runOut -join "`n") -AsHashtable -DateKind String -NoEnumerate
     if ($runDoc -isnot [Collections.IDictionary] -or $runDoc['workflow_runs'] -isnot [array]) {
@@ -100,8 +99,11 @@ for ($pageNum = 1; $pageNum -le $pageCount -and $runs.Count -lt $MaxRuns; $pageN
             continue
         }
         $created = Read-TelemetryInstant $run['created_at']
+        $started = if ($run.Contains('run_started_at') -and -not [string]::IsNullOrWhiteSpace([string]$run['run_started_at'])) {
+            Read-TelemetryInstant $run['run_started_at']
+        } else { $created }
         $updated = Read-TelemetryInstant $run['updated_at']
-        $dur = [Math]::Round([Math]::Max(0.0, ($updated - $created).TotalSeconds), 1)
+        $dur = [Math]::Round([Math]::Max(0.0, ($updated - $started).TotalSeconds), 1)
         $sha = if ($run['head_sha'] -is [string] -and $run['head_sha'] -cmatch '\A[0-9a-f]{40}\z') {
             $run['head_sha']
         } else { $null }
