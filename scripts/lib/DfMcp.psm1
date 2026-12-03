@@ -5,6 +5,7 @@ Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioProfile.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ProjectHandover.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.6'
@@ -203,6 +204,27 @@ function Get-McpToolDefinitions {
                 type       = 'object'
                 properties = [ordered]@{
                     maxFileBytes = [ordered]@{ type = 'integer'; minimum = 1024; maximum = 104857600 }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'doctor_report'
+            description = 'Run Studio health or release-readiness diagnostics (standard=4, deep=7, release=11 checks) and return structured JSON report.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    mode = [ordered]@{ type = 'string'; enum = @('standard', 'deep', 'release') }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'backup_verify'
+            description = 'Verify a Studio Control Plane backup ZIP archive SHA-256 manifest and ZipSlip integrity.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('archivePath')
+                properties = [ordered]@{
+                    archivePath = [ordered]@{ type = 'string' }
                 }
             }
         }
@@ -496,6 +518,69 @@ function Invoke-McpToolCall {
                     totalBytes    = $pack.totalBytes
                     excludedCount = $pack.excludedCount
                     sampleFiles   = @($pack.files | Select-Object -First 25 | ForEach-Object path)
+                }
+                break
+            }
+
+            'doctor_report' {
+                $docMode = if ($argsDict.Contains('mode') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['mode'])) {
+                    [string]$argsDict['mode']
+                } else { 'standard' }
+                if ($docMode -cnotin @('standard', 'deep', 'release')) { throw 'MCP_INVALID_DOCTOR_MODE' }
+
+                $dfEntry = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\df.ps1'))
+                $pwshExe = (Get-Process -Id $PID).Path
+                $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.StandardOutputEncoding = $script:McpUtf8
+                $psi.StandardErrorEncoding = $script:McpUtf8
+                foreach ($k in @($psi.Environment.Keys)) {
+                    if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
+                }
+                $psi.Environment['GCM_INTERACTIVE'] = 'never'
+                $docArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfEntry, 'doctor', '-ProjectRoot', $projectRoot, '-Json')
+                if ($docMode -ceq 'deep') { $docArgs += '-Deep' }
+                elseif ($docMode -ceq 'release') { $docArgs += '-Release' }
+                foreach ($a in $docArgs) { $psi.ArgumentList.Add($a) }
+
+                $proc = [Diagnostics.Process]::Start($psi)
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $errTask = $proc.StandardError.ReadToEndAsync()
+                if (-not $proc.WaitForExit(90000)) {
+                    try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+                    $proc.Dispose()
+                    throw 'MCP_DOCTOR_TIMEOUT'
+                }
+                $stdout = $outTask.GetAwaiter().GetResult()
+                $null = $errTask.GetAwaiter().GetResult()
+                $proc.Dispose()
+
+                $docObj = $null
+                if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+                    try { $docObj = $stdout | ConvertFrom-Json } catch { $docObj = $null }
+                }
+                if ($null -eq $docObj -or $null -eq $docObj.checks) { throw 'MCP_DOCTOR_INVALID_OUTPUT' }
+                [ordered]@{
+                    status = [string]$docObj.status
+                    mode   = [string]$docObj.mode
+                    checks = $docObj.checks
+                }
+                break
+            }
+
+            'backup_verify' {
+                if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
+                    throw 'MCP_ARCHIVE_PATH_REQUIRED'
+                }
+                $archivePath = Assert-KbLocalPath -Path ([string]$argsDict['archivePath']) -MustExist $true
+                $bv = Test-DfBackupArchive -ArchivePath $archivePath
+                [ordered]@{
+                    status        = [string]$bv.status
+                    archiveSha256 = [string]$bv.archiveSha256
+                    verifiedFiles = [int]$bv.verifiedFiles
+                    totalBytes    = [long]$bv.totalBytes
                 }
                 break
             }

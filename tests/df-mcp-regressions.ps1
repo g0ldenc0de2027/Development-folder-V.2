@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $repoRoot 'scripts/lib/DfMcp.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/KbIndex.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1') -Force
 
 function Assert-That([bool]$Condition, [string]$Name) {
     if (-not $Condition) { throw "FAIL: $Name" }
@@ -70,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 10 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview') 'MCP tools/list exposes all 10 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 12 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify') 'MCP tools/list exposes all 12 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -126,6 +127,24 @@ try {
     $hpCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"handover_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
     $hpOut = $hpCall.result.content[0].text | ConvertFrom-Json
     Assert-That (-not $hpCall.result.isError -and $hpOut.status -ceq 'dry_run' -and $hpOut.fileCount -ge 1 -and (@($hpOut.sampleFiles | Where-Object { $_ -like '.git/*' -or $_ -like 'data/knowledge/inbox/*' }).Count -eq 0)) 'MCP handover_preview computes zero-write sanitized manifest'
+
+    $bakOutDir = Join-Path $fixtureRoot 'mcp-bak'
+    $bakRun = Invoke-DfBackupRun -ProjectRoot $projRoot -OutDir $bakOutDir
+    $bvReq = (@{ jsonrpc = '2.0'; id = 15; method = 'tools/call'; params = @{ name = 'backup_verify'; arguments = @{ archivePath = $bakRun.archivePath } } } | ConvertTo-Json -Depth 6 -Compress)
+    $bvCall = (Invoke-McpRequest -RequestJson $bvReq -Context $ctx) | ConvertFrom-Json
+    $bvOut = $bvCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $bvCall.result.isError -and $bvOut.status -ceq 'pass' -and $bvOut.verifiedFiles -ge 1) 'MCP backup_verify validates SHA-256 manifest and ZipSlip safety'
+
+    $bvMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"backup_verify","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($bvMiss.result.isError -and ($bvMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_ARCHIVE_PATH_REQUIRED') 'MCP backup_verify rejects missing archivePath fail-closed'
+
+    $repoCtx = @{ ProjectRoot = $repoRoot; IndexPath = $indexFile; AuditLogPath = $auditFile }
+    $drCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"doctor_report","arguments":{"mode":"standard"}}}' -Context $repoCtx) | ConvertFrom-Json
+    $drOut = $drCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $drCall.result.isError -and $drOut.mode -ceq 'standard' -and $drOut.checks.runtime.pass -and $drOut.checks.kbDoctor.pass -and $drOut.checks.kbCheck.pass) 'MCP doctor_report executes standard diagnostics on repository'
+
+    $drBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"doctor_report","arguments":{"mode":"bogus"}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($drBad.result.isError -and ($drBad.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_DOCTOR_MODE') 'MCP doctor_report rejects invalid mode fail-closed'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path
