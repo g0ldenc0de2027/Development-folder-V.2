@@ -413,17 +413,20 @@ function Get-ProjectGitWorklog {
         if ($HeadSha -cnotmatch '\A[0-9a-f]{40}\z') {
             return @{ state = 'unavailable'; headSha = $null; commits = @() }
         }
-        $cacheKey = "$($RepositoryRoot.ToUpperInvariant())|$HeadSha"
-        if (!$script:GitWorklogCache.ContainsKey($cacheKey)) {
+        $repoKey = $RepositoryRoot.ToUpperInvariant()
+        if (!$script:GitWorklogCache.ContainsKey($repoKey) -or $script:GitWorklogCache[$repoKey].headSha -cne $HeadSha) {
             $logResult = Invoke-GitUtf8Lines -RepositoryRoot $RepositoryRoot -Arguments @(
                 'log', '--first-parent', '--format=COMMIT%x1f%H%x1f%aI%x1f%cI%x1f%s', '--numstat'
             )
             if ($logResult.exitCode -ne 0) {
                 return @{ state = 'unavailable'; headSha = $null; commits = @() }
             }
-            $script:GitWorklogCache[$cacheKey] = @(ConvertFrom-GitNumstatLog -Text $logResult.stdout)
+            $script:GitWorklogCache[$repoKey] = @{
+                headSha = $HeadSha
+                commits = @(ConvertFrom-GitNumstatLog -Text $logResult.stdout)
+            }
         }
-        $all = @($script:GitWorklogCache[$cacheKey])
+        $all = @($script:GitWorklogCache[$repoKey].commits)
         $filtered = @(foreach ($commit in $all) {
             if ($null -ne $SinceUtc -and $commit.committedAt -lt $SinceUtc.Value.ToUniversalTime()) { continue }
             if ($null -ne $UntilUtc -and $commit.committedAt -ge $UntilUtc.Value.ToUniversalTime()) { continue }
@@ -683,6 +686,7 @@ function Resolve-VelocityWindow {
                 }
             }
             $span = $endUtc - $startUtc
+            if ($span.TotalDays -gt 366.0) { throw 'VELOCITY_INVALID_CUSTOM_RANGE' }
             $granularity = if ($span.TotalHours -le 48.0) { 'hour' } else { 'day' }
             $prevEndUtc = $startUtc
             $prevStartUtc = $startUtc.Subtract($span)
@@ -832,7 +836,7 @@ function Get-ProjectVelocityReport {
         $est = [double]$StartPadMinutes
         if ($i -gt 0) {
             $diff = ($c.committedAt - $sortedCommits[$i - 1].committedAt).TotalMinutes
-            if ($diff -le $GapMinutes) { $est = [Math]::Max([double]$StartPadMinutes, $diff) }
+            if ($diff -le $GapMinutes) { $est = $diff }
         }
         $commitEstMinutes[$c.sha] = [Math]::Round($est, 1)
     }
@@ -963,8 +967,11 @@ function Get-ProjectVelocityReport {
             $costPerPrRub = [Math]::Round(($sessions.activeHours * $rateRub) / $mergedPrCount, 0)
             $costStatus = 'estimated'
         }
-        if ($null -ne $aiUsdTotal -and $aiUsdTotal -gt 0 -and $allCommits.Count -gt 0) {
-            $costPerPrUsd = [Math]::Round($aiUsdTotal / $allCommits.Count, 2)
+        $allPrNums = @($allCommits | Where-Object { $null -ne $_.prNumber } | ForEach-Object { $_.prNumber } | Select-Object -Unique)
+        $allPrDenom = if ($allPrNums.Count -gt 0) { $allPrNums.Count } else { $allCommits.Count }
+        if ($null -ne $aiUsdTotal -and $aiUsdTotal -gt 0 -and $allPrDenom -gt 0) {
+            $costPerPrUsd = [Math]::Round($aiUsdTotal / $allPrDenom, 2)
+            if ($costStatus -ceq 'unavailable') { $costStatus = 'estimated' }
         }
     } elseif ($null -ne $rateRub -and $mergedPrCount -gt 0 -and $sessions.activeHours -gt 0) {
         $costPerPrRub = [Math]::Round(($sessions.activeHours * $rateRub) / $mergedPrCount, 0)
@@ -976,15 +983,16 @@ function Get-ProjectVelocityReport {
     if ($resolvedWindow.granularity -ceq 'hour') {
         $hourBuckets = [ordered]@{}
         $localStart = [TimeZoneInfo]::ConvertTime($startUtc, $TimeZone)
-        $localCursor = [DateTimeOffset]::new($localStart.Year, $localStart.Month, $localStart.Day, $localStart.Hour, 0, 0, $localStart.Offset)
-        $localEnd = [TimeZoneInfo]::ConvertTime($endUtc, $TimeZone)
-        while ($localCursor -le $localEnd) {
-            $key = $localCursor.ToString('yyyy-MM-ddTHH', $culture)
+        $localHourStart = [DateTimeOffset]::new($localStart.Year, $localStart.Month, $localStart.Day, $localStart.Hour, 0, 0, $localStart.Offset)
+        $utcCursor = $localHourStart.ToUniversalTime()
+        while ($utcCursor -le $endUtc) {
+            $localBucket = [TimeZoneInfo]::ConvertTime($utcCursor, $TimeZone)
+            $key = $localBucket.ToString('yyyy-MM-ddTHH', $culture)
             if (!$hourBuckets.Contains($key)) {
                 $hourBuckets[$key] = @{
                     key = $key
-                    label = $localCursor.ToString('HH:00', $culture)
-                    date = $localCursor.ToString('yyyy-MM-dd', $culture)
+                    label = $localBucket.ToString('HH:00', $culture)
+                    date = $localBucket.ToString('yyyy-MM-dd', $culture)
                     commits = 0
                     prs = 0
                     added = 0
@@ -994,7 +1002,7 @@ function Get-ProjectVelocityReport {
                     items = [Collections.Generic.List[hashtable]]::new()
                 }
             }
-            $localCursor = $localCursor.AddHours(1)
+            $utcCursor = $utcCursor.AddHours(1)
         }
         foreach ($item in $allEnriched) {
             if ($hourBuckets.Contains($item.localHourKey)) {
@@ -1004,7 +1012,6 @@ function Get-ProjectVelocityReport {
                 $b.added += $item.added
                 $b.deleted += $item.deleted
                 $b.activeMinutes = [Math]::Round($b.activeMinutes + $item.estMinutes, 1)
-                if ($null -ne $item.ciMinutes) { $b.ciMinutes = [Math]::Round($b.ciMinutes + $item.ciMinutes, 1) }
                 $b.items.Add(@{
                     shortSha = $item.shortSha
                     taskId = $item.taskId
@@ -1128,7 +1135,7 @@ function Get-ProjectVelocityReport {
         $est = [double]$StartPadMinutes
         if ($i -gt 0) {
             $diff = ($c.committedAt - $allSorted[$i - 1].committedAt).TotalMinutes
-            if ($diff -le $GapMinutes) { $est = [Math]::Max([double]$StartPadMinutes, $diff) }
+            if ($diff -le $GapMinutes) { $est = $diff }
         }
         $allRepoEst[$c.sha] = @{
             size = $c.size; files = $c.files; added = $c.added; deleted = $c.deleted
