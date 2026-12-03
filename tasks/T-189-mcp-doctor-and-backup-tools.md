@@ -1,7 +1,6 @@
 # T-189 — Expand df-mcp to 12 tools with doctor_report and backup_verify
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-189-mcp-doctor-and-backup-tools.md`

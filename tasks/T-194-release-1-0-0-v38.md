@@ -1,7 +1,6 @@
 # T-194 — Release 1.0.0-v3.8 version bump and documentation sync
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-194-release-1-0-0-v38.md`

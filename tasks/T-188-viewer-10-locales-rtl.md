@@ -1,7 +1,6 @@
 # T-188 — Activate all 10 Rule 15 UI locales and RTL layout in project-viewer
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-188-viewer-10-locales-rtl.md`

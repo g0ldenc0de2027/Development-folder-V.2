@@ -8,7 +8,7 @@
       "title": "ADR: локальная работа и переносимость",
       "status": "accepted",
       "path": "knowledge/records/local-first.md",
-      "contentSha256": "dc653db9e19c40428c389154201def120ce1b95bd506e1a3cca4b0096cd2c8f1",
+      "contentSha256": "f9e1d55f8d651e5df9ab675e27c767965a35a42ead3be827a8545cfc22dc8d99",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol",
@@ -16,10 +16,10 @@
       ],
       "review": {
         "by": "owner",
-        "at": "2026-12-02T08:00:00Z",
-        "contentSha256": "dc653db9e19c40428c389154201def120ce1b95bd506e1a3cca4b0096cd2c8f1",
+        "at": "2026-12-03T22:00:00Z",
+        "contentSha256": "f9e1d55f8d651e5df9ab675e27c767965a35a42ead3be827a8545cfc22dc8d99",
         "evidence": [
-          "owner-review:T-179",
+          "owner-review:T-206",
           "kb-check:pass"
         ]
       }
@@ -30,17 +30,17 @@
       "title": "Карта проекта",
       "status": "accepted",
       "path": "knowledge/records/project-map.md",
-      "contentSha256": "dff87e9e4038abf079f92cbabf7860a95fd3c6a5493b890768066e08a8397873",
+      "contentSha256": "dba5f4ee4e9104ebb27285b404ea1f58e33f97716f3d55f59422b22705d37b85",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
       ],
       "review": {
         "by": "owner",
-        "at": "2026-12-02T08:00:00Z",
-        "contentSha256": "dff87e9e4038abf079f92cbabf7860a95fd3c6a5493b890768066e08a8397873",
+        "at": "2026-12-03T22:00:00Z",
+        "contentSha256": "dba5f4ee4e9104ebb27285b404ea1f58e33f97716f3d55f59422b22705d37b85",
         "evidence": [
-          "owner-review:T-179",
+          "owner-review:T-206",
           "kb-check:pass"
         ]
       }

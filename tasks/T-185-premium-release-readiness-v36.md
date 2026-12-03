@@ -1,7 +1,6 @@
 # T-185 — Premium Release Readiness (df doctor -Release, CHANGELOG, README, Handoff)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-185-premium-release-readiness-v36.md`

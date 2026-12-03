@@ -245,3 +245,11 @@ Capture schema 2 требует заявленные source, scope, author, runt
 Для check, search, get и context передайте `-ExpectedCollectionId <UUID>`, полученный из доверенной конфигурации. При несовпадении CLI возвращает `KB_COLLECTION_ID_MISMATCH` с пустым stdout. При отсутствующем корне возвращается KB_ROOT_UNAVAILABLE. Перенос коллекции сохраняет её ID. Используйте параметр в каждом вызове чтения.
 
 Capture schema 2 requires declared source, scope, author and runtime. The author identity is unauthenticated and schema 1 proposals are preserved as written. Capture removes its own .part on a best-effort basis after write, flush, dispose or final move failure while preserving the primary error and any pre-existing .part; if cleanup itself fails, the file remains for separate review. Check rejects uncatalogued top-level Markdown records and scans records and rules for common secret patterns, including modern token prefixes. The scan does not establish absence of secrets or personal data. Treat draft records as unreviewed.
+
+## Dual-KB 2.0 (`winsqlite3.dll`, `df kb`)
+
+Поверх канонического слоя (`knowledge/catalog.json` schema 1 + `knowledge/records/*.md`, проверяемых `scripts/kb.ps1 check`) работает локальный движок Dual-KB 2.0 (`scripts/lib/KbIndex.psm1`, единый CLI `scripts/df.ps1 kb`):
+- `df kb index` строит производный индекс `.index/kb2.sqlite` на базе встроенного Windows `winsqlite3.dll` (FTS5, темпоральные ребра, 2-hop граф связей).
+- `df kb recall -Query <text> [-AsOf <iso>] [-IncludeWithdrawn]` выполняет ранжированный FTS5-поиск с изоляцией по `projectId` и `audience`.
+- `df kb graph -EntityId <id> [-Hops 1|2]`, `df kb reflect` и `df kb accept -DraftId <id> [-Supersedes <id>]` поддерживают граф сущностей, `Mental Models` (`derivedFrom`) и принятие черновиков с атомарным обновлением `catalog.json` (с сохранением `schemaVersion = 1`).
+- Полное описание команд V3 см. в [руководстве пользователя](studio-v3-guide.ru.md).

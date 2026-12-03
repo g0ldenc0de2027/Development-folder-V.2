@@ -1,7 +1,6 @@
 # T-178 — V3 Phase 6: Fail-closed push-size guard and df profile vault
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-178-v3-push-size-and-client-profiles.md`

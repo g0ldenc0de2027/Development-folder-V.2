@@ -1,7 +1,6 @@
 # T-176 — V3 Phase 4B: 18-theme WCAG AA Studio UI, RU/EN i18n and df deps audit
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-176-v3-ui-themes-i18n-and-deps-audit.md`

@@ -1,7 +1,6 @@
 # T-196 — Order quality-gate parallel regression suites in LPT order
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-196-quality-gate-lpt-order.md`

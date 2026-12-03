@@ -1,7 +1,6 @@
 # T-192 — Harden ProjectHandover .vs exclusion and modern secret patterns
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-192-handover-secret-and-vs-hardening.md`

@@ -6,5 +6,6 @@
 Рабочие команды: docs/development.md, docs/local-knowledge.md и docs/project-viewer.md.
 
 Код будущих продуктов и история старого эталона сюда не переносятся.
-Локальный просмотрщик (project-viewer.ps1 + Worklog & Velocity) и файловая БЗ (kb.ps1) реализованы; рой, MCP-сервер, embeddings и общий publisher остаются на следующих этапах.
-Для возвращения в проект прочитайте карточку задачи и docs/handoff.md, затем нужные записи БЗ.
+Реализованы ядро **Development Folder V3 (Studio OS)**: единый CLI (`scripts/df.ps1`, 15 команд), локальный просмотрщик (`scripts/project-viewer.ps1` + Worklog & Velocity, 18 тем WCAG AA, 10 локалей Rule 15), Dual-KB 2.0 (`scripts/kb.ps1` + `KbIndex.psm1` на `winsqlite3.dll`: FTS5, `AsOf`, граф и `Mental Models`), локальный MCP-сервер (`scripts/df-mcp.ps1`, 16 инструментов), фабрика проектов (`df new`), клиентская сдача (`df handover`), бэкапы (`df backup`), аудит цепочки поставок (`df deps audit`) и полный параллельный `quality-gate.ps1`.
+Федеративный межпроектный поиск с внешним publisher и облачные воркеры остаются на этапе `v2.0`.
+Для возвращения в проект прочитайте карточку задачи и docs/handoff.md, затем нужные записи БЗ или вызовите `df doctor` / `df kb recall`.

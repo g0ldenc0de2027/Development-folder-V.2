@@ -67,8 +67,8 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 - **Стековые профили и классы качества:** задаются декларативно в `config/project-profiles.json` (`tiers`: `C1` от `70%`, `C2` от `80%`, `C3` от `90%` покрытия; `ndaLevels`: `public`, `private-cloud-ai-ok`, `strict-local-only`).
 - **Паспорт проекта (`.etalon.json`):** хранит `projectId`, `name`, `clientName`, `tier`, `ndaLevel` и `profiles`; используется сервером `df-mcp`, экспортёром `df handover` и аудитором `df deps audit`.
 - **UI Command Center (`scripts/project-viewer.html`):**
-  - Поддерживает `18` сочетаний темы и палитры (Правило 7: `system|light|dark` × 9 акцентов `blue..teal`) с контрастом не ниже `4.5:1` (WCAG 2.2 AA) и режимом `prefers-reduced-motion`.
-  - Поддерживает переключение всех `10` утверждённых локалей по Правилу 15 (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` RTL, `fr`, `bn`, `pt-BR`, `de`; `29` ключей × `10` языков = `290` строк) и автообновление (`Выкл / 30s / 60s`) с паузой на скрытой вкладке.
+  - Поддерживает `18` сочетаний темы и палитры (Правило 7: `system|light|dark` × 9 акцентов `blue..teal`) с контрастом не ниже `4.5:1` (WCAG 2.2 AA, включая `.heat-3`/`.heat-4` через `--vel-heat-ink`), фокусом `.vel-bar:focus-visible`, `aria-live="polite"`, `role="group"`/`role="button"`/`aria-pressed` и режимом `prefers-reduced-motion`.
+  - Поддерживает переключение всех `10` утверждённых локалей по Правилу 15 (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` RTL с `<bdi>` и хронологической LTR-полосой графиков, `fr`, `bn`, `pt-BR`, `de`; `38` ключей × `10` языков = `380` строк) и автообновление (`Выкл / 30s / 60s`) с паузой на скрытой вкладке.
 
 ## 5. Ошибки и восстановление
 

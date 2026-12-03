@@ -13,7 +13,7 @@
 - [ ] Обновить ТЗ, критерии приемки и readiness до READY.
 
 ## Этап 2 — надежное task lifecycle
-- [ ] Приоритет P0: автоматизировать создание worktrees и полный task lifecycle. FR-002/AC-007 сохраняют требования к полному циклу задачи.
+- [x] Автоматизация создания worktrees и базового task lifecycle реализована в `scripts/df.ps1` (`df task new|list|scope|audit|gc`; `T-172`, `T-177`, `T-203`). FR-002/AC-007 сохраняют требования к полному циклу задачи.
 - [x] Локальная проверка worktree и файловой зоны по карточке задачи действует в pre-push после [PR #8](https://github.com/g0ldenc0de2027/Development-folder-V.2/pull/8).
 - [ ] Сверять base SHA и live origin/main до commit/publish.
 - [ ] Проверить реальные границы защиты GitHub Free.
@@ -21,7 +21,7 @@
 - [x] T-003 merged: PR #3, squash commit 9f98b28046ca605577e5a829e02818335f66174c; independent Antigravity review approved exact head. Historical pre-merge snapshot follows: T-003 remains open draft PR #3. Code-fix verification tuple: head 5c3eaf06dd5ee9a518659db015e4ffbc54b8a982, base c98a1922dee2dedeaed6eeb528d72098beb3a128, hosted run 43622066954 SUCCESS, event/test merge-result 5fb052c8094ceb3f530b306d8ba164416411d63f with exact parents. Copilot findings from bbd8abc (P2 copular false negative, P3 stale CI wording) were fixed in 5c3eaf0. Local quality gate and push preflight passed. GitHub Actions validates every later PR revision separately; fresh independent review on the latest PR head remains required and no GitHub-native review is present.
 - [ ] Implement remaining no-App merge safeguards: owner remains the trust root; manual review and gate-change residual risk are documented in docs/github-workflow.md; evaluate any additional local-only controls separately.
 - [ ] Verify both account email safeguards before the next GitHub-generated merge.
-- [ ] Add a fail-closed push-size policy. No per-file blob or aggregate push-size gate exists yet. Set lower project defaults against GitHub limits: [push protection skips public-repository pushes above 50 MB](https://docs.github.com/en/code-security/reference/secret-security/secret-scanning-scope), [single Git objects above 100 MB are blocked](https://docs.github.com/en/repositories/creating-and-managing-repositories/repository-limits), and [a push is capped at 2 GiB](https://docs.github.com/en/get-started/using-git/troubleshooting-the-2-gb-push-limit). Test exact size metrics and multi-ref pushes before claiming coverage.
+- [x] Реализована fail-closed политика размера push и запрещённых бинарников (`scripts/verify-push-size.ps1` в `.githooks/pre-push` и PR CI; `T-178`, `T-203`; историческая исходная заметка на момент T-003: "No per-file blob or aggregate push-size gate exists yet"). Пороги проекта (10 MiB на файл, 40 MiB суммарно на diff) заданы ниже лимитов GitHub: [push protection skips public-repository pushes above 50 MB](https://docs.github.com/en/code-security/reference/secret-security/secret-scanning-scope), [single Git objects above 100 MB are blocked](https://docs.github.com/en/repositories/creating-and-managing-repositories/repository-limits), and [a push is capped at 2 GiB](https://docs.github.com/en/get-started/using-git/troubleshooting-the-2-gb-push-limit).
 ## Этап 3 — reusable project profiles
 - [ ] Сервер/web/API, сайты и dashboards.
 - [ ] Mobile и desktop.
@@ -36,9 +36,9 @@
 - [ ] Безопасное подключение общей базы знаний с provenance, ACL и явным отказом при недоступности.
 - [ ] Dashboard состояния эталона и создаваемых проектов.
 
-## Этап 5 — Personal Software Studio V3 (реализовано в T-172..T-182)
-- [x] Единый CLI `scripts/df.ps1` (15 команд), автоматический task lifecycle (`df task new|list|scope|audit|gc`, включая `-IncludeMergedWorktrees`) и push-size / banned-artifact gate (`scripts/verify-push-size.ps1`).
-- [x] Dual-KB 2.0 (`KbIndex.psm1` на `winsqlite3.dll`: FTS5, `AsOf`, граф, `Mental Models` с `derivedFrom`, ACL-изоляция) и принятый в канон локальный корпус (`23` записи `accepted` в `knowledge/catalog.json`).
-- [x] Локальный stdio Control Plane `df-mcp`, синхронизация AI-адаптеров (`df agents sync`), фабрика проектов (`df new`), клиентская сдача (`df handover`), бэкапы (`df backup run|verify`), аудит зависимостей (`df deps audit`) и vault клиентских профилей (`df profile`).
-- [x] Монитор проекта (`18` тем WCAG 2.2 AA, RU/EN i18n, Worklog & Velocity) и полный параллельный `quality-gate.ps1` (29 регрессионных наборов + проверка модулей `.psm1`).
-- [ ] Отложенные расширения `v2.0`: федеративный поиск по портфельной БЗ, дополнительные стековые профили и языки UI сверх RU/EN, внешние OCR/ASR-воркеры и облачный release signing.
+## Этап 5 — Personal Software Studio V3 (реализовано в T-172..T-206)
+- [x] Единый CLI `scripts/df.ps1` (15 команд), автоматический task lifecycle (`df task new|list|scope|audit|gc`, включая `-IncludeMergedWorktrees`) и push-size / banned-artifact gate (`scripts/verify-push-size.ps1` в pre-push и PR CI).
+- [x] Dual-KB 2.0 (`KbIndex.psm1` на `winsqlite3.dll`: FTS5, `AsOf`, граф, `Mental Models` с `derivedFrom`, `accept` с сохранением Schema 1, ACL-изоляция) и принятый в канон локальный корпус (`23` записи `accepted` в `knowledge/catalog.json`).
+- [x] Локальный stdio Control Plane `df-mcp` (`16` инструментов + hardening `T-199`), синхронизация AI-адаптеров (`df agents sync`), фабрика проектов (`df new`), клиентская сдача (`df handover`), бэкапы (`df backup run|verify`), аудит зависимостей (`df deps audit`) и vault клиентских профилей (`df profile`).
+- [x] Монитор проекта (`18` тем WCAG 2.2 AA вкл. `.heat-3`/`.heat-4` `--vel-heat-ink`, все 10 локалей Rule 15 с RTL `<bdi>` и `38` ключами i18n, Worklog & Velocity, `FixedTimeEquals` token check) и полный параллельный `quality-gate.ps1` (`28` регрессионных наборов + проверка всех модулей `.psm1`).
+- [ ] Отложенные расширения `v2.0`: федеративный поиск по портфельной БЗ, дополнительные стековые профили, внешние OCR/ASR-воркеры и облачный release signing.

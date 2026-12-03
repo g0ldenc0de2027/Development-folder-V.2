@@ -1,7 +1,6 @@
 # T-197 — Add task_gc_preview and agents_sync_preview to df-mcp (16 tools)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-197-mcp-gc-and-agents-preview.md`

@@ -1,7 +1,6 @@
 # T-177 — V3 Phase 5: df task gc, Rule 16 RU/EN Studio guides and state sync
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-177-v3-docs-rule16-and-task-gc.md`

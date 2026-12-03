@@ -1,7 +1,6 @@
 # T-187 — Replace Roslyn Add-Type with Reflection.Emit P/Invoke in kb.ps1 and ide-cache.ps1
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-187-native-pinvoke-startup-perf.md`
