@@ -32,12 +32,12 @@ try {
     }
 
     $cleanAudit = Invoke-DfDepsAudit -ProjectRoot $cleanDir
-    Assert-That ($cleanAudit.status -ceq 'pass' -and $cleanAudit.detectedStacks.Count -eq 5 -and $cleanAudit.misePresent -and $cleanAudit.summary.errors -eq 0) 'Clean 5-profile repo passes Invoke-DfDepsAudit with 0 errors'
+    Assert-That ($cleanAudit.status -ceq 'pass' -and $cleanAudit.detectedStacks.Count -eq 5 -and $cleanAudit.misePresent -and $cleanAudit.summary.errors -eq 0 -and $cleanAudit.summary.warnings -eq 0) 'Clean 5-profile repo passes Invoke-DfDepsAudit with 0 errors and 0 warnings'
 
     # 2. Violated repo across all 5 stacks -> status 'fail' with exact error codes
     $badDir = Join-Path $fixtureRoot 'violated'
     [void][IO.Directory]::CreateDirectory($badDir)
-    [IO.File]::WriteAllText((Join-Path $badDir 'package.json'), '{"name":"bad","dependencies":{"left-pad":"*"}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir 'package.json'), '{"name":"bad","dependencies":{"left-pad":"*","chalk":"^5.3.0"}}' + "`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir '.npmrc'), "minimum-release-age=60`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir 'pyproject.toml'), '[project]' + "`n" + 'dependencies = ["requests==*"]' + "`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir 'go.mod'), "module example.invalid/bad`n`ngo 1.20`n", $utf8)
@@ -51,13 +51,19 @@ try {
         'DEPS_NPMRC_QUARANTINE_MISSING',
         'DEPS_NPMRC_SAVE_EXACT_MISSING',
         'DEPS_TS_UNPINNED_VERSION',
+        'DEPS_TS_FLOATING_RANGE',
         'DEPS_PY_UNPINNED_VERSION',
         'DEPS_GO_VERSION_TOO_OLD',
         'DEPS_FLUTTER_ANY_VERSION',
         'DEPS_DOCKER_FLOATING_TAG',
-        'DEPS_DOCKER_ROOT_USER'
+        'DEPS_DOCKER_ROOT_USER',
+        'DEPS_DOCKER_IGNORE_MISSING'
     )) {
         Assert-That ($codes -ccontains $expectedCode) "DepsAudit reports expected finding $expectedCode"
+    }
+    foreach ($lockCode in @('DEPS_TS_LOCKFILE_MISSING', 'DEPS_PY_LOCKFILE_MISSING', 'DEPS_FLUTTER_LOCKFILE_MISSING')) {
+        $lockFinding = @($badAudit.findings | Where-Object { $_['code'] -ceq $lockCode }) | Select-Object -First 1
+        Assert-That ($null -ne $lockFinding -and $lockFinding['severity'] -ceq 'error') "Tier C3 escalates $lockCode to error severity"
     }
 
     # 3. UNC path fails closed
