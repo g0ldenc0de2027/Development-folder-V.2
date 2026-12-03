@@ -514,8 +514,15 @@ try {
     & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/kb.ps1') check
     if ($LASTEXITCODE -ne 0) { throw 'Knowledge integrity check failed' }
 
+    $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
+    $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
+    $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
+    $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
+
     $tempRootArgs = @('-TempRoot', $temporaryRoot)
+    $secretScanArgs = @('-GitleaksPath', $gitleaks, '-GitleaksArchivePath', $gitleaksArchive, '-TempRoot', $temporaryRoot)
     $parallelSuites = @(
+        @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = $secretScanArgs }
         @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs }
@@ -553,18 +560,9 @@ try {
     Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $parallelSuites.Count, $MaxParallel)
     Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel
 
-    $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
-    $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
-    $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
-    $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
-
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
     Write-Output 'PASS: actionlint'
-
-    Write-Output 'QUALITY-GATE: running all-object secret scan regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/git-object-secret-scan-regressions.ps1') -GitleaksPath $gitleaks -GitleaksArchivePath $gitleaksArchive -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw "git-object-secret-scan-regressions.ps1 failed with exit code $LASTEXITCODE" }
 
     Write-Output 'QUALITY-GATE: scanning current files and Git history for secrets'
     Invoke-NativeChecked -Executable $gitleaks -Arguments @('dir', '--redact=100', '--no-banner', $repoRoot) -Label 'Gitleaks working-tree scan'

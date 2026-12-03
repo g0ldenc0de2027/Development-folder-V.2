@@ -35,3 +35,10 @@
 - [ ] Фактическая скорость, прогноз сроков и неопределенность.
 - [ ] Безопасное подключение общей базы знаний с provenance, ACL и явным отказом при недоступности.
 - [ ] Dashboard состояния эталона и создаваемых проектов.
+
+## Этап 5 — Personal Software Studio V3 (реализовано в T-172..T-182)
+- [x] Единый CLI `scripts/df.ps1` (15 команд), автоматический task lifecycle (`df task new|list|scope|audit|gc`, включая `-IncludeMergedWorktrees`) и push-size / banned-artifact gate (`scripts/verify-push-size.ps1`).
+- [x] Dual-KB 2.0 (`KbIndex.psm1` на `winsqlite3.dll`: FTS5, `AsOf`, граф, `Mental Models` с `derivedFrom`, ACL-изоляция) и принятый в канон локальный корпус (`23` записи `accepted` в `knowledge/catalog.json`).
+- [x] Локальный stdio Control Plane `df-mcp`, синхронизация AI-адаптеров (`df agents sync`), фабрика проектов (`df new`), клиентская сдача (`df handover`), бэкапы (`df backup run|verify`), аудит зависимостей (`df deps audit`) и vault клиентских профилей (`df profile`).
+- [x] Монитор проекта (`18` тем WCAG 2.2 AA, RU/EN i18n, Worklog & Velocity) и полный параллельный `quality-gate.ps1` (29 регрессионных наборов + проверка модулей `.psm1`).
+- [ ] Отложенные расширения `v2.0`: федеративный поиск по портфельной БЗ, дополнительные стековые профили и языки UI сверх RU/EN, внешние OCR/ASR-воркеры и облачный release signing.

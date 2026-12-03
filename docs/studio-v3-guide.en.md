@@ -45,7 +45,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df task list [-Json]`
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
   - `df task audit`
-  - `df task gc [-BaseRef origin/main] [-DryRun] [-Json]` — safely deletes only merged `task/*` branches (`git branch -d`) while preserving active worktrees, unmerged branches, and quarantined branches (`config/worktree-quarantine.json`, `T-013`).
+  - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — safely deletes merged `task/*` branches (`git branch -d`, or `-D` when patch-equivalent via `git cherry`) while protecting active/dirty worktrees, unmerged branches, and quarantine (`config/worktree-quarantine.json`, `T-013`); `-IncludeMergedWorktrees` also removes clean merged linked worktrees.
 - `df kb` — interacts with Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`).
 - `df gate` — runs verification (`df gate -Quick` for fast syntax/JSON/KB checks, `df gate -PushSize` for the 10 MiB / 40 MiB push-size and forbidden-artifact verifier `scripts/verify-push-size.ps1`, `df gate -Full` for the complete `quality-gate.ps1` suite).
 - `df pr` — inspects GitHub PR state and runs merge preflight (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).

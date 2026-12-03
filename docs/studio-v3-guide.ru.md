@@ -45,7 +45,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
   - `df task list [-Json]`
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
   - `df task audit`
-  - `df task gc [-BaseRef origin/main] [-DryRun] [-Json]` — безопасная уборка влитых веток `task/*` (`git branch -d`) с защитой активных worktrees, неслитых веток и карантина (`config/worktree-quarantine.json`, `T-013`).
+  - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — безопасная уборка влитых веток `task/*` (`git branch -d` и `-D` при подтверждённом patch-эквиваленте `git cherry`) с защитой активных и нечистых worktrees, неслитых веток и карантина (`config/worktree-quarantine.json`, `T-013`); с `-IncludeMergedWorktrees` также удаляет чистые влитые linked worktrees.
 - `df kb` — операции с Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`).
 - `df gate` — локальные проверки качества (`df gate -Quick` для быстрого синтаксиса/KB/JSON, `df gate -PushSize` для контроля лимита push 10 MiB / 40 MiB и запрещённых бинарников через `scripts/verify-push-size.ps1`, `df gate -Full` для полного конвейера `quality-gate.ps1`).
 - `df pr` — статус открытых PR и preflight перед слиянием (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).

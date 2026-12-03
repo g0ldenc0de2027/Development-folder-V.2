@@ -452,10 +452,12 @@ switch ($commandKey) {
             }
 
             'gc' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('BaseRef', 'ProjectRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json', 'IncludeMergedWorktrees') -ValueFlags @('BaseRef', 'ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $dryRun = [bool]$parsed.Switches['DryRun']
+                $includeMergedWorktrees = [bool]$parsed.Switches['IncludeMergedWorktrees']
+                $currentRootFull = [IO.Path]::GetFullPath($ctx.ProjectRoot).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
 
                 $baseRef = if ($parsed.Values.Contains('BaseRef')) {
                     [string]$parsed.Values['BaseRef']
@@ -467,12 +469,23 @@ switch ($commandKey) {
                 if ($baseVerify.ExitCode -ne 0) { Fail "DF_GC_INVALID_BASEREF:$baseRef" }
 
                 $activeBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                $worktreePathByBranch = @{}
                 $wtListRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('worktree', 'list', '--porcelain')
                 if ($wtListRes.ExitCode -ne 0) { Fail 'DF_WORKTREE_LIST_FAILED' }
-                foreach ($line in @($wtListRes.StdOut -split "`r?`n")) {
-                    if ($line.StartsWith('branch refs/heads/', [StringComparison]::Ordinal)) {
-                        $null = $activeBranches.Add($line.Substring(18).Trim())
+                $curWtPath = $null
+                $curWtBranch = $null
+                foreach ($line in (@($wtListRes.StdOut -split "`r?`n") + '')) {
+                    if ([string]::IsNullOrEmpty($line)) {
+                        if ($curWtBranch) {
+                            $null = $activeBranches.Add($curWtBranch)
+                            if ($curWtPath) { $worktreePathByBranch[$curWtBranch] = [IO.Path]::GetFullPath($curWtPath) }
+                        }
+                        $curWtPath = $null
+                        $curWtBranch = $null
+                        continue
                     }
+                    if ($line.StartsWith('worktree ', [StringComparison]::Ordinal)) { $curWtPath = $line.Substring(9).Trim(); continue }
+                    if ($line.StartsWith('branch refs/heads/', [StringComparison]::Ordinal)) { $curWtBranch = $line.Substring(18).Trim(); continue }
                 }
 
                 $quarantinedBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -489,32 +502,83 @@ switch ($commandKey) {
 
                 $eligible = [Collections.Generic.List[string]]::new()
                 $deleted = [Collections.Generic.List[string]]::new()
+                $eligibleWorktrees = [Collections.Generic.List[string]]::new()
+                $removedWorktrees = [Collections.Generic.List[string]]::new()
                 $skippedActive = [Collections.Generic.List[string]]::new()
+                $skippedDirtyWorktree = [Collections.Generic.List[string]]::new()
                 $skippedQuarantined = [Collections.Generic.List[string]]::new()
                 $skippedUnmerged = [Collections.Generic.List[string]]::new()
+                $forceDeleteBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
                 foreach ($br in $taskBranches) {
                     if ($quarantinedBranches.Contains($br) -or $br -cmatch '\Atask/T-013(?:-|\z)') {
                         $skippedQuarantined.Add($br)
                         continue
                     }
-                    if ($activeBranches.Contains($br)) {
-                        $skippedActive.Add($br)
-                        continue
-                    }
+
                     $anc = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', '--is-ancestor', $br, $baseRef)
+                    $isMerged = $false
+                    $isSquashMerged = $false
                     if ($anc.ExitCode -eq 0) {
-                        $eligible.Add($br)
+                        $isMerged = $true
                     } elseif ($anc.ExitCode -eq 1) {
-                        $skippedUnmerged.Add($br)
+                        $chRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('cherry', $baseRef, $br)
+                        if ($chRes.ExitCode -ne 0) { Fail "DF_GC_CHERRY_FAILED:$br" }
+                        $chLines = @($chRes.StdOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                        $hasMinus = (@($chLines | Where-Object { $_.StartsWith('- ', [StringComparison]::Ordinal) }).Count -ge 1)
+                        $hasPlus = (@($chLines | Where-Object { $_.StartsWith('+ ', [StringComparison]::Ordinal) }).Count -ge 1)
+                        if ($hasMinus -and -not $hasPlus) {
+                            $isMerged = $true
+                            $isSquashMerged = $true
+                        }
                     } else {
                         Fail "DF_GC_MERGE_BASE_FAILED:$br"
+                    }
+
+                    if ($activeBranches.Contains($br)) {
+                        if (-not $includeMergedWorktrees) {
+                            $skippedActive.Add($br)
+                            continue
+                        }
+                        $wtPath = $worktreePathByBranch[$br]
+                        $wtNorm = if ($wtPath) { $wtPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) } else { '' }
+                        if ([string]::IsNullOrWhiteSpace($wtPath) -or [string]::Equals($wtNorm, $currentRootFull, [StringComparison]::OrdinalIgnoreCase)) {
+                            $skippedActive.Add($br)
+                            continue
+                        }
+                        if (-not $isMerged) {
+                            $skippedUnmerged.Add($br)
+                            continue
+                        }
+                        $wtStatus = Invoke-CleanGit -WorkingDirectory $wtPath -Arguments @('status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none')
+                        if ($wtStatus.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($wtStatus.StdOut)) {
+                            $skippedDirtyWorktree.Add($br)
+                            continue
+                        }
+                        $eligibleWorktrees.Add($br)
+                        $eligible.Add($br)
+                        if ($isSquashMerged) { $null = $forceDeleteBranches.Add($br) }
+                        continue
+                    }
+
+                    if ($isMerged) {
+                        $eligible.Add($br)
+                        if ($isSquashMerged) { $null = $forceDeleteBranches.Add($br) }
+                    } else {
+                        $skippedUnmerged.Add($br)
                     }
                 }
 
                 if (-not $dryRun) {
+                    foreach ($br in $eligibleWorktrees) {
+                        $wtPath = $worktreePathByBranch[$br]
+                        $rmWt = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('worktree', 'remove', $wtPath)
+                        if ($rmWt.ExitCode -ne 0) { Fail "DF_GC_WORKTREE_REMOVE_FAILED:$br" }
+                        $removedWorktrees.Add($br)
+                    }
                     foreach ($br in $eligible) {
-                        $del = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('branch', '-d', $br)
+                        $delFlag = if ($forceDeleteBranches.Contains($br)) { '-D' } else { '-d' }
+                        $del = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('branch', $delFlag, $br)
                         if ($del.ExitCode -ne 0) { Fail "DF_GC_DELETE_FAILED:$br" }
                         $deleted.Add($br)
                     }
@@ -523,15 +587,19 @@ switch ($commandKey) {
                 }
 
                 $gcPayload = [ordered]@{
-                    status                = if ($dryRun) { 'dry_run' } else { 'cleaned' }
-                    baseRef               = $baseRef
-                    eligibleCount         = $eligible.Count
-                    deletedCount          = $deleted.Count
-                    eligible              = @($eligible)
-                    deleted               = @($deleted)
-                    skippedActiveWorktree = @($skippedActive)
-                    skippedQuarantined    = @($skippedQuarantined)
-                    skippedUnmerged       = @($skippedUnmerged)
+                    status                 = if ($dryRun) { 'dry_run' } else { 'cleaned' }
+                    baseRef                = $baseRef
+                    includeMergedWorktrees = $includeMergedWorktrees
+                    eligibleCount          = $eligible.Count
+                    deletedCount           = $deleted.Count
+                    eligible               = @($eligible)
+                    deleted                = @($deleted)
+                    eligibleWorktrees      = @($eligibleWorktrees)
+                    removedWorktrees       = @($removedWorktrees)
+                    skippedActiveWorktree  = @($skippedActive)
+                    skippedDirtyWorktree   = @($skippedDirtyWorktree)
+                    skippedQuarantined     = @($skippedQuarantined)
+                    skippedUnmerged        = @($skippedUnmerged)
                 }
                 Write-OutputResult -Data $gcPayload -AsJson ([bool]$parsed.Switches['Json'])
                 break

@@ -159,6 +159,54 @@ try {
         ($remainingRefs -ccontains 'task/T-203-unmerged') -and
         ($remainingRefs -ccontains 'task/T-013-quarantined')
     ) 'df task gc deletes ONLY eligible merged branch and preserves active/unmerged/quarantined'
+
+    # 3. Extended cleanup: -IncludeMergedWorktrees removes clean merged/squash-merged worktrees while protecting dirty worktrees
+    # Add a squash-merged worktree (T-204) and a dirty merged worktree (T-205)
+    $wt204 = Join-Path $adminDir '.worktrees/T-204'
+    $null = Invoke-FixtureGit -Dir $adminDir -Args @('worktree', 'add', '-b', 'task/T-204-squash-merged', $wt204, 'main') -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $wt204 'sq.txt'), "squash-patch`n", $utf8)
+    $null = Invoke-FixtureGit -Dir $wt204 -Args @('config', '--worktree', 'core.bare', 'false') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt204 -Args @('config', '--worktree', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt204 -Args @('config', '--worktree', 'user.email', ('351911852+g0ldenc0de2027@' + 'users.noreply.github.com')) -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt204 -Args @('add', 'sq.txt') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt204 -Args @('commit', '-m', 'sq-feature') -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $mainWt 'sq.txt'), "squash-patch`n", $utf8)
+    $null = Invoke-FixtureGit -Dir $mainWt -Args @('add', 'sq.txt') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $mainWt -Args @('commit', '-m', 'squash into main') -EmptyCfg $emptyCfg
+
+    $wt205 = Join-Path $adminDir '.worktrees/T-205'
+    $null = Invoke-FixtureGit -Dir $adminDir -Args @('worktree', 'add', '-b', 'task/T-205-dirty-merged', $wt205, 'main') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt205 -Args @('config', '--worktree', 'core.bare', 'false') -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $wt205 'untracked.tmp'), "keep-me`n", $utf8)
+
+    $wtDry = Invoke-FixtureDf -Arguments @('task', 'gc', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-IncludeMergedWorktrees', '-DryRun', '-Json')
+    Assert-That ($wtDry.ExitCode -eq 0) 'df task gc -IncludeMergedWorktrees -DryRun exits 0'
+    $wtDryData = $wtDry.StdOut | ConvertFrom-Json
+    Assert-That (
+        $wtDryData.includeMergedWorktrees -eq $true -and
+        (@($wtDryData.eligibleWorktrees) -ccontains 'task/T-202-active-wt') -and
+        (@($wtDryData.eligibleWorktrees) -ccontains 'task/T-204-squash-merged') -and
+        (@($wtDryData.skippedDirtyWorktree) -ccontains 'task/T-205-dirty-merged') -and
+        (@($wtDryData.skippedUnmerged) -ccontains 'task/T-203-unmerged') -and
+        (@($wtDryData.skippedQuarantined) -ccontains 'task/T-013-quarantined')
+    ) 'df task gc -IncludeMergedWorktrees -DryRun classifies clean, squash-merged, dirty, unmerged, and quarantined worktrees'
+
+    $wtReal = Invoke-FixtureDf -Arguments @('task', 'gc', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-IncludeMergedWorktrees', '-Json')
+    Assert-That ($wtReal.ExitCode -eq 0) 'df task gc -IncludeMergedWorktrees exits 0'
+    $wtRealData = $wtReal.StdOut | ConvertFrom-Json
+    $afterRefs = @((Invoke-FixtureGit -Dir $mainWt -Args @('for-each-ref', '--format=%(refname:short)', 'refs/heads/task/') -EmptyCfg $emptyCfg) -split "`r?`n")
+    Assert-That (
+        (@($wtRealData.removedWorktrees) -ccontains 'task/T-202-active-wt') -and
+        (@($wtRealData.removedWorktrees) -ccontains 'task/T-204-squash-merged') -and
+        -not (Test-Path -LiteralPath $wt202) -and
+        -not (Test-Path -LiteralPath $wt204) -and
+        (Test-Path -LiteralPath $wt205) -and
+        ($afterRefs -cnotcontains 'task/T-202-active-wt') -and
+        ($afterRefs -cnotcontains 'task/T-204-squash-merged') -and
+        ($afterRefs -ccontains 'task/T-205-dirty-merged') -and
+        ($afterRefs -ccontains 'task/T-203-unmerged') -and
+        ($afterRefs -ccontains 'task/T-013-quarantined')
+    ) 'df task gc -IncludeMergedWorktrees removes clean merged/squash worktrees and preserves dirty/unmerged/quarantined'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
