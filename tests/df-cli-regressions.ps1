@@ -92,9 +92,12 @@ $help = $helpRes.StdOut | ConvertFrom-Json
 $cmdNames = @($help.commands | ForEach-Object name)
 Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,pr,viewer,mcp,agents,new,handover,backup,deps,profile') 'df help exposes all 15 commands'
 
-# 2b. df mcp manifest / agents sync -DryRun / new -ListProfiles
+# 2b. df mcp manifest / df mcp smoke / agents sync -DryRun / new -ListProfiles
 $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
 Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
+$mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
+$smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
+Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.6' -and $smokeObj.toolCount -eq 9) 'df mcp smoke -Json verifies live stdio MCP server'
 $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
 $agData = $agDry.StdOut | ConvertFrom-Json
 Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'

@@ -50,7 +50,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 - `df gate` — runs verification (`df gate -Quick` for fast syntax/JSON/KB checks, `df gate -PushSize` for the 10 MiB / 40 MiB push-size and forbidden-artifact verifier `scripts/verify-push-size.ps1`, `df gate -Full` for the complete `quality-gate.ps1` suite).
 - `df pr` — inspects GitHub PR state and runs merge preflight (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
 - `df viewer` — controls the local dashboard (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
-- `df mcp` — runs the stdio JSON-RPC 2.0 Control Plane server (`df mcp start`, `df mcp manifest -Json` for IDE registration).
+- `df mcp` — runs the stdio JSON-RPC 2.0 Control Plane server (`df mcp start`, `df mcp manifest -Json` for IDE registration, `df mcp smoke -Json` for live stdio verification of all `9` tools: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`).
 - `df agents` — generates thin AI adapter entrypoints without duplicating canonical rules (`df agents sync [-OutDir <dir>] [-DryRun] [-Json]` writes `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/00-core.mdc`).
 - `df new` — scaffolds isolated polyglot product repositories:
   - `df new -ListProfiles -Json` — lists all 5 stack profiles (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`), `C1/C2/C3` tiers, and NDA levels.

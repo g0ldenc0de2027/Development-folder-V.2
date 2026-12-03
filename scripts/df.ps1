@@ -216,7 +216,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status or run check-squash-preflight.ps1 (status, preflight)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
-                [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server or emit IDE config manifest (start, manifest)' },
+                [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server, emit IDE config manifest, or run live stdio smoke test (start, manifest, smoke)' },
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
                 [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' },
                 [ordered]@{ name = 'handover'; summary = 'Export a sanitized client handover archive, dossier, and SHA-256 manifest (-OutDir, -DryRun, -Json)' },
@@ -899,6 +899,84 @@ switch ($commandKey) {
                     }
                 }
                 Write-OutputResult -Data $manifest -AsJson $true
+                break
+            }
+            'smoke' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $mcpScript = Join-Path $PSScriptRoot 'df-mcp.ps1'
+                $pwshExe = (Get-Process -Id $PID).Path
+                $smokeRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-mcp-smoke-' + [guid]::NewGuid().ToString('N'))
+                [void][IO.Directory]::CreateDirectory($smokeRoot)
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                try {
+                    $idxPath = Join-Path $smokeRoot 'kb.sqlite'
+                    $audPath = Join-Path $smokeRoot 'mcp-audit.jsonl'
+                    $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+                    $psi.UseShellExecute = $false
+                    $psi.RedirectStandardInput = $true
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+                    $psi.StandardOutputEncoding = $utf8
+                    $psi.StandardErrorEncoding = $utf8
+                    foreach ($k in @($psi.Environment.Keys)) {
+                        if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
+                    }
+                    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+                    foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $mcpScript, '-ProjectRoot', $ctx.ProjectRoot, '-IndexPath', $idxPath, '-AuditLogPath', $audPath)) {
+                        $psi.ArgumentList.Add($arg)
+                    }
+                    $proc = [Diagnostics.Process]::Start($psi)
+                    try {
+                        $outTask = $proc.StandardOutput.ReadToEndAsync()
+                        $errTask = $proc.StandardError.ReadToEndAsync()
+                        $reqLines = @(
+                            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}',
+                            '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+                            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
+                            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}'
+                        )
+                        $writer = [IO.StreamWriter]::new($proc.StandardInput.BaseStream, $utf8)
+                        foreach ($rl in $reqLines) { $writer.WriteLine($rl) }
+                        $writer.Flush()
+                        $writer.Dispose()
+                        if (-not $proc.WaitForExit(30000)) {
+                            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+                            Fail 'DF_MCP_SMOKE_TIMEOUT'
+                        }
+                        $stdout = $outTask.GetAwaiter().GetResult()
+                        $stderr = $errTask.GetAwaiter().GetResult()
+                        $exitCode = $proc.ExitCode
+                    } finally {
+                        if (-not $proc.HasExited) { try { $proc.Kill($true) } catch {} }
+                        $proc.Dispose()
+                    }
+                    $sw.Stop()
+                    $replies = @($stdout.TrimEnd("`r", "`n") -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    if ($exitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($stderr) -or $replies.Count -ne 3) {
+                        Fail ("DF_MCP_SMOKE_FAILED:exit=$exitCode;replies=$($replies.Count)")
+                    }
+                    $initReply = $replies[0] | ConvertFrom-Json
+                    $listReply = $replies[1] | ConvertFrom-Json
+                    $briefReply = $replies[2] | ConvertFrom-Json
+                    $toolNames = @($listReply.result.tools | ForEach-Object name)
+                    if ($initReply.result.serverInfo.name -cne 'df-mcp' -or $briefReply.result.isError) {
+                        Fail 'DF_MCP_SMOKE_PROTOCOL_MISMATCH'
+                    }
+                    $smokePayload = [ordered]@{
+                        status          = 'pass'
+                        serverName      = [string]$initReply.result.serverInfo.name
+                        serverVersion   = [string]$initReply.result.serverInfo.version
+                        protocolVersion = [string]$initReply.result.protocolVersion
+                        toolCount       = $toolNames.Count
+                        tools           = $toolNames
+                        latencyMs       = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
+                    }
+                    Write-OutputResult -Data $smokePayload -AsJson ([bool]$parsed.Switches['Json'])
+                } finally {
+                    Remove-Item -LiteralPath $smokeRoot -Recurse -Force -ErrorAction SilentlyContinue
+                }
                 break
             }
             default { Fail "DF_UNKNOWN_MCP_SUBCOMMAND:$sub" }
