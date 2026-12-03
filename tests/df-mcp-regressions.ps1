@@ -70,7 +70,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 6 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run') 'MCP tools/list exposes all 6 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 9 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list') 'MCP tools/list exposes all 9 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -105,6 +105,23 @@ try {
 
     $travTask = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"../secret"}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($travTask.result.isError -and $travTask.result.content[0].text.Contains('MCP_INVALID_TASK_ID')) 'MCP task_get_context rejects invalid TaskId'
+
+    # 2b. V3.6 Control Plane tools: task_list, deps_audit, profile_list
+    $tlOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"task_list","arguments":{}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    Assert-That ($tlOut.isGitRepo -eq $false -and $tlOut.count -eq 0) 'MCP task_list degrades cleanly on non-git project root'
+
+    [IO.File]::WriteAllText((Join-Path $projRoot 'package.json'), '{"name":"mcp-audit-test","dependencies":{"left-pad":"*"}}' + "`n", $utf8)
+    $daCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"deps_audit","arguments":{"tier":"C3"}}}' -Context $ctx) | ConvertFrom-Json
+    $daOut = $daCall.result.content[0].text | ConvertFrom-Json
+    $daCodes = @($daOut.findings | ForEach-Object code)
+    Assert-That (-not $daCall.result.isError -and $daOut.tier -ceq 'C3' -and ($daCodes -ccontains 'DEPS_TS_UNPINNED_VERSION') -and ($daCodes -ccontains 'DEPS_NPMRC_QUARANTINE_MISSING')) 'MCP deps_audit reports supply-chain findings for fixture package.json'
+
+    Import-Module (Join-Path $repoRoot 'scripts/lib/StudioProfile.psm1') -Force
+    $mcpVault = Join-Path $fixtureRoot 'mcp-profiles.json'
+    $null = Add-DfStudioProfile -VaultPath $mcpVault -Id 'acme' -ClientName 'Acme Corp' -Provider 'github' -GitAuthorName 'acme-bot' -GitAuthorEmail 'acme-bot@users.noreply.github.com' -NdaLevel 'strict-local-only' -DefaultTier 'C3'
+    $plReq = (@{ jsonrpc = '2.0'; id = 13; method = 'tools/call'; params = @{ name = 'profile_list'; arguments = @{ vaultPath = $mcpVault } } } | ConvertTo-Json -Depth 6 -Compress)
+    $plOut = ((Invoke-McpRequest -RequestJson $plReq -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    Assert-That ($plOut.count -eq 1 -and $plOut.profiles[0].id -ceq 'acme') 'MCP profile_list returns configured profiles from vault'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path

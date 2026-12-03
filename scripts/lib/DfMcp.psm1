@@ -2,10 +2,51 @@
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioProfile.psm1') -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.2'
+$script:McpServerVersion = '1.0.0-v3.6'
 $script:McpDefaultProtocolVersion = '2024-11-05'
+
+function Invoke-McpCleanGit {
+    param(
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [Parameter(Mandatory)][string[]]$Arguments
+    )
+
+    $gitCmd = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $gitCmd) {
+        return [pscustomobject]@{ ExitCode = 127; StdOut = ''; StdErr = 'git not found' }
+    }
+    $psi = [Diagnostics.ProcessStartInfo]::new($gitCmd.Source)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $script:McpUtf8
+    $psi.StandardErrorEncoding = $script:McpUtf8
+    foreach ($k in @($psi.Environment.Keys)) {
+        if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    $psi.Environment['LC_ALL'] = 'C'
+    foreach ($a in (@('--no-pager', '--no-optional-locks', '-C', $WorkingDirectory) + $Arguments)) {
+        $psi.ArgumentList.Add($a)
+    }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(15000)) {
+        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+        $proc.Dispose()
+        throw 'MCP_GIT_TIMEOUT'
+    }
+    $out = $outTask.GetAwaiter().GetResult()
+    $err = $errTask.GetAwaiter().GetResult()
+    $code = $proc.ExitCode
+    $proc.Dispose()
+    return [pscustomobject]@{ ExitCode = $code; StdOut = $out; StdErr = $err }
+}
 
 function Write-McpAuditEntry {
     param(
@@ -122,6 +163,35 @@ function Get-McpToolDefinitions {
                 type       = 'object'
                 properties = [ordered]@{
                     level = [ordered]@{ type = 'string'; enum = @('fast', 'quick') }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'task_list'
+            description = 'List linked Git worktrees, active branches, HEAD SHAs, and clean/dirty status.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
+            }
+        },
+        [ordered]@{
+            name        = 'deps_audit'
+            description = 'Run offline supply-chain quarantine, lockfile, and pinning audit across Studio stack profiles.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    tier = [ordered]@{ type = 'string'; enum = @('C1', 'C2', 'C3') }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'profile_list'
+            description = 'List configured Studio client Git identity and NDA profiles from a local profile vault.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('vaultPath')
+                properties = [ordered]@{
+                    vaultPath = [ordered]@{ type = 'string' }
                 }
             }
         }
@@ -333,6 +403,70 @@ function Invoke-McpToolCall {
                     jsonErrors   = @($jsonErrors)
                     kbIndexReady = $kbPass
                 }
+                break
+            }
+
+            'task_list' {
+                $wtRes = Invoke-McpCleanGit -WorkingDirectory $projectRoot -Arguments @('worktree', 'list', '--porcelain')
+                if ($wtRes.ExitCode -ne 0) {
+                    [ordered]@{
+                        isGitRepo = $false
+                        count     = 0
+                        worktrees = @()
+                    }
+                    break
+                }
+                $items = [Collections.Generic.List[object]]::new()
+                $cur = [ordered]@{ path = $null; head = $null; branch = $null; bare = $false }
+                foreach ($line in (@($wtRes.StdOut -split "`r?`n") + '')) {
+                    if ([string]::IsNullOrEmpty($line)) {
+                        if ($cur.path) {
+                            $clean = $true
+                            if (-not $cur.bare -and (Test-Path -LiteralPath $cur.path -PathType Container)) {
+                                $st = Invoke-McpCleanGit -WorkingDirectory $cur.path -Arguments @('status', '--porcelain')
+                                $clean = ($st.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($st.StdOut))
+                            }
+                            $items.Add([ordered]@{
+                                path   = $cur.path
+                                branch = $cur.branch
+                                head   = $cur.head
+                                bare   = $cur.bare
+                                clean  = $clean
+                            })
+                        }
+                        $cur = [ordered]@{ path = $null; head = $null; branch = $null; bare = $false }
+                        continue
+                    }
+                    if ($line.StartsWith('worktree ', [StringComparison]::Ordinal)) { $cur.path = $line.Substring(9); continue }
+                    if ($line.StartsWith('HEAD ', [StringComparison]::Ordinal)) { $cur.head = $line.Substring(5); continue }
+                    if ($line.StartsWith('branch refs/heads/', [StringComparison]::Ordinal)) { $cur.branch = $line.Substring(18); continue }
+                    if ($line -ceq 'bare') { $cur.bare = $true; continue }
+                }
+                [ordered]@{
+                    isGitRepo = $true
+                    count     = $items.Count
+                    worktrees = @($items)
+                }
+                break
+            }
+
+            'deps_audit' {
+                $auditArgs = @{ ProjectRoot = $projectRoot }
+                if ($argsDict.Contains('tier') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['tier'])) {
+                    $tierVal = [string]$argsDict['tier']
+                    if ($tierVal -cnotin @('C1', 'C2', 'C3')) { throw 'MCP_INVALID_TIER' }
+                    $auditArgs['Tier'] = $tierVal
+                }
+                Invoke-DfDepsAudit @auditArgs
+                break
+            }
+
+            'profile_list' {
+                if (-not $argsDict.Contains('vaultPath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['vaultPath'])) {
+                    throw 'MCP_VAULT_PATH_REQUIRED'
+                }
+                $vaultPath = Assert-KbLocalPath -Path ([string]$argsDict['vaultPath']) -MustExist $false
+                Get-DfStudioProfiles -VaultPath $vaultPath
                 break
             }
 
