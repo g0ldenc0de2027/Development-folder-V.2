@@ -4,7 +4,20 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.6`.
+- Изменения после релиза `1.0.0-v3.7`.
+
+## 1.0.0-v3.7 — 2026-12-03
+
+### Производительность `quality-gate` и нативный `Reflection.Emit` P/Invoke (`T-186`, `T-187`)
+- В `tests/git-object-secret-scan-regressions.ps1` фикстуры `Enable-AutoGcFixture` переведены на детерминированный триггер бакета `17/` (`New-AutoGcTriggerBlobSet`, `gc.auto=1`) без потери покрытия (32/32 теста), а в `df task new` добавлена автоматическая установка `core.autocrlf=false`.
+- В `scripts/kb.ps1` и `scripts/ide-cache.ps1` компиляция Roslyn `Add-Type` заменена на `Reflection.Emit` (`DefinePInvokeMethod`), сократив `tests/kb-regressions.ps1` на **~40%** (`212.5s` → `127.65s`), полный `git push` до `~4 мин` и hosted CI до `4m37s–5m35s` (более чем **2.5x** ускорение с исходных `14m44s`).
+
+### Полная 10-язычная локализация UI и RTL (`T-188`)
+- В `scripts/project-viewer.html` активированы все **10** утверждённых локалей Правила 15 (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` RTL, `fr`, `bn`, `pt-BR`, `de`; `29` ключей × `10` языков = `290` переведённых строк) и CSS-правила `html[dir="rtl"]` с сохранением строгого CSP.
+
+### Control Plane `df-mcp` на 12 инструментов и быстрый `df gate -Quick` (`T-189`, `T-190`)
+- В `scripts/lib/DfMcp.psm1` добавлены инструменты `doctor_report` (`mode`: `standard|deep|release`) и `backup_verify` (`archivePath` с проверкой `.sha256.json` и ZipSlip).
+- Команда `df gate -Quick` (`scripts/df.ps1`) ускорена до считанных секунд за счёт проверки AST всех файлов PowerShell (`scripts/`, `tests/`), валидации JSON-манифестов (`config/`, `rules/policy-lock.json`, `knowledge/catalog.json`), `kb check` и живой самопроверки `df mcp smoke`.
 
 ## 1.0.0-v3.6 — 2026-12-03
 

@@ -1,8 +1,8 @@
 # Development Folder V2 / Studio OS V3
 
 **Назначение:** безопасный, воспроизводимый эталон и локальный Control Plane для создания и сопровождения изолированных проектов на современных языках и стеках.
-**Версия продукта:** 1.0.0-v3.6
-**Статус:** GitHub foundation и реализованные продуктовые срезы Personal Software Studio OS V3 (`T-172`..`T-185`) активны и подтверждены локальным и hosted `quality-gate` (все 29 регрессионных наборов и модули `.psm1`). Целевой расширенный контур (`spec/ТЗ.md`) остаётся `DRAFT / NOT READY` в части неподключённых интеграций — актуальные допуски зафиксированы в [spec/СОСТОЯНИЕ.md](spec/СОСТОЯНИЕ.md). Создание worktree и координация задач описаны в [task workflow](tasks/README.md).
+**Версия продукта:** 1.0.0-v3.7
+**Статус:** GitHub foundation и реализованные продуктовые срезы Personal Software Studio OS V3 (`T-172`..`T-190`) активны и подтверждены локальным и hosted `quality-gate` (все 29 регрессионных наборов и модули `.psm1`). Целевой расширенный контур (`spec/ТЗ.md`) остаётся `DRAFT / NOT READY` в части неподключённых интеграций — актуальные допуски зафиксированы в [spec/СОСТОЯНИЕ.md](spec/СОСТОЯНИЕ.md). Создание worktree и координация задач описаны в [task workflow](tasks/README.md).
 
 ## Принципы
 
@@ -21,6 +21,7 @@
 
 Локальная диагностика, релизный контроль и полный gate:
 
+    pwsh -NoProfile -File scripts/df.ps1 gate -Quick
     pwsh -NoProfile -File scripts/df.ps1 doctor -Deep
     pwsh -NoProfile -File scripts/df.ps1 doctor -Release
     pwsh -NoProfile -File scripts/df.ps1 mcp smoke -Json

@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.6'
+$cliVersion = '1.0.0-v3.7'
 $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile')
 
 function Fail([string]$Code) {
@@ -899,20 +899,53 @@ switch ($commandKey) {
             & (Join-Path $PSScriptRoot 'verify-push-size.ps1') @psArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } else {
-            $psFiles = @(Get-ChildItem -LiteralPath (Join-Path $ctx.ProjectRoot 'scripts'), (Join-Path $ctx.ProjectRoot 'tests') -Filter '*.ps*' -Recurse -File)
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+            $psFiles = if ($scanDirs) { @(Get-ChildItem -LiteralPath $scanDirs -Filter '*.ps*' -Recurse -File) } else { @() }
             foreach ($file in $psFiles) {
                 $tokens = $null
                 $errors = $null
                 $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
                 if ($errors.Count -gt 0) { Fail ("DF_SYNTAX_ERROR:" + $file.Name) }
             }
-            $r1 = Invoke-PwshScript -ScriptPath (Join-Path $ctx.ProjectRoot 'tests/kb-regressions.ps1') -WorkingDirectory $ctx.ProjectRoot
-            if ($r1.ExitCode -ne 0) { Fail ("DF_KB_REGRESSIONS_FAILED:" + $r1.StdErr.Trim()) }
+
+            $jsonCount = 0
+            $jsonTargets = [Collections.Generic.List[IO.FileInfo]]::new()
+            $cfgDir = Join-Path $ctx.ProjectRoot 'config'
+            if (Test-Path -LiteralPath $cfgDir -PathType Container) {
+                foreach ($jf in @(Get-ChildItem -LiteralPath $cfgDir -Filter '*.json' -Recurse -File)) { $jsonTargets.Add($jf) }
+            }
+            foreach ($relJson in @('rules/policy-lock.json', 'knowledge/catalog.json')) {
+                $pJson = Join-Path $ctx.ProjectRoot $relJson
+                if (Test-Path -LiteralPath $pJson -PathType Leaf) { $jsonTargets.Add([IO.FileInfo]::new($pJson)) }
+            }
+            foreach ($jf in $jsonTargets) {
+                try { $null = [IO.File]::ReadAllText($jf.FullName, $utf8) | ConvertFrom-Json -Depth 32; $jsonCount++ }
+                catch { Fail ("DF_JSON_ERROR:" + $jf.Name) }
+            }
+
+            $kbRes = Invoke-PwshScript -ScriptPath (Join-Path $PSScriptRoot 'kb.ps1') -ScriptArgs @('check', '-ProjectRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
+            $kbData = if ($kbRes.ExitCode -eq 0) { try { $kbRes.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+            if ($kbRes.ExitCode -ne 0 -or $null -eq $kbData -or $kbData.result.integrity -cne 'pass') {
+                Fail ("DF_KB_CHECK_FAILED:" + $kbRes.StdErr.Trim())
+            }
+
+            $mcpRes = Invoke-PwshScript -ScriptPath $PSCommandPath -ScriptArgs @('mcp', 'smoke', '-ProjectRoot', $ctx.ProjectRoot, '-Json') -WorkingDirectory $ctx.ProjectRoot
+            $mcpData = if ($mcpRes.ExitCode -eq 0) { try { $mcpRes.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+            if ($mcpRes.ExitCode -ne 0 -or $null -eq $mcpData -or $mcpData.status -cne 'pass') {
+                Fail ("DF_MCP_SMOKE_FAILED:" + $mcpRes.StdErr.Trim())
+            }
+            $sw.Stop()
+
             $summary = [ordered]@{
                 mode        = 'quick'
                 status      = 'pass'
                 parsedFiles = $psFiles.Count
+                parsedJson  = $jsonCount
                 kbCheck     = 'pass'
+                mcpSmoke    = 'pass'
+                mcpTools    = [int]$mcpData.toolCount
+                elapsedMs   = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
             }
             Write-OutputResult -Data $summary -AsJson ([bool]$parsed.Switches['Json'])
         }
