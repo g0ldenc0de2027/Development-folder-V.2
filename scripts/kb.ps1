@@ -113,49 +113,59 @@ function Assert-SupportedVolume([string]$Path,[switch]$ReportMissingRoot) {
     if ($format -notin @('NTFS','REFS','UDF','FAT','FAT32','EXFAT')) { Fail 'KB_LINK_ENUMERATION_UNAVAILABLE' }
     return $format
 }
+$script:KbKernel32Type = $null
 function Initialize-NativeLinkCounter {
-    if ('DevelopmentFolder.KbFileInfo' -as [type]) { $script:HardLinkMode = 'native'; return }
-    $nativeTypeDefinition = @(
-        'using System;'
-        'using System.ComponentModel;'
-        'using System.Runtime.InteropServices;'
-        'using System.Runtime.InteropServices.ComTypes;'
-        'using Microsoft.Win32.SafeHandles;'
-        'namespace DevelopmentFolder {'
-        '    [StructLayout(LayoutKind.Sequential)]'
-        '    public struct ByHandleFileInformation {'
-        '        public uint FileAttributes;'
-        '        public FILETIME CreationTime;'
-        '        public FILETIME LastAccessTime;'
-        '        public FILETIME LastWriteTime;'
-        '        public uint VolumeSerialNumber;'
-        '        public uint FileSizeHigh;'
-        '        public uint FileSizeLow;'
-        '        public uint NumberOfLinks;'
-        '        public uint FileIndexHigh;'
-        '        public uint FileIndexLow;'
-        '    }'
-        '    public static class KbFileInfo {'
-        '        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]'
-        '        private static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out ByHandleFileInformation info);'
-        '        public static uint GetLinkCount(SafeFileHandle hFile) {'
-        '            if (hFile == null || hFile.IsInvalid || hFile.IsClosed) throw new ArgumentException();'
-        '            ByHandleFileInformation info;'
-        '            if (!GetFileInformationByHandle(hFile, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());'
-        '            return info.NumberOfLinks;'
-        '        }'
-        '    }'
-        '}'
-    ) -join [Environment]::NewLine
-    try { Add-Type -TypeDefinition $nativeTypeDefinition -ErrorAction Stop | Out-Null }
-    catch { $script:HardLinkMode = 'fsutil'; return }
+    if ($null -ne $script:KbKernel32Type) { $script:HardLinkMode = 'native'; return }
+    $existing = 'DevelopmentFolder.KbKernel32Native' -as [type]
+    if ($null -ne $existing) {
+        $script:KbKernel32Type = $existing
+        $script:HardLinkMode = 'native'
+        return
+    }
+    try {
+        $asm = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(
+            [Reflection.AssemblyName]::new('DevelopmentFolderKbKernel32'),
+            [Reflection.Emit.AssemblyBuilderAccess]::Run
+        )
+        $mod = $asm.DefineDynamicModule('DevelopmentFolderKbKernel32')
+        $tb = $mod.DefineType(
+            'DevelopmentFolder.KbKernel32Native',
+            [Reflection.TypeAttributes]::Public -bor [Reflection.TypeAttributes]::Abstract -bor [Reflection.TypeAttributes]::Sealed
+        )
+        $mb = $tb.DefinePInvokeMethod(
+            'GetFileInformationByHandle',
+            'kernel32.dll',
+            [Reflection.MethodAttributes]::Public -bor [Reflection.MethodAttributes]::Static -bor [Reflection.MethodAttributes]::PinvokeImpl,
+            [Reflection.CallingConventions]::Standard,
+            [bool],
+            [type[]]@([Microsoft.Win32.SafeHandles.SafeFileHandle], [byte[]]),
+            [Runtime.InteropServices.CallingConvention]::Winapi,
+            [Runtime.InteropServices.CharSet]::Unicode
+        )
+        $mb.SetImplementationFlags($mb.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+        $script:KbKernel32Type = $tb.CreateType()
+    } catch {
+        $script:HardLinkMode = 'fsutil'
+        return
+    }
     $script:HardLinkMode = 'native'
 }
 function Test-SingleNativeHardLink([IO.FileStream]$Stream) {
     Initialize-NativeLinkCounter
-    if ($script:HardLinkMode -ne 'native') { return $false }
-    try { $linkCount = [DevelopmentFolder.KbFileInfo]::GetLinkCount($Stream.SafeFileHandle) }
-    catch { $script:HardLinkMode = 'fsutil'; return $false }
+    if ($script:HardLinkMode -ne 'native' -or $null -eq $script:KbKernel32Type) { return $false }
+    $handle = $Stream.SafeFileHandle
+    if ($null -eq $handle -or $handle.IsInvalid -or $handle.IsClosed) { $script:HardLinkMode = 'fsutil'; return $false }
+    try {
+        $buffer = [byte[]]::new(52)
+        if (-not $script:KbKernel32Type::GetFileInformationByHandle($handle, $buffer)) {
+            $script:HardLinkMode = 'fsutil'
+            return $false
+        }
+        $linkCount = [BitConverter]::ToUInt32($buffer, 40)
+    } catch {
+        $script:HardLinkMode = 'fsutil'
+        return $false
+    }
     if ($linkCount -lt 1) { $script:HardLinkMode = 'fsutil'; return $false }
     if ($linkCount -gt 1) { Fail 'KB_HARDLINK' }
     return $true
