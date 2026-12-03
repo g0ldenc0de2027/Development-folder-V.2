@@ -879,8 +879,9 @@ $projects = @(foreach ($entry in $registry.projects) {
         bindings = $bindings
         ownerActions = $ownerActions
         sources = @(foreach ($root in $entry.roots) {
-            if ($root -isnot [string] -or !$root.Trim()) { throw 'INVALID_PROJECT_ROOT' }
+            if ($root -isnot [string] -or !$root.Trim() -or $root -match '^[\\/]{2}') { throw 'INVALID_PROJECT_ROOT' }
             $path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($root, $registryFile.DirectoryName))
+            if ($path -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_ROOT' }
             if ($paths.Add($path)) { @{ path = $path; cards = @{}; error = $null; updated = $null } }
         })
     }
@@ -948,7 +949,12 @@ try {
             $response.Headers['Content-Security-Policy'] = "default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
             $path = $request.Url.AbsolutePath
             $method = $request.HttpMethod
-            if ($request.UserHostName -cne "127.0.0.1:$Port" -or !$path.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            $tokenSlice = if ($path.Length -ge $prefix.Length) { $path.Substring(0, $prefix.Length) } else { '' }
+            $expectedPrefixBytes = $utf8.GetBytes($prefix)
+            $actualPrefixBytes = $utf8.GetBytes($tokenSlice)
+            $prefixMatch = ($actualPrefixBytes.Length -eq $expectedPrefixBytes.Length) -and
+                [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($actualPrefixBytes, $expectedPrefixBytes)
+            if ($request.UserHostName -cne "127.0.0.1:$Port" -or -not $prefixMatch) {
                 $response.StatusCode = 404
                 continue
             }

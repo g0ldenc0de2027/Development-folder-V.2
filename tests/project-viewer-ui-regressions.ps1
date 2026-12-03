@@ -110,12 +110,35 @@ $extractKeys = {
 }
 
 $ruKeys = & $extractKeys 'ru'
-Assert-That ($ruKeys.Count -eq 29) "Canonical RU dictionary defines 29 keys"
+Assert-That ($ruKeys.Count -eq 38) "Canonical RU dictionary defines 38 keys"
 $ruJoined = $ruKeys -join ','
 $totalStrings = 0
 foreach ($loc in $expectedLocales) {
     $locKeys = & $extractKeys $loc
-    Assert-That (($locKeys -join ',') -ceq $ruJoined) "I18N locale '$loc' has exact 29-key parity with RU"
+    Assert-That (($locKeys -join ',') -ceq $ruJoined) "I18N locale '$loc' has exact 38-key parity with RU"
     $totalStrings += $locKeys.Count
 }
-Assert-That ($totalStrings -eq 290) "All 10 Rule 15 locales verified (290 localized strings)"
+Assert-That ($totalStrings -eq 380) "All 10 Rule 15 locales verified (380 localized strings)"
+
+# 4. T-205 Regressions: Velocity heatmap WCAG AA >= 4.5:1 light & dark, canvas redraw, A11y, RTL, uiLocale(), FixedTimeEquals & UNC roots guard
+$velLight = [regex]::Match($html, ':root,\s*html\[data-theme="light"\]\s*\{[^}]*--vel-heat-3:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-4:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-ink:\s*(#[0-9a-fA-F]{6})')
+$velDark = [regex]::Match($html, 'html\[data-theme="dark"\]\s*\{[^}]*--vel-heat-3:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-4:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-ink:\s*(#[0-9a-fA-F]{6})')
+Assert-That ($velLight.Success -and $velDark.Success) 'Velocity heatmap light and dark tokens with --vel-heat-ink are defined explicitly'
+foreach ($pair in @(
+    @{ bg = $velLight.Groups[1].Value; ink = $velLight.Groups[3].Value; label = 'light/heat-3' },
+    @{ bg = $velLight.Groups[2].Value; ink = $velLight.Groups[3].Value; label = 'light/heat-4' },
+    @{ bg = $velDark.Groups[1].Value;  ink = $velDark.Groups[3].Value;  label = 'dark/heat-3' },
+    @{ bg = $velDark.Groups[2].Value;  ink = $velDark.Groups[3].Value;  label = 'dark/heat-4' }
+)) {
+    $ratio = Get-ContrastRatio $pair.ink $pair.bg
+    Assert-That ($ratio -ge 4.5) ("Velocity heatmap WCAG AA >= 4.5:1 for $($pair.label) (got " + [Math]::Round($ratio, 2) + ")")
+}
+Assert-That ($html.Contains('drawRemainingChart(lastRemainingCanvas, lastRemainingPoints)')) 'applyUiPrefs redraws remaining-work canvas when theme/accent changes'
+Assert-That ($html.Contains("svg.setAttribute('role', isHourly ? 'group' : 'img')") -and $html.Contains("rect.setAttribute('role', 'button')") -and $html.Contains("rect.setAttribute('aria-pressed'") -and $html.Contains('.vel-bar:focus-visible')) 'Interactive velocity SVG exposes group/button/aria-pressed/focus-visible'
+Assert-That ($html.Contains('id="vel-hour-detail" aria-live="polite"') -and $html.Contains('id="vel-heatmap" class="table" tabindex="0" role="region"') -and $html.Contains('id="vel-sizes" class="table" tabindex="0" role="region"') -and $html.Contains('id="vel-cats" class="table" tabindex="0" role="region"') -and $html.Contains('id="vel-worklog" class="table" tabindex="0" role="region"') -and $html.Contains('<th scope="col" data-i18n="col.task">')) 'Scrollable tables, live region, and list header scope=col follow A11y rules'
+Assert-That ($html.Contains('html[dir="rtl"] .vel-svg, html[dir="rtl"] .vel-heatmap { direction: ltr; }') -and $html.Contains("node('bdi', label)")) 'RTL layout keeps velocity SVG/heatmap chronological and wraps task labels in <bdi>'
+Assert-That ($html -notmatch "toLocaleString\('ru|Intl\.(?:NumberFormat|PluralRules)\('ru|toLocaleLowerCase\('ru") 'Viewer JS uses uiLocale() instead of hardcoded ru/ru-RU formatting'
+Assert-That ($html.Contains('new Intl.DateTimeFormat(uiLocale(), { weekday:')) 'Velocity heatmap localizes weekday names for active uiLocale()'
+
+$ps1Text = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/project-viewer.ps1'), $utf8)
+Assert-That ($ps1Text.Contains('FixedTimeEquals') -and $ps1Text.Contains("root -match '^[\\/]{2}'")) 'project-viewer.ps1 uses FixedTimeEquals token check and blocks UNC entry.roots'
