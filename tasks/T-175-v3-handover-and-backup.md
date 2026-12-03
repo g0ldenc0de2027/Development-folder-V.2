@@ -1,7 +1,6 @@
 # T-175 — V3 Phase 4A: df handover client delivery engine and df backup verify
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-175-v3-handover-and-backup.md`

@@ -1,6 +1,6 @@
 # T-172 — Единый портативный CLI-хаб `df` для контуров V3 (`V3 Stage 2 Phase 1`)
 
-Статус: in_progress
+Статус: done
 Источник: Вариант 2 / V3 Фаза 1 (переход к Personal Software Studio OS).
 
 ## Зона файлов

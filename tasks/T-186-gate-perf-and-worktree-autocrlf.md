@@ -1,7 +1,6 @@
 # T-186 — Optimize git-object-secret-scan auto-GC fixtures and enforce core.autocrlf=false in df task new
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-186-gate-perf-and-worktree-autocrlf.md`

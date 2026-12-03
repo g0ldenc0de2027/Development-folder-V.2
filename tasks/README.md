@@ -1,17 +1,17 @@
 # Task workflow
 
-Полный task lifecycle wrapper пока не реализован, поэтому worktree создаётся вручную. До начала каждой задачи обязательна исполняемая проверка всех зарегистрированных worktree:
+Автоматизация базового task lifecycle реализована в едином CLI `scripts/df.ps1` (`df task new|list|scope|audit|gc`). До начала каждой задачи обязательна исполняемая проверка всех зарегистрированных worktree:
 
-1. Из чистого linked worktree запустить pwsh -NoLogo -NoProfile -File scripts/task-worktree-audit.ps1 -Mode Audit; продолжать только при exit 0. Затем обновить origin/main и сверить базу.
-2. Создать `task/T-NNN` или `task/T-NNN-<lowercase-hyphenated-slug>` от origin/main и отдельный worktree в `.worktrees/T-NNN`.
+1. Из чистого linked worktree запустить `pwsh -NoLogo -NoProfile -File scripts/df.ps1 task audit` (или `scripts/task-worktree-audit.ps1 -Mode Audit`); продолжать только при exit 0. Затем обновить `origin/main` и сверить базу.
+2. Создать изолированный worktree и ветку `task/T-NNN` или `task/T-NNN-<lowercase-hyphenated-slug>` от `origin/main` через `pwsh -NoLogo -NoProfile -File scripts/df.ps1 task new -TaskId T-NNN -Slug <slug>` (автоматически включает `core.autocrlf=false`, настраивает worktree-identity и создаёт шаблон карточки).
 3. До изменений записать scope файлов и критерии приемки.
 4. Hook автоматически сверяет все committed пути от origin/main с разделом `Зона файлов` единственной карточки задачи и требует чистое дерево; авторитетность scope карточки остаётся предметом review владельца. В зоне указываются точные пути относительно корня репозитория. Шаблоны `*` и `?` отклоняются.
 5. Не размещать параллельные задачи в одном worktree.
 6. Перед публикацией убедиться, что нет незакоммиченных файлов и SHA соответствует проверенному diff.
 7. Открыть PR. Merge разрешен только при live-enforced `quality-gate` для точных текущих head/base SHA, отсутствии unresolved threads, принятом scope и независимом review на текущем head SHA.
-8. После завершения убрать только свой чистый worktree.
+8. После завершения убрать только свой чистый worktree (через `git worktree remove` или `df task gc -IncludeMergedWorktrees`).
 
-Остальные шаги task lifecycle (создание worktree, проверка текущих SHA и подтверждение владельцем) остаются ручными; автоматическое создание ветки и полноценный координатор задач не реализованы.
+Проверка PR, ревью и подтверждение merge владельцем остаются явным контрольным ручным шагом согласно `docs/github-workflow.md`.
 
 Тесты с синтетическими Git-фикстурами используют уникальный TempRoot вне всех worktree и bare-репозиториев. Проверяйте это до создания фикстур; не размещайте Git-фикстуры в проекте или его temp-каталоге.
 

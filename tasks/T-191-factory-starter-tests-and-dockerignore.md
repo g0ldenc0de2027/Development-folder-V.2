@@ -1,7 +1,6 @@
 # T-191 — Add starter unit tests and .dockerignore across all 5 df new stack profiles
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-191-factory-starter-tests-and-dockerignore.md`

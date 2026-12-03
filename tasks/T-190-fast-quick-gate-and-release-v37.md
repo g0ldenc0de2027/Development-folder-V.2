@@ -1,7 +1,6 @@
 # T-190 — Accelerate df gate -Quick (<3s AST, JSON, KB, MCP smoke) and sync Studio OS 1.0.0-v3.7 release
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-190-fast-quick-gate-and-release-v37.md`

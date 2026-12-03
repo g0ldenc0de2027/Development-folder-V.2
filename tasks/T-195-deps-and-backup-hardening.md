@@ -1,7 +1,6 @@
 # T-195 — Harden DepsAudit C3 lockfile/dockerignore rules and StudioBackup exclusions
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-195-deps-and-backup-hardening.md`

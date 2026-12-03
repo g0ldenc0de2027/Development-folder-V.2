@@ -1,6 +1,6 @@
 # T-173 — Движок БЗ 2.0 на SQLite FTS5, Temporal, Graph, ACL и Mental Models
 
-Статус: in_progress
+Статус: done
 Источник: Вариант 2 / V3 Фаза 2 (Dual-KB 2.0 по архитектуре SQLite FTS5 + Temporal + Graph + Mental Models).
 
 ## Зона файлов

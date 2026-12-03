@@ -1,7 +1,6 @@
 # T-193 — Expand df-mcp to 14 tools with profiles_catalog and project_scaffold_preview
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-193-mcp-factory-and-profiles-tools.md`
