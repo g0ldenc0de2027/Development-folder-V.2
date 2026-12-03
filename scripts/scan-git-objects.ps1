@@ -319,10 +319,8 @@ try {
     [void][IO.Directory]::CreateDirectory($scanDirectory)
     $scanOwnershipMarker = Join-Path $scanDirectory '.dfv2-scan-owned'
     [IO.File]::WriteAllText($scanOwnershipMarker,$scanOwnershipValue,[Text.UTF8Encoding]::new($false))
-    $objectsDirectory = Join-Path $scanDirectory 'objects'
     $scanStreamPath = Join-Path $scanDirectory 'scan-stream.txt'
     $ignorePath = Join-Path $scanDirectory 'gitleaks-ignore'
-    [void][IO.Directory]::CreateDirectory($objectsDirectory)
     [IO.File]::WriteAllText($ignorePath,[string]::Empty,[Text.UTF8Encoding]::new($false))
 
     $inventoryLines = @(Invoke-GitText -Arguments @('cat-file','--batch-all-objects','--batch-check=%(objectname) %(objecttype) %(objectsize)','--unordered'))
@@ -401,7 +399,6 @@ try {
             if ($Matches.oid -cne $object.Oid -or $Matches.type -cne $object.Type -or [long]$Matches.size -ne $object.Size) {
                 throw 'GIT_OBJECT_SCAN_BATCH_HEADER_MISMATCH'
             }
-            $destination = Join-Path $objectsDirectory $object.Oid
             $scanHeaderBytes = [Text.Encoding]::ASCII.GetBytes(("`n---DFV2-OBJECT:" + $object.Oid + ':' + $object.Type + ':' + $object.Size + "---`n"))
             $scanStream.Write($scanHeaderBytes,0,$scanHeaderBytes.Length)
             $scanStreamExpectedLength += $scanHeaderBytes.Length
@@ -409,25 +406,18 @@ try {
             try {
                 $headerBytes = [Text.Encoding]::ASCII.GetBytes(($object.Type + ' ' + $object.Size + [char]0))
                 $hasher.AppendData($headerBytes)
-                $destinationStream = [IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-                try {
-                    $remaining = $object.Size
-                    while ($remaining -gt 0) {
-                        $requested = [int][Math]::Min([long]$buffer.Length,$remaining)
-                        $read = Read-StreamBlock -Stream $outputStream -Buffer $buffer -Offset 0 -Count $requested
-                        if ($read -le 0) { throw 'GIT_OBJECT_SCAN_BATCH_PAYLOAD_TRUNCATED' }
-                        $destinationStream.Write($buffer,0,$read)
-                        $hasher.AppendData($buffer,0,$read)
-                        for ($index = 0; $index -lt $read; $index++) {
-                            if ($buffer[$index] -eq 0) { $buffer[$index] = 10 }
-                        }
-                        $scanStream.Write($buffer,0,$read)
-                        $scanStreamExpectedLength += $read
-                        $remaining -= $read
+                $remaining = $object.Size
+                while ($remaining -gt 0) {
+                    $requested = [int][Math]::Min([long]$buffer.Length,$remaining)
+                    $read = Read-StreamBlock -Stream $outputStream -Buffer $buffer -Offset 0 -Count $requested
+                    if ($read -le 0) { throw 'GIT_OBJECT_SCAN_BATCH_PAYLOAD_TRUNCATED' }
+                    $hasher.AppendData($buffer,0,$read)
+                    for ($index = 0; $index -lt $read; $index++) {
+                        if ($buffer[$index] -eq 0) { $buffer[$index] = 10 }
                     }
-                    $destinationStream.Flush($true)
-                } finally {
-                    $destinationStream.Dispose()
+                    $scanStream.Write($buffer,0,$read)
+                    $scanStreamExpectedLength += $read
+                    $remaining -= $read
                 }
                 $actualOid = [Convert]::ToHexString($hasher.GetHashAndReset()).ToLowerInvariant()
                 if ($actualOid -cne $object.Oid) { throw 'GIT_OBJECT_SCAN_OBJECT_HASH_MISMATCH' }
@@ -563,7 +553,14 @@ try {
     if ($cleanupErrors.Count -gt 0) {
         if ($null -ne $primaryError) {
             $combinedErrors = [Collections.Generic.List[Exception]]::new()
-            $combinedErrors.Add($primaryError.Exception)
+            $primaryEx = if ($primaryError -is [System.Management.Automation.ErrorRecord]) {
+                $primaryError.Exception
+            } elseif ($primaryError -is [Exception]) {
+                $primaryError
+            } else {
+                [InvalidOperationException]::new([string]$primaryError)
+            }
+            $combinedErrors.Add($primaryEx)
             foreach ($cleanupError in $cleanupErrors) { $combinedErrors.Add($cleanupError) }
             throw [AggregateException]::new('GIT_OBJECT_SCAN_FAILED_WITH_CLEANUP_ERRORS',$combinedErrors)
         }

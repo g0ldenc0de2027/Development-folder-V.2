@@ -131,9 +131,38 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
             }
+            & $pwshExecutable -NoLogo -NoProfile -File ./scripts/verify-push-size.ps1 -RepositoryRoot "$env:GITHUB_WORKSPACE" -BaseRef $env:PR_BASE_SHA -PushRange $env:PR_HEAD_SHA
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
           } else {
             Write-Output 'NOT APPLICABLE: current event is not pull_request'
           }
+
+      - name: Check viewer embedded JavaScript syntax
+        shell: pwsh
+        run: |
+          $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -eq $nodeCmd) {
+            Write-Output 'SKIP: node executable not found for embedded viewer JS syntax check'
+            exit 0
+          }
+          $html = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'scripts/project-viewer.html'), [Text.UTF8Encoding]::new($false, $true))
+          $matches = [regex]::Matches($html, '(?is)<script(?:\s[^>]*)?>(?<code>[\s\S]*?)</script>')
+          if ($matches.Count -eq 0) { throw 'No embedded <script> block found in scripts/project-viewer.html' }
+          $idx = 0
+          foreach ($m in $matches) {
+            $idx++
+            $tmpJs = Join-Path $env:RUNNER_TEMP "viewer-script-$idx.js"
+            [IO.File]::WriteAllText($tmpJs, $m.Groups['code'].Value, [Text.UTF8Encoding]::new($false))
+            try {
+              & $nodeCmd.Source --check $tmpJs
+              if ($LASTEXITCODE -ne 0) { throw "Embedded viewer script #$idx syntax check failed" }
+            } finally {
+              Remove-Item -LiteralPath $tmpJs -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Write-Output "PASS: verified $idx embedded viewer script block(s) with node --check"
 
       - name: Run quality gate and record tested revisions
         shell: pwsh

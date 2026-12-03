@@ -43,27 +43,31 @@ function Invoke-PushGit {
     $psi.Environment['GCM_INTERACTIVE'] = 'never'
     $psi.Environment['LC_ALL'] = 'C'
 
-    foreach ($a in (@('--no-pager', '--no-optional-locks', '-C', $WorkingDirectory) + $Arguments)) {
+    foreach ($a in (@('--no-pager', '--no-optional-locks', '--no-replace-objects', '-C', $WorkingDirectory) + $Arguments)) {
         $psi.ArgumentList.Add($a)
     }
 
     $p = [Diagnostics.Process]::Start($psi)
-    $outTask = $p.StandardOutput.ReadToEndAsync()
-    $errTask = $p.StandardError.ReadToEndAsync()
-    if ($psi.RedirectStandardInput) {
-        $p.StandardInput.Write($StdInText)
-        $p.StandardInput.Close()
-    }
-    if (-not $p.WaitForExit(30000)) {
-        try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
-        throw 'PUSH_SIZE_GIT_TIMEOUT'
-    }
-    $out = $outTask.GetAwaiter().GetResult()
-    $err = $errTask.GetAwaiter().GetResult()
-    return [pscustomobject]@{
-        ExitCode = $p.ExitCode
-        StdOut   = $out
-        StdErr   = $err
+    try {
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if ($psi.RedirectStandardInput) {
+            $p.StandardInput.Write($StdInText)
+            $p.StandardInput.Close()
+        }
+        if (-not $p.WaitForExit(30000)) {
+            try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
+            throw 'PUSH_SIZE_GIT_TIMEOUT'
+        }
+        $out = $outTask.GetAwaiter().GetResult()
+        $err = $errTask.GetAwaiter().GetResult()
+        return [pscustomobject]@{
+            ExitCode = $p.ExitCode
+            StdOut   = $out
+            StdErr   = $err
+        }
+    } finally {
+        $p.Dispose()
     }
 }
 
@@ -119,6 +123,21 @@ $forbiddenExts = [System.Collections.Generic.HashSet[string]]::new(
     [string[]]@('.sqlite', '.sqlite3', '.dump', '.pem', '.key', '.p12', '.pfx', '.zip', '.7z', '.tar', '.gz'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
+
+if ($rangeSpec.Contains('..')) {
+    $diffNamesRes = Invoke-PushGit -WorkingDirectory $RepositoryRoot -Arguments @('-c', 'core.quotepath=false', 'diff', '--name-only', '--diff-filter=ACMR', $rangeSpec)
+    if ($diffNamesRes.ExitCode -ne 0) {
+        throw ("PUSH_SIZE_DIFF_FAILED:" + $diffNamesRes.StdErr.Trim())
+    }
+    foreach ($dLine in @($diffNamesRes.StdOut -split "`r?`n")) {
+        $dPath = $dLine.Trim().Replace('\', '/')
+        if ([string]::IsNullOrEmpty($dPath)) { continue }
+        $dExt = [IO.Path]::GetExtension($dPath)
+        if (-not [string]::IsNullOrEmpty($dExt) -and $forbiddenExts.Contains($dExt)) {
+            throw "PUSH_ARTIFACT_FORBIDDEN:$dPath"
+        }
+    }
+}
 
 [long]$totalBytes = 0
 $blobCount = 0

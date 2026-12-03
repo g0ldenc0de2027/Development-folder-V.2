@@ -412,8 +412,14 @@ function Invoke-RegressionSuitePool {
                         $slot.Process.WaitForExit()
                         $exitCode = $slot.Process.ExitCode
                     }
-                    $stdout = $slot.OutTask.GetAwaiter().GetResult()
-                    $stderr = $slot.ErrTask.GetAwaiter().GetResult()
+                    $drained = $false
+                    try {
+                        $drained = [Threading.Tasks.Task]::WaitAll(@([Threading.Tasks.Task]$slot.OutTask, [Threading.Tasks.Task]$slot.ErrTask), 5000)
+                    } catch {
+                        $drained = $false
+                    }
+                    $stdout = if ($slot.OutTask.IsCompletedSuccessfully) { $slot.OutTask.Result } else { '' }
+                    $stderr = if ($slot.ErrTask.IsCompletedSuccessfully) { $slot.ErrTask.Result } else { $(if (-not $drained) { 'Stream read timed out after process exit.' } else { '' }) }
                     $slot.Process.Dispose()
                     $active.RemoveAt($i)
 
@@ -466,15 +472,13 @@ try {
     $null = Assert-GitWorktreeEnvironment -RepositoryRoot $repoRoot -HookContext
 
     Write-Output 'QUALITY-GATE: validating configuration and PowerShell syntax'
-    $jsonFiles = @(
-        'config/github/repository.json',
-        'config/github/main-ruleset.json',
-        'config/github/actions-policy.json',
-        'config/security/tools.json'
-    )
-    foreach ($relative in $jsonFiles) {
-        $path = Join-Path $repoRoot $relative
-        $null = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $configRoot = Join-Path $repoRoot 'config'
+    $jsonFiles = @(Get-ChildItem -LiteralPath $configRoot -Filter '*.json' -File -Recurse | Sort-Object FullName)
+    if ($jsonFiles.Count -eq 0) {
+        throw 'Configuration JSON scan found no manifests under config/'
+    }
+    foreach ($jsonFile in $jsonFiles) {
+        $null = Get-Content -LiteralPath $jsonFile.FullName -Raw | ConvertFrom-Json
     }
 
     . (Join-Path $repoRoot 'scripts/ide-cache.ps1')

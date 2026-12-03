@@ -207,6 +207,36 @@ try {
         ($afterRefs -ccontains 'task/T-203-unmerged') -and
         ($afterRefs -ccontains 'task/T-013-quarantined')
     ) 'df task gc -IncludeMergedWorktrees removes clean merged/squash worktrees and preserves dirty/unmerged/quarantined'
+
+    # 4. Multi-commit squash merge & missing-dir registered worktree cleanup
+    $wt206 = Join-Path $adminDir '.worktrees/T-206'
+    $null = Invoke-FixtureGit -Dir $adminDir -Args @('worktree', 'add', '-b', 'task/T-206-multi-squash', $wt206, 'main') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt206 -Args @('config', '--worktree', 'core.bare', 'false') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt206 -Args @('config', '--worktree', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt206 -Args @('config', '--worktree', 'user.email', ('351911852+g0ldenc0de2027@' + 'users.noreply.github.com')) -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $wt206 'ms1.txt'), "part1`n", $utf8)
+    $null = Invoke-FixtureGit -Dir $wt206 -Args @('add', 'ms1.txt') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt206 -Args @('commit', '-m', 'multi part 1') -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $wt206 'ms2.txt'), "part2`n", $utf8)
+    $null = Invoke-FixtureGit -Dir $wt206 -Args @('add', 'ms2.txt') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $wt206 -Args @('commit', '-m', 'multi part 2') -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $mainWt 'ms1.txt'), "part1`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $mainWt 'ms2.txt'), "part2`n", $utf8)
+    $null = Invoke-FixtureGit -Dir $mainWt -Args @('add', 'ms1.txt', 'ms2.txt') -EmptyCfg $emptyCfg
+    $null = Invoke-FixtureGit -Dir $mainWt -Args @('commit', '-m', 'squash multi-commit PR (#206)') -EmptyCfg $emptyCfg
+
+    $wt207 = Join-Path $adminDir '.worktrees/T-207'
+    $null = Invoke-FixtureGit -Dir $adminDir -Args @('worktree', 'add', '-b', 'task/T-207-missing-wt', $wt207, 'main') -EmptyCfg $emptyCfg
+    Remove-Item -LiteralPath $wt207 -Recurse -Force
+
+    $gcMulti = (Invoke-FixtureDf -Arguments @('task', 'gc', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-IncludeMergedWorktrees', '-Json')).StdOut | ConvertFrom-Json
+    $afterMultiRefs = @((Invoke-FixtureGit -Dir $mainWt -Args @('for-each-ref', '--format=%(refname:short)', 'refs/heads/task/') -EmptyCfg $emptyCfg) -split "`r?`n")
+    Assert-That (
+        (@($gcMulti.deleted) -ccontains 'task/T-206-multi-squash') -and
+        (@($gcMulti.deleted) -ccontains 'task/T-207-missing-wt') -and
+        ($afterMultiRefs -cnotcontains 'task/T-206-multi-squash') -and
+        ($afterMultiRefs -cnotcontains 'task/T-207-missing-wt')
+    ) 'df task gc detects multi-commit squash merges and cleans missing-dir merged worktrees'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

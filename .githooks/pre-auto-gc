@@ -4,16 +4,28 @@ if ! command -v pwsh >/dev/null 2>&1; then
     echo "pre-auto-gc: PowerShell 7 is required" >&2
     exit 1
 fi
-repo_root=$(git rev-parse --show-toplevel) || {
+if ! command -v cygpath >/dev/null 2>&1; then
+    echo "pre-auto-gc: Git for Windows cygpath is required for the hook context check" >&2
+    exit 1
+fi
+raw_repo_root=$(git rev-parse --show-toplevel) || {
     echo "pre-auto-gc: repository root could not be resolved" >&2
     exit 1
 }
-hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || {
+repo_root=$(cygpath -aw "$raw_repo_root") || {
+    echo "pre-auto-gc: repository root path could not be converted safely" >&2
+    exit 1
+}
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || {
     echo "pre-auto-gc: hook directory could not be resolved" >&2
     exit 1
 }
-script_root=$(CDPATH= cd -- "$hook_dir/.." && pwd) || {
+raw_script_root=$(CDPATH= cd -- "$hook_dir/.." 2>/dev/null && pwd) || {
     echo "pre-auto-gc: script root could not be resolved" >&2
+    exit 1
+}
+script_root=$(cygpath -aw "$raw_script_root") || {
+    echo "pre-auto-gc: script root path could not be converted safely" >&2
     exit 1
 }
 if ! pwsh -NoLogo -NoProfile -File "$script_root/scripts/verify-git-hook-context.ps1" -RepositoryRoot "$repo_root"; then
