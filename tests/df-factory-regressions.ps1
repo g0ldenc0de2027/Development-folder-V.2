@@ -34,7 +34,7 @@ try {
     }
 
     # Verify key generated files exist with LF + UTF-8 no BOM
-    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'pyproject.toml', 'go.mod', 'pubspec.yaml', 'Dockerfile', 'compose.dev.yaml')) {
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml')) {
         $fp = Join-Path $projDir $rel
         Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
         $bytes = [IO.File]::ReadAllBytes($fp)
@@ -50,6 +50,9 @@ try {
 
     $briefText = [IO.File]::ReadAllText((Join-Path $projDir 'spec/delivery-brief.md'), $utf8)
     Assert-That ($briefText.Contains('Minimum Coverage:** 90%') -and $briefText.Contains('Mutation Tests Required:** True')) 'C3 delivery brief encodes 90% coverage and mutation testing'
+
+    $readmeText = [IO.File]::ReadAllText((Join-Path $projDir 'README.md'), $utf8)
+    Assert-That ($readmeText.Contains('## Verification') -and $readmeText.Contains('pnpm test') -and $readmeText.Contains('pytest') -and $readmeText.Contains('go test')) 'Generated README includes Verification commands for selected profiles'
 
     # Verify git initialization and clean commit on main (strip any inherited GIT_* hook vars)
     $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source

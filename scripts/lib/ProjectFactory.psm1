@@ -210,6 +210,10 @@ function New-DfProject {
         "- Окружение собрано по профилям $(($seenProf -join ', ')) и стандарту класса $Tier."
     ) -join "`n"
 
+    $ciCmdLines = [Collections.Generic.List[string]]::new()
+    foreach ($sp in $selectedProfiles) {
+        foreach ($cmd in @($sp['ciCommands'])) { $ciCmdLines.Add("- ``$cmd``") }
+    }
     $files['README.md'] = @(
         "# $Name",
         '',
@@ -217,7 +221,11 @@ function New-DfProject {
         '',
         '## Stack Profiles',
         '',
-        ($selectedProfiles | ForEach-Object { "- ``$($_['id'])`` — $($_['title'])" }) -join "`n"
+        (($selectedProfiles | ForEach-Object { "- ``$($_['id'])`` — $($_['title'])" }) -join "`n"),
+        '',
+        '## Verification',
+        '',
+        ($ciCmdLines -join "`n")
     ) -join "`n"
 
     $files['AGENTS.md'] = @(
@@ -257,6 +265,7 @@ function New-DfProject {
         }
         $files['package.json'] = (($pkg | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
         $files['src/index.ts'] = "export function health(): string {`n  return 'ok';`n}"
+        $files['tests/index.test.ts'] = "import { describe, expect, it } from 'vitest';`nimport { health } from '../src/index';`n`ndescribe('health', () => {`n  it('returns ok', () => {`n    expect(health()).toBe('ok');`n  });`n});"
     }
     if ($seenProf.Contains('py-api')) {
         $files['pyproject.toml'] = @(
@@ -270,14 +279,18 @@ function New-DfProject {
             'line-length = 100'
         ) -join "`n"
         $files['src/app.py'] = "def health() -> dict[str, str]:`n    return {'status': 'ok'}"
+        $files['tests/test_app.py'] = "from src.app import health`n`ndef test_health() -> None:`n    assert health() == {'status': 'ok'}"
     }
     if ($seenProf.Contains('go-service')) {
         $files['go.mod'] = "module example.invalid/$Name`n`ngo 1.23"
-        $files['cmd/server/main.go'] = "package main`n`nimport `"fmt`"`n`nfunc main() {`n`tfmt.Println(`"ok`")`n}"
+        $files['cmd/server/main.go'] = "package main`n`nimport `"fmt`"`n`nfunc health() string { return `"ok`" }`n`nfunc main() {`n`tfmt.Println(health())`n}"
+        $files['cmd/server/main_test.go'] = "package main`n`nimport `"testing`"`n`nfunc TestHealth(t *testing.T) {`n`tif got := health(); got != `"ok`" {`n`t`tt.Fatalf(`"expected ok, got %s`", got)`n`t}`n}"
     }
     if ($seenProf.Contains('flutter-app')) {
-        $files['pubspec.yaml'] = "name: $($Name.Replace('-', '_'))`ndescription: Product workspace`npublish_to: 'none'`nversion: 0.1.0+1`nenvironment:`n  sdk: '>=3.5.0 <4.0.0'"
+        $pkgName = $Name.Replace('-', '_')
+        $files['pubspec.yaml'] = "name: $pkgName`ndescription: Product workspace`npublish_to: 'none'`nversion: 0.1.0+1`nenvironment:`n  sdk: '>=3.5.0 <4.0.0'"
         $files['lib/main.dart'] = "String health() => 'ok';"
+        $files['test/main_test.dart'] = "import 'package:test/test.dart';`nimport 'package:$pkgName/main.dart';`n`nvoid main() {`n  test('health returns ok', () => expect(health(), 'ok'));`n}"
     }
     if ($seenProf.Contains('docker-infra')) {
         $files['Dockerfile'] = @(
@@ -286,6 +299,18 @@ function New-DfProject {
             'USER app',
             'WORKDIR /app',
             'CMD ["echo", "ready"]'
+        ) -join "`n"
+        $files['.dockerignore'] = @(
+            '.git',
+            '.worktrees',
+            '.index',
+            '.env',
+            '.env.*',
+            '*.pem',
+            '*.key',
+            'node_modules',
+            '.venv',
+            '__pycache__'
         ) -join "`n"
         $files['compose.dev.yaml'] = @(
             'services:',
