@@ -35,9 +35,19 @@ $stdout.NewLine = "`n"
 try {
     while ($null -ne ($line = $stdin.ReadLine())) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        $reply = Invoke-McpRequest -RequestJson $line -Context $context
-        if ($null -ne $reply) {
-            $stdout.WriteLine($reply)
+        try {
+            $reply = Invoke-McpRequest -RequestJson $line -Context $context
+            if ($null -ne $reply) {
+                $stdout.WriteLine($reply)
+                $stdout.Flush()
+            }
+        } catch {
+            $errReply = ([ordered]@{
+                jsonrpc = '2.0'
+                id      = $null
+                error   = [ordered]@{ code = -32603; message = 'Internal error' }
+            } | ConvertTo-Json -Depth 4 -Compress)
+            $stdout.WriteLine($errReply)
             $stdout.Flush()
         }
     }
@@ -45,3 +55,4 @@ try {
     $stdout.Dispose()
     $stdin.Dispose()
 }
+exit 0

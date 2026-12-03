@@ -275,7 +275,11 @@ try {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
 
-# 8. scripts/df.cmd invocation via cmd.exe
+# 8. scripts/df.cmd invocation & clean EOF exit of df mcp start + df kb capture -Json
 $cmdLauncher = (Resolve-Path (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
 Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.9') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+
+$dfEntryPath = (Resolve-Path (Join-Path $repoRoot 'scripts/df.ps1')).Path
+$eofOut = "" | & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $dfEntryPath mcp start -ProjectRoot $repoRoot 2>&1
+Assert-That ($LASTEXITCODE -eq 0 -and ($eofOut | Out-String).Trim().Length -eq 0) 'df mcp start exits 0 cleanly on EOF without StrictMode stderr noise'
