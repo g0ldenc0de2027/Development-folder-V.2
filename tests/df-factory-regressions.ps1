@@ -34,7 +34,7 @@ try {
     }
 
     # Verify key generated files exist with LF + UTF-8 no BOM
-    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml')) {
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml')) {
         $fp = Join-Path $projDir $rel
         Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
         $bytes = [IO.File]::ReadAllBytes($fp)
@@ -43,7 +43,22 @@ try {
     }
 
     $miseText = [IO.File]::ReadAllText((Join-Path $projDir 'mise.toml'), $utf8)
-    Assert-That ($miseText.Contains('node = "22"') -and $miseText.Contains('python = "3.12"') -and $miseText.Contains('go = "1.23"') -and $miseText.Contains('DF_TIER = "C3"')) 'mise.toml pins runtimes and tier env cleanly'
+    Assert-That ($miseText.Contains('node = "22"') -and $miseText.Contains('python = "3.12"') -and $miseText.Contains('uv = "0.6.14"') -and (-not $miseText.Contains('"latest"')) -and $miseText.Contains('go = "1.23"') -and $miseText.Contains('DF_TIER = "C3"')) 'mise.toml pins runtimes (including uv) and tier env cleanly'
+
+    $dcText = [IO.File]::ReadAllText((Join-Path $projDir '.devcontainer/devcontainer.json'), $utf8)
+    Assert-That ($dcText.Contains('ubuntu-24.04')) 'devcontainer.json pins ubuntu-24.04 base image'
+
+    $ciText = [IO.File]::ReadAllText((Join-Path $projDir '.github/workflows/ci.yml'), $utf8)
+    Assert-That ($ciText.Contains('jdx/mise-action@v2') -and $ciText.Contains('subosito/flutter-action@v2')) 'Generated ci.yml provisions mise and flutter toolchains before test steps'
+
+    $pkgJson = [IO.File]::ReadAllText((Join-Path $projDir 'package.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ($pkgJson['devDependencies']['vitest'] -eq '3.0.0' -and $pkgJson['devDependencies']['typescript'] -eq '5.7.3') 'ts-web package.json pins vitest and typescript in devDependencies'
+
+    $pyText = [IO.File]::ReadAllText((Join-Path $projDir 'pyproject.toml'), $utf8)
+    Assert-That ($pyText.Contains('[dependency-groups]') -and $pyText.Contains('pytest>=8.3.0') -and $pyText.Contains('pythonpath = ["."]')) 'py-api pyproject.toml includes pytest/ruff dev dependencies and pythonpath'
+
+    $pubText = [IO.File]::ReadAllText((Join-Path $projDir 'pubspec.yaml'), $utf8)
+    Assert-That ($pubText.Contains('dev_dependencies:') -and $pubText.Contains('test:')) 'flutter-app pubspec.yaml includes test dev_dependency'
 
     $npmrcText = [IO.File]::ReadAllText((Join-Path $projDir '.npmrc'), $utf8)
     Assert-That ($npmrcText.Contains('minimum-release-age=10080')) 'ts-web profile sets 7-day dependency quarantine in .npmrc'

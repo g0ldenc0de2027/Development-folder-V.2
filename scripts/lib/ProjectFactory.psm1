@@ -29,17 +29,27 @@ function Invoke-FactoryGit {
         if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
     }
     $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    $psi.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
     $psi.Environment['LC_ALL'] = 'C'
-    foreach ($a in (@('-C', $WorkingDirectory) + $Arguments)) { $psi.ArgumentList.Add($a) }
+    foreach ($a in (@('--no-pager', '--no-optional-locks', '-C', $WorkingDirectory) + $Arguments)) { $psi.ArgumentList.Add($a) }
     $p = [Diagnostics.Process]::Start($psi)
-    $out = $p.StandardOutput.ReadToEnd()
-    $err = $p.StandardError.ReadToEnd()
-    if (-not $p.WaitForExit(30000)) {
-        try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
-        throw 'FACTORY_GIT_TIMEOUT'
+    $cancel = [Threading.CancellationTokenSource]::new()
+    try {
+        $outTask = $p.StandardOutput.ReadToEndAsync($cancel.Token)
+        $errTask = $p.StandardError.ReadToEndAsync($cancel.Token)
+        if (-not $p.WaitForExit(30000)) {
+            $cancel.Cancel()
+            try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
+            throw 'FACTORY_GIT_TIMEOUT'
+        }
+        $out = $outTask.GetAwaiter().GetResult()
+        $err = $errTask.GetAwaiter().GetResult()
+        if ($p.ExitCode -ne 0) { throw ("FACTORY_GIT_FAILED ($($Arguments -join ' ')): " + $err.Trim()) }
+        return $out.Trim()
+    } finally {
+        $cancel.Dispose()
+        $p.Dispose()
     }
-    if ($p.ExitCode -ne 0) { throw ("FACTORY_GIT_FAILED ($($Arguments -join ' ')): " + $err.Trim()) }
-    return $out.Trim()
 }
 
 function Get-DfProjectProfiles {
@@ -152,7 +162,7 @@ function New-DfProject {
 
     $dcObj = [ordered]@{
         name           = $Name
-        image          = 'mcr.microsoft.com/devcontainers/base:ubuntu'
+        image          = 'mcr.microsoft.com/devcontainers/base:ubuntu-24.04'
         remoteUser     = 'vscode'
         customizations = [ordered]@{
             vscode = [ordered]@{
@@ -252,18 +262,40 @@ function New-DfProject {
     $ciLines.Add('    runs-on: ubuntu-latest')
     $ciLines.Add('    steps:')
     $ciLines.Add('      - uses: actions/checkout@v4')
+    if ($miseTools.Count -gt 0) {
+        $ciLines.Add('      - uses: jdx/mise-action@v2')
+    }
+    if ($seenProf.Contains('flutter-app')) {
+        $ciLines.Add('      - uses: subosito/flutter-action@v2')
+    }
     foreach ($s in $ciSteps) { $ciLines.Add($s) }
     $files['.github/workflows/ci.yml'] = ($ciLines -join "`n")
 
     if ($seenProf.Contains('ts-web')) {
         $files['.npmrc'] = "minimum-release-age=10080`nsave-exact=true"
         $pkg = [ordered]@{
-            name    = $Name
-            version = '0.1.0'
-            private = $true
-            scripts = [ordered]@{ test = 'vitest run'; typecheck = 'tsc --noEmit' }
+            name            = $Name
+            version         = '0.1.0'
+            private         = $true
+            scripts         = [ordered]@{ test = 'vitest run'; typecheck = 'tsc --noEmit' }
+            devDependencies = [ordered]@{
+                typescript = '5.7.3'
+                vitest     = '3.0.0'
+            }
         }
         $files['package.json'] = (($pkg | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
+        $tsconfigObj = [ordered]@{
+            compilerOptions = [ordered]@{
+                target           = 'ES2022'
+                module           = 'ESNext'
+                moduleResolution = 'bundler'
+                strict           = $true
+                noEmit           = $true
+                skipLibCheck     = $true
+            }
+            include = @('src', 'tests')
+        }
+        $files['tsconfig.json'] = (($tsconfigObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
         $files['src/index.ts'] = "export function health(): string {`n  return 'ok';`n}"
         $files['tests/index.test.ts'] = "import { describe, expect, it } from 'vitest';`nimport { health } from '../src/index';`n`ndescribe('health', () => {`n  it('returns ok', () => {`n    expect(health()).toBe('ok');`n  });`n});"
     }
@@ -274,6 +306,12 @@ function New-DfProject {
             'version = "0.1.0"',
             'requires-python = ">=3.12"',
             'dependencies = ["fastapi>=0.115.0"]',
+            '',
+            '[dependency-groups]',
+            'dev = ["pytest>=8.3.0", "ruff>=0.9.0"]',
+            '',
+            '[tool.pytest.ini_options]',
+            'pythonpath = ["."]',
             '',
             '[tool.ruff]',
             'line-length = 100'
@@ -288,7 +326,7 @@ function New-DfProject {
     }
     if ($seenProf.Contains('flutter-app')) {
         $pkgName = $Name.Replace('-', '_')
-        $files['pubspec.yaml'] = "name: $pkgName`ndescription: Product workspace`npublish_to: 'none'`nversion: 0.1.0+1`nenvironment:`n  sdk: '>=3.5.0 <4.0.0'"
+        $files['pubspec.yaml'] = "name: $pkgName`ndescription: Product workspace`npublish_to: 'none'`nversion: 0.1.0+1`nenvironment:`n  sdk: '>=3.5.0 <4.0.0'`ndev_dependencies:`n  test: 1.25.15"
         $files['lib/main.dart'] = "String health() => 'ok';"
         $files['test/main_test.dart'] = "import 'package:test/test.dart';`nimport 'package:$pkgName/main.dart';`n`nvoid main() {`n  test('health returns ok', () => expect(health(), 'ok'));`n}"
     }

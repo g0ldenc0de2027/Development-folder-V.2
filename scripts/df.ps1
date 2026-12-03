@@ -1172,7 +1172,7 @@ switch ($commandKey) {
 
     'new' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'NdaLevel', 'ClientName', 'ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {
@@ -1193,6 +1193,8 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('Tier')) { $newArgs['Tier'] = [string]$parsed.Values['Tier'] }
         if ($parsed.Values.Contains('NdaLevel')) { $newArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
         if ($parsed.Values.Contains('ClientName')) { $newArgs['ClientName'] = [string]$parsed.Values['ClientName'] }
+        if ($parsed.Values.Contains('GitAuthorName')) { $newArgs['GitAuthorName'] = [string]$parsed.Values['GitAuthorName'] }
+        if ($parsed.Values.Contains('GitAuthorEmail')) { $newArgs['GitAuthorEmail'] = [string]$parsed.Values['GitAuthorEmail'] }
         if ($parsed.Switches['DryRun']) { $newArgs['DryRun'] = $true }
         $newRes = New-DfProject @newArgs
         Write-OutputResult -Data $newRes -AsJson ([bool]$parsed.Switches['Json'])
@@ -1265,6 +1267,7 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('Tier')) { $auditArgs['Tier'] = [string]$parsed.Values['Tier'] }
         $res = Invoke-DfDepsAudit @auditArgs
         Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        if ($res.status -ceq 'fail') { Fail 'DF_DEPS_AUDIT_FAILED' }
         break
     }
 
