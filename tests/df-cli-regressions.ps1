@@ -165,6 +165,28 @@ if ($statusClean) {
         $deepJson.checks.depsAudit.pass -and $deepJson.checks.agentsSync.pass) 'df doctor -Deep -Json validates MCP, DepsAudit, and AgentsSync even before commit'
 }
 
+$relRes = Invoke-DfProcess -Arguments @('doctor', '-Release', '-Json')
+$relJson = $relRes.StdOut | ConvertFrom-Json
+$relChecksOk = (
+    $relJson.mode -ceq 'release' -and
+    $relJson.checks.versionParity.pass -and
+    $relJson.checks.versionParity.cliVersion -ceq '1.0.0-v3.6' -and
+    $relJson.checks.versionParity.mcpVersion -ceq '1.0.0-v3.6' -and
+    $relJson.checks.changelogEntry.pass -and
+    $relJson.checks.changelogEntry.exists -and
+    $relJson.checks.guidesParity.pass -and
+    $relJson.checks.guidesParity.commandCount -eq 15 -and
+    $relJson.checks.kbReleaseReady.pass -and
+    $relJson.checks.kbReleaseReady.policyLockValid -and
+    $relJson.checks.kbReleaseReady.draftCount -eq 0 -and
+    $relJson.checks.kbReleaseReady.acceptedCount -ge 23
+)
+if ($statusClean) {
+    Assert-That ($relRes.ExitCode -eq 0 -and $relJson.status -ceq 'pass' -and $relChecksOk) 'df doctor -Release -Json passes all 11 release-readiness checks on clean worktree'
+} else {
+    Assert-That ($relJson.checks.mcpSmoke.pass -and $relJson.checks.depsAudit.pass -and $relJson.checks.agentsSync.pass -and $relChecksOk) 'df doctor -Release -Json validates all release parity and KB gates even before commit'
+}
+
 # 7. Isolated bare + main linked-worktree fixture for df task new (-DryRun, creation, duplicate & invalid)
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
@@ -236,6 +258,15 @@ try {
     $gcDryRes = Invoke-DfProcess -Arguments @('task', 'gc', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-DryRun', '-Json')
     $gcDryObj = $gcDryRes.StdOut | ConvertFrom-Json
     Assert-That ($gcDryRes.ExitCode -eq 0 -and $gcDryObj.status -ceq 'dry_run' -and (@($gcDryObj.skippedActiveWorktree) -ccontains 'task/T-999-demo-cli')) 'df task gc -DryRun protects active worktree branch'
+
+    # 7f. df doctor -Release -Json fails closed on fixture lacking CHANGELOG, guides, and KB
+    $relFailRes = Invoke-DfProcess -Arguments @('doctor', '-Release', '-ProjectRoot', $mainWt, '-Json')
+    $relFailObj = $relFailRes.StdOut | ConvertFrom-Json
+    Assert-That ($relFailRes.ExitCode -ne 0 -and $relFailRes.StdErr.Contains('DF_DOCTOR_FAILED') -and
+        $relFailObj.mode -ceq 'release' -and $relFailObj.status -ceq 'fail' -and
+        -not $relFailObj.checks.changelogEntry.pass -and
+        -not $relFailObj.checks.guidesParity.pass -and
+        -not $relFailObj.checks.kbReleaseReady.pass) 'df doctor -Release -Json fails closed when CHANGELOG, guides, or KB are missing'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
