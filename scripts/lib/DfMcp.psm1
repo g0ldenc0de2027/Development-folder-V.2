@@ -4,6 +4,7 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioProfile.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ProjectHandover.psm1') -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.6'
@@ -192,6 +193,16 @@ function Get-McpToolDefinitions {
                 required   = @('vaultPath')
                 properties = [ordered]@{
                     vaultPath = [ordered]@{ type = 'string' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'handover_preview'
+            description = 'Run a zero-write client handover dry-run (secret guard, exclusion filter, file count, total bytes, and sample manifest).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    maxFileBytes = [ordered]@{ type = 'integer'; minimum = 1024; maximum = 104857600 }
                 }
             }
         }
@@ -467,6 +478,25 @@ function Invoke-McpToolCall {
                 }
                 $vaultPath = Assert-KbLocalPath -Path ([string]$argsDict['vaultPath']) -MustExist $false
                 Get-DfStudioProfiles -VaultPath $vaultPath
+                break
+            }
+
+            'handover_preview' {
+                $maxBytes = 10485760
+                if ($argsDict.Contains('maxFileBytes') -and $null -ne $argsDict['maxFileBytes']) {
+                    $maxBytes = [int]$argsDict['maxFileBytes']
+                    if ($maxBytes -lt 1024 -or $maxBytes -gt 104857600) { throw 'MCP_INVALID_MAX_FILE_BYTES' }
+                }
+                $previewOut = Join-Path ([IO.Path]::GetTempPath()) 'df-mcp-handover-preview'
+                $pack = Export-DfHandoverPack -ProjectRoot $projectRoot -OutDir $previewOut -MaxFileBytes $maxBytes -DryRun
+                [ordered]@{
+                    status        = $pack.status
+                    projectName   = $pack.projectName
+                    fileCount     = $pack.fileCount
+                    totalBytes    = $pack.totalBytes
+                    excludedCount = $pack.excludedCount
+                    sampleFiles   = @($pack.files | Select-Object -First 25 | ForEach-Object path)
+                }
                 break
             }
 

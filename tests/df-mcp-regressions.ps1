@@ -70,7 +70,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 9 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list') 'MCP tools/list exposes all 9 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 10 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview') 'MCP tools/list exposes all 10 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -122,6 +122,10 @@ try {
     $plReq = (@{ jsonrpc = '2.0'; id = 13; method = 'tools/call'; params = @{ name = 'profile_list'; arguments = @{ vaultPath = $mcpVault } } } | ConvertTo-Json -Depth 6 -Compress)
     $plOut = ((Invoke-McpRequest -RequestJson $plReq -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     Assert-That ($plOut.count -eq 1 -and $plOut.profiles[0].id -ceq 'acme') 'MCP profile_list returns configured profiles from vault'
+
+    $hpCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"handover_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    $hpOut = $hpCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $hpCall.result.isError -and $hpOut.status -ceq 'dry_run' -and $hpOut.fileCount -ge 1 -and (@($hpOut.sampleFiles | Where-Object { $_ -like '.git/*' -or $_ -like 'data/knowledge/inbox/*' }).Count -eq 0)) 'MCP handover_preview computes zero-write sanitized manifest'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path
