@@ -68,7 +68,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 - **Project Passport (`.etalon.json`):** stores `projectId`, `name`, `clientName`, `tier`, `ndaLevel`, and `profiles`; consumed by `df-mcp`, `df handover`, and `df deps audit`.
 - **Command Center UI (`scripts/project-viewer.html`):**
   - Provides `18` Design Token theme × accent combinations (Rule 7: `system|light|dark` × 9 accents `blue..teal`) meeting WCAG 2.2 AA (`>= 4.5:1`) contrast plus `prefers-reduced-motion`.
-  - Provides RU/EN localization across 29 keys (`SUPPORTED_LOCALES` covering all 10 Rule 15 locales including `ar` `rtl`) and visibility-aware auto-refresh (`Off / 30s / 60s`).
+  - Provides full 10-locale Rule 15 localization (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` `rtl`, `fr`, `bn`, `pt-BR`, `de`; 29 keys × 10 locales = 290 strings) and visibility-aware auto-refresh (`Off / 30s / 60s`).
 
 ## 5. Errors and Recovery
 

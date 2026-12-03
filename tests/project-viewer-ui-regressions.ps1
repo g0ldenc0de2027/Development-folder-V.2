@@ -76,17 +76,46 @@ foreach ($ac in $accents) {
 }
 Assert-That ($themeChecks -eq 18) 'All 18 theme x accent combinations verified >= 4.5:1'
 
-# 3. Header controls & Rule 15 i18n checks
+# 3. Header controls & Rule 15 i18n / RTL checks
 foreach ($ctrlId in @('id="ui-theme"', 'id="ui-accent"', 'id="ui-lang"', 'id="ui-autorefresh"', 'id="refresh"')) {
     Assert-That $html.Contains($ctrlId) "Header control present: $ctrlId"
 }
-foreach ($loc in @('ru', 'en', 'zh-Hans', 'hi', 'es', 'ar', 'fr', 'bn', 'pt-BR', 'de')) {
-    Assert-That ($html -match ("['`"]?" + [regex]::Escape($loc) + "['`"]?\s*:\s*\{")) "SUPPORTED_LOCALES includes $loc"
-}
-Assert-That ($html -match "ar\s*:\s*\{\s*dir:\s*'rtl'") 'Arabic locale declares RTL direction'
+Assert-That ($html.Contains('html[dir="rtl"]')) 'project-viewer.html defines RTL CSS rules for html[dir="rtl"]'
 
-$ruBlock = ([regex]::Match($html, '(?s)const I18N = \{\s*ru:\s*\{(.*?)\},\s*en:\s*\{(.*?)\}\s*\};')).Groups[1].Value
-$enBlock = ([regex]::Match($html, '(?s)const I18N = \{\s*ru:\s*\{(.*?)\},\s*en:\s*\{(.*?)\}\s*\};')).Groups[2].Value
-$ruKeys = @([regex]::Matches($ruBlock, "['`"]([a-zA-Z0-9._-]+)['`"]\s*:\s*['`"]([^'`"]+)['`"]") | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
-$enKeys = @([regex]::Matches($enBlock, "['`"]([a-zA-Z0-9._-]+)['`"]\s*:\s*['`"]([^'`"]+)['`"]") | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
-Assert-That ($ruKeys.Count -ge 20 -and (($ruKeys -join ',') -ceq ($enKeys -join ','))) "I18N ru/en dictionaries have identical parity ($($ruKeys.Count) keys)"
+$langSelectMatch = [regex]::Match($html, '<select id="ui-lang">(.*?)</select>')
+Assert-That $langSelectMatch.Success 'ui-lang select element extracted'
+$langSelectHtml = $langSelectMatch.Groups[1].Value
+Assert-That (-not $langSelectHtml.Contains('disabled')) 'All 10 Rule 15 locales are enabled in ui-lang select'
+
+$expectedLocales = @('ru', 'en', 'zh-Hans', 'hi', 'es', 'ar', 'fr', 'bn', 'pt-BR', 'de')
+foreach ($loc in $expectedLocales) {
+    Assert-That ($langSelectHtml.Contains("value=`"$loc`"")) "ui-lang select contains option $loc"
+    $locEsc = [regex]::Escape($loc)
+    Assert-That ($html -match ("['`"]?$locEsc['`"]?\s*:\s*\{[^\}]*active\s*:\s*true")) "SUPPORTED_LOCALES activates $loc"
+}
+Assert-That ($html -match "ar\s*:\s*\{\s*dir:\s*'rtl',\s*active:\s*true") 'Arabic locale declares RTL direction and active: true'
+
+$i18nMatch = [regex]::Match($html, '(?s)const I18N = \{(.*?)\n\};')
+Assert-That $i18nMatch.Success 'I18N object extracted'
+$i18nBody = $i18nMatch.Groups[1].Value
+
+$extractKeys = {
+    param([string]$LocaleName)
+    $esc = [regex]::Escape($LocaleName)
+    $m = [regex]::Match($i18nBody, "(?sm)^\s*(?:$esc|'$esc')\s*:\s*\{(.*?)\n\s*\}")
+    if (-not $m.Success) { throw "FAIL: Missing I18N block for locale $LocaleName" }
+    $pairs = [regex]::Matches($m.Groups[1].Value, "['`"]([a-zA-Z0-9._-]+)['`"]\s*:\s*'([^']+)'")
+    $keys = @($pairs | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+    return $keys
+}
+
+$ruKeys = & $extractKeys 'ru'
+Assert-That ($ruKeys.Count -eq 29) "Canonical RU dictionary defines 29 keys"
+$ruJoined = $ruKeys -join ','
+$totalStrings = 0
+foreach ($loc in $expectedLocales) {
+    $locKeys = & $extractKeys $loc
+    Assert-That (($locKeys -join ',') -ceq $ruJoined) "I18N locale '$loc' has exact 29-key parity with RU"
+    $totalStrings += $locKeys.Count
+}
+Assert-That ($totalStrings -eq 290) "All 10 Rule 15 locales verified (290 localized strings)"
