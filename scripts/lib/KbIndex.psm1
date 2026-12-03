@@ -34,6 +34,9 @@ internal static class KbSqliteNative
     public static extern int sqlite3_close(IntPtr db);
 
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int sqlite3_close_v2(IntPtr db);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern int sqlite3_busy_timeout(IntPtr db, int ms);
 
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -126,7 +129,7 @@ public sealed class KbSqliteDb : IDisposable
         if (rc != KbSqliteNative.SQLITE_OK)
         {
             string msg = db != IntPtr.Zero ? (Marshal.PtrToStringUTF8(KbSqliteNative.sqlite3_errmsg(db)) ?? "open failed") : ("rc=" + rc);
-            if (db != IntPtr.Zero) KbSqliteNative.sqlite3_close(db);
+            if (db != IntPtr.Zero) KbSqliteNative.sqlite3_close_v2(db);
             throw new InvalidOperationException("SQLite open failed: " + msg);
         }
         KbSqliteNative.sqlite3_busy_timeout(db, 5000);
@@ -292,13 +295,16 @@ public sealed class KbSqliteDb : IDisposable
 
     public void Dispose()
     {
-        if (_db != IntPtr.Zero)
+        IntPtr db = _db;
+        if (db != IntPtr.Zero)
         {
-            int rc = KbSqliteNative.sqlite3_close(_db);
             _db = IntPtr.Zero;
-            if (rc != KbSqliteNative.SQLITE_OK)
+            try
             {
-                throw new InvalidOperationException("SQLite close failed with code " + rc);
+                KbSqliteNative.sqlite3_close_v2(db);
+            }
+            catch
+            {
             }
         }
     }
@@ -856,11 +862,11 @@ VALUES (1, :cid, :csha, 2, 'unicode61-v1', :built, 'ready');
         }
         $db.Dispose()
 
-        [IO.File]::Move($stagingPath, $targetPath, $true)
-        $moved = $true
-        foreach ($sidecar in @("$targetPath-wal", "$targetPath-shm")) {
+        foreach ($sidecar in @("$targetPath-wal", "$targetPath-shm", "$stagingPath-wal", "$stagingPath-shm")) {
             if ([IO.File]::Exists($sidecar)) { [IO.File]::Delete($sidecar) }
         }
+        [IO.File]::Move($stagingPath, $targetPath, $true)
+        $moved = $true
         $liveDb = [KbSqliteDb]::Open($targetPath, $false)
         try {
             $liveDb.Exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
@@ -931,7 +937,7 @@ function Format-FtsMatchExpression {
     param([Parameter(Mandatory)][string]$Query)
     if ([string]::IsNullOrWhiteSpace($Query)) { throw 'KB2_QUERY_REQUIRED' }
     if ($Query.Length -gt 512) { throw 'KB2_QUERY_TOO_LONG' }
-    $tokenMatches = [regex]::Matches($Query, '[\p{L}\p{N}_-]+')
+    $tokenMatches = [regex]::Matches($Query, '[\p{L}\p{N}\p{M}_-]+')
     if ($tokenMatches.Count -eq 0) { return $null }
     $terms = foreach ($m in $tokenMatches) {
         $clean = $m.Value.Replace('"', '')
@@ -1106,18 +1112,20 @@ function Search-KbIndex {
     $params['query'] = $ftsQuery
     $params['include_history'] = $(if ($IncludeWithdrawn) { 1 } else { 0 })
     $params['include_drafts'] = $(if ($IncludeDrafts) { 1 } else { 0 })
+    $params['as_of_explicit'] = $(if ([string]::IsNullOrWhiteSpace($AsOf)) { 0 } else { 1 })
 
     $whereClause = @"
 WHERE records_fts MATCH :query
   AND (
       (:include_history = 1 AND (:include_drafts = 1 OR r.status != 'draft'))
       OR (
-          (:include_drafts = 1 AND r.status IN ('accepted', 'reviewed', 'draft'))
-          OR (:include_drafts = 0 AND r.status IN ('accepted', 'reviewed'))
+          r.status IN ('accepted', 'reviewed')
+          OR (:include_drafts = 1 AND r.status = 'draft')
+          OR (:as_of_explicit = 1 AND r.status = 'superseded' AND r.valid_until IS NOT NULL)
       )
   )
   AND (
-      :include_history = 1
+      (:include_history = 1 AND :as_of_explicit = 0)
       OR (
           (r.valid_from IS NULL OR r.valid_from <= :as_of)
           AND (r.valid_until IS NULL OR r.valid_until > :as_of)
@@ -1228,8 +1236,15 @@ $whereClause;
             records       = @($results) + @($item)
         }
         $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $candidate -Depth 10))
-        if ($bytes -gt $MaxOutputBytes -and $results.Count -gt 0) {
-            break
+        if ($bytes -gt $MaxOutputBytes) {
+            if ($results.Count -eq 0 -and -not [string]::IsNullOrEmpty($item.snippet)) {
+                $item.snippet = ''
+                $candidate.records = @($item)
+                $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $candidate -Depth 10))
+            }
+            if ($bytes -gt $MaxOutputBytes) {
+                break
+            }
         }
         $results.Add($item)
     }
@@ -1278,12 +1293,28 @@ LIMIT 30;
 SELECT rel.from_entity_id, rel.rel_type, rel.to_entity_id, r.id AS source_record_id
 FROM relations rel
 JOIN records r ON r.id = rel.source_record_id
+JOIN entities e_from ON e_from.entity_id = rel.from_entity_id
+JOIN entities e_to ON e_to.entity_id = rel.to_entity_id
 WHERE r.status IN ('accepted', 'reviewed')
   AND (rel.valid_from IS NULL OR rel.valid_from <= :as_of)
   AND (rel.valid_until IS NULL OR rel.valid_until > :as_of)
   AND (r.valid_from IS NULL OR r.valid_from <= :as_of)
   AND (r.valid_until IS NULL OR r.valid_until > :as_of)
   AND $($script:Kb2AclRecordSql)
+  AND (
+      (e_from.classification = 'portfolio-general' AND e_from.scope = 'portfolio')
+      OR (
+          (e_from.classification != 'restricted' OR :allow_restricted = 1)
+          AND (e_from.scope = 'portfolio' OR e_from.origin_project_id = :caller_project_uuid)
+      )
+  )
+  AND (
+      (e_to.classification = 'portfolio-general' AND e_to.scope = 'portfolio')
+      OR (
+          (e_to.classification != 'restricted' OR :allow_restricted = 1)
+          AND (e_to.scope = 'portfolio' OR e_to.origin_project_id = :caller_project_uuid)
+      )
+  )
 ORDER BY rel.from_entity_id ASC, rel.rel_type ASC, rel.to_entity_id ASC
 LIMIT 30;
 "@
@@ -1383,13 +1414,26 @@ function Invoke-KbAcceptDraft {
     foreach ($existing in $corpus.records) {
         if ($existing.id -ceq $RecordId) { throw 'KB2_RECORD_ALREADY_EXISTS' }
     }
+    if ($corpus.schemaVersion -eq 1 -and ($Kind -cnotin @('lesson', 'decision', 'reference', 'research'))) {
+        throw 'KB_SCHEMA1_UNSUPPORTED_KIND'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Supersedes)) {
+        $supExists = $false
+        foreach ($old in @($corpus.rawDocument['records'])) {
+            if ([string]$old['id'] -ceq $Supersedes) {
+                $supExists = $true
+                break
+            }
+        }
+        if (-not $supExists) { throw 'KB2_SUPERSEDES_NOT_FOUND' }
+    }
 
     $nowUtc = [DateTimeOffset]::UtcNow
     $recordedAt = $nowUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
     $effValidFrom = if (-not [string]::IsNullOrWhiteSpace($ValidFrom)) {
         ConvertTo-CanonicalUtc $ValidFrom
     } else {
-        $nowUtc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        $recordedAt
     }
 
     $relRecordPath = "knowledge/records/$RecordId.md"
@@ -1413,67 +1457,95 @@ function Invoke-KbAcceptDraft {
     $newSha = Get-BytesSha256 $mdBytes
 
     $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
-    $doc = [ordered]@{
-        schemaVersion = 2
-        collectionId  = $corpus.collectionId
-        projectId     = $corpus.projectId
-        records       = [Collections.Generic.List[object]]::new()
+    $isSchema1 = ($corpus.schemaVersion -eq 1)
+    $doc = if ($isSchema1) {
+        [ordered]@{
+            schemaVersion = 1
+            projectId     = $corpus.projectId
+            records       = [Collections.Generic.List[object]]::new()
+        }
+    } else {
+        [ordered]@{
+            schemaVersion = 2
+            collectionId  = $corpus.collectionId
+            projectId     = $corpus.projectId
+            records       = [Collections.Generic.List[object]]::new()
+        }
     }
 
     $derivedFrom = @()
-    $supFound = $false
     foreach ($old in @($corpus.rawDocument['records'])) {
         $copy = [ordered]@{}
         foreach ($k in $old.Keys) { $copy[$k] = $old[$k] }
         if (-not [string]::IsNullOrWhiteSpace($Supersedes) -and [string]$copy['id'] -ceq $Supersedes) {
-            $supFound = $true
             $copy['status'] = 'superseded'
-            $copy['validUntil'] = $effValidFrom
-            $copy['supersededBy'] = $RecordId
-            $derivedFrom = @([ordered]@{ recordId = $Supersedes; contentSha256 = [string]$copy['contentSha256'] })
+            if ($isSchema1) {
+                $copy['review'] = $null
+            } else {
+                $copy['validUntil'] = $effValidFrom
+                $copy['supersededBy'] = $RecordId
+                $derivedFrom = @([ordered]@{ recordId = $Supersedes; contentSha256 = [string]$copy['contentSha256'] })
+            }
         }
         $doc.records.Add($copy)
     }
-    if (-not [string]::IsNullOrWhiteSpace($Supersedes) -and -not $supFound) {
-        throw 'KB2_SUPERSEDES_NOT_FOUND'
+
+    $sourcesList = [string[]]@(if (-not [string]::IsNullOrWhiteSpace($source)) { $source } else { "inbox:$DraftId" })
+    $reviewObj = [ordered]@{
+        by            = 'owner'
+        at            = $recordedAt
+        contentSha256 = $newSha
+        evidence      = [string[]]@("inbox:$DraftId")
     }
 
-    $effAudience = if ($Audience -and $Audience.Count -gt 0) {
-        @($Audience)
-    } else {
-        @("project:$($corpus.projectId)", 'role:owner', 'role:lead-ai')
-    }
-    $sourcesList = if (-not [string]::IsNullOrWhiteSpace($source)) { @($source) } else { @("inbox:$DraftId") }
-
-    $newEntry = [ordered]@{
-        id              = $RecordId
-        kind            = $Kind
-        title           = $title
-        status          = 'accepted'
-        path            = $relRecordPath
-        contentSha256   = $newSha
-        originProjectId = $corpus.projectId
-        scope           = $Scope
-        classification  = $Classification
-        audience        = $effAudience
-        recordedAt      = $recordedAt
-        validFrom       = $effValidFrom
-        validUntil      = $null
-        supersedes      = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
-        supersededBy    = $null
-        sources         = $sourcesList
-        review          = [ordered]@{
-            by            = 'owner'
-            at            = $recordedAt
+    $newEntry = if ($isSchema1) {
+        [ordered]@{
+            id            = $RecordId
+            kind          = $Kind
+            title         = $title
+            status        = 'accepted'
+            path          = $relRecordPath
             contentSha256 = $newSha
-            evidence      = @("inbox:$DraftId")
+            sources       = $sourcesList
+            review        = $reviewObj
         }
-        derivedFrom     = $derivedFrom
+    } else {
+        $effAudience = [string[]]@(if ($Audience -and $Audience.Count -gt 0) {
+            $Audience
+        } else {
+            @("project:$($corpus.projectId)", 'role:owner', 'role:lead-ai')
+        })
+        [ordered]@{
+            id              = $RecordId
+            kind            = $Kind
+            title           = $title
+            status          = 'accepted'
+            path            = $relRecordPath
+            contentSha256   = $newSha
+            originProjectId = $corpus.projectId
+            scope           = $Scope
+            classification  = $Classification
+            audience        = $effAudience
+            recordedAt      = $recordedAt
+            validFrom       = $effValidFrom
+            validUntil      = $null
+            supersedes      = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
+            supersededBy    = $null
+            sources         = $sourcesList
+            review          = $reviewObj
+            derivedFrom     = [object[]]@($derivedFrom)
+        }
     }
     $doc.records.Add($newEntry)
 
     $catalogJson = (($doc | ConvertTo-Json -Depth 16) -replace "`r`n", "`n").TrimEnd() + "`n"
-    [IO.File]::WriteAllBytes($catalogPath, $script:Kb2Utf8.GetBytes($catalogJson))
+    $tmpCatalogPath = "$catalogPath.tmp." + [guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllBytes($tmpCatalogPath, $script:Kb2Utf8.GetBytes($catalogJson))
+        [IO.File]::Move($tmpCatalogPath, $catalogPath, $true)
+    } finally {
+        if ([IO.File]::Exists($tmpCatalogPath)) { [IO.File]::Delete($tmpCatalogPath) }
+    }
 
     $indexResult = Build-KbIndex -ProjectRoot $fullRoot -IndexPath $IndexPath
     return [pscustomobject][ordered]@{
