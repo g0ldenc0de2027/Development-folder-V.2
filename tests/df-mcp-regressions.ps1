@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 12 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify') 'MCP tools/list exposes all 12 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 14 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview') 'MCP tools/list exposes all 14 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -145,6 +145,17 @@ try {
 
     $drBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"doctor_report","arguments":{"mode":"bogus"}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($drBad.result.isError -and ($drBad.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_DOCTOR_MODE') 'MCP doctor_report rejects invalid mode fail-closed'
+
+    $pcCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"profiles_catalog","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    $pcOut = $pcCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $pcCall.result.isError -and $pcOut.profiles.Count -eq 5 -and $pcOut.ndaLevels.Count -eq 3) 'MCP profiles_catalog returns 5 stack profiles and 3 NDA levels'
+
+    $psCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web","py-api"],"tier":"C3","ndaLevel":"strict-local-only","clientName":"Demo"}}}' -Context $ctx) | ConvertFrom-Json
+    $psOut = $psCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $psCall.result.isError -and $psOut.status -ceq 'dry_run' -and $psOut.tier -ceq 'C3' -and $psOut.fileCount -ge 16 -and (@($psOut.files) -ccontains 'tests/index.test.ts') -and (@($psOut.files) -ccontains 'tests/test_app.py')) 'MCP project_scaffold_preview runs zero-write df new dry-run cleanly'
+
+    $psBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["unknown-stack"]}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($psBad.result.isError -and (($psBad.result.content[0].text | ConvertFrom-Json).error -like 'FACTORY_UNKNOWN_PROFILE*')) 'MCP project_scaffold_preview rejects unknown profile fail-closed'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path

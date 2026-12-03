@@ -6,6 +6,7 @@ Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioProfile.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ProjectHandover.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.7'
@@ -225,6 +226,29 @@ function Get-McpToolDefinitions {
                 required   = @('archivePath')
                 properties = [ordered]@{
                     archivePath = [ordered]@{ type = 'string' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'profiles_catalog'
+            description = 'Return declarative Studio stack profiles (ts-web, py-api, go-service, flutter-app, docker-infra), quality tiers C1-C3, and NDA levels.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
+            }
+        },
+        [ordered]@{
+            name        = 'project_scaffold_preview'
+            description = 'Run a zero-write dry-run preview of df new project scaffolding (generated files, UUID, tier, NDA class) without touching disk.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('name', 'profiles')
+                properties = [ordered]@{
+                    name       = [ordered]@{ type = 'string' }
+                    profiles   = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' } }
+                    tier       = [ordered]@{ type = 'string'; enum = @('C1', 'C2', 'C3') }
+                    ndaLevel   = [ordered]@{ type = 'string'; enum = @('public', 'private-cloud-ai-ok', 'strict-local-only') }
+                    clientName = [ordered]@{ type = 'string' }
                 }
             }
         }
@@ -581,6 +605,51 @@ function Invoke-McpToolCall {
                     archiveSha256 = [string]$bv.archiveSha256
                     verifiedFiles = [int]$bv.verifiedFiles
                     totalBytes    = [long]$bv.totalBytes
+                }
+                break
+            }
+
+            'profiles_catalog' {
+                Get-DfProjectProfiles -ControlPlaneRoot $projectRoot
+                break
+            }
+
+            'project_scaffold_preview' {
+                if (-not $argsDict.Contains('name') -or [string]::IsNullOrWhiteSpace([string]$argsDict['name'])) {
+                    throw 'MCP_PROJECT_NAME_REQUIRED'
+                }
+                $profList = @()
+                if ($argsDict.Contains('profiles') -and $null -ne $argsDict['profiles']) {
+                    $profList = @($argsDict['profiles'] | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                }
+                if ($profList.Count -eq 0) { throw 'MCP_PROFILES_REQUIRED' }
+                $scafArgs = @{
+                    ControlPlaneRoot = $projectRoot
+                    Name             = [string]$argsDict['name']
+                    Destination      = ([IO.Path]::GetTempPath())
+                    Profiles         = $profList
+                    DryRun           = $true
+                }
+                if ($argsDict.Contains('tier') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['tier'])) {
+                    $scafArgs['Tier'] = [string]$argsDict['tier']
+                }
+                if ($argsDict.Contains('ndaLevel') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['ndaLevel'])) {
+                    $scafArgs['NdaLevel'] = [string]$argsDict['ndaLevel']
+                }
+                if ($argsDict.Contains('clientName') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['clientName'])) {
+                    $scafArgs['ClientName'] = [string]$argsDict['clientName']
+                }
+                $prev = New-DfProject @scafArgs
+                [ordered]@{
+                    status     = [string]$prev.status
+                    projectId  = [string]$prev.projectId
+                    name       = [string]$prev.name
+                    clientName = [string]$prev.clientName
+                    tier       = [string]$prev.tier
+                    ndaLevel   = [string]$prev.ndaLevel
+                    profiles   = @($prev.profiles)
+                    fileCount  = [int]$prev.fileCount
+                    files      = @($prev.files)
                 }
                 break
             }
