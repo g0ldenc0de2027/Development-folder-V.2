@@ -5,7 +5,8 @@ param(
     [string]$RemoteUrl,
     [string[]]$PushRange,
     [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
-    [string]$ToolCacheRoot = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'DevelopmentFolderV2', 'tools')
+    [string]$ToolCacheRoot = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'DevelopmentFolderV2', 'tools'),
+    [ValidateRange(1, 16)][int]$MaxParallel = [Math]::Min(4, [Math]::Max(1, [Environment]::ProcessorCount))
 )
 
 Set-StrictMode -Version Latest
@@ -356,6 +357,94 @@ function Get-PinnedExecutable {
     return $executable.FullName
 }
 
+function Invoke-RegressionSuitePool {
+    param(
+        [Parameter(Mandatory)][string]$PwshPath,
+        [Parameter(Mandatory)][object[]]$Suites,
+        [ValidateRange(1, 16)][int]$Concurrency = 4,
+        [ValidateRange(30, 3600)][int]$TimeoutSeconds = 600
+    )
+
+    if ($Suites.Count -eq 0) { return }
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
+    $poolStopwatch = [Diagnostics.Stopwatch]::StartNew()
+    $queue = [Collections.Queue]::new($Suites)
+    $active = [Collections.Generic.List[object]]::new()
+    $failures = [Collections.Generic.List[string]]::new()
+
+    try {
+        while ($queue.Count -gt 0 -or $active.Count -gt 0) {
+            while ($active.Count -lt $Concurrency -and $queue.Count -gt 0) {
+                $suite = $queue.Dequeue()
+                $psi = [Diagnostics.ProcessStartInfo]::new($PwshPath)
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.StandardOutputEncoding = $utf8NoBom
+                $psi.StandardErrorEncoding = $utf8NoBom
+                foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $suite.Path)) {
+                    $psi.ArgumentList.Add([string]$arg)
+                }
+                foreach ($arg in @($suite.Args)) {
+                    $psi.ArgumentList.Add([string]$arg)
+                }
+                $proc = [Diagnostics.Process]::Start($psi)
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $errTask = $proc.StandardError.ReadToEndAsync()
+                $active.Add([pscustomobject]@{
+                    Suite     = $suite
+                    Process   = $proc
+                    OutTask   = $outTask
+                    ErrTask   = $errTask
+                    Stopwatch = [Diagnostics.Stopwatch]::StartNew()
+                })
+            }
+
+            Start-Sleep -Milliseconds 100
+            for ($i = $active.Count - 1; $i -ge 0; $i--) {
+                $slot = $active[$i]
+                $timedOut = $slot.Stopwatch.Elapsed.TotalSeconds -gt $TimeoutSeconds
+                if ($slot.Process.HasExited -or $timedOut) {
+                    if ($timedOut -and -not $slot.Process.HasExited) {
+                        try { $slot.Process.Kill($true) } catch {}
+                        $exitCode = -1
+                    } else {
+                        $slot.Process.WaitForExit()
+                        $exitCode = $slot.Process.ExitCode
+                    }
+                    $stdout = $slot.OutTask.GetAwaiter().GetResult()
+                    $stderr = $slot.ErrTask.GetAwaiter().GetResult()
+                    $slot.Process.Dispose()
+                    $active.RemoveAt($i)
+
+                    $elapsed = $slot.Stopwatch.Elapsed.TotalSeconds
+                    Write-Output ("=== SUITE {0} ({1:N1}s, exit={2}) ===" -f $slot.Suite.Name, $elapsed, $exitCode)
+                    if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+                        Write-Output $stdout.TrimEnd("`r", "`n")
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+                        Write-Output $stderr.TrimEnd("`r", "`n")
+                    }
+                    if ($timedOut -or $exitCode -ne 0) {
+                        $label = if ($timedOut) { "$($slot.Suite.Name) (timeout)" } else { "$($slot.Suite.Name) (exit=$exitCode)" }
+                        $failures.Add($label)
+                    }
+                }
+            }
+        }
+    } finally {
+        foreach ($slot in $active) {
+            try { if (-not $slot.Process.HasExited) { $slot.Process.Kill($true) } } catch {}
+            try { $slot.Process.Dispose() } catch {}
+        }
+    }
+
+    if ($failures.Count -gt 0) {
+        throw ("Regression suite(s) failed: " + ($failures -join ', '))
+    }
+    Write-Output ("PASS: all {0} parallel regression suites passed (workers={1}; wall={2:N1}s)" -f $Suites.Count, $Concurrency, $poolStopwatch.Elapsed.TotalSeconds)
+}
+
 try {
     Assert-TemporaryRootOutsideRepository
     $toolCacheRoot = [IO.Path]::GetFullPath($ToolCacheRoot)
@@ -390,7 +479,7 @@ try {
 
     . (Join-Path $repoRoot 'scripts/ide-cache.ps1')
     $scriptFiles = @(
-        Get-ProjectFiles $repoRoot | Where-Object { $_.Extension -ieq '.ps1' } |
+        Get-ProjectFiles $repoRoot | Where-Object { $_.Extension -ieq '.ps1' -or $_.Extension -ieq '.psm1' } |
             Where-Object {
                 $relativePath = [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName)
                 $relativePath -notmatch '(^|[\\/])(\.git|\.worktrees|\.work|\.manus|temp)([\\/]|$)'
@@ -417,66 +506,54 @@ try {
     if ($testExit -ne 0) {
         throw "quality-gate-regressions.ps1 failed with exit code $testExit"
     }
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/git-identity-regressions.ps1') -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Git identity regressions failed' }
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/task-worktree-regressions.ps1') -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Task worktree regressions failed' }
-
-    Write-Output 'QUALITY-GATE: validating IDE cache isolation'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/ide-cache-regressions.ps1') -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'IDE cache regressions failed' }
 
     if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
         Write-Output 'NOT APPLICABLE: hosted PR merge-result assertion requires pull_request event'
     }
-    Write-Output 'QUALITY-GATE: running PR merge-result regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/pr-merge-result-regressions.ps1') -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'PR merge-result regressions failed' }
     Write-Output 'QUALITY-GATE: checking local knowledge and pinned rules'
     & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/kb.ps1') check
     if ($LASTEXITCODE -ne 0) { throw 'Knowledge integrity check failed' }
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/kb-regressions.ps1') -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Knowledge regressions failed' }
 
-    Write-Output 'QUALITY-GATE: running task-scope regression fixtures'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/task-scope-regressions.ps1') -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Task-scope regressions failed' }
+    $tempRootArgs = @('-TempRoot', $temporaryRoot)
+    $parallelSuites = @(
+        @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/ide-cache-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/pr-merge-result-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/df-cli-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/kb2-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-velocity-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-factory-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-profile-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/push-size-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-cbr-fx-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-decision-journal-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-remaining-work-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-viewer-ui-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-forecast-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-deps-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-merge-history-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-progress-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-cost-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
+    ) | ForEach-Object {
+        [pscustomobject]@{
+            Name = [IO.Path]::GetFileName($_.Script)
+            Path = Join-Path $repoRoot $_.Script
+            Args = $_.Args
+        }
+    }
+    Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $parallelSuites.Count, $MaxParallel)
+    Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel
 
     $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
-    Write-Output 'QUALITY-GATE: checking automatic project exchange rate'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-cbr-fx-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-cbr-fx-regressions.ps1 failed with exit code $LASTEXITCODE" }
-    Write-Output 'QUALITY-GATE: running project cost regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-cost-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-cost-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-viewer-regressions.ps1') -TempRoot $temporaryRoot
-    if ($LASTEXITCODE -ne 0) { throw "project-viewer-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
-    Write-Output 'QUALITY-GATE: validating result identity in period reports'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-period-result-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-period-result-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
-    Write-Output 'QUALITY-GATE: running weighted progress regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-progress-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-progress-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
-    Write-Output 'QUALITY-GATE: running project merge history regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-merge-history-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-merge-history-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
-    Write-Output 'QUALITY-GATE: running project remaining work regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-remaining-work-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-remaining-work-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
-    Write-Output 'QUALITY-GATE: running owner decision journal regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-decision-journal-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-decision-journal-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
-    Write-Output 'QUALITY-GATE: running project date forecast regressions'
-    & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/project-forecast-regressions.ps1')
-    if ($LASTEXITCODE -ne 0) { throw "project-forecast-regressions.ps1 failed with exit code $LASTEXITCODE" }
-
     $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
     $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
     $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
