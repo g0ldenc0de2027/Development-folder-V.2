@@ -10,7 +10,7 @@ $script:HandoverUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:HandoverZipUtf8 = [Text.UTF8Encoding]::new($false)
 
 $script:ExcludedDirSegments = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.git', '.worktrees', '.index', '.cursor', '.vscode', 'node_modules', 'dist', 'build', '__pycache__', '.venv'),
+    [string[]]@('.git', '.worktrees', '.index', '.cursor', '.vscode', '.vs', 'node_modules', 'dist', 'build', '__pycache__', '.venv'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 
@@ -37,6 +37,10 @@ $script:HandoverSecretPatterns = @(
     '\bgithub_pat_[A-Za-z0-9_]{20,}\b',
     '\bsk-proj-[A-Za-z0-9_-]{20,}\b',
     '\bAKIA[0-9A-Z]{16}\b',
+    '\bnpm_[A-Za-z0-9]{20,}\b',
+    '\bAIza[0-9A-Za-z_-]{35}\b',
+    '\bxox[baprs]-[0-9A-Za-z-]{10,}\b',
+    '\b[sr]k_live_[0-9A-Za-z]{20,}\b',
     '-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----'
 )
 
