@@ -10,12 +10,12 @@ $script:BackupUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:BackupZipUtf8 = [Text.UTF8Encoding]::new($false)
 
 $script:BackupSkipDirs = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.git', '.index', '.worktrees'),
+    [string[]]@('.git', '.index', '.worktrees', 'node_modules', '.venv', '__pycache__', '.vs'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 
 $script:BackupSkipExtensions = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.sqlite', '.sqlite3', '.key', '.pem'),
+    [string[]]@('.sqlite', '.sqlite3', '.key', '.pem', '.p12', '.pfx', '.jks', '.kdbx'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 

@@ -48,6 +48,7 @@ function Invoke-DfDepsAudit {
         } catch {}
     }
 
+    $lockSeverity = if ($effectiveTier -ceq 'C3') { 'error' } else { 'warning' }
     $misePresent = [IO.File]::Exists((Join-Path $root 'mise.toml'))
     $detectedStacks = [Collections.Generic.List[string]]::new()
     $findings = [Collections.Generic.List[object]]::new()
@@ -60,7 +61,7 @@ function Invoke-DfDepsAudit {
             Where-Object { [IO.File]::Exists((Join-Path $root $_)) } |
             Select-Object -First 1
         if (-not $hasLock) {
-            Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_TS_LOCKFILE_MISSING' -Stack 'ts-web' -File 'package.json' -Message 'Missing Node/pnpm/npm/yarn lockfile.'
+            Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_TS_LOCKFILE_MISSING' -Stack 'ts-web' -File 'package.json' -Message 'Missing Node/pnpm/npm/yarn lockfile.'
         }
 
         $npmrcPath = Join-Path $root '.npmrc'
@@ -86,6 +87,8 @@ function Invoke-DfDepsAudit {
                         $ver = ([string]$entry.Value).Trim()
                         if ([string]::IsNullOrEmpty($ver) -or ($ver -in @('*', 'latest', 'next', 'canary'))) {
                             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_TS_UNPINNED_VERSION' -Stack 'ts-web' -File 'package.json' -Message "Unpinned dependency '$($entry.Key)': '$ver'."
+                        } elseif ($effectiveTier -ceq 'C3' -and $ver -match '^[\^~]') {
+                            Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_TS_FLOATING_RANGE' -Stack 'ts-web' -File 'package.json' -Message "Floating semver range under tier C3 for '$($entry.Key)': '$ver'."
                         }
                     }
                 }
@@ -103,7 +106,7 @@ function Invoke-DfDepsAudit {
             Where-Object { [IO.File]::Exists((Join-Path $root $_)) } |
             Select-Object -First 1
         if (-not $hasPyLock) {
-            Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_PY_LOCKFILE_MISSING' -Stack 'py-api' -File 'pyproject.toml' -Message 'Missing Python lockfile (uv.lock / poetry.lock / requirements.lock).'
+            Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_PY_LOCKFILE_MISSING' -Stack 'py-api' -File 'pyproject.toml' -Message 'Missing Python lockfile (uv.lock / poetry.lock / requirements.lock).'
         }
         $pyText = [IO.File]::ReadAllText($pyPath, $script:DepsUtf8)
         if ($pyText -match '(?m)["'']\s*[A-Za-z0-9_.-]+\s*(?:==\s*\*|~\=\s*\*|\*)\s*["'']') {
@@ -127,7 +130,7 @@ function Invoke-DfDepsAudit {
             }
         }
         if ($goText -match '(?m)^\s*require\s+' -and -not [IO.File]::Exists((Join-Path $root 'go.sum'))) {
-            Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_GO_SUM_MISSING' -Stack 'go-service' -File 'go.sum' -Message 'Missing go.sum alongside go.mod require block.'
+            Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_GO_SUM_MISSING' -Stack 'go-service' -File 'go.sum' -Message 'Missing go.sum alongside go.mod require block.'
         }
     }
 
@@ -140,7 +143,7 @@ function Invoke-DfDepsAudit {
             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_FLUTTER_ANY_VERSION' -Stack 'flutter-app' -File 'pubspec.yaml' -Message "Unpinned 'any' dependency found in pubspec.yaml."
         }
         if (-not [IO.File]::Exists((Join-Path $root 'pubspec.lock'))) {
-            Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_FLUTTER_LOCKFILE_MISSING' -Stack 'flutter-app' -File 'pubspec.lock' -Message 'Missing pubspec.lock.'
+            Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_FLUTTER_LOCKFILE_MISSING' -Stack 'flutter-app' -File 'pubspec.lock' -Message 'Missing pubspec.lock.'
         }
     }
 
@@ -179,6 +182,9 @@ function Invoke-DfDepsAudit {
 
         if ([string]::IsNullOrWhiteSpace($lastUser) -or ($lastUser -iin @('root', '0', '0:0'))) {
             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DOCKER_ROOT_USER' -Stack 'docker-infra' -File 'Dockerfile' -Message 'Dockerfile must drop privileges to a non-root USER.'
+        }
+        if (-not [IO.File]::Exists((Join-Path $root '.dockerignore'))) {
+            Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_DOCKER_IGNORE_MISSING' -Stack 'docker-infra' -File '.dockerignore' -Message 'Missing .dockerignore alongside Dockerfile.'
         }
     }
 

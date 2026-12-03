@@ -34,12 +34,19 @@ try {
     [IO.File]::WriteAllText((Join-Path $studioDir 'knowledge/data.sqlite'), 'db', $utf8)
     [IO.File]::WriteAllText((Join-Path $studioDir 'config/.env.secret'), 'SECRET=1', $utf8)
     [IO.File]::WriteAllText((Join-Path $studioDir 'config/priv.key'), 'KEY', $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'config/cert.p12'), 'P12', $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioDir 'config/vault.kdbx'), 'KDBX', $utf8)
     [IO.File]::WriteAllText((Join-Path $studioDir '.index/temp.db'), 'idx', $utf8)
     [IO.File]::WriteAllText((Join-Path $studioDir '.git/HEAD'), "ref: refs/heads/main`n", $utf8)
 
     $extraDir = Join-Path $fixtureRoot 'extra-registry'
-    [void][IO.Directory]::CreateDirectory($extraDir)
+    foreach ($sub in @($extraDir, (Join-Path $extraDir 'node_modules/pkg'), (Join-Path $extraDir '.venv/bin'), (Join-Path $extraDir '.vs'))) {
+        [void][IO.Directory]::CreateDirectory($sub)
+    }
     [IO.File]::WriteAllText((Join-Path $extraDir 'viewer-registry.json'), "{`"projects`":[]}`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $extraDir 'node_modules/pkg/index.js'), 'module.exports = {};', $utf8)
+    [IO.File]::WriteAllText((Join-Path $extraDir '.venv/bin/py'), '# venv', $utf8)
+    [IO.File]::WriteAllText((Join-Path $extraDir '.vs/state.suo'), 'vs', $utf8)
 
     # 1. DryRun
     $dryOut = Join-Path $fixtureRoot 'bak-dry'
@@ -54,7 +61,7 @@ try {
     $pathsInBackup = @($bakRes.files | ForEach-Object { $_['path'] })
     Assert-That ($pathsInBackup -ccontains 'studio/knowledge/records/заметка.md') 'Backup preserves Cyrillic filename in manifest'
     Assert-That ($pathsInBackup -ccontains 'extra/1-extra-registry/viewer-registry.json') 'Backup captures ExtraPaths directory'
-    Assert-That (@($pathsInBackup | Where-Object { $_ -like '*.sqlite*' -or $_ -like '*.key' -or $_ -like '*.env*' -or $_ -like '*/.git/*' -or $_ -like '*/.index/*' }).Count -eq 0) 'Backup skips sqlite, keys, env, .git, and .index files'
+    Assert-That (@($pathsInBackup | Where-Object { $_ -like '*.sqlite*' -or $_ -like '*.key' -or $_ -like '*.p12' -or $_ -like '*.kdbx' -or $_ -like '*.env*' -or $_ -like '*/.git/*' -or $_ -like '*/.index/*' -or $_ -like '*/node_modules/*' -or $_ -like '*/.venv/*' -or $_ -like '*/.vs/*' }).Count -eq 0) 'Backup skips sqlite, keystores, env, .git, .index, node_modules, .venv, and .vs files'
 
     $verRes = Test-DfBackupArchive -ArchivePath $bakRes.archivePath
     Assert-That ($verRes.status -ceq 'pass' -and $verRes.verifiedFiles -eq 7 -and $verRes.archiveSha256 -ceq $bakRes.archiveSha256) 'Test-DfBackupArchive verifies clean archive and matches SHA-256'
