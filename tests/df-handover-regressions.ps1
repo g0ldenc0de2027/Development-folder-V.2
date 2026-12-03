@@ -37,6 +37,7 @@ try {
         '.env.local',
         '.cursor/rules/local.mdc',
         '.vscode/settings.json',
+        '.vs/v17/workspace.suo',
         '.github/copilot-instructions.md',
         'scripts/project-viewer.ps1',
         'scripts/project-viewer.html',
@@ -79,7 +80,7 @@ try {
         Assert-That (Test-Path -LiteralPath (Join-Path $unzipDir $mustHave) -PathType Leaf) "Handover ZIP includes $mustHave"
     }
 
-    foreach ($mustExclude in @('.git/HEAD', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.env', '.env.local', '.cursor/rules/local.mdc', '.vscode/settings.json', '.github/copilot-instructions.md', 'scripts/project-viewer.ps1', 'scripts/project-viewer.html', 'scripts/lib/ProjectCbrFx.psm1', 'data/knowledge/inbox/draft-1.json', 'keys/dev.pem', 'db/local.sqlite')) {
+    foreach ($mustExclude in @('.git/HEAD', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.env', '.env.local', '.cursor/rules/local.mdc', '.vscode/settings.json', '.vs/v17/workspace.suo', '.github/copilot-instructions.md', 'scripts/project-viewer.ps1', 'scripts/project-viewer.html', 'scripts/lib/ProjectCbrFx.psm1', 'data/knowledge/inbox/draft-1.json', 'keys/dev.pem', 'db/local.sqlite')) {
         Assert-That (-not (Test-Path -LiteralPath (Join-Path $unzipDir $mustExclude))) "Handover ZIP excludes internal file $mustExclude"
     }
 
@@ -117,6 +118,19 @@ try {
     $secErr = $false
     try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-sec') } catch { $secErr = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak.ts') }
     Assert-That $secErr 'Export-DfHandoverPack refuses leaked token in product source'
+    Remove-Item -LiteralPath (Join-Path $prodDir 'src/leak.ts') -Force
+
+    foreach ($modTok in @(
+        @{ name = 'npm'; val = ('npm_' + ('X9yZ12ab' * 4)) },
+        @{ name = 'google-api'; val = ('AIza' + ('AbCdEf12345' * 3) + 'Xy') },
+        @{ name = 'stripe-live'; val = ('sk_' + 'live_' + ('9876AbCd' * 3)) }
+    )) {
+        [IO.File]::WriteAllText((Join-Path $prodDir 'src/modleak.ts'), "export const secret = `"$($modTok.val)`";`n", $utf8)
+        $modErr = $false
+        try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot ('handover-' + $modTok.name)) } catch { $modErr = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/modleak.ts') }
+        Assert-That $modErr ("Export-DfHandoverPack refuses leaked $($modTok.name) token")
+        Remove-Item -LiteralPath (Join-Path $prodDir 'src/modleak.ts') -Force
+    }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
