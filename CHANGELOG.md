@@ -4,7 +4,20 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.8`.
+- Изменения после релиза `1.0.0-v3.9`.
+
+## 1.0.0-v3.9 — 2026-12-03
+
+### Цепочка поставок `df deps` и бэкапы `df backup` (`T-195`)
+- В `scripts/lib/DepsAudit.psm1` при тире `C3` отсутствие lockfile (`DEPS_TS_LOCKFILE_MISSING`, `DEPS_PY_LOCKFILE_MISSING`, `DEPS_GO_SUM_MISSING`, `DEPS_FLUTTER_LOCKFILE_MISSING`) повышено до `error`, плавающие диапазоны `^`/`~` в `package.json` фиксируются как `DEPS_TS_FLOATING_RANGE`, а отсутствие `.dockerignore` при наличии `Dockerfile` фиксируется как `DEPS_DOCKER_IGNORE_MISSING`.
+- В `scripts/lib/StudioBackup.psm1` исключены `node_modules`, `.venv`, `__pycache__`, `.vs` и keystore/credential-файлы `.p12`, `.pfx`, `.jks`, `.kdbx` (покрыто в `tests/df-deps-regressions.ps1` и `tests/df-backup-regressions.ps1`).
+
+### Оптимизация планирования `quality-gate` (`T-196`)
+- В `scripts/quality-gate.ps1` все 28 параллельных регрессионных наборов упорядочены по алгоритму Longest-Processing-Time-First (LPT) для снижения хвостовой задержки при `MaxParallel=4`, сократив hosted CI до `~4m33s–4m35s` (эталон SHA-256 обновлён в `tests/quality-gate-regressions.ps1`).
+
+### Control Plane `df-mcp` на 16 инструментов (`T-197`, `T-198`)
+- В `scripts/lib/DfMcp.psm1` выделен общий subprocess helper `Invoke-McpDfJson` и добавлены инструменты #15 и #16: `task_gc_preview` и `agents_sync_preview` в zero-write режиме `DryRun` (проверено в `tests/df-mcp-regressions.ps1` и `tests/df-cli-regressions.ps1`).
+- Версия CLI, MCP-сервера, `README.md`, `docs/handoff.md` и `spec/СОСТОЯНИЕ.md` синхронизирована на релизный срез `1.0.0-v3.9`.
 
 ## 1.0.0-v3.8 — 2026-12-03
 
