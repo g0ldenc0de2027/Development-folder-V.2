@@ -39,7 +39,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 
 - `df help` — lists all 15 supported commands (`df help -Json`).
 - `df version` — prints CLI version, PowerShell version, active `HEAD`, branch, and repository metadata.
-- `df doctor` — runs 4 baseline health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`) or `-Deep` 7-subsystem Studio diagnostics (adding `mcpSmoke`, `depsAudit`, `agentsSync`).
+- `df doctor` — runs 4 baseline health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`), `-Deep` 7-subsystem Studio diagnostics (adding `mcpSmoke`, `depsAudit`, `agentsSync`), or `df doctor -Release` 11-check release readiness verification (adding `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`).
 - `df task` — manages isolated linked task worktrees:
   - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
   - `df task list [-Json]`

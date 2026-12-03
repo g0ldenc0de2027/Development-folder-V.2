@@ -1,36 +1,36 @@
-# Development Folder V2
+# Development Folder V2 / Studio OS V3
 
-**Назначение:** безопасный, воспроизводимый эталон для создания отдельных проектов на современных языках и стеках.
-**Версия продукта:** 2.0.0-development
-**Статус:** GitHub foundation активен: hosted CI прошёл на bootstrap SHA, а `quality-gate` обязателен в live ruleset. Прикладная реализация остаётся закрыта до READY. Проверки worktree и файловой зоны задачи действуют в локальном pre-push после слияния [PR #8](https://github.com/g0ldenc0de2027/Development-folder-V.2/pull/8). Создание worktree и координация выполнения задач описаны в [task workflow](tasks/README.md).
+**Назначение:** безопасный, воспроизводимый эталон и локальный Control Plane для создания и сопровождения изолированных проектов на современных языках и стеках.
+**Версия продукта:** 1.0.0-v3.6
+**Статус:** GitHub foundation и реализованные продуктовые срезы Personal Software Studio OS V3 (`T-172`..`T-185`) активны и подтверждены локальным и hosted `quality-gate` (все 29 регрессионных наборов и модули `.psm1`). Целевой расширенный контур (`spec/ТЗ.md`) остаётся `DRAFT / NOT READY` в части неподключённых интеграций — актуальные допуски зафиксированы в [spec/СОСТОЯНИЕ.md](spec/СОСТОЯНИЕ.md). Создание worktree и координация задач описаны в [task workflow](tasks/README.md).
 
 ## Принципы
 
 - Один создаваемый продукт — один репозиторий; эталон не превращается в монорепозиторий приложений.
-- Новый функционал начинается с проверяемых требований и критериев приемки.
-- Языки и инструменты подключаются профилями проекта по необходимости; все SDK не устанавливаются в эталон одновременно.
-- Зависимости фиксируются lock-файлами, проверяются на поддержку, совместимость и известные уязвимости.
-- Рабочая ветка и worktree изолированы для каждой задачи; в PR попадают только ее файлы.
-- Обычные изменения в main проходят через PR и проверки точных SHA. Единственное исключение — чистый initial root commit в подтверждённо пустой remote; детали и условия остановки — в docs/github-workflow.md.
+- Новый функционал начинается с проверяемых требований и критериев приёмки.
+- Языки и инструменты подключаются профилями проекта по необходимости (`df new`); все SDK не устанавливаются в эталон одновременно.
+- Зависимости фиксируются lock-файлами, проверяются через `df deps audit` на поддержку, совместимость и карантин.
+- Рабочая ветка и linked worktree изолированы для каждой задачи (`df task new`); в PR попадают только файлы из её зоны.
+- Обычные изменения в `main` проходят через PR, зелёный CI и `scripts/github/check-squash-preflight.ps1` на точных SHA; подробности — в [docs/github-workflow.md](docs/github-workflow.md).
 
 ## Быстрый старт
 
-Если проект размещён в административном Git-корне с linked worktrees, откройте зарегистрированное рабочее дерево. Для чтения актуальной main используйте `.worktrees/main`, для изменений — дерево своей задачи из `git worktree list`. На Windows рядом с административными копиями может быть указатель `00-ОТКРОЙТЕ-РАБОЧЕЕ-ДЕРЕВО.md`. Команды ниже запускайте в выбранном рабочем дереве.
+Если проект размещён в административном Git-корне с linked worktrees, откройте зарегистрированное рабочее дерево. Для чтения актуальной `main` используйте `.worktrees/main`, для изменений — дерево своей задачи из `git worktree list`. На Windows рядом с административными копиями может быть указатель `00-ОТКРОЙТЕ-РАБОЧЕЕ-ДЕРЕВО.md`. Команды ниже запускайте в выбранном рабочем дереве.
 
-Для разработки эталона требуется проверенная Windows 11 x64 GA 26H2 (build 26300) на ветке `ge_release`, указанная в allowlist `config/runtime-support.json`; PowerShell 7.6 LTS не ниже 7.6.10, Git и GitHub CLI. CI отдельно работает на `windows-2025` (Windows Server 2025 x64, build 26100). Windows 10, Windows 11 25H2 и другие неподтверждённые выпуски, ARM64, Windows Server как хост разработчика, Windows PowerShell 5.1, Linux и macOS не поддерживаются. Подробности и источники: docs/development.md. Локальная проверка:
+Для разработки эталона требуется проверенная Windows 11 x64 GA 26H2 (build 26300) на ветке `ge_release`, указанная в allowlist `config/runtime-support.json`; PowerShell 7.6 LTS не ниже 7.6.10, Git и GitHub CLI. CI отдельно работает на `windows-2025` (Windows Server 2025 x64, build 26100). Windows 10, Windows 11 25H2 и другие неподтверждённые выпуски, ARM64, Windows Server как хост разработчика, Windows PowerShell 5.1, Linux и macOS не поддерживаются. Подробности и источники: [docs/development.md](docs/development.md).
 
+Локальная диагностика, релизный контроль и полный gate:
+
+    pwsh -NoProfile -File scripts/df.ps1 doctor -Deep
+    pwsh -NoProfile -File scripts/df.ps1 doctor -Release
+    pwsh -NoProfile -File scripts/df.ps1 mcp smoke -Json
     pwsh -NoProfile -File scripts/quality-gate.ps1
 
-После клонирования настройте Git в зарегистрированном рабочем дереве до первого коммита. Повторите настройку в каждом новом linked worktree командой pwsh -NoProfile -File scripts/github/configure-local.ps1. Порядок веток, PR и проверок: docs/github-workflow.md. Цель и границы V2: spec/ТЗ.md и spec/СОСТОЯНИЕ.md.
+После клонирования настройте Git в зарегистрированном рабочем дереве до первого коммита и повторяйте настройку в каждом новом linked worktree командой `pwsh -NoProfile -File scripts/github/configure-local.ps1` (или создавайте ветки через `df task new`). Порядок веток, PR и проверок: [docs/github-workflow.md](docs/github-workflow.md). Цели и границы: [spec/ТЗ.md](spec/ТЗ.md) и [spec/СОСТОЯНИЕ.md](spec/СОСТОЯНИЕ.md).
 
-## Правила и знания
+## Правила, справка и знания
 
-Рабочие нормы: [rules/RULES.md](rules/RULES.md). Карта памяти проекта:
-[knowledge/README.md](knowledge/README.md). Команды чтения, поиска и предложений:
-[docs/local-knowledge.md](docs/local-knowledge.md).
-
-Первый файловый срез БЗ имеет отдельный допуск spec/local-knowledge.md.
-Он не включает автоматический рой, общий publisher или прикладные профили стеков.
-Целевой портфельный lifecycle и агентский контур описаны отдельно как DRAFT / NOT READY: spec/portfolio-kb-agent-workflow.md.
-
-Актуальная передача работы — [handoff](docs/handoff.md). Исходные исправления аудита собраны в [исторической карточке T-008](tasks/T-008-audit-remediation.md).
+- Рабочие нормы: [rules/RULES.md](rules/RULES.md) (`rules/policy-lock.json`).
+- Пользовательская справка Studio OS V3: [RU](docs/studio-v3-guide.ru.md) | [EN](docs/studio-v3-guide.en.md).
+- База знаний Dual-KB 2.0: [knowledge/README.md](knowledge/README.md) и [docs/local-knowledge.md](docs/local-knowledge.md) (23 верифицированные локальные записи в `knowledge/catalog.json`).
+- История изменений: [CHANGELOG.md](CHANGELOG.md). Передача контекста: [docs/handoff.md](docs/handoff.md). Исходный аудит-реестр: [T-008](tasks/T-008-audit-remediation.md).

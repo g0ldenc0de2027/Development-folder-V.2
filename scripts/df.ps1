@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $cliVersion = '1.0.0-v3.6'
+$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile')
 
 function Fail([string]$Code) {
     throw $Code
@@ -210,7 +211,7 @@ switch ($commandKey) {
             commands   = @(
                 [ordered]@{ name = 'help'; summary = 'Show available df commands and options (-Json)' },
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
-                [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, and optional deep Studio diagnostics (-Deep, -ProjectRoot, -Json)' },
+                [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, gc)' },
                 [ordered]@{ name = 'kb'; summary = 'Forward operations to scripts/kb.ps1 (check, search, get, context, capture, doctor)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
@@ -256,10 +257,11 @@ switch ($commandKey) {
     }
 
     'doctor' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json', 'Deep') -ValueFlags @('ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json', 'Deep', 'Release') -ValueFlags @('ProjectRoot')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
-        $deep = [bool]$parsed.Switches['Deep']
+        $release = [bool]$parsed.Switches['Release']
+        $deep = [bool]$parsed.Switches['Deep'] -or $release
         $checks = [ordered]@{}
         $allOk = $true
 
@@ -290,29 +292,124 @@ switch ($commandKey) {
             }
             if (-not $checks.mcpSmoke.pass) { $allOk = $false }
 
-            Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
-            $depsData = Invoke-DfDepsAudit -ProjectRoot $ctx.ProjectRoot
-            $checks.depsAudit = [ordered]@{
-                pass   = ($depsData.status -cne 'fail')
-                status = $depsData.status
-                stacks = @($depsData.detectedStacks)
-                summary = $depsData.summary
+            try {
+                Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
+                $depsData = Invoke-DfDepsAudit -ProjectRoot $ctx.ProjectRoot
+                $checks.depsAudit = [ordered]@{
+                    pass    = ($depsData.status -cne 'fail')
+                    status  = $depsData.status
+                    stacks  = @($depsData.detectedStacks)
+                    summary = $depsData.summary
+                }
+            } catch {
+                $checks.depsAudit = [ordered]@{
+                    pass  = $false
+                    error = $_.Exception.Message
+                }
             }
             if (-not $checks.depsAudit.pass) { $allOk = $false }
 
-            Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
-            $syncDry = Invoke-DfAgentsSync -ProjectRoot $ctx.ProjectRoot -DryRun
-            $checks.agentsSync = [ordered]@{
-                pass             = ($syncDry.status -ceq 'dry_run' -and $syncDry.files.Count -eq 4)
-                adapterCount     = $syncDry.files.Count
-                policyLockSha256 = $syncDry.policyLockSha256
+            try {
+                Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
+                $syncDry = Invoke-DfAgentsSync -ProjectRoot $ctx.ProjectRoot -DryRun
+                $checks.agentsSync = [ordered]@{
+                    pass             = ($syncDry.status -ceq 'dry_run' -and $syncDry.files.Count -eq 4)
+                    adapterCount     = $syncDry.files.Count
+                    policyLockSha256 = $syncDry.policyLockSha256
+                }
+            } catch {
+                $checks.agentsSync = [ordered]@{
+                    pass  = $false
+                    error = $_.Exception.Message
+                }
             }
             if (-not $checks.agentsSync.pass) { $allOk = $false }
         }
 
+        if ($release) {
+            $mcpVer = if ($checks.mcpSmoke.pass -and $null -ne $checks.mcpSmoke.data -and $checks.mcpSmoke.data.PSObject.Properties['serverVersion']) {
+                [string]$checks.mcpSmoke.data.serverVersion
+            } else { $null }
+            $verPass = ($checks.mcpSmoke.pass -and -not [string]::IsNullOrWhiteSpace($mcpVer) -and $mcpVer -ceq $cliVersion)
+            $checks.versionParity = [ordered]@{
+                pass       = $verPass
+                cliVersion = $cliVersion
+                mcpVersion = $mcpVer
+            }
+            if (-not $verPass) { $allOk = $false }
+
+            $changelogPath = Join-Path $ctx.ProjectRoot 'CHANGELOG.md'
+            $changelogExists = Test-Path -LiteralPath $changelogPath -PathType Leaf
+            $changelogHasVersion = $false
+            if ($changelogExists) {
+                $changelogText = [IO.File]::ReadAllText($changelogPath, $utf8)
+                $changelogPattern = '(?m)^##\s+' + [regex]::Escape($cliVersion) + '(?:\s|—|$)'
+                $changelogHasVersion = ($changelogText -match $changelogPattern)
+            }
+            $checks.changelogEntry = [ordered]@{
+                pass    = ($changelogExists -and $changelogHasVersion)
+                version = $cliVersion
+                exists  = $changelogExists
+            }
+            if (-not $checks.changelogEntry.pass) { $allOk = $false }
+
+            $ruGuidePath = Join-Path $ctx.ProjectRoot 'docs/studio-v3-guide.ru.md'
+            $enGuidePath = Join-Path $ctx.ProjectRoot 'docs/studio-v3-guide.en.md'
+            $ruText = if (Test-Path -LiteralPath $ruGuidePath -PathType Leaf) { [IO.File]::ReadAllText($ruGuidePath, $utf8) } else { $null }
+            $enText = if (Test-Path -LiteralPath $enGuidePath -PathType Leaf) { [IO.File]::ReadAllText($enGuidePath, $utf8) } else { $null }
+            $missingRu = [Collections.Generic.List[string]]::new()
+            $missingEn = [Collections.Generic.List[string]]::new()
+            foreach ($cmdName in $dfCommandNames) {
+                $cmdPat = 'df ' + [regex]::Escape($cmdName) + '\b'
+                if ($null -eq $ruText -or $ruText -notmatch $cmdPat) { $missingRu.Add($cmdName) }
+                if ($null -eq $enText -or $enText -notmatch $cmdPat) { $missingEn.Add($cmdName) }
+            }
+            $guidesOk = ($null -ne $ruText -and $null -ne $enText -and $missingRu.Count -eq 0 -and $missingEn.Count -eq 0)
+            $checks.guidesParity = [ordered]@{
+                pass         = $guidesOk
+                commandCount = $dfCommandNames.Count
+                missingRu    = @($missingRu)
+                missingEn    = @($missingEn)
+            }
+            if (-not $guidesOk) { $allOk = $false }
+
+            $policyLockPath = Join-Path $ctx.ProjectRoot 'rules/policy-lock.json'
+            $policyLockValid = $false
+            if (Test-Path -LiteralPath $policyLockPath -PathType Leaf) {
+                try {
+                    $null = [IO.File]::ReadAllText($policyLockPath, $utf8) | ConvertFrom-Json
+                    $policyLockValid = $true
+                } catch {}
+            }
+            $catalogPath = Join-Path $ctx.ProjectRoot 'knowledge/catalog.json'
+            $catalogValid = $false
+            $totalRecords = 0
+            $acceptedCount = 0
+            $draftCount = 0
+            if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
+                try {
+                    $catData = [IO.File]::ReadAllText($catalogPath, $utf8) | ConvertFrom-Json
+                    $recs = @($catData.records)
+                    $totalRecords = $recs.Count
+                    $acceptedCount = @($recs | Where-Object { [string]$_.status -ceq 'accepted' }).Count
+                    $draftCount = @($recs | Where-Object { [string]$_.status -ceq 'draft' }).Count
+                    $catalogValid = $true
+                } catch {}
+            }
+            $kbRelOk = ($policyLockValid -and $catalogValid -and $draftCount -eq 0 -and $acceptedCount -ge 1)
+            $checks.kbReleaseReady = [ordered]@{
+                pass            = $kbRelOk
+                policyLockValid = $policyLockValid
+                totalRecords    = $totalRecords
+                acceptedCount   = $acceptedCount
+                draftCount      = $draftCount
+            }
+            if (-not $kbRelOk) { $allOk = $false }
+        }
+
         $report = [ordered]@{
             status      = if ($allOk) { 'pass' } else { 'fail' }
-            mode        = if ($deep) { 'deep' } else { 'standard' }
+            mode        = if ($release) { 'release' } elseif ($deep) { 'deep' } else { 'standard' }
             projectRoot = $ctx.ProjectRoot
             checks      = $checks
         }

@@ -39,7 +39,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 
 - `df help` — перечисляет доступные 15 команд и краткую справку (`df help -Json`).
 - `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
-- `df doctor` — диагностика по 4 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`) и расширенная проверка `-Deep` по 7 подсистемам (плюс `mcpSmoke`, `depsAudit`, `agentsSync`).
+- `df doctor` — диагностика по 4 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`), расширенная проверка `-Deep` по 7 подсистемам (плюс `mcpSmoke`, `depsAudit`, `agentsSync`) и релизный контроль `df doctor -Release` по 11 проверкам (включая `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`).
 - `df task` — полный жизненный цикл изолированных задач:
   - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
   - `df task list [-Json]`
