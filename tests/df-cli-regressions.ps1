@@ -83,7 +83,7 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $verRes = Invoke-DfProcess -Arguments @('version', '-Json')
 Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
 $ver = $verRes.StdOut | ConvertFrom-Json
-Assert-That ($ver.cliVersion -ceq '1.0.0-v3.5' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+Assert-That ($ver.cliVersion -ceq '1.0.0-v3.6' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
 
 # 2. df help -Json
 $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
@@ -97,7 +97,7 @@ $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
 Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
 $smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
-Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.6' -and $smokeObj.toolCount -eq 9) 'df mcp smoke -Json verifies live stdio MCP server'
+Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.6' -and $smokeObj.toolCount -eq 10) 'df mcp smoke -Json verifies live stdio MCP server'
 $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
 $agData = $agDry.StdOut | ConvertFrom-Json
 Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'
@@ -153,6 +153,16 @@ if ($statusClean) {
 } else {
     Assert-That ($docJson.checks.runtime.pass -and $docJson.checks.kbDoctor.pass -and
         $docJson.checks.kbCheck.pass) 'df doctor -Json validates runtime and KB even before commit'
+}
+
+$deepRes = Invoke-DfProcess -Arguments @('doctor', '-Deep', '-Json')
+$deepJson = $deepRes.StdOut | ConvertFrom-Json
+if ($statusClean) {
+    Assert-That ($deepRes.ExitCode -eq 0 -and $deepJson.status -ceq 'pass' -and $deepJson.mode -ceq 'deep' -and
+        $deepJson.checks.mcpSmoke.pass -and $deepJson.checks.depsAudit.pass -and $deepJson.checks.agentsSync.pass) 'df doctor -Deep -Json passes all 7 Studio subsystems on clean worktree'
+} else {
+    Assert-That ($deepJson.mode -ceq 'deep' -and $deepJson.checks.mcpSmoke.pass -and
+        $deepJson.checks.depsAudit.pass -and $deepJson.checks.agentsSync.pass) 'df doctor -Deep -Json validates MCP, DepsAudit, and AgentsSync even before commit'
 }
 
 # 7. Isolated bare + main linked-worktree fixture for df task new (-DryRun, creation, duplicate & invalid)
@@ -233,4 +243,4 @@ try {
 # 8. scripts/df.cmd invocation via cmd.exe
 $cmdLauncher = (Resolve-Path (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.5') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.6') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'

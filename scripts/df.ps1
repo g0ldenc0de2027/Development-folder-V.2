@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.5'
+$cliVersion = '1.0.0-v3.6'
 
 function Fail([string]$Code) {
     throw $Code
@@ -210,7 +210,7 @@ switch ($commandKey) {
             commands   = @(
                 [ordered]@{ name = 'help'; summary = 'Show available df commands and options (-Json)' },
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
-                [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, and KB diagnostics (-ProjectRoot, -Json)' },
+                [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, and optional deep Studio diagnostics (-Deep, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, gc)' },
                 [ordered]@{ name = 'kb'; summary = 'Forward operations to scripts/kb.ps1 (check, search, get, context, capture, doctor)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
@@ -256,9 +256,10 @@ switch ($commandKey) {
     }
 
     'doctor' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json', 'Deep') -ValueFlags @('ProjectRoot')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        $deep = [bool]$parsed.Switches['Deep']
         $checks = [ordered]@{}
         $allOk = $true
 
@@ -280,12 +281,49 @@ switch ($commandKey) {
         $checks.kbCheck = [ordered]@{ pass = ($kbChk.ExitCode -eq 0 -and $null -ne $kbChkData -and $kbChkData.result.integrity -ceq 'pass'); data = $kbChkData }
         if (-not $checks.kbCheck.pass) { $allOk = $false }
 
+        if ($deep) {
+            $mcpSmokeRes = Invoke-PwshScript -ScriptPath $PSCommandPath -ScriptArgs @('mcp', 'smoke', '-ProjectRoot', $ctx.ProjectRoot, '-Json') -WorkingDirectory $ctx.ProjectRoot
+            $mcpSmokeData = if ($mcpSmokeRes.ExitCode -eq 0) { try { $mcpSmokeRes.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+            $checks.mcpSmoke = [ordered]@{
+                pass = ($mcpSmokeRes.ExitCode -eq 0 -and $null -ne $mcpSmokeData -and $mcpSmokeData.status -ceq 'pass')
+                data = $mcpSmokeData
+            }
+            if (-not $checks.mcpSmoke.pass) { $allOk = $false }
+
+            Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
+            $depsData = Invoke-DfDepsAudit -ProjectRoot $ctx.ProjectRoot
+            $checks.depsAudit = [ordered]@{
+                pass   = ($depsData.status -cne 'fail')
+                status = $depsData.status
+                stacks = @($depsData.detectedStacks)
+                summary = $depsData.summary
+            }
+            if (-not $checks.depsAudit.pass) { $allOk = $false }
+
+            Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
+            $syncDry = Invoke-DfAgentsSync -ProjectRoot $ctx.ProjectRoot -DryRun
+            $checks.agentsSync = [ordered]@{
+                pass             = ($syncDry.status -ceq 'dry_run' -and $syncDry.files.Count -eq 4)
+                adapterCount     = $syncDry.files.Count
+                policyLockSha256 = $syncDry.policyLockSha256
+            }
+            if (-not $checks.agentsSync.pass) { $allOk = $false }
+        }
+
         $report = [ordered]@{
             status      = if ($allOk) { 'pass' } else { 'fail' }
+            mode        = if ($deep) { 'deep' } else { 'standard' }
             projectRoot = $ctx.ProjectRoot
             checks      = $checks
         }
-        Write-OutputResult -Data $report -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $report -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
+            param($d)
+            Write-Output ("df doctor ({0}) — {1}" -f $d.mode, $d.status.ToUpperInvariant())
+            foreach ($k in $d.checks.Keys) {
+                $mark = if ($d.checks[$k].pass) { 'PASS' } else { 'FAIL' }
+                Write-Output ("  [{0}] {1}" -f $mark, $k)
+            }
+        }
         if (-not $allOk) { Fail 'DF_DOCTOR_FAILED' }
         break
     }

@@ -39,7 +39,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 
 - `df help` — перечисляет доступные 15 команд и краткую справку (`df help -Json`).
 - `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
-- `df doctor` — диагностика по 4 контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`).
+- `df doctor` — диагностика по 4 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`) и расширенная проверка `-Deep` по 7 подсистемам (плюс `mcpSmoke`, `depsAudit`, `agentsSync`).
 - `df task` — полный жизненный цикл изолированных задач:
   - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
   - `df task list [-Json]`
@@ -50,7 +50,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 - `df gate` — локальные проверки качества (`df gate -Quick` для быстрого синтаксиса/KB/JSON, `df gate -PushSize` для контроля лимита push 10 MiB / 40 MiB и запрещённых бинарников через `scripts/verify-push-size.ps1`, `df gate -Full` для полного конвейера `quality-gate.ps1`).
 - `df pr` — статус открытых PR и preflight перед слиянием (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
 - `df viewer` — управление панелью мониторинга (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
-- `df mcp` — локальный Control Plane по протоколу JSON-RPC 2.0 (`df mcp start`, `df mcp manifest -Json` для подключения IDE, `df mcp smoke -Json` для живой stdio-проверки `9` инструментов: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`).
+- `df mcp` — локальный Control Plane по протоколу JSON-RPC 2.0 (`df mcp start`, `df mcp manifest -Json` для подключения IDE, `df mcp smoke -Json` для живой stdio-проверки `10` инструментов: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`, `handover_preview`).
 - `df agents` — синхронизация тонких адаптеров ИИ без дублирования канона (`df agents sync [-OutDir <dir>] [-DryRun] [-Json]` генерирует `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/00-core.mdc`).
 - `df new` — фабрика изолированных продуктовых репозиториев:
   - `df new -ListProfiles -Json` — показывает 5 профилей (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`), тиры `C1/C2/C3` и классы NDA.
