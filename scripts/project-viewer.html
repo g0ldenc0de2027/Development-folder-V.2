@@ -70,8 +70,9 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 .weighted-fill { height: 100%; background: var(--progress-color); width: var(--progress-width); }
 .weighted-ends { display: flex; justify-content: space-between; font-size: .9rem; }
 .remaining-chart { display:block; width:100%; height:180px; }
-:root { --vel-ci: #6941c6; --vel-ok: #0e7a43; --vel-warn: #a15c07; --vel-heat-1: rgba(23,94,170,.22); --vel-heat-2: rgba(23,94,170,.45); --vel-heat-3: rgba(23,94,170,.72); --vel-heat-4: rgba(23,94,170,.95); }
-@media(prefers-color-scheme:dark){ :root { --vel-ci: #b692f6; --vel-ok: #73e2a7; --vel-warn: #fec84b; --vel-heat-1: rgba(154,202,255,.22); --vel-heat-2: rgba(154,202,255,.45); --vel-heat-3: rgba(154,202,255,.72); --vel-heat-4: rgba(154,202,255,.95); } }
+:root, html[data-theme="light"] { --vel-ci: #6941c6; --vel-ok: #0e7a43; --vel-warn: #a15c07; --vel-heat-1: #dbeafe; --vel-heat-2: #bfdbfe; --vel-heat-3: #1d4ed8; --vel-heat-4: #1e3a8a; --vel-heat-ink: #ffffff; }
+html[data-theme="dark"] { --vel-ci: #b692f6; --vel-ok: #73e2a7; --vel-warn: #fec84b; --vel-heat-1: #1e293b; --vel-heat-2: #1e40af; --vel-heat-3: #60a5fa; --vel-heat-4: #93c5fd; --vel-heat-ink: #0f172a; }
+@media(prefers-color-scheme:dark){ html:not([data-theme="light"]) { --vel-ci: #b692f6; --vel-ok: #73e2a7; --vel-warn: #fec84b; --vel-heat-1: #1e293b; --vel-heat-2: #1e40af; --vel-heat-3: #60a5fa; --vel-heat-4: #93c5fd; --vel-heat-ink: #0f172a; } }
 .velocity-panel { margin-block: 1rem; padding: clamp(.75rem, 2vw, 1.25rem); border: 1px solid var(--line); border-radius: .75rem; }
 .velocity-panel h3 { margin-block-start: 0; }
 .vel-windows { display: flex; flex-wrap: wrap; gap: .45rem; margin-block: .6rem; }
@@ -80,13 +81,14 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 .vel-sub { font-size: .88rem; opacity: .88; margin-top: .25rem; }
 .vel-svg { display: block; width: 100%; height: 220px; }
 .vel-bar { cursor: pointer; }
+.vel-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .vel-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1rem; margin-block: 1rem; }
 .vel-heatmap th, .vel-heatmap td { padding: .25rem .3rem; text-align: center; font-size: .76rem; font-variant-numeric: tabular-nums; min-width: 1.5rem; }
 .heat-0 { background: transparent; }
 .heat-1 { background: var(--vel-heat-1); }
 .heat-2 { background: var(--vel-heat-2); }
-.heat-3 { background: var(--vel-heat-3); color: #fff; }
-.heat-4 { background: var(--vel-heat-4); color: #fff; }
+.heat-3 { background: var(--vel-heat-3); color: var(--vel-heat-ink); font-weight: 600; }
+.heat-4 { background: var(--vel-heat-4); color: var(--vel-heat-ink); font-weight: 600; }
 .cal-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .6rem; margin-block: .75rem; }
 .cal-inputs label { display: grid; gap: .2rem; align-items: start; font-size: .9rem; }
 .cal-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; margin-block: .75rem; }
@@ -95,6 +97,8 @@ li,.task-evidence{overflow-wrap:anywhere} .badge{font-weight:600}
 .cal-value { font-size: 1.25rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 html[dir="rtl"] body { direction: rtl; text-align: right; }
 html[dir="rtl"] th, html[dir="rtl"] td { text-align: right; }
+html[dir="rtl"] .vel-svg, html[dir="rtl"] .vel-heatmap { direction: ltr; }
+html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: center; }
 </style>
 <header>
 <h1 data-i18n="app.title">Проекты и задачи</h1>
@@ -163,24 +167,24 @@ html[dir="rtl"] th, html[dir="rtl"] td { text-align: right; }
 <button type="submit">Применить</button>
 </span>
 <label>Порог сессии (мин) <input id="vel-gap" type="number" min="15" max="120" value="35"></label>
-<button type="button" id="vel-refresh">Пересчитать</button>
+<button type="button" id="vel-refresh" data-i18n="vel.recompute">Пересчитать</button>
 </form>
 <p id="vel-status" role="status"></p>
 <dl id="vel-kpi" class="metrics"></dl>
 <div id="vel-charts"></div>
-<div id="vel-hour-detail"></div>
+<div id="vel-hour-detail" aria-live="polite"></div>
 <section aria-labelledby="vel-heatmap-title">
 <h4 id="vel-heatmap-title">Ритм по часам суток (24×7)</h4>
-<div id="vel-heatmap" class="table"></div>
+<div id="vel-heatmap" class="table" tabindex="0" role="region" aria-label="Ритм по часам суток"></div>
 </section>
 <div class="vel-grid2">
 <section aria-labelledby="vel-sizes-title">
 <h4 id="vel-sizes-title">Эталоны по размерам задач (S / M / L / XL)</h4>
-<div id="vel-sizes" class="table"></div>
+<div id="vel-sizes" class="table" tabindex="0" role="region" aria-label="Эталоны по размерам задач"></div>
 </section>
 <section aria-labelledby="vel-cats-title">
 <h4 id="vel-cats-title">Распределение по категориям</h4>
-<div id="vel-cats" class="table"></div>
+<div id="vel-cats" class="table" tabindex="0" role="region" aria-label="Распределение по категориям"></div>
 </section>
 </div>
 <section aria-labelledby="vel-worklog-title">
@@ -190,7 +194,7 @@ html[dir="rtl"] th, html[dir="rtl"] td { text-align: right; }
 <label>Размер <select id="vel-filter-size"><option value="">Все</option><option value="S">S</option><option value="M">M</option><option value="L">L</option><option value="XL">XL</option></select></label>
 <label>Категория <select id="vel-filter-cat"><option value="">Все</option></select></label>
 </div>
-<div id="vel-worklog" class="table"></div>
+<div id="vel-worklog" class="table" tabindex="0" role="region" aria-label="Журнал работ"></div>
 </section>
 <section aria-labelledby="vel-cal-title">
 <h4 id="vel-cal-title">Калибратор планирования (Факт → План)</h4>
@@ -226,9 +230,9 @@ html[dir="rtl"] th, html[dir="rtl"] td { text-align: right; }
 <label><input id="decision" type="checkbox"> Требует моего решения</label>
 </div>
 
-<label>Вид <select id="view"><option value="list">Список</option><option value="board">Доска</option></select></label>
+<label><span data-i18n="ui.view">Вид</span> <select id="view"><option value="list" data-i18n="view.list">Список</option><option value="board" data-i18n="view.board">Доска</option></select></label>
 <p id="count" aria-live="polite"></p>
-<div class="table" id="list-view" tabindex="0" role="region" aria-label="Список задач"><table><thead><tr><th>Задача</th><th>Состояние</th><th>Исполнитель</th><th>Блокер</th><th>Следующее действие</th></tr></thead><tbody id="rows"></tbody></table></div><div class="board" id="board" hidden></div>
+<div class="table" id="list-view" tabindex="0" role="region" aria-label="Список задач"><table><thead><tr><th scope="col" data-i18n="col.task">Задача</th><th scope="col" data-i18n="col.state">Состояние</th><th scope="col" data-i18n="col.assignee">Исполнитель</th><th scope="col" data-i18n="col.blocker">Блокер</th><th scope="col" data-i18n="col.nextAction">Следующее действие</th></tr></thead><tbody id="rows"></tbody></table></div><div class="board" id="board" hidden></div>
 </section>
 <section id="queue" hidden aria-labelledby="queue-title">
 <h2 id="queue-title">Задания без связи</h2><p id="queue-state" role="status"></p><div id="unlinked"></div>
@@ -246,6 +250,9 @@ const node = (tag, text) => {
   if (text !== undefined) result.textContent = text;
   return result;
 };
+function uiLocale() {
+  return byId('ui-lang')?.value || document.documentElement.lang || 'ru';
+}
 function renderAssignments(assignments, stale) {
   const list = node('ul');
   for (const item of assignments) {
@@ -261,7 +268,7 @@ function renderAssignments(assignments, stale) {
     const entry = node('li', [item.id, item.assignee, label,
       item.state === 'accepted' ? comparison : '', stale ? 'последнее наблюдение' : ''].filter(Boolean).join(' · '));
     if (item.lastKnown) entry.append(node('p', 'Последний статус: ' + item.lastKnown.state +
-      ' · ' + new Date(item.lastKnown.updated).toLocaleString('ru')));
+      ' · ' + new Date(item.lastKnown.updated).toLocaleString(uiLocale())));
     for (const [kind, title] of [['report','Сданная копия'], ['accepted','Принятая копия']]) {
       const copy = item[kind];
       if (copy?.state === 'unavailable') entry.append(node('p', title + ' недоступна'));
@@ -347,10 +354,10 @@ function renderOwnerQueue() {
   list.replaceChildren(...(entries.length ? entries : [node('li', 'Нет задач с указанным ожиданием решения')]));
 }
 
-const taskCountRules = new Intl.PluralRules('ru');
 const taskCountForms = {one: 'задача', few: 'задачи', many: 'задач', other: 'задачи'};
 function formatTaskCount(count) {
-  return count + ' ' + taskCountForms[taskCountRules.select(count)];
+  const form = new Intl.PluralRules(uiLocale()).select(count);
+  return count + ' ' + (taskCountForms[form] ?? taskCountForms.other);
 }
 
 function render() {
@@ -370,7 +377,7 @@ function render() {
   if (queueProject && !project) {
     const {queue, unlinkedAssignments} = queueProject;
     byId('queue-state').textContent = queue.stale
-      ? (queue.updated ? 'Очередь недоступна · последняя сверка ' + new Date(queue.updated).toLocaleString('ru') : 'Очередь недоступна · статус неизвестен')
+      ? (queue.updated ? 'Очередь недоступна · последняя сверка ' + new Date(queue.updated).toLocaleString(uiLocale()) : 'Очередь недоступна · статус неизвестен')
       : '';
     byId('unlinked').replaceChildren(unlinkedAssignments.length
       ? renderAssignments(unlinkedAssignments, queue.stale) : node('p', 'Нет заданий без связи'));
@@ -417,7 +424,7 @@ function render() {
 
 function sourceStatus(updated, error) {
   if (!updated) return error ? error + ' · Снимка нет' : 'Время чтения неизвестно';
-  const time = new Date(updated).toLocaleString('ru');
+  const time = new Date(updated).toLocaleString(uiLocale());
   return error ? error + ' · Последний полный снимок: ' + time : 'Прочитано: ' + time;
 }
 
@@ -474,7 +481,8 @@ function taskButton(project, task) {
   const titles = [...new Set(task.versions.map(version => version.title).filter(Boolean))];
   const label = titles.length === 1 && titles[0].startsWith(task.id) ? titles[0] :
     [task.id, ...titles].join(' · ');
-  const button = node('button', label);
+  const button = node('button');
+  button.append(node('bdi', label));
   button.className = 'task';
   button.dataset.projectId = project.id;
   button.dataset.taskId = task.id;
@@ -608,7 +616,7 @@ function renderWeightedProgress(snapshot) {
     return;
   }
   const {percent, acceptedWeight, remainingWeight, totalWeight, scopeVersion, asOf} = snapshot;
-  const format = value => new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 3}).format(value);
+  const format = value => new Intl.NumberFormat(uiLocale(), {maximumFractionDigits: 3}).format(value);
   const caption = format(percent) + '% · Принято ' + format(acceptedWeight) + ' из ' +
     format(totalWeight) + ' · Осталось ' + format(remainingWeight);
   status.textContent = caption + ' · Объём ' + scopeVersion + ' · Срез ' + asOf.slice(0, 10);
@@ -641,7 +649,7 @@ function renderCost(snapshot) {
       : 'Данные о стоимости пока не подключены.';
     return;
   }
-  const format = (value, currency) => new Intl.NumberFormat('ru-RU', {
+  const format = (value, currency) => new Intl.NumberFormat(uiLocale(), {
     style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 2
   }).format(value);
   const range = (values, currency) => {
@@ -654,7 +662,7 @@ function renderCost(snapshot) {
     if (!rate || !Number.isFinite(rate.rubPerUsd)) {
       return rate?.source === 'cbr' ? 'Курс Банка России недоступен · проверенного значения нет' : 'Курс не задан';
     }
-    const value = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 8}).format(rate.rubPerUsd);
+    const value = new Intl.NumberFormat(uiLocale(), {maximumFractionDigits: 8}).format(rate.rubPerUsd);
     const source = rate.source === 'cbr' ? 'Банк России' : 'ручной ввод';
     return '1 USD = ' + value + ' ₽ · ' + source + ' · ' + (rate.effectiveDate ?? 'дата курса не указана') +
       (rate.state === 'stale' ? ' · последний проверенный курс, обновить не удалось' : '');
@@ -684,7 +692,7 @@ function renderCost(snapshot) {
 function renderRows() {
   const project = projects.find(item => item.id === selected);
   if (!project) return;
-  const query = byId('query').value.trim().toLocaleLowerCase('ru');
+  const query = byId('query').value.trim().toLocaleLowerCase(uiLocale());
   const state = byId('state').value;
   const stage = project.timeline?.stages.find(item => item.id === byId('stage').value);
   const stageTasks = stage ? new Set(stage.taskIds) : null;
@@ -693,7 +701,7 @@ function renderRows() {
   const idMatch = task => task.id.toLowerCase().includes(query);
   const matching = project.tasks.filter(task =>
     (!state && !blocked && !decision && idMatch(task)) ||
-    task.versions.some(version => (idMatch(task) || version.title.toLocaleLowerCase('ru').includes(query)) &&
+    task.versions.some(version => (idMatch(task) || version.title.toLocaleLowerCase(uiLocale()).includes(query)) &&
       (!state || version.status === state) && (!blocked || version.blocker) && (!decision || version.needsDecision)));
   const states = new Map(project.tasks.map(task => [task.id, boardState(task)]));
   const visible = matching.filter(task =>
@@ -760,7 +768,7 @@ async function openCard(project, task) {
     const queue = project.queue;
     container.append(node('h3', 'Задания'));
     if (queue.stale) container.append(node('p', queue.updated
-      ? 'Очередь недоступна · последняя сверка ' + new Date(queue.updated).toLocaleString('ru')
+      ? 'Очередь недоступна · последняя сверка ' + new Date(queue.updated).toLocaleString(uiLocale())
       : 'Очередь недоступна · статус неизвестен'));
     container.append(renderAssignments(task.assignments, queue.stale));
   }
@@ -773,7 +781,7 @@ async function openCard(project, task) {
     if (!record) {
       section.append(node('p', state === 'readable' ? 'Нет сведений по задаче' : 'Источник недоступен'));
     } else {
-      section.append(node('p', 'Наблюдение · ' + new Date(record.observedAt).toLocaleString('ru')));
+      section.append(node('p', 'Наблюдение · ' + new Date(record.observedAt).toLocaleString(uiLocale())));
       section.append(node('p', 'Head ' + record.headSha + ' · Base ' + record.baseSha));
       const statusLabels = {approved:'Одобрено', changes_requested:'Запрошены изменения',
         success:'Успешно', failure:'Ошибка', pending:'Ожидается', accepted:'Принято', revoked:'Отозвано'};
@@ -787,7 +795,7 @@ async function openCard(project, task) {
       section.append(node('p', 'Слияние · ' + (record.mergeSha ?? 'нет сведений')));
       const decision = record.ownerAcceptance;
       section.append(node('p', 'Приёмка владельцем · ' + (decision
-        ? statusLabels[decision.status] + ' · ' + new Date(decision.decidedAt).toLocaleString('ru')
+        ? statusLabels[decision.status] + ' · ' + new Date(decision.decidedAt).toLocaleString(uiLocale())
         : 'нет сведений')));
     }
     container.append(section);
@@ -839,7 +847,7 @@ async function openCard(project, task) {
         const list = node('ul');
         for (const decision of card.ownerDecisions) {
           const label = decision.status === 'accepted' ? 'Результат принят' : 'Приёмка отозвана';
-          list.append(node('li', decision.itemId + ' · ' + label + ' · ' + new Date(decision.decidedAt).toLocaleString('ru')));
+          list.append(node('li', decision.itemId + ' · ' + label + ' · ' + new Date(decision.decidedAt).toLocaleString(uiLocale())));
         }
         decisionsSlot.replaceChildren(list);
       }
@@ -870,6 +878,8 @@ function clearPeriod() {
 }
 
 let remainingObserver;
+let lastRemainingCanvas;
+let lastRemainingPoints;
 function drawRemainingChart(canvas, points) {
   const width = canvas.clientWidth;
   if (width < 64) return;
@@ -947,12 +957,16 @@ function renderRemainingWork(snapshot) {
     rows.append(row);
   }
   table.append(head, rows);
+  lastRemainingCanvas = undefined;
+  lastRemainingPoints = undefined;
   if (snapshot.points.some(point => Number.isFinite(point.remainingWeight))) {
     const canvas = node('canvas');
     canvas.className = 'remaining-chart';
     canvas.setAttribute('aria-hidden', 'true');
     section.append(canvas);
     section.append(node('p', 'Пунктир отмечает смену объёма. Линия прерывается при смене версии или потере подтверждённых данных.'));
+    lastRemainingCanvas = canvas;
+    lastRemainingPoints = snapshot.points;
     remainingObserver?.disconnect();
     remainingObserver = new ResizeObserver(() => drawRemainingChart(canvas, snapshot.points));
     remainingObserver.observe(canvas);
@@ -961,7 +975,7 @@ function renderRemainingWork(snapshot) {
   if (changes.length) {
     const list = node('ul');
     for (const change of changes) {
-      const delta = new Intl.NumberFormat('ru-RU', {signDisplay:'always'}).format(change.weightDelta);
+      const delta = new Intl.NumberFormat(uiLocale(), {signDisplay:'always'}).format(change.weightDelta);
       const moment = change.approvedAt.slice(0,10) + ' ' + change.approvedAt.slice(11,16);
       list.append(node('li', moment + ' · ' + change.previousScopeVersion + ' → ' + change.scopeVersion +
         ' · ' + delta + ' ед. · ' + (change.reason ?? 'Причина не указана')));
@@ -993,7 +1007,7 @@ function renderPeriod(snapshot) {
   const instant = value => {
     const date = new Date(value);
     try {
-      return date.toLocaleString('ru-RU', {timeZone: period.TimeZone, dateStyle:'short', timeStyle:'short'});
+      return date.toLocaleString(uiLocale(), {timeZone: period.TimeZone, dateStyle:'short', timeStyle:'short'});
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       return date.toISOString();
@@ -1243,7 +1257,7 @@ function velTaskNode(project, taskId) {
 
 function renderVelocityKpi(data) {
   const {kpi, sources} = data;
-  const nf = (v, d = 1) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(v);
+  const nf = (v, d = 1) => new Intl.NumberFormat(uiLocale(), { maximumFractionDigits: d }).format(v);
   const delta = v => v == null ? '' : (v > 0 ? ' (+' + nf(v) + '%)' : ' (' + nf(v) + '%)');
   const cards = [
     ['Слито PR / задач', `${kpi.mergedPrs} PR · ${kpi.acceptedTasks} принято`, delta(kpi.deltaMergedPct) + ` · коммитов: ${kpi.commits}`, sources.git],
@@ -1308,7 +1322,7 @@ function renderVelocityCharts(project, data) {
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   svg.setAttribute('class', 'vel-svg');
-  svg.setAttribute('role', 'img');
+  svg.setAttribute('role', isHourly ? 'group' : 'img');
   svg.setAttribute('aria-label', isHourly ? 'Почасовой график коммитов' : 'Подневный график коммитов и скользящего среднего');
 
   const step = plotW / rows.length;
@@ -1332,10 +1346,15 @@ function renderVelocityCharts(project, data) {
     rect.setAttribute('fill-opacity', val > 0 ? '0.88' : '0.3');
     if (isHourly) {
       rect.setAttribute('class', 'vel-bar');
+      rect.setAttribute('role', 'button');
+      rect.setAttribute('aria-pressed', String(row.key === selectedHourKey));
       rect.setAttribute('tabindex', '0');
       rect.setAttribute('aria-label', `${row.date} ${row.label}: ${val} коммитов`);
       const pick = () => {
         selectedHourKey = row.key;
+        for (const el of svg.querySelectorAll('.vel-bar')) {
+          el.setAttribute('aria-pressed', String(el === rect));
+        }
         renderHourInspector(project, data.series.hourly);
       };
       rect.addEventListener('click', pick);
@@ -1392,24 +1411,34 @@ function renderVelocityCharts(project, data) {
 
 function renderVelocityHeatmap(heatmap) {
   const maxCell = Math.max(1, ...heatmap.rows.flatMap(r => r.cells.map(c => c.count)));
+  const wdFmt = new Intl.DateTimeFormat(uiLocale(), { weekday: 'short', timeZone: 'UTC' });
   const table = node('table');
   table.className = 'vel-heatmap';
   const thead = node('thead');
   const hrow = node('tr');
-  hrow.append(node('th', 'День'));
-  for (const h of heatmap.hours) hrow.append(node('th', String(h).padStart(2, '0')));
+  const dayTh = node('th', 'День');
+  dayTh.scope = 'col';
+  hrow.append(dayTh);
+  for (const h of heatmap.hours) {
+    const hTh = node('th', String(h).padStart(2, '0'));
+    hTh.scope = 'col';
+    hrow.append(hTh);
+  }
   thead.append(hrow);
   const tbody = node('tbody');
   for (const row of heatmap.rows) {
     const tr = node('tr');
-    const th = node('th', row.day);
+    const dayLabel = Number.isInteger(row.dayOfWeek)
+      ? wdFmt.format(new Date(Date.UTC(2026, 2, 1 + row.dayOfWeek)))
+      : row.day;
+    const th = node('th', dayLabel);
     th.scope = 'row';
     tr.append(th);
     for (const cell of row.cells) {
       const td = node('td', cell.count ? String(cell.count) : '·');
       const level = cell.count === 0 ? 0 : Math.min(4, Math.ceil((cell.count / maxCell) * 4));
       td.className = 'heat-' + level;
-      td.title = `${row.day} ${String(cell.hour).padStart(2, '0')}:00 — ${cell.count} событий (${cell.activeMinutes} акт. мин)`;
+      td.title = `${dayLabel} ${String(cell.hour).padStart(2, '0')}:00 — ${cell.count} событий (${cell.activeMinutes} акт. мин)`;
       tr.append(td);
     }
     tbody.append(tr);
@@ -1478,14 +1507,14 @@ function renderVelocityTables(project, data) {
 
 function renderVelocityWorklogRows(project, data) {
   if (!data) return;
-  const q = byId('vel-filter-q').value.trim().toLocaleLowerCase('ru');
+  const q = byId('vel-filter-q').value.trim().toLocaleLowerCase(uiLocale());
   const sz = byId('vel-filter-size').value;
   const cat = byId('vel-filter-cat').value;
   const filtered = data.items.filter(item =>
     (!sz || item.size === sz) && (!cat || item.category === cat) &&
     (!q || (item.taskId ?? '').toLowerCase().includes(q) ||
       String(item.prNumber ?? '').includes(q) ||
-      item.subject.toLocaleLowerCase('ru').includes(q))
+      item.subject.toLocaleLowerCase(uiLocale()).includes(q))
   );
   const table = node('table');
   const thead = node('thead');
@@ -1563,7 +1592,7 @@ function computeCalibratorPlan() {
 
 function renderCalibrator() {
   const plan = computeCalibratorPlan();
-  const nf = (v, d = 1) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(v);
+  const nf = (v, d = 1) => new Intl.NumberFormat(uiLocale(), { maximumFractionDigits: d }).format(v);
   byId('cal-result').replaceChildren(...plan.scenarios.map(sc => {
     const card = node('div');
     card.className = 'cal-card';
@@ -1692,7 +1721,16 @@ const I18N = {
     'section.cost': 'Стоимость разработки',
     'section.period': 'Работа за период',
     'section.velocity': 'Темп и трудозатраты (Worklog & Velocity)',
-    'section.timeline': 'Этапы проекта'
+    'section.timeline': 'Этапы проекта',
+    'ui.view': 'Вид',
+    'view.list': 'Список',
+    'view.board': 'Доска',
+    'col.task': 'Задача',
+    'col.state': 'Состояние',
+    'col.assignee': 'Исполнитель',
+    'col.blocker': 'Блокер',
+    'col.nextAction': 'Следующее действие',
+    'vel.recompute': 'Пересчитать'
   },
   en: {
     'app.title': 'Projects & Tasks',
@@ -1723,7 +1761,16 @@ const I18N = {
     'section.cost': 'Development Cost',
     'section.period': 'Work by Period',
     'section.velocity': 'Velocity & Worklog',
-    'section.timeline': 'Project Milestones'
+    'section.timeline': 'Project Milestones',
+    'ui.view': 'View',
+    'view.list': 'List',
+    'view.board': 'Board',
+    'col.task': 'Task',
+    'col.state': 'State',
+    'col.assignee': 'Assignee',
+    'col.blocker': 'Blocker',
+    'col.nextAction': 'Next action',
+    'vel.recompute': 'Recalculate'
   },
   'zh-Hans': {
     'app.title': '项目与任务',
@@ -1754,7 +1801,16 @@ const I18N = {
     'section.cost': '开发成本',
     'section.period': '周期工作量',
     'section.velocity': '速率与工时记录',
-    'section.timeline': '项目里程碑'
+    'section.timeline': '项目里程碑',
+    'ui.view': '视图',
+    'view.list': '列表',
+    'view.board': '看板',
+    'col.task': '任务',
+    'col.state': '状态',
+    'col.assignee': '负责人',
+    'col.blocker': '阻塞',
+    'col.nextAction': '下一步行动',
+    'vel.recompute': '重新计算'
   },
   hi: {
     'app.title': 'परियोजनाएं और कार्य',
@@ -1785,7 +1841,16 @@ const I18N = {
     'section.cost': 'विकास लागत',
     'section.period': 'अवधि के अनुसार कार्य',
     'section.velocity': 'वेग और कार्यलॉग',
-    'section.timeline': 'परियोजना मील के पत्थर'
+    'section.timeline': 'परियोजना मील के पत्थर',
+    'ui.view': 'दृश्य',
+    'view.list': 'सूची',
+    'view.board': 'बोर्ड',
+    'col.task': 'कार्य',
+    'col.state': 'स्थिति',
+    'col.assignee': 'कार्यवाहक',
+    'col.blocker': 'अवरोध',
+    'col.nextAction': 'अगला कदम',
+    'vel.recompute': 'पुनर्गणना'
   },
   es: {
     'app.title': 'Proyectos y Tareas',
@@ -1816,7 +1881,16 @@ const I18N = {
     'section.cost': 'Costo de desarrollo',
     'section.period': 'Trabajo por período',
     'section.velocity': 'Velocidad y registro laboral',
-    'section.timeline': 'Hitos del proyecto'
+    'section.timeline': 'Hitos del proyecto',
+    'ui.view': 'Vista',
+    'view.list': 'Lista',
+    'view.board': 'Tablero',
+    'col.task': 'Tarea',
+    'col.state': 'Estado',
+    'col.assignee': 'Responsable',
+    'col.blocker': 'Bloqueo',
+    'col.nextAction': 'Siguiente acción',
+    'vel.recompute': 'Recalcular'
   },
   ar: {
     'app.title': 'المشاريع والمهام',
@@ -1847,7 +1921,16 @@ const I18N = {
     'section.cost': 'تكلفة التطوير',
     'section.period': 'العمل خلال الفترة',
     'section.velocity': 'السرعة وسجل العمل',
-    'section.timeline': 'مراحل المشروع'
+    'section.timeline': 'مراحل المشروع',
+    'ui.view': 'العرض',
+    'view.list': 'قائمة',
+    'view.board': 'لوحة',
+    'col.task': 'المهمة',
+    'col.state': 'الحالة',
+    'col.assignee': 'المسؤول',
+    'col.blocker': 'المعيق',
+    'col.nextAction': 'الإجراء التالي',
+    'vel.recompute': 'إعادة الحساب'
   },
   fr: {
     'app.title': 'Projets et Tâches',
@@ -1878,7 +1961,16 @@ const I18N = {
     'section.cost': 'Coût de développement',
     'section.period': 'Travail par période',
     'section.velocity': 'Vélocité et journal de travail',
-    'section.timeline': 'Jalons du projet'
+    'section.timeline': 'Jalons du projet',
+    'ui.view': 'Vue',
+    'view.list': 'Liste',
+    'view.board': 'Tableau',
+    'col.task': 'Tâche',
+    'col.state': 'État',
+    'col.assignee': 'Responsable',
+    'col.blocker': 'Blocage',
+    'col.nextAction': 'Action suivante',
+    'vel.recompute': 'Recalculer'
   },
   bn: {
     'app.title': 'প্রকল্প ও কাজ',
@@ -1909,7 +2001,16 @@ const I18N = {
     'section.cost': 'উন্নয়ন ব্যয়',
     'section.period': 'সময়কালের কাজ',
     'section.velocity': 'গতি ও কর্মলগ',
-    'section.timeline': 'প্রকল্পের মাইলফলক'
+    'section.timeline': 'প্রকল্পের মাইলফলক',
+    'ui.view': 'দৃশ্য',
+    'view.list': 'তালিকা',
+    'view.board': 'বোর্ড',
+    'col.task': 'কাজ',
+    'col.state': 'অবস্থা',
+    'col.assignee': 'দায়িত্বপ্রাপ্ত',
+    'col.blocker': 'বাধা',
+    'col.nextAction': 'পরবর্তী পদক্ষেপ',
+    'vel.recompute': 'পুনর্গণনা'
   },
   'pt-BR': {
     'app.title': 'Projetos e Tarefas',
@@ -1940,7 +2041,16 @@ const I18N = {
     'section.cost': 'Custo de desenvolvimento',
     'section.period': 'Trabalho por período',
     'section.velocity': 'Velocidade e registro de horas',
-    'section.timeline': 'Marcos do projeto'
+    'section.timeline': 'Marcos do projeto',
+    'ui.view': 'Visão',
+    'view.list': 'Lista',
+    'view.board': 'Quadro',
+    'col.task': 'Tarefa',
+    'col.state': 'Estado',
+    'col.assignee': 'Responsável',
+    'col.blocker': 'Bloqueio',
+    'col.nextAction': 'Próxima ação',
+    'vel.recompute': 'Recalcular'
   },
   de: {
     'app.title': 'Projekte und Aufgaben',
@@ -1971,7 +2081,16 @@ const I18N = {
     'section.cost': 'Entwicklungskosten',
     'section.period': 'Arbeit nach Zeitraum',
     'section.velocity': 'Geschwindigkeit und Arbeitszeit',
-    'section.timeline': 'Projektmeilensteine'
+    'section.timeline': 'Projektmeilensteine',
+    'ui.view': 'Ansicht',
+    'view.list': 'Liste',
+    'view.board': 'Board',
+    'col.task': 'Aufgabe',
+    'col.state': 'Status',
+    'col.assignee': 'Bearbeiter',
+    'col.blocker': 'Blocker',
+    'col.nextAction': 'Nächster Schritt',
+    'vel.recompute': 'Neu berechnen'
   }
 };
 
@@ -1998,6 +2117,18 @@ function applyUiPrefs() {
   for (const el of document.querySelectorAll('[data-i18n]')) {
     const key = el.getAttribute('data-i18n');
     if (key && Object.hasOwn(dict, key)) el.textContent = dict[key];
+  }
+
+  if (lastRemainingCanvas && lastRemainingPoints && lastRemainingCanvas.isConnected) {
+    drawRemainingChart(lastRemainingCanvas, lastRemainingPoints);
+  }
+  if (hasSnapshot) {
+    render();
+    if (velocitySnapshot) {
+      renderVelocityKpi(velocitySnapshot);
+      renderVelocityHeatmap(velocitySnapshot.heatmap);
+      renderCalibrator();
+    }
   }
 
   try {
