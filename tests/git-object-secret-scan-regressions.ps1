@@ -82,24 +82,54 @@ function New-LooseBlobSet {
     for ($index = 0; $index -lt $Count; $index++) {
         $content = [Text.Encoding]::ASCII.GetBytes('synthetic loose object ' + $index)
         $header = [Text.Encoding]::ASCII.GetBytes('blob ' + $content.Length + [char]0)
-        $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA1)
-        try {
-            $hasher.AppendData($header)
-            $hasher.AppendData($content)
-            $oid = [Convert]::ToHexString($hasher.GetHashAndReset()).ToLowerInvariant()
-        } finally { $hasher.Dispose() }
+        $raw = [byte[]]::new($header.Length + $content.Length)
+        [Buffer]::BlockCopy($header,0,$raw,0,$header.Length)
+        [Buffer]::BlockCopy($content,0,$raw,$header.Length,$content.Length)
+        $oid = [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData($raw)).ToLowerInvariant()
         $objectDirectory = Join-Path $objectsRoot $oid.Substring(0,2)
         [void][IO.Directory]::CreateDirectory($objectDirectory)
         $objectPath = Join-Path $objectDirectory $oid.Substring(2)
         $output = [IO.File]::Open($objectPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-        $deflater = [IO.Compression.ZLibStream]::new($output,[IO.Compression.CompressionLevel]::Optimal,$true)
+        $deflater = [IO.Compression.ZLibStream]::new($output,[IO.Compression.CompressionLevel]::Fastest,$true)
         try {
-            $deflater.Write($header,0,$header.Length)
-            $deflater.Write($content,0,$content.Length)
+            $deflater.Write($raw,0,$raw.Length)
         } finally {
             $deflater.Dispose()
             $output.Dispose()
         }
+    }
+}
+
+function New-AutoGcTriggerBlobSet {
+    param([Parameter(Mandatory)][string]$Root,[int]$Count = 3,[string]$ObjectDirectory)
+    $objectsRoot = if ($ObjectDirectory) { $ObjectDirectory } else { Join-Path $Root '.git/objects' }
+    $bucketDirectory = Join-Path $objectsRoot '17'
+    [void][IO.Directory]::CreateDirectory($bucketDirectory)
+    $created = 0
+    $nonce = 0
+    while ($created -lt $Count) {
+        $content = [Text.Encoding]::ASCII.GetBytes('synthetic auto-gc trigger ' + $nonce)
+        $header = [Text.Encoding]::ASCII.GetBytes('blob ' + $content.Length + [char]0)
+        $raw = [byte[]]::new($header.Length + $content.Length)
+        [Buffer]::BlockCopy($header,0,$raw,0,$header.Length)
+        [Buffer]::BlockCopy($content,0,$raw,$header.Length,$content.Length)
+        $hash = [Security.Cryptography.SHA1]::HashData($raw)
+        if ($hash[0] -eq 0x17) {
+            $oid = [Convert]::ToHexString($hash).ToLowerInvariant()
+            $objectPath = Join-Path $bucketDirectory $oid.Substring(2)
+            if (-not [IO.File]::Exists($objectPath)) {
+                $output = [IO.File]::Open($objectPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                $deflater = [IO.Compression.ZLibStream]::new($output,[IO.Compression.CompressionLevel]::Fastest,$true)
+                try {
+                    $deflater.Write($raw,0,$raw.Length)
+                } finally {
+                    $deflater.Dispose()
+                    $output.Dispose()
+                }
+                $created++
+            }
+        }
+        $nonce++
     }
 }
 
@@ -273,10 +303,10 @@ function Run-AutoGc {
 
 function Enable-AutoGcFixture {
     param([Parameter(Mandatory)][string]$Root,[string]$ObjectDirectory)
-    $null = Invoke-Git $Root @('config','gc.auto','6700')
+    $null = Invoke-Git $Root @('config','gc.auto','1')
     $null = Invoke-Git $Root @('config','gc.autoDetach','false')
     $null = Invoke-Git $Root @('config','core.hooksPath',(Join-Path $repoRoot '.githooks'))
-    New-LooseBlobSet $Root 6800 -ObjectDirectory $ObjectDirectory
+    New-AutoGcTriggerBlobSet -Root $Root -Count 3 -ObjectDirectory $ObjectDirectory
 }
 
 $savedGitEnvironment = @{}

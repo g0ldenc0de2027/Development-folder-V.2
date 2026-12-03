@@ -483,6 +483,7 @@ switch ($commandKey) {
 
                     $cfgPairs = @(
                         @('core.bare', 'false'),
+                        @('core.autocrlf', 'false'),
                         @('user.name', $login),
                         @('user.email', $email),
                         @('user.useConfigOnly', 'true'),

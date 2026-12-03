@@ -228,9 +228,10 @@ try {
     Assert-That ($newRes.ExitCode -eq 0) 'df task new creates worktree cleanly'
     $newWt = Join-Path $adminDir '.worktrees/T-999'
     $inside = Invoke-TestGit -Dir $newWt -Args @('rev-parse', '--is-inside-work-tree') -EmptyCfg $emptyCfg
+    $wtAutocrlf = Invoke-TestGit -Dir $newWt -Args @('config', '--get', 'core.autocrlf') -EmptyCfg $emptyCfg
     $wtName = Invoke-TestGit -Dir $newWt -Args @('config', '--get', 'user.name') -EmptyCfg $emptyCfg
     $wtLogin = Invoke-TestGit -Dir $newWt -Args @('config', '--get', 'etalon.identity.login') -EmptyCfg $emptyCfg
-    Assert-That ($inside -ceq 'true' -and $wtName -ceq 'g0ldenc0de2027' -and $wtLogin -ceq 'g0ldenc0de2027') 'df task new sets worktreeConfig and inside-work-tree'
+    Assert-That ($inside -ceq 'true' -and $wtAutocrlf -ceq 'false' -and $wtName -ceq 'g0ldenc0de2027' -and $wtLogin -ceq 'g0ldenc0de2027') 'df task new sets worktreeConfig, core.autocrlf=false, and inside-work-tree'
 
     $fxListRes = Invoke-DfProcess -Arguments @('task', 'list', '-ProjectRoot', $mainWt, '-Json')
     $fxList = $fxListRes.StdOut | ConvertFrom-Json
