@@ -9,7 +9,7 @@ Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.7'
+$script:McpServerVersion = '1.0.0-v3.8'
 $script:McpDefaultProtocolVersion = '2024-11-05'
 
 function Invoke-McpCleanGit {
