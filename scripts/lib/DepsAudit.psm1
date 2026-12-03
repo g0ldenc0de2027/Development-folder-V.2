@@ -69,12 +69,24 @@ function Invoke-DfDepsAudit {
             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File '.npmrc' -Message 'Missing .npmrc with 7-day release quarantine (minimum-release-age=10080).'
             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File '.npmrc' -Message 'Missing .npmrc with save-exact=true.'
         } else {
-            $npmrcText = [IO.File]::ReadAllText($npmrcPath, $script:DepsUtf8)
-            $ageMatch = [regex]::Match($npmrcText, '(?m)^\s*minimum-release-age\s*=\s*(\d+)\s*$')
-            if (-not $ageMatch.Success -or ([int]$ageMatch.Groups[1].Value -lt 10080)) {
+            $npmrcLines = ([IO.File]::ReadAllText($npmrcPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+            $lastReleaseAgeRaw = $null
+            $lastSaveExactRaw = $null
+            foreach ($rawLine in $npmrcLines) {
+                $trimmedLine = $rawLine.Trim()
+                if ([string]::IsNullOrEmpty($trimmedLine) -or $trimmedLine.StartsWith('#') -or $trimmedLine.StartsWith(';')) { continue }
+                if ($trimmedLine -match '^(?i)minimum-release-age\s*=\s*(.+?)\s*(?:[#;].*)?$') {
+                    $lastReleaseAgeRaw = $Matches[1].Trim()
+                } elseif ($trimmedLine -match '^(?i)save-exact\s*=\s*(.+?)\s*(?:[#;].*)?$') {
+                    $lastSaveExactRaw = $Matches[1].Trim()
+                }
+            }
+            [int]$parsedReleaseAge = 0
+            $hasValidReleaseAge = ($null -ne $lastReleaseAgeRaw) -and [int]::TryParse($lastReleaseAgeRaw, [ref]$parsedReleaseAge) -and ($parsedReleaseAge -ge 10080)
+            if (-not $hasValidReleaseAge) {
                 Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File '.npmrc' -Message '.npmrc must set minimum-release-age>=10080 (7 days).'
             }
-            if ($npmrcText -notmatch '(?mi)^\s*save-exact\s*=\s*true\s*$') {
+            if ($null -eq $lastSaveExactRaw -or -not $lastSaveExactRaw.Equals('true', [StringComparison]::OrdinalIgnoreCase)) {
                 Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File '.npmrc' -Message '.npmrc must enable save-exact=true.'
             }
         }
@@ -108,8 +120,26 @@ function Invoke-DfDepsAudit {
         if (-not $hasPyLock) {
             Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_PY_LOCKFILE_MISSING' -Stack 'py-api' -File 'pyproject.toml' -Message 'Missing Python lockfile (uv.lock / poetry.lock / requirements.lock).'
         }
-        $pyText = [IO.File]::ReadAllText($pyPath, $script:DepsUtf8)
-        if ($pyText -match '(?m)["'']\s*[A-Za-z0-9_.-]+\s*(?:==\s*\*|~\=\s*\*|\*)\s*["'']') {
+        $pyLines = ([IO.File]::ReadAllText($pyPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+        $inPyDepSection = $false
+        $pyUnpinned = $false
+        foreach ($rawPyLine in $pyLines) {
+            $trimmedPy = $rawPyLine.Trim()
+            if ([string]::IsNullOrEmpty($trimmedPy) -or $trimmedPy.StartsWith('#')) { continue }
+            if ($trimmedPy -match '^\[([^\]]+)\]') {
+                $secName = $Matches[1].Trim().ToLowerInvariant()
+                $inPyDepSection = ($secName -eq 'project' -or $secName -eq 'project.optional-dependencies' -or $secName -eq 'dependency-groups' -or $secName -eq 'tool.poetry.dependencies' -or $secName -eq 'tool.poetry.dev-dependencies' -or $secName -like 'tool.poetry.group.*')
+                continue
+            }
+            if ($inPyDepSection -and (
+                $trimmedPy -match '["'']\s*[A-Za-z0-9_.-]+\s*(?:==\s*\*|~=\s*\*|\*)\s*["'']' -or
+                $trimmedPy -match '^[A-Za-z0-9_.-]+\s*=\s*["'']\s*\*\s*["'']'
+            )) {
+                $pyUnpinned = $true
+                break
+            }
+        }
+        if ($pyUnpinned) {
             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_PY_UNPINNED_VERSION' -Stack 'py-api' -File 'pyproject.toml' -Message 'Wildcard * dependency version found in pyproject.toml.'
         }
     }
@@ -129,7 +159,7 @@ function Invoke-DfDepsAudit {
                 Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_GO_VERSION_TOO_OLD' -Stack 'go-service' -File 'go.mod' -Message "Go toolchain version $maj.$min is below minimum supported 1.22."
             }
         }
-        if ($goText -match '(?m)^\s*require\s+' -and -not [IO.File]::Exists((Join-Path $root 'go.sum'))) {
+        if ($goText -match '(?m)^\s*require(?:\s+|\s*\()' -and -not [IO.File]::Exists((Join-Path $root 'go.sum'))) {
             Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_GO_SUM_MISSING' -Stack 'go-service' -File 'go.sum' -Message 'Missing go.sum alongside go.mod require block.'
         }
     }
@@ -138,9 +168,23 @@ function Invoke-DfDepsAudit {
     $pubPath = Join-Path $root 'pubspec.yaml'
     if ([IO.File]::Exists($pubPath)) {
         $detectedStacks.Add('flutter-app')
-        $pubText = [IO.File]::ReadAllText($pubPath, $script:DepsUtf8)
-        if ($pubText -match '(?m)^\s+[A-Za-z0-9_.-]+\s*:\s*any\s*(?:#.*)?$') {
-            Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_FLUTTER_ANY_VERSION' -Stack 'flutter-app' -File 'pubspec.yaml' -Message "Unpinned 'any' dependency found in pubspec.yaml."
+        $pubLines = ([IO.File]::ReadAllText($pubPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+        $inPubDepSection = $false
+        $pubUnpinned = $false
+        foreach ($rawPubLine in $pubLines) {
+            if ($rawPubLine -match '^\s*(?:#.*)?$') { continue }
+            if ($rawPubLine -match '^([A-Za-z0-9_-]+)\s*:') {
+                $topKey = $Matches[1].Trim().ToLowerInvariant()
+                $inPubDepSection = ($topKey -in @('dependencies', 'dev_dependencies', 'dependency_overrides'))
+                continue
+            }
+            if ($inPubDepSection -and $rawPubLine -match '^\s+[A-Za-z0-9_.-]+\s*:\s*(?:any)?\s*(?:#.*)?$') {
+                $pubUnpinned = $true
+                break
+            }
+        }
+        if ($pubUnpinned) {
+            Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_FLUTTER_ANY_VERSION' -Stack 'flutter-app' -File 'pubspec.yaml' -Message "Unpinned 'any' or empty dependency found in pubspec.yaml."
         }
         if (-not [IO.File]::Exists((Join-Path $root 'pubspec.lock'))) {
             Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_FLUTTER_LOCKFILE_MISSING' -Stack 'flutter-app' -File 'pubspec.lock' -Message 'Missing pubspec.lock.'
@@ -160,12 +204,14 @@ function Invoke-DfDepsAudit {
             if ([string]::IsNullOrEmpty($line)) { continue }
             $fromMatch = [regex]::Match($line, '^(?i)FROM\s+(?:--\S+\s+)*([^\s]+)(?:\s+(?i)AS\s+([^\s]+))?')
             if ($fromMatch.Success) {
+                $lastUser = ''
                 $img = $fromMatch.Groups[1].Value
                 $alias = $fromMatch.Groups[2].Value
+                $leafImg = ($img -split '/')[-1]
                 if (-not ($img.Equals('scratch', [StringComparison]::OrdinalIgnoreCase)) -and
                     -not $stageAliases.Contains($img) -and
                     -not $img.StartsWith('${')) {
-                    if ($img -match ':latest$' -or ($img -notmatch '[:@]')) {
+                    if ($leafImg -match ':latest$' -or ($leafImg -notmatch '[:@]')) {
                         Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DOCKER_FLOATING_TAG' -Stack 'docker-infra' -File 'Dockerfile' -Message "Floating or untagged base image '$img' is forbidden."
                     }
                 }
@@ -180,7 +226,7 @@ function Invoke-DfDepsAudit {
             }
         }
 
-        if ([string]::IsNullOrWhiteSpace($lastUser) -or ($lastUser -iin @('root', '0', '0:0'))) {
+        if ([string]::IsNullOrWhiteSpace($lastUser) -or ($lastUser -match '^(?i)(root|0)(:.*)?$')) {
             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DOCKER_ROOT_USER' -Stack 'docker-infra' -File 'Dockerfile' -Message 'Dockerfile must drop privileges to a non-root USER.'
         }
         if (-not [IO.File]::Exists((Join-Path $root '.dockerignore'))) {

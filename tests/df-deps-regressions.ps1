@@ -66,7 +66,50 @@ try {
         Assert-That ($null -ne $lockFinding -and $lockFinding['severity'] -ceq 'error') "Tier C3 escalates $lockCode to error severity"
     }
 
-    # 3. UNC path fails closed
+    # 3. Edge-case hardening regressions: last-wins .npmrc, pyproject glob no false-positive, go multiline require, bare pubspec dep, multi-stage & custom registry port Dockerfile
+    $edgeDir = Join-Path $fixtureRoot 'edge-cases'
+    [void][IO.Directory]::CreateDirectory($edgeDir)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'package.json'), '{"name":"edge","dependencies":{"zod":"3.24.0"}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'pnpm-lock.yaml'), "lock`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir '.npmrc'), "minimum-release-age=10080`nsave-exact=true`nminimum-release-age=0`nsave-exact=false`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'pyproject.toml'), "[project]`nname=`"edge`"`ndependencies=[`"fastapi>=0.115.0`"]`n`n[tool.setuptools.packages.find]`ninclude=[`"app*`"]`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'uv.lock'), "lock`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'go.mod'), "module example.invalid/edge`n`ngo 1.23`n`nrequire (`n`texample.invalid/dep v1.0.0`n)`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'pubspec.yaml'), "name: edge`ndependencies:`n  foo:`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'pubspec.lock'), "lock`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'Dockerfile'), "FROM alpine:3.20 AS builder`nUSER app`nFROM localhost:5000/app`nCMD [`"app`"]`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir '.dockerignore'), ".git`n", $utf8)
+
+    $edgeAudit = Invoke-DfDepsAudit -ProjectRoot $edgeDir -Tier 'C2'
+    $edgeCodes = @($edgeAudit.findings | ForEach-Object { $_['code'] })
+    Assert-That ($edgeCodes -ccontains 'DEPS_NPMRC_QUARANTINE_MISSING') '.npmrc last-wins overrides earlier minimum-release-age=10080'
+    Assert-That ($edgeCodes -ccontains 'DEPS_NPMRC_SAVE_EXACT_MISSING') '.npmrc last-wins overrides earlier save-exact=true'
+    Assert-That (-not ($edgeCodes -ccontains 'DEPS_PY_UNPINNED_VERSION')) 'pyproject [tool.setuptools.packages.find] app* glob does not false-positive'
+    Assert-That ($edgeCodes -ccontains 'DEPS_GO_SUM_MISSING') 'go.mod multiline require(...) without go.sum triggers DEPS_GO_SUM_MISSING'
+    Assert-That ($edgeCodes -ccontains 'DEPS_FLUTTER_ANY_VERSION') 'pubspec.yaml bare foo: without constraint triggers DEPS_FLUTTER_ANY_VERSION'
+    Assert-That ($edgeCodes -ccontains 'DEPS_DOCKER_ROOT_USER') 'Dockerfile multi-stage resets USER per FROM stage'
+    Assert-That ($edgeCodes -ccontains 'DEPS_DOCKER_FLOATING_TAG') 'Dockerfile detects untagged localhost:5000/app despite registry port'
+
+    # 4. df deps audit CLI returns non-zero exit code on fail, and df new forwards GitAuthorName/GitAuthorEmail
+    & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $repoRoot 'scripts/df.ps1') deps audit -ProjectRoot $badDir -Tier C3 -Json *> $null
+    Assert-That ($LASTEXITCODE -ne 0) 'df deps audit CLI exits non-zero when audit status is fail'
+
+    $cliAuthDest = Join-Path $fixtureRoot 'cli-author'
+    [void][IO.Directory]::CreateDirectory($cliAuthDest)
+    & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $repoRoot 'scripts/df.ps1') new -Name 'author-test' -Destination $cliAuthDest -Profiles 'go-service' -GitAuthorName 'Alice Dev' -GitAuthorEmail 'alice@example.invalid' -Json *> $null
+    Assert-That ($LASTEXITCODE -eq 0) 'df new CLI accepts GitAuthorName and GitAuthorEmail'
+    $authorRepo = Join-Path $cliAuthDest 'author-test'
+    $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $gPsi = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $gPsi.UseShellExecute = $false; $gPsi.RedirectStandardOutput = $true; $gPsi.StandardOutputEncoding = $utf8
+    foreach ($k in @($gPsi.Environment.Keys)) { if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $gPsi.Environment.Remove($k) } }
+    $gPsi.ArgumentList.Add('-C'); $gPsi.ArgumentList.Add($authorRepo); $gPsi.ArgumentList.Add('config'); $gPsi.ArgumentList.Add('user.name')
+    $pGn = [Diagnostics.Process]::Start($gPsi); $cfgName = $pGn.StandardOutput.ReadToEnd().Trim(); $null = $pGn.WaitForExit(10000); $pGn.Dispose()
+    $gPsi.ArgumentList.Clear(); $gPsi.ArgumentList.Add('-C'); $gPsi.ArgumentList.Add($authorRepo); $gPsi.ArgumentList.Add('config'); $gPsi.ArgumentList.Add('user.email')
+    $pGe = [Diagnostics.Process]::Start($gPsi); $cfgEmail = $pGe.StandardOutput.ReadToEnd().Trim(); $null = $pGe.WaitForExit(10000); $pGe.Dispose()
+    Assert-That ($cfgName -ceq 'Alice Dev' -and $cfgEmail -ceq 'alice@example.invalid') 'df new forwards GitAuthorName and GitAuthorEmail to git config'
+
+    # 5. UNC path fails closed
     $uncErr = $false
     try { $null = Invoke-DfDepsAudit -ProjectRoot '\\fileserver\share\repo' } catch { $uncErr = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }
     Assert-That $uncErr 'Invoke-DfDepsAudit rejects UNC ProjectRoot fail-closed'

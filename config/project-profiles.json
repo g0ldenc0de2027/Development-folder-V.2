@@ -53,7 +53,7 @@
       "title": "Python API Service (FastAPI + uv + ruff + mypy + pytest)",
       "miseTools": {
         "python": "3.12",
-        "uv": "latest"
+        "uv": "0.6.14"
       },
       "devcontainerExtensions": [
         "ms-python.python",
