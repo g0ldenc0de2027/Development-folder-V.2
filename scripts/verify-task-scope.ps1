@@ -1,8 +1,9 @@
 #Requires -Version 7.6
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^T-[0-9]{3,}$')][string]$TaskId,
+    [ValidatePattern('^T-[0-9]{3,}$')][string]$TaskId,
     [string]$BaseRef = 'origin/main',
+    [string]$ProjectRoot,
     [ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$ExpectedHeadSha,
     [switch]$AllowDetachedCi,
     [string]$HeadRef,
@@ -16,7 +17,7 @@ function Invoke-Git([string[]]$Arguments) {
     $originalOutputEncoding = [Console]::OutputEncoding
     try {
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $output = @(& git @Arguments)
+        $output = @(& git --no-replace-objects @Arguments)
         $exitCode = $LASTEXITCODE
     } finally {
         [Console]::OutputEncoding = $originalOutputEncoding
@@ -25,7 +26,11 @@ function Invoke-Git([string[]]$Arguments) {
     return $output
 }
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = if (-not [string]::IsNullOrWhiteSpace($ProjectRoot)) {
+    (Resolve-Path -LiteralPath $ProjectRoot).Path
+} else {
+    (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+}
 $expectedBranchPattern = '^task/' + [regex]::Escape($TaskId) + '(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$'
 if ($AllowDetachedCi) {
     if ([string]::IsNullOrWhiteSpace($HeadRef) -or [string]::IsNullOrWhiteSpace($HeadSha)) {

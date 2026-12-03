@@ -570,8 +570,11 @@ switch ($commandKey) {
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $taskId = [string]$parsed.Values['TaskId']
                 if ($taskId -cnotmatch '\AT-[0-9]{3,}\z') { Fail 'DF_INVALID_TASK_ID' }
-                $null = Resolve-ProjectContext $parsed.Values['ProjectRoot']
-                $scopeArgs = @{ TaskId = $taskId }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $scopeArgs = @{
+                    TaskId      = $taskId
+                    ProjectRoot = $ctx.ProjectRoot
+                }
                 if ($parsed.Values.Contains('BaseRef')) { $scopeArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
                 & (Join-Path $PSScriptRoot 'verify-task-scope.ps1') @scopeArgs
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -645,6 +648,38 @@ switch ($commandKey) {
                 $skippedQuarantined = [Collections.Generic.List[string]]::new()
                 $skippedUnmerged = [Collections.Generic.List[string]]::new()
                 $forceDeleteBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                $prunableWorktrees = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+
+                $basePatchIds = $null
+                $getGitPatchId = {
+                    param([string]$WorkingDirectory, [string[]]$DiffArgs)
+                    $gitExe = (Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+                    if ($null -eq $gitExe) { return $null }
+                    $diffRes = Invoke-CleanGit -WorkingDirectory $WorkingDirectory -Arguments $DiffArgs
+                    if ($diffRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($diffRes.StdOut)) { return @() }
+                    $psiP = [Diagnostics.ProcessStartInfo]::new($gitExe.Source)
+                    $psiP.UseShellExecute = $false; $psiP.RedirectStandardInput = $true; $psiP.RedirectStandardOutput = $true; $psiP.RedirectStandardError = $true
+                    $psiP.StandardInputEncoding = $utf8; $psiP.StandardOutputEncoding = $utf8; $psiP.StandardErrorEncoding = $utf8
+                    foreach ($k in @($psiP.Environment.Keys)) { if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psiP.Environment.Remove($k) } }
+                    $psiP.ArgumentList.Add('patch-id'); $psiP.ArgumentList.Add('--stable')
+                    $procP = [Diagnostics.Process]::Start($psiP)
+                    try {
+                        $outTask = $procP.StandardOutput.ReadToEndAsync()
+                        $errTask = $procP.StandardError.ReadToEndAsync()
+                        $procP.StandardInput.Write($diffRes.StdOut)
+                        $procP.StandardInput.Close()
+                        if (-not $procP.WaitForExit(30000)) { try { if (-not $procP.HasExited) { $procP.Kill($true) } } catch {}; return @() }
+                        $outP = $outTask.GetAwaiter().GetResult()
+                        $null = $errTask.GetAwaiter().GetResult()
+                        if ($procP.ExitCode -ne 0) { return @() }
+                        return @(foreach ($pl in ($outP -split "`r?`n")) {
+                            $pt = $pl.Trim()
+                            if ($pt -match '^([0-9a-f]{40})\b') { $Matches[1] }
+                        })
+                    } finally {
+                        $procP.Dispose()
+                    }
+                }
 
                 foreach ($br in $taskBranches) {
                     if ($quarantinedBranches.Contains($br) -or $br -cmatch '\Atask/T-013(?:-|\z)') {
@@ -654,7 +689,6 @@ switch ($commandKey) {
 
                     $anc = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', '--is-ancestor', $br, $baseRef)
                     $isMerged = $false
-                    $isSquashMerged = $false
                     if ($anc.ExitCode -eq 0) {
                         $isMerged = $true
                     } elseif ($anc.ExitCode -eq 1) {
@@ -665,7 +699,18 @@ switch ($commandKey) {
                         $hasPlus = (@($chLines | Where-Object { $_.StartsWith('+ ', [StringComparison]::Ordinal) }).Count -ge 1)
                         if ($hasMinus -and -not $hasPlus) {
                             $isMerged = $true
-                            $isSquashMerged = $true
+                        } elseif ($hasPlus) {
+                            $mbRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', $baseRef, $br)
+                            if ($mbRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($mbRes.StdOut)) {
+                                $mbSha = $mbRes.StdOut.Trim()
+                                $brPids = @(& $getGitPatchId $ctx.ProjectRoot @('diff', '--no-ext-diff', $mbSha, $br))
+                                if ($brPids.Count -eq 1) {
+                                    $basePids = @(& $getGitPatchId $ctx.ProjectRoot @('log', '-p', '--no-merges', '--first-parent', "$mbSha..$baseRef"))
+                                    if ($basePids -contains $brPids[0]) {
+                                        $isMerged = $true
+                                    }
+                                }
+                            }
                         }
                     } else {
                         Fail "DF_GC_MERGE_BASE_FAILED:$br"
@@ -686,6 +731,13 @@ switch ($commandKey) {
                             $skippedUnmerged.Add($br)
                             continue
                         }
+                        if (-not [IO.Directory]::Exists($wtPath)) {
+                            $null = $prunableWorktrees.Add($br)
+                            $eligibleWorktrees.Add($br)
+                            $eligible.Add($br)
+                            $null = $forceDeleteBranches.Add($br)
+                            continue
+                        }
                         $wtStatus = Invoke-CleanGit -WorkingDirectory $wtPath -Arguments @('status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none')
                         if ($wtStatus.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($wtStatus.StdOut)) {
                             $skippedDirtyWorktree.Add($br)
@@ -693,13 +745,13 @@ switch ($commandKey) {
                         }
                         $eligibleWorktrees.Add($br)
                         $eligible.Add($br)
-                        if ($isSquashMerged) { $null = $forceDeleteBranches.Add($br) }
+                        $null = $forceDeleteBranches.Add($br)
                         continue
                     }
 
                     if ($isMerged) {
                         $eligible.Add($br)
-                        if ($isSquashMerged) { $null = $forceDeleteBranches.Add($br) }
+                        $null = $forceDeleteBranches.Add($br)
                     } else {
                         $skippedUnmerged.Add($br)
                     }
@@ -707,11 +759,17 @@ switch ($commandKey) {
 
                 if (-not $dryRun) {
                     foreach ($br in $eligibleWorktrees) {
+                        if ($prunableWorktrees.Contains($br)) {
+                            $removedWorktrees.Add($br)
+                            continue
+                        }
                         $wtPath = $worktreePathByBranch[$br]
                         $rmWt = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('worktree', 'remove', $wtPath)
                         if ($rmWt.ExitCode -ne 0) { Fail "DF_GC_WORKTREE_REMOVE_FAILED:$br" }
                         $removedWorktrees.Add($br)
                     }
+                    $prunePre = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('worktree', 'prune')
+                    if ($prunePre.ExitCode -ne 0) { Fail 'DF_GC_PRUNE_FAILED' }
                     foreach ($br in $eligible) {
                         $delFlag = if ($forceDeleteBranches.Contains($br)) { '-D' } else { '-d' }
                         $del = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('branch', $delFlag, $br)

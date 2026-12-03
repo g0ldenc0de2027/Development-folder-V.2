@@ -117,6 +117,19 @@ try {
     $bulkSha = Invoke-SizeGit -Dir $bulkRepo -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
     $bulkOut = & $verifyScript -RepositoryRoot $bulkRepo -PushRange $bulkSha -Json | ConvertFrom-Json
     Assert-That ($bulkOut.status -ceq 'pass' -and $bulkOut.blobCount -eq 400) 'verify-push-size handles 400+ OIDs without stdin/stdout pipe deadlock'
+
+    # 8. git diff --name-only catches forbidden extension even on identical renamed blob OID
+    $renBase = Invoke-SizeGit -Dir $bulkRepo -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+    $null = Invoke-SizeGit -Dir $bulkRepo -Args @('mv', 'f000.txt', 'sneaky.sqlite') -EmptyCfg $emptyCfg
+    $null = Invoke-SizeGit -Dir $bulkRepo -Args @('commit', '-m', 'rename blob to forbidden ext') -EmptyCfg $emptyCfg
+    $renHead = Invoke-SizeGit -Dir $bulkRepo -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+    $renErr = ''
+    try { $null = & $verifyScript -RepositoryRoot $bulkRepo -PushRange "$renBase..$renHead" } catch { $renErr = $_.Exception.Message }
+    Assert-That ($renErr -ceq 'PUSH_ARTIFACT_FORBIDDEN:sneaky.sqlite') 'verify-push-size catches forbidden extension on identical reused blob via git diff'
+
+    # 9. Hosted workflow enforces verify-push-size.ps1 on pull requests
+    $wfText = [IO.File]::ReadAllText((Join-Path $repoRoot '.github/workflows/quality-gate.yml'), $utf8)
+    Assert-That ($wfText.Contains('verify-push-size.ps1') -and $wfText.Contains('node --check')) 'quality-gate.yml runs verify-push-size.ps1 and embedded viewer JS check'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
