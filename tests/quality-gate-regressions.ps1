@@ -573,6 +573,14 @@ if (
 if ($gateScript -notmatch "quality-gate-regressions\.ps1'\) -TempRoot \`$temporaryRoot") {
     throw 'Quality gate must pass its owned TemporaryRoot to the regression suite'
 }
+$allRegressionSuites = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*-regressions.ps1' -File | Select-Object -ExpandProperty Name)
+$missingSuites = @($allRegressionSuites | Where-Object { -not $gateScript.Contains($_) })
+if ($missingSuites.Count -gt 0) {
+    throw ("Quality gate leaves regression suite(s) unwired: " + ($missingSuites -join ', '))
+}
+if ($gateScript -notmatch '\.psm1') {
+    throw 'Quality gate syntax scan must cover both .ps1 and .psm1 files'
+}
 if (
     $gateScript -notmatch '\[string\]\$ToolCacheRoot = .*LocalApplicationData.*DevelopmentFolderV2.*tools' -or
     ([regex]::Matches($gateScript, 'Get-PinnedExecutable[^\r\n]*-CacheRoot \$toolCacheRoot')).Count -ne 2
@@ -616,7 +624,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = 'A9FD600D8D8968553D97696B58B6E501BFC0BA610B87CD9F7255B9B503DA08F5'
+    $expectedGateScriptSha256 = 'EFF82B1C4AE626C92CD8A2C226AD2A664072F0824E82D41EFD5BF9E38717B5B2'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

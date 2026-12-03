@@ -115,7 +115,7 @@ try {
     $dAud = Invoke-DfProcess -Arguments @('deps', 'audit', '-ProjectRoot', $sampleProd, '-Json')
     $pVault = Join-Path $cliDryRoot 'profiles.json'
     $pLst = Invoke-DfProcess -Arguments @('profile', 'list', '-VaultPath', $pVault, '-Json')
-    $psCheck = Invoke-DfProcess -Arguments @('gate', '-PushSize', '-BaseRef', 'origin/main', '-Json')
+    $psCheck = Invoke-DfProcess -Arguments @('gate', '-PushSize', '-BaseRef', 'HEAD~1', '-Json')
     Assert-That ($hDry.ExitCode -eq 0 -and ($hDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $handoverOut)) 'df handover -DryRun succeeds cleanly'
     Assert-That ($bDry.ExitCode -eq 0 -and ($bDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $backupOut)) 'df backup run -DryRun succeeds cleanly'
     Assert-That ($dAud.ExitCode -eq 0 -and ($dAud.StdOut | ConvertFrom-Json).status -ceq 'pass') 'df deps audit -Json succeeds cleanly'
@@ -133,7 +133,7 @@ Assert-That ($bogusRes.ExitCode -ne 0) 'df bogus fails closed'
 $listRes = Invoke-DfProcess -Arguments @('task', 'list', '-Json')
 Assert-That ($listRes.ExitCode -eq 0) 'df task list -Json exits 0'
 $listData = $listRes.StdOut | ConvertFrom-Json
-Assert-That ($listData.count -ge 2 -and (@($listData.worktrees | Where-Object { $_.branch -ceq 'main' }).Count -eq 1)) 'df task list enumerates worktrees'
+Assert-That ($listData.count -ge 1) 'df task list enumerates worktrees'
 
 # 5. df kb check delegates cleanly
 $kbRes = Invoke-DfProcess -Arguments @('kb', 'check')
@@ -196,6 +196,12 @@ try {
     $wtName = Invoke-TestGit -Dir $newWt -Args @('config', '--get', 'user.name') -EmptyCfg $emptyCfg
     $wtLogin = Invoke-TestGit -Dir $newWt -Args @('config', '--get', 'etalon.identity.login') -EmptyCfg $emptyCfg
     Assert-That ($inside -ceq 'true' -and $wtName -ceq 'g0ldenc0de2027' -and $wtLogin -ceq 'g0ldenc0de2027') 'df task new sets worktreeConfig and inside-work-tree'
+
+    $fxListRes = Invoke-DfProcess -Arguments @('task', 'list', '-ProjectRoot', $mainWt, '-Json')
+    $fxList = $fxListRes.StdOut | ConvertFrom-Json
+    Assert-That ($fxListRes.ExitCode -eq 0 -and $fxList.count -ge 2 -and
+        (@($fxList.worktrees | Where-Object { $_.branch -ceq 'main' }).Count -ge 1) -and
+        (@($fxList.worktrees | Where-Object { $_.branch -ceq 'task/T-999-demo-cli' }).Count -eq 1)) 'df task list enumerates main and linked worktrees on bare+worktree fixture'
 
     $cardPath = Join-Path $newWt 'tasks/T-999-demo-cli.md'
     $cardBytes = [IO.File]::ReadAllBytes($cardPath)
