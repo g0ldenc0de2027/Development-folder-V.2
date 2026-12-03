@@ -278,12 +278,15 @@ function Invoke-GitUtf8Lines {
     }
     $proc = [Diagnostics.Process]::Start($psi)
     try {
-        $stdout = $proc.StandardOutput.ReadToEnd()
-        $stderr = $proc.StandardError.ReadToEnd()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
         if (!$proc.WaitForExit(30000)) {
-            $proc.Kill($true)
+            try { if (!$proc.HasExited) { $proc.Kill($true) } } catch {}
+            try { $null = [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask), 2000) } catch {}
             throw 'GIT_LOG_TIMEOUT'
         }
+        $stdout = $outTask.GetAwaiter().GetResult()
+        $stderr = $errTask.GetAwaiter().GetResult()
         return @{
             exitCode = $proc.ExitCode
             stdout = $stdout

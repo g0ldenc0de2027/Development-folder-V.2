@@ -7,10 +7,11 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 
 $script:HandoverUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$script:HandoverUtf8Lossy = [Text.UTF8Encoding]::new($false, $false)
 $script:HandoverZipUtf8 = [Text.UTF8Encoding]::new($false)
 
 $script:ExcludedDirSegments = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.git', '.worktrees', '.index', '.cursor', '.vscode', '.vs', 'node_modules', 'dist', 'build', '__pycache__', '.venv'),
+    [string[]]@('.git', '.worktrees', '.index', '.cursor', '.vscode', '.vs', '.idea', '.work', '.manus', 'temp', 'node_modules', 'dist', 'build', '__pycache__', '.venv'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 
@@ -22,26 +23,32 @@ $script:ExcludedExactPaths = [System.Collections.Generic.HashSet[string]]::new(
         '.github/copilot-instructions.md',
         'scripts/project-viewer.ps1',
         'scripts/project-viewer.html',
-        'scripts/lib/ProjectCbrFx.psm1'
+        'scripts/lib/ProjectCbrFx.psm1',
+        'HANDOVER-DOSSIER.md',
+        'MANIFEST.sha256',
+        'HANDOVER-MANIFEST.json'
     ),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 
 $script:ExcludedExtensions = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.pem', '.key', '.p12', '.pfx', '.sqlite', '.sqlite3', '.dump'),
+    [string[]]@('.pem', '.key', '.p12', '.pfx', '.jks', '.kdbx', '.sqlite', '.sqlite3', '.dump'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 
 $script:HandoverSecretPatterns = @(
-    '\bghp_[A-Za-z0-9]{20,}\b',
-    '\bgithub_pat_[A-Za-z0-9_]{20,}\b',
-    '\bsk-proj-[A-Za-z0-9_-]{20,}\b',
-    '\bAKIA[0-9A-Z]{16}\b',
-    '\bnpm_[A-Za-z0-9]{20,}\b',
-    '\bAIza[0-9A-Za-z_-]{35}\b',
-    '\bxox[baprs]-[0-9A-Za-z-]{10,}\b',
-    '\b[sr]k_live_[0-9A-Za-z]{20,}\b',
-    '-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----'
+    '\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])',
+    '\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_-])',
+    '\bsk-(?:proj|ant|svcacct)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])',
+    '\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])',
+    '\bhf_[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])',
+    '\b(?:AKIA|ASIA)[0-9A-Z]{16}\b',
+    '\bnpm_[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])',
+    '\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])',
+    '\bxox[baprs]-[0-9A-Za-z-]{10,}(?![A-Za-z0-9_-])',
+    '\b[sr]k_live_[0-9A-Za-z]{20,}(?![A-Za-z0-9_-])',
+    '\bwhsec_[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])',
+    '-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED |PGP |DSA )?PRIVATE KEY-----'
 )
 
 function Get-HandoverSha256Hex {
@@ -85,15 +92,41 @@ function Assert-HandoverNoSecrets {
     )
 
     if ($Bytes.Length -eq 0) { return }
-    foreach ($b in $Bytes) {
-        if ($b -eq 0) { return }
-    }
 
+    # Detect UTF-16LE / UTF-16BE (by BOM or alternating-NUL ASCII pattern) so secrets in UTF-16 text files are never skipped
     $text = $null
-    try {
-        $text = $script:HandoverUtf8.GetString($Bytes)
-    } catch {
-        return
+    $hasUtf16LeBom = ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE -and -not ($Bytes.Length -ge 4 -and $Bytes[2] -eq 0x00 -and $Bytes[3] -eq 0x00))
+    $hasUtf16BeBom = ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF)
+    if ($hasUtf16LeBom) {
+        $text = [Text.Encoding]::Unicode.GetString($Bytes, 2, $Bytes.Length - 2)
+    } elseif ($hasUtf16BeBom) {
+        $text = [Text.Encoding]::BigEndianUnicode.GetString($Bytes, 2, $Bytes.Length - 2)
+    } elseif ([Array]::IndexOf($Bytes, [byte]0) -ge 0) {
+        if ($Bytes.Length -ge 4 -and ($Bytes.Length % 2) -eq 0) {
+            $sample = [Math]::Min($Bytes.Length, 256)
+            $evenNull = 0; $oddNull = 0; $pairs = 0
+            for ($i = 0; $i -lt ($sample - 1); $i += 2) {
+                $pairs++
+                if ($Bytes[$i] -eq 0) { $evenNull++ }
+                if ($Bytes[$i + 1] -eq 0) { $oddNull++ }
+            }
+            if ($pairs -gt 0 -and $oddNull -ge [Math]::Ceiling($pairs * 0.7) -and $evenNull -le 1) {
+                $text = [Text.Encoding]::Unicode.GetString($Bytes)
+            } elseif ($pairs -gt 0 -and $evenNull -ge [Math]::Ceiling($pairs * 0.7) -and $oddNull -le 1) {
+                $text = [Text.Encoding]::BigEndianUnicode.GetString($Bytes)
+            } else {
+                return
+            }
+        } else {
+            return
+        }
+    } else {
+        try {
+            $text = $script:HandoverUtf8.GetString($Bytes)
+        } catch {
+            # Non-UTF-8 text files (e.g. Latin-1 / Windows-1251 comments) must still be scanned lossily
+            $text = $script:HandoverUtf8Lossy.GetString($Bytes)
+        }
     }
 
     foreach ($pat in $script:HandoverSecretPatterns) {
@@ -219,6 +252,9 @@ function Export-DfHandoverPack {
             continue
         }
 
+        if ($f.Length -gt $MaxFileBytes) {
+            throw "HANDOVER_FILE_TOO_LARGE:$rel"
+        }
         $fileBytes = [IO.File]::ReadAllBytes($f.FullName)
         if ($fileBytes.Length -gt $MaxFileBytes) {
             throw "HANDOVER_FILE_TOO_LARGE:$rel"
@@ -283,11 +319,14 @@ function Export-DfHandoverPack {
             $zip = [IO.Compression.ZipArchive]::new($fs, [IO.Compression.ZipArchiveMode]::Create, $false, $script:HandoverZipUtf8)
             try {
                 foreach ($item in $sorted) {
+                    $diskBytes = [IO.File]::ReadAllBytes($item['fullPath'])
+                    if ($diskBytes.LongLength -gt $MaxFileBytes -or (Get-HandoverSha256Hex -Bytes $diskBytes) -cne $item['sha256']) {
+                        throw "HANDOVER_TOCTOU_MODIFIED:$($item['rel'])"
+                    }
                     $entry = $zip.CreateEntry($item['rel'], [IO.Compression.CompressionLevel]::Optimal)
                     $es = $entry.Open()
                     try {
-                        $inFs = [IO.File]::OpenRead($item['fullPath'])
-                        try { $inFs.CopyTo($es) } finally { $inFs.Dispose() }
+                        $es.Write($diskBytes, 0, $diskBytes.Length)
                     } finally {
                         $es.Dispose()
                     }

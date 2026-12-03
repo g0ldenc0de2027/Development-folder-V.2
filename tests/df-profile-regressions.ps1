@@ -108,10 +108,24 @@ try {
     Assert-That ($etalonAfter.clientName -ceq 'Acme FinTech' -and $etalonAfter.ndaLevel -ceq 'strict-local-only' -and
         $gitName -ceq 'acme-engineer' -and $gitEmail -ceq $emailOne -and $gitNda -ceq 'strict-local-only') 'Applied profile configures repo-local Git config and .etalon.json metadata'
 
+    # 6b. Switching to a profile without signingKeyRef unsets stale user.signingkey
+    $emailTwo = 'dev-beta@' + 'beta.invalid'
+    $null = Add-DfStudioProfile -VaultPath $vaultPath -Id 'beta-nosign' -ClientName 'Beta Labs' -Provider 'github' -GitAuthorName 'beta-dev' -GitAuthorEmail $emailTwo -NdaLevel 'public' -DefaultTier 'C1'
+    $null = Invoke-DfProfileApply -VaultPath $vaultPath -ProfileId 'beta-nosign' -RepoPath $targetRepo
+    $signingLeft = Invoke-ProfileTestGit -Dir $targetRepo -Arguments @('config', '--local', '--get', 'user.signingkey')
+    Assert-That ([string]::IsNullOrWhiteSpace($signingLeft)) 'Invoke-DfProfileApply unsets stale user.signingkey when new profile omits signingKeyRef'
+
+    # 6c. Malformed vault JSON throws PROFILE_VAULT_INVALID
+    $badVaultPath = Join-Path $fixtureRoot 'bad-vault.json'
+    [IO.File]::WriteAllText($badVaultPath, '{"schemaVersion":1,"profiles":"corrupt"}' + "`n", $utf8)
+    $badVaultErr = $false
+    try { $null = Get-DfStudioProfiles -VaultPath $badVaultPath } catch { $badVaultErr = ($_.Exception.Message -ceq 'PROFILE_VAULT_INVALID') }
+    Assert-That $badVaultErr 'Get-DfStudioProfiles rejects malformed vault JSON with PROFILE_VAULT_INVALID'
+
     # 7. Remove profile cleanly
     $remRes = Remove-DfStudioProfile -VaultPath $vaultPath -Id 'acme-strict'
     $afterRem = Get-DfStudioProfiles -VaultPath $vaultPath
-    Assert-That ($remRes.status -ceq 'removed' -and $afterRem.count -eq 0) 'Remove-DfStudioProfile removes entry cleanly'
+    Assert-That ($remRes.status -ceq 'removed' -and $afterRem.count -eq 1) 'Remove-DfStudioProfile removes entry cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
