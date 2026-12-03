@@ -114,7 +114,29 @@ try {
     Assert-That ($recHist.totalMatches -eq 2) 'KB2 recall -IncludeWithdrawn preserves superseded Astro history'
 
     $recEarly = (Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $corpusDir, '-Query', 'Лимонад-42', '-AsOf', '2026-10-10T00:00:00Z', '-IncludeWithdrawn', '-Json')).StdOut | ConvertFrom-Json
-    Assert-That (@($recEarly.records | Where-Object { $_.id -ceq 'limonad-42-v1' }).Count -eq 1) 'KB2 temporal point-in-time AsOf locates historical slice'
+    Assert-That ($recEarly.totalMatches -eq 1 -and @($recEarly.records | Where-Object { $_.id -ceq 'limonad-42-v1' }).Count -eq 1) 'KB2 temporal point-in-time AsOf+IncludeWithdrawn returns only v1 valid at 2026-10-10'
+
+    $recPoint = (Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $corpusDir, '-Query', 'Лимонад-42', '-AsOf', '2026-10-10T00:00:00Z', '-Json')).StdOut | ConvertFrom-Json
+    Assert-That ($recPoint.totalMatches -eq 1 -and $recPoint.records[0].id -ceq 'limonad-42-v1') 'KB2 temporal point-in-time AsOf recovers superseded slice without IncludeWithdrawn'
+
+    # 1b. Failed -Supersedes must not leave orphan markdown file on disk
+    $capOrphan = (Invoke-DfCli -Arguments @(
+        'kb', 'capture', '-ProjectRoot', $corpusDir,
+        '-Title', 'Orphan Guard Test', '-Text', 'Should not write orphan md on bad supersedes.',
+        '-Source', 'owner:2026-10-22', '-Scope', 'project', '-Author', 'owner', '-Runtime', 'test-suite'
+    )).StdOut | ConvertFrom-Json
+    $supErr = $false
+    try {
+        $null = Invoke-KbAcceptDraft -ProjectRoot $corpusDir -DraftId $capOrphan.result.id -RecordId 'orphan-check-rec' -Kind 'decision' -Supersedes 'does-not-exist'
+    } catch {
+        $supErr = ($_.Exception.Message -ceq 'KB2_SUPERSEDES_NOT_FOUND')
+    }
+    Assert-That ($supErr -and -not (Test-Path -LiteralPath (Join-Path $corpusDir 'knowledge/records/orphan-check-rec.md'))) 'KB2 validates Supersedes before writing markdown file'
+
+    # 1c. MaxOutputBytes hard ceiling (even on first result)
+    $capped = Search-KbIndex -ProjectRoot $corpusDir -Query 'Лимонад-42' -MaxOutputBytes 512 -IncludeWithdrawn
+    $cappedBytes = $utf8.GetByteCount(($capped | ConvertTo-Json -Depth 10))
+    Assert-That ($cappedBytes -le 512 -and $capped.truncated) 'KB2 enforces MaxOutputBytes ceiling even on first result'
 
     # 2 & 3 & 4 & 5: Write Schema 2 multi-project corpus for ACL, 2-hop graph, temporal edges, mental model staleness
     $aclDir = Join-Path $fixtureRoot 'acl-corpus'
@@ -258,7 +280,50 @@ try {
     $v2Search = (Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $repoRoot, '-IndexPath', $v2Index, '-Query', 'worktree', '-IncludeDrafts', '-Json')).StdOut | ConvertFrom-Json
     Assert-That ($v2Search.totalMatches -ge 1 -and $v2Search.records[0].snippet) 'KB2 recalls Schema 1 real V2 corpus with BM25 snippets'
 
-    # 7. FTS5 metacharacter sanitization & UNC path rejection & tampered hash fail-closed
+    # 7. FTS5 metacharacter & Unicode combining-mark sanitization, Schema 1 Invoke-KbAcceptDraft preservation, UNC & tamper checks
+    $ftsDecomp = & (Get-Module KbIndex) { Format-FtsMatchExpression -Query ("Cafe" + [char]0x0301 + "Mark") }
+    Assert-That ($ftsDecomp -ceq ('"Cafe' + [char]0x0301 + 'Mark"')) 'KB2 preserves Unicode combining marks (\p{M}) as a single FTS token'
+
+    $s1Dir = Join-Path $fixtureRoot 'schema1-accept'
+    [void][IO.Directory]::CreateDirectory((Join-Path $s1Dir 'knowledge/records'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $s1Dir 'data/knowledge/inbox'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'rules') -Destination $s1Dir -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts') -Destination $s1Dir -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config') -Destination $s1Dir -Recurse -Force
+    $s1SeedMd = "# Seed Decision`nBaseline schema 1 record.`n"
+    [IO.File]::WriteAllText((Join-Path $s1Dir 'knowledge/records/seed-dec.md'), $s1SeedMd, $utf8)
+    $s1SeedSha = Get-Utf8Sha (Join-Path $s1Dir 'knowledge/records/seed-dec.md')
+    $repoCatalog = [IO.File]::ReadAllText((Join-Path $repoRoot 'knowledge/catalog.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    $s1ProjectId = [string]$repoCatalog['projectId']
+    $s1Cat = [ordered]@{
+        schemaVersion = 1
+        projectId     = $s1ProjectId
+        records       = @(
+            [ordered]@{
+                id = 'seed-dec'; kind = 'decision'; title = 'Seed Decision'; status = 'accepted'
+                path = 'knowledge/records/seed-dec.md'; contentSha256 = $s1SeedSha
+                sources = @('owner:2026-10-01')
+                review = [ordered]@{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = $s1SeedSha; evidence = @('T-001') }
+            }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $s1Dir 'knowledge/catalog.json'), (($s1Cat | ConvertTo-Json -Depth 8) -replace "`r`n","`n") + "`n", $utf8)
+    $s1Cap = Invoke-KbCaptureDraft -ProjectRoot $s1Dir -Title 'Schema 1 Followup' -Text 'Keeps schemaVersion 1 and passes kb.ps1 check.' -Source 'owner:2026-10-20' -Scope 'project' -Author 'owner' -Runtime 'test-suite'
+    $s1KindErr = $false
+    try {
+        $null = Invoke-KbAcceptDraft -ProjectRoot $s1Dir -DraftId $s1Cap.result.id -RecordId 'bad-kind-s1' -Kind 'observation'
+    } catch {
+        $s1KindErr = ($_.Exception.Message -ceq 'KB_SCHEMA1_UNSUPPORTED_KIND')
+    }
+    Assert-That ($s1KindErr -and -not (Test-Path -LiteralPath (Join-Path $s1Dir 'knowledge/records/bad-kind-s1.md'))) 'KB2 rejects unsupported Schema 1 kind before writing markdown'
+    $s1Acc = Invoke-KbAcceptDraft -ProjectRoot $s1Dir -DraftId $s1Cap.result.id -RecordId 'followup-dec' -Kind 'decision' -Supersedes 'seed-dec'
+    Assert-That ($s1Acc.status -ceq 'accepted') 'KB2 Invoke-KbAcceptDraft succeeds on Schema 1 catalog'
+    $s1Saved = [IO.File]::ReadAllText((Join-Path $s1Dir 'knowledge/catalog.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ([int]$s1Saved['schemaVersion'] -eq 1 -and -not $s1Saved.ContainsKey('collectionId') -and $null -eq $s1Saved['records'][0]['review']) 'KB2 preserves Schema 1 catalog shape and clears superseded review'
+    $kbCheckScript = Join-Path $s1Dir 'scripts/kb.ps1'
+    & pwsh -NoLogo -NoProfile -NonInteractive -File $kbCheckScript check -ProjectRoot $s1Dir *> $null
+    Assert-That ($LASTEXITCODE -eq 0) 'Schema 1 catalog updated by Invoke-KbAcceptDraft passes scripts/kb.ps1 check'
+
     $sanitized = Search-KbIndex -ProjectRoot $repoRoot -IndexPath $v2Index -Query 'worktree* (AND) OR NOT ^' -IncludeDrafts
     Assert-That ($sanitized.totalMatches -ge 1) 'KB2 sanitizes FTS5 metacharacters safely'
 
