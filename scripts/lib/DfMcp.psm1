@@ -251,6 +251,24 @@ function Get-McpToolDefinitions {
                     clientName = [ordered]@{ type = 'string' }
                 }
             }
+        },
+        [ordered]@{
+            name        = 'task_gc_preview'
+            description = 'Preview stale/merged task branches and worktrees eligible for cleanup (zero-write DryRun via df task gc).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    includeMergedWorktrees = [ordered]@{ type = 'boolean' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'agents_sync_preview'
+            description = 'Preview thin AI adapter files (CLAUDE.md, GEMINI.md, Copilot, Cursor) and policy-lock hash (zero-write DryRun via df agents sync).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
+            }
         }
     )
 }
@@ -281,6 +299,52 @@ function Read-ProjectPassport {
         repository  = $repoSlug
         tier        = $tier
         ndaLevel    = $nda
+    }
+}
+
+function Invoke-McpDfJson {
+    param(
+        [Parameter(Mandatory)][string[]]$DfArguments,
+        [Parameter(Mandatory)][string]$TimeoutErrorCode,
+        [Parameter(Mandatory)][string]$InvalidOutputErrorCode,
+        [switch]$RequireZeroExit
+    )
+
+    $dfEntry = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\df.ps1'))
+    $pwshExe = (Get-Process -Id $PID).Path
+    $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $script:McpUtf8
+    $psi.StandardErrorEncoding = $script:McpUtf8
+    foreach ($k in @($psi.Environment.Keys)) {
+        if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    foreach ($a in (@('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfEntry) + $DfArguments)) {
+        $psi.ArgumentList.Add($a)
+    }
+
+    $proc = [Diagnostics.Process]::Start($psi)
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(90000)) {
+        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+        $proc.Dispose()
+        throw $TimeoutErrorCode
+    }
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $null = $errTask.GetAwaiter().GetResult()
+    $exitCode = $proc.ExitCode
+    $proc.Dispose()
+
+    if ($RequireZeroExit -and $exitCode -ne 0) { throw $InvalidOutputErrorCode }
+    if ([string]::IsNullOrWhiteSpace($stdout)) { throw $InvalidOutputErrorCode }
+    try {
+        return ($stdout | ConvertFrom-Json)
+    } catch {
+        throw $InvalidOutputErrorCode
     }
 }
 
@@ -552,40 +616,12 @@ function Invoke-McpToolCall {
                 } else { 'standard' }
                 if ($docMode -cnotin @('standard', 'deep', 'release')) { throw 'MCP_INVALID_DOCTOR_MODE' }
 
-                $dfEntry = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\df.ps1'))
-                $pwshExe = (Get-Process -Id $PID).Path
-                $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
-                $psi.UseShellExecute = $false
-                $psi.RedirectStandardOutput = $true
-                $psi.RedirectStandardError = $true
-                $psi.StandardOutputEncoding = $script:McpUtf8
-                $psi.StandardErrorEncoding = $script:McpUtf8
-                foreach ($k in @($psi.Environment.Keys)) {
-                    if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
-                }
-                $psi.Environment['GCM_INTERACTIVE'] = 'never'
-                $docArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfEntry, 'doctor', '-ProjectRoot', $projectRoot, '-Json')
+                $docArgs = @('doctor', '-ProjectRoot', $projectRoot, '-Json')
                 if ($docMode -ceq 'deep') { $docArgs += '-Deep' }
                 elseif ($docMode -ceq 'release') { $docArgs += '-Release' }
-                foreach ($a in $docArgs) { $psi.ArgumentList.Add($a) }
 
-                $proc = [Diagnostics.Process]::Start($psi)
-                $outTask = $proc.StandardOutput.ReadToEndAsync()
-                $errTask = $proc.StandardError.ReadToEndAsync()
-                if (-not $proc.WaitForExit(90000)) {
-                    try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
-                    $proc.Dispose()
-                    throw 'MCP_DOCTOR_TIMEOUT'
-                }
-                $stdout = $outTask.GetAwaiter().GetResult()
-                $null = $errTask.GetAwaiter().GetResult()
-                $proc.Dispose()
-
-                $docObj = $null
-                if (-not [string]::IsNullOrWhiteSpace($stdout)) {
-                    try { $docObj = $stdout | ConvertFrom-Json } catch { $docObj = $null }
-                }
-                if ($null -eq $docObj -or $null -eq $docObj.checks) { throw 'MCP_DOCTOR_INVALID_OUTPUT' }
+                $docObj = Invoke-McpDfJson -DfArguments $docArgs -TimeoutErrorCode 'MCP_DOCTOR_TIMEOUT' -InvalidOutputErrorCode 'MCP_DOCTOR_INVALID_OUTPUT'
+                if ($null -eq $docObj.checks) { throw 'MCP_DOCTOR_INVALID_OUTPUT' }
                 [ordered]@{
                     status = [string]$docObj.status
                     mode   = [string]$docObj.mode
@@ -651,6 +687,21 @@ function Invoke-McpToolCall {
                     fileCount  = [int]$prev.fileCount
                     files      = @($prev.files)
                 }
+                break
+            }
+
+            'task_gc_preview' {
+                $gcArgs = @('task', 'gc', '-DryRun', '-Json', '-ProjectRoot', $projectRoot)
+                if ($argsDict.Contains('includeMergedWorktrees') -and [bool]$argsDict['includeMergedWorktrees']) {
+                    $gcArgs += '-IncludeMergedWorktrees'
+                }
+                Invoke-McpDfJson -DfArguments $gcArgs -TimeoutErrorCode 'MCP_TASK_GC_TIMEOUT' -InvalidOutputErrorCode 'MCP_TASK_GC_FAILED' -RequireZeroExit
+                break
+            }
+
+            'agents_sync_preview' {
+                $agArgs = @('agents', 'sync', '-DryRun', '-Json', '-ProjectRoot', $projectRoot)
+                Invoke-McpDfJson -DfArguments $agArgs -TimeoutErrorCode 'MCP_AGENTS_SYNC_TIMEOUT' -InvalidOutputErrorCode 'MCP_AGENTS_SYNC_FAILED' -RequireZeroExit
                 break
             }
 

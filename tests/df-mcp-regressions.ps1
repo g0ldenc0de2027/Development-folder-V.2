@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 14 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview') 'MCP tools/list exposes all 14 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 16 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview') 'MCP tools/list exposes all 16 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -156,6 +156,18 @@ try {
 
     $psBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["unknown-stack"]}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($psBad.result.isError -and (($psBad.result.content[0].text | ConvertFrom-Json).error -like 'FACTORY_UNKNOWN_PROFILE*')) 'MCP project_scaffold_preview rejects unknown profile fail-closed'
+
+    $gcCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"task_gc_preview","arguments":{"includeMergedWorktrees":true}}}' -Context $repoCtx) | ConvertFrom-Json
+    $gcOut = $gcCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $gcCall.result.isError -and $gcOut.status -ceq 'dry_run' -and $gcOut.includeMergedWorktrees -eq $true -and ($null -ne $gcOut.eligible) -and ($null -ne $gcOut.skippedActiveWorktree)) 'MCP task_gc_preview runs zero-write df task gc DryRun cleanly'
+
+    $gcFail = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"task_gc_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($gcFail.result.isError -and (($gcFail.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TASK_GC_FAILED')) 'MCP task_gc_preview fails closed on non-git project root'
+
+    $agCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"agents_sync_preview","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json
+    $agOut = $agCall.result.content[0].text | ConvertFrom-Json
+    $agPaths = @($agOut.files | ForEach-Object relativePath)
+    Assert-That (-not $agCall.result.isError -and $agOut.status -ceq 'dry_run' -and $agOut.files.Count -eq 4 -and ($agPaths -ccontains 'CLAUDE.md') -and ($agPaths -ccontains 'GEMINI.md')) 'MCP agents_sync_preview enumerates all 4 thin AI adapters cleanly'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path
