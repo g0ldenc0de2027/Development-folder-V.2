@@ -110,15 +110,15 @@ $extractKeys = {
 }
 
 $ruKeys = & $extractKeys 'ru'
-Assert-That ($ruKeys.Count -eq 84) "Canonical RU dictionary defines 84 keys"
+Assert-That ($ruKeys.Count -eq 87) "Canonical RU dictionary defines 87 keys"
 $ruJoined = $ruKeys -join ','
 $totalStrings = 0
 foreach ($loc in $expectedLocales) {
     $locKeys = & $extractKeys $loc
-    Assert-That (($locKeys -join ',') -ceq $ruJoined) "I18N locale '$loc' has exact 84-key parity with RU"
+    Assert-That (($locKeys -join ',') -ceq $ruJoined) "I18N locale '$loc' has exact 87-key parity with RU"
     $totalStrings += $locKeys.Count
 }
-Assert-That ($totalStrings -eq 840) "All 10 Rule 15 locales verified (840 localized strings)"
+Assert-That ($totalStrings -eq 870) "All 10 Rule 15 locales verified (870 localized strings)"
 
 # 4. T-205 Regressions: Velocity heatmap WCAG AA >= 4.5:1 light & dark, canvas redraw, A11y, RTL, uiLocale(), FixedTimeEquals & UNC roots guard
 $velLight = [regex]::Match($html, ':root,\s*html\[data-theme="light"\]\s*\{[^}]*--vel-heat-3:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-4:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-ink:\s*(#[0-9a-fA-F]{6})')
@@ -145,3 +145,4 @@ Assert-That ($ps1Text.Contains('FixedTimeEquals') -and $ps1Text.Contains("root -
 Assert-That ($html.Contains('id="studio-section"') -and $html.Contains('data-i18n="section.studio"') -and $html.Contains('renderStudioPanel') -and $html.Contains("request('studio')")) 'Viewer HTML renders Studio OS Knowledge & Supply Chain panel and queries /studio'
 Assert-That ($html.Contains('id="studio-kb-form"') -and $html.Contains('studio-kb?') -and $html.Contains('studio.backup') -and $html.Contains('studio.workflows') -and $html.Contains('studio.humanGates') -and (([regex]::Matches($html, 'function renderStudioPanel\(')).Count -eq 1) -and (-not $html.Contains('.innerHTML'))) 'Viewer HTML adds /studio-kb search form, automation/DORA metrics, single renderStudioPanel, and uses zero innerHTML'
 Assert-That ($html.Contains('id="project-sdd-section"') -and $html.Contains('data-i18n="section.projectSdd"') -and $html.Contains('function renderProjectSdd(') -and $html.Contains('project-sdd?')) 'Viewer HTML renders Portfolio Project SDD & Quality Gates section and queries /project-sdd'
+Assert-That ($html.Contains('html[dir="rtl"] code, html[dir="rtl"] pre, html[dir="rtl"] .ltr-isolate { direction: ltr; unicode-bidi: isolate; }') -and $html.Contains("c.setAttribute('dir', 'ltr')") -and $html.Contains("t('queue.why')") -and $html.Contains("t('studio.governance')") -and $html.Contains("t('studio.dryRunSafe')")) 'T-236 Viewer HTML adds explicit RTL bidi isolation dir="ltr", queue priority/why, OAR corridor, and Dry-Run clarity'

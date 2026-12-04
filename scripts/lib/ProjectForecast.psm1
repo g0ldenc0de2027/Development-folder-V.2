@@ -264,6 +264,7 @@ function Get-ProjectDoraAiMetrics {
     $reworkPct = if ($depCount -gt 0) { [Math]::Round(($reworkDeploys / [double]$depCount) * 100.0, 2) } else { $null }
     $verTax = if ($genTotal -gt 0) { [Math]::Round($verTotal / $genTotal, 2) } else { $null }
     $cleanPct = if ($aiFirstPassTotal -gt 0) { [Math]::Round(($aiFirstPassClean / [double]$aiFirstPassTotal) * 100.0, 2) } else { $null }
+    $governance = Get-ProjectGovernanceMetrics -Events $Events
 
     return [pscustomobject][ordered]@{
         schemaVersion = 1
@@ -286,7 +287,123 @@ function Get-ProjectDoraAiMetrics {
             verificationTaxRatio = $verTax
             aiFirstPassCleanPct = $cleanPct
         }
+        governance    = $governance
     }
 }
 
-Export-ModuleMember -Function Get-ProjectDateForecast, Compare-ProjectDateForecast, Get-ProjectRiskWeightedEstimate, Get-ProjectDoraAiMetrics
+function Get-ProjectGovernanceMetrics {
+    <#
+    .SYNOPSIS
+    Computes OAR (Owner Attention Ratio), CALIBRATING (n < 15) badge, two-sided reviewer calibration corridor (60-85%), pass^k, and Stop Rules.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyCollection()][object[]]$Events = @(),
+        [ValidateRange(1, 10)][int]$PassKExponent = 3
+    )
+
+    $ownerMinutes = [Collections.Generic.List[double]]::new()
+    $reviewTotal = 0
+    $reviewApproved = 0
+    $passSamples = 0
+    $passClean = 0
+
+    foreach ($ev in @($Events)) {
+        if ($null -eq $ev) { continue }
+        $kind = if ($ev -is [Collections.IDictionary] -and $ev.Contains('kind')) {
+            [string]$ev['kind']
+        } elseif ($ev.PSObject.Properties['kind']) {
+            [string]$ev.kind
+        } else { '' }
+
+        $getVal = {
+            param([string]$Prop)
+            if ($ev -is [Collections.IDictionary] -and $ev.Contains($Prop)) { return $ev[$Prop] }
+            if ($ev.PSObject.Properties[$Prop]) { return $ev.$Prop }
+            return $null
+        }
+
+        $om = & $getVal 'ownerMinutes'
+        if ($null -ne $om) {
+            $ownerMinutes.Add([double]$om)
+        }
+
+        if ($kind -in @('review', 'pr')) {
+            $hasDecision = $null -ne (& $getVal 'approved') -or $null -ne (& $getVal 'reviewDecision')
+            if ($kind -ceq 'review' -or $hasDecision) {
+                $reviewTotal++
+                $appRaw = & $getVal 'approved'
+                $decRaw = ([string](& $getVal 'reviewDecision')).Trim().ToLowerInvariant()
+                if (($null -ne $appRaw -and [bool]$appRaw) -or $decRaw -in @('approve', 'approved')) {
+                    $reviewApproved++
+                }
+            }
+        }
+
+        if ($kind -eq 'pr' -or $null -ne (& $getVal 'firstPassClean')) {
+            $passSamples++
+            $cleanRaw = & $getVal 'firstPassClean'
+            if ($null -ne $cleanRaw -and [bool]$cleanRaw) {
+                $passClean++
+            }
+        }
+    }
+
+    $oarMedian = Get-ForecastMedianValue -Values $ownerMinutes.ToArray()
+    $oarStatus = if ($null -eq $oarMedian) {
+        'UNAVAILABLE'
+    } elseif ($oarMedian -le 8.0) {
+        'TARGET'
+    } elseif ($oarMedian -le 20.0) {
+        'WATCH'
+    } else {
+        'ALERT'
+    }
+
+    $sampleSize = [Math]::Max($ownerMinutes.Count, [Math]::Max($reviewTotal, $passSamples))
+    $calibrationStatus = if ($sampleSize -lt 15) { 'CALIBRATING' } else { 'CALIBRATED' }
+    $calibrationBadge = if ($sampleSize -lt 15) { "CALIBRATING (n=$sampleSize < 15)" } else { "CALIBRATED (n=$sampleSize)" }
+
+    $approvalPct = if ($reviewTotal -gt 0) { [Math]::Round(($reviewApproved / [double]$reviewTotal) * 100.0, 2) } else { $null }
+    $corridorStatus = if ($null -eq $approvalPct) {
+        'UNAVAILABLE'
+    } elseif ($approvalPct -gt 95.0) {
+        'RUBBER_STAMP_RISK'
+    } elseif ($approvalPct -lt 30.0) {
+        'NOISE_RISK'
+    } elseif ($approvalPct -ge 60.0 -and $approvalPct -le 85.0) {
+        'HEALTHY_CORRIDOR'
+    } else {
+        'OUTSIDE_CORRIDOR'
+    }
+
+    $firstPassRate = if ($passSamples -gt 0) { $passClean / [double]$passSamples } else { $null }
+    $passK = if ($null -ne $firstPassRate) { [Math]::Round([Math]::Pow($firstPassRate, $PassKExponent), 4) } else { $null }
+
+    $stopRules = [Collections.Generic.List[string]]::new()
+    if ($oarStatus -ceq 'ALERT') { $stopRules.Add('OAR_ABOVE_ALERT') }
+    if ($corridorStatus -ceq 'RUBBER_STAMP_RISK') { $stopRules.Add('REVIEW_RUBBER_STAMP') }
+    if ($corridorStatus -ceq 'NOISE_RISK') { $stopRules.Add('REVIEW_HIGH_NOISE') }
+    if ($calibrationStatus -ceq 'CALIBRATED' -and $null -ne $passK -and $passK -lt 0.70) { $stopRules.Add('PASS_K_BELOW_THRESHOLD') }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion       = 1
+        oarTargetMaxMinutes = 8
+        oarAlertAboveMin    = 20
+        oarMedianMinutes    = $oarMedian
+        oarStatus           = $oarStatus
+        sampleSize          = $sampleSize
+        calibrationStatus   = $calibrationStatus
+        calibrationBadge    = $calibrationBadge
+        reviewTotal         = $reviewTotal
+        reviewApprovalPct   = $approvalPct
+        corridorRangePct    = '60-85%'
+        corridorStatus      = $corridorStatus
+        passKExponent       = $PassKExponent
+        passKScore          = $passK
+        stopRulesTriggered  = @($stopRules)
+        stopRequired        = ($stopRules.Count -gt 0)
+    }
+}
+
+Export-ModuleMember -Function Get-ProjectDateForecast, Compare-ProjectDateForecast, Get-ProjectRiskWeightedEstimate, Get-ProjectDoraAiMetrics, Get-ProjectGovernanceMetrics

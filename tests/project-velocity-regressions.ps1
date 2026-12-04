@@ -277,6 +277,8 @@ try {
         $tooWide = ($_.Exception.Message -ceq 'VELOCITY_INVALID_CUSTOM_RANGE')
     }
     Assert-VelocityTrue $tooWide 'Custom window rejects spans wider than 366 days fail-closed'
+
+    Assert-VelocityTrue ($dstRep.kpi.calibrationStatus -ceq 'CALIBRATING' -and $dstRep.kpi.calibrationBadge.Contains('CALIBRATING') -and $dstRep.kpi.oarStatus -ceq 'UNAVAILABLE') 'T-236 ProjectVelocity attaches CALIBRATING (n<15) and OAR KPI metadata cleanly'
 } finally {
     Remove-Item Env:GIT_AUTHOR_DATE, Env:GIT_COMMITTER_DATE, Env:GIT_CONFIG_NOSYSTEM, Env:GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
     foreach ($envName in $savedGitEnv.Keys) {

@@ -210,6 +210,13 @@ function Get-StudioStatus {
             specEngineReady     = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/SpecEngine.psm1') -PathType Leaf)
             workflowEngineReady = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/StudioWorkflow.psm1') -PathType Leaf)
             doraFramework       = 'DORA-2025-2026+AI'
+            governance          = [ordered]@{
+                oarTargetMaxMinutes   = 8
+                oarAlertAboveMinutes  = 20
+                reviewCorridor        = '60-85%'
+                calibrationMinSamples = 15
+                dryRunDefault         = $true
+            }
             customerDashboard   = [ordered]@{
                 scope   = 'Spec+Traceability'
                 quality = 'Oracle+ASI01-10'
@@ -614,24 +621,24 @@ function Get-TrackerAction($Task, $Project, $Assignments) {
             $queue.stale -or !$queue.items.ContainsKey($_) -or
                 $queue.items[$_].state -ne 'accepted' -or $queue.items[$_].comparison -ne 'match'
         })
-        return @{ text = $instruction.text; blocked = [bool]$missing.Count; assignments = $missing }
+        return @{ text = $instruction.text; blocked = [bool]$missing.Count; assignments = $missing; priority = $(if ($missing.Count) { 'P0' } else { 'P1' }); why = $(if ($missing.Count) { 'Missing required assignment evidence in queue' } else { 'Explicit owner action rule in project config' }) }
     }
     $versions = @($Task.versions.Values | Where-Object { $_.sources.stale -contains $false })
     if (!$versions.Count -or @($versions | Where-Object status -NotIn 'merged','closed','accepted','done','completed').Count -eq 0) { return }
-    if ($versions.needsDecision -contains $true) { return @{ text = 'Получить решение владельца' } }
+    if ($versions.needsDecision -contains $true) { return @{ text = 'Получить решение владельца'; priority = 'P1'; why = 'Task card marks needsDecision=true' } }
     if (!$queue.stale) {
         $conflicts = @($Assignments | Where-Object comparison -EQ 'conflict')
-        if ($conflicts.Count) { return @{ text = 'Сверить версии отчёта'; assignments = @($conflicts.id) } }
+        if ($conflicts.Count) { return @{ text = 'Сверить версии отчёта'; assignments = @($conflicts.id); priority = 'P1'; why = 'Assignment report vs accepted state conflict' } }
     }
     if ($Project.bindings.ContainsKey($Task.id) -and ($queue.stale  -or
         @($Assignments | Where-Object { $_.state -eq 'unknown' -or ($_.accepted.state -eq 'readable' -and $_.report.state -eq 'unavailable') }).Count)) {
-        return @{ text = 'Восстановить доступ к источнику'; assignments = $Project.bindings[$Task.id] }
+        return @{ text = 'Восстановить доступ к источнику'; assignments = $Project.bindings[$Task.id]; priority = 'P2'; why = 'Bound queue or report source is stale/unavailable' }
     }
-    if (@($versions | Where-Object blocker).Count) { return @{ text = 'Устранить блокер' } }
+    if (@($versions | Where-Object blocker).Count) { return @{ text = 'Устранить блокер'; priority = 'P0'; why = 'Active blocker declared on task version' } }
     $pending = @($Assignments | Where-Object state -EQ 'reported')
     if ($pending.Count) {
         $label = if ($pending.Count -eq 1) { 'Проверить отчёт' } else { "Проверить отчёты ($($pending.Count))" }
-        return @{ text = $label; assignments = @($pending.id) }
+        return @{ text = $label; assignments = @($pending.id); priority = 'P2'; why = 'Reported assignment awaiting owner verification' }
     }
 }
 
