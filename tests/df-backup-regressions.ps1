@@ -41,13 +41,14 @@ try {
     [IO.File]::WriteAllText((Join-Path $studioDir '.git/HEAD'), "ref: refs/heads/main`n", $utf8)
 
     $extraDir = Join-Path $fixtureRoot 'extra-registry'
-    foreach ($sub in @($extraDir, (Join-Path $extraDir 'node_modules/pkg'), (Join-Path $extraDir '.venv/bin'), (Join-Path $extraDir '.vs'))) {
+    foreach ($sub in @($extraDir, (Join-Path $extraDir 'node_modules/pkg'), (Join-Path $extraDir '.venv/bin'), (Join-Path $extraDir '.vs'), (Join-Path $extraDir 'temp'))) {
         [void][IO.Directory]::CreateDirectory($sub)
     }
     [IO.File]::WriteAllText((Join-Path $extraDir 'viewer-registry.json'), "{`"projects`":[]}`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $extraDir 'node_modules/pkg/index.js'), 'module.exports = {};', $utf8)
     [IO.File]::WriteAllText((Join-Path $extraDir '.venv/bin/py'), '# venv', $utf8)
     [IO.File]::WriteAllText((Join-Path $extraDir '.vs/state.suo'), 'vs', $utf8)
+    [IO.File]::WriteAllText((Join-Path $extraDir 'temp/scratch.bin'), 'scratch', $utf8)
 
     # 1. DryRun
     $dryOut = Join-Path $fixtureRoot 'bak-dry'

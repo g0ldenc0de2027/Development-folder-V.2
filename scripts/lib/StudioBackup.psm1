@@ -11,7 +11,7 @@ $script:BackupUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:BackupZipUtf8 = [Text.UTF8Encoding]::new($false)
 
 $script:BackupSkipDirs = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.git', '.index', '.worktrees', 'node_modules', '.venv', '__pycache__', '.vs'),
+    [string[]]@('.git', '.index', '.worktrees', 'node_modules', '.venv', '__pycache__', '.vs', 'temp'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 

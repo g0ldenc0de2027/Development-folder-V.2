@@ -859,9 +859,10 @@ function Invoke-DfSpecConverge {
                 $staleReason = 'EV_SHA_UNKNOWN'
             } else {
                 $changed = @($dRes.StdOut -split "`r?`n" | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
-                if ($changed -ccontains $specLoc.RelPath -or $changed -ccontains $traceLoc.RelPath -or (@($changed | Where-Object { $_.StartsWith('spec/', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0)) {
+                $nonTraceChanged = @($changed | Where-Object { -not $_.Equals($traceLoc.RelPath, [StringComparison]::OrdinalIgnoreCase) })
+                if ($nonTraceChanged -ccontains $specLoc.RelPath -or (@($nonTraceChanged | Where-Object { $_.StartsWith('spec/', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0)) {
                     $staleReason = 'SPEC_CHANGED_SINCE_EV'
-                } elseif ($changed.Count -gt 0) {
+                } elseif ($nonTraceChanged.Count -gt 0) {
                     $staleReason = 'EV_SHA_DRIFT'
                 }
             }
