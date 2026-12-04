@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 26 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom') 'MCP tools/list exposes all 26 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 27 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom,handover_cleanroom_verify') 'MCP tools/list exposes all 27 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -223,7 +223,7 @@ try {
     $orOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"test_oracle_audit","arguments":{}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $asOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"agentic_sbom","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $pkMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
-    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'pass' -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 26 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
+    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'pass' -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 27 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path
@@ -287,6 +287,22 @@ try {
     $prodSyncRes = Invoke-DfAgentsSync -ProjectRoot $prodSyncDir
     $prodClaude = [IO.File]::ReadAllText((Join-Path $prodSyncDir 'CLAUDE.md'), $utf8)
     Assert-That (-not $prodClaude.Contains('scripts/df.ps1') -and $prodClaude.Contains('strict-local-only') -and $prodClaude.Contains('tier=C3') -and $prodSyncRes.within200LineBudget -and $prodSyncRes.nestedAgents.Count -eq 1 -and $prodSyncRes.nestedAgents[0].relativePath -ceq 'packages/api/AGENTS.md') 'df agents sync preserves product-repo context, checks 200-line budget, and discovers nested AGENTS.md'
+
+    # T-226: handover_preview options + handover_cleanroom_verify
+    $hoPrevCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":701,"method":"tools/call","params":{"name":"handover_preview","arguments":{"deliveryMode":"SaaS","includeUat":true,"includeReleaseNotes":true,"includeRetiredChecklist":true}}}' -Context $ctx) | ConvertFrom-Json
+    $hoPrevPayload = $hoPrevCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $hoPrevCall.result.isError -and $hoPrevPayload.status -ceq 'dry_run' -and $hoPrevPayload.deliveryMode -ceq 'SaaS' -and $hoPrevPayload.uatFiles.Count -eq 2 -and $hoPrevPayload.releaseNotesFile -ceq 'RELEASE-NOTES.md' -and $hoPrevPayload.retiredChecklistFile -ceq 'RETIRED-CHECKLIST.md') 'MCP handover_preview reports SaaS UAT, Release Notes, and RETIRED options cleanly'
+
+    $mcpHoDir = Join-Path $fixtureRoot 'mcp-handover-pack'
+    $mcpHoRes = Export-DfHandoverPack -ProjectRoot $projRoot -OutDir $mcpHoDir -IncludeUat -IncludeReleaseNotes
+    $mcpCrReq = (@{ jsonrpc = '2.0'; id = 702; method = 'tools/call'; params = @{ name = 'handover_cleanroom_verify'; arguments = @{ archivePath = (Join-Path $mcpHoDir $mcpHoRes.archiveFile); requireSbom = $true; requireUat = $true } } } | ConvertTo-Json -Depth 6 -Compress)
+    $mcpCrCall = (Invoke-McpRequest -RequestJson $mcpCrReq -Context $ctx) | ConvertFrom-Json
+    $mcpCrPayload = $mcpCrCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $mcpCrCall.result.isError -and $mcpCrPayload.status -ceq 'pass' -and $mcpCrPayload.hasSbom -and $mcpCrPayload.hasUat) 'MCP handover_cleanroom_verify verifies clean handover archive'
+
+    $cronCrCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:cron' }
+    $cronCrCall = (Invoke-McpRequest -RequestJson $mcpCrReq -Context $cronCrCtx) | ConvertFrom-Json
+    Assert-That ($cronCrCall.result.isError -and ($cronCrCall.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CRON_ACCESS_FORBIDDEN') 'MCP handover_cleanroom_verify blocks cron role'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

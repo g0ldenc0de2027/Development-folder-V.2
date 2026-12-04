@@ -153,6 +153,138 @@ try {
     try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-l1') } catch { $l1Err = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak-latin1.txt') }
     Assert-That $l1Err 'Export-DfHandoverPack blocks secret inside non-UTF-8 file'
     Remove-Item -LiteralPath (Join-Path $prodDir 'src/leak-latin1.txt') -Force
+
+    # 6. T-226: 0-byte payload file, Full risk profile UAT + ReleaseNotes + RETIRED checklist + ECDSA signature + CleanRoomVerify
+    Import-Module (Join-Path $repoRoot 'scripts/lib/StudioSigning.psm1') -Force
+    $keyDir = Join-Path $fixtureRoot 'keys-pair'
+    $kp = New-DfSigningKeyPair -OutDir $keyDir -KeyId 'handover-test'
+
+    $fullScaff = New-DfProject `
+        -ControlPlaneRoot $repoRoot `
+        -Name 'acme-enterprise' `
+        -Destination $projectsDir `
+        -Profiles @('ts-web', 'docker-infra') `
+        -RiskProfile 'Full' `
+        -Tier 'C3' `
+        -NdaLevel 'strict-local-only' `
+        -ClientName 'Acme Enterprise'
+    $fullDir = $fullScaff.targetDir
+    # Inject a 0-byte payload file to verify [AllowEmptyCollection()] fix in SHA-256 and secret scan
+    [IO.File]::WriteAllBytes((Join-Path $fullDir 'src/.gitkeep'), [byte[]]@())
+
+    $uatOnly = New-DfUatScript -ProjectRoot $fullDir
+    Assert-That ($uatOnly.status -ceq 'ok' -and $uatOnly.requirementCount -ge 1 -and $uatOnly.scenarioCount -ge 1 -and ($uatOnly.uatMarkdown -notmatch "`r") -and ($uatOnly.acceptanceActMarkdown -notmatch "`r") -and ($uatOnly.uatMarkdown -notmatch '[A-Za-z]:\\')) 'New-DfUatScript generates UAT script and Acceptance Act without CR or host paths'
+
+    $relOnly = New-DfReleaseNotes -ProjectRoot $fullDir -Version '1.2.0' -CommitMessages @(
+        'feat(api)!: drop legacy v1 endpoint',
+        'feat(ui): add customer portal view',
+        'fix(auth): enforce token expiry check',
+        'security: rotate signing certificates',
+        'perf: cache KB index lookup',
+        'docs: update operator runbook',
+        'chore: bump dependencies'
+    )
+    Assert-That ($relOnly.status -ceq 'ok' -and $relOnly.breakingCount -eq 1 -and $relOnly.counts.feat -eq 2 -and $relOnly.counts.fix -eq 1 -and $relOnly.counts.security -eq 1 -and $relOnly.counts.perf -eq 1 -and $relOnly.counts.docs -eq 1 -and ($relOnly.markdown -notmatch "`r")) 'New-DfReleaseNotes groups Conventional Commits accurately'
+
+    $fullOutDir = Join-Path $fixtureRoot 'handover-full-t226'
+    $fullRes = Export-DfHandoverPack `
+        -ProjectRoot $fullDir `
+        -OutDir $fullOutDir `
+        -DeliveryMode 'SaaS' `
+        -IncludeUat `
+        -IncludeReleaseNotes `
+        -IncludeRetiredChecklist `
+        -CleanRoomVerify `
+        -SigningKeyPath $kp.privateKeyPath `
+        -Signer 't226-bot'
+
+    Assert-That (
+        $fullRes.status -ceq 'exported' -and
+        $fullRes.deliveryMode -ceq 'SaaS' -and
+        $fullRes.uatFiles.Count -eq 2 -and
+        $fullRes.releaseNotesFile -ceq 'RELEASE-NOTES.md' -and
+        $fullRes.retiredChecklistFile -ceq 'RETIRED-CHECKLIST.md' -and
+        $null -ne $fullRes.cleanRoom -and
+        $fullRes.cleanRoom.status -ceq 'pass' -and
+        $fullRes.cleanRoom.signatureVerified
+    ) 'Export-DfHandoverPack exports SaaS bundle with UAT, Release Notes, RETIRED checklist, ECDSA signature, and passing Clean-Room verify'
+
+    $fullZip = Join-Path $fullOutDir $fullRes.archiveFile
+    $fullDossier = [IO.File]::ReadAllText((Join-Path $fullOutDir 'HANDOVER-DOSSIER.md'), $utf8)
+    Assert-That (
+        $fullDossier.Contains('5-Block Handover & Gate G6 Go/No-Go Checklist') -and
+        $fullDossier.Contains('Delivery Mode Matrix (CodeTransfer vs SaaS)') -and
+        $fullDossier.Contains('AI-Artifacts Handover Policy') -and
+        $fullDossier.Contains('Decommissioning (RETIRED) Checklist') -and
+        $fullDossier.Contains('SaaS')
+    ) 'HANDOVER-DOSSIER.md includes 5-block checklist, Delivery Mode matrix, AI-Artifacts policy, and RETIRED section'
+
+    $crFull = Test-DfCleanRoomHandover -ArchivePath $fullZip -PublicKeyPath $kp.publicKeyPath -DeliveryMode 'SaaS' -RequireSbom -RequireUat -RequireRunbooks
+    Assert-That ($crFull.status -ceq 'pass' -and $crFull.signatureVerified -and $crFull.hasSbom -and $crFull.hasUat -and $crFull.hasReleaseNotes -and $crFull.hasRetiredChecklist -and $crFull.verifiedFiles -eq $fullRes.fileCount) 'Test-DfCleanRoomHandover verifies 0-byte files, SBOM, UAT, Runbooks, Release Notes, RETIRED, and pinned ECDSA key'
+
+    # 7. Clean-room negative tests: tampered SHA, forbidden leaked file, ZipSlip traversal
+    $tamperedZip = Join-Path $fixtureRoot 'tampered.zip'
+    Copy-Item -LiteralPath $fullZip -Destination $tamperedZip
+    $tFs = [IO.File]::Open($tamperedZip, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+    try {
+        $tZip = [IO.Compression.ZipArchive]::new($tFs, [IO.Compression.ZipArchiveMode]::Update)
+        try {
+            $eOld = $tZip.GetEntry('README.md')
+            if ($null -ne $eOld) { $eOld.Delete() }
+            $eNew = $tZip.CreateEntry('README.md')
+            $swT = [IO.StreamWriter]::new($eNew.Open(), $utf8)
+            $swT.Write("tampered content`n")
+            $swT.Dispose()
+        } finally { $tZip.Dispose() }
+    } finally { $tFs.Dispose() }
+    $crTamper = Test-DfCleanRoomHandover -ArchivePath $tamperedZip
+    $crTamperCodes = @($crTamper.findings | ForEach-Object { $_['code'] })
+    Assert-That ($crTamper.status -ceq 'fail' -and ($crTamperCodes -ccontains 'CLEANROOM_SHA_MISMATCH')) 'Test-DfCleanRoomHandover detects tampered archive payload SHA-256 mismatch'
+
+    $leakZip = Join-Path $fixtureRoot 'leak-env.zip'
+    Copy-Item -LiteralPath $fullZip -Destination $leakZip
+    $lFs = [IO.File]::Open($leakZip, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+    try {
+        $lZip = [IO.Compression.ZipArchive]::new($lFs, [IO.Compression.ZipArchiveMode]::Update)
+        try {
+            $eEnv = $lZip.CreateEntry('.env')
+            $swE = [IO.StreamWriter]::new($eEnv.Open(), $utf8)
+            $swE.Write("LOCAL_ONLY=1`n")
+            $swE.Dispose()
+        } finally { $lZip.Dispose() }
+    } finally { $lFs.Dispose() }
+    $crLeak = Test-DfCleanRoomHandover -ArchivePath $leakZip
+    $crLeakCodes = @($crLeak.findings | ForEach-Object { $_['code'] })
+    Assert-That ($crLeak.status -ceq 'fail' -and ($crLeakCodes -ccontains 'CLEANROOM_FORBIDDEN_FILE_LEAK')) 'Test-DfCleanRoomHandover blocks forbidden .env file leak inside archive'
+
+    $slipZip = Join-Path $fixtureRoot 'zipslip.zip'
+    $sFs = [IO.File]::Open($slipZip, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite)
+    try {
+        $sZip = [IO.Compression.ZipArchive]::new($sFs, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $eSlip = $sZip.CreateEntry('../evil.txt')
+            $swS = [IO.StreamWriter]::new($eSlip.Open(), $utf8)
+            $swS.Write("escape`n")
+            $swS.Dispose()
+        } finally { $sZip.Dispose() }
+    } finally { $sFs.Dispose() }
+    $crSlip = Test-DfCleanRoomHandover -ArchivePath $slipZip
+    $crSlipCodes = @($crSlip.findings | ForEach-Object { $_['code'] })
+    Assert-That ($crSlip.status -ceq 'fail' -and ($crSlipCodes -ccontains 'CLEANROOM_ZIP_SLIP')) 'Test-DfCleanRoomHandover blocks ZipSlip entry paths without writing outside temp root'
+
+    # 8. CLI end-to-end handover & -VerifyArchive
+    $dfEntry = Join-Path $repoRoot 'scripts/df.ps1'
+    $pwshExe = (Get-Process -Id $PID).Path
+    $cliOutDir = Join-Path $fixtureRoot 'handover-cli-t226'
+    $cliJson = & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -ProjectRoot $fullDir -OutDir $cliOutDir -DeliveryMode SaaS -IncludeUat -IncludeReleaseNotes -IncludeRetiredChecklist -CleanRoomVerify -Json | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $cliJson.status -ceq 'exported' -and $cliJson.cleanRoom.status -ceq 'pass') 'df handover CLI runs end-to-end with UAT, Release Notes, RETIRED checklist, and CleanRoomVerify'
+
+    $cliZip = Join-Path $cliOutDir $cliJson.archiveFile
+    $verOk = & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyArchive $cliZip -RequireSbom -RequireUat -RequireRunbooks -Json | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $verOk.status -ceq 'pass') 'df handover -VerifyArchive passes on valid package'
+
+    & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyArchive $tamperedZip -Json *> $null
+    Assert-That ($LASTEXITCODE -ne 0) 'df handover -VerifyArchive exits non-zero fail-closed on tampered archive'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

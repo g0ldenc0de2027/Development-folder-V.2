@@ -205,11 +205,15 @@ function Get-McpToolDefinitions {
         },
         [ordered]@{
             name        = 'handover_preview'
-            description = 'Run a zero-write client handover dry-run (secret guard, exclusion filter, file count, total bytes, and sample manifest).'
+            description = 'Run a zero-write client handover dry-run (secret guard, exclusion filter, UAT/release notes/RETIRED options, file count, total bytes, and sample manifest).'
             inputSchema = [ordered]@{
                 type       = 'object'
                 properties = [ordered]@{
-                    maxFileBytes = [ordered]@{ type = 'integer'; minimum = 1024; maximum = 104857600 }
+                    maxFileBytes            = [ordered]@{ type = 'integer'; minimum = 1024; maximum = 104857600 }
+                    deliveryMode            = [ordered]@{ type = 'string'; enum = @('CodeTransfer', 'SaaS') }
+                    includeUat              = [ordered]@{ type = 'boolean' }
+                    includeReleaseNotes     = [ordered]@{ type = 'boolean' }
+                    includeRetiredChecklist = [ordered]@{ type = 'boolean' }
                 }
             }
         },
@@ -391,6 +395,22 @@ function Get-McpToolDefinitions {
             inputSchema = [ordered]@{
                 type       = 'object'
                 properties = [ordered]@{}
+            }
+        },
+        [ordered]@{
+            name        = 'handover_cleanroom_verify'
+            description = 'Verify a client handover ZIP archive in an isolated clean room (ZipSlip safety, excluded files, MANIFEST.sha256 parity, secret scan, SBOM, UAT, runbooks, and ECDSA signature).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('archivePath')
+                properties = [ordered]@{
+                    archivePath     = [ordered]@{ type = 'string' }
+                    publicKeyPath   = [ordered]@{ type = 'string' }
+                    deliveryMode    = [ordered]@{ type = 'string'; enum = @('CodeTransfer', 'SaaS') }
+                    requireSbom     = [ordered]@{ type = 'boolean' }
+                    requireUat      = [ordered]@{ type = 'boolean' }
+                    requireRunbooks = [ordered]@{ type = 'boolean' }
+                }
             }
         }
     )
@@ -804,14 +824,32 @@ function Invoke-McpToolCall {
                     if ($maxBytes -lt 1024 -or $maxBytes -gt 104857600) { throw 'MCP_INVALID_MAX_FILE_BYTES' }
                 }
                 $previewOut = Join-Path ([IO.Path]::GetTempPath()) 'df-mcp-handover-preview'
-                $pack = Export-DfHandoverPack -ProjectRoot $projectRoot -OutDir $previewOut -MaxFileBytes $maxBytes -DryRun
+                $hoArgs = @{
+                    ProjectRoot  = $projectRoot
+                    OutDir       = $previewOut
+                    MaxFileBytes = $maxBytes
+                    DryRun       = $true
+                }
+                if ($argsDict.Contains('deliveryMode') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['deliveryMode'])) {
+                    $dm = [string]$argsDict['deliveryMode']
+                    if ($dm -cnotin @('CodeTransfer', 'SaaS')) { throw 'MCP_INVALID_DELIVERY_MODE' }
+                    $hoArgs['DeliveryMode'] = $dm
+                }
+                if ($argsDict.Contains('includeUat') -and [bool]$argsDict['includeUat']) { $hoArgs['IncludeUat'] = $true }
+                if ($argsDict.Contains('includeReleaseNotes') -and [bool]$argsDict['includeReleaseNotes']) { $hoArgs['IncludeReleaseNotes'] = $true }
+                if ($argsDict.Contains('includeRetiredChecklist') -and [bool]$argsDict['includeRetiredChecklist']) { $hoArgs['IncludeRetiredChecklist'] = $true }
+                $pack = Export-DfHandoverPack @hoArgs
                 [ordered]@{
-                    status        = $pack.status
-                    projectName   = $pack.projectName
-                    fileCount     = $pack.fileCount
-                    totalBytes    = $pack.totalBytes
-                    excludedCount = $pack.excludedCount
-                    sampleFiles   = @($pack.files | Select-Object -First 25 | ForEach-Object path)
+                    status               = $pack.status
+                    projectName          = $pack.projectName
+                    deliveryMode         = $pack.deliveryMode
+                    fileCount            = $pack.fileCount
+                    totalBytes           = $pack.totalBytes
+                    excludedCount        = $pack.excludedCount
+                    uatFiles             = @($pack.uatFiles)
+                    releaseNotesFile     = $pack.releaseNotesFile
+                    retiredChecklistFile = $pack.retiredChecklistFile
+                    sampleFiles          = @($pack.files | Select-Object -First 25 | ForEach-Object path)
                 }
                 break
             }
@@ -1056,6 +1094,29 @@ function Invoke-McpToolCall {
 
             'agentic_sbom' {
                 Get-DfAgenticSbom -ProjectRoot $projectRoot
+                break
+            }
+
+            'handover_cleanroom_verify' {
+                $normRole = $callerRole.Trim().ToLowerInvariant()
+                if ($normRole -in @('cron', 'role:cron', 'background-cron')) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
+                if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
+                    throw 'MCP_ARCHIVE_PATH_REQUIRED'
+                }
+                $archivePath = Assert-KbLocalPath -Path ([string]$argsDict['archivePath']) -MustExist $true
+                $crArgs = @{ ArchivePath = $archivePath }
+                if ($argsDict.Contains('publicKeyPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['publicKeyPath'])) {
+                    $crArgs['PublicKeyPath'] = Assert-KbLocalPath -Path ([string]$argsDict['publicKeyPath']) -MustExist $true
+                }
+                if ($argsDict.Contains('deliveryMode') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['deliveryMode'])) {
+                    $dm = [string]$argsDict['deliveryMode']
+                    if ($dm -cnotin @('CodeTransfer', 'SaaS')) { throw 'MCP_INVALID_DELIVERY_MODE' }
+                    $crArgs['DeliveryMode'] = $dm
+                }
+                if ($argsDict.Contains('requireSbom') -and [bool]$argsDict['requireSbom']) { $crArgs['RequireSbom'] = $true }
+                if ($argsDict.Contains('requireUat') -and [bool]$argsDict['requireUat']) { $crArgs['RequireUat'] = $true }
+                if ($argsDict.Contains('requireRunbooks') -and [bool]$argsDict['requireRunbooks']) { $crArgs['RequireRunbooks'] = $true }
+                Test-DfCleanRoomHandover @crArgs
                 break
             }
 
