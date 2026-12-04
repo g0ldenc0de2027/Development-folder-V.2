@@ -151,6 +151,21 @@ try {
     $convClean = Invoke-DfSpecConverge -ProjectRoot $cleanProj
     Assert-SpecThat ($convClean.status -ceq 'pass' -and $convClean.implemented -eq 2 -and $convClean.stale -eq 0 -and $convClean.missing -eq 0) 'Invoke-DfSpecConverge reports 2 implemented and pass when ev_sha matches HEAD'
 
+    # 2b. T-228: Committing plan/traceability.csv with prior ev_sha (when only traceability changed) must remain implemented without false STALE;
+    #     changing a non-spec source file after ev_sha triggers EV_SHA_DRIFT
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,$exactSha,PASS,done`nNFR-001,tests/auth.ps1,EV-002,$exactSha,PASS,done`n", $utf8)
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', 'plan/traceability.csv') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('commit', '-m', 'record committed ev_sha without spec changes') -EmptyCfg $emptyCfg
+    $convCommittedTrace = Invoke-DfSpecConverge -ProjectRoot $cleanProj
+    Assert-SpecThat ($convCommittedTrace.status -ceq 'pass' -and $convCommittedTrace.implemented -eq 2 -and $convCommittedTrace.stale -eq 0) 'Invoke-DfSpecConverge ignores traceability-only diff after ev_sha without false STALE'
+
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'tests/auth.ps1'), "# covers FR-001 and NFR-001 (drifted edit)`n", $utf8)
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', 'tests/auth.ps1') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('commit', '-m', 'modify non-spec test after ev_sha') -EmptyCfg $emptyCfg
+    $convDrift = Invoke-DfSpecConverge -ProjectRoot $cleanProj
+    $fr1Drift = @($convDrift.items | Where-Object { $_.reqId -ceq 'FR-001' }) | Select-Object -First 1
+    Assert-SpecThat ($convDrift.status -ceq 'fail' -and $fr1Drift.state -ceq 'stale' -and $fr1Drift.staleReason -ceq 'EV_SHA_DRIFT') 'Invoke-DfSpecConverge detects EV_SHA_DRIFT when non-spec file changes after ev_sha'
+
     # 3. Modify spec.md in a new commit -> old ev_sha automatically becomes STALE
     [IO.File]::WriteAllText((Join-Path $cleanProj 'spec/spec.md'), "$cleanSpec`n`n### FR-002 — Audit Log`n- **Priority:** P0`n- **Description:** Когда меняется доступ, система ДОЛЖНА писать запись в аудит (<= 50 мс).`n- **Acceptance:** Audit record persisted`n- **Owner:** owner`n- **Source:** cr-1`n", $utf8)
     $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', 'spec/spec.md') -EmptyCfg $emptyCfg

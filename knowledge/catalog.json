@@ -601,6 +601,28 @@
           "kb-check:pass"
         ]
       }
+    },
+    {
+      "id": "v314-lifecycle-and-dogfooding-lessons",
+      "kind": "reference",
+      "title": "Уроки Studio OS V3.14: SDD, оркестрация P1-P12, Clean-Room сдачи и пилот",
+      "status": "accepted",
+      "path": "knowledge/records/v314-lifecycle-and-dogfooding-lessons.md",
+      "contentSha256": "fb34f71123716ea3a27b8d2ccea723d5aebd5bf296874ae118c144bb7a9f1e49",
+      "sources": [
+        "release:1.0.0-v3.14",
+        "task:T-222..T-228",
+        "pilot:pilot-orders-v314"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-04T14:13:00Z",
+        "contentSha256": "fb34f71123716ea3a27b8d2ccea723d5aebd5bf296874ae118c144bb7a9f1e49",
+        "evidence": [
+          "owner-review:T-228",
+          "kb-check:pass"
+        ]
+      }
     }
   ]
 }
