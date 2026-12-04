@@ -21,7 +21,7 @@ $script:BackupSkipExtensions = [System.Collections.Generic.HashSet[string]]::new
 )
 
 function Get-BackupSha256Hex {
-    param([Parameter(Mandatory)][byte[]]$Bytes)
+    param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
 }
 
