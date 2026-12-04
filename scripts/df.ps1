@@ -1420,7 +1420,7 @@ switch ($commandKey) {
 
     'handover' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectHandover.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('DryRun', 'SkipSbom', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('DryRun', 'SkipSbom', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_HANDOVER_MISSING:OutDir' }
         $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
@@ -1429,6 +1429,8 @@ switch ($commandKey) {
             OutDir      = [string]$parsed.Values['OutDir']
         }
         if ($parsed.Values.Contains('MaxFileBytes')) { $handoverArgs['MaxFileBytes'] = [int]$parsed.Values['MaxFileBytes'] }
+        if ($parsed.Values.Contains('SigningKeyPath')) { $handoverArgs['SigningKeyPath'] = [string]$parsed.Values['SigningKeyPath'] }
+        if ($parsed.Values.Contains('Signer')) { $handoverArgs['Signer'] = [string]$parsed.Values['Signer'] }
         if ($parsed.Switches['SkipSbom']) { $handoverArgs['SkipSbom'] = $true }
         if ($parsed.Switches['DryRun']) { $handoverArgs['DryRun'] = $true }
         $res = Export-DfHandoverPack @handoverArgs
@@ -1441,9 +1443,10 @@ switch ($commandKey) {
         $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
         $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
         Import-Module (Join-Path $PSScriptRoot 'lib/StudioBackup.psm1') -Force
+        Import-Module (Join-Path $PSScriptRoot 'lib/StudioSigning.psm1') -Force
         switch ($sub) {
             'run' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths', 'SigningKeyPath', 'Signer')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_BACKUP_MISSING:OutDir' }
                 $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
@@ -1454,16 +1457,62 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ExtraPaths') -and -not [string]::IsNullOrWhiteSpace([string]$parsed.Values['ExtraPaths'])) {
                     $bakArgs['ExtraPaths'] = @(([string]$parsed.Values['ExtraPaths']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
                 }
+                if ($parsed.Values.Contains('SigningKeyPath')) { $bakArgs['SigningKeyPath'] = [string]$parsed.Values['SigningKeyPath'] }
+                if ($parsed.Values.Contains('Signer')) { $bakArgs['Signer'] = [string]$parsed.Values['Signer'] }
                 if ($parsed.Switches['DryRun']) { $bakArgs['DryRun'] = $true }
                 $res = Invoke-DfBackupRun @bakArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             'verify' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ArchivePath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ArchivePath', 'PublicKeyPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('ArchivePath')) { Fail 'DF_BACKUP_MISSING:ArchivePath' }
-                $res = Test-DfBackupArchive -ArchivePath ([string]$parsed.Values['ArchivePath'])
+                $verArgs = @{ ArchivePath = [string]$parsed.Values['ArchivePath'] }
+                if ($parsed.Values.Contains('PublicKeyPath')) { $verArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                $res = Test-DfBackupArchive @verArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'keygen' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Force', 'Json') -ValueFlags @('OutDir', 'KeyId')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_SIGNING_MISSING:OutDir' }
+                $kgArgs = @{ OutDir = [string]$parsed.Values['OutDir'] }
+                if ($parsed.Values.Contains('KeyId')) { $kgArgs['KeyId'] = [string]$parsed.Values['KeyId'] }
+                if ($parsed.Switches['Force']) { $kgArgs['Force'] = $true }
+                $res = New-DfSigningKeyPair @kgArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'sign' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ArtifactPath', 'PrivateKeyPath', 'OutPath', 'Signer')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('ArtifactPath', 'PrivateKeyPath')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_SIGNING_MISSING:$req" }
+                }
+                $sgArgs = @{
+                    ArtifactPath   = [string]$parsed.Values['ArtifactPath']
+                    PrivateKeyPath = [string]$parsed.Values['PrivateKeyPath']
+                }
+                if ($parsed.Values.Contains('OutPath')) { $sgArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
+                if ($parsed.Values.Contains('Signer')) { $sgArgs['Signer'] = [string]$parsed.Values['Signer'] }
+                $res = New-DfArtifactSignature @sgArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'verify-sig' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ArtifactPath', 'SignaturePath', 'PublicKeyPath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('ArtifactPath')) { Fail 'DF_SIGNING_MISSING:ArtifactPath' }
+                $artPath = [string]$parsed.Values['ArtifactPath']
+                $sigPath = if ($parsed.Values.Contains('SignaturePath')) { [string]$parsed.Values['SignaturePath'] } else { "$artPath.sig.json" }
+                $vsArgs = @{
+                    ArtifactPath  = $artPath
+                    SignaturePath = $sigPath
+                }
+                if ($parsed.Values.Contains('PublicKeyPath')) { $vsArgs['ExpectedPublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                $res = Test-DfArtifactSignature @vsArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }

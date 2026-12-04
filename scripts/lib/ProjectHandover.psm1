@@ -6,6 +6,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 
 $script:HandoverUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:HandoverUtf8Lossy = [Text.UTF8Encoding]::new($false, $false)
@@ -193,6 +194,8 @@ function Export-DfHandoverPack {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [Parameter(Mandatory)][string]$OutDir,
         [ValidateRange(1, 1073741824)][int]$MaxFileBytes = 10485760,
+        [string]$SigningKeyPath,
+        [string]$Signer = 'operator',
         [switch]$SkipSbom,
         [switch]$DryRun
     )
@@ -369,42 +372,60 @@ function Export-DfHandoverPack {
         }
 
         $archiveSha256 = Get-HandoverSha256Hex -Bytes ([IO.File]::ReadAllBytes($zipOutPath))
+        $signatureFile = $null
+        $keyFingerprint = $null
+        if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
+            $sigRes = New-DfArtifactSignature -ArtifactPath $zipOutPath -PrivateKeyPath $SigningKeyPath -Signer $Signer
+            $signatureFile = [IO.Path]::GetFileName($sigRes.signaturePath)
+            $keyFingerprint = $sigRes.keyFingerprintSha256
+        }
         $manifestObj = [ordered]@{
-            schemaVersion      = 1
-            projectName        = $safeName
-            projectId          = $projectId
-            clientName         = $clientName
-            tier               = $tier
-            ndaLevel           = $ndaLevel
-            profiles           = @($profiles)
-            fileCount          = $exportedRecords.Count
-            totalBytes         = $totalBytes
-            excludedCount      = $excludedCount
-            sbomFile           = $sbomFile
-            sbomSha256         = $sbomSha256
-            sbomComponentCount = $sbomComponentCount
-            archiveFile        = $archiveFileName
-            archiveSha256      = $archiveSha256
-            files              = $exportedRecords
+            schemaVersion        = 1
+            projectName          = $safeName
+            projectId            = $projectId
+            clientName           = $clientName
+            tier                 = $tier
+            ndaLevel             = $ndaLevel
+            profiles             = @($profiles)
+            fileCount            = $exportedRecords.Count
+            totalBytes           = $totalBytes
+            excludedCount        = $excludedCount
+            sbomFile             = $sbomFile
+            sbomSha256           = $sbomSha256
+            sbomComponentCount   = $sbomComponentCount
+            signatureFile        = $signatureFile
+            keyFingerprintSha256 = $keyFingerprint
+            archiveFile          = $archiveFileName
+            archiveSha256        = $archiveSha256
+            files                = $exportedRecords
         }
         $manifestJson = (($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
         [IO.File]::WriteAllBytes($jsonOutPath, $script:HandoverUtf8.GetBytes($manifestJson))
+    } else {
+        $signatureFile = $null
+        $keyFingerprint = $null
+        if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
+            $null = Assert-KbLocalPath -Path $SigningKeyPath -MustExist $true
+            $signatureFile = "$archiveFileName.sig.json"
+        }
     }
 
     return [pscustomobject][ordered]@{
-        status             = if ($DryRun) { 'dry_run' } else { 'exported' }
-        projectRoot        = $srcRoot
-        outDir             = $destDir
-        projectName        = $safeName
-        fileCount          = $exportedRecords.Count
-        totalBytes         = $totalBytes
-        excludedCount      = $excludedCount
-        sbomFile           = $sbomFile
-        sbomSha256         = $sbomSha256
-        sbomComponentCount = $sbomComponentCount
-        archiveFile        = $archiveFileName
-        archiveSha256      = $archiveSha256
-        files              = $exportedRecords
+        status               = if ($DryRun) { 'dry_run' } else { 'exported' }
+        projectRoot          = $srcRoot
+        outDir               = $destDir
+        projectName          = $safeName
+        fileCount            = $exportedRecords.Count
+        totalBytes           = $totalBytes
+        excludedCount        = $excludedCount
+        sbomFile             = $sbomFile
+        sbomSha256           = $sbomSha256
+        sbomComponentCount   = $sbomComponentCount
+        signatureFile        = $signatureFile
+        keyFingerprintSha256 = $keyFingerprint
+        archiveFile          = $archiveFileName
+        archiveSha256        = $archiveSha256
+        files                = $exportedRecords
     }
 }
 
