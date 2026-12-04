@@ -8,6 +8,7 @@ Import-Module (Join-Path $PSScriptRoot 'ProjectHandover.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
+Import-Module (Join-Path $PSScriptRoot 'KbIngest.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.12'
@@ -304,6 +305,14 @@ function Get-McpToolDefinitions {
                     signaturePath = [ordered]@{ type = 'string' }
                     publicKeyPath = [ordered]@{ type = 'string' }
                 }
+            }
+        },
+        [ordered]@{
+            name        = 'kb_ingest_capabilities'
+            description = 'Inspect offline local KB ingest format tiers (A/B supported vs C/D fail-closed), size limits, and parser safety policies without reading host files.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
             }
         }
     )
@@ -863,6 +872,11 @@ function Invoke-McpToolCall {
                     $vsArgs['ExpectedPublicKeyPath'] = [string]$argsDict['publicKeyPath']
                 }
                 Test-DfArtifactSignature @vsArgs
+                break
+            }
+
+            'kb_ingest_capabilities' {
+                Get-KbIngestCapabilities
                 break
             }
 

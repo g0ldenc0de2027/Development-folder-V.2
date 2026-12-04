@@ -261,9 +261,9 @@ switch ($commandKey) {
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, sync, gc)' },
-                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote)' },
+                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote, ingest, capabilities)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
-                [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status or run check-squash-preflight.ps1 (status, preflight)' },
+                [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status, verify account/repo merge safeguards, or run preflight checks (status, preflight, safeguards)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server, emit IDE config manifest, or run live stdio smoke test (start, manifest, smoke)' },
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
@@ -896,6 +896,37 @@ switch ($commandKey) {
     'kb' {
         $kbSub = if ($rest.Count -gt 0) { ([string]$rest[0]).Trim().ToLowerInvariant() } else { 'check' }
         $kbSubRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        if ($kbSub -in @('capabilities', 'ingest')) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/KbIngest.psm1') -Global -Force
+            switch ($kbSub) {
+                'capabilities' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('Json')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    $caps = Get-KbIngestCapabilities
+                    Write-OutputResult -Data $caps -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'ingest' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('Path', 'Title', 'Scope', 'Author', 'Runtime', 'ProjectRoot')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    if (-not $parsed.Values.Contains('Path')) { Fail 'DF_KB_INGEST_PATH_REQUIRED' }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $iArgs = @{
+                        ProjectRoot = $ctx.ProjectRoot
+                        Path        = [string]$parsed.Values['Path']
+                    }
+                    if ($parsed.Values.Contains('Title')) { $iArgs['Title'] = [string]$parsed.Values['Title'] }
+                    if ($parsed.Values.Contains('Scope')) { $iArgs['Scope'] = [string]$parsed.Values['Scope'] }
+                    if ($parsed.Values.Contains('Author')) { $iArgs['Author'] = [string]$parsed.Values['Author'] }
+                    if ($parsed.Values.Contains('Runtime')) { $iArgs['Runtime'] = [string]$parsed.Values['Runtime'] }
+                    if ($parsed.Switches['DryRun']) { $iArgs['DryRun'] = $true }
+                    $res = Invoke-KbSafeIngest @iArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+            }
+            break
+        }
         if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'accept', 'capture', 'promote')) {
             Import-Module (Join-Path $PSScriptRoot 'lib/KbIndex.psm1') -Force
             switch ($kbSub) {
@@ -1202,6 +1233,90 @@ switch ($commandKey) {
                     -MergeResultSha ([string]$parsed.Values['MergeResultSha']) `
                     -RunId ([string]$parsed.Values['RunId'])
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                break
+            }
+            'safeguards' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $projCtx = if ($parsed.Values.Contains('ProjectRoot')) { Resolve-ProjectContext $parsed.Values['ProjectRoot'] } else { $ctx }
+                $projRoot = $projCtx.ProjectRoot
+                $gitEmail = (& git -C $projRoot config --get user.email 2>$null | Select-Object -First 1)
+                $gitName = (& git -C $projRoot config --get user.name 2>$null | Select-Object -First 1)
+                $noreplyConfigured = (-not [string]::IsNullOrWhiteSpace($gitEmail) -and ($gitEmail.Trim() -match '@users\.noreply\.github\.com\z'))
+                $pushSizeWired = (Test-Path -LiteralPath (Join-Path $projRoot 'scripts/verify-push-size.ps1') -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $projRoot '.githooks/pre-push') -PathType Leaf) -and
+                    (Test-Path -LiteralPath (Join-Path $projRoot '.github/workflows/quality-gate.yml') -PathType Leaf)
+                $policyLockIntact = (Test-Path -LiteralPath (Join-Path $projRoot 'rules/policy-lock.json') -PathType Leaf)
+                $wfGuidePath = Join-Path $projRoot 'docs/github-workflow.md'
+                $noAppTrustDoc = (Test-Path -LiteralPath $wfGuidePath -PathType Leaf) -and ([IO.File]::ReadAllText($wfGuidePath, $utf8).Contains('корнем доверия'))
+                $ghAvailable = $null -ne (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)
+                $ghLogin = $null
+                $ghLoginMatches = $false
+                $publicProfileEmailHidden = $false
+                $githubEmailApiScope = if ($ghAvailable) { 'unchecked' } else { 'gh_unavailable' }
+                $emailListCount = $null
+                $allEmailsVerified = $null
+                $rulesetCount = $null
+                if ($ghAvailable) {
+                    try {
+                        $uJson = & gh api --hostname github.com user 2>$null
+                        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($uJson -join ''))) {
+                            $uObj = ($uJson -join "`n") | ConvertFrom-Json
+                            $ghLogin = [string]$uObj.login
+                            $ghLoginMatches = ($ghLogin -ceq [string]$repoCfg.commitIdentity.login)
+                            $publicProfileEmailHidden = ($null -eq $uObj.email -or [string]::IsNullOrWhiteSpace([string]$uObj.email))
+                        }
+                    } catch {}
+                    try {
+                        $emJson = & gh api --hostname github.com user/emails 2>$null
+                        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($emJson -join ''))) {
+                            $emList = @((($emJson -join "`n") | ConvertFrom-Json))
+                            $githubEmailApiScope = 'granted'
+                            $emailListCount = $emList.Count
+                            $allEmailsVerified = (@($emList | Where-Object { -not $_.verified }).Count -eq 0)
+                        } else {
+                            $githubEmailApiScope = 'not_granted_to_token'
+                        }
+                    } catch {
+                        $githubEmailApiScope = 'not_granted_to_token'
+                    }
+                    try {
+                        $rsJson = & gh api "repos/$repoSlug/rulesets" 2>$null
+                        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($rsJson -join ''))) {
+                            $rsList = @((($rsJson -join "`n") | ConvertFrom-Json))
+                            $rulesetCount = $rsList.Count
+                        }
+                    } catch {}
+                }
+                $safeguardsPassed = ($noreplyConfigured -and $pushSizeWired -and $policyLockIntact -and $noAppTrustDoc)
+                $sgReport = [ordered]@{
+                    schemaVersion   = 1
+                    command         = 'pr safeguards'
+                    status          = if ($safeguardsPassed) { 'pass' } else { 'warn' }
+                    repository      = $repoSlug
+                    account         = [ordered]@{
+                        gitUserName            = if ($gitName) { $gitName.Trim() } else { $null }
+                        noreplyEmailConfigured = $noreplyConfigured
+                        expectedLogin          = [string]$repoCfg.commitIdentity.login
+                        githubLogin            = $ghLogin
+                        accountMatchesPolicy   = $ghLoginMatches
+                    }
+                    emailSafeguards = [ordered]@{
+                        noreplyDomainEnforced     = $noreplyConfigured
+                        publicProfileEmailHidden  = $publicProfileEmailHidden
+                        githubEmailApiScope       = $githubEmailApiScope
+                        emailListCount            = $emailListCount
+                        allEmailsVerified         = $allEmailsVerified
+                    }
+                    mergeSafeguards = [ordered]@{
+                        pushSizeGateWired         = $pushSizeWired
+                        policyLockIntact          = $policyLockIntact
+                        noAppTrustRootDocumented  = $noAppTrustDoc
+                        squashOnlyConfigured      = ((@($repoCfg.mergeMethods) -join ',') -ceq 'squash')
+                        activeRulesetCount        = $rulesetCount
+                    }
+                }
+                Write-OutputResult -Data $sgReport -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_PR_SUBCOMMAND:$sub" }
