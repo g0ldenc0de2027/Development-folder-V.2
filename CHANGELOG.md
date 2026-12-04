@@ -4,7 +4,17 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.13`.
+- Изменения после релиза `1.0.0-v3.14`.
+
+## 1.0.0-v3.14 — 2026-12-04
+
+### Полный сквозной SDLC-контур автоматизации, SDD/EARS, Multi-AI safety (`P1–P12`), DORA-2025/2026+AI и Clean-Room Handover (`T-222`..`T-227`)
+- **Spec & Lifecycle Engine и фикс 0-байтных файлов в бэкапах (`T-222`, PR #209):** добавлен модуль `scripts/lib/SpecEngine.psm1` (машина состояний `PRE_INTAKE`..`RETIRED` с ровно `3` человеческими гейтами `G4`/`Merge`/`G6` и валидацией `humanOverrides`, линтер SDD/EARS/MoSCoW+RFC2119/smells/структурированный `N/A`/Gherkin `@ID` с порогом >= 30% negative/edge, `ASM-` `verify_by`, `plan/traceability.csv` + `STALE` инвалидация по SHA), исправлен `[AllowEmptyCollection()]` для `0`-байтных файлов в `StudioBackup.psm1`, добавлены `df gate -Spec|-SpecConverge|-Lifecycle` и MCP-инструменты #21–#23 (`spec_lint`, `spec_converge`, `lifecycle_status`).
+- **Multi-AI оркестрация `P1–P12`, OWASP `ASI01–ASI10` и Test-Oracle античит (`T-223`, PR #210):** добавлен каталог `config/process-workflows.json` (12 модульных процессов `P1–P12`, роль-триада `Planner -> Generator -> Evaluator`, 8 контролей безопасности `CTRL-01..CTRL-08` с маппингом OWASP Agentic Top 10 `ASI01–ASI10`) и модуль `scripts/lib/StudioWorkflow.psm1` (`Get-DfTaskPacket`, `Invoke-DfTestOracleAudit`, `Get-DfAgenticSbom`), CLI `df task packet`, `df gate -Oracle|-AgenticSbom` и MCP-инструменты #24–#26 (`task_packet_preview`, `test_oracle_audit`, `agentic_sbom`).
+- **Фабрика SDD Risk Profiles, Walking Skeleton, OpenAPI RFC 9457 и Nested `AGENTS.md` (`T-224`, PR #211):** `ProjectFactory.psm1` (`df new -RiskProfile Lite|Standard|Full` и MCP `project_scaffold_preview`) генерирует готовые SDD-артефакты (`spec/spec.md`, `plan/lifecycle-state.json`, `spec/acceptance/fr-001.feature`, `plan/traceability.csv`, `intake/`, `docs/constitution.md`, ADR-0001, OpenAPI 3.1 + RFC 9457, `runbooks/`, `design/ux-states.md`, Walking Skeleton CI и `## TaskPacket`), а `Invoke-DfAgentsSync` проверяет 200-строчный бюджет корневого `AGENTS.md` и обнаруживает вложенные `**/AGENTS.md`.
+- **Risk-Weighted + PERT/RCF прогноз, DORA-2025/2026+AI и панель клиента (`T-225`, PR #212):** `ProjectForecast.psm1` расширен функциями `Get-ProjectRiskWeightedEstimate` (объём × риск × неопределённость + буфер + RCF + PERT P50/P85/P95) и `Get-ProjectDoraAiMetrics` (`deploymentReworkRatePct`, `verificationTaxRatio`, `oversizedPrCount`, `aiFirstPassCleanPct`); в `GET /studio` добавлен блок `automation`, в `scripts/project-viewer.html` устранены дубли `renderStudioPanel`, выведен клиентский дашборд чистым DOM и словарь Правила 15 расширен с `74` до **78** ключей по всем `10` локалям (`780` строк).
+- **Auto UAT, Release Notes, Clean-Room Handover Verify, 0-byte fix и `RETIRED` (`T-226`, PR #213):** в `ProjectHandover.psm1` исправлен 0-байтный `[AllowEmptyCollection()]` в `Get-HandoverSha256Hex`/`Assert-HandoverNoSecrets`, реализованы `New-DfUatScript` (`UAT-SCRIPT.md` + `ACCEPTANCE-ACT.md`), `New-DfReleaseNotes` (`RELEASE-NOTES.md` по Conventional Commits), `Test-DfCleanRoomHandover` («Развернуть без нас»: проверка ZipSlip, исключённых файлов, SHA-256 манифеста, секретов, утечек путей хоста, SBOM, UAT, runbooks и ECDSA), `DeliveryMode` `CodeTransfer|SaaS`, 5-блочный `HANDOVER-DOSSIER.md` + Gate `G6`, `RETIRED-CHECKLIST.md`, опции `df handover` (вкл. `-VerifyArchive`) и MCP-инструмент #27 `handover_cleanroom_verify`.
+- **Документация и релиз `1.0.0-v3.14` (`T-227`):** актуализированы RU/EN руководства Правила 16, `README.md`, `docs/handoff.md`, `spec/СОСТОЯНИЕ.md`, CLI, MCP-сервер и тесты до `1.0.0-v3.14`.
 
 ## 1.0.0-v3.13 — 2026-12-04
 
