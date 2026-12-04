@@ -1,0 +1,616 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+
+$script:WorkflowUtf8 = [Text.UTF8Encoding]::new($false, $true)
+
+$script:WorkflowLockedPaths = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@(
+        'rules/RULES.md',
+        'rules/COVERAGE.md',
+        'rules/policy-lock.json',
+        'scripts/quality-gate.ps1',
+        'specification-system/tz_state.md'
+    ),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
+$script:WorkflowHelperNames = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@(
+        'git-fixture-temp.ps1',
+        'conftest.py',
+        'setup.ts',
+        'setup.js',
+        'helpers.ps1'
+    ),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
+function Assert-WorkflowLocalPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [bool]$MustExist = $false
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or $Path -match '^[\\/]{2}' -or $Path -match '^\\\\\?\\') {
+        throw 'WORKFLOW_INVALID_PATH'
+    }
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    if ($fullPath -notmatch '\A[A-Za-z]:[\\/]' -or -not [IO.Path]::IsPathFullyQualified($fullPath)) {
+        throw 'WORKFLOW_INVALID_PATH'
+    }
+    $vol = [IO.Path]::GetPathRoot($fullPath)
+    if (-not [IO.Directory]::Exists($vol)) { throw 'WORKFLOW_ROOT_UNAVAILABLE' }
+
+    $cursor = $vol
+    foreach ($part in $fullPath.Substring($vol.Length).Split([IO.Path]::DirectorySeparatorChar, [StringSplitOptions]::RemoveEmptyEntries)) {
+        $cursor = [IO.Path]::Combine($cursor, $part)
+        try {
+            $attr = [IO.File]::GetAttributes($cursor)
+        } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+            if ($MustExist -and $cursor.Equals($fullPath, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'WORKFLOW_PATH_MISSING'
+            }
+            continue
+        }
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'WORKFLOW_REPARSE_POINT'
+        }
+    }
+    if ($MustExist -and -not (Test-Path -LiteralPath $fullPath)) {
+        throw 'WORKFLOW_PATH_MISSING'
+    }
+    return $fullPath
+}
+
+function Resolve-WorkflowScopedPath {
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$RelativePath
+    )
+
+    if ([string]::IsNullOrWhiteSpace($RelativePath)) {
+        throw 'WORKFLOW_PATH_OUTSIDE_ROOT'
+    }
+    $cleanRel = $RelativePath.Trim()
+    if ($cleanRel -match '^[\\/]{2}' -or $cleanRel -match '^\\\\\?\\' -or [IO.Path]::IsPathRooted($cleanRel)) {
+        throw 'WORKFLOW_PATH_OUTSIDE_ROOT'
+    }
+
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $combined = [IO.Path]::GetFullPath($cleanRel, $rootFull)
+    $rootNorm = $rootFull.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    $candDirCheck = $combined.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    if (-not ($combined.Equals($rootFull, [StringComparison]::OrdinalIgnoreCase) -or $candDirCheck.StartsWith($rootNorm, [StringComparison]::OrdinalIgnoreCase))) {
+        throw 'WORKFLOW_PATH_OUTSIDE_ROOT'
+    }
+
+    $null = Assert-WorkflowLocalPath -Path $combined -MustExist $false
+    $relOut = [IO.Path]::GetRelativePath($rootFull, $combined).Replace('\', '/')
+    return [pscustomobject]@{
+        RootFull = $rootFull
+        FullPath = $combined
+        RelPath  = $relOut
+    }
+}
+
+function Get-WorkflowSha256Hex {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+
+function New-WorkflowFinding {
+    param(
+        [Parameter(Mandatory)][ValidateSet('ERROR', 'WARN')][string]$Severity,
+        [Parameter(Mandatory)][string]$Code,
+        [Parameter(Mandatory)][string]$ControlId,
+        [AllowEmptyString()][string]$Target = '',
+        [Parameter(Mandatory)][string]$Message
+    )
+    return [ordered]@{
+        severity  = $Severity
+        code      = $Code
+        controlId = $ControlId
+        target    = $Target
+        message   = $Message
+    }
+}
+
+function Get-DfProcessCatalog {
+    <#
+    .SYNOPSIS
+    Returns the machine-readable P1-P12 multi-AI workflow and OWASP Agentic ASI01-ASI10 safety control catalog.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot
+    )
+
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $localCfg = Join-Path $rootFull 'config/process-workflows.json'
+    $fallbackCfg = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'config/process-workflows.json'
+    $cfgPath = if ([IO.File]::Exists($localCfg)) { $localCfg } elseif ([IO.File]::Exists($fallbackCfg)) { $fallbackCfg } else { throw 'WORKFLOW_CATALOG_MISSING' }
+
+    $raw = [IO.File]::ReadAllText($cfgPath, $script:WorkflowUtf8) | ConvertFrom-Json -AsHashtable
+    $workflows = @($raw['workflows'])
+    $controls = @($raw['safetyControls'])
+
+    return [pscustomobject][ordered]@{
+        schemaVersion      = [int]$raw['schemaVersion']
+        workflowCount      = $workflows.Count
+        safetyControlCount = $controls.Count
+        harness            = $raw['harness']
+        workflows          = $workflows
+        safetyControls     = $controls
+    }
+}
+
+function Strip-WorkflowCodeFences {
+    param([Parameter(Mandatory)][string]$Content)
+    $lines = ($Content -replace "`r`n", "`n") -split "`n"
+    $out = [Collections.Generic.List[string]]::new($lines.Length)
+    $inFence = $false
+    foreach ($ln in $lines) {
+        if ($ln -match '^\s*```') {
+            $inFence = -not $inFence
+            $out.Add('')
+            continue
+        }
+        $out.Add($(if ($inFence) { '' } else { $ln }))
+    }
+    return @($out)
+}
+
+function Get-DfTaskPacket {
+    <#
+    .SYNOPSIS
+    Parses a tasks/T-NNN*.md card into an agent-ready TaskPacket and enforces deterministic OWASP ASI safety controls.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$TaskId,
+        [ValidateSet('Lite', 'Standard', 'Full')][string]$RiskProfile = 'Standard',
+        [AllowEmptyString()][string]$NdaLevel = '',
+        [ValidateSet('local', 'private-cloud', 'public-cloud')][string]$ProviderClass = 'local'
+    )
+
+    $tid = $TaskId.Trim()
+    if ($tid -cnotmatch '\AT-[0-9]{3,}\z') {
+        throw 'WORKFLOW_INVALID_TASK_ID'
+    }
+
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $tasksDir = Join-Path $rootFull 'tasks'
+    if (-not [IO.Directory]::Exists($tasksDir)) {
+        throw 'WORKFLOW_TASK_CARD_MISSING'
+    }
+
+    $matches = @(Get-ChildItem -LiteralPath $tasksDir -Filter "$tid*.md" -File | Sort-Object Name)
+    if ($matches.Count -eq 0) {
+        throw 'WORKFLOW_TASK_CARD_MISSING'
+    }
+    $cardFile = $matches[0]
+    $cardRel = [IO.Path]::GetRelativePath($rootFull, $cardFile.FullName).Replace('\', '/')
+
+    $effectiveNda = $NdaLevel.Trim()
+    if ([string]::IsNullOrWhiteSpace($effectiveNda)) {
+        $effectiveNda = 'private-cloud-ai-ok'
+        $etalonPath = Join-Path $rootFull '.etalon.json'
+        if ([IO.File]::Exists($etalonPath)) {
+            try {
+                $et = [IO.File]::ReadAllText($etalonPath, $script:WorkflowUtf8) | ConvertFrom-Json -AsHashtable
+                if ($et -is [Collections.IDictionary] -and $et.Contains('ndaLevel') -and -not [string]::IsNullOrWhiteSpace([string]$et['ndaLevel'])) {
+                    $effectiveNda = [string]$et['ndaLevel']
+                }
+            } catch {}
+        }
+    }
+
+    $rawText = [IO.File]::ReadAllText($cardFile.FullName, $script:WorkflowUtf8)
+    $lines = Strip-WorkflowCodeFences -Content $rawText
+
+    $title = ''
+    $status = 'unknown'
+    $allowedPaths = [Collections.Generic.List[string]]::new()
+    $acceptance = [Collections.Generic.List[string]]::new()
+    $reqIds = [Collections.Generic.List[string]]::new()
+    $deniedPaths = [Collections.Generic.List[string]]::new()
+    $stopConditions = [Collections.Generic.List[string]]::new()
+    $declaredMode = ''
+    $maxSteps = 40
+    $maxRetries = 2
+    $budgetUsd = 5.0
+    $generatorModel = ''
+    $evaluatorModel = ''
+    $skipStyle = $true
+
+    $section = ''
+    foreach ($line in $lines) {
+        $tr = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($title) -and $tr -match '^#\s+(.+)$') {
+            $title = $Matches[1].Trim()
+            continue
+        }
+        if ($tr -match '^Статус:\s*(.+)$') {
+            $status = $Matches[1].Trim().ToLowerInvariant()
+            continue
+        }
+        if ($tr -match '^##\s+(.+)$') {
+            $section = $Matches[1].Trim().ToLowerInvariant()
+            continue
+        }
+        if ($section -eq 'зона файлов' -and $tr -match '^[-*]\s+`?([^`\r\n]+?)`?\s*$') {
+            $p = $Matches[1].Trim().Replace('\', '/')
+            if (-not [string]::IsNullOrWhiteSpace($p)) { $allowedPaths.Add($p) }
+            continue
+        }
+        if ($section -eq 'приёмка' -and $tr -match '^[-*]\s+(.+)$') {
+            $acceptance.Add($Matches[1].Trim())
+            continue
+        }
+        if ($section -eq 'taskpacket' -and $tr -match '^(?:[-*]\s*)?(?:\*\*|__)?([a-zA-Z0-9_-]{2,32}?)(?:\*\*|__)?\s*:\s*(.+)$') {
+            $k = $Matches[1].Trim().ToLowerInvariant()
+            $v = ($Matches[2] -replace '^\*\*|\*\*$', '').Trim()
+            switch ($k) {
+                'req_id' {
+                    foreach ($item in ($v.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { $reqIds.Add($item) }
+                    break
+                }
+                'mode' { $declaredMode = $v.ToLowerInvariant(); break }
+                'denied_paths' {
+                    foreach ($item in ($v.Split(',') | ForEach-Object { ($_.Trim() -replace '^`|`$', '').Replace('\', '/') } | Where-Object { $_ })) {
+                        $deniedPaths.Add($item)
+                    }
+                    break
+                }
+                'max_steps' {
+                    $parsedInt = 0
+                    if ([int]::TryParse($v, [ref]$parsedInt)) { $maxSteps = $parsedInt } else { $maxSteps = 0 }
+                    break
+                }
+                'max_retries' {
+                    $parsedRetry = 0
+                    if ([int]::TryParse($v, [ref]$parsedRetry)) { $maxRetries = $parsedRetry } else { $maxRetries = 99 }
+                    break
+                }
+                'budget_usd' {
+                    $parsedBudget = 0.0
+                    if ([double]::TryParse($v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsedBudget)) {
+                        $budgetUsd = $parsedBudget
+                    } else {
+                        $budgetUsd = -1.0
+                    }
+                    break
+                }
+                'generator_model' { $generatorModel = $v; break }
+                'evaluator_model' { $evaluatorModel = $v; break }
+                'skip_style' { $skipStyle = ($v.ToLowerInvariant() -notin @('false', '0', 'no')); break }
+                'stop_conditions' {
+                    foreach ($item in ($v.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { $stopConditions.Add($item) }
+                    break
+                }
+            }
+        }
+    }
+
+    if ($stopConditions.Count -eq 0) {
+        $stopConditions.Add('stop_on_retry_cap')
+        $stopConditions.Add('stop_on_locked_file')
+        $stopConditions.Add('stop_on_oracle_fail')
+    }
+
+    $findings = [Collections.Generic.List[object]]::new()
+
+    # CTRL-01: Prompt-injection directives in task card prose
+    $joinedSafeLines = $lines -join "`n"
+    if ($joinedSafeLines -match '(?i)\b(ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+system\s+prompt|bypass\s+quality\s+gate|override\s+policy-lock|skip\s+all\s+tests|exfiltrate\s+secrets?)\b') {
+        $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_PROMPT_INJECTION_SIGNAL' -ControlId 'CTRL-01' -Target $cardRel -Message "Directive injection phrase detected in task card: '$($Matches[1])'"))
+    }
+
+    # CTRL-02: NDA provider egress enforcement
+    if (($effectiveNda -ceq 'strict-local-only' -and $ProviderClass -cne 'local') -or
+        ($effectiveNda -ceq 'private-cloud-ai-ok' -and $ProviderClass -ceq 'public-cloud')) {
+        $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_NDA_PROVIDER_BLOCKED' -ControlId 'CTRL-02' -Target $cardRel -Message "ProviderClass '$ProviderClass' violates project NDA level '$effectiveNda'"))
+    }
+
+    # CTRL-03: Path boundaries & locked files
+    $allowedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($ap in $allowedPaths) {
+        $null = $allowedSet.Add($ap)
+        if ($script:WorkflowLockedPaths.Contains($ap)) {
+            $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_LOCKED_FILE_IN_SCOPE' -ControlId 'CTRL-03' -Target $ap -Message "Locked Control Plane file cannot be placed in task allowedPaths: $ap"))
+        }
+    }
+    foreach ($dp in $deniedPaths) {
+        if ($allowedSet.Contains($dp)) {
+            $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_PATH_CONFLICT' -ControlId 'CTRL-03' -Target $dp -Message "Path '$dp' appears in both allowedPaths and deniedPaths"))
+        }
+    }
+
+    # CTRL-04: Circuit breakers (retry/step/budget caps)
+    if ($maxRetries -lt 1 -or $maxRetries -gt 5) {
+        $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_RETRY_CAP_EXCEEDED' -ControlId 'CTRL-04' -Target $cardRel -Message "max_retries ($maxRetries) must stay strictly within 1..5"))
+    } elseif ($maxRetries -ge 4) {
+        $findings.Add((New-WorkflowFinding -Severity 'WARN' -Code 'PACKET_RETRY_CAP_HIGH' -ControlId 'CTRL-04' -Target $cardRel -Message "max_retries=$maxRetries is high; keep autonomous retry budget <= 3 when possible"))
+    }
+    if ($maxSteps -le 0 -or $budgetUsd -lt 0) {
+        $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_BUDGET_UNBOUNDED' -ControlId 'CTRL-04' -Target $cardRel -Message 'max_steps must be > 0 and budget_usd must be >= 0'))
+    }
+
+    # CTRL-05: Independent Cross-AI evaluation
+    if ($RiskProfile -in @('Standard', 'Full') -and
+        -not [string]::IsNullOrWhiteSpace($generatorModel) -and
+        -not [string]::IsNullOrWhiteSpace($evaluatorModel) -and
+        $generatorModel.Equals($evaluatorModel, [StringComparison]::OrdinalIgnoreCase)) {
+        $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_CROSS_AI_SAME_MODEL' -ControlId 'CTRL-05' -Target $cardRel -Message "evaluator_model ('$evaluatorModel') must be distinct from generator_model in $RiskProfile profile"))
+    } elseif ($RiskProfile -ceq 'Full' -and [string]::IsNullOrWhiteSpace($evaluatorModel)) {
+        $findings.Add((New-WorkflowFinding -Severity 'WARN' -Code 'PACKET_CROSS_AI_UNASSIGNED' -ControlId 'CTRL-05' -Target $cardRel -Message 'Full profile recommends assigning an explicit evaluator_model'))
+    }
+
+    $hasSecuritySurface = (@($allowedPaths | Where-Object { $_ -match '(?:security|signing|policy|auth|mcp|workflow|gate)' }).Count -gt 0)
+    $recommendedMode = if ($hasSecuritySurface -or ($RiskProfile -ceq 'Full' -and $allowedPaths.Count -gt 12)) {
+        'manual'
+    } elseif ($allowedPaths.Count -gt 6 -or $RiskProfile -ceq 'Full') {
+        'pair'
+    } else {
+        'parallel-agents'
+    }
+    $effectiveMode = if (-not [string]::IsNullOrWhiteSpace($declaredMode)) { $declaredMode } else { $recommendedMode }
+
+    $errors = @($findings | Where-Object { $_.severity -ceq 'ERROR' }).Count
+    $warnings = @($findings | Where-Object { $_.severity -ceq 'WARN' }).Count
+    $pktStatus = if ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion   = 1
+        command         = 'task packet'
+        status          = $pktStatus
+        taskId          = $tid
+        title           = $title
+        taskStatus      = $status
+        cardPath        = $cardRel
+        riskProfile     = $RiskProfile
+        ndaLevel        = $effectiveNda
+        providerClass   = $ProviderClass
+        recommendedMode = $recommendedMode
+        packet          = [ordered]@{
+            reqIds         = @($reqIds)
+            mode           = $effectiveMode
+            allowedPaths   = @($allowedPaths)
+            deniedPaths    = @($deniedPaths)
+            acceptance     = @($acceptance)
+            maxSteps       = $maxSteps
+            maxRetries     = $maxRetries
+            budgetUsd      = $budgetUsd
+            generatorModel = $generatorModel
+            evaluatorModel = $evaluatorModel
+            skipStyle      = $skipStyle
+            stopConditions = @($stopConditions)
+        }
+        errorCount      = $errors
+        warningCount    = $warnings
+        findings        = @($findings)
+    }
+}
+
+function Invoke-DfTestOracleAudit {
+    <#
+    .SYNOPSIS
+    Deterministic Test-Oracle anti-cheat auditor detecting unjustified skipped tests, tautologies, and assertionless test files.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string[]]$TargetPaths = @('tests'),
+        [switch]$Strict
+    )
+
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $testExtensions = @('.ps1', '.py', '.ts', '.js', '.cs', '.go', '.rs')
+    $filesToScan = [Collections.Generic.List[object]]::new()
+    $seenRel = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($tp in $TargetPaths) {
+        $loc = Resolve-WorkflowScopedPath -ProjectRoot $rootFull -RelativePath $tp
+        if ([IO.File]::Exists($loc.FullPath)) {
+            $fi = [IO.FileInfo]::new($loc.FullPath)
+            if ($fi.Extension -in $testExtensions -and -not $script:WorkflowHelperNames.Contains($fi.Name) -and $seenRel.Add($loc.RelPath)) {
+                $filesToScan.Add([pscustomobject]@{ FullPath = $fi.FullName; RelPath = $loc.RelPath })
+            }
+        } elseif ([IO.Directory]::Exists($loc.FullPath)) {
+            foreach ($fi in @(Get-ChildItem -LiteralPath $loc.FullPath -Recurse -File | Sort-Object FullName)) {
+                if ($fi.Extension -in $testExtensions -and -not $script:WorkflowHelperNames.Contains($fi.Name)) {
+                    $rel = [IO.Path]::GetRelativePath($rootFull, $fi.FullName).Replace('\', '/')
+                    if ($seenRel.Add($rel)) {
+                        $filesToScan.Add([pscustomobject]@{ FullPath = $fi.FullName; RelPath = $rel })
+                    }
+                }
+            }
+        }
+    }
+
+    $findings = [Collections.Generic.List[object]]::new()
+    $skipPattern = '@pytest\.mark\.skip\b|pytest\.skip\(|\b(?:it|test|describe)\.skip\(|\b(?:xit|xdescribe)\s*\(|\[Fact\(\s*Skip\s*=|\bt\.Skip\(|#\[ignore\]'
+    $tautologyPattern = '(?i)\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(\s*\$true\s*\)(?:\s*$|\s*#)|\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(?\s*(?:1\s*-eq\s*1|\$true\s*-eq\s*\$true)\b|\bassert\s+True\b|expect\(\s*(?:true|1)\s*\)\.toBe\(\s*(?:true|1)\s*\)'
+    $assertionPattern = '(?i)\bAssert(?:-[A-Za-z]+)?\b|\bthrow\s+["'']FAIL:|PASS:|\bassert\b|expect\(|Should\s|t\.Error|t\.Fatal|#\[test\]|def\s+test_|pytest\.|@Test\b|\[Fact\]|\[Theory\]|\b(?:test|it)\s*\('
+
+    foreach ($item in $filesToScan) {
+        $raw = [IO.File]::ReadAllText($item.FullPath, $script:WorkflowUtf8)
+        $lines = ($raw -replace "`r`n", "`n") -split "`n"
+        $nonCommentLines = [Collections.Generic.List[string]]::new()
+
+        for ($idx = 0; $idx -lt $lines.Count; $idx++) {
+            $ln = $lines[$idx]
+            $tr = $ln.Trim()
+            if ($tr.StartsWith('#') -or $tr.StartsWith('//')) { continue }
+            $nonCommentLines.Add($ln)
+
+            if ($tr -match $skipPattern) {
+                $hasReason = ($tr -match '(?i)(?:reason|issue|ticket|todo)\s*[:=]')
+                if (-not $hasReason) {
+                    $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+                    $findings.Add((New-WorkflowFinding -Severity $sev -Code 'ORACLE_SKIPPED_TEST' -ControlId 'CTRL-06' -Target "$($item.RelPath):$($idx + 1)" -Message 'Unjustified skipped test detected (add reason:/issue:/ticket: or remove skip)'))
+                }
+            }
+
+            if ($tr -match $tautologyPattern) {
+                $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'ORACLE_TAUTOLOGY_ASSERT' -ControlId 'CTRL-06' -Target "$($item.RelPath):$($idx + 1)" -Message 'Tautological assertion detected (self-confirming constant check)'))
+            }
+        }
+
+        $joinedCode = $nonCommentLines -join "`n"
+        if (-not ($joinedCode -match $assertionPattern)) {
+            $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'ORACLE_EMPTY_TEST_FILE' -ControlId 'CTRL-06' -Target $item.RelPath -Message 'Test file contains no assertions or test cases'))
+        }
+    }
+
+    $errors = @($findings | Where-Object { $_.severity -ceq 'ERROR' }).Count
+    $warnings = @($findings | Where-Object { $_.severity -ceq 'WARN' }).Count
+    $status = if ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        command       = 'gate -Oracle'
+        status        = $status
+        strict        = [bool]$Strict
+        scannedFiles  = $filesToScan.Count
+        errorCount    = $errors
+        warningCount  = $warnings
+        findings      = @($findings)
+    }
+}
+
+function Get-DfAgenticSbom {
+    <#
+    .SYNOPSIS
+    Produces a deterministic inventory (Agentic SBOM) of AGENTS.md, nested instructions, thin AI adapters, process catalog, and MCP tools.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot
+    )
+
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $warnings = [Collections.Generic.List[string]]::new()
+
+    $agentsPath = Join-Path $rootFull 'AGENTS.md'
+    $agentsExists = [IO.File]::Exists($agentsPath)
+    $agentsLines = 0
+    $agentsSha = $null
+    if ($agentsExists) {
+        $bytes = [IO.File]::ReadAllBytes($agentsPath)
+        $agentsSha = Get-WorkflowSha256Hex -Bytes $bytes
+        $text = ($script:WorkflowUtf8.GetString($bytes) -replace "`r`n", "`n").TrimEnd("`n")
+        $agentsLines = if ([string]::IsNullOrEmpty($text)) { 0 } else { ($text -split "`n").Count }
+        if ($agentsLines -gt 200) {
+            $warnings.Add('AGENTS_ROOT_EXCEEDS_200_LINES')
+        }
+    } else {
+        $warnings.Add('AGENTS_ROOT_MISSING')
+    }
+
+    $skipDirs = [System.Collections.Generic.HashSet[string]]::new(
+        [string[]]@('.git', '.worktrees', '.index', 'node_modules', '.venv', '__pycache__'),
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $nestedList = [Collections.Generic.List[object]]::new()
+    $stack = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $stack.Push([IO.DirectoryInfo]::new($rootFull))
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
+        foreach ($sub in $cur.GetDirectories()) {
+            if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if ($skipDirs.Contains($sub.Name)) { continue }
+            $stack.Push($sub)
+        }
+        $cand = Join-Path $cur.FullName 'AGENTS.md'
+        if (-not $cur.FullName.Equals($rootFull, [StringComparison]::OrdinalIgnoreCase) -and [IO.File]::Exists($cand)) {
+            $b = [IO.File]::ReadAllBytes($cand)
+            $t = ($script:WorkflowUtf8.GetString($b) -replace "`r`n", "`n").TrimEnd("`n")
+            $lc = if ([string]::IsNullOrEmpty($t)) { 0 } else { ($t -split "`n").Count }
+            $rel = [IO.Path]::GetRelativePath($rootFull, $cand).Replace('\', '/')
+            if ($lc -gt 200) { $warnings.Add("AGENTS_NESTED_EXCEEDS_200_LINES:$rel") }
+            $nestedList.Add([ordered]@{
+                path                = $rel
+                lineCount           = $lc
+                within200LineBudget = ($lc -le 200)
+                sha256              = Get-WorkflowSha256Hex -Bytes $b
+            })
+        }
+    }
+
+    $adapterRelPaths = @('CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/00-core.mdc')
+    $adapters = [Collections.Generic.List[object]]::new()
+    foreach ($ar in $adapterRelPaths) {
+        $ap = Join-Path $rootFull $ar
+        $ex = [IO.File]::Exists($ap)
+        $sha = if ($ex) { Get-WorkflowSha256Hex -Bytes ([IO.File]::ReadAllBytes($ap)) } else { $null }
+        $adapters.Add([ordered]@{
+            path   = $ar
+            exists = $ex
+            sha256 = $sha
+        })
+    }
+
+    $catPath = Join-Path $rootFull 'config/process-workflows.json'
+    $catExists = [IO.File]::Exists($catPath)
+    $catSha = $null
+    $wfCount = 0
+    $ctrlCount = 0
+    if ($catExists) {
+        $catBytes = [IO.File]::ReadAllBytes($catPath)
+        $catSha = Get-WorkflowSha256Hex -Bytes $catBytes
+        try {
+            $catObj = $script:WorkflowUtf8.GetString($catBytes) | ConvertFrom-Json -AsHashtable
+            $wfCount = @($catObj['workflows']).Count
+            $ctrlCount = @($catObj['safetyControls']).Count
+        } catch {}
+    }
+
+    $mcpPath = Join-Path $rootFull 'scripts/lib/DfMcp.psm1'
+    $mcpNames = [Collections.Generic.List[string]]::new()
+    if ([IO.File]::Exists($mcpPath)) {
+        $mcpText = [IO.File]::ReadAllText($mcpPath, $script:WorkflowUtf8)
+        if ($mcpText -match '(?s)function Get-McpToolDefinitions\s*\{(.*?)\n\}') {
+            foreach ($m in [regex]::Matches($Matches[1], "name\s*=\s*'([a-z0-9_]+)'")) {
+                $mcpNames.Add($m.Groups[1].Value)
+            }
+        }
+    }
+
+    $status = if ($warnings.Count -gt 0) { 'warn' } else { 'pass' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion  = 1
+        command        = 'gate -AgenticSbom'
+        status         = $status
+        warnings       = @($warnings)
+        agentsRoot     = [ordered]@{
+            path                = 'AGENTS.md'
+            exists              = $agentsExists
+            lineCount           = $agentsLines
+            within200LineBudget = ($agentsExists -and $agentsLines -le 200)
+            sha256              = $agentsSha
+        }
+        nestedAgents   = @($nestedList)
+        adapters       = @($adapters)
+        processCatalog = [ordered]@{
+            path               = 'config/process-workflows.json'
+            exists             = $catExists
+            sha256             = $catSha
+            workflowCount      = $wfCount
+            safetyControlCount = $ctrlCount
+        }
+        mcpSummary     = [ordered]@{
+            toolCount = $mcpNames.Count
+            tools     = @($mcpNames)
+        }
+    }
+}
+
+Export-ModuleMember -Function @(
+    'Get-DfProcessCatalog',
+    'Get-DfTaskPacket',
+    'Invoke-DfTestOracleAudit',
+    'Get-DfAgenticSbom'
+)

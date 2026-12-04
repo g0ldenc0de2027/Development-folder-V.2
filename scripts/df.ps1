@@ -260,9 +260,9 @@ switch ($commandKey) {
                 [ordered]@{ name = 'help'; summary = 'Show available df commands and options (-Json)' },
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
-                [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, sync, gc)' },
+                [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees and agent TaskPackets (new, list, scope, audit, sync, gc, packet)' },
                 [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote, ingest, capabilities)' },
-                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), or SDD checks (-Spec, -SpecConverge, -Lifecycle)' },
+                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), or SDD/AI checks (-Spec, -SpecConverge, -Lifecycle, -Oracle, -AgenticSbom)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status, verify account/repo merge safeguards, or run preflight checks (status, preflight, safeguards)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server, emit IDE config manifest, or run live stdio smoke test (start, manifest, smoke)' },
@@ -888,6 +888,25 @@ switch ($commandKey) {
                 break
             }
 
+            'packet' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('TaskId', 'RiskProfile', 'NdaLevel', 'ProviderClass', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('TaskId')) { Fail 'DF_TASK_ID_REQUIRED' }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
+                $pkArgs = @{
+                    ProjectRoot = $ctx.ProjectRoot
+                    TaskId      = [string]$parsed.Values['TaskId']
+                }
+                if ($parsed.Values.Contains('RiskProfile')) { $pkArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
+                if ($parsed.Values.Contains('NdaLevel')) { $pkArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
+                if ($parsed.Values.Contains('ProviderClass')) { $pkArgs['ProviderClass'] = [string]$parsed.Values['ProviderClass'] }
+                $pkRes = Get-DfTaskPacket @pkArgs
+                Write-OutputResult -Data $pkRes -AsJson ([bool]$parsed.Switches['Json'])
+                if ($pkRes.status -ceq 'fail') { Fail 'DF_TASK_PACKET_FAILED' }
+                break
+            }
+
             default { Fail "DF_UNKNOWN_TASK_SUBCOMMAND:$sub" }
         }
         break
@@ -1129,9 +1148,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Lifecycle', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'RiskProfile', 'StatePath', 'TargetState')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Lifecycle'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['Full']) {
@@ -1176,6 +1195,20 @@ switch ($commandKey) {
             $lcRes = Get-DfLifecycleStatus @lcArgs
             Write-OutputResult -Data $lcRes -AsJson ([bool]$parsed.Switches['Json'])
             if ($lcRes.status -ceq 'fail') { Fail 'DF_LIFECYCLE_CHECK_FAILED' }
+        } elseif ($parsed.Switches['Oracle']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
+            $orArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('TargetPaths') -and -not [string]::IsNullOrWhiteSpace([string]$parsed.Values['TargetPaths'])) {
+                $orArgs['TargetPaths'] = @(([string]$parsed.Values['TargetPaths']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            }
+            if ($parsed.Switches['Strict']) { $orArgs['Strict'] = $true }
+            $orRes = Invoke-DfTestOracleAudit @orArgs
+            Write-OutputResult -Data $orRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($orRes.status -ceq 'fail') { Fail 'DF_ORACLE_AUDIT_FAILED' }
+        } elseif ($parsed.Switches['AgenticSbom']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
+            $asRes = Get-DfAgenticSbom -ProjectRoot $ctx.ProjectRoot
+            Write-OutputResult -Data $asRes -AsJson ([bool]$parsed.Switches['Json'])
         } else {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }

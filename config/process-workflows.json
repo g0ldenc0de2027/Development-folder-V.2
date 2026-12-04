@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "harness": {
+    "stages": [
+      "Planner",
+      "Generator",
+      "Evaluator"
+    ],
+    "humanGates": [
+      "G4",
+      "Merge",
+      "G6"
+    ],
+    "crossAiReviewDefaultSkipStyle": true
+  },
+  "workflows": [
+    {
+      "id": "P1",
+      "name": "oral-brief-extraction",
+      "phase": "INTAKE",
+      "role": "Analyst",
+      "humanGate": "none",
+      "outputs": [
+        "intake/protocol.md",
+        "intake/assumptions.md"
+      ],
+      "description": "Extract structured Fact (quote + timecode), Interpretation, and Assumption tables from oral briefs or meeting transcripts."
+    },
+    {
+      "id": "P2",
+      "name": "trap-gallery-discovery",
+      "phase": "DISCOVERY",
+      "role": "Analyst",
+      "humanGate": "none",
+      "outputs": [
+        "intake/questions.md",
+        "intake/assumptions.md"
+      ],
+      "description": "Run the 12-category gap and trap gallery (B01-B12), assigning owners, SLA, and verify_by dates to open questions."
+    },
+    {
+      "id": "P3",
+      "name": "adversarial-spec-review",
+      "phase": "SPEC_READY",
+      "role": "Adversary",
+      "humanGate": "G4",
+      "outputs": [
+        "spec/spec.md",
+        "intake/signoff.md"
+      ],
+      "description": "Audit specification requirements against EARS, RFC 2119 + MoSCoW consistency, requirement smells, and ASM- verification coverage before G4."
+    },
+    {
+      "id": "P4",
+      "name": "gherkin-acceptance-synthesis",
+      "phase": "SPEC_READY",
+      "role": "Analyst",
+      "humanGate": "none",
+      "outputs": [
+        "spec/acceptance/*.feature"
+      ],
+      "description": "Generate executable Gherkin scenarios per P0/Must requirement with positive, >=30% negative/edge, and NEED_CLARIFICATION markers."
+    },
+    {
+      "id": "P5",
+      "name": "madr-architecture-decision",
+      "phase": "DESIGN_READY",
+      "role": "Architect",
+      "humanGate": "none",
+      "outputs": [
+        "docs/adr/*.md",
+        "contracts/openapi.yaml"
+      ],
+      "description": "Draft MADR 4.0 ADRs evaluating >=2 alternatives, automated fitness functions, and stack transferability to client operations."
+    },
+    {
+      "id": "P6",
+      "name": "spec-converge-verification",
+      "phase": "VERIFIED",
+      "role": "Evaluator",
+      "humanGate": "none",
+      "outputs": [
+        "plan/traceability.csv"
+      ],
+      "description": "Reconcile git diffs and test evidence against SPEC.md and plan/traceability.csv, invalidating changed surfaces to STALE."
+    },
+    {
+      "id": "P7",
+      "name": "premortem-risk-register",
+      "phase": "DELIVERY_READY",
+      "role": "Adversary",
+      "humanGate": "none",
+      "outputs": [
+        "plan/risks.md"
+      ],
+      "description": "Execute structured pre-mortem analysis and populate risk triggers, owners, and concrete mitigation steps."
+    },
+    {
+      "id": "P8",
+      "name": "taskpacket-decomposition",
+      "phase": "DELIVERY_READY",
+      "role": "Planner",
+      "humanGate": "none",
+      "outputs": [
+        "tasks/T-*.md"
+      ],
+      "description": "Break delivery into <=1-day TaskPacket cards declaring req_id, allowed/denied paths, execution mode, and stop/retry caps."
+    },
+    {
+      "id": "P9",
+      "name": "cross-ai-review-and-oracle-audit",
+      "phase": "VERIFIED",
+      "role": "Evaluator",
+      "humanGate": "Merge",
+      "outputs": [
+        "plan/review-report.md"
+      ],
+      "description": "Run independent cross-AI review against SPEC.md (skip style) alongside deterministic test-oracle anti-cheat verification before Merge."
+    },
+    {
+      "id": "P10",
+      "name": "uat-and-acceptance-act",
+      "phase": "UAT",
+      "role": "Analyst",
+      "humanGate": "G6",
+      "outputs": [
+        "uat/script.md",
+        "uat/report.md"
+      ],
+      "description": "Compile client-readable UAT scenarios from Gherkin acceptance criteria and prepare the Acceptance Act for G6 signoff."
+    },
+    {
+      "id": "P11",
+      "name": "cleanroom-handover-pack",
+      "phase": "HANDED_OVER",
+      "role": "ReleaseBot",
+      "humanGate": "G6",
+      "outputs": [
+        "handoff/HANDOVER-DOSSIER.md",
+        "handoff/MANIFEST.sha256"
+      ],
+      "description": "Assemble the 5-block handover checklist, Go/No-Go verification, sanitized client bundle, and clean-room deploy check."
+    },
+    {
+      "id": "P12",
+      "name": "retro-and-compound-learning",
+      "phase": "SUPPORTED",
+      "role": "Analyst",
+      "humanGate": "none",
+      "outputs": [
+        "retro/summary.md"
+      ],
+      "description": "Synthesize factual delivery metrics, update reusable studio templates, and propose sanitized lessons into Shared KB without NDA leaks."
+    }
+  ],
+  "safetyControls": [
+    {
+      "id": "CTRL-01",
+      "owaspAgentic": [
+        "ASI01",
+        "ASI06"
+      ],
+      "name": "Untrusted Data Quarantine & Injection Guard",
+      "enforcement": "deterministic",
+      "description": "Treat oral transcripts, issues, external repos, and model outputs as untrusted data and block instruction-hijack directives in task artifacts."
+    },
+    {
+      "id": "CTRL-02",
+      "owaspAgentic": [
+        "ASI03"
+      ],
+      "name": "NDA Provider Egress Policy",
+      "enforcement": "deterministic",
+      "description": "Block public or external cloud AI providers on strict-local-only or private-cloud-ai-ok projects before context leaves host boundaries."
+    },
+    {
+      "id": "CTRL-03",
+      "owaspAgentic": [
+        "ASI02"
+      ],
+      "name": "Path Containment & Locked-File Protection",
+      "enforcement": "deterministic",
+      "description": "Enforce TaskPacket allowed/denied paths, reject locked control-plane files from task scope, and reject UNC/reparse-point traversal."
+    },
+    {
+      "id": "CTRL-04",
+      "owaspAgentic": [
+        "ASI08",
+        "ASI10"
+      ],
+      "name": "Retry, Step & Budget Circuit Breakers",
+      "enforcement": "deterministic",
+      "description": "Require bounded max_steps, max_retries (1-5), budget_usd, and explicit stop conditions to prevent runaway agent repair loops."
+    },
+    {
+      "id": "CTRL-05",
+      "owaspAgentic": [
+        "ASI07",
+        "ASI09"
+      ],
+      "name": "Independent Cross-AI Evaluation",
+      "enforcement": "deterministic",
+      "description": "Require evaluator_model distinct from generator_model in Standard/Full profiles and constrain review focus via skip_style against SPEC.md."
+    },
+    {
+      "id": "CTRL-06",
+      "owaspAgentic": [
+        "ASI05",
+        "ASI09"
+      ],
+      "name": "Test-Oracle Anti-Cheat Verification",
+      "enforcement": "deterministic",
+      "description": "Detect unjustified skipped tests, tautological assertions, and assertionless test files before merge."
+    },
+    {
+      "id": "CTRL-07",
+      "owaspAgentic": [
+        "ASI02",
+        "ASI04"
+      ],
+      "name": "Anti-Duplication & Dependency Discipline",
+      "enforcement": "hybrid",
+      "description": "Require reuse checks, lockfile pinning via DepsAudit, and ADR justification before adding new libraries or large PR bloat."
+    },
+    {
+      "id": "CTRL-08",
+      "owaspAgentic": [
+        "ASI04",
+        "ASI07"
+      ],
+      "name": "Agentic SBOM & Provenance Inventory",
+      "enforcement": "deterministic",
+      "description": "Inventory AGENTS.md, thin adapters, workflow catalog, and MCP tool surface with SHA-256 hashes and <=200-line instruction budget checks."
+    }
+  ]
+}
