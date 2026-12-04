@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 16 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview') 'MCP tools/list exposes all 16 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 18 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview') 'MCP tools/list exposes all 18 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -173,6 +173,33 @@ try {
     $agOut = $agCall.result.content[0].text | ConvertFrom-Json
     $agPaths = @($agOut.files | ForEach-Object relativePath)
     Assert-That (-not $agCall.result.isError -and $agOut.status -ceq 'dry_run' -and $agOut.files.Count -eq 4 -and ($agPaths -ccontains 'CLAUDE.md') -and ($agPaths -ccontains 'GEMINI.md')) 'MCP agents_sync_preview enumerates all 4 thin AI adapters cleanly'
+
+    $sbomCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"deps_sbom","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    $sbomOut = $sbomCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $sbomCall.result.isError -and $sbomOut.bomFormat -ceq 'CycloneDX' -and $sbomOut.specVersion -ceq '1.5' -and $sbomOut.sbomSha256 -match '^[0-9a-f]{64}$' -and $null -eq $sbomOut.outPath) 'MCP deps_sbom returns read-only CycloneDX 1.5 SBOM without disk writes'
+
+    $promBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"kb_promote_preview","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json
+    Assert-That ($promBad.result.isError -and ($promBad.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_RECORD_ID') 'MCP kb_promote_preview rejects missing recordId fail-closed'
+
+    $promSharedFixture = Join-Path $fixtureRoot 'mcp-shared-kb'
+    [void][IO.Directory]::CreateDirectory((Join-Path $promSharedFixture 'knowledge'))
+    [IO.File]::WriteAllText((Join-Path $promSharedFixture 'knowledge/catalog.json'), '{"schemaVersion":1,"projectId":"99999999-9999-4999-8999-999999999999","records":[]}' + "`n", $utf8)
+    $promReq = @{
+        jsonrpc = '2.0'
+        id      = 27
+        method  = 'tools/call'
+        params  = @{
+            name      = 'kb_promote_preview'
+            arguments = @{
+                recordId       = 'local-first'
+                sharedRoot     = $promSharedFixture
+                targetAudience = 'portfolio'
+            }
+        }
+    } | ConvertTo-Json -Depth 6 -Compress
+    $promCall = (Invoke-McpRequest -RequestJson $promReq -Context $repoCtx) | ConvertFrom-Json
+    $promOut = $promCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $promCall.result.isError -and $promOut.status -ceq 'dry_run' -and $promOut.sourceRecordId -ceq 'local-first' -and -not (Test-Path -LiteralPath (Join-Path $promSharedFixture 'data/knowledge/inbox'))) 'MCP kb_promote_preview validates accepted record and leaves shared inbox untouched'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path
