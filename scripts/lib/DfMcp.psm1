@@ -10,6 +10,7 @@ Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'KbIngest.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.13'
@@ -353,6 +354,42 @@ function Get-McpToolDefinitions {
                     statePath   = [ordered]@{ type = 'string' }
                     targetState = [ordered]@{ type = 'string' }
                 }
+            }
+        },
+        [ordered]@{
+            name        = 'task_packet_preview'
+            description = 'Parse a TaskPacket from tasks/T-NNN*.md and enforce OWASP ASI safety checks (path boundaries, retries, cross-AI model parity, NDA provider policy, and prompt injection).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('taskId')
+                properties = [ordered]@{
+                    taskId        = [ordered]@{ type = 'string' }
+                    riskProfile   = [ordered]@{ type = 'string'; enum = @('Lite', 'Standard', 'Full') }
+                    ndaLevel      = [ordered]@{ type = 'string' }
+                    providerClass = [ordered]@{ type = 'string'; enum = @('local', 'private-cloud', 'public-cloud') }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'test_oracle_audit'
+            description = 'Audit test files for unjustified skips, tautological assertions, and assertionless test files inside ProjectRoot.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    targetPaths = [ordered]@{
+                        type  = 'array'
+                        items = [ordered]@{ type = 'string' }
+                    }
+                    strict      = [ordered]@{ type = 'boolean' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'agentic_sbom'
+            description = 'Generate an Agentic SBOM inventory of AGENTS.md, nested instructions, adapters, P1-P12 workflow catalog, and MCP tools.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
             }
         }
     )
@@ -973,6 +1010,45 @@ function Invoke-McpToolCall {
                     $lcArgs['TargetState'] = [string]$argsDict['targetState']
                 }
                 Get-DfLifecycleStatus @lcArgs
+                break
+            }
+
+            'task_packet_preview' {
+                $tid = if ($argsDict.Contains('taskId')) { [string]$argsDict['taskId'] } else { '' }
+                if ([string]::IsNullOrWhiteSpace($tid)) { throw 'MCP_MISSING_TASK_ID' }
+                $pkArgs = @{ ProjectRoot = $projectRoot; TaskId = $tid }
+                if ($argsDict.Contains('riskProfile') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['riskProfile'])) {
+                    $rp = [string]$argsDict['riskProfile']
+                    if ($rp -cnotin @('Lite', 'Standard', 'Full')) { throw 'MCP_INVALID_RISK_PROFILE' }
+                    $pkArgs['RiskProfile'] = $rp
+                }
+                if ($argsDict.Contains('ndaLevel') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['ndaLevel'])) {
+                    $pkArgs['NdaLevel'] = [string]$argsDict['ndaLevel']
+                }
+                if ($argsDict.Contains('providerClass') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['providerClass'])) {
+                    $pc = [string]$argsDict['providerClass']
+                    if ($pc -cnotin @('local', 'private-cloud', 'public-cloud')) { throw 'MCP_INVALID_PROVIDER_CLASS' }
+                    $pkArgs['ProviderClass'] = $pc
+                }
+                Get-DfTaskPacket @pkArgs
+                break
+            }
+
+            'test_oracle_audit' {
+                $orArgs = @{ ProjectRoot = $projectRoot }
+                if ($argsDict.Contains('targetPaths') -and $null -ne $argsDict['targetPaths']) {
+                    $tpList = @($argsDict['targetPaths'] | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    if ($tpList.Count -gt 0) { $orArgs['TargetPaths'] = $tpList }
+                }
+                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) {
+                    $orArgs['Strict'] = $true
+                }
+                Invoke-DfTestOracleAudit @orArgs
+                break
+            }
+
+            'agentic_sbom' {
+                Get-DfAgenticSbom -ProjectRoot $projectRoot
                 break
             }
 

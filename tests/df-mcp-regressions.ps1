@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 23 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status') 'MCP tools/list exposes all 23 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 26 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom') 'MCP tools/list exposes all 26 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -216,6 +216,13 @@ try {
     $lcOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"lifecycle_status","arguments":{"targetState":"SPEC_READY"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $slBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"spec_lint","arguments":{"specPath":"../../outside.md"}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($slOut.status -ceq 'pass' -and $scOut.implemented -eq 1 -and $lcOut.transitionAllowed -eq $true -and $lcOut.requiredHumanGate -ceq 'G4' -and $slBad.result.isError -and ($slBad.result.content[0].text | ConvertFrom-Json).error -ceq 'SPEC_PATH_OUTSIDE_ROOT') 'MCP spec_lint, spec_converge, and lifecycle_status validate specs cleanly and block path traversal'
+
+    # 2e. T-223 Multi-AI TaskPacket, Test-Oracle, and Agentic SBOM MCP tools
+    $pkOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{"taskId":"T-050","providerClass":"public-cloud"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $orOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"test_oracle_audit","arguments":{}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $asOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"agentic_sbom","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $pkMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'pass' -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 26 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path
