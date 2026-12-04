@@ -623,6 +623,29 @@
           "kb-check:pass"
         ]
       }
+    },
+    {
+      "id": "v315-intake-contract-and-gherkin-scaffold",
+      "kind": "reference",
+      "title": "Уроки Studio OS V3.15: аудит Intake, OpenAPI RFC 9457 и генератор тестов из Gherkin",
+      "status": "accepted",
+      "path": "knowledge/records/v315-intake-contract-and-gherkin-scaffold.md",
+      "contentSha256": "c5fdd710d330a2faa6ec1ea9f7642bde73a0b451a993d116db8cfd2532da10f7",
+      "sources": [
+        "release:1.0.0-v3.15",
+        "task:T-230",
+        "PR #217"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-04T15:52:00Z",
+        "contentSha256": "c5fdd710d330a2faa6ec1ea9f7642bde73a0b451a993d116db8cfd2532da10f7",
+        "evidence": [
+          "T-230",
+          "PR #217",
+          "release:1.0.0-v3.15"
+        ]
+      }
     }
   ]
 }

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$RegistryPath,
@@ -18,6 +18,10 @@ $velocityModule = Join-Path $PSScriptRoot 'lib/ProjectVelocity.psm1'
 if (Test-Path -LiteralPath $velocityModule) { Import-Module $velocityModule }
 $kbIndexModule = Join-Path $PSScriptRoot 'lib/KbIndex.psm1'
 if (Test-Path -LiteralPath $kbIndexModule) { Import-Module $kbIndexModule }
+$specEngineModule = Join-Path $PSScriptRoot 'lib/SpecEngine.psm1'
+if (Test-Path -LiteralPath $specEngineModule) { Import-Module $specEngineModule }
+$workflowModule = Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1'
+if (Test-Path -LiteralPath $workflowModule) { Import-Module $workflowModule }
 $script:StudioRepoRoot = Split-Path -Parent $PSScriptRoot
 
 function Get-StudioStatus {
@@ -275,6 +279,113 @@ function Search-StudioKb {
         sharedAvailable = $sharedAvailable
         totalMatches    = if ($null -ne $res -and $null -ne $res.totalMatches) { [int]$res.totalMatches } else { $hits.Count }
         hits            = @($hits)
+    }
+}
+
+function Get-ProjectSddStatus($Project) {
+    $projRoot = if ($null -ne $Project -and $Project.sources -and $Project.sources.Count -gt 0) {
+        [string]$Project.sources[0].path
+    } else { '' }
+
+    $lcOut = [ordered]@{ status = 'not_configured'; initialized = $false; currentState = ''; riskProfile = 'Standard'; allowedTransitions = @(); humanGates = @{} }
+    $scOut = [ordered]@{ status = 'not_configured'; total = 0; implemented = 0; partial = 0; missing = 0; stale = 0 }
+    $inOut = [ordered]@{ status = 'not_configured'; protocolFactsCount = 0; trapGalleryChecked = 0; trapGalleryTotal = 0; openBlockers = 0; openQuestions = 0; assumptionsCount = 0; glossaryTermsCount = 0 }
+    $ctOut = [ordered]@{ status = 'not_configured'; openApiVersion = ''; pathCount = 0; operationCount = 0; hasRfc9457 = $false; brokenRefsCount = 0 }
+    $orOut = [ordered]@{ status = 'not_configured'; scannedFiles = 0; errorCount = 0; warningCount = 0 }
+
+    if (-not [string]::IsNullOrWhiteSpace($projRoot) -and (Test-Path -LiteralPath $projRoot -PathType Container)) {
+        if (Get-Command Get-DfLifecycleStatus -ErrorAction SilentlyContinue) {
+            try {
+                $r = Get-DfLifecycleStatus -ProjectRoot $projRoot
+                $lcOut = [ordered]@{
+                    status             = [string]$r.status
+                    initialized        = [bool]$r.initialized
+                    currentState       = [string]$r.currentState
+                    riskProfile        = [string]$r.riskProfile
+                    allowedTransitions = @($r.allowedTransitions)
+                    humanGates         = $r.humanGates
+                }
+            } catch {
+                $lcOut = [ordered]@{ status = 'unavailable'; initialized = $false; currentState = ''; riskProfile = 'Standard'; allowedTransitions = @(); humanGates = @{} }
+            }
+        }
+
+        $riskProf = if ($lcOut.riskProfile -cin @('Lite', 'Standard', 'Full')) { [string]$lcOut.riskProfile } else { 'Standard' }
+
+        if ((Test-Path -LiteralPath (Join-Path $projRoot 'spec/spec.md') -PathType Leaf) -and (Get-Command Invoke-DfSpecConverge -ErrorAction SilentlyContinue)) {
+            try {
+                $r = Invoke-DfSpecConverge -ProjectRoot $projRoot
+                $scOut = [ordered]@{
+                    status      = [string]$r.status
+                    total       = [int]$r.total
+                    implemented = [int]$r.implemented
+                    partial     = [int]$r.partial
+                    missing     = [int]$r.missing
+                    stale       = [int]$r.stale
+                }
+            } catch {
+                $scOut = [ordered]@{ status = 'unavailable'; total = 0; implemented = 0; partial = 0; missing = 0; stale = 0 }
+            }
+        }
+
+        if (((Test-Path -LiteralPath (Join-Path $projRoot 'intake/protocol.md') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $projRoot 'intake/questions.md') -PathType Leaf)) -and (Get-Command Invoke-DfIntakeAudit -ErrorAction SilentlyContinue)) {
+            try {
+                $r = Invoke-DfIntakeAudit -ProjectRoot $projRoot -RiskProfile $riskProf
+                $inOut = [ordered]@{
+                    status             = [string]$r.status
+                    protocolFactsCount = [int]$r.protocolFactsCount
+                    trapGalleryChecked = [int]$r.trapGalleryChecked
+                    trapGalleryTotal   = [int]$r.trapGalleryTotal
+                    openBlockers       = [int]$r.openBlockers
+                    openQuestions      = [int]$r.openQuestions
+                    assumptionsCount   = [int]$r.assumptionsCount
+                    glossaryTermsCount = [int]$r.glossaryTermsCount
+                }
+            } catch {
+                $inOut = [ordered]@{ status = 'unavailable'; protocolFactsCount = 0; trapGalleryChecked = 0; trapGalleryTotal = 0; openBlockers = 0; openQuestions = 0; assumptionsCount = 0; glossaryTermsCount = 0 }
+            }
+        }
+
+        if ((Test-Path -LiteralPath (Join-Path $projRoot 'contracts/openapi.yaml') -PathType Leaf) -and (Get-Command Invoke-DfContractAudit -ErrorAction SilentlyContinue)) {
+            try {
+                $r = Invoke-DfContractAudit -ProjectRoot $projRoot
+                $ctOut = [ordered]@{
+                    status          = [string]$r.status
+                    openApiVersion  = [string]$r.openApiVersion
+                    pathCount       = [int]$r.pathCount
+                    operationCount  = [int]$r.operationCount
+                    hasRfc9457      = [bool]$r.hasRfc9457
+                    brokenRefsCount = @($r.brokenRefs).Count
+                }
+            } catch {
+                $ctOut = [ordered]@{ status = 'unavailable'; openApiVersion = ''; pathCount = 0; operationCount = 0; hasRfc9457 = $false; brokenRefsCount = 0 }
+            }
+        }
+
+        if (Get-Command Invoke-DfTestOracleAudit -ErrorAction SilentlyContinue) {
+            try {
+                $r = Invoke-DfTestOracleAudit -ProjectRoot $projRoot
+                $orOut = [ordered]@{
+                    status       = [string]$r.status
+                    scannedFiles = [int]$r.scannedFiles
+                    errorCount   = [int]$r.errorCount
+                    warningCount = [int]$r.warningCount
+                }
+            } catch {
+                $orOut = [ordered]@{ status = 'unavailable'; scannedFiles = 0; errorCount = 0; warningCount = 0 }
+            }
+        }
+    }
+
+    return [ordered]@{
+        schemaVersion = 1
+        projectId     = [string]$Project.id
+        observedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        lifecycle     = $lcOut
+        specConverge  = $scOut
+        intake        = $inOut
+        contract      = $ctOut
+        oracle        = $orOut
     }
 }
 
@@ -1361,6 +1472,10 @@ try {
                 if ([string]::IsNullOrWhiteSpace($qRaw)) { $response.StatusCode = 400; continue }
                 $incShared = ([string]$request.QueryString['shared']) -ne '0'
                 $body = (Search-StudioKb -Query $qRaw -IncludeShared $incShared) | ConvertTo-Json -Depth 8 -Compress
+            } elseif ($method -eq 'GET' -and $route -eq 'project-sdd') {
+                $project = $projects | Where-Object { $_.id -ceq $request.QueryString['project'] }
+                if ($null -eq $project) { $response.StatusCode = 404; continue }
+                $body = (Get-ProjectSddStatus $project) | ConvertTo-Json -Depth 8 -Compress
             } else { $response.StatusCode = 404; continue }
             $bytes = $utf8.GetBytes($body)
             $response.ContentLength64 = $bytes.Length
