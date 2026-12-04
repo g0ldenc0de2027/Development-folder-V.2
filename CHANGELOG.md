@@ -4,7 +4,16 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.12`.
+- Изменения после релиза `1.0.0-v3.13`.
+
+## 1.0.0-v3.13 — 2026-12-04
+
+### Криптоподпись ECDSA P-256, офлайн multi-format KB ingest, полный i18n `/studio-kb` и общая БЗ (`T-218`..`T-221`)
+- **Триаж общей БЗ и пополнение до 7 записей (`Knowledge_Base` PR #43):** в `KB/scripts/kb_inbox.py` добавлены команда `reject` (архив в `data/knowledge/inbox/rejected/` с sidecar `.decision.json`) и `--source` override; устаревший inbox разобран до `0` pending, выполнен сквозной `df kb promote -> kb_inbox.py accept` (`7` активных записей: добавлены `json-timestamp-string-preservation` и `agent-orchestration-archive`), eval-набор расширен до `48` запросов (`recallAtK=1.0`, `mrr=0.9115`), архивный worktree `temp/kb-inbox-triage` удалён.
+- **Полный i18n просмотрщика, поиск `/studio-kb` и телеметрия бэкапов (`T-218`):** в `scripts/project-viewer.ps1` и `scripts/project-viewer.html` словарь Правила 15 расширен с `44` до `74` ключей по всем `10` локалям (`740` строк), добавлен защищённый endpoint `GET /studio-kb` с формой `#studio-kb-form`, исправлен счётчик `sharedInboxPending`, а в `GET /studio` добавлена телеметрия последних локальных бэкапов `backup`.
+- **Подпись артефактов ECDSA P-256 (`T-219`):** добавлен модуль `scripts/lib/StudioSigning.psm1` (`New-DfSigningKeyPair`, `New-DfArtifactSignature`, `Test-DfArtifactSignature`, постоянное сравнение fingerprint через `FixedTimeEquals` и запрет генерации ключей внутри репозитория `SIGNING_KEY_INSIDE_REPO`); интеграция с `df handover`, `df backup run|verify`, подкоманды `df backup keygen|sign|verify-sig` и MCP-инструмент #19 `artifact_verify_signature`.
+- **Безопасный локальный ingest БЗ и `df pr safeguards` (`T-220`):** добавлен модуль `scripts/lib/KbIngest.psm1` (Tier A текст/код/конфиги/HTML-strip, Tier B `.docx` с защитой от zip-bomb и XXE `DtdProcessing=Prohibit` и `.pdf` с отказом на `/JavaScript|/JS|/OpenAction|/AA|/Launch`, fail-closed `Tier C/D` без OCR, секрет-скан и запись KB2 draft без путей хоста), CLI `df kb capabilities|ingest` и `df pr safeguards`, MCP #20 `kb_ingest_capabilities` и актуализация `docs/roadmap.md`.
+- **Документация и релиз `1.0.0-v3.13` (`T-221`):** обновлены RU/EN руководства Правила 16, `spec/ТЗ.md`, `spec/СОСТОЯНИЕ.md`, `docs/handoff.md`, `README.md`, CLI, MCP-сервер и тесты до `1.0.0-v3.13`.
 
 ## 1.0.0-v3.12 — 2026-12-04
 
