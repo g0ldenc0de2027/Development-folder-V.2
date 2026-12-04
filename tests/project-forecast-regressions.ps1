@@ -50,3 +50,42 @@ Assert-That ($withoutScope.totalDays.latest -eq 3 -and $null -eq $withoutScope.s
     $null -eq $withoutScope.otherDays) 'PRG-008 no attribution without confirmed scope delta'
 $withoutForecast = Compare-ProjectDateForecast -Previous $previous -Current ($current + @{UnresolvedBlocker = $true})
 Assert-That ($withoutForecast.after.reason -ceq 'blocker_unresolved' -and $null -eq $withoutForecast.totalDays) 'PRG-008 no delta without comparable dates'
+
+# T-225 Risk-Weighted + PERT/RCF Estimation
+$est = Get-ProjectRiskWeightedEstimate -BaseVolumeHours 100 -RiskScore 2 -UncertaintyScore 3 -BufferPercent 25 -OptimisticHours 120 -LikelyHours 180 -PessimisticHours 300 -ReferenceClassMultiplier 1.1
+Assert-That (
+    $est.weightedHours -eq 224 -and
+    $est.bufferedHours -eq 280 -and
+    $est.rcfAdjustedHours -eq 308 -and
+    $est.pert.expectedHours -eq 190 -and
+    $est.pert.p85Hours -gt $est.pert.p50Hours -and
+    $est.pert.p95Hours -gt $est.pert.p85Hours
+) 'Get-ProjectRiskWeightedEstimate computes risk/uncertainty, buffer, RCF, and PERT P50/P85/P95'
+
+$estErr = $false
+try { $null = Get-ProjectRiskWeightedEstimate -BaseVolumeHours 50 -OptimisticHours 20 } catch { $estErr = ($_.Exception.Message -ceq 'PROJECT_FORECAST_INVALID_INPUT') }
+Assert-That $estErr 'Get-ProjectRiskWeightedEstimate rejects partial PERT inputs'
+
+# T-225 DORA-2025/2026 + AI Delivery Signals
+$doraEvents = @(
+    @{ kind = 'deploy'; leadTimeHours = 4; recoveryHours = 1; failed = $false; isRework = $false },
+    @{ kind = 'deploy'; leadTimeHours = 8; recoveryHours = 3; failed = $true;  isRework = $true },
+    @{ kind = 'pr'; prLines = 180; generationHours = 2; verificationHours = 1; firstPassClean = $true },
+    @{ kind = 'pr'; prLines = 520; generationHours = 2; verificationHours = 3; firstPassClean = $false }
+)
+$dora = Get-ProjectDoraAiMetrics -Events $doraEvents -WindowDays 14
+Assert-That (
+    $dora.framework -ceq 'DORA-2025-2026+AI' -and
+    $dora.throughput.deployCount -eq 2 -and
+    $dora.throughput.deploymentFrequencyPerWeek -eq 1 -and
+    $dora.throughput.leadTimeMedianHours -eq 6 -and
+    $dora.instability.changeFailureRatePct -eq 50 -and
+    $dora.instability.deploymentReworkRatePct -eq 50 -and
+    $dora.aiSignals.prCount -eq 2 -and
+    $dora.aiSignals.oversizedPrCount -eq 1 -and
+    $dora.aiSignals.verificationTaxRatio -eq 1 -and
+    $dora.aiSignals.aiFirstPassCleanPct -eq 50
+) 'Get-ProjectDoraAiMetrics computes 5 DORA metrics including rework rate and AI delivery signals'
+
+$doraEmpty = Get-ProjectDoraAiMetrics -Events @()
+Assert-That ($doraEmpty.throughput.deployCount -eq 0 -and $null -eq $doraEmpty.instability.deploymentReworkRatePct) 'Get-ProjectDoraAiMetrics degrades cleanly on empty events'

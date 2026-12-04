@@ -113,4 +113,180 @@ function Compare-ProjectDateForecast {
     $comparison
 }
 
-Export-ModuleMember -Function Get-ProjectDateForecast, Compare-ProjectDateForecast
+function Get-ForecastMedianValue {
+    param([AllowEmptyCollection()][double[]]$Values = @())
+    $sorted = @($Values | Sort-Object)
+    if ($sorted.Count -eq 0) { return $null }
+    $mid = [int][Math]::Floor($sorted.Count / 2)
+    if (($sorted.Count % 2) -eq 1) {
+        return [Math]::Round([double]$sorted[$mid], 2)
+    }
+    return [Math]::Round(([double]$sorted[$mid - 1] + [double]$sorted[$mid]) / 2.0, 2)
+}
+
+function Get-ProjectRiskWeightedEstimate {
+    <#
+    .SYNOPSIS
+    Computes risk- and uncertainty-weighted effort estimates with buffer, Reference Class Forecasting multiplier, and optional 3-point PERT P50/P85/P95.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][decimal]$BaseVolumeHours,
+        [ValidateRange(0, 5)][int]$RiskScore = 2,
+        [ValidateRange(0, 5)][int]$UncertaintyScore = 2,
+        [ValidateRange(0, 100)][int]$BufferPercent = 25,
+        [Nullable[decimal]]$OptimisticHours,
+        [Nullable[decimal]]$LikelyHours,
+        [Nullable[decimal]]$PessimisticHours,
+        [decimal]$ReferenceClassMultiplier = 1.0
+    )
+
+    if ($BaseVolumeHours -le 0 -or $ReferenceClassMultiplier -le 0) {
+        throw 'PROJECT_FORECAST_INVALID_INPUT'
+    }
+
+    $pertSupplied = @($OptimisticHours, $LikelyHours, $PessimisticHours | Where-Object { $null -ne $_ }).Count
+    if ($pertSupplied -gt 0 -and $pertSupplied -lt 3) {
+        throw 'PROJECT_FORECAST_INVALID_INPUT'
+    }
+
+    $pert = $null
+    if ($pertSupplied -eq 3) {
+        $o = [double]$OptimisticHours
+        $m = [double]$LikelyHours
+        $p = [double]$PessimisticHours
+        if ($o -le 0 -or $o -gt $m -or $m -gt $p) {
+            throw 'PROJECT_FORECAST_INVALID_INPUT'
+        }
+        $expected = [Math]::Round(($o + 4.0 * $m + $p) / 6.0, 2)
+        $sigma = [Math]::Round(($p - $o) / 6.0, 2)
+        $pert = [ordered]@{
+            expectedHours = $expected
+            sigmaHours    = $sigma
+            p50Hours      = $expected
+            p85Hours      = [Math]::Round($expected + 1.04 * $sigma, 2)
+            p95Hours      = [Math]::Round($expected + 1.645 * $sigma, 2)
+        }
+    }
+
+    $riskMult = 1.0 + ($RiskScore / 5.0)
+    $uncertMult = 1.0 + ($UncertaintyScore / 5.0)
+    $weighted = [Math]::Round([double]$BaseVolumeHours * $riskMult * $uncertMult, 2)
+    $buffered = [Math]::Round($weighted * (1.0 + ($BufferPercent / 100.0)), 2)
+    $rcfAdjusted = [Math]::Round($buffered * [double]$ReferenceClassMultiplier, 2)
+
+    return [pscustomobject][ordered]@{
+        schemaVersion            = 1
+        method                   = 'risk_weighted_pert_rcf'
+        baseVolumeHours          = [double]$BaseVolumeHours
+        riskScore                = $RiskScore
+        uncertaintyScore         = $UncertaintyScore
+        bufferPercent            = $BufferPercent
+        referenceClassMultiplier = [double]$ReferenceClassMultiplier
+        weightedHours            = $weighted
+        bufferedHours            = $buffered
+        rcfAdjustedHours         = $rcfAdjusted
+        pert                     = $pert
+    }
+}
+
+function Get-ProjectDoraAiMetrics {
+    <#
+    .SYNOPSIS
+    Computes the 5 DORA-2025/2026 metrics (including Deployment Rework Rate) plus AI delivery signals (PR size, verification tax, clean first pass).
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyCollection()][object[]]$Events = @(),
+        [ValidateRange(1, 365)][int]$WindowDays = 30
+    )
+
+    $deploys = [Collections.Generic.List[object]]::new()
+    $leadTimes = [Collections.Generic.List[double]]::new()
+    $recoveries = [Collections.Generic.List[double]]::new()
+    $failedDeploys = 0
+    $reworkDeploys = 0
+
+    $prSizes = [Collections.Generic.List[double]]::new()
+    $oversizedPrs = 0
+    $genTotal = 0.0
+    $verTotal = 0.0
+    $aiFirstPassTotal = 0
+    $aiFirstPassClean = 0
+
+    foreach ($ev in @($Events)) {
+        if ($null -eq $ev) { continue }
+        $kind = if ($ev -is [Collections.IDictionary] -and $ev.Contains('kind')) {
+            [string]$ev['kind']
+        } elseif ($ev.PSObject.Properties['kind']) {
+            [string]$ev.kind
+        } else { '' }
+
+        $getNum = {
+            param([string]$Prop)
+            if ($ev -is [Collections.IDictionary] -and $ev.Contains($Prop) -and $null -ne $ev[$Prop]) { return [double]$ev[$Prop] }
+            if ($ev.PSObject.Properties[$Prop] -and $null -ne $ev.$Prop) { return [double]$ev.$Prop }
+            return $null
+        }
+        $getBool = {
+            param([string]$Prop)
+            if ($ev -is [Collections.IDictionary] -and $ev.Contains($Prop) -and $null -ne $ev[$Prop]) { return [bool]$ev[$Prop] }
+            if ($ev.PSObject.Properties[$Prop] -and $null -ne $ev.$Prop) { return [bool]$ev.$Prop }
+            return $false
+        }
+
+        if ($kind -eq 'deploy') {
+            $deploys.Add($ev)
+            $lt = & $getNum 'leadTimeHours'
+            if ($null -ne $lt) { $leadTimes.Add($lt) }
+            $rec = & $getNum 'recoveryHours'
+            if ($null -ne $rec) { $recoveries.Add($rec) }
+            if (& $getBool 'failed') { $failedDeploys++ }
+            if (& $getBool 'isRework') { $reworkDeploys++ }
+        } elseif ($kind -eq 'pr') {
+            $lines = & $getNum 'prLines'
+            if ($null -ne $lines) {
+                $prSizes.Add($lines)
+                if ($lines -gt 400) { $oversizedPrs++ }
+            }
+            $gh = & $getNum 'generationHours'
+            $vh = & $getNum 'verificationHours'
+            if ($null -ne $gh) { $genTotal += $gh }
+            if ($null -ne $vh) { $verTotal += $vh }
+            $aiFirstPassTotal++
+            if (& $getBool 'firstPassClean') { $aiFirstPassClean++ }
+        }
+    }
+
+    $depCount = $deploys.Count
+    $freqPerWeek = [Math]::Round(($depCount / [double]$WindowDays) * 7.0, 2)
+    $cfrPct = if ($depCount -gt 0) { [Math]::Round(($failedDeploys / [double]$depCount) * 100.0, 2) } else { $null }
+    $reworkPct = if ($depCount -gt 0) { [Math]::Round(($reworkDeploys / [double]$depCount) * 100.0, 2) } else { $null }
+    $verTax = if ($genTotal -gt 0) { [Math]::Round($verTotal / $genTotal, 2) } else { $null }
+    $cleanPct = if ($aiFirstPassTotal -gt 0) { [Math]::Round(($aiFirstPassClean / [double]$aiFirstPassTotal) * 100.0, 2) } else { $null }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        framework     = 'DORA-2025-2026+AI'
+        windowDays    = $WindowDays
+        throughput    = [ordered]@{
+            deployCount                         = $depCount
+            deploymentFrequencyPerWeek          = $freqPerWeek
+            leadTimeMedianHours                 = Get-ForecastMedianValue -Values $leadTimes.ToArray()
+            failedDeploymentRecoveryMedianHours = Get-ForecastMedianValue -Values $recoveries.ToArray()
+        }
+        instability   = [ordered]@{
+            changeFailureRatePct    = $cfrPct
+            deploymentReworkRatePct = $reworkPct
+        }
+        aiSignals     = [ordered]@{
+            prCount             = $prSizes.Count
+            medianPrLines       = Get-ForecastMedianValue -Values $prSizes.ToArray()
+            oversizedPrCount    = $oversizedPrs
+            verificationTaxRatio = $verTax
+            aiFirstPassCleanPct = $cleanPct
+        }
+    }
+}
+
+Export-ModuleMember -Function Get-ProjectDateForecast, Compare-ProjectDateForecast, Get-ProjectRiskWeightedEstimate, Get-ProjectDoraAiMetrics

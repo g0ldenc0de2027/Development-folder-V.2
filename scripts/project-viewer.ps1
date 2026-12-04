@@ -161,6 +161,22 @@ function Get-StudioStatus {
         }
     }
 
+    $wfCount = 0
+    $ctrlCount = 0
+    $humanGates = @('G4', 'Merge', 'G6')
+    $wfPath = Join-Path $root 'config/process-workflows.json'
+    if (Test-Path -LiteralPath $wfPath -PathType Leaf) {
+        try {
+            $wfCfg = [IO.File]::ReadAllText($wfPath, $utf8) | ConvertFrom-Json
+            if ($null -ne $wfCfg.workflows) { $wfCount = @($wfCfg.workflows).Count }
+            if ($null -ne $wfCfg.safetyControls) { $ctrlCount = @($wfCfg.safetyControls).Count }
+            if ($null -ne $wfCfg.harness -and $null -ne $wfCfg.harness.humanGates) {
+                $humanGates = @($wfCfg.harness.humanGates | ForEach-Object { [string]$_ })
+            }
+        } catch {}
+    }
+    $opsLabel = if ($backupInfo.signed) { 'SignedBackup' } elseif ($backupInfo.available) { 'Sha256Backup' } else { 'Pending' }
+
     return [ordered]@{
         studioVersion = $studioVersion
         knowledge     = [ordered]@{
@@ -183,6 +199,19 @@ function Get-StudioStatus {
             depsAuditAvailable   = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/DepsAudit.psm1') -PathType Leaf)
         }
         backup        = $backupInfo
+        automation    = [ordered]@{
+            workflowCount       = $wfCount
+            safetyControlCount  = $ctrlCount
+            humanGates          = @($humanGates)
+            specEngineReady     = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/SpecEngine.psm1') -PathType Leaf)
+            workflowEngineReady = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/StudioWorkflow.psm1') -PathType Leaf)
+            doraFramework       = 'DORA-2025-2026+AI'
+            customerDashboard   = [ordered]@{
+                scope   = 'Spec+Traceability'
+                quality = 'Oracle+ASI01-10'
+                ops     = $opsLabel
+            }
+        }
         releaseReadiness = [ordered]@{
             specStatus    = $specStatus
             mcpToolsCount = $mcpToolsCount

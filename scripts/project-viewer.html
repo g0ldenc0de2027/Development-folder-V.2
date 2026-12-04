@@ -340,96 +340,6 @@ function showProject(id) {
     byId('period-form').requestSubmit();
     velocityWindow = '24h';
     renderVelocityWindowButtons();
-
-let studioSnapshot = null;
-function t(key) {
-  return I18N[uiLocale()]?.[key] ?? I18N.ru[key] ?? key;
-}
-function renderStudioPanel() {
-  const statusEl = byId('studio-status');
-  const metricsEl = byId('studio-metrics');
-  const profilesEl = byId('studio-profiles');
-  if (!metricsEl || !profilesEl || !statusEl) return;
-  metricsEl.replaceChildren();
-  profilesEl.replaceChildren();
-  if (!studioSnapshot) {
-    statusEl.textContent = '';
-    return;
-  }
-  const kb = studioSnapshot.knowledge ?? {};
-  const prof = studioSnapshot.profiles ?? {};
-  const sc = studioSnapshot.supplyChain ?? {};
-  const rr = studioSnapshot.releaseReadiness ?? {};
-  const addMetric = (label, ...parts) => {
-    const dt = node('dt', label);
-    const dd = node('dd');
-    dd.append(...parts);
-    metricsEl.append(dt, dd);
-  };
-  addMetric(t('studio.kbLocal'), node('bdi', String(kb.acceptedRecords ?? 0) + ' / ' + String(kb.localRecords ?? 0)), ' (v', node('bdi', String(kb.schemaVersion ?? 1)), ')');
-  const sharedText = kb.sharedAvailable
-    ? String(kb.sharedRecords ?? 0) + ' · inbox ' + String(kb.sharedInboxPending ?? 0)
-    : (kb.sharedConfigured ? 'UNAVAILABLE' : '—');
-  addMetric(t('studio.kbShared'), node('bdi', sharedText));
-  addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
-  addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
-  const bk = studioSnapshot.backup ?? {};
-  const bkText = bk.available
-    ? String(bk.latestFile) + ' · ' + String(bk.fileCount ?? 0) + (bk.signed ? ' · SIG' : (bk.verifiedSidecar ? ' · SHA256' : ''))
-    : '—';
-  addMetric(t('studio.backup'), node('bdi', bkText));
-  addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
-  for (const id of (prof.ids ?? [])) {
-    const chip = node('span');
-    chip.className = 'studio-chip';
-    chip.append(node('bdi', id));
-    profilesEl.append(chip);
-  }
-  const ts = rr.observedAtUtc ? ' · ' + new Date(rr.observedAtUtc).toLocaleString(uiLocale()) : '';
-  statusEl.replaceChildren(
-    'Studio OS ',
-    node('bdi', studioSnapshot.studioVersion ?? 'unknown'),
-    ' · MCP ',
-    node('bdi', String(rr.mcpToolsCount ?? 0)),
-    ts
-  );
-}
-async function loadStudio() {
-  try {
-    studioSnapshot = await request('studio');
-    renderStudioPanel();
-  } catch {
-    const statusEl = byId('studio-status');
-    if (statusEl) statusEl.textContent = '—';
-  }
-}
-async function searchStudioKb() {
-  const qInput = byId('studio-kb-q');
-  const sharedInput = byId('studio-kb-shared');
-  const statusEl = byId('studio-kb-status');
-  const listEl = byId('studio-kb-results');
-  if (!qInput || !statusEl || !listEl) return;
-  const q = qInput.value.trim();
-  listEl.replaceChildren();
-  if (!q) {
-    statusEl.textContent = '';
-    return;
-  }
-  const params = new URLSearchParams({ q, shared: sharedInput?.checked ? '1' : '0' });
-  try {
-    const res = await request('studio-kb?' + params);
-    const hits = Array.isArray(res.hits) ? res.hits : [];
-    statusEl.textContent = hits.length ? String(hits.length) + ' / ' + String(res.totalMatches ?? hits.length) : t('studio.kbNoHits');
-    for (const h of hits) {
-      const li = node('li');
-      li.append(node('bdi', '[' + h.origin + '] '), node('bdi', h.id), ' — ', node('strong', h.title || h.id), node('div', h.snippet || ''));
-      listEl.append(li);
-    }
-  } catch {
-    statusEl.textContent = '—';
-  }
-}
-byId('studio-kb-form')?.addEventListener('submit', e => { e.preventDefault(); void searchStudioKb(); });
     loadVelocity();
   }
   else byId('projects').querySelector('button')?.focus();
@@ -1349,96 +1259,6 @@ function renderVelocityWindowButtons() {
     btn.addEventListener('click', () => {
       velocityWindow = key;
       renderVelocityWindowButtons();
-
-let studioSnapshot = null;
-function t(key) {
-  return I18N[uiLocale()]?.[key] ?? I18N.ru[key] ?? key;
-}
-function renderStudioPanel() {
-  const statusEl = byId('studio-status');
-  const metricsEl = byId('studio-metrics');
-  const profilesEl = byId('studio-profiles');
-  if (!metricsEl || !profilesEl || !statusEl) return;
-  metricsEl.replaceChildren();
-  profilesEl.replaceChildren();
-  if (!studioSnapshot) {
-    statusEl.textContent = '';
-    return;
-  }
-  const kb = studioSnapshot.knowledge ?? {};
-  const prof = studioSnapshot.profiles ?? {};
-  const sc = studioSnapshot.supplyChain ?? {};
-  const rr = studioSnapshot.releaseReadiness ?? {};
-  const addMetric = (label, ...parts) => {
-    const dt = node('dt', label);
-    const dd = node('dd');
-    dd.append(...parts);
-    metricsEl.append(dt, dd);
-  };
-  addMetric(t('studio.kbLocal'), node('bdi', String(kb.acceptedRecords ?? 0) + ' / ' + String(kb.localRecords ?? 0)), ' (v', node('bdi', String(kb.schemaVersion ?? 1)), ')');
-  const sharedText = kb.sharedAvailable
-    ? String(kb.sharedRecords ?? 0) + ' · inbox ' + String(kb.sharedInboxPending ?? 0)
-    : (kb.sharedConfigured ? 'UNAVAILABLE' : '—');
-  addMetric(t('studio.kbShared'), node('bdi', sharedText));
-  addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
-  addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
-  const bk = studioSnapshot.backup ?? {};
-  const bkText = bk.available
-    ? String(bk.latestFile) + ' · ' + String(bk.fileCount ?? 0) + (bk.signed ? ' · SIG' : (bk.verifiedSidecar ? ' · SHA256' : ''))
-    : '—';
-  addMetric(t('studio.backup'), node('bdi', bkText));
-  addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
-  for (const id of (prof.ids ?? [])) {
-    const chip = node('span');
-    chip.className = 'studio-chip';
-    chip.append(node('bdi', id));
-    profilesEl.append(chip);
-  }
-  const ts = rr.observedAtUtc ? ' · ' + new Date(rr.observedAtUtc).toLocaleString(uiLocale()) : '';
-  statusEl.replaceChildren(
-    'Studio OS ',
-    node('bdi', studioSnapshot.studioVersion ?? 'unknown'),
-    ' · MCP ',
-    node('bdi', String(rr.mcpToolsCount ?? 0)),
-    ts
-  );
-}
-async function loadStudio() {
-  try {
-    studioSnapshot = await request('studio');
-    renderStudioPanel();
-  } catch {
-    const statusEl = byId('studio-status');
-    if (statusEl) statusEl.textContent = '—';
-  }
-}
-async function searchStudioKb() {
-  const qInput = byId('studio-kb-q');
-  const sharedInput = byId('studio-kb-shared');
-  const statusEl = byId('studio-kb-status');
-  const listEl = byId('studio-kb-results');
-  if (!qInput || !statusEl || !listEl) return;
-  const q = qInput.value.trim();
-  listEl.replaceChildren();
-  if (!q) {
-    statusEl.textContent = '';
-    return;
-  }
-  const params = new URLSearchParams({ q, shared: sharedInput?.checked ? '1' : '0' });
-  try {
-    const res = await request('studio-kb?' + params);
-    const hits = Array.isArray(res.hits) ? res.hits : [];
-    statusEl.textContent = hits.length ? String(hits.length) + ' / ' + String(res.totalMatches ?? hits.length) : t('studio.kbNoHits');
-    for (const h of hits) {
-      const li = node('li');
-      li.append(node('bdi', '[' + h.origin + '] '), node('bdi', h.id), ' — ', node('strong', h.title || h.id), node('div', h.snippet || ''));
-      listEl.append(li);
-    }
-  } catch {
-    statusEl.textContent = '—';
-  }
-}
-byId('studio-kb-form')?.addEventListener('submit', e => { e.preventDefault(); void searchStudioKb(); });
       if (key !== 'custom') loadVelocity();
     });
     return btn;
@@ -1913,6 +1733,15 @@ function renderStudioPanel() {
     : '—';
   addMetric(t('studio.backup'), node('bdi', bkText));
   addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
+  const auto = studioSnapshot.automation ?? {};
+  const cd = auto.customerDashboard ?? {};
+  const autoText = String(auto.workflowCount ?? 0) + ' · ASI ' + String(auto.safetyControlCount ?? 0);
+  addMetric(t('studio.workflows'), node('bdi', autoText));
+  const gatesText = Array.isArray(auto.humanGates) && auto.humanGates.length ? auto.humanGates.join(' / ') : 'G4 / Merge / G6';
+  addMetric(t('studio.humanGates'), node('bdi', gatesText));
+  addMetric(t('studio.dora'), node('bdi', String(auto.doraFramework ?? 'DORA-2025-2026+AI')));
+  const cdText = String(cd.scope ?? '—') + ' · ' + String(cd.quality ?? '—') + ' · ' + String(cd.ops ?? '—');
+  addMetric(t('studio.customerBoard'), node('bdi', cdText));
   for (const id of (prof.ids ?? [])) {
     const chip = node('span');
     chip.className = 'studio-chip';
@@ -2053,7 +1882,11 @@ const I18N = {
     'studio.backup': 'Последний бэкап',
     'studio.kbSearchBtn': 'Найти в БЗ',
     'studio.kbIncludeShared': 'Общая БЗ',
-    'studio.kbNoHits': 'Совпадений в БЗ не найдено'
+    'studio.kbNoHits': 'Совпадений в БЗ не найдено',
+    'studio.workflows': 'Конвейер ИИ (P1–P12)',
+    'studio.humanGates': 'Решения человека',
+    'studio.dora': 'Метрики DORA / ИИ',
+    'studio.customerBoard': 'Контур заказчика'
   },
   en: {
     'app.title': 'Projects & Tasks',
@@ -2129,7 +1962,11 @@ const I18N = {
     'studio.backup': 'Latest Backup',
     'studio.kbSearchBtn': 'Search KB',
     'studio.kbIncludeShared': 'Shared KB',
-    'studio.kbNoHits': 'No KB matches found'
+    'studio.kbNoHits': 'No KB matches found',
+    'studio.workflows': 'AI Workflows (P1-P12)',
+    'studio.humanGates': 'Human Gates',
+    'studio.dora': 'DORA / AI Metrics',
+    'studio.customerBoard': 'Customer Board'
   },
   'zh-Hans': {
     'app.title': '项目与任务',
@@ -2205,7 +2042,11 @@ const I18N = {
     'studio.backup': '最新备份',
     'studio.kbSearchBtn': '搜索知识库',
     'studio.kbIncludeShared': '包含共享库',
-    'studio.kbNoHits': '未找到匹配记录'
+    'studio.kbNoHits': '未找到匹配记录',
+    'studio.workflows': 'AI 工作流 (P1-P12)',
+    'studio.humanGates': '人工审批门',
+    'studio.dora': 'DORA / AI 指标',
+    'studio.customerBoard': '客户看板'
   },
   hi: {
     'app.title': 'परियोजनाएं और कार्य',
@@ -2281,7 +2122,11 @@ const I18N = {
     'studio.backup': 'नवीनतम बैकअप',
     'studio.kbSearchBtn': 'ज्ञान आधार खोजें',
     'studio.kbIncludeShared': 'साझा आधार शामिल करें',
-    'studio.kbNoHits': 'कोई परिणाम नहीं मिला'
+    'studio.kbNoHits': 'कोई परिणाम नहीं मिला',
+    'studio.workflows': 'AI कार्यप्रवाह (P1-P12)',
+    'studio.humanGates': 'मानव निर्णय गेट',
+    'studio.dora': 'DORA / AI मेट्रिक्स',
+    'studio.customerBoard': 'ग्राहक डैशबोर्ड'
   },
   es: {
     'app.title': 'Proyectos y Tareas',
@@ -2357,7 +2202,11 @@ const I18N = {
     'studio.backup': 'Última copia de seguridad',
     'studio.kbSearchBtn': 'Buscar en KB',
     'studio.kbIncludeShared': 'Base compartida',
-    'studio.kbNoHits': 'Sin resultados en KB'
+    'studio.kbNoHits': 'Sin resultados en KB',
+    'studio.workflows': 'Flujos IA (P1-P12)',
+    'studio.humanGates': 'Puertas humanas',
+    'studio.dora': 'Métricas DORA / IA',
+    'studio.customerBoard': 'Panel del cliente'
   },
   ar: {
     'app.title': 'المشاريع والمهام',
@@ -2433,7 +2282,11 @@ const I18N = {
     'studio.backup': 'أحدث نسخة احتياطية',
     'studio.kbSearchBtn': 'بحث في المعرفة',
     'studio.kbIncludeShared': 'المعرفة المشتركة',
-    'studio.kbNoHits': 'لا توجد نتائج مطابقة'
+    'studio.kbNoHits': 'لا توجد نتائج مطابقة',
+    'studio.workflows': 'تدفقات الذكاء (P1-P12)',
+    'studio.humanGates': 'بوابات القرار البشري',
+    'studio.dora': 'مؤشرات DORA والذكاء',
+    'studio.customerBoard': 'لوحة العميل'
   },
   fr: {
     'app.title': 'Projets et Tâches',
@@ -2509,7 +2362,11 @@ const I18N = {
     'studio.backup': 'Dernière sauvegarde',
     'studio.kbSearchBtn': 'Chercher dans KB',
     'studio.kbIncludeShared': 'Base partagée',
-    'studio.kbNoHits': 'Aucun résultat KB'
+    'studio.kbNoHits': 'Aucun résultat KB',
+    'studio.workflows': 'Flux IA (P1-P12)',
+    'studio.humanGates': 'Jalons humains',
+    'studio.dora': 'Métriques DORA / IA',
+    'studio.customerBoard': 'Tableau client'
   },
   bn: {
     'app.title': 'প্রকল্প ও কাজ',
@@ -2585,7 +2442,11 @@ const I18N = {
     'studio.backup': 'সর্বশেষ ব্যাকআপ',
     'studio.kbSearchBtn': 'জ্ঞানভাণ্ডার খুঁজুন',
     'studio.kbIncludeShared': 'শেয়ার্ড ভাণ্ডার',
-    'studio.kbNoHits': 'কোনো মিল পাওয়া যায়নি'
+    'studio.kbNoHits': 'কোনো মিল পাওয়া যায়নি',
+    'studio.workflows': 'AI ওয়ার্কফ্লো (P1-P12)',
+    'studio.humanGates': 'মানব অনুমোদন গেট',
+    'studio.dora': 'DORA / AI মেট্রিক্স',
+    'studio.customerBoard': 'ক্লায়েন্ট ড্যাশবোর্ড'
   },
   'pt-BR': {
     'app.title': 'Projetos e Tarefas',
@@ -2661,7 +2522,11 @@ const I18N = {
     'studio.backup': 'Último backup',
     'studio.kbSearchBtn': 'Buscar na KB',
     'studio.kbIncludeShared': 'Base compartilhada',
-    'studio.kbNoHits': 'Nenhum resultado encontrado'
+    'studio.kbNoHits': 'Nenhum resultado encontrado',
+    'studio.workflows': 'Fluxos IA (P1-P12)',
+    'studio.humanGates': 'Portões humanos',
+    'studio.dora': 'Métricas DORA / IA',
+    'studio.customerBoard': 'Painel do cliente'
   },
   de: {
     'app.title': 'Projekte und Aufgaben',
@@ -2737,7 +2602,11 @@ const I18N = {
     'studio.backup': 'Letztes Backup',
     'studio.kbSearchBtn': 'Wissensbasis suchen',
     'studio.kbIncludeShared': 'Geteilte Basis',
-    'studio.kbNoHits': 'Keine Treffer gefunden'
+    'studio.kbNoHits': 'Keine Treffer gefunden',
+    'studio.workflows': 'KI-Workflows (P1-P12)',
+    'studio.humanGates': 'Menschliche Gates',
+    'studio.dora': 'DORA- / KI-Metriken',
+    'studio.customerBoard': 'Kunden-Board'
   }
 };
 
