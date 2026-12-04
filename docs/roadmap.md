@@ -8,15 +8,15 @@
 - [x] Проверен полный initial diff; root commit `0641901e825fdede9e1fdabf3fa83078ce5ab8ad` опубликован в подтверждённо пустой remote.
 
 ## Этап 1 — specification readiness
-- [ ] Согласовать scope, матрицу ОС, стековые профили, локальную базу знаний, прогресс/ETA.
-- [ ] Исследовать ecosystem profiles по актуальным официальным источникам.
-- [ ] Обновить ТЗ, критерии приемки и readiness до READY.
+- [x] Согласовать scope, матрицу ОС, стековые профили, локальную базу знаний, прогресс/ETA (`spec/ТЗ.md` `1.0.0-ready-v3`, `spec/СОСТОЯНИЕ.md`, `T-215`).
+- [x] Исследовать ecosystem profiles по актуальным официальным источникам (`config/project-profiles.json`: 9 стеков, SBOM и версии toolchain проверены и задокументированы).
+- [x] Обновить ТЗ, критерии приемки и readiness до `READY` для ядра Studio OS V3 и Dual-KB 2.0 с честной пометкой расширений `v2.0` как `DRAFT` (`T-215`).
 
 ## Этап 2 — надежное task lifecycle
 - [x] Автоматизация создания worktrees и базового task lifecycle реализована в `scripts/df.ps1` (`df task new|list|scope|audit|gc`; `T-172`, `T-177`, `T-203`). FR-002/AC-007 сохраняют требования к полному циклу задачи.
 - [x] Локальная проверка worktree и файловой зоны по карточке задачи действует в pre-push после [PR #8](https://github.com/g0ldenc0de2027/Development-folder-V.2/pull/8).
-- [ ] Сверять base SHA и live origin/main до commit/publish.
-- [ ] Проверить реальные границы защиты GitHub Free.
+- [x] Сверять base SHA и live origin/main до commit/publish (`df task sync` и `baseSync` в `df doctor -Deep`/`-Release`; `T-214`).
+- [x] Проверить реальные границы защиты GitHub Free (ruleset `main`, PR `quality-gate` от GitHub Actions App `15368`, push protection, публичный Dependabot SBOM SPDX-2.3 и локальный `scripts/verify-push-size.ps1`).
 
 - [x] T-003 merged: PR #3, squash commit 9f98b28046ca605577e5a829e02818335f66174c; independent Antigravity review approved exact head. Historical pre-merge snapshot follows: T-003 remains open draft PR #3. Code-fix verification tuple: head 5c3eaf06dd5ee9a518659db015e4ffbc54b8a982, base c98a1922dee2dedeaed6eeb528d72098beb3a128, hosted run 43622066954 SUCCESS, event/test merge-result 5fb052c8094ceb3f530b306d8ba164416411d63f with exact parents. Copilot findings from bbd8abc (P2 copular false negative, P3 stale CI wording) were fixed in 5c3eaf0. Local quality gate and push preflight passed. GitHub Actions validates every later PR revision separately; fresh independent review on the latest PR head remains required and no GitHub-native review is present.
 - [ ] Implement remaining no-App merge safeguards: owner remains the trust root; manual review and gate-change residual risk are documented in docs/github-workflow.md; evaluate any additional local-only controls separately.
@@ -25,20 +25,20 @@
 ## Этап 3 — reusable project profiles
 - [x] Сервер/web/API, сайты и dashboards (`ts-web`, `py-api`, `go-service`, `dotnet-api`, `rust-service`).
 - [x] Mobile и desktop (`flutter-app`).
-- [ ] Data engineering, analytics, ML/AI.
-- [ ] Databases, queues, cache, search.
+- [x] Data engineering, analytics, ML/AI (`py-data`, композитный `pyproject.toml`, `src/pipeline.py`; `T-214`).
+- [x] Databases, queues, cache, search (`db-stack`, pinned `compose.data.yaml`, `postgres:17.2-alpine`, `redis:7.4-alpine`, `migrations/001_init.sql` и `DEPS_DB_FLOATING_IMAGE`; `T-214`).
 - [x] CLI, libraries, integrations, infrastructure (`docker-infra`, `df new`, `mise.toml`, `.devcontainer`).
-- [x] Для каждого из 7 профилей определены поддерживаемые версии, lockfiles, tests, security, офлайн CycloneDX 1.5 SBOM (`df deps audit` / `df deps sbom`) и CI; deployment-адаптеры под внешние облака и расширенный Data/ML каталог вынесены за базовый контур.
+- [x] Для каждого из **9** профилей определены поддерживаемые версии, lockfiles, tests, security, офлайн CycloneDX 1.5 SBOM (`df deps audit` / `df deps sbom`, вкл. `pkg:oci/` для контейнерных сервисов) и CI; deployment-адаптеры под внешние облака и GPU/ML-кластеры вынесены за базовый контур (`v2.0`).
 
 ## Этап 4 — прогресс и база знаний
-- [ ] Измеримый denominator требований и приемки (закрыт для панели V2 и `project-viewer`, общепродуктовая спецификация `v0.5.0` остаётся в доработке).
+- [x] Измеримый denominator требований и приемки (закрыт для панели V2, `project-viewer` и ядра Studio OS V3 в `spec/ТЗ.md` `1.0.0-ready-v3`; `T-215`).
 - [x] Фактическая скорость, прогноз сроков и неопределенность (модуль Worklog & Velocity `VEL-01`, сценарный календарный прогноз и история решений).
 - [x] Безопасное подключение общей базы знаний с provenance, ACL и явным отказом при недоступности (`df kb recall -IncludeShared`, MCP `kb_recall`, `df kb promote`, fail-closed `KB_SHARED_UNAVAILABLE`; `T-209`).
 - [x] Dashboard состояния эталона и создаваемых проектов (`project-viewer`, 18 тем WCAG 2.2 AA, 10 локалей, `df viewer sync`).
 
-## Этап 5 — Personal Software Studio V3 (реализовано в T-172..T-211)
-- [x] Единый CLI `scripts/df.ps1` (15 команд), автоматический task lifecycle (`df task new|list|scope|audit|gc`, включая `-IncludeMergedWorktrees`) и push-size / banned-artifact gate (`scripts/verify-push-size.ps1` в pre-push и PR CI).
-- [x] Dual-KB 2.0 (`KbIndex.psm1` на `winsqlite3.dll`: FTS5, `AsOf`, граф, `Mental Models` с `derivedFrom`, `accept` с сохранением Schema 1, федеративный поиск `-IncludeShared`, `df kb promote` и ACL-изоляция) и принятый в канон локальный корпус (`23` записи `accepted` в `knowledge/catalog.json`) + модернизированная общая БЗ.
-- [x] Локальный stdio Control Plane `df-mcp` (`16` инструментов + hardening `T-199` + `includeShared`), синхронизация AI-адаптеров (`df agents sync`), фабрика проектов (`df new` на `7` стеков), клиентская сдача (`df handover`), бэкапы (`df backup run|verify`), аудит зависимостей и CycloneDX 1.5 SBOM (`df deps audit|sbom`) и vault клиентских профилей (`df profile`).
+## Этап 5 — Personal Software Studio V3 (реализовано в T-172..T-215)
+- [x] Единый CLI `scripts/df.ps1` (15 команд), автоматический task lifecycle (`df task new|list|scope|sync|audit|gc`, включая `-IncludeMergedWorktrees`) и push-size / banned-artifact gate (`scripts/verify-push-size.ps1` в pre-push и PR CI).
+- [x] Dual-KB 2.0 (`KbIndex.psm1` на `winsqlite3.dll`: FTS5, `AsOf`, граф, `Mental Models` с `derivedFrom`, `accept` с сохранением Schema 1, федеративный поиск `-IncludeShared`, `df kb promote`, федеративный `df kb doctor`, триаж `kb_inbox.py` в общей БЗ и ACL-изоляция) и принятый в канон локальный корпус (**24** записи `accepted` в `knowledge/catalog.json`, вкл. архивный синтез `T-013`).
+- [x] Локальный stdio Control Plane `df-mcp` (**18** инструментов + hardening `T-199` + `deps_sbom`/`kb_promote_preview`), синхронизация AI-адаптеров (`df agents sync`), фабрика проектов (`df new` на **9** стеков), клиентская сдача (`df handover` со встроенным CycloneDX 1.5 SBOM), бэкапы (`df backup run|verify`), аудит зависимостей и SBOM (`df deps audit|sbom`) и vault клиентских профилей (`df profile`).
 - [x] Монитор проекта (`18` тем WCAG 2.2 AA вкл. `.heat-3`/`.heat-4` `--vel-heat-ink`, все 10 локалей Rule 15 с RTL `<bdi>` и `38` ключами i18n, Worklog & Velocity, `FixedTimeEquals` token check) и полный параллельный `quality-gate.ps1` (`28` регрессионных наборов + проверка всех модулей `.psm1`).
-- [ ] Отложенные расширения `v2.0`: внешние OCR/ASR-воркеры и облачный release signing.
+- [ ] Отложенные расширения `v2.0`: внешние OCR/ASR-воркеры, автономные write-capable адаптеры агентов (из `T-013`) и облачный release signing.
