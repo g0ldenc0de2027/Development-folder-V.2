@@ -523,7 +523,7 @@ CI_HEAD_SHA: $old
     $allowedLoopCommands = @(
         'Assert-PlainPath','ConvertTo-Json','Get-ProjectHistoryCoverage','Get-ProjectPeriod',
         'Get-ProjectPeriodEvents','Get-RemainingWorkView','Get-StudioStatus','Get-Summary','Get-VelocityView',
-        'Read-CachedProjectHistory','Read-ProjectHistory','Select-Object','Sort-Object','Test-DecisionFrame',
+        'Read-CachedProjectHistory','Read-ProjectHistory','Search-StudioKb','Select-Object','Sort-Object','Test-DecisionFrame',
         'Update-DecisionJournals','Update-Evidence','Update-Projects','Update-Queue','Where-Object'
     )
     $forbiddenViewerCommands = @(
@@ -1234,7 +1234,14 @@ CI_HEAD_SHA: $old
         Assert-That ($studioRaw.StatusCode -eq 200) 'T-216 GET /studio returns HTTP 200'
         Assert-That ($studioRaw.Content -notmatch '[A-Za-z]:\\\\') 'T-216 GET /studio payload leaks zero host drive paths'
         $studioData = $studioRaw.Content | ConvertFrom-Json
-        Assert-That ($studioData.profiles.count -eq 9 -and $studioData.knowledge.localRecords -ge 24 -and $studioData.supplyChain.sbomFormat -ceq 'CycloneDX 1.5' -and $studioData.releaseReadiness.localeCount -eq 10 -and $studioData.releaseReadiness.mcpToolsCount -eq 18) 'T-216 GET /studio reports 9 profiles, >=24 KB records, CycloneDX 1.5 SBOM, 10 locales, 18 MCP tools'
+        Assert-That ($studioData.profiles.count -eq 9 -and $studioData.knowledge.localRecords -ge 24 -and $studioData.supplyChain.sbomFormat -ceq 'CycloneDX 1.5' -and $studioData.releaseReadiness.localeCount -eq 10 -and $studioData.releaseReadiness.mcpToolsCount -eq 18 -and $null -ne $studioData.backup -and $studioData.backup.PSObject.Properties.Name -ccontains 'verifiedSidecar') 'T-218 GET /studio reports 9 profiles, >=24 KB records, CycloneDX 1.5 SBOM, backup telemetry, 10 locales, 18 MCP tools'
+        $kbSearchRaw = Invoke-WebRequest ($mixedUrl + 'studio-kb?q=Studio&shared=1') -TimeoutSec 10
+        Assert-That ($kbSearchRaw.StatusCode -eq 200 -and $kbSearchRaw.Content -notmatch '[A-Za-z]:\\\\') 'T-218 GET /studio-kb returns HTTP 200 without host paths'
+        $kbSearchData = $kbSearchRaw.Content | ConvertFrom-Json
+        Assert-That ($kbSearchData.hits.Count -ge 1 -and $kbSearchData.totalMatches -ge 1) 'T-218 GET /studio-kb returns KB hits'
+        $emptyKbStatus = $null
+        try { $null = Invoke-WebRequest ($mixedUrl + 'studio-kb?q=') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $emptyKbStatus = [int]$_.StatusCode } } catch {}
+        Assert-That ($emptyKbStatus -eq 400) 'T-218 GET /studio-kb rejects empty query with HTTP 400'
     } finally {
         if (!$mixedProcess.HasExited) { $mixedProcess.Kill($true); $mixedProcess.WaitForExit(5000) | Out-Null }
         $mixedProcess.Dispose()

@@ -125,6 +125,13 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <p id="studio-status" role="status"></p>
 <dl id="studio-metrics" class="metrics"></dl>
 <div id="studio-profiles" class="studio-chips" aria-label="Стековые профили"></div>
+<form id="studio-kb-form" class="tools">
+<input id="studio-kb-q" type="search" aria-label="KB search">
+<label><input id="studio-kb-shared" type="checkbox" checked> <span data-i18n="studio.kbIncludeShared">Общая БЗ</span></label>
+<button type="submit" id="studio-kb-btn" data-i18n="studio.kbSearchBtn">Найти в БЗ</button>
+</form>
+<p id="studio-kb-status" role="status"></p>
+<ul id="studio-kb-results"></ul>
 </section>
 </section>
 <section id="project" hidden aria-labelledby="name">
@@ -153,14 +160,14 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <section aria-labelledby="period-title">
 <h3 id="period-title" data-i18n="section.period">Работа за период</h3>
 <form id="period-form" class="tools">
-<label>Период <select id="period-range">
-<option value="1">Сегодня</option><option value="3">3 дня</option>
-<option value="7">7 дней</option><option value="30">30 дней</option>
-<option value="custom">Свои даты</option></select></label>
+<label><span data-i18n="period.label">Период</span> <select id="period-range">
+<option value="1" data-i18n="period.today">Сегодня</option><option value="3" data-i18n="period.3d">3 дня</option>
+<option value="7" data-i18n="period.7d">7 дней</option><option value="30" data-i18n="period.30d">30 дней</option>
+<option value="custom" data-i18n="period.custom">Свои даты</option></select></label>
 <span id="period-custom" hidden><label>С <input id="period-from" type="date"></label>
 <label>По <input id="period-through" type="date"></label></span>
-<button type="submit">Показать отчёт</button>
-<button type="button" id="period-download" disabled>Скачать JSON</button>
+<button type="submit" data-i18n="period.show">Показать отчёт</button>
+<button type="button" id="period-download" disabled data-i18n="vel.downloadJson">Скачать JSON</button>
 </form>
 <p id="period-status" role="status"></p>
 <div id="period-result"></div>
@@ -174,7 +181,7 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <label>По <input id="vel-through" type="date"></label>
 <button type="submit">Применить</button>
 </span>
-<label>Порог сессии (мин) <input id="vel-gap" type="number" min="15" max="120" value="35"></label>
+<label><span data-i18n="vel.gapLabel">Порог сессии (мин)</span> <input id="vel-gap" type="number" min="15" max="120" value="35"></label>
 <button type="button" id="vel-refresh" data-i18n="vel.recompute">Пересчитать</button>
 </form>
 <p id="vel-status" role="status"></p>
@@ -182,30 +189,30 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <div id="vel-charts"></div>
 <div id="vel-hour-detail" aria-live="polite"></div>
 <section aria-labelledby="vel-heatmap-title">
-<h4 id="vel-heatmap-title">Ритм по часам суток (24×7)</h4>
+<h4 id="vel-heatmap-title" data-i18n="vel.heatmapTitle">Ритм по часам суток (24×7)</h4>
 <div id="vel-heatmap" class="table" tabindex="0" role="region" aria-label="Ритм по часам суток"></div>
 </section>
 <div class="vel-grid2">
 <section aria-labelledby="vel-sizes-title">
-<h4 id="vel-sizes-title">Эталоны по размерам задач (S / M / L / XL)</h4>
+<h4 id="vel-sizes-title" data-i18n="vel.sizesTitle">Эталоны по размерам задач (S / M / L / XL)</h4>
 <div id="vel-sizes" class="table" tabindex="0" role="region" aria-label="Эталоны по размерам задач"></div>
 </section>
 <section aria-labelledby="vel-cats-title">
-<h4 id="vel-cats-title">Распределение по категориям</h4>
+<h4 id="vel-cats-title" data-i18n="vel.catsTitle">Распределение по категориям</h4>
 <div id="vel-cats" class="table" tabindex="0" role="region" aria-label="Распределение по категориям"></div>
 </section>
 </div>
 <section aria-labelledby="vel-worklog-title">
-<h4 id="vel-worklog-title">Журнал работ (Worklog)</h4>
+<h4 id="vel-worklog-title" data-i18n="vel.worklogTitle">Журнал работ (Worklog)</h4>
 <div class="tools">
-<label>Поиск <input id="vel-filter-q" type="search" placeholder="Задача, PR или тема"></label>
-<label>Размер <select id="vel-filter-size"><option value="">Все</option><option value="S">S</option><option value="M">M</option><option value="L">L</option><option value="XL">XL</option></select></label>
-<label>Категория <select id="vel-filter-cat"><option value="">Все</option></select></label>
+<label><span data-i18n="vel.search">Поиск</span> <input id="vel-filter-q" type="search" placeholder="Задача, PR или тема"></label>
+<label><span data-i18n="vel.size">Размер</span> <select id="vel-filter-size"><option value="" data-i18n="vel.all">Все</option><option value="S">S</option><option value="M">M</option><option value="L">L</option><option value="XL">XL</option></select></label>
+<label><span data-i18n="vel.category">Категория</span> <select id="vel-filter-cat"><option value="">Все</option></select></label>
 </div>
 <div id="vel-worklog" class="table" tabindex="0" role="region" aria-label="Журнал работ"></div>
 </section>
 <section aria-labelledby="vel-cal-title">
-<h4 id="vel-cal-title">Калибратор планирования (Факт → План)</h4>
+<h4 id="vel-cal-title" data-i18n="vel.calTitle">Калибратор планирования (Факт → План)</h4>
 <div class="cal-inputs">
 <label>Задач S (до 50 LoC) <input id="cal-s" type="number" min="0" value="4"></label>
 <label>Задач M (51–250 LoC) <input id="cal-m" type="number" min="0" value="6"></label>
@@ -219,8 +226,8 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 </div>
 <div id="cal-result" class="cal-cards"></div>
 <div class="tools">
-<button type="button" id="cal-download">Скачать JSON</button>
-<button type="button" id="cal-copy-md">Копировать Markdown-смету</button>
+<button type="button" id="cal-download" data-i18n="vel.downloadJson">Скачать JSON</button>
+<button type="button" id="cal-copy-md" data-i18n="vel.copyMd">Копировать Markdown-смету</button>
 <span id="cal-feedback" role="status"></span>
 </div>
 </section>
@@ -231,11 +238,11 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <ul id="timeline"></ul>
 </section>
 <div class="tools">
-<label>Этап <select id="stage"><option value="">Все этапы</option></select></label>
-<label>Поиск <input id="query" type="search" placeholder="Номер или название"></label>
-<label>Состояние <select id="state"></select></label>
-<label><input id="blocked" type="checkbox"> Заблокировано</label>
-<label><input id="decision" type="checkbox"> Требует моего решения</label>
+<label><span data-i18n="filter.stage">Этап</span> <select id="stage"><option value="" data-i18n="filter.allStages">Все этапы</option></select></label>
+<label><span data-i18n="vel.search">Поиск</span> <input id="query" type="search" placeholder="Номер или название"></label>
+<label><span data-i18n="col.state">Состояние</span> <select id="state"></select></label>
+<label><input id="blocked" type="checkbox"> <span data-i18n="filter.blocked">Заблокировано</span></label>
+<label><input id="decision" type="checkbox"> <span data-i18n="filter.decision">Требует моего решения</span></label>
 </div>
 
 <label><span data-i18n="ui.view">Вид</span> <select id="view"><option value="list" data-i18n="view.list">Список</option><option value="board" data-i18n="view.board">Доска</option></select></label>
@@ -243,11 +250,11 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <div class="table" id="list-view" tabindex="0" role="region" aria-label="Список задач"><table><thead><tr><th scope="col" data-i18n="col.task">Задача</th><th scope="col" data-i18n="col.state">Состояние</th><th scope="col" data-i18n="col.assignee">Исполнитель</th><th scope="col" data-i18n="col.blocker">Блокер</th><th scope="col" data-i18n="col.nextAction">Следующее действие</th></tr></thead><tbody id="rows"></tbody></table></div><div class="board" id="board" hidden></div>
 </section>
 <section id="queue" hidden aria-labelledby="queue-title">
-<h2 id="queue-title">Задания без связи</h2><p id="queue-state" role="status"></p><div id="unlinked"></div>
+<h2 id="queue-title" data-i18n="section.unlinked">Задания без связи</h2><p id="queue-state" role="status"></p><div id="unlinked"></div>
 </section>
 </main>
 <dialog id="card" aria-labelledby="card-title">
-<header><h2 id="card-title"></h2><div><button id="refresh-card">Обновить</button> <button id="close">Закрыть</button></div></header>
+<header><h2 id="card-title"></h2><div><button id="refresh-card" data-i18n="action.refresh">Обновить</button> <button id="close" data-i18n="action.close">Закрыть</button></div></header>
 <div id="versions"></div>
 </dialog>
 <script nonce="{{CSP_NONCE}}">
@@ -366,6 +373,11 @@ function renderStudioPanel() {
   addMetric(t('studio.kbShared'), node('bdi', sharedText));
   addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
   addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
+  const bk = studioSnapshot.backup ?? {};
+  const bkText = bk.available
+    ? String(bk.latestFile) + ' · ' + String(bk.fileCount ?? 0) + (bk.signed ? ' · SIG' : (bk.verifiedSidecar ? ' · SHA256' : ''))
+    : '—';
+  addMetric(t('studio.backup'), node('bdi', bkText));
   addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
   for (const id of (prof.ids ?? [])) {
     const chip = node('span');
@@ -391,6 +403,33 @@ async function loadStudio() {
     if (statusEl) statusEl.textContent = '—';
   }
 }
+async function searchStudioKb() {
+  const qInput = byId('studio-kb-q');
+  const sharedInput = byId('studio-kb-shared');
+  const statusEl = byId('studio-kb-status');
+  const listEl = byId('studio-kb-results');
+  if (!qInput || !statusEl || !listEl) return;
+  const q = qInput.value.trim();
+  listEl.replaceChildren();
+  if (!q) {
+    statusEl.textContent = '';
+    return;
+  }
+  const params = new URLSearchParams({ q, shared: sharedInput?.checked ? '1' : '0' });
+  try {
+    const res = await request('studio-kb?' + params);
+    const hits = Array.isArray(res.hits) ? res.hits : [];
+    statusEl.textContent = hits.length ? String(hits.length) + ' / ' + String(res.totalMatches ?? hits.length) : t('studio.kbNoHits');
+    for (const h of hits) {
+      const li = node('li');
+      li.append(node('bdi', '[' + h.origin + '] '), node('bdi', h.id), ' — ', node('strong', h.title || h.id), node('div', h.snippet || ''));
+      listEl.append(li);
+    }
+  } catch {
+    statusEl.textContent = '—';
+  }
+}
+byId('studio-kb-form')?.addEventListener('submit', e => { e.preventDefault(); void searchStudioKb(); });
     loadVelocity();
   }
   else byId('projects').querySelector('button')?.focus();
@@ -1343,6 +1382,11 @@ function renderStudioPanel() {
   addMetric(t('studio.kbShared'), node('bdi', sharedText));
   addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
   addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
+  const bk = studioSnapshot.backup ?? {};
+  const bkText = bk.available
+    ? String(bk.latestFile) + ' · ' + String(bk.fileCount ?? 0) + (bk.signed ? ' · SIG' : (bk.verifiedSidecar ? ' · SHA256' : ''))
+    : '—';
+  addMetric(t('studio.backup'), node('bdi', bkText));
   addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
   for (const id of (prof.ids ?? [])) {
     const chip = node('span');
@@ -1368,6 +1412,33 @@ async function loadStudio() {
     if (statusEl) statusEl.textContent = '—';
   }
 }
+async function searchStudioKb() {
+  const qInput = byId('studio-kb-q');
+  const sharedInput = byId('studio-kb-shared');
+  const statusEl = byId('studio-kb-status');
+  const listEl = byId('studio-kb-results');
+  if (!qInput || !statusEl || !listEl) return;
+  const q = qInput.value.trim();
+  listEl.replaceChildren();
+  if (!q) {
+    statusEl.textContent = '';
+    return;
+  }
+  const params = new URLSearchParams({ q, shared: sharedInput?.checked ? '1' : '0' });
+  try {
+    const res = await request('studio-kb?' + params);
+    const hits = Array.isArray(res.hits) ? res.hits : [];
+    statusEl.textContent = hits.length ? String(hits.length) + ' / ' + String(res.totalMatches ?? hits.length) : t('studio.kbNoHits');
+    for (const h of hits) {
+      const li = node('li');
+      li.append(node('bdi', '[' + h.origin + '] '), node('bdi', h.id), ' — ', node('strong', h.title || h.id), node('div', h.snippet || ''));
+      listEl.append(li);
+    }
+  } catch {
+    statusEl.textContent = '—';
+  }
+}
+byId('studio-kb-form')?.addEventListener('submit', e => { e.preventDefault(); void searchStudioKb(); });
       if (key !== 'custom') loadVelocity();
     });
     return btn;
@@ -1542,7 +1613,7 @@ function renderVelocityHeatmap(heatmap) {
   table.className = 'vel-heatmap';
   const thead = node('thead');
   const hrow = node('tr');
-  const dayTh = node('th', 'День');
+  const dayTh = node('th', t('vel.dayCol'));
   dayTh.scope = 'col';
   hrow.append(dayTh);
   for (const h of heatmap.hours) {
@@ -1836,6 +1907,11 @@ function renderStudioPanel() {
   addMetric(t('studio.kbShared'), node('bdi', sharedText));
   addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
   addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
+  const bk = studioSnapshot.backup ?? {};
+  const bkText = bk.available
+    ? String(bk.latestFile) + ' · ' + String(bk.fileCount ?? 0) + (bk.signed ? ' · SIG' : (bk.verifiedSidecar ? ' · SHA256' : ''))
+    : '—';
+  addMetric(t('studio.backup'), node('bdi', bkText));
   addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
   for (const id of (prof.ids ?? [])) {
     const chip = node('span');
@@ -1861,6 +1937,33 @@ async function loadStudio() {
     if (statusEl) statusEl.textContent = '—';
   }
 }
+async function searchStudioKb() {
+  const qInput = byId('studio-kb-q');
+  const sharedInput = byId('studio-kb-shared');
+  const statusEl = byId('studio-kb-status');
+  const listEl = byId('studio-kb-results');
+  if (!qInput || !statusEl || !listEl) return;
+  const q = qInput.value.trim();
+  listEl.replaceChildren();
+  if (!q) {
+    statusEl.textContent = '';
+    return;
+  }
+  const params = new URLSearchParams({ q, shared: sharedInput?.checked ? '1' : '0' });
+  try {
+    const res = await request('studio-kb?' + params);
+    const hits = Array.isArray(res.hits) ? res.hits : [];
+    statusEl.textContent = hits.length ? String(hits.length) + ' / ' + String(res.totalMatches ?? hits.length) : t('studio.kbNoHits');
+    for (const h of hits) {
+      const li = node('li');
+      li.append(node('bdi', '[' + h.origin + '] '), node('bdi', h.id), ' — ', node('strong', h.title || h.id), node('div', h.snippet || ''));
+      listEl.append(li);
+    }
+  } catch {
+    statusEl.textContent = '—';
+  }
+}
+byId('studio-kb-form')?.addEventListener('submit', e => { e.preventDefault(); void searchStudioKb(); });
 
 const SUPPORTED_LOCALES = {
   ru: { dir: 'ltr', active: true },
@@ -1920,7 +2023,37 @@ const I18N = {
     'studio.kbShared': 'Общая БЗ / Inbox',
     'studio.profiles': 'Профили стеков',
     'studio.sbom': 'Цепочка поставок / SBOM',
-    'studio.specStatus': 'Готовность спецификации'
+    'studio.specStatus': 'Готовность спецификации',
+    'period.label': 'Период',
+    'period.today': 'Сегодня',
+    'period.3d': '3 дня',
+    'period.7d': '7 дней',
+    'period.30d': '30 дней',
+    'period.custom': 'Свои даты',
+    'period.show': 'Показать отчёт',
+    'vel.gapLabel': 'Порог сессии (мин)',
+    'vel.heatmapTitle': 'Ритм по часам суток (24×7)',
+    'vel.sizesTitle': 'Эталоны по размерам задач (S / M / L / XL)',
+    'vel.catsTitle': 'Распределение по категориям',
+    'vel.worklogTitle': 'Журнал работ (Worklog)',
+    'vel.calTitle': 'Калибратор планирования (Факт → План)',
+    'vel.search': 'Поиск',
+    'vel.size': 'Размер',
+    'vel.category': 'Категория',
+    'vel.all': 'Все',
+    'vel.dayCol': 'День',
+    'vel.copyMd': 'Копировать Markdown-смету',
+    'vel.downloadJson': 'Скачать JSON',
+    'filter.stage': 'Этап',
+    'filter.allStages': 'Все этапы',
+    'filter.blocked': 'Заблокировано',
+    'filter.decision': 'Требует моего решения',
+    'section.unlinked': 'Задания без связи',
+    'action.close': 'Закрыть',
+    'studio.backup': 'Последний бэкап',
+    'studio.kbSearchBtn': 'Найти в БЗ',
+    'studio.kbIncludeShared': 'Общая БЗ',
+    'studio.kbNoHits': 'Совпадений в БЗ не найдено'
   },
   en: {
     'app.title': 'Projects & Tasks',
@@ -1966,7 +2099,37 @@ const I18N = {
     'studio.kbShared': 'Shared KB / Inbox',
     'studio.profiles': 'Stack Profiles',
     'studio.sbom': 'Supply Chain / SBOM',
-    'studio.specStatus': 'Specification Readiness'
+    'studio.specStatus': 'Specification Readiness',
+    'period.label': 'Period',
+    'period.today': 'Today',
+    'period.3d': '3 days',
+    'period.7d': '7 days',
+    'period.30d': '30 days',
+    'period.custom': 'Custom dates',
+    'period.show': 'Show report',
+    'vel.gapLabel': 'Session gap (min)',
+    'vel.heatmapTitle': 'Hourly Activity Heatmap (24x7)',
+    'vel.sizesTitle': 'Task Size Benchmarks (S / M / L / XL)',
+    'vel.catsTitle': 'Category Breakdown',
+    'vel.worklogTitle': 'Worklog',
+    'vel.calTitle': 'Planning Calibrator (Actual to Plan)',
+    'vel.search': 'Search',
+    'vel.size': 'Size',
+    'vel.category': 'Category',
+    'vel.all': 'All',
+    'vel.dayCol': 'Day',
+    'vel.copyMd': 'Copy Markdown estimate',
+    'vel.downloadJson': 'Download JSON',
+    'filter.stage': 'Stage',
+    'filter.allStages': 'All stages',
+    'filter.blocked': 'Blocked',
+    'filter.decision': 'Needs my decision',
+    'section.unlinked': 'Unlinked assignments',
+    'action.close': 'Close',
+    'studio.backup': 'Latest Backup',
+    'studio.kbSearchBtn': 'Search KB',
+    'studio.kbIncludeShared': 'Shared KB',
+    'studio.kbNoHits': 'No KB matches found'
   },
   'zh-Hans': {
     'app.title': '项目与任务',
@@ -2012,7 +2175,37 @@ const I18N = {
     'studio.kbShared': '共享知识库 / 收件箱',
     'studio.profiles': '技术栈配置',
     'studio.sbom': '供应链 / SBOM',
-    'studio.specStatus': '规格就绪状态'
+    'studio.specStatus': '规格就绪状态',
+    'period.label': '周期',
+    'period.today': '今天',
+    'period.3d': '3天',
+    'period.7d': '7天',
+    'period.30d': '30天',
+    'period.custom': '自定义日期',
+    'period.show': '显示报告',
+    'vel.gapLabel': '会话间隔（分钟）',
+    'vel.heatmapTitle': '每日时段热力图 (24x7)',
+    'vel.sizesTitle': '任务规模基准 (S / M / L / XL)',
+    'vel.catsTitle': '类别分布',
+    'vel.worklogTitle': '工作日志 (Worklog)',
+    'vel.calTitle': '规划校准器（实际到计划）',
+    'vel.search': '搜索',
+    'vel.size': '规模',
+    'vel.category': '类别',
+    'vel.all': '全部',
+    'vel.dayCol': '星期',
+    'vel.copyMd': '复制 Markdown 估算',
+    'vel.downloadJson': '下载 JSON',
+    'filter.stage': '阶段',
+    'filter.allStages': '所有阶段',
+    'filter.blocked': '已阻塞',
+    'filter.decision': '需要我决定',
+    'section.unlinked': '未关联指派',
+    'action.close': '关闭',
+    'studio.backup': '最新备份',
+    'studio.kbSearchBtn': '搜索知识库',
+    'studio.kbIncludeShared': '包含共享库',
+    'studio.kbNoHits': '未找到匹配记录'
   },
   hi: {
     'app.title': 'परियोजनाएं और कार्य',
@@ -2058,7 +2251,37 @@ const I18N = {
     'studio.kbShared': 'साझा ज्ञान आधार / इनबॉक्स',
     'studio.profiles': 'स्टैक प्रोफ़ाइल',
     'studio.sbom': 'आपूर्ति श्रृंखला / SBOM',
-    'studio.specStatus': 'विनिर्देश तैयारी'
+    'studio.specStatus': 'विनिर्देश तैयारी',
+    'period.label': 'अवधि',
+    'period.today': 'आज',
+    'period.3d': '3 दिन',
+    'period.7d': '7 दिन',
+    'period.30d': '30 दिन',
+    'period.custom': 'कस्टम तिथियां',
+    'period.show': 'रिपोर्ट दिखाएं',
+    'vel.gapLabel': 'सत्र अंतराल (मिनट)',
+    'vel.heatmapTitle': 'दैनिक घंटा हीटमैप (24x7)',
+    'vel.sizesTitle': 'कार्य आकार मानक (S / M / L / XL)',
+    'vel.catsTitle': 'श्रेणी वितरण',
+    'vel.worklogTitle': 'कार्य लॉग (Worklog)',
+    'vel.calTitle': 'योजना कैलिब्रेटर (वास्तविक से योजना)',
+    'vel.search': 'खोजें',
+    'vel.size': 'आकार',
+    'vel.category': 'श्रेणी',
+    'vel.all': 'सभी',
+    'vel.dayCol': 'दिन',
+    'vel.copyMd': 'Markdown अनुमान कॉपी करें',
+    'vel.downloadJson': 'JSON डाउनलोड करें',
+    'filter.stage': 'चरण',
+    'filter.allStages': 'सभी चरण',
+    'filter.blocked': 'अवरुद्ध',
+    'filter.decision': 'मेरे निर्णय की आवश्यकता',
+    'section.unlinked': 'असंबद्ध कार्य',
+    'action.close': 'बंद करें',
+    'studio.backup': 'नवीनतम बैकअप',
+    'studio.kbSearchBtn': 'ज्ञान आधार खोजें',
+    'studio.kbIncludeShared': 'साझा आधार शामिल करें',
+    'studio.kbNoHits': 'कोई परिणाम नहीं मिला'
   },
   es: {
     'app.title': 'Proyectos y Tareas',
@@ -2104,7 +2327,37 @@ const I18N = {
     'studio.kbShared': 'Base Compartida / Bandeja',
     'studio.profiles': 'Perfiles de Stack',
     'studio.sbom': 'Cadena de Suministro / SBOM',
-    'studio.specStatus': 'Estado de Especificación'
+    'studio.specStatus': 'Estado de Especificación',
+    'period.label': 'Período',
+    'period.today': 'Hoy',
+    'period.3d': '3 días',
+    'period.7d': '7 días',
+    'period.30d': '30 días',
+    'period.custom': 'Fechas personalizadas',
+    'period.show': 'Mostrar informe',
+    'vel.gapLabel': 'Pausa de sesión (min)',
+    'vel.heatmapTitle': 'Mapa horario semanal (24x7)',
+    'vel.sizesTitle': 'Referencias por tamaño (S / M / L / XL)',
+    'vel.catsTitle': 'Distribución por categoría',
+    'vel.worklogTitle': 'Registro laboral (Worklog)',
+    'vel.calTitle': 'Calibrador de planificación',
+    'vel.search': 'Buscar',
+    'vel.size': 'Tamaño',
+    'vel.category': 'Categoría',
+    'vel.all': 'Todos',
+    'vel.dayCol': 'Día',
+    'vel.copyMd': 'Copiar estimación Markdown',
+    'vel.downloadJson': 'Descargar JSON',
+    'filter.stage': 'Etapa',
+    'filter.allStages': 'Todas las etapas',
+    'filter.blocked': 'Bloqueado',
+    'filter.decision': 'Requiere mi decisión',
+    'section.unlinked': 'Asignaciones sin enlace',
+    'action.close': 'Cerrar',
+    'studio.backup': 'Última copia de seguridad',
+    'studio.kbSearchBtn': 'Buscar en KB',
+    'studio.kbIncludeShared': 'Base compartida',
+    'studio.kbNoHits': 'Sin resultados en KB'
   },
   ar: {
     'app.title': 'المشاريع والمهام',
@@ -2150,7 +2403,37 @@ const I18N = {
     'studio.kbShared': 'المعرفة المشتركة / الوارد',
     'studio.profiles': 'ملفات تعريف المكدس',
     'studio.sbom': 'سلسلة الإمداد / SBOM',
-    'studio.specStatus': 'جاهزية المواصفات'
+    'studio.specStatus': 'جاهزية المواصفات',
+    'period.label': 'الفترة',
+    'period.today': 'اليوم',
+    'period.3d': '3 أيام',
+    'period.7d': '7 أيام',
+    'period.30d': '30 يوما',
+    'period.custom': 'تواريخ مخصصة',
+    'period.show': 'عرض التقرير',
+    'vel.gapLabel': 'فاصل الجلسة (دقيقة)',
+    'vel.heatmapTitle': 'خريطة النشاط بالساعات (24x7)',
+    'vel.sizesTitle': 'معايير حجم المهام (S / M / L / XL)',
+    'vel.catsTitle': 'التوزيع حسب الفئة',
+    'vel.worklogTitle': 'سجل العمل (Worklog)',
+    'vel.calTitle': 'معاير التخطيط (الفعلي إلى الخطة)',
+    'vel.search': 'بحث',
+    'vel.size': 'الحجم',
+    'vel.category': 'الفئة',
+    'vel.all': 'الكل',
+    'vel.dayCol': 'اليوم',
+    'vel.copyMd': 'نسخ تقدير Markdown',
+    'vel.downloadJson': 'تنزيل JSON',
+    'filter.stage': 'المرحلة',
+    'filter.allStages': 'كل المراحل',
+    'filter.blocked': 'محظور',
+    'filter.decision': 'يتطلب قراري',
+    'section.unlinked': 'تعيينات غير مرتبطة',
+    'action.close': 'إغلاق',
+    'studio.backup': 'أحدث نسخة احتياطية',
+    'studio.kbSearchBtn': 'بحث في المعرفة',
+    'studio.kbIncludeShared': 'المعرفة المشتركة',
+    'studio.kbNoHits': 'لا توجد نتائج مطابقة'
   },
   fr: {
     'app.title': 'Projets et Tâches',
@@ -2196,7 +2479,37 @@ const I18N = {
     'studio.kbShared': 'Base partagée / Boîte réception',
     'studio.profiles': 'Profils de pile',
     'studio.sbom': 'Chaîne logicielle / SBOM',
-    'studio.specStatus': 'État des spécifications'
+    'studio.specStatus': 'État des spécifications',
+    'period.label': 'Période',
+    'period.today': 'Aujourd hui',
+    'period.3d': '3 jours',
+    'period.7d': '7 jours',
+    'period.30d': '30 jours',
+    'period.custom': 'Dates personnalisées',
+    'period.show': 'Afficher rapport',
+    'vel.gapLabel': 'Pause de session (min)',
+    'vel.heatmapTitle': 'Carte horaire hebdomadaire (24x7)',
+    'vel.sizesTitle': 'Repères par taille (S / M / L / XL)',
+    'vel.catsTitle': 'Répartition par catégorie',
+    'vel.worklogTitle': 'Journal de travail (Worklog)',
+    'vel.calTitle': 'Calibrateur de planification',
+    'vel.search': 'Rechercher',
+    'vel.size': 'Taille',
+    'vel.category': 'Catégorie',
+    'vel.all': 'Tout',
+    'vel.dayCol': 'Jour',
+    'vel.copyMd': 'Copier devis Markdown',
+    'vel.downloadJson': 'Télécharger JSON',
+    'filter.stage': 'Étape',
+    'filter.allStages': 'Toutes les étapes',
+    'filter.blocked': 'Bloqué',
+    'filter.decision': 'Décision requise',
+    'section.unlinked': 'Missions non liées',
+    'action.close': 'Fermer',
+    'studio.backup': 'Dernière sauvegarde',
+    'studio.kbSearchBtn': 'Chercher dans KB',
+    'studio.kbIncludeShared': 'Base partagée',
+    'studio.kbNoHits': 'Aucun résultat KB'
   },
   bn: {
     'app.title': 'প্রকল্প ও কাজ',
@@ -2242,7 +2555,37 @@ const I18N = {
     'studio.kbShared': 'শেয়ার্ড জ্ঞানভাণ্ডার / ইনবক্স',
     'studio.profiles': 'স্ট্যাক প্রোফাইল',
     'studio.sbom': 'সরবরাহ শৃঙ্খল / SBOM',
-    'studio.specStatus': 'স্পেসিফিকেশন প্রস্তুতি'
+    'studio.specStatus': 'স্পেসিফিকেশন প্রস্তুতি',
+    'period.label': 'সময়কাল',
+    'period.today': 'আজ',
+    'period.3d': '৩ দিন',
+    'period.7d': '৭ দিন',
+    'period.30d': '৩০ দিন',
+    'period.custom': 'কাস্টম তারিখ',
+    'period.show': 'প্রতিবেদন দেখুন',
+    'vel.gapLabel': 'সেশন বিরতি (মিনিট)',
+    'vel.heatmapTitle': 'ঘণ্টাভিত্তিক হিটম্যাপ (24x7)',
+    'vel.sizesTitle': 'কাজের আকার মানদণ্ড (S / M / L / XL)',
+    'vel.catsTitle': 'বিভাগ অনুযায়ী বণ্টন',
+    'vel.worklogTitle': 'কর্মলগ (Worklog)',
+    'vel.calTitle': 'পরিকল্পনা ক্যালিব্রেটর',
+    'vel.search': 'অনুসন্ধান',
+    'vel.size': 'আকার',
+    'vel.category': 'বিভাগ',
+    'vel.all': 'সব',
+    'vel.dayCol': 'দিন',
+    'vel.copyMd': 'Markdown অনুমান কপি',
+    'vel.downloadJson': 'JSON ডাউনলোড',
+    'filter.stage': 'ধাপ',
+    'filter.allStages': 'সব ধাপ',
+    'filter.blocked': 'অবরুদ্ধ',
+    'filter.decision': 'সিদ্ধান্ত প্রয়োজন',
+    'section.unlinked': 'সংযোগহীন কাজ',
+    'action.close': 'বন্ধ করুন',
+    'studio.backup': 'সর্বশেষ ব্যাকআপ',
+    'studio.kbSearchBtn': 'জ্ঞানভাণ্ডার খুঁজুন',
+    'studio.kbIncludeShared': 'শেয়ার্ড ভাণ্ডার',
+    'studio.kbNoHits': 'কোনো মিল পাওয়া যায়নি'
   },
   'pt-BR': {
     'app.title': 'Projetos e Tarefas',
@@ -2288,7 +2631,37 @@ const I18N = {
     'studio.kbShared': 'Base Compartilhada / Caixa Entrada',
     'studio.profiles': 'Perfis de Stack',
     'studio.sbom': 'Cadeia de Suprimentos / SBOM',
-    'studio.specStatus': 'Prontidão da Especificação'
+    'studio.specStatus': 'Prontidão da Especificação',
+    'period.label': 'Período',
+    'period.today': 'Hoje',
+    'period.3d': '3 dias',
+    'period.7d': '7 dias',
+    'period.30d': '30 dias',
+    'period.custom': 'Datas personalizadas',
+    'period.show': 'Mostrar relatório',
+    'vel.gapLabel': 'Pausa de sessão (min)',
+    'vel.heatmapTitle': 'Mapa horário semanal (24x7)',
+    'vel.sizesTitle': 'Referências por tamanho (S / M / L / XL)',
+    'vel.catsTitle': 'Distribuição por categoria',
+    'vel.worklogTitle': 'Registro de horas (Worklog)',
+    'vel.calTitle': 'Calibrador de planejamento',
+    'vel.search': 'Buscar',
+    'vel.size': 'Tamanho',
+    'vel.category': 'Categoria',
+    'vel.all': 'Todos',
+    'vel.dayCol': 'Dia',
+    'vel.copyMd': 'Copiar estimativa Markdown',
+    'vel.downloadJson': 'Baixar JSON',
+    'filter.stage': 'Etapa',
+    'filter.allStages': 'Todas as etapas',
+    'filter.blocked': 'Bloqueado',
+    'filter.decision': 'Requer minha decisão',
+    'section.unlinked': 'Tarefas sem vínculo',
+    'action.close': 'Fechar',
+    'studio.backup': 'Último backup',
+    'studio.kbSearchBtn': 'Buscar na KB',
+    'studio.kbIncludeShared': 'Base compartilhada',
+    'studio.kbNoHits': 'Nenhum resultado encontrado'
   },
   de: {
     'app.title': 'Projekte und Aufgaben',
@@ -2334,7 +2707,37 @@ const I18N = {
     'studio.kbShared': 'Geteilte Wissensbasis / Posteingang',
     'studio.profiles': 'Stack-Profile',
     'studio.sbom': 'Lieferkette / SBOM',
-    'studio.specStatus': 'Spezifikationsstatus'
+    'studio.specStatus': 'Spezifikationsstatus',
+    'period.label': 'Zeitraum',
+    'period.today': 'Heute',
+    'period.3d': '3 Tage',
+    'period.7d': '7 Tage',
+    'period.30d': '30 Tage',
+    'period.custom': 'Eigene Daten',
+    'period.show': 'Bericht anzeigen',
+    'vel.gapLabel': 'Sitzungspause (Min)',
+    'vel.heatmapTitle': 'Stundenkarte (24x7)',
+    'vel.sizesTitle': 'Aufgabengrößen (S / M / L / XL)',
+    'vel.catsTitle': 'Kategorieverteilung',
+    'vel.worklogTitle': 'Arbeitsprotokoll (Worklog)',
+    'vel.calTitle': 'Planungskalibrator',
+    'vel.search': 'Suche',
+    'vel.size': 'Größe',
+    'vel.category': 'Kategorie',
+    'vel.all': 'Alle',
+    'vel.dayCol': 'Tag',
+    'vel.copyMd': 'Markdown-Schätzung kopieren',
+    'vel.downloadJson': 'JSON herunterladen',
+    'filter.stage': 'Phase',
+    'filter.allStages': 'Alle Phasen',
+    'filter.blocked': 'Blockiert',
+    'filter.decision': 'Entscheidung nötig',
+    'section.unlinked': 'Unverknüpfte Aufgaben',
+    'action.close': 'Schließen',
+    'studio.backup': 'Letztes Backup',
+    'studio.kbSearchBtn': 'Wissensbasis suchen',
+    'studio.kbIncludeShared': 'Geteilte Basis',
+    'studio.kbNoHits': 'Keine Treffer gefunden'
   }
 };
 
