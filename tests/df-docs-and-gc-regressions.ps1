@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -237,6 +237,37 @@ try {
         ($afterMultiRefs -cnotcontains 'task/T-206-multi-squash') -and
         ($afterMultiRefs -cnotcontains 'task/T-207-missing-wt')
     ) 'df task gc detects multi-commit squash merges and cleans missing-dir merged worktrees'
+
+    # 5. T-237 Hygiene: F6 bare admin-root guard, F1 README KB count sync, F2/F3 capability-map, F8 tasks/INDEX.md, F10 .index/ docs, F12 spec-golden
+    $adminGuardRes = Invoke-FixtureDf -Arguments @('doctor', '-ProjectRoot', $adminDir, '-Json')
+    Assert-That ($adminGuardRes.ExitCode -ne 0 -and $adminGuardRes.StdErr.Contains('DF_ADMIN_ROOT_NOT_WORKTREE')) 'F6: df doctor fails closed on bare admin root with DF_ADMIN_ROOT_NOT_WORKTREE guidance'
+
+    $readmeTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'README.md'), $utf8)
+    Assert-That ($readmeTxt.Contains('1.0.0-v3.17') -and $readmeTxt.Contains('26 принятых локальных записей') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.17 and Dual-KB 26/9 counts consistently'
+
+    $capMap = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8) | ConvertFrom-Json
+    Assert-That ($capMap.productVersion -ceq '1.0.0-v3.17' -and $capMap.layerA.workflows.kind -ceq 'specification workflows' -and $capMap.layerBC_v2.status -ceq 'DRAFT / NOT READY') 'F2/F3: config/capability-map.json documents v3.17 Layer A vs v2.0 DRAFT and P1-P12 specification workflows'
+
+    $idxRes = Invoke-FixtureDf -Arguments @('task', 'index', '-DryRun', '-Json')
+    $idxObj = $idxRes.StdOut | ConvertFrom-Json
+    Assert-That ($idxRes.ExitCode -eq 0 -and $idxObj.totalTasks -ge 10 -and (Test-Path -LiteralPath (Join-Path $repoRoot 'tasks/INDEX.md') -PathType Leaf)) 'F8: df task index -DryRun and tasks/INDEX.md inventory all task cards'
+
+    $handoffTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/handoff.md'), $utf8)
+    Assert-That ($handoffTxt.Contains('.index/') -and $handoffTxt.Contains('df kb index')) 'F10: docs/handoff.md documents .index/ cache lifecycle and df kb index rebuild'
+
+    Import-Module (Join-Path $repoRoot 'scripts/lib/SpecEngine.psm1') -Force
+    $goldenDir = Join-Path $repoRoot 'tests/fixtures/spec-golden'
+    $liteS2 = Test-DfS2AutoBreaker -RiskProfile 'Lite' -Tier 'C1' -SpecPath (Join-Path $goldenDir 'lite-clean.md')
+    $liteLint = Invoke-DfSpecLint -ProjectRoot $repoRoot -SpecPath 'tests/fixtures/spec-golden/lite-clean.md' -RiskProfile 'Lite'
+    $stdLint = Invoke-DfSpecLint -ProjectRoot $repoRoot -SpecPath 'tests/fixtures/spec-golden/standard-valid.md' -RiskProfile 'Lite'
+    $stdS2 = Test-DfS2AutoBreaker -RiskProfile 'Standard' -SpecPath (Join-Path $goldenDir 'standard-valid.md')
+    $negLint = Invoke-DfSpecLint -ProjectRoot $repoRoot -SpecPath 'tests/fixtures/spec-golden/full-negative-ambiguous.md' -RiskProfile 'Lite' -Strict
+    $negS2 = Test-DfS2AutoBreaker -RiskProfile 'Full' -SpecPath (Join-Path $goldenDir 'full-negative-ambiguous.md')
+    Assert-That (
+        $liteS2.autoProceed -and $liteS2.action -ceq 'AUTO_PROCEED' -and $liteLint.errorCount -eq 0 -and
+        $stdLint.errorCount -eq 0 -and $stdLint.requirementCount -ge 3 -and -not $stdS2.autoProceed -and $stdS2.action -ceq 'STOP_ASSUMPTION_CARD' -and
+        $negLint.status -ceq 'fail' -and -not $negS2.autoProceed -and ($negS2.triggeredRiskFlags -ccontains 'payments')
+    ) 'F12: tests/fixtures/spec-golden/ fixtures validate Lite AUTO_PROCEED, Standard strict spec, and Full payment trigger stop'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -4,7 +4,17 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.16`.
+- Изменения после релиза `1.0.0-v3.17`.
+
+## 1.0.0-v3.17 — 2026-12-04
+
+### Безопасный оркестрационный Слой A, клиентский контур G9/G10, SARIF L2 и гигиена (`T-232`..`T-237`)
+- **Контракты и TaskPacket v3 (`T-232`):** добавлены строгие JSON-схемы `contracts/orch.{task,result,evidence,review}.v1.schema.json` (`additionalProperties=false`, запрет self-review), расширен `Get-DfTaskPacket` (`deny_set` защиты trust-handoff `.claude`/`.vscode`/`.githooks`/`.github/workflows`/`core.fsmonitor`/`.venv` и анти-MALFEX, A3 envelope-контекст, `-IncludeManualRelay`), добавлены `Get-DfReviewIndependenceScore` и `AGENTS-HEADLESS.md` (`df agents sync -IncludeHeadless`).
+- **Реестр возможностей, MCP pin и no-App safeguards (`T-233`):** добавлен `config/agent-capabilities.json`, `Get-DfCapabilityRegistry`, `Resolve-DfAdapterRoute` (`SKIPPED -> NOT_ROUTABLE`), `Test-DfHighTrustChange`, `Test-DfGateChecksAggregate`, SHA-256 пиннинг каталога инструментов `df-mcp` (`Get-McpToolCatalogPin`/`Test-McpToolCatalogPin`) и guard `checks_json` в `verify-pr-merge-result.ps1`.
+- **Test-Oracle AST/weak-check, Anti-Thrash, Red-First, SARIF L2 и S2-AUTO breaker (`T-234`):** усилен `Invoke-DfTestOracleAudit` (AST-проверка PowerShell и детектор `ORACLE_WEAK_ASSERTION`), добавлены `Test-DfAntiThrash` (`error_fingerprint` / `A->B->A`), `Test-DfRedFirstEvidence` (`base_red -> fix_green -> merge_result_green`), экспорт `ConvertTo-DfSarifReport` (`df deps audit -SarifOutPath`), `Test-DfS2AutoBreaker` по ADR-02 (автопроход только для чистого `Lite/C1`) и `New-DfContextBudgetManifest` (`orch.ctxpack.v1`, `df spec context-pack`).
+- **Опциональный контур заказчика, `G7 != G9 != G10` и гигиена стеков (`T-235`):** добавлен `-ClientContour` (ADR-04) в `df new` / `df handover` с раздельными `G9-RELEASE-AUTH.md` и digest-привязанным `G10-ACCEPTANCE-ACT.md`, `Test-DfDeliveryClaimsGuard` (`df handover -VerifyClaims`) и профиль гигиены `windowsEnvHygiene`/`unsupportedTargets` (`BLOCKED_ON_WINDOWS`) в `config/project-profiles.json`.
+- **OAR-метрики, коридор ревьюверов и Viewer UI (`T-236`):** добавлены `Get-ProjectGovernanceMetrics` (`OAR <= 8m` target / `> 20m` alert, `CALIBRATING (n < 15)`, двусторонний коридор `60-85%`, `pass^k`), приоритизация Exception Queue с `why`-обоснованием, `Dry-Run / Preview` clarity и `dir="ltr"` bidi-изоляция в `ar` RTL (`87` ключей × `10` локалей = `870` строк).
+- **Гигиена и золотой набор спеки (`T-237`):** исправлена рассинхронизация БЗ в `README.md` (`26/9`), добавлены `config/capability-map.json` (с уточнением `P1–P12` как `specification workflows`), диагностика `DF_ADMIN_ROOT_NOT_WORKTREE`, индекс задач `tasks/INDEX.md` (`df task index`), документация `.index/` и golden-фикстуры `tests/fixtures/spec-golden/`. Расширения `v2.0` (`ARBITER` / `Studio Dispatch`) остаются `DRAFT / NOT READY`.
 
 ## 1.0.0-v3.16 — 2026-12-04
 
