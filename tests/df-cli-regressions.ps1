@@ -105,7 +105,7 @@ $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
 $agData = $agDry.StdOut | ConvertFrom-Json
 Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'
 $profRes = Invoke-DfProcess -Arguments @('new', '-ListProfiles', '-Json')
-Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 5) 'df new -ListProfiles lists all 5 stack profiles'
+Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 7) 'df new -ListProfiles lists all 7 stack profiles'
 
 # 2c. df handover -DryRun and df backup run -DryRun
 $cliDryRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-hb-' + [guid]::NewGuid().ToString('N'))

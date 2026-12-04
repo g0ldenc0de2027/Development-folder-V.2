@@ -104,6 +104,38 @@
       "ciCommands": [
         "docker compose -f compose.dev.yaml config"
       ]
+    },
+    {
+      "id": "rust-service",
+      "category": "Systems & Backend",
+      "title": "Rust Service (Cargo + Clippy + Rustfmt)",
+      "miseTools": {
+        "rust": "1.84.0"
+      },
+      "devcontainerExtensions": [
+        "rust-lang.rust-analyzer"
+      ],
+      "ciCommands": [
+        "cargo fmt --check",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo test"
+      ]
+    },
+    {
+      "id": "dotnet-api",
+      "category": "Enterprise & Backend",
+      "title": ".NET 9 Web API (Central Package Management + Locked Restore)",
+      "miseTools": {
+        "dotnet": "9.0"
+      },
+      "devcontainerExtensions": [
+        "ms-dotnettools.csdevkit"
+      ],
+      "ciCommands": [
+        "dotnet restore --locked-mode",
+        "dotnet build --no-restore --configuration Release",
+        "dotnet test --no-build --configuration Release"
+      ]
     }
   ]
 }
