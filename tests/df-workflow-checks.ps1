@@ -131,9 +131,9 @@ try {
         $sbom.agentsRoot.within200LineBudget -and
         $sbom.adapters.Count -eq 4 -and
         $sbom.processCatalog.workflowCount -eq 12 -and
-        $sbom.mcpSummary.toolCount -eq 26 -and
+        $sbom.mcpSummary.toolCount -eq 27 -and
         ($sbomJson -notmatch '[A-Za-z]:\\')
-    ) 'Get-DfAgenticSbom inventories AGENTS.md budget, 4 adapters, 12 workflows, and 26 MCP tools without host paths'
+    ) 'Get-DfAgenticSbom inventories AGENTS.md budget, 4 adapters, 12 workflows, and 27 MCP tools without host paths'
 
     # 6. CLI end-to-end tests
     $cliPktOk = Invoke-WorkflowDf -Arguments @('task', 'packet', '-TaskId', 'T-223', '-ProjectRoot', $V2Root, '-Json')
@@ -144,7 +144,7 @@ try {
         $cliPktOk.ExitCode -eq 0 -and ($cliPktOk.StdOut | ConvertFrom-Json).taskId -ceq 'T-223' -and
         $cliPktFail.ExitCode -ne 0 -and $cliPktFail.StdErr.Contains('DF_TASK_PACKET_FAILED') -and
         $cliOrOk.ExitCode -eq 0 -and ($cliOrOk.StdOut | ConvertFrom-Json).status -ceq 'pass' -and
-        $cliSbomOk.ExitCode -eq 0 -and ($cliSbomOk.StdOut | ConvertFrom-Json).mcpSummary.toolCount -eq 26
+        $cliSbomOk.ExitCode -eq 0 -and ($cliSbomOk.StdOut | ConvertFrom-Json).mcpSummary.toolCount -eq 27
     ) 'df task packet, df gate -Oracle, and df gate -AgenticSbom CLI modes succeed and fail closed cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot

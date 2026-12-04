@@ -268,7 +268,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server, emit IDE config manifest, or run live stdio smoke test (start, manifest, smoke)' },
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
                 [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' },
-                [ordered]@{ name = 'handover'; summary = 'Export a sanitized client handover archive, dossier, and SHA-256 manifest (-OutDir, -DryRun, -Json)' },
+                [ordered]@{ name = 'handover'; summary = 'Export or clean-room verify a sanitized client handover archive, UAT, release notes, RETIRED checklist, dossier, and SHA-256 manifest (-OutDir, -DeliveryMode, -IncludeUat, -IncludeReleaseNotes, -IncludeRetiredChecklist, -CleanRoomVerify, -VerifyArchive, -DryRun, -Json)' },
                 [ordered]@{ name = 'backup'; summary = 'Create or verify SHA-256 attested Studio Control Plane backups (run, verify)' },
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' }
@@ -1599,8 +1599,22 @@ switch ($commandKey) {
 
     'handover' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectHandover.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('DryRun', 'SkipSbom', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer')
+        $parsed = Parse-CliTokens -Tokens $rest `
+            -SwitchFlags @('DryRun', 'SkipSbom', 'IncludeUat', 'IncludeReleaseNotes', 'IncludeRetiredChecklist', 'CleanRoomVerify', 'RequireSbom', 'RequireUat', 'RequireRunbooks', 'Json') `
+            -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer', 'DeliveryMode', 'VerifyArchive', 'PublicKeyPath')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        if ($parsed.Values.Contains('VerifyArchive')) {
+            $crArgs = @{ ArchivePath = [string]$parsed.Values['VerifyArchive'] }
+            if ($parsed.Values.Contains('PublicKeyPath')) { $crArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+            if ($parsed.Values.Contains('DeliveryMode')) { $crArgs['DeliveryMode'] = [string]$parsed.Values['DeliveryMode'] }
+            if ($parsed.Switches['RequireSbom']) { $crArgs['RequireSbom'] = $true }
+            if ($parsed.Switches['RequireUat']) { $crArgs['RequireUat'] = $true }
+            if ($parsed.Switches['RequireRunbooks']) { $crArgs['RequireRunbooks'] = $true }
+            $res = Test-DfCleanRoomHandover @crArgs
+            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+            if ($res.status -ceq 'fail') { Fail 'DF_HANDOVER_CLEANROOM_FAILED' }
+            break
+        }
         if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_HANDOVER_MISSING:OutDir' }
         $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
         $handoverArgs = @{
@@ -1610,6 +1624,11 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('MaxFileBytes')) { $handoverArgs['MaxFileBytes'] = [int]$parsed.Values['MaxFileBytes'] }
         if ($parsed.Values.Contains('SigningKeyPath')) { $handoverArgs['SigningKeyPath'] = [string]$parsed.Values['SigningKeyPath'] }
         if ($parsed.Values.Contains('Signer')) { $handoverArgs['Signer'] = [string]$parsed.Values['Signer'] }
+        if ($parsed.Values.Contains('DeliveryMode')) { $handoverArgs['DeliveryMode'] = [string]$parsed.Values['DeliveryMode'] }
+        if ($parsed.Switches['IncludeUat']) { $handoverArgs['IncludeUat'] = $true }
+        if ($parsed.Switches['IncludeReleaseNotes']) { $handoverArgs['IncludeReleaseNotes'] = $true }
+        if ($parsed.Switches['IncludeRetiredChecklist']) { $handoverArgs['IncludeRetiredChecklist'] = $true }
+        if ($parsed.Switches['CleanRoomVerify']) { $handoverArgs['CleanRoomVerify'] = $true }
         if ($parsed.Switches['SkipSbom']) { $handoverArgs['SkipSbom'] = $true }
         if ($parsed.Switches['DryRun']) { $handoverArgs['DryRun'] = $true }
         $res = Export-DfHandoverPack @handoverArgs
