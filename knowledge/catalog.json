@@ -578,6 +578,29 @@
           "kb-check:pass"
         ]
       }
+    },
+    {
+      "id": "agent-orchestration-archive",
+      "kind": "reference",
+      "title": "Архив и синтез T-013: локальная оркестрация ИИ-агентов и маппинг на Studio OS V3",
+      "status": "accepted",
+      "path": "knowledge/records/agent-orchestration-archive.md",
+      "contentSha256": "a7ed7724a5b6e29bf5120c65129558cc29ef6afb2be5fda6f15f28a95c16d2da",
+      "sources": [
+        "task:T-013",
+        "task:T-215",
+        "spec:spec/agent-orchestration.md@0.1.0-draft",
+        "research:knowledge/records/agent-orchestration-research-2026-11-16.md@1.0.0"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-04T06:00:00Z",
+        "contentSha256": "a7ed7724a5b6e29bf5120c65129558cc29ef6afb2be5fda6f15f28a95c16d2da",
+        "evidence": [
+          "owner-review:T-215",
+          "kb-check:pass"
+        ]
+      }
     }
   ]
 }
