@@ -1,12 +1,12 @@
 [CmdletBinding()]
 param(
-    [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path,
+    [string]$RepositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path,
     [switch]$IdentityOnly,
     [switch]$HookContext
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$scriptRepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$scriptRepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $repoRoot = (Resolve-Path -LiteralPath $RepositoryRoot).Path
 Set-Location -LiteralPath $repoRoot
 $repoConfigPath = Join-Path $repoRoot 'config/github/repository.json'

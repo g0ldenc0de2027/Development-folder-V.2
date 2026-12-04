@@ -1156,6 +1156,7 @@ CI_HEAD_SHA: $old
 
     $mixedRoot = Join-Path $root 'mixed-tz'
     [void][IO.Directory]::CreateDirectory((Join-Path $mixedRoot 'tasks'))
+    [IO.File]::WriteAllText((Join-Path $mixedRoot 'tasks/T-991-completed.md'), ("# T-991 Completed" + [char]10 + "Статус: completed" + [char]10 + "Блокер: CI"))
     $mixedJournal = Join-Path $mixedRoot 'decisions.json'
     $mixedBaseline1 = @{ projectId = 'mixed'; version = 'v1'; approvedAt = '2026-01-01T00:00:00Z'
         items = @(@{ id = 'm1'; criteriaVersion = 'v1'; weight = 3 }) }
@@ -1172,6 +1173,9 @@ CI_HEAD_SHA: $old
         @{ type = 'acceptance_revoked'; from = '2026-01-01T00:00:00Z'; until = '2026-01-02T00:00:00Z' }
     )
     [IO.File]::WriteAllText($mixedJournal, (@{ schemaVersion = 1; projectId = 'mixed'; events = $mixedEvents; coverage = $mixedCov } | ConvertTo-Json -Depth 8))
+    $tzBaseline = @{ projectId = 'tz-completed'; version = 'v1'; approvedAt = '2026-01-01T00:00:00Z'; items = @(@{ id = 'm1'; criteriaVersion = 'v1'; weight = 3 }) }
+    $tzJournal = Join-Path $mixedRoot 'decisions-tz.json'
+    [IO.File]::WriteAllText($tzJournal, (@{ schemaVersion = 1; projectId = 'tz-completed'; events = @(); coverage = $mixedCov } | ConvertTo-Json -Depth 8))
     $mixedRegistry = Join-Path $mixedRoot 'projects.json'
     [IO.File]::WriteAllText($mixedRegistry + '.usd-rub.json', '{"schemaVersion":1,"source":"cbr","ratePerUsd":91.5,"effectiveDate":"2026-01-01","fetchedAtUtc":"2026-01-01T00:00:00.0000000+00:00"}')
     @{
@@ -1185,6 +1189,11 @@ CI_HEAD_SHA: $old
                 remainingHours = @(10, 10, 10); remainingAiRub = @(0, 0, 0); remainingAiUsd = @(10, 10, 10)
                 confirmedLaborRub = 0; confirmedAiRub = 0; confirmedAiUsd = 0
             }
+        }, @{
+            id = 'tz-completed'; name = 'TZ Completed'; roots = @('.')
+            timeline = @{ timeZone = 'Russian Standard Time'; stages = @() }
+            decisionsPath = 'decisions-tz.json'; decisionTaskByItem = @{ 'm1' = 'T-991' }
+            progress = @{ schemaVersion = 1; asOf = '2026-01-01T22:00:00Z'; baselines = @($tzBaseline) }
         })
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $mixedRegistry -Encoding utf8
     $mixedProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -1203,9 +1212,14 @@ CI_HEAD_SHA: $old
         $mixedPending = $mixedProcess.StandardOutput.ReadLineAsync()
         if (!$mixedPending.Wait(15000)) { throw 'Mixed viewer startup timed out' }
         $mixedUrl = $mixedPending.Result
-        $mixedSummary = (Invoke-RestMethod ($mixedUrl + 'summary') -TimeoutSec 10)[0]
+        $mixedSummaryAll = Invoke-RestMethod ($mixedUrl + 'summary') -TimeoutSec 10
+        $mixedSummary = @($mixedSummaryAll | Where-Object { $_.id -ceq 'mixed' })[0]
+        $tzCompletedSummary = @($mixedSummaryAll | Where-Object { $_.id -ceq 'tz-completed' })[0]
         Assert-That ($mixedSummary.journal.unmappedCount -eq 1) 'Mixed fixture keeps unmapped item m2'
         Assert-That ($mixedSummary.cost.exchange.forecast.rubPerUsd -eq 91.5) 'A30-P1-13 pre-warms CBR cache synchronously before first request'
+        Assert-That ($tzCompletedSummary.weightedProgress.state -ceq 'available' -and $tzCompletedSummary.weightedProgress.localDate -ceq '2026-01-02') 'T-208 weightedProgress.localDate uses project timezone'
+        $completedTask = @($tzCompletedSummary.tasks | Where-Object id -CEQ 'T-991')
+        Assert-That ($completedTask.Count -eq 1 -and $completedTask[0].versions[0].status -ceq 'completed' -and $completedTask[0].versions[0].blocker -ceq 'CI' -and $null -eq $completedTask[0].action) 'T-208 completed task suppresses inferred action'
         $mixedPeriod = Invoke-RestMethod ($mixedUrl + "period?project=mixed&from=2026-01-01&through=2026-01-01&frame=$($mixedSummary.frame)") -TimeoutSec 10
         Assert-That ($mixedPeriod.remainingWork.state -ceq 'available' -and $mixedPeriod.remainingWork.points[0].totalWeight -eq 5 -and $mixedPeriod.remainingWork.points[0].remainingWeight -eq 0) 'A30-P1-12 remainingWork keeps journal coverage even with unmappedItems and mixed baseline offsets'
         $mixedVelocity = Invoke-RestMethod ($mixedUrl + 'velocity?project=mixed&window=24h') -TimeoutSec 10
