@@ -522,7 +522,7 @@ CI_HEAD_SHA: $old
     }
     $allowedLoopCommands = @(
         'Assert-PlainPath','ConvertTo-Json','Get-ProjectHistoryCoverage','Get-ProjectPeriod',
-        'Get-ProjectPeriodEvents','Get-RemainingWorkView','Get-StudioStatus','Get-Summary','Get-VelocityView',
+        'Get-ProjectPeriodEvents','Get-ProjectSddStatus','Get-RemainingWorkView','Get-StudioStatus','Get-Summary','Get-VelocityView',
         'Read-CachedProjectHistory','Read-ProjectHistory','Search-StudioKb','Select-Object','Sort-Object','Test-DecisionFrame',
         'Update-DecisionJournals','Update-Evidence','Update-Projects','Update-Queue','Where-Object'
     )
@@ -1242,6 +1242,13 @@ CI_HEAD_SHA: $old
         $emptyKbStatus = $null
         try { $null = Invoke-WebRequest ($mixedUrl + 'studio-kb?q=') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $emptyKbStatus = [int]$_.StatusCode } } catch {}
         Assert-That ($emptyKbStatus -eq 400) 'T-218 GET /studio-kb rejects empty query with HTTP 400'
+        $sddRaw = Invoke-WebRequest ($mixedUrl + 'project-sdd?project=mixed') -TimeoutSec 10
+        Assert-That ($sddRaw.StatusCode -eq 200 -and $sddRaw.Content -notmatch '[A-Za-z]:\\\\') 'T-231 GET /project-sdd returns HTTP 200 without host paths'
+        $sddData = $sddRaw.Content | ConvertFrom-Json
+        Assert-That ($sddData.projectId -ceq 'mixed' -and $null -ne $sddData.lifecycle -and $null -ne $sddData.specConverge -and $null -ne $sddData.intake -and $null -ne $sddData.contract -and $null -ne $sddData.oracle) 'T-231 GET /project-sdd exposes lifecycle, specConverge, intake, contract, and oracle blocks'
+        $missingSddStatus = $null
+        try { $null = Invoke-WebRequest ($mixedUrl + 'project-sdd?project=missing') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingSddStatus = [int]$_.StatusCode } } catch {}
+        Assert-That ($missingSddStatus -eq 404) 'T-231 GET /project-sdd rejects unknown project with HTTP 404'
     } finally {
         if (!$mixedProcess.HasExited) { $mixedProcess.Kill($true); $mixedProcess.WaitForExit(5000) | Out-Null }
         $mixedProcess.Dispose()

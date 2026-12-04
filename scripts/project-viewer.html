@@ -150,12 +150,17 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <h4 id="date-forecast-title" data-i18n="section.forecast">Прогноз завершения</h4>
 <p id="date-forecast"></p>
 </section>
-<section aria-labelledby="cost-title">
+<section id="cost-section" aria-labelledby="cost-title">
 <h4 id="cost-title" data-i18n="section.cost">Стоимость разработки</h4>
 <p id="cost-status"></p>
 <dl id="cost-totals" class="metrics"></dl>
 </section>
 <div id="overview" aria-label="Фильтры сводки проекта"></div>
+</section>
+<section id="project-sdd-section" class="dashboard" aria-labelledby="project-sdd-title">
+<h3 id="project-sdd-title" data-i18n="section.projectSdd">SDD-контур и качество проекта</h3>
+<p id="project-sdd-status" role="status"></p>
+<dl id="project-sdd-metrics" class="metrics"></dl>
 </section>
 <section aria-labelledby="period-title">
 <h3 id="period-title" data-i18n="section.period">Работа за период</h3>
@@ -325,6 +330,7 @@ function showProject(id) {
   selected = id;
   clearPeriod();
   clearVelocity();
+  clearProjectSdd();
   boardFilter = '';
   byId('stage').value = '';
   for (const control of controls) {
@@ -341,6 +347,7 @@ function showProject(id) {
     velocityWindow = '24h';
     renderVelocityWindowButtons();
     loadVelocity();
+    void loadProjectSdd();
   }
   else byId('projects').querySelector('button')?.focus();
 }
@@ -1696,8 +1703,81 @@ byId('cal-copy-md').addEventListener('click', async () => {
 renderVelocityWindowButtons();
 
 let studioSnapshot = null;
+let projectSddSnapshot = null;
+let projectSddGeneration = 0;
 function t(key) {
   return I18N[uiLocale()]?.[key] ?? I18N.ru[key] ?? key;
+}
+function clearProjectSdd() {
+  projectSddGeneration++;
+  projectSddSnapshot = null;
+  const st = byId('project-sdd-status');
+  const dl = byId('project-sdd-metrics');
+  if (st) st.textContent = '';
+  if (dl) dl.replaceChildren();
+}
+function renderProjectSdd() {
+  const st = byId('project-sdd-status');
+  const dl = byId('project-sdd-metrics');
+  if (!st || !dl) return;
+  dl.replaceChildren();
+  if (!projectSddSnapshot) {
+    st.textContent = '';
+    return;
+  }
+  const addSddMetric = (label, ...parts) => {
+    const dt = node('dt', label);
+    const dd = node('dd');
+    dd.append(...parts);
+    dl.append(dt, dd);
+  };
+  const lc = projectSddSnapshot.lifecycle ?? {};
+  const sc = projectSddSnapshot.specConverge ?? {};
+  const inAudit = projectSddSnapshot.intake ?? {};
+  const ct = projectSddSnapshot.contract ?? {};
+  const orAudit = projectSddSnapshot.oracle ?? {};
+
+  const lcText = lc.initialized
+    ? String(lc.currentState ?? '—') + ' (' + String(lc.riskProfile ?? 'Standard') + ')'
+    : String(lc.status ?? 'not_configured');
+  addSddMetric(t('sdd.lifecycle'), node('bdi', lcText));
+
+  const scText = sc.status && sc.status !== 'not_configured'
+    ? String(sc.status) + ' · ' + String(sc.implemented ?? 0) + '/' + String(sc.total ?? 0) + ' · stale ' + String(sc.stale ?? 0)
+    : 'not_configured';
+  addSddMetric(t('sdd.specConverge'), node('bdi', scText));
+
+  const inText = inAudit.status && inAudit.status !== 'not_configured'
+    ? String(inAudit.status) + ' · facts ' + String(inAudit.protocolFactsCount ?? 0) + ' · blockers ' + String(inAudit.openBlockers ?? 0)
+    : 'not_configured';
+  addSddMetric(t('sdd.intake'), node('bdi', inText));
+
+  const ctText = ct.status && ct.status !== 'not_configured'
+    ? String(ct.status) + ' · ' + String(ct.openApiVersion ?? '—') + ' · paths ' + String(ct.pathCount ?? 0) + (ct.hasRfc9457 ? ' · RFC9457' : '')
+    : 'not_configured';
+  addSddMetric(t('sdd.contract'), node('bdi', ctText));
+
+  const orText = orAudit.status && orAudit.status !== 'not_configured'
+    ? String(orAudit.status) + ' · files ' + String(orAudit.scannedFiles ?? 0) + ' · errors ' + String(orAudit.errorCount ?? 0)
+    : 'not_configured';
+  addSddMetric(t('sdd.oracle'), node('bdi', orText));
+
+  const ts = projectSddSnapshot.observedAtUtc ? new Date(projectSddSnapshot.observedAtUtc).toLocaleString(uiLocale()) : '';
+  st.replaceChildren(node('bdi', String(projectSddSnapshot.projectId ?? '')), ts ? ' · ' + ts : '');
+}
+async function loadProjectSdd() {
+  if (!selected) return;
+  const gen = ++projectSddGeneration;
+  try {
+    const data = await request('project-sdd?' + new URLSearchParams({ project: selected }));
+    if (gen !== projectSddGeneration) return;
+    projectSddSnapshot = data;
+    renderProjectSdd();
+  } catch {
+    if (gen !== projectSddGeneration) return;
+    const st = byId('project-sdd-status');
+    if (st) st.textContent = '—';
+  }
 }
 function renderStudioPanel() {
   const statusEl = byId('studio-status');
@@ -1886,7 +1966,13 @@ const I18N = {
     'studio.workflows': 'Конвейер ИИ (P1–P12)',
     'studio.humanGates': 'Решения человека',
     'studio.dora': 'Метрики DORA / ИИ',
-    'studio.customerBoard': 'Контур заказчика'
+    'studio.customerBoard': 'Контур заказчика',
+    'section.projectSdd': 'SDD-контур и качество проекта',
+    'sdd.lifecycle': 'Фаза цикла',
+    'sdd.specConverge': 'Сходимость ТЗ',
+    'sdd.intake': 'Аудит Intake',
+    'sdd.contract': 'Контракт OpenAPI',
+    'sdd.oracle': 'Аудит тестов (Oracle)'
   },
   en: {
     'app.title': 'Projects & Tasks',
@@ -1966,7 +2052,13 @@ const I18N = {
     'studio.workflows': 'AI Workflows (P1-P12)',
     'studio.humanGates': 'Human Gates',
     'studio.dora': 'DORA / AI Metrics',
-    'studio.customerBoard': 'Customer Board'
+    'studio.customerBoard': 'Customer Board',
+    'section.projectSdd': 'Project SDD & Quality Gates',
+    'sdd.lifecycle': 'Lifecycle State',
+    'sdd.specConverge': 'SpecConverge',
+    'sdd.intake': 'Intake Audit',
+    'sdd.contract': 'OpenAPI Contract',
+    'sdd.oracle': 'Test Oracle'
   },
   'zh-Hans': {
     'app.title': '项目与任务',
@@ -2046,7 +2138,13 @@ const I18N = {
     'studio.workflows': 'AI 工作流 (P1-P12)',
     'studio.humanGates': '人工审批门',
     'studio.dora': 'DORA / AI 指标',
-    'studio.customerBoard': '客户看板'
+    'studio.customerBoard': '客户看板',
+    'section.projectSdd': '项目 SDD 与质量门禁',
+    'sdd.lifecycle': '生命周期状态',
+    'sdd.specConverge': '规格一致性',
+    'sdd.intake': '需求接入审计',
+    'sdd.contract': 'OpenAPI 契约',
+    'sdd.oracle': '测试防作弊'
   },
   hi: {
     'app.title': 'परियोजनाएं और कार्य',
@@ -2126,7 +2224,13 @@ const I18N = {
     'studio.workflows': 'AI कार्यप्रवाह (P1-P12)',
     'studio.humanGates': 'मानव निर्णय गेट',
     'studio.dora': 'DORA / AI मेट्रिक्स',
-    'studio.customerBoard': 'ग्राहक डैशबोर्ड'
+    'studio.customerBoard': 'ग्राहक डैशबोर्ड',
+    'section.projectSdd': 'परियोजना SDD और गुणवत्ता गेट',
+    'sdd.lifecycle': 'जीवनचक्र स्थिति',
+    'sdd.specConverge': 'स्पेक संगति',
+    'sdd.intake': 'इनटेक ऑडिट',
+    'sdd.contract': 'OpenAPI अनुबंध',
+    'sdd.oracle': 'टेस्ट ऑरेकल'
   },
   es: {
     'app.title': 'Proyectos y Tareas',
@@ -2206,7 +2310,13 @@ const I18N = {
     'studio.workflows': 'Flujos IA (P1-P12)',
     'studio.humanGates': 'Puertas humanas',
     'studio.dora': 'Métricas DORA / IA',
-    'studio.customerBoard': 'Panel del cliente'
+    'studio.customerBoard': 'Panel del cliente',
+    'section.projectSdd': 'SDD y puertas de calidad del proyecto',
+    'sdd.lifecycle': 'Estado del ciclo',
+    'sdd.specConverge': 'Convergencia SDD',
+    'sdd.intake': 'Auditoría Intake',
+    'sdd.contract': 'Contrato OpenAPI',
+    'sdd.oracle': 'Oráculo de pruebas'
   },
   ar: {
     'app.title': 'المشاريع والمهام',
@@ -2286,7 +2396,13 @@ const I18N = {
     'studio.workflows': 'تدفقات الذكاء (P1-P12)',
     'studio.humanGates': 'بوابات القرار البشري',
     'studio.dora': 'مؤشرات DORA والذكاء',
-    'studio.customerBoard': 'لوحة العميل'
+    'studio.customerBoard': 'لوحة العميل',
+    'section.projectSdd': 'بوابات SDD وجودة المشروع',
+    'sdd.lifecycle': 'مرحلة دورة الحياة',
+    'sdd.specConverge': 'تطابق المواصفة',
+    'sdd.intake': 'تدقيق الاستقبال',
+    'sdd.contract': 'عقد OpenAPI',
+    'sdd.oracle': 'تدقيق الاختبارات'
   },
   fr: {
     'app.title': 'Projets et Tâches',
@@ -2366,7 +2482,13 @@ const I18N = {
     'studio.workflows': 'Flux IA (P1-P12)',
     'studio.humanGates': 'Jalons humains',
     'studio.dora': 'Métriques DORA / IA',
-    'studio.customerBoard': 'Tableau client'
+    'studio.customerBoard': 'Tableau client',
+    'section.projectSdd': 'Portes SDD et qualité du projet',
+    'sdd.lifecycle': 'État du cycle',
+    'sdd.specConverge': 'Convergence SDD',
+    'sdd.intake': 'Audit Intake',
+    'sdd.contract': 'Contrat OpenAPI',
+    'sdd.oracle': 'Oracle des tests'
   },
   bn: {
     'app.title': 'প্রকল্প ও কাজ',
@@ -2446,7 +2568,13 @@ const I18N = {
     'studio.workflows': 'AI ওয়ার্কফ্লো (P1-P12)',
     'studio.humanGates': 'মানব অনুমোদন গেট',
     'studio.dora': 'DORA / AI মেট্রিক্স',
-    'studio.customerBoard': 'ক্লায়েন্ট ড্যাশবোর্ড'
+    'studio.customerBoard': 'ক্লায়েন্ট ড্যাশবোর্ড',
+    'section.projectSdd': 'প্রকল্পের SDD ও মান গেট',
+    'sdd.lifecycle': 'লাইফসাইকেল ধাপ',
+    'sdd.specConverge': 'স্পেক সংগতি',
+    'sdd.intake': 'ইনটেক অডিট',
+    'sdd.contract': 'OpenAPI চুক্তি',
+    'sdd.oracle': 'টেস্ট ওরাকল'
   },
   'pt-BR': {
     'app.title': 'Projetos e Tarefas',
@@ -2526,7 +2654,13 @@ const I18N = {
     'studio.workflows': 'Fluxos IA (P1-P12)',
     'studio.humanGates': 'Portões humanos',
     'studio.dora': 'Métricas DORA / IA',
-    'studio.customerBoard': 'Painel do cliente'
+    'studio.customerBoard': 'Painel do cliente',
+    'section.projectSdd': 'SDD e gates de qualidade do projeto',
+    'sdd.lifecycle': 'Estado do ciclo',
+    'sdd.specConverge': 'Convergência SDD',
+    'sdd.intake': 'Auditoria Intake',
+    'sdd.contract': 'Contrato OpenAPI',
+    'sdd.oracle': 'Oráculo de testes'
   },
   de: {
     'app.title': 'Projekte und Aufgaben',
@@ -2606,7 +2740,13 @@ const I18N = {
     'studio.workflows': 'KI-Workflows (P1-P12)',
     'studio.humanGates': 'Menschliche Gates',
     'studio.dora': 'DORA- / KI-Metriken',
-    'studio.customerBoard': 'Kunden-Board'
+    'studio.customerBoard': 'Kunden-Board',
+    'section.projectSdd': 'Projekt-SDD & Qualitäts-Gates',
+    'sdd.lifecycle': 'Lebenszyklusstatus',
+    'sdd.specConverge': 'Spec-Konvergenz',
+    'sdd.intake': 'Intake-Audit',
+    'sdd.contract': 'OpenAPI-Vertrag',
+    'sdd.oracle': 'Test-Orakel'
   }
 };
 
@@ -2641,6 +2781,7 @@ function applyUiPrefs() {
   if (hasSnapshot) {
     render();
     if (studioSnapshot) renderStudioPanel();
+    if (projectSddSnapshot) renderProjectSdd();
     if (velocitySnapshot) {
       renderVelocityKpi(velocitySnapshot);
       renderVelocityHeatmap(velocitySnapshot.heatmap);

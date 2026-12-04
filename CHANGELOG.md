@@ -4,7 +4,14 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.15`.
+- Изменения после релиза `1.0.0-v3.16`.
+
+## 1.0.0-v3.16 — 2026-12-04
+
+### Портфельный SDD-дашборд в просмотрщике (`GET /project-sdd`), запись БЗ V3.15 и релиз `1.0.0-v3.16` (`T-231`)
+- **SDD-дашборд проекта (`scripts/project-viewer.ps1`, `scripts/project-viewer.html`):** добавлен защищённый эндпоинт `GET /project-sdd?project=<id>` (агрегация `Lifecycle`, `SpecConverge`, `Intake`, `Contract`, `Oracle` по каждому проекту реестра без утечек путей хоста) и панель `#project-sdd-section` чистым DOM; словарь Правила 15 расширен с `78` до **84** ключей по всем `10` локалям (`840` строк).
+- **Локальная БЗ (`knowledge/records/v315-intake-contract-and-gherkin-scaffold.md`):** принята 26-я запись с уроками V3.15 (`df gate -Intake|-Contract`, `df spec scaffold-tests`, Oracle-безопасные `TODO`-тесты и полные шаблоны GitHub/C4).
+- **Релиз `1.0.0-v3.16`:** обновлены CLI/MCP, двуязычные руководства, `README.md`, `docs/handoff.md`, `spec/СОСТОЯНИЕ.md` и регрессии просмотрщика и CLI.
 
 ## 1.0.0-v3.15 — 2026-12-04
 

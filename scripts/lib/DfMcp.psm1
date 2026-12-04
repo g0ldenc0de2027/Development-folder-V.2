@@ -13,7 +13,7 @@ Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.15'
+$script:McpServerVersion = '1.0.0-v3.16'
 $script:McpDefaultProtocolVersion = '2024-11-05'
 
 function Invoke-McpCleanGit {
