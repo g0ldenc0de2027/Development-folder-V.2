@@ -89,3 +89,33 @@ Assert-That (
 
 $doraEmpty = Get-ProjectDoraAiMetrics -Events @()
 Assert-That ($doraEmpty.throughput.deployCount -eq 0 -and $null -eq $doraEmpty.instability.deploymentReworkRatePct) 'Get-ProjectDoraAiMetrics degrades cleanly on empty events'
+
+# T-236: OAR, CALIBRATING (n < 15), two-sided reviewer calibration corridor (60-85%), and pass^k stop rules
+$govHealthyEvents = @(
+    @{ kind = 'pr'; ownerMinutes = 6; approved = $true; firstPassClean = $true },
+    @{ kind = 'pr'; ownerMinutes = 7; approved = $true; firstPassClean = $true },
+    @{ kind = 'pr'; ownerMinutes = 8; approved = $false; firstPassClean = $true },
+    @{ kind = 'pr'; ownerMinutes = 5; approved = $true; firstPassClean = $true }
+)
+$govCalibrating = Get-ProjectGovernanceMetrics -Events $govHealthyEvents
+Assert-That (
+    $govCalibrating.oarMedianMinutes -eq 6.5 -and
+    $govCalibrating.oarStatus -ceq 'TARGET' -and
+    $govCalibrating.calibrationStatus -ceq 'CALIBRATING' -and
+    $govCalibrating.calibrationBadge.Contains('CALIBRATING') -and
+    $govCalibrating.corridorStatus -ceq 'HEALTHY_CORRIDOR' -and
+    $govCalibrating.passKScore -eq 1 -and
+    -not $govCalibrating.stopRequired
+) 'Get-ProjectGovernanceMetrics reports TARGET OAR, HEALTHY_CORRIDOR (75%), and CALIBRATING (n<15) badge'
+
+$govAlertEvents = @(1..16 | ForEach-Object { @{ kind = 'pr'; ownerMinutes = 25; approved = $true; firstPassClean = ($_ -le 8) } })
+$govAlert = Get-ProjectGovernanceMetrics -Events $govAlertEvents
+Assert-That (
+    $govAlert.oarStatus -ceq 'ALERT' -and
+    $govAlert.calibrationStatus -ceq 'CALIBRATED' -and
+    $govAlert.corridorStatus -ceq 'RUBBER_STAMP_RISK' -and
+    $govAlert.stopRequired -and
+    ($govAlert.stopRulesTriggered -ccontains 'OAR_ABOVE_ALERT') -and
+    ($govAlert.stopRulesTriggered -ccontains 'REVIEW_RUBBER_STAMP') -and
+    ($govAlert.stopRulesTriggered -ccontains 'PASS_K_BELOW_THRESHOLD')
+) 'Get-ProjectGovernanceMetrics triggers stop rules on OAR>20, >95% rubber-stamp review, and low pass^k when calibrated'

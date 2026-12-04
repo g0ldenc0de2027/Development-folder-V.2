@@ -98,6 +98,7 @@ html[data-theme="dark"] { --vel-ci: #b692f6; --vel-ok: #73e2a7; --vel-warn: #fec
 html[dir="rtl"] body { direction: rtl; text-align: right; }
 html[dir="rtl"] th, html[dir="rtl"] td { text-align: right; }
 html[dir="rtl"] .vel-svg, html[dir="rtl"] .vel-heatmap { direction: ltr; }
+html[dir="rtl"] code, html[dir="rtl"] pre, html[dir="rtl"] .ltr-isolate { direction: ltr; unicode-bidi: isolate; }
 html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: center; }
 .studio-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
 .studio-chip { font-size: .82rem; padding: .2rem .55rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--surface); }
@@ -352,26 +353,43 @@ function showProject(id) {
   else byId('projects').querySelector('button')?.focus();
 }
 
+function ltrCode(text) {
+  const c = node('code', String(text ?? ''));
+  c.className = 'ltr-isolate';
+  c.setAttribute('dir', 'ltr');
+  return c;
+}
+
 function renderOwnerQueue() {
   const list = byId('owner-queue');
-  const entries = [];
+  const queueRows = [];
   for (const project of projects) {
     for (const task of project.tasks) {
       const pending = task.versions.filter(version => version.needsDecision);
       if (!pending.length) continue;
-      const entry = node('li');
-      const open = taskButton(project, task);
-      const actions = [...new Set(pending.map(version => version.nextAction).filter(Boolean))];
-      const action = task.action?.text ?? (actions.length ? actions.join(' · ') : 'Получить решение владельца');
-      const losesSource = task.unreadable.length || pending.some(version => version.sources.some(source => source.stale));
-      entry.append(node('strong', project.name + ' · '), open,
-        node('div', action + (task.action?.blocked ? ' · Заблокировано' : '')),
-        node('div', 'Дата ожидания: нет даты' + (losesSource ? ' · Источник прочитан не полностью' : '')));
-      if (pending.some(version => version.links.length) || task.assignments?.length || Boolean(task.evidence?.record)) {
-        entry.append(node('div', 'Доказательства в карточке'));
-      }
-      entries.push(entry);
+      const prioRank = (task.action?.blocked || task.action?.priority === 'P0') ? 0 : (task.action?.priority === 'P1' ? 1 : 2);
+      queueRows.push({ project, task, pending, prioRank });
     }
+  }
+  queueRows.sort((a, b) => a.prioRank - b.prioRank);
+  const entries = [];
+  for (const row of queueRows) {
+    const { project, task, pending } = row;
+    const entry = node('li');
+    const open = taskButton(project, task);
+    const actions = [...new Set(pending.map(version => version.nextAction).filter(Boolean))];
+    const action = task.action?.text ?? (actions.length ? actions.join(' · ') : 'Получить решение владельца');
+    const prio = task.action?.priority ?? (task.action?.blocked ? 'P0' : 'P1');
+    const whyText = task.action?.why ?? 'needsDecision=true';
+    const losesSource = task.unreadable.length || pending.some(version => version.sources.some(source => source.stale));
+    entry.append(node('strong', project.name + ' · '), open, ' ', ltrCode(prio),
+      node('div', action + (task.action?.blocked ? ' · Заблокировано' : '')),
+      node('div', t('queue.why') + ': ' + whyText),
+      node('div', 'Дата ожидания: нет даты' + (losesSource ? ' · Источник прочитан не полностью' : '')));
+    if (pending.some(version => version.links.length) || task.assignments?.length || Boolean(task.evidence?.record)) {
+      entry.append(node('div', 'Доказательства в карточке'));
+    }
+    entries.push(entry);
   }
   list.replaceChildren(...(entries.length ? entries : [node('li', 'Нет задач с указанным ожиданием решения')]));
 }
@@ -1820,6 +1838,10 @@ function renderStudioPanel() {
   const gatesText = Array.isArray(auto.humanGates) && auto.humanGates.length ? auto.humanGates.join(' / ') : 'G4 / Merge / G6';
   addMetric(t('studio.humanGates'), node('bdi', gatesText));
   addMetric(t('studio.dora'), node('bdi', String(auto.doraFramework ?? 'DORA-2025-2026+AI')));
+  const gov = auto.governance ?? {};
+  const govText = 'OAR <= ' + String(gov.oarTargetMaxMinutes ?? 8) + 'm (>' + String(gov.oarAlertAboveMinutes ?? 20) + 'm ALERT) · ' + String(gov.reviewCorridor ?? '60-85%') + ' · CALIBRATING n<' + String(gov.calibrationMinSamples ?? 15);
+  addMetric(t('studio.governance'), ltrCode(govText));
+  addMetric(t('studio.dryRunSafe'), ltrCode(gov.dryRunDefault === false ? 'Confirm Required' : 'Dry-Run / Preview'));
   const cdText = String(cd.scope ?? '—') + ' · ' + String(cd.quality ?? '—') + ' · ' + String(cd.ops ?? '—');
   addMetric(t('studio.customerBoard'), node('bdi', cdText));
   for (const id of (prof.ids ?? [])) {
@@ -1972,7 +1994,10 @@ const I18N = {
     'sdd.specConverge': 'Сходимость ТЗ',
     'sdd.intake': 'Аудит Intake',
     'sdd.contract': 'Контракт OpenAPI',
-    'sdd.oracle': 'Аудит тестов (Oracle)'
+    'sdd.oracle': 'Аудит тестов (Oracle)',
+    'queue.why': 'Причина',
+    'studio.governance': 'Коридор OAR / Ревью',
+    'studio.dryRunSafe': 'Безопасный режим (Dry-Run)'
   },
   en: {
     'app.title': 'Projects & Tasks',
@@ -2058,7 +2083,10 @@ const I18N = {
     'sdd.specConverge': 'SpecConverge',
     'sdd.intake': 'Intake Audit',
     'sdd.contract': 'OpenAPI Contract',
-    'sdd.oracle': 'Test Oracle'
+    'sdd.oracle': 'Test Oracle',
+    'queue.why': 'Why',
+    'studio.governance': 'OAR / Review Corridor',
+    'studio.dryRunSafe': 'Safe Preview Mode (Dry-Run)'
   },
   'zh-Hans': {
     'app.title': '项目与任务',
@@ -2144,7 +2172,10 @@ const I18N = {
     'sdd.specConverge': '规格一致性',
     'sdd.intake': '需求接入审计',
     'sdd.contract': 'OpenAPI 契约',
-    'sdd.oracle': '测试防作弊'
+    'sdd.oracle': '测试防作弊',
+    'queue.why': '原因',
+    'studio.governance': 'OAR / 评审区间',
+    'studio.dryRunSafe': '安全预览 (Dry-Run)'
   },
   hi: {
     'app.title': 'परियोजनाएं और कार्य',
@@ -2230,7 +2261,10 @@ const I18N = {
     'sdd.specConverge': 'स्पेक संगति',
     'sdd.intake': 'इनटेक ऑडिट',
     'sdd.contract': 'OpenAPI अनुबंध',
-    'sdd.oracle': 'टेस्ट ऑरेकल'
+    'sdd.oracle': 'टेस्ट ऑरेकल',
+    'queue.why': 'कारण',
+    'studio.governance': 'OAR / समीक्षा गलियारा',
+    'studio.dryRunSafe': 'सुरक्षित पूर्वावलोकन (Dry-Run)'
   },
   es: {
     'app.title': 'Proyectos y Tareas',
@@ -2316,7 +2350,10 @@ const I18N = {
     'sdd.specConverge': 'Convergencia SDD',
     'sdd.intake': 'Auditoría Intake',
     'sdd.contract': 'Contrato OpenAPI',
-    'sdd.oracle': 'Oráculo de pruebas'
+    'sdd.oracle': 'Oráculo de pruebas',
+    'queue.why': 'Por qué',
+    'studio.governance': 'Corredor OAR / Revisión',
+    'studio.dryRunSafe': 'Vista previa segura (Dry-Run)'
   },
   ar: {
     'app.title': 'المشاريع والمهام',
@@ -2402,7 +2439,10 @@ const I18N = {
     'sdd.specConverge': 'تطابق المواصفة',
     'sdd.intake': 'تدقيق الاستقبال',
     'sdd.contract': 'عقد OpenAPI',
-    'sdd.oracle': 'تدقيق الاختبارات'
+    'sdd.oracle': 'تدقيق الاختبارات',
+    'queue.why': 'السبب',
+    'studio.governance': 'مؤشر OAR / نطاق المراجعة',
+    'studio.dryRunSafe': 'وضع المعاينة الآمن (Dry-Run)'
   },
   fr: {
     'app.title': 'Projets et Tâches',
@@ -2488,7 +2528,10 @@ const I18N = {
     'sdd.specConverge': 'Convergence SDD',
     'sdd.intake': 'Audit Intake',
     'sdd.contract': 'Contrat OpenAPI',
-    'sdd.oracle': 'Oracle des tests'
+    'sdd.oracle': 'Oracle des tests',
+    'queue.why': 'Raison',
+    'studio.governance': 'Corridor OAR / Revue',
+    'studio.dryRunSafe': 'Apercu sans ecriture (Dry-Run)'
   },
   bn: {
     'app.title': 'প্রকল্প ও কাজ',
@@ -2574,7 +2617,10 @@ const I18N = {
     'sdd.specConverge': 'স্পেক সংগতি',
     'sdd.intake': 'ইনটেক অডিট',
     'sdd.contract': 'OpenAPI চুক্তি',
-    'sdd.oracle': 'টেস্ট ওরাকল'
+    'sdd.oracle': 'টেস্ট ওরাকল',
+    'queue.why': 'কারণ',
+    'studio.governance': 'OAR / রিভিউ করিডোর',
+    'studio.dryRunSafe': 'নিরাপদ প্রিভিউ (Dry-Run)'
   },
   'pt-BR': {
     'app.title': 'Projetos e Tarefas',
@@ -2660,7 +2706,10 @@ const I18N = {
     'sdd.specConverge': 'Convergência SDD',
     'sdd.intake': 'Auditoria Intake',
     'sdd.contract': 'Contrato OpenAPI',
-    'sdd.oracle': 'Oráculo de testes'
+    'sdd.oracle': 'Oráculo de testes',
+    'queue.why': 'Motivo',
+    'studio.governance': 'Corredor OAR / Revisão',
+    'studio.dryRunSafe': 'Modo seguro (Dry-Run)'
   },
   de: {
     'app.title': 'Projekte und Aufgaben',
@@ -2746,7 +2795,10 @@ const I18N = {
     'sdd.specConverge': 'Spec-Konvergenz',
     'sdd.intake': 'Intake-Audit',
     'sdd.contract': 'OpenAPI-Vertrag',
-    'sdd.oracle': 'Test-Orakel'
+    'sdd.oracle': 'Test-Orakel',
+    'queue.why': 'Grund',
+    'studio.governance': 'OAR / Review-Korridor',
+    'studio.dryRunSafe': 'Sichere Vorschau (Dry-Run)'
   }
 };
 

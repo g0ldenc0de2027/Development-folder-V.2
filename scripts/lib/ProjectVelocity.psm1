@@ -1,4 +1,4 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 
 $script:GitWorklogCache = @{}
 
@@ -1171,6 +1171,26 @@ function Get-ProjectVelocityReport {
 
     $cappedItems = @($allEnriched | Select-Object -First 250)
 
+    $calibrationBadge = if ($mergedPrCount -lt 15) { "CALIBRATING (n=$mergedPrCount < 15)" } else { "CALIBRATED (n=$mergedPrCount)" }
+    $calibrationStatus = if ($mergedPrCount -lt 15) { 'CALIBRATING' } else { 'CALIBRATED' }
+    $ownerMinutesList = [Collections.Generic.List[double]]::new()
+    $wlRawItems = @()
+    if ($null -ne $Worklog) {
+        if ($Worklog -is [Collections.IDictionary] -and $Worklog.Contains('entries')) { $wlRawItems = @($Worklog['entries']) }
+        elseif ($Worklog.PSObject.Properties['entries']) { $wlRawItems = @($Worklog.entries) }
+        elseif ($Worklog -is [System.Collections.IEnumerable]) { $wlRawItems = @($Worklog) }
+    }
+    foreach ($we in $wlRawItems) {
+        if ($null -eq $we) { continue }
+        if ($we -is [Collections.IDictionary] -and $we.Contains('ownerMinutes') -and $null -ne $we['ownerMinutes']) {
+            $ownerMinutesList.Add([double]$we['ownerMinutes'])
+        } elseif ($we.PSObject.Properties['ownerMinutes'] -and $null -ne $we.ownerMinutes) {
+            $ownerMinutesList.Add([double]$we.ownerMinutes)
+        }
+    }
+    $oarMedian = Get-Percentile -Values $ownerMinutesList.ToArray() -P 0.50
+    $oarStatus = if ($null -eq $oarMedian) { 'UNAVAILABLE' } elseif ($oarMedian -le 8.0) { 'TARGET' } elseif ($oarMedian -le 20.0) { 'WATCH' } else { 'ALERT' }
+
     return @{
         projectId = $ProjectId
         generatedAt = [DateTimeOffset]::UtcNow.ToString('o')
@@ -1220,6 +1240,10 @@ function Get-ProjectVelocityReport {
             costPerPrRub = $costPerPrRub
             costPerPrUsd = $costPerPrUsd
             costStatus = $costStatus
+            calibrationStatus = $calibrationStatus
+            calibrationBadge = $calibrationBadge
+            oarMedianMinutes = $oarMedian
+            oarStatus = $oarStatus
         }
         series = @{
             hourly = $hourlySeries
