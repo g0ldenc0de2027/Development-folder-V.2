@@ -126,6 +126,24 @@ try {
     $badUnc = $false
     try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'ok-app' -Destination '\\server\share\dest' -Profiles @('ts-web') } catch { $badUnc = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }
     Assert-That $badUnc 'df new blocks UNC destination fail-closed'
+
+    # 5. T-235: ADR-04 optional -ClientContour + Windows env hygiene vars in mise.toml
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $liteCreated.targetDir 'client/SOW.md'))) 'Default internal df new omits client/ contour files per ADR-04'
+    Assert-That ($miseText.Contains('PYTHONDONTWRITEBYTECODE = "1"') -and $miseText.Contains('GOWORK = "off"') -and $miseText.Contains('DOTNET_CLI_TELEMETRY_OPTOUT = "1"')) 'mise.toml injects stack hygiene env vars for Python, Go, and .NET profiles'
+
+    $ccCreated = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-contract-app' -Destination $fixtureRoot -Profiles @('py-api') -Tier 'C2' -RiskProfile 'Standard' -ClientName 'ContractCo' -ClientContour
+    Assert-That (
+        $ccCreated.clientContour -eq $true -and
+        (Test-Path -LiteralPath (Join-Path $ccCreated.targetDir 'client/SOW.md') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ccCreated.targetDir 'client/offer.md') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ccCreated.targetDir 'client/change-order.md') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ccCreated.targetDir 'client/acceptance-act.md') -PathType Leaf)
+    ) 'New-DfProject -ClientContour generates client/ SOW, offer, change-order, and acceptance-act'
+
+    $dfEntry = Join-Path $repoRoot 'scripts/df.ps1'
+    $cliDryRaw = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfEntry new -ProjectRoot $repoRoot -Name 'cli-client-dry' -Destination $fixtureRoot -Profiles 'go-service' -ClientContour -DryRun -Json
+    $cliDryObj = ($cliDryRaw -join "`n") | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $cliDryObj.clientContour -eq $true -and ($cliDryObj.files -ccontains 'client/SOW.md')) 'df new -ClientContour CLI flag creates client contour files cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -285,6 +285,50 @@ try {
 
     & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyArchive $tamperedZip -Json *> $null
     Assert-That ($LASTEXITCODE -ne 0) 'df handover -VerifyArchive exits non-zero fail-closed on tampered archive'
+
+    # 9. T-235: ClientContour G7 != G9 != G10 separation and Zero Unverified Delivery Claims Guard
+    $ccOutDir = Join-Path $fixtureRoot 'handover-cc-t235'
+    $ccRes = Export-DfHandoverPack -ProjectRoot $fullDir -OutDir $ccOutDir -ClientContour -CleanRoomVerify
+    $g9Path = Join-Path $ccOutDir 'G9-RELEASE-AUTH.md'
+    $g10Path = Join-Path $ccOutDir 'G10-ACCEPTANCE-ACT.md'
+    $g10Text = [IO.File]::ReadAllText($g10Path, $utf8)
+    Assert-That (
+        $ccRes.clientContour -eq $true -and
+        $ccRes.gateSeparation.distinctGates -eq $true -and
+        (Test-Path -LiteralPath $g9Path -PathType Leaf) -and
+        (Test-Path -LiteralPath $g10Path -PathType Leaf) -and
+        $g10Text.Contains($ccRes.archiveSha256)
+    ) 'Export-DfHandoverPack -ClientContour writes digest-bound G9-RELEASE-AUTH.md and G10-ACCEPTANCE-ACT.md'
+
+    $claimsPass = Test-DfDeliveryClaimsGuard `
+        -ExpectedCommitSha 'abcdef123456' -ReportedCommitSha 'abcdef123456' `
+        -TestedPackageSha256 $ccRes.archiveSha256 -ArtifactPackageSha256 $ccRes.archiveSha256 `
+        -Checks @(@{ name = 'unit'; status = 'PASS'; required = $true }) `
+        -OpenDefects @(@{ id = 'DEF-10'; severity = 'P1'; status = 'open' }) `
+        -Waivers @(@{ defectId = 'DEF-10'; signedBy = 'owner'; rationale = 'Mitigated via feature flag' }) `
+        -ClientContour -G7Merged $true -ReleaseAuthorizedG9 $true -CustomerAcceptedG10 $true
+
+    $claimsFail = Test-DfDeliveryClaimsGuard `
+        -ExpectedCommitSha 'abcdef123456' -ReportedCommitSha '999999999999' `
+        -TestedPackageSha256 $ccRes.archiveSha256 -ArtifactPackageSha256 ('0' * 64) `
+        -Checks @(@{ name = 'e2e'; status = 'NOT_COVERED'; required = $true }) `
+        -OpenDefects @(@{ id = 'DEF-99'; severity = 'P0'; status = 'open' }) `
+        -ClientContour -G7Merged $true -ReleaseAuthorizedG9 $false -CustomerAcceptedG10 $true
+    $failCodes = @($claimsFail.findings | ForEach-Object { $_['code'] })
+    Assert-That (
+        $claimsPass.status -ceq 'pass' -and $claimsPass.verified -and
+        $claimsFail.status -ceq 'fail' -and
+        ($failCodes -ccontains 'CLAIMS_COMMIT_SHA_MISMATCH') -and
+        ($failCodes -ccontains 'CLAIMS_PACKAGE_SHA_MISMATCH') -and
+        ($failCodes -ccontains 'CLAIMS_G10_WITHOUT_G9') -and
+        ($failCodes -ccontains 'CLAIMS_UNVERIFIED_CHECK') -and
+        ($failCodes -ccontains 'CLAIMS_OPEN_P0_P1_WITHOUT_WAIVER')
+    ) 'Test-DfDeliveryClaimsGuard enforces package/commit SHA match, G9->G10 order, zero NOT_COVERED, and P0/P1 waiver'
+
+    $claimsJsonPath = Join-Path $fixtureRoot 'claims-bad.json'
+    [IO.File]::WriteAllText($claimsJsonPath, (@{ expectedCommitSha = 'aaa1111'; reportedCommitSha = 'bbb2222'; clientContour = $true; artifactPackageSha256 = '1234'; testedPackageSha256 = '5678' } | ConvertTo-Json), $utf8)
+    & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $claimsJsonPath -Json *> $null
+    Assert-That ($LASTEXITCODE -ne 0) 'df handover -VerifyClaims CLI fails closed on mismatched claims'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
