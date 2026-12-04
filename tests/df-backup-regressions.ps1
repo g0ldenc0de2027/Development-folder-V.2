@@ -138,3 +138,4 @@ try {
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
+& (Join-Path $PSScriptRoot 'df-signing-checks.ps1') -V2Root $repoRoot

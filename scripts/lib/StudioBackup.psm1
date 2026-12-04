@@ -5,6 +5,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 
 $script:BackupUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:BackupZipUtf8 = [Text.UTF8Encoding]::new($false)
@@ -81,6 +82,8 @@ function Invoke-DfBackupRun {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [Parameter(Mandatory)][string]$OutDir,
         [string[]]$ExtraPaths = @(),
+        [string]$SigningKeyPath,
+        [string]$Signer = 'operator',
         [switch]$DryRun
     )
 
@@ -229,28 +232,44 @@ function Invoke-DfBackupRun {
         [IO.File]::WriteAllBytes($sidecarPath, $script:BackupUtf8.GetBytes($sidecarJson))
     }
 
+    $sigOutPath = $null
+    $keyFingerprint = $null
+    if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
+        if (-not $DryRun) {
+            $sigRes = New-DfArtifactSignature -ArtifactPath $archivePath -PrivateKeyPath $SigningKeyPath -Signer $Signer
+            $sigOutPath = $sigRes.signaturePath
+            $keyFingerprint = $sigRes.keyFingerprintSha256
+        } else {
+            $null = Assert-KbLocalPath -Path $SigningKeyPath -MustExist $true
+            $sigOutPath = "$archivePath.sig.json"
+        }
+    }
+
     return [pscustomobject][ordered]@{
-        status        = if ($DryRun) { 'dry_run' } else { 'created' }
-        projectRoot   = $srcRoot
-        outDir        = $destDir
-        archiveFile   = $archiveName
-        archivePath   = $archivePath
-        sidecarPath   = $sidecarPath
-        archiveSha256 = $archiveSha256
-        fileCount     = $manifestFiles.Count
-        totalBytes    = $totalBytes
-        files         = $manifestFiles
+        status               = if ($DryRun) { 'dry_run' } else { 'created' }
+        projectRoot          = $srcRoot
+        outDir               = $destDir
+        archiveFile          = $archiveName
+        archivePath          = $archivePath
+        sidecarPath          = $sidecarPath
+        archiveSha256        = $archiveSha256
+        signaturePath        = $sigOutPath
+        keyFingerprintSha256 = $keyFingerprint
+        fileCount            = $manifestFiles.Count
+        totalBytes           = $totalBytes
+        files                = $manifestFiles
     }
 }
 
 function Test-DfBackupArchive {
     <#
     .SYNOPSIS
-    Safely verifies backup ZIP SHA-256 sidecar, zip-slip bounds, manifest completeness, and file hashes.
+    Safely verifies backup ZIP SHA-256 sidecar, optional ECDSA signature, zip-slip bounds, manifest completeness, and file hashes.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ArchivePath,
+        [string]$PublicKeyPath,
         [switch]$AllowMissingSidecar
     )
 
@@ -375,12 +394,29 @@ function Test-DfBackupArchive {
             }
         }
 
+        $sigVerified = $false
+        $sigFingerprint = $null
+        $sigPath = "$zipPath.sig.json"
+        if ([IO.File]::Exists($sigPath)) {
+            $vArgs = @{ ArtifactPath = $zipPath; SignaturePath = $sigPath }
+            if (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
+                $vArgs['ExpectedPublicKeyPath'] = $PublicKeyPath
+            }
+            $sigCheck = Test-DfArtifactSignature @vArgs
+            $sigVerified = $true
+            $sigFingerprint = $sigCheck.keyFingerprintSha256
+        } elseif (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
+            throw 'BACKUP_SIGNATURE_MISSING'
+        }
+
         return [pscustomobject][ordered]@{
-            status        = 'pass'
-            archivePath   = $zipPath
-            archiveSha256 = $actualZipSha
-            verifiedFiles = $verifiedFiles
-            totalBytes    = $totalBytes
+            status               = 'pass'
+            archivePath          = $zipPath
+            archiveSha256        = $actualZipSha
+            signatureVerified    = $sigVerified
+            keyFingerprintSha256 = $sigFingerprint
+            verifiedFiles        = $verifiedFiles
+            totalBytes           = $totalBytes
         }
     } finally {
         if ([IO.Directory]::Exists($tempDir)) {

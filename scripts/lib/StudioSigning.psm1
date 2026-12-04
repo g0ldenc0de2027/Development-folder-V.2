@@ -1,0 +1,291 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+
+$script:SigningUtf8 = [Text.UTF8Encoding]::new($false, $true)
+
+function Test-PathInsideGitRepository {
+    param([Parameter(Mandatory)][string]$FullPath)
+
+    $cursor = [IO.Path]::GetFullPath($FullPath)
+    while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+        if ((Test-Path -LiteralPath (Join-Path $cursor '.git')) -or
+            ((Test-Path -LiteralPath (Join-Path $cursor 'HEAD') -PathType Leaf) -and
+             (Test-Path -LiteralPath (Join-Path $cursor 'objects') -PathType Container))) {
+            return $true
+        }
+        $parent = Split-Path -Parent $cursor
+        if ($parent -eq $cursor) { break }
+        $cursor = $parent
+    }
+    return $false
+}
+
+function Get-SigningSha256Hex {
+    param([Parameter(Mandatory)][byte[]]$Bytes)
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+
+function New-DfSigningKeyPair {
+    <#
+    .SYNOPSIS
+    Generates an ECDSA NIST P-256 signing keypair (PKCS#8 private + SPKI public PEM) outside Git repositories.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$OutDir,
+        [string]$KeyId = 'studio-release',
+        [switch]$Force
+    )
+
+    if ($KeyId -cnotmatch '\A[a-zA-Z0-9._-]{1,64}\z') {
+        throw 'SIGNING_INVALID_KEY_ID'
+    }
+
+    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist $false
+    if (Test-PathInsideGitRepository -FullPath $destDir) {
+        throw 'SIGNING_KEY_INSIDE_REPO'
+    }
+
+    if (-not [IO.Directory]::Exists($destDir)) {
+        [void][IO.Directory]::CreateDirectory($destDir)
+    }
+
+    $privPath = Join-Path $destDir ("$KeyId.key.pem")
+    $pubPath = Join-Path $destDir ("$KeyId.pub.pem")
+    if (-not $Force -and ([IO.File]::Exists($privPath) -or [IO.File]::Exists($pubPath))) {
+        throw 'SIGNING_KEY_EXISTS'
+    }
+
+    $ec = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    try {
+        $privPem = ($ec.ExportPkcs8PrivateKeyPem() -replace "`r`n", "`n").TrimEnd("`n") + "`n"
+        $pubPem = ($ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n").TrimEnd("`n") + "`n"
+        $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
+        $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
+
+        [IO.File]::WriteAllBytes($privPath, $script:SigningUtf8.GetBytes($privPem))
+        [IO.File]::WriteAllBytes($pubPath, $script:SigningUtf8.GetBytes($pubPem))
+
+        return [pscustomobject][ordered]@{
+            status               = 'created'
+            algorithm            = 'ECDSA-P256-SHA256'
+            keyId                = $KeyId
+            outDir               = $destDir
+            privateKeyPath       = $privPath
+            publicKeyPath        = $pubPath
+            keyFingerprintSha256 = $fingerprint
+        }
+    } finally {
+        $ec.Dispose()
+    }
+}
+
+function New-DfArtifactSignature {
+    <#
+    .SYNOPSIS
+    Creates a detached ECDSA P-256 SHA-256 signature envelope (.sig.json) for a local release/backup/handover artifact.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ArtifactPath,
+        [Parameter(Mandatory)][string]$PrivateKeyPath,
+        [string]$OutPath,
+        [string]$Signer = 'operator'
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Signer)) { $Signer = 'operator' }
+
+    $artPath = Assert-KbLocalPath -Path $ArtifactPath -MustExist $true
+    if (-not [IO.File]::Exists($artPath)) { throw 'SIGNING_ARTIFACT_MISSING' }
+    $keyPath = Assert-KbLocalPath -Path $PrivateKeyPath -MustExist $true
+    if (-not [IO.File]::Exists($keyPath)) { throw 'SIGNING_PRIVATE_KEY_MISSING' }
+
+    $sigOut = if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
+        Assert-KbLocalPath -Path $OutPath -MustExist $false
+    } else {
+        "$artPath.sig.json"
+    }
+
+    $artBytes = [IO.File]::ReadAllBytes($artPath)
+    $sha256 = Get-SigningSha256Hex -Bytes $artBytes
+    $bytesLen = $artBytes.LongLength
+    $fileName = [IO.Path]::GetFileName($artPath)
+    $signedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+
+    $pemText = [IO.File]::ReadAllText($keyPath, $script:SigningUtf8)
+    $ec = [Security.Cryptography.ECDsa]::Create()
+    try {
+        try {
+            $ec.ImportFromPem($pemText)
+        } catch {
+            throw 'SIGNING_INVALID_PRIVATE_KEY'
+        }
+        $pubPem = ($ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n").TrimEnd("`n") + "`n"
+        $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
+        $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
+
+        $payloadStr = "studio-os-v3-sig-v1`n$fileName`n$sha256`n$bytesLen`n$signedAtUtc`n$fingerprint"
+        $sigBytes = $ec.SignData(
+            $script:SigningUtf8.GetBytes($payloadStr),
+            [Security.Cryptography.HashAlgorithmName]::SHA256
+        )
+        $sigB64 = [Convert]::ToBase64String($sigBytes)
+
+        $envObj = [ordered]@{
+            schemaVersion        = 1
+            algorithm            = 'ECDSA-P256-SHA256'
+            artifactFile         = $fileName
+            artifactSha256       = $sha256
+            artifactBytes        = $bytesLen
+            signedAtUtc          = $signedAtUtc
+            signer               = $Signer
+            keyFingerprintSha256 = $fingerprint
+            publicKeyPem         = $pubPem
+            signatureBase64      = $sigB64
+        }
+        $envJson = (($envObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n").TrimEnd("`n") + "`n"
+        $sigParent = Split-Path -Parent $sigOut
+        if (-not [string]::IsNullOrWhiteSpace($sigParent) -and -not [IO.Directory]::Exists($sigParent)) {
+            [void][IO.Directory]::CreateDirectory($sigParent)
+        }
+        [IO.File]::WriteAllBytes($sigOut, $script:SigningUtf8.GetBytes($envJson))
+
+        return [pscustomobject][ordered]@{
+            status               = 'signed'
+            algorithm            = 'ECDSA-P256-SHA256'
+            artifactPath         = $artPath
+            artifactFile         = $fileName
+            signaturePath        = $sigOut
+            artifactSha256       = $sha256
+            artifactBytes        = $bytesLen
+            signedAtUtc          = $signedAtUtc
+            signer               = $Signer
+            keyFingerprintSha256 = $fingerprint
+        }
+    } finally {
+        $ec.Dispose()
+    }
+}
+
+function Test-DfArtifactSignature {
+    <#
+    .SYNOPSIS
+    Verifies a detached ECDSA P-256 SHA-256 artifact signature (.sig.json) with optional pinned public key check.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ArtifactPath,
+        [Parameter(Mandatory)][string]$SignaturePath,
+        [string]$ExpectedPublicKeyPath
+    )
+
+    $artPath = Assert-KbLocalPath -Path $ArtifactPath -MustExist $true
+    if (-not [IO.File]::Exists($artPath)) { throw 'SIGNING_ARTIFACT_MISSING' }
+    $sigPath = Assert-KbLocalPath -Path $SignaturePath -MustExist $true
+    if (-not [IO.File]::Exists($sigPath)) { throw 'SIGNING_SIGNATURE_MISSING' }
+
+    $sigJsonRaw = [IO.File]::ReadAllText($sigPath, $script:SigningUtf8)
+    $jDoc = $null
+    try {
+        $jDoc = [System.Text.Json.JsonDocument]::Parse($sigJsonRaw)
+        $rootEl = $jDoc.RootElement
+        if ($rootEl.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) { throw 'SIGNING_SIGNATURE_INVALID_JSON' }
+        $sigObj = [ordered]@{}
+        foreach ($prop in $rootEl.EnumerateObject()) {
+            $sigObj[$prop.Name] = switch ($prop.Value.ValueKind) {
+                ([System.Text.Json.JsonValueKind]::String) { $prop.Value.GetString() }
+                ([System.Text.Json.JsonValueKind]::Number) { $prop.Value.GetInt64() }
+                default { $prop.Value.GetRawText() }
+            }
+        }
+    } catch {
+        throw 'SIGNING_SIGNATURE_INVALID_JSON'
+    } finally {
+        if ($null -ne $jDoc) { $jDoc.Dispose() }
+    }
+    if ($null -eq $sigObj -or [string]$sigObj['algorithm'] -cne 'ECDSA-P256-SHA256') {
+        throw 'SIGNING_UNSUPPORTED_ALGORITHM'
+    }
+
+    $artBytes = [IO.File]::ReadAllBytes($artPath)
+    $actualSha = Get-SigningSha256Hex -Bytes $artBytes
+    $actualBytes = $artBytes.LongLength
+    if ($actualSha -cne [string]$sigObj['artifactSha256'] -or $actualBytes -ne [long]$sigObj['artifactBytes']) {
+        throw 'SIGNING_ARTIFACT_TAMPERED'
+    }
+    if ([IO.Path]::GetFileName($artPath) -cne [string]$sigObj['artifactFile']) {
+        throw 'SIGNING_ARTIFACT_TAMPERED'
+    }
+
+    $ec = [Security.Cryptography.ECDsa]::Create()
+    try {
+        try {
+            $ec.ImportFromPem([string]$sigObj['publicKeyPem'])
+        } catch {
+            throw 'SIGNING_INVALID_PUBLIC_KEY'
+        }
+        $embeddedSpki = $ec.ExportSubjectPublicKeyInfo()
+        $actualFp = Get-SigningSha256Hex -Bytes $embeddedSpki
+        if ($actualFp -cne [string]$sigObj['keyFingerprintSha256']) {
+            throw 'SIGNING_KEY_FINGERPRINT_MISMATCH'
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedPublicKeyPath)) {
+            $expKeyPath = Assert-KbLocalPath -Path $ExpectedPublicKeyPath -MustExist $true
+            if (-not [IO.File]::Exists($expKeyPath)) { throw 'SIGNING_EXPECTED_KEY_MISSING' }
+            $expEc = [Security.Cryptography.ECDsa]::Create()
+            try {
+                try {
+                    $expEc.ImportFromPem([IO.File]::ReadAllText($expKeyPath, $script:SigningUtf8))
+                } catch {
+                    throw 'SIGNING_INVALID_PUBLIC_KEY'
+                }
+                $expSpki = $expEc.ExportSubjectPublicKeyInfo()
+                if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($embeddedSpki, $expSpki)) {
+                    throw 'SIGNING_KEY_MISMATCH'
+                }
+            } finally {
+                $expEc.Dispose()
+            }
+        }
+
+        try {
+            $sigBytes = [Convert]::FromBase64String([string]$sigObj['signatureBase64'])
+        } catch {
+            throw 'SIGNING_SIGNATURE_INVALID'
+        }
+
+        $payloadStr = "studio-os-v3-sig-v1`n$([string]$sigObj['artifactFile'])`n$([string]$sigObj['artifactSha256'])`n$([long]$sigObj['artifactBytes'])`n$([string]$sigObj['signedAtUtc'])`n$([string]$sigObj['keyFingerprintSha256'])"
+        $ok = $ec.VerifyData(
+            $script:SigningUtf8.GetBytes($payloadStr),
+            $sigBytes,
+            [Security.Cryptography.HashAlgorithmName]::SHA256
+        )
+        if (-not $ok) {
+            throw 'SIGNING_SIGNATURE_INVALID'
+        }
+
+        return [pscustomobject][ordered]@{
+            status               = 'pass'
+            algorithm            = 'ECDSA-P256-SHA256'
+            artifactPath         = $artPath
+            signaturePath        = $sigPath
+            artifactFile         = [string]$sigObj['artifactFile']
+            artifactSha256       = $actualSha
+            artifactBytes        = $actualBytes
+            signedAtUtc          = [string]$sigObj['signedAtUtc']
+            signer               = [string]$sigObj['signer']
+            keyFingerprintSha256 = $actualFp
+        }
+    } finally {
+        $ec.Dispose()
+    }
+}
+
+Export-ModuleMember -Function @(
+    'New-DfSigningKeyPair',
+    'New-DfArtifactSignature',
+    'Test-DfArtifactSignature'
+)

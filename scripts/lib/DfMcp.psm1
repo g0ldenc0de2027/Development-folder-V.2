@@ -4,9 +4,10 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioProfile.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'ProjectHandover.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ProjectHandover.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.12'
@@ -289,6 +290,19 @@ function Get-McpToolDefinitions {
                     recordId       = [ordered]@{ type = 'string' }
                     sharedRoot     = [ordered]@{ type = 'string' }
                     targetAudience = [ordered]@{ type = 'string'; enum = @('portfolio', 'internal') }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'artifact_verify_signature'
+            description = 'Verify a detached ECDSA P-256 SHA-256 signature envelope (.sig.json) against an artifact file and optional pinned public key (zero-write read-only check).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('artifactPath')
+                properties = [ordered]@{
+                    artifactPath  = [ordered]@{ type = 'string' }
+                    signaturePath = [ordered]@{ type = 'string' }
+                    publicKeyPath = [ordered]@{ type = 'string' }
                 }
             }
         }
@@ -834,6 +848,21 @@ function Invoke-McpToolCall {
                     $promArgs['Audience'] = $aud
                 }
                 Invoke-KbPromoteProposal @promArgs
+                break
+            }
+
+            'artifact_verify_signature' {
+                $artPath = if ($argsDict.Contains('artifactPath')) { [string]$argsDict['artifactPath'] } else { '' }
+                if ([string]::IsNullOrWhiteSpace($artPath)) { throw 'MCP_MISSING_ARTIFACT_PATH' }
+                $sigPath = if ($argsDict.Contains('signaturePath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['signaturePath'])) { [string]$argsDict['signaturePath'] } else { "$artPath.sig.json" }
+                $vsArgs = @{
+                    ArtifactPath  = $artPath
+                    SignaturePath = $sigPath
+                }
+                if ($argsDict.Contains('publicKeyPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['publicKeyPath'])) {
+                    $vsArgs['ExpectedPublicKeyPath'] = [string]$argsDict['publicKeyPath']
+                }
+                Test-DfArtifactSignature @vsArgs
                 break
             }
 

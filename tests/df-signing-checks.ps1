@@ -1,0 +1,116 @@
+#Requires -Version 7.6
+param([string]$V2Root)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+$repoRoot = if ($V2Root) { (Resolve-Path -LiteralPath $V2Root).Path } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
+Import-Module (Join-Path $repoRoot 'scripts/lib/StudioSigning.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectHandover.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/DfMcp.psm1') -Force
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-signing-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($fixtureRoot)
+
+try {
+    # 1. Refuse key generation inside a Git repository
+    $insideErr = $false
+    try { $null = New-DfSigningKeyPair -OutDir (Join-Path $repoRoot 'keys-test') -KeyId 'bad-key' } catch { $insideErr = ($_.Exception.Message -ceq 'SIGNING_KEY_INSIDE_REPO') }
+    Assert-That $insideErr 'New-DfSigningKeyPair refuses generating keys inside a Git repository'
+
+    # 2. Generate keypair outside Git repo and sign/verify a standalone file
+    $keysDir = Join-Path $fixtureRoot 'keys'
+    $kp = New-DfSigningKeyPair -OutDir $keysDir -KeyId 'release-test'
+    $kp2 = New-DfSigningKeyPair -OutDir $keysDir -KeyId 'other-test'
+    Assert-That (
+        $kp.status -ceq 'created' -and
+        $kp.algorithm -ceq 'ECDSA-P256-SHA256' -and
+        (Test-Path -LiteralPath $kp.privateKeyPath -PathType Leaf) -and
+        (Test-Path -LiteralPath $kp.publicKeyPath -PathType Leaf) -and
+        $kp.keyFingerprintSha256 -cmatch '\A[0-9a-f]{64}\z'
+    ) 'New-DfSigningKeyPair generates PKCS#8 private key, SPKI public key, and SHA-256 fingerprint'
+
+    $artifactFile = Join-Path $fixtureRoot 'artifact.bin'
+    [IO.File]::WriteAllBytes($artifactFile, $utf8.GetBytes("Studio OS V3 signed artifact payload`n"))
+    $sig = New-DfArtifactSignature -ArtifactPath $artifactFile -PrivateKeyPath $kp.privateKeyPath -Signer 'tester'
+    $ver = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedPublicKeyPath $kp.publicKeyPath
+    Assert-That ($ver.status -ceq 'pass' -and $ver.keyFingerprintSha256 -ceq $kp.keyFingerprintSha256) 'New-DfArtifactSignature & Test-DfArtifactSignature pass with pinned public key'
+
+    # 3. Fail-closed checks: wrong public key, tampered artifact, tampered signature
+    $mismatchErr = $false
+    try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedPublicKeyPath $kp2.publicKeyPath } catch { $mismatchErr = ($_.Exception.Message -ceq 'SIGNING_KEY_MISMATCH') }
+    Assert-That $mismatchErr 'Test-DfArtifactSignature rejects mismatched pinned public key'
+
+    $tamperedFile = Join-Path $fixtureRoot 'tampered.bin'
+    Copy-Item -LiteralPath $artifactFile -Destination $tamperedFile
+    $tamperSig = Join-Path $fixtureRoot 'tampered.bin.sig.json'
+    Copy-Item -LiteralPath $sig.signaturePath -Destination $tamperSig
+    [IO.File]::WriteAllBytes($tamperedFile, $utf8.GetBytes("TAMPERED payload`n"))
+    $tamperErr = $false
+    try { $null = Test-DfArtifactSignature -ArtifactPath $tamperedFile -SignaturePath $tamperSig } catch { $tamperErr = ($_.Exception.Message -ceq 'SIGNING_ARTIFACT_TAMPERED') }
+    Assert-That $tamperErr 'Test-DfArtifactSignature rejects tampered artifact fail-closed'
+
+    $sigObj = [IO.File]::ReadAllText($sig.signaturePath, $utf8) | ConvertFrom-Json -AsHashtable
+    $sigBytes = [Convert]::FromBase64String([string]$sigObj['signatureBase64'])
+    $sigBytes[0] = $sigBytes[0] -bxor 0xFF
+    $sigObj['signatureBase64'] = [Convert]::ToBase64String($sigBytes)
+    $badSigPath = Join-Path $fixtureRoot 'bad.sig.json'
+    [IO.File]::WriteAllBytes($badSigPath, $utf8.GetBytes(($sigObj | ConvertTo-Json -Depth 6)))
+    $invalidSigErr = $false
+    try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $badSigPath } catch { $invalidSigErr = ($_.Exception.Message -ceq 'SIGNING_SIGNATURE_INVALID') }
+    Assert-That $invalidSigErr 'Test-DfArtifactSignature rejects corrupted ECDSA signature fail-closed'
+
+    # 4. Signed Handover pack + Signed Backup run/verify
+    $projDir = Join-Path $fixtureRoot 'sample-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $projDir 'src'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $projDir 'rules'))
+    [IO.File]::WriteAllText((Join-Path $projDir '.etalon.json'), '{"schemaVersion":1,"name":"signed-demo","projectId":"11111111-1111-4111-8111-111111111111","tier":"C2","ndaLevel":"public","profiles":["ts-web"]}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projDir 'src/app.ts'), "export const ok = true;`n", $utf8)
+
+    $hoOut = Join-Path $fixtureRoot 'handover-out'
+    $hoRes = Export-DfHandoverPack -ProjectRoot $projDir -OutDir $hoOut -SkipSbom -SigningKeyPath $kp.privateKeyPath -Signer 'release-bot'
+    $hoZip = Join-Path $hoOut $hoRes.archiveFile
+    $hoSig = Join-Path $hoOut $hoRes.signatureFile
+    $hoManifest = [IO.File]::ReadAllText((Join-Path $hoOut 'HANDOVER-MANIFEST.json'), $utf8) | ConvertFrom-Json
+    Assert-That (
+        $hoRes.signatureFile -ceq ($hoRes.archiveFile + '.sig.json') -and
+        $hoManifest.keyFingerprintSha256 -ceq $kp.keyFingerprintSha256 -and
+        (Test-DfArtifactSignature -ArtifactPath $hoZip -SignaturePath $hoSig -ExpectedPublicKeyPath $kp.publicKeyPath).status -ceq 'pass'
+    ) 'Export-DfHandoverPack embeds signature metadata and valid .sig.json'
+
+    $bkOut = Join-Path $fixtureRoot 'backup-out'
+    $bkRes = Invoke-DfBackupRun -ProjectRoot $projDir -OutDir $bkOut -SigningKeyPath $kp.privateKeyPath -Signer 'backup-bot'
+    $bkVer = Test-DfBackupArchive -ArchivePath $bkRes.archivePath -PublicKeyPath $kp.publicKeyPath
+    Assert-That ($bkVer.status -ceq 'pass' -and $bkVer.signatureVerified -and $bkVer.keyFingerprintSha256 -ceq $kp.keyFingerprintSha256) 'Invoke-DfBackupRun & Test-DfBackupArchive verify ECDSA signature end-to-end'
+
+    $missingSigBakOut = Join-Path $fixtureRoot 'unsigned-backup'
+    $unsignedBak = Invoke-DfBackupRun -ProjectRoot $projDir -OutDir $missingSigBakOut
+    $missingSigErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $unsignedBak.archivePath -PublicKeyPath $kp.publicKeyPath } catch { $missingSigErr = ($_.Exception.Message -ceq 'BACKUP_SIGNATURE_MISSING') }
+    Assert-That $missingSigErr 'Test-DfBackupArchive fails closed when PublicKeyPath requested on unsigned backup'
+
+    # 5. CLI & MCP artifact_verify_signature
+    $dfScript = Join-Path $repoRoot 'scripts/df.ps1'
+    $cliKeys = Join-Path $fixtureRoot 'cli-keys'
+    $kgJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfScript backup keygen -OutDir $cliKeys -KeyId 'cli-key' -Json) | ConvertFrom-Json
+    $sgJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfScript backup sign -ArtifactPath $artifactFile -PrivateKeyPath $kgJson.privateKeyPath -OutPath (Join-Path $fixtureRoot 'cli.sig.json') -Json) | ConvertFrom-Json
+    $vsJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfScript backup verify-sig -ArtifactPath $artifactFile -SignaturePath $sgJson.signaturePath -PublicKeyPath $kgJson.publicKeyPath -Json) | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $vsJson.status -ceq 'pass') 'df backup keygen / sign / verify-sig CLI commands pass'
+
+    $mcpCtx = @{ ProjectRoot = $repoRoot }
+    $mcpReq = @{
+        jsonrpc = '2.0'; id = 99; method = 'tools/call'
+        params  = @{ name = 'artifact_verify_signature'; arguments = @{ artifactPath = $artifactFile; signaturePath = $sgJson.signaturePath; publicKeyPath = $kgJson.publicKeyPath } }
+    } | ConvertTo-Json -Compress -Depth 6
+    $mcpRes = (Invoke-McpRequest -RequestJson $mcpReq -Context $mcpCtx) | ConvertFrom-Json
+    $mcpPayload = $mcpRes.result.content[0].text | ConvertFrom-Json
+    Assert-That ((-not $mcpRes.result.isError) -and $mcpPayload.status -ceq 'pass') 'MCP tool artifact_verify_signature (#19) verifies signature cleanly'
+} finally {
+    if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue }
+}
