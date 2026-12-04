@@ -270,6 +270,27 @@ function Get-McpToolDefinitions {
                 type       = 'object'
                 properties = [ordered]@{}
             }
+        },
+        [ordered]@{
+            name        = 'deps_sbom'
+            description = 'Generate a deterministic offline CycloneDX 1.5 JSON SBOM (bomFormat, specVersion, componentCount, sbomSha256, and PURLs) without writing files.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
+            }
+        },
+        [ordered]@{
+            name        = 'kb_promote_preview'
+            description = 'Validate and preview a Schema-2 promotion proposal from a local accepted KB record into the shared KB inbox (zero-write DryRun).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('recordId')
+                properties = [ordered]@{
+                    recordId       = [ordered]@{ type = 'string' }
+                    sharedRoot     = [ordered]@{ type = 'string' }
+                    targetAudience = [ordered]@{ type = 'string'; enum = @('portfolio', 'internal') }
+                }
+            }
         }
     )
 }
@@ -788,6 +809,31 @@ function Invoke-McpToolCall {
             'agents_sync_preview' {
                 $agArgs = @('agents', 'sync', '-DryRun', '-Json', '-ProjectRoot', $projectRoot)
                 Invoke-McpDfJson -DfArguments $agArgs -TimeoutErrorCode 'MCP_AGENTS_SYNC_TIMEOUT' -InvalidOutputErrorCode 'MCP_AGENTS_SYNC_FAILED' -RequireZeroExit
+                break
+            }
+
+            'deps_sbom' {
+                New-DfSbom -ProjectRoot $projectRoot
+                break
+            }
+
+            'kb_promote_preview' {
+                $recId = if ($argsDict.Contains('recordId')) { [string]$argsDict['recordId'] } else { '' }
+                if ([string]::IsNullOrWhiteSpace($recId)) { throw 'MCP_MISSING_RECORD_ID' }
+                $promArgs = @{
+                    ProjectRoot = $projectRoot
+                    RecordId    = $recId.Trim()
+                    DryRun      = $true
+                }
+                if ($argsDict.Contains('sharedRoot') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['sharedRoot'])) {
+                    $promArgs['SharedRoot'] = [string]$argsDict['sharedRoot']
+                }
+                if ($argsDict.Contains('targetAudience') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['targetAudience'])) {
+                    $aud = ([string]$argsDict['targetAudience']).Trim().ToLowerInvariant()
+                    if ($aud -cnotin @('portfolio', 'internal')) { throw 'MCP_INVALID_TARGET_AUDIENCE' }
+                    $promArgs['Audience'] = $aud
+                }
+                Invoke-KbPromoteProposal @promArgs
                 break
             }
 

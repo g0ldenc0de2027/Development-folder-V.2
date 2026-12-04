@@ -5,6 +5,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
 
 $script:HandoverUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:HandoverUtf8Lossy = [Text.UTF8Encoding]::new($false, $false)
@@ -26,7 +27,8 @@ $script:ExcludedExactPaths = [System.Collections.Generic.HashSet[string]]::new(
         'scripts/lib/ProjectCbrFx.psm1',
         'HANDOVER-DOSSIER.md',
         'MANIFEST.sha256',
-        'HANDOVER-MANIFEST.json'
+        'HANDOVER-MANIFEST.json',
+        'sbom.cdx.json'
     ),
     [System.StringComparer]::OrdinalIgnoreCase
 )
@@ -191,6 +193,7 @@ function Export-DfHandoverPack {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [Parameter(Mandatory)][string]$OutDir,
         [ValidateRange(1, 1073741824)][int]$MaxFileBytes = 10485760,
+        [switch]$SkipSbom,
         [switch]$DryRun
     )
 
@@ -291,6 +294,18 @@ function Export-DfHandoverPack {
 
     $archiveFileName = "$safeName-handover.zip"
     $archiveSha256 = $null
+    $sbomFile = $null
+    $sbomSha256 = $null
+    $sbomComponentCount = 0
+    $sbomBytes = $null
+    if (-not $SkipSbom) {
+        $sbomRes = New-DfSbom -ProjectRoot $srcRoot
+        $sbomJsonText = (($sbomRes.sbom | ConvertTo-Json -Depth 12) -replace "`r`n", "`n").TrimEnd() + "`n"
+        $sbomBytes = $script:HandoverUtf8.GetBytes($sbomJsonText)
+        $sbomSha256 = $sbomRes.sbomSha256
+        $sbomComponentCount = $sbomRes.componentCount
+        $sbomFile = 'sbom.cdx.json'
+    }
     $exportedRecords = @($sorted | ForEach-Object {
         [ordered]@{
             path   = $_['rel']
@@ -313,6 +328,16 @@ function Export-DfHandoverPack {
         $shaListBytes = $script:HandoverUtf8.GetBytes($manifestText)
         [IO.File]::WriteAllBytes($dossierOutPath, $dossierBytes)
         [IO.File]::WriteAllBytes($shaListOutPath, $shaListBytes)
+        if ($null -ne $sbomBytes) {
+            [IO.File]::WriteAllBytes((Join-Path $destDir $sbomFile), $sbomBytes)
+        }
+
+        $metaEntries = [Collections.Generic.List[hashtable]]::new()
+        $metaEntries.Add(@{ name = 'HANDOVER-DOSSIER.md'; bytes = $dossierBytes })
+        $metaEntries.Add(@{ name = 'MANIFEST.sha256'; bytes = $shaListBytes })
+        if ($null -ne $sbomBytes) {
+            $metaEntries.Add(@{ name = $sbomFile; bytes = $sbomBytes })
+        }
 
         $fs = [IO.File]::Open($zipOutPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
         try {
@@ -331,10 +356,7 @@ function Export-DfHandoverPack {
                         $es.Dispose()
                     }
                 }
-                foreach ($meta in @(
-                    @{ name = 'HANDOVER-DOSSIER.md'; bytes = $dossierBytes },
-                    @{ name = 'MANIFEST.sha256'; bytes = $shaListBytes }
-                )) {
+                foreach ($meta in $metaEntries) {
                     $me = $zip.CreateEntry($meta.name, [IO.Compression.CompressionLevel]::Optimal)
                     $ms = $me.Open()
                     try { $ms.Write($meta.bytes, 0, $meta.bytes.Length) } finally { $ms.Dispose() }
@@ -348,35 +370,41 @@ function Export-DfHandoverPack {
 
         $archiveSha256 = Get-HandoverSha256Hex -Bytes ([IO.File]::ReadAllBytes($zipOutPath))
         $manifestObj = [ordered]@{
-            schemaVersion = 1
-            projectName   = $safeName
-            projectId     = $projectId
-            clientName    = $clientName
-            tier          = $tier
-            ndaLevel      = $ndaLevel
-            profiles      = @($profiles)
-            fileCount     = $exportedRecords.Count
-            totalBytes    = $totalBytes
-            excludedCount = $excludedCount
-            archiveFile   = $archiveFileName
-            archiveSha256 = $archiveSha256
-            files         = $exportedRecords
+            schemaVersion      = 1
+            projectName        = $safeName
+            projectId          = $projectId
+            clientName         = $clientName
+            tier               = $tier
+            ndaLevel           = $ndaLevel
+            profiles           = @($profiles)
+            fileCount          = $exportedRecords.Count
+            totalBytes         = $totalBytes
+            excludedCount      = $excludedCount
+            sbomFile           = $sbomFile
+            sbomSha256         = $sbomSha256
+            sbomComponentCount = $sbomComponentCount
+            archiveFile        = $archiveFileName
+            archiveSha256      = $archiveSha256
+            files              = $exportedRecords
         }
         $manifestJson = (($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
         [IO.File]::WriteAllBytes($jsonOutPath, $script:HandoverUtf8.GetBytes($manifestJson))
     }
 
     return [pscustomobject][ordered]@{
-        status        = if ($DryRun) { 'dry_run' } else { 'exported' }
-        projectRoot   = $srcRoot
-        outDir        = $destDir
-        projectName   = $safeName
-        fileCount     = $exportedRecords.Count
-        totalBytes    = $totalBytes
-        excludedCount = $excludedCount
-        archiveFile   = $archiveFileName
-        archiveSha256 = $archiveSha256
-        files         = $exportedRecords
+        status             = if ($DryRun) { 'dry_run' } else { 'exported' }
+        projectRoot        = $srcRoot
+        outDir             = $destDir
+        projectName        = $safeName
+        fileCount          = $exportedRecords.Count
+        totalBytes         = $totalBytes
+        excludedCount      = $excludedCount
+        sbomFile           = $sbomFile
+        sbomSha256         = $sbomSha256
+        sbomComponentCount = $sbomComponentCount
+        archiveFile        = $archiveFileName
+        archiveSha256      = $archiveSha256
+        files              = $exportedRecords
     }
 }
 

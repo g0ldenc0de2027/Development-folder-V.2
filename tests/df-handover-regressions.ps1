@@ -59,15 +59,18 @@ try {
     # 2. Real handover export
     $outDir = Join-Path $fixtureRoot 'handover-real'
     $expRes = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir $outDir
-    Assert-That ($expRes.status -ceq 'exported' -and $expRes.archiveSha256 -match '^[0-9a-f]{64}$') 'Export-DfHandoverPack exports signed handover package'
+    Assert-That ($expRes.status -ceq 'exported' -and $expRes.archiveSha256 -match '^[0-9a-f]{64}$' -and $expRes.sbomFile -ceq 'sbom.cdx.json' -and $expRes.sbomSha256 -match '^[0-9a-f]{64}$' -and $expRes.sbomComponentCount -ge 4) 'Export-DfHandoverPack exports signed handover package with embedded CycloneDX 1.5 SBOM'
 
     $zipPath = Join-Path $outDir $expRes.archiveFile
     $dossierPath = Join-Path $outDir 'HANDOVER-DOSSIER.md'
     $shaPath = Join-Path $outDir 'MANIFEST.sha256'
+    $sbomOutPath = Join-Path $outDir 'sbom.cdx.json'
     $jsonPath = Join-Path $outDir 'HANDOVER-MANIFEST.json'
-    foreach ($f in @($zipPath, $dossierPath, $shaPath, $jsonPath)) {
+    foreach ($f in @($zipPath, $dossierPath, $shaPath, $sbomOutPath, $jsonPath)) {
         Assert-That (Test-Path -LiteralPath $f -PathType Leaf) ("Handover output exists: " + (Split-Path -Leaf $f))
     }
+    $sbomWrittenSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($sbomOutPath))).ToLowerInvariant()
+    Assert-That ($sbomWrittenSha -ceq $expRes.sbomSha256) 'Handover sbom.cdx.json digest matches manifest sbomSha256'
 
     $dossierText = [IO.File]::ReadAllText($dossierPath, $utf8)
     Assert-That ($dossierText.Contains('acme-saas') -and $dossierText.Contains('C3') -and $dossierText.Contains('strict-local-only') -and ($dossierText -notmatch "`r")) 'HANDOVER-DOSSIER.md records tier, NDA class, and LF line endings'
@@ -76,9 +79,13 @@ try {
     $unzipDir = Join-Path $fixtureRoot 'unzipped'
     [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $unzipDir, [Text.UTF8Encoding]::new($false))
 
-    foreach ($mustHave in @('src/index.ts', 'src/app.py', 'cmd/server/main.go', 'lib/main.dart', 'Dockerfile', 'compose.dev.yaml', 'mise.toml', '.github/workflows/ci.yml', 'HANDOVER-DOSSIER.md', 'MANIFEST.sha256')) {
+    foreach ($mustHave in @('src/index.ts', 'src/app.py', 'cmd/server/main.go', 'lib/main.dart', 'Dockerfile', 'compose.dev.yaml', 'mise.toml', '.github/workflows/ci.yml', 'HANDOVER-DOSSIER.md', 'MANIFEST.sha256', 'sbom.cdx.json')) {
         Assert-That (Test-Path -LiteralPath (Join-Path $unzipDir $mustHave) -PathType Leaf) "Handover ZIP includes $mustHave"
     }
+
+    $skipOutDir = Join-Path $fixtureRoot 'handover-skip-sbom'
+    $skipRes = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir $skipOutDir -SkipSbom
+    Assert-That ($skipRes.status -ceq 'exported' -and $null -eq $skipRes.sbomFile -and -not (Test-Path -LiteralPath (Join-Path $skipOutDir 'sbom.cdx.json'))) 'Export-DfHandoverPack -SkipSbom omits sbom.cdx.json cleanly'
 
     foreach ($mustExclude in @('.git/HEAD', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.env', '.env.local', '.cursor/rules/local.mdc', '.vscode/settings.json', '.vs/v17/workspace.suo', '.github/copilot-instructions.md', 'scripts/project-viewer.ps1', 'scripts/project-viewer.html', 'scripts/lib/ProjectCbrFx.psm1', 'data/knowledge/inbox/draft-1.json', 'keys/dev.pem', 'db/local.sqlite')) {
         Assert-That (-not (Test-Path -LiteralPath (Join-Path $unzipDir $mustExclude))) "Handover ZIP excludes internal file $mustExclude"

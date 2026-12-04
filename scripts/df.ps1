@@ -1300,7 +1300,7 @@ switch ($commandKey) {
 
     'handover' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectHandover.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('DryRun', 'SkipSbom', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_HANDOVER_MISSING:OutDir' }
         $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
@@ -1309,6 +1309,7 @@ switch ($commandKey) {
             OutDir      = [string]$parsed.Values['OutDir']
         }
         if ($parsed.Values.Contains('MaxFileBytes')) { $handoverArgs['MaxFileBytes'] = [int]$parsed.Values['MaxFileBytes'] }
+        if ($parsed.Switches['SkipSbom']) { $handoverArgs['SkipSbom'] = $true }
         if ($parsed.Switches['DryRun']) { $handoverArgs['DryRun'] = $true }
         $res = Export-DfHandoverPack @handoverArgs
         Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
