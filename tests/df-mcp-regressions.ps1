@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 19 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature') 'MCP tools/list exposes all 19 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 20 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities') 'MCP tools/list exposes all 20 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
