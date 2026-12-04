@@ -823,7 +823,7 @@ switch ($commandKey) {
     'kb' {
         $kbSub = if ($rest.Count -gt 0) { ([string]$rest[0]).Trim().ToLowerInvariant() } else { 'check' }
         $kbSubRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
-        if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'accept', 'capture')) {
+        if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'accept', 'capture', 'promote')) {
             Import-Module (Join-Path $PSScriptRoot 'lib/KbIndex.psm1') -Force
             switch ($kbSub) {
                 'capture' {
@@ -855,7 +855,7 @@ switch ($commandKey) {
                     break
                 }
                 'recall' {
-                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeWithdrawn', 'IncludeDrafts', 'Json') -ValueFlags @('Query', 'AsOf', 'CallerProjectId', 'CallerRole', 'EntityId', 'Limit', 'MaxOutputBytes', 'ProjectRoot', 'IndexPath')
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeWithdrawn', 'IncludeDrafts', 'IncludeShared', 'Json') -ValueFlags @('Query', 'SharedRoot', 'AsOf', 'CallerProjectId', 'CallerRole', 'EntityId', 'Limit', 'MaxOutputBytes', 'ProjectRoot', 'IndexPath')
                     if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                     if (-not $parsed.Values.Contains('Query')) { Fail 'DF_KB_QUERY_REQUIRED' }
                     $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
@@ -873,7 +873,13 @@ switch ($commandKey) {
                     if ($parsed.Switches['AllowRestricted']) { $sArgs['AllowRestricted'] = $true }
                     if ($parsed.Switches['IncludeWithdrawn']) { $sArgs['IncludeWithdrawn'] = $true }
                     if ($parsed.Switches['IncludeDrafts']) { $sArgs['IncludeDrafts'] = $true }
-                    $res = Search-KbIndex @sArgs
+                    if ($parsed.Switches['IncludeShared'] -or $parsed.Values.Contains('SharedRoot')) {
+                        if ($parsed.Switches['IncludeShared']) { $sArgs['IncludeShared'] = $true }
+                        if ($parsed.Values.Contains('SharedRoot')) { $sArgs['SharedRoot'] = [string]$parsed.Values['SharedRoot'] }
+                        $res = Search-KbFederated @sArgs
+                    } else {
+                        $res = Search-KbIndex @sArgs
+                    }
                     Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                     break
                 }
@@ -933,6 +939,23 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('ValidFrom')) { $aArgs['ValidFrom'] = [string]$parsed.Values['ValidFrom'] }
                     if ($parsed.Values.Contains('IndexPath')) { $aArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     $res = Invoke-KbAcceptDraft @aArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'promote' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('RecordId', 'SharedRoot', 'Author', 'Audience', 'ProjectRoot')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    if (-not $parsed.Values.Contains('RecordId')) { Fail 'DF_KB_PROMOTE_RECORD_REQUIRED' }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $pArgs = @{
+                        ProjectRoot = $ctx.ProjectRoot
+                        RecordId    = [string]$parsed.Values['RecordId']
+                    }
+                    if ($parsed.Values.Contains('SharedRoot')) { $pArgs['SharedRoot'] = [string]$parsed.Values['SharedRoot'] }
+                    if ($parsed.Values.Contains('Author')) { $pArgs['Author'] = [string]$parsed.Values['Author'] }
+                    if ($parsed.Values.Contains('Audience')) { $pArgs['Audience'] = [string]$parsed.Values['Audience'] }
+                    if ($parsed.Switches['DryRun']) { $pArgs['DryRun'] = $true }
+                    $res = Invoke-KbPromoteProposal @pArgs
                     Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                     break
                 }

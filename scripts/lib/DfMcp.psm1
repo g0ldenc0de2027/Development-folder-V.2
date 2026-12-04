@@ -111,6 +111,7 @@ function Get-McpToolDefinitions {
                     allowRestricted = [ordered]@{ type = 'boolean' }
                     includeWithdrawn= [ordered]@{ type = 'boolean' }
                     includeDrafts   = [ordered]@{ type = 'boolean' }
+                    includeShared   = [ordered]@{ type = 'boolean' }
                     limit           = [ordered]@{ type = 'integer'; minimum = 1; maximum = 50 }
                     maxOutputBytes  = [ordered]@{ type = 'integer'; minimum = 512; maximum = 131072 }
                 }
@@ -446,7 +447,12 @@ function Invoke-McpToolCall {
                 if ($argsDict.Contains('includeDrafts') -and $argsDict['includeDrafts']) { $sArgs['IncludeDrafts'] = $true }
                 if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) { $sArgs['Limit'] = [int]$argsDict['limit'] }
                 if ($argsDict.Contains('maxOutputBytes') -and $null -ne $argsDict['maxOutputBytes']) { $sArgs['MaxOutputBytes'] = [int]$argsDict['maxOutputBytes'] }
-                Search-KbIndex @sArgs
+                if ($argsDict.Contains('includeShared') -and [bool]$argsDict['includeShared']) {
+                    $sArgs['IncludeShared'] = $true
+                    Search-KbFederated @sArgs
+                } else {
+                    Search-KbIndex @sArgs
+                }
                 break
             }
 

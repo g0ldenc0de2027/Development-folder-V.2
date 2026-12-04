@@ -336,6 +336,117 @@ try {
     $hashFailed = $false
     try { $null = Build-KbIndex -ProjectRoot $aclDir } catch { $hashFailed = ($_.Exception.Message -ceq 'KB2_HASH_MISMATCH') }
     Assert-That $hashFailed 'KB2 rejects contentSha256 mismatch fail-closed'
+
+    # T-209: Federated Shared KB Recall & Promote Proposal
+    $fedLocalDir = Join-Path $fixtureRoot 'fed-local'
+    $fedSharedDir = Join-Path $fixtureRoot 'fed-shared'
+    foreach ($fd in @($fedLocalDir, $fedSharedDir)) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $fd 'knowledge/records'))
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'rules') -Destination $fd -Recurse -Force
+    }
+    $localRecText = "# Local Edge Service`nUses Postgres migration pipeline in local workspace.`n"
+    $secretRecText = "# Secret Note`nCredential leak api_key: secret-token-1234567890 here.`n"
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/records/local-edge.md'), $localRecText, $utf8)
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/records/secret-note.md'), $secretRecText, $utf8)
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/records/draft-only.md'), "# Draft Only`nUnreviewed note.`n", $utf8)
+    $localEdgeSha = Get-Utf8Sha (Join-Path $fedLocalDir 'knowledge/records/local-edge.md')
+    $secretSha = Get-Utf8Sha (Join-Path $fedLocalDir 'knowledge/records/secret-note.md')
+    $draftSha = Get-Utf8Sha (Join-Path $fedLocalDir 'knowledge/records/draft-only.md')
+    $fedLocalUuid = [guid]::NewGuid().ToString()
+    $fedSharedUuid = [guid]::NewGuid().ToString()
+    $fedOtherUuid = [guid]::NewGuid().ToString()
+
+    $fedLocalCat = [ordered]@{
+        schemaVersion = 1
+        projectId     = $fedLocalUuid
+        records       = @(
+            [ordered]@{
+                id = 'local-edge'; kind = 'reference'; title = 'Local Edge Service'; status = 'accepted'
+                path = 'knowledge/records/local-edge.md'; contentSha256 = $localEdgeSha; sources = @('owner:2026-12-01')
+                review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $localEdgeSha; evidence = @('T-209') }
+            },
+            [ordered]@{
+                id = 'secret-note'; kind = 'reference'; title = 'Secret Note'; status = 'accepted'
+                path = 'knowledge/records/secret-note.md'; contentSha256 = $secretSha; sources = @('owner:2026-12-01')
+                review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $secretSha; evidence = @('T-209') }
+            },
+            [ordered]@{
+                id = 'draft-only'; kind = 'reference'; title = 'Draft Only'; status = 'draft'
+                path = 'knowledge/records/draft-only.md'; contentSha256 = $draftSha; sources = @('owner:2026-12-01')
+                review = $null
+            }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/catalog.json'), (($fedLocalCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
+
+    $sharedPortText = "# Shared Portfolio Federation Standard`nPostgres migration pipeline shared guidance.`n"
+    $sharedPrivText = "# Confidential Other Project`nPostgres migration pipeline private creds note.`n"
+    [IO.File]::WriteAllText((Join-Path $fedSharedDir 'knowledge/records/shared-port.md'), $sharedPortText, $utf8)
+    [IO.File]::WriteAllText((Join-Path $fedSharedDir 'knowledge/records/shared-priv.md'), $sharedPrivText, $utf8)
+    $sharedPortSha = Get-Utf8Sha (Join-Path $fedSharedDir 'knowledge/records/shared-port.md')
+    $sharedPrivSha = Get-Utf8Sha (Join-Path $fedSharedDir 'knowledge/records/shared-priv.md')
+    $fedSharedCat = [ordered]@{
+        schemaVersion = 2
+        projectId     = $fedSharedUuid
+        collectionId  = $fedSharedUuid
+        records       = @(
+            [ordered]@{
+                id = 'shared-port'; kind = 'reference'; title = 'Shared Portfolio Standard'; status = 'accepted'
+                path = 'knowledge/records/shared-port.md'; contentSha256 = $sharedPortSha; sources = @('owner:2026-12-01')
+                originProjectId = $fedSharedUuid; scope = 'portfolio'; classification = 'portfolio-general'
+                audience = @('portfolio:all')
+                review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $sharedPortSha; evidence = @('T-209') }
+            },
+            [ordered]@{
+                id = 'shared-priv'; kind = 'reference'; title = 'Private Other Project'; status = 'accepted'
+                path = 'knowledge/records/shared-priv.md'; contentSha256 = $sharedPrivSha; sources = @('owner:2026-12-01')
+                originProjectId = $fedOtherUuid; scope = 'project'; classification = 'project-confidential'
+                audience = @("project:$fedOtherUuid")
+                review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $sharedPrivSha; evidence = @('T-209') }
+            }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $fedSharedDir 'knowledge/catalog.json'), (($fedSharedCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir '.etalon.json'), ((@{ project_id = $fedLocalUuid; knowledge_base = $fedSharedDir } | ConvertTo-Json -Depth 4) -replace "`r`n","`n") + "`n", $utf8)
+
+    $fedRes = Search-KbFederated -ProjectRoot $fedLocalDir -Query 'Postgres migration pipeline' -IncludeShared -CallerRole 'role:lead-ai'
+    $fedOrigins = @($fedRes.hits | ForEach-Object { "$($_.origin):$($_.id)" })
+    Assert-That ($fedRes.federated -and $fedOrigins -contains 'local:local-edge' -and $fedOrigins -contains 'shared:shared-port' -and ($fedOrigins -notcontains 'shared:shared-priv')) 'KB2 federated recall merges local + portfolio shared hits and blocks other-project confidential records'
+
+    # Fail-closed ETALON_KNOWLEDGE_BASE invalid cannot fall back to valid .etalon.json
+    $prevEnvKb = $env:ETALON_KNOWLEDGE_BASE
+    $env:ETALON_KNOWLEDGE_BASE = (Join-Path $fixtureRoot 'nonexistent-shared-kb')
+    $envUnavail = $false
+    try {
+        try { $null = Search-KbFederated -ProjectRoot $fedLocalDir -Query 'Postgres' -IncludeShared } catch { $envUnavail = ($_.Exception.Message -ceq 'KB_SHARED_UNAVAILABLE') }
+    } finally {
+        $env:ETALON_KNOWLEDGE_BASE = $prevEnvKb
+    }
+    Assert-That $envUnavail 'KB2 federated recall fails closed with KB_SHARED_UNAVAILABLE when env shared path is invalid'
+
+    # Promote proposal: dry-run, real write, draft refusal, secret refusal
+    $dryProp = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'local-edge' -DryRun
+    Assert-That ($dryProp.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath (Join-Path $fedSharedDir $dryProp.file))) 'KB2 promote -DryRun validates and writes zero files'
+
+    $realProp = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'local-edge' -Author 'antigravity'
+    $propPath = Join-Path $fedSharedDir $realProp.file
+    $propJson = [IO.File]::ReadAllText($propPath, $utf8) | ConvertFrom-Json
+    Assert-That ($realProp.status -ceq 'proposed' -and (Test-Path -LiteralPath $propPath) -and $propJson.schemaVersion -eq 2 -and $propJson.sourceRecordId -ceq 'local-edge' -and $propJson.sourceContentSha256 -ceq $localEdgeSha) 'KB2 promote writes Schema-2 provenance proposal into shared inbox without altering shared catalog'
+
+    $draftErr = $false
+    try { $null = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'draft-only' } catch { $draftErr = ($_.Exception.Message -ceq 'KB_PROMOTE_NOT_ACCEPTED') }
+    Assert-That $draftErr 'KB2 promote rejects draft records'
+
+    $secErr = $false
+    try { $null = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'secret-note' } catch { $secErr = ($_.Exception.Message -ceq 'KB2_POSSIBLE_SECRET') }
+    Assert-That $secErr 'KB2 promote rejects records matching secret patterns fail-closed'
+
+    # Verify live Schema-1 shared KB federation if configured on developer host
+    $liveShared = Resolve-KbSharedRoot -ProjectRoot $repoRoot
+    if ($liveShared) {
+        $liveFed = Search-KbFederated -ProjectRoot $repoRoot -Query 'Studio' -IncludeShared -Limit 10
+        Assert-That ($liveFed.federated -and $liveFed.sharedProjectId -and @($liveFed.hits | Where-Object { $_.origin -ceq 'shared' }).Count -ge 1) 'KB2 federated recall queries live Schema-1 shared portfolio KB cleanly'
+    }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
