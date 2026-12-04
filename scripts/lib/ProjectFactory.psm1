@@ -77,6 +77,7 @@ function New-DfProject {
         [string]$ClientName = 'internal',
         [string]$GitAuthorName,
         [string]$GitAuthorEmail,
+        [switch]$ClientContour,
         [switch]$DryRun
     )
 
@@ -163,6 +164,15 @@ function New-DfProject {
     $miseLines.Add("DF_TIER = `"$Tier`"")
     $miseLines.Add("DF_RISK_PROFILE = `"$RiskProfile`"")
     $miseLines.Add("DF_NDA_LEVEL = `"$NdaLevel`"")
+    if ($seenProf.Contains('py-api') -or $seenProf.Contains('py-data')) {
+        $miseLines.Add('PYTHONDONTWRITEBYTECODE = "1"')
+    }
+    if ($seenProf.Contains('go-service')) {
+        $miseLines.Add('GOWORK = "off"')
+    }
+    if ($seenProf.Contains('dotnet-api')) {
+        $miseLines.Add('DOTNET_CLI_TELEMETRY_OPTOUT = "1"')
+    }
     $files['mise.toml'] = ($miseLines -join "`n")
 
     $dcObj = [ordered]@{
@@ -186,6 +196,7 @@ function New-DfProject {
         riskProfile           = $RiskProfile
         ndaLevel              = $NdaLevel
         profiles              = @($seenProf)
+        clientContour         = [bool]$ClientContour
         controlPlaneSeparated = $true
     }
     $files['.etalon.json'] = (($etalonObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n")
@@ -838,6 +849,47 @@ function New-DfProject {
         ) -join "`n"
     }
 
+    if ($ClientContour) {
+        $files['client/SOW.md'] = @(
+            "# Statement of Work (SOW): $Name",
+            '',
+            "- **Client:** $ClientName",
+            "- **Project ID:** ``$projectUuid``",
+            "- **Tier / Risk Profile / NDA:** ``$Tier`` / ``$RiskProfile`` / ``$NdaLevel``",
+            '- **Gate Model (ADR-04):** `G7` (Merge) -> `G9` (Release Authorization) -> `G10` (Customer Acceptance Act on exact package SHA-256).',
+            '',
+            '## Scope & Deliverables',
+            '',
+            "- Target stack profiles: $(($seenProf -join ', '))",
+            '- Acceptance depends on `spec/spec.md`, green CI + Oracle checks, and signed `G10` acceptance act.'
+        ) -join "`n"
+        $files['client/offer.md'] = @(
+            "# Commercial Offer & Fixed Assumptions: $Name",
+            '',
+            "- **Client:** $ClientName",
+            "- **Baseline Stack:** $(($seenProf -join ', '))",
+            '- **Change Policy:** Any scope or SLA change after `SCOPE_BASELINE` requires `client/change-order.md` approval.'
+        ) -join "`n"
+        $files['client/change-order.md'] = @(
+            "# Change Order Register: $Name",
+            '',
+            '| CR-ID | Description | Impact (Scope / Cost / Schedule) | Status |',
+            '|---|---|---|---|',
+            '| CR-000 | Initial baseline SOW lock | Baseline | approved |'
+        ) -join "`n"
+        $files['client/acceptance-act.md'] = @(
+            "# Customer Acceptance Act (Gate G10 Template): $Name",
+            '',
+            "- **Client:** $ClientName",
+            '- **Pre-requisite Gate G9:** Release Authorization signed prior to customer sign-off.',
+            '- **Pre-requisite Gate G7:** Code merge (`Merge`) alone does not authorize release (`G9`) or acceptance (`G10`).',
+            '- **Package SHA-256:** `<PENDING_EXACT_ARCHIVE_SHA256>`',
+            '- **Commit SHA:** `<PENDING_EXACT_COMMIT_SHA>`',
+            '- **Open P0/P1 Defects Without Waiver:** 0',
+            '- **Sign-Off Status:** PENDING'
+        ) -join "`n"
+    }
+
     if (-not $DryRun) {
         [void][IO.Directory]::CreateDirectory($targetDir)
         foreach ($rel in $files.Keys) {
@@ -865,10 +917,11 @@ function New-DfProject {
         name        = $Name
         clientName  = $ClientName
         tier        = $Tier
-        riskProfile = $RiskProfile
-        ndaLevel    = $NdaLevel
-        profiles    = @($seenProf)
-        targetDir   = $targetDir
+        riskProfile   = $RiskProfile
+        ndaLevel      = $NdaLevel
+        profiles      = @($seenProf)
+        clientContour = [bool]$ClientContour
+        targetDir     = $targetDir
         fileCount   = $files.Count
         files       = @($files.Keys)
     }

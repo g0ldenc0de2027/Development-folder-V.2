@@ -126,6 +126,16 @@ try {
     $remRes = Remove-DfStudioProfile -VaultPath $vaultPath -Id 'acme-strict'
     $afterRem = Get-DfStudioProfiles -VaultPath $vaultPath
     Assert-That ($remRes.status -ceq 'removed' -and $afterRem.count -eq 1) 'Remove-DfStudioProfile removes entry cleanly'
+
+    # 8. T-235: Catalog Windows env hygiene & unsupportedTargets
+    $rawProfCatalog = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/project-profiles.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That (
+        $rawProfCatalog.ContainsKey('windowsEnvHygiene') -and
+        $rawProfCatalog['windowsEnvHygiene']['py']['PYTHONDONTWRITEBYTECODE'] -ceq '1' -and
+        $rawProfCatalog['windowsEnvHygiene']['go']['GOWORK'] -ceq 'off' -and
+        $rawProfCatalog['windowsEnvHygiene']['dotnet']['DOTNET_CLI_TELEMETRY_OPTOUT'] -ceq '1' -and
+        $rawProfCatalog['unsupportedTargets']['windows'][0]['code'] -ceq 'BLOCKED_ON_WINDOWS'
+    ) 'project-profiles.json defines Windows env hygiene, daemon cleanup hints, and BLOCKED_ON_WINDOWS unsupported targets'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

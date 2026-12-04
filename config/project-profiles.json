@@ -28,6 +28,31 @@
     "private-cloud-ai-ok",
     "strict-local-only"
   ],
+  "windowsEnvHygiene": {
+    "py": {
+      "PYTHONDONTWRITEBYTECODE": "1"
+    },
+    "go": {
+      "GOWORK": "off"
+    },
+    "dotnet": {
+      "DOTNET_CLI_TELEMETRY_OPTOUT": "1"
+    },
+    "daemonCleanupHints": [
+      "dotnet build-server shutdown",
+      "gradle --stop (only if Android/Java Gradle daemon is present)",
+      "Remove temporary playwright/.pytest_cache/__pycache__ before clean archival"
+    ]
+  },
+  "unsupportedTargets": {
+    "windows": [
+      {
+        "target": "iOS",
+        "code": "BLOCKED_ON_WINDOWS",
+        "reason": "Apple Xcode / CocoaPods / iOS toolchain cannot build or sign IPAs on Windows hosts."
+      }
+    ]
+  },
   "profiles": [
     {
       "id": "ts-web",

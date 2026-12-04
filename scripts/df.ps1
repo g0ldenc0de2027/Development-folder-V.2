@@ -1710,7 +1710,7 @@ switch ($commandKey) {
 
     'new' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {
@@ -1734,6 +1734,7 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('ClientName')) { $newArgs['ClientName'] = [string]$parsed.Values['ClientName'] }
         if ($parsed.Values.Contains('GitAuthorName')) { $newArgs['GitAuthorName'] = [string]$parsed.Values['GitAuthorName'] }
         if ($parsed.Values.Contains('GitAuthorEmail')) { $newArgs['GitAuthorEmail'] = [string]$parsed.Values['GitAuthorEmail'] }
+        if ($parsed.Switches['ClientContour']) { $newArgs['ClientContour'] = $true }
         if ($parsed.Switches['DryRun']) { $newArgs['DryRun'] = $true }
         $newRes = New-DfProject @newArgs
         Write-OutputResult -Data $newRes -AsJson ([bool]$parsed.Switches['Json'])
@@ -1743,9 +1744,26 @@ switch ($commandKey) {
     'handover' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectHandover.psm1') -Force
         $parsed = Parse-CliTokens -Tokens $rest `
-            -SwitchFlags @('DryRun', 'SkipSbom', 'IncludeUat', 'IncludeReleaseNotes', 'IncludeRetiredChecklist', 'CleanRoomVerify', 'RequireSbom', 'RequireUat', 'RequireRunbooks', 'Json') `
-            -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer', 'DeliveryMode', 'VerifyArchive', 'PublicKeyPath')
+            -SwitchFlags @('DryRun', 'SkipSbom', 'IncludeUat', 'IncludeReleaseNotes', 'IncludeRetiredChecklist', 'CleanRoomVerify', 'RequireSbom', 'RequireUat', 'RequireRunbooks', 'ClientContour', 'VerifyClaims', 'Json') `
+            -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer', 'DeliveryMode', 'VerifyArchive', 'PublicKeyPath', 'ClaimsJsonPath')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        if ($parsed.Switches['VerifyClaims']) {
+            if (-not $parsed.Values.Contains('ClaimsJsonPath')) { Fail 'DF_HANDOVER_MISSING:ClaimsJsonPath' }
+            $rawClaims = Get-Content -LiteralPath ([string]$parsed.Values['ClaimsJsonPath']) -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            $claimArgs = @{}
+            foreach ($k in @('ExpectedCommitSha', 'ReportedCommitSha', 'TestedPackageSha256', 'ArtifactPackageSha256', 'Checks', 'OpenDefects', 'Waivers', 'G7Merged', 'ReleaseAuthorizedG9', 'CustomerAcceptedG10')) {
+                $camel = $k.Substring(0, 1).ToLowerInvariant() + $k.Substring(1)
+                if ($rawClaims.ContainsKey($k)) { $claimArgs[$k] = $rawClaims[$k] }
+                elseif ($rawClaims.ContainsKey($camel)) { $claimArgs[$k] = $rawClaims[$camel] }
+            }
+            if ($parsed.Switches['ClientContour'] -or ($rawClaims.ContainsKey('clientContour') -and [bool]$rawClaims['clientContour'])) {
+                $claimArgs['ClientContour'] = $true
+            }
+            $cRes = Test-DfDeliveryClaimsGuard @claimArgs
+            Write-OutputResult -Data $cRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($cRes.status -ceq 'fail') { Fail 'DF_HANDOVER_CLAIMS_FAILED' }
+            break
+        }
         if ($parsed.Values.Contains('VerifyArchive')) {
             $crArgs = @{ ArchivePath = [string]$parsed.Values['VerifyArchive'] }
             if ($parsed.Values.Contains('PublicKeyPath')) { $crArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
@@ -1772,6 +1790,7 @@ switch ($commandKey) {
         if ($parsed.Switches['IncludeReleaseNotes']) { $handoverArgs['IncludeReleaseNotes'] = $true }
         if ($parsed.Switches['IncludeRetiredChecklist']) { $handoverArgs['IncludeRetiredChecklist'] = $true }
         if ($parsed.Switches['CleanRoomVerify']) { $handoverArgs['CleanRoomVerify'] = $true }
+        if ($parsed.Switches['ClientContour']) { $handoverArgs['ClientContour'] = $true }
         if ($parsed.Switches['SkipSbom']) { $handoverArgs['SkipSbom'] = $true }
         if ($parsed.Switches['DryRun']) { $handoverArgs['DryRun'] = $true }
         $res = Export-DfHandoverPack @handoverArgs
