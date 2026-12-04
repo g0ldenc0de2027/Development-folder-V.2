@@ -46,20 +46,20 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
   - `df task audit`
   - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — safely deletes merged `task/*` branches (`git branch -d`, or `-D` when patch-equivalent via `git cherry`) while protecting active/dirty worktrees, unmerged branches, and quarantine (`config/worktree-quarantine.json`, `T-013`); `-IncludeMergedWorktrees` also removes clean merged linked worktrees.
-- `df kb` — interacts with Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`).
+- `df kb` — interacts with Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`, `promote`), including federated recall against the shared KB (`df kb recall -Query <text> -IncludeShared [-SharedRoot <dir>]`) and fail-closed promotion proposals into the shared KB inbox (`df kb promote -RecordId <id> [-SharedRoot <dir>] [-TargetAudience portfolio|internal]`).
 - `df gate` — runs verification (`df gate -Quick` for sub-3s PowerShell AST, JSON manifest validation, `kb check`, and live `df mcp smoke`, `df gate -PushSize` for the 10 MiB / 40 MiB push-size and forbidden-artifact verifier `scripts/verify-push-size.ps1`, `df gate -Full` for the complete `quality-gate.ps1` suite).
 - `df pr` — inspects GitHub PR state and runs merge preflight (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
 - `df viewer` — controls the local dashboard (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
 - `df mcp` — runs the stdio JSON-RPC 2.0 Control Plane server (`df mcp start`, `df mcp manifest -Json` for IDE registration, `df mcp smoke -Json` for live stdio verification of all `16` tools: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`, `handover_preview`, `doctor_report`, `backup_verify`, `profiles_catalog`, `project_scaffold_preview`, `task_gc_preview`, `agents_sync_preview`).
 - `df agents` — generates thin AI adapter entrypoints without duplicating canonical rules (`df agents sync [-OutDir <dir>] [-DryRun] [-Json]` writes `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/00-core.mdc`).
 - `df new` — scaffolds isolated polyglot product repositories:
-  - `df new -ListProfiles -Json` — lists all 5 stack profiles (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`), `C1/C2/C3` tiers, and NDA levels.
+  - `df new -ListProfiles -Json` — lists all 7 stack profiles (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`), `C1/C2/C3` tiers, and NDA levels.
   - `df new -Name <name> -Destination <dir> -Profiles ts-web,py-api -Tier C2 -NdaLevel strict-local-only [-ClientName <client>] [-DryRun] [-Json]`.
 - `df handover` — exports a sanitized client delivery archive (`df handover -OutDir <dir> [-ProjectRoot <dir>] [-MaxFileBytes <n>] [-DryRun] [-Json]`).
 - `df backup` — creates and verifies SHA-256 attested Studio Control Plane backups:
   - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-DryRun] [-Json]`
   - `df backup verify -ArchivePath <zip> [-Json]`
-- `df deps` — runs offline supply-chain checks (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`).
+- `df deps` — runs offline supply-chain checks across all 7 stacks (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`) and generates deterministic CycloneDX 1.5 JSON SBOMs (`df deps sbom [-ProjectRoot <dir>] [-OutPath <file>] [-Json]`).
 - `df profile` — manages multi-client Git identity and NDA profile vault entries (`df profile list|add|show|apply|remove -VaultPath <json>`).
 
 ## 4. Configuration
@@ -83,7 +83,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 
 - **Strict Local Perimeter (`strict-local-only`):** `df-mcp` denies any tool call requesting `cloudEgress: true`; `df kb recall` and `df kb graph` isolate knowledge by `projectId` and `audience`.
 - **Sanitized Client Handover (`df handover`):** automatically strips `.git`, `.worktrees`, `.index`, `.env*`, keys (`*.pem`, `*.key`), local databases (`*.sqlite*`), internal agent prompt shims (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`), and studio internals (`project-viewer.*`, `ProjectCbrFx.psm1`).
-- **Dependency Quarantine (`df deps audit`):** enforces `.npmrc` 7-day release quarantine (`minimum-release-age >= 10080`, `save-exact=true`), lockfile presence, pinned versions across all 5 stacks, and non-root / non-`:latest` `Dockerfile` rules.
+- **Dependency Quarantine (`df deps audit` & `df deps sbom`):** enforces `.npmrc` 7-day release quarantine (`minimum-release-age >= 10080`, `save-exact=true`), lockfile presence, pinned versions across all 7 stacks (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`), non-root / non-`:latest` `Dockerfile` rules, and offline CycloneDX 1.5 SBOM export with PURLs.
 
 ## 7. Support and Verification
 

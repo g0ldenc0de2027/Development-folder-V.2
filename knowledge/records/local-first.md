@@ -6,7 +6,7 @@
 Решение владельца: автономная работа, переносимость на другие ПК, локальная обработка
 по умолчанию; наружу передаются только явно разрешённые данные.
 
-Канонический слой хранения использует Markdown и `knowledge/catalog.json` (Schema 1) плюс PowerShell 7.6 (`scripts/kb.ps1`), а локальный поисковый и графовый индекс Dual-KB 2.0 (`scripts/lib/KbIndex.psm1` через `df kb index|recall|graph|reflect|accept`) использует встроенный в Windows `winsqlite3.dll` (FTS5, темпоральные срезы `AsOf`, `Mental Models` с `derivedFrom` и ACL по `projectId`/`audience`) без установки внешних зависимостей.
+Канонический слой хранения использует Markdown и `knowledge/catalog.json` (Schema 1) плюс PowerShell 7.6 (`scripts/kb.ps1`), а локальный поисковый и графовый индекс Dual-KB 2.0 (`scripts/lib/KbIndex.psm1` через `df kb index|recall|graph|reflect|accept|promote`) использует встроенный в Windows `winsqlite3.dll` (FTS5, темпоральные срезы `AsOf`, `Mental Models` с `derivedFrom`, федеративный поиск `-IncludeShared` поверх `.index/shared-*.sqlite` без записи в общую БЗ и ACL по `projectId`/`audience`) без установки внешних зависимостей.
 Общая БЗ находится вне проекта. Абсолютный путь хранится только в локальной настройке
 или environment (`ETALON_KNOWLEDGE_BASE` или локальный `.etalon.json`); он не является identity и не публикуется в репозитории.
 
