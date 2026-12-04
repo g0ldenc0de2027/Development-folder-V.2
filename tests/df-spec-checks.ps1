@@ -347,6 +347,43 @@ try {
         $cliContractPass.ExitCode -eq 0 -and ($cliContractPass.StdOut | ConvertFrom-Json).status -ceq 'pass' -and
         $cliScaffoldDry.ExitCode -eq 0 -and ($cliScaffoldDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run'
     ) 'CLI df gate -Intake, df gate -Contract, and df spec scaffold-tests execute and fail closed cleanly'
+
+    # T-234: ADR-02 S2-AUTO breaker and Context Budget Manifest (orch.ctxpack.v1)
+    $s2LiteClean = Test-DfS2AutoBreaker -RiskProfile 'Lite' -Tier 'C1' -SpecText 'Simple internal dashboard to filter build logs.' -OpenBlockers 0
+    $s2LiteRisk = Test-DfS2AutoBreaker -RiskProfile 'Lite' -Tier 'C1' -SpecText 'Add Stripe payment webhook and OAuth login.' -OpenBlockers 0
+    $s2Std = Test-DfS2AutoBreaker -RiskProfile 'Standard' -SpecText 'Simple internal dashboard.' -OpenBlockers 0
+    Assert-SpecThat (
+        $s2LiteClean.autoProceed -and $s2LiteClean.action -ceq 'AUTO_PROCEED' -and
+        -not $s2LiteRisk.autoProceed -and $s2LiteRisk.action -ceq 'STOP_ASSUMPTION_CARD' -and ($s2LiteRisk.triggeredRiskFlags -ccontains 'payments') -and
+        -not $s2Std.autoProceed -and $s2Std.action -ceq 'STOP_ASSUMPTION_CARD'
+    ) 'Test-DfS2AutoBreaker enforces ADR-02 (auto-proceed only for clean Lite/C1 without risk triggers)'
+
+    $intakePassObj = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Standard'
+    Assert-SpecThat ($null -ne $intakePassObj.s2AutoBreaker -and -not $intakePassObj.s2AutoBreaker.autoProceed -and $intakePassObj.s2AutoBreaker.action -ceq 'STOP_ASSUMPTION_CARD') 'Invoke-DfIntakeAudit embeds s2AutoBreaker decision'
+
+    $ctxItems = @(
+        @{ path = 'rules/RULES.md'; category = 'rules'; tokens = 400 },
+        @{ path = 'tasks/T-234.md'; category = 'task'; tokens = 300 },
+        @{ path = 'spec/spec.md'; category = 'spec'; tokens = 250 },
+        @{ path = 'docs/history.md'; category = 'history'; tokens = 500 }
+    )
+    $ctxTrimmed = New-DfContextBudgetManifest -ProjectRoot $intakeClean -BudgetTokens 1000 -TaskId 'T-234' -Items $ctxItems
+    $ctxBlocked = New-DfContextBudgetManifest -ProjectRoot $intakeClean -BudgetTokens 500 -TaskId 'T-234' -Items $ctxItems
+    Assert-SpecThat (
+        $ctxTrimmed.schemaVersion -ceq 'orch.ctxpack.v1' -and
+        $ctxTrimmed.status -ceq 'trimmed' -and
+        $ctxTrimmed.droppedCount -eq 1 -and
+        $ctxTrimmed.dropped[0].id -ceq 'docs/history.md' -and
+        $ctxBlocked.status -ceq 'blocked' -and
+        $ctxBlocked.blockedCode -ceq 'BLOCKED_CONTEXT' -and
+        $ctxBlocked.overflowTokens -eq 200
+    ) 'New-DfContextBudgetManifest logs dropped[] optional items and triggers BLOCKED_CONTEXT instead of dropping rules/task'
+
+    $ctxOut = Join-Path $fixtureRoot 'ctxpack.json'
+    $itemsJsonStr = ($ctxItems | ConvertTo-Json -Compress)
+    $cliCtx = Invoke-SpecDf -Arguments @('spec', 'context-pack', '-ProjectRoot', $intakeClean, '-BudgetTokens', '1000', '-TaskId', 'T-234', '-ItemsJson', $itemsJsonStr, '-OutPath', $ctxOut, '-Json')
+    $cliCtxObj = $cliCtx.StdOut | ConvertFrom-Json
+    Assert-SpecThat ($cliCtx.ExitCode -eq 0 -and $cliCtxObj.status -ceq 'trimmed' -and (Test-Path -LiteralPath $ctxOut -PathType Leaf)) 'df spec context-pack CLI emits orch.ctxpack.v1 manifest cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

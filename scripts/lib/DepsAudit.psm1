@@ -689,4 +689,156 @@ function New-DfSbom {
     }
 }
 
-Export-ModuleMember -Function @('Invoke-DfDepsAudit', 'New-DfSbom')
+function ConvertTo-SarifRelativeUri {
+    param([AllowNull()][string]$RawFile)
+    if ([string]::IsNullOrWhiteSpace($RawFile)) { return 'repository-root' }
+    $norm = ($RawFile.Trim().Replace('\', '/') -replace '^\./', '')
+    if ($norm -match '^[A-Za-z]:/' -or $norm.StartsWith('//') -or $norm.StartsWith('/')) {
+        $leaf = [IO.Path]::GetFileName($norm)
+        return $(if ([string]::IsNullOrWhiteSpace($leaf)) { 'redacted-host-path' } else { $leaf })
+    }
+    return $norm
+}
+
+function Remove-SarifHostPaths {
+    param([AllowNull()][string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $clean = $Text -replace '[A-Za-z]:[\\/][^\s"''\)\]]+', '<redacted-host-path>'
+    $clean = $clean -replace '\\\\[^\\\s]+\\[^\s"''\)\]]+', '<redacted-unc-path>'
+    $clean = $clean -replace '(?<![A-Za-z0-9:/])/(?:Users|home|var|tmp|mnt)/[^\s"''\)\]]+', '<redacted-host-path>'
+    return $clean
+}
+
+function ConvertTo-DfSarifReport {
+    <#
+    .SYNOPSIS
+    Converts Invoke-DfDepsAudit findings into SARIF 2.1.0 L2 JSON with zero host-path leakage.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][object]$AuditResult,
+        [string]$OutPath,
+        [string]$ToolVersion = '1.0.0'
+    )
+
+    $rulesMap = [ordered]@{}
+    $results = [Collections.Generic.List[object]]::new()
+    $rawFindings = @()
+    if ($AuditResult.PSObject.Properties['findings'] -and $null -ne $AuditResult.findings) {
+        $rawFindings = @($AuditResult.findings)
+    } elseif ($AuditResult -is [System.Collections.IDictionary] -and $AuditResult.Contains('findings')) {
+        $rawFindings = @($AuditResult['findings'])
+    }
+
+    foreach ($f in $rawFindings) {
+        $code = if ($f -is [System.Collections.IDictionary]) { [string]$f['code'] } else { [string]$f.code }
+        if ([string]::IsNullOrWhiteSpace($code)) { $code = 'DEPS_AUDIT_FINDING' }
+        $rawSev = if ($f -is [System.Collections.IDictionary]) { [string]$f['severity'] } else { [string]$f.severity }
+        $sarifLevel = switch ($rawSev.Trim().ToLowerInvariant()) {
+            'error' { 'error' }
+            'warning' { 'warning' }
+            default { 'note' }
+        }
+        $stack = if ($f -is [System.Collections.IDictionary]) { [string]$f['stack'] } else { [string]$f.stack }
+        $rawFile = if ($f -is [System.Collections.IDictionary]) { [string]$f['file'] } else { [string]$f.file }
+        $rawMsg = if ($f -is [System.Collections.IDictionary]) { [string]$f['message'] } else { [string]$f.message }
+
+        $relUri = ConvertTo-SarifRelativeUri -RawFile $rawFile
+        $safeMsg = Remove-SarifHostPaths -Text $rawMsg
+
+        if (-not $rulesMap.Contains($code)) {
+            $rulesMap[$code] = [ordered]@{
+                id                   = $code
+                name                 = $code
+                shortDescription     = [ordered]@{ text = $safeMsg }
+                defaultConfiguration = [ordered]@{ level = $sarifLevel }
+                properties           = [ordered]@{
+                    tags  = @('security', 'supply-chain', 'deps-audit')
+                    stack = $(if ([string]::IsNullOrWhiteSpace($stack)) { 'general' } else { $stack })
+                }
+            }
+        }
+
+        $fpBytes = $script:DepsUtf8.GetBytes("${code}|${relUri}|${safeMsg}")
+        $fpHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($fpBytes)).ToLowerInvariant().Substring(0, 16)
+
+        $results.Add([ordered]@{
+            ruleId              = $code
+            level               = $sarifLevel
+            message             = [ordered]@{ text = $safeMsg }
+            locations           = @(
+                [ordered]@{
+                    physicalLocation = [ordered]@{
+                        artifactLocation = [ordered]@{
+                            uri       = $relUri
+                            uriBaseId = '%SRCROOT%'
+                        }
+                    }
+                }
+            )
+            partialFingerprints = [ordered]@{
+                primaryLocationLineHash = $fpHash
+            }
+        })
+    }
+
+    $auditStatus = if ($AuditResult -is [System.Collections.IDictionary]) { [string]$AuditResult['status'] } else { [string]$AuditResult.status }
+    $sarifObj = [ordered]@{
+        '$schema' = 'https://json.schemastore.org/sarif-2.1.0.json'
+        version   = '2.1.0'
+        runs      = @(
+            [ordered]@{
+                tool        = [ordered]@{
+                    driver = [ordered]@{
+                        name           = 'df-deps-audit'
+                        version        = $ToolVersion
+                        informationUri = 'urn:studio-os:df-deps-audit'
+                        rules          = @($rulesMap.Values)
+                    }
+                }
+                invocations = @(
+                    [ordered]@{
+                        executionSuccessful = ($auditStatus -ne 'runtime_error')
+                        exitCode            = $(if ($auditStatus -ceq 'fail') { 1 } else { 0 })
+                    }
+                )
+                results     = @($results)
+            }
+        )
+    }
+
+    $sarifJson = (($sarifObj | ConvertTo-Json -Depth 16) -replace "`r`n", "`n").TrimEnd() + "`n"
+    $sarifBytes = $script:DepsUtf8.GetBytes($sarifJson)
+    $sarifSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sarifBytes)).ToLowerInvariant()
+
+    $writtenPath = $null
+    if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
+        $resolvedOut = Assert-KbLocalPath -Path $OutPath -MustExist $false
+        $outDir = Split-Path -Parent $resolvedOut
+        if (-not [string]::IsNullOrWhiteSpace($outDir) -and -not [IO.Directory]::Exists($outDir)) {
+            [void][IO.Directory]::CreateDirectory($outDir)
+        }
+        $tmpFile = "$resolvedOut.tmp.$([guid]::NewGuid().ToString('N'))"
+        try {
+            [IO.File]::WriteAllBytes($tmpFile, $sarifBytes)
+            [IO.File]::Move($tmpFile, $resolvedOut, $true)
+        } catch {
+            if ([IO.File]::Exists($tmpFile)) { [IO.File]::Delete($tmpFile) }
+            throw
+        }
+        $writtenPath = $resolvedOut
+    }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        format        = 'sarif-2.1.0'
+        level         = 'L2'
+        findingCount  = $results.Count
+        ruleCount     = $rulesMap.Count
+        outPath       = $writtenPath
+        sarifSha256   = $sarifSha256
+        sarif         = $sarifObj
+    }
+}
+
+Export-ModuleMember -Function @('Invoke-DfDepsAudit', 'New-DfSbom', 'ConvertTo-DfSarifReport')

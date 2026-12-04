@@ -1349,6 +1349,48 @@ switch ($commandKey) {
                 Write-OutputResult -Data $scRes -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
+            'context-pack' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'BudgetTokens', 'TaskId', 'ItemsPath', 'ItemsJson', 'OutPath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $budget = 16000
+                if ($parsed.Values.Contains('BudgetTokens')) {
+                    $parsedBudget = 0
+                    if (-not [int]::TryParse([string]$parsed.Values['BudgetTokens'], [ref]$parsedBudget) -or $parsedBudget -le 0) {
+                        Fail 'DF_SPEC_INVALID_BUDGET_TOKENS'
+                    }
+                    $budget = $parsedBudget
+                }
+                $items = @()
+                if ($parsed.Values.Contains('ItemsPath')) {
+                    $rawItemsJson = Get-Content -LiteralPath ([string]$parsed.Values['ItemsPath']) -Raw -Encoding utf8
+                    $items = @($rawItemsJson | ConvertFrom-Json)
+                } elseif ($parsed.Values.Contains('ItemsJson')) {
+                    $items = @(([string]$parsed.Values['ItemsJson']) | ConvertFrom-Json)
+                } else {
+                    $defaultItems = [Collections.Generic.List[object]]::new()
+                    foreach ($rel in @('rules/RULES.md', 'spec/spec.md', 'AGENTS.md')) {
+                        $cand = Join-Path $ctx.ProjectRoot $rel
+                        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                            $len = (Get-Item -LiteralPath $cand).Length
+                            $cat = if ($rel.StartsWith('rules/')) { 'rules' } elseif ($rel.StartsWith('spec/')) { 'spec' } else { 'other' }
+                            $defaultItems.Add([ordered]@{ path = $rel; category = $cat; tokens = [Math]::Max(1, [int][Math]::Ceiling($len / 4.0)) })
+                        }
+                    }
+                    $items = @($defaultItems)
+                }
+                $cpArgs = @{
+                    ProjectRoot  = $ctx.ProjectRoot
+                    BudgetTokens = $budget
+                    Items        = $items
+                }
+                if ($parsed.Values.Contains('TaskId')) { $cpArgs['TaskId'] = [string]$parsed.Values['TaskId'] }
+                if ($parsed.Values.Contains('OutPath')) { $cpArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
+                $cpRes = New-DfContextBudgetManifest @cpArgs
+                Write-OutputResult -Data $cpRes -AsJson ([bool]$parsed.Switches['Json'])
+                if ($cpRes.status -ceq 'blocked') { Fail 'DF_BLOCKED_CONTEXT' }
+                break
+            }
             default { Fail "DF_UNKNOWN_SPEC_SUBCOMMAND:$sub" }
         }
         break
@@ -1827,12 +1869,17 @@ switch ($commandKey) {
         Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
         switch ($sub) {
             'audit' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Tier')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Tier', 'SarifOutPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $targetRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
                 $auditArgs = @{ ProjectRoot = $targetRoot }
                 if ($parsed.Values.Contains('Tier')) { $auditArgs['Tier'] = [string]$parsed.Values['Tier'] }
                 $res = Invoke-DfDepsAudit @auditArgs
+                if ($parsed.Values.Contains('SarifOutPath')) {
+                    $sarifRes = ConvertTo-DfSarifReport -AuditResult $res -OutPath ([string]$parsed.Values['SarifOutPath'])
+                    $res | Add-Member -MemberType NoteProperty -Name 'sarifOutPath' -Value $sarifRes.outPath -Force
+                    $res | Add-Member -MemberType NoteProperty -Name 'sarifSha256' -Value $sarifRes.sarifSha256 -Force
+                }
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 if ($res.status -ceq 'fail') { Fail 'DF_DEPS_AUDIT_FAILED' }
                 break
