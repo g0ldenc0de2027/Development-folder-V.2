@@ -153,6 +153,36 @@ try {
     $cliSbomExit = $LASTEXITCODE
     $cliSbomObj = ($cliSbomRaw -join "`n") | ConvertFrom-Json
     Assert-That ($cliSbomExit -eq 0 -and $cliSbomObj.bomFormat -ceq 'CycloneDX' -and $cliSbomObj.specVersion -ceq '1.5' -and (Test-Path -LiteralPath $cliSbomOut -PathType Leaf)) 'df deps sbom CLI generates CycloneDX 1.5 JSON output file'
+
+    # T-234: SARIF 2.1.0 L2 export with zero host path leakage
+    $syntheticAudit = [pscustomobject]@{
+        status   = 'fail'
+        findings = @(
+            [ordered]@{
+                severity = 'error'
+                code     = 'DEPS_PY_UNPINNED_DEP'
+                stack    = 'py-api'
+                file     = 'C:\secret\user\project\requirements.txt'
+                message  = 'Unpinned dependency found inside C:\secret\user\project\requirements.txt'
+            }
+        )
+    }
+    $sarifPath = Join-Path $fixtureRoot 'out/deps-audit.sarif'
+    $sarifRes = ConvertTo-DfSarifReport -AuditResult $syntheticAudit -OutPath $sarifPath
+    $sarifRaw = [IO.File]::ReadAllText($sarifPath, $utf8)
+    Assert-That (
+        $sarifRes.format -ceq 'sarif-2.1.0' -and
+        $sarifRes.level -ceq 'L2' -and
+        $sarifRes.findingCount -eq 1 -and
+        $sarifRes.sarif.version -ceq '2.1.0' -and
+        $sarifRes.sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri -ceq 'requirements.txt' -and
+        -not ($sarifRaw -match 'C:\\secret|/Users/|/home/')
+    ) 'ConvertTo-DfSarifReport produces SARIF 2.1.0 L2 with zero host path leakage'
+
+    $cliSarifPath = Join-Path $fixtureRoot 'out/cli-deps.sarif'
+    $cliAuditRaw = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $repoRoot 'scripts/df.ps1') deps audit -ProjectRoot $cleanDir -SarifOutPath $cliSarifPath -Json
+    $cliAuditObj = ($cliAuditRaw -join "`n") | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $cliAuditObj.sarifOutPath -ceq $cliSarifPath -and (Test-Path -LiteralPath $cliSarifPath -PathType Leaf)) 'df deps audit -SarifOutPath writes SARIF artifact alongside audit JSON'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

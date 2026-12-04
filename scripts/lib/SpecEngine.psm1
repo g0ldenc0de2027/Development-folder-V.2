@@ -1203,6 +1203,14 @@ function Invoke-DfIntakeAudit {
         }
     }
 
+    $s2TextParts = [Collections.Generic.List[string]]::new()
+    foreach ($candidateLoc in @($protoLoc, $questLoc, $asmLoc, (Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath 'spec/spec.md'))) {
+        if ([IO.File]::Exists($candidateLoc.FullPath)) {
+            $s2TextParts.Add([IO.File]::ReadAllText($candidateLoc.FullPath, $script:SpecUtf8))
+        }
+    }
+    $s2AutoBreaker = Test-DfS2AutoBreaker -RiskProfile $RiskProfile -SpecText ($s2TextParts -join "`n") -OpenBlockers $openBlockers -OpenQuestions $openQuestions
+
     $errors = @($findings | Where-Object { $_.severity -ceq 'ERROR' }).Count
     $warnings = @($findings | Where-Object { $_.severity -ceq 'WARN' }).Count
     $status = if ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
@@ -1220,6 +1228,7 @@ function Invoke-DfIntakeAudit {
         openQuestions      = $openQuestions
         assumptionsCount   = $assumptionsCount
         glossaryTermsCount = $glossaryTermsCount
+        s2AutoBreaker      = $s2AutoBreaker
         errorCount         = $errors
         warningCount       = $warnings
         findings           = @($findings)
@@ -1622,6 +1631,276 @@ function New-DfGherkinTestScaffold {
     }
 }
 
+function Test-DfS2AutoBreaker {
+    <#
+    .SYNOPSIS
+    Enforces ADR-02 S2-AUTO breaker: auto-proceed without pause is allowed only for clean Lite/C1 without risk triggers or open blockers.
+    #>
+    [CmdletBinding()]
+    param(
+        [ValidateSet('Lite', 'Standard', 'Full')][string]$RiskProfile = 'Standard',
+        [ValidateSet('', 'C1', 'C2', 'C3')][string]$Tier = '',
+        [string]$SpecText = '',
+        [string]$SpecPath = '',
+        [int]$OpenBlockers = 0,
+        [int]$OpenQuestions = 0
+    )
+
+    $effectiveTier = if (-not [string]::IsNullOrWhiteSpace($Tier)) {
+        $Tier
+    } else {
+        switch ($RiskProfile) {
+            'Lite' { 'C1' }
+            'Standard' { 'C2' }
+            default { 'C3' }
+        }
+    }
+
+    $combinedText = $SpecText
+    if (-not [string]::IsNullOrWhiteSpace($SpecPath)) {
+        $resolvedSpec = Assert-SpecLocalPath -Path $SpecPath -MustExist $true
+        $fileContent = [IO.File]::ReadAllText($resolvedSpec, $script:SpecUtf8)
+        $combinedText = if ([string]::IsNullOrWhiteSpace($combinedText)) { $fileContent } else { "$combinedText`n$fileContent" }
+    }
+
+    $triggerPatterns = [ordered]@{
+        auth                 = '(?i)\b(?:auth|oauth|jwt|rbac|sso|session|login)\b|парол|авторизац'
+        payments             = '(?i)\b(?:payment|billing|stripe|invoice|refund|checkout)\b|оплат|плат[её]ж|эквайринг'
+        pii                  = '(?i)\b(?:pii|gdpr|hipaa|152-?fz|personal\s+data)\b|152-?фз|персональн'
+        migration            = '(?i)\b(?:migration|alter\s+table|drop\s+table|schema\s+change)\b|миграц'
+        external_integration = '(?i)\b(?:webhook|third-?party|external\s+api)\b|внешн\S*\s+интеграц'
+        secrets              = '(?i)\b(?:secret|credential|api[_ -]?key|private\s+key)\b'
+    }
+
+    $triggeredFlags = [Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($combinedText)) {
+        foreach ($flag in $triggerPatterns.Keys) {
+            if ($combinedText -match $triggerPatterns[$flag]) {
+                $triggeredFlags.Add($flag)
+            }
+        }
+    }
+
+    $reasonCodes = [Collections.Generic.List[string]]::new()
+    if ($RiskProfile -in @('Standard', 'Full')) {
+        $reasonCodes.Add('PROFILE_REQUIRES_ASSUMPTION_CARD')
+    }
+    if ($effectiveTier -ne 'C1') {
+        $reasonCodes.Add('TIER_ABOVE_C1')
+    }
+    if ($OpenBlockers -gt 0) {
+        $reasonCodes.Add('OPEN_BLOCKERS_PRESENT')
+    }
+    if ($triggeredFlags.Count -gt 0) {
+        $reasonCodes.Add('RISK_TRIGGER_DETECTED')
+    }
+
+    $autoProceed = ($reasonCodes.Count -eq 0)
+    $action = if ($autoProceed) { 'AUTO_PROCEED' } else { 'STOP_ASSUMPTION_CARD' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion      = 1
+        controlId          = 'ADR-02'
+        riskProfile        = $RiskProfile
+        tier               = $effectiveTier
+        openBlockers       = $OpenBlockers
+        openQuestions      = $OpenQuestions
+        triggeredRiskFlags = @($triggeredFlags)
+        reasonCodes        = @($reasonCodes)
+        autoProceed        = $autoProceed
+        stopRequired       = (-not $autoProceed)
+        action             = $action
+    }
+}
+
+function Get-SpecItemField {
+    param(
+        [AllowNull()][object]$Item,
+        [Parameter(Mandatory)][string[]]$Names
+    )
+    if ($null -eq $Item) { return $null }
+    foreach ($n in $Names) {
+        if ($Item -is [System.Collections.IDictionary]) {
+            if ($Item.Contains($n) -and $null -ne $Item[$n]) { return $Item[$n] }
+        } elseif ($Item.PSObject.Properties[$n] -and $null -ne $Item.PSObject.Properties[$n].Value) {
+            return $Item.PSObject.Properties[$n].Value
+        }
+    }
+    return $null
+}
+
+function New-DfContextBudgetManifest {
+    <#
+    .SYNOPSIS
+    Builds an orch.ctxpack.v1 context budget manifest, logging dropped optional items and refusing to drop rules/task (BLOCKED_CONTEXT).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][ValidateRange(1, 10000000)][int]$BudgetTokens,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Items,
+        [string]$TaskId = 'T-UNSPECIFIED',
+        [string]$OutPath = ''
+    )
+
+    $root = Assert-SpecLocalPath -Path $ProjectRoot -MustExist $true
+    $catRanks = @{
+        rules    = 100
+        task     = 100
+        contract = 90
+        spec     = 80
+        test     = 70
+        code     = 60
+        history  = 40
+        other    = 20
+    }
+
+    $normalized = [Collections.Generic.List[object]]::new()
+    $idx = 0
+    foreach ($rawItem in @($Items)) {
+        $idx++
+        $rawId = [string](Get-SpecItemField -Item $rawItem -Names @('path', 'id', 'name'))
+        if ([string]::IsNullOrWhiteSpace($rawId)) { $rawId = "item-$idx" }
+        $normId = ($rawId.Trim().Replace('\', '/') -replace '^\./', '')
+        if ($normId -match '^[A-Za-z]:/' -or $normId.StartsWith('//') -or $normId.StartsWith('/')) {
+            $normId = [IO.Path]::GetFileName($normId)
+        }
+
+        $cat = ([string](Get-SpecItemField -Item $rawItem -Names @('category', 'kind', 'type'))).Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($cat)) { $cat = 'other' }
+        $rawTok = Get-SpecItemField -Item $rawItem -Names @('tokens', 'tokenCount', 'token_count')
+        $tok = if ($null -ne $rawTok) { [Math]::Max(0, [int]$rawTok) } else { 0 }
+        $rawPrio = Get-SpecItemField -Item $rawItem -Names @('priority', 'weight')
+        $prio = if ($null -ne $rawPrio) { [int]$rawPrio } else { 0 }
+        $rawPin = Get-SpecItemField -Item $rawItem -Names @('pinned', 'mandatory')
+        $pinned = if ($null -ne $rawPin) { [bool]$rawPin } else { $false }
+        $isMandatory = ($cat -in @('rules', 'task')) -or $pinned
+        $rankWeight = if ($catRanks.ContainsKey($cat)) { [int]$catRanks[$cat] } else { 20 }
+
+        $normalized.Add([pscustomobject]@{
+            id          = $normId
+            category    = $cat
+            tokens      = $tok
+            priority    = $prio
+            pinned      = $pinned
+            isMandatory = $isMandatory
+            rankWeight  = $rankWeight
+        })
+    }
+
+    $mandatoryItems = @($normalized | Where-Object { $_.isMandatory } | Sort-Object { -$_.rankWeight }, { -$_.priority }, { $_.id })
+    $optionalItems = @($normalized | Where-Object { -not $_.isMandatory } | Sort-Object { -$_.rankWeight }, { -$_.priority }, { $_.tokens }, { $_.id })
+
+    $mandatoryTokens = 0
+    foreach ($m in $mandatoryItems) { $mandatoryTokens += $m.tokens }
+
+    $included = [Collections.Generic.List[object]]::new()
+    $dropped = [Collections.Generic.List[object]]::new()
+
+    foreach ($m in $mandatoryItems) {
+        $included.Add([ordered]@{
+            id        = $m.id
+            category  = $m.category
+            tokens    = $m.tokens
+            mandatory = $true
+            pinned    = $m.pinned
+        })
+    }
+
+    $usedTokens = $mandatoryTokens
+    $blockedCode = $null
+    $overflowTokens = 0
+
+    if ($mandatoryTokens -gt $BudgetTokens) {
+        $blockedCode = 'BLOCKED_CONTEXT'
+        $overflowTokens = $mandatoryTokens - $BudgetTokens
+        foreach ($opt in $optionalItems) {
+            $dropped.Add([ordered]@{
+                id       = $opt.id
+                category = $opt.category
+                tokens   = $opt.tokens
+                reason   = 'BLOCKED_CONTEXT'
+            })
+        }
+    } else {
+        foreach ($opt in $optionalItems) {
+            if (($usedTokens + $opt.tokens) -le $BudgetTokens) {
+                $usedTokens += $opt.tokens
+                $included.Add([ordered]@{
+                    id        = $opt.id
+                    category  = $opt.category
+                    tokens    = $opt.tokens
+                    mandatory = $false
+                    pinned    = $false
+                })
+            } else {
+                $dropped.Add([ordered]@{
+                    id       = $opt.id
+                    category = $opt.category
+                    tokens   = $opt.tokens
+                    reason   = 'BUDGET_EXCEEDED'
+                })
+            }
+        }
+    }
+
+    $status = if ($null -ne $blockedCode) { 'blocked' } elseif ($dropped.Count -gt 0) { 'trimmed' } else { 'pass' }
+
+    $manifest = [ordered]@{
+        schemaVersion   = 'orch.ctxpack.v1'
+        status          = $status
+        blockedCode     = $blockedCode
+        taskId          = $TaskId
+        budgetTokens    = $BudgetTokens
+        usedTokens      = $usedTokens
+        mandatoryTokens = $mandatoryTokens
+        overflowTokens  = $overflowTokens
+        includedCount   = $included.Count
+        droppedCount    = $dropped.Count
+        included        = @($included)
+        dropped         = @($dropped)
+    }
+
+    $jsonText = (($manifest | ConvertTo-Json -Depth 10) -replace "`r`n", "`n").TrimEnd() + "`n"
+    $bytes = $script:SpecUtf8.GetBytes($jsonText)
+    $manifestSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+
+    $writtenPath = $null
+    if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
+        $resolvedOut = Assert-SpecLocalPath -Path $OutPath -MustExist $false
+        $outDir = Split-Path -Parent $resolvedOut
+        if (-not [string]::IsNullOrWhiteSpace($outDir) -and -not [IO.Directory]::Exists($outDir)) {
+            [void][IO.Directory]::CreateDirectory($outDir)
+        }
+        $tmpFile = "$resolvedOut.tmp.$([guid]::NewGuid().ToString('N'))"
+        try {
+            [IO.File]::WriteAllBytes($tmpFile, $bytes)
+            [IO.File]::Move($tmpFile, $resolvedOut, $true)
+        } catch {
+            if ([IO.File]::Exists($tmpFile)) { [IO.File]::Delete($tmpFile) }
+            throw
+        }
+        $writtenPath = $resolvedOut
+    }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion   = 'orch.ctxpack.v1'
+        status          = $status
+        blockedCode     = $blockedCode
+        taskId          = $TaskId
+        budgetTokens    = $BudgetTokens
+        usedTokens      = $usedTokens
+        mandatoryTokens = $mandatoryTokens
+        overflowTokens  = $overflowTokens
+        includedCount   = $included.Count
+        droppedCount    = $dropped.Count
+        included        = @($included)
+        dropped         = @($dropped)
+        outPath         = $writtenPath
+        manifestSha256  = $manifestSha256
+    }
+}
+
 Export-ModuleMember -Function @(
     'Get-DfLifecycleStates',
     'Invoke-DfSpecLint',
@@ -1629,5 +1908,7 @@ Export-ModuleMember -Function @(
     'Get-DfLifecycleStatus',
     'Invoke-DfIntakeAudit',
     'Invoke-DfContractAudit',
-    'New-DfGherkinTestScaffold'
+    'New-DfGherkinTestScaffold',
+    'Test-DfS2AutoBreaker',
+    'New-DfContextBudgetManifest'
 )

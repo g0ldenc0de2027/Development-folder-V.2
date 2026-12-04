@@ -682,12 +682,27 @@ function Invoke-DfTestOracleAudit {
     $findings = [Collections.Generic.List[object]]::new()
     $skipPattern = '@pytest\.mark\.skip\b|pytest\.skip\(|\b(?:it|test|describe)\.skip\(|\b(?:xit|xdescribe)\s*\(|\[Fact\(\s*Skip\s*=|\bt\.Skip\(|#\[ignore\]'
     $tautologyPattern = '(?i)\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(\s*\$true\s*\)(?:\s*$|\s*#)|\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(?\s*(?:1\s*-eq\s*1|\$true\s*-eq\s*\$true)\b|\bassert\s+True\b|expect\(\s*(?:true|1)\s*\)\.toBe\(\s*(?:true|1)\s*\)'
+    $weakPattern = '(?i)\bexpect\([^)]+\)\.to(?:BeDefined|BeTruthy|BeFalsy|BeNull)\(\s*\)|\.Should\(\)\.Not\.BeNull\(\s*\)|\bAssert\.(?:Is)?NotNull\([^)]+\)|\bassert\s+[A-Za-z_][A-Za-z0-9_.]*\s+is\s+not\s+None\s*(?:#.*)?$'
     $assertionPattern = '(?i)\bAssert(?:-[A-Za-z]+)?\b|\bthrow\s+["'']FAIL:|PASS:|\bassert\b|expect\(|Should\s|t\.Error|t\.Fatal|#\[test\]|def\s+test_|pytest\.|@Test\b|\[Fact\]|\[Theory\]|\b(?:test|it)\s*\('
 
     foreach ($item in $filesToScan) {
         $raw = [IO.File]::ReadAllText($item.FullPath, $script:WorkflowUtf8)
         $lines = ($raw -replace "`r`n", "`n") -split "`n"
         $nonCommentLines = [Collections.Generic.List[string]]::new()
+        $weakLineNums = [Collections.Generic.List[int]]::new()
+        $strongAssertionCount = 0
+
+        if ($item.RelPath -match '\.(?:ps1|psm1|psd1)$') {
+            $astTokens = $null
+            $astErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($raw, [ref]$astTokens, [ref]$astErrors)
+            if ($null -ne $astErrors -and $astErrors.Count -gt 0) {
+                foreach ($parseErr in $astErrors) {
+                    $errLine = [int]$parseErr.Extent.StartLineNumber
+                    $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'ORACLE_PARSE_ERROR' -ControlId 'CTRL-06' -Target "$($item.RelPath):$errLine" -Message ("PowerShell AST parse error: " + [string]$parseErr.Message)))
+                }
+            }
+        }
 
         for ($idx = 0; $idx -lt $lines.Count; $idx++) {
             $ln = $lines[$idx]
@@ -705,7 +720,22 @@ function Invoke-DfTestOracleAudit {
 
             if ($tr -match $tautologyPattern) {
                 $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'ORACLE_TAUTOLOGY_ASSERT' -ControlId 'CTRL-06' -Target "$($item.RelPath):$($idx + 1)" -Message 'Tautological assertion detected (self-confirming constant check)'))
+                continue
             }
+
+            if ($tr -match $weakPattern) {
+                $weakLineNums.Add($idx + 1)
+                continue
+            }
+
+            if ($tr -match $assertionPattern) {
+                $strongAssertionCount++
+            }
+        }
+
+        foreach ($wLine in $weakLineNums) {
+            $wSev = if ($Strict -or $strongAssertionCount -eq 0) { 'ERROR' } else { 'WARN' }
+            $findings.Add((New-WorkflowFinding -Severity $wSev -Code 'ORACLE_WEAK_ASSERTION' -ControlId 'CTRL-06' -Target "$($item.RelPath):$wLine" -Message 'Weak existence assertion detected without value or behavioral invariant check'))
         }
 
         $joinedCode = $nonCommentLines -join "`n"
@@ -1185,6 +1215,189 @@ function Test-DfGateChecksAggregate {
     }
 }
 
+function Get-WorkflowFieldValue {
+    param(
+        [AllowNull()][object]$Item,
+        [Parameter(Mandatory)][string[]]$Names
+    )
+    if ($null -eq $Item) { return $null }
+    foreach ($n in $Names) {
+        if ($Item -is [System.Collections.IDictionary]) {
+            if ($Item.Contains($n) -and $null -ne $Item[$n]) { return $Item[$n] }
+        } elseif ($Item.PSObject.Properties[$n] -and $null -ne $Item.PSObject.Properties[$n].Value) {
+            return $Item.PSObject.Properties[$n].Value
+        }
+    }
+    return $null
+}
+
+function Test-DfAntiThrash {
+    <#
+    .SYNOPSIS
+    Detects repeated identical error fingerprints and A->B->A diff oscillation cycles to halt thrashing loops.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$History,
+        [ValidateRange(2, 20)][int]$MaxSameError = 3,
+        [bool]$DetectOscillation = $true
+    )
+
+    $findings = [Collections.Generic.List[object]]::new()
+    $errorCounts = @{}
+    $diffSequence = [Collections.Generic.List[string]]::new()
+    $stepIndex = 0
+
+    foreach ($entry in @($History)) {
+        $stepIndex++
+        $fp = [string](Get-WorkflowFieldValue -Item $entry -Names @('error_fingerprint', 'errorFingerprint', 'fingerprint'))
+        $dh = [string](Get-WorkflowFieldValue -Item $entry -Names @('diff_hash', 'diffHash', 'patch_sha256', 'state_hash', 'stateHash'))
+        if (-not [string]::IsNullOrWhiteSpace($fp)) {
+            $normFp = $fp.Trim()
+            if (-not $errorCounts.ContainsKey($normFp)) { $errorCounts[$normFp] = 0 }
+            $errorCounts[$normFp] = [int]$errorCounts[$normFp] + 1
+        }
+        if (-not [string]::IsNullOrWhiteSpace($dh)) {
+            $diffSequence.Add($dh.Trim())
+        }
+    }
+
+    $maxCount = 0
+    $repeatedFp = $null
+    foreach ($k in ($errorCounts.Keys | Sort-Object)) {
+        $cnt = [int]$errorCounts[$k]
+        if ($cnt -gt $maxCount) {
+            $maxCount = $cnt
+            $repeatedFp = $k
+        }
+        if ($cnt -ge $MaxSameError) {
+            $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'ANTI_THRASH_ERROR_REPEAT' -ControlId 'CTRL-05' -Target $k -Message "Same error_fingerprint repeated $cnt times (threshold=$MaxSameError); stop retry loop and escalate."))
+        }
+    }
+
+    $oscillationDetected = $false
+    $oscillationCycle = @()
+    if ($DetectOscillation -and $diffSequence.Count -ge 3) {
+        for ($i = 0; $i -le ($diffSequence.Count - 3); $i++) {
+            $a = $diffSequence[$i]
+            $b = $diffSequence[$i + 1]
+            $c = $diffSequence[$i + 2]
+            if ($a.Equals($c, [StringComparison]::OrdinalIgnoreCase) -and -not $a.Equals($b, [StringComparison]::OrdinalIgnoreCase)) {
+                $oscillationDetected = $true
+                $oscillationCycle = @($a, $b, $c)
+                $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'ANTI_THRASH_OSCILLATION' -ControlId 'CTRL-05' -Target "$a->$b->$c" -Message 'State/diff oscillation cycle A->B->A detected; stop rewrite loop and escalate.'))
+                break
+            }
+        }
+    }
+
+    $triggered = @($findings | ForEach-Object { $_.code } | Select-Object -Unique)
+    $status = if ($findings.Count -gt 0) { 'fail' } else { 'pass' }
+    $action = if ($findings.Count -gt 0) { 'STOP_AND_ESCALATE' } else { 'PROCEED' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion       = 1
+        controlId           = 'CTRL-05'
+        status              = $status
+        action              = $action
+        stepsAnalyzed       = $stepIndex
+        maxSameError        = $MaxSameError
+        maxSameErrorCount   = $maxCount
+        repeatedFingerprint = $repeatedFp
+        oscillationDetected = $oscillationDetected
+        oscillationCycle    = $oscillationCycle
+        triggeredRules      = $triggered
+        findings            = @($findings)
+    }
+}
+
+function Test-DfRedFirstEvidence {
+    <#
+    .SYNOPSIS
+    Validates the 3-step Red-First verification chain: base_red -> fix_green -> merge_result_green.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()][object]$BaseRed,
+        [AllowNull()][object]$FixGreen,
+        [AllowNull()][object]$MergeResultGreen
+    )
+
+    $findings = [Collections.Generic.List[object]]::new()
+    $stages = @(
+        @{ Name = 'base_red'; Obj = $BaseRed; ExpectGreen = $false; ErrCode = 'RED_FIRST_BASE_NOT_RED' },
+        @{ Name = 'fix_green'; Obj = $FixGreen; ExpectGreen = $true; ErrCode = 'RED_FIRST_FIX_NOT_GREEN' },
+        @{ Name = 'merge_result_green'; Obj = $MergeResultGreen; ExpectGreen = $true; ErrCode = 'RED_FIRST_MERGE_NOT_GREEN' }
+    )
+
+    $parsedCommits = @{}
+    $parsedTimestamps = [Collections.Generic.List[object]]::new()
+
+    foreach ($st in $stages) {
+        if ($null -eq $st.Obj) {
+            $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'RED_FIRST_MISSING_STAGE' -ControlId 'CTRL-06' -Target $st.Name -Message "Missing required Red-First evidence stage '$($st.Name)'."))
+            continue
+        }
+        $rawStatus = ([string](Get-WorkflowFieldValue -Item $st.Obj -Names @('status', 'outcome', 'state'))).Trim().ToLowerInvariant()
+        $rawExit = Get-WorkflowFieldValue -Item $st.Obj -Names @('exitCode', 'exit_code')
+        $commitSha = ([string](Get-WorkflowFieldValue -Item $st.Obj -Names @('commitSha', 'commit_sha', 'sha'))).Trim()
+        $rawTs = ([string](Get-WorkflowFieldValue -Item $st.Obj -Names @('timestamp', 'recordedAt', 'recorded_at'))).Trim()
+
+        if ([string]::IsNullOrWhiteSpace($commitSha) -or $commitSha -notmatch '^[0-9a-fA-F]{7,64}$') {
+            $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'RED_FIRST_MISSING_COMMIT_SHA' -ControlId 'CTRL-06' -Target $st.Name -Message "Stage '$($st.Name)' must carry a valid hex commit_sha."))
+        } else {
+            $parsedCommits[$st.Name] = $commitSha.ToLowerInvariant()
+        }
+
+        $isRed = ($rawStatus -in @('red', 'fail', 'failed', 'error')) -or ($null -ne $rawExit -and [int]$rawExit -ne 0)
+        $isGreen = ($rawStatus -in @('green', 'pass', 'passed', 'ok')) -and ($null -eq $rawExit -or [int]$rawExit -eq 0)
+
+        if ($st.ExpectGreen) {
+            if (-not $isGreen) {
+                $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code $st.ErrCode -ControlId 'CTRL-06' -Target $st.Name -Message "Stage '$($st.Name)' must record passing/green outcome with exitCode 0."))
+            }
+        } else {
+            if (-not $isRed -or $isGreen) {
+                $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code $st.ErrCode -ControlId 'CTRL-06' -Target $st.Name -Message "Stage 'base_red' must record failing/red reproduction outcome before fix."))
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($rawTs)) {
+            $dto = [DateTimeOffset]::MinValue
+            if ([DateTimeOffset]::TryParse($rawTs, [ref]$dto)) {
+                $parsedTimestamps.Add([pscustomobject]@{ Stage = $st.Name; Time = $dto })
+            }
+        }
+    }
+
+    if ($parsedCommits.ContainsKey('base_red') -and $parsedCommits.ContainsKey('fix_green')) {
+        if ($parsedCommits['base_red'].Equals($parsedCommits['fix_green'], [StringComparison]::OrdinalIgnoreCase)) {
+            $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'RED_FIRST_ORDER_INVALID' -ControlId 'CTRL-06' -Target 'fix_green' -Message 'fix_green commit_sha cannot equal unfixed base_red commit_sha.'))
+        }
+    }
+
+    if ($parsedTimestamps.Count -ge 2) {
+        for ($i = 1; $i -lt $parsedTimestamps.Count; $i++) {
+            if ($parsedTimestamps[$i].Time -lt $parsedTimestamps[$i - 1].Time) {
+                $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'RED_FIRST_ORDER_INVALID' -ControlId 'CTRL-06' -Target $parsedTimestamps[$i].Stage -Message "Stage '$($parsedTimestamps[$i].Stage)' timestamp precedes '$($parsedTimestamps[$i - 1].Stage)'."))
+            }
+        }
+    }
+
+    $errors = @($findings | Where-Object { $_.severity -ceq 'ERROR' }).Count
+    $status = if ($errors -gt 0) { 'fail' } else { 'pass' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        controlId     = 'CTRL-06'
+        status        = $status
+        verified      = ($errors -eq 0)
+        chain         = @('base_red', 'fix_green', 'merge_result_green')
+        errorCount    = $errors
+        findings      = @($findings)
+    }
+}
+
 Export-ModuleMember -Function @(
     'Get-DfProcessCatalog',
     'Get-DfTaskPacket',
@@ -1195,5 +1408,7 @@ Export-ModuleMember -Function @(
     'Get-DfCapabilityRegistry',
     'Resolve-DfAdapterRoute',
     'Test-DfHighTrustChange',
-    'Test-DfGateChecksAggregate'
+    'Test-DfGateChecksAggregate',
+    'Test-DfAntiThrash',
+    'Test-DfRedFirstEvidence'
 )

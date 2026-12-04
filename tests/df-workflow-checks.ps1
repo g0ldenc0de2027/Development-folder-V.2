@@ -275,6 +275,59 @@ try {
         -not $aggNotCov.passed -and $aggNotCov.status -ceq 'FAIL' -and
         $aggPass.passed -and $aggPass.status -ceq 'PASS'
     ) 'Test-DfGateChecksAggregate blocks skipped, neutral, and NOT_COVERED required checks while permitting optional SKIP'
+
+    # T-234: Oracle AST + Weak assertion, Anti-Thrash, and Red-First chain
+    $oracleTmp = Join-Path $fixtureRoot 'oracle-t234'
+    $null = New-Item -ItemType Directory -Path (Join-Path $oracleTmp 'tests') -Force
+    $weakSample = "test('weak', () => { " + 'expect(res).' + 'toBeDefined()' + "; });`n"
+    [IO.File]::WriteAllText((Join-Path $oracleTmp 'tests/weak.test.ts'), $weakSample, $utf8)
+    $brokenPs = "function BrokenFn {`n    param([string]`$x`n"
+    [IO.File]::WriteAllText((Join-Path $oracleTmp 'tests/broken.test.ps1'), $brokenPs, $utf8)
+    $oracleAdv = Invoke-DfTestOracleAudit -ProjectRoot $oracleTmp -TargetPaths @('tests') -Strict
+    $oracleCodes = @($oracleAdv.findings | ForEach-Object { $_.code })
+    Assert-WorkflowThat (
+        $oracleAdv.status -ceq 'fail' -and
+        ($oracleCodes -ccontains 'ORACLE_WEAK_ASSERTION') -and
+        ($oracleCodes -ccontains 'ORACLE_PARSE_ERROR')
+    ) 'Invoke-DfTestOracleAudit detects ORACLE_WEAK_ASSERTION and PowerShell AST ORACLE_PARSE_ERROR'
+
+    $thrashRepeat = Test-DfAntiThrash -History @(
+        @{ error_fingerprint = 'ERR_TS_2304'; diff_hash = 'aaa111' },
+        @{ error_fingerprint = 'ERR_TS_2304'; diff_hash = 'bbb222' },
+        @{ error_fingerprint = 'ERR_TS_2304'; diff_hash = 'ccc333' }
+    )
+    $thrashOsc = Test-DfAntiThrash -History @(
+        @{ error_fingerprint = 'E1'; diff_hash = 'stateA' },
+        @{ error_fingerprint = 'E2'; diff_hash = 'stateB' },
+        @{ error_fingerprint = 'E3'; diff_hash = 'stateA' }
+    )
+    $thrashOk = Test-DfAntiThrash -History @(
+        @{ error_fingerprint = 'E1'; diff_hash = 'h1' },
+        @{ error_fingerprint = 'E2'; diff_hash = 'h2' }
+    )
+    Assert-WorkflowThat (
+        $thrashRepeat.status -ceq 'fail' -and $thrashRepeat.action -ceq 'STOP_AND_ESCALATE' -and ($thrashRepeat.triggeredRules -ccontains 'ANTI_THRASH_ERROR_REPEAT') -and
+        $thrashOsc.status -ceq 'fail' -and $thrashOsc.oscillationDetected -and ($thrashOsc.triggeredRules -ccontains 'ANTI_THRASH_OSCILLATION') -and
+        $thrashOk.status -ceq 'pass' -and $thrashOk.action -ceq 'PROCEED'
+    ) 'Test-DfAntiThrash halts repeated error_fingerprint and A->B->A oscillation cycles'
+
+    $rfPass = Test-DfRedFirstEvidence `
+        -BaseRed @{ status = 'fail'; exitCode = 1; commitSha = '1111111'; timestamp = '2026-12-04T10:00:00Z' } `
+        -FixGreen @{ status = 'pass'; exitCode = 0; commitSha = '2222222'; timestamp = '2026-12-04T10:05:00Z' } `
+        -MergeResultGreen @{ status = 'pass'; exitCode = 0; commitSha = '3333333'; timestamp = '2026-12-04T10:10:00Z' }
+    $rfBadBase = Test-DfRedFirstEvidence `
+        -BaseRed @{ status = 'pass'; exitCode = 0; commitSha = '1111111' } `
+        -FixGreen @{ status = 'pass'; exitCode = 0; commitSha = '2222222' } `
+        -MergeResultGreen @{ status = 'pass'; exitCode = 0; commitSha = '3333333' }
+    $rfMissing = Test-DfRedFirstEvidence `
+        -BaseRed @{ status = 'fail'; exitCode = 1; commitSha = '1111111' } `
+        -FixGreen @{ status = 'pass'; exitCode = 0; commitSha = '1111111' }
+    $rfMissingCodes = @($rfMissing.findings | ForEach-Object { $_.code })
+    Assert-WorkflowThat (
+        $rfPass.status -ceq 'pass' -and $rfPass.verified -and
+        $rfBadBase.status -ceq 'fail' -and ($rfBadBase.findings[0].code -ceq 'RED_FIRST_BASE_NOT_RED') -and
+        $rfMissing.status -ceq 'fail' -and ($rfMissingCodes -ccontains 'RED_FIRST_MISSING_STAGE') -and ($rfMissingCodes -ccontains 'RED_FIRST_ORDER_INVALID')
+    ) 'Test-DfRedFirstEvidence enforces base_red -> fix_green -> merge_result_green chain'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
