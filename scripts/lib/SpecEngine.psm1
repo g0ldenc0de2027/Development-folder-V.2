@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 $script:SpecUtf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -1036,9 +1036,598 @@ function Get-DfLifecycleStatus {
     }
 }
 
+function Invoke-DfIntakeAudit {
+    <#
+    .SYNOPSIS
+    Audits Discovery and Intake completeness: Fact/Interpretation/Assumption separation, trap gallery (B01-B12), blocker questions, ASM- verify_by, and domain glossary.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$ProtocolPath = 'intake/protocol.md',
+        [string]$QuestionsPath = 'intake/questions.md',
+        [string]$AssumptionsPath = 'intake/assumptions.md',
+        [string]$GlossaryPath = 'spec/glossary.md',
+        [ValidateSet('Lite', 'Standard', 'Full')][string]$RiskProfile = 'Standard',
+        [switch]$Strict
+    )
+
+    $protoLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $ProtocolPath
+    $questLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $QuestionsPath
+    $asmLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $AssumptionsPath
+    $glossLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $GlossaryPath
+
+    $findings = [Collections.Generic.List[object]]::new()
+    $requireIntake = ($RiskProfile -in @('Standard', 'Full'))
+    $protocolFactsCount = 0
+    $trapChecked = 0
+    $trapTotal = 0
+    $openBlockers = 0
+    $openQuestions = 0
+    $assumptionsCount = 0
+    $glossaryTermsCount = 0
+
+    if (-not [IO.File]::Exists($protoLoc.FullPath)) {
+        if ($requireIntake) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_PROTOCOL_MISSING' -Message "Intake protocol not found: $($protoLoc.RelPath)"))
+        }
+    } else {
+        $protoRaw = [IO.File]::ReadAllText($protoLoc.FullPath, $script:SpecUtf8)
+        $protoLines = @(Strip-MarkdownCodeFences -Content $protoRaw)
+        $hasFactCols = ($protoRaw -match '(?i)(?:Факт|Fact)') -and ($protoRaw -match '(?i)(?:Интерпретац|Interpretation)') -and ($protoRaw -match '(?i)(?:Догадк|Assumption|ASM-)')
+        if (-not $hasFactCols) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_PROTOCOL_FORMAT_INVALID' -Message "Protocol $($protoLoc.RelPath) must separate Fact, Interpretation, and Assumption columns."))
+        }
+        $inTable = $false
+        $headerSeen = $false
+        foreach ($ln in $protoLines) {
+            $tr = $ln.Trim()
+            if ($tr -match '^\|.*\|$') {
+                $cells = @($tr.Trim('|').Split('|') | ForEach-Object { $_.Trim() })
+                if (-not $inTable) {
+                    $inTable = $true
+                    $headerSeen = $true
+                    continue
+                }
+                if ($headerSeen -and ($cells -join '') -match '^[:\-\s]+$') {
+                    continue
+                }
+                if ($cells.Count -ge 3) {
+                    $factCell = $cells[1]
+                    $interpCell = $cells[2]
+                    $isPlaceholder = ($factCell -in @('', '...', '-', 'TBD') -or $interpCell -in @('', '...', '-', 'TBD'))
+                    if (-not $isPlaceholder) {
+                        $protocolFactsCount++
+                    }
+                }
+            } else {
+                $inTable = $false
+                $headerSeen = $false
+            }
+            if ($tr -match '^[-*]\s+\[([ xX])\]\s+B\d{2}\b') {
+                $trapTotal++
+                if ($Matches[1] -cne ' ') { $trapChecked++ }
+            }
+        }
+        if ($requireIntake -and $protocolFactsCount -eq 0) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_PROTOCOL_EMPTY' -Message "Protocol $($protoLoc.RelPath) contains no populated Fact/Interpretation rows (only placeholders)."))
+        }
+        if ($trapTotal -gt 0 -and $trapChecked -lt $trapTotal) {
+            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_TRAP_GALLERY_INCOMPLETE' -Message "Trap gallery checklist in $($protoLoc.RelPath) has $trapChecked/$trapTotal items checked."))
+        }
+    }
+
+    if (-not [IO.File]::Exists($questLoc.FullPath)) {
+        if ($requireIntake) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_QUESTIONS_MISSING' -Message "Trap gallery questions file not found: $($questLoc.RelPath)"))
+        }
+    } else {
+        $qRaw = [IO.File]::ReadAllText($questLoc.FullPath, $script:SpecUtf8)
+        $qLines = @(Strip-MarkdownCodeFences -Content $qRaw)
+        foreach ($ln in $qLines) {
+            $tr = $ln.Trim()
+            if ($tr -match '^\|.*\|$') {
+                $cells = @($tr.Trim('|').Split('|') | ForEach-Object { $_.Trim() })
+                if ($cells.Count -ge 6 -and $cells[0] -match '^Q-\d+$') {
+                    $qid = $cells[0].ToUpperInvariant()
+                    $severityCol = $cells[3].ToUpperInvariant()
+                    $statusCol = $cells[5].ToUpperInvariant()
+                    $isResolved = ($statusCol -match '^(?:RESOLVED|CLOSED|DONE|VERIFIED|N/A(?:\b|\s*\())')
+                    if (-not $isResolved) {
+                        if ($severityCol -match 'BLOCKER|CRITICAL|P0') {
+                            $openBlockers++
+                            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_OPEN_BLOCKER' -ReqId $qid -Message "Blocker discovery question $qid remains unresolved (status='$($cells[5])')."))
+                        } else {
+                            $openQuestions++
+                            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+                            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_OPEN_QUESTION' -ReqId $qid -Message "Discovery question $qid is open (status='$($cells[5])')."))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (-not [IO.File]::Exists($asmLoc.FullPath)) {
+        if ($requireIntake) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_ASSUMPTIONS_MISSING' -Message "Assumptions register not found: $($asmLoc.RelPath)"))
+        }
+    } else {
+        $asmRaw = [IO.File]::ReadAllText($asmLoc.FullPath, $script:SpecUtf8)
+        $asms = @(Parse-SpecAssumptions -Content $asmRaw)
+        $assumptionsCount = $asms.Count
+        if ($requireIntake -and $assumptionsCount -eq 0) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_ASSUMPTIONS_EMPTY' -Message "Assumptions register $($asmLoc.RelPath) contains no ASM-NNN entries."))
+        }
+        foreach ($asm in $asms) {
+            if (-not $asm.hasVerifyBy -or -not $asm.hasOwner) {
+                $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_ASM_INCOMPLETE' -ReqId $asm.id -Message "Assumption $($asm.id) requires both 'owner' and 'verify_by' date/gate."))
+            }
+        }
+    }
+
+    if (-not [IO.File]::Exists($glossLoc.FullPath)) {
+        if ($RiskProfile -ceq 'Full') {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_GLOSSARY_MISSING' -Message "Domain glossary missing for Full risk profile: $($glossLoc.RelPath)"))
+        }
+    } else {
+        $glRaw = [IO.File]::ReadAllText($glossLoc.FullPath, $script:SpecUtf8)
+        $glLines = @(Strip-MarkdownCodeFences -Content $glRaw)
+        $inGlTable = $false
+        $glHdrSeen = $false
+        foreach ($ln in $glLines) {
+            $tr = $ln.Trim()
+            if ($tr -match '^\|.*\|$') {
+                $cells = @($tr.Trim('|').Split('|') | ForEach-Object { $_.Trim() })
+                if (-not $inGlTable) {
+                    $inGlTable = $true
+                    $glHdrSeen = $true
+                    continue
+                }
+                if ($glHdrSeen -and ($cells -join '') -match '^[:\-\s]+$') { continue }
+                if ($cells.Count -ge 2 -and -not [string]::IsNullOrWhiteSpace($cells[0]) -and $cells[0] -notin @('...', '-')) {
+                    $glossaryTermsCount++
+                }
+            } else {
+                $inGlTable = $false
+                $glHdrSeen = $false
+                if ($tr -match '^[-*]\s+\*\*[^*]+\*\*') {
+                    $glossaryTermsCount++
+                }
+            }
+        }
+        if ($glossaryTermsCount -eq 0) {
+            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_GLOSSARY_EMPTY' -Message "Domain glossary $($glossLoc.RelPath) defines zero domain terms."))
+        }
+    }
+
+    $errors = @($findings | Where-Object { $_.severity -ceq 'ERROR' }).Count
+    $warnings = @($findings | Where-Object { $_.severity -ceq 'WARN' }).Count
+    $status = if ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion      = 1
+        command            = 'gate -Intake'
+        status             = $status
+        riskProfile        = $RiskProfile
+        strict             = [bool]$Strict
+        protocolFactsCount = $protocolFactsCount
+        trapGalleryChecked = $trapChecked
+        trapGalleryTotal   = $trapTotal
+        openBlockers       = $openBlockers
+        openQuestions      = $openQuestions
+        assumptionsCount   = $assumptionsCount
+        glossaryTermsCount = $glossaryTermsCount
+        errorCount         = $errors
+        warningCount       = $warnings
+        findings           = @($findings)
+    }
+}
+
+function Invoke-DfContractAudit {
+    <#
+    .SYNOPSIS
+    Deterministically validates OpenAPI 3.x contract structure, info, operations, RFC 9457 ProblemDetails, internal $refs, insecure URLs, and secrets.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$ContractPath = 'contracts/openapi.yaml',
+        [switch]$Strict
+    )
+
+    $loc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $ContractPath
+    $findings = [Collections.Generic.List[object]]::new()
+
+    if (-not [IO.File]::Exists($loc.FullPath)) {
+        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_FILE_MISSING' -Message "OpenAPI contract not found: $($loc.RelPath)"))
+        return [pscustomobject][ordered]@{
+            schemaVersion  = 1
+            command        = 'gate -Contract'
+            status         = 'fail'
+            contractPath   = $loc.RelPath
+            strict         = [bool]$Strict
+            openApiVersion = ''
+            pathCount      = 0
+            operationCount = 0
+            refCount       = 0
+            brokenRefs     = @()
+            hasRfc9457     = $false
+            errorCount     = 1
+            warningCount   = 0
+            findings       = @($findings)
+        }
+    }
+
+    $raw = [IO.File]::ReadAllText($loc.FullPath, $script:SpecUtf8)
+    if ($raw -match '(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA|EC|OPENSSH|PRIVATE) KEY-----)') {
+        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_SECRET_DETECTED' -Message "Secret or private key marker detected in $($loc.RelPath)."))
+    }
+
+    $lines = ($raw -replace "`r`n", "`n") -split "`n"
+    $oaVersion = ''
+    $topSection = ''
+    $hasInfoTitle = $false
+    $hasInfoVersion = $false
+    $pathCount = 0
+    $operationCount = 0
+    $compSection = ''
+    $compKeyIndent = -1
+    $componentsMap = @{}
+    $internalRefs = [Collections.Generic.List[string]]::new()
+    $problemFieldsSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $inProblemProps = $false
+    $inProblemDetails = $false
+
+    foreach ($ln in $lines) {
+        if ($ln -match '^\s*#' -or [string]::IsNullOrWhiteSpace($ln)) { continue }
+
+        if ($ln -match '^openapi:\s*["'']?(3\.(?:0|1|2)\.\d+)["'']?\s*$') {
+            $oaVersion = $Matches[1]
+            continue
+        }
+        if ($ln -match '^([A-Za-z0-9_-]+):\s*(?:#.*)?$') {
+            $topSection = $Matches[1]
+            $compSection = ''
+            $compKeyIndent = -1
+            $inProblemDetails = $false
+            $inProblemProps = $false
+            continue
+        }
+
+        switch ($topSection) {
+            'info' {
+                if ($ln -match '^\s{2}title:\s*\S+') { $hasInfoTitle = $true }
+                if ($ln -match '^\s{2}version:\s*\S+') { $hasInfoVersion = $true }
+            }
+            'servers' {
+                if ($ln -match 'url:\s*["'']?http://(?!(?:localhost|127\.0\.0\.1)\b)') {
+                    $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+                    $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_INSECURE_SERVER' -Message 'Non-localhost HTTP server URL detected in contract; prefer HTTPS.'))
+                }
+            }
+            'paths' {
+                if ($ln -match '^\s{2}(/[^:\s#]*):') {
+                    $pathCount++
+                } elseif ($ln -match '^\s{4}(get|post|put|patch|delete|head|options):') {
+                    $operationCount++
+                }
+            }
+            'components' {
+                if ($ln -match '^(\s{2})([A-Za-z0-9_-]+):\s*(?:#.*)?$') {
+                    $compSection = $Matches[2]
+                    if (-not $componentsMap.ContainsKey($compSection)) {
+                        $componentsMap[$compSection] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                    }
+                    $compKeyIndent = -1
+                    $inProblemDetails = $false
+                    $inProblemProps = $false
+                } elseif ($compSection -and $ln -match '^(\s+)([A-Za-z0-9_.-]+):') {
+                    $indLen = $Matches[1].Length
+                    $keyName = $Matches[2]
+                    if ($compKeyIndent -lt 0 -or $indLen -eq $compKeyIndent) {
+                        $compKeyIndent = $indLen
+                        $null = $componentsMap[$compSection].Add($keyName)
+                        $inProblemDetails = ($compSection -ceq 'schemas' -and $keyName -ceq 'ProblemDetails')
+                        $inProblemProps = $false
+                    } elseif ($inProblemDetails) {
+                        if ($indLen -gt $compKeyIndent -and $keyName -ceq 'properties') {
+                            $inProblemProps = $true
+                        } elseif ($inProblemProps -and $indLen -gt ($compKeyIndent + 2)) {
+                            $null = $problemFieldsSeen.Add($keyName)
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($ln -match '\$ref:\s*["'']?#/components/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)["'']?') {
+            $internalRefs.Add("$($Matches[1])/$($Matches[2])")
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($oaVersion)) {
+        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_OPENAPI_VERSION_INVALID' -Message "Contract $($loc.RelPath) must declare OpenAPI 3.0.x, 3.1.x, or 3.2.x."))
+    }
+    if (-not $hasInfoTitle -or -not $hasInfoVersion) {
+        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_INFO_INCOMPLETE' -Message "Contract $($loc.RelPath) info section must define title and version."))
+    }
+    if ($pathCount -eq 0) {
+        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_NO_PATHS' -Message "Contract $($loc.RelPath) defines zero API paths."))
+    }
+    if ($operationCount -eq 0) {
+        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_NO_OPERATIONS' -Message "Contract $($loc.RelPath) defines zero HTTP operations."))
+    }
+
+    $hasProblemMedia = $raw -match 'application/problem\+json'
+    if (-not $hasProblemMedia) {
+        $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+        $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_RFC9457_MISSING' -Message 'Contract omits RFC 9457 application/problem+json error response media type.'))
+    }
+    if ($componentsMap.ContainsKey('schemas') -and $componentsMap['schemas'].Contains('ProblemDetails')) {
+        $missingPd = @('type', 'title', 'status' | Where-Object { -not $problemFieldsSeen.Contains($_) })
+        if ($missingPd.Count -gt 0) {
+            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+            $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_PROBLEM_DETAILS_INCOMPLETE' -Message ("ProblemDetails schema misses RFC 9457 fields: " + ($missingPd -join ', '))))
+        }
+    } elseif ($hasProblemMedia) {
+        $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+        $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_PROBLEM_DETAILS_INCOMPLETE' -Message 'Contract references RFC 9457 media type without components.schemas.ProblemDetails.'))
+    }
+
+    $brokenRefs = [Collections.Generic.List[string]]::new()
+    foreach ($refKey in ($internalRefs | Select-Object -Unique)) {
+        $parts = $refKey.Split('/', 2)
+        $sec = $parts[0]
+        $name = $parts[1]
+        if (-not $componentsMap.ContainsKey($sec) -or -not $componentsMap[$sec].Contains($name)) {
+            $brokenRefs.Add("#/components/$refKey")
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_BROKEN_REF' -Message "Unresolved internal component reference: #/components/$refKey"))
+        }
+    }
+
+    $errors = @($findings | Where-Object { $_.severity -ceq 'ERROR' }).Count
+    $warnings = @($findings | Where-Object { $_.severity -ceq 'WARN' }).Count
+    $status = if ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion  = 1
+        command        = 'gate -Contract'
+        status         = $status
+        contractPath   = $loc.RelPath
+        strict         = [bool]$Strict
+        openApiVersion = $oaVersion
+        pathCount      = $pathCount
+        operationCount = $operationCount
+        refCount       = $internalRefs.Count
+        brokenRefs     = @($brokenRefs)
+        hasRfc9457     = [bool]$hasProblemMedia
+        errorCount     = $errors
+        warningCount   = $warnings
+        findings       = @($findings)
+    }
+}
+
+function New-DfGherkinTestScaffold {
+    <#
+    .SYNOPSIS
+    Generates Oracle-safe, executable test skeletons directly from spec/acceptance/*.feature Gherkin scenarios without skips or tautologies.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][ValidateSet('ts-web', 'go-service', 'py-api')][string]$Stack,
+        [string]$AcceptanceDir = 'spec/acceptance',
+        [string]$OutDir = '',
+        [switch]$DryRun,
+        [switch]$Force
+    )
+
+    $accLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $AcceptanceDir
+    if (-not [IO.Directory]::Exists($accLoc.FullPath)) {
+        throw 'SPEC_ACCEPTANCE_DIR_MISSING'
+    }
+    $resolvedOutRel = if ([string]::IsNullOrWhiteSpace($OutDir)) { 'tests/acceptance' } else { $OutDir }
+    $outLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $resolvedOutRel
+
+    $featureFiles = @(Get-ChildItem -LiteralPath $accLoc.FullPath -Filter '*.feature' -File | Sort-Object Name)
+    if ($featureFiles.Count -eq 0) {
+        throw 'SPEC_SCAFFOLD_NO_SCENARIOS'
+    }
+
+    $parsedFeatures = [Collections.Generic.List[object]]::new()
+    $allReqIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $totalScenarios = 0
+
+    foreach ($ff in $featureFiles) {
+        $raw = ([IO.File]::ReadAllText($ff.FullName, $script:SpecUtf8)) -replace "`r`n", "`n"
+        $lines = $raw -split "`n"
+        $featureTags = [Collections.Generic.List[string]]::new()
+        $pendingTags = [Collections.Generic.List[string]]::new()
+        $featureTitle = [IO.Path]::GetFileNameWithoutExtension($ff.Name)
+        $scenarios = [Collections.Generic.List[object]]::new()
+        $curScenario = $null
+        $inFeatureSeen = $false
+
+        foreach ($ln in $lines) {
+            $tr = $ln.Trim()
+            if ([string]::IsNullOrWhiteSpace($tr) -or $tr.StartsWith('#', [StringComparison]::Ordinal)) { continue }
+            if ($tr.StartsWith('@', [StringComparison]::Ordinal)) {
+                foreach ($tm in [regex]::Matches($tr, '@([A-Za-z0-9_-]+)')) {
+                    $tagVal = $tm.Groups[1].Value
+                    if (-not $inFeatureSeen) { $featureTags.Add($tagVal) }
+                    else { $pendingTags.Add($tagVal) }
+                }
+                continue
+            }
+            if ($tr -match '^(?:Feature|Функция)\s*:\s*(.+)$') {
+                $inFeatureSeen = $true
+                $featureTitle = $Matches[1].Trim()
+                continue
+            }
+            if ($tr -match '^(?:Scenario Outline|Scenario|Структура сценария|Сценарий)\s*:\s*(.+)$') {
+                $scenTitle = $Matches[1].Trim()
+                $reqMatches = @($pendingTags + $featureTags | Where-Object { $_ -match '^(?:FR|US|NFR|SR|DR|CR|REQ)-\d+$' } | ForEach-Object { $_.ToUpperInvariant() } | Select-Object -Unique)
+                if ($reqMatches.Count -eq 0) { $reqMatches = @('REQ-000') }
+                foreach ($rm in $reqMatches) { $null = $allReqIds.Add($rm) }
+                $curScenario = [pscustomobject]@{
+                    title  = $scenTitle
+                    reqIds = @($reqMatches)
+                    tags   = @($pendingTags | Select-Object -Unique)
+                    steps  = [Collections.Generic.List[string]]::new()
+                }
+                $scenarios.Add($curScenario)
+                $totalScenarios++
+                $pendingTags.Clear()
+                continue
+            }
+            if ($null -ne $curScenario -and $tr -match '^(?:Given|When|Then|And|But|Дано|Когда|Тогда|И|Но)\b') {
+                $curScenario.steps.Add($tr)
+            }
+        }
+
+        if ($scenarios.Count -gt 0) {
+            $parsedFeatures.Add([pscustomobject]@{
+                stem         = [IO.Path]::GetFileNameWithoutExtension($ff.Name)
+                featureTitle = $featureTitle
+                scenarios    = @($scenarios)
+            })
+        }
+    }
+
+    if ($totalScenarios -eq 0) {
+        throw 'SPEC_SCAFFOLD_NO_SCENARIOS'
+    }
+
+    $generatedFiles = [Collections.Generic.List[object]]::new()
+    $previews = [Collections.Generic.List[object]]::new()
+
+    if (-not $DryRun -and -not [IO.Directory]::Exists($outLoc.FullPath)) {
+        [void][IO.Directory]::CreateDirectory($outLoc.FullPath)
+    }
+
+    foreach ($feat in $parsedFeatures) {
+        $stemClean = ($feat.stem -replace '[^A-Za-z0-9]+', '_').Trim('_').ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($stemClean)) { $stemClean = 'spec' }
+
+        $targetName = switch ($Stack) {
+            'ts-web'     { "$stemClean.acceptance.test.ts" }
+            'go-service' { "${stemClean}_acceptance_test.go" }
+            'py-api'     { "test_${stemClean}_acceptance.py" }
+        }
+        $targetFull = Join-Path $outLoc.FullPath $targetName
+        $targetRel = "$($outLoc.RelPath)/$targetName"
+        $codeLines = [Collections.Generic.List[string]]::new()
+
+        switch ($Stack) {
+            'ts-web' {
+                $codeLines.Add("import test from 'node:test';")
+                $codeLines.Add("import assert from 'node:assert/strict';")
+                $codeLines.Add('')
+                $codeLines.Add("// Feature: $($feat.featureTitle)")
+                foreach ($sc in $feat.scenarios) {
+                    $reqLabel = ($sc.reqIds -join ',')
+                    $safeTitle = ($sc.title -replace "['``\r\n]", ' ').Trim()
+                    $codeLines.Add("test('[$reqLabel] $safeTitle', () => {")
+                    foreach ($st in $sc.steps) {
+                        $codeLines.Add("  // $st")
+                    }
+                    $codeLines.Add("  assert.fail('TODO($reqLabel): implement acceptance scenario');")
+                    $codeLines.Add('});')
+                    $codeLines.Add('')
+                }
+            }
+            'go-service' {
+                $codeLines.Add('package acceptance_test')
+                $codeLines.Add('')
+                $codeLines.Add('import "testing"')
+                $codeLines.Add('')
+                $codeLines.Add("// Feature: $($feat.featureTitle)")
+                $pascalStem = (($stemClean -split '_') | ForEach-Object { if ($_.Length -gt 0) { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1) } }) -join ''
+                $idx = 1
+                foreach ($sc in $feat.scenarios) {
+                    $reqLabel = ($sc.reqIds -join ',')
+                    $safeTitle = ($sc.title -replace '["\r\n]', ' ').Trim()
+                    $fnName = "Test${pascalStem}Scenario${idx}"
+                    $codeLines.Add("func ${fnName}(t *testing.T) {")
+                    $codeLines.Add("`t// [$reqLabel] $safeTitle")
+                    foreach ($st in $sc.steps) {
+                        $codeLines.Add("`t// $st")
+                    }
+                    $codeLines.Add("`tt.Fatalf(`"TODO($reqLabel): implement acceptance scenario: $safeTitle`")")
+                    $codeLines.Add('}')
+                    $codeLines.Add('')
+                    $idx++
+                }
+            }
+            'py-api' {
+                $codeLines.Add('import pytest')
+                $codeLines.Add('')
+                $codeLines.Add("# Feature: $($feat.featureTitle)")
+                $idx = 1
+                foreach ($sc in $feat.scenarios) {
+                    $reqLabel = ($sc.reqIds -join ',')
+                    $safeTitle = ($sc.title -replace '["\r\n]', ' ').Trim()
+                    $codeLines.Add("def test_${stemClean}_scenario_${idx}() -> None:")
+                    foreach ($st in $sc.steps) {
+                        $codeLines.Add("    # $st")
+                    }
+                    $codeLines.Add("    pytest.fail(`"TODO($reqLabel): implement acceptance scenario: $safeTitle`")")
+                    $codeLines.Add('')
+                    $idx++
+                }
+            }
+        }
+
+        $content = (($codeLines -join "`n").TrimEnd("`n")) + "`n"
+        $exists = [IO.File]::Exists($targetFull)
+        $written = $false
+        $skippedExisting = $false
+        if (-not $DryRun) {
+            if ($exists -and -not $Force) {
+                $skippedExisting = $true
+            } else {
+                [IO.File]::WriteAllText($targetFull, $content, $script:SpecUtf8)
+                $written = $true
+            }
+        } else {
+            $previews.Add([pscustomobject][ordered]@{
+                path    = $targetRel
+                content = $content
+            })
+        }
+
+        $generatedFiles.Add([pscustomobject][ordered]@{
+            path            = $targetRel
+            scenarios       = $feat.scenarios.Count
+            written         = $written
+            skippedExisting = $skippedExisting
+        })
+    }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        command       = 'spec scaffold-tests'
+        status        = if ($DryRun) { 'dry_run' } else { 'created' }
+        stack         = $Stack
+        acceptanceDir = $accLoc.RelPath
+        outDir        = $outLoc.RelPath
+        featureCount  = $parsedFeatures.Count
+        scenarioCount = $totalScenarios
+        reqIds        = @($allReqIds | Sort-Object)
+        files         = @($generatedFiles)
+        preview       = @($previews)
+    }
+}
+
 Export-ModuleMember -Function @(
     'Get-DfLifecycleStates',
     'Invoke-DfSpecLint',
     'Invoke-DfSpecConverge',
-    'Get-DfLifecycleStatus'
+    'Get-DfLifecycleStatus',
+    'Invoke-DfIntakeAudit',
+    'Invoke-DfContractAudit',
+    'New-DfGherkinTestScaffold'
 )

@@ -4,7 +4,15 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.14.1`.
+- Изменения после релиза `1.0.0-v3.15`.
+
+## 1.0.0-v3.15 — 2026-12-04
+
+### Полное закрытие карты A→M: Intake/Discovery & OpenAPI Contract гейты, GitHub/C4 скаффолд и генератор тестов из Gherkin (`T-230`)
+- **Контур Intake & Contract (`SpecEngine.psm1`):** добавлены `Invoke-DfIntakeAudit` (`df gate -Intake` / MCP `intake_audit` — проверка разделения Факт/Интерпретация/Догадка, чеклиста ловушек `B01–B12`, открытых `BLOCKER`-вопросов, `ASM-` `verify_by` и доменного глоссария) и `Invoke-DfContractAudit` (`df gate -Contract` / MCP `contract_audit` — валидация OpenAPI 3.x, `info`, операций, RFC 9457 `ProblemDetails`, внутренних `$ref` и секретов).
+- **Генератор тестов из Gherkin (`New-DfGherkinTestScaffold`):** добавлена команда `df spec` (`lint`, `converge`, `scaffold-tests -Stack ts-web|go-service|py-api [-DryRun] [-Force]`) и MCP #30 `spec_scaffold_tests_preview`, генерирующие Oracle-безопасные стартовые тесты с привязкой к `@FR-XXX` без `skip` и тавтологий.
+- **Полный каркас репозитория и C4 (`ProjectFactory.psm1`):** `df new` дополнен `intake/questions.md`, `spec/glossary.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/{feature,bug,change-request}.md`, `CONTRIBUTING.md`, `SECURITY.md` и (`Full`) `docs/arch/c4.md`.
+- **CLI, MCP и документация:** версия синхронизирована до `1.0.0-v3.15`, число команд CLI расширено до `16`, число инструментов `df-mcp` — до `30`, обновлены руководства Правила 16, `README.md`, `docs/handoff.md`, `spec/СОСТОЯНИЕ.md` и регрессионные тесты.
 
 ## 1.0.0-v3.14.1 — 2026-12-04
 

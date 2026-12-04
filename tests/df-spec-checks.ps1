@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param(
     [string]$V2Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 )
@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $V2Root 'tests/git-fixture-temp.ps1')
 Import-Module (Join-Path $V2Root 'scripts/lib/SpecEngine.psm1') -Force
+Import-Module (Join-Path $V2Root 'scripts/lib/StudioWorkflow.psm1') -Force
 
 function Assert-SpecThat([bool]$Condition, [string]$Name) {
     if (-not $Condition) { throw "FAIL: $Name" }
@@ -264,6 +265,88 @@ try {
         $cliFailSpec.ExitCode -ne 0 -and $cliFailSpec.StdErr.Contains('DF_SPEC_LINT_FAILED') -and ($cliFailSpec.StdOut | ConvertFrom-Json).status -ceq 'fail' -and
         $cliFailConv.ExitCode -ne 0 -and $cliFailConv.StdErr.Contains('DF_SPEC_CONVERGE_FAILED') -and ($cliFailConv.StdOut | ConvertFrom-Json).status -ceq 'fail'
     ) 'df gate -Lifecycle / -Spec / -SpecConverge CLI modes return JSON and fail closed on violations'
+
+    # 9. T-230 Intake audit, OpenAPI Contract audit, and Gherkin test scaffolder
+    $intakeClean = Join-Path $fixtureRoot 'intake-clean'
+    foreach ($sub in @('intake', 'spec/acceptance', 'contracts')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $intakeClean $sub))
+    }
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'intake/protocol.md'), "# Protocol`n| # | Факт (цитата) | Интерпретация | Догадка (`ASM-`) |`n|---|---|---|---|`n| 1 | ""Need login (00:12)"" | Token endpoint | ASM-001 |`n`n- [x] B01 Goals`n- [ ] B02 Scenarios`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n| Q-001 | B01 | Scope ok? | NORMAL | owner | RESOLVED | Yes |`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'intake/assumptions.md'), "### ASM-001`n- owner: owner`n- verify_by: 2026-12-20`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'spec/glossary.md'), "# Glossary`n| Term | Definition | Owner |`n|---|---|---|`n| Token | Signed auth payload | owner |`n", $utf8)
+
+    $inWarn = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Full'
+    $inStrictFail = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Full' -Strict
+    Assert-SpecThat ($inWarn.status -ceq 'warn' -and $inWarn.protocolFactsCount -eq 1 -and $inWarn.trapGalleryTotal -eq 2 -and $inWarn.trapGalleryChecked -eq 1 -and $inStrictFail.status -ceq 'fail') 'Invoke-DfIntakeAudit warns on unchecked trap gallery and fails under -Strict'
+
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n| Q-002 | B06 | Auth method? | BLOCKER | owner | OPEN | TBD |`n", $utf8)
+    $inBlocker = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Standard'
+    Assert-SpecThat ($inBlocker.status -ceq 'fail' -and $inBlocker.openBlockers -eq 1 -and (@($inBlocker.findings | ForEach-Object code) -ccontains 'INTAKE_OPEN_BLOCKER')) 'Invoke-DfIntakeAudit fails on unresolved BLOCKER discovery question'
+
+    $goodApi = @(
+        'openapi: 3.1.0',
+        'info:',
+        '  title: Sample API',
+        '  version: 1.0.0',
+        'paths:',
+        '  /orders:',
+        '    get:',
+        '      responses:',
+        "        '200':",
+        '          description: OK',
+        "        'default':",
+        '          description: Error',
+        '          content:',
+        '            application/problem+json:',
+        '              schema:',
+        "                `$ref: '#/components/schemas/ProblemDetails'",
+        'components:',
+        '  schemas:',
+        '    ProblemDetails:',
+        '      type: object',
+        '      properties:',
+        '        type: { type: string }',
+        '        title: { type: string }',
+        '        status: { type: integer }'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), "$goodApi`n", $utf8)
+    $ctPass = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
+    Assert-SpecThat ($ctPass.status -ceq 'pass' -and $ctPass.pathCount -eq 1 -and $ctPass.operationCount -eq 1 -and $ctPass.hasRfc9457) 'Invoke-DfContractAudit passes valid OpenAPI 3.1 + RFC 9457 contract under -Strict'
+
+    $badApi = $goodApi -replace '#/components/schemas/ProblemDetails', '#/components/schemas/MissingModel'
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), "$badApi`n", $utf8)
+    $ctBad = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
+    Assert-SpecThat ($ctBad.status -ceq 'fail' -and ($ctBad.brokenRefs -ccontains '#/components/schemas/MissingModel')) 'Invoke-DfContractAudit catches unresolved internal $ref'
+
+    $ctTrav = $false
+    try { $null = Invoke-DfContractAudit -ProjectRoot $intakeClean -ContractPath '../../escape.yaml' } catch { $ctTrav = ($_.Exception.Message -ceq 'SPEC_PATH_OUTSIDE_ROOT') }
+    Assert-SpecThat $ctTrav 'Invoke-DfContractAudit blocks traversal outside ProjectRoot'
+
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), "$goodApi`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'spec/acceptance/orders.feature'), "@FR-001`nFeature: Order Intake`n  Scenario: Create order cleanly`n    Given client sends valid order`n    When POST /orders runs`n    Then returns 201 Created`n  @negative`n  Scenario: Reject empty payload`n    Given payload is empty`n    Then returns RFC 9457 400`n", $utf8)
+
+    $scDry = New-DfGherkinTestScaffold -ProjectRoot $intakeClean -Stack 'ts-web' -DryRun
+    Assert-SpecThat ($scDry.status -ceq 'dry_run' -and $scDry.scenarioCount -eq 2 -and $scDry.preview.Count -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $intakeClean 'tests/acceptance'))) 'New-DfGherkinTestScaffold -DryRun previews without disk writes'
+
+    foreach ($st in @('ts-web', 'go-service', 'py-api')) {
+        $scW = New-DfGherkinTestScaffold -ProjectRoot $intakeClean -Stack $st
+        Assert-SpecThat ($scW.status -ceq 'created' -and $scW.files[0].written -eq $true) "New-DfGherkinTestScaffold writes $st acceptance skeleton"
+    }
+    $scNoOver = New-DfGherkinTestScaffold -ProjectRoot $intakeClean -Stack 'ts-web'
+    Assert-SpecThat ($scNoOver.files[0].skippedExisting -eq $true -and $scNoOver.files[0].written -eq $false) 'New-DfGherkinTestScaffold preserves existing test files unless -Force'
+
+    $oracleOnScaffold = Invoke-DfTestOracleAudit -ProjectRoot $intakeClean -TargetPaths @('tests/acceptance') -Strict
+    Assert-SpecThat ($oracleOnScaffold.status -ceq 'pass' -and $oracleOnScaffold.scannedFiles -eq 3 -and $oracleOnScaffold.errorCount -eq 0 -and $oracleOnScaffold.warningCount -eq 0) 'Scaffolded Gherkin tests pass Invoke-DfTestOracleAudit -Strict cleanly'
+
+    $cliIntakeFail = Invoke-SpecDf -Arguments @('gate', '-Intake', '-ProjectRoot', $intakeClean, '-Json')
+    $cliContractPass = Invoke-SpecDf -Arguments @('gate', '-Contract', '-Strict', '-ProjectRoot', $intakeClean, '-Json')
+    $cliScaffoldDry = Invoke-SpecDf -Arguments @('spec', 'scaffold-tests', '-Stack', 'go-service', '-DryRun', '-ProjectRoot', $intakeClean, '-Json')
+    Assert-SpecThat (
+        $cliIntakeFail.ExitCode -ne 0 -and $cliIntakeFail.StdErr.Contains('DF_INTAKE_AUDIT_FAILED') -and
+        $cliContractPass.ExitCode -eq 0 -and ($cliContractPass.StdOut | ConvertFrom-Json).status -ceq 'pass' -and
+        $cliScaffoldDry.ExitCode -eq 0 -and ($cliScaffoldDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run'
+    ) 'CLI df gate -Intake, df gate -Contract, and df spec scaffold-tests execute and fail closed cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
