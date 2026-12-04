@@ -47,19 +47,22 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df task sync [-BaseRef origin/main] [-Json]` — checks drift against the target `base` branch before PR publication.
   - `df task audit`
   - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — safely deletes merged `task/*` branches (`git branch -d`, or `-D` when patch-equivalent via `git cherry`) while protecting active/dirty worktrees, unmerged branches, and quarantine (`config/worktree-quarantine.json`); `-IncludeMergedWorktrees` also removes clean merged linked worktrees.
-- `df kb` — interacts with Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor` with `federation` status, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`, `promote`), including federated recall against the shared KB (`df kb recall -Query <text> -IncludeShared [-SharedRoot <dir>]`), fail-closed promotion proposals into the shared KB inbox (`df kb promote -RecordId <id> [-SharedRoot <dir>] [-TargetAudience portfolio|internal]`), and shared inbox triage (`kb_inbox.py list|validate|accept`).
+- `df kb` — interacts with Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor` with `federation` status, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`, `promote`, `capabilities`, `ingest`), including federated recall against the shared KB (`df kb recall -Query <text> -IncludeShared [-SharedRoot <dir>]`), fail-closed promotion proposals into the shared KB inbox (`df kb promote -RecordId <id> [-SharedRoot <dir>] [-TargetAudience portfolio|internal]`), safe offline multi-format ingest (`df kb capabilities -Json`, `df kb ingest -Path <file> [-DryRun] [-Json]` for Tier A and Tier B `.docx`/`.pdf` with zip-bomb, XXE, and active PDF refusal), and shared inbox triage (`kb_inbox.py list|validate|accept|reject`; **7** canonical records in the shared KB).
 - `df gate` — runs verification (`df gate -Quick` for sub-3s PowerShell AST, JSON manifest validation, `kb check`, and live `df mcp smoke`, `df gate -PushSize` for the 10 MiB / 40 MiB push-size and forbidden-artifact verifier `scripts/verify-push-size.ps1`, `df gate -Full` for the complete `quality-gate.ps1` suite).
-- `df pr` — inspects GitHub PR state and runs merge preflight (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
+- `df pr` — inspects GitHub PR state, verifies account/merge safeguards, and runs merge preflight (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`, `df pr safeguards [-Json]`).
 - `df viewer` — controls the local dashboard (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
-- `df mcp` — runs the stdio JSON-RPC 2.0 Control Plane server (`df mcp start`, `df mcp manifest -Json` for IDE registration, `df mcp smoke -Json` for live stdio verification of all `18` tools: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`, `handover_preview`, `doctor_report`, `backup_verify`, `profiles_catalog`, `project_scaffold_preview`, `task_gc_preview`, `agents_sync_preview`, `deps_sbom`, `kb_promote_preview`).
+- `df mcp` — runs the stdio JSON-RPC 2.0 Control Plane server (`df mcp start`, `df mcp manifest -Json` for IDE registration, `df mcp smoke -Json` for live stdio verification of all `20` tools: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`, `handover_preview`, `doctor_report`, `backup_verify`, `profiles_catalog`, `project_scaffold_preview`, `task_gc_preview`, `agents_sync_preview`, `deps_sbom`, `kb_promote_preview`, `artifact_verify_signature`, `kb_ingest_capabilities`).
 - `df agents` — generates thin AI adapter entrypoints without duplicating canonical rules (`df agents sync [-OutDir <dir>] [-DryRun] [-Json]` writes `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/00-core.mdc`).
 - `df new` — scaffolds isolated polyglot product repositories:
   - `df new -ListProfiles -Json` — lists all 9 stack profiles (`ts-web`, `py-api`, `py-data`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`, `db-stack`), `C1/C2/C3` tiers, and NDA levels.
   - `df new -Name <name> -Destination <dir> -Profiles ts-web,py-api -Tier C2 -NdaLevel strict-local-only [-ClientName <client>] [-DryRun] [-Json]`.
-- `df handover` — exports a sanitized client delivery archive with an embedded CycloneDX 1.5 `sbom.cdx.json` and `HANDOVER-MANIFEST.json` provenance (`df handover -OutDir <dir> [-ProjectRoot <dir>] [-SkipSbom] [-MaxFileBytes <n>] [-DryRun] [-Json]`).
-- `df backup` — creates and verifies SHA-256 attested Studio Control Plane backups:
-  - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-DryRun] [-Json]`
-  - `df backup verify -ArchivePath <zip> [-Json]`
+- `df handover` — exports a sanitized client delivery archive with an embedded CycloneDX 1.5 `sbom.cdx.json`, `HANDOVER-MANIFEST.json` provenance, and optional detached ECDSA P-256 `.sig.json` signature (`df handover -OutDir <dir> [-ProjectRoot <dir>] [-SigningKeyPath <pem>] [-Signer <name>] [-SkipSbom] [-MaxFileBytes <n>] [-DryRun] [-Json]`).
+- `df backup` — creates, signs with ECDSA P-256, and verifies SHA-256 attested Studio Control Plane backups:
+  - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-SigningKeyPath <pem>] [-Signer <name>] [-DryRun] [-Json]`
+  - `df backup verify -ArchivePath <zip> [-PublicKeyPath <pem>] [-Json]`
+  - `df backup keygen -OutDir <dir> [-Name <stem>] [-Force] [-Json]`
+  - `df backup sign -ArtifactPath <file> -PrivateKeyPath <pem> [-Signer <name>] [-Json]`
+  - `df backup verify-sig -ArtifactPath <file> [-SignaturePath <sig.json>] [-PublicKeyPath <pem>] [-Json]`
 - `df deps` — runs offline supply-chain checks across all 9 stacks (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`, including `DEPS_DB_FLOATING_IMAGE`) and generates deterministic CycloneDX 1.5 JSON SBOMs with PURL/OCI components (`df deps sbom [-ProjectRoot <dir>] [-OutPath <file>] [-Json]`).
 - `df profile` — manages multi-client Git identity and NDA profile vault entries (`df profile list|add|show|apply|remove -VaultPath <json>`).
 
@@ -69,7 +72,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 - **Project Passport (`.etalon.json`):** stores `projectId`, `name`, `clientName`, `tier`, `ndaLevel`, and `profiles`; consumed by `df-mcp`, `df handover`, and `df deps audit`.
 - **Command Center UI (`scripts/project-viewer.html`):**
   - Provides `18` Design Token theme × accent combinations (Rule 7: `system|light|dark` × 9 accents `blue..teal`) meeting WCAG 2.2 AA (`>= 4.5:1`, including `.heat-3`/`.heat-4` via `--vel-heat-ink`), `.vel-bar:focus-visible`, `aria-live="polite"`, `role="group"`/`role="button"`/`aria-pressed`, and `prefers-reduced-motion`.
-  - Provides full 10-locale Rule 15 localization (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` `rtl` with `<bdi>` wrapping and chronological LTR charts, `fr`, `bn`, `pt-BR`, `de`; 44 keys × 10 locales = 440 strings), the protected `GET /studio` endpoint with the Knowledge & Supply Chain dashboard panel (`#studio-section`: local + shared KB metrics, 9 profiles, CycloneDX 1.5 SBOM, `specStatus`), and visibility-aware auto-refresh (`Off / 30s / 60s`).
+  - Provides full 10-locale Rule 15 localization (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` `rtl` with `<bdi>` wrapping and chronological LTR charts, `fr`, `bn`, `pt-BR`, `de`; 74 keys × 10 locales = 740 strings), the protected `GET /studio` (with `backup` telemetry) and `GET /studio-kb` endpoints powering the Knowledge & Supply Chain dashboard panel (`#studio-section`: local + shared KB metrics, `#studio-kb-form` interactive search, 9 profiles, CycloneDX 1.5 SBOM, `specStatus`), and visibility-aware auto-refresh (`Off / 30s / 60s`).
 
 ## 5. Errors and Recovery
 
@@ -77,7 +80,8 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 - `WORKTREE_AUDIT_*`: dirty sibling worktree or misconfigured worktree Git identity; run `df task audit` and re-run `scripts/github/configure-local.ps1` inside the affected worktree.
 - `KB2_INVALID_PATH` / `KB2_REPARSE_POINT`: fail-closed refusal of UNC network paths, Win32 device paths, or reparse points (junctions/symlinks); pass a direct local drive path.
 - `HANDOVER_SECRET_DETECTED:<file>` / `HANDOVER_OUTDIR_INSIDE_SOURCE`: handover export blocked due to a leaked secret/key pattern in source files or destination placed inside source root; remove the secret and target an external empty directory.
-- `BACKUP_ARCHIVE_SHA_MISMATCH` / `BACKUP_ZIP_SLIP_DETECTED`: backup archive digest mismatch or path traversal entry detected; discard corrupted archive and verify an earlier backup.
+- `BACKUP_ARCHIVE_SHA_MISMATCH` / `BACKUP_ZIP_SLIP_DETECTED` / `SIGNING_*`: backup archive digest mismatch, path traversal entry, failed ECDSA P-256 signature verification, or key generation attempted inside a Git repository (`SIGNING_KEY_INSIDE_REPO`); keep private keys outside repositories and verify the signed artifact.
+- `KB_INGEST_*`: fail-closed offline ingest refusal on `.docx` zip-bombs or DTD/XXE (`KB_INGEST_ZIP_BOMB` / `KB_INGEST_XML_UNSAFE`), active `.pdf` triggers (`KB_INGEST_PDF_ACTIVE_CONTENT`), detected secrets (`KB2_POSSIBLE_SECRET`), or unsupported Tier C/D binaries (`KB_INGEST_UNSUPPORTED_FORMAT`).
 - `MCP_NDA_EGRESS_BLOCKED` / `MCP_CRON_WRITE_FORBIDDEN`: `df-mcp` refused cloud egress on a `strict-local-only` project or blocked a direct write from background `cron`.
 
 ## 6. Privacy and NDA

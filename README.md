@@ -1,8 +1,8 @@
 # Development Folder V2 / Studio OS V3
 
 **Назначение:** безопасный, воспроизводимый эталон и локальный Control Plane для создания и сопровождения изолированных проектов на современных языках и стеках.
-**Версия продукта:** 1.0.0-v3.12
-**Статус:** GitHub foundation и реализованное ядро Personal Software Studio OS V3 + Dual-KB 2.0 (`T-172`..`T-217`, 9 стековых профилей, 18 MCP-инструментов, встроенный SBOM при сдаче, `GET /studio` в просмотрщике и `24` принятые записи БЗ) активны и переведены в `READY` (`spec/ТЗ.md` `1.0.0-ready-v3`); отложенные расширения `v2.0` (облачный release signing, внешние OCR/ASR-воркеры и автономные runtime-адаптеры агентов) сохраняются `DRAFT / NOT READY` в [spec/СОСТОЯНИЕ.md](spec/СОСТОЯНИЕ.md). Создание worktree и координация задач описаны в [task workflow](tasks/README.md).
+**Версия продукта:** 1.0.0-v3.13
+**Статус:** GitHub foundation и реализованное ядро Personal Software Studio OS V3 + Dual-KB 2.0 (`T-172`..`T-221`, 9 стековых профилей, 20 MCP-инструментов, криптографическая подпись ECDSA P-256 для handover/backup, безопасный офлайн multi-format KB ingest, автоматическая проверка account/merge safeguards `df pr safeguards`, встроенный SBOM при сдаче, `GET /studio` + `GET /studio-kb` + `740` переведённых строк UI в просмотрщике, `24` принятые локальные и `7` общих записей БЗ) активны и переведены в `READY` (`spec/ТЗ.md` `1.0.0-ready-v3`); отложенные расширения `v2.0` (облачный HSM release signing, внешние OCR/ASR-воркеры и автономные runtime-адаптеры агентов) сохраняются `DRAFT / NOT READY` в [spec/СОСТОЯНИЕ.md](spec/СОСТОЯНИЕ.md). Создание worktree и координация задач описаны в [task workflow](tasks/README.md).
 
 ## Принципы
 
@@ -33,5 +33,5 @@
 
 - Рабочие нормы: [rules/RULES.md](rules/RULES.md) (`rules/policy-lock.json`).
 - Пользовательская справка Studio OS V3: [RU](docs/studio-v3-guide.ru.md) | [EN](docs/studio-v3-guide.en.md).
-- База знаний Dual-KB 2.0: [knowledge/README.md](knowledge/README.md) и [docs/local-knowledge.md](docs/local-knowledge.md) (23 верифицированные локальные записи в `knowledge/catalog.json`).
+- База знаний Dual-KB 2.0: [knowledge/README.md](knowledge/README.md) и [docs/local-knowledge.md](docs/local-knowledge.md) (24 верифицированные локальные записи в `knowledge/catalog.json` и 7 канонических записей общей БЗ).
 - История изменений: [CHANGELOG.md](CHANGELOG.md). Передача контекста: [docs/handoff.md](docs/handoff.md). Исходный аудит-реестр: [T-008](tasks/T-008-audit-remediation.md).

@@ -11,7 +11,7 @@ Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'KbIngest.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.12'
+$script:McpServerVersion = '1.0.0-v3.13'
 $script:McpDefaultProtocolVersion = '2024-11-05'
 
 function Invoke-McpCleanGit {
