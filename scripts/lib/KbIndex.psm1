@@ -1645,12 +1645,355 @@ function Invoke-KbCaptureDraft {
     }
 }
 
+function Resolve-KbSharedRoot {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+
+    $validateShared = {
+        param([string]$Candidate)
+        try {
+            $full = Assert-KbLocalPath -Path $Candidate -MustExist $true
+            if (-not [IO.Directory]::Exists($full)) { throw 'KB_SHARED_UNAVAILABLE' }
+            $null = Resolve-KbRelFile -Root $full -RelativePath 'knowledge/catalog.json'
+            return $full
+        } catch {
+            throw 'KB_SHARED_UNAVAILABLE'
+        }
+    }
+
+    $envPath = [Environment]::GetEnvironmentVariable('ETALON_KNOWLEDGE_BASE')
+    if (-not [string]::IsNullOrWhiteSpace($envPath)) {
+        return (& $validateShared $envPath)
+    }
+
+    $fullProj = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $searchDirs = [Collections.Generic.List[string]]::new()
+    $searchDirs.Add($fullProj)
+    $parent1 = Split-Path -Parent $fullProj
+    if ($parent1 -and (Split-Path -Leaf $parent1) -ieq '.worktrees') {
+        $adminRoot = Split-Path -Parent $parent1
+        if ($adminRoot) { $searchDirs.Add($adminRoot) }
+    }
+
+    foreach ($dir in $searchDirs) {
+        $markerPath = Join-Path $dir '.etalon.json'
+        if (-not (Test-Path -LiteralPath $markerPath)) { continue }
+        $safeMarker = Assert-KbLocalPath -Path $markerPath -MustExist $true
+        try {
+            $markerObj = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($safeMarker)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
+        } catch {
+            throw 'KB_SHARED_UNAVAILABLE'
+        }
+        if ($markerObj -isnot [Collections.IDictionary] -or -not $markerObj.Contains('knowledge_base') -or $null -eq $markerObj['knowledge_base']) {
+            return $null
+        }
+        $kbLoc = $markerObj['knowledge_base']
+        if ($kbLoc -isnot [string] -or [string]::IsNullOrWhiteSpace($kbLoc)) {
+            throw 'KB_SHARED_UNAVAILABLE'
+        }
+        return (& $validateShared $kbLoc)
+    }
+
+    return $null
+}
+
+function Search-KbFederated {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$Query,
+        [string]$SharedRoot,
+        [switch]$IncludeShared,
+        [string]$AsOf,
+        [string]$CallerProjectId,
+        [string]$CallerRole = 'role:owner',
+        [string]$EntityId,
+        [switch]$AllowRestricted,
+        [switch]$IncludeWithdrawn,
+        [switch]$IncludeDrafts,
+        [ValidateRange(1,100)][int]$Limit = 20,
+        [ValidateRange(512,2097152)][int]$MaxOutputBytes = 131072,
+        [string]$IndexPath
+    )
+
+    $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $localArgs = @{
+        ProjectRoot    = $fullLocalRoot
+        Query          = $Query
+        CallerRole     = $CallerRole
+        Limit          = $Limit
+        MaxOutputBytes = $MaxOutputBytes
+    }
+    if ($AsOf) { $localArgs['AsOf'] = $AsOf }
+    if ($CallerProjectId) { $localArgs['CallerProjectId'] = $CallerProjectId }
+    if ($EntityId) { $localArgs['EntityId'] = $EntityId }
+    if ($AllowRestricted) { $localArgs['AllowRestricted'] = $true }
+    if ($IncludeWithdrawn) { $localArgs['IncludeWithdrawn'] = $true }
+    if ($IncludeDrafts) { $localArgs['IncludeDrafts'] = $true }
+    if ($IndexPath) { $localArgs['IndexPath'] = $IndexPath }
+
+    $localRes = Search-KbIndex @localArgs
+    $combined = [Collections.Generic.List[object]]::new()
+    foreach ($rec in $localRes.records) {
+        $combined.Add([pscustomobject][ordered]@{
+            origin          = 'local'
+            collectionId    = $localRes.collectionId
+            id              = $rec.id
+            kind            = $rec.kind
+            title           = $rec.title
+            status          = $rec.status
+            classification  = $rec.classification
+            scope           = $rec.scope
+            originProjectId = $rec.originProjectId
+            path            = $rec.path
+            contentSha256   = $rec.contentSha256
+            recordedAt      = $rec.recordedAt
+            validFrom       = $rec.validFrom
+            validUntil      = $rec.validUntil
+            supersedes      = $rec.supersedes
+            supersededBy    = $rec.supersededBy
+            isStale         = $rec.isStale
+            snippet         = $rec.snippet
+            rrfScore        = $rec.rrfScore
+        })
+    }
+
+    $wantShared = ($IncludeShared -or -not [string]::IsNullOrWhiteSpace($SharedRoot))
+    $resolvedShared = $null
+    $sharedProjectId = $null
+    $totalMatches = [int]$localRes.totalMatches
+    $federated = $false
+
+    if ($wantShared) {
+        if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
+            try {
+                $resolvedShared = Assert-KbLocalPath -Path $SharedRoot -MustExist $true
+                if (-not [IO.Directory]::Exists($resolvedShared)) { throw 'KB_SHARED_UNAVAILABLE' }
+                $null = Resolve-KbRelFile -Root $resolvedShared -RelativePath 'knowledge/catalog.json'
+            } catch {
+                throw 'KB_SHARED_UNAVAILABLE'
+            }
+        } else {
+            $resolvedShared = Resolve-KbSharedRoot -ProjectRoot $fullLocalRoot
+            if ([string]::IsNullOrWhiteSpace($resolvedShared)) {
+                throw 'KB_SHARED_UNAVAILABLE'
+            }
+        }
+
+        if (-not $resolvedShared.Equals($fullLocalRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            $sharedCorpus = Read-KbCatalogNormalized -Root $resolvedShared
+            $sharedProjectId = $sharedCorpus.projectId
+            $sharedIndexDir = if ($IndexPath) { Split-Path -Parent (Assert-KbLocalPath -Path $IndexPath -MustExist $false) } else { Join-Path $fullLocalRoot '.index' }
+            $sharedIndexPath = Join-Path $sharedIndexDir ("shared-{0}.sqlite" -f $sharedCorpus.projectId)
+
+            $effectiveCallerProject = if ($sharedCorpus.schemaVersion -eq 1) {
+                # Schema 1 catalogs omit per-record scope/classification/audience fields; use collection projectId.
+                $sharedCorpus.projectId
+            } elseif (-not [string]::IsNullOrWhiteSpace($CallerProjectId)) {
+                $CallerProjectId
+            } else {
+                $localRes.collectionId
+            }
+
+            $sharedArgs = @{
+                ProjectRoot     = $resolvedShared
+                Query           = $Query
+                CallerProjectId = $effectiveCallerProject
+                CallerRole      = $CallerRole
+                Limit           = $Limit
+                MaxOutputBytes  = $MaxOutputBytes
+                IndexPath       = $sharedIndexPath
+            }
+            if ($AsOf) { $sharedArgs['AsOf'] = $AsOf }
+            if ($EntityId) { $sharedArgs['EntityId'] = $EntityId }
+            if ($AllowRestricted -and $CallerRole.Trim() -ceq 'role:owner') { $sharedArgs['AllowRestricted'] = $true }
+            if ($IncludeWithdrawn) { $sharedArgs['IncludeWithdrawn'] = $true }
+            if ($IncludeDrafts) { $sharedArgs['IncludeDrafts'] = $true }
+
+            $sharedRes = Search-KbIndex @sharedArgs
+            $federated = $true
+            $totalMatches += [int]$sharedRes.totalMatches
+            foreach ($rec in $sharedRes.records) {
+                $combined.Add([pscustomobject][ordered]@{
+                    origin          = 'shared'
+                    collectionId    = $sharedRes.collectionId
+                    id              = $rec.id
+                    kind            = $rec.kind
+                    title           = $rec.title
+                    status          = $rec.status
+                    classification  = $rec.classification
+                    scope           = $rec.scope
+                    originProjectId = $rec.originProjectId
+                    path            = $rec.path
+                    contentSha256   = $rec.contentSha256
+                    recordedAt      = $rec.recordedAt
+                    validFrom       = $rec.validFrom
+                    validUntil      = $rec.validUntil
+                    supersedes      = $rec.supersedes
+                    supersededBy    = $rec.supersededBy
+                    isStale         = $rec.isStale
+                    snippet         = $rec.snippet
+                    rrfScore        = $rec.rrfScore
+                })
+            }
+        }
+    }
+
+    $orderedHits = @(
+        $combined | Sort-Object `
+            @{ Expression = { [double]$_.rrfScore }; Descending = $true }, `
+            @{ Expression = { if ($_.origin -ceq 'local') { 0 } else { 1 } }; Ascending = $true }, `
+            @{ Expression = { [string]$_.id }; Ascending = $true } |
+            Select-Object -First $Limit
+    )
+
+    $finalHits = [Collections.Generic.List[object]]::new()
+    foreach ($hit in $orderedHits) {
+        $cand = [pscustomobject][ordered]@{
+            status          = 'ok'
+            federated       = $federated
+            localProjectId  = $localRes.collectionId
+            sharedProjectId = $sharedProjectId
+            sharedRoot      = $resolvedShared
+            asOf            = $localRes.asOf
+            query           = $Query
+            totalMatches    = $totalMatches
+            returned        = $finalHits.Count + 1
+            truncated       = $false
+            hits            = @($finalHits) + @($hit)
+        }
+        $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $cand -Depth 10))
+        if ($bytes -gt $MaxOutputBytes) {
+            if ($finalHits.Count -eq 0 -and -not [string]::IsNullOrEmpty($hit.snippet)) {
+                $hit.snippet = ''
+                $cand.hits = @($hit)
+                $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $cand -Depth 10))
+            }
+            if ($bytes -gt $MaxOutputBytes) { break }
+        }
+        $finalHits.Add($hit)
+    }
+
+    return [pscustomobject][ordered]@{
+        status          = 'ok'
+        federated       = $federated
+        localProjectId  = $localRes.collectionId
+        sharedProjectId = $sharedProjectId
+        sharedRoot      = $resolvedShared
+        asOf            = $localRes.asOf
+        query           = $Query
+        totalMatches    = $totalMatches
+        returned        = $finalHits.Count
+        truncated       = ($finalHits.Count -lt $totalMatches)
+        hits            = @($finalHits)
+    }
+}
+
+function Invoke-KbPromoteProposal {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$RecordId,
+        [string]$SharedRoot,
+        [string]$Author = 'operator',
+        [string]$Audience = 'portfolio-general',
+        [switch]$DryRun
+    )
+
+    $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $localCorpus = Read-KbCatalogNormalized -Root $fullLocalRoot
+    $record = @($localCorpus.records | Where-Object { $_.id -ceq $RecordId }) | Select-Object -First 1
+    if ($null -eq $record -or $record.status -cne 'accepted') {
+        throw 'KB_PROMOTE_NOT_ACCEPTED'
+    }
+    Assert-KbNoSecret ($record.title + "`n" + $record.bodyMarkdown)
+
+    $resolvedShared = $null
+    if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
+        try {
+            $resolvedShared = Assert-KbLocalPath -Path $SharedRoot -MustExist $true
+            if (-not [IO.Directory]::Exists($resolvedShared)) { throw 'KB_SHARED_UNAVAILABLE' }
+            $null = Resolve-KbRelFile -Root $resolvedShared -RelativePath 'knowledge/catalog.json'
+        } catch {
+            throw 'KB_SHARED_UNAVAILABLE'
+        }
+    } else {
+        $resolvedShared = Resolve-KbSharedRoot -ProjectRoot $fullLocalRoot
+        if ([string]::IsNullOrWhiteSpace($resolvedShared)) {
+            throw 'KB_SHARED_UNAVAILABLE'
+        }
+    }
+
+    $inboxDir = Assert-KbLocalPath -Path (Join-Path $resolvedShared 'data/knowledge/inbox') -MustExist $false
+    $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $nonce = ([guid]::NewGuid().ToString('N')).Substring(0, 8)
+    $proposalId = "promote-$($record.id)-$stamp-$nonce"
+    $relFile = "data/knowledge/inbox/$proposalId.json"
+    $ready = Assert-KbLocalPath -Path (Join-Path $inboxDir "$proposalId.json") -MustExist $false
+
+    $proposal = [ordered]@{
+        schemaVersion       = 2
+        id                  = $proposalId
+        kind                = 'promotion-proposal'
+        status              = 'draft'
+        sourceProjectId     = $localCorpus.projectId
+        sourceRecordId      = $record.id
+        sourceKind          = $record.kind
+        sourceContentSha256 = $record.contentSha256
+        title               = $record.title
+        text                = $record.bodyMarkdown
+        audience            = @($Audience)
+        author              = $Author
+        createdAt           = [DateTimeOffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+        provenance          = [ordered]@{
+            originCollectionId = $localCorpus.collectionId
+            originRelPath      = $record.relPath
+            originSha256       = $record.contentSha256
+        }
+    }
+
+    if (-not $DryRun) {
+        [void][IO.Directory]::CreateDirectory($inboxDir)
+        $null = Assert-KbLocalPath -Path $inboxDir -MustExist $true
+        $stage = "$ready.part"
+        $json = (($proposal | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
+        $bytes = $script:Kb2Utf8.GetBytes($json)
+        $stream = $null
+        $moved = $false
+        try {
+            $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+            $stream.Dispose()
+            $stream = $null
+            [IO.File]::Move($stage, $ready, $false)
+            $moved = $true
+        } finally {
+            if ($null -ne $stream) { $stream.Dispose() }
+            if (-not $moved -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+        }
+    }
+
+    return [pscustomobject][ordered]@{
+        status              = $(if ($DryRun) { 'dry_run' } else { 'proposed' })
+        sharedRoot          = $resolvedShared
+        sourceProjectId     = $localCorpus.projectId
+        sourceRecordId      = $record.id
+        sourceContentSha256 = $record.contentSha256
+        file                = $relFile
+        proposal            = $proposal
+    }
+}
+
 Export-ModuleMember -Function @(
     'Assert-KbLocalPath',
+    'Resolve-KbSharedRoot',
     'Build-KbIndex',
     'Search-KbIndex',
+    'Search-KbFederated',
     'Get-KbGraphWalk',
     'Build-KbMentalModel',
     'Invoke-KbAcceptDraft',
-    'Invoke-KbCaptureDraft'
+    'Invoke-KbCaptureDraft',
+    'Invoke-KbPromoteProposal'
 )
