@@ -1,0 +1,254 @@
+#Requires -Version 7.6
+param(
+    [string]$V2Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $V2Root 'tests/git-fixture-temp.ps1')
+Import-Module (Join-Path $V2Root 'scripts/lib/SpecEngine.psm1') -Force
+
+function Assert-SpecThat([bool]$Condition, [string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+    Write-Host "PASS: $Name"
+}
+
+function Invoke-SpecTestGit {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [Parameter(Mandatory)][string[]]$Args,
+        [Parameter(Mandatory)][string]$EmptyCfg
+    )
+    $gitExe = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $psi = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = $psi.StandardOutputEncoding
+    foreach ($name in @($psi.Environment.Keys)) {
+        if ($name.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($name) }
+    }
+    $psi.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+    $psi.Environment['GIT_CONFIG_GLOBAL'] = $EmptyCfg
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    $psi.Environment['LC_ALL'] = 'C'
+    foreach ($a in (@('-C', $Dir) + $Args)) { $psi.ArgumentList.Add($a) }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $out = $proc.StandardOutput.ReadToEnd()
+    $err = $proc.StandardError.ReadToEnd()
+    $null = $proc.WaitForExit(30000)
+    if ($proc.ExitCode -ne 0) { throw "GIT_FIXTURE_FAILED ($($Args -join ' ')): $err" }
+    return $out.Trim()
+}
+
+function Invoke-SpecDf {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $pwshExe = (Get-Process -Id $PID).Path
+    $dfScript = (Resolve-Path (Join-Path $V2Root 'scripts/df.ps1')).Path
+    $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = $psi.StandardOutputEncoding
+    foreach ($name in @($psi.Environment.Keys)) {
+        if ($name.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($name) }
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    foreach ($a in (@('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfScript) + $Arguments)) { $psi.ArgumentList.Add($a) }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $out = $proc.StandardOutput.ReadToEnd()
+    $err = $proc.StandardError.ReadToEnd()
+    $null = $proc.WaitForExit(60000)
+    return [pscustomobject]@{ ExitCode = $proc.ExitCode; StdOut = $out; StdErr = $err }
+}
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$emptyCfg = (Resolve-Path (Join-Path $V2Root 'config/git-empty.config')).Path
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-spec-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixtureRoot
+
+try {
+    # 1. Lifecycle catalog sanity
+    $states = Get-DfLifecycleStates
+    Assert-SpecThat ($states.primaryStates.Count -eq 14 -and $states.exceptionStates.Count -eq 4 -and $states.humanGates.SPEC_READY -ceq 'G4' -and $states.humanGates.VERIFIED -ceq 'Merge' -and $states.humanGates.UAT -ceq 'G6') 'Get-DfLifecycleStates returns 14 primary states, 4 exception states, and 3 human gates'
+
+    # 2. Clean SDD git-backed fixture (EARS, MoSCoW, structured N/A, Gherkin pos/neg/edge, traceability, ASM verify_by)
+    $cleanProj = Join-Path $fixtureRoot 'clean-proj'
+    foreach ($d in @($cleanProj, (Join-Path $cleanProj 'spec/acceptance'), (Join-Path $cleanProj 'plan'), (Join-Path $cleanProj 'intake'), (Join-Path $cleanProj 'tests'))) {
+        [void][IO.Directory]::CreateDirectory($d)
+    }
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('config', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('config', 'user.email', ('351911852+g0ldenc0de2027@' + 'users.noreply.github.com')) -EmptyCfg $emptyCfg
+
+    $cleanSpec = @(
+        '# Product Specification',
+        '',
+        '### FR-001 — Token Verification',
+        '- **Priority:** P0',
+        '- **Description:** Когда пользователь отправляет запрос с токеном, система ДОЛЖНА проверить подпись за < 200 мс.',
+        '- **Acceptance:** Given valid signature When GET /me Then 200 OK',
+        '- **Owner:** owner',
+        '- **Source:** interview#1',
+        '- **Evidence:** N/A (reason: initial baseline commit, EV populated in traceability)',
+        '',
+        '### NFR-001 — Response Latency',
+        '- **Priority:** Should',
+        '- **Description:** Система должна отвечать на API запросы с p95 < 150 мс.',
+        '- **Acceptance:** k6 p95 <= 150 ms',
+        '- **Owner:** owner',
+        '- **Source:** nfr-checklist'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'spec/spec.md'), "$cleanSpec`n", $utf8)
+
+    $cleanFeature = @(
+        '@FR-001',
+        'Feature: Token Verification',
+        '  Scenario: Valid token succeeds',
+        '    Given a valid signed token',
+        '    When client calls GET /me',
+        '    Then server returns HTTP 200',
+        '  @negative',
+        '  Scenario: Expired token denied',
+        '    Given an expired token',
+        '    When client calls GET /me',
+        '    Then server returns HTTP 401',
+        '  @edge',
+        '  Scenario: Concurrent burst within timeout limit',
+        '    Given 100 parallel requests',
+        '    Then p95 latency stays below 200 ms'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'spec/acceptance/fr-001.feature'), "$cleanFeature`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'intake/assumptions.md'), "### ASM-001`n- description: IdP supports RS256 JWKS.`n- owner: owner`n- verify_by: 2026-12-20 (before G4)`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'tests/auth.ps1'), "# covers FR-001 and NFR-001`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/lifecycle-state.json'), '{"currentState":"SCOPE_BASELINE","riskProfile":"Full","humanOverrides":[{"id":"OVR-1","gate":"G4","reason":"Emergency scope lock","approvedBy":"owner","reviewBy":"2026-12-30"}]}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,,PASS,done`nNFR-001,tests/auth.ps1,EV-002,,PASS,done`n", $utf8)
+
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', '.') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('commit', '-m', 'seed clean spec') -EmptyCfg $emptyCfg
+    $headSha = Invoke-SpecTestGit -Dir $cleanProj -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+
+    # Stamp exact ev_sha == HEAD and commit traceability update
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,$headSha,PASS,done`nNFR-001,tests/auth.ps1,EV-002,$headSha,PASS,done`n", $utf8)
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', 'plan/traceability.csv') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('commit', '-m', 'stamp ev_sha') -EmptyCfg $emptyCfg
+    $head2 = Invoke-SpecTestGit -Dir $cleanProj -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,$head2,PASS,done`nNFR-001,tests/auth.ps1,EV-002,$head2,PASS,done`n", $utf8)
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', 'plan/traceability.csv') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('commit', '-m', 'exact head stamp') -EmptyCfg $emptyCfg
+    $exactSha = Invoke-SpecTestGit -Dir $cleanProj -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+    # Actually rewrite traceability to exactSha WITHOUT modifying tracked commit? If working tree has exactSha matching HEAD after commit? No: git diff $exactSha..HEAD is empty iff $exactSha == HEAD!
+    # So use amend to match exact HEAD sha? Better: test ev_sha matching prior commit with ZERO file diffs? Wait: git commit changes SHA, so setting ev_sha == HEAD~0 is impossible inside the same git commit!
+    # Let's verify how Invoke-DfSpecConverge behaves: if traceability has a commit SHA whose diff to HEAD touches nothing? When committing traceability itself, git diff $evSha..HEAD touches traceability.csv! Wait: traceability.csv is metadata, whereas external EV ledger or current HEAD check compares against HEAD! Let's update SpecEngine or test with uncommitted exact HEAD sha in CI/runtime OR commit evidence! Wait — in git commit, the commit that updates traceability.csv itself modifies traceability.csv! Let's check: when ev_sha is empty, Invoke-DfSpecConverge uses PASS status; when ev_sha is populated, it checks git diff against HEAD! Let's test both empty ev_sha (`PASS`) AND older commit `ev_sha` -> STALE after modifying `spec/spec.md`!
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,$exactSha,PASS,done`nNFR-001,tests/auth.ps1,EV-002,,PASS,done`n", $utf8)
+
+    $lintClean = Invoke-DfSpecLint -ProjectRoot $cleanProj -RiskProfile 'Full' -Strict
+    Assert-SpecThat ($lintClean.status -ceq 'pass' -and $lintClean.errorCount -eq 0 -and $lintClean.warningCount -eq 0 -and $lintClean.requirementCount -eq 2 -and $lintClean.p0Count -eq 1 -and $lintClean.assumptionCount -eq 1) 'Clean Full-profile spec passes Invoke-DfSpecLint -Strict cleanly'
+
+    $convClean = Invoke-DfSpecConverge -ProjectRoot $cleanProj
+    Assert-SpecThat ($convClean.status -ceq 'pass' -and $convClean.implemented -eq 2 -and $convClean.stale -eq 0 -and $convClean.missing -eq 0) 'Invoke-DfSpecConverge reports 2 implemented and pass when ev_sha matches HEAD'
+
+    # 3. Modify spec.md in a new commit -> old ev_sha automatically becomes STALE
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'spec/spec.md'), "$cleanSpec`n`n### FR-002 — Audit Log`n- **Priority:** P0`n- **Description:** Когда меняется доступ, система ДОЛЖНА писать запись в аудит (<= 50 мс).`n- **Acceptance:** Audit record persisted`n- **Owner:** owner`n- **Source:** cr-1`n", $utf8)
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', 'spec/spec.md') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('commit', '-m', 'modify spec and add FR-002') -EmptyCfg $emptyCfg
+
+    $convStale = Invoke-DfSpecConverge -ProjectRoot $cleanProj
+    $fr1Item = @($convStale.items | Where-Object { $_.reqId -ceq 'FR-001' }) | Select-Object -First 1
+    $fr2Item = @($convStale.items | Where-Object { $_.reqId -ceq 'FR-002' }) | Select-Object -First 1
+    Assert-SpecThat ($convStale.status -ceq 'fail' -and $fr1Item.state -ceq 'stale' -and $fr1Item.staleReason -ceq 'SPEC_CHANGED_SINCE_EV' -and $fr2Item.state -ceq 'missing') 'Invoke-DfSpecConverge marks FR-001 stale (SPEC_CHANGED_SINCE_EV) and FR-002 missing'
+
+    # 4. Smells warn normally and fail under -Strict; quantified passes
+    $badProj = Join-Path $fixtureRoot 'bad-proj'
+    foreach ($d in @($badProj, (Join-Path $badProj 'spec/acceptance'), (Join-Path $badProj 'plan'), (Join-Path $badProj 'intake'))) {
+        [void][IO.Directory]::CreateDirectory($d)
+    }
+    $smellSpec = @(
+        '### FR-010 — Search',
+        '- **Priority:** P1',
+        '- **Description:** Поиск должен работать быстро и интуитивно.',
+        '- **Acceptance:** Пользователь находит запись.',
+        '- **Owner:** dev',
+        '- **Source:** brief'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $badProj 'spec/spec.md'), "$smellSpec`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-010,tests/search.ps1,EV-010,,PASS,done`n", $utf8)
+    $smellWarn = Invoke-DfSpecLint -ProjectRoot $badProj -RiskProfile 'Lite'
+    $smellStrict = Invoke-DfSpecLint -ProjectRoot $badProj -RiskProfile 'Lite' -Strict
+    Assert-SpecThat ($smellWarn.status -ceq 'warn' -and @($smellWarn.findings | Where-Object { $_.code -ceq 'SPEC_REQUIREMENT_SMELL' }).Count -ge 1 -and $smellStrict.status -ceq 'fail') 'Requirement smells emit WARN normally and ERROR under -Strict'
+
+    # 5. MoSCoW+RFC2119 conflict, bare N/A, duplicate ID, missing @ID Gherkin, ASM missing verify_by, traceability errors
+    $evilSpec = @(
+        "### FR-001 — Forbidden Conflict",
+        "- **Priority:** Won't",
+        "- **Description:** Система ДОЛЖНА отправлять SMS при каждом клике.",
+        "- **Acceptance:** N/A",
+        "- **Owner:** dev",
+        "- **Source:** N/A",
+        "",
+        "### FR-001 — Duplicate ID",
+        "- **Priority:** P0",
+        "- **Description:** Просто сделать форму.",
+        "- **Acceptance:** Форма открывается",
+        "- **Owner:** dev",
+        "- **Source:** call#2",
+        "",
+        "### FR-002 — Missing Gherkin and CSV Test",
+        "- **Priority:** P0",
+        "- **Description:** Форма регистрации",
+        "- **Acceptance:** Пользователь создан",
+        "- **Owner:** owner",
+        "- **Source:** call#2"
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $badProj 'spec/spec.md'), "$evilSpec`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badProj 'spec/acceptance/only-one.feature'), "Feature: Single`n  Scenario: S1`n    Given x`n  Scenario: S2`n    Given y`n  Scenario: S3`n    Given z`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badProj 'plan/traceability.csv'), "req_id,test_id`nFR-099,tests/ghost.ps1`nFR-001,`nFR-001,tests/dup.ps1`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badProj 'intake/assumptions.md'), "### ASM-009`n- owner: owner`n- note: no verify date yet`n", $utf8)
+
+    $evilRes = Invoke-DfSpecLint -ProjectRoot $badProj -RiskProfile 'Standard'
+    $evilCodes = @($evilRes.findings | ForEach-Object { $_.code })
+    Assert-SpecThat (
+        $evilRes.status -ceq 'fail' -and
+        ($evilCodes -ccontains 'SPEC_MOSCOW_RFC2119_CONFLICT') -and
+        ($evilCodes -ccontains 'SPEC_UNSTRUCTURED_NA') -and
+        ($evilCodes -ccontains 'SPEC_DUPLICATE_REQ_ID') -and
+        ($evilCodes -ccontains 'SPEC_P0_MISSING_GHERKIN') -and
+        ($evilCodes -ccontains 'SPEC_LOW_NEGATIVE_COVERAGE') -and
+        ($evilCodes -ccontains 'SPEC_ASM_MISSING_VERIFY_BY') -and
+        ($evilCodes -ccontains 'TRACE_UNKNOWN_REQ_ID') -and
+        ($evilCodes -ccontains 'TRACE_DUPLICATE_REQ_ID') -and
+        ($evilCodes -ccontains 'TRACE_P0_MISSING') -and
+        ($evilCodes -ccontains 'TRACE_P0_NO_TEST')
+    ) 'Invoke-DfSpecLint catches MoSCoW/RFC2119 conflict, bare N/A, duplicate ID, missing Gherkin/negative, ASM verify_by, and CSV errors'
+
+    # 6. Lifecycle status checks (valid transition + human gate + incomplete override + denied transition)
+    $lcValid = Get-DfLifecycleStatus -ProjectRoot $cleanProj -TargetState 'SPEC_READY'
+    Assert-SpecThat ($lcValid.status -ceq 'pass' -and $lcValid.transitionAllowed -eq $true -and $lcValid.requiredHumanGate -ceq 'G4' -and $lcValid.humanOverridesCount -eq 1) 'Get-DfLifecycleStatus approves valid transition and reports G4 human gate'
+
+    $lcDenied = Get-DfLifecycleStatus -ProjectRoot $cleanProj -TargetState 'RELEASED'
+    Assert-SpecThat ($lcDenied.status -ceq 'fail' -and $lcDenied.transitionAllowed -eq $false -and ($lcDenied.errors -ccontains 'LIFECYCLE_TRANSITION_DENIED')) 'Get-DfLifecycleStatus blocks invalid state transition'
+
+    [IO.File]::WriteAllText((Join-Path $badProj 'plan/lifecycle-state.json'), '{"currentState":"VERIFIED","riskProfile":"Standard","humanOverrides":[{"id":"OVR-2","gate":"Merge","reason":"missing fields"}]}' + "`n", $utf8)
+    $lcBadOvr = Get-DfLifecycleStatus -ProjectRoot $badProj
+    Assert-SpecThat ($lcBadOvr.status -ceq 'fail' -and ($lcBadOvr.errors -ccontains 'LIFECYCLE_OVERRIDE_INCOMPLETE')) 'Get-DfLifecycleStatus rejects incomplete humanOverrides entry'
+
+    # 7. Path traversal protection fails closed
+    $travBlocked = $false
+    try { $null = Invoke-DfSpecLint -ProjectRoot $badProj -SpecPath '../../outside.md' } catch { $travBlocked = ($_.Exception.Message -ceq 'SPEC_PATH_OUTSIDE_ROOT') }
+    Assert-SpecThat $travBlocked 'Invoke-DfSpecLint blocks path traversal outside ProjectRoot'
+
+    # 8. CLI end-to-end tests: df gate -Spec / -SpecConverge / -Lifecycle
+    $cliPass = Invoke-SpecDf -Arguments @('gate', '-Lifecycle', '-ProjectRoot', $cleanProj, '-TargetState', 'SPEC_READY', '-Json')
+    $cliFailSpec = Invoke-SpecDf -Arguments @('gate', '-Spec', '-ProjectRoot', $badProj, '-Json')
+    $cliFailConv = Invoke-SpecDf -Arguments @('gate', '-SpecConverge', '-ProjectRoot', $cleanProj, '-Json')
+    Assert-SpecThat (
+        $cliPass.ExitCode -eq 0 -and ($cliPass.StdOut | ConvertFrom-Json).requiredHumanGate -ceq 'G4' -and
+        $cliFailSpec.ExitCode -ne 0 -and $cliFailSpec.StdErr.Contains('DF_SPEC_LINT_FAILED') -and ($cliFailSpec.StdOut | ConvertFrom-Json).status -ceq 'fail' -and
+        $cliFailConv.ExitCode -ne 0 -and $cliFailConv.StdErr.Contains('DF_SPEC_CONVERGE_FAILED') -and ($cliFailConv.StdOut | ConvertFrom-Json).status -ceq 'fail'
+    ) 'df gate -Lifecycle / -Spec / -SpecConverge CLI modes return JSON and fail closed on violations'
+} finally {
+    Remove-GitFixtureTempDirectory $fixtureRoot
+}

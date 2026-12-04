@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 20 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities') 'MCP tools/list exposes all 20 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 23 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status') 'MCP tools/list exposes all 23 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -200,6 +200,22 @@ try {
     $promCall = (Invoke-McpRequest -RequestJson $promReq -Context $repoCtx) | ConvertFrom-Json
     $promOut = $promCall.result.content[0].text | ConvertFrom-Json
     Assert-That (-not $promCall.result.isError -and $promOut.status -ceq 'dry_run' -and $promOut.sourceRecordId -ceq 'local-first' -and -not (Test-Path -LiteralPath (Join-Path $promSharedFixture 'data/knowledge/inbox'))) 'MCP kb_promote_preview validates accepted record and leaves shared inbox untouched'
+
+    # 2d. T-222 Spec & Lifecycle MCP tools (spec_lint, spec_converge, lifecycle_status)
+    foreach ($sub in @('spec/acceptance', 'plan', 'intake')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $projRoot $sub))
+    }
+    [IO.File]::WriteAllText((Join-Path $projRoot 'spec/spec.md'), "# Spec`n### FR-001 — Auth`n- **Priority:** P0`n- **Description:** Когда пользователь входит, система ДОЛЖНА проверять токен (< 200 мс).`n- **Acceptance:** Given valid token When POST /auth Then 200 OK`n- **Owner:** owner`n- **Source:** interview#1`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'spec/acceptance/fr-001.feature'), "@FR-001`nFeature: Auth`n  Scenario: Login ok`n    Given valid`n  @negative`n  Scenario: Login denied`n    Given invalid`n  @edge`n  Scenario: Timeout`n    Given slow`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,,PASS,done`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'intake/assumptions.md'), "### ASM-001`n- owner: owner`n- verify_by: 2026-12-15`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'plan/lifecycle-state.json'), '{"currentState":"SCOPE_BASELINE","riskProfile":"Standard","humanOverrides":[]}' + "`n", $utf8)
+
+    $slOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"spec_lint","arguments":{"riskProfile":"Standard"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $scOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"spec_converge","arguments":{}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $lcOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"lifecycle_status","arguments":{"targetState":"SPEC_READY"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $slBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"spec_lint","arguments":{"specPath":"../../outside.md"}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That ($slOut.status -ceq 'pass' -and $scOut.implemented -eq 1 -and $lcOut.transitionAllowed -eq $true -and $lcOut.requiredHumanGate -ceq 'G4' -and $slBad.result.isError -and ($slBad.result.content[0].text | ConvertFrom-Json).error -ceq 'SPEC_PATH_OUTSIDE_ROOT') 'MCP spec_lint, spec_converge, and lifecycle_status validate specs cleanly and block path traversal'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path

@@ -262,7 +262,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, sync, gc)' },
                 [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote, ingest, capabilities)' },
-                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
+                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), or SDD checks (-Spec, -SpecConverge, -Lifecycle)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status, verify account/repo merge safeguards, or run preflight checks (status, preflight, safeguards)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server, emit IDE config manifest, or run live stdio smoke test (start, manifest, smoke)' },
@@ -1129,9 +1129,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Lifecycle', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'RiskProfile', 'StatePath', 'TargetState')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Lifecycle'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['Full']) {
@@ -1146,6 +1146,36 @@ switch ($commandKey) {
             if ($parsed.Switches['Json']) { $psArgs['Json'] = $true }
             & (Join-Path $PSScriptRoot 'verify-push-size.ps1') @psArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } elseif ($parsed.Switches['Spec']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
+            $spArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('SpecPath')) { $spArgs['SpecPath'] = [string]$parsed.Values['SpecPath'] }
+            if ($parsed.Values.Contains('TraceabilityPath')) { $spArgs['TraceabilityPath'] = [string]$parsed.Values['TraceabilityPath'] }
+            if ($parsed.Values.Contains('AcceptanceDir')) { $spArgs['AcceptanceDir'] = [string]$parsed.Values['AcceptanceDir'] }
+            if ($parsed.Values.Contains('AssumptionsPath')) { $spArgs['AssumptionsPath'] = [string]$parsed.Values['AssumptionsPath'] }
+            if ($parsed.Values.Contains('RiskProfile')) { $spArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
+            if ($parsed.Switches['Strict']) { $spArgs['Strict'] = $true }
+            $spRes = Invoke-DfSpecLint @spArgs
+            Write-OutputResult -Data $spRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($spRes.status -ceq 'fail') { Fail 'DF_SPEC_LINT_FAILED' }
+        } elseif ($parsed.Switches['SpecConverge']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
+            $cvArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('SpecPath')) { $cvArgs['SpecPath'] = [string]$parsed.Values['SpecPath'] }
+            if ($parsed.Values.Contains('TraceabilityPath')) { $cvArgs['TraceabilityPath'] = [string]$parsed.Values['TraceabilityPath'] }
+            if ($parsed.Values.Contains('AcceptanceDir')) { $cvArgs['AcceptanceDir'] = [string]$parsed.Values['AcceptanceDir'] }
+            if ($parsed.Values.Contains('BaseRef')) { $cvArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+            $cvRes = Invoke-DfSpecConverge @cvArgs
+            Write-OutputResult -Data $cvRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($cvRes.status -ceq 'fail') { Fail 'DF_SPEC_CONVERGE_FAILED' }
+        } elseif ($parsed.Switches['Lifecycle']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
+            $lcArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('StatePath')) { $lcArgs['StatePath'] = [string]$parsed.Values['StatePath'] }
+            if ($parsed.Values.Contains('TargetState')) { $lcArgs['TargetState'] = [string]$parsed.Values['TargetState'] }
+            $lcRes = Get-DfLifecycleStatus @lcArgs
+            Write-OutputResult -Data $lcRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($lcRes.status -ceq 'fail') { Fail 'DF_LIFECYCLE_CHECK_FAILED' }
         } else {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }

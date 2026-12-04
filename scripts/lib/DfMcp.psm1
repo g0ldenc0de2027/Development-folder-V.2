@@ -9,6 +9,7 @@ Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'KbIngest.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.13'
@@ -313,6 +314,45 @@ function Get-McpToolDefinitions {
             inputSchema = [ordered]@{
                 type       = 'object'
                 properties = [ordered]@{}
+            }
+        },
+        [ordered]@{
+            name        = 'spec_lint'
+            description = 'Read-only SDD specification linter checking EARS, MoSCoW+RFC2119, requirement smells, N/A discipline, Gherkin @ID coverage, traceability CSV, and ASM- verify_by.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    specPath         = [ordered]@{ type = 'string' }
+                    traceabilityPath = [ordered]@{ type = 'string' }
+                    acceptanceDir    = [ordered]@{ type = 'string' }
+                    assumptionsPath  = [ordered]@{ type = 'string' }
+                    riskProfile      = [ordered]@{ type = 'string'; enum = @('Lite', 'Standard', 'Full') }
+                    strict           = [ordered]@{ type = 'boolean' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'spec_converge'
+            description = 'Compare SPEC.md requirements against traceability.csv, tests, Gherkin acceptance, and git commits with STALE evidence detection.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    specPath         = [ordered]@{ type = 'string' }
+                    traceabilityPath = [ordered]@{ type = 'string' }
+                    acceptanceDir    = [ordered]@{ type = 'string' }
+                    baseRef          = [ordered]@{ type = 'string' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'lifecycle_status'
+            description = 'Inspect project lifecycle state machine state, mandatory human gates (G4/Merge/G6), humanOverrides validity, and optional targetState transition check.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    statePath   = [ordered]@{ type = 'string' }
+                    targetState = [ordered]@{ type = 'string' }
+                }
             }
         }
     )
@@ -877,6 +917,62 @@ function Invoke-McpToolCall {
 
             'kb_ingest_capabilities' {
                 Get-KbIngestCapabilities
+                break
+            }
+
+            'spec_lint' {
+                $spArgs = @{ ProjectRoot = $projectRoot }
+                if ($argsDict.Contains('specPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['specPath'])) {
+                    $spArgs['SpecPath'] = [string]$argsDict['specPath']
+                }
+                if ($argsDict.Contains('traceabilityPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['traceabilityPath'])) {
+                    $spArgs['TraceabilityPath'] = [string]$argsDict['traceabilityPath']
+                }
+                if ($argsDict.Contains('acceptanceDir') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['acceptanceDir'])) {
+                    $spArgs['AcceptanceDir'] = [string]$argsDict['acceptanceDir']
+                }
+                if ($argsDict.Contains('assumptionsPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['assumptionsPath'])) {
+                    $spArgs['AssumptionsPath'] = [string]$argsDict['assumptionsPath']
+                }
+                if ($argsDict.Contains('riskProfile') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['riskProfile'])) {
+                    $rp = [string]$argsDict['riskProfile']
+                    if ($rp -cnotin @('Lite', 'Standard', 'Full')) { throw 'MCP_INVALID_RISK_PROFILE' }
+                    $spArgs['RiskProfile'] = $rp
+                }
+                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) {
+                    $spArgs['Strict'] = $true
+                }
+                Invoke-DfSpecLint @spArgs
+                break
+            }
+
+            'spec_converge' {
+                $cvArgs = @{ ProjectRoot = $projectRoot }
+                if ($argsDict.Contains('specPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['specPath'])) {
+                    $cvArgs['SpecPath'] = [string]$argsDict['specPath']
+                }
+                if ($argsDict.Contains('traceabilityPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['traceabilityPath'])) {
+                    $cvArgs['TraceabilityPath'] = [string]$argsDict['traceabilityPath']
+                }
+                if ($argsDict.Contains('acceptanceDir') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['acceptanceDir'])) {
+                    $cvArgs['AcceptanceDir'] = [string]$argsDict['acceptanceDir']
+                }
+                if ($argsDict.Contains('baseRef') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['baseRef'])) {
+                    $cvArgs['BaseRef'] = [string]$argsDict['baseRef']
+                }
+                Invoke-DfSpecConverge @cvArgs
+                break
+            }
+
+            'lifecycle_status' {
+                $lcArgs = @{ ProjectRoot = $projectRoot }
+                if ($argsDict.Contains('statePath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['statePath'])) {
+                    $lcArgs['StatePath'] = [string]$argsDict['statePath']
+                }
+                if ($argsDict.Contains('targetState') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['targetState'])) {
+                    $lcArgs['TargetState'] = [string]$argsDict['targetState']
+                }
+                Get-DfLifecycleStatus @lcArgs
                 break
             }
 

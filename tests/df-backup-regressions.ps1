@@ -29,6 +29,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $studioDir 'knowledge/records/заметка.md'), "# Памятка кириллицей`nТекст.`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $studioDir 'spec/delivery.md'), "# Delivery Spec`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $studioDir 'tasks/T-001.md'), "# T-001`n", $utf8)
+    [IO.File]::WriteAllBytes((Join-Path $studioDir 'tasks/empty.txt'), [byte[]]@())
 
     # Files that must be skipped by backup collector
     [IO.File]::WriteAllText((Join-Path $studioDir 'knowledge/data.sqlite'), 'db', $utf8)
@@ -51,7 +52,7 @@ try {
     # 1. DryRun
     $dryOut = Join-Path $fixtureRoot 'bak-dry'
     $dryRes = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $dryOut -ExtraPaths @($extraDir) -DryRun
-    Assert-That ($dryRes.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $dryOut) -and $dryRes.fileCount -eq 7) 'Invoke-DfBackupRun -DryRun counts 7 files without writing disk'
+    Assert-That ($dryRes.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $dryOut) -and $dryRes.fileCount -eq 8) 'Invoke-DfBackupRun -DryRun counts 8 files (including 0-byte file) without writing disk'
 
     # 2. Real backup + UTF-8 Cyrillic file + verification
     $bakOut = Join-Path $fixtureRoot 'bak-real'
@@ -63,8 +64,11 @@ try {
     Assert-That ($pathsInBackup -ccontains 'extra/1-extra-registry/viewer-registry.json') 'Backup captures ExtraPaths directory'
     Assert-That (@($pathsInBackup | Where-Object { $_ -like '*.sqlite*' -or $_ -like '*.key' -or $_ -like '*.p12' -or $_ -like '*.kdbx' -or $_ -like '*.env*' -or $_ -like '*/.git/*' -or $_ -like '*/.index/*' -or $_ -like '*/node_modules/*' -or $_ -like '*/.venv/*' -or $_ -like '*/.vs/*' }).Count -eq 0) 'Backup skips sqlite, keystores, env, .git, .index, node_modules, .venv, and .vs files'
 
+    $emptyItem = @($bakRes.files | Where-Object { $_['path'] -ceq 'studio/tasks/empty.txt' }) | Select-Object -First 1
+    Assert-That ($null -ne $emptyItem -and $emptyItem['bytes'] -eq 0 -and $emptyItem['sha256'] -ceq 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855') 'Backup hashes and packages 0-byte files cleanly'
+
     $verRes = Test-DfBackupArchive -ArchivePath $bakRes.archivePath
-    Assert-That ($verRes.status -ceq 'pass' -and $verRes.verifiedFiles -eq 7 -and $verRes.archiveSha256 -ceq $bakRes.archiveSha256) 'Test-DfBackupArchive verifies clean archive and matches SHA-256'
+    Assert-That ($verRes.status -ceq 'pass' -and $verRes.verifiedFiles -eq 8 -and $verRes.archiveSha256 -ceq $bakRes.archiveSha256) 'Test-DfBackupArchive verifies clean archive and matches SHA-256'
 
     # 3. Corrupted archive triggers sidecar SHA mismatch
     $tamperSidecarZip = Join-Path $fixtureRoot 'tamper-sidecar.zip'
