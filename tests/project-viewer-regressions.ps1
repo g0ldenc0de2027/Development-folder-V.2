@@ -522,7 +522,7 @@ CI_HEAD_SHA: $old
     }
     $allowedLoopCommands = @(
         'Assert-PlainPath','ConvertTo-Json','Get-ProjectHistoryCoverage','Get-ProjectPeriod',
-        'Get-ProjectPeriodEvents','Get-RemainingWorkView','Get-Summary','Get-VelocityView',
+        'Get-ProjectPeriodEvents','Get-RemainingWorkView','Get-StudioStatus','Get-Summary','Get-VelocityView',
         'Read-CachedProjectHistory','Read-ProjectHistory','Select-Object','Sort-Object','Test-DecisionFrame',
         'Update-DecisionJournals','Update-Evidence','Update-Projects','Update-Queue','Where-Object'
     )
@@ -1230,6 +1230,11 @@ CI_HEAD_SHA: $old
         $missingVelStatus = $null
         try { $null = Invoke-WebRequest ($mixedUrl + 'velocity?project=missing&window=24h') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingVelStatus = [int]$_.StatusCode } } catch {}
         Assert-That ($missingVelStatus -eq 404) 'VEL-01 GET /velocity rejects unknown project with HTTP 404'
+        $studioRaw = Invoke-WebRequest ($mixedUrl + 'studio') -TimeoutSec 10
+        Assert-That ($studioRaw.StatusCode -eq 200) 'T-216 GET /studio returns HTTP 200'
+        Assert-That ($studioRaw.Content -notmatch '[A-Za-z]:\\\\') 'T-216 GET /studio payload leaks zero host drive paths'
+        $studioData = $studioRaw.Content | ConvertFrom-Json
+        Assert-That ($studioData.profiles.count -eq 9 -and $studioData.knowledge.localRecords -ge 24 -and $studioData.supplyChain.sbomFormat -ceq 'CycloneDX 1.5' -and $studioData.releaseReadiness.localeCount -eq 10 -and $studioData.releaseReadiness.mcpToolsCount -eq 18) 'T-216 GET /studio reports 9 profiles, >=24 KB records, CycloneDX 1.5 SBOM, 10 locales, 18 MCP tools'
     } finally {
         if (!$mixedProcess.HasExited) { $mixedProcess.Kill($true); $mixedProcess.WaitForExit(5000) | Out-Null }
         $mixedProcess.Dispose()

@@ -99,6 +99,8 @@ html[dir="rtl"] body { direction: rtl; text-align: right; }
 html[dir="rtl"] th, html[dir="rtl"] td { text-align: right; }
 html[dir="rtl"] .vel-svg, html[dir="rtl"] .vel-heatmap { direction: ltr; }
 html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: center; }
+.studio-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
+.studio-chip { font-size: .82rem; padding: .2rem .55rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--surface); }
 </style>
 <header>
 <h1 data-i18n="app.title">Проекты и задачи</h1>
@@ -117,6 +119,12 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 <section aria-labelledby="owner-queue-title">
 <h3 id="owner-queue-title" data-i18n="section.ownerQueue">Ожидают решения владельца</h3>
 <ul id="owner-queue"></ul>
+</section>
+<section id="studio-section" class="dashboard" aria-labelledby="studio-title">
+<h3 id="studio-title" data-i18n="section.studio">Знания и цепочка поставок (Studio OS)</h3>
+<p id="studio-status" role="status"></p>
+<dl id="studio-metrics" class="metrics"></dl>
+<div id="studio-profiles" class="studio-chips" aria-label="Стековые профили"></div>
 </section>
 </section>
 <section id="project" hidden aria-labelledby="name">
@@ -325,6 +333,64 @@ function showProject(id) {
     byId('period-form').requestSubmit();
     velocityWindow = '24h';
     renderVelocityWindowButtons();
+
+let studioSnapshot = null;
+function t(key) {
+  return I18N[uiLocale()]?.[key] ?? I18N.ru[key] ?? key;
+}
+function renderStudioPanel() {
+  const statusEl = byId('studio-status');
+  const metricsEl = byId('studio-metrics');
+  const profilesEl = byId('studio-profiles');
+  if (!metricsEl || !profilesEl || !statusEl) return;
+  metricsEl.replaceChildren();
+  profilesEl.replaceChildren();
+  if (!studioSnapshot) {
+    statusEl.textContent = '';
+    return;
+  }
+  const kb = studioSnapshot.knowledge ?? {};
+  const prof = studioSnapshot.profiles ?? {};
+  const sc = studioSnapshot.supplyChain ?? {};
+  const rr = studioSnapshot.releaseReadiness ?? {};
+  const addMetric = (label, ...parts) => {
+    const dt = node('dt', label);
+    const dd = node('dd');
+    dd.append(...parts);
+    metricsEl.append(dt, dd);
+  };
+  addMetric(t('studio.kbLocal'), node('bdi', String(kb.acceptedRecords ?? 0) + ' / ' + String(kb.localRecords ?? 0)), ' (v', node('bdi', String(kb.schemaVersion ?? 1)), ')');
+  const sharedText = kb.sharedAvailable
+    ? String(kb.sharedRecords ?? 0) + ' · inbox ' + String(kb.sharedInboxPending ?? 0)
+    : (kb.sharedConfigured ? 'UNAVAILABLE' : '—');
+  addMetric(t('studio.kbShared'), node('bdi', sharedText));
+  addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
+  addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
+  addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
+  for (const id of (prof.ids ?? [])) {
+    const chip = node('span');
+    chip.className = 'studio-chip';
+    chip.append(node('bdi', id));
+    profilesEl.append(chip);
+  }
+  const ts = rr.observedAtUtc ? ' · ' + new Date(rr.observedAtUtc).toLocaleString(uiLocale()) : '';
+  statusEl.replaceChildren(
+    'Studio OS ',
+    node('bdi', studioSnapshot.studioVersion ?? 'unknown'),
+    ' · MCP ',
+    node('bdi', String(rr.mcpToolsCount ?? 0)),
+    ts
+  );
+}
+async function loadStudio() {
+  try {
+    studioSnapshot = await request('studio');
+    renderStudioPanel();
+  } catch {
+    const statusEl = byId('studio-status');
+    if (statusEl) statusEl.textContent = '—';
+  }
+}
     loadVelocity();
   }
   else byId('projects').querySelector('button')?.focus();
@@ -1158,6 +1224,7 @@ async function load(refresh) {
     projects = snapshot;
     hasSnapshot = true;
     render();
+    void loadStudio();
     if (refresh && !byId('project').hidden) {
       byId('period-form').requestSubmit();
       loadVelocity();
@@ -1243,6 +1310,64 @@ function renderVelocityWindowButtons() {
     btn.addEventListener('click', () => {
       velocityWindow = key;
       renderVelocityWindowButtons();
+
+let studioSnapshot = null;
+function t(key) {
+  return I18N[uiLocale()]?.[key] ?? I18N.ru[key] ?? key;
+}
+function renderStudioPanel() {
+  const statusEl = byId('studio-status');
+  const metricsEl = byId('studio-metrics');
+  const profilesEl = byId('studio-profiles');
+  if (!metricsEl || !profilesEl || !statusEl) return;
+  metricsEl.replaceChildren();
+  profilesEl.replaceChildren();
+  if (!studioSnapshot) {
+    statusEl.textContent = '';
+    return;
+  }
+  const kb = studioSnapshot.knowledge ?? {};
+  const prof = studioSnapshot.profiles ?? {};
+  const sc = studioSnapshot.supplyChain ?? {};
+  const rr = studioSnapshot.releaseReadiness ?? {};
+  const addMetric = (label, ...parts) => {
+    const dt = node('dt', label);
+    const dd = node('dd');
+    dd.append(...parts);
+    metricsEl.append(dt, dd);
+  };
+  addMetric(t('studio.kbLocal'), node('bdi', String(kb.acceptedRecords ?? 0) + ' / ' + String(kb.localRecords ?? 0)), ' (v', node('bdi', String(kb.schemaVersion ?? 1)), ')');
+  const sharedText = kb.sharedAvailable
+    ? String(kb.sharedRecords ?? 0) + ' · inbox ' + String(kb.sharedInboxPending ?? 0)
+    : (kb.sharedConfigured ? 'UNAVAILABLE' : '—');
+  addMetric(t('studio.kbShared'), node('bdi', sharedText));
+  addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
+  addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
+  addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
+  for (const id of (prof.ids ?? [])) {
+    const chip = node('span');
+    chip.className = 'studio-chip';
+    chip.append(node('bdi', id));
+    profilesEl.append(chip);
+  }
+  const ts = rr.observedAtUtc ? ' · ' + new Date(rr.observedAtUtc).toLocaleString(uiLocale()) : '';
+  statusEl.replaceChildren(
+    'Studio OS ',
+    node('bdi', studioSnapshot.studioVersion ?? 'unknown'),
+    ' · MCP ',
+    node('bdi', String(rr.mcpToolsCount ?? 0)),
+    ts
+  );
+}
+async function loadStudio() {
+  try {
+    studioSnapshot = await request('studio');
+    renderStudioPanel();
+  } catch {
+    const statusEl = byId('studio-status');
+    if (statusEl) statusEl.textContent = '—';
+  }
+}
       if (key !== 'custom') loadVelocity();
     });
     return btn;
@@ -1679,6 +1804,64 @@ byId('cal-copy-md').addEventListener('click', async () => {
 });
 renderVelocityWindowButtons();
 
+let studioSnapshot = null;
+function t(key) {
+  return I18N[uiLocale()]?.[key] ?? I18N.ru[key] ?? key;
+}
+function renderStudioPanel() {
+  const statusEl = byId('studio-status');
+  const metricsEl = byId('studio-metrics');
+  const profilesEl = byId('studio-profiles');
+  if (!metricsEl || !profilesEl || !statusEl) return;
+  metricsEl.replaceChildren();
+  profilesEl.replaceChildren();
+  if (!studioSnapshot) {
+    statusEl.textContent = '';
+    return;
+  }
+  const kb = studioSnapshot.knowledge ?? {};
+  const prof = studioSnapshot.profiles ?? {};
+  const sc = studioSnapshot.supplyChain ?? {};
+  const rr = studioSnapshot.releaseReadiness ?? {};
+  const addMetric = (label, ...parts) => {
+    const dt = node('dt', label);
+    const dd = node('dd');
+    dd.append(...parts);
+    metricsEl.append(dt, dd);
+  };
+  addMetric(t('studio.kbLocal'), node('bdi', String(kb.acceptedRecords ?? 0) + ' / ' + String(kb.localRecords ?? 0)), ' (v', node('bdi', String(kb.schemaVersion ?? 1)), ')');
+  const sharedText = kb.sharedAvailable
+    ? String(kb.sharedRecords ?? 0) + ' · inbox ' + String(kb.sharedInboxPending ?? 0)
+    : (kb.sharedConfigured ? 'UNAVAILABLE' : '—');
+  addMetric(t('studio.kbShared'), node('bdi', sharedText));
+  addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
+  addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
+  addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
+  for (const id of (prof.ids ?? [])) {
+    const chip = node('span');
+    chip.className = 'studio-chip';
+    chip.append(node('bdi', id));
+    profilesEl.append(chip);
+  }
+  const ts = rr.observedAtUtc ? ' · ' + new Date(rr.observedAtUtc).toLocaleString(uiLocale()) : '';
+  statusEl.replaceChildren(
+    'Studio OS ',
+    node('bdi', studioSnapshot.studioVersion ?? 'unknown'),
+    ' · MCP ',
+    node('bdi', String(rr.mcpToolsCount ?? 0)),
+    ts
+  );
+}
+async function loadStudio() {
+  try {
+    studioSnapshot = await request('studio');
+    renderStudioPanel();
+  } catch {
+    const statusEl = byId('studio-status');
+    if (statusEl) statusEl.textContent = '—';
+  }
+}
+
 const SUPPORTED_LOCALES = {
   ru: { dir: 'ltr', active: true },
   en: { dir: 'ltr', active: true },
@@ -1731,7 +1914,13 @@ const I18N = {
     'col.assignee': 'Исполнитель',
     'col.blocker': 'Блокер',
     'col.nextAction': 'Следующее действие',
-    'vel.recompute': 'Пересчитать'
+    'vel.recompute': 'Пересчитать',
+    'section.studio': 'Знания и цепочка поставок (Studio OS)',
+    'studio.kbLocal': 'Локальная БЗ',
+    'studio.kbShared': 'Общая БЗ / Inbox',
+    'studio.profiles': 'Профили стеков',
+    'studio.sbom': 'Цепочка поставок / SBOM',
+    'studio.specStatus': 'Готовность спецификации'
   },
   en: {
     'app.title': 'Projects & Tasks',
@@ -1771,7 +1960,13 @@ const I18N = {
     'col.assignee': 'Assignee',
     'col.blocker': 'Blocker',
     'col.nextAction': 'Next action',
-    'vel.recompute': 'Recalculate'
+    'vel.recompute': 'Recalculate',
+    'section.studio': 'Knowledge & Supply Chain (Studio OS)',
+    'studio.kbLocal': 'Local KB',
+    'studio.kbShared': 'Shared KB / Inbox',
+    'studio.profiles': 'Stack Profiles',
+    'studio.sbom': 'Supply Chain / SBOM',
+    'studio.specStatus': 'Specification Readiness'
   },
   'zh-Hans': {
     'app.title': '项目与任务',
@@ -1811,7 +2006,13 @@ const I18N = {
     'col.assignee': '负责人',
     'col.blocker': '阻塞',
     'col.nextAction': '下一步行动',
-    'vel.recompute': '重新计算'
+    'vel.recompute': '重新计算',
+    'section.studio': '知识库与供应链 (Studio OS)',
+    'studio.kbLocal': '本地知识库',
+    'studio.kbShared': '共享知识库 / 收件箱',
+    'studio.profiles': '技术栈配置',
+    'studio.sbom': '供应链 / SBOM',
+    'studio.specStatus': '规格就绪状态'
   },
   hi: {
     'app.title': 'परियोजनाएं और कार्य',
@@ -1851,7 +2052,13 @@ const I18N = {
     'col.assignee': 'कार्यवाहक',
     'col.blocker': 'अवरोध',
     'col.nextAction': 'अगला कदम',
-    'vel.recompute': 'पुनर्गणना'
+    'vel.recompute': 'पुनर्गणना',
+    'section.studio': 'ज्ञान और आपूर्ति श्रृंखला (Studio OS)',
+    'studio.kbLocal': 'स्थानीय ज्ञान आधार',
+    'studio.kbShared': 'साझा ज्ञान आधार / इनबॉक्स',
+    'studio.profiles': 'स्टैक प्रोफ़ाइल',
+    'studio.sbom': 'आपूर्ति श्रृंखला / SBOM',
+    'studio.specStatus': 'विनिर्देश तैयारी'
   },
   es: {
     'app.title': 'Proyectos y Tareas',
@@ -1891,7 +2098,13 @@ const I18N = {
     'col.assignee': 'Responsable',
     'col.blocker': 'Bloqueo',
     'col.nextAction': 'Siguiente acción',
-    'vel.recompute': 'Recalcular'
+    'vel.recompute': 'Recalcular',
+    'section.studio': 'Conocimiento y Cadena de Suministro (Studio OS)',
+    'studio.kbLocal': 'Base Local',
+    'studio.kbShared': 'Base Compartida / Bandeja',
+    'studio.profiles': 'Perfiles de Stack',
+    'studio.sbom': 'Cadena de Suministro / SBOM',
+    'studio.specStatus': 'Estado de Especificación'
   },
   ar: {
     'app.title': 'المشاريع والمهام',
@@ -1931,7 +2144,13 @@ const I18N = {
     'col.assignee': 'المسؤول',
     'col.blocker': 'المعيق',
     'col.nextAction': 'الإجراء التالي',
-    'vel.recompute': 'إعادة الحساب'
+    'vel.recompute': 'إعادة الحساب',
+    'section.studio': 'المعرفة وسلسلة الإمداد (Studio OS)',
+    'studio.kbLocal': 'قاعدة المعرفة المحلية',
+    'studio.kbShared': 'المعرفة المشتركة / الوارد',
+    'studio.profiles': 'ملفات تعريف المكدس',
+    'studio.sbom': 'سلسلة الإمداد / SBOM',
+    'studio.specStatus': 'جاهزية المواصفات'
   },
   fr: {
     'app.title': 'Projets et Tâches',
@@ -1971,7 +2190,13 @@ const I18N = {
     'col.assignee': 'Responsable',
     'col.blocker': 'Blocage',
     'col.nextAction': 'Action suivante',
-    'vel.recompute': 'Recalculer'
+    'vel.recompute': 'Recalculer',
+    'section.studio': 'Connaissances et Chaîne Approvisionnement (Studio OS)',
+    'studio.kbLocal': 'Base locale',
+    'studio.kbShared': 'Base partagée / Boîte réception',
+    'studio.profiles': 'Profils de pile',
+    'studio.sbom': 'Chaîne logicielle / SBOM',
+    'studio.specStatus': 'État des spécifications'
   },
   bn: {
     'app.title': 'প্রকল্প ও কাজ',
@@ -2011,7 +2236,13 @@ const I18N = {
     'col.assignee': 'দায়িত্বপ্রাপ্ত',
     'col.blocker': 'বাধা',
     'col.nextAction': 'পরবর্তী পদক্ষেপ',
-    'vel.recompute': 'পুনর্গণনা'
+    'vel.recompute': 'পুনর্গণনা',
+    'section.studio': 'জ্ঞান ও সরবরাহ শৃঙ্খল (Studio OS)',
+    'studio.kbLocal': 'স্থানীয় জ্ঞানভাণ্ডার',
+    'studio.kbShared': 'শেয়ার্ড জ্ঞানভাণ্ডার / ইনবক্স',
+    'studio.profiles': 'স্ট্যাক প্রোফাইল',
+    'studio.sbom': 'সরবরাহ শৃঙ্খল / SBOM',
+    'studio.specStatus': 'স্পেসিফিকেশন প্রস্তুতি'
   },
   'pt-BR': {
     'app.title': 'Projetos e Tarefas',
@@ -2051,7 +2282,13 @@ const I18N = {
     'col.assignee': 'Responsável',
     'col.blocker': 'Bloqueio',
     'col.nextAction': 'Próxima ação',
-    'vel.recompute': 'Recalcular'
+    'vel.recompute': 'Recalcular',
+    'section.studio': 'Conhecimento e Cadeia de Suprimentos (Studio OS)',
+    'studio.kbLocal': 'Base Local',
+    'studio.kbShared': 'Base Compartilhada / Caixa Entrada',
+    'studio.profiles': 'Perfis de Stack',
+    'studio.sbom': 'Cadeia de Suprimentos / SBOM',
+    'studio.specStatus': 'Prontidão da Especificação'
   },
   de: {
     'app.title': 'Projekte und Aufgaben',
@@ -2091,7 +2328,13 @@ const I18N = {
     'col.assignee': 'Bearbeiter',
     'col.blocker': 'Blocker',
     'col.nextAction': 'Nächster Schritt',
-    'vel.recompute': 'Neu berechnen'
+    'vel.recompute': 'Neu berechnen',
+    'section.studio': 'Wissen und Lieferkette (Studio OS)',
+    'studio.kbLocal': 'Lokale Wissensbasis',
+    'studio.kbShared': 'Geteilte Wissensbasis / Posteingang',
+    'studio.profiles': 'Stack-Profile',
+    'studio.sbom': 'Lieferkette / SBOM',
+    'studio.specStatus': 'Spezifikationsstatus'
   }
 };
 
@@ -2125,6 +2368,7 @@ function applyUiPrefs() {
   }
   if (hasSnapshot) {
     render();
+    if (studioSnapshot) renderStudioPanel();
     if (velocitySnapshot) {
       renderVelocityKpi(velocitySnapshot);
       renderVelocityHeatmap(velocitySnapshot.heatmap);

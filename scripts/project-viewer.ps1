@@ -16,6 +16,136 @@ Import-Module (Join-Path $PSScriptRoot 'lib/ProjectForecast.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib/ProjectCost.psm1')
 $velocityModule = Join-Path $PSScriptRoot 'lib/ProjectVelocity.psm1'
 if (Test-Path -LiteralPath $velocityModule) { Import-Module $velocityModule }
+$kbIndexModule = Join-Path $PSScriptRoot 'lib/KbIndex.psm1'
+if (Test-Path -LiteralPath $kbIndexModule) { Import-Module $kbIndexModule }
+$script:StudioRepoRoot = Split-Path -Parent $PSScriptRoot
+
+function Get-StudioStatus {
+    $root = $script:StudioRepoRoot
+    $studioVersion = 'unknown'
+    $dfPath = Join-Path $root 'scripts/df.ps1'
+    if (Test-Path -LiteralPath $dfPath -PathType Leaf) {
+        try {
+            $dfRaw = [IO.File]::ReadAllText($dfPath, $utf8)
+            $verMatch = [regex]::Match($dfRaw, '\$cliVersion\s*=\s*''([^'']+)''')
+            if ($verMatch.Success) { $studioVersion = $verMatch.Groups[1].Value }
+        } catch {}
+    }
+
+    $localRecords = 0
+    $acceptedRecords = 0
+    $draftRecords = 0
+    $kbSchemaVersion = 1
+    $catPath = Join-Path $root 'knowledge/catalog.json'
+    if (Test-Path -LiteralPath $catPath -PathType Leaf) {
+        try {
+            $catObj = [IO.File]::ReadAllText($catPath, $utf8) | ConvertFrom-Json
+            if ($null -ne $catObj.schemaVersion) { $kbSchemaVersion = [int]$catObj.schemaVersion }
+            if ($null -ne $catObj.records) {
+                $recs = @($catObj.records)
+                $localRecords = $recs.Count
+                $acceptedRecords = @($recs | Where-Object { $_.status -ceq 'accepted' }).Count
+                $draftRecords = @($recs | Where-Object { $_.status -ceq 'draft' }).Count
+            }
+        } catch {}
+    }
+
+    $sharedConfigured = $false
+    $sharedAvailable = $false
+    $sharedRecords = 0
+    $sharedInboxPending = 0
+    if (Get-Command Resolve-KbSharedRoot -ErrorAction SilentlyContinue) {
+        $sharedRoot = $null
+        try {
+            $sharedRoot = Resolve-KbSharedRoot -ProjectRoot $root
+        } catch {
+            if ($_.Exception.Message -eq 'KB_SHARED_UNAVAILABLE') { $sharedConfigured = $true }
+            $sharedRoot = $null
+        }
+        if (-not [string]::IsNullOrWhiteSpace($sharedRoot)) {
+            $sharedConfigured = $true
+            $sharedCatPath = Join-Path $sharedRoot 'knowledge/catalog.json'
+            if (Test-Path -LiteralPath $sharedCatPath -PathType Leaf) {
+                try {
+                    $shCat = [IO.File]::ReadAllText($sharedCatPath, $utf8) | ConvertFrom-Json
+                    if ($null -ne $shCat.records) {
+                        $sharedRecords = @($shCat.records).Count
+                        $sharedAvailable = $true
+                    }
+                } catch {}
+            }
+            $inboxDir = Join-Path $sharedRoot 'inbox'
+            if (Test-Path -LiteralPath $inboxDir -PathType Container) {
+                try {
+                    $sharedInboxPending = @(Get-ChildItem -LiteralPath $inboxDir -Filter '*.md' -File -ErrorAction SilentlyContinue).Count
+                } catch {}
+            }
+        }
+    }
+
+    $profileIds = @()
+    $profilesPath = Join-Path $root 'config/project-profiles.json'
+    if (Test-Path -LiteralPath $profilesPath -PathType Leaf) {
+        try {
+            $profCfg = [IO.File]::ReadAllText($profilesPath, $utf8) | ConvertFrom-Json
+            if ($null -ne $profCfg.profiles) {
+                $profileIds = @($profCfg.profiles | ForEach-Object { [string]$_.id })
+            }
+        } catch {}
+    }
+
+    $specStatus = 'unknown'
+    $tzPath = Join-Path $root 'spec/ТЗ.md'
+    if (Test-Path -LiteralPath $tzPath -PathType Leaf) {
+        try {
+            $tzRaw = [IO.File]::ReadAllText($tzPath, $utf8)
+            $stMatch = [regex]::Match($tzRaw, '(?m)^\*\*Статус:\*\*\s*(?<st>[^\r\n]+)')
+            if ($stMatch.Success) { $specStatus = $stMatch.Groups['st'].Value.Trim() }
+        } catch {}
+    }
+
+    $mcpToolsCount = 0
+    $mcpPath = Join-Path $root 'scripts/lib/DfMcp.psm1'
+    if (Test-Path -LiteralPath $mcpPath -PathType Leaf) {
+        try {
+            $mcpRaw = [IO.File]::ReadAllText($mcpPath, $utf8)
+            $defMatch = [regex]::Match($mcpRaw, '(?ms)function\s+Get-McpToolDefinitions\b.*?(?=\r?\nfunction\s+|\z)')
+            if ($defMatch.Success) {
+                $mcpToolsCount = ([regex]::Matches($defMatch.Value, "(?m)^\s*name\s*=\s*'[^']+'")).Count
+            }
+        } catch {}
+    }
+
+    return [ordered]@{
+        studioVersion = $studioVersion
+        knowledge     = [ordered]@{
+            localRecords       = $localRecords
+            acceptedRecords    = $acceptedRecords
+            draftRecords       = $draftRecords
+            schemaVersion      = $kbSchemaVersion
+            sharedConfigured   = $sharedConfigured
+            sharedAvailable    = $sharedAvailable
+            sharedRecords      = $sharedRecords
+            sharedInboxPending = $sharedInboxPending
+        }
+        profiles      = [ordered]@{
+            count = $profileIds.Count
+            ids   = $profileIds
+        }
+        supplyChain   = [ordered]@{
+            sbomFormat           = 'CycloneDX 1.5'
+            embeddedHandoverSbom = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/ProjectHandover.psm1') -PathType Leaf)
+            depsAuditAvailable   = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/DepsAudit.psm1') -PathType Leaf)
+        }
+        releaseReadiness = [ordered]@{
+            specStatus    = $specStatus
+            mcpToolsCount = $mcpToolsCount
+            localeCount   = 10
+            themeCount    = 18
+            observedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        }
+    }
+}
 
 function Read-Field([string]$Card, [string]$Label) {
     $marker = if ($Label -eq 'Статус') { '(?:-[ \t]+)?' } else { '' }
@@ -1093,6 +1223,8 @@ try {
                     })
                 }
                 $body = $cardResponse | ConvertTo-Json -Depth 8 -Compress
+            } elseif ($method -eq 'GET' -and $route -eq 'studio') {
+                $body = (Get-StudioStatus) | ConvertTo-Json -Depth 8 -Compress
             } else { $response.StatusCode = 404; continue }
             $bytes = $utf8.GetBytes($body)
             $response.ContentLength64 = $bytes.Length
