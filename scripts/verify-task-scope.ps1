@@ -29,7 +29,7 @@ function Invoke-Git([string[]]$Arguments) {
 $repoRoot = if (-not [string]::IsNullOrWhiteSpace($ProjectRoot)) {
     (Resolve-Path -LiteralPath $ProjectRoot).Path
 } else {
-    (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 }
 $expectedBranchPattern = '^task/' + [regex]::Escape($TaskId) + '(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$'
 if ($AllowDetachedCi) {

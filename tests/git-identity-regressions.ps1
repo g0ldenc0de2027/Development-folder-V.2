@@ -399,13 +399,16 @@ try {
         $script:good = Invoke-GitFixture -Directory $worktree -Arguments @('rev-parse','HEAD')
         $range = $base + '..' + $script:good
         $rangePath = Join-Path $worktree $range
+        $shaPath = Join-Path $worktree $script:good
         WriteText $rangePath 'Synthetic file named like a revision range.'
+        WriteText $shaPath 'Synthetic file named like a commit SHA.'
         try {
             $null = Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @($range)
+            $null = Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @($script:good) -RemoteName 'origin' -PublishedMainSha $base
         } finally {
-            Remove-Item -LiteralPath $rangePath -ErrorAction Stop
+            Remove-Item -LiteralPath $rangePath -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $shaPath -ErrorAction Stop
         }
-        $null = Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @($script:good) -RemoteName 'origin' -PublishedMainSha $base
         $null = Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @(($base+'..'+$script:good)+[Environment]::NewLine+($base+'..'+$script:good))
     }
     Case 'GIT-ID-008 explicit bad author name is rejected without leaking email' {
