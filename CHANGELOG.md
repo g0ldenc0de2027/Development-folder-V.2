@@ -4,7 +4,15 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.14`.
+- Изменения после релиза `1.0.0-v3.14.1`.
+
+## 1.0.0-v3.14.1 — 2026-12-04
+
+### Исправления по итогам dogfooding (`T-228`), сквозной пилот `pilot-orders-v314` и пополнение Dual-KB (`25/8`)
+- **Dogfooding-фиксы `SpecConverge` и `StudioBackup` (`T-228`, PR #215):** в `scripts/lib/SpecEngine.psm1` исключён само-дифф `plan/traceability.csv` при фиксации реального `ev_sha` отдельным коммитом (с сохранением `EV_SHA_DRIFT` и `SPEC_CHANGED_SINCE_EV`); в `scripts/lib/StudioBackup.psm1` директория `temp` добавлена в список пропускаемых при full-root бэкапах; в локальную БЗ принята запись `v314-lifecycle-and-dogfooding-lessons` (`25/25` accepted).
+- **Общая БЗ (`Knowledge_Base` PR #44):** промоушен и приёмка 8-й записи `v314-lifecycle-and-dogfooding-lessons` через `df kb promote -> kb_inbox.py accept`, расширение eval-набора до `51` запроса (`recallAtK=1.0`, `mrr=0.902`).
+- **Сквозной пилот и Clean-Room приёмка:** эталонный проект `pilot-orders-v314` проведён через все три гейта человека (`G4 -> Merge -> G6 -> HANDED_OVER`) с экспортом и независимой проверкой ECDSA P-256 подписанного Clean-Room пакета сдачи.
+- **Патч-релиз `1.0.0-v3.14.1` (`T-229`):** синхронизированы версия CLI/MCP-сервера, `README.md`, `docs/handoff.md`, `spec/СОСТОЯНИЕ.md` и регрессии `tests/df-cli-regressions.ps1`.
 
 ## 1.0.0-v3.14 — 2026-12-04
 
