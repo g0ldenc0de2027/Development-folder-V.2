@@ -74,10 +74,10 @@ function Get-StudioStatus {
                     }
                 } catch {}
             }
-            $inboxDir = Join-Path $sharedRoot 'inbox'
+            $inboxDir = Join-Path $sharedRoot 'data/knowledge/inbox'
             if (Test-Path -LiteralPath $inboxDir -PathType Container) {
                 try {
-                    $sharedInboxPending = @(Get-ChildItem -LiteralPath $inboxDir -Filter '*.md' -File -ErrorAction SilentlyContinue).Count
+                    $sharedInboxPending = @(Get-ChildItem -LiteralPath $inboxDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
                 } catch {}
             }
         }
@@ -116,6 +116,51 @@ function Get-StudioStatus {
         } catch {}
     }
 
+    $backupInfo = [ordered]@{
+        available        = $false
+        latestFile       = $null
+        verifiedSidecar  = $false
+        fileCount        = 0
+        totalBytes       = 0
+        archiveSha256Short = $null
+        signed           = $false
+    }
+    $backupCandidates = [Collections.Generic.List[string]]::new()
+    $envBackupDir = [Environment]::GetEnvironmentVariable('DF_BACKUPS_DIR')
+    if (-not [string]::IsNullOrWhiteSpace($envBackupDir)) { $backupCandidates.Add($envBackupDir) }
+    $parent1 = Split-Path -Parent $root
+    if ($parent1 -and (Split-Path -Leaf $parent1) -ieq '.worktrees') {
+        $adminRoot = Split-Path -Parent $parent1
+        $studioHome = Split-Path -Parent $adminRoot
+        if ($studioHome) { $backupCandidates.Add((Join-Path $studioHome 'Backups')) }
+    } elseif ($parent1) {
+        $backupCandidates.Add((Join-Path $parent1 'Backups'))
+    }
+    foreach ($bkDir in $backupCandidates) {
+        if ($backupInfo.available) { continue }
+        if ([string]::IsNullOrWhiteSpace($bkDir) -or -not (Test-Path -LiteralPath $bkDir -PathType Container)) { continue }
+        $zips = @(Get-ChildItem -LiteralPath $bkDir -Filter 'studio-backup-*.zip' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+        if ($zips.Count -gt 0) {
+            $latestZip = $zips[0]
+            $backupInfo.available = $true
+            $backupInfo.latestFile = $latestZip.Name
+            $backupInfo.signed = (Test-Path -LiteralPath ($latestZip.FullName + '.sig.json') -PathType Leaf)
+            $sidecarPath = $latestZip.FullName + '.sha256.json'
+            if (Test-Path -LiteralPath $sidecarPath -PathType Leaf) {
+                try {
+                    $scObj = [IO.File]::ReadAllText($sidecarPath, $utf8) | ConvertFrom-Json
+                    $backupInfo.verifiedSidecar = $true
+                    if ($null -ne $scObj.fileCount) { $backupInfo.fileCount = [int]$scObj.fileCount }
+                    if ($null -ne $scObj.totalBytes) { $backupInfo.totalBytes = [long]$scObj.totalBytes }
+                    if ($scObj.archiveSha256) {
+                        $shaFull = [string]$scObj.archiveSha256
+                        $backupInfo.archiveSha256Short = if ($shaFull.Length -gt 12) { $shaFull.Substring(0, 12) } else { $shaFull }
+                    }
+                } catch {}
+            }
+        }
+    }
+
     return [ordered]@{
         studioVersion = $studioVersion
         knowledge     = [ordered]@{
@@ -137,6 +182,7 @@ function Get-StudioStatus {
             embeddedHandoverSbom = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/ProjectHandover.psm1') -PathType Leaf)
             depsAuditAvailable   = (Test-Path -LiteralPath (Join-Path $root 'scripts/lib/DepsAudit.psm1') -PathType Leaf)
         }
+        backup        = $backupInfo
         releaseReadiness = [ordered]@{
             specStatus    = $specStatus
             mcpToolsCount = $mcpToolsCount
@@ -144,6 +190,62 @@ function Get-StudioStatus {
             themeCount    = 18
             observedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
         }
+    }
+}
+
+function Search-StudioKb {
+    param(
+        [Parameter(Mandatory)][string]$Query,
+        [bool]$IncludeShared = $true
+    )
+
+    $q = $Query.Trim()
+    if ($q.Length -gt 120) { $q = $q.Substring(0, 120) }
+    $root = $script:StudioRepoRoot
+    $federated = $false
+    $sharedAvailable = $false
+    $res = $null
+
+    if (Get-Command Search-KbFederated -ErrorAction SilentlyContinue) {
+        if ($IncludeShared) {
+            try {
+                $res = Search-KbFederated -ProjectRoot $root -Query $q -IncludeShared -Limit 8 -MaxOutputBytes 16384
+                $federated = [bool]$res.federated
+                $sharedAvailable = $federated
+            } catch {
+                if ($_.Exception.Message -eq 'KB_SHARED_UNAVAILABLE') {
+                    $sharedAvailable = $false
+                    $res = Search-KbFederated -ProjectRoot $root -Query $q -Limit 8 -MaxOutputBytes 16384
+                } else {
+                    throw
+                }
+            }
+        } else {
+            $res = Search-KbFederated -ProjectRoot $root -Query $q -Limit 8 -MaxOutputBytes 16384
+        }
+    }
+
+    $hits = [Collections.Generic.List[object]]::new()
+    if ($null -ne $res -and $null -ne $res.hits) {
+        foreach ($h in $res.hits) {
+            $snip = [regex]::Replace([string]$h.snippet, '[A-Za-z]:\\[^\s"''<>]+', '<path>')
+            $hits.Add([ordered]@{
+                origin = [string]$h.origin
+                id     = [string]$h.id
+                kind   = [string]$h.kind
+                title  = [string]$h.title
+                status = [string]$h.status
+                snippet = $snip
+            })
+        }
+    }
+
+    return [ordered]@{
+        query           = $q
+        federated       = $federated
+        sharedAvailable = $sharedAvailable
+        totalMatches    = if ($null -ne $res -and $null -ne $res.totalMatches) { [int]$res.totalMatches } else { $hits.Count }
+        hits            = @($hits)
     }
 }
 
@@ -1225,6 +1327,11 @@ try {
                 $body = $cardResponse | ConvertTo-Json -Depth 8 -Compress
             } elseif ($method -eq 'GET' -and $route -eq 'studio') {
                 $body = (Get-StudioStatus) | ConvertTo-Json -Depth 8 -Compress
+            } elseif ($method -eq 'GET' -and $route -eq 'studio-kb') {
+                $qRaw = [string]$request.QueryString['q']
+                if ([string]::IsNullOrWhiteSpace($qRaw)) { $response.StatusCode = 400; continue }
+                $incShared = ([string]$request.QueryString['shared']) -ne '0'
+                $body = (Search-StudioKb -Query $qRaw -IncludeShared $incShared) | ConvertTo-Json -Depth 8 -Compress
             } else { $response.StatusCode = 404; continue }
             $bytes = $utf8.GetBytes($body)
             $response.ContentLength64 = $bytes.Length

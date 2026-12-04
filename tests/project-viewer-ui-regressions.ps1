@@ -110,15 +110,15 @@ $extractKeys = {
 }
 
 $ruKeys = & $extractKeys 'ru'
-Assert-That ($ruKeys.Count -eq 44) "Canonical RU dictionary defines 44 keys"
+Assert-That ($ruKeys.Count -eq 74) "Canonical RU dictionary defines 74 keys"
 $ruJoined = $ruKeys -join ','
 $totalStrings = 0
 foreach ($loc in $expectedLocales) {
     $locKeys = & $extractKeys $loc
-    Assert-That (($locKeys -join ',') -ceq $ruJoined) "I18N locale '$loc' has exact 44-key parity with RU"
+    Assert-That (($locKeys -join ',') -ceq $ruJoined) "I18N locale '$loc' has exact 74-key parity with RU"
     $totalStrings += $locKeys.Count
 }
-Assert-That ($totalStrings -eq 440) "All 10 Rule 15 locales verified (440 localized strings)"
+Assert-That ($totalStrings -eq 740) "All 10 Rule 15 locales verified (740 localized strings)"
 
 # 4. T-205 Regressions: Velocity heatmap WCAG AA >= 4.5:1 light & dark, canvas redraw, A11y, RTL, uiLocale(), FixedTimeEquals & UNC roots guard
 $velLight = [regex]::Match($html, ':root,\s*html\[data-theme="light"\]\s*\{[^}]*--vel-heat-3:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-4:\s*(#[0-9a-fA-F]{6});\s*--vel-heat-ink:\s*(#[0-9a-fA-F]{6})')
@@ -143,3 +143,4 @@ Assert-That ($html.Contains('new Intl.DateTimeFormat(uiLocale(), { weekday:')) '
 $ps1Text = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/project-viewer.ps1'), $utf8)
 Assert-That ($ps1Text.Contains('FixedTimeEquals') -and $ps1Text.Contains("root -match '^[\\/]{2}'")) 'project-viewer.ps1 uses FixedTimeEquals token check and blocks UNC entry.roots'
 Assert-That ($html.Contains('id="studio-section"') -and $html.Contains('data-i18n="section.studio"') -and $html.Contains('renderStudioPanel') -and $html.Contains("request('studio')")) 'Viewer HTML renders Studio OS Knowledge & Supply Chain panel and queries /studio'
+Assert-That ($html.Contains('id="studio-kb-form"') -and $html.Contains('studio-kb?') -and $html.Contains('studio.backup') -and (-not $html.Contains('.innerHTML'))) 'Viewer HTML adds /studio-kb search form, studio.backup metric, and uses zero innerHTML'
