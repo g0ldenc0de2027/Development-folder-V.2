@@ -39,27 +39,28 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 
 - `df help` — перечисляет доступные 15 команд и краткую справку (`df help -Json`).
 - `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
-- `df doctor` — диагностика по 4 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`), расширенная проверка `-Deep` по 7 подсистемам (плюс `mcpSmoke`, `depsAudit`, `agentsSync`) и релизный контроль `df doctor -Release` по 11 проверкам (включая `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`).
+- `df doctor` — диагностика по 4 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`), расширенная проверка `-Deep` (плюс `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`) и релизный контроль `df doctor -Release` по 12 проверкам (включая `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`).
 - `df task` — полный жизненный цикл изолированных задач:
   - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
   - `df task list [-Json]`
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
+  - `df task sync [-BaseRef origin/main] [-Json]` — сверка отставания от целевого `base` до публикации PR.
   - `df task audit`
-  - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — безопасная уборка влитых веток `task/*` (`git branch -d` и `-D` при подтверждённом patch-эквиваленте `git cherry`) с защитой активных и нечистых worktrees, неслитых веток и карантина (`config/worktree-quarantine.json`, `T-013`); с `-IncludeMergedWorktrees` также удаляет чистые влитые linked worktrees.
-- `df kb` — операции с Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`, `promote`), включая федеративный поиск по общей БЗ (`df kb recall -Query <text> -IncludeShared [-SharedRoot <dir>]`) и безопасный экспорт принятой записи в inbox общей БЗ (`df kb promote -RecordId <id> [-SharedRoot <dir>] [-TargetAudience portfolio|internal]`).
+  - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — безопасная уборка влитых веток `task/*` (`git branch -d` и `-D` при подтверждённом patch-эквиваленте `git cherry`) с защитой активных и нечистых worktrees, неслитых веток и карантина (`config/worktree-quarantine.json`); с `-IncludeMergedWorktrees` также удаляет чистые влитые linked worktrees.
+- `df kb` — операции с Dual-KB 2.0 (`check`, `search`, `get`, `context`, `doctor` с разделом `federation`, `index`, `recall`, `graph`, `reflect`, `accept`, `capture`, `promote`), включая федеративный поиск по общей БЗ (`df kb recall -Query <text> -IncludeShared [-SharedRoot <dir>]`), безопасное предложение принятой записи в inbox общей БЗ (`df kb promote -RecordId <id> [-SharedRoot <dir>] [-TargetAudience portfolio|internal]`) и локальный CLI триажа inbox в общей БЗ (`kb_inbox.py list|validate|accept`).
 - `df gate` — локальные проверки качества (`df gate -Quick` для быстрой проверки AST PowerShell, JSON-манифестов, `kb check` и живого `df mcp smoke` за считанные секунды, `df gate -PushSize` для контроля лимита push 10 MiB / 40 MiB и запрещённых бинарников через `scripts/verify-push-size.ps1`, `df gate -Full` для полного конвейера `quality-gate.ps1`).
 - `df pr` — статус открытых PR и preflight перед слиянием (`df pr status -Number <N>`, `df pr preflight -Number <N> -HeadSha <sha> -BaseSha <sha> -MergeResultSha <sha> -RunId <id>`).
 - `df viewer` — управление панелью мониторинга (`df viewer start -RegistryPath <file> -Port 8765`, `df viewer sync -RegistryPath <file>`).
-- `df mcp` — локальный Control Plane по протоколу JSON-RPC 2.0 (`df mcp start`, `df mcp manifest -Json` для подключения IDE, `df mcp smoke -Json` для живой stdio-проверки `16` инструментов: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`, `handover_preview`, `doctor_report`, `backup_verify`, `profiles_catalog`, `project_scaffold_preview`, `task_gc_preview`, `agents_sync_preview`).
+- `df mcp` — локальный Control Plane по протоколу JSON-RPC 2.0 (`df mcp start`, `df mcp manifest -Json` для подключения IDE, `df mcp smoke -Json` для живой stdio-проверки `18` инструментов: `project_brief`, `kb_recall`, `kb_graph`, `kb_capture_draft`, `task_get_context`, `gate_run`, `task_list`, `deps_audit`, `profile_list`, `handover_preview`, `doctor_report`, `backup_verify`, `profiles_catalog`, `project_scaffold_preview`, `task_gc_preview`, `agents_sync_preview`, `deps_sbom`, `kb_promote_preview`).
 - `df agents` — синхронизация тонких адаптеров ИИ без дублирования канона (`df agents sync [-OutDir <dir>] [-DryRun] [-Json]` генерирует `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/00-core.mdc`).
 - `df new` — фабрика изолированных продуктовых репозиториев:
-  - `df new -ListProfiles -Json` — показывает 7 профилей (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`), тиры `C1/C2/C3` и классы NDA.
+  - `df new -ListProfiles -Json` — показывает 9 профилей (`ts-web`, `py-api`, `py-data`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`, `db-stack`), тиры `C1/C2/C3` и классы NDA.
   - `df new -Name <name> -Destination <dir> -Profiles ts-web,py-api -Tier C2 -NdaLevel strict-local-only [-ClientName <client>] [-DryRun] [-Json]`.
-- `df handover` — экспорт очищенного клиентского пакета (`df handover -OutDir <dir> [-ProjectRoot <dir>] [-MaxFileBytes <n>] [-DryRun] [-Json]`).
+- `df handover` — экспорт очищенного клиентского пакета со встроенным CycloneDX 1.5 `sbom.cdx.json` и метаданными `HANDOVER-MANIFEST.json` (`df handover -OutDir <dir> [-ProjectRoot <dir>] [-SkipSbom] [-MaxFileBytes <n>] [-DryRun] [-Json]`).
 - `df backup` — резервное копирование и проверка архивов Control Plane:
   - `df backup run -OutDir <dir> [-ExtraPaths <csv>] [-DryRun] [-Json]`
   - `df backup verify -ArchivePath <zip> [-Json]`
-- `df deps` — аудит цепочки поставок (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`) и оффлайн-генерация детерминированного CycloneDX 1.5 SBOM с PURL по всем 7 стекам (`df deps sbom [-ProjectRoot <dir>] [-OutPath <file>] [-Json]`).
+- `df deps` — аудит цепочки поставок (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-Json]`, вкл. `DEPS_DB_FLOATING_IMAGE`) и оффлайн-генерация детерминированного CycloneDX 1.5 SBOM с PURL/OCI по всем 9 стекам (`df deps sbom [-ProjectRoot <dir>] [-OutPath <file>] [-Json]`).
 - `df profile` — управление локальным хранилищем клиентских профилей Git identity и NDA (`df profile list|add|show|apply|remove -VaultPath <json>`).
 
 ## 4. Настройки
@@ -68,7 +69,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 - **Паспорт проекта (`.etalon.json`):** хранит `projectId`, `name`, `clientName`, `tier`, `ndaLevel` и `profiles`; используется сервером `df-mcp`, экспортёром `df handover` и аудитором `df deps audit`.
 - **UI Command Center (`scripts/project-viewer.html`):**
   - Поддерживает `18` сочетаний темы и палитры (Правило 7: `system|light|dark` × 9 акцентов `blue..teal`) с контрастом не ниже `4.5:1` (WCAG 2.2 AA, включая `.heat-3`/`.heat-4` через `--vel-heat-ink`), фокусом `.vel-bar:focus-visible`, `aria-live="polite"`, `role="group"`/`role="button"`/`aria-pressed` и режимом `prefers-reduced-motion`.
-  - Поддерживает переключение всех `10` утверждённых локалей по Правилу 15 (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` RTL с `<bdi>` и хронологической LTR-полосой графиков, `fr`, `bn`, `pt-BR`, `de`; `38` ключей × `10` языков = `380` строк) и автообновление (`Выкл / 30s / 60s`) с паузой на скрытой вкладке.
+  - Поддерживает переключение всех `10` утверждённых локалей по Правилу 15 (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` RTL с `<bdi>` и хронологической LTR-полосой графиков, `fr`, `bn`, `pt-BR`, `de`; `44` ключа × `10` языков = `440` строк), защищённый endpoint `GET /studio` с панелью «Знания и цепочка поставок» (`#studio-section`: метрики локальной и общей БЗ, 9 профилей, CycloneDX 1.5 SBOM, `specStatus`) и автообновление (`Выкл / 30s / 60s`) с паузой на скрытой вкладке.
 
 ## 5. Ошибки и восстановление
 
@@ -83,7 +84,7 @@ pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-re
 
 - **Строгий локальный периметр (`strict-local-only`):** `df-mcp` блокирует вызовы с `cloudEgress: true`; `df kb recall` и `df kb graph` изолируют выдачу строго по `projectId` и `audience`.
 - **Санитизация клиентской сдачи (`df handover`):** при упаковке принудительно исключаются `.git`, `.worktrees`, `.index`, `.env*`, ключи `*.pem`/`*.key`, локальные БД `*.sqlite*`, внутренние инструкции агентов (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`) и артефакты студии (`project-viewer.*`, `ProjectCbrFx.psm1`).
-- **Карантин зависимостей (`df deps audit` и `df deps sbom`):** проверяет наличие 7-дневного задержного окна в `.npmrc` (`minimum-release-age >= 10080`, `save-exact=true`), наличие lockfiles по всем 7 стекам (`ts-web`, `py-api`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`), запрет `FROM ...:latest` / `USER root` в `Dockerfile` и формирует оффлайн CycloneDX 1.5 SBOM с PURL.
+- **Карантин зависимостей (`df deps audit` и `df deps sbom`):** проверяет наличие 7-дневного задержного окна в `.npmrc` (`minimum-release-age >= 10080`, `save-exact=true`), наличие lockfiles и pinned-образов по всем 9 стекам (`ts-web`, `py-api`, `py-data`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`, `db-stack`), запрет `FROM ...:latest` / `USER root` в `Dockerfile` и формирует оффлайн CycloneDX 1.5 SBOM с PURL/OCI.
 
 ## 7. Поддержка и проверки
 

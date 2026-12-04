@@ -4,7 +4,17 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.11`.
+- Изменения после релиза `1.0.0-v3.12`.
+
+## 1.0.0-v3.12 — 2026-12-04
+
+### Поставка с SBOM, 9 стеков, READY-спецификация, Studio-панель просмотрщика и общая БЗ (`T-213`..`T-217`)
+- **Оптимизация и триаж общей БЗ (`Knowledge_Base` PR #42):** в `scripts/kb_lite.py` перенесена `snapshot_meta`-оптимизация из экспериментального worktree; добавлен `scripts/kb_inbox.py` (`list`/`validate`/`accept`) для безопасного приёма предложений `df kb promote` в Schema 1 с архивированием в `processed/` и интеграцией в CI `knowledge-quality.yml`.
+- **Handover + CycloneDX 1.5 SBOM и MCP v2 (`T-213`):** `Export-DfHandoverPack` (`df handover`) встраивает детерминированный `sbom.cdx.json` в архив/каталог сдачи и фиксирует `sbomFile`/`sbomSha256`/`sbomComponentCount` в `HANDOVER-MANIFEST.json` (`-SkipSbom` опционально); `df-mcp` расширен с 16 до **18** инструментов (`deps_sbom`, `kb_promote_preview`).
+- **Стеки `py-data`, `db-stack`, `baseSync` и федеративный `df kb doctor` (`T-214`):** фабрика `df new` и `DepsAudit.psm1` расширены с 7 до **9** профилей (композитные `pyproject.toml`, `src/pipeline.py`, pinned `compose.data.yaml`, `migrations/001_init.sql`, проверка `DEPS_DB_FLOATING_IMAGE` и `pkg:oci/` SBOM); добавлены `df task sync` / `checks.baseSync` в `df doctor -Deep`/`-Release` и раздел `result.federation` в `df kb doctor`.
+- **Архивация `T-013` и перевод ядра V3 в `READY` (`T-215`):** исследование `T-013` синтезировано в каноническую запись БЗ `agent-orchestration-archive` (**24** `accepted` записи в `knowledge/catalog.json`), `spec/ТЗ.md` (`1.0.0-ready-v3`), `spec/portfolio-kb-agent-workflow.md`, `spec/СОСТОЯНИЕ.md` и `docs/roadmap.md` переведены в `READY` для ядра V3/Dual-KB 2.0 (расширения `v2.0` честно оставлены `DRAFT / NOT READY`), а `.worktrees/T-013` выведен из работы.
+- **Панель Studio OS в просмотрщике (`T-216`):** добавлен защищённый endpoint `GET /studio` в `scripts/project-viewer.ps1` и панель `<section id="studio-section">` («Знания и цепочка поставок») в `scripts/project-viewer.html`; словарь Rule 15 расширен с 38 до **44** ключей по всем 10 локалям (`440` строк).
+- **Документация и релиз `1.0.0-v3.12` (`T-217`):** обновлены RU/EN руководства Правила 16 и синхронизирована версия `1.0.0-v3.12` во всех манифестах, CLI, MCP-сервере и тестах.
 
 ## 1.0.0-v3.11 — 2026-12-04
 
