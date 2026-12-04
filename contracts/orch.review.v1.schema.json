@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orch.review.v1",
+  "title": "Orch Review v1 Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "task_id",
+    "verdict",
+    "tuple",
+    "reviewer_principal",
+    "vendor_family",
+    "author_vendor_family",
+    "self_review",
+    "independence",
+    "findings",
+    "not_checked"
+  ],
+  "properties": {
+    "schema_id": {
+      "const": "orch.review.v1"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{3,}$"
+    },
+    "verdict": {
+      "enum": ["APPROVE", "CHANGES_REQUESTED", "REJECT"]
+    },
+    "tuple": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base_sha", "head_sha", "diff_digest", "spec_sha256", "policy_sha256"],
+      "properties": {
+        "base_sha": { "type": "string", "minLength": 7 },
+        "head_sha": { "type": "string", "minLength": 7 },
+        "diff_digest": { "type": "string", "minLength": 7 },
+        "spec_sha256": { "type": "string", "minLength": 7 },
+        "policy_sha256": { "type": "string", "minLength": 7 }
+      }
+    },
+    "reviewer_principal": {
+      "type": "string",
+      "minLength": 1
+    },
+    "vendor_family": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author_vendor_family": {
+      "type": "string",
+      "minLength": 1
+    },
+    "self_review": {
+      "const": false
+    },
+    "independence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "axes"],
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "axes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider", "principal", "binary", "context", "lineage"],
+          "properties": {
+            "provider": { "type": "number", "minimum": 0, "maximum": 1 },
+            "principal": { "type": "number", "minimum": 0, "maximum": 1 },
+            "binary": { "type": "number", "minimum": 0, "maximum": 1 },
+            "context": { "type": "number", "minimum": 0, "maximum": 1 },
+            "lineage": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requirement_id", "severity", "file", "line", "evidence"],
+        "properties": {
+          "requirement_id": { "type": "string", "minLength": 1 },
+          "severity": { "enum": ["blocker", "major", "minor"] },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "evidence": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "not_checked": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

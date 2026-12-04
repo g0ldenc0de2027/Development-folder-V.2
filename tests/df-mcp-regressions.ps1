@@ -323,6 +323,23 @@ try {
     $cronCrCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:cron' }
     $cronCrCall = (Invoke-McpRequest -RequestJson $mcpCrReq -Context $cronCrCtx) | ConvertFrom-Json
     Assert-That ($cronCrCall.result.isError -and ($cronCrCall.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CRON_ACCESS_FORBIDDEN') 'MCP handover_cleanroom_verify blocks cron role'
+
+    # T-232: Invoke-DfAgentsSync -IncludeHeadless generates AGENTS-HEADLESS.md as UTF-8 no-BOM LF
+    $headlessTarget = Join-Path $fixtureRoot 'synced-headless'
+    $headlessOut = Invoke-DfAgentsSync -ProjectRoot $repoRoot -OutDir $headlessTarget -IncludeHeadless
+    $headlessPath = Join-Path $headlessTarget 'AGENTS-HEADLESS.md'
+    $headlessBytes = [IO.File]::ReadAllBytes($headlessPath)
+    $headlessBom = $headlessBytes.Length -ge 3 -and $headlessBytes[0] -eq 0xEF -and $headlessBytes[1] -eq 0xBB -and $headlessBytes[2] -eq 0xBF
+    $headlessText = $utf8.GetString($headlessBytes)
+    Assert-That (
+        $headlessOut.files.Count -eq 5 -and
+        $headlessOut.headlessProfile.included -and
+        (Test-Path -LiteralPath $headlessPath -PathType Leaf) -and
+        -not $headlessBom -and
+        ($headlessText -notmatch "`r") -and
+        $headlessText.Contains('DATA') -and
+        $headlessText.Contains('orch.result.v1')
+    ) 'df agents sync -IncludeHeadless writes AGENTS-HEADLESS.md with anti-MALFEX DATA quarantine as UTF-8 no-BOM LF'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orch.evidence.v1",
+  "title": "Orch Evidence v1 Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "evidence_id",
+    "task_id",
+    "level",
+    "producer_identity",
+    "trust_class",
+    "revisions",
+    "command_digest",
+    "result",
+    "artifact_digest"
+  ],
+  "properties": {
+    "schema_id": {
+      "const": "orch.evidence.v1"
+    },
+    "evidence_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{3,}$"
+    },
+    "level": {
+      "enum": ["L0", "L1", "L2", "L3", "L4", "L5"]
+    },
+    "producer_identity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "trust_class": {
+      "enum": [
+        "AGENT_CLAIMED",
+        "OWNER_ATTESTED",
+        "LOCAL_OBSERVED",
+        "PROVIDER_RECEIPT",
+        "INDEPENDENT_VERIFICATION"
+      ]
+    },
+    "revisions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spec", "policy", "H", "B", "M", "S"],
+      "properties": {
+        "spec": { "type": "string" },
+        "policy": { "type": "string" },
+        "H": { "type": "string" },
+        "B": { "type": "string" },
+        "M": { "type": "string" },
+        "S": { "type": "string" }
+      }
+    },
+    "command_digest": {
+      "type": "string",
+      "minLength": 7
+    },
+    "result": {
+      "enum": ["PASS", "FAIL", "SKIP", "NOT_COVERED", "NOT_APPLICABLE", "UNKNOWN"]
+    },
+    "artifact_digest": {
+      "type": "string",
+      "minLength": 7
+    }
+  }
+}

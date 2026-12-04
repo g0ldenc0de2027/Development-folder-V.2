@@ -890,7 +890,7 @@ switch ($commandKey) {
             }
 
             'packet' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('TaskId', 'RiskProfile', 'NdaLevel', 'ProviderClass', 'ProjectRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'IncludeManualRelay') -ValueFlags @('TaskId', 'RiskProfile', 'NdaLevel', 'ProviderClass', 'ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('TaskId')) { Fail 'DF_TASK_ID_REQUIRED' }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
@@ -902,6 +902,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('RiskProfile')) { $pkArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
                 if ($parsed.Values.Contains('NdaLevel')) { $pkArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
                 if ($parsed.Values.Contains('ProviderClass')) { $pkArgs['ProviderClass'] = [string]$parsed.Values['ProviderClass'] }
+                if ($parsed.Switches['IncludeManualRelay']) { $pkArgs['IncludeManualRelay'] = $true }
                 $pkRes = Get-DfTaskPacket @pkArgs
                 Write-OutputResult -Data $pkRes -AsJson ([bool]$parsed.Switches['Json'])
                 if ($pkRes.status -ceq 'fail') { Fail 'DF_TASK_PACKET_FAILED' }
@@ -1634,12 +1635,13 @@ switch ($commandKey) {
         $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
         if ($sub -cne 'sync') { Fail "DF_UNKNOWN_AGENTS_SUBCOMMAND:$sub" }
         Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir')
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json', 'IncludeHeadless') -ValueFlags @('ProjectRoot', 'OutDir')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         $syncArgs = @{ ProjectRoot = $ctx.ProjectRoot }
         if ($parsed.Values.Contains('OutDir')) { $syncArgs['OutDir'] = [string]$parsed.Values['OutDir'] }
         if ($parsed.Switches['DryRun']) { $syncArgs['DryRun'] = $true }
+        if ($parsed.Switches['IncludeHeadless']) { $syncArgs['IncludeHeadless'] = $true }
         $res = Invoke-DfAgentsSync @syncArgs
         Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
         break
