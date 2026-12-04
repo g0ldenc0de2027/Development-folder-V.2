@@ -1567,7 +1567,7 @@ switch ($commandKey) {
 
     'new' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {
@@ -1586,6 +1586,7 @@ switch ($commandKey) {
             Profiles         = $profList
         }
         if ($parsed.Values.Contains('Tier')) { $newArgs['Tier'] = [string]$parsed.Values['Tier'] }
+        if ($parsed.Values.Contains('RiskProfile')) { $newArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
         if ($parsed.Values.Contains('NdaLevel')) { $newArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
         if ($parsed.Values.Contains('ClientName')) { $newArgs['ClientName'] = [string]$parsed.Values['ClientName'] }
         if ($parsed.Values.Contains('GitAuthorName')) { $newArgs['GitAuthorName'] = [string]$parsed.Values['GitAuthorName'] }
