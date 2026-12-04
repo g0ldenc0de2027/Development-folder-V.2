@@ -153,7 +153,7 @@ try {
 
     $pcCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"profiles_catalog","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
     $pcOut = $pcCall.result.content[0].text | ConvertFrom-Json
-    Assert-That (-not $pcCall.result.isError -and $pcOut.profiles.Count -eq 5 -and $pcOut.ndaLevels.Count -eq 3) 'MCP profiles_catalog returns 5 stack profiles and 3 NDA levels'
+    Assert-That (-not $pcCall.result.isError -and $pcOut.profiles.Count -eq 7 -and $pcOut.ndaLevels.Count -eq 3) 'MCP profiles_catalog returns 7 stack profiles and 3 NDA levels'
 
     $psCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web","py-api"],"tier":"C3","ndaLevel":"strict-local-only","clientName":"Demo"}}}' -Context $ctx) | ConvertFrom-Json
     $psOut = $psCall.result.content[0].text | ConvertFrom-Json

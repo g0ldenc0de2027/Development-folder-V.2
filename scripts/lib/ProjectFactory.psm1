@@ -145,6 +145,9 @@ function New-DfProject {
         '__pycache__/',
         'dist/',
         'build/',
+        'target/',
+        'bin/',
+        'obj/',
         '*.log'
     ) -join "`n"
 
@@ -355,6 +358,79 @@ function New-DfProject {
             '  app:',
             '    build: .',
             '    restart: unless-stopped'
+        ) -join "`n"
+    }
+    if ($seenProf.Contains('rust-service')) {
+        $crateName = $Name.Replace('-', '_')
+        $files['Cargo.toml'] = @(
+            '[package]',
+            "name = `"$crateName`"",
+            'version = "0.1.0"',
+            'edition = "2021"',
+            '',
+            '[dependencies]',
+            '# Add pinned dependencies here'
+        ) -join "`n"
+        $files['src/main.rs'] = @(
+            'pub fn health() -> &''static str {',
+            '    "ok"',
+            '}',
+            '',
+            'fn main() {',
+            '    println!("{}", health());',
+            '}',
+            '',
+            '#[cfg(test)]',
+            'mod tests {',
+            '    use super::health;',
+            '',
+            '    #[test]',
+            '    fn health_returns_ok() {',
+            '        assert_eq!(health(), "ok");',
+            '    }',
+            '}'
+        ) -join "`n"
+    }
+    if ($seenProf.Contains('dotnet-api')) {
+        $files["$Name.csproj"] = @(
+            '<Project Sdk="Microsoft.NET.Sdk">',
+            '  <PropertyGroup>',
+            '    <OutputType>Exe</OutputType>',
+            '    <TargetFramework>net9.0</TargetFramework>',
+            '    <Nullable>enable</Nullable>',
+            '    <ImplicitUsings>enable</ImplicitUsings>',
+            '    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>',
+            '    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>',
+            '  </PropertyGroup>',
+            '</Project>'
+        ) -join "`n"
+        $files['Directory.Packages.props'] = @(
+            '<Project>',
+            '  <PropertyGroup>',
+            '    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>',
+            '  </PropertyGroup>',
+            '</Project>'
+        ) -join "`n"
+        $files['Program.cs'] = @(
+            'using StudioApp;',
+            '',
+            'Console.WriteLine(HealthService.Health());'
+        ) -join "`n"
+        $files['src/HealthService.cs'] = @(
+            'namespace StudioApp;',
+            '',
+            'public static class HealthService',
+            '{',
+            '    public static string Health() => "ok";',
+            '}'
+        ) -join "`n"
+        $files['tests/HealthServiceTests.cs'] = @(
+            'namespace StudioApp.Tests;',
+            '',
+            'public static class HealthServiceTests',
+            '{',
+            '    public static bool VerifyOk() => StudioApp.HealthService.Health() == "ok";',
+            '}'
         ) -join "`n"
     }
 

@@ -17,16 +17,16 @@ New-GitFixtureTempDirectory $fixtureRoot
 try {
     # 1. Profile catalog integrity
     $catalog = Get-DfProjectProfiles -ControlPlaneRoot $repoRoot
-    Assert-That ($catalog.profiles.Count -eq 5 -and $catalog.tiers.Keys.Count -eq 3 -and $catalog.ndaLevels.Count -eq 3) 'ProjectFactory exposes 5 profiles, 3 tiers and 3 NDA levels'
+    Assert-That ($catalog.profiles.Count -eq 7 -and $catalog.tiers.Keys.Count -eq 3 -and $catalog.ndaLevels.Count -eq 3) 'ProjectFactory exposes 7 profiles, 3 tiers and 3 NDA levels'
 
     # 2. DryRun writes nothing
     $dry = New-DfProject -ControlPlaneRoot $repoRoot -Name 'demo-dry' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api') -Tier 'C2' -NdaLevel 'strict-local-only' -DryRun
     Assert-That ($dry.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot 'demo-dry')) -and $dry.fileCount -ge 14) 'df new -DryRun leaves disk clean'
 
-    # 3. Multi-stack C3 project creation (ts-web + py-api + go-service + flutter-app + docker-infra)
-    $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra') -Tier 'C3' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
+    # 3. Multi-stack C3 project creation (all 7 profiles)
+    $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api') -Tier 'C3' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
     $projDir = $created.targetDir
-    Assert-That ($created.status -ceq 'created' -and (Test-Path -LiteralPath $projDir -PathType Container)) 'df new creates composite 5-profile C3 repository'
+    Assert-That ($created.status -ceq 'created' -and (Test-Path -LiteralPath $projDir -PathType Container)) 'df new creates composite 7-profile C3 repository'
 
     # Verify separation: NO V2 control plane clutter copied into generated product repo
     foreach ($forbidden in @('scripts/project-viewer.ps1', 'scripts/project-viewer.html', 'scripts/lib/ProjectCbrFx.psm1')) {
@@ -34,7 +34,7 @@ try {
     }
 
     # Verify key generated files exist with LF + UTF-8 no BOM
-    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml')) {
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs')) {
         $fp = Join-Path $projDir $rel
         Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
         $bytes = [IO.File]::ReadAllBytes($fp)
@@ -43,7 +43,7 @@ try {
     }
 
     $miseText = [IO.File]::ReadAllText((Join-Path $projDir 'mise.toml'), $utf8)
-    Assert-That ($miseText.Contains('node = "22"') -and $miseText.Contains('python = "3.12"') -and $miseText.Contains('uv = "0.6.14"') -and (-not $miseText.Contains('"latest"')) -and $miseText.Contains('go = "1.23"') -and $miseText.Contains('DF_TIER = "C3"')) 'mise.toml pins runtimes (including uv) and tier env cleanly'
+    Assert-That ($miseText.Contains('node = "22"') -and $miseText.Contains('python = "3.12"') -and $miseText.Contains('uv = "0.6.14"') -and (-not $miseText.Contains('"latest"')) -and $miseText.Contains('go = "1.23"') -and $miseText.Contains('rust = "1.84.0"') -and $miseText.Contains('dotnet = "9.0"') -and $miseText.Contains('DF_TIER = "C3"')) 'mise.toml pins runtimes (including uv, rust, dotnet) and tier env cleanly'
 
     $dcText = [IO.File]::ReadAllText((Join-Path $projDir '.devcontainer/devcontainer.json'), $utf8)
     Assert-That ($dcText.Contains('ubuntu-24.04')) 'devcontainer.json pins ubuntu-24.04 base image'
