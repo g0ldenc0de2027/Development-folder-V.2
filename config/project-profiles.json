@@ -136,6 +136,36 @@
         "dotnet build --no-restore --configuration Release",
         "dotnet test --no-build --configuration Release"
       ]
+    },
+    {
+      "id": "py-data",
+      "category": "Data & Analytics",
+      "title": "Python Data Pipeline (Polars + DuckDB + uv + pytest)",
+      "miseTools": {
+        "python": "3.12",
+        "uv": "0.6.14"
+      },
+      "devcontainerExtensions": [
+        "ms-python.python",
+        "charliermarsh.ruff"
+      ],
+      "ciCommands": [
+        "uv sync --frozen",
+        "uv run ruff check .",
+        "uv run pytest"
+      ]
+    },
+    {
+      "id": "db-stack",
+      "category": "Databases & Messaging",
+      "title": "Pinned PostgreSQL 17 + Redis 7 Compose & SQL Migrations",
+      "miseTools": {},
+      "devcontainerExtensions": [
+        "ms-azuretools.vscode-docker"
+      ],
+      "ciCommands": [
+        "docker compose -f compose.data.yaml config"
+      ]
     }
   ]
 }

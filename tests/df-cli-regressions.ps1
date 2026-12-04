@@ -105,7 +105,15 @@ $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
 $agData = $agDry.StdOut | ConvertFrom-Json
 Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'
 $profRes = Invoke-DfProcess -Arguments @('new', '-ListProfiles', '-Json')
-Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 7) 'df new -ListProfiles lists all 7 stack profiles'
+Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 9) 'df new -ListProfiles lists all 9 stack profiles'
+
+$syncRes = Invoke-DfProcess -Arguments @('task', 'sync', '-Json')
+$syncObj = $syncRes.StdOut | ConvertFrom-Json
+Assert-That ($syncRes.ExitCode -eq 0 -and $syncObj.PSObject.Properties.Name -ccontains 'isSynced') 'df task sync -Json reports base sync state'
+
+$kbDocRes = Invoke-DfProcess -Arguments @('kb', 'doctor')
+$kbDocObj = $kbDocRes.StdOut | ConvertFrom-Json
+Assert-That ($kbDocRes.ExitCode -eq 0 -and $kbDocObj.result.federation.engine -ceq 'KbIndex.psm1' -and $kbDocObj.result.federation.recallSupported -and $kbDocObj.result.federation.promoteSupported) 'df kb doctor exposes KbIndex.psm1 federation status while preserving kb.ps1 result'
 
 # 2c. df handover -DryRun and df backup run -DryRun
 $cliDryRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-hb-' + [guid]::NewGuid().ToString('N'))
@@ -165,7 +173,8 @@ if ($statusClean) {
         $deepJson.checks.mcpSmoke.pass -and $deepJson.checks.depsAudit.pass -and $deepJson.checks.agentsSync.pass) 'df doctor -Deep -Json passes all 7 Studio subsystems on clean worktree'
 } else {
     Assert-That ($deepJson.mode -ceq 'deep' -and $deepJson.checks.mcpSmoke.pass -and
-        $deepJson.checks.depsAudit.pass -and $deepJson.checks.agentsSync.pass) 'df doctor -Deep -Json validates MCP, DepsAudit, and AgentsSync even before commit'
+        $deepJson.checks.depsAudit.pass -and $deepJson.checks.agentsSync.pass -and
+        ($deepJson.checks.PSObject.Properties.Name -ccontains 'baseSync')) 'df doctor -Deep -Json validates MCP, DepsAudit, AgentsSync, and baseSync even before commit'
 }
 
 $relRes = Invoke-DfProcess -Arguments @('doctor', '-Release', '-Json')
