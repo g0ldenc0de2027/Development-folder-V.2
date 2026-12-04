@@ -851,39 +851,337 @@ function Get-DfAgenticSbom {
         })
     }
 
+    $capRegRel = 'config/agent-capabilities.json'
+    $capRegPath = Join-Path $rootFull $capRegRel
+    $capRegExists = [IO.File]::Exists($capRegPath)
+    $capRegSha = if ($capRegExists) { Get-WorkflowSha256Hex -Bytes ([IO.File]::ReadAllBytes($capRegPath)) } else { $null }
+
     $status = if ($warnings.Count -gt 0) { 'warn' } else { 'pass' }
 
     return [pscustomobject][ordered]@{
-        schemaVersion   = 1
-        command         = 'gate -AgenticSbom'
-        status          = $status
-        warnings        = @($warnings)
-        agentsRoot      = [ordered]@{
+        schemaVersion      = 1
+        command            = 'gate -AgenticSbom'
+        status             = $status
+        warnings           = @($warnings)
+        agentsRoot         = [ordered]@{
             path                = 'AGENTS.md'
             exists              = $agentsExists
             lineCount           = $agentsLines
             within200LineBudget = ($agentsExists -and $agentsLines -le 200)
             sha256              = $agentsSha
         }
-        nestedAgents    = @($nestedList)
-        adapters        = @($adapters)
-        headlessProfile = [ordered]@{
+        nestedAgents       = @($nestedList)
+        adapters           = @($adapters)
+        headlessProfile    = [ordered]@{
             path   = $headlessRel
             exists = $headlessExists
             sha256 = $headlessSha
         }
-        orchContracts   = @($orchContracts)
-        processCatalog  = [ordered]@{
+        orchContracts      = @($orchContracts)
+        capabilityRegistry = [ordered]@{
+            path   = $capRegRel
+            exists = $capRegExists
+            sha256 = $capRegSha
+        }
+        processCatalog     = [ordered]@{
             path               = 'config/process-workflows.json'
             exists             = $catExists
             sha256             = $catSha
             workflowCount      = $wfCount
             safetyControlCount = $ctrlCount
         }
-        mcpSummary      = [ordered]@{
+        mcpSummary         = [ordered]@{
             toolCount = $mcpNames.Count
             tools     = @($mcpNames)
         }
+    }
+}
+
+$script:WorkflowEgressRank = @{
+    'PUBLIC'       = 1
+    'INTERNAL'     = 2
+    'CONFIDENTIAL' = 3
+    'RESTRICTED'   = 4
+}
+
+$script:WorkflowHighTrustPrefixes = @(
+    '.github/workflows',
+    '.githooks',
+    'scripts/quality-gate.ps1',
+    'scripts/lib/SpecEngine.psm1',
+    'scripts/lib/StudioWorkflow.psm1',
+    'scripts/lib/DfMcp.psm1',
+    'scripts/verify-task-scope.ps1',
+    'scripts/verify-pr-merge-result.ps1',
+    'rules',
+    'config/github',
+    'config/security',
+    'config/agent-capabilities.json'
+)
+
+function Get-DfCapabilityRegistry {
+    <#
+    .SYNOPSIS
+    Loads the machine-readable agent capability registry and counts routable vs untrusted/skipped adapters.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [AllowEmptyString()][string]$RegistryPath = ''
+    )
+
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    if (-not [string]::IsNullOrWhiteSpace($RegistryPath)) {
+        $cfgPath = Assert-WorkflowLocalPath -Path $RegistryPath -MustExist $true
+    } else {
+        $localCfg = Join-Path $rootFull 'config/agent-capabilities.json'
+        $fallbackCfg = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'config/agent-capabilities.json'
+        $cfgPath = if ([IO.File]::Exists($localCfg)) { $localCfg } elseif ([IO.File]::Exists($fallbackCfg)) { $fallbackCfg } else { throw 'WORKFLOW_CAPABILITY_REGISTRY_MISSING' }
+    }
+
+    $raw = [IO.File]::ReadAllText($cfgPath, $script:WorkflowUtf8) | ConvertFrom-Json -AsHashtable
+    if ($raw -isnot [Collections.IDictionary] -or -not $raw.Contains('adapters')) {
+        throw 'WORKFLOW_CAPABILITY_REGISTRY_INVALID'
+    }
+    $adapters = @($raw['adapters'])
+    $routableCount = @(
+        $adapters | Where-Object {
+            $conf = if ($_.Contains('conformance') -and $_['conformance'] -is [Collections.IDictionary]) { $_['conformance'] } else { @{} }
+            ([string]$_['trustState'] -ceq 'TRUSTED') -and
+            ([string]$conf['status'] -ceq 'PASS') -and
+            -not [string]::IsNullOrWhiteSpace([string]$conf['digest'])
+        }
+    ).Count
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = [int]$raw['schemaVersion']
+        command       = 'gate -Capabilities'
+        defaultPolicy = $raw['defaultPolicy']
+        adapterCount  = $adapters.Count
+        routableCount = $routableCount
+        adapters      = $adapters
+    }
+}
+
+function Resolve-DfAdapterRoute {
+    <#
+    .SYNOPSIS
+    Applies the 6-step fail-closed adapter routing filter (UNKNOWN/SKIPPED -> NOT_ROUTABLE, no silent fallback).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [ValidateSet('PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED')][string]$DataClass = 'INTERNAL',
+        [string[]]$RequiredCapabilities = @(),
+        [AllowEmptyString()][string]$ExcludeVendor = '',
+        [bool]$BudgetAvailable = $true,
+        [switch]$RequireIndependentReviewer,
+        [AllowEmptyString()][string]$RegistryPath = ''
+    )
+
+    $reg = Get-DfCapabilityRegistry -ProjectRoot $ProjectRoot -RegistryPath $RegistryPath
+    $taskRank = $script:WorkflowEgressRank[$DataClass]
+    $routable = [Collections.Generic.List[object]]::new()
+    $rejected = [Collections.Generic.List[object]]::new()
+
+    foreach ($ad in @($reg.adapters)) {
+        $adId = [string]$ad['id']
+        $adEgress = ([string]$ad['egressClass']).ToUpperInvariant()
+        $adRank = if ($script:WorkflowEgressRank.ContainsKey($adEgress)) { $script:WorkflowEgressRank[$adEgress] } else { 0 }
+        if ($adRank -lt $taskRank) {
+            $rejected.Add([ordered]@{ id = $adId; reason = 'BLOCKED_DATA_CLASS' })
+            continue
+        }
+
+        $caps = if ($ad.Contains('capabilities') -and $ad['capabilities'] -is [Collections.IDictionary]) { $ad['capabilities'] } else { @{} }
+        $missingCap = $false
+        foreach ($rc in $RequiredCapabilities) {
+            if ([string]::IsNullOrWhiteSpace($rc)) { continue }
+            $val = if ($caps.Contains($rc)) { $caps[$rc] } else { $null }
+            if ($null -eq $val -or ($val -is [bool] -and -not $val) -or ([string]$val -ceq 'NONE') -or [string]::IsNullOrWhiteSpace([string]$val)) {
+                $missingCap = $true
+                break
+            }
+        }
+        if ($missingCap) {
+            $rejected.Add([ordered]@{ id = $adId; reason = 'MISSING_CAPABILITY' })
+            continue
+        }
+
+        $conf = if ($ad.Contains('conformance') -and $ad['conformance'] -is [Collections.IDictionary]) { $ad['conformance'] } else { @{} }
+        if (([string]$ad['trustState'] -cne 'TRUSTED') -or ([string]$conf['status'] -cne 'PASS') -or [string]::IsNullOrWhiteSpace([string]$conf['digest'])) {
+            $rejected.Add([ordered]@{ id = $adId; reason = 'NOT_ROUTABLE_CONFORMANCE' })
+            continue
+        }
+
+        if ([string]::IsNullOrWhiteSpace([string]$ad['entitlementVerifiedAt']) -or -not $BudgetAvailable) {
+            $rejected.Add([ordered]@{ id = $adId; reason = 'BLOCKED_ENTITLEMENT_OR_BUDGET' })
+            continue
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($ExcludeVendor) -and ([string]$ad['underlyingProvider']).Equals($ExcludeVendor, [StringComparison]::OrdinalIgnoreCase)) {
+            $rejected.Add([ordered]@{ id = $adId; reason = 'EXCLUDED_VENDOR' })
+            continue
+        }
+
+        $routable.Add($ad)
+    }
+
+    if ($routable.Count -eq 0) {
+        return [pscustomobject][ordered]@{
+            status          = 'NOT_ROUTABLE'
+            dataClass       = $DataClass
+            selectedAdapter = $null
+            fallbackChain   = @()
+            routingReason   = 'NO_ELIGIBLE_ADAPTER'
+            failoverPolicy  = 'NEW_ATTEMPT_REQUIRED'
+            rejected        = @($rejected)
+        }
+    }
+
+    $selected = $routable[0]
+    if ($RequireIndependentReviewer) {
+        $selProv = [string]$selected['underlyingProvider']
+        $hasInd = (@($reg.adapters | Where-Object {
+            $c = if ($_.Contains('conformance') -and $_['conformance'] -is [Collections.IDictionary]) { $_['conformance'] } else { @{} }
+            ([string]$_['trustState'] -ceq 'TRUSTED') -and
+            ([string]$c['status'] -ceq 'PASS') -and
+            -not [string]::IsNullOrWhiteSpace([string]$c['digest']) -and
+            -not ([string]$_['underlyingProvider']).Equals($selProv, [StringComparison]::OrdinalIgnoreCase)
+        }).Count -gt 0)
+        if (-not $hasInd) {
+            return [pscustomobject][ordered]@{
+                status          = 'NOT_ROUTABLE'
+                dataClass       = $DataClass
+                selectedAdapter = $null
+                fallbackChain   = @()
+                routingReason   = 'NO_INDEPENDENT_REVIEWER'
+                failoverPolicy  = 'NEW_ATTEMPT_REQUIRED'
+                rejected        = @($rejected)
+            }
+        }
+    }
+
+    $chain = @($routable | ForEach-Object { [string]$_['id'] })
+    return [pscustomobject][ordered]@{
+        status          = 'ROUTABLE'
+        dataClass       = $DataClass
+        selectedAdapter = [string]$selected['id']
+        fallbackChain   = $chain
+        routingReason   = "SELECTED:$($selected['id'])|DATA_CLASS=$DataClass"
+        failoverPolicy  = 'NEW_ATTEMPT_REQUIRED'
+        rejected        = @($rejected)
+    }
+}
+
+function Test-DfHighTrustChange {
+    <#
+    .SYNOPSIS
+    Detects edits touching Control Plane or security surfaces under the ADR-03 no-App GitHub Free trust model.
+    #>
+    [CmdletBinding()]
+    param(
+        [string[]]$ChangedPaths = @(),
+        [AllowEmptyString()][string]$RepositoryRoot = '',
+        [string]$BaseRef = 'origin/main'
+    )
+
+    $pathsToCheck = @($ChangedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($pathsToCheck.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+        $rootFull = Assert-WorkflowLocalPath -Path $RepositoryRoot -MustExist $true
+        $gitOut = @(& git --no-replace-objects -C $rootFull -c core.quotepath=false diff --name-only "$BaseRef...HEAD" 2>$null)
+        if ($LASTEXITCODE -eq 0) {
+            $pathsToCheck = @($gitOut | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        }
+    }
+
+    $matched = [Collections.Generic.List[string]]::new()
+    foreach ($p in $pathsToCheck) {
+        $norm = ($p.Trim().Replace('\', '/') -replace '^\./', '')
+        $hit = Test-WorkflowPathMatchesDenyList -CandidatePath $norm -DenyPrefixes $script:WorkflowHighTrustPrefixes
+        if ($null -ne $hit) {
+            $matched.Add($norm)
+        }
+    }
+    $uniqMatched = @($matched | Select-Object -Unique | Sort-Object)
+    $isHighTrust = ($uniqMatched.Count -gt 0)
+
+    return [pscustomobject][ordered]@{
+        status                  = if ($isHighTrust) { 'HIGH_TRUST_CHANGE' } else { 'STANDARD' }
+        command                 = 'gate -HighTrust'
+        requiresOwnerDiffReview = $isHighTrust
+        policy                  = 'no-App-ADR-03'
+        count                   = $uniqMatched.Count
+        matchedPaths            = $uniqMatched
+    }
+}
+
+function Test-DfGateChecksAggregate {
+    <#
+    .SYNOPSIS
+    Enforces strict 5-value gate verdicts where required skipped, neutral, or NOT_COVERED checks block PASS.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Checks
+    )
+
+    $normalized = [Collections.Generic.List[object]]::new()
+    $blocking = [Collections.Generic.List[object]]::new()
+
+    foreach ($chk in $Checks) {
+        $cDict = if ($chk -is [Collections.IDictionary]) { $chk } else {
+            $ht = @{}
+            foreach ($prop in $chk.PSObject.Properties) { $ht[$prop.Name] = $prop.Value }
+            $ht
+        }
+        $name = [string]$cDict['name']
+        $required = if ($cDict.Contains('required') -and $null -ne $cDict['required']) { [bool]$cDict['required'] } else { $true }
+        $rawState = if ($cDict.Contains('conclusion') -and -not [string]::IsNullOrWhiteSpace([string]$cDict['conclusion'])) {
+            ([string]$cDict['conclusion']).Trim()
+        } elseif ($cDict.Contains('status') -and -not [string]::IsNullOrWhiteSpace([string]$cDict['status'])) {
+            ([string]$cDict['status']).Trim()
+        } else {
+            'UNKNOWN'
+        }
+
+        $normState = switch ($rawState.ToUpperInvariant()) {
+            'PASS' { 'PASS'; break }
+            'SUCCESS' { 'PASS'; break }
+            'FAIL' { 'FAIL'; break }
+            'FAILURE' { 'FAIL'; break }
+            'CANCELLED' { 'FAIL'; break }
+            'TIMED_OUT' { 'FAIL'; break }
+            'ACTION_REQUIRED' { 'FAIL'; break }
+            'STARTUP_FAILURE' { 'FAIL'; break }
+            'SKIP' { 'SKIP'; break }
+            'SKIPPED' { 'SKIP'; break }
+            'NEUTRAL' { 'SKIP'; break }
+            'NOT_COVERED' { 'NOT_COVERED'; break }
+            'NOT_APPLICABLE' { 'NOT_APPLICABLE'; break }
+            default { 'UNKNOWN'; break }
+        }
+
+        $entry = [ordered]@{
+            name     = $name
+            required = $required
+            rawState = $rawState
+            status   = $normState
+        }
+        $normalized.Add($entry)
+        if ($required -and $normState -cne 'PASS') {
+            $blocking.Add($entry)
+        }
+    }
+
+    $passed = ($blocking.Count -eq 0)
+    return [pscustomobject][ordered]@{
+        status           = if ($passed) { 'PASS' } else { 'FAIL' }
+        passed           = $passed
+        totalChecks      = $normalized.Count
+        blockingCount    = $blocking.Count
+        blockingChecks   = @($blocking)
+        normalizedChecks = @($normalized)
     }
 }
 
@@ -893,5 +1191,9 @@ Export-ModuleMember -Function @(
     'Get-DfReviewIndependenceScore',
     'Get-DfManualRelayTemplates',
     'Invoke-DfTestOracleAudit',
-    'Get-DfAgenticSbom'
+    'Get-DfAgenticSbom',
+    'Get-DfCapabilityRegistry',
+    'Resolve-DfAdapterRoute',
+    'Test-DfHighTrustChange',
+    'Test-DfGateChecksAggregate'
 )
