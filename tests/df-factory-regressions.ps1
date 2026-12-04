@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectFactory.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/SpecEngine.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts/lib/StudioWorkflow.psm1') -Force
 
 function Assert-That([bool]$Condition, [string]$Name) {
     if (-not $Condition) { throw "FAIL: $Name" }
@@ -23,18 +25,18 @@ try {
     $dry = New-DfProject -ControlPlaneRoot $repoRoot -Name 'demo-dry' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api') -Tier 'C2' -NdaLevel 'strict-local-only' -DryRun
     Assert-That ($dry.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot 'demo-dry')) -and $dry.fileCount -ge 14) 'df new -DryRun leaves disk clean'
 
-    # 3. Multi-stack C3 project creation (all 9 profiles)
-    $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack') -Tier 'C3' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
+    # 3. Multi-stack C3 project creation (all 9 profiles, Full risk profile SDD)
+    $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack') -Tier 'C3' -RiskProfile 'Full' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
     $projDir = $created.targetDir
-    Assert-That ($created.status -ceq 'created' -and (Test-Path -LiteralPath $projDir -PathType Container)) 'df new creates composite 9-profile C3 repository'
+    Assert-That ($created.status -ceq 'created' -and $created.riskProfile -ceq 'Full' -and (Test-Path -LiteralPath $projDir -PathType Container)) 'df new creates composite 9-profile C3 repository with Full risk profile'
 
     # Verify separation: NO V2 control plane clutter copied into generated product repo
     foreach ($forbidden in @('scripts/project-viewer.ps1', 'scripts/project-viewer.html', 'scripts/lib/ProjectCbrFx.psm1')) {
         Assert-That (-not (Test-Path -LiteralPath (Join-Path $projDir $forbidden))) "Generated repo excludes V2 Control Plane artifact $forbidden"
     }
 
-    # Verify key generated files exist with LF + UTF-8 no BOM
-    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
+    # Verify key generated files exist with LF + UTF-8 no BOM (stack + Full SDD suite)
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'spec/spec.md', 'spec/acceptance/fr-001.feature', 'spec/cr/README.md', 'plan/lifecycle-state.json', 'plan/traceability.csv', 'plan/risks.md', 'intake/protocol.md', 'intake/assumptions.md', 'docs/constitution.md', 'docs/adr/0001-stack-selection.md', 'contracts/openapi.yaml', 'design/ux-states.md', 'runbooks/deploy.md', 'runbooks/incidents.md', 'runbooks/backup-restore.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
         $fp = Join-Path $projDir $rel
         Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
         $bytes = [IO.File]::ReadAllBytes($fp)
@@ -49,7 +51,31 @@ try {
     Assert-That ($dcText.Contains('ubuntu-24.04')) 'devcontainer.json pins ubuntu-24.04 base image'
 
     $ciText = [IO.File]::ReadAllText((Join-Path $projDir '.github/workflows/ci.yml'), $utf8)
-    Assert-That ($ciText.Contains('jdx/mise-action@v2') -and $ciText.Contains('subosito/flutter-action@v2')) 'Generated ci.yml provisions mise and flutter toolchains before test steps'
+    Assert-That ($ciText.Contains('jdx/mise-action@v2') -and $ciText.Contains('subosito/flutter-action@v2') -and $ciText.Contains('Walking Skeleton Spec Check')) 'Generated ci.yml provisions mise/flutter and Walking Skeleton spec check'
+
+    $oaText = [IO.File]::ReadAllText((Join-Path $projDir 'contracts/openapi.yaml'), $utf8)
+    Assert-That ($oaText.Contains('openapi: 3.1.0') -and $oaText.Contains('application/problem+json') -and $oaText.Contains('ProblemDetails')) 'Generated OpenAPI contract includes RFC 9457 ProblemDetails'
+
+    $fullLint = Invoke-DfSpecLint -ProjectRoot $projDir -RiskProfile 'Full' -Strict
+    $fullConv = Invoke-DfSpecConverge -ProjectRoot $projDir
+    $fullLc = Get-DfLifecycleStatus -ProjectRoot $projDir -TargetState 'DISCOVERY'
+    $fullPkt = Get-DfTaskPacket -ProjectRoot $projDir -TaskId 'T-001' -RiskProfile 'Full'
+    Assert-That (
+        $fullLint.status -ceq 'pass' -and $fullLint.errorCount -eq 0 -and $fullLint.warningCount -eq 0 -and
+        $fullConv.status -ceq 'pass' -and $fullConv.implemented -eq 2 -and
+        $fullLc.transitionAllowed -eq $true -and
+        $fullPkt.status -ceq 'pass'
+    ) 'Generated Full-profile repo passes strict SpecLint, SpecConverge, Lifecycle, and TaskPacket checks'
+
+    # 3b. Lite risk profile omits Full-only runbooks/ux-states while passing Lite SpecLint
+    $liteCreated = New-DfProject -ControlPlaneRoot $repoRoot -Name 'lite-tool' -Destination $fixtureRoot -Profiles @('py-api') -Tier 'C1' -RiskProfile 'Lite'
+    $liteLint = Invoke-DfSpecLint -ProjectRoot $liteCreated.targetDir -RiskProfile 'Lite'
+    Assert-That (
+        $liteCreated.riskProfile -ceq 'Lite' -and
+        -not (Test-Path -LiteralPath (Join-Path $liteCreated.targetDir 'runbooks/deploy.md')) -and
+        -not (Test-Path -LiteralPath (Join-Path $liteCreated.targetDir 'design/ux-states.md')) -and
+        $liteLint.status -ceq 'pass'
+    ) 'Generated Lite-profile repo stays lightweight and passes Lite SpecLint'
 
     $pkgJson = [IO.File]::ReadAllText((Join-Path $projDir 'package.json'), $utf8) | ConvertFrom-Json -AsHashtable
     Assert-That ($pkgJson['devDependencies']['vitest'] -eq '3.0.0' -and $pkgJson['devDependencies']['typescript'] -eq '5.7.3') 'ts-web package.json pins vitest and typescript in devDependencies'

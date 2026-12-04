@@ -155,9 +155,10 @@ try {
     $pcOut = $pcCall.result.content[0].text | ConvertFrom-Json
     Assert-That (-not $pcCall.result.isError -and $pcOut.profiles.Count -eq 9 -and $pcOut.ndaLevels.Count -eq 3) 'MCP profiles_catalog returns 9 stack profiles and 3 NDA levels'
 
-    $psCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web","py-api"],"tier":"C3","ndaLevel":"strict-local-only","clientName":"Demo"}}}' -Context $ctx) | ConvertFrom-Json
+    $psCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web","py-api"],"tier":"C3","riskProfile":"Full","ndaLevel":"strict-local-only","clientName":"Demo"}}}' -Context $ctx) | ConvertFrom-Json
     $psOut = $psCall.result.content[0].text | ConvertFrom-Json
-    Assert-That (-not $psCall.result.isError -and $psOut.status -ceq 'dry_run' -and $psOut.tier -ceq 'C3' -and $psOut.fileCount -ge 16 -and (@($psOut.files) -ccontains 'tests/index.test.ts') -and (@($psOut.files) -ccontains 'tests/test_app.py')) 'MCP project_scaffold_preview runs zero-write df new dry-run cleanly'
+    $psBadRisk = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web"],"riskProfile":"Bogus"}}}' -Context $ctx) | ConvertFrom-Json
+    Assert-That (-not $psCall.result.isError -and $psOut.status -ceq 'dry_run' -and $psOut.tier -ceq 'C3' -and $psOut.riskProfile -ceq 'Full' -and $psOut.fileCount -ge 25 -and (@($psOut.files) -ccontains 'tests/index.test.ts') -and (@($psOut.files) -ccontains 'contracts/openapi.yaml') -and (@($psOut.files) -ccontains 'runbooks/deploy.md') -and $psBadRisk.result.isError -and ($psBadRisk.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_RISK_PROFILE') 'MCP project_scaffold_preview runs zero-write df new dry-run with riskProfile cleanly'
 
     $psBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["unknown-stack"]}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($psBad.result.isError -and (($psBad.result.content[0].text | ConvertFrom-Json).error -like 'FACTORY_UNKNOWN_PROFILE*')) 'MCP project_scaffold_preview rejects unknown profile fail-closed'
@@ -277,14 +278,15 @@ try {
         Assert-That ((Test-Path -LiteralPath $fp -PathType Leaf) -and -not $hasBom -and ($utf8.GetString($rawBytes) -notmatch "`r")) "Adapter $rf exists as LF UTF-8 without BOM"
     }
 
-    # Product repo agents sync does not emit Studio V2 script links
+    # Product repo agents sync does not emit Studio V2 script links and discovers nested AGENTS.md
     $prodSyncDir = Join-Path $fixtureRoot 'prod-sync'
-    [void][IO.Directory]::CreateDirectory($prodSyncDir)
+    [void][IO.Directory]::CreateDirectory((Join-Path $prodSyncDir 'packages/api'))
     [IO.File]::WriteAllText((Join-Path $prodSyncDir 'AGENTS.md'), "# Product Agents`n- Keep tests green.`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $prodSyncDir 'packages/api/AGENTS.md'), "# API Nested Agents`n- Validate OpenAPI schema.`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $prodSyncDir '.etalon.json'), '{"schemaVersion":1,"tier":"C3","ndaLevel":"strict-local-only"}' + "`n", $utf8)
-    $null = Invoke-DfAgentsSync -ProjectRoot $prodSyncDir
+    $prodSyncRes = Invoke-DfAgentsSync -ProjectRoot $prodSyncDir
     $prodClaude = [IO.File]::ReadAllText((Join-Path $prodSyncDir 'CLAUDE.md'), $utf8)
-    Assert-That (-not $prodClaude.Contains('scripts/df.ps1') -and $prodClaude.Contains('strict-local-only') -and $prodClaude.Contains('tier=C3')) 'df agents sync preserves product-repo context without Studio V2 script links'
+    Assert-That (-not $prodClaude.Contains('scripts/df.ps1') -and $prodClaude.Contains('strict-local-only') -and $prodClaude.Contains('tier=C3') -and $prodSyncRes.within200LineBudget -and $prodSyncRes.nestedAgents.Count -eq 1 -and $prodSyncRes.nestedAgents[0].relativePath -ceq 'packages/api/AGENTS.md') 'df agents sync preserves product-repo context, checks 200-line budget, and discovers nested AGENTS.md'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

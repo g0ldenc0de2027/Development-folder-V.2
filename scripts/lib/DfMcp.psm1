@@ -249,11 +249,12 @@ function Get-McpToolDefinitions {
                 type       = 'object'
                 required   = @('name', 'profiles')
                 properties = [ordered]@{
-                    name       = [ordered]@{ type = 'string' }
-                    profiles   = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' } }
-                    tier       = [ordered]@{ type = 'string'; enum = @('C1', 'C2', 'C3') }
-                    ndaLevel   = [ordered]@{ type = 'string'; enum = @('public', 'private-cloud-ai-ok', 'strict-local-only') }
-                    clientName = [ordered]@{ type = 'string' }
+                    name        = [ordered]@{ type = 'string' }
+                    profiles    = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' } }
+                    tier        = [ordered]@{ type = 'string'; enum = @('C1', 'C2', 'C3') }
+                    riskProfile = [ordered]@{ type = 'string'; enum = @('Lite', 'Standard', 'Full') }
+                    ndaLevel    = [ordered]@{ type = 'string'; enum = @('public', 'private-cloud-ai-ok', 'strict-local-only') }
+                    clientName  = [ordered]@{ type = 'string' }
                 }
             }
         },
@@ -876,6 +877,11 @@ function Invoke-McpToolCall {
                 if ($argsDict.Contains('tier') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['tier'])) {
                     $scafArgs['Tier'] = [string]$argsDict['tier']
                 }
+                if ($argsDict.Contains('riskProfile') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['riskProfile'])) {
+                    $rp = [string]$argsDict['riskProfile']
+                    if ($rp -cnotin @('Lite', 'Standard', 'Full')) { throw 'MCP_INVALID_RISK_PROFILE' }
+                    $scafArgs['RiskProfile'] = $rp
+                }
                 if ($argsDict.Contains('ndaLevel') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['ndaLevel'])) {
                     $scafArgs['NdaLevel'] = [string]$argsDict['ndaLevel']
                 }
@@ -884,15 +890,16 @@ function Invoke-McpToolCall {
                 }
                 $prev = New-DfProject @scafArgs
                 [ordered]@{
-                    status     = [string]$prev.status
-                    projectId  = [string]$prev.projectId
-                    name       = [string]$prev.name
-                    clientName = [string]$prev.clientName
-                    tier       = [string]$prev.tier
-                    ndaLevel   = [string]$prev.ndaLevel
-                    profiles   = @($prev.profiles)
-                    fileCount  = [int]$prev.fileCount
-                    files      = @($prev.files)
+                    status      = [string]$prev.status
+                    projectId   = [string]$prev.projectId
+                    name        = [string]$prev.name
+                    clientName  = [string]$prev.clientName
+                    tier        = [string]$prev.tier
+                    riskProfile = [string]$prev.riskProfile
+                    ndaLevel    = [string]$prev.ndaLevel
+                    profiles    = @($prev.profiles)
+                    fileCount   = [int]$prev.fileCount
+                    files       = @($prev.files)
                 }
                 break
             }
@@ -1300,12 +1307,48 @@ function Invoke-DfAgentsSync {
         })
     }
 
+    $rootAgentsText = ([IO.File]::ReadAllText($agentsPath, $script:McpUtf8) -replace "`r`n", "`n").TrimEnd("`n")
+    $agentsLineCount = if ([string]::IsNullOrEmpty($rootAgentsText)) { 0 } else { ($rootAgentsText -split "`n").Count }
+    $within200LineBudget = ($agentsLineCount -le 200)
+
+    $skipDirs = [System.Collections.Generic.HashSet[string]]::new(
+        [string[]]@('.git', '.worktrees', '.index', 'node_modules', '.venv', '__pycache__'),
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $nestedAgents = [Collections.Generic.List[object]]::new()
+    $stack = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $stack.Push([IO.DirectoryInfo]::new($fullRoot))
+    while ($stack.Count -gt 0) {
+        $curDir = $stack.Pop()
+        foreach ($subDir in $curDir.GetDirectories()) {
+            if (($subDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if ($skipDirs.Contains($subDir.Name)) { continue }
+            $stack.Push($subDir)
+        }
+        $candAgents = Join-Path $curDir.FullName 'AGENTS.md'
+        if (-not $curDir.FullName.Equals($fullRoot, [StringComparison]::OrdinalIgnoreCase) -and [IO.File]::Exists($candAgents)) {
+            $nestedText = ([IO.File]::ReadAllText($candAgents, $script:McpUtf8) -replace "`r`n", "`n").TrimEnd("`n")
+            $nestedLines = if ([string]::IsNullOrEmpty($nestedText)) { 0 } else { ($nestedText -split "`n").Count }
+            $nestedRel = [IO.Path]::GetRelativePath($fullRoot, $candAgents).Replace('\', '/')
+            $nestedSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($candAgents))).ToLowerInvariant()
+            $nestedAgents.Add([pscustomobject][ordered]@{
+                relativePath        = $nestedRel
+                lineCount           = $nestedLines
+                within200LineBudget = ($nestedLines -le 200)
+                sha256              = $nestedSha
+            })
+        }
+    }
+
     return [pscustomobject][ordered]@{
-        status           = if ($DryRun) { 'dry_run' } else { 'synced' }
-        projectRoot      = $fullRoot
-        outDir           = $targetRoot
-        policyLockSha256 = $lockSha
-        files            = @($written)
+        status              = if ($DryRun) { 'dry_run' } else { 'synced' }
+        projectRoot         = $fullRoot
+        outDir              = $targetRoot
+        policyLockSha256    = $lockSha
+        agentsLineCount     = $agentsLineCount
+        within200LineBudget = $within200LineBudget
+        nestedAgents        = @($nestedAgents | Sort-Object relativePath)
+        files               = @($written)
     }
 }
 

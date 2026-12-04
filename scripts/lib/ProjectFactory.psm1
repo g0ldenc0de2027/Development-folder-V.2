@@ -72,6 +72,7 @@ function New-DfProject {
         [Parameter(Mandatory)][string]$Destination,
         [Parameter(Mandatory)][string[]]$Profiles,
         [ValidateSet('C1','C2','C3')][string]$Tier = 'C2',
+        [ValidateSet('Lite','Standard','Full')][string]$RiskProfile = 'Standard',
         [string]$NdaLevel = 'private-cloud-ai-ok',
         [string]$ClientName = 'internal',
         [string]$GitAuthorName,
@@ -160,6 +161,7 @@ function New-DfProject {
     $miseLines.Add('[env]')
     $miseLines.Add("DF_PROJECT_ID = `"$projectUuid`"")
     $miseLines.Add("DF_TIER = `"$Tier`"")
+    $miseLines.Add("DF_RISK_PROFILE = `"$RiskProfile`"")
     $miseLines.Add("DF_NDA_LEVEL = `"$NdaLevel`"")
     $files['mise.toml'] = ($miseLines -join "`n")
 
@@ -181,6 +183,7 @@ function New-DfProject {
         name                  = $Name
         clientName            = $ClientName
         tier                  = $Tier
+        riskProfile           = $RiskProfile
         ndaLevel              = $NdaLevel
         profiles              = @($seenProf)
         controlPlaneSeparated = $true
@@ -194,6 +197,7 @@ function New-DfProject {
         "- **Project ID:** ``$projectUuid``",
         "- **Client:** $ClientName",
         "- **Quality Tier:** ``$Tier`` ($($tierInfo['label']))",
+        "- **Risk Profile:** ``$RiskProfile``",
         "- **NDA / Egress Class:** ``$NdaLevel``",
         "- **Stack Profiles:** $profileMd",
         "- **Minimum Coverage:** $($tierInfo['minCoveragePct'])%",
@@ -206,6 +210,230 @@ function New-DfProject {
         '- Standalone Studio control plane internals (project-viewer, portfolio FX, etalon tests).'
     ) -join "`n"
 
+    $primaryTestId = if ($seenProf.Contains('ts-web')) { 'tests/index.test.ts' }
+    elseif ($seenProf.Contains('py-api')) { 'tests/test_app.py' }
+    elseif ($seenProf.Contains('py-data')) { 'tests/test_pipeline.py' }
+    elseif ($seenProf.Contains('go-service')) { 'cmd/server/main_test.go' }
+    elseif ($seenProf.Contains('flutter-app')) { 'test/main_test.dart' }
+    elseif ($seenProf.Contains('rust-service')) { 'src/main.rs' }
+    elseif ($seenProf.Contains('dotnet-api')) { 'tests/HealthServiceTests.cs' }
+    else { 'tests/health-smoke' }
+
+    $files['spec/spec.md'] = @(
+        "# Product Specification — $Name",
+        '',
+        "- **Risk Profile:** $RiskProfile",
+        "- **Quality Tier:** $Tier",
+        "- **NDA Level:** $NdaLevel",
+        '',
+        '### FR-001 — Service Health Endpoint',
+        '- **Priority:** P0',
+        '- **Description:** When a client sends GET /health, the system SHALL return service readiness status within < 200 ms.',
+        '- **Acceptance:** Given running service When GET /health Then HTTP 200 status ok',
+        '- **Owner:** owner',
+        '- **Source:** delivery-brief',
+        '',
+        '### NFR-001 — Health Response Latency',
+        '- **Priority:** Should',
+        '- **Description:** Health responses SHALL keep p95 latency <= 150 ms under baseline load.',
+        '- **Acceptance:** p95 <= 150 ms',
+        '- **Owner:** owner',
+        '- **Source:** nfr-baseline'
+    ) -join "`n"
+
+    $files['plan/lifecycle-state.json'] = "{`"schemaVersion`":1,`"currentState`":`"INTAKE`",`"riskProfile`":`"$RiskProfile`",`"humanOverrides`":[]}"
+
+    if ($RiskProfile -in @('Standard', 'Full')) {
+        $files['spec/acceptance/fr-001.feature'] = @(
+            '@FR-001',
+            'Feature: Service Health Endpoint',
+            '  Scenario: Service reports ready status',
+            '    Given the service is running cleanly',
+            '    When client requests GET /health',
+            '    Then response status is 200 with ok payload within 200 ms',
+            '  @negative',
+            '  Scenario: Unsupported HTTP method returns structured error',
+            '    Given the service is running cleanly',
+            '    When client sends DELETE /health',
+            '    Then response status is 405 RFC 9457 ProblemDetails',
+            '  @edge',
+            '  Scenario: Concurrent health probes stay under latency limit',
+            '    Given 50 concurrent health requests',
+            '    When all requests complete',
+            '    Then p95 latency stays below 150 ms'
+        ) -join "`n"
+
+        $files['plan/traceability.csv'] = @(
+            'req_id,adr_id,task_id,ac_id,test_id,ev_id,ev_sha,ev_status,status',
+            "FR-001,ADR-0001,T-001,AC-001,$primaryTestId,EV-001,,PASS,done",
+            "NFR-001,ADR-0001,T-001,AC-002,$primaryTestId,EV-002,,PASS,done"
+        ) -join "`n"
+
+        $files['intake/protocol.md'] = @(
+            "# Intake Protocol — $Name",
+            '',
+            '| # | Факт (цитата + таймкод) | Интерпретация | Догадка (`ASM-`) |',
+            '|---|---|---|---|',
+            '| 1 | ... | ... | ASM-001 |',
+            '',
+            '## 12-Category Trap Gallery Checklist (B01-B12)',
+            '',
+            '- [ ] B01 Goals, users & out-of-scope',
+            '- [ ] B02 Scenarios, roles & negative flows',
+            '- [ ] B03 Data model, PII (152-FZ/GDPR) & retention',
+            '- [ ] B04 External integrations & fallback behavior',
+            '- [ ] B05 Performance, SLO & limits',
+            '- [ ] B06 Security, auth & secret rotation',
+            '- [ ] B07 Operations, backup/restore & rollback',
+            '- [ ] B08 Compliance, licensing & client dependency SLA',
+            '- [ ] B09 UX states & accessibility',
+            '- [ ] B10 Analytics & observability events',
+            '- [ ] B11 Release & handover mode (SaaS vs code)',
+            '- [ ] B12 Assumptions verified before G4'
+        ) -join "`n"
+
+        $files['intake/assumptions.md'] = @(
+            "# Assumptions Register — $Name",
+            '',
+            '### ASM-001 — Target runtime hosts support pinned toolchains',
+            '- **description:** Deployment target provides isolated runtime matching mise.toml.',
+            '- **owner:** owner',
+            '- **verify_by:** 2026-12-31 (G4)',
+            '- **fallback:** Containerize runtime via Docker profile.'
+        ) -join "`n"
+
+        $files['spec/cr/README.md'] = @(
+            "# Change Requests (CR) — $Name",
+            '',
+            '- Every post-baseline requirement change requires a numbered `CR-NNN.md` delta spec.',
+            '- Approval bumps `spec/spec.md` SemVer and marks affected rows in `plan/traceability.csv` as `STALE` until re-verified.'
+        ) -join "`n"
+
+        $files['docs/constitution.md'] = @(
+            "# Engineering Constitution — $Name",
+            '',
+            '1. Spec-driven intent: all P0/Must features trace from `spec/spec.md` to tests and `plan/traceability.csv`.',
+            '2. Reuse before duplication: inspect shared modules before creating helpers; new dependencies require ADR approval.',
+            '3. Deterministic safety gates: secret scans, typechecks, and test-oracle anti-cheat checks run in CI before Merge.'
+        ) -join "`n"
+
+        $files['docs/adr/0001-stack-selection.md'] = @(
+            '# ADR-0001: Selected Stack Profiles & Transferability',
+            '',
+            '## Status',
+            'Accepted',
+            '',
+            '## Context',
+            "Project $Name ($Tier, $RiskProfile) selected profiles: $($seenProf -join ', ').",
+            '',
+            '## Alternatives Considered',
+            '- Option A: Selected pinned polyglot stack profiles via `mise.toml`.',
+            '- Option B: Ad-hoc unpinned local environment (rejected for reproducibility and supply-chain risk).',
+            '',
+            '## Decision & Consequences',
+            '- Standardize toolchains via `mise.toml` and CI checks (`fitness function`: `.github/workflows/ci.yml`).',
+            '- Client Transferability: standard upstream runtimes allow handover to any external maintainer without vendor lock-in.'
+        ) -join "`n"
+
+        $files['contracts/openapi.yaml'] = @(
+            'openapi: 3.1.0',
+            'info:',
+            "  title: $Name API",
+            '  version: 0.1.0',
+            'paths:',
+            '  /health:',
+            '    get:',
+            '      summary: Service readiness probe',
+            '      responses:',
+            "        '200':",
+            '          description: Service ready',
+            "        'default':",
+            '          description: RFC 9457 Problem Details error',
+            '          content:',
+            '            application/problem+json:',
+            '              schema:',
+            "                `$ref: '#/components/schemas/ProblemDetails'",
+            'components:',
+            '  schemas:',
+            '    ProblemDetails:',
+            '      type: object',
+            '      required: [type, title, status]',
+            '      properties:',
+            '        type: { type: string, format: uri }',
+            '        title: { type: string }',
+            '        status: { type: integer }',
+            '        detail: { type: string }',
+            '        instance: { type: string }'
+        ) -join "`n"
+    }
+
+    if ($RiskProfile -ceq 'Full') {
+        $files['plan/risks.md'] = @(
+            "# Pre-Mortem Risk Register & Client SLA — $Name",
+            '',
+            '| Risk ID | Likelihood | Impact | Trigger | Mitigation | Owner |',
+            '|---|---|---|---|---|---|',
+            '| R-001 | Medium | High | Client dependency delay > 48h | Escalate per 24h SLA calendar | owner |'
+        ) -join "`n"
+
+        $files['design/ux-states.md'] = @(
+            "# Mandatory 10 UI/UX States — $Name",
+            '',
+            '| # | State | Trigger | Expected UI Behavior |',
+            '|---|---|---|---|',
+            '| 1 | loading | Request in flight | Skeleton / progress indicator |',
+            '| 2 | empty | Zero records | Actionable empty state |',
+            '| 3 | error | Network or 5xx | Recoverable retry banner (RFC 9457 detail) |',
+            '| 4 | partial | Degraded upstream | Show available data + stale badge |',
+            '| 5 | success | Action confirmed | Clear confirmation feedback |',
+            '| 6 | no-permission | 403 / RBAC denied | Clear access guidance |',
+            '| 7 | offline | Browser offline | Queue or offline notice |',
+            '| 8 | stale | Background update pending | Refresh prompt |',
+            '| 9 | optimistic | Immediate local mutation | Rollback cleanly on failure |',
+            '| 10 | rate-limited | HTTP 429 | Backoff countdown notice |'
+        ) -join "`n"
+
+        $files['runbooks/deploy.md'] = @(
+            "# Deploy Runbook — $Name",
+            '',
+            '## Preconditions',
+            '- Green CI & clean spec-converge',
+            '',
+            '## Steps',
+            '1. Deploy release artifact to staging and verify `GET /health`',
+            '2. Run smoke suite and monitor error rate for 10 minutes',
+            '',
+            '## Rollback Plan',
+            '```yaml',
+            'trigger: error_rate > 1% or p95_latency > 500ms',
+            'actions:',
+            '  - revert_to_previous_release',
+            '  - disable_feature_flag_if_applicable',
+            'verify:',
+            '  - GET /health == 200',
+            '```'
+        ) -join "`n"
+
+        $files['runbooks/incidents.md'] = @(
+            "# Incident Response — $Name",
+            '',
+            '| Severity | Acknowledge SLA | Escalation |',
+            '|---|---|---|',
+            '| P0 | 15m | Immediate on-call + owner |',
+            '| P1 | 1h | Engineering lead |',
+            '| P2 | 4h | Next business window |',
+            '| P3 | 24h | Triage backlog |'
+        ) -join "`n"
+
+        $files['runbooks/backup-restore.md'] = @(
+            "# Backup & Restore Drill — $Name",
+            '',
+            '- **RPO:** <= 1h',
+            '- **RTO:** <= 30m',
+            '- Verify latest backup checksum and perform clean-room restore test prior to handover (OAT).'
+        ) -join "`n"
+    }
+
     $files['tasks/T-001-bootstrap.md'] = @(
         "# T-001 — Инициализация репозитория $Name",
         '',
@@ -216,11 +444,25 @@ function New-DfProject {
         '- `README.md`',
         '- `mise.toml`',
         '- `spec/delivery-brief.md`',
+        '- `spec/spec.md`',
         '- `tasks/T-001-bootstrap.md`',
+        '',
+        '## TaskPacket',
+        '',
+        '- **req_id:** FR-001',
+        '- **mode:** pair',
+        '- **denied_paths:** `.etalon.json`',
+        '- **max_steps:** 40',
+        '- **max_retries:** 2',
+        '- **budget_usd:** 5.0',
+        '- **generator_model:** studio-gen',
+        '- **evaluator_model:** studio-eval',
+        '- **skip_style:** true',
+        '- **stop_conditions:** stop_on_retry_cap, stop_on_oracle_fail',
         '',
         '## Приёмка',
         '',
-        "- Окружение собрано по профилям $(($seenProf -join ', ')) и стандарту класса $Tier."
+        "- Окружение собрано по профилям $(($seenProf -join ', ')) и стандарту класса $Tier (профиль риска $RiskProfile)."
     ) -join "`n"
 
     $ciCmdLines = [Collections.Generic.List[string]]::new()
@@ -245,12 +487,15 @@ function New-DfProject {
         "# Agent Instructions — $Name",
         '',
         "- **Tier:** $Tier (min coverage $($tierInfo['minCoveragePct'])%)",
+        "- **Risk Profile:** $RiskProfile",
         "- **NDA Level:** $NdaLevel",
+        '- Read `spec/spec.md`, `plan/traceability.csv`, and active `tasks/T-NNN*.md` before edits.',
+        '- Human gates are limited to G4 (Spec approval), Merge, and G6 (UAT acceptance).',
         '- Keep all changes inside the active `tasks/T-NNN*.md` `Зона файлов`.',
         '- Preserve UTF-8 without BOM, LF line endings, and never commit secrets or local host paths.'
     ) -join "`n"
-    $files['CLAUDE.md'] = "See AGENTS.md (``tier=$Tier``, ``nda=$NdaLevel``)."
-    $files['GEMINI.md'] = "See AGENTS.md (``tier=$Tier``, ``nda=$NdaLevel``)."
+    $files['CLAUDE.md'] = "See AGENTS.md (``tier=$Tier``, ``risk=$RiskProfile``, ``nda=$NdaLevel``)."
+    $files['GEMINI.md'] = "See AGENTS.md (``tier=$Tier``, ``risk=$RiskProfile``, ``nda=$NdaLevel``)."
 
     $ciLines = [Collections.Generic.List[string]]::new()
     $ciLines.Add("name: ci-$Name")
@@ -265,6 +510,8 @@ function New-DfProject {
     $ciLines.Add('    runs-on: ubuntu-latest')
     $ciLines.Add('    steps:')
     $ciLines.Add('      - uses: actions/checkout@v4')
+    $ciLines.Add('      - name: Walking Skeleton Spec Check')
+    $ciLines.Add('        run: test -f spec/spec.md && test -f plan/lifecycle-state.json')
     if ($miseTools.Count -gt 0) {
         $ciLines.Add('      - uses: jdx/mise-action@v2')
     }
@@ -500,16 +747,17 @@ function New-DfProject {
     }
 
     return [pscustomobject][ordered]@{
-        status     = if ($DryRun) { 'dry_run' } else { 'created' }
-        projectId  = $projectUuid
-        name       = $Name
-        clientName = $ClientName
-        tier       = $Tier
-        ndaLevel   = $NdaLevel
-        profiles   = @($seenProf)
-        targetDir  = $targetDir
-        fileCount  = $files.Count
-        files      = @($files.Keys)
+        status      = if ($DryRun) { 'dry_run' } else { 'created' }
+        projectId   = $projectUuid
+        name        = $Name
+        clientName  = $ClientName
+        tier        = $Tier
+        riskProfile = $RiskProfile
+        ndaLevel    = $NdaLevel
+        profiles    = @($seenProf)
+        targetDir   = $targetDir
+        fileCount   = $files.Count
+        files       = @($files.Keys)
     }
 }
 
