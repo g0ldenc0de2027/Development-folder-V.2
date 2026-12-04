@@ -146,6 +146,83 @@ try {
         $cliOrOk.ExitCode -eq 0 -and ($cliOrOk.StdOut | ConvertFrom-Json).status -ceq 'pass' -and
         $cliSbomOk.ExitCode -eq 0 -and ($cliSbomOk.StdOut | ConvertFrom-Json).mcpSummary.toolCount -eq 30
     ) 'df task packet, df gate -Oracle, and df gate -AgenticSbom CLI modes succeed and fail closed cleanly'
+
+    # 7. T-232: Orch v1 contracts validation
+    foreach ($schemaName in @('orch.task.v1.schema.json', 'orch.result.v1.schema.json', 'orch.evidence.v1.schema.json', 'orch.review.v1.schema.json')) {
+        $schemaPath = Join-Path $V2Root "contracts/$schemaName"
+        $schemaExists = [IO.File]::Exists($schemaPath)
+        $schemaObj = [IO.File]::ReadAllText($schemaPath, $utf8) | ConvertFrom-Json -AsHashtable
+        Assert-WorkflowThat ($schemaExists -and $schemaObj['additionalProperties'] -eq $false) "Schema $schemaName exists and enforces additionalProperties=false"
+    }
+    $revSchema = [IO.File]::ReadAllText((Join-Path $V2Root 'contracts/orch.review.v1.schema.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-WorkflowThat ($revSchema['properties']['self_review']['const'] -eq $false) 'orch.review.v1 enforces self_review const false'
+
+    # 8. T-232: deny_set trust-handoff, untrusted instruction scope, A3 envelope & independence scoring
+    $t232Proj = Join-Path $fixtureRoot 't232-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $t232Proj 'tasks'))
+    $v3BadCard = @(
+        '# T-902 — Trust Handoff & Envelope Violations',
+        '',
+        'Статус: in_progress',
+        '',
+        '## Зона файлов',
+        '',
+        '- `.claude/settings.local.json`',
+        '- `.vscode/tasks.json`',
+        '- `.github/workflows/ci.yml`',
+        '- `apps/web/AGENTS.md`',
+        '',
+        '## TaskPacket',
+        '',
+        '- **req_id:** FR-902',
+        '- **max_rework:** 3',
+        '- **autonomy_level:** A4',
+        '- **author_vendor:** openai',
+        '- **reviewer_vendor:** openai',
+        '- **author_principal:** codex-cli-1',
+        '- **reviewer_principal:** codex-cli-1',
+        '',
+        '## Приёмка',
+        '',
+        '- Enforce strict deny_set and independence threshold'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $t232Proj 'tasks/T-902-v3bad.md'), "$v3BadCard`n", $utf8)
+    $v3BadPkt = Get-DfTaskPacket -ProjectRoot $t232Proj -TaskId 'T-902' -RiskProfile 'Standard'
+    $v3BadCodes = @($v3BadPkt.findings | ForEach-Object { $_['code'] })
+    Assert-WorkflowThat (
+        $v3BadPkt.status -ceq 'fail' -and
+        ($v3BadCodes -ccontains 'PACKET_TRUST_HANDOFF_DENIED') -and
+        ($v3BadCodes -ccontains 'PACKET_UNTRUSTED_INSTRUCTION_SCOPE') -and
+        ($v3BadCodes -ccontains 'PACKET_REWORK_CAP_EXCEEDED') -and
+        ($v3BadCodes -ccontains 'PACKET_AUTONOMY_FORBIDDEN') -and
+        ($v3BadCodes -ccontains 'PACKET_REVIEW_INDEPENDENCE_LOW') -and
+        ($v3BadPkt.packet.denySet -ccontains '.claude/settings.local.json') -and
+        ($v3BadPkt.packet.envelope.autonomyLevel -ceq 'A4')
+    ) 'Get-DfTaskPacket blocks trust-handoff paths, nested instructions, max_rework>2, A4, and low review independence'
+
+    # 9. T-232: Get-DfReviewIndependenceScore & ManualRelay templates + CLI flag
+    $indPass = Get-DfReviewIndependenceScore -AuthorVendor 'openai' -ReviewerVendor 'anthropic' -AuthorPrincipal 'codex-1' -ReviewerPrincipal 'claude-2' -AuthorBinary 'codex' -ReviewerBinary 'claude' -ContextIsolated $true -AuthorLineage 'gpt' -ReviewerLineage 'claude' -RiskProfile 'Full'
+    $indFail = Get-DfReviewIndependenceScore -AuthorVendor 'openai' -ReviewerVendor 'openai' -AuthorPrincipal 'codex-1' -ReviewerPrincipal 'codex-1' -AuthorBinary 'codex' -ReviewerBinary 'codex' -ContextIsolated $false -RiskProfile 'Standard'
+    Assert-WorkflowThat ($indPass.passed -and $indPass.score -ge 0.85 -and -not $indFail.passed -and $indFail.selfReview -and $indFail.status -ceq 'REVIEW_REQUIRED') 'Get-DfReviewIndependenceScore scores isolated cross-vendor pairs >= 0.85 and rejects self-review'
+
+    $relayPkt = Get-DfTaskPacket -ProjectRoot $V2Root -TaskId 'T-223' -RiskProfile 'Standard' -IncludeManualRelay
+    $cliRelay = Invoke-WorkflowDf -Arguments @('task', 'packet', '-TaskId', 'T-223', '-ProjectRoot', $V2Root, '-IncludeManualRelay', '-Json')
+    $cliRelayObj = $cliRelay.StdOut | ConvertFrom-Json
+    Assert-WorkflowThat (
+        $relayPkt.manualRelay.dispatch.Contains('ACK:') -and
+        $relayPkt.manualRelay.targetedRework.Contains('<read-only>') -and
+        $relayPkt.manualRelay.finalAcceptance.Contains('orch.review.v1') -and
+        $cliRelay.ExitCode -eq 0 -and
+        -not [string]::IsNullOrWhiteSpace($cliRelayObj.manualRelay.dispatch)
+    ) 'Get-DfTaskPacket -IncludeManualRelay and df task packet -IncludeManualRelay return all 3 ManualRelay templates'
+
+    $sbomV3 = Get-DfAgenticSbom -ProjectRoot $V2Root
+    $sbomV3Json = $sbomV3 | ConvertTo-Json -Depth 8
+    Assert-WorkflowThat (
+        $sbomV3.orchContracts.Count -eq 4 -and
+        (@($sbomV3.orchContracts | Where-Object { $_['exists'] }).Count -eq 4) -and
+        ($sbomV3Json -notmatch '[A-Za-z]:\\')
+    ) 'Get-DfAgenticSbom includes 4 existing orchContracts with SHA-256 and zero host paths'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

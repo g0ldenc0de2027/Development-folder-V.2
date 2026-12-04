@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "orch.result.v1",
+  "title": "Orch Result v1 Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "task_id",
+    "attempt_no",
+    "revision",
+    "outcome",
+    "head_sha",
+    "diff_digest",
+    "artifacts",
+    "handoff",
+    "outstanding_effects",
+    "trust"
+  ],
+  "properties": {
+    "schema_id": {
+      "const": "orch.result.v1"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{3,}$"
+    },
+    "attempt_no": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "outcome": {
+      "enum": ["RESULT_REPORTED", "FAIL", "BLOCKED", "UNKNOWN"]
+    },
+    "head_sha": {
+      "type": "string",
+      "minLength": 7
+    },
+    "diff_digest": {
+      "type": "string",
+      "minLength": 7
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path", "digest"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "digest": { "type": "string", "minLength": 7 }
+        }
+      }
+    },
+    "handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["done", "notes", "concerns", "deviations", "findings"],
+      "properties": {
+        "done": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "notes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "concerns": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "why", "approved_by"],
+            "properties": {
+              "from": { "type": "string", "minLength": 1 },
+              "why": { "type": "string", "minLength": 1 },
+              "approved_by": {
+                "type": ["string", "null"]
+              }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "outstanding_effects": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "trust": {
+      "const": "DATA"
+    }
+  }
+}
