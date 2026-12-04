@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
@@ -274,7 +274,7 @@ function New-DfProject {
             '',
             '| # | Факт (цитата + таймкод) | Интерпретация | Догадка (`ASM-`) |',
             '|---|---|---|---|',
-            '| 1 | ... | ... | ASM-001 |',
+            '| 1 | "Service must expose a health readiness probe" (00:01) | Expose `GET /health` with RFC 9457 error envelope | ASM-001 |',
             '',
             '## 12-Category Trap Gallery Checklist (B01-B12)',
             '',
@@ -290,6 +290,103 @@ function New-DfProject {
             '- [ ] B10 Analytics & observability events',
             '- [ ] B11 Release & handover mode (SaaS vs code)',
             '- [ ] B12 Assumptions verified before G4'
+        ) -join "`n"
+
+        $files['intake/questions.md'] = @(
+            "# Discovery Questions & Trap Gallery — $Name",
+            '',
+            '| ID | Category | Question | Severity | Owner | Status | Answer |',
+            '|---|---|---|---|---|---|---|',
+            '| Q-001 | B01 Goals | Which user roles and out-of-scope bounds apply to MVP? | NORMAL | owner | RESOLVED | Internal API health baseline; UI workflows deferred |',
+            '| Q-002 | B02 Scenarios | What negative/error responses must clients receive? | NORMAL | owner | RESOLVED | HTTP 4xx/5xx formatted via RFC 9457 ProblemDetails |',
+            '| Q-003 | B03 Data & PII | Does the initial probe process PII or require retention? | NORMAL | owner | RESOLVED | No PII processed by health readiness probe |',
+            '| Q-004 | B04 Integrations | Are upstream dependencies verified during readiness? | NORMAL | owner | RESOLVED | Liveness probe stays isolated; upstream checks added per service |',
+            '| Q-005 | B05 Performance | What p95 latency SLO applies to readiness requests? | NORMAL | owner | RESOLVED | p95 <= 150 ms at 50 concurrent probes |',
+            '| Q-006 | B06 Security | How are secrets and host paths protected in CI/CD? | NORMAL | owner | RESOLVED | Environment injection only; secret scan runs on PR |',
+            '| Q-007 | B07 Operations | How are rollback and restore drills verified? | NORMAL | owner | RESOLVED | Documented in runbooks and clean-room verified before G6 |',
+            '| Q-008 | B08 Compliance | Which license/supply-chain tier applies? | NORMAL | owner | RESOLVED | Pin lockfiles and CycloneDX SBOM per repository tier |',
+            '| Q-009 | B09 UX States | Which error and degraded states must UI/API expose? | NORMAL | owner | RESOLVED | 10 canonical states tracked in design/ux-states.md |',
+            '| Q-010 | B10 Observability | What minimum telemetry identifies failed probes? | NORMAL | owner | RESOLVED | Structured JSON logs with trace/request ID |',
+            '| Q-011 | B11 Handover | Will delivery use CodeTransfer or SaaS mode? | NORMAL | owner | RESOLVED | CodeTransfer with clean-room ZIP, UAT, and ECDSA signature |',
+            '| Q-012 | B12 Assumptions | Are all ASM- entries assigned owners and verify_by dates? | NORMAL | owner | RESOLVED | Tracked in intake/assumptions.md prior to G4 |'
+        ) -join "`n"
+
+        $files['spec/glossary.md'] = @(
+            "# Domain Glossary — $Name",
+            '',
+            '| Term | Definition | Owner |',
+            '|---|---|---|',
+            '| Health Probe | Readiness HTTP endpoint (`GET /health`) reporting service status | owner |',
+            '| ProblemDetails | Standardized HTTP error payload (`application/problem+json`) per RFC 9457 | owner |',
+            '| TaskPacket | Bounded <=1-day agent task card with `req_id`, allowed paths, and retry/budget caps | owner |'
+        ) -join "`n"
+
+        $files['.github/PULL_REQUEST_TEMPLATE.md'] = @(
+            '## Summary',
+            '- Related `req_id` / Task card: `T-NNN` (`FR-NNN`)',
+            '',
+            '## Definition of Done (DoD)',
+            '- [ ] Changes stay strictly within `tasks/T-NNN*.md` `Зона файлов`',
+            '- [ ] `df gate -SpecConverge` passes with `stale: 0`',
+            '- [ ] `df gate -Oracle -Strict` and `df gate -Contract -Strict` pass with 0 errors',
+            '- [ ] PR diff size <= 400 LOC (or architectural split justified)',
+            '- [ ] Zero secrets, internal credentials, or local host paths introduced'
+        ) -join "`n"
+
+        $files['.github/ISSUE_TEMPLATE/feature.md'] = @(
+            '---',
+            'name: Feature Request',
+            'about: Propose a traceable functional requirement (`FR-NNN`)',
+            '---',
+            '',
+            '## Context & Goal (JTBD)',
+            '',
+            '## Acceptance Scenarios (Given / When / Then)',
+            '',
+            '## Out of Scope'
+        ) -join "`n"
+
+        $files['.github/ISSUE_TEMPLATE/bug.md'] = @(
+            '---',
+            'name: Bug Report',
+            'about: Report a reproducible defect against acceptance criteria',
+            '---',
+            '',
+            '## Reproduction Steps',
+            '',
+            '## Expected vs Actual Behavior',
+            '',
+            '## Related Requirement (`FR-NNN` / `NFR-NNN`)'
+        ) -join "`n"
+
+        $files['.github/ISSUE_TEMPLATE/change-request.md'] = @(
+            '---',
+            'name: Change Request (CR)',
+            'about: Propose a post-baseline requirement change in `spec/cr/`',
+            '---',
+            '',
+            '## Delta Spec Summary (`CR-NNN`)',
+            '',
+            '## Affected `req_id` & Downstream `STALE` Impact',
+            '',
+            '## Estimate & Risk Delta'
+        ) -join "`n"
+
+        $files['CONTRIBUTING.md'] = @(
+            "# Contributing — $Name",
+            '',
+            '1. Branch from updated `main` using an isolated task card (`tasks/T-NNN-*.md`) declaring `req_id` and `TaskPacket` bounds.',
+            '2. Keep changes within declared paths, preserve LF line endings and UTF-8 without BOM, and follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`).',
+            '3. Human decisions are required only at **G4** (spec baseline), **Merge** (after green CI, SpecConverge, and independent review), and **G6** (UAT signoff).'
+        ) -join "`n"
+
+        $files['SECURITY.md'] = @(
+            "# Security Policy — $Name",
+            '',
+            "- **Project Tier / NDA:** ``$Tier`` / ``$NdaLevel``",
+            '- Never commit API keys, tokens, private keys, or host filesystem paths into the repository.',
+            '- All external dependencies must stay pinned via lockfiles and pass offline supply-chain audits prior to release.',
+            '- Report suspected vulnerabilities directly to the project owner through an encrypted channel rather than public issues.'
         ) -join "`n"
 
         $files['intake/assumptions.md'] = @(
@@ -431,6 +528,22 @@ function New-DfProject {
             '- **RPO:** <= 1h',
             '- **RTO:** <= 30m',
             '- Verify latest backup checksum and perform clean-room restore test prior to handover (OAT).'
+        ) -join "`n"
+
+        $files['docs/arch/c4.md'] = @(
+            "# C4 Architecture Overview — $Name",
+            '',
+            '## Context Diagram',
+            '```mermaid',
+            'flowchart TD',
+            "  User[`"Client / Operator`"] -->|`"$Name REST API`"| Sys[`"$Name Service`"]",
+            '```',
+            '',
+            '## Container Diagram',
+            '```mermaid',
+            'flowchart TD',
+            "  Api[`"$Name API Container`"] -->|`"$Name Domain State`"| Store[(`"Local / Database Store`")]",
+            '```'
         ) -join "`n"
     }
 

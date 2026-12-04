@@ -13,7 +13,7 @@ Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.14.1'
+$script:McpServerVersion = '1.0.0-v3.15'
 $script:McpDefaultProtocolVersion = '2024-11-05'
 
 function Invoke-McpCleanGit {
@@ -410,6 +410,45 @@ function Get-McpToolDefinitions {
                     requireSbom     = [ordered]@{ type = 'boolean' }
                     requireUat      = [ordered]@{ type = 'boolean' }
                     requireRunbooks = [ordered]@{ type = 'boolean' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'intake_audit'
+            description = 'Audit discovery and intake readiness: Fact/Interpretation/Assumption table separation, B01-B12 trap gallery checklist, unresolved blocker questions, ASM- verify_by deadlines, and domain glossary.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    protocolPath    = [ordered]@{ type = 'string' }
+                    questionsPath   = [ordered]@{ type = 'string' }
+                    assumptionsPath = [ordered]@{ type = 'string' }
+                    glossaryPath    = [ordered]@{ type = 'string' }
+                    riskProfile     = [ordered]@{ type = 'string'; enum = @('Lite', 'Standard', 'Full') }
+                    strict          = [ordered]@{ type = 'boolean' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'contract_audit'
+            description = 'Deterministically audit OpenAPI 3.x API contract syntax, info, path operations, RFC 9457 ProblemDetails coverage, internal $ref targets, and secret hygiene.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    contractPath = [ordered]@{ type = 'string' }
+                    strict       = [ordered]@{ type = 'boolean' }
+                }
+            }
+        },
+        [ordered]@{
+            name        = 'spec_scaffold_tests_preview'
+            description = 'Preview Oracle-safe executable test skeletons generated from spec/acceptance/*.feature Gherkin scenarios without writing files (DryRun).'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                required   = @('stack')
+                properties = [ordered]@{
+                    stack         = [ordered]@{ type = 'string'; enum = @('ts-web', 'go-service', 'py-api') }
+                    acceptanceDir = [ordered]@{ type = 'string' }
+                    outDir        = [ordered]@{ type = 'string' }
                 }
             }
         }
@@ -1117,6 +1156,57 @@ function Invoke-McpToolCall {
                 if ($argsDict.Contains('requireUat') -and [bool]$argsDict['requireUat']) { $crArgs['RequireUat'] = $true }
                 if ($argsDict.Contains('requireRunbooks') -and [bool]$argsDict['requireRunbooks']) { $crArgs['RequireRunbooks'] = $true }
                 Test-DfCleanRoomHandover @crArgs
+                break
+            }
+
+            'intake_audit' {
+                $inArgs = @{ ProjectRoot = $projectRoot }
+                foreach ($p in @('protocolPath', 'questionsPath', 'assumptionsPath', 'glossaryPath')) {
+                    if ($argsDict.Contains($p) -and -not [string]::IsNullOrWhiteSpace([string]$argsDict[$p])) {
+                        $paramName = $p.Substring(0, 1).ToUpperInvariant() + $p.Substring(1)
+                        $inArgs[$paramName] = [string]$argsDict[$p]
+                    }
+                }
+                if ($argsDict.Contains('riskProfile') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['riskProfile'])) {
+                    $rp = [string]$argsDict['riskProfile']
+                    if ($rp -cnotin @('Lite', 'Standard', 'Full')) { throw 'MCP_INVALID_RISK_PROFILE' }
+                    $inArgs['RiskProfile'] = $rp
+                }
+                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) { $inArgs['Strict'] = $true }
+                Invoke-DfIntakeAudit @inArgs
+                break
+            }
+
+            'contract_audit' {
+                $ctArgs = @{ ProjectRoot = $projectRoot }
+                if ($argsDict.Contains('contractPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['contractPath'])) {
+                    $ctArgs['ContractPath'] = [string]$argsDict['contractPath']
+                }
+                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) { $ctArgs['Strict'] = $true }
+                Invoke-DfContractAudit @ctArgs
+                break
+            }
+
+            'spec_scaffold_tests_preview' {
+                $normRole = $callerRole.Trim().ToLowerInvariant()
+                if ($normRole -in @('cron', 'role:cron', 'background-cron')) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
+                if (-not $argsDict.Contains('stack') -or [string]::IsNullOrWhiteSpace([string]$argsDict['stack'])) {
+                    throw 'MCP_STACK_REQUIRED'
+                }
+                $st = [string]$argsDict['stack']
+                if ($st -cnotin @('ts-web', 'go-service', 'py-api')) { throw 'MCP_INVALID_STACK' }
+                $scArgs = @{
+                    ProjectRoot = $projectRoot
+                    Stack       = $st
+                    DryRun      = $true
+                }
+                if ($argsDict.Contains('acceptanceDir') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['acceptanceDir'])) {
+                    $scArgs['AcceptanceDir'] = [string]$argsDict['acceptanceDir']
+                }
+                if ($argsDict.Contains('outDir') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['outDir'])) {
+                    $scArgs['OutDir'] = [string]$argsDict['outDir']
+                }
+                New-DfGherkinTestScaffold @scArgs
                 break
             }
 

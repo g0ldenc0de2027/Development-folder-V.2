@@ -66,7 +66,7 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $helpRes = Invoke-FixtureDf -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json runs for guide parity check'
 $helpCmds = @(($helpRes.StdOut | ConvertFrom-Json).commands | ForEach-Object { [string]$_.name })
-Assert-That ($helpCmds.Count -eq 15) 'df help reports 15 documented commands'
+Assert-That ($helpCmds.Count -eq 16) 'df help reports 16 documented commands'
 
 foreach ($docPair in @(
     @{ path = (Join-Path $repoRoot 'docs/studio-v3-guide.ru.md'); label = 'RU' },

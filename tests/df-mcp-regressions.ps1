@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -71,7 +71,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 27 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom,handover_cleanroom_verify') 'MCP tools/list exposes all 27 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 30 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom,handover_cleanroom_verify,intake_audit,contract_audit,spec_scaffold_tests_preview') 'MCP tools/list exposes all 30 Control Plane tools'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -223,7 +223,27 @@ try {
     $orOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"test_oracle_audit","arguments":{}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $asOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"agentic_sbom","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $pkMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
-    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'pass' -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 27 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
+    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'pass' -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 30 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
+
+    # 2f. T-230 intake_audit, contract_audit, and spec_scaffold_tests_preview MCP tools
+    [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'contracts'))
+    [IO.File]::WriteAllText((Join-Path $projRoot 'intake/protocol.md'), "# Protocol`n| # | Fact | Interpretation | ASM- |`n|---|---|---|---|`n| 1 | Need auth | Token endpoint | ASM-001 |`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n| Q-001 | B01 | Ok? | NORMAL | owner | RESOLVED | Yes |`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'contracts/openapi.yaml'), "openapi: 3.1.0`ninfo:`n  title: MCP API`n  version: 1.0.0`npaths:`n  /health:`n    get:`n      responses:`n        '200':`n          description: OK`n        'default':`n          description: Error`n          content:`n            application/problem+json:`n              schema:`n                `$ref: '#/components/schemas/ProblemDetails'`ncomponents:`n  schemas:`n    ProblemDetails:`n      type: object`n      properties:`n        type: { type: string }`n        title: { type: string }`n        status: { type: integer }`n", $utf8)
+
+    $iaOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"intake_audit","arguments":{"riskProfile":"Standard"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $caOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"contract_audit","arguments":{"strict":true}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $caTrav = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"contract_audit","arguments":{"contractPath":"../../outside.yaml"}}}' -Context $ctx) | ConvertFrom-Json
+    $scPreview = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"spec_scaffold_tests_preview","arguments":{"stack":"ts-web"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $cronCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:cron' }
+    $scCronDenied = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"spec_scaffold_tests_preview","arguments":{"stack":"ts-web"}}}' -Context $cronCtx) | ConvertFrom-Json
+    Assert-That (
+        $iaOut.status -ceq 'pass' -and $iaOut.protocolFactsCount -eq 1 -and
+        $caOut.status -ceq 'pass' -and $caOut.hasRfc9457 -and
+        $caTrav.result.isError -and ($caTrav.result.content[0].text | ConvertFrom-Json).error -ceq 'SPEC_PATH_OUTSIDE_ROOT' -and
+        $scPreview.status -ceq 'dry_run' -and $scPreview.scenarioCount -eq 3 -and -not (Test-Path -LiteralPath (Join-Path $projRoot 'tests/acceptance')) -and
+        $scCronDenied.result.isError -and ($scCronDenied.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CRON_ACCESS_FORBIDDEN'
+    ) 'MCP intake_audit, contract_audit, and spec_scaffold_tests_preview validate safely and enforce DryRun/cron/traversal controls'
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path

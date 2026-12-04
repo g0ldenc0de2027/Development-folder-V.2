@@ -35,8 +35,8 @@ try {
         Assert-That (-not (Test-Path -LiteralPath (Join-Path $projDir $forbidden))) "Generated repo excludes V2 Control Plane artifact $forbidden"
     }
 
-    # Verify key generated files exist with LF + UTF-8 no BOM (stack + Full SDD suite)
-    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', 'spec/delivery-brief.md', 'spec/spec.md', 'spec/acceptance/fr-001.feature', 'spec/cr/README.md', 'plan/lifecycle-state.json', 'plan/traceability.csv', 'plan/risks.md', 'intake/protocol.md', 'intake/assumptions.md', 'docs/constitution.md', 'docs/adr/0001-stack-selection.md', 'contracts/openapi.yaml', 'design/ux-states.md', 'runbooks/deploy.md', 'runbooks/incidents.md', 'runbooks/backup-restore.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
+    # Verify key generated files exist with LF + UTF-8 no BOM (stack + Full SDD suite + T-230 GitHub/Intake/C4)
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', '.github/PULL_REQUEST_TEMPLATE.md', '.github/ISSUE_TEMPLATE/feature.md', '.github/ISSUE_TEMPLATE/bug.md', '.github/ISSUE_TEMPLATE/change-request.md', 'CONTRIBUTING.md', 'SECURITY.md', 'spec/delivery-brief.md', 'spec/spec.md', 'spec/glossary.md', 'spec/acceptance/fr-001.feature', 'spec/cr/README.md', 'plan/lifecycle-state.json', 'plan/traceability.csv', 'plan/risks.md', 'intake/protocol.md', 'intake/questions.md', 'intake/assumptions.md', 'docs/constitution.md', 'docs/adr/0001-stack-selection.md', 'docs/arch/c4.md', 'contracts/openapi.yaml', 'design/ux-states.md', 'runbooks/deploy.md', 'runbooks/incidents.md', 'runbooks/backup-restore.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
         $fp = Join-Path $projDir $rel
         Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
         $bytes = [IO.File]::ReadAllBytes($fp)
@@ -58,14 +58,18 @@ try {
 
     $fullLint = Invoke-DfSpecLint -ProjectRoot $projDir -RiskProfile 'Full' -Strict
     $fullConv = Invoke-DfSpecConverge -ProjectRoot $projDir
+    $fullIntake = Invoke-DfIntakeAudit -ProjectRoot $projDir -RiskProfile 'Full'
+    $fullContract = Invoke-DfContractAudit -ProjectRoot $projDir -Strict
     $fullLc = Get-DfLifecycleStatus -ProjectRoot $projDir -TargetState 'DISCOVERY'
     $fullPkt = Get-DfTaskPacket -ProjectRoot $projDir -TaskId 'T-001' -RiskProfile 'Full'
     Assert-That (
         $fullLint.status -ceq 'pass' -and $fullLint.errorCount -eq 0 -and $fullLint.warningCount -eq 0 -and
         $fullConv.status -ceq 'pass' -and $fullConv.implemented -eq 2 -and
+        $fullIntake.errorCount -eq 0 -and $fullIntake.openBlockers -eq 0 -and $fullIntake.glossaryTermsCount -ge 3 -and
+        $fullContract.status -ceq 'pass' -and $fullContract.hasRfc9457 -and
         $fullLc.transitionAllowed -eq $true -and
         $fullPkt.status -ceq 'pass'
-    ) 'Generated Full-profile repo passes strict SpecLint, SpecConverge, Lifecycle, and TaskPacket checks'
+    ) 'Generated Full-profile repo passes strict SpecLint, SpecConverge, Intake, Contract, Lifecycle, and TaskPacket checks'
 
     # 3b. Lite risk profile omits Full-only runbooks/ux-states while passing Lite SpecLint
     $liteCreated = New-DfProject -ControlPlaneRoot $repoRoot -Name 'lite-tool' -Destination $fixtureRoot -Profiles @('py-api') -Tier 'C1' -RiskProfile 'Lite'

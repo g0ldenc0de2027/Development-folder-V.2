@@ -4,8 +4,8 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.14.1'
-$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile')
+$cliVersion = '1.0.0-v3.15'
+$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile')
 
 function Fail([string]$Code) {
     throw $Code
@@ -262,7 +262,8 @@ switch ($commandKey) {
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees and agent TaskPackets (new, list, scope, audit, sync, gc, packet)' },
                 [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote, ingest, capabilities)' },
-                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), or SDD/AI checks (-Spec, -SpecConverge, -Lifecycle, -Oracle, -AgenticSbom)' },
+                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), or SDD/Intake/Contract/AI checks (-Spec, -SpecConverge, -Intake, -Contract, -Lifecycle, -Oracle, -AgenticSbom)' },
+                [ordered]@{ name = 'spec'; summary = 'Run SDD specification linting, convergence checks, or Gherkin test scaffolding (lint, converge, scaffold-tests)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status, verify account/repo merge safeguards, or run preflight checks (status, preflight, safeguards)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server, emit IDE config manifest, or run live stdio smoke test (start, manifest, smoke)' },
@@ -1148,9 +1149,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['Full']) {
@@ -1187,6 +1188,26 @@ switch ($commandKey) {
             $cvRes = Invoke-DfSpecConverge @cvArgs
             Write-OutputResult -Data $cvRes -AsJson ([bool]$parsed.Switches['Json'])
             if ($cvRes.status -ceq 'fail') { Fail 'DF_SPEC_CONVERGE_FAILED' }
+        } elseif ($parsed.Switches['Intake']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
+            $inArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('ProtocolPath')) { $inArgs['ProtocolPath'] = [string]$parsed.Values['ProtocolPath'] }
+            if ($parsed.Values.Contains('QuestionsPath')) { $inArgs['QuestionsPath'] = [string]$parsed.Values['QuestionsPath'] }
+            if ($parsed.Values.Contains('AssumptionsPath')) { $inArgs['AssumptionsPath'] = [string]$parsed.Values['AssumptionsPath'] }
+            if ($parsed.Values.Contains('GlossaryPath')) { $inArgs['GlossaryPath'] = [string]$parsed.Values['GlossaryPath'] }
+            if ($parsed.Values.Contains('RiskProfile')) { $inArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
+            if ($parsed.Switches['Strict']) { $inArgs['Strict'] = $true }
+            $inRes = Invoke-DfIntakeAudit @inArgs
+            Write-OutputResult -Data $inRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($inRes.status -ceq 'fail') { Fail 'DF_INTAKE_AUDIT_FAILED' }
+        } elseif ($parsed.Switches['Contract']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
+            $ctArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('ContractPath')) { $ctArgs['ContractPath'] = [string]$parsed.Values['ContractPath'] }
+            if ($parsed.Switches['Strict']) { $ctArgs['Strict'] = $true }
+            $ctRes = Invoke-DfContractAudit @ctArgs
+            Write-OutputResult -Data $ctRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($ctRes.status -ceq 'fail') { Fail 'DF_CONTRACT_AUDIT_FAILED' }
         } elseif ($parsed.Switches['Lifecycle']) {
             Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
             $lcArgs = @{ ProjectRoot = $ctx.ProjectRoot }
@@ -1259,6 +1280,65 @@ switch ($commandKey) {
                 elapsedMs   = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
             }
             Write-OutputResult -Data $summary -AsJson ([bool]$parsed.Switches['Json'])
+        }
+        break
+    }
+
+    'spec' {
+        if ($rest.Count -lt 1) { Fail 'DF_SPEC_SUBCOMMAND_REQUIRED' }
+        $sub = ([string]$rest[0]).Trim().ToLowerInvariant()
+        $subRest = @(if ($rest.Count -gt 1) { $rest[1..($rest.Count - 1)] })
+        Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
+
+        switch ($sub) {
+            'lint' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Strict', 'Json') -ValueFlags @('ProjectRoot', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'RiskProfile')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $spArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('SpecPath')) { $spArgs['SpecPath'] = [string]$parsed.Values['SpecPath'] }
+                if ($parsed.Values.Contains('TraceabilityPath')) { $spArgs['TraceabilityPath'] = [string]$parsed.Values['TraceabilityPath'] }
+                if ($parsed.Values.Contains('AcceptanceDir')) { $spArgs['AcceptanceDir'] = [string]$parsed.Values['AcceptanceDir'] }
+                if ($parsed.Values.Contains('AssumptionsPath')) { $spArgs['AssumptionsPath'] = [string]$parsed.Values['AssumptionsPath'] }
+                if ($parsed.Values.Contains('RiskProfile')) { $spArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
+                if ($parsed.Switches['Strict']) { $spArgs['Strict'] = $true }
+                $spRes = Invoke-DfSpecLint @spArgs
+                Write-OutputResult -Data $spRes -AsJson ([bool]$parsed.Switches['Json'])
+                if ($spRes.status -ceq 'fail') { Fail 'DF_SPEC_LINT_FAILED' }
+                break
+            }
+            'converge' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'BaseRef')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $cvArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('SpecPath')) { $cvArgs['SpecPath'] = [string]$parsed.Values['SpecPath'] }
+                if ($parsed.Values.Contains('TraceabilityPath')) { $cvArgs['TraceabilityPath'] = [string]$parsed.Values['TraceabilityPath'] }
+                if ($parsed.Values.Contains('AcceptanceDir')) { $cvArgs['AcceptanceDir'] = [string]$parsed.Values['AcceptanceDir'] }
+                if ($parsed.Values.Contains('BaseRef')) { $cvArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+                $cvRes = Invoke-DfSpecConverge @cvArgs
+                Write-OutputResult -Data $cvRes -AsJson ([bool]$parsed.Switches['Json'])
+                if ($cvRes.status -ceq 'fail') { Fail 'DF_SPEC_CONVERGE_FAILED' }
+                break
+            }
+            'scaffold-tests' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Force', 'Json') -ValueFlags @('ProjectRoot', 'Stack', 'AcceptanceDir', 'OutDir')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('Stack') -or [string]::IsNullOrWhiteSpace([string]$parsed.Values['Stack'])) { Fail 'DF_SPEC_STACK_REQUIRED' }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $scArgs = @{
+                    ProjectRoot = $ctx.ProjectRoot
+                    Stack       = [string]$parsed.Values['Stack']
+                }
+                if ($parsed.Values.Contains('AcceptanceDir')) { $scArgs['AcceptanceDir'] = [string]$parsed.Values['AcceptanceDir'] }
+                if ($parsed.Values.Contains('OutDir')) { $scArgs['OutDir'] = [string]$parsed.Values['OutDir'] }
+                if ($parsed.Switches['DryRun']) { $scArgs['DryRun'] = $true }
+                if ($parsed.Switches['Force']) { $scArgs['Force'] = $true }
+                $scRes = New-DfGherkinTestScaffold @scArgs
+                Write-OutputResult -Data $scRes -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            default { Fail "DF_UNKNOWN_SPEC_SUBCOMMAND:$sub" }
         }
         break
     }
