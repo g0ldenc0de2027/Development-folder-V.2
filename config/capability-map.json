@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "productVersion": "1.0.0-v3.17",
+  "releaseDate": "2026-12-04",
+  "layerA": {
+    "status": "READY",
+    "description": "Safe local Control Plane, SDD verification, Manual Relay contracts, Supply-Chain SARIF, Client Contour, and Governance Analytics without autonomous write-capable runners.",
+    "cli": {
+      "entrypoint": "scripts/df.ps1",
+      "commandCount": 16,
+      "commands": [
+        "help", "version", "doctor", "task", "kb", "gate", "spec", "pr",
+        "viewer", "mcp", "agents", "new", "handover", "backup", "deps", "profile"
+      ]
+    },
+    "mcp": {
+      "entrypoint": "scripts/df-mcp.ps1",
+      "toolCount": 30,
+      "hashPinned": true
+    },
+    "workflows": {
+      "catalog": "config/process-workflows.json",
+      "count": 12,
+      "ids": ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12"],
+      "kind": "specification workflows",
+      "safetyControls": ["CTRL-01", "CTRL-02", "CTRL-03", "CTRL-04", "CTRL-05", "CTRL-06", "CTRL-07", "CTRL-08"]
+    },
+    "contracts": [
+      "contracts/orch.task.v1.schema.json",
+      "contracts/orch.result.v1.schema.json",
+      "contracts/orch.evidence.v1.schema.json",
+      "contracts/orch.review.v1.schema.json"
+    ],
+    "humanGates": [
+      "G4 (Spec Approval)",
+      "Merge (G7 Code Integration)",
+      "G6 / G10 (Client UAT / Acceptance Act on exact package digest)",
+      "G9 (Release Authorization)"
+    ],
+    "dualKb": {
+      "localAcceptedRecords": 26,
+      "sharedCanonicalRecords": 9
+    },
+    "viewer": {
+      "themes": 18,
+      "locales": 10,
+      "localizedStrings": 870
+    }
+  },
+  "layerBC_v2": {
+    "status": "DRAFT / NOT READY",
+    "scope": [
+      "ARBITER headless autonomous runner execution",
+      "Studio Dispatch automatic background worker daemon",
+      "Cloud HSM release signing and external OCR/ASR workers"
+    ],
+    "gateCondition": "Requires completed Layer A baseline metrics, 30 real tasks, and substrate selection test >= 0.70 (ADR-01)."
+  }
+}
