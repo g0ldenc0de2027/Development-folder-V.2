@@ -198,6 +198,54 @@ function Write-OutputResult {
     }
 }
 
+function Get-GitBaseSyncStatus {
+    param(
+        [Parameter(Mandatory)][string]$RepositoryRoot,
+        [switch]$Fetch
+    )
+    if ($Fetch) {
+        $null = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('fetch', 'origin', 'main')
+    }
+    $headRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-parse', '--verify', 'HEAD')
+    $origRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-parse', '--verify', '--quiet', 'origin/main')
+    $headSha = if ($headRes.ExitCode -eq 0) { $headRes.StdOut.Trim() } else { $null }
+    if ($headRes.ExitCode -ne 0 -or $origRes.ExitCode -ne 0) {
+        return [ordered]@{
+            checked       = $false
+            status        = 'no_remote_main'
+            isSynced      = $true
+            behindCount   = 0
+            aheadCount    = 0
+            headSha       = $headSha
+            originMainSha = $null
+            mergeBaseSha  = $null
+        }
+    }
+    $originMainSha = $origRes.StdOut.Trim()
+    $mbRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('merge-base', $headSha, $originMainSha)
+    $mbSha = if ($mbRes.ExitCode -eq 0) { $mbRes.StdOut.Trim() } else { $null }
+    $ancRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('merge-base', '--is-ancestor', $originMainSha, $headSha)
+    $isSynced = ($ancRes.ExitCode -eq 0)
+    $behindCount = 0
+    $aheadCount = 0
+    if (-not [string]::IsNullOrWhiteSpace($mbSha)) {
+        $bRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-list', '--count', "$mbSha..$originMainSha")
+        if ($bRes.ExitCode -eq 0) { $behindCount = [int]$bRes.StdOut.Trim() }
+        $aRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-list', '--count', "$mbSha..$headSha")
+        if ($aRes.ExitCode -eq 0) { $aheadCount = [int]$aRes.StdOut.Trim() }
+    }
+    return [ordered]@{
+        checked       = $true
+        status        = if ($isSynced) { 'synced' } else { 'behind_origin_main' }
+        isSynced      = $isSynced
+        behindCount   = $behindCount
+        aheadCount    = $aheadCount
+        headSha       = $headSha
+        originMainSha = $originMainSha
+        mergeBaseSha  = $mbSha
+    }
+}
+
 $command = if ($cliArgs.Count -gt 0) { [string]$cliArgs[0] } else { 'help' }
 $rest = @(if ($cliArgs.Count -gt 1) { $cliArgs[1..($cliArgs.Count - 1)] })
 $commandKey = $command.Trim().ToLowerInvariant()
@@ -212,8 +260,8 @@ switch ($commandKey) {
                 [ordered]@{ name = 'help'; summary = 'Show available df commands and options (-Json)' },
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
-                [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, gc)' },
-                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture)' },
+                [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees (new, list, scope, audit, sync, gc)' },
+                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), or full quality gate (-Full)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status or run check-squash-preflight.ps1 (status, preflight)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
@@ -324,6 +372,19 @@ switch ($commandKey) {
                 }
             }
             if (-not $checks.agentsSync.pass) { $allOk = $false }
+
+            $baseSyncData = Get-GitBaseSyncStatus -RepositoryRoot $ctx.ProjectRoot
+            $baseSyncPass = ($baseSyncData.isSynced -or -not $baseSyncData.checked)
+            $checks.baseSync = [ordered]@{
+                pass          = $baseSyncPass
+                checked       = $baseSyncData.checked
+                status        = $baseSyncData.status
+                behindCount   = $baseSyncData.behindCount
+                aheadCount    = $baseSyncData.aheadCount
+                originMainSha = $baseSyncData.originMainSha
+                mergeBaseSha  = $baseSyncData.mergeBaseSha
+            }
+            if (-not $baseSyncPass) { $allOk = $false }
         }
 
         if ($release) {
@@ -603,6 +664,18 @@ switch ($commandKey) {
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 & (Join-Path $PSScriptRoot 'task-worktree-audit.ps1') -Mode Audit -RepositoryRoot $ctx.ProjectRoot
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                break
+            }
+
+            'sync' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Fetch', 'Strict', 'Json') -ValueFlags @('ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $syncData = Get-GitBaseSyncStatus -RepositoryRoot $ctx.ProjectRoot -Fetch:([bool]$parsed.Switches['Fetch'])
+                Write-OutputResult -Data ([pscustomobject]$syncData) -AsJson ([bool]$parsed.Switches['Json'])
+                if ($parsed.Switches['Strict'] -and $syncData.checked -and -not $syncData.isSynced) {
+                    Fail "DF_TASK_BEHIND_ORIGIN_MAIN:$($syncData.behindCount)"
+                }
                 break
             }
 
@@ -972,6 +1045,53 @@ switch ($commandKey) {
             $kbArgs += @('-ProjectRoot', $ctx.ProjectRoot)
         }
         $kbScript = Join-Path $PSScriptRoot 'kb.ps1'
+        if ($kbSub -ceq 'doctor') {
+            $kbWorkRoot = if ($hasProjectRoot) {
+                $prIdx = [Array]::IndexOf($kbArgs, '-ProjectRoot')
+                if ($prIdx -ge 0 -and ($prIdx + 1) -lt $kbArgs.Count) { [string]$kbArgs[$prIdx + 1] } else { $PSScriptRoot }
+            } else { $ctx.ProjectRoot }
+            $rawDoc = Invoke-PwshScript -ScriptPath $kbScript -ScriptArgs $kbArgs -WorkingDirectory $kbWorkRoot
+            if ($rawDoc.ExitCode -ne 0) {
+                if (-not [string]::IsNullOrWhiteSpace($rawDoc.StdErr)) { [Console]::Error.Write($rawDoc.StdErr) }
+                exit $rawDoc.ExitCode
+            }
+            $docObj = $rawDoc.StdOut | ConvertFrom-Json -AsHashtable
+            Import-Module (Join-Path $PSScriptRoot 'lib/KbIndex.psm1') -Force
+            $sharedRootPath = Resolve-KbSharedRoot -ProjectRoot $kbWorkRoot
+            $sharedAvailable = $false
+            $sharedIntegrity = 'not_configured'
+            $sharedRecords = 0
+            $sharedProjectId = $null
+            if (-not [string]::IsNullOrWhiteSpace($sharedRootPath)) {
+                $sharedAvailable = $true
+                $shChk = Invoke-PwshScript -ScriptPath $kbScript -ScriptArgs @('check', '-ProjectRoot', $sharedRootPath) -WorkingDirectory $sharedRootPath
+                if ($shChk.ExitCode -eq 0) {
+                    try {
+                        $shObj = $shChk.StdOut | ConvertFrom-Json
+                        $sharedIntegrity = [string]$shObj.result.integrity
+                        $sharedRecords = [int]$shObj.result.records
+                        $sharedProjectId = [string]$shObj.result.projectId
+                    } catch {
+                        $sharedIntegrity = 'error'
+                    }
+                } else {
+                    $sharedIntegrity = 'unavailable'
+                }
+            }
+            $docObj['result']['federation'] = [ordered]@{
+                engine          = 'KbIndex.psm1'
+                recallSupported = $true
+                promoteSupported = $true
+                sharedRoot      = $sharedRootPath
+                sharedAvailable = $sharedAvailable
+                sharedIntegrity = $sharedIntegrity
+                sharedRecords   = $sharedRecords
+                sharedProjectId = $sharedProjectId
+            }
+            $outJson = (($docObj | ConvertTo-Json -Depth 12) -replace "`r`n", "`n").TrimEnd() + "`n"
+            [Console]::Out.Write($outJson)
+            break
+        }
         & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $kbScript @kbArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         break

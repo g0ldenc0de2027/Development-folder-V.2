@@ -302,13 +302,19 @@ function New-DfProject {
         $files['src/index.ts'] = "export function health(): string {`n  return 'ok';`n}"
         $files['tests/index.test.ts'] = "import { describe, expect, it } from 'vitest';`nimport { health } from '../src/index';`n`ndescribe('health', () => {`n  it('returns ok', () => {`n    expect(health()).toBe('ok');`n  });`n});"
     }
-    if ($seenProf.Contains('py-api')) {
+    if ($seenProf.Contains('py-api') -or $seenProf.Contains('py-data')) {
+        $pyDepsList = [Collections.Generic.List[string]]::new()
+        if ($seenProf.Contains('py-api')) { $pyDepsList.Add('"fastapi>=0.115.0"') }
+        if ($seenProf.Contains('py-data')) {
+            $pyDepsList.Add('"polars>=1.18.0"')
+            $pyDepsList.Add('"duckdb>=1.1.3"')
+        }
         $files['pyproject.toml'] = @(
             '[project]',
             "name = `"$Name`"",
             'version = "0.1.0"',
             'requires-python = ">=3.12"',
-            'dependencies = ["fastapi>=0.115.0"]',
+            ('dependencies = [' + ($pyDepsList -join ', ') + ']'),
             '',
             '[dependency-groups]',
             'dev = ["pytest>=8.3.0", "ruff>=0.9.0"]',
@@ -319,8 +325,22 @@ function New-DfProject {
             '[tool.ruff]',
             'line-length = 100'
         ) -join "`n"
+    }
+    if ($seenProf.Contains('py-api')) {
         $files['src/app.py'] = "def health() -> dict[str, str]:`n    return {'status': 'ok'}"
         $files['tests/test_app.py'] = "from src.app import health`n`ndef test_health() -> None:`n    assert health() == {'status': 'ok'}"
+    }
+    if ($seenProf.Contains('py-data')) {
+        $files['src/pipeline.py'] = @(
+            'def summarize(values: list[int]) -> dict[str, int]:',
+            '    return {''count'': len(values), ''total'': sum(values)}'
+        ) -join "`n"
+        $files['tests/test_pipeline.py'] = @(
+            'from src.pipeline import summarize',
+            '',
+            'def test_summarize() -> None:',
+            '    assert summarize([1, 2, 3]) == {''count'': 3, ''total'': 6}'
+        ) -join "`n"
     }
     if ($seenProf.Contains('go-service')) {
         $files['go.mod'] = "module example.invalid/$Name`n`ngo 1.23"
@@ -431,6 +451,30 @@ function New-DfProject {
             '{',
             '    public static bool VerifyOk() => StudioApp.HealthService.Health() == "ok";',
             '}'
+        ) -join "`n"
+    }
+    if ($seenProf.Contains('db-stack')) {
+        $files['compose.data.yaml'] = @(
+            'services:',
+            '  postgres:',
+            '    image: postgres:17.2-alpine',
+            '    environment:',
+            '      POSTGRES_USER: ${POSTGRES_USER:-app}',
+            '      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}',
+            '      POSTGRES_DB: ${POSTGRES_DB:-app}',
+            '    ports:',
+            '      - "127.0.0.1:5432:5432"',
+            '  redis:',
+            '    image: redis:7.4-alpine',
+            '    ports:',
+            '      - "127.0.0.1:6379:6379"'
+        ) -join "`n"
+        $files['migrations/001_init.sql'] = @(
+            '-- Initial schema baseline',
+            'CREATE TABLE IF NOT EXISTS app_health (',
+            '    id INTEGER PRIMARY KEY,',
+            '    checked_at TEXT NOT NULL',
+            ');'
         ) -join "`n"
     }
 

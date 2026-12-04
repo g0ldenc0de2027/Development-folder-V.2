@@ -110,10 +110,16 @@ function Invoke-DfDepsAudit {
         }
     }
 
-    # 2. py-api
+    # 2. py-api / py-data
     $pyPath = Join-Path $root 'pyproject.toml'
+    $pyDataMarker = Join-Path $root 'src/pipeline.py'
     if ([IO.File]::Exists($pyPath)) {
-        $detectedStacks.Add('py-api')
+        if ([IO.File]::Exists((Join-Path $root 'src/app.py')) -or -not [IO.File]::Exists($pyDataMarker)) {
+            $detectedStacks.Add('py-api')
+        }
+        if ([IO.File]::Exists($pyDataMarker)) {
+            $detectedStacks.Add('py-data')
+        }
         $hasPyLock = @('uv.lock', 'poetry.lock', 'requirements.lock', 'pdm.lock') |
             Where-Object { [IO.File]::Exists((Join-Path $root $_)) } |
             Select-Object -First 1
@@ -318,6 +324,23 @@ function Invoke-DfDepsAudit {
                 if ([string]::IsNullOrEmpty($verVal) -or $verVal.Contains('*')) {
                     Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DOTNET_UNPINNED_VERSION' -Stack 'dotnet-api' -File $xt.Rel -Message "Wildcard or empty NuGet package version '$verVal' is forbidden."
                     break
+                }
+            }
+        }
+    }
+
+    # 8. db-stack (compose.data.yaml)
+    $dbComposePath = Join-Path $root 'compose.data.yaml'
+    if ([IO.File]::Exists($dbComposePath)) {
+        $detectedStacks.Add('db-stack')
+        $dbLines = ([IO.File]::ReadAllText($dbComposePath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+        foreach ($rawDbLine in $dbLines) {
+            $cleanDb = ($rawDbLine -replace '#.*$', '').Trim()
+            if ($cleanDb -match '^(?i)image\s*:\s*["'']?([^\s"''#]+)["'']?$') {
+                $dbImg = $Matches[1]
+                $dbLeaf = ($dbImg -split '/')[-1]
+                if ($dbLeaf -match ':latest$' -or ($dbLeaf -notmatch '[:@]')) {
+                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DB_FLOATING_IMAGE' -Stack 'db-stack' -File 'compose.data.yaml' -Message "Floating or untagged database container image '$dbImg' is forbidden."
                 }
             }
         }
@@ -576,6 +599,28 @@ function New-DfSbom {
             $nn = $m.Groups[1].Value.Trim()
             $nv = ConvertTo-SbomCleanVersion $m.Groups[2].Value
             Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $nn -Version $nv -Purl "pkg:nuget/$nn@$nv" -Stack 'dotnet-api' -SourceFile $dfItem.Rel
+        }
+    }
+
+    # 8. db-stack (compose.data.yaml)
+    $dbComposePath = Join-Path $root 'compose.data.yaml'
+    if ([IO.File]::Exists($dbComposePath)) {
+        $dbLines = ([IO.File]::ReadAllText($dbComposePath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+        foreach ($dl in $dbLines) {
+            $cl = ($dl -replace '#.*$', '').Trim()
+            if ($cl -match '^(?i)image\s*:\s*["'']?([^\s"''#]+)["'']?$') {
+                $img = $Matches[1]
+                $imgName = $img
+                $imgTag = 'latest'
+                $lastSlash = $img.LastIndexOf('/')
+                $colonIdx = $img.IndexOf(':', [Math]::Max(0, $lastSlash))
+                if ($colonIdx -gt 0) {
+                    $imgName = $img.Substring(0, $colonIdx)
+                    $imgTag = $img.Substring($colonIdx + 1)
+                }
+                $leaf = ($imgName -split '/')[-1]
+                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $imgName -Version $imgTag -Purl "pkg:oci/$leaf@$imgTag" -Stack 'db-stack' -SourceFile 'compose.data.yaml'
+            }
         }
     }
 

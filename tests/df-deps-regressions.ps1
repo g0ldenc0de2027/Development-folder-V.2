@@ -16,14 +16,14 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-deps-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
 try {
-    # 1. Clean 7-profile composite repo with lockfiles -> status 'pass'
+    # 1. Clean 9-profile composite repo with lockfiles -> status 'pass'
     $cleanParent = Join-Path $fixtureRoot 'clean'
     [void][IO.Directory]::CreateDirectory($cleanParent)
     $created = New-DfProject `
         -ControlPlaneRoot $repoRoot `
         -Name 'clean-app' `
         -Destination $cleanParent `
-        -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api') `
+        -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack') `
         -Tier 'C3' `
         -NdaLevel 'strict-local-only'
     $cleanDir = $created.targetDir
@@ -32,9 +32,9 @@ try {
     }
 
     $cleanAudit = Invoke-DfDepsAudit -ProjectRoot $cleanDir
-    Assert-That ($cleanAudit.status -ceq 'pass' -and $cleanAudit.detectedStacks.Count -eq 7 -and $cleanAudit.misePresent -and $cleanAudit.summary.errors -eq 0 -and $cleanAudit.summary.warnings -eq 0) 'Clean 7-profile repo passes Invoke-DfDepsAudit with 0 errors and 0 warnings'
+    Assert-That ($cleanAudit.status -ceq 'pass' -and $cleanAudit.detectedStacks.Count -eq 9 -and $cleanAudit.misePresent -and $cleanAudit.summary.errors -eq 0 -and $cleanAudit.summary.warnings -eq 0) 'Clean 9-profile repo passes Invoke-DfDepsAudit with 0 errors and 0 warnings'
 
-    # 2. Violated repo across all 7 stacks -> status 'fail' with exact error codes
+    # 2. Violated repo across all stacks -> status 'fail' with exact error codes
     $badDir = Join-Path $fixtureRoot 'violated'
     [void][IO.Directory]::CreateDirectory($badDir)
     [IO.File]::WriteAllText((Join-Path $badDir 'package.json'), '{"name":"bad","dependencies":{"left-pad":"*","chalk":"^5.3.0"}}' + "`n", $utf8)
@@ -45,6 +45,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $badDir 'Dockerfile'), "FROM alpine:latest`nCMD [`"sh`"]`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir 'Cargo.toml'), "[package]`nname = `"bad`"`nversion = `"0.1.0`"`n[dependencies]`nserde = `"*`"`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir 'bad.csproj'), "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=`"Newtonsoft.Json`" Version=`"*`" /></ItemGroup></Project>`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir 'compose.data.yaml'), "services:`n  db:`n    image: postgres:latest`n", $utf8)
 
     $badAudit = Invoke-DfDepsAudit -ProjectRoot $badDir -Tier 'C3'
     $codes = @($badAudit.findings | ForEach-Object { $_['code'] })
@@ -64,7 +65,8 @@ try {
         'DEPS_RUST_UNPINNED_VERSION',
         'DEPS_DOTNET_LOCKFILE_MISSING',
         'DEPS_DOTNET_LOCK_MODE_DISABLED',
-        'DEPS_DOTNET_UNPINNED_VERSION'
+        'DEPS_DOTNET_UNPINNED_VERSION',
+        'DEPS_DB_FLOATING_IMAGE'
     )) {
         Assert-That ($codes -ccontains $expectedCode) "DepsAudit reports expected finding $expectedCode"
     }
@@ -131,14 +133,15 @@ try {
     [IO.File]::WriteAllText((Join-Path $sbomRepo 'Dockerfile'), "FROM alpine:3.20 AS runtime`nUSER app`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $sbomRepo 'Cargo.toml'), "[package]`nname = `"poly`"`nversion = `"0.1.0`"`n[dependencies]`nserde = `"1.0.217`"`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $sbomRepo 'poly.csproj'), "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net9.0</TargetFramework><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile></PropertyGroup><ItemGroup><PackageReference Include=`"Serilog`" Version=`"4.1.0`" /></ItemGroup></Project>`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $sbomRepo 'compose.data.yaml'), "services:`n  cache:`n    image: redis:7.4-alpine`n", $utf8)
 
     $sbomOutPath = Join-Path $fixtureRoot 'out/sbom.cdx.json'
     $sbomRes1 = New-DfSbom -ProjectRoot $sbomRepo -OutPath $sbomOutPath -Timestamp '2026-12-04T00:00:00Z'
     $sbomRes2 = New-DfSbom -ProjectRoot $sbomRepo -Timestamp '2026-12-04T00:00:00Z'
     $purls = @($sbomRes1.sbom.components | ForEach-Object { $_['purl'] })
     $writtenSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($sbomOutPath))).ToLowerInvariant()
-    Assert-That ($sbomRes1.bomFormat -ceq 'CycloneDX' -and $sbomRes1.specVersion -ceq '1.5' -and $sbomRes1.componentCount -eq 7 -and $sbomRes1.detectedStacks.Count -eq 7) 'New-DfSbom builds CycloneDX 1.5 SBOM with components across all 7 stacks'
-    Assert-That (($purls -ccontains 'pkg:npm/zod@3.24.0') -and ($purls -ccontains 'pkg:pypi/fastapi@0.115.0') -and ($purls -ccontains 'pkg:golang/example.invalid/mod@v1.2.3') -and ($purls -ccontains 'pkg:pub/http@1.2.0') -and ($purls -ccontains 'pkg:oci/alpine@3.20') -and ($purls -ccontains 'pkg:cargo/serde@1.0.217') -and ($purls -ccontains 'pkg:nuget/Serilog@4.1.0')) 'New-DfSbom emits valid PURLs for npm, pypi, golang, pub, oci, cargo, and nuget'
+    Assert-That ($sbomRes1.bomFormat -ceq 'CycloneDX' -and $sbomRes1.specVersion -ceq '1.5' -and $sbomRes1.componentCount -eq 8 -and $sbomRes1.detectedStacks.Count -eq 8) 'New-DfSbom builds CycloneDX 1.5 SBOM with components across all detected stacks'
+    Assert-That (($purls -ccontains 'pkg:npm/zod@3.24.0') -and ($purls -ccontains 'pkg:pypi/fastapi@0.115.0') -and ($purls -ccontains 'pkg:golang/example.invalid/mod@v1.2.3') -and ($purls -ccontains 'pkg:pub/http@1.2.0') -and ($purls -ccontains 'pkg:oci/alpine@3.20') -and ($purls -ccontains 'pkg:oci/redis@7.4-alpine') -and ($purls -ccontains 'pkg:cargo/serde@1.0.217') -and ($purls -ccontains 'pkg:nuget/Serilog@4.1.0')) 'New-DfSbom emits valid PURLs for npm, pypi, golang, pub, oci (incl. db-stack), cargo, and nuget'
     Assert-That ($sbomRes1.sbomSha256 -ceq $sbomRes2.sbomSha256 -and $sbomRes1.sbomSha256 -ceq $writtenSha) 'New-DfSbom output and SHA-256 are deterministic and match written file bytes'
 
     $uncSbomErr = $false
