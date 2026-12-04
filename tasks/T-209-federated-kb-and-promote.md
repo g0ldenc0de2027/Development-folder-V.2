@@ -21,4 +21,5 @@
 - `Resolve-KbSharedRoot` реализует приоритет `ETALON_KNOWLEDGE_BASE` > `.etalon.json` (включая admin root), с fail-closed отказом `KB_SHARED_UNAVAILABLE` при недоступном/некорректном пути.
 - `Search-KbFederated` и `df kb recall -IncludeShared` объединяют локальные и портфельные совпадения (маркировка `origin: local|shared`, `collectionId`), сохраняют ACL-изоляцию на Schema 2 и целостность Schema 1, не засоряя каталог общей БЗ индексными файлами, и соблюдают жёсткий потолок `MaxOutputBytes`.
 - `Invoke-KbPromoteProposal` и `df kb promote` проверяют статус `accepted`, целостность SHA-256 и отсутствие секретов, атомарно создавая Schema-2 предложение в `data/knowledge/inbox/` общей БЗ без прямого изменения общего `catalog.json`.
+- Проверена живая федерация локальной БЗ V2 с общей БЗ `Knowledge_Base` (Schema 1, `5` записей).
 - Регрессии `tests/kb2-regressions.ps1`, `tests/df-mcp-regressions.ps1`, `tests/df-cli-regressions.ps1` и `df gate -Quick` проходят.
