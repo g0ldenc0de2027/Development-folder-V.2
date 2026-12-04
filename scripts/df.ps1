@@ -1,10 +1,10 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.14'
+$cliVersion = '1.0.0-v3.14.1'
 $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile')
 
 function Fail([string]$Code) {

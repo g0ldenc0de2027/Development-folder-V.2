@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
@@ -13,7 +13,7 @@ Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.14'
+$script:McpServerVersion = '1.0.0-v3.14.1'
 $script:McpDefaultProtocolVersion = '2024-11-05'
 
 function Invoke-McpCleanGit {
