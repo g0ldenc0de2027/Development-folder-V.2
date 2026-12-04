@@ -4,7 +4,16 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.10`.
+- Изменения после релиза `1.0.0-v3.11`.
+
+## 1.0.0-v3.11 — 2026-12-04
+
+### Федерация общей БЗ, профили Rust/.NET, оффлайн CycloneDX 1.5 SBOM и зачистка долга (`T-208`..`T-212`)
+- **Micro-fixes и гигиена (`T-208`):** `Resolve-Path -LiteralPath`, `git show -s ... --`, строгая сверка single-origin `-RemoteUrl` в pre-push, корректное подавление inferred action для `completed` задач и расчёт серверной `weightedProgress.localDate` в `project-viewer.ps1`, плюс очистка 23 устаревших PR и worktrees с публикацией релиза `v1.0.0-v3.10`.
+- **Обновление общей БЗ и федеративный поиск (`T-209`, Shared KB PR #41):** портфельная БЗ пополнена каноническими записями V3 (`records: 5`, `42` eval-запроса, `recallAtK=1.0`, `mrr=0.9246`); в `KbIndex.psm1`, `df kb` и `df-mcp` (`kb_recall` `includeShared`) добавлены `Search-KbFederated` (изолированный локальный `.index/shared-*.sqlite`, Schema 1/2 ACL, `KB_SHARED_UNAVAILABLE`) и `Invoke-KbPromoteProposal` (`df kb promote`).
+- **Стеки `rust-service`, `dotnet-api` и оффлайн SBOM (`T-210`):** каталог `config/project-profiles.json` и `ProjectFactory.psm1` расширены с 5 до 7 стеков; `DepsAudit.psm1` проверяет `Cargo.lock`/wildcard/`git` и `packages.lock.json`/`<RestorePackagesWithLockFile>`; `New-DfSbom` (`df deps sbom`) формирует детерминированный CycloneDX 1.5 JSON SBOM с PURL и SHA-256 по всем 7 стекам.
+- **Документация, спецификация и БЗ (`T-211`):** актуализированы RU/EN руководства Правила 16, `docs/local-knowledge.md`, `docs/roadmap.md`, `spec/СОСТОЯНИЕ.md` и локальные записи БЗ (`project-map`, `local-first`).
+- **Релизный срез `1.0.0-v3.11` (`T-212`):** версия CLI, MCP-сервера, `README.md`, `docs/handoff.md`, `spec/СОСТОЯНИЕ.md` и CLI-регрессий синхронизирована на `1.0.0-v3.11`.
 
 ## 1.0.0-v3.10 — 2026-12-04
 
