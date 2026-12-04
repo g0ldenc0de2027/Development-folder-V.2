@@ -107,9 +107,14 @@ function Invoke-ValidatorCase {
         [Parameter(Mandatory)][string]$Base,
         [Parameter(Mandatory)][string]$Head,
         [Parameter(Mandatory)][string]$Test,
-        [string]$ExpectedErrorPattern
+        [string]$ExpectedErrorPattern,
+        [string]$ChecksPath = ''
     )
-    $output = @(& $pwsh -NoLogo -NoProfile -File $validator -RepositoryRoot $fixtureRepo -BaseSha $Base -HeadSha $Head -TestSha $Test 2>&1)
+    $valArgs = @('-NoLogo', '-NoProfile', '-File', $validator, '-RepositoryRoot', $fixtureRepo, '-BaseSha', $Base, '-HeadSha', $Head, '-TestSha', $Test)
+    if (-not [string]::IsNullOrWhiteSpace($ChecksPath)) {
+        $valArgs += @('-ChecksJsonPath', $ChecksPath)
+    }
+    $output = @(& $pwsh @valArgs 2>&1)
     $exitCode = $LASTEXITCODE
     if ($ShouldPass -and $exitCode -ne 0) {
         throw "Expected validator success for case: $Name"
@@ -184,6 +189,15 @@ try {
     } finally {
         $null = Invoke-GitFixture -Arguments @('update-ref', '-d', ("refs/replace/$good"))
     }
+
+    # T-233: Required check gate against skipped/neutral/NOT_COVERED verdicts
+    $badChecksFile = Join-Path $fixtureRoot 'checks-skipped.json'
+    [IO.File]::WriteAllText($badChecksFile, '[{"name":"quality-gate","conclusion":"skipped","required":true}]', [Text.UTF8Encoding]::new($false))
+    Invoke-ValidatorCase -Name 'required check skipped blocked' -ShouldPass $false -Base $base -Head $head -Test $good -ChecksPath $badChecksFile -ExpectedErrorPattern 'PR_MERGE_RESULT_REQUIRED_CHECK_BLOCKED'
+
+    $goodChecksFile = Join-Path $fixtureRoot 'checks-pass.json'
+    [IO.File]::WriteAllText($goodChecksFile, '[{"name":"quality-gate","conclusion":"success","required":true},{"name":"advisory","conclusion":"skipped","required":false}]', [Text.UTF8Encoding]::new($false))
+    Invoke-ValidatorCase -Name 'required check success passes' -ShouldPass $true -Base $base -Head $head -Test $good -ChecksPath $goodChecksFile
 
     Write-Output ("PR-MERGE-RESULT-REGRESSIONS: {0} passed, 0 failed" -f $passed)
 } finally {

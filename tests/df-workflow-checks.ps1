@@ -221,8 +221,60 @@ try {
     Assert-WorkflowThat (
         $sbomV3.orchContracts.Count -eq 4 -and
         (@($sbomV3.orchContracts | Where-Object { $_['exists'] }).Count -eq 4) -and
+        $sbomV3.capabilityRegistry.exists -and
         ($sbomV3Json -notmatch '[A-Za-z]:\\')
-    ) 'Get-DfAgenticSbom includes 4 existing orchContracts with SHA-256 and zero host paths'
+    ) 'Get-DfAgenticSbom includes 4 existing orchContracts and capabilityRegistry with SHA-256 and zero host paths'
+
+    # 10. T-233: Capability Registry, fail-closed 6-step route resolution, HIGH_TRUST_CHANGE, and 5-value aggregate checks
+    $capReg = Get-DfCapabilityRegistry -ProjectRoot $V2Root
+    $routeOk = Resolve-DfAdapterRoute -ProjectRoot $V2Root -DataClass 'INTERNAL' -RequiredCapabilities @('shell', 'structuredOutput') -RequireIndependentReviewer
+    $routeConfBlocked = Resolve-DfAdapterRoute -ProjectRoot $V2Root -DataClass 'RESTRICTED' -RequiredCapabilities @('shell')
+    $cliCap = Invoke-WorkflowDf -Arguments @('gate', '-Capabilities', '-ProjectRoot', $V2Root, '-Json')
+    $cliCapObj = $cliCap.StdOut | ConvertFrom-Json
+    $geminiEntry = @($capReg.adapters | Where-Object { [string]$_['id'] -ceq 'cli:gemini' })[0]
+    Assert-WorkflowThat (
+        $capReg.adapterCount -ge 5 -and
+        $capReg.routableCount -ge 3 -and
+        [string]$geminiEntry['conformance']['status'] -ceq 'SKIPPED' -and
+        $routeOk.status -ceq 'ROUTABLE' -and
+        $routeOk.selectedAdapter -ceq 'cli:codex' -and
+        ($routeOk.fallbackChain -notcontains 'cli:gemini') -and
+        $routeOk.failoverPolicy -ceq 'NEW_ATTEMPT_REQUIRED' -and
+        $routeConfBlocked.status -ceq 'NOT_ROUTABLE' -and
+        $cliCap.ExitCode -eq 0 -and
+        $cliCapObj.adapterCount -ge 5
+    ) 'Get-DfCapabilityRegistry and Resolve-DfAdapterRoute enforce conformance, data_class, and SKIPPED -> NOT_ROUTABLE'
+
+    $htHit = Test-DfHighTrustChange -ChangedPaths @('.github/workflows/ci.yml', 'scripts/quality-gate.ps1')
+    $htClean = Test-DfHighTrustChange -ChangedPaths @('docs/notes.md', 'src/orders/app.ts')
+    $cliHt = Invoke-WorkflowDf -Arguments @('gate', '-HighTrust', '-ProjectRoot', $V2Root, '-Json')
+    Assert-WorkflowThat (
+        $htHit.status -ceq 'HIGH_TRUST_CHANGE' -and
+        $htHit.requiresOwnerDiffReview -and
+        $htHit.count -eq 2 -and
+        $htClean.status -ceq 'STANDARD' -and
+        -not $htClean.requiresOwnerDiffReview -and
+        $cliHt.ExitCode -eq 0
+    ) 'Test-DfHighTrustChange detects Control Plane paths cleanly under ADR-03 no-App model'
+
+    $aggFail = Test-DfGateChecksAggregate -Checks @(
+        @{ name = 'lint'; status = 'PASS'; required = $true },
+        @{ name = 'ci-build'; conclusion = 'skipped'; required = $true },
+        @{ name = 'sec-gate'; conclusion = 'neutral'; required = $true }
+    )
+    $aggNotCov = Test-DfGateChecksAggregate -Checks @(
+        @{ name = 'stack-test'; status = 'NOT_COVERED'; required = $true }
+    )
+    $aggPass = Test-DfGateChecksAggregate -Checks @(
+        @{ name = 'lint'; status = 'PASS'; required = $true },
+        @{ name = 'unit'; conclusion = 'success'; required = $true },
+        @{ name = 'advisory'; status = 'SKIP'; required = $false }
+    )
+    Assert-WorkflowThat (
+        -not $aggFail.passed -and $aggFail.status -ceq 'FAIL' -and $aggFail.blockingCount -eq 2 -and
+        -not $aggNotCov.passed -and $aggNotCov.status -ceq 'FAIL' -and
+        $aggPass.passed -and $aggPass.status -ceq 'PASS'
+    ) 'Test-DfGateChecksAggregate blocks skipped, neutral, and NOT_COVERED required checks while permitting optional SKIP'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

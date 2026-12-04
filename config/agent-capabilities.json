@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "defaultPolicy": {
+    "unknownStatusAction": "NOT_ROUTABLE",
+    "silentFallbackForbidden": true,
+    "failoverCreatesNewAttempt": true
+  },
+  "adapters": [
+    {
+      "id": "cli:codex",
+      "transport": "HEADLESS_JSONL",
+      "tier": "Tier 2",
+      "underlyingProvider": "openai",
+      "modelId": "codex-cli",
+      "authMode": "subscription_cli",
+      "egressClass": "INTERNAL",
+      "cancelSemantics": "BEST_EFFORT",
+      "observationSemantics": "POLL",
+      "idempotencySemantics": "DEDUP_EVENT_ID",
+      "approvalSemantics": "DENY_BY_DEFAULT",
+      "entitlementVerifiedAt": "2026-12-04",
+      "capabilities": {
+        "shell": true,
+        "fsWrite": "TASK_SET_ONLY",
+        "structuredOutput": true,
+        "sessionResume": "EXACT_ID"
+      },
+      "conformance": {
+        "date": "2026-12-04",
+        "digest": "sha256:codex-cli-v1-verified",
+        "status": "PASS"
+      },
+      "trustState": "TRUSTED"
+    },
+    {
+      "id": "cli:claude",
+      "transport": "HEADLESS_JSONL",
+      "tier": "Tier 2",
+      "underlyingProvider": "anthropic",
+      "modelId": "claude-code",
+      "authMode": "subscription_cli",
+      "egressClass": "INTERNAL",
+      "cancelSemantics": "BEST_EFFORT",
+      "observationSemantics": "POLL",
+      "idempotencySemantics": "NONE",
+      "approvalSemantics": "DENY_BY_DEFAULT",
+      "entitlementVerifiedAt": "2026-12-04",
+      "capabilities": {
+        "shell": true,
+        "fsWrite": "TASK_SET_ONLY",
+        "structuredOutput": true,
+        "sessionResume": "EXACT_ID"
+      },
+      "conformance": {
+        "date": "2026-12-04",
+        "digest": "sha256:claude-code-v1-verified",
+        "status": "PASS"
+      },
+      "trustState": "TRUSTED"
+    },
+    {
+      "id": "cli:gemini",
+      "transport": "HEADLESS_JSONL",
+      "tier": "Tier 2",
+      "underlyingProvider": "google",
+      "modelId": "gemini-cli",
+      "authMode": "subscription_cli",
+      "egressClass": "PUBLIC",
+      "cancelSemantics": "BEST_EFFORT",
+      "observationSemantics": "POLL",
+      "idempotencySemantics": "NONE",
+      "approvalSemantics": "DENY_BY_DEFAULT",
+      "entitlementVerifiedAt": "2026-12-04",
+      "capabilities": {
+        "shell": true,
+        "fsWrite": "TASK_SET_ONLY",
+        "structuredOutput": true,
+        "sessionResume": "BEST_EFFORT"
+      },
+      "conformance": {
+        "date": "2026-12-04",
+        "digest": "",
+        "status": "SKIPPED"
+      },
+      "trustState": "UNTRUSTED"
+    },
+    {
+      "id": "api:vendor-b",
+      "transport": "HTTP_API",
+      "tier": "Tier 3",
+      "underlyingProvider": "anthropic",
+      "modelId": "api-reviewer-v1",
+      "authMode": "api_key_broker",
+      "egressClass": "CONFIDENTIAL",
+      "cancelSemantics": "CONFIRMED",
+      "observationSemantics": "RECEIPT",
+      "idempotencySemantics": "KEY_TTL",
+      "approvalSemantics": "ASK",
+      "entitlementVerifiedAt": "2026-12-04",
+      "capabilities": {
+        "shell": false,
+        "fsWrite": "NONE",
+        "structuredOutput": true,
+        "sessionResume": "NONE"
+      },
+      "conformance": {
+        "date": "2026-12-04",
+        "digest": "sha256:api-vendor-b-v1-verified",
+        "status": "PASS"
+      },
+      "trustState": "TRUSTED"
+    },
+    {
+      "id": "local:ollama",
+      "transport": "LOCAL_INFERENCE",
+      "tier": "Tier 1",
+      "underlyingProvider": "local-oss",
+      "modelId": "local-coder-v1",
+      "authMode": "local_no_egress",
+      "egressClass": "RESTRICTED",
+      "cancelSemantics": "CONFIRMED",
+      "observationSemantics": "STREAM",
+      "idempotencySemantics": "DEDUP_EVENT_ID",
+      "approvalSemantics": "DENY_BY_DEFAULT",
+      "entitlementVerifiedAt": "2026-12-04",
+      "capabilities": {
+        "shell": false,
+        "fsWrite": "NONE",
+        "structuredOutput": true,
+        "sessionResume": "NONE"
+      },
+      "conformance": {
+        "date": "2026-12-04",
+        "digest": "sha256:local-ollama-v1-verified",
+        "status": "PASS"
+      },
+      "trustState": "TRUSTED"
+    }
+  ]
+}

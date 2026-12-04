@@ -1150,9 +1150,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['Full']) {
@@ -1231,6 +1231,16 @@ switch ($commandKey) {
             Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
             $asRes = Get-DfAgenticSbom -ProjectRoot $ctx.ProjectRoot
             Write-OutputResult -Data $asRes -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['Capabilities']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
+            $capRes = Get-DfCapabilityRegistry -ProjectRoot $ctx.ProjectRoot
+            Write-OutputResult -Data $capRes -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['HighTrust']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
+            $htArgs = @{ RepositoryRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('BaseRef')) { $htArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+            $htRes = Test-DfHighTrustChange @htArgs
+            Write-OutputResult -Data $htRes -AsJson ([bool]$parsed.Switches['Json'])
         } else {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
@@ -1432,6 +1442,10 @@ switch ($commandKey) {
                         }
                     } catch {}
                 }
+                Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
+                Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
+                $htSafeguard = Test-DfHighTrustChange -RepositoryRoot $projRoot
+                $mcpPinSafeguard = Get-McpToolCatalogPin
                 $safeguardsPassed = ($noreplyConfigured -and $pushSizeWired -and $policyLockIntact -and $noAppTrustDoc)
                 $sgReport = [ordered]@{
                     schemaVersion   = 1
@@ -1458,6 +1472,11 @@ switch ($commandKey) {
                         noAppTrustRootDocumented  = $noAppTrustDoc
                         squashOnlyConfigured      = ((@($repoCfg.mergeMethods) -join ',') -ceq 'squash')
                         activeRulesetCount        = $rulesetCount
+                    }
+                    highTrustChange = $htSafeguard
+                    mcpCatalogPin   = [ordered]@{
+                        toolCount     = $mcpPinSafeguard.toolCount
+                        catalogSha256 = $mcpPinSafeguard.catalogSha256
                     }
                 }
                 Write-OutputResult -Data $sgReport -AsJson ([bool]$parsed.Switches['Json'])

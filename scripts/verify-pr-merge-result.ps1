@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$BaseSha,
     [Parameter(Mandatory)][string]$HeadSha,
     [Parameter(Mandatory)][string]$TestSha,
-    [string]$RepositoryRoot = (Join-Path $PSScriptRoot '..')
+    [string]$RepositoryRoot = (Join-Path $PSScriptRoot '..'),
+    [string]$ChecksJsonPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -60,6 +61,27 @@ if ($parts[0].ToLowerInvariant() -cne $test) {
 }
 if ($parts[1].ToLowerInvariant() -cne $base -or $parts[2].ToLowerInvariant() -cne $head) {
     throw 'PR_MERGE_RESULT_PARENT_TUPLE_MISMATCH'
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ChecksJsonPath)) {
+    if (-not (Test-Path -LiteralPath $ChecksJsonPath -PathType Leaf)) {
+        throw 'PR_MERGE_RESULT_CHECKS_FILE_MISSING'
+    }
+    $checksRaw = Get-Content -LiteralPath $ChecksJsonPath -Raw -Encoding utf8
+    $checksObj = @($checksRaw | ConvertFrom-Json)
+    foreach ($chk in $checksObj) {
+        $isReq = if ($null -ne $chk.PSObject.Properties['required']) { [bool]$chk.required } else { $true }
+        $rawVerdict = if ($null -ne $chk.PSObject.Properties['conclusion'] -and -not [string]::IsNullOrWhiteSpace([string]$chk.conclusion)) {
+            ([string]$chk.conclusion).Trim().ToUpperInvariant()
+        } elseif ($null -ne $chk.PSObject.Properties['status'] -and -not [string]::IsNullOrWhiteSpace([string]$chk.status)) {
+            ([string]$chk.status).Trim().ToUpperInvariant()
+        } else {
+            'UNKNOWN'
+        }
+        if ($isReq -and $rawVerdict -notin @('PASS', 'SUCCESS')) {
+            throw 'PR_MERGE_RESULT_REQUIRED_CHECK_BLOCKED'
+        }
+    }
 }
 
 Write-Output 'PASS: checked-out PR merge-result has the exact [base, head] parent tuple'

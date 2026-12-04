@@ -555,6 +555,12 @@ function Invoke-McpToolCall {
     } else { 'role:lead-ai' }
 
     try {
+        if ($Context.ContainsKey('ExpectedCatalogSha256') -and -not [string]::IsNullOrWhiteSpace([string]$Context['ExpectedCatalogSha256'])) {
+            $pinCheck = Test-McpToolCatalogPin -ExpectedCatalogSha256 ([string]$Context['ExpectedCatalogSha256'])
+            if (-not $pinCheck.passed) {
+                throw 'MCP_TOOL_CATALOG_DRIFT'
+            }
+        }
         $projectRoot = Assert-KbLocalPath -Path $Context.ProjectRoot -MustExist $true
         $indexPath = if ($Context.ContainsKey('IndexPath') -and -not [string]::IsNullOrWhiteSpace($Context.IndexPath)) {
             [string]$Context.IndexPath
@@ -1523,8 +1529,90 @@ function Invoke-DfAgentsSync {
     }
 }
 
+function Get-McpToolCatalogPin {
+    <#
+    .SYNOPSIS
+    Computes SHA-256 digests per MCP tool definition and across the sorted catalog against rug-pull drift.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()][object[]]$Tools = $null
+    )
+
+    $toolList = if ($null -ne $Tools) { @($Tools) } else { @(Get-McpToolDefinitions) }
+    $toolDigests = [ordered]@{}
+    $digestLines = [Collections.Generic.List[string]]::new()
+
+    foreach ($t in ($toolList | Sort-Object { [string]$_['name'] })) {
+        $tName = [string]$t['name']
+        $canonObj = [ordered]@{
+            name        = $tName
+            description = [string]$t['description']
+            inputSchema = $t['inputSchema']
+        }
+        $canonJson = $canonObj | ConvertTo-Json -Depth 12 -Compress
+        $tSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($script:McpUtf8.GetBytes($canonJson))).ToLowerInvariant()
+        $toolDigests[$tName] = $tSha
+        $digestLines.Add("${tName}:${tSha}")
+    }
+
+    $catalogPayload = ($digestLines -join "`n") + "`n"
+    $catalogSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($script:McpUtf8.GetBytes($catalogPayload))).ToLowerInvariant()
+
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        toolCount     = $toolList.Count
+        catalogSha256 = $catalogSha
+        toolDigests   = $toolDigests
+    }
+}
+
+function Test-McpToolCatalogPin {
+    <#
+    .SYNOPSIS
+    Verifies the active MCP tool catalog against expected SHA-256 pins and flags any drifted tool definitions.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()][string]$ExpectedCatalogSha256 = '',
+        [AllowNull()][Collections.IDictionary]$ExpectedToolDigests = $null,
+        [AllowNull()][object[]]$Tools = $null
+    )
+
+    $pin = Get-McpToolCatalogPin -Tools $Tools
+    $drifted = [Collections.Generic.List[string]]::new()
+
+    if ($null -ne $ExpectedToolDigests) {
+        foreach ($k in $ExpectedToolDigests.Keys) {
+            $cur = if ($pin.toolDigests.Contains($k)) { [string]$pin.toolDigests[$k] } else { '' }
+            if ($cur -cne [string]$ExpectedToolDigests[$k]) {
+                $drifted.Add([string]$k)
+            }
+        }
+        foreach ($k in $pin.toolDigests.Keys) {
+            if (-not $ExpectedToolDigests.Contains($k)) {
+                $drifted.Add([string]$k)
+            }
+        }
+    }
+
+    $catalogMismatch = (-not [string]::IsNullOrWhiteSpace($ExpectedCatalogSha256) -and ($pin.catalogSha256 -cne $ExpectedCatalogSha256.Trim().ToLowerInvariant()))
+    $passed = (-not $catalogMismatch) -and ($drifted.Count -eq 0)
+
+    return [pscustomobject][ordered]@{
+        status         = if ($passed) { 'PASS' } else { 'RUG_PULL_DETECTED' }
+        passed         = $passed
+        toolCount      = $pin.toolCount
+        currentSha256  = $pin.catalogSha256
+        expectedSha256 = $ExpectedCatalogSha256
+        driftedTools   = @($drifted | Select-Object -Unique | Sort-Object)
+    }
+}
+
 Export-ModuleMember -Function @(
     'Get-McpToolDefinitions',
+    'Get-McpToolCatalogPin',
+    'Test-McpToolCatalogPin',
     'Invoke-McpToolCall',
     'Invoke-McpRequest',
     'Invoke-DfAgentsSync'
