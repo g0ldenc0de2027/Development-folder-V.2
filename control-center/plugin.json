@@ -1,0 +1,12 @@
+{
+  "name": "df-control-center",
+  "displayName": "DF Control Center",
+  "version": "1.0.0",
+  "description": "Flagship Unified Control Plane for Development Folder V.2, Knowledge Base, and Multi-AI Fleet: live models, quotas, 14-day token/cost analytics, workbenches, PR gates, Project Factory, Spec/Deps/SBOM runners, KB search, Backups, and zero-code Extension Studio.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open DF Control Center",
+    "Check live AI quotas, daily token spend, and active workbenches",
+    "Open DF Control Center on PR & Release Gate to review V2 and Knowledge Base PRs"
+  ]
+}

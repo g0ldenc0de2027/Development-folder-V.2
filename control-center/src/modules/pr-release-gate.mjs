@@ -1,0 +1,159 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { redactSecrets } from '../core/redaction.mjs';
+
+const execFileAsync = promisify(execFile);
+
+function summarizeCheckRollup(rollup = []) {
+  if (!Array.isArray(rollup) || rollup.length === 0) return 'NONE';
+  const conclusions = rollup.map((c) => String(c?.conclusion || '').toUpperCase());
+  const statuses = rollup.map((c) => String(c?.status || '').toUpperCase());
+  if (conclusions.some((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED'].includes(c))) {
+    return 'FAILURE';
+  }
+  if (statuses.some((s) => s && s !== 'COMPLETED')) {
+    return 'PENDING';
+  }
+  if (conclusions.every((c) => c === 'SUCCESS' || c === 'SKIPPED' || c === 'NEUTRAL')) {
+    return 'SUCCESS';
+  }
+  return 'PENDING';
+}
+
+async function queryRepoPrs(repoLabel, repoDir) {
+  if (!repoDir) {
+    return { repoLabel, configured: false, ok: false, error: 'Repository root not configured', prs: [] };
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'gh',
+      [
+        'pr',
+        'list',
+        '--state',
+        'open',
+        '--limit',
+        '30',
+        '--json',
+        'number,title,headRefName,url,mergeStateStatus,statusCheckRollup,updatedAt,isDraft',
+      ],
+      { cwd: repoDir, timeout: 10000, windowsHide: true },
+    );
+    const rawPrs = JSON.parse(String(stdout || '[]'));
+    const prs = (Array.isArray(rawPrs) ? rawPrs : []).map((pr) => {
+      const ciStatus = summarizeCheckRollup(pr.statusCheckRollup);
+      const mergeState = String(pr.mergeStateStatus || 'UNKNOWN').toUpperCase();
+      return {
+        repoLabel,
+        number: pr.number,
+        title: pr.title,
+        headRefName: pr.headRefName,
+        url: pr.url,
+        isDraft: Boolean(pr.isDraft),
+        mergeStateStatus: mergeState,
+        ciStatus,
+        readyToSquashMerge: !pr.isDraft && ciStatus === 'SUCCESS' && mergeState === 'CLEAN',
+        updatedAt: pr.updatedAt,
+      };
+    });
+    prs.sort((a, b) => a.number - b.number);
+    return { repoLabel, configured: true, ok: true, error: '', prs };
+  } catch (err) {
+    return {
+      repoLabel,
+      configured: true,
+      ok: false,
+      error: redactSecrets(err?.message || 'gh pr list failed'),
+      prs: [],
+    };
+  }
+}
+
+export function buildBatchMergeSummary(repos = []) {
+  const lines = ['Пакет PR, готовых к squash-merge:', ''];
+  let readyTotal = 0;
+  for (const r of repos) {
+    const ready = (r.prs || []).filter((p) => p.readyToSquashMerge);
+    if (ready.length === 0) continue;
+    readyTotal += ready.length;
+    lines.push(`### ${r.repoLabel}`);
+    for (const p of ready) {
+      lines.push(`- PR #${p.number} (${p.headRefName}) — ${p.title} [CI: ${p.ciStatus}, ${p.mergeStateStatus}] ${p.url}`);
+    }
+    lines.push('');
+  }
+  if (readyTotal === 0) {
+    return 'Пока нет PR со статусом CI=SUCCESS и CLEAN одновременно.';
+  }
+  lines.push(`Итого готово к подтверждению владельца («Сливай»): ${readyTotal} PR.`);
+  return lines.join('\n');
+}
+
+export function createPrReleaseGateModule() {
+  let cachedPrs = null;
+
+  async function refreshAll(ctx) {
+    const [v2, kb] = await Promise.all([
+      queryRepoPrs('Development-folder-V.2', ctx.roots.v2Root),
+      queryRepoPrs('Knowledge_Base', ctx.roots.kbRoot),
+    ]);
+    const repos = [v2, kb];
+    const totalOpen = repos.reduce((acc, r) => acc + r.prs.length, 0);
+    const totalReady = repos.reduce((acc, r) => acc + r.prs.filter((p) => p.readyToSquashMerge).length, 0);
+    cachedPrs = {
+      refreshedAtUtc: new Date().toISOString(),
+      repos,
+      totalOpen,
+      totalReady,
+      batchSummaryMarkdown: buildBatchMergeSummary(repos),
+    };
+    return cachedPrs;
+  }
+
+  return {
+    id: 'pr-release-gate',
+    tools: [
+      {
+        name: 'app_refresh_prs',
+        title: 'Refresh Open PRs & Hosted CI Status',
+        description: 'Queries GitHub open PRs and Hosted CI status rollup across Development-folder-V.2 and Knowledge_Base.',
+        inputSchema: {
+          type: 'object',
+          properties: {},
+        },
+        visibility: ['app'],
+        async handler(_args, ctx) {
+          const data = await refreshAll(ctx);
+          await ctx.store.appendOperatorAudit('refresh_prs', 'github', `open=${data.totalOpen}, ready=${data.totalReady}`);
+          return { ok: true, ...data };
+        },
+      },
+    ],
+
+    async getSummary(ctx) {
+      if (!cachedPrs && ctx.options?.skipExternalPrFetch !== true) {
+        cachedPrs = await refreshAll(ctx);
+      }
+      const data = cachedPrs || {
+        refreshedAtUtc: '',
+        repos: [],
+        totalOpen: 0,
+        totalReady: 0,
+        batchSummaryMarkdown: 'Нажмите «Обновить PR», чтобы загрузить статус GitHub.',
+      };
+      return {
+        descriptor: {
+          id: 'pr-release-gate',
+          title: 'PR & Release Gate',
+          shortTitle: 'PR Gate',
+          order: 50,
+          sprint: 1,
+          status: 'active',
+          badge: `${data.totalReady}/${data.totalOpen}`,
+        },
+        alerts: [],
+        data,
+      };
+    },
+  };
+}

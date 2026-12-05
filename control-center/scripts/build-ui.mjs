@@ -1,0 +1,46 @@
+import esbuild from 'esbuild';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(SCRIPT_DIR, '..');
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const OUT_HTML = path.join(DIST_DIR, 'app.html');
+
+async function build() {
+  await fs.mkdir(DIST_DIR, { recursive: true });
+
+  const bundled = await esbuild.build({
+    entryPoints: [path.join(ROOT_DIR, 'src', 'ui', 'app.mjs')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    target: ['es2022'],
+    minify: true,
+  });
+
+  const jsCode = bundled.outputFiles[0].text;
+  const cssCode = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'styles.css'), 'utf8');
+  const template = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
+
+  const html = template
+    .replace('/*__INLINE_CSS__*/', () => cssCode)
+    .replace('/*__INLINE_JS__*/', () => jsCode.replace(/<\/script/gi, '<\\/script'));
+
+  if (Buffer.byteLength(html, 'utf8') > 2 * 1024 * 1024) {
+    throw new Error('BUNDLE_TOO_LARGE_EXCEEDS_2MIB');
+  }
+  if (/<script[^>]+src\s*=|<link[^>]+href\s*=\s*["']https?:/i.test(html)) {
+    throw new Error('EXTERNAL_CDN_TAG_FORBIDDEN_BY_CSP');
+  }
+
+  await fs.writeFile(OUT_HTML, html, 'utf8');
+  console.log(`Built ${OUT_HTML} (${Math.round(Buffer.byteLength(html, 'utf8') / 1024)} KB)`);
+}
+
+build().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
