@@ -288,6 +288,25 @@ try {
         $lkRaw.Contains('studio-v3-guide.ru.md') -and
         (Test-Path -LiteralPath (Join-Path $repoRoot 'docs/studio-v3-guide.ru.md') -PathType Leaf)
     ) 'T-239: docs/local-knowledge.md documents synced Dual-KB 2.0 flags, df doctor FAQ codes, and valid guide link'
+
+    # 7. T-240: Lite negative golden fixture (ADR-02 S2-AUTO risk triggers + strict lint)
+    $liteNegPath = Join-Path $goldenDir 'lite-negative-risk-trigger.md'
+    Assert-That (Test-Path -LiteralPath $liteNegPath -PathType Leaf) 'T-240: lite-negative-risk-trigger.md exists'
+    $liteNegBytes = [IO.File]::ReadAllBytes($liteNegPath)
+    $liteNegHasBom = ($liteNegBytes.Length -ge 3 -and $liteNegBytes[0] -eq 0xEF -and $liteNegBytes[1] -eq 0xBB -and $liteNegBytes[2] -eq 0xBF)
+    $liteNegRaw = $utf8.GetString($liteNegBytes)
+    Assert-That (-not $liteNegHasBom -and -not $liteNegRaw.Contains("`r")) 'T-240: lite-negative-risk-trigger.md is LF UTF-8 no-BOM'
+    Assert-That ($liteNegRaw -notmatch '(?i)(?:[a-z]:\\|@[a-z0-9.-]+\.[a-z]{2,})') 'T-240: lite-negative-risk-trigger.md leaks zero host paths or personal emails'
+    $liteNegS2 = Test-DfS2AutoBreaker -RiskProfile 'Lite' -Tier 'C1' -SpecPath $liteNegPath
+    $liteNegLint = Invoke-DfSpecLint -ProjectRoot $repoRoot -SpecPath 'tests/fixtures/spec-golden/lite-negative-risk-trigger.md' -RiskProfile 'Lite' -Strict
+    Assert-That (
+        -not $liteNegS2.autoProceed -and
+        $liteNegS2.action -ceq 'STOP_ASSUMPTION_CARD' -and
+        ($liteNegS2.triggeredRiskFlags -ccontains 'auth') -and
+        ($liteNegS2.triggeredRiskFlags -ccontains 'pii') -and
+        $liteNegLint.status -ceq 'fail' -and
+        $liteNegLint.errorCount -ge 1
+    ) 'T-240: Lite/C1 triggers STOP_ASSUMPTION_CARD (auth+pii) and fails Invoke-DfSpecLint -Strict cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
