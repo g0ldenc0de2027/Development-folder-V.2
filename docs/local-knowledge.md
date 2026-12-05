@@ -249,8 +249,16 @@ Capture schema 2 requires declared source, scope, author and runtime. The author
 ## Dual-KB 2.0 (`winsqlite3.dll`, `df kb`)
 
 Поверх канонического слоя (`knowledge/catalog.json` schema 1 + `knowledge/records/*.md`, проверяемых `scripts/kb.ps1 check`) работает локальный движок Dual-KB 2.0 (`scripts/lib/KbIndex.psm1`, единый CLI `scripts/df.ps1 kb`):
-- `df kb index` строит производный индекс `.index/kb2.sqlite` на базе встроенного Windows `winsqlite3.dll` (FTS5, темпоральные ребра, 2-hop граф связей).
+- `df kb index` строит производный индекс `.index/kb.sqlite` на базе встроенного Windows `winsqlite3.dll` (FTS5, темпоральные ребра, 2-hop граф связей).
 - `df kb recall -Query <text> [-AsOf <iso>] [-IncludeWithdrawn] [-IncludeShared [-SharedRoot <dir>]]` выполняет ранжированный FTS5-поиск с изоляцией по `projectId` и `audience`. С флагом `-IncludeShared` (или параметром `includeShared=true` в MCP `kb_recall`) федеративный поиск объединяет выдачу локальной БЗ и явно настроенной общей БЗ (`-SharedRoot`, `ETALON_KNOWLEDGE_BASE` или `knowledge_base` в `.etalon.json`), материализуя индекс общей БЗ изолированно в локальной папке `.index/shared-*.sqlite` без записи в общую БЗ; при недоступности общей БЗ поиск завершается явным fail-closed отказом `KB_SHARED_UNAVAILABLE`.
-- `df kb promote -RecordId <id> [-SharedRoot <dir>] [-TargetAudience portfolio|internal]` проверяет принятый статус `accepted`, SHA-256 контента, отсутствие секретов (`Assert-KbNoSecret`) и локальность пути (`Assert-KbLocalPath`) и записывает предложение Schema 2 в `<SharedRoot>/data/knowledge/inbox/` без автоматической публикации в общий канон.
+- `df kb promote -RecordId <id> [-SharedRoot <dir>] [-Audience portfolio|internal]` проверяет принятый статус `accepted`, SHA-256 контента, отсутствие секретов (`Assert-KbNoSecret`) и локальность пути (`Assert-KbLocalPath`) и записывает предложение Schema 2 в `<SharedRoot>/data/knowledge/inbox/` без автоматической публикации в общий канон.
 - `df kb graph -EntityId <id> [-Hops 1|2]`, `df kb reflect` и `df kb accept -DraftId <id> [-Supersedes <id>]` поддерживают граф сущностей, `Mental Models` (`derivedFrom`) и принятие черновиков с атомарным обновлением `catalog.json` (с сохранением `schemaVersion = 1`).
 - Полное описание команд V3 см. в [руководстве пользователя](studio-v3-guide.ru.md).
+
+## Диагностика `df doctor` и типовые отказы
+
+- `DF_ADMIN_ROOT_NOT_WORKTREE` — команда `df doctor` вызвана из bare admin root; перейдите в связанный worktree (`.worktrees/main` или `.worktrees/T-NNN`) или передайте `-ProjectRoot`.
+- `DF_ADMIN_ROOT_REQUIRED` — не обнаружен bare admin root для операций над задачами (`df task new` / `df task gc`); убедитесь, что вызов выполняется в структуре `.worktrees/`.
+- `DF_DOCTOR_FAILED` — один или несколько блоков в `checks` вернули `pass: false` (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`, `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`); запустите `pwsh -NoProfile -File scripts/df.ps1 doctor -Release -Json` и проверьте конкретный проблемный блок.
+- `KB_SHARED_UNAVAILABLE` / `sharedIntegrity != pass` — проверьте `ETALON_KNOWLEDGE_BASE` или `.etalon.json`, затем выполните `pwsh -NoProfile -File scripts/df.ps1 kb doctor` и `pwsh -NoProfile -File scripts/df.ps1 kb index`.
+- `kbReleaseReady.pass = false` — в `knowledge/catalog.json` остались черновики (`draftCount > 0`) или нарушен `policyLockValid`; примите/отзовите черновики через `df kb accept` и подтвердите целостность командой `pwsh -NoProfile -File scripts/kb.ps1 check`.
