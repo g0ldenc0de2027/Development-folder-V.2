@@ -1,0 +1,275 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  CallToolRequestSchema,
+  ListResourcesRequestSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
+import { ProcessSupervisor } from '../core/process-supervisor.mjs';
+import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
+import { redactSecrets } from '../core/redaction.mjs';
+import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
+import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
+import { createFleetModelsModule } from '../modules/fleet-models.mjs';
+import { createKnowledgeBaseModule } from '../modules/knowledge-base.mjs';
+import { createLogsScoreboardModule } from '../modules/logs-scoreboard.mjs';
+import { createMissionControlModule } from '../modules/mission-control.mjs';
+import { createPrReleaseGateModule } from '../modules/pr-release-gate.mjs';
+import { createProjectsFactoryModule } from '../modules/projects-factory.mjs';
+import { createQueueWorkbenchesModule } from '../modules/queue-workbenches.mjs';
+import { createModuleRegistry } from '../modules/registry.mjs';
+import { createSpecGateSecurityModule } from '../modules/spec-gate-security.mjs';
+import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
+
+export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
+
+function parseCliArgs(argv) {
+  let dataDir = '';
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--data-dir' && argv[i + 1]) {
+      dataDir = argv[i + 1];
+      i++;
+    } else if (argv[i].startsWith('--data-dir=')) {
+      dataDir = argv[i].slice('--data-dir='.length);
+    }
+  }
+  return { dataDir };
+}
+
+export function createControlCenterContext(roots) {
+  const store = new ControlConfigStore({ roots });
+  const supervisor = new ProcessSupervisor();
+  const projectViewer = new ProjectViewerBridge({ roots, supervisor });
+  const registry = createModuleRegistry([
+    createMissionControlModule(),
+    createFleetModelsModule(),
+    createUsageEconomicsModule(),
+    createQueueWorkbenchesModule(),
+    createLogsScoreboardModule(),
+    createPrReleaseGateModule(),
+    createProjectsFactoryModule(),
+    createSpecGateSecurityModule(),
+    createKnowledgeBaseModule(),
+    createBackupHandoverModule(),
+    createExtensionsSystemModule(),
+  ]);
+  return { roots, store, supervisor, projectViewer, registry };
+}
+
+function buildCompactStatusText(dashboard) {
+  const fleet = dashboard.summaries['fleet-models'] || {};
+  const usage = dashboard.summaries['usage-economics'] || {};
+  const mission = dashboard.summaries['mission-control'] || {};
+  const queue = dashboard.summaries['queue-workbenches'] || {};
+  const prs = dashboard.summaries['pr-release-gate'] || {};
+
+  const primary = (fleet.primary || []).map((p) => {
+    const m = p.config?.model || 'default';
+    const ef = p.config?.reasoningEffort || 'default';
+    return `${p.providerId}:${p.config?.enabled ? 'ON' : 'OFF'}(${m}/${ef})`;
+  });
+  const tot = usage.totals || {};
+  const tToday = tot.today?.totalTokens || 0;
+  const tWeek = tot.week?.totalTokens || 0;
+  const tMonth = tot.month?.totalTokens || 0;
+
+  return [
+    `DF Control Center | Queue: ${mission.queuePaused ? 'PAUSED' : 'ACTIVE'} | Active jobs: ${(mission.activeJobs || []).length}`,
+    `Primary fleet: ${primary.join(', ')}`,
+    `Tokens — today: ${tToday.toLocaleString('en-US')}, 7d: ${tWeek.toLocaleString('en-US')}, 30d: ${tMonth.toLocaleString('en-US')}`,
+    `Tickets: ${(queue.tickets || []).length} (collisions: ${(queue.collisions || []).length}) | Open PRs: ${prs.totalOpen || 0} (ready: ${prs.totalReady || 0})`,
+  ].join('\n');
+}
+
+export function createControlCenterMcpServer(ctx) {
+  const server = new Server(
+    { name: 'df-control-center', version: '1.0.0' },
+    { capabilities: { tools: {}, resources: {} } },
+  );
+
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: [
+      {
+        uri: UI_RESOURCE_URI,
+        name: 'DF Control Center UI',
+        description: 'Self-contained HTML UI bundle for DF Control Center.',
+        mimeType: 'text/html;profile=mcp-app',
+        _meta: {
+          ui: {
+            prefersBorder: false,
+          },
+        },
+      },
+    ],
+  }));
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    const uri = request.params?.uri;
+    if (uri !== UI_RESOURCE_URI) {
+      throw new Error(`UNKNOWN_RESOURCE_URI:${uri}`);
+    }
+    const htmlPath = process.env.DF_CONTROL_CENTER_HTML
+      ? path.resolve(process.env.DF_CONTROL_CENTER_HTML)
+      : path.join(ctx.roots.pluginRoot, 'dist', 'app.html');
+    const html = await fs.readFile(htmlPath, 'utf8');
+    return {
+      contents: [
+        {
+          uri: UI_RESOURCE_URI,
+          mimeType: 'text/html;profile=mcp-app',
+          text: html,
+          _meta: {
+            ui: {
+              prefersBorder: false,
+            },
+          },
+        },
+      ],
+    };
+  });
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const modelTools = [
+      {
+        name: 'open_control_center',
+        title: 'DF Control Center',
+        description: 'Opens the unified Development Folder V.2 & Multi-AI Fleet Control Center UI.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            initialTab: {
+              type: 'string',
+              description: 'Optional initial section ID (mission-control, fleet-models, usage-economics, queue-workbenches, logs-scoreboard, pr-release-gate, extension-hub).',
+            },
+          },
+        },
+        _meta: {
+          ui: {
+            resourceUri: UI_RESOURCE_URI,
+          },
+          'com.google.antigravity/ui': {
+            entrypoints: [
+              { type: 'aux_pane', title: 'DF Control Center' },
+              { type: 'global', title: 'DF Control Center' },
+            ],
+          },
+        },
+      },
+      {
+        name: 'get_control_center_status',
+        title: 'Get DF Control Center Status',
+        description: 'Returns current AI fleet configuration, live tokens/quotas summary, queue status, and open PR readiness.',
+        inputSchema: {
+          type: 'object',
+          properties: {},
+        },
+      },
+      {
+        name: 'app_get_dashboard',
+        title: 'Get Full Control Center Dashboard',
+        description: 'App-only hydrated dashboard payload across all registered modules.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            skipPrFetch: { type: 'boolean' },
+          },
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+    ];
+
+    const moduleTools = ctx.registry.listTools().map((t) => ({
+      name: t.name,
+      title: t.title,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      _meta: {
+        ui: {
+          visibility: t.visibility || ['app'],
+        },
+      },
+    }));
+
+    return { tools: [...modelTools, ...moduleTools] };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const name = request.params?.name;
+    const args = request.params?.arguments || {};
+
+    try {
+      if (name === 'open_control_center') {
+        const dashboard = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch: true });
+        return {
+          content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
+          structuredContent: {
+            initialTab: typeof args?.initialTab === 'string' ? args.initialTab : 'mission-control',
+            dashboard,
+          },
+        };
+      }
+
+      if (name === 'get_control_center_status') {
+        const dashboard = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch: false });
+        return {
+          content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
+          structuredContent: {
+            generatedAtUtc: dashboard.generatedAtUtc,
+            alerts: dashboard.alerts,
+            missionControl: dashboard.summaries['mission-control'],
+            usageTotals: dashboard.summaries['usage-economics']?.totals,
+            prGate: dashboard.summaries['pr-release-gate'],
+          },
+        };
+      }
+
+      if (name === 'app_get_dashboard') {
+        const dashboard = await ctx.registry.getDashboardSnapshot(ctx, {
+          skipExternalPrFetch: Boolean(args?.skipPrFetch),
+        });
+        return {
+          content: [{ type: 'text', text: 'dashboard_ok' }],
+          structuredContent: dashboard,
+        };
+      }
+
+      if (ctx.registry.hasTool(name)) {
+        const result = await ctx.registry.invokeTool(name, args, ctx);
+        return {
+          content: [{ type: 'text', text: `${name}: ok` }],
+          structuredContent: result,
+        };
+      }
+
+      throw new Error(`UNKNOWN_TOOL:${name}`);
+    } catch (err) {
+      const msg = redactSecrets(err?.message || String(err));
+      return {
+        isError: true,
+        content: [{ type: 'text', text: msg }],
+        structuredContent: { ok: false, error: msg },
+      };
+    }
+  });
+
+  return server;
+}
+
+const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+
+if (isEntrypoint) {
+  const { dataDir } = parseCliArgs(process.argv.slice(2));
+  const roots = await resolveWorkspaceRoots({ pluginRoot: PLUGIN_ROOT, dataDir });
+  const ctx = createControlCenterContext(roots);
+  const server = createControlCenterMcpServer(ctx);
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}

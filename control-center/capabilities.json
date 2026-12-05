@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 2,
+  "product": "DF Control Center",
+  "version": "1.0.0",
+  "groups": [
+    { "id": "operations", "title": "Пульт и ИИ-Флот", "order": 1 },
+    { "id": "delivery", "title": "Конвейер и PR", "order": 2 },
+    { "id": "engineering", "title": "Инженерия V2", "order": 3 },
+    { "id": "system", "title": "Расширения", "order": 4 }
+  ],
+  "modules": [
+    {
+      "id": "mission-control",
+      "group": "operations",
+      "title": "Командный центр",
+      "shortTitle": "Пульт",
+      "icon": "◈",
+      "order": 10,
+      "status": "active",
+      "description": "Живая сводка экосистемы, активные воркеры, алерты, запуск волн, пауза очереди, аварийный стоп и Doctor.",
+      "tools": ["app_wave_action", "app_run_doctor", "app_project_viewer_action"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "fleet-models",
+      "group": "operations",
+      "title": "Парк ИИ и Модели",
+      "shortTitle": "ИИ Флот",
+      "icon": "❖",
+      "order": 20,
+      "status": "active",
+      "description": "Живые каталоги моделей Antigravity, ChatGPT/Codex и Claude Code, 10+ подключаемых ИИ/IDE, выбор effort и замок CTRL-03.",
+      "tools": ["app_probe_fleet", "app_update_agent_config", "app_register_provider", "app_remove_provider", "app_update_policies"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "usage-economics",
+      "group": "operations",
+      "title": "Токены, Лимиты и Цены",
+      "shortTitle": "Лимиты & $",
+      "icon": "◉",
+      "order": 25,
+      "status": "active",
+      "description": "Расход за сегодня/7д/30д/всё время, 14-дневный график, экономия кэша, живые квоты и редактор тарифов моделей.",
+      "tools": ["app_refresh_usage", "app_update_model_pricing"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "queue-workbenches",
+      "group": "operations",
+      "title": "Управление задачами",
+      "shortTitle": "Задачи",
+      "icon": "▤",
+      "order": 15,
+      "status": "active",
+      "description": "Канбан-доска, постановка новых задач ИИ, матрица коллизий WriteSet, канонические задачи V2 (df task) и Git-ворктри.",
+      "tools": ["app_ticket_action", "app_create_ai_ticket", "app_delete_ai_ticket", "app_df_task_action", "app_read_artifact"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "logs-scoreboard",
+      "group": "delivery",
+      "title": "Логи и Рейтинг ИИ",
+      "shortTitle": "Логи",
+      "icon": "≣",
+      "order": 40,
+      "status": "active",
+      "description": "Потоковые и архивные логи воркеров/тестов, байесовский рейтинг калибровки агентов и журнал действий оператора.",
+      "tools": [],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "pr-release-gate",
+      "group": "delivery",
+      "title": "PR и GitHub CI",
+      "shortTitle": "PR Gate",
+      "icon": "⇪",
+      "order": 50,
+      "status": "active",
+      "description": "Открытые PR и Hosted CI по Development folder V.2 и Knowledge_Base с генерацией сводки на squash-merge.",
+      "tools": ["app_refresh_prs"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "projects-factory",
+      "group": "engineering",
+      "title": "Проекты и Фабрика",
+      "shortTitle": "Фабрика",
+      "icon": "⬡",
+      "order": 60,
+      "status": "active",
+      "description": "Мастер создания проектов df new (9 профилей, C1-C3, NDA, Dry-Run предпросмотр), реестр проектов и синхронизация AGENTS.md.",
+      "tools": ["app_factory_action"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "spec-gate-security",
+      "group": "engineering",
+      "title": "ТЗ, Гейты и Deps",
+      "shortTitle": "ТЗ & Deps",
+      "icon": "⛨",
+      "order": 70,
+      "status": "active",
+      "description": "Интерактивный запуск Spec Lint, Spec Converge, Deps Audit, SBOM CycloneDX 1.5, Task Audit и полного Quality Gate.",
+      "tools": ["app_engineering_check"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "knowledge-base",
+      "group": "engineering",
+      "title": "База Знаний (KB + KB2)",
+      "shortTitle": "База Знаний",
+      "icon": "◈",
+      "order": 80,
+      "status": "active",
+      "description": "Федеративный и локальный поиск recall, ментальный срез reflect, пересборка индекса и сводка локальной/общей БЗ.",
+      "tools": ["app_kb_action"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "backup-handover",
+      "group": "engineering",
+      "title": "Бэкапы и Handover",
+      "shortTitle": "Бэкапы",
+      "icon": "⛁",
+      "order": 90,
+      "status": "active",
+      "description": "Реестр архивов Backups, диагностика автопилота, верификация SHA-256/ECDSA подписей, создание бэкапа и Handover.",
+      "tools": ["app_backup_action"],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "extensions-system",
+      "group": "system",
+      "title": "Студия Расширений",
+      "shortTitle": "Расширения",
+      "icon": "✦",
+      "order": 100,
+      "status": "active",
+      "description": "Zero-code запуск и добавление новых команд Папки разработчика (extensions.json), диагностика путей и горячая пересборка UI.",
+      "tools": ["app_run_extension", "app_register_extension", "app_remove_extension", "app_rebuild_panel"],
+      "ctrl03Safe": true
+    }
+  ]
+}

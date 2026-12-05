@@ -1,0 +1,203 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { readJsonSafe } from './config-store.mjs';
+import { resolvePwshExecutable } from './process-supervisor.mjs';
+import { redactSecrets } from './redaction.mjs';
+
+const execFileAsync = promisify(execFile);
+// eslint-disable-next-line no-control-regex
+const ANSI_REGEX = /\u001b\[[0-9;]*[A-Za-z]/g;
+
+export function stripAnsi(text) {
+  return String(text ?? '').replace(ANSI_REGEX, '');
+}
+
+/**
+ * Safely executes scripts/df.ps1 with NO_COLOR=1, shell:false, ANSI stripping, and secret redaction.
+ */
+export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, parseJson = true } = {}) {
+  if (!roots?.v2Root) {
+    throw new Error('V2_ROOT_NOT_CONFIGURED');
+  }
+  const dfScript = path.join(roots.v2Root, 'scripts', 'df.ps1');
+  const pwsh = resolvePwshExecutable();
+  const safeArgs = ['-NoLogo', '-NoProfile', '-File', dfScript, ...args.map((a) => String(a))];
+
+  let stdout = '';
+  let stderr = '';
+  let exitCode = 0;
+
+  try {
+    const res = await execFileAsync(pwsh, safeArgs, {
+      cwd: cwd || roots.v2Root,
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 4 * 1024 * 1024,
+      env: {
+        ...process.env,
+        NO_COLOR: '1',
+        TERM: 'dumb',
+        PYTHONDONTWRITEBYTECODE: '1',
+      },
+    });
+    stdout = res.stdout || '';
+    stderr = res.stderr || '';
+  } catch (err) {
+    stdout = err?.stdout || '';
+    stderr = err?.stderr || err?.message || '';
+    exitCode = typeof err?.code === 'number' ? err.code : 1;
+  }
+
+  const cleanOut = redactSecrets(stripAnsi(stdout).trim());
+  const cleanErr = redactSecrets(stripAnsi(stderr).trim());
+
+  let data = null;
+  if (parseJson && cleanOut) {
+    try {
+      data = JSON.parse(cleanOut);
+    } catch {
+      // Sometimes warnings precede JSON; try locating first '{' or '['
+      const firstBrace = cleanOut.search(/[{[]/);
+      if (firstBrace > 0) {
+        try {
+          data = JSON.parse(cleanOut.slice(firstBrace));
+        } catch {}
+      }
+    }
+  }
+
+  return {
+    ok: exitCode === 0,
+    exitCode,
+    data,
+    stdout: cleanOut,
+    stderr: cleanErr,
+  };
+}
+
+async function dirExists(p) {
+  if (!p) return false;
+  try {
+    const st = await fs.stat(p);
+    return st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function fileExists(p) {
+  if (!p) return false;
+  try {
+    const st = await fs.stat(p);
+    return st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Discovers workspace targets dynamically: V2 main, linked worktrees, Projects/*, Backups/*, and Shared KB.
+ */
+export async function discoverWorkspaceTargets(roots) {
+  const targets = [];
+
+  if (roots?.v2Root && (await dirExists(roots.v2Root))) {
+    targets.push({
+      id: 'v2:main',
+      kind: 'v2_main',
+      label: 'Development folder V.2 (main)',
+      path: roots.v2Root,
+    });
+
+    const wtParent = path.dirname(roots.v2Root);
+    if (path.basename(wtParent) === '.worktrees') {
+      try {
+        const entries = await fs.readdir(wtParent, { withFileTypes: true });
+        for (const ent of entries) {
+          if (!ent.isDirectory() || ent.name === 'main') continue;
+          targets.push({
+            id: `v2:wt:${ent.name}`,
+            kind: 'v2_worktree',
+            label: `V2 Worktree · ${ent.name}`,
+            path: path.join(wtParent, ent.name),
+          });
+        }
+      } catch {}
+    }
+  }
+
+  if (roots?.devFolderRoot) {
+    const projectsRoot = path.join(roots.devFolderRoot, 'Projects');
+    if (await dirExists(projectsRoot)) {
+      try {
+        const entries = await fs.readdir(projectsRoot, { withFileTypes: true });
+        for (const ent of entries) {
+          if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+          const full = path.join(projectsRoot, ent.name);
+          const isHandover = ent.name.startsWith('_handover-');
+          const etalon = await readJsonSafe(path.join(full, '.etalon.json'), null);
+          targets.push({
+            id: `proj:${ent.name}`,
+            kind: isHandover ? 'handover_extract' : 'project',
+            label: isHandover ? `Handover Copy · ${ent.name}` : `Project · ${ent.name}`,
+            name: ent.name,
+            path: full,
+            tier: etalon?.tier || '',
+            riskProfile: etalon?.riskProfile || '',
+            profiles: Array.isArray(etalon?.profiles) ? etalon.profiles : [],
+          });
+        }
+      } catch {}
+    }
+  }
+
+  return targets;
+}
+
+export function resolveTargetPathById(targets, targetId, defaultPath = '') {
+  if (!targetId) return defaultPath;
+  const hit = targets.find((t) => t.id === targetId);
+  if (!hit) {
+    throw new Error(`UNKNOWN_WORKSPACE_TARGET:${targetId}`);
+  }
+  return hit.path;
+}
+
+export async function inspectBackupsFolder(devFolderRoot) {
+  if (!devFolderRoot) return { backupsDir: '', archives: [], autopilotLastRun: null, hasSigningKeysDir: false };
+  const backupsDir = path.join(devFolderRoot, 'Backups');
+  if (!(await dirExists(backupsDir))) {
+    return { backupsDir, archives: [], autopilotLastRun: null, hasSigningKeysDir: false };
+  }
+
+  const autopilotLastRun = await readJsonSafe(path.join(backupsDir, 'autopilot-last-run.json'), null);
+  const hasSigningKeysDir = await dirExists(path.join(backupsDir, 'keys'));
+  const entries = await fs.readdir(backupsDir, { withFileTypes: true }).catch(() => []);
+  const zips = entries.filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.zip'));
+
+  const archives = await Promise.all(
+    zips.map(async (z) => {
+      const full = path.join(backupsDir, z.name);
+      const st = await fs.stat(full).catch(() => null);
+      const hasSha256 = await fileExists(`${full}.sha256.json`);
+      const hasSignature = await fileExists(`${full}.sig.json`);
+      return {
+        name: z.name,
+        sizeBytes: st?.size || 0,
+        modifiedUtc: st ? st.mtime.toISOString() : '',
+        hasSha256Sidecar: hasSha256,
+        hasSignatureSidecar: hasSignature,
+      };
+    }),
+  );
+  archives.sort((a, b) => (b.modifiedUtc > a.modifiedUtc ? 1 : -1));
+
+  return {
+    backupsDir,
+    archives,
+    autopilotLastRun,
+    hasSigningKeysDir,
+  };
+}

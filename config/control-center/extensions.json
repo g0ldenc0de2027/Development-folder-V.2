@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "description": "Declarative zero-code extensions for DF Control Center. Add a new df subcommand or script entry here and the UI automatically renders its form, parameters, and result viewer.",
+  "extensions": [
+    {
+      "id": "df-doctor-json",
+      "title": "Полная диагностика среды (df doctor)",
+      "category": "Diagnostics",
+      "description": "Проверяет версии PowerShell, Git, Gitleaks, Actionlint, целостность правил и ворктри.",
+      "runner": "df_cli",
+      "subcommand": ["doctor", "-Json"],
+      "acceptsTargetProject": false,
+      "parameters": [],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "df-task-gc-preview",
+      "title": "Предпросмотр очистки ворктри (df task gc -DryRun)",
+      "category": "Maintenance",
+      "description": "Показывает слитые или устаревшие ветки и ворктри-кандидаты на безопасную уборку без удаления.",
+      "runner": "df_cli",
+      "subcommand": ["task", "gc", "-DryRun", "-Json"],
+      "acceptsTargetProject": false,
+      "parameters": [],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "df-pr-safeguards",
+      "title": "Проверка защит репозитория (df pr safeguards)",
+      "category": "Release & Git",
+      "description": "Проверяет соответствие правил веток, merge-политик и GitHub gate инвариантов.",
+      "runner": "df_cli",
+      "subcommand": ["pr", "safeguards", "-Json"],
+      "acceptsTargetProject": false,
+      "parameters": [],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "df-spec-context-pack",
+      "title": "Сборка Context Pack по бюджету токенов",
+      "category": "Spec & Context",
+      "description": "Формирует приоритизированный пакет контекста (rules, spec, AGENTS.md) под заданный лимит токенов.",
+      "runner": "df_cli",
+      "subcommand": ["spec", "context-pack", "-Json"],
+      "acceptsTargetProject": true,
+      "parameters": [
+        {
+          "name": "BudgetTokens",
+          "flag": "-BudgetTokens",
+          "label": "Бюджет токенов",
+          "type": "number",
+          "default": 16000
+        }
+      ],
+      "ctrl03Safe": true
+    },
+    {
+      "id": "df-kb-capabilities",
+      "title": "Политики и лимиты инжеста БЗ (df kb capabilities)",
+      "category": "Knowledge Base",
+      "description": "Отображает активные лимиты размера файлов, уровни доверия A-D и защиту от zip-bomb / XXE.",
+      "runner": "df_cli",
+      "subcommand": ["kb", "capabilities", "-Json"],
+      "acceptsTargetProject": false,
+      "parameters": [],
+      "ctrl03Safe": true
+    }
+  ]
+}
