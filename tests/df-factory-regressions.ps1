@@ -64,12 +64,12 @@ try {
     $fullPkt = Get-DfTaskPacket -ProjectRoot $projDir -TaskId 'T-001' -RiskProfile 'Full'
     Assert-That (
         $fullLint.status -ceq 'pass' -and $fullLint.errorCount -eq 0 -and $fullLint.warningCount -eq 0 -and
-        $fullConv.status -ceq 'pass' -and $fullConv.implemented -eq 2 -and
-        $fullIntake.errorCount -eq 0 -and $fullIntake.openBlockers -eq 0 -and $fullIntake.glossaryTermsCount -ge 3 -and
+        $fullConv.status -ceq 'fail' -and $fullConv.implemented -eq 0 -and $fullConv.stale -eq 2 -and
+        $fullIntake.status -ceq 'fail' -and $fullIntake.protocolFactsCount -eq 0 -and $fullIntake.openQuestions -eq 12 -and $fullIntake.openBlockers -eq 0 -and $fullIntake.glossaryTermsCount -ge 3 -and
         $fullContract.status -ceq 'pass' -and $fullContract.hasRfc9457 -and
         $fullLc.transitionAllowed -eq $true -and
         $fullPkt.status -ceq 'pass'
-    ) 'Generated Full-profile repo passes strict SpecLint, SpecConverge, Intake, Contract, Lifecycle, and TaskPacket checks'
+    ) 'Full scaffold passes structural checks and leaves evidence and intake gates unresolved'
 
     # 3b. Lite risk profile omits Full-only runbooks/ux-states while passing Lite SpecLint
     $liteCreated = New-DfProject -ControlPlaneRoot $repoRoot -Name 'lite-tool' -Destination $fixtureRoot -Profiles @('py-api') -Tier 'C1' -RiskProfile 'Lite'
@@ -88,7 +88,7 @@ try {
     Assert-That ($pyText.Contains('[dependency-groups]') -and $pyText.Contains('pytest>=8.3.0') -and $pyText.Contains('pythonpath = ["."]')) 'py-api pyproject.toml includes pytest/ruff dev dependencies and pythonpath'
 
     $pubText = [IO.File]::ReadAllText((Join-Path $projDir 'pubspec.yaml'), $utf8)
-    Assert-That ($pubText.Contains('dev_dependencies:') -and $pubText.Contains('test:')) 'flutter-app pubspec.yaml includes test dev_dependency'
+    Assert-That ($pubText.Contains('dev_dependencies:') -and $pubText.Contains('flutter_test:')) 'flutter-app pubspec.yaml includes Flutter widget test dependency'
 
     $npmrcText = [IO.File]::ReadAllText((Join-Path $projDir '.npmrc'), $utf8)
     Assert-That ($npmrcText.Contains('minimum-release-age=10080')) 'ts-web profile sets 7-day dependency quarantine in .npmrc'
@@ -139,6 +139,72 @@ try {
         (Test-Path -LiteralPath (Join-Path $ccCreated.targetDir 'client/change-order.md') -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $ccCreated.targetDir 'client/acceptance-act.md') -PathType Leaf)
     ) 'New-DfProject -ClientContour generates client/ SOW, offer, change-order, and acceptance-act'
+
+    $nonHttp = New-DfProject -ControlPlaneRoot $repoRoot -Name 'non-http' -Destination $fixtureRoot -Profiles @('ts-web', 'flutter-app', 'rust-service', 'py-data', 'docker-infra', 'db-stack')
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $nonHttp.targetDir 'contracts/openapi.yaml'))) 'Non-HTTP profiles omit the OpenAPI contract'
+    $nonHttpSpec = Get-Content -Raw -LiteralPath (Join-Path $nonHttp.targetDir 'spec/spec.md')
+    Assert-That ($nonHttpSpec -match 'web status function returns ok' -and $nonHttpSpec -notmatch 'GET /health') 'Non-HTTP starter specification describes the web check'
+    $nonHttpExpectations = [ordered]@{
+        'ts-web'       = 'web status function returns ok'
+        'flutter-app'  = 'Flutter app renders ready status'
+        'rust-service' = 'CLI prints ok and exits successfully'
+        'py-data'      = 'count and sum of integer inputs'
+        'docker-infra' = 'app service with a local build context'
+        'db-stack'     = 'PostgreSQL and Redis'
+    }
+    foreach ($id in $nonHttpExpectations.Keys) {
+        $contract = Get-Content -Raw -LiteralPath (Join-Path $nonHttp.targetDir "contracts/$id.md")
+        Assert-That ($contract.Contains($nonHttpExpectations[$id]) -and -not $contract.Contains('GET /health')) "Generated $id contract describes its own starter behavior"
+    }
+    Assert-That (Test-Path -LiteralPath (Join-Path $liteCreated.targetDir 'contracts/openapi.yaml') -PathType Leaf) 'Lite API starter includes OpenAPI'
+
+    $pyApp = Get-Content -Raw -LiteralPath (Join-Path $projDir 'src/app.py')
+    $goApp = Get-Content -Raw -LiteralPath (Join-Path $projDir 'cmd/server/main.go')
+    $dotnetApp = Get-Content -Raw -LiteralPath (Join-Path $projDir 'Program.cs')
+    $trace = @(Import-Csv -LiteralPath (Join-Path $projDir 'plan/traceability.csv'))
+    $intakeQuestions = Get-Content -Raw -LiteralPath (Join-Path $projDir 'intake/questions.md')
+    $assumptions = Get-Content -Raw -LiteralPath (Join-Path $projDir 'intake/assumptions.md')
+    $changeOrder = Get-Content -Raw -LiteralPath (Join-Path $ccCreated.targetDir 'client/change-order.md')
+    $act = Get-Content -Raw -LiteralPath (Join-Path $ccCreated.targetDir 'client/acceptance-act.md')
+    $checks = [ordered]@{
+        'DF-03 CI bootstraps missing locks and preserves existing locks' = (
+            $ciText -match '(?m)^      - run: if \[ -f pnpm-lock\.yaml \]; then pnpm install --frozen-lockfile; else pnpm install --lockfile-only && pnpm install --frozen-lockfile; fi$' -and
+            $ciText -match '(?m)^      - run: if \[ ! -f uv\.lock \]; then uv lock; fi$' -and
+            ([regex]::Matches($ciText, '(?m)^      - run: uv sync --locked$')).Count -eq 1 -and
+            $ciText -match '(?m)^      - run: if \[ ! -f packages\.lock\.json \]; then dotnet restore --use-lock-file; fi$' -and
+            $ciText -match '(?m)^      - run: dotnet restore --locked-mode$'
+        )
+        'DF-04 each API starter registers GET /health' = (
+            $pyApp.Contains('@app.get("/health")') -and
+            $goApp.Contains('"GET /health"') -and
+            $dotnetApp.Contains('MapGet("/health"')
+        )
+        'DF-05 starter trace records pending evidence and distinct checks' = (
+            $trace.Count -eq 2 -and $trace[0].req_id -ceq 'FR-001' -and $trace[1].req_id -ceq 'NFR-001' -and
+            $trace[0].test_id -cne $trace[1].test_id -and
+            @($trace | Where-Object { $_.ev_status -cne 'NOT_RUN' -or $_.ev_id -cne 'PENDING' -or $_.ev_sha -cne 'PENDING' -or $_.status -cne 'NOT_RUN' }).Count -eq 0
+        )
+        'DF-19 CI has read-only contents, a job timeout and pinned checkout' = (
+            $ciText -cmatch '(?m)^permissions:\n  contents: read\n\njobs:' -and
+            $ciText -cmatch '(?m)^  verify:\n    runs-on: [^\n]+\n    timeout-minutes: [1-9][0-9]*\n    steps:' -and
+            $ciText -cmatch '(?m)^      - uses: actions/checkout@[0-9a-f]{40}$'
+        )
+        'DF-21 intake assumptions are open until G4' = (
+            ([regex]::Matches($intakeQuestions, '(?m)^\| Q-\d+ .*\| OPEN \| Pending \|$')).Count -eq 12 -and
+            $assumptions -match '(?m)^- \*\*verify_by:\*\* Before G4' -and
+            $assumptions -notmatch '2026-12-31'
+        )
+        'DF-23 client change order and acceptance are drafts' = (
+            $changeOrder -match 'DRAFT' -and $changeOrder -notmatch '\| approved \|' -and
+            $act -match '(?m)^- \*\*Open P0/P1 Defects Without Waiver:\*\* UNVERIFIED$' -and
+            $act -match '(?m)^- \*\*Sign-Off Status:\*\* DRAFT$'
+        )
+    }
+    $failed = @($checks.Keys | Where-Object { -not $checks[$_] })
+    foreach ($name in $checks.Keys) {
+        if ($checks[$name]) { Write-Host "PASS: $name" } else { Write-Host "FAIL: $name" }
+    }
+    Assert-That ($failed.Count -eq 0) 'Factory audit regressions'
 
     $dfEntry = Join-Path $repoRoot 'scripts/df.ps1'
     $cliDryRaw = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfEntry new -ProjectRoot $repoRoot -Name 'cli-client-dry' -Destination $fixtureRoot -Profiles 'go-service' -ClientContour -DryRun -Json
