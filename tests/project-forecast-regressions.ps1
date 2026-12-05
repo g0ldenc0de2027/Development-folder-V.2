@@ -73,7 +73,9 @@ $doraEvents = @(
     @{ kind = 'pr'; prLines = 180; generationHours = 2; verificationHours = 1; firstPassClean = $true },
     @{ kind = 'pr'; prLines = 520; generationHours = 2; verificationHours = 3; firstPassClean = $false }
 )
-$dora = Get-ProjectDoraAiMetrics -Events $doraEvents -WindowDays 14
+$doraAsOf = [DateTimeOffset]::new(2026, 11, 26, 12, 0, 0, [TimeSpan]::Zero)
+foreach ($event in $doraEvents) { $event.at = $doraAsOf }
+$dora = Get-ProjectDoraAiMetrics -Events $doraEvents -WindowDays 14 -AsOf $doraAsOf
 Assert-That (
     $dora.framework -ceq 'DORA-2025-2026+AI' -and
     $dora.throughput.deployCount -eq 2 -and
@@ -119,3 +121,37 @@ Assert-That (
     ($govAlert.stopRulesTriggered -ccontains 'REVIEW_RUBBER_STAMP') -and
     ($govAlert.stopRulesTriggered -ccontains 'PASS_K_BELOW_THRESHOLD')
 ) 'Get-ProjectGovernanceMetrics triggers stop rules on OAR>20, >95% rubber-stamp review, and low pass^k when calibrated'
+
+$bounded = Get-ProjectRiskWeightedEstimate -BaseVolumeHours 100 -OptimisticHours 1 -LikelyHours 10 -PessimisticHours 10
+Assert-That ($bounded.pert.p95Hours -le 10) 'DF-27 PERT P95 stays within the input bounds'
+Assert-That ($bounded.pert.approximation -and $bounded.pert.optimisticHours -eq 1 -and
+    $bounded.pert.likelyHours -eq 10 -and $bounded.pert.pessimisticHours -eq 10) 'DF-27 PERT records approximation and backtest inputs'
+
+$asOf = [DateTimeOffset]::new(2026, 11, 26, 12, 0, 0, [TimeSpan]::Zero)
+$timed = @(
+    @{ kind = 'deploy'; at = $asOf.AddDays(-14) }
+    @{ kind = 'deploy'; at = $asOf.AddDays(-14).AddTicks(-1) }
+    @{ kind = 'deploy'; at = $asOf.AddTicks(1) }
+    @{ kind = 'deploy'; at = 'invalid' }
+    @{ kind = 'deploy' }
+    @{ kind = 'pr'; at = $asOf; firstPassClean = $true }
+    @{ kind = 'pr'; at = $asOf; firstPassClean = $false }
+    @{ kind = 'pr'; at = $asOf; firstPassClean = 'unknown' }
+    @{ kind = 'pr'; at = $asOf }
+)
+$window = Get-ProjectDoraAiMetrics -Events $timed -WindowDays 14 -AsOf $asOf
+Assert-That ($window.throughput.deployCount -eq 1) 'DF-25 timestamp bounds include both endpoints and exclude unknown dates'
+Assert-That ($window.aiSignals.aiFirstPassCleanPct -eq 50 -and $window.aiSignals.firstPassClean.numerator -eq 1 -and
+    $window.aiSignals.firstPassClean.denominator -eq 2 -and $window.aiSignals.firstPassClean.unknown -eq 2) 'DF-25 first-pass counts use known boolean outcomes'
+Assert-That ($window.governance.metrics.passK.n -eq 2) 'DF-26 governance uses the filtered known outcomes'
+
+$uneven = @(1..15 | ForEach-Object { @{ kind = 'pr'; approved = $true } })
+$uneven[0].ownerMinutes = 25
+$uneven[0].firstPassClean = $false
+$governance = Get-ProjectGovernanceMetrics -Events $uneven
+Assert-That ($governance.calibrationStatus -ceq 'CALIBRATING' -and
+    $governance.metrics.oar.n -eq 1 -and $governance.metrics.oar.eligible -eq 15 -and
+    $governance.metrics.review.n -eq 15 -and $governance.metrics.review.calibrationStatus -ceq 'CALIBRATED' -and
+    $governance.metrics.passK.calibrationStatus -ceq 'CALIBRATING' -and
+    $governance.passKAssumption -ceq 'independent_outcomes' -and
+    ($governance.stopRulesTriggered -join ',') -ceq 'REVIEW_RUBBER_STAMP') 'DF-26 stop rules use each metric sample size'

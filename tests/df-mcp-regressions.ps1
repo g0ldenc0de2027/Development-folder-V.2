@@ -62,9 +62,104 @@ try {
         DefaultCallerRole      = 'role:lead-ai'
     }
 
+    $passportPath = Join-Path $projRoot '.etalon.json'
+    $egressRequest = '{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"project_brief","arguments":{"cloudEgress":true,"ndaLevel":"public-ok"}}}'
+    try {
+        [IO.File]::Delete($passportPath)
+        foreach ($passportText in @($null, '{broken', '{"ndaLevel":"unknown"}', '[{"ndaLevel":"public-ok"}]', '{"ndaLevel":"strict-local-only"}')) {
+            if ($null -ne $passportText) { [IO.File]::WriteAllText($passportPath, $passportText, $utf8) }
+            $reply = (Invoke-McpRequest -RequestJson $egressRequest -Context $ctx) | ConvertFrom-Json
+            Assert-That ($reply.result.isError -and ($reply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED') "MCP denies cloud egress for passport [$passportText]"
+        }
+        [IO.File]::WriteAllText($passportPath, $etalon.Replace('strict-local-only', 'public-ok'), $utf8)
+        $reply = (Invoke-McpRequest -RequestJson $egressRequest -Context $ctx) | ConvertFrom-Json
+        Assert-That (-not $reply.result.isError) 'MCP allows egress under a valid public passport'
+        $reply = (Invoke-McpRequest -RequestJson $egressRequest.Replace('"ndaLevel":"public-ok"', '"ndaLevel":"strict-local-only"') -Context $ctx) | ConvertFrom-Json
+        Assert-That ($reply.result.isError -and ($reply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED') 'MCP honors a narrower request NDA policy'
+    } finally {
+        [IO.File]::WriteAllText($passportPath, $etalon, $utf8)
+    }
+
+    $packetRequest = '{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{"taskId":"T-050","ndaLevel":"public-ok","providerClass":"private-cloud"}}}'
+    $packetReply = (Invoke-McpRequest -RequestJson $packetRequest -Context $ctx) | ConvertFrom-Json
+    $packetPayload = $packetReply.result.content[0].text | ConvertFrom-Json
+    Assert-That ($packetPayload.status -ceq 'fail' -and 'PACKET_NDA_PROVIDER_BLOCKED' -cin $packetPayload.findings.code) 'MCP task packet keeps the server NDA policy'
+
+    $unboundCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile }
+    $captureRequest = '{"jsonrpc":"2.0","id":104,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"Synthetic","text":"Fixture","source":"test","scope":"project","author":"test","runtime":"mcp"}}}'
+    $unboundReply = (Invoke-McpRequest -RequestJson $captureRequest -Context $unboundCtx) | ConvertFrom-Json
+    Assert-That ($unboundReply.result.isError -and ($unboundReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_SESSION_UNBOUND') 'MCP denies sensitive calls without server session binding'
+    $roleRequest = $captureRequest.Replace('"runtime":"mcp"', '"runtime":"mcp","callerRole":"role:owner"')
+    $roleReply = (Invoke-McpRequest -RequestJson $roleRequest -Context $unboundCtx) | ConvertFrom-Json
+    Assert-That ($roleReply.result.isError -and ($roleReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CALLER_ROLE_FORBIDDEN') 'MCP denies client-supplied role on an unbound session'
+
+    $roleOnlyCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; DefaultCallerRole = 'role:lead-ai' }
+    $projectRequest = $captureRequest.Replace('"runtime":"mcp"', ('"runtime":"mcp","callerProjectId":"' + $projId + '"'))
+    $projectReply = (Invoke-McpRequest -RequestJson $projectRequest -Context $roleOnlyCtx) | ConvertFrom-Json
+    Assert-That ($projectReply.result.isError -and ($projectReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CALLER_PROJECT_FORBIDDEN') 'MCP denies client-supplied project on an unbound session'
+    $briefUnboundReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":105,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $unboundCtx) | ConvertFrom-Json
+    Assert-That ($briefUnboundReply.result.isError -and ($briefUnboundReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_SESSION_UNBOUND') 'MCP denies project_brief when CallerRole is unbound'
+    $briefRoleBoundReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":106,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $roleOnlyCtx) | ConvertFrom-Json
+    Assert-That (-not $briefRoleBoundReply.result.isError) 'MCP allows project_brief when server binds CallerRole for local project smoke'
+
+    function Invoke-McpTestGit {
+        param([Parameter(Mandatory)][string[]]$Arguments)
+        $psi = [Diagnostics.ProcessStartInfo]::new('git')
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        foreach ($envKey in @($psi.Environment.Keys)) {
+            if ($envKey.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) {
+                $null = $psi.Environment.Remove($envKey)
+            }
+        }
+        $psi.Environment['GCM_INTERACTIVE'] = 'never'
+        foreach ($arg in $Arguments) { $psi.ArgumentList.Add($arg) }
+        $proc = [Diagnostics.Process]::Start($psi)
+        $null = $proc.StandardOutput.ReadToEnd()
+        $null = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        return $proc.ExitCode
+    }
+
+    $gitFixture = Join-Path $fixtureRoot 'inventory'
+    [void][IO.Directory]::CreateDirectory($gitFixture)
+    $dirtyPath = Join-Path $fixtureRoot 'dirty'
+    $missingPath = Join-Path $fixtureRoot 'missing'
+    $hooksPath = Join-Path $fixtureRoot 'unused-hooks'
+    $emptyConfig = Join-Path $repoRoot 'config/git-empty.config'
+    $gitArgs = @('-C', $gitFixture, '-c', "core.hooksPath=$hooksPath", '-c', "core.excludesFile=$emptyConfig")
+    if ((Invoke-McpTestGit ($gitArgs + @('init', '--quiet', '--template=', '--initial-branch=main'))) -ne 0) { throw 'Could not initialize MCP inventory fixture' }
+    if ((Invoke-McpTestGit ($gitArgs + @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Fixture'))) -ne 0) { throw 'Could not commit MCP inventory fixture' }
+    foreach ($worktreePath in @($dirtyPath, $missingPath)) {
+        if ((Invoke-McpTestGit ($gitArgs + @('worktree', 'add', '--quiet', '--detach', $worktreePath, 'HEAD'))) -ne 0) { throw 'Could not register MCP inventory fixture worktree' }
+    }
+    [IO.File]::WriteAllText((Join-Path $dirtyPath 'untracked.txt'), 'fixture', $utf8)
+    [IO.Directory]::Move($missingPath, (Join-Path $fixtureRoot 'moved'))
+    $inventoryCtx = @{ ProjectRoot = $gitFixture }
+    $inventoryRequest = '{"jsonrpc":"2.0","id":105,"method":"tools/call","params":{"name":"task_list"}}'
+    $inventoryReply = (Invoke-McpRequest -RequestJson $inventoryRequest -Context $inventoryCtx) | ConvertFrom-Json
+    $inventory = $inventoryReply.result.content[0].text | ConvertFrom-Json
+    foreach ($expected in @(
+        @{ path = $missingPath; exists = $false; clean = $false; state = 'missing' }
+        @{ path = $gitFixture; exists = $true; clean = $true; state = 'clean' }
+        @{ path = $dirtyPath; exists = $true; clean = $false; state = 'dirty' }
+    )) {
+        $rows = @($inventory.worktrees | Where-Object { [IO.Path]::GetFullPath($_.path) -eq $expected.path })
+        Assert-That ($rows.Count -eq 1 -and $rows[0].clean -eq $expected.clean -and
+            $rows[0].PSObject.Properties['exists'] -and $rows[0].exists -eq $expected.exists -and
+            $rows[0].PSObject.Properties['state'] -and $rows[0].state -ceq $expected.state) "MCP inventories $($expected.state) worktree"
+    }
+
     # 1. Protocol initialize, notification, ping, tools/list, error handling
     $initOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}' -Context $ctx) | ConvertFrom-Json
-    Assert-That ($initOut.id -eq 1 -and $initOut.result.serverInfo.name -ceq 'df-mcp' -and $initOut.result.capabilities.tools) 'MCP initialize negotiates capabilities'
+    Assert-That ($initOut.id -eq 1 -and $initOut.result.protocolVersion -ceq '2025-03-26' -and $initOut.result.serverInfo.name -ceq 'df-mcp' -and $initOut.result.capabilities.tools) 'MCP initialize negotiates capabilities'
+
+    foreach ($version in @('2024-11-05', '2099-01-01')) {
+        $request = '{"jsonrpc":"2.0","id":101,"method":"initialize","params":{"protocolVersion":"' + $version + '"}}'
+        $reply = (Invoke-McpRequest -RequestJson $request -Context $ctx) | ConvertFrom-Json
+        Assert-That ($reply.result.protocolVersion -ceq '2024-11-05') "MCP negotiates a supported protocol for $version"
+    }
 
     $notifOut = Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","method":"notifications/initialized"}' -Context $ctx
     Assert-That ($null -eq $notifOut) 'MCP notification produces no reply'
@@ -143,7 +238,10 @@ try {
     $bvMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"backup_verify","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($bvMiss.result.isError -and ($bvMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_ARCHIVE_PATH_REQUIRED') 'MCP backup_verify rejects missing archivePath fail-closed'
 
-    $repoCtx = @{ ProjectRoot = $repoRoot; IndexPath = $indexFile; AuditLogPath = $auditFile }
+    $repoCtx = @{
+        ProjectRoot = $repoRoot; IndexPath = $indexFile; AuditLogPath = $auditFile
+        DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai'
+    }
     $drCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"doctor_report","arguments":{"mode":"standard"}}}' -Context $repoCtx) | ConvertFrom-Json
     $drOut = $drCall.result.content[0].text | ConvertFrom-Json
     Assert-That (-not $drCall.result.isError -and $drOut.mode -ceq 'standard' -and $drOut.checks.runtime.pass -and $drOut.checks.kbDoctor.pass -and $drOut.checks.kbCheck.pass) 'MCP doctor_report executes standard diagnostics on repository'
@@ -163,7 +261,7 @@ try {
     $psBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["unknown-stack"]}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($psBad.result.isError -and (($psBad.result.content[0].text | ConvertFrom-Json).error -like 'FACTORY_UNKNOWN_PROFILE*')) 'MCP project_scaffold_preview rejects unknown profile fail-closed'
 
-    $gcCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"task_gc_preview","arguments":{"includeMergedWorktrees":true}}}' -Context $repoCtx) | ConvertFrom-Json
+    $gcCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"task_gc_preview","arguments":{"includeMergedWorktrees":true}}}' -Context $inventoryCtx) | ConvertFrom-Json
     $gcOut = $gcCall.result.content[0].text | ConvertFrom-Json
     Assert-That (-not $gcCall.result.isError -and $gcOut.status -ceq 'dry_run' -and $gcOut.includeMergedWorktrees -eq $true -and ($null -ne $gcOut.eligible) -and ($null -ne $gcOut.skippedActiveWorktree)) 'MCP task_gc_preview runs zero-write df task gc DryRun cleanly'
 

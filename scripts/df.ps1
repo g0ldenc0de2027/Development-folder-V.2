@@ -1815,25 +1815,44 @@ switch ($commandKey) {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectHandover.psm1') -Force
         $parsed = Parse-CliTokens -Tokens $rest `
             -SwitchFlags @('DryRun', 'SkipSbom', 'IncludeUat', 'IncludeReleaseNotes', 'IncludeRetiredChecklist', 'CleanRoomVerify', 'RequireSbom', 'RequireUat', 'RequireRunbooks', 'ClientContour', 'VerifyClaims', 'Json') `
-            -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer', 'DeliveryMode', 'VerifyArchive', 'PublicKeyPath', 'ClaimsJsonPath')
+            -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer', 'DeliveryMode', 'VerifyArchive', 'PublicKeyPath', 'ClaimsJsonPath', 'ArchivePath')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         if ($parsed.Switches['VerifyClaims']) {
             if (-not $parsed.Values.Contains('ClaimsJsonPath')) { Fail 'DF_HANDOVER_MISSING:ClaimsJsonPath' }
-            $rawClaims = Get-Content -LiteralPath ([string]$parsed.Values['ClaimsJsonPath']) -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
-            $claimArgs = @{}
-            foreach ($k in @('ExpectedCommitSha', 'ReportedCommitSha', 'TestedPackageSha256', 'ArtifactPackageSha256', 'Checks', 'OpenDefects', 'Waivers', 'G7Merged', 'ReleaseAuthorizedG9', 'CustomerAcceptedG10')) {
-                $camel = $k.Substring(0, 1).ToLowerInvariant() + $k.Substring(1)
-                if ($rawClaims.ContainsKey($k)) { $claimArgs[$k] = $rawClaims[$k] }
-                elseif ($rawClaims.ContainsKey($camel)) { $claimArgs[$k] = $rawClaims[$camel] }
+            try {
+                $rawClaims = Get-Content -LiteralPath ([string]$parsed.Values['ClaimsJsonPath']) -Raw -Encoding utf8 |
+                    ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate
+            } catch {
+                Fail 'DF_HANDOVER_CLAIMS_INVALID_JSON'
             }
-            if ($parsed.Switches['ClientContour'] -or ($rawClaims.ContainsKey('clientContour') -and [bool]$rawClaims['clientContour'])) {
+            if ($rawClaims -isnot [System.Collections.IDictionary]) { Fail 'DF_HANDOVER_CLAIMS_INVALID_JSON' }
+            $claimArgs = @{ Strict = $true }
+            foreach ($key in @('schemaVersion', 'expectedCommitSha', 'reportedCommitSha', 'testedPackageSha256',
+                'artifactPackageSha256', 'requiredCheckIds', 'checks', 'openDefects', 'waivers',
+                'g7Merged', 'releaseAuthorizedG9', 'customerAcceptedG10')) {
+                if ($rawClaims.Contains($key)) {
+                    if ($key -cin @('requiredCheckIds', 'checks', 'openDefects', 'waivers') -and $rawClaims[$key] -isnot [array]) {
+                        Fail "DF_HANDOVER_CLAIMS_INVALID_ARRAY:$key"
+                    }
+                    $claimArgs[$key] = $rawClaims[$key]
+                }
+            }
+            if ($parsed.Switches['ClientContour'] -or ($rawClaims['clientContour'] -is [bool] -and $rawClaims['clientContour'])) {
                 $claimArgs['ClientContour'] = $true
             }
+            if ($parsed.Values.Contains('ArchivePath') -and $parsed.Values.Contains('VerifyArchive')) {
+                Fail 'DF_HANDOVER_CLAIMS_MULTIPLE_ARCHIVES'
+            }
+            foreach ($archiveFlag in @('ArchivePath', 'VerifyArchive')) {
+                if ($parsed.Values.Contains($archiveFlag)) { $claimArgs['ArchivePath'] = $parsed.Values[$archiveFlag] }
+            }
+
             $cRes = Test-DfDeliveryClaimsGuard @claimArgs
             Write-OutputResult -Data $cRes -AsJson ([bool]$parsed.Switches['Json'])
             if ($cRes.status -ceq 'fail') { Fail 'DF_HANDOVER_CLAIMS_FAILED' }
             break
         }
+        if ($parsed.Values.Contains('ArchivePath')) { Fail 'DF_HANDOVER_ARCHIVE_PATH_REQUIRES_VERIFY_CLAIMS' }
         if ($parsed.Values.Contains('VerifyArchive')) {
             $crArgs = @{ ArchivePath = [string]$parsed.Values['VerifyArchive'] }
             if ($parsed.Values.Contains('PublicKeyPath')) { $crArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
