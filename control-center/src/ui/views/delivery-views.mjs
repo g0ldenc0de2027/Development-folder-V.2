@@ -1,4 +1,4 @@
-import { esc, renderStatusPill } from '../components.mjs';
+import { esc, renderStatusPill, renderStructuredResult } from '../components.mjs';
 import { registerView } from './registry.mjs';
 
 export function renderTicketDrawer(state) {
@@ -25,6 +25,14 @@ export function renderTicketDrawer(state) {
           <button class="btn btn-sm" data-action="close-drawer">✕</button>
         </div>
         <div class="drawer-body">
+          ${(t.acceptance || []).length > 0 ? `
+            <div class="field">
+              <label>Критерии приёмки</label>
+              <div class="sub-box" style="max-height:150px;overflow-y:auto;">
+                ${t.acceptance.map((ac) => `<div class="section-sub">• ${esc(ac)}</div>`).join('')}
+              </div>
+            </div>` : ''}
+
           <div class="field">
             <label>WriteSet (изолированная зона записи воркбенча)</label>
             <div class="chips-row">${(t.writeSet || []).map((w) => `<span class="chip-path">${esc(w)}</span>`).join('')}</div>
@@ -58,7 +66,7 @@ export function renderTicketDrawer(state) {
               </div>
               <div class="inline-actions">
                 <button class="btn btn-sm" data-action="ticket-cmd" data-cmd="provision" data-ticket="${esc(t.id)}">📦 Provision</button>
-                <button class="btn btn-sm btn-primary" data-action="ticket-cmd" data-cmd="run" data-ticket="${esc(t.id)}">▶ Запустить</button>
+                <button class="btn btn-sm btn-primary" data-action="ticket-cmd" data-cmd="run" data-ticket="${esc(t.id)}">▶ Запустить ИИ</button>
                 <button class="btn btn-sm" data-action="ticket-cmd" data-cmd="audit" data-ticket="${esc(t.id)}">🔍 Audit</button>
                 <button class="btn btn-sm btn-ok" data-action="ticket-cmd" data-cmd="approve" data-ticket="${esc(t.id)}">✓ Approve</button>
                 <button class="btn btn-sm btn-danger" data-action="ticket-cmd" data-cmd="request_changes" data-ticket="${esc(t.id)}">↺ Доработка</button>
@@ -66,14 +74,136 @@ export function renderTicketDrawer(state) {
             </div>
           </div>
 
-          <div class="inline-actions">
-            <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="hand-in-report" data-ticket="${esc(t.id)}" ${t.handInReportReady ? '' : 'disabled'}>📄 HAND-IN-REPORT</button>
-            <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="git-diff" data-ticket="${esc(t.id)}" ${t.workbenchProvisioned ? '' : 'disabled'}>± git diff</button>
-            ${t.reportPath ? `<button class="btn btn-sm" data-action="open-ide-file" data-path="${esc(t.reportPath)}">📂 Вкладка IDE</button>` : ''}
-            ${caps.message ? `<button class="btn btn-sm" data-action="ask-coordinator-ticket" data-ticket="${esc(t.id)}">💬 Координатору</button>` : ''}
+          <div class="inline-actions" style="justify-content:space-between;">
+            <div class="inline-actions">
+              <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="hand-in-report" data-ticket="${esc(t.id)}" ${t.handInReportReady ? '' : 'disabled'}>📄 HAND-IN-REPORT</button>
+              <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="git-diff" data-ticket="${esc(t.id)}" ${t.workbenchProvisioned ? '' : 'disabled'}>± git diff</button>
+              ${t.reportPath ? `<button class="btn btn-sm" data-action="open-ide-file" data-path="${esc(t.reportPath)}">📂 Вкладка IDE</button>` : ''}
+              ${caps.message ? `<button class="btn btn-sm" data-action="ask-coordinator-ticket" data-ticket="${esc(t.id)}">💬 Координатору</button>` : ''}
+            </div>
+            ${t.status !== 'RUNNING' ? `<button class="btn btn-sm btn-danger" data-action="delete-ai-ticket" data-ticket="${esc(t.id)}" data-manifest="${esc(t.manifestName)}">🗑 Удалить</button>` : ''}
           </div>
 
           ${t.lastDiagnostics ? `<div class="log-viewer">${esc(t.lastDiagnostics)}</div>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderKanbanBoard(tickets) {
+  const cols = [
+    { id: 'todo', title: 'План / Очередь', match: (s) => ['QUEUED', 'PROVISIONED', 'REWORK_REQUIRED', 'ESCALATED_TO_COORDINATOR', 'NO_ENABLED_AGENT'].includes(s) },
+    { id: 'running', title: 'В работе у ИИ', match: (s) => s === 'RUNNING' },
+    { id: 'review', title: 'На ревью', match: (s) => s === 'READY_FOR_CROSS_VENDOR_REVIEW' },
+    { id: 'done', title: 'Готово / К PR', match: (s) => s === 'APPROVED_FOR_CANONICAL_PR' || s === 'MERGED' },
+  ];
+
+  return `
+    <div class="kanban-board">
+      ${cols.map((col) => {
+        const items = tickets.filter((t) => col.match(t.status));
+        return `
+          <div class="kanban-col">
+            <div class="kanban-col-head">
+              <span>${esc(col.title)}</span>
+              <span class="pill">${items.length}</span>
+            </div>
+            ${items.map((t) => `
+              <div class="kanban-card" data-action="inspect-ticket" data-ticket="${esc(t.id)}">
+                <div class="inline-actions" style="justify-content:space-between;">
+                  <span class="mono" style="font-weight:700;font-size:11.5px;">${esc(t.id)}</span>
+                  <span class="pill">${esc(t.priority)} · ${esc(t.repo || 'V2')}</span>
+                </div>
+                <div class="kanban-card-title">${esc(t.title)}</div>
+                <div class="inline-actions" style="justify-content:space-between;margin-top:2px;">
+                  ${renderStatusPill(t.status)}
+                  <span class="section-sub mono">${esc(t.assignedAgent)}</span>
+                </div>
+              </div>`).join('')}
+            ${items.length === 0 ? '<div class="section-sub" style="padding:8px 4px;">Пусто</div>' : ''}
+          </div>`;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderCanonicalV2TasksView(queue, state) {
+  const cv2 = queue.canonicalV2 || { total: 0, counts: {}, items: [], worktrees: [] };
+  const q = String(state.v2TaskSearch || '').trim().toLowerCase();
+  const stFilter = state.v2TaskStatusFilter || 'all';
+  const filtered = (cv2.items || []).filter((it) => {
+    if (stFilter !== 'all' && it.status !== stFilter) return false;
+    if (q && !`${it.taskId} ${it.title} ${it.fileName}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card"><div class="kpi-label">Всего карточек V2</div><div class="kpi-value">${cv2.total || 0}</div><div class="kpi-sub">tasks/T-*.md</div></div>
+      <div class="kpi-card"><div class="kpi-label">В работе (in_progress)</div><div class="kpi-value">${cv2.counts?.in_progress || 0}</div><div class="kpi-sub">Активные задачи</div></div>
+      <div class="kpi-card"><div class="kpi-label">Завершено (done)</div><div class="kpi-value">${cv2.counts?.done || 0}</div><div class="kpi-sub">В истории репо</div></div>
+      <div class="kpi-card"><div class="kpi-label">Связанных Git Worktrees</div><div class="kpi-value">${(cv2.worktrees || []).length}</div><div class="kpi-sub">.worktrees/*</div></div>
+    </div>
+
+    <div class="split-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Активные Git-ворктри (.worktrees/*)</div>
+          <div class="inline-actions">
+            <button class="btn btn-sm" data-action="df-task-cmd" data-cmd="task_sync">🔄 Sync с main</button>
+            <button class="btn btn-sm" data-action="df-task-cmd" data-cmd="task_audit">🔍 Аудит ворктри</button>
+            <button class="btn btn-sm btn-primary" data-action="open-new-v2-task">+ Новая задача V2</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap">
+            <table class="cc-table">
+              <thead><tr><th>Worktree</th><th>Ветка</th><th>HEAD</th></tr></thead>
+              <tbody>
+                ${(cv2.worktrees || []).map((w) => `
+                  <tr>
+                    <td><strong>${esc(w.name)}</strong></td>
+                    <td class="mono section-sub">${esc(w.branch)}</td>
+                    <td class="mono">${esc(w.headShort)}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${renderStructuredResult(queue.lastDfTaskResult)}
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Реестр карточек задач V2 (tasks/T-*.md)</div>
+          <div class="inline-actions">
+            <input class="input" style="width:155px;" id="v2-task-search" placeholder="Поиск T-NNN..." value="${esc(state.v2TaskSearch || '')}" />
+            <select class="select" style="width:auto;" id="v2-task-status">
+              <option value="all" ${stFilter === 'all' ? 'selected' : ''}>Все статусы</option>
+              <option value="in_progress" ${stFilter === 'in_progress' ? 'selected' : ''}>in_progress</option>
+              <option value="done" ${stFilter === 'done' ? 'selected' : ''}>done</option>
+            </select>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+            <table class="cc-table">
+              <thead><tr><th>ID</th><th>Статус</th><th>Заголовок</th><th></th></tr></thead>
+              <tbody>
+                ${filtered.map((it) => `
+                  <tr>
+                    <td class="mono"><strong>${esc(it.taskId)}</strong></td>
+                    <td>${renderStatusPill(it.status)}</td>
+                    <td>${esc(it.title)}</td>
+                    <td class="inline-actions">
+                      <button class="btn btn-sm" data-action="read-v2-card" data-file="${esc(it.fileName)}">📄</button>
+                      <button class="btn btn-sm" data-action="df-task-packet" data-taskid="${esc(it.taskId)}">📦 Packet</button>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
@@ -86,8 +216,10 @@ registerView({
     const queue = state.dashboard.summaries['queue-workbenches'] || {};
     const manifests = queue.manifests || [];
     const allTickets = queue.tickets || [];
-    const filtered = allTickets.filter((t) => {
-      if (state.selectedManifest && t.manifestName !== state.selectedManifest) return false;
+    const viewMode = state.tasksViewMode || 'kanban';
+
+    const byManifest = allTickets.filter((t) => !state.selectedManifest || t.manifestName === state.selectedManifest);
+    const filteredTable = byManifest.filter((t) => {
       if (state.queueFilter === 'review') return t.status === 'READY_FOR_CROSS_VENDOR_REVIEW';
       if (state.queueFilter === 'running') return t.status === 'RUNNING';
       if (state.queueFilter === 'approved') return t.status === 'APPROVED_FOR_CANONICAL_PR' || t.status === 'MERGED';
@@ -108,37 +240,48 @@ registerView({
       <div class="panel">
         <div class="panel-head">
           <div class="inline-actions">
-            <div class="panel-title">Очередь манифестов и воркбенчи</div>
-            <select class="select" style="width:auto;" id="manifest-select">
-              <option value="" ${!state.selectedManifest ? 'selected' : ''}>Все манифесты (${allTickets.length})</option>
-              ${manifests.map((m) => `<option value="${esc(m)}" ${m === state.selectedManifest ? 'selected' : ''}>${esc(m)}</option>`).join('')}
-            </select>
+            <button class="btn btn-sm ${viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="kanban">▤ Канбан ИИ</button>
+            <button class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="table">☰ Таблица ИИ (${byManifest.length})</button>
+            <button class="btn btn-sm ${viewMode === 'v2' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="v2">⑂ Задачи V2 & Ворктри (${queue.canonicalV2?.total || 0})</button>
+            ${viewMode !== 'v2' ? `
+              <select class="select" style="width:auto;" id="manifest-select">
+                <option value="" ${!state.selectedManifest ? 'selected' : ''}>Все манифесты (${allTickets.length})</option>
+                ${manifests.map((m) => `<option value="${esc(m)}" ${m === state.selectedManifest ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+              </select>` : ''}
           </div>
           <div class="inline-actions">
-            ${['all', 'running', 'review', 'pending', 'approved'].map((f) => `
-              <button class="btn btn-sm ${state.queueFilter === f ? 'btn-primary' : ''}" data-action="set-queue-filter" data-filter="${f}">
-                ${f === 'all' ? 'Все' : f === 'running' ? 'В работе' : f === 'review' ? 'На ревью' : f === 'pending' ? 'Ожидают' : 'Готово'}
-              </button>`).join('')}
+            <button class="btn btn-sm btn-primary" data-action="open-create-ai-ticket">+ Поставить задачу ИИ</button>
+            <button class="btn btn-sm" data-action="open-new-v2-task">+ Ворктри V2 (df task new)</button>
           </div>
         </div>
+
         <div class="panel-body">
-          <div class="table-wrap">
-            <table class="cc-table">
-              <thead><tr><th>Тикет</th><th>Приор. / Репо</th><th>Статус</th><th>Агент / Модель</th><th>Попытки / Время</th><th>WriteSet</th><th></th></tr></thead>
-              <tbody>
-                ${filtered.map((t) => `
-                  <tr>
-                    <td><strong>${esc(t.id)}</strong><div class="section-sub">${esc(t.title)}</div></td>
-                    <td><span class="pill">${esc(t.priority)}</span> <span class="pill">${esc(t.repo || '—')}</span></td>
-                    <td>${renderStatusPill(t.status)}</td>
-                    <td class="section-sub">${esc(t.assignedAgent)}<div class="mono">${esc(t.model || 'default')}</div></td>
-                    <td class="mono section-sub">${t.attemptsUsed || 0} · ${t.durationMinutes ? `${t.durationMinutes}м` : '—'}</td>
-                    <td class="section-sub">${(t.writeSet || []).length} ф.</td>
-                    <td><button class="btn btn-sm btn-primary" data-action="inspect-ticket" data-ticket="${esc(t.id)}">Инспектор</button></td>
-                  </tr>`).join('')}
-              </tbody>
-            </table>
-          </div>
+          ${viewMode === 'kanban' ? renderKanbanBoard(byManifest) : ''}
+          ${viewMode === 'v2' ? renderCanonicalV2TasksView(queue, state) : ''}
+          ${viewMode === 'table' ? `
+            <div class="inline-actions" style="margin-bottom:4px;">
+              ${['all', 'running', 'review', 'pending', 'approved'].map((f) => `
+                <button class="btn btn-sm ${state.queueFilter === f ? 'btn-primary' : ''}" data-action="set-queue-filter" data-filter="${f}">
+                  ${f === 'all' ? 'Все' : f === 'running' ? 'В работе' : f === 'review' ? 'На ревью' : f === 'pending' ? 'Ожидают' : 'Готово'}
+                </button>`).join('')}
+            </div>
+            <div class="table-wrap">
+              <table class="cc-table">
+                <thead><tr><th>Тикет</th><th>Приор. / Репо</th><th>Статус</th><th>Агент / Модель</th><th>Попытки / Время</th><th>WriteSet</th><th></th></tr></thead>
+                <tbody>
+                  ${filteredTable.map((t) => `
+                    <tr>
+                      <td><strong>${esc(t.id)}</strong><div class="section-sub">${esc(t.title)}</div></td>
+                      <td><span class="pill">${esc(t.priority)}</span> <span class="pill">${esc(t.repo || '—')}</span></td>
+                      <td>${renderStatusPill(t.status)}</td>
+                      <td class="section-sub">${esc(t.assignedAgent)}<div class="mono">${esc(t.model || 'default')}</div></td>
+                      <td class="mono section-sub">${t.attemptsUsed || 0} · ${t.durationMinutes ? `${t.durationMinutes}м` : '—'}</td>
+                      <td class="section-sub">${(t.writeSet || []).length} ф.</td>
+                      <td><button class="btn btn-sm btn-primary" data-action="inspect-ticket" data-ticket="${esc(t.id)}">Инспектор</button></td>
+                    </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>` : ''}
         </div>
       </div>
     `;

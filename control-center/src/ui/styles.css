@@ -126,6 +126,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .cards-grid-compact { display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 10px; }
 .split-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }
 
+/* Kanban Board */
+.kanban-board { display: grid; grid-template-columns: repeat(4, minmax(225px, 1fr)); gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+.kanban-col { background: var(--bg-1); border: 1px solid var(--border-1); border-radius: var(--radius); padding: 9px; display: flex; flex-direction: column; gap: 8px; min-height: 280px; }
+.kanban-col-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 6px; border-bottom: 1px solid var(--border-1); font-weight: 700; font-size: 12px; }
+.kanban-card {
+  background: var(--bg-2); border: 1px solid var(--border-1); border-radius: 8px; padding: 9px 10px;
+  display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.kanban-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.kanban-card-title { font-weight: 600; font-size: 12px; line-height: 1.35; }
+
 .provider-card {
   background: var(--bg-2); border: 1px solid var(--border-1); border-radius: var(--radius-lg);
   padding: 13px; display: flex; flex-direction: column; gap: 10px;

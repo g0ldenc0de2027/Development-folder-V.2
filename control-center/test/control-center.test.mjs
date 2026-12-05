@@ -290,6 +290,37 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(dash.groups.length, 4);
   assert.ok(dash.summaries['extensions-system'].extensions.some((e) => e.id === 'custom-version-check'));
 
+  // AI Task Ticket CRUD E2E (including CTRL-03 rejection!)
+  const blockedRes = await rpc('tools/call', {
+    name: 'app_create_ai_ticket',
+    arguments: {
+      id: 'BAD-CTRL03',
+      title: 'Attempt protected edit',
+      writeSet: ['scripts/quality-gate.ps1'],
+    },
+  });
+  assert.equal(blockedRes.isError, true);
+
+  const createTicketRes = await rpc('tools/call', {
+    name: 'app_create_ai_ticket',
+    arguments: {
+      id: 'V2-T900-SAMPLE',
+      taskId: 'T-900',
+      repo: 'V2',
+      title: 'Add sample feature via Task Panel',
+      manifestName: 'tickets-custom.json',
+      writeSet: ['scripts/sample-feature.ps1'],
+      acceptance: ['Pass unit checks'],
+    },
+  });
+  assert.equal(createTicketRes.structuredContent.ok, true);
+
+  const delTicketRes = await rpc('tools/call', {
+    name: 'app_delete_ai_ticket',
+    arguments: { ticketId: 'V2-T900-SAMPLE', manifestName: 'tickets-custom.json' },
+  });
+  assert.equal(delTicketRes.structuredContent.ok, true);
+
   const extRem = await rpc('tools/call', { name: 'app_remove_extension', arguments: { extensionId: 'custom-version-check' } });
   assert.equal(extRem.structuredContent.ok, true);
 });

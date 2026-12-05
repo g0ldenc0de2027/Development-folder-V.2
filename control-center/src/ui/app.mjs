@@ -16,6 +16,11 @@ const state = {
   refreshTimer: null,
   loading: true,
   selectedManifest: '',
+  tasksViewMode: 'kanban',
+  v2TaskSearch: '',
+  v2TaskStatusFilter: 'all',
+  createAiTicketModal: false,
+  newV2TaskModal: false,
   queueFilter: 'all',
   extendedFilter: 'all',
   fleetSearch: '',
@@ -145,6 +150,63 @@ function renderModals() {
           <div class="modal-foot">
             <button class="btn btn-sm" data-action="close-modal">Отмена</button>
             <button class="btn btn-sm btn-primary" data-action="submit-add-provider">Зарегистрировать</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  if (state.createAiTicketModal) {
+    const fleet = state.dashboard?.summaries?.['fleet-models'] || {};
+    const allProviders = [...(fleet.primary || []), ...(fleet.extended || [])];
+    const manifests = state.dashboard?.summaries?.['queue-workbenches']?.manifests || [];
+    return `
+      <div class="backdrop center" data-action="close-modal">
+        <div class="modal" style="width:min(620px,100%);" onclick="event.stopPropagation()">
+          <div class="modal-head"><strong>Поставить новую задачу ИИ-оркестратору</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+          <div class="modal-body">
+            <div class="field-row">
+              <div class="field"><label>ID задачи</label><input class="input mono" id="nt-id" placeholder="V2-T254-MY-FIX" /></div>
+              <div class="field"><label>Task ID (карточка)</label><input class="input mono" id="nt-taskid" placeholder="T-254" /></div>
+              <div class="field"><label>Репо</label><select class="select" id="nt-repo"><option value="V2">Development folder V.2</option><option value="KB">Knowledge_Base</option></select></div>
+            </div>
+            <div class="field"><label>Заголовок задачи</label><input class="input" id="nt-title" placeholder="Что нужно реализовать или исправить..." /></div>
+            <div class="field-row">
+              <div class="field"><label>Приоритет</label><select class="select" id="nt-prio"><option value="P0">P0 (Critical)</option><option value="P1" selected>P1 (Standard)</option><option value="P2">P2 (Normal)</option></select></div>
+              <div class="field"><label>Risk Profile</label><select class="select" id="nt-risk"><option value="Lite">Lite</option><option value="Standard" selected>Standard</option><option value="Full">Full</option></select></div>
+              <div class="field"><label>Манифест</label><input class="input mono" id="nt-manifest" value="${esc(state.selectedManifest || manifests[0] || 'tickets-custom.json')}" /></div>
+            </div>
+            <div class="field"><label>Зона файлов WriteSet (по одному пути на строку, кроме защищённых CTRL-03)</label><textarea class="input mono" rows="3" id="nt-writeset" placeholder="scripts/lib/MyModule.psm1&#10;tests/my-regressions.ps1&#10;tasks/T-254-my-fix.md"></textarea></div>
+            <div class="field"><label>Критерии приёмки / ТЗ для ИИ (по одному пункту на строку)</label><textarea class="input" rows="3" id="nt-acc" placeholder="1. Добавить тест...&#10;2. Реализовать функцию..."></textarea></div>
+            <div class="field"><label>Команда проверки тестов (опционально)</label><input class="input mono" id="nt-testcmd" placeholder="Оставьте пустым для дефолтного прогона" /></div>
+            <div class="field-row">
+              <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="nt-run-now" /> <span>Сразу подготовить воркбенч и запустить ИИ</span></label>
+              <select class="select" id="nt-agent">
+                <option value="auto">auto (по Scoreboard)</option>
+                ${allProviders.map((p) => `<option value="${esc(p.providerId)}">${esc(p.displayName)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn btn-sm" data-action="close-modal">Отмена</button>
+            <button class="btn btn-sm btn-primary" data-action="submit-create-ai-ticket">Создать задачу</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  if (state.newV2TaskModal) {
+    return `
+      <div class="backdrop center" data-action="close-modal">
+        <div class="modal" onclick="event.stopPropagation()">
+          <div class="modal-head"><strong>Создать канонический Git-ворктри V2 (df task new)</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+          <div class="modal-body">
+            <div class="field-row">
+              <div class="field"><label>TaskId (T-NNN)</label><input class="input mono" id="vt-id" placeholder="T-254" /></div>
+              <div class="field"><label>Slug (kebab-case)</label><input class="input mono" id="vt-slug" placeholder="feature-short-slug" /></div>
+            </div>
+            <div class="field"><label>Заголовок карточки</label><input class="input" id="vt-title" placeholder="Краткое название задачи" /></div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn btn-sm" data-action="submit-new-v2-task" data-mode="task_new_dryrun">🔍 Предпросмотр (Dry-Run)</button>
+            <button class="btn btn-sm btn-primary" data-action="submit-new-v2-task" data-mode="task_new_create">🚀 Создать .worktrees/T-NNN</button>
           </div>
         </div>
       </div>`;
@@ -555,7 +617,75 @@ document.addEventListener('click', async (ev) => {
     if (action === 'close-drawer' || action === 'close-drawer-backdrop') { state.selectedTicketId = null; return render(); }
     if (action === 'close-modal') {
       state.cmdPaletteOpen = false; state.pricingModal = null; state.addProviderModal = false;
+      state.createAiTicketModal = false; state.newV2TaskModal = false;
       state.addExtensionModal = false; state.artifactModal = null; state.confirmModal = null;
+      return render();
+    }
+    if (action === 'set-tasks-mode') {
+      state.tasksViewMode = btn.dataset.mode;
+      return render();
+    }
+    if (action === 'open-create-ai-ticket') {
+      state.createAiTicketModal = true;
+      return render();
+    }
+    if (action === 'submit-create-ai-ticket') {
+      const ws = (document.getElementById('nt-writeset')?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const acc = (document.getElementById('nt-acc')?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const res = await transport.callTool('app_create_ai_ticket', {
+        id: document.getElementById('nt-id')?.value?.trim(),
+        taskId: document.getElementById('nt-taskid')?.value?.trim() || 'T-999',
+        repo: document.getElementById('nt-repo')?.value || 'V2',
+        title: document.getElementById('nt-title')?.value?.trim(),
+        priority: document.getElementById('nt-prio')?.value || 'P1',
+        riskProfile: document.getElementById('nt-risk')?.value || 'Standard',
+        manifestName: document.getElementById('nt-manifest')?.value?.trim() || 'tickets-custom.json',
+        writeSet: ws,
+        acceptance: acc,
+        testCommand: document.getElementById('nt-testcmd')?.value?.trim() || '',
+        runImmediately: Boolean(document.getElementById('nt-run-now')?.checked),
+        agent: document.getElementById('nt-agent')?.value || 'auto',
+      });
+      state.createAiTicketModal = false;
+      state.selectedManifest = res.manifestName || state.selectedManifest;
+      await refreshDashboard(true);
+      return addToast(res?.job ? `Задача создана и запущена (${res.job.jobId})` : `Задача ${res.ticket?.id} добавлена на доску`);
+    }
+    if (action === 'delete-ai-ticket') {
+      await transport.callTool('app_delete_ai_ticket', { ticketId: btn.dataset.ticket, manifestName: btn.dataset.manifest });
+      state.selectedTicketId = null;
+      await refreshDashboard(true);
+      return addToast(`Задача ${btn.dataset.ticket} удалена из манифеста`);
+    }
+    if (action === 'open-new-v2-task') {
+      state.newV2TaskModal = true;
+      return render();
+    }
+    if (action === 'submit-new-v2-task') {
+      const res = await transport.callTool('app_df_task_action', {
+        action: btn.dataset.mode,
+        taskId: document.getElementById('vt-id')?.value?.trim(),
+        slug: document.getElementById('vt-slug')?.value?.trim(),
+        title: document.getElementById('vt-title')?.value?.trim(),
+      });
+      state.newV2TaskModal = false;
+      state.tasksViewMode = 'v2';
+      await refreshDashboard(true);
+      return addToast(res.ok ? `df task new (${btn.dataset.mode}): OK` : 'Проверьте результат ниже', res.ok ? 'ok' : 'err');
+    }
+    if (action === 'df-task-cmd') {
+      await transport.callTool('app_df_task_action', { action: btn.dataset.cmd });
+      await refreshDashboard(true);
+      return addToast(`Выполнено: ${btn.dataset.cmd}`);
+    }
+    if (action === 'df-task-packet') {
+      await transport.callTool('app_df_task_action', { action: 'task_packet', taskId: btn.dataset.taskid });
+      await refreshDashboard(true);
+      return addToast(`Собран TaskPacket для ${btn.dataset.taskid}`);
+    }
+    if (action === 'read-v2-card') {
+      const res = await transport.callTool('app_df_task_action', { action: 'read_task_card', fileName: btn.dataset.file });
+      state.artifactModal = { title: res.title, content: res.content };
       return render();
     }
     if (action === 'ticket-cmd') {
@@ -721,6 +851,7 @@ document.addEventListener('change', async (ev) => {
   if (el.dataset?.action === 'toggle-auto-refresh') { state.autoRefresh = Boolean(el.checked); return; }
   if (el.dataset?.action === 'toggle-hidden-codex') { state.showHiddenCodex = Boolean(el.checked); return render(); }
   if (el.id === 'manifest-select') { state.selectedManifest = el.value; return render(); }
+  if (el.id === 'v2-task-status') { state.v2TaskStatusFilter = el.value; return render(); }
   if (el.id === 'spec-target-select' || el.id === 'bak-target-select' || el.id === 'fac-sync-target') {
     state.selectedEngTarget = el.value;
     return;
@@ -754,6 +885,12 @@ document.addEventListener('input', (ev) => {
   const id = ev.target.id;
   if (id === 'log-search-input') { state.logSearch = ev.target.value; render(); }
   else if (id === 'fleet-search-input') { state.fleetSearch = ev.target.value; render(); }
+  else if (id === 'v2-task-search') {
+    state.v2TaskSearch = ev.target.value;
+    render();
+    const inp = document.getElementById('v2-task-search');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  }
   else if (id === 'cmdk-search-input') {
     state.cmdQuery = ev.target.value;
     render();

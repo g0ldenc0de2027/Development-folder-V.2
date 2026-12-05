@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { isCtrl03ProtectedPath, readJsonSafe } from '../core/config-store.mjs';
+import { isCtrl03ProtectedPath, readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import { runDfCli } from '../core/df-runner.mjs';
+import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
 import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -66,7 +68,74 @@ async function listManifests(hubRoot) {
   }
 }
 
+async function collectCanonicalV2Tasks(v2Root) {
+  if (!v2Root) return { total: 0, counts: {}, items: [], worktrees: [] };
+  const tasksDir = path.join(v2Root, 'tasks');
+  const counts = {};
+  const parsedCards = [];
+
+  try {
+    const entries = await fs.readdir(tasksDir, { withFileTypes: true });
+    const cardFiles = entries.filter((e) => e.isFile() && /^T-\d+-.*\.md$/i.test(e.name));
+    for (const cf of cardFiles) {
+      const mId = /^(T-(\d+))-/.exec(cf.name);
+      const taskId = mId ? mId[1] : cf.name;
+      const num = mId ? Number(mId[2]) : 0;
+      let raw = '';
+      try {
+        raw = await fs.readFile(path.join(tasksDir, cf.name), 'utf8');
+      } catch {
+        continue;
+      }
+      const stMatch = /^(?:##\s*Статус\s*[\r\n]+|Статус\s*:\s*)([a-z0-9_-]+)/im.exec(raw);
+      const status = stMatch ? stMatch[1].trim().toLowerCase() : 'unknown';
+      const h1Match = /^#\s+(.+)$/m.exec(raw);
+      const title = h1Match ? h1Match[1].trim() : cf.name;
+      counts[status] = (counts[status] || 0) + 1;
+      parsedCards.push({ num, taskId, status, title, fileName: cf.name });
+    }
+  } catch {}
+
+  parsedCards.sort((a, b) => b.num - a.num);
+
+  // Also inspect linked worktrees quickly via git worktree list --porcelain
+  const worktrees = [];
+  try {
+    const { stdout } = await execFileAsync('git', ['-C', v2Root, 'worktree', 'list', '--porcelain'], {
+      timeout: 4000,
+      windowsHide: true,
+    });
+    let cur = { path: '', head: '', branch: '', bare: false };
+    for (const line of [...String(stdout || '').split(/\r?\n/), '']) {
+      if (!line) {
+        if (cur.path && !cur.bare) {
+          worktrees.push({
+            name: path.basename(cur.path),
+            branch: cur.branch || '(detached)',
+            headShort: cur.head ? cur.head.slice(0, 7) : '',
+          });
+        }
+        cur = { path: '', head: '', branch: '', bare: false };
+        continue;
+      }
+      if (line.startsWith('worktree ')) cur.path = line.slice(9);
+      else if (line.startsWith('HEAD ')) cur.head = line.slice(5);
+      else if (line.startsWith('branch refs/heads/')) cur.branch = line.slice(18);
+      else if (line === 'bare') cur.bare = true;
+    }
+  } catch {}
+
+  return {
+    total: parsedCards.length,
+    counts,
+    items: parsedCards.slice(0, 80),
+    worktrees,
+  };
+}
+
 export function createQueueWorkbenchesModule() {
+  let lastDfTaskResult = null;
+
   return {
     id: 'queue-workbenches',
     tools: [
@@ -136,7 +205,6 @@ export function createQueueWorkbenchesModule() {
               }
             }
 
-            // Collision guard against currently running supervisor jobs
             const runningIds = supervisor.listJobs().filter((j) => j.status === 'running' && j.ticketId).map((j) => j.ticketId);
             const activeSet = new Set((ticket.writeSet || []).map((p) => normalizeRepoPath(p).toLowerCase()));
             for (const otherId of runningIds) {
@@ -209,9 +277,230 @@ export function createQueueWorkbenchesModule() {
         },
       },
       {
+        name: 'app_create_ai_ticket',
+        title: 'Create New AI Orchestrator Task Ticket',
+        description: 'Creates a new task ticket in a hub manifest (with CTRL-03 validation) and optionally launches it immediately.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            repo: { type: 'string', enum: ['V2', 'KB'] },
+            taskId: { type: 'string' },
+            slug: { type: 'string' },
+            title: { type: 'string' },
+            priority: { type: 'string', enum: ['P0', 'P1', 'P2'] },
+            riskProfile: { type: 'string', enum: ['Lite', 'Standard', 'Full'] },
+            manifestName: { type: 'string' },
+            writeSet: { type: 'array', items: { type: 'string' } },
+            acceptance: { type: 'array', items: { type: 'string' } },
+            testCommand: { type: 'string' },
+            runImmediately: { type: 'boolean' },
+            agent: { type: 'string' },
+            model: { type: 'string' },
+            reasoningEffort: { type: 'string' },
+          },
+          required: ['id', 'title', 'writeSet'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const { roots, store, supervisor } = ctx;
+          if (!roots.hubRoot) throw new Error('HUB_ROOT_NOT_CONFIGURED');
+
+          const id = String(args?.id || '').trim().toUpperCase().replace(/[^A-Z0-9._-]/g, '-');
+          if (!id || id.length < 3) throw new Error('INVALID_TICKET_ID');
+          const title = String(args?.title || '').trim();
+          if (!title) throw new Error('TICKET_TITLE_REQUIRED');
+
+          const writeSet = (Array.isArray(args?.writeSet) ? args.writeSet : [])
+            .map((p) => normalizeRepoPath(p))
+            .filter(Boolean);
+          if (writeSet.length === 0) throw new Error('WRITESET_REQUIRED');
+
+          const cfg = await store.readControlConfig();
+          for (const ws of writeSet) {
+            if (isCtrl03ProtectedPath(ws, cfg.ctrl03ProtectedPaths)) {
+              throw new Error(`CTRL03_PROTECTED_PATH_VIOLATION:${ws}`);
+            }
+          }
+
+          let manifestName = String(args?.manifestName || 'tickets-custom.json').trim();
+          if (!manifestName.endsWith('.json')) manifestName += '.json';
+          if (!manifestName.startsWith('tickets')) manifestName = `tickets-${manifestName}`;
+          if (!/^tickets[a-zA-Z0-9._-]*\.json$/.test(manifestName)) {
+            throw new Error('INVALID_MANIFEST_NAME');
+          }
+
+          const manifestPath = path.join(roots.hubRoot, manifestName);
+          let manifest = await readJsonSafe(manifestPath, null);
+          if (!manifest || typeof manifest !== 'object') {
+            manifest = {
+              schemaVersion: 1,
+              releaseTarget: '1.0.0-v3.18',
+              wave: manifestName.replace(/\.json$/i, ''),
+              repositories: {
+                V2: roots.v2Root || '',
+                KB: roots.kbRoot || '',
+              },
+              tickets: [],
+            };
+          }
+          if (!Array.isArray(manifest.tickets)) manifest.tickets = [];
+          if (manifest.tickets.some((t) => t.id === id)) {
+            throw new Error(`DUPLICATE_TICKET_ID:${id}`);
+          }
+
+          const pwsh = resolvePwshExecutable();
+          const defaultTest = (args?.repo || 'V2') === 'KB'
+            ? `& '${pwsh}' -NoLogo -NoProfile -File scripts/kb.ps1 check`
+            : `& '${pwsh}' -NoLogo -NoProfile -File tests/df-cli-regressions.ps1`;
+
+          const newTicket = {
+            id,
+            repo: args?.repo === 'KB' ? 'KB' : 'V2',
+            taskId: String(args?.taskId || 'T-999').trim(),
+            slug: String(args?.slug || id.toLowerCase()).trim().replace(/[^a-z0-9-]/g, '-'),
+            title,
+            priority: ['P0', 'P1', 'P2'].includes(args?.priority) ? args.priority : 'P1',
+            riskProfile: ['Lite', 'Standard', 'Full'].includes(args?.riskProfile) ? args.riskProfile : 'Standard',
+            recommendedAgents: ['Chat GPT', 'Antigravity', 'Claude Code'],
+            findings: [],
+            writeSet,
+            acceptance: Array.isArray(args?.acceptance) && args.acceptance.length > 0
+              ? args.acceptance.map((s) => String(s).trim()).filter(Boolean)
+              : [title],
+            testCommand: String(args?.testCommand || '').trim() || defaultTest,
+          };
+
+          manifest.tickets.push(newTicket);
+          await writeJsonAtomic(manifestPath, manifest);
+          await store.appendOperatorAudit('create_ai_ticket', id, `manifest=${manifestName}, files=${writeSet.length}`);
+
+          let launchedJob = null;
+          if (args?.runImmediately && !cfg.queuePaused) {
+            const orchScript = path.join(roots.hubRoot, 'Invoke-AutoOrchestrator.ps1');
+            const agent = String(args?.agent || 'auto').trim().toLowerCase();
+            const jobArgs = [
+              '-Action', 'RunTicket',
+              '-TicketId', id,
+              '-ManifestPath', manifestPath,
+              '-Agent', agent,
+              '-ControlConfigPath', store.controlConfigPath,
+            ];
+            if (args?.model) jobArgs.push('-Model', String(args.model).trim());
+            if (args?.reasoningEffort) jobArgs.push('-ReasoningEffort', String(args.reasoningEffort).trim());
+            launchedJob = supervisor.launchPowershellJob({
+              kind: 'run_ticket',
+              ticketId: id,
+              agent,
+              model: String(args?.model || 'default'),
+              reasoningEffort: String(args?.reasoningEffort || 'default'),
+              cwd: roots.hubRoot,
+              scriptPath: orchScript,
+              args: jobArgs,
+            });
+          }
+
+          return { ok: true, manifestName, ticket: newTicket, job: launchedJob };
+        },
+      },
+      {
+        name: 'app_delete_ai_ticket',
+        title: 'Delete Draft AI Ticket from Manifest',
+        description: 'Removes a queued/draft ticket from its manifest if it is not currently running.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ticketId: { type: 'string' },
+            manifestName: { type: 'string' },
+          },
+          required: ['ticketId', 'manifestName'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const { roots, store, supervisor } = ctx;
+          if (!roots.hubRoot) throw new Error('HUB_ROOT_NOT_CONFIGURED');
+          const ticketId = String(args?.ticketId || '').trim();
+          const manifestName = String(args?.manifestName || '').trim();
+          if (!/^tickets[a-zA-Z0-9._-]*\.json$/.test(manifestName)) throw new Error('INVALID_MANIFEST_NAME');
+
+          const isRunning = supervisor.listJobs().some((j) => j.status === 'running' && j.ticketId === ticketId);
+          if (isRunning) throw new Error('CANNOT_DELETE_RUNNING_TICKET');
+
+          const manifestPath = path.join(roots.hubRoot, manifestName);
+          const manifest = await readJsonSafe(manifestPath, null);
+          if (!manifest || !Array.isArray(manifest.tickets)) throw new Error('MANIFEST_NOT_FOUND');
+          const before = manifest.tickets.length;
+          manifest.tickets = manifest.tickets.filter((t) => t.id !== ticketId);
+          if (manifest.tickets.length === before) throw new Error(`TICKET_NOT_FOUND:${ticketId}`);
+
+          await writeJsonAtomic(manifestPath, manifest);
+          await store.appendOperatorAudit('delete_ai_ticket', ticketId, `manifest=${manifestName}`);
+          return { ok: true, ticketId, manifestName };
+        },
+      },
+      {
+        name: 'app_df_task_action',
+        title: 'Canonical V2 Task & Worktree Operations (df task)',
+        description: 'Creates canonical linked worktrees (df task new), syncs with main, runs worktree audit, builds TaskPacket, or reads a task card.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['task_new_dryrun', 'task_new_create', 'task_sync', 'task_audit', 'task_packet', 'read_task_card'],
+            },
+            taskId: { type: 'string' },
+            slug: { type: 'string' },
+            title: { type: 'string' },
+            fileName: { type: 'string' },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const { roots, store } = ctx;
+          const action = String(args?.action || '');
+
+          if (action === 'read_task_card') {
+            if (!roots.v2Root) throw new Error('V2_ROOT_NOT_CONFIGURED');
+            const fileName = String(args?.fileName || '').trim();
+            if (!/^T-\d+-[A-Za-z0-9._-]+\.md$/.test(fileName)) throw new Error('INVALID_TASK_CARD_NAME');
+            const fullPath = resolveScopedPath(path.join(roots.v2Root, 'tasks'), fileName);
+            const raw = await fs.readFile(fullPath, 'utf8');
+            return { ok: true, title: fileName, filePath: fullPath, content: redactSecrets(raw.slice(0, MAX_ARTIFACT_BYTES)) };
+          }
+
+          let cliArgs = [];
+          if (action === 'task_new_dryrun' || action === 'task_new_create') {
+            const tid = String(args?.taskId || '').trim().toUpperCase();
+            const slug = String(args?.slug || '').trim().toLowerCase();
+            const title = String(args?.title || slug).trim();
+            if (!/^T-\d{3,}$/.test(tid)) throw new Error('INVALID_TASK_ID_FORMAT: use T-NNN (e.g. T-254)');
+            if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new Error('INVALID_SLUG_FORMAT: use kebab-case (e.g. auth-fix)');
+            cliArgs = ['task', 'new', '-TaskId', tid, '-Slug', slug, '-Title', title, '-Json'];
+            if (action === 'task_new_dryrun') cliArgs.push('-DryRun');
+          } else if (action === 'task_sync') {
+            cliArgs = ['task', 'sync', '-Json'];
+          } else if (action === 'task_audit') {
+            cliArgs = ['task', 'audit'];
+          } else if (action === 'task_packet') {
+            const tid = String(args?.taskId || '').trim().toUpperCase();
+            if (!/^T-\d{3,}$/.test(tid)) throw new Error('INVALID_TASK_ID_FORMAT');
+            cliArgs = ['task', 'packet', '-TaskId', tid, '-Json'];
+          } else {
+            throw new Error(`UNSUPPORTED_DF_TASK_ACTION:${action}`);
+          }
+
+          const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000 });
+          lastDfTaskResult = { action, timestampUtc: new Date().toISOString(), ...res };
+          await store.appendOperatorAudit(action, String(args?.taskId || 'v2_tasks'), `ok=${res.ok}`);
+          return lastDfTaskResult;
+        },
+      },
+      {
         name: 'app_read_artifact',
         title: 'Read Ticket Report, Diff, or Log',
-        description: 'Reads HAND-IN-REPORT.md, git diff, workbench log, or live job log safely within configured roots (secret-redacted).',
+        description: 'Reads HAND-IN-REPORT.md, git diff, workbench log, or live job log safely within configured roots.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -279,7 +568,10 @@ export function createQueueWorkbenchesModule() {
 
     async getSummary(ctx) {
       const { roots, controlConfig } = ctx;
-      const manifests = await listManifests(roots.hubRoot);
+      const [manifests, canonicalV2] = await Promise.all([
+        listManifests(roots.hubRoot),
+        collectCanonicalV2Tasks(roots.v2Root),
+      ]);
       const allTickets = [];
       const activeJobs = ctx.supervisor.listJobs().filter((j) => j.status === 'running');
 
@@ -309,6 +601,7 @@ export function createQueueWorkbenchesModule() {
             manifestName: mName,
             wave: t.wave || mName.replace('.json', ''),
             writeSet: Array.isArray(t.writeSet) ? t.writeSet : [],
+            acceptance: Array.isArray(t.acceptance) ? t.acceptance : [],
             status: runningJob ? 'RUNNING' : (stateObj?.status || (workbenchProvisioned ? 'PROVISIONED' : 'QUEUED')),
             assignedAgent: runningJob?.agent || stateObj?.assignedAgent || 'auto',
             model: runningJob?.model || stateObj?.model || '',
@@ -349,12 +642,13 @@ export function createQueueWorkbenchesModule() {
       return {
         descriptor: {
           id: 'queue-workbenches',
-          title: 'Queue & Workbenches',
-          shortTitle: 'Queue',
-          order: 30,
-          sprint: 1,
+          group: 'operations',
+          title: 'Управление задачами',
+          shortTitle: 'Задачи',
+          icon: '▤',
+          order: 15,
           status: 'active',
-          badge: reviewCount > 0 ? `${reviewCount} review` : String(allTickets.length),
+          badge: reviewCount > 0 ? `${reviewCount} ревью` : `${allTickets.length}`,
         },
         alerts,
         data: {
@@ -362,6 +656,8 @@ export function createQueueWorkbenchesModule() {
           tickets: allTickets,
           collisions,
           ctrl03Violations,
+          canonicalV2,
+          lastDfTaskResult,
         },
       };
     },

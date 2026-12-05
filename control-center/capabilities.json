@@ -47,14 +47,14 @@
     },
     {
       "id": "queue-workbenches",
-      "group": "delivery",
-      "title": "Очередь и Воркбенчи",
-      "shortTitle": "Очередь",
+      "group": "operations",
+      "title": "Управление задачами",
+      "shortTitle": "Задачи",
       "icon": "▤",
-      "order": 30,
+      "order": 15,
       "status": "active",
-      "description": "Манифесты задач, матрица коллизий WriteSet, песочницы, оверрайд модели на запуск, аудит и кросс-вендор ревью.",
-      "tools": ["app_ticket_action", "app_read_artifact"],
+      "description": "Канбан-доска, постановка новых задач ИИ, матрица коллизий WriteSet, канонические задачи V2 (df task) и Git-ворктри.",
+      "tools": ["app_ticket_action", "app_create_ai_ticket", "app_delete_ai_ticket", "app_df_task_action", "app_read_artifact"],
       "ctrl03Safe": true
     },
     {
