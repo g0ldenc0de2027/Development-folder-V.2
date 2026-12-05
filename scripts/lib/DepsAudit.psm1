@@ -23,27 +23,179 @@ function Add-DepsFinding {
     })
 }
 
+function Read-DepsJsonObject {
+    param([string]$Path, [string]$ErrorCode)
+
+    try {
+        $text = [IO.File]::ReadAllText($Path, $script:DepsUtf8)
+        $document = [System.Text.Json.JsonDocument]::Parse($text)
+        try {
+            $json = $text | ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate -ErrorAction Stop
+        } finally {
+            $document.Dispose()
+        }
+        if ($json -is [Collections.IDictionary]) { return $json }
+    } catch {
+        throw $ErrorCode
+    }
+    throw $ErrorCode
+}
+
+function Read-DepsNpmManifest {
+    param([string]$Path)
+
+    $code = 'DEPS_TS_INVALID_PACKAGE_JSON'
+    $manifest = Read-DepsJsonObject $Path $code
+    foreach ($section in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
+        if (-not $manifest.Contains($section)) { continue }
+        if ($manifest[$section] -isnot [Collections.IDictionary]) { throw $code }
+        foreach ($entry in $manifest[$section].GetEnumerator()) {
+            if ([string]::IsNullOrWhiteSpace($entry.Key) -or $entry.Value -isnot [string]) { throw $code }
+        }
+    }
+    return $manifest
+}
+
+function Get-DepsLockInventory {
+    param([string]$Root, [string[]]$Stacks)
+
+    $entries = [Collections.Generic.List[object]]::new()
+    $sources = [Collections.Generic.List[string]]::new()
+    $covered = [Collections.Generic.List[string]]::new()
+    $errors = [Collections.Generic.List[object]]::new()
+
+    $npmPath = Join-Path $Root 'package-lock.json'
+    if ('ts-web' -in $Stacks -and [IO.File]::Exists($npmPath)) {
+        $sources.Add('package-lock.json')
+        try {
+            $lock = Read-DepsJsonObject $npmPath 'DEPS_NPM_LOCK_INVALID'
+            if ($lock['lockfileVersion'] -in @(2, 3)) {
+                $packages = $lock['packages']
+                if ($packages -isnot [Collections.IDictionary] -or $packages[''] -isnot [Collections.IDictionary]) {
+                    throw 'DEPS_NPM_LOCK_INVALID'
+                }
+                $complete = $true
+                $manifest = Read-DepsNpmManifest (Join-Path $Root 'package.json')
+                $rootPackage = $packages['']
+                foreach ($section in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
+                    $declared = $manifest[$section]
+                    $locked = $rootPackage[$section]
+                    if ($null -eq $declared -and $null -eq $locked) { continue }
+                    if ($declared -isnot [Collections.IDictionary] -or $locked -isnot [Collections.IDictionary] -or
+                        $declared.Count -ne $locked.Count) {
+                        $complete = $false
+                        continue
+                    }
+                    foreach ($dep in $declared.Keys) {
+                        if ($locked[$dep] -cne $declared[$dep] -or
+                            $packages["node_modules/$dep"] -isnot [Collections.IDictionary]) { $complete = $false }
+                    }
+                }
+                foreach ($item in $packages.GetEnumerator()) {
+                    if ($item.Key -notmatch '(?:^|/)node_modules/((?:@[^/]+/)?[^/]+)$') { continue }
+                    $name = $Matches[1]
+                    if (-not $item.Key.StartsWith('node_modules/', [StringComparison]::Ordinal)) { $complete = $false }
+                    $data = $item.Value
+                    if ($data -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
+                    if ($data['link'] -eq $true) { $complete = $false; continue }
+                    if ($data['version'] -isnot [string] -or $data['version'] -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$') {
+                        $complete = $false
+                        continue
+                    }
+                    if ($data['name'] -is [string] -and $data['name']) { $name = $data['name'] }
+                    foreach ($section in @('dependencies', 'optionalDependencies', 'peerDependencies')) {
+                        $edges = $data[$section]
+                        if ($null -eq $edges) { continue }
+                        if ($edges -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
+                        foreach ($dep in $edges.Keys) {
+                            $parent = $item.Key
+                            while ($parent -and -not $packages.Contains("$parent/node_modules/$dep")) {
+                                $ancestor = $parent -replace '(?:^|/)node_modules/(?:@[^/]+/)?[^/]+$', ''
+                                if ($ancestor -ceq $parent) { $parent = ''; break }
+                                $parent = $ancestor
+                            }
+                            if (-not $parent -and -not $packages.Contains("node_modules/$dep")) { $complete = $false }
+                        }
+                    }
+                    $entries.Add([ordered]@{ name = $name; version = $data['version']; ecosystem = 'npm'; stack = 'ts-web'; file = 'package-lock.json'; license = $data['license'] })
+                }
+                if ($complete) { $covered.Add('ts-web') }
+            } elseif ($lock['lockfileVersion'] -ne 1) {
+                throw 'DEPS_NPM_LOCK_INVALID'
+            }
+        } catch {
+            $errors.Add([ordered]@{ stack = 'ts-web'; file = 'package-lock.json'; code = 'DEPS_NPM_LOCK_INVALID' })
+        }
+    }
+
+    $cargoPath = Join-Path $Root 'Cargo.lock'
+    if ('rust-service' -in $Stacks -and [IO.File]::Exists($cargoPath)) {
+        $sources.Add('Cargo.lock')
+        $cargoText = [IO.File]::ReadAllText($cargoPath, $script:DepsUtf8)
+        $blocks = $cargoText -split '(?m)^\[\[package\]\][ \t]*\r?$'
+        $complete = $blocks.Count -gt 1 -and $blocks[0] -match '(?m)^version\s*=\s*[34]\s*$'
+        foreach ($block in ($blocks | Select-Object -Skip 1)) {
+            $nameMatch = [regex]::Match($block, '(?m)^name\s*=\s*"([A-Za-z0-9_-]+)"')
+            $versionMatch = [regex]::Match($block, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)"')
+            if (-not ($nameMatch.Success -and $versionMatch.Success)) { $complete = $false; continue }
+            $entries.Add([ordered]@{ name = $nameMatch.Groups[1].Value; version = $versionMatch.Groups[1].Value; ecosystem = 'cargo'; stack = 'rust-service'; file = 'Cargo.lock'; license = $null })
+        }
+        if ($complete) { $covered.Add('rust-service') }
+    }
+
+    return [ordered]@{ entries = @($entries); sources = @($sources); covered = @($covered); errors = @($errors) }
+}
+
+function Get-DepsCopyleftLicenses {
+    param($Expression)
+
+    if ($Expression -is [Collections.IDictionary]) { $Expression = $Expression['type'] }
+    if ($Expression -isnot [string]) { return }
+    foreach ($match in [regex]::Matches($Expression, '(?i)(?<![A-Za-z0-9.-])(?:AGPL|GPL)-[0-9][A-Za-z0-9.+-]*(?![A-Za-z0-9.-])')) {
+        $match.Value
+    }
+}
+
 function Invoke-DfDepsAudit {
     <#
     .SYNOPSIS
-    Runs offline supply-chain quarantine, lockfile, and pinning checks across all 7 Studio stack profiles.
+    Reports offline policy, lockfile resolution, and vulnerability coverage.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [ValidateSet('C1', 'C2', 'C3')][string]$Tier
     )
+    Get-DepsAudit @PSBoundParameters
+}
+
+function Get-DepsAudit {
+    <#
+    .SYNOPSIS
+    Runs offline supply-chain quarantine, lockfile, and pinning checks.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [ValidateSet('C1', 'C2', 'C3')][string]$Tier,
+        [ref]$LockInventoryResult
+    )
 
     $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
     if (-not [IO.Directory]::Exists($root)) { throw 'DEPS_PROJECT_ROOT_NOT_DIR' }
 
-    $effectiveTier = if (-not [string]::IsNullOrWhiteSpace($Tier)) { $Tier } else { 'C2' }
+    $licenseAllowlist = @()
+    $licenseInputs = [Collections.Generic.List[object]]::new()
+    $effectiveTier = if (-not [string]::IsNullOrWhiteSpace($Tier)) { $Tier.ToUpperInvariant() } else { 'C2' }
     $etalonPath = Join-Path $root '.etalon.json'
     if ([IO.File]::Exists($etalonPath)) {
         try {
-            $etalon = [IO.File]::ReadAllText($etalonPath, $script:DepsUtf8) | ConvertFrom-Json -AsHashtable
+            $etalon = [IO.File]::ReadAllText($etalonPath, $script:DepsUtf8) | ConvertFrom-Json -AsHashtable -ErrorAction Stop
             if ([string]::IsNullOrWhiteSpace($Tier) -and $etalon.ContainsKey('tier') -and ($etalon['tier'] -cin @('C1', 'C2', 'C3'))) {
                 $effectiveTier = [string]$etalon['tier']
+            }
+            if ($etalon['spdxLicenseAllowlist'] -is [array]) {
+                $licenseAllowlist = @($etalon['spdxLicenseAllowlist'] | Where-Object { $_ -is [string] })
             }
         } catch {}
     }
@@ -92,7 +244,8 @@ function Invoke-DfDepsAudit {
         }
 
         try {
-            $pkg = [IO.File]::ReadAllText($pkgPath, $script:DepsUtf8) | ConvertFrom-Json -AsHashtable
+            $pkg = Read-DepsNpmManifest $pkgPath
+            $licenseInputs.Add([ordered]@{ name = $pkg['name']; stack = 'ts-web'; file = 'package.json'; license = $pkg['license'] })
             foreach ($depSec in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
                 if ($pkg.ContainsKey($depSec) -and ($pkg[$depSec] -is [Collections.IDictionary])) {
                     foreach ($entry in $pkg[$depSec].GetEnumerator()) {
@@ -346,14 +499,60 @@ function Invoke-DfDepsAudit {
         }
     }
 
+    $lockInventory = Get-DepsLockInventory -Root $root -Stacks @($detectedStacks)
+    if ($null -ne $LockInventoryResult) { $LockInventoryResult.Value = $lockInventory }
+    $blockedLicenses = [Collections.Generic.List[object]]::new()
+    $hasLicenseMetadata = $false
+    if ($effectiveTier -in @('C2', 'C3')) {
+        foreach ($item in (@($licenseInputs) + $lockInventory.entries)) {
+            if ($item.license -is [string] -and -not [string]::IsNullOrWhiteSpace($item.license)) {
+                $hasLicenseMetadata = $true
+            }
+            foreach ($license in @(Get-DepsCopyleftLicenses $item.license | Sort-Object -Unique)) {
+                if ($license -in $licenseAllowlist) { continue }
+                $blockedLicenses.Add([ordered]@{ name = $item.name; license = $license; file = $item.file })
+                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_SPDX_COPYLEFT' -Stack $item.stack -File $item.file -Message "SPDX license '$license' requires an explicit exception in tier $effectiveTier."
+            }
+        }
+    }
+    $guard = [ordered]@{
+        status   = if ($blockedLicenses.Count -gt 0) { 'FAIL' } elseif (-not $hasLicenseMetadata) { 'NOT_COVERED' } else { 'PASS' }
+        findings = @($blockedLicenses)
+    }
+    $policyErrors = @($findings | Where-Object { $_['severity'] -ceq 'error' }).Count
+    $resolutionComplete = $detectedStacks.Count -gt 0 -and $lockInventory.covered.Count -eq $detectedStacks.Count -and $lockInventory.errors.Count -eq 0
+    foreach ($lockError in $lockInventory.errors) {
+        Add-DepsFinding -Findings $findings -Severity 'error' -Code $lockError.code -Stack $lockError.stack -File $lockError.file -Message 'Invalid dependency lock JSON or package records.'
+    }
+
     $errCount = @($findings | Where-Object { $_['severity'] -ceq 'error' }).Count
     $warnCount = @($findings | Where-Object { $_['severity'] -ceq 'warning' }).Count
     $infoCount = @($findings | Where-Object { $_['severity'] -ceq 'info' }).Count
-    $status = if ($errCount -gt 0) { 'fail' } elseif ($warnCount -gt 0) { 'warn' } else { 'pass' }
+    $status = if ($errCount -gt 0) { 'fail' } else { 'NOT_COVERED' }
 
     return [pscustomobject][ordered]@{
         schemaVersion  = 1
         status         = $status
+        policy         = [ordered]@{
+            source = 'studio-dependency-policy'
+            dbVersion = $null
+            snapshotAt = $null
+            status = if ($policyErrors -gt 0) { 'FAIL' } elseif ($detectedStacks.Count -eq 0) { 'NOT_COVERED' } else { 'PASS' }
+        }
+        resolution     = [ordered]@{
+            source = $lockInventory.sources
+            dbVersion = $null
+            snapshotAt = $null
+            status = if ($lockInventory.errors.Count -gt 0) { 'FAIL' } elseif ($resolutionComplete) { 'PASS' } else { 'NOT_COVERED' }
+            complete = $resolutionComplete
+        }
+        vulnerabilities = [ordered]@{
+            source = $null
+            dbVersion = $null
+            snapshotAt = $null
+            status = 'NOT_COVERED'
+        }
+        spdxLicenseGuard = $guard
         projectRoot    = $root
         tier           = $effectiveTier
         detectedStacks = @($detectedStacks)
@@ -411,7 +610,10 @@ function New-DfSbom {
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$OutPath,
-        [string]$Timestamp
+        [string]$Timestamp,
+        [Nullable[DateTimeOffset]]$TimestampUtc,
+        [ValidateSet('declarative-inventory', 'resolved-lock')][string]$Mode,
+        [ValidateSet('C1', 'C2', 'C3')][string]$Tier
     )
 
     $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
@@ -422,7 +624,7 @@ function New-DfSbom {
     $etalonPath = Join-Path $root '.etalon.json'
     if ([IO.File]::Exists($etalonPath)) {
         try {
-            $etalon = [IO.File]::ReadAllText($etalonPath, $script:DepsUtf8) | ConvertFrom-Json -AsHashtable
+            $etalon = [IO.File]::ReadAllText($etalonPath, $script:DepsUtf8) | ConvertFrom-Json -AsHashtable -ErrorAction Stop
             if ($etalon.ContainsKey('name') -and -not [string]::IsNullOrWhiteSpace([string]$etalon['name'])) {
                 $appName = [string]$etalon['name']
             }
@@ -432,97 +634,190 @@ function New-DfSbom {
         } catch {}
     }
 
-    $auditRes = Invoke-DfDepsAudit -ProjectRoot $root
+    $auditArgs = @{ ProjectRoot = $root }
+    if ($Tier) { $auditArgs.Tier = $Tier }
+    $lockInventory = $null
+    $auditRes = Get-DepsAudit @auditArgs -LockInventoryResult ([ref]$lockInventory)
+    if (@($auditRes.findings | ForEach-Object { $_.code }) -contains 'DEPS_TS_INVALID_PACKAGE_JSON') {
+        throw 'DEPS_TS_INVALID_PACKAGE_JSON'
+    }
+    if ($auditRes.spdxLicenseGuard.status -ceq 'FAIL') {
+        $failure = [Management.Automation.ErrorRecord]::new(
+            [InvalidOperationException]::new('DEPS_SPDX_COPYLEFT'),
+            'DEPS_SPDX_COPYLEFT',
+            [Management.Automation.ErrorCategory]::SecurityError,
+            [pscustomobject]@{ spdxLicenseGuard = $auditRes.spdxLicenseGuard })
+        $PSCmdlet.ThrowTerminatingError($failure)
+    }
+
+    if ($lockInventory.errors.Count -gt 0) { throw $lockInventory.errors[0].code }
+    if (-not $Mode) {
+        $Mode = if ($auditRes.resolution.complete) { 'resolved-lock' } else { 'declarative-inventory' }
+    }
     $components = [Collections.Generic.List[object]]::new()
     $seenKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $complete = $Mode -eq 'resolved-lock' -and $auditRes.resolution.complete
 
-    # 1. ts-web
-    $pkgPath = Join-Path $root 'package.json'
-    if ([IO.File]::Exists($pkgPath)) {
-        try {
-            $pkg = [IO.File]::ReadAllText($pkgPath, $script:DepsUtf8) | ConvertFrom-Json -AsHashtable
+    if ($Mode -eq 'resolved-lock') {
+        foreach ($item in $lockInventory.entries) {
+            $encoded = if ($item.name.StartsWith('@')) { '%40' + $item.name.Substring(1) } else { $item.name }
+            $purl = "pkg:$($item.ecosystem)/$encoded@$($item.version)"
+            Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $item.name -Version $item.version -Purl $purl -Stack $item.stack -SourceFile $item.file
+        }
+    } else {
+        # 1. ts-web
+        $pkgPath = Join-Path $root 'package.json'
+        if ([IO.File]::Exists($pkgPath)) {
+            $pkg = Read-DepsNpmManifest $pkgPath
             foreach ($depSec in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
-                if ($pkg.ContainsKey($depSec) -and ($pkg[$depSec] -is [Collections.IDictionary])) {
-                    foreach ($entry in $pkg[$depSec].GetEnumerator()) {
-                        $pkgName = ([string]$entry.Key).Trim()
-                        if ([string]::IsNullOrWhiteSpace($pkgName)) { continue }
-                        $ver = ConvertTo-SbomCleanVersion ([string]$entry.Value)
-                        $encoded = if ($pkgName.StartsWith('@')) { '%40' + $pkgName.Substring(1) } else { $pkgName }
-                        $purl = "pkg:npm/$encoded@$ver"
-                        Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $pkgName -Version $ver -Purl $purl -Stack 'ts-web' -SourceFile 'package.json'
-                    }
+                if (-not $pkg.Contains($depSec)) { continue }
+                foreach ($entry in $pkg[$depSec].GetEnumerator()) {
+                    $pkgName = $entry.Key
+                    $ver = ConvertTo-SbomCleanVersion $entry.Value
+                    $encoded = if ($pkgName.StartsWith('@')) { '%40' + $pkgName.Substring(1) } else { $pkgName }
+                    $purl = "pkg:npm/$encoded@$ver"
+                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $pkgName -Version $ver -Purl $purl -Stack 'ts-web' -SourceFile 'package.json'
                 }
             }
-        } catch {}
-    }
-
-    # 2. py-api
-    $pyPath = Join-Path $root 'pyproject.toml'
-    if ([IO.File]::Exists($pyPath)) {
-        $pyText = [IO.File]::ReadAllText($pyPath, $script:DepsUtf8) -replace "`r`n", "`n"
-        $pyMatches = [regex]::Matches($pyText, '["'']([A-Za-z0-9][A-Za-z0-9_.-]*)\s*(?:==|>=|<=|~=|!=|>|<)\s*([^"'',\s\]]+)[^"'']*["'']')
-        foreach ($pm in $pyMatches) {
-            $pName = $pm.Groups[1].Value.Trim().ToLowerInvariant()
-            $pVer = ConvertTo-SbomCleanVersion $pm.Groups[2].Value
-            $purl = "pkg:pypi/$pName@$pVer"
-            Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $pName -Version $pVer -Purl $purl -Stack 'py-api' -SourceFile 'pyproject.toml'
         }
-    }
 
-    # 3. go-service
-    $goModPath = Join-Path $root 'go.mod'
-    if ([IO.File]::Exists($goModPath)) {
-        $goLines = ([IO.File]::ReadAllText($goModPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-        $inReqBlock = $false
-        foreach ($gl in $goLines) {
-            $tl = ($gl -replace '//.*$', '').Trim()
-            if ([string]::IsNullOrEmpty($tl)) { continue }
-            if ($tl -match '^require\s*\($') { $inReqBlock = $true; continue }
-            if ($inReqBlock -and $tl -eq ')') { $inReqBlock = $false; continue }
-            $reqCandidate = if ($inReqBlock) { $tl } elseif ($tl -match '^require\s+(.+)$') { $Matches[1].Trim() } else { $null }
-            if ($null -ne $reqCandidate -and $reqCandidate -match '^([^\s]+)\s+([^\s]+)') {
-                $mod = $Matches[1]
-                $gVer = $Matches[2]
-                $purl = "pkg:golang/$mod@$gVer"
-                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $mod -Version $gVer -Purl $purl -Stack 'go-service' -SourceFile 'go.mod'
+        # 2. py-api
+        $pyPath = Join-Path $root 'pyproject.toml'
+        if ([IO.File]::Exists($pyPath)) {
+            $pyText = [IO.File]::ReadAllText($pyPath, $script:DepsUtf8) -replace "`r`n", "`n"
+            $pyMatches = [regex]::Matches($pyText, '["'']([A-Za-z0-9][A-Za-z0-9_.-]*)\s*(?:==|>=|<=|~=|!=|>|<)\s*([^"'',\s\]]+)[^"'']*["'']')
+            foreach ($pm in $pyMatches) {
+                $pName = $pm.Groups[1].Value.Trim().ToLowerInvariant()
+                $pVer = ConvertTo-SbomCleanVersion $pm.Groups[2].Value
+                $purl = "pkg:pypi/$pName@$pVer"
+                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $pName -Version $pVer -Purl $purl -Stack 'py-api' -SourceFile 'pyproject.toml'
             }
         }
-    }
 
-    # 4. flutter-app
-    $pubPath = Join-Path $root 'pubspec.yaml'
-    if ([IO.File]::Exists($pubPath)) {
-        $pubLines = ([IO.File]::ReadAllText($pubPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-        $inPubSec = $false
-        foreach ($pl in $pubLines) {
-            if ($pl -match '^\s*(?:#.*)?$') { continue }
-            if ($pl -match '^([A-Za-z0-9_-]+)\s*:') {
-                $inPubSec = ($Matches[1].Trim().ToLowerInvariant() -in @('dependencies', 'dev_dependencies', 'dependency_overrides'))
-                continue
-            }
-            if ($inPubSec -and $pl -match '^\s+([A-Za-z0-9_.-]+)\s*:\s*(.+?)\s*(?:#.*)?$') {
-                $dName = $Matches[1].Trim()
-                $rawDVer = $Matches[2].Trim("'`" ")
-                if ($dName -in @('flutter', 'sdk') -or $rawDVer -eq 'flutter') { continue }
-                $dVer = ConvertTo-SbomCleanVersion $rawDVer
-                $purl = "pkg:pub/$dName@$dVer"
-                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $dName -Version $dVer -Purl $purl -Stack 'flutter-app' -SourceFile 'pubspec.yaml'
+        # 3. go-service
+        $goModPath = Join-Path $root 'go.mod'
+        if ([IO.File]::Exists($goModPath)) {
+            $goLines = ([IO.File]::ReadAllText($goModPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+            $inReqBlock = $false
+            foreach ($gl in $goLines) {
+                $tl = ($gl -replace '//.*$', '').Trim()
+                if ([string]::IsNullOrEmpty($tl)) { continue }
+                if ($tl -match '^require\s*\($') { $inReqBlock = $true; continue }
+                if ($inReqBlock -and $tl -eq ')') { $inReqBlock = $false; continue }
+                $reqCandidate = if ($inReqBlock) { $tl } elseif ($tl -match '^require\s+(.+)$') { $Matches[1].Trim() } else { $null }
+                if ($null -ne $reqCandidate -and $reqCandidate -match '^([^\s]+)\s+([^\s]+)') {
+                    $mod = $Matches[1]
+                    $gVer = $Matches[2]
+                    $purl = "pkg:golang/$mod@$gVer"
+                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $mod -Version $gVer -Purl $purl -Stack 'go-service' -SourceFile 'go.mod'
+                }
             }
         }
-    }
 
-    # 5. docker-infra
-    $dockPath = Join-Path $root 'Dockerfile'
-    if ([IO.File]::Exists($dockPath)) {
-        $dockLines = ([IO.File]::ReadAllText($dockPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-        $aliases = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($dl in $dockLines) {
-            $cl = ($dl -replace '#.*$', '').Trim()
-            $fm = [regex]::Match($cl, '^(?i)FROM\s+(?:--\S+\s+)*([^\s]+)(?:\s+(?i)AS\s+([^\s]+))?')
-            if ($fm.Success) {
-                $img = $fm.Groups[1].Value
-                $al = $fm.Groups[2].Value
-                if (-not $img.Equals('scratch', [StringComparison]::OrdinalIgnoreCase) -and -not $aliases.Contains($img) -and -not $img.StartsWith('${')) {
+        # 4. flutter-app
+        $pubPath = Join-Path $root 'pubspec.yaml'
+        if ([IO.File]::Exists($pubPath)) {
+            $pubLines = ([IO.File]::ReadAllText($pubPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+            $inPubSec = $false
+            foreach ($pl in $pubLines) {
+                if ($pl -match '^\s*(?:#.*)?$') { continue }
+                if ($pl -match '^([A-Za-z0-9_-]+)\s*:') {
+                    $inPubSec = ($Matches[1].Trim().ToLowerInvariant() -in @('dependencies', 'dev_dependencies', 'dependency_overrides'))
+                    continue
+                }
+                if ($inPubSec -and $pl -match '^\s+([A-Za-z0-9_.-]+)\s*:\s*(.+?)\s*(?:#.*)?$') {
+                    $dName = $Matches[1].Trim()
+                    $rawDVer = $Matches[2].Trim("'`" ")
+                    if ($dName -in @('flutter', 'sdk') -or $rawDVer -eq 'flutter') { continue }
+                    $dVer = ConvertTo-SbomCleanVersion $rawDVer
+                    $purl = "pkg:pub/$dName@$dVer"
+                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $dName -Version $dVer -Purl $purl -Stack 'flutter-app' -SourceFile 'pubspec.yaml'
+                }
+            }
+        }
+
+        # 5. docker-infra
+        $dockPath = Join-Path $root 'Dockerfile'
+        if ([IO.File]::Exists($dockPath)) {
+            $dockLines = ([IO.File]::ReadAllText($dockPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+            $aliases = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($dl in $dockLines) {
+                $cl = ($dl -replace '#.*$', '').Trim()
+                $fm = [regex]::Match($cl, '^(?i)FROM\s+(?:--\S+\s+)*([^\s]+)(?:\s+(?i)AS\s+([^\s]+))?')
+                if ($fm.Success) {
+                    $img = $fm.Groups[1].Value
+                    $al = $fm.Groups[2].Value
+                    if (-not $img.Equals('scratch', [StringComparison]::OrdinalIgnoreCase) -and -not $aliases.Contains($img) -and -not $img.StartsWith('${')) {
+                        $imgName = $img
+                        $imgTag = 'latest'
+                        $lastSlash = $img.LastIndexOf('/')
+                        $colonIdx = $img.IndexOf(':', [Math]::Max(0, $lastSlash))
+                        if ($colonIdx -gt 0) {
+                            $imgName = $img.Substring(0, $colonIdx)
+                            $imgTag = $img.Substring($colonIdx + 1)
+                        }
+                        $leaf = ($imgName -split '/')[-1]
+                        $purl = "pkg:oci/$leaf@$imgTag"
+                        Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $imgName -Version $imgTag -Purl $purl -Stack 'docker-infra' -SourceFile 'Dockerfile'
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($al)) { $null = $aliases.Add($al) }
+                }
+            }
+        }
+
+        # 6. rust-service
+        $cargoPath = Join-Path $root 'Cargo.toml'
+        if ([IO.File]::Exists($cargoPath)) {
+            $cargoLines = ([IO.File]::ReadAllText($cargoPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+            $inSec = $false
+            foreach ($cl in $cargoLines) {
+                $tl = ($cl -replace '#.*$', '').Trim()
+                if ([string]::IsNullOrEmpty($tl)) { continue }
+                if ($tl -match '^\[([^\]]+)\]$') {
+                    $s = $Matches[1].Trim().ToLowerInvariant()
+                    $inSec = ($s -in @('dependencies', 'dev-dependencies', 'build-dependencies', 'workspace.dependencies'))
+                    continue
+                }
+                if ($inSec -and $tl -match '^([A-Za-z0-9_.-]+)\s*=\s*["'']([^"'']+)["'']') {
+                    $cn = $Matches[1]
+                    $cv = ConvertTo-SbomCleanVersion $Matches[2]
+                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $cn -Version $cv -Purl "pkg:cargo/$cn@$cv" -Stack 'rust-service' -SourceFile 'Cargo.toml'
+                } elseif ($inSec -and $tl -match '^([A-Za-z0-9_.-]+)\s*=\s*\{.*\bversion\s*=\s*["'']([^"'']+)["'']') {
+                    $cn = $Matches[1]
+                    $cv = ConvertTo-SbomCleanVersion $Matches[2]
+                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $cn -Version $cv -Purl "pkg:cargo/$cn@$cv" -Stack 'rust-service' -SourceFile 'Cargo.toml'
+                }
+            }
+        }
+
+        # 7. dotnet-api
+        $dotnetFiles = [Collections.Generic.List[object]]::new()
+        foreach ($cf in @(Get-ChildItem -LiteralPath $root -Filter '*.csproj' -File -Recurse -Depth 3 -ErrorAction SilentlyContinue)) {
+            $relParts = $cf.FullName.Substring($root.Length).TrimStart('\', '/') -split '[\\/]'
+            if (-not ($relParts | Where-Object { $_ -in @('bin', 'obj', '.git', 'node_modules', '.worktrees') })) {
+                $dotnetFiles.Add([pscustomobject]@{ Rel = ($relParts -join '/'); Full = $cf.FullName })
+            }
+        }
+        $dpp = Join-Path $root 'Directory.Packages.props'
+        if ([IO.File]::Exists($dpp)) { $dotnetFiles.Add([pscustomobject]@{ Rel = 'Directory.Packages.props'; Full = $dpp }) }
+        foreach ($dfItem in $dotnetFiles) {
+            $xmlText = [IO.File]::ReadAllText($dfItem.Full, $script:DepsUtf8)
+            $nugetMatches = [regex]::Matches($xmlText, '<(?:PackageReference|PackageVersion)\b[^>]*\bInclude\s*=\s*["'']([^"'']+)["''][^>]*\bVersion\s*=\s*["'']([^"'']+)["'']', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            foreach ($m in $nugetMatches) {
+                $nn = $m.Groups[1].Value.Trim()
+                $nv = ConvertTo-SbomCleanVersion $m.Groups[2].Value
+                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $nn -Version $nv -Purl "pkg:nuget/$nn@$nv" -Stack 'dotnet-api' -SourceFile $dfItem.Rel
+            }
+        }
+
+        # 8. db-stack (compose.data.yaml)
+        $dbComposePath = Join-Path $root 'compose.data.yaml'
+        if ([IO.File]::Exists($dbComposePath)) {
+            $dbLines = ([IO.File]::ReadAllText($dbComposePath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+            foreach ($dl in $dbLines) {
+                $cl = ($dl -replace '#.*$', '').Trim()
+                if ($cl -match '^(?i)image\s*:\s*["'']?([^\s"''#]+)["'']?$') {
+                    $img = $Matches[1]
                     $imgName = $img
                     $imgTag = 'latest'
                     $lastSlash = $img.LastIndexOf('/')
@@ -532,94 +827,8 @@ function New-DfSbom {
                         $imgTag = $img.Substring($colonIdx + 1)
                     }
                     $leaf = ($imgName -split '/')[-1]
-                    $purl = "pkg:oci/$leaf@$imgTag"
-                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $imgName -Version $imgTag -Purl $purl -Stack 'docker-infra' -SourceFile 'Dockerfile'
+                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $imgName -Version $imgTag -Purl "pkg:oci/$leaf@$imgTag" -Stack 'db-stack' -SourceFile 'compose.data.yaml'
                 }
-                if (-not [string]::IsNullOrWhiteSpace($al)) { $null = $aliases.Add($al) }
-            }
-        }
-    }
-
-    # 6. rust-service (prefer Cargo.lock packages if present, plus direct Cargo.toml entries)
-    $cargoLockPath = Join-Path $root 'Cargo.lock'
-    $rustFromLock = $false
-    if ([IO.File]::Exists($cargoLockPath)) {
-        $lockText = [IO.File]::ReadAllText($cargoLockPath, $script:DepsUtf8) -replace "`r`n", "`n"
-        $pkgBlocks = $lockText -split '(?m)^\[\[package\]\]\s*$'
-        foreach ($blk in $pkgBlocks) {
-            if ($blk -match '(?m)^name\s*=\s*"([^"]+)"') {
-                $rn = $Matches[1]
-                if ($blk -match '(?m)^version\s*=\s*"([^"]+)"') {
-                    $rv = $Matches[1]
-                    $purl = "pkg:cargo/$rn@$rv"
-                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $rn -Version $rv -Purl $purl -Stack 'rust-service' -SourceFile 'Cargo.lock'
-                    $rustFromLock = $true
-                }
-            }
-        }
-    }
-    $cargoPath = Join-Path $root 'Cargo.toml'
-    if (-not $rustFromLock -and [IO.File]::Exists($cargoPath)) {
-        $cargoLines = ([IO.File]::ReadAllText($cargoPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-        $inSec = $false
-        foreach ($cl in $cargoLines) {
-            $tl = ($cl -replace '#.*$', '').Trim()
-            if ([string]::IsNullOrEmpty($tl)) { continue }
-            if ($tl -match '^\[([^\]]+)\]$') {
-                $s = $Matches[1].Trim().ToLowerInvariant()
-                $inSec = ($s -in @('dependencies', 'dev-dependencies', 'build-dependencies', 'workspace.dependencies'))
-                continue
-            }
-            if ($inSec -and $tl -match '^([A-Za-z0-9_.-]+)\s*=\s*["'']([^"'']+)["'']') {
-                $cn = $Matches[1]
-                $cv = ConvertTo-SbomCleanVersion $Matches[2]
-                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $cn -Version $cv -Purl "pkg:cargo/$cn@$cv" -Stack 'rust-service' -SourceFile 'Cargo.toml'
-            } elseif ($inSec -and $tl -match '^([A-Za-z0-9_.-]+)\s*=\s*\{.*\bversion\s*=\s*["'']([^"'']+)["'']') {
-                $cn = $Matches[1]
-                $cv = ConvertTo-SbomCleanVersion $Matches[2]
-                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $cn -Version $cv -Purl "pkg:cargo/$cn@$cv" -Stack 'rust-service' -SourceFile 'Cargo.toml'
-            }
-        }
-    }
-
-    # 7. dotnet-api
-    $dotnetFiles = [Collections.Generic.List[object]]::new()
-    foreach ($cf in @(Get-ChildItem -LiteralPath $root -Filter '*.csproj' -File -Recurse -Depth 3 -ErrorAction SilentlyContinue)) {
-        $relParts = $cf.FullName.Substring($root.Length).TrimStart('\', '/') -split '[\\/]'
-        if (-not ($relParts | Where-Object { $_ -in @('bin', 'obj', '.git', 'node_modules', '.worktrees') })) {
-            $dotnetFiles.Add([pscustomobject]@{ Rel = ($relParts -join '/'); Full = $cf.FullName })
-        }
-    }
-    $dpp = Join-Path $root 'Directory.Packages.props'
-    if ([IO.File]::Exists($dpp)) { $dotnetFiles.Add([pscustomobject]@{ Rel = 'Directory.Packages.props'; Full = $dpp }) }
-    foreach ($dfItem in $dotnetFiles) {
-        $xmlText = [IO.File]::ReadAllText($dfItem.Full, $script:DepsUtf8)
-        $nugetMatches = [regex]::Matches($xmlText, '<(?:PackageReference|PackageVersion)\b[^>]*\bInclude\s*=\s*["'']([^"'']+)["''][^>]*\bVersion\s*=\s*["'']([^"'']+)["'']', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        foreach ($m in $nugetMatches) {
-            $nn = $m.Groups[1].Value.Trim()
-            $nv = ConvertTo-SbomCleanVersion $m.Groups[2].Value
-            Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $nn -Version $nv -Purl "pkg:nuget/$nn@$nv" -Stack 'dotnet-api' -SourceFile $dfItem.Rel
-        }
-    }
-
-    # 8. db-stack (compose.data.yaml)
-    $dbComposePath = Join-Path $root 'compose.data.yaml'
-    if ([IO.File]::Exists($dbComposePath)) {
-        $dbLines = ([IO.File]::ReadAllText($dbComposePath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-        foreach ($dl in $dbLines) {
-            $cl = ($dl -replace '#.*$', '').Trim()
-            if ($cl -match '^(?i)image\s*:\s*["'']?([^\s"''#]+)["'']?$') {
-                $img = $Matches[1]
-                $imgName = $img
-                $imgTag = 'latest'
-                $lastSlash = $img.LastIndexOf('/')
-                $colonIdx = $img.IndexOf(':', [Math]::Max(0, $lastSlash))
-                if ($colonIdx -gt 0) {
-                    $imgName = $img.Substring(0, $colonIdx)
-                    $imgTag = $img.Substring($colonIdx + 1)
-                }
-                $leaf = ($imgName -split '/')[-1]
-                Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $imgName -Version $imgTag -Purl "pkg:oci/$leaf@$imgTag" -Stack 'db-stack' -SourceFile 'compose.data.yaml'
             }
         }
     }
@@ -632,7 +841,20 @@ function New-DfSbom {
         $hash16[8] = ($hash16[8] -band 0x3F) -bor 0x80
         $projectUuid = ([guid]::new([byte[]]$hash16)).ToString('D')
     }
-    $ts = if (-not [string]::IsNullOrWhiteSpace($Timestamp)) { $Timestamp.Trim() } else { [DateTimeOffset]::UtcNow.ToString('o') }
+    $ts = if ($null -ne $TimestampUtc) {
+        $TimestampUtc.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    } elseif (-not [string]::IsNullOrWhiteSpace($Timestamp)) {
+        $Timestamp.Trim()
+    } elseif ($null -ne $env:SOURCE_DATE_EPOCH) {
+        [long]$seconds = 0
+        if ($env:SOURCE_DATE_EPOCH -notmatch '^[0-9]+$' -or
+            -not [long]::TryParse($env:SOURCE_DATE_EPOCH, [ref]$seconds) -or $seconds -gt 253402300799) {
+            throw 'DEPS_SOURCE_DATE_EPOCH_INVALID'
+        }
+        [DateTimeOffset]::FromUnixTimeSeconds($seconds).ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    } else {
+        [DateTimeOffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    }
 
     $bom = [ordered]@{
         bomFormat    = 'CycloneDX'
@@ -641,6 +863,11 @@ function New-DfSbom {
         version      = 1
         metadata     = [ordered]@{
             timestamp = $ts
+            properties = @(
+                [ordered]@{ name = 'studio:sbom-mode'; value = $Mode }
+                [ordered]@{ name = 'studio:resolution-complete'; value = $complete.ToString().ToLowerInvariant() }
+                [ordered]@{ name = 'studio:spdx-license-guard'; value = $auditRes.spdxLicenseGuard.status }
+            )
             component = [ordered]@{
                 type      = 'application'
                 name      = $appName
@@ -678,6 +905,9 @@ function New-DfSbom {
     return [pscustomobject][ordered]@{
         schemaVersion  = 1
         status         = 'pass'
+        mode           = $Mode
+        complete       = $complete
+        spdxLicenseGuard = $auditRes.spdxLicenseGuard
         bomFormat      = 'CycloneDX'
         specVersion    = '1.5'
         projectRoot    = $root
