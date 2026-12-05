@@ -283,6 +283,22 @@ try {
     [IO.File]::WriteAllText((Join-Path $oracleTmp 'tests/weak.test.ts'), $weakSample, $utf8)
     $brokenPs = "function BrokenFn {`n    param([string]`$x`n"
     [IO.File]::WriteAllText((Join-Path $oracleTmp 'tests/broken.test.ps1'), $brokenPs, $utf8)
+    $dartRoot = Join-Path $fixtureRoot 'oracle-dart'
+    $null = New-Item -ItemType Directory -Path (Join-Path $dartRoot 'test')
+    $emptyOracle = Invoke-DfTestOracleAudit -ProjectRoot $dartRoot -Strict
+    Assert-WorkflowThat ($emptyOracle.status -ceq 'NOT_COVERED') 'Oracle reports zero discovered tests as NOT_COVERED'
+    [IO.File]::WriteAllText((Join-Path $dartRoot 'test/main_test.dart'), 'void main() { test("behavior", () { expect(actual, expected); }); }', $utf8)
+    foreach ($dir in @('cmd/server', 'src')) {
+        $null = New-Item -ItemType Directory -Path (Join-Path $dartRoot $dir) -Force
+    }
+    [IO.File]::WriteAllText((Join-Path $dartRoot 'cmd/server/main_test.go'), 'func TestServer(t *testing.T) { if actual != expected { t.Fatal(actual) } }', $utf8)
+    [IO.File]::WriteAllText((Join-Path $dartRoot 'src/app.dart'), 'void main() {}', $utf8)
+    [IO.File]::WriteAllText((Join-Path $dartRoot 'src/widget_test.dart'), 'void main() { expect(actual, expected); }', $utf8)
+    $dartOracle = Invoke-DfTestOracleAudit -ProjectRoot $dartRoot -Strict
+    Assert-WorkflowThat ($dartOracle.status -eq 'PASS' -and $dartOracle.discoveredTestFiles -ccontains 'test/main_test.dart' -and $dartOracle.discoveredTestFiles -ccontains 'cmd/server/main_test.go' -and $dartOracle.discoveredTestFiles -ccontains 'src/widget_test.dart' -and $dartOracle.heuristicStaticCount -eq 3 -and $dartOracle.runtimeExecutedCount -eq 0) 'Oracle discovers Dart tests and reports static coverage separately from execution'
+    [IO.File]::WriteAllText((Join-Path $dartRoot 'test/main_test.dart'), 'test("behavior", () { expect(actual, expected); }, skip: true);', $utf8)
+    $skippedOracle = Invoke-DfTestOracleAudit -ProjectRoot $dartRoot -Strict
+    Assert-WorkflowThat ($skippedOracle.status -ceq 'fail' -and $skippedOracle.skippedPatterns.Count -eq 1 -and $skippedOracle.skippedPatterns[0].path -ceq 'test/main_test.dart') 'Oracle reports the discovered Dart skip and fails strict audit'
     $oracleAdv = Invoke-DfTestOracleAudit -ProjectRoot $oracleTmp -TargetPaths @('tests') -Strict
     $oracleCodes = @($oracleAdv.findings | ForEach-Object { $_.code })
     Assert-WorkflowThat (
