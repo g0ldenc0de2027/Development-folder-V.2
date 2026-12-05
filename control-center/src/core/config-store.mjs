@@ -91,9 +91,45 @@ export function normalizeCustomProvider(raw) {
   };
 }
 
+export function normalizeCustomExtension(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (!id) return null;
+  const title = String(raw.title || id).trim();
+  const category = String(raw.category || 'Custom').trim();
+  const description = String(raw.description || '').trim();
+  const subcommand = Array.isArray(raw.subcommand)
+    ? raw.subcommand.map((s) => String(s).trim()).filter((s) => s && !/[&|;><`$()]/.test(s))
+    : [];
+  if (subcommand.length === 0) return null;
+  const parameters = Array.isArray(raw.parameters)
+    ? raw.parameters
+        .filter((p) => p && typeof p === 'object' && p.name && p.flag)
+        .map((p) => ({
+          name: String(p.name).trim(),
+          flag: String(p.flag).trim(),
+          label: String(p.label || p.name).trim(),
+          type: ['string', 'number', 'boolean'].includes(p.type) ? p.type : 'string',
+          default: p.default ?? '',
+        }))
+    : [];
+  return {
+    id,
+    title,
+    category,
+    description,
+    runner: 'df_cli',
+    subcommand,
+    acceptsTargetProject: Boolean(raw.acceptsTargetProject),
+    parameters,
+    ctrl03Safe: true,
+    custom: true,
+  };
+}
+
 export function createDefaultControlConfig() {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     updatedAtUtc: new Date().toISOString(),
     queuePaused: false,
     crossVendorRequired: true,
@@ -106,6 +142,7 @@ export function createDefaultControlConfig() {
     customProviders: [],
     customModels: {},
     customPricing: {},
+    customExtensions: [],
     agents: {
       antigravity: normalizeAgentEntry({}, {
         enabled: true,
@@ -173,9 +210,21 @@ export function normalizeControlConfig(raw) {
     }
   }
 
+  const customExtensions = [];
+  const seenExt = new Set();
+  if (Array.isArray(raw.customExtensions)) {
+    for (const ce of raw.customExtensions) {
+      const norm = normalizeCustomExtension(ce);
+      if (norm && !seenExt.has(norm.id)) {
+        seenExt.add(norm.id);
+        customExtensions.push(norm);
+      }
+    }
+  }
+
   const merged = {
     ...base,
-    schemaVersion: Math.max(2, Number(raw.schemaVersion) || 2),
+    schemaVersion: Math.max(3, Number(raw.schemaVersion) || 3),
     updatedAtUtc: typeof raw.updatedAtUtc === 'string' ? raw.updatedAtUtc : base.updatedAtUtc,
     queuePaused: Boolean(raw.queuePaused),
     crossVendorRequired: raw.crossVendorRequired === undefined ? base.crossVendorRequired : Boolean(raw.crossVendorRequired),
@@ -190,6 +239,7 @@ export function normalizeControlConfig(raw) {
     customProviders,
     customModels,
     customPricing,
+    customExtensions,
     agents: { ...base.agents },
   };
   if (raw.agents && typeof raw.agents === 'object') {
@@ -281,8 +331,26 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
 
   const hubRoot = process.env.DF_CONTROL_HUB_ROOT || fileRoots.hubRoot || '';
   const v2Root = process.env.DF_CONTROL_V2_ROOT || fileRoots.v2Root || '';
-  const kbRoot = process.env.DF_CONTROL_KB_ROOT || fileRoots.kbRoot || '';
+  let kbRoot = process.env.DF_CONTROL_KB_ROOT || fileRoots.kbRoot || '';
   const devFolderRoot = process.env.DF_CONTROL_DEV_ROOT || fileRoots.devFolderRoot || '';
+
+  // Auto-discover sibling Knowledge_Base repository if configured path is absent
+  if (kbRoot && !fsSync.existsSync(kbRoot)) {
+    kbRoot = '';
+  }
+  if (!kbRoot && devFolderRoot) {
+    const workspaceTop = path.dirname(path.resolve(devFolderRoot));
+    try {
+      for (const dirEntry of fsSync.readdirSync(workspaceTop, { withFileTypes: true })) {
+        if (!dirEntry.isDirectory()) continue;
+        const candKb = path.join(workspaceTop, dirEntry.name, 'KB');
+        if (fsSync.existsSync(path.join(candKb, '.git')) && fsSync.existsSync(path.join(candKb, 'knowledge'))) {
+          kbRoot = candKb;
+          break;
+        }
+      }
+    } catch {}
+  }
 
   return {
     pluginRoot,
@@ -345,6 +413,21 @@ export class ControlConfigStore {
   async readPricingCatalog() {
     const pricingPath = path.join(this.roots.pluginRoot, 'pricing-catalog.json');
     return (await readJsonSafe(pricingPath, { schemaVersion: 1, currency: 'USD', rates: {} }));
+  }
+
+  async readRepoExtensions() {
+    const candidates = [];
+    if (this.roots.v2Root) {
+      candidates.push(path.join(this.roots.v2Root, 'config', 'control-center', 'extensions.json'));
+    }
+    candidates.push(path.join(this.roots.pluginRoot, 'default-extensions.json'));
+    for (const c of candidates) {
+      const parsed = await readJsonSafe(c, null);
+      if (parsed && Array.isArray(parsed.extensions)) {
+        return parsed;
+      }
+    }
+    return { schemaVersion: 1, extensions: [] };
   }
 
   async readControlConfig() {

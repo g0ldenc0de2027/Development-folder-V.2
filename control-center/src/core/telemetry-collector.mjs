@@ -16,6 +16,7 @@ function createEmptyBucket() {
     sessions: 0,
     recordedCostUsd: 0,
     estimatedApiCostUsd: 0,
+    cacheSavingsUsd: 0,
     cacheHitPercent: 0,
   };
 }
@@ -34,6 +35,7 @@ function finalizeBucket(b) {
   b.cacheHitPercent = denom > 0 ? Math.round((b.cachedInputTokens / denom) * 1000) / 10 : 0;
   b.recordedCostUsd = Math.round(b.recordedCostUsd * 10000) / 10000;
   b.estimatedApiCostUsd = Math.round(b.estimatedApiCostUsd * 10000) / 10000;
+  b.cacheSavingsUsd = Math.round((b.cacheSavingsUsd || 0) * 10000) / 10000;
   return b;
 }
 
@@ -122,7 +124,15 @@ export function estimateCostUsd(usage, rate) {
   return Number.isFinite(cost) ? cost : 0;
 }
 
-function addUsageToBucket(bucket, usage, estCost, isNewSession = false) {
+export function estimateCacheSavingsUsd(usage, rate) {
+  if (!rate) return 0;
+  const cached = Math.max(0, Number(usage.cachedInputTokens || 0));
+  const diffPer1M = Math.max(0, Number(rate.inputPer1M || 0) - Number(rate.cachedInputPer1M || 0));
+  const saved = (cached * diffPer1M) / 1_000_000;
+  return Number.isFinite(saved) ? saved : 0;
+}
+
+function addUsageToBucket(bucket, usage, estCost, cacheSaved = 0, isNewSession = false) {
   bucket.inputTokens += Number(usage.inputTokens || 0);
   bucket.cachedInputTokens += Number(usage.cachedInputTokens || 0);
   bucket.cacheWriteTokens += Number(usage.cacheWriteTokens || 0);
@@ -132,13 +142,14 @@ function addUsageToBucket(bucket, usage, estCost, isNewSession = false) {
   if (isNewSession) bucket.sessions += 1;
   bucket.recordedCostUsd += Number(usage.recordedCostUsd || 0);
   bucket.estimatedApiCostUsd += Number(estCost || 0);
+  bucket.cacheSavingsUsd += Number(cacheSaved || 0);
 }
 
-function addUsageToWindows(windowed, tsMs, nowMs, todayStartMs, usage, estCost, isNewSession = false) {
-  addUsageToBucket(windowed.allTime, usage, estCost, isNewSession);
-  if (tsMs >= todayStartMs) addUsageToBucket(windowed.today, usage, estCost, isNewSession);
-  if (tsMs >= nowMs - 7 * DAY_MS) addUsageToBucket(windowed.week, usage, estCost, isNewSession);
-  if (tsMs >= nowMs - 30 * DAY_MS) addUsageToBucket(windowed.month, usage, estCost, isNewSession);
+function addUsageToWindows(windowed, tsMs, nowMs, todayStartMs, usage, estCost, cacheSaved = 0, isNewSession = false) {
+  addUsageToBucket(windowed.allTime, usage, estCost, cacheSaved, isNewSession);
+  if (tsMs >= todayStartMs) addUsageToBucket(windowed.today, usage, estCost, cacheSaved, isNewSession);
+  if (tsMs >= nowMs - 7 * DAY_MS) addUsageToBucket(windowed.week, usage, estCost, cacheSaved, isNewSession);
+  if (tsMs >= nowMs - 30 * DAY_MS) addUsageToBucket(windowed.month, usage, estCost, cacheSaved, isNewSession);
 }
 
 async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
@@ -492,6 +503,26 @@ export async function collectAllTelemetry({
     }
   }
 
+  // Build 14-day daily time series for SVG chart
+  const dailyMap = new Map();
+  for (let offset = 13; offset >= 0; offset--) {
+    const dayDate = new Date(todayStartMs - offset * DAY_MS);
+    const yyyy = dayDate.getFullYear();
+    const mm = String(dayDate.getMonth() + 1).padStart(2, '0');
+    const dd = String(dayDate.getDate()).padStart(2, '0');
+    const key = `${yyyy}-${mm}-${dd}`;
+    dailyMap.set(key, {
+      date: key,
+      label: `${dd}.${mm}`,
+      totalTokens: 0,
+      cachedTokens: 0,
+      outputTokens: 0,
+      sessions: 0,
+      estimatedApiCostUsd: 0,
+      cacheSavingsUsd: 0,
+    });
+  }
+
   const allRecords = [...codexRaw.records, ...claudeRaw.records];
   for (const rec of allRecords) {
     const pid = rec.providerId;
@@ -503,11 +534,24 @@ export async function collectAllTelemetry({
       customPricing,
     });
     const estCost = estimateCostUsd(rec.usage, rate);
+    const cacheSaved = estimateCacheSavingsUsd(rec.usage, rate);
 
-    addUsageToWindows(totals, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, true);
+    addUsageToWindows(totals, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, true);
     if (byProvider[pid]) {
       byProvider[pid].telemetryAvailable = true;
-      addUsageToWindows(byProvider[pid].windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, true);
+      addUsageToWindows(byProvider[pid].windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, true);
+    }
+
+    const recDate = new Date(rec.tsMs);
+    const dayKey = `${recDate.getFullYear()}-${String(recDate.getMonth() + 1).padStart(2, '0')}-${String(recDate.getDate()).padStart(2, '0')}`;
+    const dayBucket = dailyMap.get(dayKey);
+    if (dayBucket) {
+      dayBucket.totalTokens += Number(rec.usage.totalTokens || 0);
+      dayBucket.cachedTokens += Number(rec.usage.cachedInputTokens || 0);
+      dayBucket.outputTokens += Number(rec.usage.outputTokens || 0);
+      dayBucket.sessions += 1;
+      dayBucket.estimatedApiCostUsd = Math.round((dayBucket.estimatedApiCostUsd + estCost) * 10000) / 10000;
+      dayBucket.cacheSavingsUsd = Math.round((dayBucket.cacheSavingsUsd + cacheSaved) * 10000) / 10000;
     }
 
     const key = `${pid}::${mid}`;
@@ -529,7 +573,7 @@ export async function collectAllTelemetry({
     if (!mEntry.contextWindow && rec.contextWindow) {
       mEntry.contextWindow = rec.contextWindow;
     }
-    addUsageToWindows(mEntry.windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, true);
+    addUsageToWindows(mEntry.windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, true);
   }
 
   // Also include catalog models with live quota or specs even if 0 recorded tokens locally (Antigravity + visible Codex)
@@ -579,6 +623,7 @@ export async function collectAllTelemetry({
     collectedAtUtc: new Date(nowMs).toISOString(),
     currency: pricingCatalog?.currency || 'USD',
     totals,
+    dailySeries: [...dailyMap.values()],
     byProvider,
     modelsBreakdown,
   };

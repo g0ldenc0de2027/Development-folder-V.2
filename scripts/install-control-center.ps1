@@ -46,9 +46,18 @@ if ([string]::IsNullOrWhiteSpace($DevFolderRoot)) {
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($KbRoot)) {
+if ([string]::IsNullOrWhiteSpace($KbRoot) -or -not [IO.Directory]::Exists($KbRoot)) {
     $kbCandidate = Join-Path $DevFolderRoot 'Knowledge_Base'
-    if ([IO.Directory]::Exists($kbCandidate)) { $KbRoot = $kbCandidate }
+    if ([IO.Directory]::Exists($kbCandidate)) {
+        $KbRoot = $kbCandidate
+    } else {
+        $workspaceTop = Split-Path -Parent $DevFolderRoot
+        $siblingKb = @(Get-ChildItem -LiteralPath $workspaceTop -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $cand = Join-Path $_.FullName 'KB'
+            if ([IO.Directory]::Exists((Join-Path $cand '.git')) -and [IO.Directory]::Exists((Join-Path $cand 'knowledge'))) { $cand }
+        })
+        if ($siblingKb.Count -gt 0) { $KbRoot = $siblingKb[0] }
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($HubRoot)) {
@@ -88,6 +97,11 @@ foreach ($rel in $itemsToCopy) {
     } else {
         Copy-Item -LiteralPath $srcPath -Destination $dstPath -Force
     }
+}
+
+$extManifestSrc = Join-Path (Join-Path (Join-Path $repoRoot 'config') 'control-center') 'extensions.json'
+if (Test-Path -LiteralPath $extManifestSrc -PathType Leaf) {
+    Copy-Item -LiteralPath $extManifestSrc -Destination (Join-Path $PluginDir 'default-extensions.json') -Force
 }
 
 $rootsPayload = [ordered]@{

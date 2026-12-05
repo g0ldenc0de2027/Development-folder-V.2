@@ -11,13 +11,17 @@ import {
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
+import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
+import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
 import { createFleetModelsModule } from '../modules/fleet-models.mjs';
+import { createKnowledgeBaseModule } from '../modules/knowledge-base.mjs';
 import { createLogsScoreboardModule } from '../modules/logs-scoreboard.mjs';
 import { createMissionControlModule } from '../modules/mission-control.mjs';
 import { createPrReleaseGateModule } from '../modules/pr-release-gate.mjs';
+import { createProjectsFactoryModule } from '../modules/projects-factory.mjs';
 import { createQueueWorkbenchesModule } from '../modules/queue-workbenches.mjs';
 import { createModuleRegistry } from '../modules/registry.mjs';
-import { createRoadmapSlotsModule } from '../modules/roadmap-slots.mjs';
+import { createSpecGateSecurityModule } from '../modules/spec-gate-security.mjs';
 import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
@@ -45,7 +49,11 @@ export function createControlCenterContext(roots) {
     createQueueWorkbenchesModule(),
     createLogsScoreboardModule(),
     createPrReleaseGateModule(),
-    createRoadmapSlotsModule(),
+    createProjectsFactoryModule(),
+    createSpecGateSecurityModule(),
+    createKnowledgeBaseModule(),
+    createBackupHandoverModule(),
+    createExtensionsSystemModule(),
   ]);
   return { roots, store, supervisor, registry };
 }
@@ -77,7 +85,7 @@ function buildCompactStatusText(dashboard) {
 
 export function createControlCenterMcpServer(ctx) {
   const server = new Server(
-    { name: 'df-control-center', version: '0.1.0' },
+    { name: 'df-control-center', version: '1.0.0' },
     { capabilities: { tools: {}, resources: {} } },
   );
 

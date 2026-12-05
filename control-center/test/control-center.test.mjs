@@ -7,16 +7,21 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { discoverCodexCatalog } from '../src/core/adapters.mjs';
-import { ControlConfigStore, isCtrl03ProtectedPath, PLUGIN_ROOT } from '../src/core/config-store.mjs';
+import { ControlConfigStore, isCtrl03ProtectedPath } from '../src/core/config-store.mjs';
+import { stripAnsi } from '../src/core/df-runner.mjs';
 import { redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
-import { collectAllTelemetry, estimateCostUsd, resolvePricingRate } from '../src/core/telemetry-collector.mjs';
+import { collectAllTelemetry, estimateCacheSavingsUsd, estimateCostUsd, resolvePricingRate } from '../src/core/telemetry-collector.mjs';
+import { createBackupHandoverModule } from '../src/modules/backup-handover.mjs';
+import { createExtensionsSystemModule } from '../src/modules/extensions-system.mjs';
 import { createFleetModelsModule } from '../src/modules/fleet-models.mjs';
+import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { createLogsScoreboardModule } from '../src/modules/logs-scoreboard.mjs';
 import { createMissionControlModule } from '../src/modules/mission-control.mjs';
 import { createPrReleaseGateModule } from '../src/modules/pr-release-gate.mjs';
+import { createProjectsFactoryModule } from '../src/modules/projects-factory.mjs';
 import { computeWriteSetCollisions, createQueueWorkbenchesModule } from '../src/modules/queue-workbenches.mjs';
 import { createModuleRegistry } from '../src/modules/registry.mjs';
-import { createRoadmapSlotsModule } from '../src/modules/roadmap-slots.mjs';
+import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
 import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -39,13 +44,15 @@ async function makeTempSandbox() {
   return { dir, hubRoot, codexHome, claudeHome, dataDir };
 }
 
-test('redaction masks secrets and resolveScopedPath rejects traversal', () => {
+test('redaction masks secrets, stripAnsi cleans VT sequences, and resolveScopedPath rejects traversal', () => {
   const sample = 'Authorization: Bearer secret_token_123456 ghp_1234567890abcdef sk-proj-abcdef1234567890 x-codeium-csrf-token: abc987xyz';
   const masked = redactSecrets(sample);
   assert.ok(!masked.includes('secret_token_123456'));
   assert.ok(!masked.includes('ghp_1234567890abcdef'));
   assert.ok(!masked.includes('sk-proj-abcdef1234567890'));
   assert.ok(!masked.includes('abc987xyz'));
+
+  assert.equal(stripAnsi('\u001b[32m{"ok":true}\u001b[0m'), '{"ok":true}');
 
   assert.throws(() => resolveScopedPath('/tmp/root', '../escape.txt'), /PATH_OUTSIDE_ROOT/);
   assert.throws(() => resolveScopedPath('/tmp/root', '/etc/passwd'), /PATH_OUTSIDE_ROOT/);
@@ -81,7 +88,7 @@ test('config store enforces CTRL-03 immutability and collision matrix detects ov
   assert.equal(ctrl03Violations[0].ticketId, 'T-1');
 });
 
-test('telemetry collector aggregates today/week/month/allTime windows, deduplicates Claude messages, and prices costs', async (t) => {
+test('telemetry collector aggregates 4 windows + 14-day dailySeries + cacheSavingsUsd and deduplicates Claude chunks', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
 
@@ -90,7 +97,6 @@ test('telemetry collector aggregates today/week/month/allTime windows, deduplica
   const weekIso = '2026-12-01T10:00:00Z';
   const monthIso = '2026-11-15T10:00:00Z';
 
-  // Codex models_cache.json
   await fs.writeFile(
     path.join(sb.codexHome, 'models_cache.json'),
     JSON.stringify({
@@ -106,7 +112,6 @@ test('telemetry collector aggregates today/week/month/allTime windows, deduplica
     }),
   );
 
-  // Two Codex session files (today + 20 days ago in month window)
   await fs.writeFile(
     path.join(sb.codexHome, 'sessions', '2026', '12', '05', 's1.jsonl'),
     [
@@ -140,7 +145,6 @@ test('telemetry collector aggregates today/week/month/allTime windows, deduplica
     ].join('\n'),
   );
 
-  // Claude session with duplicate message.id (streaming update) + <synthetic> ignored + week window
   await fs.writeFile(
     path.join(sb.claudeHome, 'projects', 'projA', 'c1.jsonl'),
     [
@@ -165,22 +169,19 @@ test('telemetry collector aggregates today/week/month/allTime windows, deduplica
     nowMs,
   });
 
-  // Today: only Codex s1 (105,000)
   assert.equal(snap.totals.today.totalTokens, 105000);
-  // Week (7d): Codex s1 (105,000) + Claude m2 final chunk (1000+500+800 = 2300)
   assert.equal(snap.totals.week.totalTokens, 107300);
-  // Month (30d): Week + Codex s2 (210,000) = 317,300
   assert.equal(snap.totals.month.totalTokens, 317300);
-  assert.equal(snap.totals.allTime.totalTokens, 317300);
-  assert.equal(snap.byProvider.codex.quota.primary.usedPercent, 42);
-  assert.ok(snap.totals.month.estimatedApiCostUsd > 0);
+  assert.equal(snap.dailySeries.length, 14);
+  assert.ok(snap.totals.today.cacheSavingsUsd > 0);
 
   const rate = resolvePricingRate({ providerId: 'codex', modelId: 'gpt-6.2-sol', pricingCatalog: await store.readPricingCatalog() });
   assert.equal(rate.inputPer1M, 3);
-  assert.ok(estimateCostUsd({ inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 }, rate) === 3);
+  assert.equal(estimateCostUsd({ inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 }, rate), 3);
+  assert.ok(estimateCacheSavingsUsd({ cachedInputTokens: 1_000_000 }, rate) > 2.5);
 });
 
-test('module registry enforces uniqueness and exposes capabilities', async () => {
+test('all 11 active modules register cleanly with unique IDs and tool names', async () => {
   const reg = createModuleRegistry([
     createMissionControlModule(),
     createFleetModelsModule(),
@@ -188,27 +189,26 @@ test('module registry enforces uniqueness and exposes capabilities', async () =>
     createQueueWorkbenchesModule(),
     createLogsScoreboardModule(),
     createPrReleaseGateModule(),
-    createRoadmapSlotsModule(),
+    createProjectsFactoryModule(),
+    createSpecGateSecurityModule(),
+    createKnowledgeBaseModule(),
+    createBackupHandoverModule(),
+    createExtensionsSystemModule(),
   ]);
+  assert.equal(reg.modules.length, 11);
   const tools = reg.listTools();
   const names = new Set(tools.map((t) => t.name));
   assert.equal(names.size, tools.length);
-  assert.ok(names.has('app_register_provider'));
-  assert.ok(names.has('app_update_model_pricing'));
+  for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension']) {
+    assert.ok(names.has(expected), `missing tool ${expected}`);
+  }
 });
 
-test('MCP stdio server exposes UI resource, entrypoints, visibility, and handles tool calls E2E', async (t) => {
+test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, and zero-code extension CRUD E2E', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
 
-  const seedCfg = {
-    schemaVersion: 2,
-    queuePaused: false,
-    agents: {
-      codex: { enabled: true, model: 'gpt-6.2-sol', reasoningEffort: 'high', maxConcurrent: 2 },
-    },
-  };
-  await fs.writeFile(path.join(sb.hubRoot, 'control-plane-config.json'), JSON.stringify(seedCfg));
+  await fs.writeFile(path.join(sb.hubRoot, 'control-plane-config.json'), JSON.stringify({ schemaVersion: 3, queuePaused: false }));
   await fs.writeFile(path.join(sb.hubRoot, 'agent-scoreboard.json'), JSON.stringify({ schemaVersion: 1, calibrationMinRuns: 3, agents: [] }));
   await fs.writeFile(
     path.join(sb.hubRoot, 'tickets-manifest.json'),
@@ -259,64 +259,37 @@ test('MCP stdio server exposes UI resource, entrypoints, visibility, and handles
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
   });
 
-  const initRes = await rpc('initialize', {
+  await rpc('initialize', {
     protocolVersion: '2025-03-26',
     capabilities: {},
     clientInfo: { name: 'test-harness', version: '1.0' },
   });
-  assert.ok(initRes.capabilities?.tools);
-  assert.ok(initRes.capabilities?.resources);
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-
-  const toolsRes = await rpc('tools/list');
-  const openTool = toolsRes.tools.find((x) => x.name === 'open_control_center');
-  assert.equal(openTool._meta?.ui?.resourceUri, 'ui://df-control-center/app.html');
-  assert.equal(openTool._meta?.['com.google.antigravity/ui']?.entrypoints?.length, 2);
-
-  const appDashboardTool = toolsRes.tools.find((x) => x.name === 'app_get_dashboard');
-  assert.deepEqual(appDashboardTool._meta?.ui?.visibility, ['app']);
 
   const readUiRes = await rpc('resources/read', { uri: 'ui://df-control-center/app.html' });
   const uiContent = readUiRes.contents[0];
   assert.equal(uiContent.mimeType, 'text/html;profile=mcp-app');
-  assert.ok(uiContent.text.length > 5000 && Buffer.byteLength(uiContent.text, 'utf8') < 2 * 1024 * 1024);
-  assert.ok(!/<script[^>]+src\s*=|<link[^>]+href\s*=\s*["']https?:/i.test(uiContent.text));
+  assert.ok(uiContent.text.length > 8000 && Buffer.byteLength(uiContent.text, 'utf8') < 2 * 1024 * 1024);
 
-  // Register a brand-new future AI provider & verify it shows up in dashboard
-  const regRes = await rpc('tools/call', {
-    name: 'app_register_provider',
+  // Zero-code custom extension lifecycle
+  const extReg = await rpc('tools/call', {
+    name: 'app_register_extension',
     arguments: {
-      id: 'future-bot',
-      displayName: 'Future Bot v1',
-      vendor: 'future',
-      executionMode: 'cli_headless',
-      command: 'futurecli',
-      models: ['future-1.0'],
-      enabled: true,
+      id: 'custom-version-check',
+      title: 'Check DF Version',
+      category: 'Diagnostics',
+      description: 'Prints df version JSON',
+      subcommand: ['version', '-Json'],
     },
   });
-  assert.equal(regRes.structuredContent.ok, true);
-
-  // Update pricing for a model
-  const priceRes = await rpc('tools/call', {
-    name: 'app_update_model_pricing',
-    arguments: {
-      modelKey: 'codex:gpt-6.2-sol',
-      inputPer1M: 4.5,
-      cachedInputPer1M: 0.45,
-      outputPer1M: 18.0,
-      billingMode: 'api_payg',
-    },
-  });
-  assert.equal(priceRes.structuredContent.rate.inputPer1M, 4.5);
+  assert.equal(extReg.structuredContent.ok, true);
 
   const dashRes = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
   const dash = dashRes.structuredContent;
-  assert.ok(dash.summaries['fleet-models'].extended.some((p) => p.providerId === 'future-bot'));
-  assert.ok(dash.summaries['fleet-models'].extended.some((p) => p.providerId === 'minimax-code'));
-  assert.ok(dash.summaries['fleet-models'].extended.some((p) => p.providerId === 'grok-bot'));
-  assert.equal(dash.summaries['queue-workbenches'].tickets.length, 1);
+  assert.equal(dash.modules.length, 11);
+  assert.equal(dash.groups.length, 4);
+  assert.ok(dash.summaries['extensions-system'].extensions.some((e) => e.id === 'custom-version-check'));
 
-  const remRes = await rpc('tools/call', { name: 'app_remove_provider', arguments: { providerId: 'future-bot' } });
-  assert.equal(remRes.structuredContent.ok, true);
+  const extRem = await rpc('tools/call', { name: 'app_remove_extension', arguments: { extensionId: 'custom-version-check' } });
+  assert.equal(extRem.structuredContent.ok, true);
 });

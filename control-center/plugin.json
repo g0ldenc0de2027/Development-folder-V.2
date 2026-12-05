@@ -1,12 +1,12 @@
 {
   "name": "df-control-center",
   "displayName": "DF Control Center",
-  "version": "0.1.0",
-  "description": "Unified Development Folder V.2 and Multi-AI Fleet Control Center: configure Antigravity, ChatGPT/Codex and Claude Code models, reasoning effort, routing, CTRL-03 guardrails, workbenches, live logs, scoreboard, and GitHub PR gates.",
+  "version": "1.0.0",
+  "description": "Flagship Unified Control Plane for Development Folder V.2, Knowledge Base, and Multi-AI Fleet: live models, quotas, 14-day token/cost analytics, workbenches, PR gates, Project Factory, Spec/Deps/SBOM runners, KB search, Backups, and zero-code Extension Studio.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Open DF Control Center to inspect the AI fleet and models",
-    "Check live status of the AI fleet, active workbenches, and queue collisions",
-    "Inspect open Pull Requests and Hosted CI readiness across V2 and Knowledge Base"
+    "Open DF Control Center",
+    "Check live AI quotas, daily token spend, and active workbenches",
+    "Open DF Control Center on PR & Release Gate to review V2 and Knowledge Base PRs"
   ]
 }

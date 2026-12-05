@@ -76,11 +76,22 @@ export class ModuleRegistry {
     const summaries = {};
     const alerts = [];
 
+    const capById = new Map((capabilities.modules || []).map((m) => [m.id, m]));
     for (const mod of this.modules) {
       if (typeof mod.getSummary === 'function') {
         const res = await mod.getSummary(sharedCtx);
         if (res && typeof res === 'object') {
-          if (res.descriptor) descriptors.push(res.descriptor);
+          if (res.descriptor) {
+            const capMeta = capById.get(res.descriptor.id) || {};
+            descriptors.push({
+              group: capMeta.group || 'operations',
+              icon: capMeta.icon || '•',
+              title: capMeta.title || res.descriptor.title,
+              shortTitle: capMeta.shortTitle || res.descriptor.shortTitle,
+              description: capMeta.description || '',
+              ...res.descriptor,
+            });
+          }
           if (Array.isArray(res.descriptors)) descriptors.push(...res.descriptors);
           if (res.data !== undefined) summaries[mod.id] = res.data;
           if (Array.isArray(res.alerts)) alerts.push(...res.alerts);
@@ -93,7 +104,9 @@ export class ModuleRegistry {
     return {
       generatedAtUtc: new Date().toISOString(),
       product: capabilities.product || 'DF Control Center',
-      schemaVersion: controlConfig.schemaVersion || 2,
+      version: capabilities.version || '1.0.0',
+      schemaVersion: controlConfig.schemaVersion || 3,
+      groups: Array.isArray(capabilities.groups) ? capabilities.groups : [],
       rootsConfigured: ctx.roots.configured,
       roots: {
         hubConfigured: Boolean(ctx.roots.hubRoot),
