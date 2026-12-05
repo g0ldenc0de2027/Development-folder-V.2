@@ -300,35 +300,112 @@ try {
         $g10Text.Contains($ccRes.archiveSha256)
     ) 'Export-DfHandoverPack -ClientContour writes digest-bound G9-RELEASE-AUTH.md and G10-ACCEPTANCE-ACT.md'
 
-    $claimsPass = Test-DfDeliveryClaimsGuard `
-        -ExpectedCommitSha 'abcdef123456' -ReportedCommitSha 'abcdef123456' `
-        -TestedPackageSha256 $ccRes.archiveSha256 -ArtifactPackageSha256 $ccRes.archiveSha256 `
-        -Checks @(@{ name = 'unit'; status = 'PASS'; required = $true }) `
-        -OpenDefects @(@{ id = 'DEF-10'; severity = 'P1'; status = 'open' }) `
-        -Waivers @(@{ defectId = 'DEF-10'; signedBy = 'owner'; rationale = 'Mitigated via feature flag' }) `
-        -ClientContour -G7Merged $true -ReleaseAuthorizedG9 $true -CustomerAcceptedG10 $true
-
-    $claimsFail = Test-DfDeliveryClaimsGuard `
-        -ExpectedCommitSha 'abcdef123456' -ReportedCommitSha '999999999999' `
-        -TestedPackageSha256 $ccRes.archiveSha256 -ArtifactPackageSha256 ('0' * 64) `
-        -Checks @(@{ name = 'e2e'; status = 'NOT_COVERED'; required = $true }) `
-        -OpenDefects @(@{ id = 'DEF-99'; severity = 'P0'; status = 'open' }) `
-        -ClientContour -G7Merged $true -ReleaseAuthorizedG9 $false -CustomerAcceptedG10 $true
-    $failCodes = @($claimsFail.findings | ForEach-Object { $_['code'] })
+    $g9Text = [IO.File]::ReadAllText($g9Path, $utf8)
     Assert-That (
-        $claimsPass.status -ceq 'pass' -and $claimsPass.verified -and
-        $claimsFail.status -ceq 'fail' -and
-        ($failCodes -ccontains 'CLAIMS_COMMIT_SHA_MISMATCH') -and
-        ($failCodes -ccontains 'CLAIMS_PACKAGE_SHA_MISMATCH') -and
-        ($failCodes -ccontains 'CLAIMS_G10_WITHOUT_G9') -and
-        ($failCodes -ccontains 'CLAIMS_UNVERIFIED_CHECK') -and
-        ($failCodes -ccontains 'CLAIMS_OPEN_P0_P1_WITHOUT_WAIVER')
-    ) 'Test-DfDeliveryClaimsGuard enforces package/commit SHA match, G9->G10 order, zero NOT_COVERED, and P0/P1 waiver'
+        $g9Text.Contains('Authorization Status:** DRAFT_PENDING_G9_REVIEW') -and
+        $g9Text.Contains('Open P0/P1 Without Signed Waiver:** UNVERIFIED_DURING_EXPORT') -and
+        $g10Text.Contains('Customer Acceptance Status:** PENDING_G10_SIGNATURE') -and
+        $g10Text.Contains('Zero Unverified Claims Guard:** NOT_VERIFIED_BY_EXPORT')
+    ) 'Unsigned ClientContour export leaves G9 and G10 pending'
 
-    $claimsJsonPath = Join-Path $fixtureRoot 'claims-bad.json'
-    [IO.File]::WriteAllText($claimsJsonPath, (@{ expectedCommitSha = 'aaa1111'; reportedCommitSha = 'bbb2222'; clientContour = $true; artifactPackageSha256 = '1234'; testedPackageSha256 = '5678' } | ConvertTo-Json), $utf8)
-    & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $claimsJsonPath -Json *> $null
-    Assert-That ($LASTEXITCODE -ne 0) 'df handover -VerifyClaims CLI fails closed on mismatched claims'
+    $emptyClaimsPath = Join-Path $fixtureRoot 'claims-empty.json'
+    [IO.File]::WriteAllText($emptyClaimsPath, '{}', $utf8)
+    & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $emptyClaimsPath -Json *> $null
+    Assert-That ($LASTEXITCODE -ne 0) 'df handover -VerifyClaims rejects an empty claims object'
+
+    $failedOutDir = Join-Path $fixtureRoot 'handover-cc-bad-key'
+    $invalidKeyPath = Join-Path $fixtureRoot 'invalid-signing-key.pem'
+    [IO.File]::WriteAllText($invalidKeyPath, 'invalid fixture key', $utf8)
+    $signingFailed = $false
+    try {
+        $null = Export-DfHandoverPack -ProjectRoot $fullDir -OutDir $failedOutDir -ClientContour -SigningKeyPath $invalidKeyPath
+    } catch {
+        $signingFailed = $true
+    }
+    Assert-That (
+        $signingFailed -and
+        -not (Test-Path -LiteralPath (Join-Path $failedOutDir 'G9-RELEASE-AUTH.md')) -and
+        -not (Test-Path -LiteralPath (Join-Path $failedOutDir 'G10-ACCEPTANCE-ACT.md'))
+    ) 'Interrupted ClientContour export leaves no G9 or G10 documents after signing fails'
+
+    $commit = 'abcdef1234567890abcdef1234567890abcdef12'
+    $archive = Join-Path $ccOutDir $ccRes.archiveFile
+    $asOfUtc = [datetimeoffset]'2026-01-02T00:00:00Z'
+    $validWaiver = @{
+        defectId = 'DEF-10'
+        author = 'fixture-owner'
+        role = 'owner'
+        reason = 'Mitigated via feature flag'
+        approvedAt = '2026-01-01T00:00:00Z'
+        expiresAt = '2099-01-01T00:00:00Z'
+        artifactSha256 = $ccRes.archiveSha256
+    }
+    $validClaims = @{
+        schemaVersion = 2
+        expectedCommitSha = $commit
+        reportedCommitSha = $commit
+        testedPackageSha256 = $ccRes.archiveSha256
+        artifactPackageSha256 = $ccRes.archiveSha256
+        requiredCheckIds = @('unit')
+        checks = @(@{ id = 'unit'; status = 'pass'; commitSha = $commit })
+        openDefects = @(@{ id = 'DEF-10'; severity = 'P1'; status = 'open' })
+        waivers = @($validWaiver)
+        g7Merged = $true
+        releaseAuthorizedG9 = $true
+        customerAcceptedG10 = $true
+    }
+    $claimsPass = Test-DfDeliveryClaimsGuard @validClaims -ArchivePath $archive -AsOfUtc $asOfUtc -ClientContour
+    Assert-That ($claimsPass.status -ceq 'pass' -and $claimsPass.verified) 'VerifyClaims accepts schema 2 with a valid waiver and matching archive'
+
+    $expiredWaiver = $validWaiver.Clone()
+    $expiredWaiver.expiresAt = $asOfUtc.ToString('o')
+    $foreignWaiver = $validWaiver.Clone()
+    $foreignWaiver.artifactSha256 = '0' * 64
+    $unauthorizedWaiver = $validWaiver.Clone()
+    $unauthorizedWaiver.role = 'developer'
+    $cases = @(
+        @{ Name = 'missing schema'; Key = 'schemaVersion'; Value = $null; Code = 'CLAIMS_SCHEMA_VERSION' }
+        @{ Name = 'string schema'; Key = 'schemaVersion'; Value = '2'; Code = 'CLAIMS_SCHEMA_VERSION' }
+        @{ Name = 'unequal commit SHA'; Key = 'reportedCommitSha'; Value = ('9' * 40); Code = 'CLAIMS_COMMIT_SHA_MISMATCH' }
+        @{ Name = 'malformed commit SHA'; Key = 'expectedCommitSha'; Value = "bad"; Code = 'CLAIMS_COMMIT_SHA_MISMATCH' }
+        @{ Name = 'unequal package SHA'; Key = 'artifactPackageSha256'; Value = ('0' * 64); Code = 'CLAIMS_PACKAGE_SHA_MISMATCH' }
+        @{ Name = 'matching but malformed package SHAs'; Overrides = @{ testedPackageSha256 = ('z' * 64); artifactPackageSha256 = ('z' * 64) }; Code = 'CLAIMS_PACKAGE_SHA_MISMATCH' }
+        @{ Name = 'on-disk archive mismatch'; Overrides = @{ testedPackageSha256 = ('0' * 64); artifactPackageSha256 = ('0' * 64); waivers = @() }; Code = 'CLAIMS_ARCHIVE_SHA_MISMATCH' }
+        @{ Name = 'empty required ID list'; Key = 'requiredCheckIds'; Value = @(); Code = 'CLAIMS_REQUIRED_CHECK_IDS' }
+        @{ Name = 'missing required check'; Key = 'requiredCheckIds'; Value = @('unit', 'e2e'); Code = 'CLAIMS_REQUIRED_CHECK_MISSING' }
+        @{ Name = 'check from another commit'; Key = 'checks'; Value = @(@{ id = 'unit'; status = 'PASS'; commitSha = ('9' * 40) }); Code = 'CLAIMS_UNVERIFIED_CHECK' }
+        @{ Name = 'missing G7'; Key = 'g7Merged'; Value = $null; Code = 'CLAIMS_G10_WITHOUT_G7' }
+        @{ Name = 'string G9'; Key = 'releaseAuthorizedG9'; Value = 'true'; Code = 'CLAIMS_G10_WITHOUT_G9' }
+        @{ Name = 'unwaived open P1'; Key = 'waivers'; Value = @(); Code = 'CLAIMS_OPEN_P0_P1_WITHOUT_WAIVER' }
+        @{ Name = 'string waiver'; Key = 'waivers'; Value = @('DEF-10'); Code = 'CLAIMS_INVALID_WAIVER' }
+        @{ Name = 'expired waiver'; Key = 'waivers'; Value = @($expiredWaiver); Code = 'CLAIMS_INVALID_WAIVER' }
+        @{ Name = 'waiver for another artifact'; Key = 'waivers'; Value = @($foreignWaiver); Code = 'CLAIMS_INVALID_WAIVER' }
+        @{ Name = 'waiver with unauthorized role'; Key = 'waivers'; Value = @($unauthorizedWaiver); Code = 'CLAIMS_INVALID_WAIVER' }
+    )
+    foreach ($status in @('UNRECOGNIZED', 'NOT_COVERED', 'PENDING', 'SKIPPED', '', $null)) {
+        $cases += @{ Name = "required check with status '$status'"; Key = 'checks'; Value = @(@{ id = 'unit'; status = $status; commitSha = $commit; required = $false }); Code = 'CLAIMS_UNVERIFIED_CHECK' }
+    }
+    foreach ($case in $cases) {
+        $argsForCase = $validClaims.Clone()
+        if ($case.ContainsKey('Overrides')) {
+            foreach ($key in $case.Overrides.Keys) { $argsForCase[$key] = $case.Overrides[$key] }
+        } else {
+            $argsForCase[$case.Key] = $case.Value
+        }
+        $result = Test-DfDeliveryClaimsGuard @argsForCase -ArchivePath $archive -AsOfUtc $asOfUtc -ClientContour
+        Assert-That (
+            $result.status -ceq 'fail' -and -not $result.verified -and $case.Code -cin $result.findings.code
+        ) "VerifyClaims rejects $($case.Name)"
+    }
+
+    $claimsJsonPath = Join-Path $fixtureRoot 'claims.json'
+    [IO.File]::WriteAllText($claimsJsonPath, ($validClaims | ConvertTo-Json -Depth 5), $utf8)
+    $verifiedClaims = & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $claimsJsonPath -ArchivePath $archive -Json | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $verifiedClaims.verified) 'df handover -VerifyClaims CLI accepts schema 2 and verifies ArchivePath'
+    $wrongArchive = Join-Path $fullOutDir $fullRes.archiveFile
+    & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $claimsJsonPath -ArchivePath $wrongArchive -Json *> $null
+    Assert-That ($LASTEXITCODE -ne 0) 'df handover -VerifyClaims CLI rejects a different archive'
+
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
