@@ -140,6 +140,9 @@ $savedEnv=$env:ETALON_KNOWLEDGE_BASE
 try {
     [IO.Directory]::CreateDirectory($scratch)|Out-Null
     $env:ETALON_KNOWLEDGE_BASE=$null
+    Case 'Legacy KB capture rejects cron retention' {
+        Run @('capture','-RetainCron') 1 'KB_RETAIN_CRON_FORBIDDEN'
+    }
     Case 'LKB-002 valid local corpus' { if((Run @('check')).result.records -ne 3){throw 'count'} }
     Case 'LKB-004 Unicode search and withdrawn exclusion' { if((Run @('search','-Query','Привет')).result.records.Count -ne 2){throw 'search count'} }
     Case 'LKB-004 literal metacharacters' { if((Run @('search','-Query','[x]')).result.records.Count -ne 2){throw 'literal'} }
@@ -910,7 +913,7 @@ try {
     if(($locales -join ',') -cne 'ru,en,zh-Hans,hi,es,ar,fr,bn,pt-BR,de'){throw 'owner contract: locale set'}
     $script:passed++
     Write-Output 'PASS: LKB-001 owner rule and locale contract'
-    if ($passed -ne 91) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 91, got " + $passed) }
+    if ($passed -ne 92) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 92, got " + $passed) }
     Write-Output ('KB-REGRESSIONS: '+$passed+' passed, 0 failed')
     exit 0
 } catch {

@@ -227,8 +227,15 @@ function Invoke-KbSafeIngest {
         [string]$Scope = 'project',
         [string]$Author = 'studio-ingest',
         [string]$Runtime = 'df-cli',
-        [switch]$DryRun
+        [switch]$DryRun,
+        [Alias('retain_cron')][switch]$RetainCron,
+        [string]$CallerRole = ''
     )
+
+    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron') -or
+        $Runtime.Trim() -in @('cron','role:cron','background-cron')) {
+        throw 'KB_INGEST_CRON_FORBIDDEN'
+    }
 
     $projFull = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
     $fileFull = Assert-KbLocalPath -Path $Path -MustExist $true

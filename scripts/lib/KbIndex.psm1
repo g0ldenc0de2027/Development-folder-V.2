@@ -395,10 +395,10 @@ function Assert-KbNoSecret([string]$Text) {
 }
 
 function Read-KbCatalogNormalized {
-    param([Parameter(Mandatory)][string]$Root)
+    param([Parameter(Mandatory)][string]$Root, [byte[]]$CatalogBytes)
     $fullRoot = Assert-KbLocalPath -Path $Root -MustExist $true
     $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
-    $catalogBytes = [IO.File]::ReadAllBytes($catalogPath)
+    if ($null -eq $CatalogBytes) { $CatalogBytes = [IO.File]::ReadAllBytes($catalogPath) }
     $catalogSha = Get-BytesSha256 $catalogBytes
     $doc = $script:Kb2Utf8.GetString($catalogBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
     if ($doc -isnot [Collections.IDictionary]) { throw 'KB2_CATALOG_INVALID' }
@@ -644,6 +644,29 @@ CREATE TABLE mental_models (
 );
 '@
 
+function Test-KbIndexCorpus {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ProjectRoot, [byte[]]$CatalogBytes)
+
+    $corpus = Read-KbCatalogNormalized -Root $ProjectRoot -CatalogBytes $CatalogBytes
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $recordsDir = Assert-KbLocalPath -Path (Join-Path $corpus.projectRoot 'knowledge/records') -MustExist $true
+    foreach ($record in $corpus.records) {
+        if (-not $paths.Add($record.relPath)) { throw 'KB2_RECORD_PATH' }
+        Assert-KbNoSecret ($record.title + "`n" + $record.bodyMarkdown + "`n" + ($record.sources -join "`n"))
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $recordsDir -File -Force -Filter '*.md') {
+        if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'KB2_REPARSE_POINT' }
+        if (-not $paths.Contains("knowledge/records/$($file.Name)")) { throw 'KB2_ORPHAN_RECORD' }
+    }
+    return @{
+        projectId = $corpus.projectId
+        collectionId = $corpus.collectionId
+        catalogSha256 = $corpus.catalogSha256
+        recordCount = $corpus.records.Count
+    }
+}
+
 function Build-KbIndex {
     [CmdletBinding()]
     param(
@@ -652,6 +675,12 @@ function Build-KbIndex {
     )
 
     $corpus = Read-KbCatalogNormalized -Root $ProjectRoot
+    return Write-KbIndex -Corpus $corpus -IndexPath $IndexPath
+}
+
+function Write-KbIndex {
+    param([Parameter(Mandatory)]$Corpus, [string]$IndexPath)
+
     if ([string]::IsNullOrWhiteSpace($IndexPath)) {
         $IndexPath = Join-Path $corpus.projectRoot '.index/kb.sqlite'
     }
@@ -923,7 +952,7 @@ function Ensure-FreshKbIndex {
     }
     $state = 'ready'
     if ($needsBuild) {
-        $null = Build-KbIndex -ProjectRoot $corpus.projectRoot -IndexPath $targetPath
+        $null = Write-KbIndex -Corpus $corpus -IndexPath $targetPath
         $state = 'rebuilt'
     }
     return [pscustomobject]@{
@@ -987,26 +1016,7 @@ $script:Kb2AclRecordSql = @'
 )
 '@
 
-function Get-KbGraphWalk {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$ProjectRoot,
-        [Parameter(Mandatory)][string]$EntityId,
-        [string]$AsOf,
-        [string]$CallerProjectId,
-        [string]$CallerRole = 'role:owner',
-        [switch]$AllowRestricted,
-        [ValidateRange(1,4)][int]$MaxDepth = 2,
-        [string]$IndexPath
-    )
-
-    if ([string]::IsNullOrWhiteSpace($EntityId)) { throw 'KB2_ENTITY_ID_REQUIRED' }
-    $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
-    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
-    $params['start_entity_id'] = $EntityId
-    $params['max_depth'] = $MaxDepth
-
-    $sql = @"
+$script:Kb2GraphWalkCte = @"
 WITH RECURSIVE graph_walk(entity_id, depth, path_text, source_record_id, visited) AS (
     SELECT e.entity_id, 0, e.label, NULL, '|' || e.entity_id || '|'
     FROM entities e
@@ -1047,6 +1057,29 @@ WITH RECURSIVE graph_walk(entity_id, depth, path_text, source_record_id, visited
           )
       )
 )
+"@
+
+function Get-KbGraphWalk {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$EntityId,
+        [string]$AsOf,
+        [string]$CallerProjectId,
+        [string]$CallerRole = 'role:owner',
+        [switch]$AllowRestricted,
+        [ValidateRange(1,4)][int]$MaxDepth = 2,
+        [string]$IndexPath
+    )
+
+    if ([string]::IsNullOrWhiteSpace($EntityId)) { throw 'KB2_ENTITY_ID_REQUIRED' }
+    $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
+    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
+    $params['start_entity_id'] = $EntityId
+    $params['max_depth'] = $MaxDepth
+
+    $sql = @"
+$script:Kb2GraphWalkCte
 SELECT entity_id, depth, path_text, source_record_id
 FROM graph_walk
 WHERE depth > 0
@@ -1134,78 +1167,85 @@ WHERE records_fts MATCH :query
   AND $($script:Kb2AclRecordSql)
 "@
 
-    $bm25Sql = @"
-SELECT
-    r.id, r.kind, r.title, r.status, r.classification, r.scope, r.origin_project_id,
+    $params['start_entity_id'] = $EntityId
+    $params['max_depth'] = 2
+    $params['result_limit'] = $Limit
+
+    # Each channel proposes up to 100 candidates. Aggregate their reciprocal ranks
+    # before fetching result metadata. One statement pins all channels to one snapshot.
+    $sql = @"
+$script:Kb2GraphWalkCte,
+bm25_top AS MATERIALIZED (
+    SELECT r.id, bm25(records_fts, 1.0, 2.5, 1.0) AS score
+    FROM records_fts JOIN records r ON r.rowid = records_fts.rowid
+    $whereClause
+    ORDER BY score, r.id LIMIT 100
+),
+eligible_text AS MATERIALIZED (
+    SELECT r.id, COALESCE(r.valid_from, r.recorded_at) AS effective_at, r.recorded_at
+    FROM records_fts JOIN records r ON r.rowid = records_fts.rowid
+    $whereClause
+),
+temporal_top AS (
+    SELECT id, effective_at, recorded_at FROM eligible_text
+    ORDER BY effective_at DESC, recorded_at DESC, id LIMIT 100
+),
+graph_matches AS MATERIALIZED (
+    SELECT source_record_id AS id, MIN(depth) AS depth
+    FROM graph_walk WHERE depth > 0
+    GROUP BY source_record_id
+),
+graph_top AS (
+    SELECT id, depth FROM graph_matches ORDER BY depth, id LIMIT 100
+),
+votes AS (
+    SELECT id, 1.0 / (60 + ROW_NUMBER() OVER (ORDER BY score, id)) AS score FROM bm25_top
+    UNION ALL
+    SELECT id, 0.8 / (60 + ROW_NUMBER() OVER (ORDER BY effective_at DESC, recorded_at DESC, id)) FROM temporal_top
+    UNION ALL
+    SELECT id, 0.9 / (60 + ROW_NUMBER() OVER (ORDER BY depth, id)) FROM graph_top
+),
+ranked AS MATERIALIZED (
+    SELECT id, SUM(score) AS score FROM votes GROUP BY id
+    ORDER BY score DESC, id LIMIT :result_limit
+),
+snippets AS MATERIALIZED (
+    SELECT r.id, snippet(records_fts, 2, '[', ']', '...', 24) AS match_snippet
+    FROM records_fts JOIN records r ON r.rowid = records_fts.rowid
+    JOIN ranked ON ranked.id = r.id
+    JOIN eligible_text ON eligible_text.id = r.id
+    WHERE records_fts MATCH :query
+),
+total AS (
+    SELECT (SELECT COUNT(*) FROM eligible_text) +
+        (SELECT COUNT(*) FROM graph_matches WHERE id NOT IN (SELECT id FROM eligible_text)) AS matches
+)
+SELECT r.id, r.kind, r.title, r.status, r.classification, r.scope, r.origin_project_id,
     r.rel_path, r.content_sha256, r.recorded_at, r.valid_from, r.valid_until,
-    r.supersedes, r.superseded_by, r.is_stale,
-    snippet(records_fts, 2, '[', ']', '...', 24) AS match_snippet,
-    bm25(records_fts, 1.0, 2.5, 1.0) AS bm25_score
-FROM records_fts
-JOIN records r ON r.rowid = records_fts.rowid
-$whereClause
-ORDER BY bm25_score ASC, r.id ASC
-LIMIT 100;
-"@
-
-    $temporalSql = @"
-SELECT r.id
-FROM records_fts
-JOIN records r ON r.rowid = records_fts.rowid
-$whereClause
-ORDER BY COALESCE(r.valid_from, r.recorded_at) DESC, r.recorded_at DESC, r.id ASC
-LIMIT 100;
-"@
-
-    $countSql = @"
-SELECT COUNT(*) AS cnt
-FROM records_fts
-JOIN records r ON r.rowid = records_fts.rowid
-$whereClause;
+    r.supersedes, r.superseded_by, r.is_stale, ranked.score AS rrf_score, snippets.match_snippet,
+    total.matches AS total_matches
+FROM total LEFT JOIN ranked ON 1 = 1
+LEFT JOIN records r ON r.id = ranked.id
+LEFT JOIN snippets ON snippets.id = ranked.id
+ORDER BY ranked.score DESC, ranked.id;
 "@
 
     $db = [KbSqliteDb]::Open($ensured.indexPath, $true)
     try {
-        $bm25Rows = $db.ExecuteQuery($bm25Sql, $params)
-        $tempRows = $db.ExecuteQuery($temporalSql, $params)
-        $cntRows = $db.ExecuteQuery($countSql, $params)
+        $db.Exec('BEGIN;')
+        $meta = $db.ExecuteQuery('SELECT catalog_sha256 FROM index_meta WHERE id = 1;')
+        if ($meta.Count -ne 1 -or [string]$meta[0]['catalog_sha256'] -cne $ensured.corpus.catalogSha256) {
+            throw 'KB2_INDEX_SNAPSHOT_CHANGED'
+        }
+        $rows = $db.ExecuteQuery($sql, $params)
     } finally {
         $db.Dispose()
     }
 
-    $totalMatches = [int]$cntRows[0]['cnt']
-    $byId = @{}
-    $rrf = @{}
-
-    for ($i = 0; $i -lt $bm25Rows.Count; $i++) {
-        $row = $bm25Rows[$i]
-        $id = [string]$row['id']
-        $byId[$id] = $row
-        $rrf[$id] = 1.0 / (60.0 + ($i + 1))
-    }
-    for ($i = 0; $i -lt $tempRows.Count; $i++) {
-        $id = [string]$tempRows[$i]['id']
-        if ($rrf.ContainsKey($id)) {
-            $rrf[$id] += 0.8 / (60.0 + ($i + 1))
-        }
-    }
-
-    if (-not [string]::IsNullOrWhiteSpace($EntityId)) {
-        $walk = Get-KbGraphWalk -ProjectRoot $ProjectRoot -EntityId $EntityId -AsOf $AsOf -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted:$AllowRestricted -IndexPath $ensured.indexPath
-        $graphRank = 0
-        foreach ($edge in $walk.edges) {
-            if ([string]::IsNullOrWhiteSpace($edge.sourceRecordId)) { continue }
-            $graphRank++
-            if ($rrf.ContainsKey($edge.sourceRecordId)) {
-                $rrf[$edge.sourceRecordId] += 0.9 / (60.0 + $graphRank)
-            }
-        }
-    }
-
-    $rankedIds = @($rrf.Keys | Sort-Object @{ Expression = { $rrf[$_] }; Descending = $true }, @{ Expression = { $_ }; Ascending = $true })
+    $totalMatches = [int]$rows[0]['total_matches']
     $results = [Collections.Generic.List[object]]::new()
-    foreach ($id in ($rankedIds | Select-Object -First $Limit)) {
-        $r = $byId[$id]
+    foreach ($r in $rows) {
+        if ($null -eq $r['id']) { break }
         $item = [pscustomobject][ordered]@{
             id              = [string]$r['id']
             kind            = [string]$r['kind']
@@ -1223,43 +1263,44 @@ $whereClause;
             supersededBy    = $r['superseded_by']
             isStale         = ([int64]$r['is_stale'] -eq 1)
             snippet         = [string]$r['match_snippet']
-            rrfScore        = [math]::Round([double]$rrf[$id], 6)
-        }
-        $candidate = [pscustomobject][ordered]@{
-            collectionId  = $ensured.corpus.collectionId
-            catalogSha256 = $ensured.corpus.catalogSha256
-            indexState    = $ensured.indexState
-            asOf          = $params['as_of']
-            totalMatches  = $totalMatches
-            returned      = $results.Count + 1
-            truncated     = $false
-            records       = @($results) + @($item)
-        }
-        $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $candidate -Depth 10))
-        if ($bytes -gt $MaxOutputBytes) {
-            if ($results.Count -eq 0 -and -not [string]::IsNullOrEmpty($item.snippet)) {
-                $item.snippet = ''
-                $candidate.records = @($item)
-                $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $candidate -Depth 10))
-            }
-            if ($bytes -gt $MaxOutputBytes) {
-                break
-            }
+            rrfScore        = [math]::Round([double]$r['rrf_score'], 6)
         }
         $results.Add($item)
     }
 
-    $truncated = ($results.Count -lt $totalMatches)
-    return [pscustomobject][ordered]@{
+    $response = [pscustomobject][ordered]@{
         collectionId  = $ensured.corpus.collectionId
         catalogSha256 = $ensured.corpus.catalogSha256
         indexState    = $ensured.indexState
         asOf          = $params['as_of']
         totalMatches  = $totalMatches
         returned      = $results.Count
-        truncated     = $truncated
-        records       = @($results)
+        truncated     = $false
+        records       = $results.ToArray()
     }
+    if ($results.Count -gt 0 -and $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $response -Depth 10)) -gt $MaxOutputBytes) {
+        $response.records = @($results[0])
+        $response.returned = 1
+        if ($results[0].snippet -and $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $response -Depth 10)) -gt $MaxOutputBytes) {
+            $results[0].snippet = ''
+        }
+
+        # The complete JSON envelope grows with each record. Find the longest
+        # prefix that fits without serializing every intermediate prefix.
+        $low = 0
+        $high = $results.Count
+        while ($low -lt $high) {
+            $mid = [int][math]::Floor(($low + $high + 1) / 2)
+            $response.records = $results.GetRange(0, $mid).ToArray()
+            $response.returned = $mid
+            $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $response -Depth 10))
+            if ($bytes -le $MaxOutputBytes) { $low = $mid } else { $high = $mid - 1 }
+        }
+        $response.records = $results.GetRange(0, $low).ToArray()
+        $response.returned = $low
+    }
+    $response.truncated = $response.returned -lt $totalMatches
+    return $response
 }
 
 function Build-KbMentalModel {
@@ -1391,8 +1432,12 @@ function Invoke-KbAcceptDraft {
         [ValidateSet('project','portfolio')][string]$Scope = 'project',
         [string[]]$Audience,
         [string]$ValidFrom,
-        [string]$IndexPath
+        [string]$IndexPath,
+        [Alias('retain_cron')][switch]$RetainCron,
+        [string]$CallerRole = ''
     )
+
+    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron')) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
 
     if ($DraftId -cnotmatch '\A[a-zA-Z0-9-]{3,64}\z') { throw 'KB2_INVALID_DRAFT_ID' }
     if ($RecordId -cnotmatch '\A[a-z][a-z0-9-]{2,63}\z') { throw 'KB2_RECORD_ID' }
@@ -1401,6 +1446,11 @@ function Invoke-KbAcceptDraft {
     $draftPath = Resolve-KbRelFile -Root $fullRoot -RelativePath "data/knowledge/inbox/$DraftId.json"
     $draft = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($draftPath)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
     if ($draft -isnot [Collections.IDictionary]) { throw 'KB2_INVALID_DRAFT' }
+    if (($draft.Contains('retain_cron') -and ($draft['retain_cron'] -isnot [bool] -or $draft['retain_cron'])) -or
+        ([string]$draft['callerRole']).Trim() -in @('cron','role:cron') -or
+        ([string]$draft['runtime']).Trim() -in @('cron','role:cron','background-cron')) {
+        throw 'KB_RETAIN_CRON_FORBIDDEN'
+    }
 
     $title = ([string]$draft['title']).Trim()
     $text = ([string]$draft['text']).Trim()
@@ -1570,8 +1620,15 @@ function Invoke-KbCaptureDraft {
         [Parameter(Mandatory)][string]$Source,
         [Parameter(Mandatory)][string]$Scope,
         [Parameter(Mandatory)][string]$Author,
-        [Parameter(Mandatory)][string]$Runtime
+        [Parameter(Mandatory)][string]$Runtime,
+        [Alias('retain_cron')][switch]$RetainCron,
+        [string]$CallerRole = ''
     )
+
+    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron') -or
+        $Runtime.Trim() -in @('cron','role:cron','background-cron')) {
+        throw 'KB_RETAIN_CRON_FORBIDDEN'
+    }
 
     foreach ($pair in @(
         @($Title, 300, $false),
@@ -1897,8 +1954,12 @@ function Invoke-KbPromoteProposal {
         [string]$SharedRoot,
         [string]$Author = 'operator',
         [string]$Audience = 'portfolio-general',
-        [switch]$DryRun
+        [switch]$DryRun,
+        [Alias('retain_cron')][switch]$RetainCron,
+        [string]$CallerRole = ''
     )
+
+    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron')) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
 
     $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
     $localCorpus = Read-KbCatalogNormalized -Root $fullLocalRoot
@@ -1989,6 +2050,7 @@ Export-ModuleMember -Function @(
     'Assert-KbLocalPath',
     'Resolve-KbSharedRoot',
     'Build-KbIndex',
+    'Test-KbIndexCorpus',
     'Search-KbIndex',
     'Search-KbFederated',
     'Get-KbGraphWalk',
