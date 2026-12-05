@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$HistoryPath,
-    [Parameter(Mandatory)][ValidatePattern('\A[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\z')][string]$Repository,
+    [Parameter(Mandatory)][ValidatePattern('\A(?!.*\.\.)[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\z')][string]$Repository,
     [Parameter(Mandatory)][ValidatePattern('\A[a-z0-9][a-z0-9-]{0,63}\z')][string]$ProjectId,
     [switch]$Apply
 )

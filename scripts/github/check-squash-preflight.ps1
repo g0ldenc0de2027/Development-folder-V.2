@@ -14,8 +14,8 @@ function Read-GitHubJson {
     param([string[]]$Arguments)
     $response = & gh @Arguments 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'GitHub read failed' }
-    $result = ($response -join [char]10) | ConvertFrom-Json -AsHashtable
-    if ($null -eq $result -or ($result -is [System.Collections.IDictionary] -and $result.Contains('errors'))) {
+    $result = ($response -join [char]10) | ConvertFrom-Json
+    if ($null -eq $result -or $result.PSObject.Properties['errors']) {
         throw 'GitHub returned incomplete data'
     }
     return $result
@@ -96,7 +96,7 @@ $query = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$own
 $owner, $name = $slug.Split('/')
 $review = Read-GitHubJson @('api','--hostname','github.com','graphql','-f',"query=$query",'-f',"owner=$owner",'-f',"name=$name",'-F',"number=$Number")
 $threads = $review.data.repository.pullRequest.reviewThreads
-if (!$threads -or $threads.pageInfo.hasNextPage -ne $false -or !($threads.Contains('nodes')) -or $null -eq $threads.nodes -or
+if (!$threads -or $threads.pageInfo.hasNextPage -ne $false -or !($threads.PSObject.Properties['nodes']) -or $null -eq $threads.nodes -or
     ($threads.nodes | Where-Object { $_.isResolved -ne $true })) {
     throw 'Review threads are unresolved or could not all be checked'
 }
@@ -107,13 +107,31 @@ if ($run.event -cne 'pull_request' -or $run.status -cne 'completed' -or $run.con
     $run.url -cne "https://github.com/$slug/actions/runs/$RunId") {
     throw 'Hosted run differs from the approved PR evidence'
 }
+$workflowRun = Read-GitHubJson @('api','--hostname','github.com',"repos/$slug/actions/runs/$RunId")
+$workflowPath = $workflowRun.PSObject.Properties['path']
+if ($null -eq $workflowPath -or $workflowPath.Value -cne '.github/workflows/quality-gate.yml') {
+    throw 'Hosted run has an unexpected workflow path'
+}
 $jobs = @($run.jobs | Where-Object { $_.name -ceq 'quality-gate' -and $_.conclusion -ceq 'success' })
 if ($jobs.Count -ne 1) { throw 'Expected one successful quality-gate job' }
 $jobId = [string]$jobs[0].databaseId
 if ($jobId -notmatch '^[1-9][0-9]*$') { throw 'Invalid CI job ID' }
-$checks = @($pr.statusCheckRollup | Where-Object { $_.name -ceq 'quality-gate' })
-if ($checks.Count -ne 1 -or $checks[0].conclusion -cne 'SUCCESS' -or
-    $checks[0].detailsUrl -cne "$($run.url)/job/$jobId") { throw 'PR check does not match the hosted job' }
+$rollup = $pr.PSObject.Properties['statusCheckRollup']
+if ($null -eq $rollup -or $rollup.Value -isnot [array]) { throw 'PR check does not match the hosted job' }
+$checks = @($rollup.Value | Where-Object {
+    if ($null -eq $_) { return $false }
+    $checkName = $_.PSObject.Properties['name']
+    $statusContext = $_.PSObject.Properties['context']
+    ($null -ne $checkName -and $checkName.Value -ceq 'quality-gate') -or
+        ($null -ne $statusContext -and $statusContext.Value -ceq 'quality-gate')
+})
+if ($checks.Count -ne 1) { throw 'PR check does not match the hosted job' }
+$checkProperties = $checks[0].PSObject.Properties
+if (-not $checkProperties['name'] -or -not $checkProperties['conclusion'] -or -not $checkProperties['detailsUrl'] -or
+    $checkProperties['conclusion'].Value -cne 'SUCCESS' -or
+    $checkProperties['detailsUrl'].Value -cne "$($run.url)/job/$jobId") {
+    throw 'PR check does not match the hosted job'
+}
 
 $log = & gh run view $RunId -R $repo --job $jobId --log 2>$null
 if ($LASTEXITCODE -ne 0) { throw 'Unable to read hosted job log' }

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
 Set-StrictMode -Version Latest
@@ -624,7 +624,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '1224C5D8A31EABC4EBDFF6190B25B29B27B677A0F6A0D7D223BF2F739094E5F8'
+    $expectedGateScriptSha256 = '4759D0D61F94E895837D7F5252C00725D55E86BE485FD79EA720F4AD25871C59'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

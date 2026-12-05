@@ -115,6 +115,62 @@ try {
     $signingLeft = Invoke-ProfileTestGit -Dir $targetRepo -Arguments @('config', '--local', '--get', 'user.signingkey')
     Assert-That ([string]::IsNullOrWhiteSpace($signingLeft)) 'Invoke-DfProfileApply unsets stale user.signingkey when new profile omits signingKeyRef'
 
+    $passportPath = Join-Path $targetRepo '.etalon.json'
+    $configPath = Join-Path $targetRepo '.git/config'
+    $passportBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($passportPath))
+    $gitConfigBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath))
+
+    # Windows allows reading this passport, but denies an atomic replacement.
+    $passportHandle = [IO.File]::Open($passportPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $passportWriteFailed = $false
+    try {
+        $null = Invoke-DfProfileApply -VaultPath $vaultPath -ProfileId 'acme-strict' -RepoPath $targetRepo
+    } catch {
+        $passportWriteFailed = $true
+    } finally {
+        $passportHandle.Dispose()
+    }
+    Assert-That ($passportWriteFailed -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($passportPath)) -ceq $passportBefore -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath)) -ceq $gitConfigBefore) 'DF-20 passport write failure preserves both files byte for byte'
+
+    $configLock = [IO.File]::Open("$configPath.lock", [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $gitWriteFailed = $false
+    try {
+        $null = Invoke-DfProfileApply -VaultPath $vaultPath -ProfileId 'acme-strict' -RepoPath $targetRepo
+    } catch {
+        $gitWriteFailed = $true
+    } finally {
+        $configLock.Dispose()
+    }
+    Assert-That ($gitWriteFailed -and [IO.File]::Exists("$configPath.lock") -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($passportPath)) -ceq $passportBefore -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath)) -ceq $gitConfigBefore) 'DF-20 Git lock contention preserves both files and the competing lock'
+    [IO.File]::Delete("$configPath.lock")
+
+    $retry = Invoke-DfProfileApply -VaultPath $vaultPath -ProfileId 'acme-strict' -RepoPath $targetRepo
+    Assert-That ($retry.status -ceq 'applied') 'DF-20 profile apply can be retried after releasing both locks'
+
+    $null = Invoke-ProfileTestGit -Dir $targetRepo -Arguments @('config', '--local', '--add', 'user.email', 'second@example.invalid')
+    $configWithRepeatedEmail = [Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath))
+    $passportWithAcme = [Convert]::ToBase64String([IO.File]::ReadAllBytes($passportPath))
+    $gitSettingFailed = $false
+    try {
+        $null = Invoke-DfProfileApply -VaultPath $vaultPath -ProfileId 'beta-nosign' -RepoPath $targetRepo
+    } catch {
+        $gitSettingFailed = ($_.Exception.Message -ceq 'PROFILE_GIT_CONFIG_FAILED:user.email')
+    }
+    Assert-That ($gitSettingFailed -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath)) -ceq $configWithRepeatedEmail -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($passportPath)) -ceq $passportWithAcme) 'DF-20 a Git setting failure discards earlier staged settings'
+
+    $null = Invoke-ProfileTestGit -Dir $targetRepo -Arguments @('config', '--local', '--unset-all', 'user.email')
+    [IO.File]::Delete($passportPath)
+    $noPassport = Invoke-DfProfileApply -VaultPath $vaultPath -ProfileId 'beta-nosign' -RepoPath $targetRepo
+    $noPassportEmail = Invoke-ProfileTestGit -Dir $targetRepo -Arguments @('config', '--local', '--get', 'user.email')
+    Assert-That ($noPassport.status -ceq 'applied' -and -not $noPassport.updatedEtalon -and
+        $noPassportEmail -ceq $emailTwo -and -not [IO.File]::Exists($passportPath)) 'DF-20 a repository without a passport still accepts Git-only profile application'
+
     # 6c. Malformed vault JSON throws PROFILE_VAULT_INVALID
     $badVaultPath = Join-Path $fixtureRoot 'bad-vault.json'
     [IO.File]::WriteAllText($badVaultPath, '{"schemaVersion":1,"profiles":"corrupt"}' + "`n", $utf8)

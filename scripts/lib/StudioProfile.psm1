@@ -231,6 +231,96 @@ function Remove-DfStudioProfile {
     }
 }
 
+function Set-ProfileRepositoryFiles {
+    param(
+        [string]$Repo,
+        [string]$ConfigPath,
+        [string]$EtalonPath,
+        [System.Collections.IDictionary]$Profile
+    )
+
+    $lockPath = "$ConfigPath.lock"
+    $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $transactionId = [guid]::NewGuid().ToString('N')
+    $stagedConfig = "$ConfigPath.profile-$transactionId"
+    $originalConfig = "$stagedConfig.original"
+    $stagedEtalon = "$EtalonPath.tmp-$transactionId"
+    $configPublished = $false
+    $keepBackup = $false
+    try {
+        $hasEtalon = $true
+        try {
+            $etalonText = [IO.File]::ReadAllText($EtalonPath, $script:ProfileUtf8)
+        } catch [IO.FileNotFoundException] {
+            $hasEtalon = $false
+        }
+        if ($hasEtalon) {
+            $etalon = $etalonText | ConvertFrom-Json -AsHashtable -NoEnumerate
+            if ($etalon -isnot [Collections.IDictionary]) { throw 'PROFILE_ETALON_INVALID' }
+            $etalon['clientName'] = [string]$Profile['clientName']
+            $etalon['ndaLevel'] = [string]$Profile['ndaLevel']
+            $json = (($etalon | ConvertTo-Json -Depth 8 -WarningAction Stop) -replace "`r`n", "`n").TrimEnd() + "`n"
+            [IO.File]::WriteAllText($stagedEtalon, $json, $script:ProfileUtf8)
+        }
+
+        $hadConfig = [IO.File]::Exists($ConfigPath)
+        if ($hadConfig) {
+            [IO.File]::Copy($ConfigPath, $originalConfig)
+            [IO.File]::Copy($originalConfig, $stagedConfig)
+        }
+        $cfgPairs = [ordered]@{
+            'user.name'               = [string]$Profile['gitAuthorName']
+            'user.email'              = [string]$Profile['gitAuthorEmail']
+            'etalon.profile.id'       = [string]$Profile['id']
+            'etalon.profile.provider' = [string]$Profile['provider']
+            'etalon.profile.nda'      = [string]$Profile['ndaLevel']
+        }
+        $signingKey = [string]$Profile['signingKeyRef']
+        if (-not [string]::IsNullOrWhiteSpace($signingKey)) {
+            $cfgPairs['user.signingkey'] = $signingKey
+        }
+        foreach ($pair in $cfgPairs.GetEnumerator()) {
+            $result = Invoke-ProfileGit -WorkingDirectory $Repo -Arguments @('config', '--file', $stagedConfig, $pair.Key, $pair.Value)
+            if ($result.ExitCode -ne 0) { throw "PROFILE_GIT_CONFIG_FAILED:$($pair.Key)" }
+        }
+        if (-not $cfgPairs.Contains('user.signingkey')) {
+            $result = Invoke-ProfileGit -WorkingDirectory $Repo -Arguments @('config', '--file', $stagedConfig, '--unset-all', 'user.signingkey')
+            if ($result.ExitCode -notin @(0, 5)) { throw 'PROFILE_GIT_CONFIG_FAILED:user.signingkey' }
+        }
+
+        # Keep Git's lock until both files are published or the original config is restored.
+        [IO.File]::Move($stagedConfig, $ConfigPath, $true)
+        $configPublished = $true
+        if ($hasEtalon) { [IO.File]::Move($stagedEtalon, $EtalonPath, $true) }
+        return $hasEtalon
+    } catch {
+        $failure = $_
+        if ($configPublished) {
+            try {
+                if ($hadConfig) {
+                    [IO.File]::Move($originalConfig, $ConfigPath, $true)
+                } else {
+                    [IO.File]::Delete($ConfigPath)
+                }
+            } catch {
+                $keepBackup = $hadConfig
+                throw "PROFILE_GIT_CONFIG_ROLLBACK_FAILED:$originalConfig"
+            }
+        }
+        throw $failure
+    } finally {
+        try {
+            [IO.File]::Delete($stagedEtalon)
+            [IO.File]::Delete("$stagedConfig.lock")
+            [IO.File]::Delete($stagedConfig)
+            if (-not $keepBackup) { [IO.File]::Delete($originalConfig) }
+        } finally {
+            $lock.Dispose()
+            [IO.File]::Delete($lockPath)
+        }
+    }
+}
+
 function Invoke-DfProfileApply {
     [CmdletBinding()]
     param(
@@ -273,40 +363,11 @@ function Invoke-DfProfileApply {
     $hasEtalon = [IO.File]::Exists($etalonPath)
 
     if (-not $DryRun) {
-        $cfgPairs = @(
-            @('user.name', [string]$targetProfile['gitAuthorName']),
-            @('user.email', [string]$targetProfile['gitAuthorEmail']),
-            @('etalon.profile.id', [string]$targetProfile['id']),
-            @('etalon.profile.provider', [string]$targetProfile['provider']),
-            @('etalon.profile.nda', [string]$targetProfile['ndaLevel'])
-        )
-        $hasSigningKey = -not [string]::IsNullOrWhiteSpace([string]$targetProfile['signingKeyRef'])
-        if ($hasSigningKey) {
-            $cfgPairs += ,@('user.signingkey', [string]$targetProfile['signingKeyRef'])
-        }
-        foreach ($pair in $cfgPairs) {
-            $setRes = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('config', $scopeFlag, $pair[0], $pair[1])
-            if ($setRes.ExitCode -ne 0) { throw ("PROFILE_GIT_CONFIG_FAILED:" + $pair[0]) }
-        }
-        if (-not $hasSigningKey) {
-            $unsetRes = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('config', $scopeFlag, '--unset-all', 'user.signingkey')
-            if ($unsetRes.ExitCode -notin @(0, 5)) { throw 'PROFILE_GIT_CONFIG_FAILED:user.signingkey' }
-        }
-
-        if ($hasEtalon) {
-            $etalon = [IO.File]::ReadAllText($etalonPath, $script:ProfileUtf8) | ConvertFrom-Json -AsHashtable
-            $etalon['clientName'] = [string]$targetProfile['clientName']
-            $etalon['ndaLevel'] = [string]$targetProfile['ndaLevel']
-            $eJson = (($etalon | ConvertTo-Json -Depth 8) -replace "`r`n", "`n").TrimEnd() + "`n"
-            $eTmp = "$etalonPath.tmp-" + [guid]::NewGuid().ToString('N').Substring(0, 8)
-            [IO.File]::WriteAllBytes($eTmp, $script:ProfileUtf8.GetBytes($eJson))
-            try {
-                [IO.File]::Move($eTmp, $etalonPath, $true)
-            } catch {
-                if ([IO.File]::Exists($eTmp)) { Remove-Item -LiteralPath $eTmp -Force -ErrorAction SilentlyContinue }
-                throw
-            }
-        }
+        $configName = if ($hasWtConfig) { 'config.worktree' } else { 'config' }
+        $config = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('rev-parse', '--path-format=absolute', '--git-path', $configName)
+        if ($config.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($config.StdOut)) { throw 'PROFILE_GIT_CONFIG_PATH_INVALID' }
+        $configPath = Assert-KbLocalPath -Path $config.StdOut -MustExist $false
+        $hasEtalon = Set-ProfileRepositoryFiles -Repo $repo -ConfigPath $configPath -EtalonPath $etalonPath -Profile $targetProfile
     }
 
     return [pscustomobject][ordered]@{

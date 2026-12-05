@@ -10,9 +10,12 @@ function Assert-That([bool]$Condition, [string]$Name) {
 }
 
 function Invoke-DfProcess {
-    param([Parameter(Mandatory)][string[]]$Arguments)
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [string]$DfScript = (Join-Path $PSScriptRoot '../scripts/df.ps1')
+    )
     $pwshExe = (Get-Process -Id $PID).Path
-    $dfScript = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/df.ps1')).Path
+    $dfScript = (Resolve-Path -LiteralPath $DfScript).Path
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -29,16 +32,20 @@ function Invoke-DfProcess {
         $psi.ArgumentList.Add($arg)
     }
     $proc = [Diagnostics.Process]::Start($psi)
-    $stdout = $proc.StandardOutput.ReadToEnd()
-    $stderr = $proc.StandardError.ReadToEnd()
-    if (-not $proc.WaitForExit(180000)) {
-        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
-        throw 'DF_TEST_TIMEOUT'
-    }
-    return [pscustomobject]@{
-        ExitCode = $proc.ExitCode
-        StdOut   = $stdout
-        StdErr   = $stderr
+    try {
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(180000)) {
+            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+            throw 'DF_TEST_TIMEOUT'
+        }
+        return [pscustomobject]@{
+            ExitCode = $proc.ExitCode
+            StdOut   = $stdout.GetAwaiter().GetResult()
+            StdErr   = $stderr.GetAwaiter().GetResult()
+        }
+    } finally {
+        $proc.Dispose()
     }
 }
 
@@ -79,20 +86,105 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $emptyCfg = (Resolve-Path (Join-Path $repoRoot 'config/git-empty.config')).Path
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
-# 1. df version -Json
-$verRes = Invoke-DfProcess -Arguments @('version', '-Json')
-Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
-$ver = $verRes.StdOut | ConvertFrom-Json
-Assert-That ($ver.cliVersion -ceq '1.0.0-v3.17' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+# Ticket scenarios run before broader CLI smoke tests so their failures are reported independently.
+$ticketRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-t248-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+New-GitFixtureTempDirectory $ticketRoot
+try {
+    $ticketFailures = [Collections.Generic.List[string]]::new()
+    $projectRoot = Join-Path $ticketRoot 'synthetic-private-path'
+    $configDir = Join-Path $projectRoot 'config'
+    $fixtureScripts = Join-Path $ticketRoot 'scripts'
+    [void][IO.Directory]::CreateDirectory($configDir)
+    [void][IO.Directory]::CreateDirectory($fixtureScripts)
 
-# 2. df help -Json
+    # Exercise the real process timeout with short limits and deterministic fixture children.
+    $source = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/df.ps1'), $utf8)
+    $fixtureDf = Join-Path $fixtureScripts 'df.ps1'
+    $shortTimeoutSource = $source.Replace('WaitForExit(180000)', 'WaitForExit(3000)')
+    if ($shortTimeoutSource -ceq $source) { throw 'DF_TEST_TIMEOUT_FIXTURE_NOT_PATCHED' }
+    $fixtureSource = $shortTimeoutSource.Replace("'task-worktree-audit.ps1'", "'worktree-check.fixture.ps1'")
+    [IO.File]::WriteAllText($fixtureDf, $fixtureSource, $utf8)
+    [IO.File]::WriteAllText((Join-Path $fixtureScripts 'verify-runtime.ps1'), 'exit 0', $utf8)
+    [IO.File]::WriteAllText((Join-Path $fixtureScripts 'worktree-check.fixture.ps1'), 'exit 1', $utf8)
+    [IO.File]::WriteAllText((Join-Path $fixtureScripts 'kb.ps1'),
+        'Start-Sleep -Seconds 60', $utf8)
+    try {
+        $timeout = Invoke-DfProcess -DfScript $fixtureDf -Arguments @('doctor', '-Release', '-Json', '-ProjectRoot', $projectRoot)
+        $timeoutData = ConvertFrom-Json -InputObject $timeout.StdOut -AsHashtable
+        Assert-That ($timeout.ExitCode -ne 0 -and $timeoutData['mode'] -ceq 'release' -and
+            $timeoutData['status'] -ceq 'timeout' -and $timeoutData['errorCode'] -ceq 'DF_SUBPROCESS_TIMEOUT' -and
+            $timeoutData['stage'] -ceq 'kbDoctor' -and $timeoutData['command'] -ceq 'pwsh -NoLogo -NoProfile -NonInteractive -File kb.ps1' -and
+            $timeoutData['completedChecks'] -is [array] -and
+            ($timeoutData['completedChecks'] -join ',') -ceq 'runtime,worktreeAudit' -and
+            $timeoutData['checks']['runtime']['pass'] -eq $true -and $timeoutData['checks']['worktreeAudit']['pass'] -eq $false -and
+            -not $timeoutData['checks'].Contains('kbDoctor')) 'A03-10 df doctor returns timeout JSON with partial results and a sanitized command'
+    } catch {
+        $ticketFailures.Add('A03-10 timeout JSON with partial results')
+        Write-Host "FAIL: A03-10 timeout JSON with partial results ($($_.Exception.Message))"
+    }
+
+    $null = Invoke-TestGit -Dir $projectRoot -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $projectRoot -Args @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        'commit', '--allow-empty', '-m', 'seed') -EmptyCfg $emptyCfg
+    $fixturePolicyDir = Join-Path $configDir 'github'
+    [void][IO.Directory]::CreateDirectory($fixturePolicyDir)
+    [IO.File]::Copy((Join-Path $repoRoot 'config/github/repository.json'), (Join-Path $fixturePolicyDir 'repository.json'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/runtime-support.json'), (Join-Path $configDir 'runtime-support.json'))
+    $syncRes = Invoke-DfProcess -Arguments @('task', 'sync', '-ProjectRoot', $projectRoot, '-Json')
+    $syncObj = $syncRes.StdOut | ConvertFrom-Json
+    Assert-That ($syncRes.ExitCode -eq 0 -and $syncObj.PSObject.Properties.Name -ccontains 'isSynced') 'df task sync -Json reports base sync state'
+    $listRes = Invoke-DfProcess -Arguments @('task', 'list', '-ProjectRoot', $projectRoot, '-Json')
+    Assert-That ($listRes.ExitCode -eq 0) 'df task list -Json exits 0'
+    $listData = $listRes.StdOut | ConvertFrom-Json
+    Assert-That ($listData.count -ge 1) 'df task list enumerates worktrees'
+
+    $verRes = Invoke-DfProcess -Arguments @('version', '-ProjectRoot', $projectRoot, '-Json')
+    Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
+    $ver = $verRes.StdOut | ConvertFrom-Json
+    Assert-That ($ver.cliVersion -ceq '1.0.0-v3.17' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+
+    foreach ($branch in 'task/T-456', 'task/T-456-recovery', 'task/T-4560', 'task/T-457-only', 'task/T-457-other', 'task/T-013-old') {
+        $null = Invoke-TestGit -Dir $projectRoot -Args @('branch', $branch) -EmptyCfg $emptyCfg
+    }
+    $quarantinePath = Join-Path $configDir 'worktree-quarantine.json'
+    $gcArgs = @('task', 'gc', '-DryRun', '-Json', '-BaseRef', 'main', '-ProjectRoot', $projectRoot)
+    [IO.File]::WriteAllText($quarantinePath, '{"schemaVersion":1,"quarantines":[{"branch":"task/T-457-only"}],"readOnlyRecoveryBranches":[{"taskId":"T-456","branchPrefix":"task/T-456","reason":"fixture recovery"}]}', $utf8)
+    try {
+        $gc = Invoke-DfProcess -Arguments $gcArgs
+        $gcData = ConvertFrom-Json -InputObject $gc.StdOut -AsHashtable
+        Assert-That ($gc.ExitCode -eq 0 -and
+            ($gcData['skippedQuarantined'] -join ',') -ceq 'task/T-456,task/T-456-recovery,task/T-457-only' -and
+            ($gcData['eligible'] -join ',') -ceq 'task/T-013-old,task/T-4560,task/T-457-other') 'CFG-03 df task gc uses exact quarantine branches and configured recovery prefixes'
+    } catch {
+        $ticketFailures.Add('CFG-03 configured quarantine and recovery branches')
+        Write-Host "FAIL: CFG-03 configured quarantine and recovery branches ($($_.Exception.Message))"
+    }
+    [IO.File]::WriteAllText($quarantinePath, '{"schemaVersion":1,"quarantines":[],"readOnlyRecoveryBranches":[{"taskId":"T-456","branchPrefix":"task/T-457","reason":"mismatch"}]}', $utf8)
+    $badGc = Invoke-DfProcess -Arguments $gcArgs
+    try {
+        Assert-That ($badGc.ExitCode -ne 0 -and $badGc.StdErr.Contains('DF_GC_QUARANTINE_CONFIG_INVALID') -and
+            [string]::IsNullOrWhiteSpace($badGc.StdOut)) 'CFG-03 df task gc fails closed on an invalid recovery entry'
+    } catch {
+        $ticketFailures.Add('CFG-03 invalid recovery entry')
+        Write-Host "FAIL: CFG-03 invalid recovery entry ($($_.Exception.Message))"
+    }
+    [IO.File]::WriteAllText($quarantinePath, '{"schemaVersion":1,"quarantines":[]}', $utf8)
+    $legacyGc = Invoke-DfProcess -Arguments $gcArgs
+    $legacyData = ConvertFrom-Json -InputObject $legacyGc.StdOut -AsHashtable
+    Assert-That ($legacyGc.ExitCode -eq 0 -and ($legacyData['skippedQuarantined'] -ccontains 'task/T-013-old')) 'CFG-03 legacy policy inherits recovery prefixes from the CLI installation config'
+    if ($ticketFailures.Count) { throw "T-248 CLI regressions failed: $($ticketFailures -join ', ')" }
+} finally {
+    Remove-GitFixtureTempDirectory $ticketRoot
+}
+
+# df help -Json
 $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json exits 0'
 $help = $helpRes.StdOut | ConvertFrom-Json
 $cmdNames = @($help.commands | ForEach-Object name)
 Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,spec,pr,viewer,mcp,agents,new,handover,backup,deps,profile') 'df help exposes all 16 commands'
 
-# 2b. df mcp manifest / df mcp smoke / agents sync -DryRun / new -ListProfiles
+# CLI discovery and Studio smoke
 $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
 Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
@@ -107,15 +199,11 @@ Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agDa
 $profRes = Invoke-DfProcess -Arguments @('new', '-ListProfiles', '-Json')
 Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 9) 'df new -ListProfiles lists all 9 stack profiles'
 
-$syncRes = Invoke-DfProcess -Arguments @('task', 'sync', '-Json')
-$syncObj = $syncRes.StdOut | ConvertFrom-Json
-Assert-That ($syncRes.ExitCode -eq 0 -and $syncObj.PSObject.Properties.Name -ccontains 'isSynced') 'df task sync -Json reports base sync state'
-
 $kbDocRes = Invoke-DfProcess -Arguments @('kb', 'doctor')
 $kbDocObj = $kbDocRes.StdOut | ConvertFrom-Json
 Assert-That ($kbDocRes.ExitCode -eq 0 -and $kbDocObj.result.federation.engine -ceq 'KbIndex.psm1' -and $kbDocObj.result.federation.recallSupported -and $kbDocObj.result.federation.promoteSupported) 'df kb doctor exposes KbIndex.psm1 federation status while preserving kb.ps1 result'
 
-# 2c. df handover -DryRun and df backup run -DryRun
+# df handover -DryRun and df backup run -DryRun
 $cliDryRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-hb-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $cliDryRoot
 try {
@@ -129,7 +217,15 @@ try {
     $dAud = Invoke-DfProcess -Arguments @('deps', 'audit', '-ProjectRoot', $sampleProd, '-Json')
     $pVault = Join-Path $cliDryRoot 'profiles.json'
     $pLst = Invoke-DfProcess -Arguments @('profile', 'list', '-VaultPath', $pVault, '-Json')
-    $psCheck = Invoke-DfProcess -Arguments @('gate', '-PushSize', '-BaseRef', 'HEAD~1', '-Json')
+    $pushRepo = Join-Path $cliDryRoot 'push-repo'
+    [void][IO.Directory]::CreateDirectory($pushRepo)
+    $null = Invoke-TestGit -Dir $pushRepo -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $fixtureCommit = @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit')
+    $null = Invoke-TestGit -Dir $pushRepo -Args ($fixtureCommit + @('--allow-empty', '-m', 'parent')) -EmptyCfg $emptyCfg
+    [IO.File]::WriteAllText((Join-Path $pushRepo 'README.md'), "# Sample`n", $utf8)
+    $null = Invoke-TestGit -Dir $pushRepo -Args @('add', 'README.md') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $pushRepo -Args ($fixtureCommit + @('-m', 'sample')) -EmptyCfg $emptyCfg
+    $psCheck = Invoke-DfProcess -Arguments @('gate', '-PushSize', '-BaseRef', 'HEAD~1', '-ProjectRoot', $pushRepo, '-Json')
     Assert-That ($hDry.ExitCode -eq 0 -and ($hDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $handoverOut)) 'df handover -DryRun succeeds cleanly'
     Assert-That ($bDry.ExitCode -eq 0 -and ($bDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $backupOut)) 'df backup run -DryRun succeeds cleanly'
     $dAudObj = $dAud.StdOut | ConvertFrom-Json
@@ -140,21 +236,15 @@ try {
     Remove-GitFixtureTempDirectory $cliDryRoot
 }
 
-# 3. Unknown command fails closed
+# Unknown command fails closed
 $bogusRes = Invoke-DfProcess -Arguments @('bogus')
 Assert-That ($bogusRes.ExitCode -ne 0) 'df bogus fails closed'
 
-# 4. df task list -Json
-$listRes = Invoke-DfProcess -Arguments @('task', 'list', '-Json')
-Assert-That ($listRes.ExitCode -eq 0) 'df task list -Json exits 0'
-$listData = $listRes.StdOut | ConvertFrom-Json
-Assert-That ($listData.count -ge 1) 'df task list enumerates worktrees'
-
-# 5. df kb check delegates cleanly
+# df kb check delegates cleanly
 $kbRes = Invoke-DfProcess -Arguments @('kb', 'check')
 Assert-That ($kbRes.ExitCode -eq 0 -and ($kbRes.StdOut | ConvertFrom-Json).result.integrity -ceq 'pass') 'df kb check delegates and passes'
 
-# 6. df doctor -Json
+# df doctor -Json
 $statusClean = [string]::IsNullOrWhiteSpace((Invoke-TestGit -Dir $repoRoot -Args @('status', '--porcelain') -EmptyCfg $emptyCfg))
 $docRes = Invoke-DfProcess -Arguments @('doctor', '-Json')
 $docJson = $docRes.StdOut | ConvertFrom-Json
@@ -202,7 +292,7 @@ if ($statusClean) {
     Assert-That ($relJson.checks.mcpSmoke.pass -and $relJson.checks.depsAudit.pass -and $relJson.checks.agentsSync.pass -and $relChecksOk) 'df doctor -Release -Json validates all release parity and KB gates even before commit'
 }
 
-# 7. Isolated bare + main linked-worktree fixture for df task new (-DryRun, creation, duplicate & invalid)
+# Isolated bare + main linked-worktree fixture for df task new
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
 try {
@@ -287,7 +377,7 @@ try {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
 
-# 8. scripts/df.cmd invocation & clean EOF exit of df mcp start + df kb capture -Json
+# scripts/df.cmd invocation and clean EOF exit of df mcp start
 $cmdLauncher = (Resolve-Path (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
 Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.17') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'

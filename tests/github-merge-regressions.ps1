@@ -1,0 +1,216 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$github = Join-Path $root 'scripts/github'
+$script:fixtureRepo = Get-Content -LiteralPath (Join-Path $root 'config/github/repository.json') -Raw | ConvertFrom-Json
+$script:fixtureActions = Get-Content -LiteralPath (Join-Path $root 'config/github/actions-policy.json') -Raw | ConvertFrom-Json
+$script:fixturePolicy = Get-Content -LiteralPath (Join-Path $root 'config/github/main-ruleset.json') -Raw | ConvertFrom-Json
+$script:fixtureSlug = $script:fixtureRepo.repository
+$script:fixtureHead = 'a' * 40
+$script:fixtureBase = 'b' * 40
+$script:fixtureMerge = 'c' * 40
+$script:fixtureSquash = 'd' * 40
+$script:fixtureTree = 'e' * 40
+$script:fixtureRunUrl = "https://github.com/$script:fixtureSlug/actions/runs/123"
+$preflight = @{ Number = 42; HeadSha = $script:fixtureHead; BaseSha = $script:fixtureBase; MergeResultSha = $script:fixtureMerge; RunId = '123' }
+$script:fixtureMock = @{ Context = $false; JobUrl = "$script:fixtureRunUrl/job/456"; WorkflowPath = '.github/workflows/quality-gate.yml'
+    MergeFailure = $false; Target = 'branch'; ExtraCheck = $false; HistoryCalls = 0 }
+$script:fixtureSecret = 'synthetic-secret-for-redaction'
+$failures = [Collections.Generic.List[string]]::new()
+
+function Assert-That([bool]$Condition, [string]$Name) {
+    if ($Condition) { Write-Host "PASS: $Name" }
+    else { $failures.Add($Name); Write-Host "FAIL: $Name" }
+}
+
+function gh {
+    $global:LASTEXITCODE = 0
+    $pr = @{ id = 'PR_mock'; state = 'OPEN'; isDraft = $false; baseRefName = 'main'
+        headRefOid = $script:fixtureHead; baseRefOid = $script:fixtureBase; mergeStateStatus = 'CLEAN'
+        statusCheckRollup = @(@{ name = 'quality-gate'; conclusion = 'SUCCESS'; detailsUrl = $script:fixtureMock.JobUrl }) }
+    if ($script:fixtureMock.Context) {
+        $pr.statusCheckRollup += @{ context = 'legacy-status'; state = 'SUCCESS'; targetUrl = 'https://checks.invalid/result' }
+    }
+
+    $checks = @(@{ context = 'quality-gate'; integration_id = $script:fixturePolicy.rules.requiredStatusChecks.integrationId })
+    if ($script:fixtureMock.ExtraCheck) { $checks += @{ context = 'quality-gate'; integration_id = 9 } }
+    $statusRule = @{ type = 'required_status_checks'; parameters = @{
+            strict_required_status_checks_policy = $true; required_status_checks = $checks
+        } }
+    $prRule = @{ type = 'pull_request'; parameters = @{
+            required_approving_review_count = $script:fixturePolicy.rules.requiredApprovingReviewCount
+            dismiss_stale_reviews_on_push = $script:fixturePolicy.rules.dismissStaleReviewsOnPush
+            required_reviewers = $script:fixturePolicy.rules.requiredReviewers
+            require_code_owner_review = $script:fixturePolicy.rules.requireCodeOwnerReview
+            require_last_push_approval = $script:fixturePolicy.rules.requireLastPushApproval
+            require_extra_approval_for_unattributed_changes = $script:fixturePolicy.rules.requireExtraApprovalForUnattributedChanges
+            required_review_thread_resolution = $script:fixturePolicy.rules.requireResolvedReviewThreads
+            allowed_merge_methods = @($script:fixturePolicy.mergeMethod)
+        } }
+
+    if ($args[0] -ceq 'pr' -and $args[1] -ceq 'view') {
+        if ($args[-1] -like '*mergeCommit*' -and -not $script:fixtureMock.MergeFailure) {
+            $pr.state = 'MERGED'
+            $pr.mergeCommit = @{ oid = $script:fixtureSquash }
+        }
+        return ConvertTo-Json -InputObject $pr -Depth 15 -Compress
+    }
+    if ($args[0] -ceq 'run' -and $args[1] -ceq 'view') {
+        if ($args -ccontains '--log') {
+            return " PR_HEAD_SHA: $script:fixtureHead", " PR_BASE_SHA: $script:fixtureBase", " EVENT_TEST_SHA: $script:fixtureMerge"
+        }
+        return ConvertTo-Json -InputObject @{
+            event = 'pull_request'; status = 'completed'; conclusion = 'success'; headSha = $script:fixtureHead
+            workflowName = 'quality-gate'; url = $script:fixtureRunUrl
+            jobs = @(@{ name = 'quality-gate'; conclusion = 'success'; databaseId = 456 })
+        } -Depth 15 -Compress
+    }
+    if ($args[0] -cne 'api') { throw 'Unexpected mock gh command' }
+    if ($args -ccontains "--method") { $script:fixtureMock.HistoryCalls++; return '[[]]' }
+    if ($args -ccontains '--include' -and $args -ccontains "repos/$script:fixtureSlug/vulnerability-alerts") {
+        return 'HTTP/2.0 204 No Content'
+    }
+    if ($args -ccontains '--slurp' -and $args -ccontains "repos/$script:fixtureSlug/rules/branches/main") {
+        return ConvertTo-Json -InputObject (, @($statusRule)) -Depth 15 -Compress
+    }
+
+    $response = switch -CaseSensitive ($args[3]) {
+        'user' {
+            if ($args -ccontains '--jq') { return $script:fixtureRepo.commitIdentity.login }
+            @{ id = $script:fixtureRepo.commitIdentity.userId; login = $script:fixtureRepo.commitIdentity.login }
+        }
+        "repos/$script:fixtureSlug/git/ref/heads/main" {
+            if ($args -ccontains '--jq') { return $script:fixtureBase }
+            @{ object = @{ sha = $script:fixtureBase } }
+        }
+        "repos/$script:fixtureSlug/git/ref/pull/42/merge" { @{ object = @{ sha = $script:fixtureMerge } } }
+        "repos/$script:fixtureSlug/git/commits/$script:fixtureMerge" { @{ sha = $script:fixtureMerge; parents = @(@{ sha = $script:fixtureBase }, @{ sha = $script:fixtureHead }); tree = @{ sha = $script:fixtureTree } } }
+        "repos/$script:fixtureSlug/git/commits/$script:fixtureSquash" {
+            @{ sha = $script:fixtureSquash; parents = @(@{ sha = $script:fixtureBase }); tree = @{ sha = $script:fixtureTree }
+                author = @{ email = "$($script:fixtureRepo.commitIdentity.userId)+$($script:fixtureRepo.commitIdentity.login)@users.noreply.github.com" } }
+        }
+        "repos/$script:fixtureSlug/actions/runs/123" { @{ path = $script:fixtureMock.WorkflowPath } }
+        'graphql' {
+            if ($args[5].StartsWith('query=mutation', [StringComparison]::Ordinal)) {
+                if ($script:fixtureMock.MergeFailure) {
+                    $global:LASTEXITCODE = 1
+                    Write-Error "gh: HTTP 403 Forbidden. Authorization: Bearer $script:fixtureSecret" -ErrorAction Continue
+                    return
+                }
+                @{ data = @{ mergePullRequest = @{ pullRequest = @{ merged = $true } } } }
+            } else {
+                @{ data = @{ repository = @{ pullRequest = @{ reviewThreads = @{
+                    pageInfo = @{ hasNextPage = $false }; nodes = @()
+                } } } } }
+            }
+        }
+        "repos/$script:fixtureSlug" {
+            $security = @{}
+            foreach ($setting in 'dependabot_security_updates','secret_scanning','secret_scanning_push_protection',
+                'secret_scanning_non_provider_patterns','secret_scanning_validity_checks') {
+                $security[$setting] = @{ status = 'enabled' }
+            }
+            @{ visibility = $script:fixtureRepo.visibility; default_branch = $script:fixtureRepo.defaultBranch
+                allow_squash_merge = $true; allow_merge_commit = $false; allow_rebase_merge = $false
+                delete_branch_on_merge = $script:fixtureRepo.deleteHeadBranchAfterMerge; has_issues = $script:fixtureRepo.issues
+                has_discussions = $script:fixtureRepo.discussions; security_and_analysis = $security }
+        }
+        "repos/$script:fixtureSlug/private-vulnerability-reporting" { @{ enabled = $script:fixtureRepo.privateVulnerabilityReporting } }
+        "repos/$script:fixtureSlug/dependency-graph/sbom" {
+            @{ sbom = @{ spdxVersion = $script:fixtureRepo.dependencyGraphVerification.spdxVersion; packages = @(@{ name = "com.github.$script:fixtureSlug" }) } }
+        }
+        "repos/$script:fixtureSlug/actions/permissions" {
+            @{ allowed_actions = $script:fixtureActions.allowedActions; enabled = $script:fixtureActions.enabled; sha_pinning_required = $script:fixtureActions.shaPinningRequired }
+        }
+        "repos/$script:fixtureSlug/actions/permissions/workflow" {
+            @{ default_workflow_permissions = $script:fixtureActions.defaultWorkflowTokenPermission; can_approve_pull_request_reviews = $script:fixtureActions.canApprovePullRequestReviews }
+        }
+        "repos/$script:fixtureSlug/actions/permissions/selected-actions" {
+            @{ github_owned_allowed = $script:fixtureActions.githubOwnedAllowed; verified_allowed = $script:fixtureActions.verifiedCreatorsAllowed; patterns_allowed = $script:fixtureActions.allowlist }
+        }
+        "repos/$script:fixtureSlug/rulesets?per_page=100" { , @(@{ id = 21; name = $script:fixturePolicy.name }) }
+        "repos/$script:fixtureSlug/rulesets/21" {
+            @{ target = $script:fixtureMock.Target; enforcement = $script:fixturePolicy.enforcement; bypass_actors = @()
+                conditions = @{ ref_name = @{ include = $script:fixturePolicy.include; exclude = @() } }
+                rules = @($prRule, $statusRule, @{ type = 'deletion' }, @{ type = 'non_fast_forward' },
+                    @{ type = 'required_linear_history' }) }
+        }
+        default { throw "Unexpected mock gh endpoint: $($args[3])" }
+    }
+    ConvertTo-Json -InputObject $response -Depth 15 -Compress
+}
+
+Set-Item -LiteralPath Function:gh -Value (${function:gh}.GetNewClosure())
+
+function Invoke-Preflight {
+    try {
+        $null = & (Join-Path $github 'check-squash-preflight.ps1') @preflight
+        return ''
+    } catch { return $_.Exception.Message }
+}
+
+function Invoke-SettingsAudit {
+    $originalError = [Console]::Error
+    $capturedError = [IO.StringWriter]::new()
+    try {
+        [Console]::SetError($capturedError)
+        $stdout = & (Join-Path $github 'verify-settings.ps1') -RequireStatusCheck
+        return @{ ExitCode = $LASTEXITCODE; StdOut = $stdout -join [char]10; StdErr = $capturedError.ToString() }
+    } finally {
+        [Console]::SetError($originalError)
+        $capturedError.Dispose()
+    }
+}
+
+$script:fixtureMock.Context = $true
+Assert-That ((Invoke-Preflight) -ceq '') 'GitHub preflight accepts a mixed CheckRun and StatusContext rollup'
+$script:fixtureMock.Context = $false
+$script:fixtureMock.JobUrl = "$script:fixtureRunUrl/job/789"
+Assert-That ((Invoke-Preflight) -like '*does not match the hosted job*') 'GitHub preflight rejects a different hosted job URL'
+$script:fixtureMock.JobUrl = "$script:fixtureRunUrl/job/456"
+$script:fixtureMock.WorkflowPath = '.github/workflows/other.yml'
+Assert-That ((Invoke-Preflight) -like '*workflow path*') 'GitHub preflight rejects a different workflow path'
+$script:fixtureMock.WorkflowPath = '.github/workflows/quality-gate.yml'
+
+$merged = & (Join-Path $github 'merge-reviewed-pr.ps1') @preflight -Execute -AcceptedHeadSha $script:fixtureHead -Confirm:$false
+Assert-That (($merged -join [char]10).Contains("merged at $script:fixtureSquash")) 'GitHub squash verifies the merged commit'
+$script:fixtureMock.MergeFailure = $true
+$mutationMessage = ''
+try {
+    $null = & (Join-Path $github 'merge-reviewed-pr.ps1') @preflight -Execute -AcceptedHeadSha $script:fixtureHead -Confirm:$false
+} catch { $mutationMessage = $_.Exception.Message }
+Assert-That ($mutationMessage.Contains('HTTP 403') -and -not $mutationMessage.Contains($script:fixtureSecret) -and
+    $mutationMessage.Contains('not confirmed merged')) 'GitHub squash reports sanitized GraphQL stderr and reconciles PR state'
+
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -eq 0 -and $settings.StdOut.Contains('GITHUB_SETTINGS_AUDIT=PASS_WITH_RECORDED_LIMITS')) 'GitHub settings accepts the branch ruleset and required check'
+$script:fixtureMock.Target = 'tag'
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('ruleset target')) 'GitHub settings rejects a non-branch ruleset'
+$script:fixtureMock.Target = 'branch'
+$script:fixtureMock.ExtraCheck = $true
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('required status check')) 'GitHub settings rejects a conflicting additional required status check'
+
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('df-gh-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $fixture
+try {
+    $history = Join-Path $fixture 'history.json'
+    [IO.File]::WriteAllText($history, '{"schemaVersion":1,"projectId":"demo","events":[],"coverage":[]}')
+    $historyScript = Join-Path $root 'scripts/sync-project-merge-history.ps1'
+    $valid = & $historyScript -HistoryPath $history -ProjectId demo -Repository 'fixture-owner/fixture.repo' | ConvertFrom-Json
+    Assert-That ($script:fixtureMock.HistoryCalls -eq 1 -and $valid.verifiedCount -eq 0) 'Merge history accepts a valid Repository and calls mock gh'
+    $invalid = 0
+    foreach ($value in @('../fixture', 'fixture/..', 'fixture/repo..name')) {
+        try {
+            $null = & $historyScript -HistoryPath $history -ProjectId demo -Repository $value
+        } catch [System.Management.Automation.ParameterBindingException] { $invalid++ }
+    }
+    Assert-That ($invalid -eq 3 -and $script:fixtureMock.HistoryCalls -eq 1) 'Merge history rejects Repository dot-dot before calling gh'
+} finally {
+    Remove-GitFixtureTempDirectory $fixture
+}
+if ($failures.Count -gt 0) { throw "GitHub regressions failed: $($failures -join '; ')" }

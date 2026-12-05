@@ -68,7 +68,8 @@ function Invoke-PwshScript {
     param(
         [Parameter(Mandatory)][string]$ScriptPath,
         [string[]]$ScriptArgs = @(),
-        [string]$WorkingDirectory
+        [string]$WorkingDirectory,
+        [string]$Stage
     )
 
     $pwshExe = (Get-Process -Id $PID).Path
@@ -100,7 +101,11 @@ function Invoke-PwshScript {
         $stderrTask = $process.StandardError.ReadToEndAsync($cancel.Token)
         if (-not $process.WaitForExit(180000)) {
             try { if (-not $process.HasExited) { $process.Kill($true) } } catch {}
-            Fail 'DF_SUBPROCESS_TIMEOUT'
+            $timeout = [TimeoutException]::new('DF_SUBPROCESS_TIMEOUT')
+            $scriptName = [IO.Path]::GetFileName($ScriptPath)
+            $timeout.Data['stage'] = if ($Stage) { $Stage } else { [IO.Path]::GetFileNameWithoutExtension($scriptName) }
+            $timeout.Data['command'] = "pwsh -NoLogo -NoProfile -NonInteractive -File $scriptName"
+            throw $timeout
         }
         if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 2000)) {
             Fail 'DF_SUBPROCESS_OUTPUT_TIMEOUT'
@@ -198,15 +203,96 @@ function Write-OutputResult {
     param(
         [Parameter(Mandatory)]$Data,
         [bool]$AsJson = $false,
-        [scriptblock]$HumanFormatter = $null
+        [scriptblock]$HumanFormatter = $null,
+        [int]$JsonDepth = 12
     )
     if ($AsJson) {
-        $json = ($Data | ConvertTo-Json -Depth 12) -replace "`r`n", "`n"
+        $json = ($Data | ConvertTo-Json -Depth $JsonDepth) -replace "`r`n", "`n"
         [Console]::Out.Write($json.TrimEnd() + "`n")
     } elseif ($null -ne $HumanFormatter) {
         & $HumanFormatter $Data
     } else {
         $Data | Format-List
+    }
+}
+
+function Read-DfQuarantineConfig {
+    param([string]$Path)
+
+    try {
+        $json = [IO.File]::ReadAllText($Path, $utf8)
+        $options = [System.Text.Json.JsonDocumentOptions]::new()
+        $options.AllowDuplicateProperties = $false
+        [System.Text.Json.JsonDocument]::Parse($json, $options).Dispose()
+        $config = $json | ConvertFrom-Json -AsHashtable -NoEnumerate
+        if ($config -isnot [Collections.IDictionary] -or
+            ($config['schemaVersion'] -isnot [int] -and $config['schemaVersion'] -isnot [long]) -or
+            $config['schemaVersion'] -ne 1 -or $config['quarantines'] -isnot [array] -or
+            ($config.Contains('readOnlyRecoveryBranches') -and $config['readOnlyRecoveryBranches'] -isnot [array])) {
+            throw 'Invalid quarantine policy'
+        }
+        return $config
+    } catch {
+        Fail 'DF_GC_QUARANTINE_CONFIG_INVALID'
+    }
+}
+
+function Get-DfQuarantinedBranches {
+    param([string]$ProjectRoot)
+
+    $defaultPath = Join-Path $PSScriptRoot '../config/worktree-quarantine.json'
+    $projectPath = Join-Path $ProjectRoot 'config/worktree-quarantine.json'
+    $usingProjectPolicy = Test-Path -LiteralPath $projectPath -ErrorAction Stop
+    $config = if ($usingProjectPolicy) {
+        Read-DfQuarantineConfig -Path $projectPath
+    } else {
+        Read-DfQuarantineConfig -Path $defaultPath
+    }
+    $recovery = $config['readOnlyRecoveryBranches']
+    if ($usingProjectPolicy -and -not $config.Contains('readOnlyRecoveryBranches')) {
+        # Schema 1 project policies can predate the recovery list.
+        $recovery = (Read-DfQuarantineConfig -Path $defaultPath)['readOnlyRecoveryBranches']
+    }
+    if ($recovery -isnot [array]) { Fail 'DF_GC_QUARANTINE_CONFIG_INVALID' }
+
+    $branches = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $config['quarantines']) {
+        if ($entry -isnot [Collections.IDictionary] -or $entry['branch'] -isnot [string] -or
+            $entry['branch'] -cnotmatch '\Atask/T-[0-9]{3,}(?:-[a-z0-9]+)*\z' -or -not $branches.Add($entry['branch'])) {
+            Fail 'DF_GC_QUARANTINE_CONFIG_INVALID'
+        }
+    }
+
+    $prefixes = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $recovery) {
+        if ($entry -isnot [Collections.IDictionary] -or $entry['taskId'] -isnot [string] -or
+            $entry['taskId'] -cnotmatch '\AT-[0-9]{3,}\z' -or $entry['branchPrefix'] -isnot [string] -or
+            $entry['branchPrefix'] -cne "task/$($entry['taskId'])" -or $entry['reason'] -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($entry['reason']) -or -not $prefixes.Add($entry['branchPrefix'])) {
+            Fail 'DF_GC_QUARANTINE_CONFIG_INVALID'
+        }
+    }
+    return @{ Branches = $branches; RecoveryPrefixes = $prefixes }
+}
+
+function Write-DoctorReport {
+    param($Report, [bool]$AsJson)
+
+    $jsonDepth = 12
+    if ($Report.status -ceq 'timeout') {
+        $jsonDepth = 100
+        $WarningPreference = 'SilentlyContinue'
+    }
+    Write-OutputResult -Data $Report -AsJson $AsJson -JsonDepth $jsonDepth -HumanFormatter {
+        param($data)
+        Write-Output ("df doctor ({0}) — {1}" -f $data.mode, $data.status.ToUpperInvariant())
+        foreach ($key in $data.checks.Keys) {
+            $mark = if ($data.checks[$key].pass) { 'PASS' } else { 'FAIL' }
+            Write-Output ("  [{0}] {1}" -f $mark, $key)
+        }
+        if ($data.status -ceq 'timeout') {
+            Write-Output ("  [TIMEOUT] {0} ({1})" -f $data.stage, $data.command)
+        }
     }
 }
 
@@ -327,33 +413,53 @@ switch ($commandKey) {
         $checks = [ordered]@{}
         $allOk = $true
 
-        $rt = Invoke-PwshScript -ScriptPath (Join-Path $PSScriptRoot 'verify-runtime.ps1') -ScriptArgs @('-Quiet') -WorkingDirectory $ctx.ProjectRoot
-        $checks.runtime = [ordered]@{ pass = ($rt.ExitCode -eq 0); exitCode = $rt.ExitCode }
-        if ($rt.ExitCode -ne 0) { $allOk = $false }
+        $mode = if ($release) { 'release' } elseif ($deep) { 'deep' } else { 'standard' }
+        try {
+            $rt = Invoke-PwshScript -Stage 'runtime' -ScriptPath (Join-Path $PSScriptRoot 'verify-runtime.ps1') -ScriptArgs @('-Quiet') -WorkingDirectory $ctx.ProjectRoot
+            $checks.runtime = [ordered]@{ pass = ($rt.ExitCode -eq 0); exitCode = $rt.ExitCode }
+            if ($rt.ExitCode -ne 0) { $allOk = $false }
 
-        $wtAudit = Invoke-PwshScript -ScriptPath (Join-Path $PSScriptRoot 'task-worktree-audit.ps1') -ScriptArgs @('-Mode', 'Audit', '-RepositoryRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
-        $checks.worktreeAudit = [ordered]@{ pass = ($wtAudit.ExitCode -eq 0); exitCode = $wtAudit.ExitCode }
-        if ($wtAudit.ExitCode -ne 0) { $allOk = $false }
+            $wtAudit = Invoke-PwshScript -Stage 'worktreeAudit' -ScriptPath (Join-Path $PSScriptRoot 'task-worktree-audit.ps1') -ScriptArgs @('-Mode', 'Audit', '-RepositoryRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
+            $checks.worktreeAudit = [ordered]@{ pass = ($wtAudit.ExitCode -eq 0); exitCode = $wtAudit.ExitCode }
+            if ($wtAudit.ExitCode -ne 0) { $allOk = $false }
 
-        $kbDoc = Invoke-PwshScript -ScriptPath (Join-Path $PSScriptRoot 'kb.ps1') -ScriptArgs @('doctor', '-ProjectRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
-        $kbDocData = if ($kbDoc.ExitCode -eq 0) { try { $kbDoc.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
-        $checks.kbDoctor = [ordered]@{ pass = ($kbDoc.ExitCode -eq 0 -and $null -ne $kbDocData); data = $kbDocData }
-        if (-not $checks.kbDoctor.pass) { $allOk = $false }
+            $kbDoc = Invoke-PwshScript -Stage 'kbDoctor' -ScriptPath (Join-Path $PSScriptRoot 'kb.ps1') -ScriptArgs @('doctor', '-ProjectRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
+            $kbDocData = if ($kbDoc.ExitCode -eq 0) { try { $kbDoc.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+            $checks.kbDoctor = [ordered]@{ pass = ($kbDoc.ExitCode -eq 0 -and $null -ne $kbDocData); data = $kbDocData }
+            if (-not $checks.kbDoctor.pass) { $allOk = $false }
 
-        $kbChk = Invoke-PwshScript -ScriptPath (Join-Path $PSScriptRoot 'kb.ps1') -ScriptArgs @('check', '-ProjectRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
-        $kbChkData = if ($kbChk.ExitCode -eq 0) { try { $kbChk.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
-        $checks.kbCheck = [ordered]@{ pass = ($kbChk.ExitCode -eq 0 -and $null -ne $kbChkData -and $null -ne $kbChkData.result -and $kbChkData.result.integrity -ceq 'pass'); data = $kbChkData }
-        if (-not $checks.kbCheck.pass) { $allOk = $false }
+            $kbChk = Invoke-PwshScript -Stage 'kbCheck' -ScriptPath (Join-Path $PSScriptRoot 'kb.ps1') -ScriptArgs @('check', '-ProjectRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
+            $kbChkData = if ($kbChk.ExitCode -eq 0) { try { $kbChk.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+            $checks.kbCheck = [ordered]@{ pass = ($kbChk.ExitCode -eq 0 -and $null -ne $kbChkData -and $null -ne $kbChkData.result -and $kbChkData.result.integrity -ceq 'pass'); data = $kbChkData }
+            if (-not $checks.kbCheck.pass) { $allOk = $false }
+
+            if ($deep) {
+                $mcpSmokeRes = Invoke-PwshScript -Stage 'mcpSmoke' -ScriptPath $PSCommandPath -ScriptArgs @('mcp', 'smoke', '-ProjectRoot', $ctx.ProjectRoot, '-Json') -WorkingDirectory $ctx.ProjectRoot
+                $mcpSmokeData = if ($mcpSmokeRes.ExitCode -eq 0) { try { $mcpSmokeRes.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
+                $checks.mcpSmoke = [ordered]@{
+                    pass = ($mcpSmokeRes.ExitCode -eq 0 -and $null -ne $mcpSmokeData -and $mcpSmokeData.status -ceq 'pass')
+                    data = $mcpSmokeData
+                }
+                if (-not $checks.mcpSmoke.pass) { $allOk = $false }
+            }
+        } catch [TimeoutException] {
+            $timeout = $_.Exception
+            if ($timeout.Message -cne 'DF_SUBPROCESS_TIMEOUT') { throw }
+            $timeoutReport = [ordered]@{
+                status          = 'timeout'
+                errorCode       = $timeout.Message
+                mode            = $mode
+                projectRoot     = $ctx.ProjectRoot
+                stage           = $timeout.Data['stage']
+                command         = $timeout.Data['command']
+                completedChecks = @($checks.Keys)
+                checks          = $checks
+            }
+            Write-DoctorReport -Report $timeoutReport -AsJson ([bool]$parsed.Switches['Json'])
+            throw
+        }
 
         if ($deep) {
-            $mcpSmokeRes = Invoke-PwshScript -ScriptPath $PSCommandPath -ScriptArgs @('mcp', 'smoke', '-ProjectRoot', $ctx.ProjectRoot, '-Json') -WorkingDirectory $ctx.ProjectRoot
-            $mcpSmokeData = if ($mcpSmokeRes.ExitCode -eq 0) { try { $mcpSmokeRes.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
-            $checks.mcpSmoke = [ordered]@{
-                pass = ($mcpSmokeRes.ExitCode -eq 0 -and $null -ne $mcpSmokeData -and $mcpSmokeData.status -ceq 'pass')
-                data = $mcpSmokeData
-            }
-            if (-not $checks.mcpSmoke.pass) { $allOk = $false }
-
             try {
                 Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
                 $depsData = Invoke-DfDepsAudit -ProjectRoot $ctx.ProjectRoot
@@ -500,18 +606,11 @@ switch ($commandKey) {
 
         $report = [ordered]@{
             status      = if ($allOk) { 'pass' } else { 'fail' }
-            mode        = if ($release) { 'release' } elseif ($deep) { 'deep' } else { 'standard' }
+            mode        = $mode
             projectRoot = $ctx.ProjectRoot
             checks      = $checks
         }
-        Write-OutputResult -Data $report -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
-            param($d)
-            Write-Output ("df doctor ({0}) — {1}" -f $d.mode, $d.status.ToUpperInvariant())
-            foreach ($k in $d.checks.Keys) {
-                $mark = if ($d.checks[$k].pass) { 'PASS' } else { 'FAIL' }
-                Write-Output ("  [{0}] {1}" -f $mark, $k)
-            }
-        }
+        Write-DoctorReport -Report $report -AsJson ([bool]$parsed.Switches['Json'])
         if (-not $allOk) { Fail 'DF_DOCTOR_FAILED' }
         break
     }
@@ -730,13 +829,7 @@ switch ($commandKey) {
                     if ($line.StartsWith('branch refs/heads/', [StringComparison]::Ordinal)) { $curWtBranch = $line.Substring(18).Trim(); continue }
                 }
 
-                $quarantinedBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                $qCfg = Read-JsonIfExists (Join-Path $ctx.ProjectRoot 'config/worktree-quarantine.json')
-                if ($null -ne $qCfg -and $null -ne $qCfg.quarantines) {
-                    foreach ($q in @($qCfg.quarantines)) {
-                        if ($q.branch) { $null = $quarantinedBranches.Add([string]$q.branch) }
-                    }
-                }
+                $quarantine = Get-DfQuarantinedBranches -ProjectRoot $ctx.ProjectRoot
 
                 $refsRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('for-each-ref', '--format=%(refname:short)', 'refs/heads/task/')
                 if ($refsRes.ExitCode -ne 0) { Fail 'DF_GC_BRANCH_LIST_FAILED' }
@@ -785,7 +878,8 @@ switch ($commandKey) {
                 }
 
                 foreach ($br in $taskBranches) {
-                    if ($quarantinedBranches.Contains($br) -or $br -cmatch '\Atask/T-013(?:-|\z)') {
+                    $taskPrefix = $br.Split('-', 3) | Select-Object -First 2
+                    if ($quarantine.Branches.Contains($br) -or $quarantine.RecoveryPrefixes.Contains(($taskPrefix -join '-'))) {
                         $skippedQuarantined.Add($br)
                         continue
                     }
