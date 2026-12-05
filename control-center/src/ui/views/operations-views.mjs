@@ -7,6 +7,7 @@ import {
   fmtUsd,
   quotaFillClass,
   renderDailyChartSvg,
+  renderProjectViewerBridgePanel,
   renderRadialGaugeSvg,
   renderStatusPill,
 } from '../components.mjs';
@@ -307,6 +308,8 @@ registerView({
           ${extProcs.length > 0 ? `<div class="chips-row">${extProcs.map((p) => `<span class="pill pill-info">Внешний PID ${esc(p.pid)} · ${esc(p.name)}</span>`).join('')}</div>` : ''}
         </div>
       </div>
+
+      ${renderProjectViewerBridgePanel(mc.projectViewer, { compact: true })}
     `;
   },
 });

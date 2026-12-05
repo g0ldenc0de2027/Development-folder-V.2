@@ -1,4 +1,4 @@
-import { esc, renderStatusPill, renderStructuredResult } from '../components.mjs';
+import { esc, renderProjectViewerBridgePanel, renderStatusPill, renderStructuredResult } from '../components.mjs';
 import { registerView } from './registry.mjs';
 
 export function renderTicketDrawer(state) {
@@ -243,7 +243,8 @@ registerView({
             <button class="btn btn-sm ${viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="kanban">▤ Канбан ИИ</button>
             <button class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="table">☰ Таблица ИИ (${byManifest.length})</button>
             <button class="btn btn-sm ${viewMode === 'v2' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="v2">⑂ Задачи V2 & Ворктри (${queue.canonicalV2?.total || 0})</button>
-            ${viewMode !== 'v2' ? `
+            <button class="btn btn-sm ${viewMode === 'viewer' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="viewer">📊 Project Viewer V2</button>
+            ${viewMode !== 'v2' && viewMode !== 'viewer' ? `
               <select class="select" style="width:auto;" id="manifest-select">
                 <option value="" ${!state.selectedManifest ? 'selected' : ''}>Все манифесты (${allTickets.length})</option>
                 ${manifests.map((m) => `<option value="${esc(m)}" ${m === state.selectedManifest ? 'selected' : ''}>${esc(m)}</option>`).join('')}
@@ -258,6 +259,7 @@ registerView({
         <div class="panel-body">
           ${viewMode === 'kanban' ? renderKanbanBoard(byManifest) : ''}
           ${viewMode === 'v2' ? renderCanonicalV2TasksView(queue, state) : ''}
+          ${viewMode === 'viewer' ? renderProjectViewerBridgePanel(state.dashboard.summaries['mission-control']?.projectViewer, { compact: false }) : ''}
           ${viewMode === 'table' ? `
             <div class="inline-actions" style="margin-bottom:4px;">
               ${['all', 'running', 'review', 'pending', 'approved'].map((f) => `

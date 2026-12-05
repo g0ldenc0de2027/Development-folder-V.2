@@ -10,6 +10,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
+import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
 import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
@@ -42,6 +43,7 @@ function parseCliArgs(argv) {
 export function createControlCenterContext(roots) {
   const store = new ControlConfigStore({ roots });
   const supervisor = new ProcessSupervisor();
+  const projectViewer = new ProjectViewerBridge({ roots, supervisor });
   const registry = createModuleRegistry([
     createMissionControlModule(),
     createFleetModelsModule(),
@@ -55,7 +57,7 @@ export function createControlCenterContext(roots) {
     createBackupHandoverModule(),
     createExtensionsSystemModule(),
   ]);
-  return { roots, store, supervisor, registry };
+  return { roots, store, supervisor, projectViewer, registry };
 }
 
 function buildCompactStatusText(dashboard) {

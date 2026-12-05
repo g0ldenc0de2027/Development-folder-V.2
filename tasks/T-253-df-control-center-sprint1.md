@@ -26,6 +26,7 @@
 - `control-center/src/core/config-store.mjs`
 - `control-center/src/core/df-runner.mjs`
 - `control-center/src/core/process-supervisor.mjs`
+- `control-center/src/core/project-viewer-bridge.mjs`
 - `control-center/src/core/redaction.mjs`
 - `control-center/src/core/telemetry-collector.mjs`
 - `control-center/src/modules/backup-handover.mjs`

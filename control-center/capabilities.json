@@ -18,7 +18,7 @@
       "order": 10,
       "status": "active",
       "description": "Живая сводка экосистемы, активные воркеры, алерты, запуск волн, пауза очереди, аварийный стоп и Doctor.",
-      "tools": ["app_wave_action", "app_run_doctor"],
+      "tools": ["app_wave_action", "app_run_doctor", "app_project_viewer_action"],
       "ctrl03Safe": true
     },
     {

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { discoverCodexCatalog } from '../src/core/adapters.mjs';
 import { ControlConfigStore, isCtrl03ProtectedPath } from '../src/core/config-store.mjs';
 import { stripAnsi } from '../src/core/df-runner.mjs';
+import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
 import { collectAllTelemetry, estimateCacheSavingsUsd, estimateCostUsd, resolvePricingRate } from '../src/core/telemetry-collector.mjs';
 import { createBackupHandoverModule } from '../src/modules/backup-handover.mjs';
@@ -199,9 +200,29 @@ test('all 11 active modules register cleanly with unique IDs and tool names', as
   const tools = reg.listTools();
   const names = new Set(tools.map((t) => t.name));
   assert.equal(names.size, tools.length);
-  for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension']) {
+  for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension', 'app_project_viewer_action']) {
     assert.ok(names.has(expected), `missing tool ${expected}`);
   }
+});
+
+test('ProjectViewerBridge extracts 127.0.0.1 token URLs and reports unconfigured sandbox cleanly', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  assert.equal(
+    extractViewerUrl('Listening on http://127.0.0.1:8765/7EF95E22134E7D5CE21BBA3FC2829B98531C1303DA813FF1'),
+    'http://127.0.0.1:8765/7EF95E22134E7D5CE21BBA3FC2829B98531C1303DA813FF1/',
+  );
+  assert.equal(extractViewerUrl('https://example.com/1234567890abcdef123456'), '');
+
+  const bridge = new ProjectViewerBridge({
+    roots: { v2Root: '', devFolderRoot: '', dataDir: sb.dataDir, pluginRoot: CC_ROOT },
+    supervisor: { killPidTree: async () => {} },
+  });
+  const status = await bridge.getStatus({ fetchLive: false });
+  assert.equal(status.configured, false);
+  assert.equal(status.running, false);
+  assert.equal(status.url, '');
 });
 
 test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, and zero-code extension CRUD E2E', async (t) => {
@@ -221,8 +242,9 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
     env: {
       ...process.env,
       DF_CONTROL_HUB_ROOT: sb.hubRoot,
-      DF_CONTROL_V2_ROOT: '',
-      DF_CONTROL_KB_ROOT: '',
+      DF_CONTROL_V2_ROOT: sb.dir,
+      DF_CONTROL_KB_ROOT: sb.dir,
+      DF_CONTROL_DEV_ROOT: sb.dir,
     },
   });
   t.after(() => {
@@ -323,4 +345,8 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
 
   const extRem = await rpc('tools/call', { name: 'app_remove_extension', arguments: { extensionId: 'custom-version-check' } });
   assert.equal(extRem.structuredContent.ok, true);
+
+  const pvRes = await rpc('tools/call', { name: 'app_project_viewer_action', arguments: { action: 'status' } });
+  assert.equal(pvRes.structuredContent.ok, true);
+  assert.equal(pvRes.structuredContent.projectViewer.configured, false);
 });

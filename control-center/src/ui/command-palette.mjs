@@ -19,6 +19,8 @@ export function buildCommandPaletteItems(dashboard) {
     { id: 'act:usage', label: 'Команда: Пересчитать токены и стоимость (Сегодня/7д/30д)', meta: 'Usage', kind: 'quick-tool', tool: 'app_refresh_usage' },
     { id: 'act:doctor', label: 'Команда: Запустить диагностику среды (df doctor)', meta: 'Doctor', kind: 'quick-tool', tool: 'app_run_doctor' },
     { id: 'act:prs', label: 'Команда: Обновить открытые PR и Hosted CI', meta: 'GitHub', kind: 'quick-tool', tool: 'app_refresh_prs' },
+    { id: 'act:pv-tab', label: 'Открыть вкладку Project Viewer V2 (ссылка и прогресс)', meta: 'Viewer V2', kind: 'open-viewer-tab' },
+    { id: 'act:pv-restart', label: 'Project Viewer V2: Запустить / Перезапустить сервер', meta: 'Viewer V2', kind: 'viewer-restart' },
     { id: 'act:add-ai', label: 'Добавить новый ИИ / IDE провайдер...', meta: 'Modal', kind: 'open-add-provider' },
     { id: 'act:add-ext', label: 'Добавить новую команду-расширение Папки разработчика...', meta: 'Extension', kind: 'open-add-extension' },
   );

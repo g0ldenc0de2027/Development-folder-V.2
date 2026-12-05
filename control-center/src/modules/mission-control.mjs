@@ -154,6 +154,46 @@ export function createMissionControlModule() {
           return cachedDoctor;
         },
       },
+      {
+        name: 'app_project_viewer_action',
+        title: 'Control Project Viewer V2 Server & Snapshots',
+        description: 'Status, start, restart, stop, or refresh live summary from local Project Viewer V2 daemon.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['status', 'start', 'restart', 'stop', 'refresh_summary'] },
+            port: { type: 'integer', minimum: 1024, maximum: 65535 },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || 'status');
+          const port = Number(args?.port) || 8765;
+          const pv = ctx.projectViewer;
+          if (!pv) throw new Error('PROJECT_VIEWER_BRIDGE_UNAVAILABLE');
+
+          let status;
+          if (action === 'status' || action === 'refresh_summary') {
+            status = await pv.getStatus({ fetchLive: action === 'refresh_summary' });
+          } else if (action === 'start') {
+            status = await pv.start({ port });
+          } else if (action === 'restart') {
+            status = await pv.restart({ port });
+          } else if (action === 'stop') {
+            status = await pv.stop({ includeExternal: Boolean(args?.includeExternal) });
+          } else {
+            throw new Error(`UNSUPPORTED_VIEWER_ACTION:${action}`);
+          }
+
+          await ctx.store.appendOperatorAudit(
+            'project_viewer',
+            action,
+            `port=${status.port}, pid=${status.pid || 'none'}, running=${status.running}`,
+          );
+          return { ok: true, action, projectViewer: status };
+        },
+      },
     ],
 
     async getSummary(ctx) {
@@ -162,6 +202,9 @@ export function createMissionControlModule() {
       const externalProcesses = ctx.options?.includeExternal === false
         ? []
         : await ctx.supervisor.discoverExternalProcesses();
+      const projectViewer = ctx.projectViewer
+        ? await ctx.projectViewer.getStatus({ fetchLive: false })
+        : null;
       const alerts = [];
       if (ctx.controlConfig.queuePaused) {
         alerts.push({
@@ -188,6 +231,7 @@ export function createMissionControlModule() {
           recentJobs: jobs.slice(0, 12),
           externalProcesses,
           lastDoctor: cachedDoctor,
+          projectViewer,
         },
       };
     },

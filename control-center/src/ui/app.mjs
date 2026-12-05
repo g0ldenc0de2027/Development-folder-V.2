@@ -445,6 +445,18 @@ document.addEventListener('click', async (ev) => {
         state.activeTab = 'extensions-system';
         return render();
       }
+      if (kind === 'open-viewer-tab') {
+        state.activeTab = 'queue-workbenches';
+        state.tasksViewMode = 'viewer';
+        await transport.callTool('app_project_viewer_action', { action: 'refresh_summary', port: 8765 }).catch(() => {});
+        await refreshDashboard(true);
+        return render();
+      }
+      if (kind === 'viewer-restart') {
+        await transport.callTool('app_project_viewer_action', { action: 'restart', port: 8765 });
+        await refreshDashboard(true);
+        return addToast('Project Viewer V2 перезапущен с новым токеном');
+      }
     }
 
     if (action === 'switch-tab') {
@@ -731,6 +743,33 @@ document.addEventListener('click', async (ev) => {
       return addToast('Статусы PR обоих репозиториев обновлены');
     }
     if (action === 'open-link') { await transport.openExternalLink(btn.dataset.url); return; }
+    if (action === 'viewer-cmd') {
+      const cmd = btn.dataset.cmd || 'status';
+      const res = await transport.callTool('app_project_viewer_action', { action: cmd, port: 8765 });
+      await refreshDashboard(true);
+      const pv = res?.projectViewer;
+      if (cmd === 'start') return addToast(pv?.url ? `Project Viewer V2 запущен (:${pv.port})` : 'Project Viewer V2 запущен');
+      if (cmd === 'restart') return addToast(pv?.url ? 'Project Viewer V2 перезапущен (новый токен)' : 'Project Viewer V2 перезапущен');
+      if (cmd === 'stop') return addToast('Project Viewer V2 остановлен');
+      return addToast('Сводка Project Viewer V2 обновлена');
+    }
+    if (action === 'open-viewer-url') {
+      const url = btn.dataset.url || '';
+      const opened = await transport.openExternalLink(url);
+      if (!opened && url) {
+        await navigator.clipboard.writeText(url).catch(() => {});
+        return addToast('Ссылка скопирована (откройте в браузере)');
+      }
+      return;
+    }
+    if (action === 'copy-viewer-url') {
+      const url = btn.dataset.url || '';
+      if (url) {
+        await navigator.clipboard.writeText(url);
+        return addToast('Ссылка Project Viewer V2 скопирована');
+      }
+      return;
+    }
     if (action === 'copy-batch-summary') {
       await navigator.clipboard.writeText(state.dashboard?.summaries?.['pr-release-gate']?.batchSummaryMarkdown || '');
       return addToast('Батч-сводка PR скопирована');
