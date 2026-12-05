@@ -57,6 +57,29 @@ $script:ExcludedExtensions = [System.Collections.Generic.HashSet[string]]::new(
     [System.StringComparer]::OrdinalIgnoreCase
 )
 
+$script:SaasExcludedDirSegments = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@('src', 'scripts', 'app', 'lib', 'cmd', 'pkg', 'internal'),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
+$script:SaasExcludedExtensions = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@(
+        '.ts', '.tsx', '.mts', '.cts',
+        '.js', '.jsx', '.mjs', '.cjs',
+        '.vue', '.svelte', '.astro',
+        '.py', '.pyw', '.pyx',
+        '.go', '.dart', '.rs',
+        '.cs', '.fs', '.fsx', '.fsi', '.vb',
+        '.java', '.kt', '.kts', '.scala', '.groovy',
+        '.swift', '.m', '.mm',
+        '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx',
+        '.rb', '.php', '.pl', '.pm', '.lua', '.r', '.jl',
+        '.ex', '.exs', '.erl', '.hrl', '.hs', '.ml', '.mli', '.clj', '.cljs',
+        '.ps1', '.psm1', '.psd1', '.sh', '.bash', '.zsh', '.bat', '.cmd'
+    ),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
 $script:HandoverSecretPatterns = @(
     '\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])',
     '\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_-])',
@@ -103,6 +126,39 @@ function Get-HandoverSha256Hex {
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
 }
 
+function Get-HandoverFileSha256Hex {
+    param([Parameter(Mandatory)][string]$FilePath)
+
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $fs = [IO.File]::OpenRead($FilePath)
+        try {
+            return [Convert]::ToHexString($sha.ComputeHash($fs)).ToLowerInvariant()
+        } finally {
+            $fs.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Test-HandoverGitAncestor {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $cursor = [IO.Path]::GetFullPath($Path)
+    while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+        if ((Test-Path -LiteralPath (Join-Path $cursor '.git')) -or
+            ((Test-Path -LiteralPath (Join-Path $cursor 'HEAD') -PathType Leaf) -and
+             (Test-Path -LiteralPath (Join-Path $cursor 'objects') -PathType Container))) {
+            return $true
+        }
+        $parent = Split-Path -Parent $cursor
+        if ($parent -eq $cursor) { break }
+        $cursor = $parent
+    }
+    return $false
+}
+
 function Invoke-HandoverCleanGit {
     param(
         [Parameter(Mandatory)][string]$WorkingDirectory,
@@ -124,7 +180,7 @@ function Invoke-HandoverCleanGit {
     }
     $psi.Environment['GCM_INTERACTIVE'] = 'never'
     $psi.Environment['LC_ALL'] = 'C'
-    foreach ($a in (@('--no-pager', '--no-optional-locks', '-C', $WorkingDirectory) + $Arguments)) {
+    foreach ($a in (@('--no-pager', '--no-optional-locks', '--no-replace-objects', '-C', $WorkingDirectory) + $Arguments)) {
         $psi.ArgumentList.Add($a)
     }
     $proc = [Diagnostics.Process]::Start($psi)
@@ -196,6 +252,143 @@ function Test-HandoverExcludedPath {
     return $false
 }
 
+function Test-HandoverSaasSourcePath {
+    param([Parameter(Mandatory)][string]$RelPath)
+
+    $norm = $RelPath.Replace('\', '/')
+    $segments = $norm.Split('/')
+    for ($i = 0; $i -lt ($segments.Length - 1); $i++) {
+        if ($script:SaasExcludedDirSegments.Contains($segments[$i])) { return $true }
+    }
+    $ext = [IO.Path]::GetExtension($segments[-1])
+    if (-not [string]::IsNullOrEmpty($ext) -and $script:SaasExcludedExtensions.Contains($ext)) {
+        return $true
+    }
+    return $false
+}
+
+function Get-HandoverTextEncodingKind {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$SampleBytes)
+
+    if ($SampleBytes.Length -eq 0) { return 'empty' }
+    $hasUtf16LeBom = ($SampleBytes.Length -ge 2 -and $SampleBytes[0] -eq 0xFF -and $SampleBytes[1] -eq 0xFE -and -not ($SampleBytes.Length -ge 4 -and $SampleBytes[2] -eq 0x00 -and $SampleBytes[3] -eq 0x00))
+    $hasUtf16BeBom = ($SampleBytes.Length -ge 2 -and $SampleBytes[0] -eq 0xFE -and $SampleBytes[1] -eq 0xFF)
+    if ($hasUtf16LeBom) { return 'utf16le-bom' }
+    if ($hasUtf16BeBom) { return 'utf16be-bom' }
+    if ([Array]::IndexOf($SampleBytes, [byte]0) -ge 0) {
+        if ($SampleBytes.Length -ge 4) {
+            $sample = [Math]::Min($SampleBytes.Length, 256)
+            $evenNull = 0; $oddNull = 0; $pairs = 0
+            for ($i = 0; $i -lt ($sample - 1); $i += 2) {
+                $pairs++
+                if ($SampleBytes[$i] -eq 0) { $evenNull++ }
+                if ($SampleBytes[$i + 1] -eq 0) { $oddNull++ }
+            }
+            if ($pairs -gt 0 -and $oddNull -ge [Math]::Ceiling($pairs * 0.7) -and $evenNull -le 1) {
+                return 'utf16le'
+            }
+            if ($pairs -gt 0 -and $evenNull -ge [Math]::Ceiling($pairs * 0.7) -and $oddNull -le 1) {
+                return 'utf16be'
+            }
+        }
+        return 'binary'
+    }
+    return 'utf8'
+}
+
+function Assert-HandoverTextNoSecrets {
+    param(
+        [Parameter(Mandatory)][string]$RelPath,
+        [AllowEmptyString()][string]$Text
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    foreach ($pat in $script:HandoverSecretPatterns) {
+        if ($Text -cmatch $pat) {
+            throw "HANDOVER_SECRET_DETECTED:$RelPath"
+        }
+    }
+}
+
+function Decode-HandoverSecretChunk {
+    param(
+        [Parameter(Mandatory)][string]$EncodingKind,
+        [Parameter(Mandatory)][byte[]]$ChunkBytes,
+        [int]$Count,
+        [bool]$IsFirstChunk
+    )
+    if ($Count -le 0) { return '' }
+    switch ($EncodingKind) {
+        'utf16le-bom' {
+            $off = if ($IsFirstChunk -and $Count -ge 2) { 2 } else { 0 }
+            $len = ($Count - $off) - (($Count - $off) % 2)
+            if ($len -le 0) { return '' }
+            return [Text.Encoding]::Unicode.GetString($ChunkBytes, $off, $len)
+        }
+        'utf16be-bom' {
+            $off = if ($IsFirstChunk -and $Count -ge 2) { 2 } else { 0 }
+            $len = ($Count - $off) - (($Count - $off) % 2)
+            if ($len -le 0) { return '' }
+            return [Text.Encoding]::BigEndianUnicode.GetString($ChunkBytes, $off, $len)
+        }
+        'utf16le' {
+            $len = $Count - ($Count % 2)
+            if ($len -le 0) { return '' }
+            return [Text.Encoding]::Unicode.GetString($ChunkBytes, 0, $len)
+        }
+        'utf16be' {
+            $len = $Count - ($Count % 2)
+            if ($len -le 0) { return '' }
+            return [Text.Encoding]::BigEndianUnicode.GetString($ChunkBytes, 0, $len)
+        }
+        default {
+            try {
+                return $script:HandoverUtf8.GetString($ChunkBytes, 0, $Count)
+            } catch {
+                return $script:HandoverUtf8Lossy.GetString($ChunkBytes, 0, $Count)
+            }
+        }
+    }
+}
+
+function Assert-HandoverFileNoSecrets {
+    param(
+        [Parameter(Mandatory)][string]$RelPath,
+        [Parameter(Mandatory)][string]$FilePath
+    )
+    $fs = [IO.File]::OpenRead($FilePath)
+    try {
+        if ($fs.Length -eq 0) { return }
+        $chunkSize = 262144
+        $overlap = 512
+        $buf = [byte[]]::new($chunkSize + $overlap)
+        $carryLen = 0
+        $isFirst = $true
+        $encKind = $null
+        while ($true) {
+            $read = $fs.Read($buf, $carryLen, $chunkSize)
+            if ($read -le 0) { break }
+            $total = $carryLen + $read
+            if ($isFirst) {
+                $sampleLen = [Math]::Min($total, 256)
+                $sample = [byte[]]::new($sampleLen)
+                [Array]::Copy($buf, 0, $sample, 0, $sampleLen)
+                $encKind = Get-HandoverTextEncodingKind -SampleBytes $sample
+                if ($encKind -ceq 'binary' -or $encKind -ceq 'empty') { return }
+            }
+            $txt = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $buf -Count $total -IsFirstChunk $isFirst
+            Assert-HandoverTextNoSecrets -RelPath $RelPath -Text $txt
+            $isFirst = $false
+            if ($read -lt $chunkSize) { break }
+            $nextCarry = [Math]::Min($overlap, $total)
+            if ($encKind.StartsWith('utf16')) { $nextCarry = $nextCarry - ($nextCarry % 2) }
+            [Array]::Copy($buf, $total - $nextCarry, $buf, 0, $nextCarry)
+            $carryLen = $nextCarry
+        }
+    } finally {
+        $fs.Dispose()
+    }
+}
+
 function Assert-HandoverNoSecrets {
     param(
         [Parameter(Mandatory)][string]$RelPath,
@@ -203,48 +396,10 @@ function Assert-HandoverNoSecrets {
     )
 
     if ($Bytes.Length -eq 0) { return }
-
-    # Detect UTF-16LE / UTF-16BE (by BOM or alternating-NUL ASCII pattern) so secrets in UTF-16 text files are never skipped
-    $text = $null
-    $hasUtf16LeBom = ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE -and -not ($Bytes.Length -ge 4 -and $Bytes[2] -eq 0x00 -and $Bytes[3] -eq 0x00))
-    $hasUtf16BeBom = ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF)
-    if ($hasUtf16LeBom) {
-        $text = [Text.Encoding]::Unicode.GetString($Bytes, 2, $Bytes.Length - 2)
-    } elseif ($hasUtf16BeBom) {
-        $text = [Text.Encoding]::BigEndianUnicode.GetString($Bytes, 2, $Bytes.Length - 2)
-    } elseif ([Array]::IndexOf($Bytes, [byte]0) -ge 0) {
-        if ($Bytes.Length -ge 4 -and ($Bytes.Length % 2) -eq 0) {
-            $sample = [Math]::Min($Bytes.Length, 256)
-            $evenNull = 0; $oddNull = 0; $pairs = 0
-            for ($i = 0; $i -lt ($sample - 1); $i += 2) {
-                $pairs++
-                if ($Bytes[$i] -eq 0) { $evenNull++ }
-                if ($Bytes[$i + 1] -eq 0) { $oddNull++ }
-            }
-            if ($pairs -gt 0 -and $oddNull -ge [Math]::Ceiling($pairs * 0.7) -and $evenNull -le 1) {
-                $text = [Text.Encoding]::Unicode.GetString($Bytes)
-            } elseif ($pairs -gt 0 -and $evenNull -ge [Math]::Ceiling($pairs * 0.7) -and $oddNull -le 1) {
-                $text = [Text.Encoding]::BigEndianUnicode.GetString($Bytes)
-            } else {
-                return
-            }
-        } else {
-            return
-        }
-    } else {
-        try {
-            $text = $script:HandoverUtf8.GetString($Bytes)
-        } catch {
-            # Non-UTF-8 text files (e.g. Latin-1 / Windows-1251 comments) must still be scanned lossily
-            $text = $script:HandoverUtf8Lossy.GetString($Bytes)
-        }
-    }
-
-    foreach ($pat in $script:HandoverSecretPatterns) {
-        if ($text -cmatch $pat) {
-            throw "HANDOVER_SECRET_DETECTED:$RelPath"
-        }
-    }
+    $encKind = Get-HandoverTextEncodingKind -SampleBytes $Bytes
+    if ($encKind -ceq 'binary' -or $encKind -ceq 'empty') { return }
+    $text = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $Bytes -Count $Bytes.Length -IsFirstChunk $true
+    Assert-HandoverTextNoSecrets -RelPath $RelPath -Text $text
 }
 
 function New-DfUatScript {
@@ -462,8 +617,10 @@ function New-DfReleaseNotes {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$ProjectName,
         [string]$Version = 'Unreleased',
         [string]$SinceTag,
+        [string]$CommitSha,
         [AllowEmptyCollection()][string[]]$CommitMessages = @(),
         [ValidateRange(1, 500)][int]$MaxCommits = 100,
         [string]$OutPath
@@ -471,7 +628,7 @@ function New-DfReleaseNotes {
 
     $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
     if (-not [IO.Directory]::Exists($srcRoot)) { throw 'HANDOVER_SOURCE_NOT_DIR' }
-    $projName = Resolve-HandoverProjectName -ProjectRoot $srcRoot
+    $projName = Resolve-HandoverProjectName -ProjectRoot $srcRoot -ExplicitName $ProjectName
 
     $msgs = [Collections.Generic.List[string]]::new()
     if ($null -ne $CommitMessages -and @($CommitMessages).Count -gt 0) {
@@ -479,9 +636,10 @@ function New-DfReleaseNotes {
             if (-not [string]::IsNullOrWhiteSpace($cm)) { $msgs.Add($cm.Trim()) }
         }
     } else {
-        $gitArgs = @('log', '-n', ([string]$MaxCommits), '--pretty=format:%s')
+        $targetRef = if (-not [string]::IsNullOrWhiteSpace($CommitSha)) { $CommitSha } else { 'HEAD' }
+        $gitArgs = @('log', $targetRef, '-n', ([string]$MaxCommits), '--pretty=format:%s')
         if (-not [string]::IsNullOrWhiteSpace($SinceTag)) {
-            $gitArgs = @('log', "$SinceTag..HEAD", '-n', ([string]$MaxCommits), '--pretty=format:%s')
+            $gitArgs = @('log', "$SinceTag..$targetRef", '-n', ([string]$MaxCommits), '--pretty=format:%s')
         }
         $gRes = Invoke-HandoverCleanGit -WorkingDirectory $srcRoot -Arguments $gitArgs
         if ($gRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($gRes.StdOut)) {
@@ -605,21 +763,175 @@ function Add-CleanRoomFinding {
     })
 }
 
+function Test-HandoverZipEocdMaxEntries {
+    param(
+        [Parameter(Mandatory)][IO.Stream]$Stream,
+        [int]$MaxEntries
+    )
+
+    [long]$fileLen = $Stream.Length
+    if ($fileLen -lt 22) {
+        return 'Archive is too small or missing ZIP End-of-Central-Directory (EOCD) record.'
+    }
+    $tailSize = [int][Math]::Min($fileLen, 65557L)
+    $tailOffset = $fileLen - $tailSize
+    $Stream.Position = $tailOffset
+    $tail = [byte[]]::new($tailSize)
+    $off = 0
+    while ($off -lt $tailSize) {
+        $r = $Stream.Read($tail, $off, $tailSize - $off)
+        if ($r -le 0) { break }
+        $off += $r
+    }
+    if ($off -lt 22) {
+        return 'Archive EOCD tail could not be read.'
+    }
+
+    $eocdIdx = -1
+    for ($i = $off - 22; $i -ge 0; $i--) {
+        if ($tail[$i] -eq 0x50 -and $tail[$i + 1] -eq 0x4B -and $tail[$i + 2] -eq 0x05 -and $tail[$i + 3] -eq 0x06) {
+            $commentLen = [BitConverter]::ToUInt16($tail, $i + 20)
+            if (($i + 22 + $commentLen) -eq $off) {
+                $eocdIdx = $i
+                break
+            }
+        }
+    }
+    if ($eocdIdx -lt 0) {
+        return 'Archive is missing a valid ZIP End-of-Central-Directory (EOCD) record.'
+    }
+
+    [long]$eocdAbs = $tailOffset + $eocdIdx
+    [long]$expectedBoundary = $eocdAbs
+    [long]$eocdEntries = [BitConverter]::ToUInt16($tail, $eocdIdx + 10)
+    [long]$cdSize = [BitConverter]::ToUInt32($tail, $eocdIdx + 12)
+    [long]$cdOffset = [BitConverter]::ToUInt32($tail, $eocdIdx + 16)
+
+    $hasZ64Locator = $false
+    if ($eocdAbs -ge 20) {
+        $Stream.Position = $eocdAbs - 20
+        $loc = [byte[]]::new(20)
+        $lr = 0
+        while ($lr -lt 20) {
+            $r = $Stream.Read($loc, $lr, 20 - $lr)
+            if ($r -le 0) { break }
+            $lr += $r
+        }
+        if ($lr -eq 20 -and $loc[0] -eq 0x50 -and $loc[1] -eq 0x4B -and $loc[2] -eq 0x06 -and $loc[3] -eq 0x07) {
+            $hasZ64Locator = $true
+            [long]$z64LocAbs = $eocdAbs - 20L
+            [long]$z64Off = [BitConverter]::ToInt64($loc, 8)
+            if ($z64LocAbs -lt 56L -or $z64Off -lt 0L -or $z64Off -gt ($z64LocAbs - 56L)) {
+                return 'Archive has malformed ZIP64 End-of-Central-Directory offset.'
+            }
+            $Stream.Position = $z64Off
+            $z64 = [byte[]]::new(56)
+            $zr = 0
+            while ($zr -lt 56) {
+                $r = $Stream.Read($z64, $zr, 56 - $zr)
+                if ($r -le 0) { break }
+                $zr += $r
+            }
+            if ($zr -ne 56 -or $z64[0] -ne 0x50 -or $z64[1] -ne 0x4B -or $z64[2] -ne 0x06 -or $z64[3] -ne 0x06) {
+                return 'Archive has invalid ZIP64 End-of-Central-Directory record.'
+            }
+            [long]$z64RecSize = [BitConverter]::ToInt64($z64, 4)
+            [long]$z64Avail = $z64LocAbs - $z64Off - 12L
+            if ($z64RecSize -lt 44L -or $z64RecSize -ne $z64Avail) {
+                return 'Archive has invalid ZIP64 End-of-Central-Directory record size.'
+            }
+            $eocdEntries = [BitConverter]::ToInt64($z64, 32)
+            $cdSize = [BitConverter]::ToInt64($z64, 40)
+            $cdOffset = [BitConverter]::ToInt64($z64, 48)
+            $expectedBoundary = $z64Off
+        }
+    }
+
+    if (-not $hasZ64Locator -and ($eocdEntries -eq 0xFFFF -or $cdSize -eq 0xFFFFFFFFL -or $cdOffset -eq 0xFFFFFFFFL)) {
+        return 'Archive requires ZIP64 End-of-Central-Directory locator.'
+    }
+
+    if ($eocdEntries -lt 0 -or $cdSize -lt 0 -or $cdOffset -lt 0) {
+        return 'Archive central directory metadata contains negative values.'
+    }
+
+    if ($eocdEntries -gt $MaxEntries) {
+        return "Archive EOCD declares $eocdEntries entries, exceeding maxEntries limit ($MaxEntries)."
+    }
+
+    if ($cdOffset -gt $expectedBoundary -or $cdSize -gt ($expectedBoundary - $cdOffset)) {
+        return 'Archive central directory offset or size is out of bounds.'
+    }
+
+    [long]$cdEnd = $cdOffset + $cdSize
+    $Stream.Position = $cdOffset
+    $hdr = [byte[]]::new(46)
+    [long]$cdCount = 0
+    while ($Stream.Position -lt $cdEnd) {
+        if (($cdEnd - $Stream.Position) -lt 46) {
+            return 'Archive central directory entry is truncated.'
+        }
+        $hr = 0
+        while ($hr -lt 46) {
+            $r = $Stream.Read($hdr, $hr, 46 - $hr)
+            if ($r -le 0) { break }
+            $hr += $r
+        }
+        if ($hr -lt 46) {
+            return 'Archive central directory entry could not be read.'
+        }
+        if ($hdr[0] -ne 0x50 -or $hdr[1] -ne 0x4B -or $hdr[2] -ne 0x01 -or $hdr[3] -ne 0x02) {
+            return 'Archive central directory contains invalid entry signature.'
+        }
+        $cdCount++
+        if ($cdCount -gt $MaxEntries) {
+            return "Archive central directory exceeds maxEntries limit ($MaxEntries) during EOCD pre-parse."
+        }
+        [long]$skipLen = [long][BitConverter]::ToUInt16($hdr, 28) +
+                         [long][BitConverter]::ToUInt16($hdr, 30) +
+                         [long][BitConverter]::ToUInt16($hdr, 32)
+        if ($skipLen -gt ($cdEnd - $Stream.Position)) {
+            return 'Archive central directory entry payload extends past central directory bounds.'
+        }
+        $Stream.Position += $skipLen
+    }
+
+    if ($Stream.Position -ne $cdEnd) {
+        return 'Archive central directory did not terminate cleanly at declared end offset.'
+    }
+    if ($cdCount -ne $eocdEntries) {
+        return "Archive central directory entry count ($cdCount) does not match EOCD count ($eocdEntries)."
+    }
+    return $null
+}
+
 function Test-DfCleanRoomHandover {
     <#
     .SYNOPSIS
     Clean-room ("deploy without us") verification for a client handover ZIP archive.
-    Validates ZipSlip safety, excluded internal/secret files, MANIFEST.sha256 parity, SBOM, UAT, runbooks, host path leaks, and ECDSA signature.
+    Validates ZipSlip safety, streaming decompression limits, SaaS source isolation, excluded internal/secret files, MANIFEST.sha256 parity, SBOM, UAT, runbooks, host path leaks, and pinned ECDSA signature.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ArchivePath,
         [string]$PublicKeyPath,
+        [string]$ExpectedKeyFingerprint,
+        [switch]$RequirePinnedKey,
         [ValidateSet('CodeTransfer', 'SaaS')][string]$DeliveryMode = 'CodeTransfer',
         [switch]$RequireSbom,
         [switch]$RequireUat,
-        [switch]$RequireRunbooks
+        [switch]$RequireRunbooks,
+        [ValidateRange(1, 1000000)][int]$MaxEntries = 10000,
+        [ValidateRange(1, 10737418240)][long]$MaxTotalUncompressedBytes = 536870912,
+        [ValidateRange(1, 1073741824)][long]$MaxEntryBytes = 104857600,
+        [ValidateRange(1.0, 10000.0)][double]$MaxCompressionRatio = 100.0
     )
+
+    $DeliveryMode = if ($DeliveryMode -ieq 'SaaS') { 'SaaS' } else { 'CodeTransfer' }
+
+    if ($PSBoundParameters.ContainsKey('ExpectedKeyFingerprint') -and [string]::IsNullOrWhiteSpace($ExpectedKeyFingerprint)) {
+        throw 'CLEANROOM_INVALID_FINGERPRINT'
+    }
 
     $resolvedArchive = Assert-HandoverLocalPath -Path $ArchivePath -MustExist $true
     if (-not [IO.File]::Exists($resolvedArchive) -or [IO.Path]::GetExtension($resolvedArchive) -ine '.zip') {
@@ -630,18 +942,55 @@ function Test-DfCleanRoomHandover {
         $resolvedPubKey = Assert-HandoverLocalPath -Path $PublicKeyPath -MustExist $true
     }
 
-    $archiveBytes = [IO.File]::ReadAllBytes($resolvedArchive)
-    $archiveSha256 = Get-HandoverSha256Hex -Bytes $archiveBytes
+    $archiveSha256 = Get-HandoverFileSha256Hex -FilePath $resolvedArchive
 
     $findings = [Collections.Generic.List[hashtable]]::new()
     $verifiedCount = 0
     $sigVerified = $false
+    $signatureTrust = 'UNSIGNED'
     $presentGenerated = [Collections.Generic.List[string]]::new()
     $hasSbom = $false
     $hasUat = $false
     $hasRelNotes = $false
     $hasRetired = $false
     $hasReadme = $false
+    $zipLimitExceeded = $false
+    $hasCustomRatio = $PSBoundParameters.ContainsKey('MaxCompressionRatio')
+
+    $sigSidecar = "$resolvedArchive.sig.json"
+    $requiresSigCheck = (-not [string]::IsNullOrWhiteSpace($resolvedPubKey)) -or
+                        (-not [string]::IsNullOrWhiteSpace($ExpectedKeyFingerprint)) -or
+                        [bool]$RequirePinnedKey -or
+                        [IO.File]::Exists($sigSidecar)
+    if ($requiresSigCheck) {
+        if (-not [IO.File]::Exists($sigSidecar)) {
+            $signatureTrust = 'UNSIGNED'
+            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SIGNATURE_INVALID' -Target ([IO.Path]::GetFileName($sigSidecar)) -Message 'Detached signature sidecar (.sig.json) is missing.'
+        } else {
+            try {
+                $sigArgs = @{
+                    ArtifactPath  = $resolvedArchive
+                    SignaturePath = $sigSidecar
+                }
+                if (-not [string]::IsNullOrWhiteSpace($resolvedPubKey)) {
+                    $sigArgs['ExpectedPublicKeyPath'] = $resolvedPubKey
+                }
+                if (-not [string]::IsNullOrWhiteSpace($ExpectedKeyFingerprint)) {
+                    $sigArgs['ExpectedKeyFingerprint'] = $ExpectedKeyFingerprint
+                }
+                if ($RequirePinnedKey) {
+                    $sigArgs['RequirePinnedKey'] = $true
+                }
+                $sigCheck = Test-DfArtifactSignature @sigArgs
+                $sigVerified = ($sigCheck.status -ceq 'pass')
+                $signatureTrust = [string]$sigCheck.signatureTrust
+            } catch {
+                $sigVerified = $false
+                $signatureTrust = 'FAIL'
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SIGNATURE_INVALID' -Target ([IO.Path]::GetFileName($sigSidecar)) -Message ([string]$_.Exception.Message)
+            }
+        }
+    }
 
     $extractDir = Join-Path ([IO.Path]::GetTempPath()) ('df-cleanroom-' + [guid]::NewGuid().ToString('N'))
     $extractNorm = [IO.Path]::GetFullPath($extractDir).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
@@ -649,13 +998,30 @@ function Test-DfCleanRoomHandover {
 
     try {
         $extractedPayloads = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        [long]$totalUncompressedBytes = 0
+        [int]$entryCount = 0
 
-        $zip = [IO.Compression.ZipFile]::OpenRead($resolvedArchive)
+        $zipStream = [IO.FileStream]::new($resolvedArchive, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
         try {
+            $eocdErr = Test-HandoverZipEocdMaxEntries -Stream $zipStream -MaxEntries $MaxEntries
+            if ($null -ne $eocdErr) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target ([IO.Path]::GetFileName($resolvedArchive)) -Message $eocdErr
+                $zipLimitExceeded = $true
+            } else {
+                $zipStream.Position = 0
+                $zip = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Read, $false, $script:HandoverZipUtf8)
+                try {
+            $copyBuf = [byte[]]::new(65536)
             foreach ($entry in $zip.Entries) {
+                $entryCount++
+                if ($entryCount -gt $MaxEntries) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target ([string]$entry.FullName) -Message "Archive exceeds maxEntries limit ($MaxEntries)."
+                    $zipLimitExceeded = $true
+                    break
+                }
+
                 $rawName = [string]$entry.FullName
                 if ([string]::IsNullOrWhiteSpace($rawName)) { continue }
-                if ($rawName.EndsWith('/') -or $rawName.EndsWith('\')) { continue }
 
                 $isTraversal = ($rawName -match '(^|[\\/])\.\.([\\/]|$)') -or
                                $rawName.StartsWith('/') -or
@@ -668,14 +1034,41 @@ function Test-DfCleanRoomHandover {
                     continue
                 }
 
+                if ($rawName.EndsWith('/') -or $rawName.EndsWith('\')) { continue }
+
                 $destPath = [IO.Path]::GetFullPath((Join-Path $extractDir ($norm.Replace('/', [IO.Path]::DirectorySeparatorChar))))
                 if (-not $destPath.StartsWith($extractNorm, [StringComparison]::OrdinalIgnoreCase)) {
                     Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_SLIP' -Target $rawName -Message 'Archive entry escapes clean-room root.'
                     continue
                 }
 
-                if (-not $script:GeneratedHandoverFiles.Contains($norm) -and (Test-HandoverExcludedPath -RelPath $norm)) {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_FORBIDDEN_FILE_LEAK' -Target $norm -Message 'Archive contains an excluded internal studio, VCS, key, or env file.'
+                [long]$declaredUncompressed = $entry.Length
+                [long]$declaredCompressed = $entry.CompressedLength
+                if ($declaredUncompressed -gt $MaxEntryBytes) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target $norm -Message "Entry '$norm' exceeds maxEntryBytes limit ($MaxEntryBytes)."
+                    $zipLimitExceeded = $true
+                    break
+                }
+                if (($totalUncompressedBytes + $declaredUncompressed) -gt $MaxTotalUncompressedBytes) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target $norm -Message "Archive exceeds maxTotalUncompressedBytes limit ($MaxTotalUncompressedBytes)."
+                    $zipLimitExceeded = $true
+                    break
+                }
+                if (($declaredUncompressed -ge 4096) -or ($hasCustomRatio -and $declaredUncompressed -gt 0)) {
+                    if ($declaredCompressed -le 0 -or (($declaredUncompressed / [double]$declaredCompressed) -gt $MaxCompressionRatio)) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target $norm -Message "Entry '$norm' exceeds maxCompressionRatio limit ($MaxCompressionRatio)."
+                        $zipLimitExceeded = $true
+                        break
+                    }
+                }
+
+                if (-not $script:GeneratedHandoverFiles.Contains($norm)) {
+                    if (Test-HandoverExcludedPath -RelPath $norm) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_FORBIDDEN_FILE_LEAK' -Target $norm -Message 'Archive contains an excluded internal studio, VCS, key, or env file.'
+                    }
+                    if ($DeliveryMode -ceq 'SaaS' -and (Test-HandoverSaasSourcePath -RelPath $norm)) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SAAS_SOURCE_LEAK' -Target $norm -Message 'SaaS handover archive must not contain source code payload.'
+                    }
                 }
 
                 $parent = Split-Path -Parent $destPath
@@ -684,11 +1077,41 @@ function Test-DfCleanRoomHandover {
                 }
                 $es = $entry.Open()
                 $fsOut = [IO.File]::Create($destPath)
+                [long]$entryReadTotal = 0
+                $abortedEntry = $false
                 try {
-                    $es.CopyTo($fsOut)
+                    while (($read = $es.Read($copyBuf, 0, $copyBuf.Length)) -gt 0) {
+                        $entryReadTotal += $read
+                        $totalUncompressedBytes += $read
+                        if ($entryReadTotal -gt $MaxEntryBytes) {
+                            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target $norm -Message "Entry '$norm' exceeds maxEntryBytes limit ($MaxEntryBytes)."
+                            $zipLimitExceeded = $true
+                            $abortedEntry = $true
+                            break
+                        }
+                        if ($totalUncompressedBytes -gt $MaxTotalUncompressedBytes) {
+                            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target $norm -Message "Archive exceeds maxTotalUncompressedBytes limit ($MaxTotalUncompressedBytes)."
+                            $zipLimitExceeded = $true
+                            $abortedEntry = $true
+                            break
+                        }
+                        if (($entryReadTotal -ge 4096) -or ($hasCustomRatio -and $entryReadTotal -gt 0)) {
+                            if ($declaredCompressed -le 0 -or (($entryReadTotal / [double]$declaredCompressed) -gt $MaxCompressionRatio)) {
+                                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_BOMB' -Target $norm -Message "Entry '$norm' exceeds maxCompressionRatio limit ($MaxCompressionRatio)."
+                                $zipLimitExceeded = $true
+                                $abortedEntry = $true
+                                break
+                            }
+                        }
+                        $fsOut.Write($copyBuf, 0, $read)
+                    }
                 } finally {
                     $fsOut.Dispose()
                     $es.Dispose()
+                }
+                if ($abortedEntry) {
+                    if ([IO.File]::Exists($destPath)) { Remove-Item -LiteralPath $destPath -Force -ErrorAction SilentlyContinue }
+                    break
                 }
 
                 if ($script:GeneratedHandoverFiles.Contains($norm)) {
@@ -697,124 +1120,109 @@ function Test-DfCleanRoomHandover {
                     [void]$extractedPayloads.Add($norm)
                 }
             }
+                } finally {
+                    $zip.Dispose()
+                }
+            }
         } finally {
-            $zip.Dispose()
+            $zipStream.Dispose()
         }
 
-        $dossierPath = Join-Path $extractDir 'HANDOVER-DOSSIER.md'
-        $manifestPath = Join-Path $extractDir 'MANIFEST.sha256'
-        if (-not [IO.File]::Exists($dossierPath)) {
-            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_REQUIRED_FILE' -Target 'HANDOVER-DOSSIER.md' -Message 'Missing HANDOVER-DOSSIER.md in clean-room extract.'
-        }
-        if (-not [IO.File]::Exists($manifestPath)) {
-            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_REQUIRED_FILE' -Target 'MANIFEST.sha256' -Message 'Missing MANIFEST.sha256 in clean-room extract.'
-        } else {
-            $manifestMap = @{}
-            $shaRaw = [IO.File]::ReadAllText($manifestPath, $script:HandoverUtf8)
-            $shaLines = @(($shaRaw -replace "`r`n", "`n").TrimEnd("`n") -split "`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            foreach ($ln in $shaLines) {
-                if ($ln -notmatch '^([0-9a-f]{64})  (.+)$') {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MANIFEST_INVALID_LINE' -Target 'MANIFEST.sha256' -Message 'Malformed SHA-256 entry line in MANIFEST.sha256.'
-                    continue
-                }
-                $expHash = $Matches[1]
-                $relPath = $Matches[2].Replace('\', '/')
-                if ($relPath -match '(^|/)\.\.(/|$)' -or $relPath.StartsWith('/') -or $relPath -match '^[A-Za-z]:') {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_SLIP' -Target $relPath -Message 'Manifest lists unsafe relative path.'
-                    continue
-                }
-                $manifestMap[$relPath] = $expHash
-                $candPath = [IO.Path]::GetFullPath((Join-Path $extractDir ($relPath.Replace('/', [IO.Path]::DirectorySeparatorChar))))
-                if (-not $candPath.StartsWith($extractNorm, [StringComparison]::OrdinalIgnoreCase) -or -not [IO.File]::Exists($candPath)) {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MANIFEST_MISSING_FILE' -Target $relPath -Message 'File listed in MANIFEST.sha256 is missing from archive.'
-                    continue
-                }
-                $gotHash = Get-HandoverSha256Hex -Bytes ([IO.File]::ReadAllBytes($candPath))
-                if ($gotHash -cne $expHash) {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SHA_MISMATCH' -Target $relPath -Message 'Extracted payload file SHA-256 differs from MANIFEST.sha256.'
-                    continue
-                }
-                $verifiedCount++
+        if (-not $zipLimitExceeded) {
+            $dossierPath = Join-Path $extractDir 'HANDOVER-DOSSIER.md'
+            $manifestPath = Join-Path $extractDir 'MANIFEST.sha256'
+            if (-not [IO.File]::Exists($dossierPath)) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_REQUIRED_FILE' -Target 'HANDOVER-DOSSIER.md' -Message 'Missing HANDOVER-DOSSIER.md in clean-room extract.'
             }
-            foreach ($pRel in $extractedPayloads) {
-                if (-not $manifestMap.ContainsKey($pRel)) {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_UNLISTED_FILE' -Target $pRel -Message 'Archive contains payload file not covered by MANIFEST.sha256.'
-                }
-            }
-        }
-
-        foreach ($pRel in $extractedPayloads) {
-            $candPath = Join-Path $extractDir ($pRel.Replace('/', [IO.Path]::DirectorySeparatorChar))
-            if ([IO.File]::Exists($candPath)) {
-                try {
-                    Assert-HandoverNoSecrets -RelPath $pRel -Bytes ([IO.File]::ReadAllBytes($candPath))
-                } catch {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SECRET_LEAK' -Target $pRel -Message ([string]$_.Exception.Message)
-                }
-            }
-        }
-
-        foreach ($docRel in @('HANDOVER-DOSSIER.md', 'UAT-SCRIPT.md', 'ACCEPTANCE-ACT.md', 'RELEASE-NOTES.md', 'RETIRED-CHECKLIST.md')) {
-            $docFull = Join-Path $extractDir $docRel
-            if ([IO.File]::Exists($docFull)) {
-                $docTxt = [IO.File]::ReadAllText($docFull, $script:HandoverUtf8)
-                if ($docTxt -match '[A-Za-z]:\\') {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_HOST_PATH_LEAK' -Target $docRel -Message 'Generated handover document leaks local host drive paths.'
-                }
-            }
-        }
-
-        $sbomPath = Join-Path $extractDir 'sbom.cdx.json'
-        if ([IO.File]::Exists($sbomPath)) {
-            $hasSbom = $true
-            try {
-                $sbomObj = [IO.File]::ReadAllText($sbomPath, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
-                if (-not $sbomObj -or [string]$sbomObj['bomFormat'] -cne 'CycloneDX') {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_INVALID_SBOM' -Target 'sbom.cdx.json' -Message 'sbom.cdx.json is not valid CycloneDX format.'
-                }
-            } catch {
-                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_INVALID_SBOM' -Target 'sbom.cdx.json' -Message 'sbom.cdx.json failed JSON validation.'
-            }
-        } elseif ($RequireSbom) {
-            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_SBOM' -Target 'sbom.cdx.json' -Message 'CycloneDX SBOM required by clean-room policy is missing.'
-        }
-
-        $uatExists = [IO.File]::Exists((Join-Path $extractDir 'UAT-SCRIPT.md'))
-        $actExists = [IO.File]::Exists((Join-Path $extractDir 'ACCEPTANCE-ACT.md'))
-        $hasUat = ($uatExists -and $actExists)
-        if ($RequireUat -and -not $hasUat) {
-            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_UAT' -Target 'UAT-SCRIPT.md' -Message 'Both UAT-SCRIPT.md and ACCEPTANCE-ACT.md are required by policy.'
-        }
-
-        $hasRelNotes = [IO.File]::Exists((Join-Path $extractDir 'RELEASE-NOTES.md'))
-        $hasRetired = [IO.File]::Exists((Join-Path $extractDir 'RETIRED-CHECKLIST.md'))
-        $hasReadme = [IO.File]::Exists((Join-Path $extractDir 'README.md'))
-        if (-not $hasReadme) {
-            Add-CleanRoomFinding -Findings $findings -Severity 'WARN' -Code 'CLEANROOM_README_MISSING' -Target 'README.md' -Message 'README.md not found in client handover archive.'
-        }
-
-        if ($RequireRunbooks -and -not [IO.File]::Exists((Join-Path $extractDir 'runbooks/deploy.md'))) {
-            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_RUNBOOK' -Target 'runbooks/deploy.md' -Message 'Operational deploy runbook is required by clean-room policy.'
-        }
-
-        $sigSidecar = "$resolvedArchive.sig.json"
-        if (-not [string]::IsNullOrWhiteSpace($resolvedPubKey) -or [IO.File]::Exists($sigSidecar)) {
-            if (-not [IO.File]::Exists($sigSidecar)) {
-                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SIGNATURE_INVALID' -Target ([IO.Path]::GetFileName($sigSidecar)) -Message 'Detached signature sidecar (.sig.json) is missing.'
+            if (-not [IO.File]::Exists($manifestPath)) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_REQUIRED_FILE' -Target 'MANIFEST.sha256' -Message 'Missing MANIFEST.sha256 in clean-room extract.'
             } else {
-                try {
-                    $sigArgs = @{
-                        ArtifactPath  = $resolvedArchive
-                        SignaturePath = $sigSidecar
+                $manifestMap = @{}
+                $shaRaw = [IO.File]::ReadAllText($manifestPath, $script:HandoverUtf8)
+                $shaLines = @(($shaRaw -replace "`r`n", "`n").TrimEnd("`n") -split "`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                foreach ($ln in $shaLines) {
+                    if ($ln -notmatch '^([0-9a-f]{64})  (.+)$') {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MANIFEST_INVALID_LINE' -Target 'MANIFEST.sha256' -Message 'Malformed SHA-256 entry line in MANIFEST.sha256.'
+                        continue
                     }
-                    if (-not [string]::IsNullOrWhiteSpace($resolvedPubKey)) {
-                        $sigArgs['ExpectedPublicKeyPath'] = $resolvedPubKey
+                    $expHash = $Matches[1]
+                    $relPath = $Matches[2].Replace('\', '/')
+                    if ($relPath -match '(^|/)\.\.(/|$)' -or $relPath.StartsWith('/') -or $relPath -match '^[A-Za-z]:') {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_SLIP' -Target $relPath -Message 'Manifest lists unsafe relative path.'
+                        continue
                     }
-                    $sigCheck = Test-DfArtifactSignature @sigArgs
-                    $sigVerified = ($sigCheck.status -ceq 'pass')
-                } catch {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SIGNATURE_INVALID' -Target ([IO.Path]::GetFileName($sigSidecar)) -Message ([string]$_.Exception.Message)
+                    $manifestMap[$relPath] = $expHash
+                    $candPath = [IO.Path]::GetFullPath((Join-Path $extractDir ($relPath.Replace('/', [IO.Path]::DirectorySeparatorChar))))
+                    if (-not $candPath.StartsWith($extractNorm, [StringComparison]::OrdinalIgnoreCase) -or -not [IO.File]::Exists($candPath)) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MANIFEST_MISSING_FILE' -Target $relPath -Message 'File listed in MANIFEST.sha256 is missing from archive.'
+                        continue
+                    }
+                    $gotHash = Get-HandoverFileSha256Hex -FilePath $candPath
+                    if ($gotHash -cne $expHash) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SHA_MISMATCH' -Target $relPath -Message 'Extracted payload file SHA-256 differs from MANIFEST.sha256.'
+                        continue
+                    }
+                    $verifiedCount++
                 }
+                foreach ($pRel in $extractedPayloads) {
+                    if (-not $manifestMap.ContainsKey($pRel)) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_UNLISTED_FILE' -Target $pRel -Message 'Archive contains payload file not covered by MANIFEST.sha256.'
+                    }
+                }
+            }
+
+            foreach ($pRel in $extractedPayloads) {
+                $candPath = Join-Path $extractDir ($pRel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                if ([IO.File]::Exists($candPath)) {
+                    try {
+                        Assert-HandoverFileNoSecrets -RelPath $pRel -FilePath $candPath
+                    } catch {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SECRET_LEAK' -Target $pRel -Message ([string]$_.Exception.Message)
+                    }
+                }
+            }
+
+            foreach ($docRel in @('HANDOVER-DOSSIER.md', 'UAT-SCRIPT.md', 'ACCEPTANCE-ACT.md', 'RELEASE-NOTES.md', 'RETIRED-CHECKLIST.md')) {
+                $docFull = Join-Path $extractDir $docRel
+                if ([IO.File]::Exists($docFull)) {
+                    $docTxt = [IO.File]::ReadAllText($docFull, $script:HandoverUtf8)
+                    if ($docTxt -match '[A-Za-z]:\\') {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_HOST_PATH_LEAK' -Target $docRel -Message 'Generated handover document leaks local host drive paths.'
+                    }
+                }
+            }
+
+            $sbomPath = Join-Path $extractDir 'sbom.cdx.json'
+            if ([IO.File]::Exists($sbomPath)) {
+                $hasSbom = $true
+                try {
+                    $sbomObj = [IO.File]::ReadAllText($sbomPath, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
+                    if (-not $sbomObj -or [string]$sbomObj['bomFormat'] -cne 'CycloneDX') {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_INVALID_SBOM' -Target 'sbom.cdx.json' -Message 'sbom.cdx.json is not valid CycloneDX format.'
+                    }
+                } catch {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_INVALID_SBOM' -Target 'sbom.cdx.json' -Message 'sbom.cdx.json failed JSON validation.'
+                }
+            } elseif ($RequireSbom) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_SBOM' -Target 'sbom.cdx.json' -Message 'CycloneDX SBOM required by clean-room policy is missing.'
+            }
+
+            $uatExists = [IO.File]::Exists((Join-Path $extractDir 'UAT-SCRIPT.md'))
+            $actExists = [IO.File]::Exists((Join-Path $extractDir 'ACCEPTANCE-ACT.md'))
+            $hasUat = ($uatExists -and $actExists)
+            if ($RequireUat -and -not $hasUat) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_UAT' -Target 'UAT-SCRIPT.md' -Message 'Both UAT-SCRIPT.md and ACCEPTANCE-ACT.md are required by policy.'
+            }
+
+            $hasRelNotes = [IO.File]::Exists((Join-Path $extractDir 'RELEASE-NOTES.md'))
+            $hasRetired = [IO.File]::Exists((Join-Path $extractDir 'RETIRED-CHECKLIST.md'))
+            $hasReadme = [IO.File]::Exists((Join-Path $extractDir 'README.md'))
+            if (-not $hasReadme) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'WARN' -Code 'CLEANROOM_README_MISSING' -Target 'README.md' -Message 'README.md not found in client handover archive.'
+            }
+
+            if ($RequireRunbooks -and -not [IO.File]::Exists((Join-Path $extractDir 'runbooks/deploy.md'))) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_RUNBOOK' -Target 'runbooks/deploy.md' -Message 'Operational deploy runbook is required by clean-room policy.'
             }
         }
     } finally {
@@ -826,6 +1234,24 @@ function Test-DfCleanRoomHandover {
     $errorCount = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' }).Count
     $warningCount = @($findings | Where-Object { $_['severity'] -ceq 'WARN' }).Count
     $status = if ($errorCount -eq 0) { 'pass' } else { 'fail' }
+    $integrityErrors = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' -and $_['code'] -cne 'CLEANROOM_SIGNATURE_INVALID' }).Count
+    $archiveIntact = (-not $zipLimitExceeded) -and ($integrityErrors -eq 0)
+    $archiveIntegrity = if ($archiveIntact) { 'VERIFIED' } else { 'FAIL' }
+    $deployed = $false
+    $uatPassed = $false
+    $cleanRoomDeploy = 'NOT_RUN'
+    $uatScenarios = 'NOT_RUN'
+
+    $verificationStates = [ordered]@{
+        archiveIntact     = $archiveIntact
+        signatureVerified = $sigVerified
+        deployed          = $deployed
+        uatPassed         = $uatPassed
+        archiveIntegrity  = $archiveIntegrity
+        signatureTrust    = $signatureTrust
+        cleanRoomDeploy   = $cleanRoomDeploy
+        uatScenarios      = $uatScenarios
+    }
 
     return [pscustomobject][ordered]@{
         status              = $status
@@ -834,7 +1260,15 @@ function Test-DfCleanRoomHandover {
         deliveryMode        = $DeliveryMode
         verifiedFiles       = $verifiedCount
         generatedFiles      = @($presentGenerated | Sort-Object -Unique)
+        archiveIntact       = $archiveIntact
         signatureVerified   = $sigVerified
+        deployed            = $deployed
+        uatPassed           = $uatPassed
+        archiveIntegrity    = $archiveIntegrity
+        signatureTrust      = $signatureTrust
+        cleanRoomDeploy     = $cleanRoomDeploy
+        uatScenarios        = $uatScenarios
+        verificationStates  = $verificationStates
         hasSbom             = $hasSbom
         hasUat              = $hasUat
         hasReleaseNotes     = $hasRelNotes
@@ -877,9 +1311,12 @@ function New-HandoverDossierMarkdown {
         [long]$TotalBytes,
         [bool]$IncludeUat = $false,
         [bool]$IncludeReleaseNotes = $false,
-        [bool]$IncludeRetiredChecklist = $false
+        [bool]$IncludeRetiredChecklist = $false,
+        [string]$CommitSha,
+        [string]$SourceMode = 'filesystem'
     )
 
+    $DeliveryMode = if ($DeliveryMode -ieq 'SaaS') { 'SaaS' } else { 'CodeTransfer' }
     $bt = '`'
     $profArr = @($Profiles | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $profLabel = if ($profArr.Count -gt 0) { ($profArr | ForEach-Object { $bt + $_ + $bt }) -join ', ' } else { 'none' }
@@ -887,6 +1324,7 @@ function New-HandoverDossierMarkdown {
     $clientLabel = if (-not [string]::IsNullOrWhiteSpace($ClientName)) { $ClientName } else { 'n/a' }
     $tierLabel = if (-not [string]::IsNullOrWhiteSpace($Tier)) { $bt + $Tier + $bt } else { 'n/a' }
     $ndaLabel = if (-not [string]::IsNullOrWhiteSpace($NdaLevel)) { $bt + $NdaLevel + $bt } else { 'n/a' }
+    $commitLabel = if (-not [string]::IsNullOrWhiteSpace($CommitSha)) { $bt + $CommitSha + $bt } else { 'non-git' }
 
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add("# Client Handover Dossier: $ProjectName")
@@ -896,6 +1334,7 @@ function New-HandoverDossierMarkdown {
     $lines.Add("- **Quality Tier:** $tierLabel")
     $lines.Add("- **NDA Class:** $ndaLabel")
     $lines.Add("- **Delivery Mode:** $($bt)$DeliveryMode$($bt)")
+    $lines.Add("- **Source Mode / Commit SHA:** $($bt)$SourceMode$($bt) / $commitLabel")
     $lines.Add("- **Stack Profiles:** $profLabel")
     $lines.Add("- **Exported Files:** $FileCount ($TotalBytes bytes)")
     $lines.Add("- **mise.toml Present:** $HasMise")
@@ -948,10 +1387,381 @@ function New-HandoverDossierMarkdown {
     return (($lines -join "`n") + "`n")
 }
 
+function Invoke-HandoverStreamInspectAndCopy {
+    param(
+        [Parameter(Mandatory)][string]$RelPath,
+        [Parameter(Mandatory)][IO.Stream]$SourceStream,
+        [long]$ExpectedBytes,
+        [long]$MaxFileBytes,
+        [AllowNull()][IO.Stream]$DestStream
+    )
+
+    $inc = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+    try {
+        if ($ExpectedBytes -eq 0) {
+            $shaHex = [Convert]::ToHexString($inc.GetHashAndReset()).ToLowerInvariant()
+            return [pscustomobject]@{ sha256 = $shaHex; bytes = [long]0 }
+        }
+        $chunkSize = 262144
+        $overlap = 512
+        $buf = [byte[]]::new($chunkSize + $overlap)
+        $carryLen = 0
+        [long]$remaining = $ExpectedBytes
+        [long]$totalRead = 0
+        $isFirst = $true
+        $encKind = $null
+
+        while ($remaining -gt 0) {
+            $toRead = [int][Math]::Min($chunkSize, $remaining)
+            $read = 0
+            while ($read -lt $toRead) {
+                $r = $SourceStream.Read($buf, $carryLen + $read, $toRead - $read)
+                if ($r -le 0) { break }
+                $read += $r
+            }
+            if ($read -le 0) { break }
+            $totalRead += $read
+            $remaining -= $read
+            if ($totalRead -gt $MaxFileBytes) {
+                throw "HANDOVER_FILE_TOO_LARGE:$RelPath"
+            }
+
+            $inc.AppendData($buf, $carryLen, $read)
+            if ($null -ne $DestStream) {
+                $DestStream.Write($buf, $carryLen, $read)
+            }
+
+            $totalChunk = $carryLen + $read
+            if ($isFirst) {
+                $sampleLen = [Math]::Min($totalChunk, 256)
+                $sample = [byte[]]::new($sampleLen)
+                [Array]::Copy($buf, 0, $sample, 0, $sampleLen)
+                $encKind = Get-HandoverTextEncodingKind -SampleBytes $sample
+            }
+            if ($encKind -cne 'binary' -and $encKind -cne 'empty') {
+                $txt = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $buf -Count $totalChunk -IsFirstChunk $isFirst
+                Assert-HandoverTextNoSecrets -RelPath $RelPath -Text $txt
+            }
+            $isFirst = $false
+            if ($remaining -gt 0) {
+                $nextCarry = [Math]::Min($overlap, $totalChunk)
+                if ($encKind -and $encKind.StartsWith('utf16')) { $nextCarry = $nextCarry - ($nextCarry % 2) }
+                [Array]::Copy($buf, $totalChunk - $nextCarry, $buf, 0, $nextCarry)
+                $carryLen = $nextCarry
+            }
+        }
+
+        if ($totalRead -ne $ExpectedBytes) {
+            throw "HANDOVER_STREAM_TRUNCATED:$RelPath"
+        }
+        $shaHex = [Convert]::ToHexString($inc.GetHashAndReset()).ToLowerInvariant()
+        return [pscustomobject]@{ sha256 = $shaHex; bytes = $totalRead }
+    } finally {
+        $inc.Dispose()
+    }
+}
+
+function Get-HandoverPrunedFilesystemCandidates {
+    param(
+        [Parameter(Mandatory)][string]$SourceRoot,
+        [Parameter(Mandatory)][string]$DeliveryMode,
+        [bool]$IncludeSourceInSaaS,
+        [long]$MaxFileBytes,
+        [AllowNull()]$AllowlistSet
+    )
+
+    $candidates = [Collections.Generic.List[hashtable]]::new()
+    $excludedCount = 0
+    $stack = [Collections.Generic.Stack[string]]::new()
+    $stack.Push($SourceRoot)
+
+    while ($stack.Count -gt 0) {
+        $dirPath = $stack.Pop()
+        $dirInfo = [IO.DirectoryInfo]::new($dirPath)
+        foreach ($sub in $dirInfo.EnumerateDirectories()) {
+            if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                $excludedCount++
+                continue
+            }
+            if ($script:ExcludedDirSegments.Contains($sub.Name)) {
+                $excludedCount++
+                continue
+            }
+            $relDir = [IO.Path]::GetRelativePath($SourceRoot, $sub.FullName).Replace('\', '/')
+            if ($relDir.Equals('data/knowledge/inbox', [StringComparison]::OrdinalIgnoreCase)) {
+                $excludedCount++
+                continue
+            }
+            if ($DeliveryMode -ceq 'SaaS' -and -not $IncludeSourceInSaaS -and $script:SaasExcludedDirSegments.Contains($sub.Name)) {
+                $excludedCount++
+                continue
+            }
+            $stack.Push($sub.FullName)
+        }
+
+        foreach ($f in $dirInfo.EnumerateFiles()) {
+            if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                $excludedCount++
+                continue
+            }
+            $rel = [IO.Path]::GetRelativePath($SourceRoot, $f.FullName).Replace('\', '/')
+            if (Test-HandoverExcludedPath -RelPath $rel) {
+                $excludedCount++
+                continue
+            }
+            if ($DeliveryMode -ceq 'SaaS' -and -not $IncludeSourceInSaaS -and (Test-HandoverSaasSourcePath -RelPath $rel)) {
+                $excludedCount++
+                continue
+            }
+            if ($null -ne $AllowlistSet -and -not $AllowlistSet.Contains($rel)) {
+                continue
+            }
+            if ($f.Length -gt $MaxFileBytes) {
+                throw "HANDOVER_FILE_TOO_LARGE:$rel"
+            }
+            $candidates.Add([ordered]@{
+                rel      = $rel
+                fullPath = $f.FullName
+                oid      = $null
+                bytes    = $f.Length
+            })
+        }
+    }
+
+    return [pscustomobject]@{
+        candidates    = $candidates
+        excludedCount = $excludedCount
+    }
+}
+
+function Test-HandoverSnapshotMetaPath {
+    param([Parameter(Mandatory)][string]$RelPath)
+
+    $norm = $RelPath.Replace('\', '/')
+    if ($norm -in @(
+        '.etalon.json', 'mise.toml', 'client/SOW.md', 'SPEC.md',
+        'package.json', '.npmrc', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb',
+        'pyproject.toml', 'uv.lock', 'poetry.lock', 'requirements.txt', 'src/app.py', 'src/pipeline.py',
+        'go.mod', 'go.sum', 'pubspec.yaml', 'pubspec.lock',
+        'Dockerfile', 'compose.dev.yaml', 'compose.data.yaml', 'compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml',
+        'Cargo.toml', 'Cargo.lock', 'Directory.Packages.props', 'packages.lock.json'
+    )) { return $true }
+    if ($norm.StartsWith('spec/', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($norm -match '^([^/]+/){0,3}[^/]+\.csproj$' -and $norm -notmatch '(^|/)(?:bin|obj|\.git|node_modules|\.worktrees)/') { return $true }
+    return $false
+}
+
+function Get-HandoverGitTreeCandidates {
+    param(
+        [Parameter(Mandatory)][string]$SourceRoot,
+        [Parameter(Mandatory)][string]$CommitSha,
+        [Parameter(Mandatory)][string]$DeliveryMode,
+        [bool]$IncludeSourceInSaaS,
+        [long]$MaxFileBytes,
+        [AllowNull()]$AllowlistSet
+    )
+
+    $candidates = [Collections.Generic.List[hashtable]]::new()
+    $snapshotItems = [Collections.Generic.List[hashtable]]::new()
+    $excludedCount = 0
+
+    $lsRes = Invoke-HandoverCleanGit -WorkingDirectory $SourceRoot -Arguments @('ls-tree', '-r', '-l', '-z', $CommitSha)
+    if ($lsRes.ExitCode -ne 0) {
+        throw 'HANDOVER_GIT_LIST_FAILED'
+    }
+    $records = $lsRes.StdOut.Split([char]0)
+    foreach ($rec in $records) {
+        if ([string]::IsNullOrEmpty($rec)) { continue }
+        $tabIdx = $rec.IndexOf("`t")
+        if ($tabIdx -lt 0) { continue }
+        $meta = $rec.Substring(0, $tabIdx)
+        $rel = $rec.Substring($tabIdx + 1).Replace('\', '/')
+        $parts = $meta -split '\s+'
+        if ($parts.Length -lt 4) { continue }
+        $mode = $parts[0]
+        $objType = $parts[1]
+        $oid = $parts[2]
+        $sizeStr = $parts[3]
+        if ($objType -cne 'blob' -or $mode -ceq '120000') {
+            $excludedCount++
+            continue
+        }
+        [long]$blobBytes = 0
+        if (-not [long]::TryParse($sizeStr, [ref]$blobBytes)) {
+            throw "HANDOVER_GIT_OBJECT_INVALID:$rel"
+        }
+
+        if ($blobBytes -le 10485760 -and (Test-HandoverSnapshotMetaPath -RelPath $rel)) {
+            $snapshotItems.Add([ordered]@{ rel = $rel; oid = $oid; bytes = $blobBytes })
+        }
+
+        if (Test-HandoverExcludedPath -RelPath $rel) {
+            $excludedCount++
+            continue
+        }
+        if ($DeliveryMode -ceq 'SaaS' -and -not $IncludeSourceInSaaS -and (Test-HandoverSaasSourcePath -RelPath $rel)) {
+            $excludedCount++
+            continue
+        }
+        if ($null -ne $AllowlistSet -and -not $AllowlistSet.Contains($rel)) {
+            continue
+        }
+        if ($blobBytes -gt $MaxFileBytes) {
+            throw "HANDOVER_FILE_TOO_LARGE:$rel"
+        }
+        $candidates.Add([ordered]@{
+            rel      = $rel
+            fullPath = $null
+            oid      = $oid
+            bytes    = $blobBytes
+        })
+    }
+
+    return [pscustomobject]@{
+        candidates    = $candidates
+        snapshotItems = $snapshotItems
+        excludedCount = $excludedCount
+    }
+}
+
+function Export-HandoverGitSnapshotMetadata {
+    param(
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$SnapshotItems,
+        [Parameter(Mandatory)][string]$SnapshotDir
+    )
+
+    [void][IO.Directory]::CreateDirectory($SnapshotDir)
+    if ($null -eq $SnapshotItems -or $SnapshotItems.Count -eq 0) { return }
+
+    $batch = Start-HandoverGitBatchReader -WorkingDirectory $WorkingDirectory
+    try {
+        $buf = [byte[]]::new(65536)
+        foreach ($item in $SnapshotItems) {
+            $rel = [string]$item['rel']
+            $oid = [string]$item['oid']
+            $req = [Text.Encoding]::ASCII.GetBytes("$oid`n")
+            $batch.inS.Write($req, 0, $req.Length)
+            $batch.inS.Flush()
+
+            $lb = [Collections.Generic.List[byte]]::new()
+            while (($b = $batch.outS.ReadByte()) -ge 0) {
+                if ($b -eq 10) { break }
+                $lb.Add([byte]$b)
+            }
+            $hdr = $script:HandoverUtf8.GetString($lb.ToArray())
+            $hdrParts = $hdr -split ' '
+            if ($hdrParts.Length -lt 3 -or $hdrParts[1] -cne 'blob') {
+                throw "HANDOVER_GIT_OBJECT_INVALID:$rel"
+            }
+            [long]$sz = 0
+            if (-not [long]::TryParse($hdrParts[2], [ref]$sz)) {
+                throw "HANDOVER_GIT_OBJECT_INVALID:$rel"
+            }
+
+            $destPath = Join-Path $SnapshotDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            $destParent = Split-Path -Parent $destPath
+            if (-not [string]::IsNullOrWhiteSpace($destParent) -and -not [IO.Directory]::Exists($destParent)) {
+                [void][IO.Directory]::CreateDirectory($destParent)
+            }
+            $outFs = [IO.File]::Create($destPath)
+            try {
+                [long]$rem = $sz
+                while ($rem -gt 0) {
+                    $toRead = [int][Math]::Min($buf.Length, $rem)
+                    $r = $batch.outS.Read($buf, 0, $toRead)
+                    if ($r -le 0) { throw "HANDOVER_STREAM_TRUNCATED:$rel" }
+                    $outFs.Write($buf, 0, $r)
+                    $rem -= $r
+                }
+            } finally {
+                $outFs.Dispose()
+            }
+            $null = $batch.outS.ReadByte()
+        }
+    } finally {
+        try { $batch.inS.Close() } catch {}
+        if (-not $batch.proc.WaitForExit(10000)) { try { $batch.proc.Kill($true) } catch {} }
+        $batch.proc.Dispose()
+    }
+}
+
+function Start-HandoverGitBatchReader {
+    param([Parameter(Mandatory)][string]$WorkingDirectory)
+
+    $gitCmd = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $gitCmd) { throw 'HANDOVER_GIT_NOT_FOUND' }
+    $psi = [Diagnostics.ProcessStartInfo]::new($gitCmd.Source)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($k in @($psi.Environment.Keys)) {
+        if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    $psi.Environment['LC_ALL'] = 'C'
+    foreach ($a in @('--no-pager', '--no-optional-locks', '--no-replace-objects', '-C', $WorkingDirectory, 'cat-file', '--batch')) {
+        $psi.ArgumentList.Add($a)
+    }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    return [pscustomobject]@{
+        proc    = $proc
+        inS     = $proc.StandardInput.BaseStream
+        outS    = $proc.StandardOutput.BaseStream
+        errTask = $errTask
+    }
+}
+
+function Read-HandoverGitBatchBlob {
+    param(
+        [Parameter(Mandatory)]$BatchReader,
+        [Parameter(Mandatory)][string]$Oid,
+        [Parameter(Mandatory)][string]$RelPath,
+        [long]$MaxFileBytes,
+        [AllowNull()][IO.Stream]$DestStream
+    )
+
+    $req = [Text.Encoding]::ASCII.GetBytes("$Oid`n")
+    $BatchReader.inS.Write($req, 0, $req.Length)
+    $BatchReader.inS.Flush()
+
+    $lb = [Collections.Generic.List[byte]]::new()
+    while (($b = $BatchReader.outS.ReadByte()) -ge 0) {
+        if ($b -eq 10) { break }
+        $lb.Add([byte]$b)
+    }
+    $hdr = $script:HandoverUtf8.GetString($lb.ToArray())
+    $hdrParts = $hdr -split ' '
+    if ($hdrParts.Length -lt 3 -or $hdrParts[1] -cne 'blob') {
+        throw "HANDOVER_GIT_OBJECT_INVALID:$RelPath"
+    }
+    [long]$blobSz = 0
+    if (-not [long]::TryParse($hdrParts[2], [ref]$blobSz)) {
+        throw "HANDOVER_GIT_OBJECT_INVALID:$RelPath"
+    }
+    if ($blobSz -gt $MaxFileBytes) {
+        throw "HANDOVER_FILE_TOO_LARGE:$RelPath"
+    }
+
+    $res = Invoke-HandoverStreamInspectAndCopy `
+        -RelPath $RelPath `
+        -SourceStream $BatchReader.outS `
+        -ExpectedBytes $blobSz `
+        -MaxFileBytes $MaxFileBytes `
+        -DestStream $DestStream
+    $trail = $BatchReader.outS.ReadByte()
+    if ($trail -ne 10 -and $trail -ne -1) {
+        throw "HANDOVER_GIT_STREAM_DESYNC:$RelPath"
+    }
+    return $res
+}
+
 function Export-DfHandoverPack {
     <#
     .SYNOPSIS
-    Exports a sanitized client handover ZIP archive, dossier, optional UAT/Release Notes/RETIRED checklist, clean-room audit, and deterministic SHA-256 manifests.
+    Exports a clean-room client handover ZIP archive via staging, enforcing Git tracked-tree isolation, SaaS/CodeTransfer contracts, streaming SHA-256, and optional CleanRoomVerify.
     #>
     [CmdletBinding()]
     param(
@@ -961,6 +1771,11 @@ function Export-DfHandoverPack {
         [string]$SigningKeyPath,
         [string]$Signer = 'operator',
         [ValidateSet('CodeTransfer', 'SaaS')][string]$DeliveryMode = 'CodeTransfer',
+        [string]$CommitSha,
+        [switch]$TrackedOnly,
+        [switch]$AllowUntracked,
+        [AllowEmptyCollection()][string[]]$Allowlist = @(),
+        [switch]$IncludeSourceInSaaS,
         [switch]$IncludeUat,
         [switch]$IncludeReleaseNotes,
         [switch]$IncludeRetiredChecklist,
@@ -969,6 +1784,12 @@ function Export-DfHandoverPack {
         [switch]$SkipSbom,
         [switch]$DryRun
     )
+
+    $DeliveryMode = if ($DeliveryMode -ieq 'SaaS') { 'SaaS' } else { 'CodeTransfer' }
+
+    if ($AllowUntracked -and ($TrackedOnly -or -not [string]::IsNullOrWhiteSpace($CommitSha))) {
+        throw 'HANDOVER_CONFLICTING_FLAGS'
+    }
 
     $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
     if (-not [IO.Directory]::Exists($srcRoot)) { throw 'HANDOVER_SOURCE_NOT_DIR' }
@@ -987,304 +1808,497 @@ function Export-DfHandoverPack {
         }
     }
 
-    $etalonData = $null
-    $etalonPath = Join-Path $srcRoot '.etalon.json'
-    if ([IO.File]::Exists($etalonPath)) {
-        try {
-            $etalonData = [IO.File]::ReadAllText($etalonPath, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
-        } catch {
-            $etalonData = $null
+    if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
+        $null = Assert-HandoverLocalPath -Path $SigningKeyPath -MustExist $true
+    }
+
+    $allowSet = $null
+    $allowNormalized = [Collections.Generic.List[string]]::new()
+    if ($null -ne $Allowlist -and @($Allowlist).Count -gt 0) {
+        $allowSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($rawAllow in @($Allowlist)) {
+            $normAllow = ([string]$rawAllow).Replace('\', '/').Trim()
+            while ($normAllow.StartsWith('./')) { $normAllow = $normAllow.Substring(2) }
+            $normAllow = $normAllow.TrimStart('/')
+            if ([string]::IsNullOrWhiteSpace($normAllow) -or
+                $normAllow -match '(^|/)\.\.(/|$)' -or
+                $normAllow -match '^[A-Za-z]:') {
+                throw 'HANDOVER_INVALID_ALLOWLIST_PATH'
+            }
+            if ($allowSet.Add($normAllow)) {
+                $allowNormalized.Add($normAllow)
+            }
         }
     }
 
-    $safeName = Resolve-HandoverProjectName -ProjectRoot $srcRoot
-    $projectId = if ($etalonData -and $etalonData.ContainsKey('projectId')) { [string]$etalonData['projectId'] } else { '' }
-    $clientName = if ($etalonData -and $etalonData.ContainsKey('clientName')) { [string]$etalonData['clientName'] } else { '' }
-    $tier = if ($etalonData -and $etalonData.ContainsKey('tier')) { [string]$etalonData['tier'] } else { '' }
-    $ndaLevel = if ($etalonData -and $etalonData.ContainsKey('ndaLevel')) { [string]$etalonData['ndaLevel'] } else { '' }
-    $profiles = if ($etalonData -and $etalonData.ContainsKey('profiles')) { @($etalonData['profiles'] | ForEach-Object { [string]$_ }) } else { @() }
-    $isClientContour = [bool]$ClientContour -or ($etalonData -and $etalonData.ContainsKey('clientContour') -and [bool]$etalonData['clientContour']) -or [IO.File]::Exists((Join-Path $srcRoot 'client/SOW.md'))
-    $hasMise = [IO.File]::Exists((Join-Path $srcRoot 'mise.toml'))
-
-    $allFiles = @(Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force)
-    $entries = [Collections.Generic.List[object]]::new()
-    $excludedCount = 0
-    [long]$totalBytes = 0
-
-    foreach ($f in $allFiles) {
-        if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            $excludedCount++
-            continue
+    $hasGitMarker = Test-HandoverGitAncestor -Path $srcRoot
+    $inGitRepo = $false
+    $resolvedCommitSha = $null
+    if ($hasGitMarker) {
+        $gitProbe = Invoke-HandoverCleanGit -WorkingDirectory $srcRoot -Arguments @('rev-parse', '--is-inside-work-tree')
+        if ($gitProbe.ExitCode -ne 0 -or $gitProbe.StdOut.Trim() -cne 'true') {
+            if (-not $AllowUntracked) {
+                throw 'HANDOVER_GIT_SNAPSHOT_FAILED'
+            }
+        } else {
+            $inGitRepo = $true
+            if (-not [string]::IsNullOrWhiteSpace($CommitSha)) {
+                $rev = Invoke-HandoverCleanGit -WorkingDirectory $srcRoot -Arguments @('rev-parse', '--verify', "$CommitSha^{commit}")
+                if ($rev.ExitCode -ne 0) { throw 'HANDOVER_INVALID_COMMIT_SHA' }
+                $resolvedCommitSha = $rev.StdOut.Trim().ToLowerInvariant()
+            } elseif (-not $AllowUntracked) {
+                $revHead = Invoke-HandoverCleanGit -WorkingDirectory $srcRoot -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
+                if ($revHead.ExitCode -eq 0) {
+                    $resolvedCommitSha = $revHead.StdOut.Trim().ToLowerInvariant()
+                } else {
+                    throw 'HANDOVER_GIT_COMMIT_REQUIRED'
+                }
+            }
         }
-        $rel = [IO.Path]::GetRelativePath($srcRoot, $f.FullName).Replace('\', '/')
-        if (Test-HandoverExcludedPath -RelPath $rel) {
-            $excludedCount++
-            continue
+    } else {
+        if ($TrackedOnly -or -not [string]::IsNullOrWhiteSpace($CommitSha)) {
+            throw 'HANDOVER_GIT_REPO_REQUIRED'
         }
-
-        if ($f.Length -gt $MaxFileBytes) {
-            throw "HANDOVER_FILE_TOO_LARGE:$rel"
-        }
-        $fileBytes = [IO.File]::ReadAllBytes($f.FullName)
-        if ($fileBytes.Length -gt $MaxFileBytes) {
-            throw "HANDOVER_FILE_TOO_LARGE:$rel"
-        }
-        Assert-HandoverNoSecrets -RelPath $rel -Bytes $fileBytes
-
-        $sha = Get-HandoverSha256Hex -Bytes $fileBytes
-        $totalBytes += $fileBytes.LongLength
-        $entries.Add([ordered]@{
-            rel      = $rel
-            fullPath = $f.FullName
-            sha256   = $sha
-            bytes    = $fileBytes.LongLength
-        })
     }
 
-    $sorted = @($entries | Sort-Object -Property { $_['rel'] })
-    $dossierText = New-HandoverDossierMarkdown `
-        -ProjectName $safeName `
-        -ProjectId $projectId `
-        -ClientName $clientName `
-        -Tier $tier `
-        -NdaLevel $ndaLevel `
-        -DeliveryMode $DeliveryMode `
-        -Profiles $profiles `
-        -HasMise $hasMise `
-        -FileCount $sorted.Count `
-        -TotalBytes $totalBytes `
-        -IncludeUat ([bool]$IncludeUat) `
-        -IncludeReleaseNotes ([bool]$IncludeReleaseNotes) `
-        -IncludeRetiredChecklist ([bool]$IncludeRetiredChecklist)
+    $useGitTree = $inGitRepo -and (-not $AllowUntracked)
+    $sourceMode = if ($useGitTree) { 'git-tree' } elseif ($null -ne $allowSet) { 'allowlist' } else { 'filesystem' }
 
-    $manifestLines = [Collections.Generic.List[string]]::new()
-    foreach ($item in $sorted) {
-        $manifestLines.Add("$($item['sha256'])  $($item['rel'])")
-    }
-    $manifestText = if ($manifestLines.Count -gt 0) { ($manifestLines -join "`n") + "`n" } else { '' }
-
-    $uatFiles = @()
-    $uatRes = $null
-    if ($IncludeUat) {
-        $uatRes = New-DfUatScript -ProjectRoot $srcRoot -ProjectName $safeName
-        $uatFiles = @('UAT-SCRIPT.md', 'ACCEPTANCE-ACT.md')
+    $inv = if ($useGitTree) {
+        Get-HandoverGitTreeCandidates `
+            -SourceRoot $srcRoot `
+            -CommitSha $resolvedCommitSha `
+            -DeliveryMode $DeliveryMode `
+            -IncludeSourceInSaaS ([bool]$IncludeSourceInSaaS) `
+            -MaxFileBytes $MaxFileBytes `
+            -AllowlistSet $allowSet
+    } else {
+        Get-HandoverPrunedFilesystemCandidates `
+            -SourceRoot $srcRoot `
+            -DeliveryMode $DeliveryMode `
+            -IncludeSourceInSaaS ([bool]$IncludeSourceInSaaS) `
+            -MaxFileBytes $MaxFileBytes `
+            -AllowlistSet $allowSet
     }
 
-    $releaseNotesFile = $null
-    $relRes = $null
-    if ($IncludeReleaseNotes) {
-        $relRes = New-DfReleaseNotes -ProjectRoot $srcRoot
-        $releaseNotesFile = 'RELEASE-NOTES.md'
+    $excludedCount = $inv.excludedCount
+    $sortedCandidates = @($inv.candidates | Sort-Object -Property { $_['rel'] })
+
+    if ($null -ne $allowSet) {
+        $foundSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($c in $sortedCandidates) { [void]$foundSet.Add([string]$c['rel']) }
+        foreach ($reqAllow in $allowNormalized) {
+            if (-not $foundSet.Contains($reqAllow)) {
+                throw "HANDOVER_ALLOWLIST_MISSING:$reqAllow"
+            }
+        }
     }
 
-    $retiredChecklistFile = $null
-    $retiredMd = $null
-    if ($IncludeRetiredChecklist) {
-        $retiredMd = New-RetiredChecklistMarkdown -ProjectName $safeName
-        $retiredChecklistFile = 'RETIRED-CHECKLIST.md'
-    }
-
-    $archiveFileName = "$safeName-handover.zip"
-    $archiveSha256 = $null
-    $sbomFile = $null
-    $sbomSha256 = $null
-    $sbomComponentCount = 0
-    $sbomBytes = $null
-    if (-not $SkipSbom) {
-        $sbomRes = New-DfSbom -ProjectRoot $srcRoot
-        $sbomJsonText = (($sbomRes.sbom | ConvertTo-Json -Depth 12) -replace "`r`n", "`n").TrimEnd() + "`n"
-        $sbomBytes = $script:HandoverUtf8.GetBytes($sbomJsonText)
-        $sbomSha256 = $sbomRes.sbomSha256
-        $sbomComponentCount = $sbomRes.componentCount
-        $sbomFile = 'sbom.cdx.json'
-    }
-    $exportedRecords = @($sorted | ForEach-Object {
-        [ordered]@{
-            path   = $_['rel']
-            sha256 = $_['sha256']
-            bytes  = $_['bytes']
-        }
-    })
-
-    $cleanRoomResult = $null
-    if (-not $DryRun) {
-        if (-not [IO.Directory]::Exists($destDir)) {
-            [void][IO.Directory]::CreateDirectory($destDir)
+    $snapshotDir = $null
+    $metaRoot = $srcRoot
+    try {
+        if ($useGitTree) {
+            $snapshotDir = Join-Path ([IO.Path]::GetTempPath()) ('df-handover-snap-' + [guid]::NewGuid().ToString('N'))
+            Export-HandoverGitSnapshotMetadata -WorkingDirectory $srcRoot -SnapshotItems $inv.snapshotItems -SnapshotDir $snapshotDir
+            $metaRoot = $snapshotDir
         }
 
-        $dossierOutPath = Join-Path $destDir 'HANDOVER-DOSSIER.md'
-        $shaListOutPath = Join-Path $destDir 'MANIFEST.sha256'
-        $zipOutPath = Join-Path $destDir $archiveFileName
-        $jsonOutPath = Join-Path $destDir 'HANDOVER-MANIFEST.json'
-
-        $dossierBytes = $script:HandoverUtf8.GetBytes($dossierText)
-        $shaListBytes = $script:HandoverUtf8.GetBytes($manifestText)
-        [IO.File]::WriteAllBytes($dossierOutPath, $dossierBytes)
-        [IO.File]::WriteAllBytes($shaListOutPath, $shaListBytes)
-        if ($null -ne $sbomBytes) {
-            [IO.File]::WriteAllBytes((Join-Path $destDir $sbomFile), $sbomBytes)
-        }
-
-        $metaEntries = [Collections.Generic.List[hashtable]]::new()
-        $metaEntries.Add(@{ name = 'HANDOVER-DOSSIER.md'; bytes = $dossierBytes })
-        $metaEntries.Add(@{ name = 'MANIFEST.sha256'; bytes = $shaListBytes })
-        if ($null -ne $sbomBytes) {
-            $metaEntries.Add(@{ name = $sbomFile; bytes = $sbomBytes })
-        }
-        if ($null -ne $uatRes) {
-            $uatBytes = $script:HandoverUtf8.GetBytes($uatRes.uatMarkdown)
-            $actBytes = $script:HandoverUtf8.GetBytes($uatRes.acceptanceActMarkdown)
-            [IO.File]::WriteAllBytes((Join-Path $destDir 'UAT-SCRIPT.md'), $uatBytes)
-            [IO.File]::WriteAllBytes((Join-Path $destDir 'ACCEPTANCE-ACT.md'), $actBytes)
-            $metaEntries.Add(@{ name = 'UAT-SCRIPT.md'; bytes = $uatBytes })
-            $metaEntries.Add(@{ name = 'ACCEPTANCE-ACT.md'; bytes = $actBytes })
-        }
-        if ($null -ne $relRes) {
-            $relBytes = $script:HandoverUtf8.GetBytes($relRes.markdown)
-            [IO.File]::WriteAllBytes((Join-Path $destDir 'RELEASE-NOTES.md'), $relBytes)
-            $metaEntries.Add(@{ name = 'RELEASE-NOTES.md'; bytes = $relBytes })
-        }
-        if (-not [string]::IsNullOrWhiteSpace($retiredMd)) {
-            $retBytes = $script:HandoverUtf8.GetBytes($retiredMd)
-            [IO.File]::WriteAllBytes((Join-Path $destDir 'RETIRED-CHECKLIST.md'), $retBytes)
-            $metaEntries.Add(@{ name = 'RETIRED-CHECKLIST.md'; bytes = $retBytes })
-        }
-
-        $fs = [IO.File]::Open($zipOutPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-        try {
-            $zip = [IO.Compression.ZipArchive]::new($fs, [IO.Compression.ZipArchiveMode]::Create, $false, $script:HandoverZipUtf8)
+        $etalonData = $null
+        $etalonPath = Join-Path $metaRoot '.etalon.json'
+        if ([IO.File]::Exists($etalonPath)) {
             try {
-                foreach ($item in $sorted) {
-                    $diskBytes = [IO.File]::ReadAllBytes($item['fullPath'])
-                    if ($diskBytes.LongLength -gt $MaxFileBytes -or (Get-HandoverSha256Hex -Bytes $diskBytes) -cne $item['sha256']) {
-                        throw "HANDOVER_TOCTOU_MODIFIED:$($item['rel'])"
-                    }
-                    $entry = $zip.CreateEntry($item['rel'], [IO.Compression.CompressionLevel]::Optimal)
-                    $es = $entry.Open()
+                $etalonData = [IO.File]::ReadAllText($etalonPath, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
+            } catch {
+                $etalonData = $null
+            }
+        }
+
+        $srcLeafName = (Split-Path -Leaf $srcRoot) -replace '[^A-Za-z0-9._-]+', '-'
+        $srcLeafName = $srcLeafName.Trim('-')
+        if ([string]::IsNullOrWhiteSpace($srcLeafName)) { $srcLeafName = 'project' }
+        $safeName = if ($etalonData -and $etalonData.ContainsKey('name') -and -not [string]::IsNullOrWhiteSpace([string]$etalonData['name'])) {
+            Resolve-HandoverProjectName -ProjectRoot $metaRoot
+        } else {
+            $srcLeafName
+        }
+
+        $projectId = if ($etalonData -and $etalonData.ContainsKey('projectId')) { [string]$etalonData['projectId'] } else { '' }
+        $clientName = if ($etalonData -and $etalonData.ContainsKey('clientName')) { [string]$etalonData['clientName'] } else { '' }
+        $tier = if ($etalonData -and $etalonData.ContainsKey('tier')) { [string]$etalonData['tier'] } else { '' }
+        $ndaLevel = if ($etalonData -and $etalonData.ContainsKey('ndaLevel')) { [string]$etalonData['ndaLevel'] } else { '' }
+        $profiles = if ($etalonData -and $etalonData.ContainsKey('profiles')) { @($etalonData['profiles'] | ForEach-Object { [string]$_ }) } else { @() }
+        $isClientContour = [bool]$ClientContour -or ($etalonData -and $etalonData.ContainsKey('clientContour') -and [bool]$etalonData['clientContour']) -or [IO.File]::Exists((Join-Path $metaRoot 'client/SOW.md'))
+        $hasMise = [IO.File]::Exists((Join-Path $metaRoot 'mise.toml'))
+
+        $uatFiles = @()
+        $uatRes = $null
+        if ($IncludeUat) {
+            $uatRes = New-DfUatScript -ProjectRoot $metaRoot -ProjectName $safeName
+            $uatFiles = @('UAT-SCRIPT.md', 'ACCEPTANCE-ACT.md')
+        }
+
+        $releaseNotesFile = $null
+        $relRes = $null
+        if ($IncludeReleaseNotes) {
+            $relRes = New-DfReleaseNotes -ProjectRoot $srcRoot -ProjectName $safeName -CommitSha $resolvedCommitSha
+            $releaseNotesFile = 'RELEASE-NOTES.md'
+        }
+
+        $retiredChecklistFile = $null
+        $retiredMd = $null
+        if ($IncludeRetiredChecklist) {
+            $retiredMd = New-RetiredChecklistMarkdown -ProjectName $safeName
+            $retiredChecklistFile = 'RETIRED-CHECKLIST.md'
+        }
+
+        $archiveFileName = "$safeName-handover.zip"
+        $archiveSha256 = $null
+        $sbomFile = $null
+        $sbomSha256 = $null
+        $sbomComponentCount = 0
+        $sbomBytes = $null
+        if (-not $SkipSbom) {
+            $sbomRes = New-DfSbom -ProjectRoot $metaRoot
+            $sbomJsonText = (($sbomRes.sbom | ConvertTo-Json -Depth 12) -replace "`r`n", "`n").TrimEnd() + "`n"
+            $sbomBytes = $script:HandoverUtf8.GetBytes($sbomJsonText)
+            $sbomSha256 = $sbomRes.sbomSha256
+            $sbomComponentCount = $sbomRes.componentCount
+            $sbomFile = 'sbom.cdx.json'
+        }
+    } finally {
+        if ($null -ne $snapshotDir -and [IO.Directory]::Exists($snapshotDir)) {
+            Remove-Item -LiteralPath $snapshotDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $exportedRecordsList = [Collections.Generic.List[object]]::new()
+    [long]$totalBytes = 0
+    $cleanRoomResult = $null
+    $signatureFile = $null
+    $keyFingerprint = $null
+    $g9ReleaseAuthFile = if ($isClientContour) { 'G9-RELEASE-AUTH.md' } else { $null }
+    $g10AcceptanceActFile = if ($isClientContour) { 'G10-ACCEPTANCE-ACT.md' } else { $null }
+    $gateSeparation = [ordered]@{
+        g7Merge                = 'Code integration onto base branch only'
+        g9ReleaseAuthorization = 'Release Authorization (internal verification gate)'
+        g10CustomerAcceptance  = 'Customer Acceptance Act (bound to exact archiveSha256)'
+        distinctGates          = $true
+    }
+
+    if ($DryRun) {
+        $batch = $null
+        if ($useGitTree -and $null -ne $resolvedCommitSha -and ($sortedCandidates | Where-Object { $null -ne $_['oid'] }).Count -gt 0) {
+            $batch = Start-HandoverGitBatchReader -WorkingDirectory $srcRoot
+        }
+        try {
+            foreach ($item in $sortedCandidates) {
+                $rel = [string]$item['rel']
+                if ($null -ne $item['oid']) {
+                    $insp = Read-HandoverGitBatchBlob -BatchReader $batch -Oid ([string]$item['oid']) -RelPath $rel -MaxFileBytes $MaxFileBytes -DestStream $null
+                } else {
+                    $fsIn = [IO.File]::OpenRead([string]$item['fullPath'])
                     try {
-                        $es.Write($diskBytes, 0, $diskBytes.Length)
+                        $insp = Invoke-HandoverStreamInspectAndCopy -RelPath $rel -SourceStream $fsIn -ExpectedBytes $fsIn.Length -MaxFileBytes $MaxFileBytes -DestStream $null
                     } finally {
-                        $es.Dispose()
+                        $fsIn.Dispose()
                     }
                 }
-                foreach ($meta in $metaEntries) {
-                    $me = $zip.CreateEntry($meta.name, [IO.Compression.CompressionLevel]::Optimal)
-                    $ms = $me.Open()
-                    try { $ms.Write($meta.bytes, 0, $meta.bytes.Length) } finally { $ms.Dispose() }
-                }
-            } finally {
-                $zip.Dispose()
+                $totalBytes += $insp.bytes
+                $exportedRecordsList.Add([ordered]@{
+                    path   = $rel
+                    sha256 = $insp.sha256
+                    bytes  = $insp.bytes
+                })
             }
         } finally {
-            $fs.Dispose()
-        }
-
-        $archiveSha256 = Get-HandoverSha256Hex -Bytes ([IO.File]::ReadAllBytes($zipOutPath))
-        $signatureFile = $null
-        $keyFingerprint = $null
-        if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
-            $sigRes = New-DfArtifactSignature -ArtifactPath $zipOutPath -PrivateKeyPath $SigningKeyPath -Signer $Signer
-            $signatureFile = [IO.Path]::GetFileName($sigRes.signaturePath)
-            $keyFingerprint = $sigRes.keyFingerprintSha256
-        }
-
-        if ($CleanRoomVerify) {
-            $cleanRoomResult = Test-DfCleanRoomHandover `
-                -ArchivePath $zipOutPath `
-                -DeliveryMode $DeliveryMode `
-                -RequireSbom:(-not $SkipSbom) `
-                -RequireUat:([bool]$IncludeUat)
-            if ($cleanRoomResult.status -cne 'pass') {
-                throw 'HANDOVER_CLEANROOM_FAILED'
+            if ($null -ne $batch) {
+                try { $batch.inS.Close() } catch {}
+                if (-not $batch.proc.WaitForExit(10000)) { try { $batch.proc.Kill($true) } catch {} }
+                $batch.proc.Dispose()
             }
         }
-
-        $g9ReleaseAuthFile = $null
-        $g10AcceptanceActFile = $null
-        if ($isClientContour) {
-            $g9ReleaseAuthFile = 'G9-RELEASE-AUTH.md'
-            $g10AcceptanceActFile = 'G10-ACCEPTANCE-ACT.md'
-            $g9Md = @(
-                "# Release Authorization (Gate G9): $safeName",
-                '',
-                '- **Gate Role:** G9 Release Authorization (strictly distinct from G7 Merge and G10 Customer Acceptance).',
-                "- **Delivery Mode:** $DeliveryMode",
-                "- **Archive File:** ``$archiveFileName``",
-                "- **Exact Archive SHA-256:** ``$archiveSha256``",
-                "- **SBOM SHA-256:** ``$(if ($sbomSha256) { $sbomSha256 } else { 'SKIPPED' })``",
-                '- **Open P0/P1 Without Signed Waiver:** UNVERIFIED_DURING_EXPORT',
-                '- **Authorization Status:** DRAFT_PENDING_G9_REVIEW'
-            ) -join "`n"
-            $g10Md = @(
-                "# Customer Acceptance Act (Gate G10): $safeName",
-                '',
-                "- **Client:** $(if ($clientName) { $clientName } else { 'client' })",
-                '- **Gate Role:** G10 Customer Acceptance Act (bound to exact package digest; requires prior G9 authorization).',
-                "- **Archive File:** ``$archiveFileName``",
-                "- **Exact Package SHA-256 Digest:** ``$archiveSha256``",
-                "- **Prerequisite G9 File:** ``G9-RELEASE-AUTH.md``",
-                '- **Zero Unverified Claims Guard:** NOT_VERIFIED_BY_EXPORT',
-                '- **Customer Acceptance Status:** PENDING_G10_SIGNATURE'
-            ) -join "`n"
-            [IO.File]::WriteAllBytes((Join-Path $destDir $g9ReleaseAuthFile), $script:HandoverUtf8.GetBytes($g9Md + "`n"))
-            [IO.File]::WriteAllBytes((Join-Path $destDir $g10AcceptanceActFile), $script:HandoverUtf8.GetBytes($g10Md + "`n"))
-        }
-
-        $gateSeparation = [ordered]@{
-            g7Merge                = 'Code integration onto base branch only'
-            g9ReleaseAuthorization = 'Release Authorization (internal verification gate)'
-            g10CustomerAcceptance  = 'Customer Acceptance Act (bound to exact archiveSha256)'
-            distinctGates          = $true
-        }
-
-        $manifestObj = [ordered]@{
-            schemaVersion        = 1
-            projectName          = $safeName
-            projectId            = $projectId
-            clientName           = $clientName
-            clientContour        = $isClientContour
-            tier                 = $tier
-            ndaLevel             = $ndaLevel
-            deliveryMode         = $DeliveryMode
-            gateSeparation       = $gateSeparation
-            profiles             = @($profiles)
-            fileCount            = $exportedRecords.Count
-            totalBytes           = $totalBytes
-            excludedCount        = $excludedCount
-            sbomFile             = $sbomFile
-            sbomSha256           = $sbomSha256
-            sbomComponentCount   = $sbomComponentCount
-            uatFiles             = @($uatFiles)
-            releaseNotesFile     = $releaseNotesFile
-            retiredChecklistFile = $retiredChecklistFile
-            g9ReleaseAuthFile    = $g9ReleaseAuthFile
-            g10AcceptanceActFile = $g10AcceptanceActFile
-            cleanRoom            = $cleanRoomResult
-            signatureFile        = $signatureFile
-            keyFingerprintSha256 = $keyFingerprint
-            archiveFile          = $archiveFileName
-            archiveSha256        = $archiveSha256
-            files                = $exportedRecords
-        }
-        $manifestJson = (($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
-        [IO.File]::WriteAllBytes($jsonOutPath, $script:HandoverUtf8.GetBytes($manifestJson))
-    } else {
-        $signatureFile = $null
-        $keyFingerprint = $null
-        $g9ReleaseAuthFile = if ($isClientContour) { 'G9-RELEASE-AUTH.md' } else { $null }
-        $g10AcceptanceActFile = if ($isClientContour) { 'G10-ACCEPTANCE-ACT.md' } else { $null }
-        $gateSeparation = [ordered]@{
-            g7Merge                = 'Code integration onto base branch only'
-            g9ReleaseAuthorization = 'Release Authorization (internal verification gate)'
-            g10CustomerAcceptance  = 'Customer Acceptance Act (bound to exact archiveSha256)'
-            distinctGates          = $true
-        }
         if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
-            $null = Assert-HandoverLocalPath -Path $SigningKeyPath -MustExist $true
             $signatureFile = "$archiveFileName.sig.json"
+        }
+        $verificationStates = [ordered]@{
+            signed            = $false
+            archiveIntact     = $false
+            signatureVerified = $false
+            deployed          = $false
+            uatPassed         = $false
+            archiveIntegrity  = 'NOT_RUN'
+            signatureTrust    = if ($signatureFile) { 'SIGNED_UNVERIFIED' } else { 'UNSIGNED' }
+            cleanRoomDeploy   = 'NOT_RUN'
+            uatScenarios      = 'NOT_RUN'
+        }
+    } else {
+        $destParent = Split-Path -Parent $destDir
+        if ([string]::IsNullOrWhiteSpace($destParent)) {
+            $destParent = [IO.Path]::GetPathRoot($destDir)
+        }
+        if (-not [IO.Directory]::Exists($destParent)) {
+            [void][IO.Directory]::CreateDirectory($destParent)
+        }
+        $destLeaf = Split-Path -Leaf $destDir
+        if ([string]::IsNullOrWhiteSpace($destLeaf)) { $destLeaf = 'handover-out' }
+        $stagingDir = Join-Path $destParent (".staging-$destLeaf-" + [guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($stagingDir)
+        try {
+            $stagedZipPath = Join-Path $stagingDir $archiveFileName
+            $stagedDossierPath = Join-Path $stagingDir 'HANDOVER-DOSSIER.md'
+            $stagedShaPath = Join-Path $stagingDir 'MANIFEST.sha256'
+            $stagedJsonPath = Join-Path $stagingDir 'HANDOVER-MANIFEST.json'
+
+            $batch = $null
+            if ($useGitTree -and $null -ne $resolvedCommitSha -and ($sortedCandidates | Where-Object { $null -ne $_['oid'] }).Count -gt 0) {
+                $batch = Start-HandoverGitBatchReader -WorkingDirectory $srcRoot
+            }
+            $fsZip = [IO.File]::Open($stagedZipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            try {
+                $zip = [IO.Compression.ZipArchive]::new($fsZip, [IO.Compression.ZipArchiveMode]::Create, $false, $script:HandoverZipUtf8)
+                try {
+                    foreach ($item in $sortedCandidates) {
+                        $rel = [string]$item['rel']
+                        $entry = $zip.CreateEntry($rel, [IO.Compression.CompressionLevel]::Optimal)
+                        $es = $entry.Open()
+                        try {
+                            if ($null -ne $item['oid']) {
+                                $insp = Read-HandoverGitBatchBlob -BatchReader $batch -Oid ([string]$item['oid']) -RelPath $rel -MaxFileBytes $MaxFileBytes -DestStream $es
+                            } else {
+                                $fsIn = [IO.File]::OpenRead([string]$item['fullPath'])
+                                try {
+                                    $actualLen = $fsIn.Length
+                                    if ($actualLen -gt $MaxFileBytes) { throw "HANDOVER_FILE_TOO_LARGE:$rel" }
+                                    $insp = Invoke-HandoverStreamInspectAndCopy -RelPath $rel -SourceStream $fsIn -ExpectedBytes $actualLen -MaxFileBytes $MaxFileBytes -DestStream $es
+                                } finally {
+                                    $fsIn.Dispose()
+                                }
+                            }
+                        } finally {
+                            $es.Dispose()
+                        }
+                        $totalBytes += $insp.bytes
+                        $exportedRecordsList.Add([ordered]@{
+                            path   = $rel
+                            sha256 = $insp.sha256
+                            bytes  = $insp.bytes
+                        })
+                    }
+
+                    $dossierText = New-HandoverDossierMarkdown `
+                        -ProjectName $safeName `
+                        -ProjectId $projectId `
+                        -ClientName $clientName `
+                        -Tier $tier `
+                        -NdaLevel $ndaLevel `
+                        -DeliveryMode $DeliveryMode `
+                        -Profiles $profiles `
+                        -HasMise $hasMise `
+                        -FileCount $exportedRecordsList.Count `
+                        -TotalBytes $totalBytes `
+                        -IncludeUat ([bool]$IncludeUat) `
+                        -IncludeReleaseNotes ([bool]$IncludeReleaseNotes) `
+                        -IncludeRetiredChecklist ([bool]$IncludeRetiredChecklist) `
+                        -CommitSha $resolvedCommitSha `
+                        -SourceMode $sourceMode
+
+                    $manifestLines = [Collections.Generic.List[string]]::new()
+                    foreach ($rec in $exportedRecordsList) {
+                        $manifestLines.Add("$($rec['sha256'])  $($rec['path'])")
+                    }
+                    $manifestText = if ($manifestLines.Count -gt 0) { ($manifestLines -join "`n") + "`n" } else { '' }
+
+                    $dossierBytes = $script:HandoverUtf8.GetBytes($dossierText)
+                    $shaListBytes = $script:HandoverUtf8.GetBytes($manifestText)
+                    [IO.File]::WriteAllBytes($stagedDossierPath, $dossierBytes)
+                    [IO.File]::WriteAllBytes($stagedShaPath, $shaListBytes)
+
+                    $metaEntries = [Collections.Generic.List[hashtable]]::new()
+                    $metaEntries.Add(@{ name = 'HANDOVER-DOSSIER.md'; bytes = $dossierBytes })
+                    $metaEntries.Add(@{ name = 'MANIFEST.sha256'; bytes = $shaListBytes })
+                    if ($null -ne $sbomBytes) {
+                        [IO.File]::WriteAllBytes((Join-Path $stagingDir $sbomFile), $sbomBytes)
+                        $metaEntries.Add(@{ name = $sbomFile; bytes = $sbomBytes })
+                    }
+                    if ($null -ne $uatRes) {
+                        $uatBytes = $script:HandoverUtf8.GetBytes($uatRes.uatMarkdown)
+                        $actBytes = $script:HandoverUtf8.GetBytes($uatRes.acceptanceActMarkdown)
+                        [IO.File]::WriteAllBytes((Join-Path $stagingDir 'UAT-SCRIPT.md'), $uatBytes)
+                        [IO.File]::WriteAllBytes((Join-Path $stagingDir 'ACCEPTANCE-ACT.md'), $actBytes)
+                        $metaEntries.Add(@{ name = 'UAT-SCRIPT.md'; bytes = $uatBytes })
+                        $metaEntries.Add(@{ name = 'ACCEPTANCE-ACT.md'; bytes = $actBytes })
+                    }
+                    if ($null -ne $relRes) {
+                        $relBytes = $script:HandoverUtf8.GetBytes($relRes.markdown)
+                        [IO.File]::WriteAllBytes((Join-Path $stagingDir 'RELEASE-NOTES.md'), $relBytes)
+                        $metaEntries.Add(@{ name = 'RELEASE-NOTES.md'; bytes = $relBytes })
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($retiredMd)) {
+                        $retBytes = $script:HandoverUtf8.GetBytes($retiredMd)
+                        [IO.File]::WriteAllBytes((Join-Path $stagingDir 'RETIRED-CHECKLIST.md'), $retBytes)
+                        $metaEntries.Add(@{ name = 'RETIRED-CHECKLIST.md'; bytes = $retBytes })
+                    }
+
+                    foreach ($meta in $metaEntries) {
+                        $me = $zip.CreateEntry($meta.name, [IO.Compression.CompressionLevel]::Optimal)
+                        $ms = $me.Open()
+                        try { $ms.Write($meta.bytes, 0, $meta.bytes.Length) } finally { $ms.Dispose() }
+                    }
+                } finally {
+                    $zip.Dispose()
+                }
+            } finally {
+                $fsZip.Dispose()
+                if ($null -ne $batch) {
+                    try { $batch.inS.Close() } catch {}
+                    if (-not $batch.proc.WaitForExit(10000)) { try { $batch.proc.Kill($true) } catch {} }
+                    $batch.proc.Dispose()
+                }
+            }
+
+            $archiveSha256 = Get-HandoverFileSha256Hex -FilePath $stagedZipPath
+            if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
+                $sigRes = New-DfArtifactSignature -ArtifactPath $stagedZipPath -PrivateKeyPath $SigningKeyPath -Signer $Signer
+                $signatureFile = [IO.Path]::GetFileName($sigRes.signaturePath)
+                $keyFingerprint = $sigRes.keyFingerprintSha256
+            }
+
+            if ($CleanRoomVerify) {
+                $crArgs = @{
+                    ArchivePath  = $stagedZipPath
+                    DeliveryMode = $DeliveryMode
+                    RequireSbom  = (-not $SkipSbom)
+                    RequireUat   = ([bool]$IncludeUat)
+                }
+                if (-not [string]::IsNullOrWhiteSpace($keyFingerprint)) {
+                    $crArgs['ExpectedKeyFingerprint'] = $keyFingerprint
+                    $crArgs['RequirePinnedKey'] = $true
+                }
+                $cleanRoomResult = Test-DfCleanRoomHandover @crArgs
+                if ($cleanRoomResult.status -cne 'pass') {
+                    throw 'HANDOVER_CLEANROOM_FAILED'
+                }
+            }
+
+            $isSigned = ($null -ne $signatureFile)
+            $verificationStates = if ($null -ne $cleanRoomResult) {
+                [ordered]@{
+                    signed            = $isSigned
+                    archiveIntact     = $cleanRoomResult.archiveIntact
+                    signatureVerified = $cleanRoomResult.signatureVerified
+                    deployed          = $cleanRoomResult.deployed
+                    uatPassed         = $cleanRoomResult.uatPassed
+                    archiveIntegrity  = $cleanRoomResult.archiveIntegrity
+                    signatureTrust    = $cleanRoomResult.signatureTrust
+                    cleanRoomDeploy   = $cleanRoomResult.cleanRoomDeploy
+                    uatScenarios      = $cleanRoomResult.uatScenarios
+                }
+            } else {
+                [ordered]@{
+                    signed            = $isSigned
+                    archiveIntact     = $false
+                    signatureVerified = $false
+                    deployed          = $false
+                    uatPassed         = $false
+                    archiveIntegrity  = 'NOT_RUN'
+                    signatureTrust    = if ($isSigned) { 'SIGNED_UNVERIFIED' } else { 'UNSIGNED' }
+                    cleanRoomDeploy   = 'NOT_RUN'
+                    uatScenarios      = 'NOT_RUN'
+                }
+            }
+
+            if ($isClientContour) {
+                $g9Md = @(
+                    "# Release Authorization (Gate G9): $safeName",
+                    '',
+                    '- **Gate Role:** G9 Release Authorization (strictly distinct from G7 Merge and G10 Customer Acceptance).',
+                    "- **Delivery Mode:** $DeliveryMode",
+                    "- **Archive File:** ``$archiveFileName``",
+                    "- **Exact Archive SHA-256:** ``$archiveSha256``",
+                    "- **SBOM SHA-256:** ``$(if ($sbomSha256) { $sbomSha256 } else { 'SKIPPED' })``",
+                    '- **Open P0/P1 Without Signed Waiver:** UNVERIFIED_DURING_EXPORT',
+                    '- **Authorization Status:** DRAFT_PENDING_G9_REVIEW'
+                ) -join "`n"
+                $g10Md = @(
+                    "# Customer Acceptance Act (Gate G10): $safeName",
+                    '',
+                    "- **Client:** $(if ($clientName) { $clientName } else { 'client' })",
+                    '- **Gate Role:** G10 Customer Acceptance Act (bound to exact package digest; requires prior G9 authorization).',
+                    "- **Archive File:** ``$archiveFileName``",
+                    "- **Exact Package SHA-256 Digest:** ``$archiveSha256``",
+                    "- **Prerequisite G9 File:** ``G9-RELEASE-AUTH.md``",
+                    '- **Zero Unverified Claims Guard:** NOT_VERIFIED_BY_EXPORT',
+                    '- **Customer Acceptance Status:** PENDING_G10_SIGNATURE'
+                ) -join "`n"
+                [IO.File]::WriteAllBytes((Join-Path $stagingDir $g9ReleaseAuthFile), $script:HandoverUtf8.GetBytes($g9Md + "`n"))
+                [IO.File]::WriteAllBytes((Join-Path $stagingDir $g10AcceptanceActFile), $script:HandoverUtf8.GetBytes($g10Md + "`n"))
+            }
+
+            $exportedRecords = @($exportedRecordsList)
+            $manifestObj = [ordered]@{
+                schemaVersion        = 1
+                projectName          = $safeName
+                projectId            = $projectId
+                clientName           = $clientName
+                clientContour        = $isClientContour
+                tier                 = $tier
+                ndaLevel             = $ndaLevel
+                deliveryMode         = $DeliveryMode
+                sourceMode           = $sourceMode
+                commitSha            = $resolvedCommitSha
+                trackedOnly          = $useGitTree
+                gateSeparation       = $gateSeparation
+                verificationStates   = $verificationStates
+                profiles             = @($profiles)
+                fileCount            = $exportedRecords.Count
+                totalBytes           = $totalBytes
+                excludedCount        = $excludedCount
+                sbomFile             = $sbomFile
+                sbomSha256           = $sbomSha256
+                sbomComponentCount   = $sbomComponentCount
+                uatFiles             = @($uatFiles)
+                releaseNotesFile     = $releaseNotesFile
+                retiredChecklistFile = $retiredChecklistFile
+                g9ReleaseAuthFile    = $g9ReleaseAuthFile
+                g10AcceptanceActFile = $g10AcceptanceActFile
+                cleanRoom            = $cleanRoomResult
+                signed               = $isSigned
+                signatureFile        = $signatureFile
+                keyFingerprintSha256 = $keyFingerprint
+                archiveFile          = $archiveFileName
+                archiveSha256        = $archiveSha256
+                files                = $exportedRecords
+            }
+            $manifestJson = (($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
+            [IO.File]::WriteAllBytes($stagedJsonPath, $script:HandoverUtf8.GetBytes($manifestJson))
+
+            # Commit staged artifacts to OutDir via a single atomic directory swap on the same volume
+            $removedPreExistingEmpty = $false
+            if ([IO.Directory]::Exists($destDir)) {
+                $existingAfter = @(Get-ChildItem -LiteralPath $destDir -Force | Select-Object -First 1)
+                if ($existingAfter.Count -gt 0) {
+                    throw 'HANDOVER_OUTDIR_NOT_EMPTY'
+                }
+                [IO.Directory]::Delete($destDir, $false)
+                $removedPreExistingEmpty = $true
+            }
+            try {
+                [IO.Directory]::Move($stagingDir, $destDir)
+            } catch {
+                if ($removedPreExistingEmpty -and -not [IO.Directory]::Exists($destDir)) {
+                    [void][IO.Directory]::CreateDirectory($destDir)
+                }
+                throw
+            }
+        } finally {
+            if ([IO.Directory]::Exists($stagingDir)) {
+                Remove-Item -LiteralPath $stagingDir -Recurse -Force
+            }
         }
     }
 
+    $exportedRecords = @($exportedRecordsList)
+    $finalSigned = (-not $DryRun) -and ($null -ne $signatureFile)
     return [pscustomobject][ordered]@{
         status               = if ($DryRun) { 'dry_run' } else { 'exported' }
         projectRoot          = $srcRoot
@@ -1292,7 +2306,11 @@ function Export-DfHandoverPack {
         projectName          = $safeName
         clientContour        = $isClientContour
         deliveryMode         = $DeliveryMode
+        sourceMode           = $sourceMode
+        commitSha            = $resolvedCommitSha
+        trackedOnly          = $useGitTree
         gateSeparation       = $gateSeparation
+        verificationStates   = $verificationStates
         fileCount            = $exportedRecords.Count
         totalBytes           = $totalBytes
         excludedCount        = $excludedCount
@@ -1305,6 +2323,7 @@ function Export-DfHandoverPack {
         g9ReleaseAuthFile    = $g9ReleaseAuthFile
         g10AcceptanceActFile = $g10AcceptanceActFile
         cleanRoom            = $cleanRoomResult
+        signed               = $finalSigned
         signatureFile        = $signatureFile
         keyFingerprintSha256 = $keyFingerprint
         archiveFile          = $archiveFileName
@@ -1499,4 +2518,4 @@ function Test-DfDeliveryClaimsGuard {
 }
 
 
-Export-ModuleMember -Function @('Export-DfHandoverPack', 'New-DfUatScript', 'New-DfReleaseNotes', 'Test-DfCleanRoomHandover', 'Test-DfDeliveryClaimsGuard')
+Export-ModuleMember -Function @('Export-DfHandoverPack', 'New-DfUatScript', 'New-DfReleaseNotes', 'Test-DfCleanRoomHandover', 'Test-DfDeliveryClaimsGuard', 'Get-HandoverFileSha256Hex')

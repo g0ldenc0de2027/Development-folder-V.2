@@ -23,8 +23,23 @@ function Test-PathInsideGitRepository {
 }
 
 function Get-SigningSha256Hex {
-    param([Parameter(Mandatory)][byte[]]$Bytes)
+    param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+
+function Get-SigningFileSha256Hex {
+    param([Parameter(Mandatory)][string]$FilePath)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $fs = [IO.File]::OpenRead($FilePath)
+        try {
+            return [Convert]::ToHexString($sha.ComputeHash($fs)).ToLowerInvariant()
+        } finally {
+            $fs.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
 }
 
 function New-DfSigningKeyPair {
@@ -108,9 +123,8 @@ function New-DfArtifactSignature {
         "$artPath.sig.json"
     }
 
-    $artBytes = [IO.File]::ReadAllBytes($artPath)
-    $sha256 = Get-SigningSha256Hex -Bytes $artBytes
-    $bytesLen = $artBytes.LongLength
+    $bytesLen = ([IO.FileInfo]::new($artPath)).Length
+    $sha256 = Get-SigningFileSha256Hex -FilePath $artPath
     $fileName = [IO.Path]::GetFileName($artPath)
     $signedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
 
@@ -178,13 +192,35 @@ function Test-DfArtifactSignature {
     param(
         [Parameter(Mandatory)][string]$ArtifactPath,
         [Parameter(Mandatory)][string]$SignaturePath,
-        [string]$ExpectedPublicKeyPath
+        [string]$ExpectedPublicKeyPath,
+        [string]$ExpectedKeyFingerprint,
+        [switch]$RequirePinnedKey
     )
 
     $artPath = Assert-KbLocalPath -Path $ArtifactPath -MustExist $true
     if (-not [IO.File]::Exists($artPath)) { throw 'SIGNING_ARTIFACT_MISSING' }
     $sigPath = Assert-KbLocalPath -Path $SignaturePath -MustExist $true
     if (-not [IO.File]::Exists($sigPath)) { throw 'SIGNING_SIGNATURE_MISSING' }
+
+    $hasPubKeyPin = $PSBoundParameters.ContainsKey('ExpectedPublicKeyPath')
+    if ($hasPubKeyPin -and [string]::IsNullOrWhiteSpace($ExpectedPublicKeyPath)) {
+        throw 'SIGNING_EXPECTED_KEY_MISSING'
+    }
+    $hasFpPin = $PSBoundParameters.ContainsKey('ExpectedKeyFingerprint')
+    if ($hasFpPin -and [string]::IsNullOrWhiteSpace($ExpectedKeyFingerprint)) {
+        throw 'SIGNING_INVALID_FINGERPRINT'
+    }
+    $isPinned = $hasPubKeyPin -or $hasFpPin
+    if ($RequirePinnedKey -and -not $isPinned) {
+        throw 'SIGNING_PINNED_KEY_REQUIRED'
+    }
+    $normExpectedFp = $null
+    if ($hasFpPin) {
+        $normExpectedFp = $ExpectedKeyFingerprint.Trim().ToLowerInvariant()
+        if ($normExpectedFp -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw 'SIGNING_FINGERPRINT_MISMATCH'
+        }
+    }
 
     $sigJsonRaw = [IO.File]::ReadAllText($sigPath, $script:SigningUtf8)
     $jDoc = $null
@@ -209,9 +245,8 @@ function Test-DfArtifactSignature {
         throw 'SIGNING_UNSUPPORTED_ALGORITHM'
     }
 
-    $artBytes = [IO.File]::ReadAllBytes($artPath)
-    $actualSha = Get-SigningSha256Hex -Bytes $artBytes
-    $actualBytes = $artBytes.LongLength
+    $actualBytes = ([IO.FileInfo]::new($artPath)).Length
+    $actualSha = Get-SigningFileSha256Hex -FilePath $artPath
     if ($actualSha -cne [string]$sigObj['artifactSha256'] -or $actualBytes -ne [long]$sigObj['artifactBytes']) {
         throw 'SIGNING_ARTIFACT_TAMPERED'
     }
@@ -232,7 +267,7 @@ function Test-DfArtifactSignature {
             throw 'SIGNING_KEY_FINGERPRINT_MISMATCH'
         }
 
-        if (-not [string]::IsNullOrWhiteSpace($ExpectedPublicKeyPath)) {
+        if ($hasPubKeyPin) {
             $expKeyPath = Assert-KbLocalPath -Path $ExpectedPublicKeyPath -MustExist $true
             if (-not [IO.File]::Exists($expKeyPath)) { throw 'SIGNING_EXPECTED_KEY_MISSING' }
             $expEc = [Security.Cryptography.ECDsa]::Create()
@@ -248,6 +283,14 @@ function Test-DfArtifactSignature {
                 }
             } finally {
                 $expEc.Dispose()
+            }
+        }
+
+        if ($hasFpPin) {
+            $actualFpBytes = $script:SigningUtf8.GetBytes($actualFp)
+            $expectedFpBytes = $script:SigningUtf8.GetBytes($normExpectedFp)
+            if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($actualFpBytes, $expectedFpBytes)) {
+                throw 'SIGNING_FINGERPRINT_MISMATCH'
             }
         }
 
@@ -278,6 +321,8 @@ function Test-DfArtifactSignature {
             signedAtUtc          = [string]$sigObj['signedAtUtc']
             signer               = [string]$sigObj['signer']
             keyFingerprintSha256 = $actualFp
+            keyPinned            = $isPinned
+            signatureTrust       = if ($isPinned) { 'PINNED_TRUSTED' } else { 'CRYPTO_VALID_UNPINNED' }
         }
     } finally {
         $ec.Dispose()
