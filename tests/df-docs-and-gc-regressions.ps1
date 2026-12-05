@@ -268,6 +268,26 @@ try {
         $stdLint.errorCount -eq 0 -and $stdLint.requirementCount -ge 3 -and -not $stdS2.autoProceed -and $stdS2.action -ceq 'STOP_ASSUMPTION_CARD' -and
         $negLint.status -ceq 'fail' -and -not $negS2.autoProceed -and ($negS2.triggeredRiskFlags -ccontains 'payments')
     ) 'F12: tests/fixtures/spec-golden/ fixtures validate Lite AUTO_PROCEED, Standard strict spec, and Full payment trigger stop'
+
+    # 6. T-239: docs/local-knowledge.md FAQ codes & Dual-KB 2.0 CLI parity
+    $lkPath = Join-Path $repoRoot 'docs/local-knowledge.md'
+    Assert-That (Test-Path -LiteralPath $lkPath -PathType Leaf) 'T-239: docs/local-knowledge.md exists'
+    $lkBytes = [IO.File]::ReadAllBytes($lkPath)
+    $lkHasBom = ($lkBytes.Length -ge 3 -and $lkBytes[0] -eq 0xEF -and $lkBytes[1] -eq 0xBB -and $lkBytes[2] -eq 0xBF)
+    $lkRaw = $utf8.GetString($lkBytes)
+    Assert-That (-not $lkHasBom -and -not $lkRaw.Contains("`r")) 'T-239: docs/local-knowledge.md is LF UTF-8 no-BOM'
+    Assert-That ($lkRaw -notmatch '(?i)(?:[a-z]:\\|@[a-z0-9.-]+\.[a-z]{2,})') 'T-239: docs/local-knowledge.md leaks zero host paths or personal emails'
+    Assert-That (
+        $lkRaw.Contains('.index/kb.sqlite') -and
+        $lkRaw.Contains('-Audience portfolio|internal') -and
+        $lkRaw.Contains('DF_ADMIN_ROOT_NOT_WORKTREE') -and
+        $lkRaw.Contains('DF_ADMIN_ROOT_REQUIRED') -and
+        $lkRaw.Contains('DF_DOCTOR_FAILED') -and
+        $lkRaw.Contains('KB_SHARED_UNAVAILABLE') -and
+        $lkRaw.Contains('kbReleaseReady') -and
+        $lkRaw.Contains('studio-v3-guide.ru.md') -and
+        (Test-Path -LiteralPath (Join-Path $repoRoot 'docs/studio-v3-guide.ru.md') -PathType Leaf)
+    ) 'T-239: docs/local-knowledge.md documents synced Dual-KB 2.0 flags, df doctor FAQ codes, and valid guide link'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
