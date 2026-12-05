@@ -177,7 +177,7 @@ function Read-ProjectHistory {
     if ($data -isnot [Collections.IDictionary] -or
         ($data['schemaVersion'] -isnot [int] -and $data['schemaVersion'] -isnot [long]) -or
         $data['schemaVersion'] -ne 1 -or
-        $data['projectId'] -cne $ProjectId -or $data['events'] -isnot [array]) {
+        $data['projectId'] -isnot [string] -or $data['projectId'] -cne $ProjectId -or $data['events'] -isnot [array]) {
         throw 'PROJECT_HISTORY_INVALID_DOCUMENT'
     }
     $knownTypes = @('started', 'reported', 'reviewed', 'merged', 'added', 'accepted', 'acceptance_revoked')
@@ -207,44 +207,36 @@ function Read-ProjectHistory {
         }
     })
     $coverage = $data['coverage']
-    if ($null -eq $coverage) { $coverage = @() }
+    if (!$data.Contains('coverage')) { $coverage = @() }
     if ($coverage -isnot [array]) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
     foreach ($interval in $coverage) {
-        if ($interval -isnot [Collections.IDictionary] -or $interval['type'] -isnot [string] -or $interval['type'] -cnotin $knownTypes) {
-            throw 'PROJECT_HISTORY_INVALID_COVERAGE'
-        }
-        $bounds = @(foreach ($key in 'from', 'until') {
-            $boundText = $interval[$key]
-            $boundAt = [DateTimeOffset]::MinValue
-            if ($boundText -isnot [string] -or $boundText -cnotmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})\z' -or
-                ![DateTimeOffset]::TryParse($boundText, [Globalization.CultureInfo]::InvariantCulture,
-                    [Globalization.DateTimeStyles]::None, [ref]$boundAt)) {
-                throw 'PROJECT_HISTORY_INVALID_COVERAGE'
-            }
-            $boundAt.ToUniversalTime()
-        })
-        if ($bounds[0] -ge $bounds[1]) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
+        $null = ConvertFrom-ProjectCoverageInterval $interval $knownTypes
     }
     @{ events = $events; coverage = $coverage }
+}
+
+function ConvertFrom-ProjectCoverageInterval($item, [string[]]$Types) {
+    if ($item -isnot [Collections.IDictionary] -or $item['type'] -isnot [string] -or $item['type'] -cnotin $Types) {
+        throw 'PROJECT_HISTORY_INVALID_COVERAGE'
+    }
+    $dates = @(foreach ($key in 'from', 'until') {
+        $value = $item[$key]
+        $at = [DateTimeOffset]::MinValue
+        if ($value -isnot [string] -or $value -cnotmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})\z' -or
+            ![DateTimeOffset]::TryParse($value, [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::None, [ref]$at)) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
+        $at.ToUniversalTime()
+    })
+    if ($dates[0] -ge $dates[1]) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
+    @{ start = $dates[0]; end = $dates[1] }
 }
 
 function Get-ProjectHistoryCoverage($Period, [object[]]$Coverage, [string[]]$Types) {
     $intervals = @{}
     foreach ($type in $Types) { $intervals[$type] = [Collections.Generic.List[object]]::new() }
     foreach ($item in $Coverage) {
-        if ($item -isnot [Collections.IDictionary] -or $item['type'] -cnotin $Types) {
-            throw 'PROJECT_HISTORY_INVALID_COVERAGE'
-        }
-        $dates = @(foreach ($key in 'from', 'until') {
-            $value = $item[$key]
-            $at = [DateTimeOffset]::MinValue
-            if ($value -isnot [string] -or $value -cnotmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})\z' -or
-                ![DateTimeOffset]::TryParse($value, [Globalization.CultureInfo]::InvariantCulture,
-                    [Globalization.DateTimeStyles]::None, [ref]$at)) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
-            $at.ToUniversalTime()
-        })
-        if ($dates[0] -ge $dates[1]) { throw 'PROJECT_HISTORY_INVALID_COVERAGE' }
-        $intervals[$item['type']].Add(@{ start = $dates[0]; end = $dates[1] })
+        $interval = ConvertFrom-ProjectCoverageInterval $item $Types
+        $intervals[$item['type']].Add($interval)
     }
     $result = [ordered]@{}
     foreach ($type in $Types) {

@@ -1,6 +1,46 @@
 #Requires -Version 7.6
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+function Start-RegressionViewer([string]$ScriptPath, [string]$Registry) {
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        try {
+            $probe.Start()
+            $port = $probe.LocalEndpoint.Port
+        } finally { $probe.Stop() }
+        $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        foreach ($arg in @('-NoLogo', '-NoProfile', '-File', $ScriptPath, '-RegistryPath', $Registry, '-Port', "$port")) {
+            $info.ArgumentList.Add($arg)
+        }
+        $child = [Diagnostics.Process]::Start($info)
+        $ready = $false
+        try {
+            $errors = $child.StandardError.ReadToEndAsync()
+            $line = $child.StandardOutput.ReadLineAsync()
+            if (!$line.Wait(15000)) { throw 'Viewer startup timed out' }
+            if ($line.Result) {
+                $ready = $true
+                return @{ process = $child; url = $line.Result }
+            }
+            if (!$errors.Wait(5000)) { throw 'Viewer error stream did not close' }
+            if ($errors.Result -notmatch 'PROJECT_VIEWER_PORT_IN_USE') {
+                throw "Viewer startup failed: $($errors.Result)"
+            }
+        } finally {
+            if (!$ready) {
+                if (!$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
+                $child.Dispose()
+            }
+        }
+    }
+    throw 'Viewer could not bind a port after five attempts'
+}
+
 $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $root = Join-Path $parent ('project-fx-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
@@ -121,24 +161,12 @@ function Update-CbrUsdRateSnapshot {
         @{id='manual';name='Manual';roots=@('project');cost=$manual}
     )}
     [IO.File]::WriteAllText($registry, ($config | ConvertTo-Json -Depth 8))
-    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $probe.Start()
-    $port = $probe.LocalEndpoint.Port
-    $probe.Stop()
-    $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    foreach ($arg in @('-NoLogo','-NoProfile','-File',(Join-Path $scripts 'project-viewer.ps1'),'-RegistryPath',$registry,'-Port',"$port")) {
-        $info.ArgumentList.Add($arg)
-    }
-    $process = [Diagnostics.Process]::Start($info)
-    $read = $process.StandardOutput.ReadLineAsync()
-    if (!$read.Wait(15000) -or !$read.Result) { throw 'FX test viewer startup failed' }
-    $url = $read.Result
+    $viewer = Start-RegressionViewer (Join-Path $scripts 'project-viewer.ps1') $registry
+    $process = $viewer.process
+    $url = $viewer.url
     $projects = Invoke-RestMethod ($url + 'summary') -TimeoutSec 4
     $auto = $projects | Where-Object id -CEQ 'automatic'
+    if (!$auto.snapshotAt -or $auto.stale) { throw 'DF-29 initial project snapshot should be fresh while FX is pending' }
     if ($auto.cost.exchange.forecast.state -cne 'unavailable' -or $auto.cost.values.forecast.totalRub[1] -ne 80000 -or
         $null -ne $auto.cost.values.forecast.totalUsd) { throw 'PRG-014 expected native amount during slow fetch' }
     'PASS: PRG-014 requests remain available while FX is pending'
@@ -147,6 +175,7 @@ function Update-CbrUsdRateSnapshot {
     do {
         $projects = Invoke-RestMethod ($url + 'summary') -TimeoutSec 4
         $auto = $projects | Where-Object id -CEQ 'automatic'
+    if (!$auto.snapshotAt -or $auto.stale) { throw 'DF-29 initial project snapshot should be fresh while FX is pending' }
         if ($auto.cost.exchange.forecast.state -ceq 'current') { break }
         Start-Sleep -Milliseconds 50
     } while ($clock.Elapsed.TotalSeconds -lt 5)
