@@ -14,8 +14,8 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $temporaryBaseRoot = [System.IO.Path]::GetFullPath($TemporaryRoot)
-$runId = [guid]::NewGuid().ToString('N')
-$temporaryRoot = Join-Path $temporaryBaseRoot ('gate-' + $runId)
+$runId = ([guid]::NewGuid().ToString('N')).Substring(0, 8)
+$temporaryRoot = Join-Path $temporaryBaseRoot ('g-' + $runId)
 $ownershipMarker = Join-Path $temporaryRoot '.gate-owner'
 $temporaryRootCreated = $false
 $gateExit = 0
@@ -107,7 +107,7 @@ function Assert-DirectoryOutsideRepository {
 
 function Assert-TemporaryRootOutsideRepository {
     Assert-DirectoryOutsideRepository -Path $temporaryBaseRoot -Label 'QUALITY-GATE: temporary root' -DirectoryLabel 'QUALITY-GATE: temporary path'
-    $gitDirProbe = [IO.Path]::GetFullPath((Join-Path $temporaryRoot ('ts-' + ('0' * 32) + '\repo\.git\worktrees\wt')))
+    $gitDirProbe = [IO.Path]::GetFullPath((Join-Path $temporaryRoot ('s00\ts-' + ('0' * 32) + '\repo\.git\worktrees\wt')))
     $gitDirUtf8Bytes = [Text.Encoding]::UTF8.GetByteCount($gitDirProbe)
     if ($gitDirUtf8Bytes -gt $taskScopeGitDirByteBudget) {
         throw ("QUALITY-GATE: temporary root would exceed Git for Windows GIT_DIR limit ({0} UTF-8 bytes); choose a shorter TemporaryRoot." -f $taskScopeGitDirByteBudget)
@@ -362,7 +362,9 @@ function Invoke-RegressionSuitePool {
         [Parameter(Mandatory)][string]$PwshPath,
         [Parameter(Mandatory)][object[]]$Suites,
         [ValidateRange(1, 16)][int]$Concurrency = 4,
-        [ValidateRange(30, 3600)][int]$TimeoutSeconds = 600
+        [ValidateRange(30, 3600)][int]$TimeoutSeconds = 600,
+        [string]$SuiteTempRoot = '',
+        [string]$ReplaceTempRoot = ''
     )
 
     if ($Suites.Count -eq 0) { return }
@@ -371,22 +373,35 @@ function Invoke-RegressionSuitePool {
     $queue = [Collections.Queue]::new($Suites)
     $active = [Collections.Generic.List[object]]::new()
     $failures = [Collections.Generic.List[string]]::new()
+    $suiteCounter = 0
 
     try {
         while ($queue.Count -gt 0 -or $active.Count -gt 0) {
             while ($active.Count -lt $Concurrency -and $queue.Count -gt 0) {
                 $suite = $queue.Dequeue()
+                $suiteCounter++
                 $psi = [Diagnostics.ProcessStartInfo]::new($PwshPath)
                 $psi.UseShellExecute = $false
                 $psi.RedirectStandardOutput = $true
                 $psi.RedirectStandardError = $true
                 $psi.StandardOutputEncoding = $utf8NoBom
                 $psi.StandardErrorEncoding = $utf8NoBom
+                $perSuiteTemp = $null
+                if (-not [string]::IsNullOrWhiteSpace($SuiteTempRoot)) {
+                    $perSuiteTemp = Join-Path $SuiteTempRoot ('s' + $suiteCounter.ToString('00'))
+                    [void][IO.Directory]::CreateDirectory($perSuiteTemp)
+                    $psi.Environment['TEMP'] = $perSuiteTemp
+                    $psi.Environment['TMP'] = $perSuiteTemp
+                }
                 foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $suite.Path)) {
                     $psi.ArgumentList.Add([string]$arg)
                 }
                 foreach ($arg in @($suite.Args)) {
-                    $psi.ArgumentList.Add([string]$arg)
+                    $effectiveArg = [string]$arg
+                    if ($null -ne $perSuiteTemp -and -not [string]::IsNullOrWhiteSpace($ReplaceTempRoot) -and $effectiveArg -ceq $ReplaceTempRoot) {
+                        $effectiveArg = $perSuiteTemp
+                    }
+                    $psi.ArgumentList.Add($effectiveArg)
                 }
                 $proc = [Diagnostics.Process]::Start($psi)
                 $outTask = $proc.StandardOutput.ReadToEndAsync()
@@ -563,7 +578,7 @@ try {
         }
     }
     Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $parallelSuites.Count, $MaxParallel)
-    Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel
+    Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel -SuiteTempRoot $temporaryRoot -ReplaceTempRoot $temporaryRoot
 
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
@@ -675,7 +690,15 @@ finally {
                 $marker.Length -ne $runId.Length -or [IO.File]::ReadAllText($ownershipMarker) -cne $runId) {
                 throw 'Temporary directory ownership could not be verified.'
             }
-            Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction Stop
+            for ($cleanupAttempt = 1; $cleanupAttempt -le 5; $cleanupAttempt++) {
+                try {
+                    Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction Stop
+                    break
+                } catch [IO.IOException], [UnauthorizedAccessException] {
+                    if ($cleanupAttempt -ge 5) { throw }
+                    Start-Sleep -Milliseconds 200
+                }
+            }
             if (Test-Path -LiteralPath $temporaryRoot -ErrorAction Stop) {
                 throw 'Temporary directory still exists after cleanup.'
             }

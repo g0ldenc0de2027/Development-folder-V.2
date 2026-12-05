@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 # Git for Windows emits UTF-8 paths, independently of the inherited console code page.
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$source=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$source=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 # Git hooks export repository-specific environment variables; never let fixture Git
 # commands address the real worktree or index. This process is isolated from its parent.
 foreach ($name in @(Get-ChildItem Env: | Where-Object Name -Like 'GIT_*' | ForEach-Object Name)) {
@@ -132,14 +132,14 @@ public static class V2ProjectedFixture {
     [IO.File]::WriteAllText($normal,('{'+$crlf+'}'+$crlf),$utf8)
     $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') 2>&1)
     if ($LASTEXITCODE -eq 0 -or -not (($output -join [char]10).Contains('Expected LF-only'))) {
-        throw 'Ordinary untracked file escaped hygiene'
+        throw ('Ordinary untracked file escaped hygiene: ' + ($output -join [char]10))
     }
     [IO.File]::Delete($normal)
     & git -C $fixture add -f -- 'knowledge/.vs/ProjectSettings.json'
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage tracked cache fixture' }
     $output=@(& pwsh -NoLogo -NoProfile -File (Join-Path $fixture 'tests/quality-gate-regressions.ps1') 2>&1)
     if ($LASTEXITCODE -eq 0 -or -not (($output -join [char]10).Contains('Tracked .vs cache files are not permitted'))) {
-        throw 'Tracked VS cache was not rejected'
+        throw ('Tracked VS cache was not rejected: ' + ($output -join [char]10))
     }
     $afterHead=(& git -C $source rev-parse --verify HEAD).Trim()
     $afterBranch=(& git -C $source symbolic-ref --quiet HEAD) -join [char]10
