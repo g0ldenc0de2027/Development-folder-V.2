@@ -646,6 +646,30 @@
           "release:1.0.0-v3.15"
         ]
       }
+    },
+    {
+      "id": "v317-layer-a-contracts-safeguards-and-governance",
+      "kind": "reference",
+      "title": "Уроки Studio OS V3.17: контракты Слоя A, safeguards, SARIF L2 и governance-аналитика",
+      "status": "accepted",
+      "path": "knowledge/records/v317-layer-a-contracts-safeguards-and-governance.md",
+      "contentSha256": "0bc9e2deacfc435bcef1c07600c4a6c14bf2ccc78e48e3cf3849a9e71c57a8a8",
+      "sources": [
+        "release:1.0.0-v3.17",
+        "task:T-232..T-237",
+        "PR #219..#224"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-05T06:10:00Z",
+        "contentSha256": "0bc9e2deacfc435bcef1c07600c4a6c14bf2ccc78e48e3cf3849a9e71c57a8a8",
+        "evidence": [
+          "T-232..T-237",
+          "PR #219..#224",
+          "release:1.0.0-v3.17",
+          "kb-check:pass"
+        ]
+      }
     }
   ]
 }
