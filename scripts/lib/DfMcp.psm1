@@ -15,6 +15,9 @@ Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.17'
 $script:McpDefaultProtocolVersion = '2024-11-05'
+$script:McpSupportedProtocolVersions = @('2024-11-05', '2025-03-26')
+# Ordered from least to most restrictive for request policy narrowing.
+$script:McpNdaLevels = @('public-ok', 'private-cloud-ai-ok', 'strict-local-only')
 
 function Invoke-McpCleanGit {
     param(
@@ -462,7 +465,7 @@ function Read-ProjectPassport {
     $etalonPath = Join-Path $ProjectRoot '.etalon.json'
     $repoSlug = $null
     $tier = 'C2'
-    $nda = 'private-cloud-ai-ok'
+    $nda = 'strict-local-only'
     $projectId = $null
 
     if (Test-Path -LiteralPath $repoCfgPath -PathType Leaf) {
@@ -475,11 +478,14 @@ function Read-ProjectPassport {
     }
     if (Test-Path -LiteralPath $etalonPath -PathType Leaf) {
         try {
-            $et = [IO.File]::ReadAllText($etalonPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable
+            $safePassportPath = Assert-KbLocalPath -Path $etalonPath -MustExist $true
+            $et = [IO.File]::ReadAllText($safePassportPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -NoEnumerate
             if ($et -is [Collections.IDictionary]) {
                 if ($et.Contains('projectId')) { $projectId = [string]$et['projectId'] }
                 if ($et.Contains('tier')) { $tier = [string]$et['tier'] }
-                if ($et.Contains('ndaLevel')) { $nda = [string]$et['ndaLevel'] }
+                if ($et['ndaLevel'] -is [string] -and $et['ndaLevel'] -cin $script:McpNdaLevels) {
+                    $nda = $et['ndaLevel']
+                }
             }
         } catch {}
     }
@@ -552,7 +558,7 @@ function Invoke-McpToolCall {
     $callerProject = if ($Context.ContainsKey('DefaultCallerProjectId')) { [string]$Context.DefaultCallerProjectId } else { '' }
     $callerRole = if ($Context.ContainsKey('DefaultCallerRole') -and -not [string]::IsNullOrWhiteSpace([string]$Context.DefaultCallerRole)) {
         ([string]$Context.DefaultCallerRole).Trim()
-    } else { 'role:lead-ai' }
+    } else { '' }
 
     try {
         if ($Context.ContainsKey('ExpectedCatalogSha256') -and -not [string]::IsNullOrWhiteSpace([string]$Context['ExpectedCatalogSha256'])) {
@@ -567,26 +573,42 @@ function Invoke-McpToolCall {
         } else { Join-Path $projectRoot '.index/kb.sqlite' }
 
         # Security: client arguments may never override or escalate server-pinned session identity.
-        if ($argsDict.Contains('callerProjectId') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['callerProjectId'])) {
-            $reqProj = ([string]$argsDict['callerProjectId']).Trim()
-            if (-not [string]::IsNullOrWhiteSpace($callerProject)) {
-                if ($reqProj -cne $callerProject) { throw 'MCP_CALLER_PROJECT_FORBIDDEN' }
-            } else {
-                $callerProject = $reqProj
-            }
+        if ($argsDict.Contains('callerProjectId') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['callerProjectId']) -and
+            ([string]$argsDict['callerProjectId']).Trim() -cne $callerProject) {
+            throw 'MCP_CALLER_PROJECT_FORBIDDEN'
         }
-        if ($argsDict.Contains('callerRole') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['callerRole'])) {
-            $reqRole = ([string]$argsDict['callerRole']).Trim()
-            if ($Context.ContainsKey('DefaultCallerRole') -and -not [string]::IsNullOrWhiteSpace([string]$Context.DefaultCallerRole)) {
-                if ($reqRole -cne $callerRole) { throw 'MCP_CALLER_ROLE_FORBIDDEN' }
-            } else {
-                $callerRole = $reqRole
-            }
+        if ($argsDict.Contains('callerRole') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['callerRole']) -and
+            ([string]$argsDict['callerRole']).Trim() -cne $callerRole) {
+            throw 'MCP_CALLER_ROLE_FORBIDDEN'
+        }
+
+        $cloudEgress = $argsDict.Contains('cloudEgress') -and $argsDict['cloudEgress'] -eq $true
+        $requiresFullBinding = $cloudEgress -or $Name -cin @(
+            'kb_recall', 'kb_graph', 'kb_capture_draft', 'profile_list',
+            'task_get_context', 'gate_run', 'handover_preview', 'backup_verify', 'kb_promote_preview',
+            'task_packet_preview', 'handover_cleanroom_verify', 'spec_scaffold_tests_preview'
+        )
+        if ($requiresFullBinding -and ([string]::IsNullOrWhiteSpace($callerProject) -or [string]::IsNullOrWhiteSpace($callerRole))) {
+            throw 'MCP_SESSION_UNBOUND'
+        }
+        if ($Name -ceq 'project_brief' -and [string]::IsNullOrWhiteSpace($callerRole)) {
+            throw 'MCP_SESSION_UNBOUND'
         }
 
         $passport = Read-ProjectPassport -ProjectRoot $projectRoot
 
-        if ($argsDict.Contains('cloudEgress') -and $argsDict['cloudEgress'] -eq $true -and $passport.ndaLevel -ceq 'strict-local-only') {
+        $effectiveNda = $passport.ndaLevel
+        if ($argsDict.Contains('ndaLevel')) {
+            $requestedNda = $argsDict['ndaLevel']
+            if ($requestedNda -isnot [string] -or $requestedNda -cnotin $script:McpNdaLevels) {
+                $requestedNda = 'strict-local-only'
+            }
+            if ([Array]::IndexOf($script:McpNdaLevels, $requestedNda) -gt [Array]::IndexOf($script:McpNdaLevels, $effectiveNda)) {
+                $effectiveNda = $requestedNda
+            }
+        }
+
+        if ($cloudEgress -and $effectiveNda -ceq 'strict-local-only') {
             try {
                 Write-McpAuditEntry -ProjectRoot $projectRoot -AuditLogPath $auditPath -Tool $Name -CallerProject $callerProject -CallerRole $callerRole -Status 'denied' -ErrorCode 'MCP_NDA_EGRESS_BLOCKED'
             } catch {}
@@ -595,7 +617,8 @@ function Invoke-McpToolCall {
 
         $payload = switch ($Name) {
             'project_brief' {
-                $mm = Build-KbMentalModel -ProjectRoot $projectRoot -IndexPath $indexPath -CallerProjectId $callerProject -CallerRole $callerRole
+                $briefProjectId = if (-not [string]::IsNullOrWhiteSpace($callerProject)) { $callerProject } else { [string]$passport.projectId }
+                $mm = Build-KbMentalModel -ProjectRoot $projectRoot -IndexPath $indexPath -CallerProjectId $briefProjectId -CallerRole $callerRole
                 $taskCount = 0
                 $tasksDir = Join-Path $projectRoot 'tasks'
                 if (Test-Path -LiteralPath $tasksDir -PathType Container) {
@@ -811,17 +834,26 @@ function Invoke-McpToolCall {
                 foreach ($line in (@($wtRes.StdOut -split "`r?`n") + '')) {
                     if ([string]::IsNullOrEmpty($line)) {
                         if ($cur.path) {
-                            $clean = $true
-                            if (-not $cur.bare -and (Test-Path -LiteralPath $cur.path -PathType Container)) {
-                                $st = Invoke-McpCleanGit -WorkingDirectory $cur.path -Arguments @('status', '--porcelain')
-                                $clean = ($st.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($st.StdOut))
+                            $exists = Test-Path -LiteralPath $cur.path -PathType Container
+                            $clean = $exists -and $cur.bare
+                            $state = 'missing'
+                            if ($exists) {
+                                if ($cur.bare) {
+                                    $state = 'bare'
+                                } else {
+                                    $st = Invoke-McpCleanGit -WorkingDirectory $cur.path -Arguments @('status', '--porcelain')
+                                    $clean = ($st.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($st.StdOut))
+                                    $state = if ($st.ExitCode -ne 0) { 'unknown' } elseif ($clean) { 'clean' } else { 'dirty' }
+                                }
                             }
                             $items.Add([ordered]@{
                                 path   = $cur.path
                                 branch = $cur.branch
                                 head   = $cur.head
                                 bare   = $cur.bare
+                                exists = $exists
                                 clean  = $clean
+                                state  = $state
                             })
                         }
                         $cur = [ordered]@{ path = $null; head = $null; branch = $null; bare = $false }
@@ -1112,9 +1144,7 @@ function Invoke-McpToolCall {
                     if ($rp -cnotin @('Lite', 'Standard', 'Full')) { throw 'MCP_INVALID_RISK_PROFILE' }
                     $pkArgs['RiskProfile'] = $rp
                 }
-                if ($argsDict.Contains('ndaLevel') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['ndaLevel'])) {
-                    $pkArgs['NdaLevel'] = [string]$argsDict['ndaLevel']
-                }
+                $pkArgs['NdaLevel'] = $effectiveNda
                 if ($argsDict.Contains('providerClass') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['providerClass'])) {
                     $pc = [string]$argsDict['providerClass']
                     if ($pc -cnotin @('local', 'private-cloud', 'public-cloud')) { throw 'MCP_INVALID_PROVIDER_CLASS' }
@@ -1287,8 +1317,8 @@ function Invoke-McpRequest {
 
     $response = switch ($method) {
         'initialize' {
-            $proto = if ($params.Contains('protocolVersion') -and -not [string]::IsNullOrWhiteSpace([string]$params['protocolVersion'])) {
-                [string]$params['protocolVersion']
+            $proto = if ($params['protocolVersion'] -is [string] -and $params['protocolVersion'] -cin $script:McpSupportedProtocolVersions) {
+                $params['protocolVersion']
             } else { $script:McpDefaultProtocolVersion }
             [ordered]@{
                 jsonrpc = '2.0'
@@ -1401,7 +1431,8 @@ function Invoke-DfAgentsSync {
         $ndaVal = 'private-cloud-ai-ok'
         if (Test-Path -LiteralPath $etalonPath -PathType Leaf) {
             try {
-                $et = [IO.File]::ReadAllText($etalonPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable
+                $safePassportPath = Assert-KbLocalPath -Path $etalonPath -MustExist $true
+            $et = [IO.File]::ReadAllText($safePassportPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -NoEnumerate
                 if ($et -is [Collections.IDictionary]) {
                     if ($et.Contains('tier')) { $tierVal = [string]$et['tier'] }
                     if ($et.Contains('ndaLevel')) { $ndaVal = [string]$et['ndaLevel'] }
