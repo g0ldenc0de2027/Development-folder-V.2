@@ -14,8 +14,8 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $temporaryBaseRoot = [System.IO.Path]::GetFullPath($TemporaryRoot)
-$runId = [guid]::NewGuid().ToString('N')
-$temporaryRoot = Join-Path $temporaryBaseRoot ('gate-' + $runId)
+$runId = ([guid]::NewGuid().ToString('N')).Substring(0, 8)
+$temporaryRoot = Join-Path $temporaryBaseRoot ('g-' + $runId)
 $ownershipMarker = Join-Path $temporaryRoot '.gate-owner'
 $temporaryRootCreated = $false
 $gateExit = 0
@@ -107,7 +107,7 @@ function Assert-DirectoryOutsideRepository {
 
 function Assert-TemporaryRootOutsideRepository {
     Assert-DirectoryOutsideRepository -Path $temporaryBaseRoot -Label 'QUALITY-GATE: temporary root' -DirectoryLabel 'QUALITY-GATE: temporary path'
-    $gitDirProbe = [IO.Path]::GetFullPath((Join-Path $temporaryRoot ('st\s00\ts-' + ('0' * 32) + '\repo\.git\worktrees\wt')))
+    $gitDirProbe = [IO.Path]::GetFullPath((Join-Path $temporaryRoot ('s00\ts-' + ('0' * 32) + '\repo\.git\worktrees\wt')))
     $gitDirUtf8Bytes = [Text.Encoding]::UTF8.GetByteCount($gitDirProbe)
     if ($gitDirUtf8Bytes -gt $taskScopeGitDirByteBudget) {
         throw ("QUALITY-GATE: temporary root would exceed Git for Windows GIT_DIR limit ({0} UTF-8 bytes); choose a shorter TemporaryRoot." -f $taskScopeGitDirByteBudget)
@@ -577,10 +577,8 @@ try {
             Args = $_.Args
         }
     }
-    $suiteTempRoot = Join-Path $temporaryRoot 'st'
-    [void][IO.Directory]::CreateDirectory($suiteTempRoot)
     Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $parallelSuites.Count, $MaxParallel)
-    Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel -SuiteTempRoot $suiteTempRoot -ReplaceTempRoot $temporaryRoot
+    Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel -SuiteTempRoot $temporaryRoot -ReplaceTempRoot $temporaryRoot
 
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
