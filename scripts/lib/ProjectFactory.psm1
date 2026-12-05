@@ -117,7 +117,7 @@ function New-DfProject {
             if (-not $extensions.Contains([string]$ext)) { $extensions.Add([string]$ext) }
         }
         foreach ($cmd in @($sp['ciCommands'])) {
-            $ciSteps.Add("      - run: $cmd")
+            if (-not $ciSteps.Contains("      - run: $cmd")) { $ciSteps.Add("      - run: $cmd") }
         }
     }
 
@@ -221,14 +221,33 @@ function New-DfProject {
         '- Standalone Studio control plane internals (project-viewer, portfolio FX, etalon tests).'
     ) -join "`n"
 
-    $primaryTestId = if ($seenProf.Contains('ts-web')) { 'tests/index.test.ts' }
-    elseif ($seenProf.Contains('py-api')) { 'tests/test_app.py' }
-    elseif ($seenProf.Contains('py-data')) { 'tests/test_pipeline.py' }
-    elseif ($seenProf.Contains('go-service')) { 'cmd/server/main_test.go' }
-    elseif ($seenProf.Contains('flutter-app')) { 'test/main_test.dart' }
-    elseif ($seenProf.Contains('rust-service')) { 'src/main.rs' }
-    elseif ($seenProf.Contains('dotnet-api')) { 'tests/HealthServiceTests.cs' }
-    else { 'tests/health-smoke' }
+    $starterChecks = [ordered]@{
+        'py-api'       = @('GET /health returns HTTP 200 and JSON status ok', 'tests/test_app.py', 'uv run --locked uvicorn src.app:app')
+        'go-service'   = @('GET /health returns HTTP 200 and JSON status ok', 'cmd/server/main_test.go', 'go run ./cmd/server')
+        'dotnet-api'   = @('GET /health returns HTTP 200 and JSON status ok', 'tests/HealthServiceTests.cs', 'dotnet run --no-restore')
+        'ts-web'       = @('the web status function returns ok', 'tests/index.test.ts')
+        'flutter-app'  = @('the Flutter app renders ready status', 'test/main_test.dart')
+        'rust-service' = @('the CLI prints ok and exits successfully', 'src/main.rs')
+        'py-data'      = @('the pipeline returns the count and sum of integer inputs', 'tests/test_pipeline.py')
+        'docker-infra' = @('the Compose configuration declares an app service with a local build context', 'docker compose -f compose.dev.yaml config')
+        'db-stack'     = @('the Compose configuration declares PostgreSQL and Redis', 'POSTGRES_PASSWORD=ci-placeholder docker compose -f compose.data.yaml config --quiet')
+    }
+    $starterProfile = @($starterChecks.Keys | Where-Object { $seenProf.Contains($_) })[0]
+    $hasHttp = $seenProf.Contains('py-api') -or $seenProf.Contains('go-service') -or $seenProf.Contains('dotnet-api')
+    $starterExpectation, $primaryTestId = $starterChecks[$starterProfile]
+    $loadTestId = 'SLO-001-load-check'
+    foreach ($profileId in $starterChecks.Keys) {
+        if ($seenProf.Contains($profileId)) {
+            $expectation, $check, $startCommand = $starterChecks[$profileId]
+            $files["contracts/$profileId.md"] = @(
+                "# Starter Contract — $profileId",
+                '',
+                "- Expected result: $expectation.",
+                "- Verification: $check.",
+                $(if ($startCommand) { "- Start after dependency setup: ``$startCommand``." })
+            ) -join "`n"
+        }
+    }
 
     $files['spec/spec.md'] = @(
         "# Product Specification — $Name",
@@ -237,17 +256,17 @@ function New-DfProject {
         "- **Quality Tier:** $Tier",
         "- **NDA Level:** $NdaLevel",
         '',
-        '### FR-001 — Service Health Endpoint',
+        '### FR-001 — Starter Scenario',
         '- **Priority:** P0',
-        '- **Description:** When a client sends GET /health, the system SHALL return service readiness status within < 200 ms.',
-        '- **Acceptance:** Given running service When GET /health Then HTTP 200 status ok',
+        "- **Description:** When the $starterProfile starter scenario runs, the system SHALL satisfy its profile contract.",
+        "- **Acceptance:** Verify that $starterExpectation.",
         '- **Owner:** owner',
         '- **Source:** delivery-brief',
         '',
-        '### NFR-001 — Health Response Latency',
+        '### NFR-001 — Starter Performance Target',
         '- **Priority:** Should',
-        '- **Description:** Health responses SHALL keep p95 latency <= 150 ms under baseline load.',
-        '- **Acceptance:** p95 <= 150 ms',
+        '- **Description:** The starter scenario SHALL meet the performance target and workload agreed in intake before G4.',
+        '- **Acceptance:** Record the workload and measured p95 against the agreed target.',
         '- **Owner:** owner',
         '- **Source:** nfr-baseline'
     ) -join "`n"
@@ -257,35 +276,37 @@ function New-DfProject {
     if ($RiskProfile -in @('Standard', 'Full')) {
         $files['spec/acceptance/fr-001.feature'] = @(
             '@FR-001',
-            'Feature: Service Health Endpoint',
-            '  Scenario: Service reports ready status',
-            '    Given the service is running cleanly',
-            '    When client requests GET /health',
-            '    Then response status is 200 with ok payload within 200 ms',
+            'Feature: Starter Scenario',
+            '  Scenario: Verify the starter contract',
+            "    Given the $starterProfile profile prerequisites are available",
+            "    When the starter check runs",
+            "    Then $starterExpectation",
             '  @negative',
-            '  Scenario: Unsupported HTTP method returns structured error',
-            '    Given the service is running cleanly',
-            '    When client sends DELETE /health',
-            '    Then response status is 405 RFC 9457 ProblemDetails',
+            '  Scenario: Report unmet prerequisites',
+            '    Given a required starter prerequisite is unavailable',
+            '    When verification is attempted',
+            '    Then the result is recorded as blocked',
             '  @edge',
-            '  Scenario: Concurrent health probes stay under latency limit',
-            '    Given 50 concurrent health requests',
-            '    When all requests complete',
-            '    Then p95 latency stays below 150 ms'
+            '  Scenario: Measure performance under the agreed workload',
+            '    Given the workload and target agreed in intake',
+            '    When the starter scenario runs under that workload',
+            '    Then the measured p95 is recorded against the target'
         ) -join "`n"
 
         $files['plan/traceability.csv'] = @(
             'req_id,adr_id,task_id,ac_id,test_id,ev_id,ev_sha,ev_status,status',
-            "FR-001,ADR-0001,T-001,AC-001,$primaryTestId,EV-001,,PASS,done",
-            "NFR-001,ADR-0001,T-001,AC-002,$primaryTestId,EV-002,,PASS,done"
+            "FR-001,ADR-0001,T-001,AC-001,$primaryTestId,PENDING,PENDING,NOT_RUN,NOT_RUN",
+            "NFR-001,ADR-0001,T-001,AC-002,$loadTestId,PENDING,PENDING,NOT_RUN,NOT_RUN"
         ) -join "`n"
 
         $files['intake/protocol.md'] = @(
             "# Intake Protocol — $Name",
             '',
+            '- **Status:** DRAFT',
+            '',
             '| # | Факт (цитата + таймкод) | Интерпретация | Догадка (`ASM-`) |',
             '|---|---|---|---|',
-            '| 1 | "Service must expose a health readiness probe" (00:01) | Expose `GET /health` with RFC 9457 error envelope | ASM-001 |',
+            '| — | TBD | TBD | — |',
             '',
             '## 12-Category Trap Gallery Checklist (B01-B12)',
             '',
@@ -306,20 +327,22 @@ function New-DfProject {
         $files['intake/questions.md'] = @(
             "# Discovery Questions & Trap Gallery — $Name",
             '',
+            '- **Status:** DRAFT',
+            '',
             '| ID | Category | Question | Severity | Owner | Status | Answer |',
             '|---|---|---|---|---|---|---|',
-            '| Q-001 | B01 Goals | Which user roles and out-of-scope bounds apply to MVP? | NORMAL | owner | RESOLVED | Internal API health baseline; UI workflows deferred |',
-            '| Q-002 | B02 Scenarios | What negative/error responses must clients receive? | NORMAL | owner | RESOLVED | HTTP 4xx/5xx formatted via RFC 9457 ProblemDetails |',
-            '| Q-003 | B03 Data & PII | Does the initial probe process PII or require retention? | NORMAL | owner | RESOLVED | No PII processed by health readiness probe |',
-            '| Q-004 | B04 Integrations | Are upstream dependencies verified during readiness? | NORMAL | owner | RESOLVED | Liveness probe stays isolated; upstream checks added per service |',
-            '| Q-005 | B05 Performance | What p95 latency SLO applies to readiness requests? | NORMAL | owner | RESOLVED | p95 <= 150 ms at 50 concurrent probes |',
-            '| Q-006 | B06 Security | How are secrets and host paths protected in CI/CD? | NORMAL | owner | RESOLVED | Environment injection only; secret scan runs on PR |',
-            '| Q-007 | B07 Operations | How are rollback and restore drills verified? | NORMAL | owner | RESOLVED | Documented in runbooks and clean-room verified before G6 |',
-            '| Q-008 | B08 Compliance | Which license/supply-chain tier applies? | NORMAL | owner | RESOLVED | Pin lockfiles and CycloneDX SBOM per repository tier |',
-            '| Q-009 | B09 UX States | Which error and degraded states must UI/API expose? | NORMAL | owner | RESOLVED | 10 canonical states tracked in design/ux-states.md |',
-            '| Q-010 | B10 Observability | What minimum telemetry identifies failed probes? | NORMAL | owner | RESOLVED | Structured JSON logs with trace/request ID |',
-            '| Q-011 | B11 Handover | Will delivery use CodeTransfer or SaaS mode? | NORMAL | owner | RESOLVED | CodeTransfer with clean-room ZIP, UAT, and ECDSA signature |',
-            '| Q-012 | B12 Assumptions | Are all ASM- entries assigned owners and verify_by dates? | NORMAL | owner | RESOLVED | Tracked in intake/assumptions.md prior to G4 |'
+            '| Q-001 | B01 Goals | Which user roles and out-of-scope bounds apply to MVP? | NORMAL | owner | OPEN | Pending |',
+            '| Q-002 | B02 Scenarios | What negative/error responses must clients receive? | NORMAL | owner | OPEN | Pending |',
+            '| Q-003 | B03 Data & PII | Does the starter scenario process PII or require retention? | NORMAL | owner | OPEN | Pending |',
+            '| Q-004 | B04 Integrations | Which dependencies are required for the starter scenario? | NORMAL | owner | OPEN | Pending |',
+            '| Q-005 | B05 Performance | What workload and p95 target apply to the starter scenario? | NORMAL | owner | OPEN | Pending |',
+            '| Q-006 | B06 Security | How are secrets and host paths protected in CI/CD? | NORMAL | owner | OPEN | Pending |',
+            '| Q-007 | B07 Operations | How are rollback and restore drills verified? | NORMAL | owner | OPEN | Pending |',
+            '| Q-008 | B08 Compliance | Which license/supply-chain tier applies? | NORMAL | owner | OPEN | Pending |',
+            '| Q-009 | B09 UX States | Which error and degraded states must UI/API expose? | NORMAL | owner | OPEN | Pending |',
+            '| Q-010 | B10 Observability | What minimum telemetry identifies failed checks? | NORMAL | owner | OPEN | Pending |',
+            '| Q-011 | B11 Handover | Will delivery use CodeTransfer or SaaS mode? | NORMAL | owner | OPEN | Pending |',
+            '| Q-012 | B12 Assumptions | Are all ASM- entries assigned owners and verify_by dates? | NORMAL | owner | OPEN | Pending |'
         ) -join "`n"
 
         $files['spec/glossary.md'] = @(
@@ -327,8 +350,8 @@ function New-DfProject {
             '',
             '| Term | Definition | Owner |',
             '|---|---|---|',
-            '| Health Probe | Readiness HTTP endpoint (`GET /health`) reporting service status | owner |',
-            '| ProblemDetails | Standardized HTTP error payload (`application/problem+json`) per RFC 9457 | owner |',
+            '| Starter scenario | First observable behavior covered by the selected profile contract | owner |',
+            '| SLO | Measurable service or workload target agreed during intake | owner |',
             '| TaskPacket | Bounded <=1-day agent task card with `req_id`, allowed paths, and retry/budget caps | owner |'
         ) -join "`n"
 
@@ -403,10 +426,12 @@ function New-DfProject {
         $files['intake/assumptions.md'] = @(
             "# Assumptions Register — $Name",
             '',
+            '- **Status:** DRAFT',
+            '',
             '### ASM-001 — Target runtime hosts support pinned toolchains',
             '- **description:** Deployment target provides isolated runtime matching mise.toml.',
             '- **owner:** owner',
-            '- **verify_by:** 2026-12-31 (G4)',
+            '- **verify_by:** Before G4 (record the date in intake)',
             '- **fallback:** Containerize runtime via Docker profile.'
         ) -join "`n"
 
@@ -443,6 +468,9 @@ function New-DfProject {
             '- Client Transferability: standard upstream runtimes allow handover to any external maintainer without vendor lock-in.'
         ) -join "`n"
 
+    }
+
+    if ($hasHttp) {
         $files['contracts/openapi.yaml'] = @(
             'openapi: 3.1.0',
             'info:',
@@ -455,13 +483,21 @@ function New-DfProject {
             '      responses:',
             "        '200':",
             '          description: Service ready',
-            "        'default':",
-            '          description: RFC 9457 Problem Details error',
             '          content:',
-            '            application/problem+json:',
+            '            application/json:',
             '              schema:',
-            "                `$ref: '#/components/schemas/ProblemDetails'",
+            '                type: object',
+            '                required: [status]',
+            '                properties:',
+            '                  status: { const: ok }',
             'components:',
+            '  responses:',
+            '    Problem:',
+            '      description: Reusable RFC 9457 response for future operations',
+            '      content:',
+            '        application/problem+json:',
+            '          schema:',
+            "            `$ref: '#/components/schemas/ProblemDetails'",
             '  schemas:',
             '    ProblemDetails:',
             '      type: object',
@@ -508,7 +544,7 @@ function New-DfProject {
             '- Green CI & clean spec-converge',
             '',
             '## Steps',
-            '1. Deploy release artifact to staging and verify `GET /health`',
+            '1. Deploy release artifact to staging and verify the selected profile contract',
             '2. Run smoke suite and monitor error rate for 10 minutes',
             '',
             '## Rollback Plan',
@@ -518,7 +554,7 @@ function New-DfProject {
             '  - revert_to_previous_release',
             '  - disable_feature_flag_if_applicable',
             'verify:',
-            '  - GET /health == 200',
+            '  - selected_profile_contract_verified',
             '```'
         ) -join "`n"
 
@@ -629,11 +665,15 @@ function New-DfProject {
     $ciLines.Add('  push:')
     $ciLines.Add('    branches: [main]')
     $ciLines.Add('')
+    $ciLines.Add('permissions:')
+    $ciLines.Add('  contents: read')
+    $ciLines.Add('')
     $ciLines.Add('jobs:')
     $ciLines.Add('  verify:')
     $ciLines.Add('    runs-on: ubuntu-latest')
+    $ciLines.Add('    timeout-minutes: 20')
     $ciLines.Add('    steps:')
-    $ciLines.Add('      - uses: actions/checkout@v4')
+    $ciLines.Add('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1')
     $ciLines.Add('      - name: Walking Skeleton Spec Check')
     $ciLines.Add('        run: test -f spec/spec.md && test -f plan/lifecycle-state.json')
     if ($miseTools.Count -gt 0) {
@@ -675,7 +715,10 @@ function New-DfProject {
     }
     if ($seenProf.Contains('py-api') -or $seenProf.Contains('py-data')) {
         $pyDepsList = [Collections.Generic.List[string]]::new()
-        if ($seenProf.Contains('py-api')) { $pyDepsList.Add('"fastapi>=0.115.0"') }
+        if ($seenProf.Contains('py-api')) {
+            $pyDepsList.Add('"fastapi>=0.115.0"')
+            $pyDepsList.Add('"uvicorn>=0.34.0"')
+        }
         if ($seenProf.Contains('py-data')) {
             $pyDepsList.Add('"polars>=1.18.0"')
             $pyDepsList.Add('"duckdb>=1.1.3"')
@@ -688,7 +731,8 @@ function New-DfProject {
             ('dependencies = [' + ($pyDepsList -join ', ') + ']'),
             '',
             '[dependency-groups]',
-            'dev = ["pytest>=8.3.0", "ruff>=0.9.0"]',
+            $(if ($seenProf.Contains('py-api')) { 'dev = ["pytest>=8.3.0", "ruff>=0.9.0", "httpx>=0.28.0"]' }
+              else { 'dev = ["pytest>=8.3.0", "ruff>=0.9.0"]' }),
             '',
             '[tool.pytest.ini_options]',
             'pythonpath = ["."]',
@@ -698,8 +742,28 @@ function New-DfProject {
         ) -join "`n"
     }
     if ($seenProf.Contains('py-api')) {
-        $files['src/app.py'] = "def health() -> dict[str, str]:`n    return {'status': 'ok'}"
-        $files['tests/test_app.py'] = "from src.app import health`n`ndef test_health() -> None:`n    assert health() == {'status': 'ok'}"
+        $files['src/app.py'] = @'
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+'@
+        $files['tests/test_app.py'] = @'
+from fastapi.testclient import TestClient
+
+from src.app import app
+
+
+def test_health() -> None:
+    with TestClient(app) as client:
+        response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+'@
     }
     if ($seenProf.Contains('py-data')) {
         $files['src/pipeline.py'] = @(
@@ -715,14 +779,80 @@ function New-DfProject {
     }
     if ($seenProf.Contains('go-service')) {
         $files['go.mod'] = "module example.invalid/$Name`n`ngo 1.23"
-        $files['cmd/server/main.go'] = "package main`n`nimport `"fmt`"`n`nfunc health() string { return `"ok`" }`n`nfunc main() {`n`tfmt.Println(health())`n}"
-        $files['cmd/server/main_test.go'] = "package main`n`nimport `"testing`"`n`nfunc TestHealth(t *testing.T) {`n`tif got := health(); got != `"ok`" {`n`t`tt.Fatalf(`"expected ok, got %s`", got)`n`t}`n}"
+        $files['cmd/server/main.go'] = @'
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+)
+
+func routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+	return mux
+}
+
+func main() {
+	log.Fatal(http.ListenAndServe("127.0.0.1:8080", routes()))
+}
+'@
+        $files['cmd/server/main_test.go'] = @'
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestHealth(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	routes().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health", nil))
+	var body map[string]string
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusOK || body["status"] != "ok" {
+		t.Fatalf("unexpected response: %d %v", recorder.Code, body)
+	}
+}
+'@
     }
     if ($seenProf.Contains('flutter-app')) {
         $pkgName = $Name.Replace('-', '_')
-        $files['pubspec.yaml'] = "name: $pkgName`ndescription: Product workspace`npublish_to: 'none'`nversion: 0.1.0+1`nenvironment:`n  sdk: '>=3.5.0 <4.0.0'`ndev_dependencies:`n  test: 1.25.15"
-        $files['lib/main.dart'] = "String health() => 'ok';"
-        $files['test/main_test.dart'] = "import 'package:test/test.dart';`nimport 'package:$pkgName/main.dart';`n`nvoid main() {`n  test('health returns ok', () => expect(health(), 'ok'));`n}"
+        $files['pubspec.yaml'] = "name: $pkgName`ndescription: Product workspace`npublish_to: 'none'`nversion: 0.1.0+1`nenvironment:`n  sdk: '>=3.5.0 <4.0.0'`ndependencies:`n  flutter: {sdk: flutter}`ndev_dependencies:`n  flutter_test: {sdk: flutter}"
+        $files['lib/main.dart'] = @'
+import 'package:flutter/widgets.dart';
+
+void main() => runApp(const StarterApp());
+
+class StarterApp extends StatelessWidget {
+  const StarterApp({super.key});
+
+  @override
+  Widget build(BuildContext context) => const Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(child: Text('Ready')),
+      );
+}
+'@
+        $files['test/main_test.dart'] = @"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:$pkgName/main.dart';
+
+void main() {
+  testWidgets('renders ready status', (tester) async {
+    await tester.pumpWidget(const StarterApp());
+    expect(find.text('Ready'), findsOneWidget);
+  });
+}
+"@
     }
     if ($seenProf.Contains('docker-infra')) {
         $files['Dockerfile'] = @(
@@ -784,7 +914,7 @@ function New-DfProject {
     }
     if ($seenProf.Contains('dotnet-api')) {
         $files["$Name.csproj"] = @(
-            '<Project Sdk="Microsoft.NET.Sdk">',
+            '<Project Sdk="Microsoft.NET.Sdk.Web">',
             '  <PropertyGroup>',
             '    <OutputType>Exe</OutputType>',
             '    <TargetFramework>net9.0</TargetFramework>',
@@ -802,11 +932,35 @@ function New-DfProject {
             '  </PropertyGroup>',
             '</Project>'
         ) -join "`n"
-        $files['Program.cs'] = @(
-            'using StudioApp;',
-            '',
-            'Console.WriteLine(HealthService.Health());'
-        ) -join "`n"
+        $files['Program.cs'] = @'
+using StudioApp;
+using StudioApp.Tests;
+
+var smoke = args.Contains("--smoke");
+var builder = WebApplication.CreateBuilder(args.Where(arg => arg != "--smoke").ToArray());
+var app = builder.Build();
+app.MapGet("/health", () => Results.Ok(new { status = HealthService.Health() }));
+
+if (smoke)
+{
+    app.Urls.Clear();
+    app.Urls.Add("http://127.0.0.1:0");
+    await app.StartAsync();
+    try
+    {
+        await HealthServiceTests.VerifyRouteAsync(app.Urls.Single());
+    }
+    finally
+    {
+        await app.StopAsync();
+        await app.DisposeAsync();
+    }
+}
+else
+{
+    await app.RunAsync();
+}
+'@
         $files['src/HealthService.cs'] = @(
             'namespace StudioApp;',
             '',
@@ -815,14 +969,26 @@ function New-DfProject {
             '    public static string Health() => "ok";',
             '}'
         ) -join "`n"
-        $files['tests/HealthServiceTests.cs'] = @(
-            'namespace StudioApp.Tests;',
-            '',
-            'public static class HealthServiceTests',
-            '{',
-            '    public static bool VerifyOk() => StudioApp.HealthService.Health() == "ok";',
-            '}'
-        ) -join "`n"
+        $files['tests/HealthServiceTests.cs'] = @'
+using System.Text.Json;
+
+namespace StudioApp.Tests;
+
+public static class HealthServiceTests
+{
+    public static async Task VerifyRouteAsync(string address)
+    {
+        using var client = new HttpClient { BaseAddress = new Uri(address) };
+        using var response = await client.GetAsync("/health");
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        if (response.StatusCode != System.Net.HttpStatusCode.OK ||
+            body.RootElement.GetProperty("status").GetString() != "ok")
+        {
+            throw new InvalidOperationException("Health route did not return HTTP 200 with status ok.");
+        }
+    }
+}
+'@
     }
     if ($seenProf.Contains('db-stack')) {
         $files['compose.data.yaml'] = @(
@@ -853,6 +1019,8 @@ function New-DfProject {
         $files['client/SOW.md'] = @(
             "# Statement of Work (SOW): $Name",
             '',
+            '- **Status:** DRAFT',
+            '',
             "- **Client:** $ClientName",
             "- **Project ID:** ``$projectUuid``",
             "- **Tier / Risk Profile / NDA:** ``$Tier`` / ``$RiskProfile`` / ``$NdaLevel``",
@@ -866,16 +1034,20 @@ function New-DfProject {
         $files['client/offer.md'] = @(
             "# Commercial Offer & Fixed Assumptions: $Name",
             '',
+            '- **Status:** DRAFT',
+            '',
             "- **Client:** $ClientName",
-            "- **Baseline Stack:** $(($seenProf -join ', '))",
+            "- **Proposed Stack:** $(($seenProf -join ', '))",
             '- **Change Policy:** Any scope or SLA change after `SCOPE_BASELINE` requires `client/change-order.md` approval.'
         ) -join "`n"
         $files['client/change-order.md'] = @(
             "# Change Order Register: $Name",
             '',
+            '- **Status:** DRAFT',
+            '',
             '| CR-ID | Description | Impact (Scope / Cost / Schedule) | Status |',
             '|---|---|---|---|',
-            '| CR-000 | Initial baseline SOW lock | Baseline | approved |'
+            '| CR-000 | Proposed scope baseline | Pending G4 | OPEN |'
         ) -join "`n"
         $files['client/acceptance-act.md'] = @(
             "# Customer Acceptance Act (Gate G10 Template): $Name",
@@ -885,8 +1057,8 @@ function New-DfProject {
             '- **Pre-requisite Gate G7:** Code merge (`Merge`) alone does not authorize release (`G9`) or acceptance (`G10`).',
             '- **Package SHA-256:** `<PENDING_EXACT_ARCHIVE_SHA256>`',
             '- **Commit SHA:** `<PENDING_EXACT_COMMIT_SHA>`',
-            '- **Open P0/P1 Defects Without Waiver:** 0',
-            '- **Sign-Off Status:** PENDING'
+            '- **Open P0/P1 Defects Without Waiver:** UNVERIFIED',
+            '- **Sign-Off Status:** DRAFT'
         ) -join "`n"
     }
 

@@ -132,7 +132,8 @@ try {
     $psCheck = Invoke-DfProcess -Arguments @('gate', '-PushSize', '-BaseRef', 'HEAD~1', '-Json')
     Assert-That ($hDry.ExitCode -eq 0 -and ($hDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $handoverOut)) 'df handover -DryRun succeeds cleanly'
     Assert-That ($bDry.ExitCode -eq 0 -and ($bDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $backupOut)) 'df backup run -DryRun succeeds cleanly'
-    Assert-That ($dAud.ExitCode -eq 0 -and ($dAud.StdOut | ConvertFrom-Json).status -ceq 'pass') 'df deps audit -Json succeeds cleanly'
+    $dAudObj = $dAud.StdOut | ConvertFrom-Json
+    Assert-That ($dAud.ExitCode -eq 0 -and $dAudObj.status -ceq 'NOT_COVERED' -and $dAudObj.policy.status -ceq 'NOT_COVERED' -and $dAudObj.vulnerabilities.status -ceq 'NOT_COVERED') 'df deps audit -Json succeeds cleanly with NOT_COVERED on stackless repo'
     Assert-That ($pLst.ExitCode -eq 0 -and ($pLst.StdOut | ConvertFrom-Json).count -eq 0) 'df profile list -Json succeeds cleanly'
     Assert-That ($psCheck.ExitCode -eq 0 -and ($psCheck.StdOut | ConvertFrom-Json).status -ceq 'pass') 'df gate -PushSize -Json passes cleanly'
 } finally {
