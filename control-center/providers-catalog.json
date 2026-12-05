@@ -1,0 +1,234 @@
+{
+  "schemaVersion": 1,
+  "description": "Extensible AI & IDE provider catalog for DF Control Center",
+  "providers": [
+    {
+      "id": "antigravity",
+      "group": "primary",
+      "displayName": "Antigravity (Google / Built-in IDE Fleet)",
+      "vendor": "google",
+      "category": "ide",
+      "executionMode": "coordinator_native",
+      "binaryHints": ["agy"],
+      "supportsEffort": true,
+      "supportedEfforts": ["low", "medium", "high", "xhigh"],
+      "models": []
+    },
+    {
+      "id": "codex",
+      "group": "primary",
+      "displayName": "ChatGPT / OpenAI Codex CLI",
+      "vendor": "openai",
+      "category": "cli",
+      "executionMode": "cli_headless",
+      "binaryHints": ["codex"],
+      "supportsEffort": true,
+      "supportedEfforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "supportsProfile": true,
+      "models": []
+    },
+    {
+      "id": "claude",
+      "group": "primary",
+      "displayName": "Anthropic Claude Code CLI",
+      "vendor": "anthropic",
+      "category": "cli",
+      "executionMode": "cli_headless",
+      "binaryHints": ["claude"],
+      "supportsEffort": true,
+      "supportedEfforts": ["low", "medium", "high", "xhigh", "max"],
+      "supportsFallbackModel": true,
+      "models": []
+    },
+    {
+      "id": "minimax-code",
+      "group": "extended",
+      "displayName": "MiniMax Code",
+      "vendor": "minimax",
+      "category": "hybrid",
+      "executionMode": "cli_headless",
+      "binaryHints": ["mmx"],
+      "defaultCommand": "mmx",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "MiniMax-M2.5", "label": "MiniMax-M2.5", "visible": true },
+        { "id": "MiniMax-M2.1", "label": "MiniMax-M2.1", "visible": true }
+      ]
+    },
+    {
+      "id": "xiaomi-mimo",
+      "group": "extended",
+      "displayName": "Xiaomi MiMo AI",
+      "vendor": "xiaomi",
+      "category": "hybrid",
+      "executionMode": "relay_workbench",
+      "binaryHints": ["mimo"],
+      "defaultCommand": "mimo",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "mimo-v2-flash", "label": "mimo-v2-flash", "visible": true },
+        { "id": "mimo-code", "label": "mimo-code", "visible": true }
+      ]
+    },
+    {
+      "id": "kimi",
+      "group": "extended",
+      "displayName": "Kimi",
+      "vendor": "moonshot",
+      "category": "hybrid",
+      "executionMode": "cli_headless",
+      "binaryHints": ["kimi"],
+      "defaultCommand": "kimi",
+      "defaultArgs": ["--print"],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "kimi-k2.5", "label": "kimi-k2.5", "visible": true },
+        { "id": "kimi-k2-thinking", "label": "kimi-k2-thinking", "visible": true }
+      ]
+    },
+    {
+      "id": "qoder",
+      "group": "extended",
+      "displayName": "Qoder",
+      "vendor": "alibaba",
+      "category": "ide",
+      "executionMode": "relay_workbench",
+      "binaryHints": ["qoder"],
+      "defaultCommand": "qoder",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "auto", "label": "Qoder Auto", "visible": true },
+        { "id": "qoder-pro", "label": "qoder-pro", "visible": true }
+      ]
+    },
+    {
+      "id": "github-copilot",
+      "group": "extended",
+      "displayName": "GitHub Copilot",
+      "vendor": "github",
+      "category": "hybrid",
+      "executionMode": "cli_headless",
+      "binaryHints": ["copilot", "gh"],
+      "defaultCommand": "copilot",
+      "defaultArgs": ["-p"],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "default", "label": "Copilot Default", "visible": true },
+        { "id": "claude-sonnet", "label": "claude-sonnet", "visible": true },
+        { "id": "gpt-5", "label": "gpt-5", "visible": true }
+      ]
+    },
+    {
+      "id": "workbuddy-ai",
+      "group": "extended",
+      "displayName": "WorkBuddy AI",
+      "vendor": "workbuddy",
+      "category": "ide",
+      "executionMode": "relay_workbench",
+      "binaryHints": ["workbuddy"],
+      "defaultCommand": "workbuddy",
+      "defaultArgs": [],
+      "modelFlag": "",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "default", "label": "WorkBuddy Default", "visible": true }
+      ]
+    },
+    {
+      "id": "deepseek-harness",
+      "group": "extended",
+      "displayName": "DeepSeek Harness",
+      "vendor": "deepseek",
+      "category": "cli",
+      "executionMode": "cli_headless",
+      "binaryHints": ["deepseek"],
+      "defaultCommand": "deepseek",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "deepseek-r1", "label": "deepseek-r1", "visible": true },
+        { "id": "deepseek-v3.2", "label": "deepseek-v3.2", "visible": true },
+        { "id": "deepseek-coder", "label": "deepseek-coder", "visible": true }
+      ]
+    },
+    {
+      "id": "zcode",
+      "group": "extended",
+      "displayName": "ZCode",
+      "vendor": "zcode",
+      "category": "ide",
+      "executionMode": "relay_workbench",
+      "binaryHints": ["zcode"],
+      "defaultCommand": "zcode",
+      "defaultArgs": [],
+      "modelFlag": "",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "default", "label": "ZCode Default", "visible": true }
+      ]
+    },
+    {
+      "id": "kiro",
+      "group": "extended",
+      "displayName": "Kiro",
+      "vendor": "aws",
+      "category": "ide",
+      "executionMode": "relay_workbench",
+      "binaryHints": ["kiro-cli", "kiro"],
+      "defaultCommand": "kiro-cli",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "auto", "label": "Kiro Auto", "visible": true },
+        { "id": "claude-sonnet", "label": "claude-sonnet", "visible": true }
+      ]
+    },
+    {
+      "id": "grok-bot",
+      "group": "extended",
+      "displayName": "Grok Bot",
+      "vendor": "xai",
+      "category": "hybrid",
+      "executionMode": "relay_workbench",
+      "binaryHints": ["grok"],
+      "defaultCommand": "grok",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": false,
+      "supportedEfforts": [],
+      "models": [
+        { "id": "grok-4", "label": "grok-4", "visible": true },
+        { "id": "grok-code-fast", "label": "grok-code-fast", "visible": true }
+      ]
+    }
+  ]
+}

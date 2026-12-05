@@ -1,0 +1,19 @@
+{
+  "name": "df-control-center",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DF Control Center — unified multi-AI fleet and Development Folder V.2 MCP App",
+  "scripts": {
+    "build": "node scripts/build-ui.mjs",
+    "test": "node --test test/control-center.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.0"
+  }
+}

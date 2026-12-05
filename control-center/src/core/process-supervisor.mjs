@@ -1,0 +1,178 @@
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { redactSecrets } from './redaction.mjs';
+
+const execFileAsync = promisify(execFile);
+const MAX_RING_CHARS = 128 * 1024;
+
+export function resolvePwshExecutable() {
+  if (process.platform === 'win32') {
+    const pf = process.env.ProgramFiles || path.join(process.env.SystemDrive || 'C:', 'Program Files');
+    return path.join(pf, 'PowerShell', '7', 'pwsh.exe');
+  }
+  return 'pwsh';
+}
+
+export class ProcessSupervisor {
+  constructor() {
+    this.jobs = new Map();
+    this.pwshExe = resolvePwshExecutable();
+  }
+
+  launchPowershellJob({ kind, ticketId = '', agent = '', model = '', reasoningEffort = '', cwd, scriptPath, args = [] }) {
+    const jobId = `job-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const fullArgs = ['-NoLogo', '-NoProfile', '-File', scriptPath, ...args];
+    const child = spawn(this.pwshExe, fullArgs, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+
+    const record = {
+      jobId,
+      kind,
+      ticketId,
+      agent,
+      model,
+      reasoningEffort,
+      pid: child.pid || null,
+      status: 'running',
+      startedAtUtc: new Date().toISOString(),
+      endedAtUtc: null,
+      exitCode: null,
+      output: '',
+      child,
+    };
+
+    const appendOutput = (chunk) => {
+      const cleaned = redactSecrets(chunk.toString('utf8'));
+      record.output += cleaned;
+      if (record.output.length > MAX_RING_CHARS) {
+        record.output = record.output.slice(record.output.length - MAX_RING_CHARS);
+      }
+    };
+
+    child.stdout?.on('data', appendOutput);
+    child.stderr?.on('data', appendOutput);
+
+    child.on('error', (err) => {
+      appendOutput(`\n[SUPERVISOR ERROR] ${err.message}\n`);
+      record.status = 'failed';
+      record.endedAtUtc = new Date().toISOString();
+    });
+
+    child.on('close', (code) => {
+      record.exitCode = typeof code === 'number' ? code : -1;
+      record.endedAtUtc = new Date().toISOString();
+      if (record.status === 'running') {
+        record.status = record.exitCode === 0 ? 'completed' : 'failed';
+      }
+    });
+
+    this.jobs.set(jobId, record);
+    return this.serializeJob(record);
+  }
+
+  serializeJob(record) {
+    return {
+      jobId: record.jobId,
+      kind: record.kind,
+      ticketId: record.ticketId,
+      agent: record.agent,
+      model: record.model,
+      reasoningEffort: record.reasoningEffort,
+      pid: record.pid,
+      status: record.status,
+      startedAtUtc: record.startedAtUtc,
+      endedAtUtc: record.endedAtUtc,
+      exitCode: record.exitCode,
+      tail: record.output.slice(Math.max(0, record.output.length - 1200)),
+    };
+  }
+
+  listJobs() {
+    return [...this.jobs.values()]
+      .sort((a, b) => (a.startedAtUtc < b.startedAtUtc ? 1 : -1))
+      .map((rec) => this.serializeJob(rec));
+  }
+
+  getJobOutput(jobId) {
+    const rec = this.jobs.get(jobId);
+    if (!rec) return null;
+    return {
+      ...this.serializeJob(rec),
+      output: rec.output,
+    };
+  }
+
+  async killPidTree(pid) {
+    const numericPid = Number(pid);
+    if (!Number.isInteger(numericPid) || numericPid <= 0) {
+      throw new Error('INVALID_NUMERIC_PID');
+    }
+    if (process.platform === 'win32') {
+      await execFileAsync('taskkill', ['/PID', String(numericPid), '/T', '/F'], {
+        timeout: 5000,
+        windowsHide: true,
+      }).catch(() => {});
+    } else {
+      try {
+        process.kill(numericPid, 'SIGKILL');
+      } catch {}
+    }
+  }
+
+  async stopJob(jobId) {
+    const rec = this.jobs.get(jobId);
+    if (!rec) {
+      return { stopped: false, reason: 'JOB_NOT_FOUND' };
+    }
+    rec.status = 'stopped';
+    rec.endedAtUtc = new Date().toISOString();
+    if (rec.pid) {
+      await this.killPidTree(rec.pid);
+    }
+    try {
+      rec.child.kill('SIGKILL');
+    } catch {}
+    return { stopped: true, job: this.serializeJob(rec) };
+  }
+
+  async emergencyStopAll() {
+    const active = [...this.jobs.values()].filter((r) => r.status === 'running');
+    const stoppedIds = [];
+    for (const rec of active) {
+      await this.stopJob(rec.jobId);
+      stoppedIds.push(rec.jobId);
+    }
+    return { stoppedCount: stoppedIds.length, stoppedIds };
+  }
+
+  async discoverExternalProcesses() {
+    if (process.platform !== 'win32') return [];
+    const script = [
+      'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine -match "Invoke-AutoOrchestrator|@openai\\\\codex|codex\\.js" -or ($_.Name -eq "claude.exe" -and $_.CommandLine -match "--permission-mode")) } |',
+      'Select-Object ProcessId, Name, CreationDate, @{n="Cmd";e={ ($_.CommandLine -replace "\\s+", " ").Substring(0, [Math]::Min(160, $_.CommandLine.Length)) }} | ConvertTo-Json -Compress',
+    ].join(' ');
+    try {
+      const { stdout } = await execFileAsync(this.pwshExe, ['-NoLogo', '-NoProfile', '-Command', script], {
+        timeout: 4500,
+        windowsHide: true,
+      });
+      const trimmed = String(stdout || '').trim();
+      if (!trimmed) return [];
+      const parsed = JSON.parse(trimmed);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      return list.map((p) => ({
+        pid: p.ProcessId,
+        name: p.Name,
+        cmd: redactSecrets(p.Cmd || ''),
+      }));
+    } catch {
+      return [];
+    }
+  }
+}
