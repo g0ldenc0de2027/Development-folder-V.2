@@ -1180,37 +1180,6 @@ function Export-DfHandoverPack {
         }
 
         $archiveSha256 = Get-HandoverSha256Hex -Bytes ([IO.File]::ReadAllBytes($zipOutPath))
-        $g9ReleaseAuthFile = $null
-        $g10AcceptanceActFile = $null
-        if ($isClientContour) {
-            $g9ReleaseAuthFile = 'G9-RELEASE-AUTH.md'
-            $g10AcceptanceActFile = 'G10-ACCEPTANCE-ACT.md'
-            $g9Md = @(
-                "# Release Authorization (Gate G9): $safeName",
-                '',
-                '- **Gate Role:** G9 Release Authorization (strictly distinct from G7 Merge and G10 Customer Acceptance).',
-                "- **Delivery Mode:** $DeliveryMode",
-                "- **Archive File:** ``$archiveFileName``",
-                "- **Exact Archive SHA-256:** ``$archiveSha256``",
-                "- **SBOM SHA-256:** ``$(if ($sbomSha256) { $sbomSha256 } else { 'SKIPPED' })``",
-                '- **Open P0/P1 Without Signed Waiver:** 0',
-                '- **Authorization Status:** AUTHORIZED_FOR_G10_SUBMISSION'
-            ) -join "`n"
-            $g10Md = @(
-                "# Customer Acceptance Act (Gate G10): $safeName",
-                '',
-                "- **Client:** $(if ($clientName) { $clientName } else { 'client' })",
-                '- **Gate Role:** G10 Customer Acceptance Act (bound to exact package digest; requires prior G9 authorization).',
-                "- **Archive File:** ``$archiveFileName``",
-                "- **Exact Package SHA-256 Digest:** ``$archiveSha256``",
-                "- **Prerequisite G9 File:** ``G9-RELEASE-AUTH.md``",
-                '- **Zero Unverified Claims Guard:** Verified via `df handover -VerifyClaims` before customer signature.',
-                '- **Customer Sign-Off:** PENDING_SIGNATURE'
-            ) -join "`n"
-            [IO.File]::WriteAllBytes((Join-Path $destDir $g9ReleaseAuthFile), $script:HandoverUtf8.GetBytes($g9Md + "`n"))
-            [IO.File]::WriteAllBytes((Join-Path $destDir $g10AcceptanceActFile), $script:HandoverUtf8.GetBytes($g10Md + "`n"))
-        }
-
         $signatureFile = $null
         $keyFingerprint = $null
         if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
@@ -1228,6 +1197,37 @@ function Export-DfHandoverPack {
             if ($cleanRoomResult.status -cne 'pass') {
                 throw 'HANDOVER_CLEANROOM_FAILED'
             }
+        }
+
+        $g9ReleaseAuthFile = $null
+        $g10AcceptanceActFile = $null
+        if ($isClientContour) {
+            $g9ReleaseAuthFile = 'G9-RELEASE-AUTH.md'
+            $g10AcceptanceActFile = 'G10-ACCEPTANCE-ACT.md'
+            $g9Md = @(
+                "# Release Authorization (Gate G9): $safeName",
+                '',
+                '- **Gate Role:** G9 Release Authorization (strictly distinct from G7 Merge and G10 Customer Acceptance).',
+                "- **Delivery Mode:** $DeliveryMode",
+                "- **Archive File:** ``$archiveFileName``",
+                "- **Exact Archive SHA-256:** ``$archiveSha256``",
+                "- **SBOM SHA-256:** ``$(if ($sbomSha256) { $sbomSha256 } else { 'SKIPPED' })``",
+                '- **Open P0/P1 Without Signed Waiver:** UNVERIFIED_DURING_EXPORT',
+                '- **Authorization Status:** DRAFT_PENDING_G9_REVIEW'
+            ) -join "`n"
+            $g10Md = @(
+                "# Customer Acceptance Act (Gate G10): $safeName",
+                '',
+                "- **Client:** $(if ($clientName) { $clientName } else { 'client' })",
+                '- **Gate Role:** G10 Customer Acceptance Act (bound to exact package digest; requires prior G9 authorization).',
+                "- **Archive File:** ``$archiveFileName``",
+                "- **Exact Package SHA-256 Digest:** ``$archiveSha256``",
+                "- **Prerequisite G9 File:** ``G9-RELEASE-AUTH.md``",
+                '- **Zero Unverified Claims Guard:** NOT_VERIFIED_BY_EXPORT',
+                '- **Customer Acceptance Status:** PENDING_G10_SIGNATURE'
+            ) -join "`n"
+            [IO.File]::WriteAllBytes((Join-Path $destDir $g9ReleaseAuthFile), $script:HandoverUtf8.GetBytes($g9Md + "`n"))
+            [IO.File]::WriteAllBytes((Join-Path $destDir $g10AcceptanceActFile), $script:HandoverUtf8.GetBytes($g10Md + "`n"))
         }
 
         $gateSeparation = [ordered]@{
@@ -1332,102 +1332,171 @@ function Get-HandoverClaimField {
 function Test-DfDeliveryClaimsGuard {
     <#
     .SYNOPSIS
-    Zero Unverified Delivery Claims Guard: enforces exact package/commit SHA matching, gate separation G7 != G9 != G10, zero NOT_COVERED required checks, and zero unwaived P0/P1 defects.
+    Verifies delivery claims against exact commit and package digests, required checks, and artifact-bound waivers.
+    .DESCRIPTION
+    Strict and ClientContour require integer schemaVersion 2. Required checks report their tested commit in commitSha.
+    ArchivePath, when supplied, binds the package digest to the archive on disk.
     #>
     [CmdletBinding()]
     param(
-        [string]$ExpectedCommitSha = '',
-        [string]$ReportedCommitSha = '',
-        [string]$TestedPackageSha256 = '',
-        [string]$ArtifactPackageSha256 = '',
+        [object]$SchemaVersion,
+        [object]$ExpectedCommitSha,
+        [object]$ReportedCommitSha,
+        [object]$TestedPackageSha256,
+        [object]$ArtifactPackageSha256,
+        [string]$ArchivePath,
+        [AllowEmptyCollection()][object[]]$RequiredCheckIds = @(),
         [AllowEmptyCollection()][object[]]$Checks = @(),
         [AllowEmptyCollection()][object[]]$OpenDefects = @(),
         [AllowEmptyCollection()][object[]]$Waivers = @(),
+        [datetimeoffset]$AsOfUtc = [datetimeoffset]::UtcNow,
+        [switch]$Strict,
         [switch]$ClientContour,
-        [bool]$G7Merged = $true,
-        [bool]$ReleaseAuthorizedG9 = $true,
-        [bool]$CustomerAcceptedG10 = $false
+        [object]$G7Merged = $false,
+        [object]$ReleaseAuthorizedG9 = $false,
+        [object]$CustomerAcceptedG10 = $false
     )
 
     $findings = [Collections.Generic.List[object]]::new()
+    function Add-ClaimError([string]$Code, [string]$Target, [string]$Message) {
+        $findings.Add([ordered]@{ severity = 'ERROR'; code = $Code; target = $Target; message = $Message })
+    }
 
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedCommitSha) -or -not [string]::IsNullOrWhiteSpace($ReportedCommitSha)) {
-        $expC = $ExpectedCommitSha.Trim()
-        $repC = $ReportedCommitSha.Trim()
-        if ([string]::IsNullOrWhiteSpace($expC) -or [string]::IsNullOrWhiteSpace($repC) -or -not $expC.Equals($repC, [StringComparison]::OrdinalIgnoreCase)) {
-            $findings.Add([ordered]@{ severity = 'ERROR'; code = 'CLAIMS_COMMIT_SHA_MISMATCH'; target = 'commit_sha'; message = "Tested commit SHA '$repC' does not match expected commit SHA '$expC'." })
+    if (($Strict -or $ClientContour) -and
+        (($SchemaVersion -isnot [int] -and $SchemaVersion -isnot [long]) -or $SchemaVersion -ne 2)) {
+        Add-ClaimError 'CLAIMS_SCHEMA_VERSION' 'schemaVersion' 'Strict delivery claims require integer schemaVersion 2.'
+    }
+
+    if ($ExpectedCommitSha -isnot [string] -or $ExpectedCommitSha -cnotmatch '\A[0-9a-f]{40}\z' -or
+        $ReportedCommitSha -isnot [string] -or $ExpectedCommitSha -cne $ReportedCommitSha) {
+        Add-ClaimError 'CLAIMS_COMMIT_SHA_MISMATCH' 'commit_sha' 'Expected and reported commits must have the same 40-character lowercase hexadecimal SHA.'
+    }
+    if ($TestedPackageSha256 -isnot [string] -or $TestedPackageSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $ArtifactPackageSha256 -isnot [string] -or $TestedPackageSha256 -cne $ArtifactPackageSha256) {
+        Add-ClaimError 'CLAIMS_PACKAGE_SHA_MISMATCH' 'archiveSha256' 'Tested and delivered packages must have the same 64-character lowercase hexadecimal SHA-256.'
+    }
+    if ($PSBoundParameters.ContainsKey('ArchivePath')) {
+        try {
+            $localArchive = Assert-HandoverLocalPath -Path $ArchivePath -MustExist $true
+            $stream = [IO.File]::OpenRead($localArchive)
+            try {
+                $archiveDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+            }
+            if ($archiveDigest -cne $ArtifactPackageSha256) {
+                Add-ClaimError 'CLAIMS_ARCHIVE_SHA_MISMATCH' 'archiveSha256' 'The archive on disk does not match the artifact package digest.'
+            }
+        } catch {
+            Add-ClaimError 'CLAIMS_ARCHIVE_UNREADABLE' 'archiveSha256' 'The archive could not be read for digest verification.'
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($TestedPackageSha256) -or -not [string]::IsNullOrWhiteSpace($ArtifactPackageSha256)) {
-        $tstS = $TestedPackageSha256.Trim()
-        $artS = $ArtifactPackageSha256.Trim()
-        if ([string]::IsNullOrWhiteSpace($tstS) -or [string]::IsNullOrWhiteSpace($artS) -or -not $tstS.Equals($artS, [StringComparison]::OrdinalIgnoreCase)) {
-            $findings.Add([ordered]@{ severity = 'ERROR'; code = 'CLAIMS_PACKAGE_SHA_MISMATCH'; target = 'archiveSha256'; message = "Tested package digest '$tstS' does not match delivered artifact digest '$artS'." })
+    $g7Confirmed = $G7Merged -is [bool] -and $G7Merged
+    $g9Confirmed = $ReleaseAuthorizedG9 -is [bool] -and $ReleaseAuthorizedG9
+    $g10Confirmed = $CustomerAcceptedG10 -is [bool] -and $CustomerAcceptedG10
+    if (-not $g7Confirmed) {
+        Add-ClaimError 'CLAIMS_G7_REQUIRED' 'G7' 'Delivery claims require explicit G7 merge completion.'
+    }
+    if (-not $g9Confirmed) {
+        Add-ClaimError 'CLAIMS_G9_REQUIRED' 'G9' 'Delivery claims require explicit G9 release authorization.'
+    }
+    if ($CustomerAcceptedG10 -isnot [bool]) {
+        Add-ClaimError 'CLAIMS_G10_INVALID' 'G10' 'Customer acceptance must be a boolean.'
+    }
+    if ($g10Confirmed -and -not $g9Confirmed) {
+        Add-ClaimError 'CLAIMS_G10_WITHOUT_G9' 'G10' 'Gate G10 Customer Acceptance Act cannot be signed without prior G9 Release Authorization.'
+    }
+    if ($g10Confirmed -and -not $g7Confirmed) {
+        Add-ClaimError 'CLAIMS_G10_WITHOUT_G7' 'G10' 'Gate G10 Customer Acceptance Act requires G7 Merge completion first.'
+    }
+
+    $requiredIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $reportedIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if (-not $RequiredCheckIds) {
+        Add-ClaimError 'CLAIMS_REQUIRED_CHECK_IDS' 'requiredCheckIds' 'A nonempty list of required check IDs is mandatory.'
+    }
+    foreach ($id in $RequiredCheckIds) {
+        if ($id -isnot [string] -or [string]::IsNullOrWhiteSpace($id)) {
+            Add-ClaimError 'CLAIMS_REQUIRED_CHECK_IDS' 'requiredCheckIds' 'Each required check ID must be a nonempty string.'
+        } else {
+            [void]$requiredIds.Add($id)
         }
     }
-
-    if ($CustomerAcceptedG10 -and -not $ReleaseAuthorizedG9) {
-        $findings.Add([ordered]@{ severity = 'ERROR'; code = 'CLAIMS_G10_WITHOUT_G9'; target = 'G10'; message = 'Gate G10 Customer Acceptance Act cannot be signed without prior G9 Release Authorization.' })
+    foreach ($check in $Checks) {
+        $id = Get-HandoverClaimField -Item $check -Names @('id', 'name', 'check')
+        $required = Get-HandoverClaimField -Item $check -Names @('required')
+        $listed = $id -is [string] -and $requiredIds.Contains($id)
+        if ($listed) { [void]$reportedIds.Add($id) }
+        if ($listed -or $required -isnot [bool] -or $required) {
+            $status = Get-HandoverClaimField -Item $check -Names @('status')
+            $commit = Get-HandoverClaimField -Item $check -Names @('commitSha')
+            if ($status -isnot [string] -or $status.ToUpperInvariant() -cne 'PASS' -or
+                $commit -isnot [string] -or $commit -cne $ExpectedCommitSha) {
+                Add-ClaimError 'CLAIMS_UNVERIFIED_CHECK' ([string]$id) 'Required checks must report PASS for the expected commit.'
+            }
+        }
     }
-    if ($CustomerAcceptedG10 -and -not $G7Merged) {
-        $findings.Add([ordered]@{ severity = 'ERROR'; code = 'CLAIMS_G10_WITHOUT_G7'; target = 'G10'; message = 'Gate G10 Customer Acceptance Act requires G7 Merge completion first.' })
-    }
-    if ($ClientContour -and $ReleaseAuthorizedG9 -and [string]::IsNullOrWhiteSpace($ArtifactPackageSha256)) {
-        $findings.Add([ordered]@{ severity = 'ERROR'; code = 'CLAIMS_MISSING_PACKAGE_DIGEST'; target = 'G9/G10'; message = 'ClientContour handover claims require an explicit ArtifactPackageSha256 digest.' })
-    }
-
-    foreach ($chk in @($Checks)) {
-        $cName = [string](Get-HandoverClaimField -Item $chk -Names @('name', 'check', 'id'))
-        $cReqRaw = Get-HandoverClaimField -Item $chk -Names @('required')
-        $isRequired = if ($null -ne $cReqRaw) { [bool]$cReqRaw } else { $true }
-        $cStat = ([string](Get-HandoverClaimField -Item $chk -Names @('status', 'conclusion', 'outcome'))).Trim().ToUpperInvariant()
-        if ($isRequired -and $cStat -in @('', 'NOT_COVERED', 'FAIL', 'FAILED', 'ERROR', 'SKIP', 'SKIPPED', 'NEUTRAL', 'CANCELLED')) {
-            $findings.Add([ordered]@{ severity = 'ERROR'; code = 'CLAIMS_UNVERIFIED_CHECK'; target = $(if ($cName) { $cName } else { 'check' }); message = "Required verification check '$cName' reported unverified state '$cStat'." })
+    foreach ($id in $requiredIds) {
+        if (-not $reportedIds.Contains($id)) {
+            Add-ClaimError 'CLAIMS_REQUIRED_CHECK_MISSING' $id 'The required check is missing from the report.'
         }
     }
 
     $waiverById = @{}
-    foreach ($w in @($Waivers)) {
-        $wId = ([string](Get-HandoverClaimField -Item $w -Names @('defectId', 'defect_id', 'id'))).Trim()
-        $wSigner = ([string](Get-HandoverClaimField -Item $w -Names @('signedBy', 'signed_by', 'owner', 'approver'))).Trim()
-        $wReason = ([string](Get-HandoverClaimField -Item $w -Names @('rationale', 'reason'))).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($wId) -and -not [string]::IsNullOrWhiteSpace($wSigner) -and -not [string]::IsNullOrWhiteSpace($wReason)) {
-            $waiverById[$wId.ToUpperInvariant()] = $wSigner
-        }
-    }
-
-    foreach ($def in @($OpenDefects)) {
-        $dId = ([string](Get-HandoverClaimField -Item $def -Names @('id', 'defectId', 'defect_id'))).Trim()
-        $dSev = ([string](Get-HandoverClaimField -Item $def -Names @('severity', 'priority'))).Trim().ToUpperInvariant()
-        $dStat = ([string](Get-HandoverClaimField -Item $def -Names @('status', 'state'))).Trim().ToLowerInvariant()
-        if ($dStat -in @('closed', 'resolved', 'fixed')) { continue }
-        if ($dSev -in @('P0', 'P1')) {
-            $hasWaiver = (-not [string]::IsNullOrWhiteSpace($dId)) -and $waiverById.ContainsKey($dId.ToUpperInvariant())
-            if (-not $hasWaiver) {
-                $findings.Add([ordered]@{ severity = 'ERROR'; code = 'CLAIMS_OPEN_P0_P1_WITHOUT_WAIVER'; target = $(if ($dId) { $dId } else { $dSev }); message = "Open $dSev defect '$dId' lacks a signed waiver (signedBy + rationale) and blocks delivery claims." })
+    $dateCulture = [Globalization.CultureInfo]::InvariantCulture
+    $dateStyle = [Globalization.DateTimeStyles]::AssumeUniversal
+    foreach ($waiver in $Waivers) {
+        $fields = @{}
+        foreach ($field in @('defectId', 'author', 'role', 'reason', 'approvedAt', 'expiresAt', 'artifactSha256')) {
+            $value = Get-HandoverClaimField -Item $waiver -Names @($field)
+            if ($value -is [string] -and -not [string]::IsNullOrWhiteSpace($value)) {
+                $fields[$field] = $value
             }
         }
+        $approvedAt = [datetimeoffset]::MinValue
+        $expiresAt = [datetimeoffset]::MinValue
+        if ($fields.Count -ne 7 -or $fields.role -cnotin @('owner', 'release-authority') -or
+            $fields.artifactSha256 -cne $ArtifactPackageSha256 -or
+            -not [datetimeoffset]::TryParse($fields.approvedAt, $dateCulture, $dateStyle, [ref]$approvedAt) -or
+            -not [datetimeoffset]::TryParse($fields.expiresAt, $dateCulture, $dateStyle, [ref]$expiresAt) -or
+            $approvedAt -gt $AsOfUtc -or $expiresAt -le $AsOfUtc) {
+            Add-ClaimError 'CLAIMS_INVALID_WAIVER' 'waivers' 'Each waiver must name an authorized approver, be in effect, and bind to the artifact digest.'
+        } else {
+            $waiverById[$fields.defectId] = $true
+        }
     }
 
-    $errors = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' }).Count
-    $status = if ($errors -gt 0) { 'fail' } else { 'pass' }
+    foreach ($defect in $OpenDefects) {
+        $id = Get-HandoverClaimField -Item $defect -Names @('id', 'defectId', 'defect_id')
+        $severity = Get-HandoverClaimField -Item $defect -Names @('severity', 'priority')
+        $status = Get-HandoverClaimField -Item $defect -Names @('status', 'state')
+        if ($id -isnot [string] -or [string]::IsNullOrWhiteSpace($id) -or
+            $severity -isnot [string] -or [string]::IsNullOrWhiteSpace($severity) -or
+            $status -isnot [string] -or [string]::IsNullOrWhiteSpace($status)) {
+            Add-ClaimError 'CLAIMS_INVALID_DEFECT' 'openDefects' 'Each defect must have an ID, severity, and status.'
+        } elseif ($severity.Trim() -in @('P0', 'P1') -and $status.Trim() -notin @('closed', 'resolved', 'fixed') -and
+            -not $waiverById.ContainsKey($id)) {
+            Add-ClaimError 'CLAIMS_OPEN_P0_P1_WITHOUT_WAIVER' $id 'An open P0/P1 defect lacks a valid artifact-bound waiver.'
+        }
+    }
 
     return [pscustomobject][ordered]@{
         schemaVersion  = 1
         controlId      = 'ADR-04'
-        status         = $status
-        verified       = ($errors -eq 0)
+        status         = if ($findings.Count -eq 0) { 'pass' } else { 'fail' }
+        verified       = ($findings.Count -eq 0)
         clientContour  = [bool]$ClientContour
         gateSeparation = [ordered]@{
-            g7Merge                = $G7Merged
-            g9ReleaseAuthorization = $ReleaseAuthorizedG9
-            g10CustomerAcceptance  = $CustomerAcceptedG10
+            g7Merge                = $g7Confirmed
+            g9ReleaseAuthorization = $g9Confirmed
+            g10CustomerAcceptance  = $g10Confirmed
             distinctGates          = $true
         }
-        errorCount     = $errors
-        findings       = @($findings)
+        errorCount     = $findings.Count
+        findings       = $findings.ToArray()
     }
 }
+
 
 Export-ModuleMember -Function @('Export-DfHandoverPack', 'New-DfUatScript', 'New-DfReleaseNotes', 'Test-DfCleanRoomHandover', 'Test-DfDeliveryClaimsGuard')
