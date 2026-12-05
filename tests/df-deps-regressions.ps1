@@ -16,7 +16,76 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-deps-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
 try {
-    # 1. Clean 9-profile composite repo with lockfiles -> status 'pass'
+    $ticketDir = Join-Path $fixtureRoot 't243'
+    [void][IO.Directory]::CreateDirectory($ticketDir)
+    $failures = [Collections.Generic.List[string]]::new()
+    if ((Invoke-DfDepsAudit -ProjectRoot $ticketDir).status -cne 'NOT_COVERED') {
+        $failures.Add('Empty project must report NOT_COVERED')
+    }
+    $manifest = Join-Path $ticketDir 'package.json'
+    [IO.File]::WriteAllText($manifest, '{"dependencies":', $utf8)
+    try {
+        $null = New-DfSbom -ProjectRoot $ticketDir
+        $failures.Add('Malformed package.json must stop SBOM generation')
+    } catch {
+        if ($_.Exception.Message -cne 'DEPS_TS_INVALID_PACKAGE_JSON') { throw }
+    }
+    [IO.File]::WriteAllText($manifest, '{"name":"ticket","dependencies":{"direct":"^1.0.0"}}', $utf8)
+    [IO.File]::WriteAllText((Join-Path $ticketDir '.npmrc'), ("minimum-release-age=10080" + [char]10 + 'save-exact=true'), $utf8)
+    [IO.File]::WriteAllText((Join-Path $ticketDir 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"name":"ticket","dependencies":{"direct":"^1.0.0"}},"node_modules/direct":{"version":"1.1.0","license":"MIT","dependencies":{"transitive":"2.0.0"}},"node_modules/transitive":{"version":"2.0.0","license":"MIT OR AGPL-3.0-only"}}}', $utf8)
+    $guardAudit = Invoke-DfDepsAudit -ProjectRoot $ticketDir -Tier C2
+    if ('DEPS_SPDX_COPYLEFT' -cnotin @($guardAudit.findings | ForEach-Object { $_['code'] })) {
+        $failures.Add('C2 must block AGPL-3.0-only from transitive license metadata')
+    }
+    if (-not (Get-Command New-DfSbom).Parameters.ContainsKey('TimestampUtc')) {
+        $failures.Add('SBOM must support reproducible SHA-256 via TimestampUtc')
+    }
+    Assert-That ($failures.Count -eq 0) ('T-243 reproductions covered ' + ($failures -join ' | '))
+
+    $blocked = $false
+    $blockedPath = Join-Path $ticketDir 'blocked.cdx.json'
+    try {
+        $null = New-DfSbom -ProjectRoot $ticketDir -OutPath $blockedPath
+    } catch {
+        $blocked = $_.Exception.Message -ceq 'DEPS_SPDX_COPYLEFT' -and $_.TargetObject.spdxLicenseGuard.status -ceq 'FAIL'
+    }
+    Assert-That ($blocked -and -not [IO.File]::Exists($blockedPath)) 'C2 SPDX guard stops SBOM publication'
+    Assert-That ((Invoke-DfDepsAudit -ProjectRoot $ticketDir -Tier C1).spdxLicenseGuard.status -ceq 'NOT_COVERED') 'C1 leaves the proprietary license guard inapplicable'
+    [IO.File]::WriteAllText((Join-Path $ticketDir '.etalon.json'), '{"tier":"C2","spdxLicenseAllowlist":["AGPL-3.0-only"]}', $utf8)
+    $accepted = Invoke-DfDepsAudit -ProjectRoot $ticketDir
+    Assert-That ($accepted.spdxLicenseGuard.status -ceq 'PASS' -and $accepted.resolution.status -ceq 'PASS' -and $accepted.vulnerabilities.status -ceq 'NOT_COVERED') 'An exact SPDX exception passes policy while the CVE dimension remains uncovered'
+
+    $fixedTime = [DateTimeOffset]::FromUnixTimeSeconds(0)
+    $firstPath = Join-Path $ticketDir 'first.cdx.json'
+    $secondPath = Join-Path $ticketDir 'second.cdx.json'
+    $resolved = New-DfSbom -ProjectRoot $ticketDir -Mode resolved-lock -TimestampUtc $fixedTime -OutPath $firstPath
+    $savedEpoch = $env:SOURCE_DATE_EPOCH
+    try {
+        $env:SOURCE_DATE_EPOCH = '0'
+        $fromEpoch = New-DfSbom -ProjectRoot $ticketDir -OutPath $secondPath
+    } finally {
+        $env:SOURCE_DATE_EPOCH = $savedEpoch
+    }
+    $resolvedPurls = @($resolved.sbom.components | ForEach-Object { $_.purl })
+    Assert-That ($resolved.mode -ceq 'resolved-lock' -and $resolved.complete -and $resolvedPurls.Count -eq 2 -and 'pkg:npm/direct@1.1.0' -cin $resolvedPurls -and 'pkg:npm/transitive@2.0.0' -cin $resolvedPurls) 'Resolved SBOM uses exact direct and transitive versions'
+    Assert-That ($resolved.sbomSha256 -ceq $fromEpoch.sbomSha256 -and $resolved.sbomSha256 -eq (Get-FileHash -LiteralPath $firstPath).Hash -and $resolved.sbomSha256 -eq (Get-FileHash -LiteralPath $secondPath).Hash) 'TimestampUtc and SOURCE_DATE_EPOCH produce identical written SHA-256'
+    $declared = New-DfSbom -ProjectRoot $ticketDir -Mode declarative-inventory -TimestampUtc $fixedTime
+    Assert-That ($declared.mode -ceq 'declarative-inventory' -and -not $declared.complete -and $declared.componentCount -eq 1 -and $declared.sbom.components[0].purl -ceq 'pkg:npm/direct@1.0.0') 'Declarative SBOM uses manifest inventory and advertises incomplete resolution'
+    [IO.File]::WriteAllText((Join-Path $ticketDir 'package-lock.json'), '{"packages":', $utf8)
+    $badLock = Invoke-DfDepsAudit -ProjectRoot $ticketDir
+    Assert-That ($badLock.resolution.status -ceq 'FAIL' -and $badLock.policy.status -ceq 'PASS') 'Malformed npm lock JSON fails only the resolution dimension'
+    [IO.File]::WriteAllText((Join-Path $ticketDir 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"dependencies":{"direct":"^1.0.0"}},"node_modules/direct":{"version":"1.1.0","dependencies":{"missing":"2.0.0"}}}}', $utf8)
+    $incomplete = New-DfSbom -ProjectRoot $ticketDir -Mode resolved-lock -TimestampUtc $fixedTime
+    Assert-That ($incomplete.mode -ceq 'resolved-lock' -and -not $incomplete.complete -and $incomplete.componentCount -eq 1) 'An unresolved transitive entry keeps lock inventory incomplete'
+
+    $cargoDir = Join-Path $fixtureRoot 'cargo-lock'
+    [void][IO.Directory]::CreateDirectory($cargoDir)
+    [IO.File]::WriteAllText((Join-Path $cargoDir 'Cargo.toml'), (@('[package]', 'name = "demo"', 'version = "1.0.0"', '[dependencies]', 'direct = "1.0"') -join [char]10), $utf8)
+    [IO.File]::WriteAllText((Join-Path $cargoDir 'Cargo.lock'), (@('version = 4', '[[package]]', 'name = "direct"', 'version = "1.2.3"', 'dependencies = ["child"]', '[[package]]', 'name = "child"', 'version = "2.0.1"') -join [char]10), $utf8)
+    $cargoSbom = New-DfSbom -ProjectRoot $cargoDir -TimestampUtc $fixedTime
+    Assert-That ($cargoSbom.mode -ceq 'resolved-lock' -and $cargoSbom.complete -and $cargoSbom.componentCount -eq 2 -and 'pkg:cargo/child@2.0.1' -cin @($cargoSbom.sbom.components | ForEach-Object { $_.purl })) 'Cargo lock SBOM includes the transitive version'
+
+    # 1. Clean 9-profile policy with no vulnerability snapshot
     $cleanParent = Join-Path $fixtureRoot 'clean'
     [void][IO.Directory]::CreateDirectory($cleanParent)
     $created = New-DfProject `
@@ -32,7 +101,7 @@ try {
     }
 
     $cleanAudit = Invoke-DfDepsAudit -ProjectRoot $cleanDir
-    Assert-That ($cleanAudit.status -ceq 'pass' -and $cleanAudit.detectedStacks.Count -eq 9 -and $cleanAudit.misePresent -and $cleanAudit.summary.errors -eq 0 -and $cleanAudit.summary.warnings -eq 0) 'Clean 9-profile repo passes Invoke-DfDepsAudit with 0 errors and 0 warnings'
+    Assert-That ($cleanAudit.status -ceq 'NOT_COVERED' -and $cleanAudit.policy.status -ceq 'PASS' -and $cleanAudit.vulnerabilities.status -ceq 'NOT_COVERED' -and $cleanAudit.detectedStacks.Count -eq 9 -and $cleanAudit.misePresent -and $cleanAudit.summary.errors -eq 0 -and $cleanAudit.summary.warnings -eq 0) 'Clean 9-profile policy passes with zero findings and no vulnerability coverage'
 
     # 2. Violated repo across all stacks -> status 'fail' with exact error codes
     $badDir = Join-Path $fixtureRoot 'violated'
