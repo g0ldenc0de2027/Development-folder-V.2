@@ -248,6 +248,57 @@ try {
     Assert-That ($tooEarly.totalMatches -eq 0 -and $inWindow.totalMatches -eq 1 -and $tooLate.totalMatches -eq 0) 'KB2 temporal window [validFrom, validUntil) enforced accurately'
 
     # 2-hop graph walk + temporal edge check + cross-project graph isolation
+    $unionDir = Join-Path $fixtureRoot 'union'
+    [void][IO.Directory]::CreateDirectory((Join-Path $unionDir 'knowledge/records'))
+    $unionRecords = @(foreach ($i in 1..200) {
+        $id = 'recall-{0:000}' -f $i
+        $old = $i -le 100
+        $title = if ($old) { 'UnionMarker UnionMarker UnionMarker' } else { 'Recent observation' }
+        $date = if ($old) { '2026-01-01T00:00:00Z' } else { '2026-10-01T00:00:00Z' }
+        $path = "knowledge/records/$id.md"
+        $full = Join-Path $unionDir $path
+        [IO.File]::WriteAllText($full, 'UnionMarker observation.', $utf8)
+        $sha = Get-Utf8Sha $full
+        @{
+            id = $id; kind = 'fact'; title = $title; status = 'accepted'; path = $path
+            contentSha256 = $sha; originProjectId = $projA; scope = 'portfolio'
+            classification = 'portfolio-general'; audience = @('portfolio:all')
+            recordedAt = $date; sources = @('test:synthetic')
+            review = @{by = 'owner'; at = $date; contentSha256 = $sha; evidence = @('T-250')}
+        }
+    })
+    $unionCatalog = @{schemaVersion = 2; collectionId = $projA; projectId = $projA; records = $unionRecords}
+    [IO.File]::WriteAllText((Join-Path $unionDir 'knowledge/catalog.json'), ($unionCatalog | ConvertTo-Json -Depth 10), $utf8)
+    $null = Build-KbIndex -ProjectRoot $unionDir
+    $unionArgs = @{ProjectRoot = $unionDir; Query = 'UnionMarker'; AsOf = '2026-11-01T00:00:00Z'; Limit = 100}
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $union = Search-KbIndex @unionArgs
+    $timer.Stop()
+    Write-Host "KB2 warm union recall elapsed: $($timer.ElapsedMilliseconds) ms"
+    Assert-That ($union.totalMatches -eq 200 -and $union.records.id -ccontains 'recall-101') 'KB2 union recalls a recent note outside BM25 top 100'
+    Assert-That ($timer.ElapsedMilliseconds -lt 5000) 'KB2 warm union recall stays below the 5-second regression ceiling'
+
+    $cronDenied = $false
+    try {
+        $null = Invoke-KbAcceptDraft -ProjectRoot $unionDir -DraftId 'missing' -RecordId 'blocked' -CallerRole 'role:cron'
+    } catch { $cronDenied = $_.Exception.Message -ceq 'KB_RETAIN_CRON_FORBIDDEN' }
+    Assert-That $cronDenied 'KB2 retain refuses role:cron before reading the draft'
+
+    $inbox = Join-Path $unionDir 'data/knowledge/inbox'
+    [void][IO.Directory]::CreateDirectory($inbox)
+    $cronDraft = Join-Path $inbox 'cron-draft.json'
+    [IO.File]::WriteAllText($cronDraft, '{"title":"Cron draft","text":"Synthetic","source":"test","retain_cron":true}', $utf8)
+    $draftDenied = $false
+    try {
+        $null = Invoke-KbAcceptDraft -ProjectRoot $unionDir -DraftId 'cron-draft' -RecordId 'blocked'
+    } catch { $draftDenied = $_.Exception.Message -ceq 'KB_RETAIN_CRON_FORBIDDEN' }
+    Assert-That ($draftDenied -and [IO.File]::Exists($cronDraft) -and -not [IO.File]::Exists((Join-Path $unionDir 'knowledge/records/blocked.md'))) 'KB2 refuses a persisted cron retain request without changing its draft'
+
+    $entityArgs = @{ProjectRoot = $aclDir; Query = 'UnmatchedSearchToken'; EntityId = 'client:demo-owner'; AsOf = '2026-11-01T00:00:00Z'}
+    $entityHit = Search-KbIndex @entityArgs -CallerProjectId $projA
+    $entityDenied = Search-KbIndex @entityArgs -CallerProjectId $projB
+    Assert-That ($entityHit.records.id -ccontains 'demo-stack' -and $entityDenied.returned -eq 0) 'KB2 graph candidates expand recall within the caller ACL'
+
     $walk2 = Get-KbGraphWalk -ProjectRoot $aclDir -EntityId 'client:demo-owner' -AsOf '2026-11-01T00:00:00Z' -CallerProjectId $projA
     Assert-That ($walk2.count -eq 2 -and ($walk2.edges | Where-Object { $_.entityId -ceq 'stack:nextjs' -and $_.depth -eq 2 }).Count -eq 1) 'KB2 2-hop graph resolves client -> project -> stack'
 
