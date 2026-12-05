@@ -33,6 +33,14 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $projRoot 'knowledge/catalog.json'), (($cat | ConvertTo-Json -Depth 6) -replace "`r`n", "`n") + "`n", $utf8)
 
+    foreach ($cronArgs in @(@{retain_cron = $true}, @{CallerRole = 'role:cron'}, @{Runtime = 'background-cron'})) {
+        $cronDenied = $false
+        try {
+            $null = Invoke-KbSafeIngest -ProjectRoot $projRoot -Path 'missing.md' @cronArgs
+        } catch { $cronDenied = $_.Exception.Message -ceq 'KB_INGEST_CRON_FORBIDDEN' }
+        Assert-IngestCheck $cronDenied 'Ingest denies cron before reading input'
+    }
+
     # 1. Capabilities matrix check
     $caps = Get-KbIngestCapabilities
     Assert-IngestCheck ($caps.offlineOnly -and $caps.tiers.A.Count -ge 20 -and $caps.tiers.B.Count -eq 2 -and $caps.tiers.C.Count -ge 5 -and $caps.tiers.D.Count -ge 10) 'Get-KbIngestCapabilities returns Tier A/B/C/D and offlineOnly=true'
