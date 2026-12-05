@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -894,8 +894,50 @@ printf '%s\n' "$task_id"
         Invoke-Git $movedOldT013 @('reset','--quiet','HEAD','--','README.md') | Out-Null
         Invoke-Git $movedOldT013 @('checkout','--','README.md') | Out-Null
     }
+    Case 'readOnlyRecoveryBranches config drives publish guard for T-013 and custom entries' {
+        $prodCfg = Get-Content -LiteralPath (Join-Path $repoRoot 'config/worktree-quarantine.json') -Raw | ConvertFrom-Json
+        $t013Entry = @($prodCfg.readOnlyRecoveryBranches | Where-Object { $_.taskId -ceq 'T-013' -and $_.branchPrefix -ceq 'task/T-013' })
+        if ($t013Entry.Count -ne 1) { throw 'PRODUCTION_QUARANTINE_READONLY_RECOVERY_T013_MISSING' }
 
-    if ($passed -ne 32) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 32, got ' + $passed) }
+        $customRecoveryConfig = Join-Path $scratch 'custom-recovery-config.json'
+        $customCfgJson = @{
+            schemaVersion = 1
+            quarantines = @()
+            readOnlyRecoveryBranches = @(
+                @{
+                    taskId = 'T-018'
+                    branchPrefix = 'task/T-018'
+                    reason = 'T-018 custom recovery branch'
+                }
+            )
+        } | ConvertTo-Json -Depth 5
+        [IO.File]::WriteAllText($customRecoveryConfig, $customCfgJson, $utf8)
+        $pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
+        $customBlock = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig) -PreserveGitContext
+        if ($customBlock.ExitCode -eq 0 -or $customBlock.Output -notmatch 'BLOCKED: T-018 custom recovery branch and cannot be published:') {
+            throw ('CUSTOM_READONLY_RECOVERY_BRANCH_NOT_BLOCKED:' + $customBlock.Output + $customBlock.Error)
+        }
+
+        $mismatchConfig = Join-Path $scratch 'mismatch-recovery-config.json'
+        $mismatchJson = @{
+            schemaVersion = 1
+            quarantines = @()
+            readOnlyRecoveryBranches = @(
+                @{
+                    taskId = 'T-018'
+                    branchPrefix = 'task/T-019'
+                    reason = 'Mismatched prefix must fail validation'
+                }
+            )
+        } | ConvertTo-Json -Depth 5
+        [IO.File]::WriteAllText($mismatchConfig, $mismatchJson, $utf8)
+        $mismatchErr = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$mismatchConfig) -PreserveGitContext
+        if ($mismatchErr.ExitCode -eq 0 -or ($mismatchErr.Output + $mismatchErr.Error) -notmatch 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID') {
+            throw ('MISMATCHED_RECOVERY_PREFIX_NOT_REJECTED:' + $mismatchErr.Output + $mismatchErr.Error)
+        }
+    }
+
+    if ($passed -ne 33) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 33, got ' + $passed) }
     Write-Output ('TASK-WORKTREE-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

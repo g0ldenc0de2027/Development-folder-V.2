@@ -29,7 +29,7 @@ scope, classification, audience и provenance.
 Добавить архитектурную спецификацию будущего lifecycle со статусом DRAFT / NOT READY.
 Не заявлять, что федеративный поиск, ACL, publisher, парсеры или рой агентов уже реализованы.
 
-## Зона файлов V2
+## Зона файлов
 
 - README.md
 - `tasks/T-010-align-project-and-portfolio-kb-scope.md`
