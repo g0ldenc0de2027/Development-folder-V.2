@@ -8,6 +8,49 @@ function Assert-That([bool]$Condition, [string]$Name) {
     Write-Host "PASS: $Name"
 }
 
+function Start-RegressionViewer([string]$ScriptPath, [string]$Registry, [int]$FirstPort = 0) {
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        $port = $FirstPort
+        $FirstPort = 0
+        if (!$port) {
+            $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            try {
+                $probe.Start()
+                $port = $probe.LocalEndpoint.Port
+            } finally { $probe.Stop() }
+        }
+        $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        foreach ($arg in @('-NoLogo', '-NoProfile', '-File', $ScriptPath, '-RegistryPath', $Registry, '-Port', "$port")) {
+            $info.ArgumentList.Add($arg)
+        }
+        $child = [Diagnostics.Process]::Start($info)
+        $ready = $false
+        try {
+            $errors = $child.StandardError.ReadToEndAsync()
+            $line = $child.StandardOutput.ReadLineAsync()
+            if (!$line.Wait(15000)) { throw 'Viewer startup timed out' }
+            if ($line.Result) {
+                $ready = $true
+                return @{ process = $child; url = $line.Result; port = $port }
+            }
+            if (!$errors.Wait(5000)) { throw 'Viewer error stream did not close' }
+            if ($errors.Result -notmatch 'PROJECT_VIEWER_PORT_IN_USE') {
+                throw "Viewer startup failed: $($errors.Result)"
+            }
+        } finally {
+            if (!$ready) {
+                if (!$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
+                $child.Dispose()
+            }
+        }
+    }
+    throw 'Viewer could not bind a port after five attempts'
+}
+
 $temp = [IO.Path]::GetFullPath($TempRoot)
 $ancestor = Get-Item -LiteralPath $temp
 while ($ancestor) {
@@ -523,7 +566,7 @@ CI_HEAD_SHA: $old
     $allowedLoopCommands = @(
         'Assert-PlainPath','ConvertTo-Json','Get-ProjectHistoryCoverage','Get-ProjectPeriod',
         'Get-ProjectPeriodEvents','Get-ProjectSddStatus','Get-RemainingWorkView','Get-StudioStatus','Get-Summary','Get-VelocityView',
-        'Read-CachedProjectHistory','Read-ProjectHistory','Search-StudioKb','Select-Object','Sort-Object','Test-DecisionFrame',
+        'Read-CachedProjectHistory','Read-ProjectHistory','Read-ViewerSnapshot','Search-StudioKb','Select-Object','Sort-Object','Test-DecisionFrame',
         'Update-DecisionJournals','Update-Evidence','Update-Projects','Update-Queue','Where-Object'
     )
     $forbiddenViewerCommands = @(
@@ -741,23 +784,18 @@ CI_HEAD_SHA: $old
     $faultRegistry = Join-Path $faultRoot 'projects.json'
     @{ projects = @(@{ id = 'fault'; name = 'Fault'; roots = @('.') }) } |
         ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $faultRegistry -Encoding utf8
-    $faultProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $faultProbe.Start()
-    $faultPort = $faultProbe.LocalEndpoint.Port
-    $faultProbe.Stop()
-    $faultStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
-    $faultStart.UseShellExecute = $false
-    $faultStart.RedirectStandardOutput = $true
-    $faultStart.RedirectStandardError = $true
-    foreach ($argument in @('-NoLogo', '-NoProfile', '-File', $script, '-RegistryPath', $faultRegistry, '-Port', "$faultPort")) {
-        $faultStart.ArgumentList.Add($argument)
-    }
-    $faultProcess = [Diagnostics.Process]::Start($faultStart)
+    $faultViewer = Start-RegressionViewer $script $faultRegistry
+    $faultProcess = $faultViewer.process
+    $faultPort = $faultViewer.port
+    $faultUrl = $faultViewer.url
     try {
-        $faultPending = $faultProcess.StandardOutput.ReadLineAsync()
-        if (!$faultPending.Wait(15000)) { throw 'Fault viewer startup timed out' }
-        $faultUrl = $faultPending.Result
-        if (!$faultUrl) { throw ($faultProcess.StandardError.ReadToEnd()) }
+        $retryViewer = Start-RegressionViewer $script $faultRegistry -FirstPort $faultPort
+        try {
+            Assert-That ($retryViewer.port -ne $faultPort -and !$retryViewer.process.HasExited) 'TEST-02 viewer retries an occupied port'
+        } finally {
+            if (!$retryViewer.process.HasExited) { $retryViewer.process.Kill($true); $retryViewer.process.WaitForExit() }
+            $retryViewer.process.Dispose()
+        }
         $faultTarget = ([uri]$faultUrl).AbsolutePath + 'summary'
         for ($i = 0; $i -lt 8; $i++) {
             $preDispatchClient = [Net.Sockets.TcpClient]::new()
@@ -796,22 +834,10 @@ CI_HEAD_SHA: $old
         $faultProcess.Dispose()
     }
 
-    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $probe.Start()
-    $port = $probe.LocalEndpoint.Port
-    $probe.Stop()
-    $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
-    $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    foreach ($argument in @('-NoLogo', '-NoProfile', '-File', $script, '-RegistryPath', $registry, '-Port', "$port")) {
-        $start.ArgumentList.Add($argument)
-    }
-    $process = [Diagnostics.Process]::Start($start)
-    $pending = $process.StandardOutput.ReadLineAsync()
-    if (!$pending.Wait(15000)) { throw 'Viewer startup timed out' }
-    $url = $pending.Result
-    if (!$url) { throw ($process.StandardError.ReadToEnd()) }
+    $viewer = Start-RegressionViewer $script $registry
+    $process = $viewer.process
+    $port = $viewer.port
+    $url = $viewer.url
     $origin = "http://127.0.0.1:$port"
     $pageResponses = @(foreach ($requestIndex in 1..2) { Invoke-WebRequest $url -TimeoutSec 10 })
     $summaryResponse = Invoke-WebRequest ($url + 'summary') -TimeoutSec 10
@@ -869,6 +895,10 @@ CI_HEAD_SHA: $old
         $corruptActivityPeriod = Invoke-RestMethod ($periodPath + "&frame=$frame") -TimeoutSec 10
         Assert-That ($corruptActivityPeriod.historyState -ceq 'partial' -and $corruptActivityPeriod.journalState -ceq 'readable' -and
             $corruptActivityPeriod.report.totals.accepted -eq 1 -and $corruptActivityPeriod.remainingWork.state -ceq 'available') 'A30-P1-10 corrupt activity history degrades to partial without HTTP 500 or losing owner decisions'
+        [IO.File]::WriteAllText($journalActivityFile, '{"schemaVersion":1,"projectId":"journal","events":[],"coverage":[{"from":"2026-01-01T00:00:00Z","until":"2026-01-02T00:00:00Z"}]}')
+        $badCoveragePeriod = Invoke-RestMethod ($periodPath + "&frame=$frame") -TimeoutSec 10
+        Assert-That ($badCoveragePeriod.historyState -ceq 'partial' -and
+            $badCoveragePeriod.report.totals.accepted -eq 1) 'A30-P1-10 missing coverage type preserves journal decisions'
     } finally {
         if (Test-Path -LiteralPath $journalActivityFile) { [IO.File]::Delete($journalActivityFile) }
     }
@@ -1119,12 +1149,14 @@ CI_HEAD_SHA: $old
         Move-Item -LiteralPath $queueTasks -Destination (Join-Path $root 'cardinality-queue-tasks')
         Move-Item -LiteralPath $originalTasks -Destination $queueTasks
     }
-    $null = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{ Origin = $origin } -TimeoutSec 10
+    $beforeOffline = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{ Origin = $origin } -TimeoutSec 10
     Move-Item -LiteralPath (Join-Path $root 'queue') -Destination (Join-Path $root 'offline')
     $offline = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{ Origin = $origin } -TimeoutSec 10
     Assert-That ($offline[0].queue.stale -and $offline[0].queue.updated -and
         $offline[0].tasks[0].assignments[0].comparison -eq 'conflict' -and
         [IO.File]::ReadAllText((Join-Path $root 'offline/reports/CASE-READABLE-READABLE.md')) -ceq 'different') 'T-101 read-only stale snapshot'
+    Assert-That ($offline[0].stale -and $beforeOffline[0].snapshotAt -and
+        $offline[0].snapshotAt -eq $beforeOffline[0].snapshotAt) 'DF-29 refresh retains a timestamped snapshot when the queue goes offline'
     $wrong = Invoke-WebRequest ($origin + '/summary') -SkipHttpErrorCheck -TimeoutSec 10
     Assert-That ($wrong.StatusCode -eq 404) 'PTR-003 session isolation'
     [IO.File]::AppendAllText($b, ([char]10 + 'Следующее действие: повторить'))
@@ -1138,6 +1170,7 @@ CI_HEAD_SHA: $old
     Move-Item -LiteralPath (Join-Path $root 'offline') -Destination (Join-Path $root 'queue')
     [IO.File]::WriteAllText((Join-Path $root 'queue/reports/CASE-READABLE-READABLE.md'), 'report <script>throw 1</script>')
     $restored = Invoke-RestMethod ($url + 'refresh') -Method Post -Headers @{ Origin = $origin } -TimeoutSec 10
+    Assert-That (!$restored[0].stale -and $restored[0].snapshotAt -gt $offline[0].snapshotAt) 'DF-29 recovery publishes a fresh snapshot'
     Assert-That (!$restored[0].queue.stale -and $restored[0].tasks[0].assignments[0].comparison -eq 'match') 'T-101 queue recovered'
     Assert-That (!$restored[0].sources[0].error -and $restored[0].tasks[0].versions.Count -eq 2 -and
         $restored[0].tasks[0].versions.sources.stale -notcontains $true) 'PTR-005 source recovered'
@@ -1196,22 +1229,10 @@ CI_HEAD_SHA: $old
             progress = @{ schemaVersion = 1; asOf = '2026-01-01T22:00:00Z'; baselines = @($tzBaseline) }
         })
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $mixedRegistry -Encoding utf8
-    $mixedProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $mixedProbe.Start()
-    $mixedPort = $mixedProbe.LocalEndpoint.Port
-    $mixedProbe.Stop()
-    $mixedStart = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
-    $mixedStart.UseShellExecute = $false
-    $mixedStart.RedirectStandardOutput = $true
-    $mixedStart.RedirectStandardError = $true
-    foreach ($argument in @('-NoLogo', '-NoProfile', '-File', $script, '-RegistryPath', $mixedRegistry, '-Port', "$mixedPort")) {
-        $mixedStart.ArgumentList.Add($argument)
-    }
-    $mixedProcess = [Diagnostics.Process]::Start($mixedStart)
+    $mixedViewer = Start-RegressionViewer $script $mixedRegistry
+    $mixedProcess = $mixedViewer.process
+    $mixedUrl = $mixedViewer.url
     try {
-        $mixedPending = $mixedProcess.StandardOutput.ReadLineAsync()
-        if (!$mixedPending.Wait(15000)) { throw 'Mixed viewer startup timed out' }
-        $mixedUrl = $mixedPending.Result
         $mixedSummaryAll = Invoke-RestMethod ($mixedUrl + 'summary') -TimeoutSec 10
         $mixedSummary = @($mixedSummaryAll | Where-Object { $_.id -ceq 'mixed' })[0]
         $tzCompletedSummary = @($mixedSummaryAll | Where-Object { $_.id -ceq 'tz-completed' })[0]

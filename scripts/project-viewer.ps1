@@ -523,7 +523,7 @@ function Update-Projects {
                 } catch {
                     $source.error = 'Некоторые карточки недоступны'
                     if ($source.cards.ContainsKey($file.Name)) {
-                        $cards[$file.Name] = $source.cards[$file.Name]
+                        $cards[$file.Name] = $source.cards[$file.Name].Clone()
                         $cards[$file.Name].stale = $true
                     } else {
                         $cards[$file.Name] = @{ id = $id; version = $null; stale = $true }
@@ -774,6 +774,28 @@ function Read-CachedProjectHistory($Project) {
     $parsed
 }
 
+function Read-ViewerSnapshot {
+    # Refresh a candidate so a terminating error cannot leave a half-updated view.
+    $projects = @(foreach ($current in $projects) {
+        $candidate = $current.Clone()
+        $candidate.sources = @(foreach ($source in $current.sources) { $source.Clone() })
+        $candidate
+    })
+    if ($queue) { $queue = $queue.Clone() }
+    Update-Projects
+    Update-Queue
+    Update-Evidence
+    Update-DecisionJournals
+
+    $now = [DateTimeOffset]::UtcNow
+    foreach ($project in $projects) {
+        $project.stale = [bool](@($project.sources | Where-Object error).Count -or
+            ($queue -and $queue.stale) -or $project.evidenceState -ceq 'stale' -or $project.decisionState -ceq 'stale')
+        if (!$project.stale) { $project.snapshotAt = $now }
+    }
+    @{ projects = $projects; queue = $queue }
+}
+
 function Get-Summary {
     $sharedUnlinked = @(if ($queue) {
         $queue.items.Values | Where-Object { !$boundAssignments.Contains($_.id) } |
@@ -817,6 +839,8 @@ function Get-Summary {
             id = $project.id
             name = $project.name
             historyConfigured = [bool]$project.historyPath
+            snapshotAt = $project.snapshotAt
+            stale = $project.stale
             dateForecast = $project.dateForecast
             weightedProgress = $weightedProgress
             cost = if ($project.cost.ContainsKey('exchange') -and $project.cost.exchange.ContainsKey('forecast') -and $project.cost.exchange.forecast.source -ceq 'cbr') {
@@ -1262,6 +1286,8 @@ $projects = @(foreach ($entry in $registry.projects) {
         evidence = $null
         evidenceState = 'unavailable'
         historyCache = $null
+        snapshotAt = $null
+        stale = $false
         bindings = $bindings
         ownerActions = $ownerActions
         sources = @(foreach ($root in $entry.roots) {
@@ -1309,11 +1335,15 @@ try {
         }).AddArgument($fxModule).AddArgument($fxPath).AddArgument($fxState).AddArgument($fxCancel.Token)
         $fxPending = $fxWorker.BeginInvoke()
     }
-    Update-Projects
-    Update-Queue
-    Update-Evidence
-    Update-DecisionJournals
-    $listener.Start()
+    $snapshot = Read-ViewerSnapshot
+    $projects = $snapshot.projects
+    $queue = $snapshot.queue
+    try {
+        $listener.Start()
+    } catch [Net.HttpListenerException] {
+        if ($_.Exception.NativeErrorCode -in 32, 183, 10048) { throw 'PROJECT_VIEWER_PORT_IN_USE' }
+        throw
+    }
     Write-Output "$origin$prefix"
     while ($listener.IsListening) {
         try {
@@ -1351,7 +1381,16 @@ try {
                 $body = $page.Replace('{{CSP_NONCE}}', $nonce)
             } elseif (($method -eq 'GET' -and $route -eq 'summary') -or
                 ($method -eq 'POST' -and $route -eq 'refresh' -and $request.Headers['Origin'] -ceq $origin)) {
-                if ($method -eq 'POST') { Update-Projects; Update-Queue; Update-Evidence; Update-DecisionJournals }
+                if ($method -eq 'POST') {
+                    try {
+                        $snapshot = Read-ViewerSnapshot
+                        $projects = $snapshot.projects
+                        $queue = $snapshot.queue
+                    } catch {
+                        foreach ($project in $projects) { $project.stale = $true }
+                        [Console]::Error.WriteLine('Viewer refresh failed: ' + $_.Exception.GetType().Name)
+                    }
+                }
                 $body = ConvertTo-Json -InputObject @(Get-Summary) -Depth 10 -Compress
             } elseif ($method -eq 'GET' -and $route -eq 'period') {
                 $project = $projects | Where-Object { $_.id -ceq $request.QueryString['project'] }
@@ -1392,14 +1431,20 @@ try {
                     }
                 }
                 if ($project.decisionsPath) {
-                    $events = @($history.events | Where-Object Type -CNotIn 'accepted','acceptance_revoked')
-                    $intervals = @($history.coverage | Where-Object type -CNotIn 'accepted','acceptance_revoked')
+                    try {
+                        $history = @{
+                            events = @($history.events | Where-Object { $_.Type -cnotin 'accepted','acceptance_revoked' })
+                            coverage = @($history.coverage | Where-Object { $_['type'] -cnotin 'accepted','acceptance_revoked' })
+                        }
+                    } catch {
+                        $history = @{ events = @(); coverage = @() }
+                        $state = 'unavailable'
+                    }
                     if ($null -ne $project.decisionView) {
-                        $events += @($project.decisionView.eventHistory)
-                        if (!$project.decisionView.unmappedItems.Count) { $intervals += @($project.decisionView.coverage) }
+                        $history.events += @($project.decisionView.eventHistory)
+                        if (!$project.decisionView.unmappedItems.Count) { $history.coverage += @($project.decisionView.coverage) }
                         $state = if ($state -ceq 'unavailable') { 'partial' } else { 'readable' }
                     }
-                    $history = @{ events = $events; coverage = $intervals }
                 }
                 if ($state -cin 'readable','partial') {
                     try {
@@ -1409,6 +1454,15 @@ try {
                         $result = $null
                         $coverage = $null
                         $state = 'unavailable'
+                        if ($null -ne $project.decisionView) {
+                            $history = @{
+                                events = @($project.decisionView.eventHistory)
+                                coverage = @(if (!$project.decisionView.unmappedItems.Count) { $project.decisionView.coverage })
+                            }
+                            $result = Get-ProjectPeriodEvents -ProjectId $project.id -Period $period -Events $history.events
+                            $coverage = Get-ProjectHistoryCoverage $period $history.coverage @($result.totals.Keys)
+                            $state = 'partial'
+                        }
                     }
                 }
                 try {

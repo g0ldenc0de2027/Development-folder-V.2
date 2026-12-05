@@ -158,14 +158,19 @@ function Get-ProjectRiskWeightedEstimate {
         if ($o -le 0 -or $o -gt $m -or $m -gt $p) {
             throw 'PROJECT_FORECAST_INVALID_INPUT'
         }
-        $expected = [Math]::Round(($o + 4.0 * $m + $p) / 6.0, 2)
-        $sigma = [Math]::Round(($p - $o) / 6.0, 2)
+        $expected = ($o + 4.0 * $m + $p) / 6.0
+        $sigma = ($p - $o) / 6.0
         $pert = [ordered]@{
-            expectedHours = $expected
-            sigmaHours    = $sigma
-            p50Hours      = $expected
-            p85Hours      = [Math]::Round($expected + 1.04 * $sigma, 2)
-            p95Hours      = [Math]::Round($expected + 1.645 * $sigma, 2)
+            approximation    = $true
+            quantileMethod   = 'clamped_normal_approximation'
+            optimisticHours  = $o
+            likelyHours      = $m
+            pessimisticHours = $p
+            expectedHours    = [Math]::Round($expected, 2)
+            sigmaHours       = [Math]::Round($sigma, 2)
+            p50Hours         = [Math]::Clamp([Math]::Round($expected, 2), $o, $p)
+            p85Hours         = [Math]::Clamp([Math]::Round($expected + 1.04 * $sigma, 2), $o, $p)
+            p95Hours         = [Math]::Clamp([Math]::Round($expected + 1.645 * $sigma, 2), $o, $p)
         }
     }
 
@@ -190,6 +195,12 @@ function Get-ProjectRiskWeightedEstimate {
     }
 }
 
+function Get-ForecastEventValue($Event, [string]$Name) {
+    if ($Event -is [Collections.IDictionary]) { return ,$Event[$Name] }
+    $property = $Event.PSObject.Properties[$Name]
+    if ($null -ne $property) { return ,$property.Value }
+}
+
 function Get-ProjectDoraAiMetrics {
     <#
     .SYNOPSIS
@@ -198,10 +209,11 @@ function Get-ProjectDoraAiMetrics {
     [CmdletBinding()]
     param(
         [AllowEmptyCollection()][object[]]$Events = @(),
-        [ValidateRange(1, 365)][int]$WindowDays = 30
+        [ValidateRange(1, 365)][int]$WindowDays = 30,
+        [DateTimeOffset]$AsOf = [DateTimeOffset]::UtcNow
     )
 
-    $deploys = [Collections.Generic.List[object]]::new()
+    $deployCount = 0
     $leadTimes = [Collections.Generic.List[double]]::new()
     $recoveries = [Collections.Generic.List[double]]::new()
     $failedDeploys = 0
@@ -213,65 +225,71 @@ function Get-ProjectDoraAiMetrics {
     $verTotal = 0.0
     $aiFirstPassTotal = 0
     $aiFirstPassClean = 0
+    $aiFirstPassUnknown = 0
+    $asOfUtc = $AsOf.ToUniversalTime()
+    $windowLength = [TimeSpan]::FromDays($WindowDays)
+    $windowStart = if (($asOfUtc - [DateTimeOffset]::MinValue) -lt $windowLength) {
+        [DateTimeOffset]::MinValue
+    } else { $asOfUtc - $windowLength }
+    $inWindow = [Collections.Generic.List[object]]::new()
 
-    foreach ($ev in @($Events)) {
+    foreach ($ev in $Events) {
         if ($null -eq $ev) { continue }
-        $kind = if ($ev -is [Collections.IDictionary] -and $ev.Contains('kind')) {
-            [string]$ev['kind']
-        } elseif ($ev.PSObject.Properties['kind']) {
-            [string]$ev.kind
-        } else { '' }
-
-        $getNum = {
-            param([string]$Prop)
-            if ($ev -is [Collections.IDictionary] -and $ev.Contains($Prop) -and $null -ne $ev[$Prop]) { return [double]$ev[$Prop] }
-            if ($ev.PSObject.Properties[$Prop] -and $null -ne $ev.$Prop) { return [double]$ev.$Prop }
-            return $null
-        }
-        $getBool = {
-            param([string]$Prop)
-            if ($ev -is [Collections.IDictionary] -and $ev.Contains($Prop) -and $null -ne $ev[$Prop]) { return [bool]$ev[$Prop] }
-            if ($ev.PSObject.Properties[$Prop] -and $null -ne $ev.$Prop) { return [bool]$ev.$Prop }
-            return $false
-        }
-
+        $rawAt = Get-ForecastEventValue $ev 'at'
+        if ($rawAt -is [DateTimeOffset] -or ($rawAt -is [datetime] -and $rawAt.Kind -ne 'Unspecified')) {
+            $at = [DateTimeOffset]$rawAt
+        } elseif ($rawAt -is [string] -and $rawAt -cmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})\z') {
+            $at = [DateTimeOffset]::MinValue
+            if (![DateTimeOffset]::TryParse($rawAt, [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::None, [ref]$at)) { continue }
+        } else { continue }
+        if ($at -lt $windowStart -or $at -gt $AsOf) { continue }
+        $inWindow.Add($ev)
+        $kind = Get-ForecastEventValue $ev 'kind'
         if ($kind -eq 'deploy') {
-            $deploys.Add($ev)
-            $lt = & $getNum 'leadTimeHours'
+            $deployCount++
+            $lt = Get-ForecastEventValue $ev 'leadTimeHours'
             if ($null -ne $lt) { $leadTimes.Add($lt) }
-            $rec = & $getNum 'recoveryHours'
+            $rec = Get-ForecastEventValue $ev 'recoveryHours'
             if ($null -ne $rec) { $recoveries.Add($rec) }
-            if (& $getBool 'failed') { $failedDeploys++ }
-            if (& $getBool 'isRework') { $reworkDeploys++ }
+            if (Get-ForecastEventValue $ev 'failed') { $failedDeploys++ }
+            if (Get-ForecastEventValue $ev 'isRework') { $reworkDeploys++ }
         } elseif ($kind -eq 'pr') {
-            $lines = & $getNum 'prLines'
+            $lines = Get-ForecastEventValue $ev 'prLines'
             if ($null -ne $lines) {
+                $lines = [double]$lines
                 $prSizes.Add($lines)
                 if ($lines -gt 400) { $oversizedPrs++ }
             }
-            $gh = & $getNum 'generationHours'
-            $vh = & $getNum 'verificationHours'
+            $gh = Get-ForecastEventValue $ev 'generationHours'
+            $vh = Get-ForecastEventValue $ev 'verificationHours'
             if ($null -ne $gh) { $genTotal += $gh }
             if ($null -ne $vh) { $verTotal += $vh }
-            $aiFirstPassTotal++
-            if (& $getBool 'firstPassClean') { $aiFirstPassClean++ }
+            $clean = Get-ForecastEventValue $ev 'firstPassClean'
+            if ($clean -is [bool]) {
+                $aiFirstPassTotal++
+                if ($clean) { $aiFirstPassClean++ }
+            } else {
+                $aiFirstPassUnknown++
+            }
         }
     }
 
-    $depCount = $deploys.Count
-    $freqPerWeek = [Math]::Round(($depCount / [double]$WindowDays) * 7.0, 2)
-    $cfrPct = if ($depCount -gt 0) { [Math]::Round(($failedDeploys / [double]$depCount) * 100.0, 2) } else { $null }
-    $reworkPct = if ($depCount -gt 0) { [Math]::Round(($reworkDeploys / [double]$depCount) * 100.0, 2) } else { $null }
+    $freqPerWeek = [Math]::Round(($deployCount / [double]$WindowDays) * 7.0, 2)
+    $cfrPct = if ($deployCount -gt 0) { [Math]::Round(($failedDeploys / [double]$deployCount) * 100.0, 2) } else { $null }
+    $reworkPct = if ($deployCount -gt 0) { [Math]::Round(($reworkDeploys / [double]$deployCount) * 100.0, 2) } else { $null }
     $verTax = if ($genTotal -gt 0) { [Math]::Round($verTotal / $genTotal, 2) } else { $null }
     $cleanPct = if ($aiFirstPassTotal -gt 0) { [Math]::Round(($aiFirstPassClean / [double]$aiFirstPassTotal) * 100.0, 2) } else { $null }
-    $governance = Get-ProjectGovernanceMetrics -Events $Events
+    $governance = Get-ProjectGovernanceMetrics -Events $inWindow.ToArray()
 
     return [pscustomobject][ordered]@{
         schemaVersion = 1
         framework     = 'DORA-2025-2026+AI'
         windowDays    = $WindowDays
+        windowStart   = $windowStart
+        asOf          = $asOfUtc
         throughput    = [ordered]@{
-            deployCount                         = $depCount
+            deployCount                         = $deployCount
             deploymentFrequencyPerWeek          = $freqPerWeek
             leadTimeMedianHours                 = Get-ForecastMedianValue -Values $leadTimes.ToArray()
             failedDeploymentRecoveryMedianHours = Get-ForecastMedianValue -Values $recoveries.ToArray()
@@ -286,8 +304,22 @@ function Get-ProjectDoraAiMetrics {
             oversizedPrCount    = $oversizedPrs
             verificationTaxRatio = $verTax
             aiFirstPassCleanPct = $cleanPct
+            firstPassClean      = [ordered]@{
+                numerator   = $aiFirstPassClean
+                denominator = $aiFirstPassTotal
+                unknown     = $aiFirstPassUnknown
+            }
         }
         governance    = $governance
+    }
+}
+
+function Get-ForecastMetricCoverage([int]$Count, [int]$Eligible, [int]$Minimum) {
+    [ordered]@{
+        n                 = $Count
+        eligible          = $Eligible
+        coverage          = if ($Eligible) { $Count / [double]$Eligible } else { $null }
+        calibrationStatus = if ($Count -lt $Minimum) { 'CALIBRATING' } else { 'CALIBRATED' }
     }
 }
 
@@ -303,52 +335,45 @@ function Get-ProjectGovernanceMetrics {
     )
 
     $ownerMinutes = [Collections.Generic.List[double]]::new()
+    $eventCount = 0
+    $reviewEligible = 0
     $reviewTotal = 0
     $reviewApproved = 0
+    $passEligible = 0
     $passSamples = 0
     $passClean = 0
 
-    foreach ($ev in @($Events)) {
+    foreach ($ev in $Events) {
         if ($null -eq $ev) { continue }
-        $kind = if ($ev -is [Collections.IDictionary] -and $ev.Contains('kind')) {
-            [string]$ev['kind']
-        } elseif ($ev.PSObject.Properties['kind']) {
-            [string]$ev.kind
-        } else { '' }
+        $eventCount++
+        $kind = Get-ForecastEventValue $ev 'kind'
+        $om = Get-ForecastEventValue $ev 'ownerMinutes'
+        if ($null -ne $om) { $ownerMinutes.Add([double]$om) }
 
-        $getVal = {
-            param([string]$Prop)
-            if ($ev -is [Collections.IDictionary] -and $ev.Contains($Prop)) { return $ev[$Prop] }
-            if ($ev.PSObject.Properties[$Prop]) { return $ev.$Prop }
-            return $null
-        }
-
-        $om = & $getVal 'ownerMinutes'
-        if ($null -ne $om) {
-            $ownerMinutes.Add([double]$om)
-        }
-
-        if ($kind -in @('review', 'pr')) {
-            $hasDecision = $null -ne (& $getVal 'approved') -or $null -ne (& $getVal 'reviewDecision')
-            if ($kind -ceq 'review' -or $hasDecision) {
+        if ($kind -in 'review', 'pr') {
+            $reviewEligible++
+            $approved = Get-ForecastEventValue $ev 'approved'
+            $decision = Get-ForecastEventValue $ev 'reviewDecision'
+            if ($approved -is [bool]) {
                 $reviewTotal++
-                $appRaw = & $getVal 'approved'
-                $decRaw = ([string](& $getVal 'reviewDecision')).Trim().ToLowerInvariant()
-                if (($null -ne $appRaw -and [bool]$appRaw) -or $decRaw -in @('approve', 'approved')) {
-                    $reviewApproved++
+                if ($approved) { $reviewApproved++ }
+            } elseif ($decision -is [string]) {
+                switch ($decision.Trim()) {
+                    { $_ -in 'approve', 'approved' } { $reviewTotal++; $reviewApproved++ }
+                    { $_ -in 'reject', 'rejected', 'request_changes', 'changes_requested' } { $reviewTotal++ }
                 }
             }
         }
 
-        if ($kind -eq 'pr' -or $null -ne (& $getVal 'firstPassClean')) {
-            $passSamples++
-            $cleanRaw = & $getVal 'firstPassClean'
-            if ($null -ne $cleanRaw -and [bool]$cleanRaw) {
-                $passClean++
+        $clean = Get-ForecastEventValue $ev 'firstPassClean'
+        if ($kind -eq 'pr' -or $null -ne $clean) {
+            $passEligible++
+            if ($clean -is [bool]) {
+                $passSamples++
+                if ($clean) { $passClean++ }
             }
         }
     }
-
     $oarMedian = Get-ForecastMedianValue -Values $ownerMinutes.ToArray()
     $oarStatus = if ($null -eq $oarMedian) {
         'UNAVAILABLE'
@@ -360,9 +385,15 @@ function Get-ProjectGovernanceMetrics {
         'ALERT'
     }
 
-    $sampleSize = [Math]::Max($ownerMinutes.Count, [Math]::Max($reviewTotal, $passSamples))
-    $calibrationStatus = if ($sampleSize -lt 15) { 'CALIBRATING' } else { 'CALIBRATED' }
-    $calibrationBadge = if ($sampleSize -lt 15) { "CALIBRATING (n=$sampleSize < 15)" } else { "CALIBRATED (n=$sampleSize)" }
+    $minimum = 15
+    $metrics = [ordered]@{
+        oar    = Get-ForecastMetricCoverage $ownerMinutes.Count $eventCount $minimum
+        review = Get-ForecastMetricCoverage $reviewTotal $reviewEligible $minimum
+        passK  = Get-ForecastMetricCoverage $passSamples $passEligible $minimum
+    }
+    $sampleSize = [Math]::Min($ownerMinutes.Count, [Math]::Min($reviewTotal, $passSamples))
+    $calibrationStatus = if ($sampleSize -lt $minimum) { 'CALIBRATING' } else { 'CALIBRATED' }
+    $calibrationBadge = "$calibrationStatus (OAR n=$($metrics.oar.n), review n=$($metrics.review.n), pass^k n=$($metrics.passK.n); minimum $minimum)"
 
     $approvalPct = if ($reviewTotal -gt 0) { [Math]::Round(($reviewApproved / [double]$reviewTotal) * 100.0, 2) } else { $null }
     $corridorStatus = if ($null -eq $approvalPct) {
@@ -381,10 +412,10 @@ function Get-ProjectGovernanceMetrics {
     $passK = if ($null -ne $firstPassRate) { [Math]::Round([Math]::Pow($firstPassRate, $PassKExponent), 4) } else { $null }
 
     $stopRules = [Collections.Generic.List[string]]::new()
-    if ($oarStatus -ceq 'ALERT') { $stopRules.Add('OAR_ABOVE_ALERT') }
-    if ($corridorStatus -ceq 'RUBBER_STAMP_RISK') { $stopRules.Add('REVIEW_RUBBER_STAMP') }
-    if ($corridorStatus -ceq 'NOISE_RISK') { $stopRules.Add('REVIEW_HIGH_NOISE') }
-    if ($calibrationStatus -ceq 'CALIBRATED' -and $null -ne $passK -and $passK -lt 0.70) { $stopRules.Add('PASS_K_BELOW_THRESHOLD') }
+    if ($metrics.oar.n -ge $minimum -and $oarStatus -ceq 'ALERT') { $stopRules.Add('OAR_ABOVE_ALERT') }
+    if ($metrics.review.n -ge $minimum -and $corridorStatus -ceq 'RUBBER_STAMP_RISK') { $stopRules.Add('REVIEW_RUBBER_STAMP') }
+    if ($metrics.review.n -ge $minimum -and $corridorStatus -ceq 'NOISE_RISK') { $stopRules.Add('REVIEW_HIGH_NOISE') }
+    if ($metrics.passK.n -ge $minimum -and $null -ne $passK -and $passK -lt 0.70) { $stopRules.Add('PASS_K_BELOW_THRESHOLD') }
 
     return [pscustomobject][ordered]@{
         schemaVersion       = 1
@@ -401,6 +432,8 @@ function Get-ProjectGovernanceMetrics {
         corridorStatus      = $corridorStatus
         passKExponent       = $PassKExponent
         passKScore          = $passK
+        passKAssumption     = 'independent_outcomes'
+        metrics             = $metrics
         stopRulesTriggered  = @($stopRules)
         stopRequired        = ($stopRules.Count -gt 0)
     }
