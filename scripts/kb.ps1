@@ -75,7 +75,10 @@ param(
     [ValidateRange(512,2097152)][int]$MaxOutputBytes = 131072,
     [switch]$IncludeWithdrawn,
     [string]$ExpectedCollectionId,
-    [switch]$Compact
+    [switch]$Compact,
+    [Alias('retain_cron')][switch]$RetainCron,
+    [string]$CallerRole = '',
+    [switch]$AllowSchema2
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -321,6 +324,18 @@ function Assert-String($Value, [int]$Maximum = 300, [switch]$AllowMultiline) {
 function Load-Catalog([switch]$ValidateOnly) {
     $catalogBytes = Read-Bytes 'knowledge/catalog.json' 1048576 -CheckHardLinks
     $catalog = Parse-Json $catalogBytes
+    if ($Command -eq 'check' -and $AllowSchema2 -and $catalog.schemaVersion -eq 2) {
+        Import-Module (Join-Path $PSScriptRoot 'lib/KbIndex.psm1') -ErrorAction Stop
+        try {
+            $checked = Test-KbIndexCorpus -ProjectRoot $root -CatalogBytes $catalogBytes
+        } catch {
+            Fail ('KB_' + ($_.Exception.Message -replace '^KB2_', ''))
+        }
+        if ($null -ne $expectedId -and [string]$expectedId -ine $checked.collectionId) {
+            Fail 'KB_COLLECTION_ID_MISMATCH'
+        }
+        return $checked
+    }
     Assert-Keys $catalog @('schemaVersion','projectId','records')
     if ($catalog.schemaVersion -isnot [long] -and $catalog.schemaVersion -isnot [int]) { Fail 'KB_SCHEMA_VERSION' }
     if ($catalog.schemaVersion -ne 1) { Fail 'KB_SCHEMA_VERSION' }
@@ -476,6 +491,10 @@ function Read-Rules {
         lockSha256=(Hash-Bytes $lockBytes)}
 }
 try {
+    if ($Command -eq 'capture' -and ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron') -or
+            ([string]$Runtime).Trim() -in @('cron','role:cron','background-cron'))) {
+        Fail 'KB_RETAIN_CRON_FORBIDDEN'
+    }
     if ($Compact -and $Command -ne 'search') { Fail 'KB_COMPACT_SEARCH_ONLY' }
     $expectedId = $null
     if ($PSBoundParameters.ContainsKey('ExpectedCollectionId')) {
@@ -502,6 +521,9 @@ try {
         MaxOutputBytes = @('search','get')
         IncludeWithdrawn = @('search','get')
         Compact = @('search')
+        RetainCron = @('capture')
+        CallerRole = @('capture')
+        AllowSchema2 = @('check')
     }
     foreach ($option in $PSBoundParameters.Keys) {
         if ($optionCommands.ContainsKey($option) -and $Command -notin $optionCommands[$option]) {

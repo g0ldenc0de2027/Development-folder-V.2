@@ -82,6 +82,45 @@ try {
     try { $null = Test-DfBackupArchive -ArchivePath $tamperSidecarZip } catch { $shaMismatchErr = ($_.Exception.Message -ceq 'BACKUP_ARCHIVE_SHA_MISMATCH') }
     Assert-That $shaMismatchErr 'Test-DfBackupArchive detects tampered ZIP via sidecar SHA-256'
 
+    $drillSource = Join-Path $fixtureRoot 'drill-source'
+    [void][IO.Directory]::CreateDirectory((Join-Path $drillSource 'knowledge/records'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'rules') -Destination $drillSource -Recurse
+    $catalogPath = Join-Path $drillSource 'knowledge/catalog.json'
+    $recordPath = Join-Path $drillSource 'knowledge/records/restore-note.md'
+    [IO.File]::WriteAllText($recordPath, 'Synthetic restore drill note.', $utf8)
+    $recordSha = (Get-FileHash -LiteralPath $recordPath).Hash.ToLowerInvariant()
+    $project = '11111111-2222-4333-8444-555555555555'
+    $catalog = @{
+        schemaVersion = 2; projectId = $project; collectionId = $project
+        records = @(@{
+            id = 'restore-note'; kind = 'fact'; title = 'Restore note'; status = 'draft'
+            path = 'knowledge/records/restore-note.md'; contentSha256 = $recordSha
+        })
+    }
+    [IO.File]::WriteAllText($catalogPath, ($catalog | ConvertTo-Json -Depth 8), $utf8)
+    $before = (Get-FileHash -LiteralPath $catalogPath).Hash
+    $drill = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot
+    Assert-That ($drill.integrity -ceq 'pass' -and $drill.restoredFileCount -gt 8 -and $drill.rpoTargetOk -and $drill.rtoMs -ge 0) 'Restore drill verifies a clean restored Schema 2 KB'
+    Assert-That ((Get-FileHash -LiteralPath $catalogPath).Hash -ceq $before -and -not @(Get-ChildItem -LiteralPath $fixtureRoot -Filter 'df-drill-*').Count) 'Restore drill leaves the source unchanged and cleans staging'
+    $drillTamper = $false
+    try {
+        $null = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot -ArchivePath $tamperSidecarZip
+    } catch { $drillTamper = $_.Exception.Message -ceq 'BACKUP_ARCHIVE_SHA_MISMATCH' }
+    Assert-That $drillTamper 'Restore drill refuses a tampered archive'
+
+    $checkpoint = Invoke-DfBackupRun -ProjectRoot $drillSource -OutDir (Join-Path $fixtureRoot 'checkpoint')
+    $catalog.records[0].title = 'New catalog revision'
+    [IO.File]::WriteAllText($catalogPath, ($catalog | ConvertTo-Json -Depth 8), $utf8)
+    $older = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot -ArchivePath $checkpoint.archivePath
+    Assert-That ($older.integrity -ceq 'pass' -and -not $older.rpoTargetOk) 'Restore drill reports catalog loss for an older valid checkpoint'
+
+    [IO.File]::WriteAllText($recordPath, 'Changed content with an unchanged catalog.', $utf8)
+    $badCorpus = $false
+    try {
+        $null = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot
+    } catch { $badCorpus = $_.Exception.Message -ceq 'BACKUP_DRILL_KB_CHECK_FAILED' }
+    Assert-That $badCorpus 'Restore drill refuses a valid archive containing a corrupt KB'
+
     # 4. Tampered inner file without updating manifest fails BACKUP_FILE_SHA_MISMATCH
     $innerZip = Join-Path $fixtureRoot 'tamper-inner.zip'
     $z = [IO.Compression.ZipFile]::Open($innerZip, [IO.Compression.ZipArchiveMode]::Create, $zipUtf8)
