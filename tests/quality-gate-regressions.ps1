@@ -624,7 +624,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '1A888169574DFA8B6A589282C97E4CBFD4538BF0872515349879F9F84CD88BD2'
+    $expectedGateScriptSha256 = '1224C5D8A31EABC4EBDFF6190B25B29B27B677A0F6A0D7D223BF2F739094E5F8'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
@@ -1237,7 +1237,8 @@ $uncPathPattern = '(?<!\w)\x5c{2}[^\x5c\s\x60<>]+\x5c[^\x5c\s\x60<>]+(?:\x5c[^\s
 $slash = [string][char]47
 $slashUncPattern = '(?<!\w)(?<!:)(?<!/)' + $slash + $slash + '[^/\s\x60<>]+/[^/\s\x60<>]+(?:/[^\s\x60<>]+)*'
 $posixPathPattern = '(?<!\w)(?<!:)(?<!/)/(?:home|users|mnt|media|volumes|tmp|var|etc|opt|srv|root|private|workspace|workspaces|applications|library|system|run)/[^\s\x60<>]+'
-$msysPathPattern = '(?<!\w)(?<!:)(?<!/)/[a-z]/(?:users|home|mnt|msys64|mingw64|program files)/[^\s\x60<>]+'
+$msysKnownSystemPathPattern = '/[a-z]/(?:users|home|mnt|msys64|mingw64|program files|windows|appdata|local|roaming|programdata)/[^\s\x60<>]+'
+$msysPathPattern = '(?<!\w)(?<!:)(?<!/)/[a-z]/[^\s\x60<>]+'
 $absoluteLocalPathPattern = "(?i)$drivePathPattern|$uncPathPattern|$slashUncPattern|$posixPathPattern|$msysPathPattern"
 $allowedSystemCommitterLocalPart = 'noreply'
 $allowedSystemCommitterDomain = 'github.com'
@@ -1266,7 +1267,9 @@ $findPrivacyFindings = {
             }
             if ($insideUrl) { continue }
             $prefix = $line.Substring(0, $match.Index)
-            if ($prefix -match '(?i)\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*$') { continue }
+            if ($prefix -cmatch '(?:^|[\s\x60"''(\[])(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$' -and
+                $match.Value -match '^/[^/]' -and
+                $match.Value -notmatch "(?i)^(?:$msysKnownSystemPathPattern)$") { continue }
             $findings.Add('absolute-local-path')
             break
         }
@@ -1449,6 +1452,13 @@ $privateRouteFixture = 'GET /' + 'private/keys'
 $urlPathFixture = 'https://example.invalid/' + 'home/user/private.md'
 $hyphenUsersUrlFixture = 'https://gitlab.example.invalid/group/proj/-' + '/' + 'users/me'
 $hyphenHomeUrlFixture = 'https://example.invalid/api-' + '/' + 'home/dashboard'
+$usersProfileRouteFixture = 'GET /' + 'users/profile'
+$shortRouteFixture = 'GET /' + 'x/status'
+$gitFlagPathFixture = 'git --get /' + 'tmp/config'
+$verbWinPathFixture = 'GET C:' + [char]92 + 'Users' + [char]92 + 'alice' + [char]92 + 'secret.txt'
+$verbSlashUncFixture = 'POST ' + [string][char]47 + [string][char]47 + 'server/share/file'
+$verbMsysPathFixture = 'GET /' + 'c/Users/alice/secret.txt'
+$genericMsysPathFixture = '/' + 'd/work/repo/file.md'
 $allowedFindings = @(& $findPrivacyFindings $allowedSystemAddressFixture)
 $externalFindings = @(& $findPrivacyFindings $externalEmailFixture)
 $personalNoreplyFindings = @(& $findPrivacyFindings $personalNoreplyFixture)
@@ -1471,7 +1481,12 @@ $absoluteSlashUncPathFindings = @(& $findPrivacyFindings $absoluteSlashUncPathFi
 $absoluteMsysPathFindings = @(& $findPrivacyFindings $absoluteMsysPathFixture)
 $absoluteMacPathFindings = @(& $findPrivacyFindings $absoluteMacPathFixture)
 $absoluteLowercaseUsersPathFindings = @(& $findPrivacyFindings $absoluteLowercaseUsersPathFixture)
-$routeFindings = @(& $findPrivacyFindings ([string]::Join([Environment]::NewLine, @($homeRouteFixture, $privateRouteFixture, $urlPathFixture, $hyphenUsersUrlFixture, $hyphenHomeUrlFixture))))
+$routeFindings = @(& $findPrivacyFindings ([string]::Join([Environment]::NewLine, @($homeRouteFixture, $privateRouteFixture, $urlPathFixture, $hyphenUsersUrlFixture, $hyphenHomeUrlFixture, $usersProfileRouteFixture, $shortRouteFixture))))
+$gitFlagPathFindings = @(& $findPrivacyFindings $gitFlagPathFixture)
+$verbWinPathFindings = @(& $findPrivacyFindings $verbWinPathFixture)
+$verbSlashUncFindings = @(& $findPrivacyFindings $verbSlashUncFixture)
+$verbMsysPathFindings = @(& $findPrivacyFindings $verbMsysPathFixture)
+$genericMsysPathFindings = @(& $findPrivacyFindings $genericMsysPathFixture)
 $scannerFailures = [System.Collections.Generic.List[string]]::new()
 $scannerExpectations = @(
     @{ Name = 'exact-system-allowlist'; Findings = $allowedFindings; Expected = $null; Finding = 'email' },
@@ -1496,6 +1511,11 @@ $scannerExpectations = @(
     @{ Name = 'msys-path'; Findings = $absoluteMsysPathFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
     @{ Name = 'mac-app-path'; Findings = $absoluteMacPathFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
     @{ Name = 'lowercase-users-path'; Findings = $absoluteLowercaseUsersPathFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
+    @{ Name = 'verb-windows-path'; Findings = $verbWinPathFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
+    @{ Name = 'git-flag-posix-path'; Findings = $gitFlagPathFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
+    @{ Name = 'verb-slash-unc'; Findings = $verbSlashUncFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
+    @{ Name = 'verb-msys-path'; Findings = $verbMsysPathFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
+    @{ Name = 'generic-msys-path'; Findings = $genericMsysPathFindings; Expected = 'absolute-local-path'; Finding = 'absolute-local-path' },
     @{ Name = 'http-routes-and-url'; Findings = $routeFindings; Expected = $null; Finding = 'absolute-local-path' }
 )
 foreach ($expectation in $scannerExpectations) {
