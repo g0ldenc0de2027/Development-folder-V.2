@@ -1071,6 +1071,39 @@ public static class HealthServiceTests
         ) -join "`n"
     }
 
+    # Stamp upstream template lineage (.df-template-origin.json) for governance/workflow/config files only.
+    $tplVer = '0.0.0'
+    $tplSha = '0' * 40
+    $dfEntry = Join-Path $ControlPlaneRoot 'scripts/df.ps1'
+    if ([IO.File]::Exists($dfEntry)) {
+        $dfRaw = [IO.File]::ReadAllText($dfEntry, $script:FactoryUtf8)
+        $mv = [regex]::Match($dfRaw, "\`$cliVersion\s*=\s*'([^']+)'")
+        if ($mv.Success) { $tplVer = $mv.Groups[1].Value.Trim() }
+    }
+    try {
+        $revRes = Invoke-FactoryGit -WorkingDirectory $ControlPlaneRoot -Arguments @('rev-parse', 'HEAD')
+        $candSha = $revRes.StdOut.Trim().ToLowerInvariant()
+        if ($candSha -match '^[0-9a-f]{40}$') { $tplSha = $candSha }
+    } catch {}
+
+    $managedScaffoldMap = [ordered]@{}
+    foreach ($rel in ($files.Keys | Sort-Object)) {
+        if ($rel -match '^(?:\.github/|scripts/|config/|contracts/|docs/|spec/|AGENTS\.md$|CONTRIBUTING\.md$|SECURITY\.md$|mise\.toml$|\.devcontainer/|\.npmrc$)') {
+            $normTxt = ($files[$rel] -replace "`r`n", "`n").TrimEnd() + "`n"
+            $normBytes = $script:FactoryUtf8.GetBytes($normTxt)
+            $managedScaffoldMap[$rel] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($normBytes)).ToLowerInvariant()
+        }
+    }
+    $files['.df-template-origin.json'] = ([ordered]@{
+        schemaVersion     = 1
+        copyMode          = 'scaffold'
+        templateName      = 'Development-folder-V.2'
+        templateVersion   = $tplVer
+        templateCommitSha = $tplSha
+        stampedAtUtc      = [DateTime]::UtcNow.ToString('o')
+        managedFiles      = $managedScaffoldMap
+    } | ConvertTo-Json -Depth 6)
+
     if (-not $DryRun) {
         [void][IO.Directory]::CreateDirectory($destFull)
         $targetExistedEmpty = (Test-Path -LiteralPath $targetDir -PathType Container)

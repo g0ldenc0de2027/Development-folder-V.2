@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "managedPrefixes": [
+    "scripts/",
+    "config/",
+    ".githooks/",
+    ".github/workflows/",
+    "contracts/",
+    "control-center/",
+    "docs/",
+    "rules/"
+  ],
+  "managedRootFiles": [
+    ".gitattributes",
+    ".gitignore",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md"
+  ],
+  "excludedSegments": [
+    ".git",
+    ".worktrees",
+    ".index",
+    "node_modules",
+    "dist",
+    "data",
+    "temp",
+    "tmp"
+  ],
+  "excludedFiles": [
+    "docs/handoff.md"
+  ],
+  "allowedCategories": [
+    "bugfix",
+    "feature",
+    "security",
+    "profile",
+    "workflow",
+    "docs",
+    "ux",
+    "performance",
+    "rule"
+  ],
+  "allowedSeverities": [
+    "p0",
+    "p1",
+    "p2",
+    "p3"
+  ],
+  "maxPatchBytes": 65536,
+  "maxBundleBytes": 10485760,
+  "maxZipEntries": 256,
+  "maxZipRatio": 100
+}
