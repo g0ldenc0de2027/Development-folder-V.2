@@ -63,7 +63,7 @@ pwsh -NoLogo -NoProfile -File scripts/invoke-git-maintenance.ps1 -Operation prun
 
 ## Соло-владелец, независимое review и граница доверия
 
-Владелец решил не добавлять внешний GitHub App и оставить себя корнем доверия. В live ruleset число обязательных human approvals равно нулю, CODEOWNERS review выключен и CODEOWNERS-файл отсутствует. Поэтому ручная проверка владельцем точного PR diff — организационный merge gate; GitHub её не обеспечивает.
+Владелец решил не добавлять внешний GitHub App и оставить себя корнем доверия. В live ruleset число обязательных human approvals равно нулю, а CODEOWNERS review выключен (файл `.github/CODEOWNERS` добавлен для явной разметки владения, но в solo no-App режиме не является принудительным серверным гейтом). Поэтому ручная проверка владельцем точного PR diff — организационный merge gate; GitHub её не обеспечивает.
 
 PR может изменить собственное определение workflow или quality gate, после чего успешно выполнить уже изменённый gate. Зелёный check сам по себе не доказывает, что проверяемый механизм не был ослаблен в том же PR. Перед merge владелец вручную просматривает точный diff workflow, quality-gate scripts, pinned tools и правил; CI и независимый отчёт проверяются для неизменившихся head/base SHA.
 

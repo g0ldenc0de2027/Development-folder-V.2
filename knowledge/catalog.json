@@ -53,7 +53,7 @@
       "title": "Карта проекта",
       "status": "accepted",
       "path": "knowledge/records/project-map.md",
-      "contentSha256": "998c275344df988cbdf57c793dbb508017d3ab955623e357bb466f3f68bd699c",
+      "contentSha256": "cda06f635082b5a21dc9e3bd1400fceba3a38ea1faf13001feea1f205a2be4f4",
       "scope": "project",
       "classification": "internal",
       "validFrom": "2026-12-04T01:59:01Z",
@@ -63,10 +63,10 @@
       ],
       "review": {
         "by": "owner",
-        "at": "2026-12-04T01:59:01Z",
-        "contentSha256": "998c275344df988cbdf57c793dbb508017d3ab955623e357bb466f3f68bd699c",
+        "at": "2026-12-06T19:25:56Z",
+        "contentSha256": "cda06f635082b5a21dc9e3bd1400fceba3a38ea1faf13001feea1f205a2be4f4",
         "evidence": [
-          "owner-review:T-211",
+          "owner-review:T-264",
           "kb-check:pass"
         ]
       },

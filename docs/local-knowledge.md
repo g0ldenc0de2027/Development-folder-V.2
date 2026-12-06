@@ -84,9 +84,7 @@ pwsh -NoProfile -File scripts/kb.ps1 search -Query 'текст запроса'
 pwsh -NoProfile -File scripts/kb.ps1 search -ProjectRoot $env:ETALON_KNOWLEDGE_BASE -Query 'текст запроса'
 ~~~
 
-Если общая база настроена через локальный .etalon.json, передайте в -ProjectRoot путь из
-этой настройки. Сейчас CLI проверяет или ищет одну коллекцию за вызов; doctor только
-обнаруживает shared root, не выполняет федерацию и не подтверждает совместимость или ACL.
+Если общая база настроена через локальный .etalon.json, передайте в `-ProjectRoot` путь из этой настройки или используйте федеративный CLI `scripts/df.ps1` (`df kb recall -IncludeShared`, `df kb doctor`). Вызовы одного только `scripts/kb.ps1` проверяют или ищут одну выбранную коллекцию за вызов; `scripts/kb.ps1 doctor` проверяет обнаружение, `sourceCollectionId` и drift `rules/policy-lock.json` (`current`/`stale`/`incompatible`/`unavailable`), не открывая доступ на запись в общую БЗ.
 Сохраните в handoff или записи, какие базы проверены, какие применимые IDs/revisions найдены
 и какие источники оказались недоступны. Не считайте пустой ответ доказательством отсутствия
 знаний, пока не проверены статус записей и доступность/полнота источника.
@@ -98,52 +96,49 @@ pwsh -NoProfile -File scripts/kb.ps1 search -ProjectRoot $env:ETALON_KNOWLEDGE_B
 
 После работы новые проверенные факты и решения сохраняются сначала в локальную БЗ.
 Ценные для портфеля, важные для общей картины или указанные владельцем знания предлагаются
-в общую через проверку provenance, свежести, scope, audience, классификации, лицензии,
-секретов/PII, противоречий и дубликатов. Автоматическое копирование локальных файлов,
-принятие предложений и publisher не реализованы.
+в общую через `df kb promote` (с проверкой provenance, свежести, scope, `-Audience portfolio|internal`, классификации, лицензии, секретов/PII и противоречий) и принимаются отдельным триажем (`kb_inbox.py`); локальная очередь черновиков управляется через `df kb inbox list|show|validate|reject`.
 
-Полный целевой дизайн, роли агентов, цикл research/promotion и файловая capability matrix:
-[spec/portfolio-kb-agent-workflow.md](../spec/portfolio-kb-agent-workflow.md).
-Статус этого дизайна — DRAFT / NOT READY; он не меняет ограниченный объём текущего CLI.
+Полный целевой дизайн расширения роя и Tier C/D OCR/ASR:
+[spec/portfolio-kb-agent-workflow.md](../spec/portfolio-kb-agent-workflow.md) (`DRAFT / NOT READY` для автономных воркеров `v2.0`, при готовом ядре Dual-KB 2.0 `df kb`).
 
-Цель владельца для обеих БЗ — хранить и обрабатывать основные типы файлов. Сейчас
-поддерживаются только Markdown-записи с JSON-каталогом. Office/PDF, изображения, аудио
-и видео, OCR/ASR, архивы и другие исходники пока не извлекаются и не индексируются.
-Каждый будущий адаптер должен отдельно показывать stored, extracted и indexed; исходник,
-который только сохранён, не считается доступным для поиска.
+Для документов и таблиц в репозитории и локальных источниках реализован безопасный офлайн-ingest Tier A/B (`df kb capabilities -Json`, `df kb ingest -Path <file>`) — поддерживаются текст/код/структурированные данные и `.docx`/`.pdf` с защитой от zip-bomb, DTD/XXE, active PDF и секретов. Внешние OCR/ASR-воркеры Tier C/D пока не реализованы и отклоняются fail-closed (`KB_INGEST_UNSUPPORTED_FORMAT`). Каждый адаптер отдельно показывает `stored`, `extracted` и `indexed`.
 
-Чтобы проверить или искать в общей базе, передайте её выбранный путь явно:
+Чтобы проверить или искать напрямую в общей базе, передайте её путь явно:
 
 ~~~powershell
 pwsh -NoProfile -File scripts/kb.ps1 check -ProjectRoot $env:ETALON_KNOWLEDGE_BASE
 pwsh -NoProfile -File scripts/kb.ps1 search -ProjectRoot $env:ETALON_KNOWLEDGE_BASE -Query 'правила'
 ~~~
 
-Doctor показывает только обнаружение каталога, не совместимость/достоверность.
-Объединённый поиск двух баз в одном запросе пока не реализован.
+Для объединённого федеративного поиска по обеим БЗ используйте `df kb recall -Query '<запрос>' -IncludeShared` (изолированная проекция `.index/shared-*.sqlite`).
+
 ## Записи и обновление
 
-Catalog: schemaVersion=1, постоянный projectId коллекции, records.
-У записи: id, kind, title, status, path, contentSha256, sources, review.
-Допустимые kinds: lesson/decision/reference/research.
-Статусы: draft/reviewed/accepted/superseded/withdrawn.
-Тела — knowledge/records/*.md, до 256 KiB; catalog до 1 MiB и 1000 записей.
+Catalog: `schemaVersion=2` (обратно совместимо со `schemaVersion=1`), постоянный `projectId`, `collectionId`, `records`.
+У записи: `id`, `kind`, `title`, `status`, `path`, `contentSha256`, `sources`, `review`, `scope`, `classification`, `validFrom`, опциональные `entities`/`relations`.
+Допустимые kinds: `lesson`/`decision`/`reference`/`research`.
+Статусы: `draft`/`reviewed`/`accepted`/`superseded`/`withdrawn` (`search`/`context` по умолчанию возвращают только `accepted`/`reviewed`; черновики доступны только при явном `-IncludeDraft`).
+`search` поддерживает пагинацию `-Offset`/`cursor`, а `context -Ids a,b` — выборку по списку ID.
+Тела — `knowledge/records/*.md`, до 256 KiB; catalog до 1 MiB и 1000 записей.
 Пути относительно выбранного root; traversal, reparse points и unknown schema отклоняются.
 
 После редактирования тела главный ИИ обновляет его hash в catalog. Предыдущее review
-сохранять за изменённым текстом нельзя. Для reviewed/accepted нужны sources и review:
+сохранять за изменённым текстом нельзя. Для reviewed/accepted нужны sources (вкл. `author:`) и review:
 by, at (UTC timestamp), contentSha256, evidence. Metadata by — заявление об авторе,
 не аутентификация. Проверку содержания и admission делает действующий workflow.
 
-Capture создаёт уникальный draft envelope в ignored data/knowledge/inbox; catalog
-не меняется. Файлы .part после сбоя не являются опубликованными предложениями.
-Собственный .part удаляется при ошибке записи, flush, dispose или финального move;
-первичная ошибка сохраняется, а ранее существовавший .part не удаляется. Очистка
-best-effort: если удаление тоже завершится ошибкой, .part остаётся для отдельного
-разбора. Детектор очевидных секретов распознаёт современные префиксы токенов, но
-остаётся эвристикой и не гарантирует отсутствие секретов. Автоматический
-admission/recovery stage не реализован; такие файлы сохраняются для отдельного
-разбора. Inbox резервируется отдельно от Git.
+Capture создаёт уникальный draft envelope Schema 2 в ignored `data/knowledge/inbox`; catalog
+не меняется. Автор не аутентифицирован; старые конверты Schema 1 сохраняются без переписывания.
+Файлы `.part` после сбоя не являются опубликованными предложениями; `df kb inbox validate` и
+`df kb inbox reject` диагностируют очередь и переводят бракованные черновики в `rejected/`.
+Собственный `.part` удаляется best-effort без маскировки первичной ошибки. Детектор секретов
+распознаёт современные префиксы токенов, но остаётся эвристикой.
+Инкрементальный/полный бэкап контрольной плоскости с опциональным слоем inbox выполняется командой
+`df backup run -OutDir <dir> -IncludeInbox`, а репетиция восстановления — `df backup drill`.
+
+## Сверка выбранной коллекции
+
+Для `check`, `search`, `get` и `context` передайте `-ExpectedCollectionId <UUID>`, полученный из доверенной конфигурации. При несовпадении CLI возвращает `KB_COLLECTION_ID_MISMATCH` с пустым stdout. При отсутствующем корне возвращается `KB_ROOT_UNAVAILABLE`. Перенос коллекции сохраняет её ID. Используйте параметр в каждом вызове чтения.
 
 ## Канон правил
 
@@ -188,6 +183,24 @@ KB_POSSIBLE_SECRET — не сохраняйте секрет в знания; s
 Reparse checks не являются полной OS isolation и не устраняют все filesystem races.
 Корень проекта и все существующие компоненты его пути от корня тома проверяются на reparse point до определения типа volume; родительская junction блокируется. Для `knowledge/catalog.json`, записей `knowledge/records/*`, `.etalon.json`, `rules/policy-lock.json` и закреплённых файлов RULES на NTFS/ReFS/UDF каталог до 24 записей сначала проверяется через `fsutil hardlink list`; при большем числе записей сначала используется `GetFileInformationByHandle` по открытому handle. Если выбранный способ не может получить полный достоверный результат, CLI однократно пробует альтернативный способ; native-проверка принимает только link count 1, а `fsutil` — ровно один путь, совпадающий с проверяемым. Несколько links дают `KB_HARDLINK`; если оба способа недоступны или неоднозначны — `KB_LINK_ENUMERATION_UNAVAILABLE`. FAT/FAT32/exFAT не поддерживают hard links и допускаются без перечисления. Сетевые и неизвестные типы/форматы томов отклоняются. Правила проекта защищены своим SHA-256 lock. Fallback может быть медленнее на больших каталогах; между проверкой пути и чтением остаётся ограниченный TOCTOU-риск, это не OS isolation.
 Backup содержит канон и нужный inbox. Restore не активирует старые sessions/права.
+
+## Dual-KB 2.0 (`winsqlite3.dll`, `df kb`)
+
+Поверх канонического слоя (`knowledge/catalog.json` Schema 2, совместимо со Schema 1 + `knowledge/records/*.md`, проверяемых `scripts/kb.ps1 check`) работает локальный движок Dual-KB 2.0 (`scripts/lib/KbIndex.psm1`, единый CLI `scripts/df.ps1 kb`):
+- `df kb index` строит производный индекс `.index/kb.sqlite` на базе встроенного Windows `winsqlite3.dll` (FTS5, темпоральные ребра, 2-hop граф связей, O(1)-кэш свежести SHA корпуса).
+- `df kb recall -Query <text> [-AsOf <iso>] [-IncludeWithdrawn] [-IncludeShared [-SharedRoot <dir>]]` выполняет ранжированный FTS5-поиск с изоляцией по `projectId` и `audience`. С флагом `-IncludeShared` (или параметром `includeShared=true` в MCP `kb_recall`) федеративный поиск объединяет выдачу локальной БЗ и явно настроенной общей БЗ (`-SharedRoot`, `ETALON_KNOWLEDGE_BASE` или `knowledge_base` в `.etalon.json`), материализуя индекс общей БЗ изолированно в локальной папке `.index/shared-*.sqlite` без записи в общую БЗ; при недоступности общей БЗ поиск завершается явным fail-closed отказом `KB_SHARED_UNAVAILABLE`.
+- `df kb promote -RecordId <id> [-SharedRoot <dir>] [-Audience portfolio|internal]` проверяет принятый статус `accepted`, SHA-256 контента, отсутствие секретов (`Assert-KbNoSecret`) и локальность пути (`Assert-KbLocalPath`) и записывает предложение Schema 2 в `<SharedRoot>/data/knowledge/inbox/` без автоматической публикации в общий канон.
+- `df kb inbox list|show|validate|reject` просматривает, проверяет, диагностирует `.part` и отклоняет в `rejected/` черновики локальной очереди `data/knowledge/inbox/`.
+- `df kb graph -EntityId <id> [-Hops 1|2]`, `df kb reflect` и `df kb accept -DraftId <id> [-Supersedes <id>]` поддерживают граф сущностей, `Mental Models` (`derivedFrom`) и принятие черновиков с атомарным обновлением `catalog.json`.
+- Полное описание команд V3 см. в [руководстве пользователя](studio-v3-guide.ru.md).
+
+## Диагностика `df doctor` и типовые отказы
+
+- `DF_ADMIN_ROOT_NOT_WORKTREE` — команда `df doctor` вызвана из bare admin root; перейдите в связанный worktree (`.worktrees/main` или `.worktrees/T-NNN`) или передайте `-ProjectRoot`.
+- `DF_ADMIN_ROOT_REQUIRED` — не обнаружен bare admin root для операций над задачами (`df task new` / `df task gc`); убедитесь, что вызов выполняется в структуре `.worktrees/`.
+- `DF_DOCTOR_FAILED` — один или несколько блоков в `checks` вернули `pass: false` (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`, `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `nodeRuntime`); запустите `pwsh -NoProfile -File scripts/df.ps1 doctor -Release -Json` и проверьте конкретный проблемный блок.
+- `KB_SHARED_UNAVAILABLE` / `sharedIntegrity != pass` — проверьте `ETALON_KNOWLEDGE_BASE` или `.etalon.json`, затем выполните `pwsh -NoProfile -File scripts/df.ps1 kb doctor` и `pwsh -NoProfile -File scripts/df.ps1 kb index`.
+- `kbReleaseReady.pass = false` — в `knowledge/catalog.json` остались черновики (`draftCount > 0`) или нарушен `policyLockValid`; примите/отзовите черновики через `df kb accept` и подтвердите целостность командой `pwsh -NoProfile -File scripts/kb.ps1 check`.
 
 ## English quick reference
 
@@ -238,27 +251,10 @@ KB_POLICY_LOCK means a malformed/unsupported package. Restore a reviewed package
 Missing or null knowledge_base is not configured; a non-string location is invalid.
 The coverage map openly lists missing application-stack, translation-validation and security-watch capabilities.
 
-Capture schema 2 требует заявленные source, scope, author, runtime; автор не аутентифицирован. Старые конверты schema 1 не переписываются. Capture best-effort удаляет собственный .part после ошибки записи, flush, dispose или move без маскировки первичной ошибки; ранее существовавший .part сохраняется, а при ошибке самой очистки файл остаётся для отдельного разбора. Check проверяет записи и правила на ограниченные признаки секретов, включая современные префиксы токенов, и отклоняет неучтённые Markdown-файлы верхнего уровня knowledge/records; это не проверка PII и не гарантия отсутствия всех секретов. Draft возвращается со своим статусом и не является проверенным знанием.
+Dual-KB 2.0 (`Schema 2` compatible with `Schema 1`, `.index/kb.sqlite` with Windows `winsqlite3.dll` FTS5) adds federated search via `df kb recall -IncludeShared`, local inbox triage via `df kb inbox list|show|validate|reject`, promotion proposals via `df kb promote`, safe Tier A/B offline document ingest via `df kb capabilities|ingest` (with zip-bomb, XXE, active PDF, and pre-truncation secret guards), and `-IncludeDraft` fail-closed defaults on `search`/`context` plus `-Offset` and `context -Ids`.
 
-## Сверка выбранной коллекции
+### Collection Pin Verification
 
-Для check, search, get и context передайте `-ExpectedCollectionId <UUID>`, полученный из доверенной конфигурации. При несовпадении CLI возвращает `KB_COLLECTION_ID_MISMATCH` с пустым stdout. При отсутствующем корне возвращается KB_ROOT_UNAVAILABLE. Перенос коллекции сохраняет её ID. Используйте параметр в каждом вызове чтения.
+Pass `-ExpectedCollectionId <UUID>` from trusted config to `check`, `search`, `get`, and `context`. Mismatches return `KB_COLLECTION_ID_MISMATCH` with empty stdout; an unreachable root returns `KB_ROOT_UNAVAILABLE`. Moving a collection preserves its ID.
 
-Capture schema 2 requires declared source, scope, author and runtime. The author identity is unauthenticated and schema 1 proposals are preserved as written. Capture removes its own .part on a best-effort basis after write, flush, dispose or final move failure while preserving the primary error and any pre-existing .part; if cleanup itself fails, the file remains for separate review. Check rejects uncatalogued top-level Markdown records and scans records and rules for common secret patterns, including modern token prefixes. The scan does not establish absence of secrets or personal data. Treat draft records as unreviewed.
-
-## Dual-KB 2.0 (`winsqlite3.dll`, `df kb`)
-
-Поверх канонического слоя (`knowledge/catalog.json` schema 1 + `knowledge/records/*.md`, проверяемых `scripts/kb.ps1 check`) работает локальный движок Dual-KB 2.0 (`scripts/lib/KbIndex.psm1`, единый CLI `scripts/df.ps1 kb`):
-- `df kb index` строит производный индекс `.index/kb.sqlite` на базе встроенного Windows `winsqlite3.dll` (FTS5, темпоральные ребра, 2-hop граф связей).
-- `df kb recall -Query <text> [-AsOf <iso>] [-IncludeWithdrawn] [-IncludeShared [-SharedRoot <dir>]]` выполняет ранжированный FTS5-поиск с изоляцией по `projectId` и `audience`. С флагом `-IncludeShared` (или параметром `includeShared=true` в MCP `kb_recall`) федеративный поиск объединяет выдачу локальной БЗ и явно настроенной общей БЗ (`-SharedRoot`, `ETALON_KNOWLEDGE_BASE` или `knowledge_base` в `.etalon.json`), материализуя индекс общей БЗ изолированно в локальной папке `.index/shared-*.sqlite` без записи в общую БЗ; при недоступности общей БЗ поиск завершается явным fail-closed отказом `KB_SHARED_UNAVAILABLE`.
-- `df kb promote -RecordId <id> [-SharedRoot <dir>] [-Audience portfolio|internal]` проверяет принятый статус `accepted`, SHA-256 контента, отсутствие секретов (`Assert-KbNoSecret`) и локальность пути (`Assert-KbLocalPath`) и записывает предложение Schema 2 в `<SharedRoot>/data/knowledge/inbox/` без автоматической публикации в общий канон.
-- `df kb graph -EntityId <id> [-Hops 1|2]`, `df kb reflect` и `df kb accept -DraftId <id> [-Supersedes <id>]` поддерживают граф сущностей, `Mental Models` (`derivedFrom`) и принятие черновиков с атомарным обновлением `catalog.json` (с сохранением `schemaVersion = 1`).
-- Полное описание команд V3 см. в [руководстве пользователя](studio-v3-guide.ru.md).
-
-## Диагностика `df doctor` и типовые отказы
-
-- `DF_ADMIN_ROOT_NOT_WORKTREE` — команда `df doctor` вызвана из bare admin root; перейдите в связанный worktree (`.worktrees/main` или `.worktrees/T-NNN`) или передайте `-ProjectRoot`.
-- `DF_ADMIN_ROOT_REQUIRED` — не обнаружен bare admin root для операций над задачами (`df task new` / `df task gc`); убедитесь, что вызов выполняется в структуре `.worktrees/`.
-- `DF_DOCTOR_FAILED` — один или несколько блоков в `checks` вернули `pass: false` (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`, `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`); запустите `pwsh -NoProfile -File scripts/df.ps1 doctor -Release -Json` и проверьте конкретный проблемный блок.
-- `KB_SHARED_UNAVAILABLE` / `sharedIntegrity != pass` — проверьте `ETALON_KNOWLEDGE_BASE` или `.etalon.json`, затем выполните `pwsh -NoProfile -File scripts/df.ps1 kb doctor` и `pwsh -NoProfile -File scripts/df.ps1 kb index`.
-- `kbReleaseReady.pass = false` — в `knowledge/catalog.json` остались черновики (`draftCount > 0`) или нарушен `policyLockValid`; примите/отзовите черновики через `df kb accept` и подтвердите целостность командой `pwsh -NoProfile -File scripts/kb.ps1 check`.
+> Note: Secondary Russian sections for `df kb` and `df doctor` appear strictly above `## English quick reference` so language sections never mix.
