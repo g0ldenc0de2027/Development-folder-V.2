@@ -660,6 +660,51 @@ switch ($commandKey) {
                 draftCount      = $draftCount
             }
             if (-not $kbRelOk) { $allOk = $false }
+
+            $nodeRuntimeOk = $false
+            $nodeVerStr = $null
+            $npmVerStr = $null
+            $minNodeStr = '20.0.0'
+            $minNpmStr = '10.0.0'
+            $nodeErr = $null
+            try {
+                $rtPolicyPath = Join-Path $ctx.ProjectRoot 'config/runtime-support.json'
+                if (Test-Path -LiteralPath $rtPolicyPath -PathType Leaf) {
+                    $rtPolicy = [IO.File]::ReadAllText($rtPolicyPath, $utf8) | ConvertFrom-Json
+                    if ($rtPolicy.PSObject.Properties['node'] -and $null -ne $rtPolicy.node) {
+                        if ($rtPolicy.node.minimumVersion) { $minNodeStr = [string]$rtPolicy.node.minimumVersion }
+                        if ($rtPolicy.node.npmMinimumVersion) { $minNpmStr = [string]$rtPolicy.node.npmMinimumVersion }
+                    }
+                }
+                $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                $npmCmd = Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($null -eq $nodeCmd -or $null -eq $npmCmd) {
+                    $nodeErr = 'node or npm executable not found on PATH'
+                } else {
+                    $rawNode = ((& $nodeCmd.Source --version 2>$null) -join '').Trim()
+                    $nodeExit = $LASTEXITCODE
+                    $rawNpm = ((& $npmCmd.Source --version 2>$null) -join '').Trim()
+                    $npmExit = $LASTEXITCODE
+                    if ($nodeExit -eq 0 -and $npmExit -eq 0 -and $rawNode -match 'v?(?<ver>\d+\.\d+\.\d+)' -and $rawNpm -match 'v?(?<nver>\d+\.\d+\.\d+)') {
+                        $nodeVerStr = ([regex]::Match($rawNode, 'v?(?<ver>\d+\.\d+\.\d+)')).Groups['ver'].Value
+                        $npmVerStr = ([regex]::Match($rawNpm, 'v?(?<nver>\d+\.\d+\.\d+)')).Groups['nver'].Value
+                        $nodeRuntimeOk = ([version]$nodeVerStr -ge [version]$minNodeStr) -and ([version]$npmVerStr -ge [version]$minNpmStr)
+                    } else {
+                        $nodeErr = "Unable to parse node/npm version (node='$rawNode', npm='$rawNpm')"
+                    }
+                }
+            } catch {
+                $nodeErr = $_.Exception.Message
+            }
+            $checks.nodeRuntime = [ordered]@{
+                pass               = $nodeRuntimeOk
+                nodeVersion        = $nodeVerStr
+                minimumNodeVersion = $minNodeStr
+                npmVersion         = $npmVerStr
+                minimumNpmVersion  = $minNpmStr
+            }
+            if ($nodeErr) { $checks.nodeRuntime['error'] = $nodeErr }
+            if (-not $nodeRuntimeOk) { $allOk = $false }
         }
 
         $report = [ordered]@{

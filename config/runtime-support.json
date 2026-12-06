@@ -25,6 +25,11 @@
     "minor": 6,
     "minimumVersion": "7.6.10"
   },
+  "node": {
+    "minimumVersion": "20.0.0",
+    "recommendedMajor": 24,
+    "npmMinimumVersion": "10.0.0"
+  },
   "ci": {
     "provider": "GitHub Actions",
     "runner": "windows-2025",

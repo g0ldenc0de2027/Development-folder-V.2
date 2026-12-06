@@ -100,7 +100,15 @@ jobs:
           EVENT_TEST_SHA: ${{ github.sha }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-            ./scripts/verify-pr-merge-result.ps1 -RepositoryRoot "$env:GITHUB_WORKSPACE" -BaseSha $env:PR_BASE_SHA -HeadSha $env:PR_HEAD_SHA -TestSha $env:EVENT_TEST_SHA
+            $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+            $pwshExecutable = Join-Path $env:RUNNER_TEMP "pwsh-$($runtimePolicy.ci.powerShell.version)-x64/pwsh.exe"
+            if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
+              throw 'Pinned PowerShell executable is missing from RUNNER_TEMP'
+            }
+            & $pwshExecutable -NoLogo -NoProfile -File ./scripts/verify-pr-merge-result.ps1 -RepositoryRoot "$env:GITHUB_WORKSPACE" -BaseSha $env:PR_BASE_SHA -HeadSha $env:PR_HEAD_SHA -TestSha $env:EVENT_TEST_SHA
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
           } else {
             Write-Output 'NOT APPLICABLE: current event is not pull_request'
           }
@@ -111,6 +119,7 @@ jobs:
           PR_HEAD_REF: ${{ github.head_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ACTOR: ${{ github.actor }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
@@ -118,18 +127,26 @@ jobs:
             if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
               throw 'Pinned PowerShell executable is missing from RUNNER_TEMP'
             }
-            if ($env:PR_HEAD_REF -cnotmatch '^task/(?<id>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$') {
-              throw "Pull request head ref '$($env:PR_HEAD_REF)' must match task/T-NNN[-lowercase-slug]"
-            }
-            $taskId = $Matches.id
-            & $pwshExecutable -NoLogo -NoProfile -File ./scripts/verify-task-scope.ps1 -TaskId $taskId -BaseRef $env:PR_BASE_SHA -HeadRef $env:PR_HEAD_REF -HeadSha $env:PR_HEAD_SHA -AllowDetachedCi
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
-            }
-            $identityCheckCommand = 'Import-Module (Join-Path $env:GITHUB_WORKSPACE "scripts/lib/GitIdentity.psm1") -Force; $null = Assert-GitCommitIdentity -RepositoryRoot $env:GITHUB_WORKSPACE -CommitRange @("$($env:PR_BASE_SHA)..$($env:PR_HEAD_SHA)") -AllowGitHubMergeCommitter'
-            & $pwshExecutable -NoLogo -NoProfile -Command $identityCheckCommand
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
+            $isDependabotPr = (
+              $env:PR_ACTOR -eq 'dependabot[bot]' -and
+              $env:PR_HEAD_REF -cmatch '^dependabot/(github_actions|npm_and_yarn)/[A-Za-z0-9._/-]+$'
+            )
+            if ($isDependabotPr) {
+              Write-Output "INFO: Dependabot PR '$($env:PR_HEAD_REF)' bypasses task branch/identity checks while keeping push-size and quality-gate checks enforced."
+            } else {
+              if ($env:PR_HEAD_REF -cnotmatch '^task/(?<id>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$') {
+                throw "Pull request head ref '$($env:PR_HEAD_REF)' must match task/T-NNN[-lowercase-slug]"
+              }
+              $taskId = $Matches.id
+              & $pwshExecutable -NoLogo -NoProfile -File ./scripts/verify-task-scope.ps1 -TaskId $taskId -BaseRef $env:PR_BASE_SHA -HeadRef $env:PR_HEAD_REF -HeadSha $env:PR_HEAD_SHA -AllowDetachedCi
+              if ($LASTEXITCODE -ne 0) {
+                exit $LASTEXITCODE
+              }
+              $identityCheckCommand = 'Import-Module (Join-Path $env:GITHUB_WORKSPACE "scripts/lib/GitIdentity.psm1") -Force; $null = Assert-GitCommitIdentity -RepositoryRoot $env:GITHUB_WORKSPACE -CommitRange @("$($env:PR_BASE_SHA)..$($env:PR_HEAD_SHA)") -AllowGitHubMergeCommitter'
+              & $pwshExecutable -NoLogo -NoProfile -Command $identityCheckCommand
+              if ($LASTEXITCODE -ne 0) {
+                exit $LASTEXITCODE
+              }
             }
             & $pwshExecutable -NoLogo -NoProfile -File ./scripts/verify-push-size.ps1 -RepositoryRoot "$env:GITHUB_WORKSPACE" -BaseRef $env:PR_BASE_SHA -PushRange $env:PR_HEAD_SHA
             if ($LASTEXITCODE -ne 0) {
@@ -144,8 +161,7 @@ jobs:
         run: |
           $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($null -eq $nodeCmd) {
-            Write-Output 'SKIP: node executable not found for embedded viewer JS syntax check'
-            exit 0
+            throw 'FAIL: node executable not found for embedded viewer JS syntax check'
           }
           $html = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'scripts/project-viewer.html'), [Text.UTF8Encoding]::new($false, $true))
           $matches = [regex]::Matches($html, '(?is)<script(?:\s[^>]*)?>(?<code>[\s\S]*?)</script>')
@@ -193,4 +209,41 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
           }
           & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Verify Control Center build, tests, and MCP stdio smoke
+        shell: pwsh
+        run: |
+          $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+          $minNode = [version]$runtimePolicy.node.minimumVersion
+          $minNpm = [version]$runtimePolicy.node.npmMinimumVersion
+          $rawNode = ((& node --version) -join '').Trim()
+          if ($LASTEXITCODE -ne 0 -or $rawNode -notmatch 'v?(?<ver>\d+\.\d+\.\d+)') {
+            throw "Unable to resolve node version: $rawNode"
+          }
+          $nodeVer = [version]$Matches.ver
+          $rawNpm = ((& npm --version) -join '').Trim()
+          if ($LASTEXITCODE -ne 0 -or $rawNpm -notmatch 'v?(?<ver>\d+\.\d+\.\d+)') {
+            throw "Unable to resolve npm version: $rawNpm"
+          }
+          $npmVer = [version]$Matches.ver
+          if ($nodeVer -lt $minNode -or $npmVer -lt $minNpm) {
+            throw "Node/npm below policy minimum: node=$nodeVer (<$minNode) npm=$npmVer (<$minNpm)"
+          }
+          Write-Output ("Control Center CI runtime: node={0} npm={1}" -f $nodeVer, $npmVer)
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'control-center')
+          try {
+            & npm ci
+            if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+            & npm run build
+            if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
+            if (-not (Test-Path -LiteralPath 'dist/app.html' -PathType Leaf) -or (Get-Item -LiteralPath 'dist/app.html').Length -lt 8192) {
+              throw 'Control Center UI bundle dist/app.html missing or too small'
+            }
+            & npm test
+            if ($LASTEXITCODE -ne 0) { throw "npm test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }

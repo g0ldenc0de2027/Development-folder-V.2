@@ -89,6 +89,35 @@ function buildCompactStatusText(dashboard) {
 }
 
 export function createControlCenterMcpServer(ctx) {
+  const STATUS_CACHE_TTL_MS = 10_000;
+  let cachedSnapshot = null;
+  let cachedSnapshotAt = 0;
+  let cachedIncludeExternalPrs = false;
+
+  const invalidateDashboardCache = () => {
+    cachedSnapshot = null;
+    cachedSnapshotAt = 0;
+    cachedIncludeExternalPrs = false;
+  };
+
+  const getCachedDashboard = async ({ skipExternalPrFetch = true, forceRefresh = false } = {}) => {
+    const now = Date.now();
+    const wantsExternalPrs = !skipExternalPrFetch;
+    const cacheValid =
+      !forceRefresh &&
+      cachedSnapshot !== null &&
+      (now - cachedSnapshotAt) < STATUS_CACHE_TTL_MS &&
+      (!wantsExternalPrs || cachedIncludeExternalPrs);
+    if (cacheValid) {
+      return cachedSnapshot;
+    }
+    const fresh = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch });
+    cachedSnapshot = fresh;
+    cachedSnapshotAt = Date.now();
+    cachedIncludeExternalPrs = wantsExternalPrs;
+    return fresh;
+  };
+
   const server = new Server(
     { name: 'df-control-center', version: '1.0.0' },
     { capabilities: { tools: {}, resources: {} } },
@@ -168,7 +197,16 @@ export function createControlCenterMcpServer(ctx) {
         description: 'Returns current AI fleet configuration, live tokens/quotas summary, queue status, and open PR readiness.',
         inputSchema: {
           type: 'object',
-          properties: {},
+          properties: {
+            includeExternalPrs: {
+              type: 'boolean',
+              description: 'Optional flag to force live external PR fetch via gh instead of lightweight cached summary.',
+            },
+            forceRefresh: {
+              type: 'boolean',
+              description: 'Optional flag to bypass the 10-second status snapshot cache.',
+            },
+          },
         },
       },
       {
@@ -179,6 +217,7 @@ export function createControlCenterMcpServer(ctx) {
           type: 'object',
           properties: {
             skipPrFetch: { type: 'boolean' },
+            useCache: { type: 'boolean' },
           },
         },
         _meta: {
@@ -210,7 +249,7 @@ export function createControlCenterMcpServer(ctx) {
 
     try {
       if (name === 'open_control_center') {
-        const dashboard = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch: true });
+        const dashboard = await getCachedDashboard({ skipExternalPrFetch: true });
         return {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
@@ -221,7 +260,10 @@ export function createControlCenterMcpServer(ctx) {
       }
 
       if (name === 'get_control_center_status') {
-        const dashboard = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch: false });
+        const dashboard = await getCachedDashboard({
+          skipExternalPrFetch: !Boolean(args?.includeExternalPrs),
+          forceRefresh: Boolean(args?.forceRefresh),
+        });
         return {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
@@ -235,8 +277,9 @@ export function createControlCenterMcpServer(ctx) {
       }
 
       if (name === 'app_get_dashboard') {
-        const dashboard = await ctx.registry.getDashboardSnapshot(ctx, {
+        const dashboard = await getCachedDashboard({
           skipExternalPrFetch: Boolean(args?.skipPrFetch),
+          forceRefresh: args?.useCache !== true,
         });
         return {
           content: [{ type: 'text', text: 'dashboard_ok' }],
@@ -249,6 +292,7 @@ export function createControlCenterMcpServer(ctx) {
 
       if (ctx.registry.hasTool(name)) {
         const result = await ctx.registry.invokeTool(name, args, ctx);
+        invalidateDashboardCache();
         return {
           content: [{ type: 'text', text: `${name}: ok` }],
           structuredContent: result,

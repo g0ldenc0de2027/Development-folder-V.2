@@ -76,24 +76,43 @@ function isUserEditingInput() {
   return false;
 }
 
+let refreshInFlight = null;
+let refreshSeq = 0;
+
+function getViewerPort() {
+  const raw = Number(state.dashboard?.summaries?.['queue-workbenches']?.projectViewer?.port);
+  return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 8765;
+}
+
 async function refreshDashboard(skipPrFetch = true, { background = false } = {}) {
-  try {
-    const data = await transport.callTool('app_get_dashboard', { skipPrFetch });
-    if (data) {
-      state.dashboard = data;
-      const manifests = data.summaries?.['queue-workbenches']?.manifests || [];
-      if (!state.selectedManifest && manifests.length > 0) {
-        state.selectedManifest = manifests[0];
+  if (background && refreshInFlight) {
+    return refreshInFlight;
+  }
+  const seq = ++refreshSeq;
+  const run = (async () => {
+    try {
+      const data = await transport.callTool('app_get_dashboard', { skipPrFetch });
+      if (data && seq === refreshSeq) {
+        state.dashboard = data;
+        const manifests = data.summaries?.['queue-workbenches']?.manifests || [];
+        if (!state.selectedManifest && manifests.length > 0) {
+          state.selectedManifest = manifests[0];
+        }
+      }
+    } catch (err) {
+      if (!background && seq === refreshSeq) addToast(err.message || 'Ошибка обновления данных', 'err');
+    } finally {
+      if (refreshInFlight === run) refreshInFlight = null;
+      if (seq === refreshSeq) {
+        state.loading = false;
+        if (!(background && isUserEditingInput())) {
+          render();
+        }
       }
     }
-  } catch (err) {
-    if (!background) addToast(err.message || 'Ошибка обновления данных', 'err');
-  } finally {
-    state.loading = false;
-    if (!(background && isUserEditingInput())) {
-      render();
-    }
-  }
+  })();
+  refreshInFlight = run;
+  return run;
 }
 
 function renderModals() {
@@ -448,12 +467,12 @@ document.addEventListener('click', async (ev) => {
       if (kind === 'open-viewer-tab') {
         state.activeTab = 'queue-workbenches';
         state.tasksViewMode = 'viewer';
-        await transport.callTool('app_project_viewer_action', { action: 'refresh_summary', port: 8765 }).catch(() => {});
+        await transport.callTool('app_project_viewer_action', { action: 'refresh_summary', port: getViewerPort() }).catch(() => {});
         await refreshDashboard(true);
         return render();
       }
       if (kind === 'viewer-restart') {
-        await transport.callTool('app_project_viewer_action', { action: 'restart', port: 8765, confirmAction: true });
+        await transport.callTool('app_project_viewer_action', { action: 'restart', port: getViewerPort(), confirmAction: true });
         await refreshDashboard(true);
         return addToast('Project Viewer V2 перезапущен с новым токеном');
       }
@@ -751,7 +770,7 @@ document.addEventListener('click', async (ev) => {
       const cmd = btn.dataset.cmd || 'status';
       const res = await transport.callTool('app_project_viewer_action', {
         action: cmd,
-        port: 8765,
+        port: getViewerPort(),
         confirmAction: ['start', 'restart', 'stop'].includes(cmd),
       });
       await refreshDashboard(true);

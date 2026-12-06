@@ -16,8 +16,16 @@ import {
 } from '../src/core/config-store.mjs';
 import { stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
+import { ProcessSupervisor, MAX_RETAINED_JOBS, resolvePwshExecutable } from '../src/core/process-supervisor.mjs';
 import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
-import { collectAllTelemetry, estimateCacheSavingsUsd, estimateCostUsd, resolvePricingRate } from '../src/core/telemetry-collector.mjs';
+import {
+  clearTelemetryFileCache,
+  collectAllTelemetry,
+  collectCodexTelemetry,
+  estimateCacheSavingsUsd,
+  estimateCostUsd,
+  resolvePricingRate,
+} from '../src/core/telemetry-collector.mjs';
 import { createBackupHandoverModule } from '../src/modules/backup-handover.mjs';
 import { createExtensionsSystemModule } from '../src/modules/extensions-system.mjs';
 import { createFleetModelsModule } from '../src/modules/fleet-models.mjs';
@@ -627,4 +635,169 @@ test('MCP stdio server launches cleanly when path contains spaces and Cyrillic c
     })}\n`);
   });
   assert.equal(reply.result?.serverInfo?.name, 'df-control-center');
+});
+
+test('T-258: config CAS conflict detection, default-extensions fallback, ProcessSupervisor LRU cap, parallel module summary, streaming telemetry cache, and status TTL cache', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  // 1. ConfigStore CAS optimistic concurrency + default-extensions fallback
+  const store = new ControlConfigStore({
+    roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: '', kbRoot: '', configured: false },
+  });
+  const repoExts = await store.readRepoExtensions();
+  assert.ok(Array.isArray(repoExts.extensions) && repoExts.extensions.length >= 5);
+
+  const first = await store.writeControlConfig({ queuePaused: false });
+  assert.equal(first.revision, 1);
+  const second = await store.writeControlConfig({
+    queuePaused: true,
+    _expectedRevision: first.revision,
+    _expectedUpdatedAtUtc: first.updatedAtUtc,
+  });
+  assert.equal(second.revision, 2);
+  await assert.rejects(
+    () => store.writeControlConfig({ queuePaused: false, _expectedRevision: first.revision }),
+    /CONFIG_CONFLICT:STALE_REVISION/,
+  );
+  await assert.rejects(
+    () => store.writeControlConfig({ queuePaused: false, _expectedUpdatedAtUtc: first.updatedAtUtc }),
+    /CONFIG_CONFLICT:STALE_UPDATED_AT/,
+  );
+
+  // 2. ProcessSupervisor resolvePwshExecutable & pruneCompletedJobs LRU cap
+  assert.ok(typeof resolvePwshExecutable() === 'string' && resolvePwshExecutable().length > 0);
+  const sup = new ProcessSupervisor();
+  for (let i = 0; i < MAX_RETAINED_JOBS + 10; i++) {
+    sup.jobs.set(`job-done-${i}`, {
+      jobId: `job-done-${i}`,
+      kind: 'test',
+      ticketId: '',
+      agent: '',
+      model: '',
+      reasoningEffort: '',
+      pid: null,
+      status: 'completed',
+      startedAtUtc: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+      endedAtUtc: new Date(1_700_000_000_500 + i * 1000).toISOString(),
+      exitCode: 0,
+      output: '',
+      child: null,
+    });
+  }
+  sup.jobs.set('job-active-1', {
+    jobId: 'job-active-1',
+    kind: 'test',
+    ticketId: '',
+    agent: '',
+    model: '',
+    reasoningEffort: '',
+    pid: 999999,
+    status: 'running',
+    startedAtUtc: new Date(1_600_000_000_000).toISOString(),
+    endedAtUtc: null,
+    exitCode: null,
+    output: '',
+    child: null,
+  });
+  const evicted = sup.pruneCompletedJobs();
+  assert.equal(evicted, 11);
+  assert.equal(sup.jobs.size, MAX_RETAINED_JOBS);
+  assert.ok(sup.jobs.has('job-active-1'));
+
+  // 3. Parallel ModuleRegistry.getDashboardSnapshot execution
+  let activeConcurrent = 0;
+  let maxConcurrent = 0;
+  const makeDelayedModule = (id, delayMs) => ({
+    id,
+    tools: [],
+    async getSummary() {
+      activeConcurrent += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeConcurrent);
+      await new Promise((r) => setTimeout(r, delayMs));
+      activeConcurrent -= 1;
+      return { descriptor: { id, title: id, shortTitle: id, order: 1 }, data: { ok: true }, alerts: [] };
+    },
+  });
+  const parallelReg = createModuleRegistry([makeDelayedModule('m1', 40), makeDelayedModule('m2', 40), makeDelayedModule('m3', 40)]);
+  await parallelReg.getDashboardSnapshot({ roots: { configured: false }, store });
+  assert.equal(maxConcurrent, 3);
+
+  // 4. Streaming telemetry collector + partial cap flag + mtime/size incremental cache
+  clearTelemetryFileCache();
+  const s1Path = path.join(sb.codexHome, 'sessions', '2026', '12', '05', 'stream1.jsonl');
+  const s2Path = path.join(sb.codexHome, 'sessions', '2026', '12', '05', 'stream2.jsonl');
+  const linePayload = (n) => JSON.stringify({
+    timestamp: '2026-12-05T10:00:00Z',
+    type: 'event_msg',
+    payload: { type: 'token_count', info: { total_token_usage: { input_tokens: n, cached_input_tokens: 0, output_tokens: 100, total_tokens: n + 100 } } },
+  });
+  await fs.writeFile(s1Path, `${linePayload(1000)}\n`);
+  await fs.writeFile(s2Path, `${linePayload(2000)}\n`);
+  const partialRes = await collectCodexTelemetry({ codexHome: sb.codexHome, nowMs: Date.parse('2026-12-05T12:00:00Z'), todayStartMs: Date.parse('2026-12-05T00:00:00Z'), maxFiles: 1 });
+  assert.equal(partialRes.partial, true);
+  assert.equal(partialRes.totalFilesFound, 2);
+  assert.equal(partialRes.scannedFiles, 1);
+
+  const cachedRes1 = await collectCodexTelemetry({ codexHome: sb.codexHome, nowMs: Date.parse('2026-12-05T12:00:00Z'), todayStartMs: Date.parse('2026-12-05T00:00:00Z') });
+  const cachedRes2 = await collectCodexTelemetry({ codexHome: sb.codexHome, nowMs: Date.parse('2026-12-05T12:00:00Z'), todayStartMs: Date.parse('2026-12-05T00:00:00Z') });
+  assert.equal(cachedRes1.partial, false);
+  assert.equal(cachedRes2.records.length, cachedRes1.records.length);
+
+  // 5. Status TTL cache + cache invalidation via MCP stdio server
+  const serverPath = path.join(CC_ROOT, 'src', 'server', 'mcp-server.mjs');
+  await fs.writeFile(path.join(sb.hubRoot, 'control-plane-config.json'), JSON.stringify({ schemaVersion: 3, queuePaused: false }));
+  const child = spawn(process.execPath, [serverPath, '--data-dir', sb.dataDir], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DF_CONTROL_HUB_ROOT: sb.hubRoot,
+      DF_CONTROL_V2_ROOT: sb.dir,
+      DF_CONTROL_KB_ROOT: sb.dir,
+      DF_CONTROL_DEV_ROOT: sb.dir,
+    },
+  });
+  t.after(() => {
+    try { child.kill('SIGKILL'); } catch {}
+  });
+  const pending = new Map();
+  let buf = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 8000);
+    pending.set(id, (msg) => {
+      clearTimeout(timer);
+      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+  await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't258-cache', version: '1.0' } });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  const st1 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
+  const st2 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
+  assert.equal(st1.structuredContent.generatedAtUtc, st2.structuredContent.generatedAtUtc);
+  const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent.sessionToken;
+  await rpc('tools/call', {
+    name: 'app_register_extension',
+    arguments: { id: 'cache-inv-test', title: 'Cache Inv', subcommand: ['version'], _appToken: dashTok, confirmAction: true },
+  });
+  const st3 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
+  assert.notEqual(st3.structuredContent.generatedAtUtc, st1.structuredContent.generatedAtUtc);
 });

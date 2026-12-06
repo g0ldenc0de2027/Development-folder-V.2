@@ -284,7 +284,8 @@ $relChecksOk = (
     $relJson.checks.kbReleaseReady.pass -and
     $relJson.checks.kbReleaseReady.policyLockValid -and
     $relJson.checks.kbReleaseReady.draftCount -eq 0 -and
-    $relJson.checks.kbReleaseReady.acceptedCount -ge 26
+    $relJson.checks.kbReleaseReady.acceptedCount -ge 26 -and
+    $relJson.checks.nodeRuntime.pass
 )
 if ($statusClean) {
     Assert-That ($relRes.ExitCode -eq 0 -and $relJson.status -ceq 'pass' -and $relChecksOk) 'df doctor -Release -Json passes all 12 release-readiness checks on clean worktree'
@@ -412,8 +413,18 @@ try {
     Assert-That (
         $relJson.checks.depsAudit.vulnerabilityStatus -ceq 'NOT_COVERED' -and
         $relJson.checks.depsAudit.vulnerabilityCovered -eq $false -and
-        ($relJson.checks.depsAudit.stacks -ccontains 'ts-web')
-    ) 'df doctor -Release exposes honest depsAudit.vulnerabilityStatus=NOT_COVERED and detects nested control-center ts-web'
+        ($relJson.checks.depsAudit.stacks -ccontains 'ts-web') -and
+        $relJson.checks.nodeRuntime.pass
+    ) 'df doctor -Release exposes honest depsAudit.vulnerabilityStatus=NOT_COVERED, nodeRuntime parity, and detects nested control-center ts-web'
+
+    $ccDepsRes = Invoke-DfProcess -Arguments @('deps', 'audit', '-ProjectRoot', (Join-Path $repoRoot 'control-center'), '-Json')
+    $ccDepsObj = $ccDepsRes.StdOut | ConvertFrom-Json
+    Assert-That (
+        $ccDepsRes.ExitCode -eq 0 -and
+        $ccDepsObj.policy.status -ceq 'PASS' -and
+        $ccDepsObj.spdxLicenseGuard.status -ceq 'PASS' -and
+        ($ccDepsObj.resolution.source -ccontains 'package-lock.json')
+    ) 'control-center package-lock.json feeds df deps audit resolution.source and passes SPDX license guard'
 } finally {
     Remove-GitFixtureTempDirectory $cliHardRoot
 }
