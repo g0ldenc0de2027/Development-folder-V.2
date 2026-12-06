@@ -382,10 +382,19 @@ function renderOwnerQueue() {
     const prio = task.action?.priority ?? (task.action?.blocked ? 'P0' : 'P1');
     const whyText = task.action?.why ?? 'needsDecision=true';
     const losesSource = task.unreadable.length || pending.some(version => version.sources.some(source => source.stale));
+    const waitDates = pending
+      .map(version => Date.parse(version.statusSince ?? ''))
+      .filter(ms => Number.isFinite(ms));
+    const earliestWait = waitDates.length ? Math.min(...waitDates) : null;
     entry.append(node('strong', project.name + ' · '), open, ' ', ltrCode(prio),
       node('div', action + (task.action?.blocked ? ' · Заблокировано' : '')),
-      node('div', t('queue.why') + ': ' + whyText),
-      node('div', 'Дата ожидания: нет даты' + (losesSource ? ' · Источник прочитан не полностью' : '')));
+      node('div', t('queue.why') + ': ' + whyText));
+    if (earliestWait !== null || losesSource) {
+      const waitParts = [];
+      if (earliestWait !== null) waitParts.push('Ожидание с ' + new Date(earliestWait).toLocaleString(uiLocale()));
+      if (losesSource) waitParts.push('Источник прочитан не полностью');
+      entry.append(node('div', waitParts.join(' · ')));
+    }
     if (pending.some(version => version.links.length) || task.assignments?.length || Boolean(task.evidence?.record)) {
       entry.append(node('div', 'Доказательства в карточке'));
     }
@@ -1184,14 +1193,19 @@ function validSnapshot(snapshot) {
     project.tasks.every(task => task && typeof task.id === 'string' && strings(task.unreadable) &&
       Array.isArray(task.versions) && task.versions.every(versionValid)));
 }
+let refreshSequence = 0;
 async function load(refresh) {
   const button = byId('refresh');
+  const cardRefresh = byId('refresh-card');
   if (button.disabled) return;
+  const sequence = ++refreshSequence;
   button.disabled = true;
-  byId('refresh-card').setAttribute('aria-disabled', 'true');
+  cardRefresh.disabled = true;
+  cardRefresh.setAttribute('aria-disabled', 'true');
   byId('notice').textContent = 'Чтение источников…';
   try {
     const snapshot = await request(refresh ? 'refresh' : 'summary', refresh ? 'POST' : 'GET');
+    if (sequence !== refreshSequence) return;
     if (!validSnapshot(snapshot)) throw new Error('Invalid summary');
     if (refresh) clearPeriod();
     const focusedTask = document.activeElement?.matches('button.task') ? document.activeElement : null;
@@ -1213,21 +1227,26 @@ async function load(refresh) {
         byId('versions').replaceChildren(node('p', 'Карточка отсутствует в текущем снимке.'));
       }
     }
+    if (sequence !== refreshSequence) return;
     byId('notice').textContent = projects.some(project =>
       project.queue?.stale || project.sources.some(source => source.error) ||
       project.evidence?.state === 'stale' || project.evidence?.state === 'unavailable' ||
       project.journal?.state === 'stale' || project.journal?.state === 'unavailable')
       ? 'Часть источников прочитать не удалось.' : '';
   } catch {
+    if (sequence !== refreshSequence) return;
     byId('notice').textContent = hasSnapshot ? 'Обновление не удалось. Показаны данные последней загрузки.' : 'Не удалось загрузить проекты. Повторите попытку.';
   } finally {
     button.disabled = false;
-    byId('refresh-card').removeAttribute('aria-disabled');
+    cardRefresh.disabled = false;
+    cardRefresh.removeAttribute('aria-disabled');
   }
 }
 
 byId('refresh').addEventListener('click', () => load(true));
-byId('refresh-card').addEventListener('click', () => load(true));
+byId('refresh-card').addEventListener('click', () => {
+  if (!byId('refresh-card').disabled) load(true);
+});
 byId('view').addEventListener('change', renderRows);
 byId('stage').addEventListener('change', renderRows);
 byId('back').addEventListener('click', () => showProject(undefined));

@@ -6,12 +6,23 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Start-RegressionViewer([string]$ScriptPath, [string]$Registry) {
-    for ($attempt = 0; $attempt -lt 5; $attempt++) {
-        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $rng = [Random]::new()
+    for ($attempt = 0; $attempt -lt 15; $attempt++) {
+        $candidate = $rng.Next(20000, 60000)
+        $port = 0
         try {
-            $probe.Start()
-            $port = $probe.LocalEndpoint.Port
-        } finally { $probe.Stop() }
+            $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $candidate)
+            try {
+                $probe.Start()
+                $port = $probe.LocalEndpoint.Port
+            } finally { $probe.Stop() }
+        } catch {
+            $probe0 = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            try {
+                $probe0.Start()
+                $port = $probe0.LocalEndpoint.Port
+            } finally { $probe0.Stop() }
+        }
         $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
@@ -34,6 +45,7 @@ function Start-RegressionViewer([string]$ScriptPath, [string]$Registry) {
             if ($errors.Result -notmatch 'PROJECT_VIEWER_PORT_IN_USE') {
                 throw "Viewer startup failed: $($errors.Result)"
             }
+            Start-Sleep -Milliseconds $rng.Next(50, 151)
         } finally {
             if (!$ready) {
                 if (!$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
@@ -41,7 +53,7 @@ function Start-RegressionViewer([string]$ScriptPath, [string]$Registry) {
             }
         }
     }
-    throw 'Viewer could not bind a port after five attempts'
+    throw 'Viewer could not bind a port after 15 attempts'
 }
 
 $parent = [IO.Path]::GetFullPath($TempRoot)
@@ -73,10 +85,11 @@ try {
     $server.Start()
     $address = "http://127.0.0.1:$($server.LocalEndpoint.Port)/"
     $date = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(3)).ToString('dd.MM.yyyy', [Globalization.CultureInfo]::InvariantCulture)
+    $slowHold = [Threading.ManualResetEventSlim]::new($false)
     $publisher = [PowerShell]::Create()
     $null = $publisher.AddScript({
-        param($Listener, $Date)
-        foreach ($slow in @($false, $true)) {
+        param($Listener, $Date, $Hold)
+        foreach ($slow in @($false, $true, $false)) {
             $socket = $Listener.AcceptTcpClient()
             try {
                 $stream = $socket.GetStream()
@@ -88,10 +101,10 @@ try {
                 $stream.Write($header, 0, $header.Length)
                 $stream.Write($body, 0, $(if ($slow) { 1 } else { $body.Length }))
                 $stream.Flush()
-                if ($slow) { Start-Sleep -Seconds 4 }
+                if ($slow) { $null = $Hold.Wait(8000) }
             } finally { $socket.Dispose() }
         }
-    }).AddArgument($server).AddArgument($date)
+    }).AddArgument($server).AddArgument($date).AddArgument($slowHold)
     try {
         $publish = $publisher.BeginInvoke()
         & $module { param($Address) $script:CbrEndpoint = $Address } $address
@@ -109,8 +122,42 @@ try {
                 if ($exception -is [OperationCanceledException]) { $bodyTimedOut = $true; break }
                 $exception = $exception.InnerException
             }
+        } finally {
+            $slowHold.Set()
         }
-        if (!$bodyTimedOut -or $watch.Elapsed.TotalSeconds -gt 3) { throw 'PRG-014 deadline did not cover body' }
+        if (!$bodyTimedOut -or $watch.Elapsed.TotalSeconds -ge 6) { throw 'PRG-014 deadline did not cover body cleanly' }
+
+        $deleteShare = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+        $openReader = [IO.File]::Open($cache, [IO.FileMode]::Open, [IO.FileAccess]::Read, $deleteShare)
+        try {
+            $concurrent = Update-CbrUsdRateSnapshot -Path $cache -CancellationToken ([Threading.CancellationToken]::None)
+            if ($concurrent.state -cne 'current' -or $concurrent.snapshot.ratePerUsd -ne 80) {
+                throw 'V319-VIEWER-01 concurrent atomic replace failed under delete-sharing reader'
+            }
+        } finally {
+            $openReader.Dispose()
+        }
+        $hash = (Get-FileHash -LiteralPath $cache).Hash
+
+        $junctionParent = Join-Path $parent ('project-fx-junction-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Junction -Path $junctionParent -Target $root)
+        try {
+            $junctionCache = Join-Path $junctionParent 'actual-provider-cache.json'
+            if ($null -ne (& $module { param($Path, $Today) Read-CbrCache $Path $Today } $junctionCache $today)) {
+                throw 'V319-VIEWER-01 Read-CbrCache accepted reparse point ancestor'
+            }
+            $rejectedReparse = $false
+            try {
+                $null = Update-CbrUsdRateSnapshot -Path $junctionCache -CancellationToken ([Threading.CancellationToken]::None)
+            } catch {
+                if ($_.Exception.Message -cne 'CBR_FX_REPARSE_POINT') { throw }
+                $rejectedReparse = $true
+            }
+            if (!$rejectedReparse) { throw 'V319-VIEWER-01 Update-CbrUsdRateSnapshot accepted reparse point ancestor' }
+        } finally {
+            if (Test-Path -LiteralPath $junctionParent) { [IO.Directory]::Delete($junctionParent) }
+        }
+
         $cancelled = [Threading.CancellationToken]::new($true)
         $stale = Update-CbrUsdRateSnapshot -Path $cache -CancellationToken $cancelled
         $empty = Update-CbrUsdRateSnapshot -Path (Join-Path $root 'absent-cache.json') -CancellationToken $cancelled
@@ -123,11 +170,13 @@ try {
         if ($null -eq $warm -or $warm.state -cne 'stale' -or $warm.snapshot.ratePerUsd -ne 80 -or $null -ne $warmMissing) {
             throw 'A30-P1-13 Read-CbrUsdRateCache did not return stale cache or null when missing'
         }
-        'PASS: PRG-014 real transport limits body time and preserves last validated cache'
+        'PASS: PRG-014 real transport limits body time, enforces reparse-chain, replaces atomically under delete-share and preserves cache'
     } finally {
+        $slowHold.Set()
         $server.Stop()
         $publisher.Stop()
         $publisher.Dispose()
+        $slowHold.Dispose()
     }
     $scripts = Join-Path $root 'scripts'
     $lib = Join-Path $scripts 'lib'

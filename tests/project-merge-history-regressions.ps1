@@ -61,6 +61,26 @@ try {
     $changed = [IO.File]::ReadAllText($history) + [char]10
     $replacementHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($changed)))
     Assert-Refusal 'MERGE_HISTORY_CHANGED' $replacementHash
+
+    $mock.change = $false
+    $mock.response = '[[{"number":1,"state":"closed","base":{"ref":"main"},"head":{"ref":"task/T-001-demo"},"merged_at":"2026-11-01T00:00:00Z"},{"number":2,"state":"closed","base":{"ref":"main"},"head":{"ref":"task/T-002-demo"},"merged_at":"2026-11-02T00:00:00Z"},{"number":3,"state":"closed","base":{"ref":"main"},"head":{"ref":"dependabot/npm_and_yarn/control-center/zod-4.6.7"},"merged_at":"2026-11-03T00:00:00Z"}],[]]'
+    Assert-Refusal 'MERGE_HISTORY_TASK_MAPPING_REQUIRED' $replacementHash
+
+    $withAllowlist = & $scriptPath @inputs -AllowedNonTaskBranchPrefixes @('dependabot/') | ConvertFrom-Json
+    if ($withAllowlist.additions.Count -ne 0 -or $withAllowlist.skippedNonTaskPulls.Count -ne 1 -or
+        $withAllowlist.skippedNonTaskPulls[0].number -ne 3 -or
+        $withAllowlist.skippedNonTaskPulls[0].branch -cne 'dependabot/npm_and_yarn/control-center/zod-4.6.7') {
+        throw 'AllowedNonTaskBranchPrefixes did not skip dependabot PR cleanly'
+    }
+    'PASS: V319-VIEWER-01 AllowedNonTaskBranchPrefixes skips non-task PR while default fails closed'
+
+    $mock.response = '[[{"number":1,"state":"closed","base":{"ref":"main"},"head":{"ref":"task/T-001-demo"},"merged_at":"2026-11-01T00:00:00Z"},{"number":2,"state":"closed","base":{"ref":"main"},"head":{"ref":"task/T-002-demo"},"merged_at":"2026-11-02T00:00:00Z"},{"number":4,"state":"closed","base":{"ref":"main"},"head":{"ref":"release/hotfix-1"},"merged_at":"2026-11-03T00:00:00Z"}],[]]'
+    $withMap = & $scriptPath @inputs -BranchTaskMap @{ 'release/hotfix-1' = 'T-099' } | ConvertFrom-Json
+    if ($withMap.additions.Count -ne 1 -or $withMap.additions[0].taskId -cne 'T-099' -or
+        $withMap.additions[0].eventId -cne 'pr-4-merged') {
+        throw 'BranchTaskMap did not map non-task branch cleanly'
+    }
+    'PASS: V319-VIEWER-01 BranchTaskMap maps explicit non-task branch to task ID'
 } finally {
     [IO.File]::Delete($history)
 }

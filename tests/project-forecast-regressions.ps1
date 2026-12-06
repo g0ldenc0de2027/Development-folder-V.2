@@ -155,3 +155,15 @@ Assert-That ($governance.calibrationStatus -ceq 'CALIBRATING' -and
     $governance.metrics.passK.calibrationStatus -ceq 'CALIBRATING' -and
     $governance.passKAssumption -ceq 'independent_outcomes' -and
     ($governance.stopRulesTriggered -join ',') -ceq 'REVIEW_RUBBER_STAMP') 'DF-26 stop rules use each metric sample size'
+
+$completedMissingScope = Get-ProjectDateForecast @options -CompletedAt $options.AsOf
+Assert-That ($completedMissingScope.state -ceq 'not_assessed' -and $completedMissingScope.reason -ceq 'scope_unavailable') 'V319-VIEWER-01 CompletedAt with null RemainingWeight returns scope_unavailable'
+
+$completedWithRemaining = $false
+try {
+    $null = Get-ProjectDateForecast @options -RemainingWeight 1 -CompletedAt $options.AsOf
+} catch {
+    if ($_.Exception.Message -cne 'PROJECT_FORECAST_INVALID_INPUT') { throw }
+    $completedWithRemaining = $true
+}
+Assert-That $completedWithRemaining 'V319-VIEWER-01 CompletedAt with positive RemainingWeight throws PROJECT_FORECAST_INVALID_INPUT'

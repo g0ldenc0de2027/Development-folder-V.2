@@ -140,7 +140,25 @@ try {
     $bomSnapshot = Read-ProjectDecisionJournal -Path $path -ProjectId demo -Baselines $baselines
     Assert-Journal ($bomSnapshot.document.events.Count -eq 5) 'Decision journal with UTF-8 BOM failed to parse'
     Assert-Journal (@($directory.GetFiles()).Count -eq 1) 'Unexpected staged files'
-    'PASS: publish, replay, conflict, writer contention, replacement failure, revoke, BOM handling and cleanup'
+
+    $reparseDir = Join-Path ([IO.Path]::GetFullPath($TempRoot)) ('decision-journal-junction-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Junction -Path $reparseDir -Target $directory.FullName)
+    $beforeJunctionHash = (Get-FileHash -LiteralPath $path).Hash
+    try {
+        $junctionRefused = $false
+        try {
+            $null = & $writer -JournalPath (Join-Path $reparseDir 'decisions.json') -ProjectId 'demo' -Baselines $baselines -Decision $candidate
+        } catch {
+            if ($_.Exception.Message -cne 'REPARSE_POINT') { throw }
+            $junctionRefused = $true
+        }
+        Assert-Journal $junctionRefused 'Decision writer failed to reject reparse point ancestor'
+        Assert-Journal ((Get-FileHash -LiteralPath $path).Hash -ceq $beforeJunctionHash) 'Reparse point rejection mutated journal'
+    } finally {
+        if (Test-Path -LiteralPath $reparseDir) { [IO.Directory]::Delete($reparseDir) }
+    }
+
+    'PASS: publish, replay, conflict, writer contention, replacement failure, revoke, BOM handling, reparse protection and cleanup'
 } finally {
     [IO.File]::Delete($path)
     $directory.Delete()
