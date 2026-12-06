@@ -8,13 +8,35 @@
 
 ## Зона файлов
 
-- `rules/RULES.md`, `rules/modules/01-knowledge-and-calibration.md` .. `07-research-and-decisions.md`, `rules/policy-lock.json`
-- `docs/rules-coverage.md` (замена удалённого `rules/COVERAGE.md`)
-- `scripts/kb.ps1`, `scripts/lib/StudioWorkflow.psm1`, `scripts/df.ps1`, `scripts/lib/DfMcp.psm1`
-- `config/capability-map.json`, `control-center/src/modules/queue-workbenches.mjs`
-- `README.md`, `CHANGELOG.md`, `docs/local-knowledge.md`, `docs/handoff.md`, `spec/local-knowledge.md`, `spec/ТЗ.md`, `spec/СОСТОЯНИЕ.md`
-- `tests/kb-regressions.ps1`, `tests/df-cli-regressions.ps1`, `tests/df-docs-and-gc-regressions.ps1`
-- `tasks/T-265-rules-051-and-release-v319.md`, `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `README.md`
+- `config/capability-map.json`
+- `control-center/src/modules/queue-workbenches.mjs`
+- `docs/handoff.md`
+- `docs/local-knowledge.md`
+- `docs/rules-coverage.md`
+- `rules/COVERAGE.md`
+- `rules/RULES.md`
+- `rules/modules/01-knowledge-and-calibration.md`
+- `rules/modules/02-spec-and-quality.md`
+- `rules/modules/03-agents-and-workspace.md`
+- `rules/modules/04-git-and-release.md`
+- `rules/modules/05-security.md`
+- `rules/modules/06-ui-i18n-help.md`
+- `rules/modules/07-research-and-decisions.md`
+- `rules/policy-lock.json`
+- `scripts/df.ps1`
+- `scripts/kb.ps1`
+- `scripts/lib/DfMcp.psm1`
+- `scripts/lib/StudioWorkflow.psm1`
+- `spec/local-knowledge.md`
+- `spec/СОСТОЯНИЕ.md`
+- `spec/ТЗ.md`
+- `tasks/INDEX.md`
+- `tasks/T-265-rules-051-and-release-v319.md`
+- `tests/df-cli-regressions.ps1`
+- `tests/df-docs-and-gc-regressions.ps1`
+- `tests/kb-regressions.ps1`
 
 ## Приёмка
 
