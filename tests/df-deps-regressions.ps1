@@ -272,6 +272,78 @@ try {
         ($nestedSbom1.sbomSha256 -ceq $nestedSbom2.sbomSha256) -and
         ($nestedSbom1.sbom.components[0].properties | Where-Object { $_.name -ceq 'studio:manifest' } | Select-Object -First 1).value -ceq 'control-center/package.json'
     ) 'DepsAudit/New-DfSbom discover nested control-center/package.json and produce deterministic timestamp without SOURCE_DATE_EPOCH'
+
+    # 8. T-260 V319-FACTORY-01: pnpm-lock.yaml and uv.lock parsers produce resolved-lock SBOMs
+    $pnpmDir = Join-Path $fixtureRoot 'pnpm-resolved'
+    [void][IO.Directory]::CreateDirectory($pnpmDir)
+    [IO.File]::WriteAllText((Join-Path $pnpmDir '.npmrc'), "minimum-release-age=10080`nsave-exact=true`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $pnpmDir 'package.json'), '{"name":"pnpm-app","dependencies":{"zod":"3.24.0"},"devDependencies":{"typescript":"5.7.3"}}' + "`n", $utf8)
+    $pnpmLockSample = @(
+        "lockfileVersion: '9.0'",
+        'importers:',
+        '  .:',
+        '    dependencies:',
+        '      zod:',
+        '        specifier: 3.24.0',
+        '        version: 3.24.2',
+        'packages:',
+        "  'zod@3.24.2':",
+        "    resolution: {integrity: sha512-abc}",
+        "  'typescript@5.7.3':",
+        "    resolution: {integrity: sha512-def}",
+        "  '@types/node@22.10.2':",
+        "    resolution: {integrity: sha512-ghi}"
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $pnpmDir 'pnpm-lock.yaml'), ($pnpmLockSample + "`n"), $utf8)
+    $pnpmAudit = Invoke-DfDepsAudit -ProjectRoot $pnpmDir -Tier 'C2'
+    $pnpmSbom = New-DfSbom -ProjectRoot $pnpmDir -TimestampUtc $fixedTime
+    $pnpmPurls = @($pnpmSbom.sbom.components | ForEach-Object { $_.purl })
+    Assert-That (
+        $pnpmAudit.resolution.complete -and
+        $pnpmAudit.resolution.status -ceq 'PASS' -and
+        ($pnpmAudit.resolution.source -ccontains 'pnpm-lock.yaml') -and
+        $pnpmSbom.mode -ceq 'resolved-lock' -and
+        $pnpmSbom.complete -and
+        ($pnpmPurls -ccontains 'pkg:npm/zod@3.24.2') -and
+        ($pnpmPurls -ccontains 'pkg:npm/%40types/node@22.10.2')
+    ) 'DepsAudit/New-DfSbom parses pnpm-lock.yaml into resolved-lock CycloneDX SBOM'
+
+    $uvDir = Join-Path $fixtureRoot 'uv-resolved'
+    [void][IO.Directory]::CreateDirectory($uvDir)
+    [IO.File]::WriteAllText((Join-Path $uvDir 'pyproject.toml'), "[project]`nname = `"uv-app`"`ndependencies = [`"fastapi>=0.115.0`"]`n", $utf8)
+    $uvLockSample = @(
+        'version = 1',
+        'requires-python = ">=3.12"',
+        '',
+        '[[package]]',
+        'name = "uv-app"',
+        'version = "0.1.0"',
+        'source = { virtual = "." }',
+        '',
+        '[[package]]',
+        'name = "fastapi"',
+        'version = "0.115.6"',
+        'source = { registry = "https://pypi.org/simple" }',
+        '',
+        '[[package]]',
+        'name = "starlette"',
+        'version = "0.41.3"',
+        'source = { registry = "https://pypi.org/simple" }'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $uvDir 'uv.lock'), ($uvLockSample + "`n"), $utf8)
+    $uvAudit = Invoke-DfDepsAudit -ProjectRoot $uvDir -Tier 'C2'
+    $uvSbom = New-DfSbom -ProjectRoot $uvDir -TimestampUtc $fixedTime
+    $uvPurls = @($uvSbom.sbom.components | ForEach-Object { $_.purl })
+    Assert-That (
+        $uvAudit.resolution.complete -and
+        $uvAudit.resolution.status -ceq 'PASS' -and
+        ($uvAudit.resolution.source -ccontains 'uv.lock') -and
+        $uvSbom.mode -ceq 'resolved-lock' -and
+        $uvSbom.complete -and
+        $uvSbom.componentCount -eq 2 -and
+        ($uvPurls -ccontains 'pkg:pypi/fastapi@0.115.6') -and
+        ($uvPurls -ccontains 'pkg:pypi/starlette@0.41.3')
+    ) 'DepsAudit/New-DfSbom parses uv.lock into resolved-lock CycloneDX SBOM excluding virtual root'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
