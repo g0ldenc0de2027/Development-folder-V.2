@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -950,8 +950,35 @@ printf '%s\n' "$task_id"
             Invoke-Git $registeredMainTree @('config','--worktree','core.bare','false') | Out-Null
         }
     }
+    Case 'task worktree with un-triaged KB inbox drafts is blocked in Publish mode while main stays allowed' {
+        $excludeFile = Join-Path $admin 'info/exclude'
+        $prevExclude = if ([IO.File]::Exists($excludeFile)) { [IO.File]::ReadAllText($excludeFile, $utf8) } else { '' }
+        [IO.File]::WriteAllText($excludeFile, $prevExclude + "`ndata/`n", $utf8)
+        $leftoverFile = Join-Path $mainTree 'leftover.txt'
+        if ([IO.File]::Exists($leftoverFile)) { [IO.File]::Delete($leftoverFile) }
+        $mainInbox = Join-Path $registeredMainTree 'data/knowledge/inbox'
+        $taskInbox = Join-Path $mainTree 'data/knowledge/inbox'
+        [IO.Directory]::CreateDirectory($mainInbox) | Out-Null
+        [IO.Directory]::CreateDirectory($taskInbox) | Out-Null
+        $mainDraft = Join-Path $mainInbox 'main-ok.json'
+        $taskDraft = Join-Path $taskInbox 'task-pending.json'
+        [IO.File]::WriteAllText($mainDraft, '{"id":"main-ok"}' + "`n", $utf8)
+        try {
+            $mainOk = Invoke-Audit -Mode 'Publish' -RepositoryRoot $mainTree
+            if ($mainOk.ExitCode -ne 0) { throw ('MAIN_INBOX_DOES_NOT_BLOCK: expected exit 0, got ' + $mainOk.ExitCode + '; ' + $mainOk.Output + $mainOk.Error) }
+            [IO.File]::WriteAllText($taskDraft, '{"id":"task-pending"}' + "`n", $utf8)
+            $taskBlocked = Invoke-Audit -Mode 'Publish' -RepositoryRoot $mainTree
+            if ($taskBlocked.ExitCode -eq 0 -or $taskBlocked.Output -notmatch 'BLOCKED: task worktree has un-triaged KB inbox drafts') {
+                throw ('TASK_INBOX_BLOCK_MESSAGE_MISSING:' + $taskBlocked.Output + $taskBlocked.Error)
+            }
+        } finally {
+            if ([IO.File]::Exists($mainDraft)) { [IO.File]::Delete($mainDraft) }
+            if ([IO.File]::Exists($taskDraft)) { [IO.File]::Delete($taskDraft) }
+            [IO.File]::WriteAllText($excludeFile, $prevExclude, $utf8)
+        }
+    }
 
-    if ($passed -ne 34) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 34, got ' + $passed) }
+    if ($passed -ne 35) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 35, got ' + $passed) }
     Write-Output ('TASK-WORKTREE-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

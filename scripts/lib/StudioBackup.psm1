@@ -85,6 +85,7 @@ function Invoke-DfBackupRun {
         [string[]]$ExtraPaths = @(),
         [string]$SigningKeyPath,
         [string]$Signer = 'operator',
+        [switch]$IncludeInbox,
         [switch]$DryRun
     )
 
@@ -113,6 +114,26 @@ function Invoke-DfBackupRun {
             $archPath = "studio/$relFromSrc"
             if ($seenArchivePaths.Add($archPath)) {
                 Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $f.FullName -List $items
+            }
+        }
+    }
+
+    if ($IncludeInbox) {
+        $inboxDir = Join-Path $srcRoot 'data/knowledge/inbox'
+        if ([IO.Directory]::Exists($inboxDir)) {
+            $inboxAttr = [IO.File]::GetAttributes($inboxDir)
+            if (($inboxAttr -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+                $safeInbox = Assert-KbLocalPath -Path $inboxDir -MustExist $true
+                foreach ($f in @(Get-ChildItem -LiteralPath $safeInbox -Recurse -File -Force)) {
+                    if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    if ($f.Extension -ieq '.part') { continue }
+                    $relFromSrc = [IO.Path]::GetRelativePath($srcRoot, $f.FullName).Replace('\', '/')
+                    if (Test-BackupSkippedPath -RelPath $relFromSrc) { continue }
+                    $archPath = "studio/$relFromSrc"
+                    if ($seenArchivePaths.Add($archPath)) {
+                        Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $f.FullName -List $items
+                    }
+                }
             }
         }
     }
@@ -188,6 +209,7 @@ function Invoke-DfBackupRun {
         $manifestObj = [ordered]@{
             schemaVersion = 1
             createdAtUtc  = [DateTimeOffset]::UtcNow.ToString('o')
+            includeInbox  = [bool]$IncludeInbox
             fileCount     = $manifestFiles.Count
             totalBytes    = $totalBytes
             files         = $manifestFiles
@@ -250,6 +272,7 @@ function Invoke-DfBackupRun {
         status               = if ($DryRun) { 'dry_run' } else { 'created' }
         projectRoot          = $srcRoot
         outDir               = $destDir
+        includeInbox         = [bool]$IncludeInbox
         archiveFile          = $archiveName
         archivePath          = $archivePath
         sidecarPath          = $sidecarPath
@@ -303,6 +326,8 @@ function Invoke-BackupArchiveVerification {
 
     $maxEntries = 20000
     [long]$maxUncompressedBytes = 536870912
+    $maxCompressionRatio = 100
+    [long]$ratioCheckMinBytes = 65536
     [long]$extractedBytesTotal = 0
     $entryCount = 0
 
@@ -344,13 +369,21 @@ function Invoke-BackupArchiveVerification {
                 if (-not [IO.Directory]::Exists($parent)) {
                     [void][IO.Directory]::CreateDirectory($parent)
                 }
+                if ($entry.Length -ge $ratioCheckMinBytes -and ($entry.CompressedLength -le 0 -or ($entry.Length / $entry.CompressedLength) -gt $maxCompressionRatio)) {
+                    throw 'BACKUP_ZIP_BOMB_RATIO'
+                }
+                [long]$entryExtractedBytes = 0
                 $es = $entry.Open()
                 try {
                     $outFs = [IO.File]::Open($targetPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
                     try {
                         while (($read = $es.Read($buf, 0, $buf.Length)) -gt 0) {
+                            $entryExtractedBytes += $read
                             $extractedBytesTotal += $read
                             if ($extractedBytesTotal -gt $maxUncompressedBytes) { throw 'BACKUP_ZIP_BOMB_DETECTED' }
+                            if ($entryExtractedBytes -ge $ratioCheckMinBytes -and ($entry.CompressedLength -le 0 -or ($entryExtractedBytes / $entry.CompressedLength) -gt $maxCompressionRatio)) {
+                                throw 'BACKUP_ZIP_BOMB_RATIO'
+                            }
                             $outFs.Write($buf, 0, $read)
                         }
                     } finally { $outFs.Dispose() }

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -1057,6 +1057,7 @@ VALUES (1, :cid, :csha, 2, 'unicode61-v1', :built, 'ready');
         $lockStream.Dispose()
     }
 
+    Clear-KbIndexFreshnessCache -ProjectRoot $corpus.projectRoot
     return [pscustomobject][ordered]@{
         status        = 'ready'
         collectionId  = $corpus.collectionId
@@ -1071,16 +1072,68 @@ VALUES (1, :cid, :csha, 2, 'unicode61-v1', :built, 'ready');
     }
 }
 
+$script:Kb2FreshnessCache = @{}
+
+function Clear-KbIndexFreshnessCache {
+    [CmdletBinding()]
+    param([string]$ProjectRoot)
+
+    if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
+        $script:Kb2FreshnessCache.Clear()
+        return
+    }
+    $prefix = [IO.Path]::GetFullPath($ProjectRoot).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar).ToUpperInvariant() + '|'
+    foreach ($k in @($script:Kb2FreshnessCache.Keys)) {
+        if ($k.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            $script:Kb2FreshnessCache.Remove($k)
+        }
+    }
+}
+
 function Ensure-FreshKbIndex {
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$IndexPath
     )
-    $corpus = Read-KbCatalogNormalized -Root $ProjectRoot
-    if ([string]::IsNullOrWhiteSpace($IndexPath)) {
-        $IndexPath = Join-Path $corpus.projectRoot '.index/kb.sqlite'
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
+    $effectiveIndexPath = if ([string]::IsNullOrWhiteSpace($IndexPath)) { Join-Path $fullRoot '.index/kb.sqlite' } else { $IndexPath }
+    $targetPath = Assert-KbLocalPath -Path $effectiveIndexPath -MustExist $false
+    $normRootKey = $fullRoot.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar).ToUpperInvariant()
+    $cacheKey = "$normRootKey|$($targetPath.ToUpperInvariant())"
+
+    if ($script:Kb2FreshnessCache.ContainsKey($cacheKey) -and [IO.File]::Exists($targetPath)) {
+        $cached = $script:Kb2FreshnessCache[$cacheKey]
+        $catInfo = [IO.FileInfo]::new($catalogPath)
+        $dbInfo = [IO.FileInfo]::new($targetPath)
+        $recordsDir = Join-Path $fullRoot 'knowledge/records'
+        $dirOk = [IO.Directory]::Exists($recordsDir)
+        $mdCount = if ($dirOk) { @([IO.Directory]::EnumerateFiles($recordsDir, '*.md')).Count } else { -1 }
+        if ($catInfo.Exists -and $dbInfo.Exists -and
+            $catInfo.Length -eq $cached.catalogLength -and $catInfo.LastWriteTimeUtc.Ticks -eq $cached.catalogTicks -and
+            $dbInfo.Length -eq $cached.sqliteLength -and $dbInfo.LastWriteTimeUtc.Ticks -eq $cached.sqliteTicks -and
+            $mdCount -eq $cached.recordDirCount) {
+            $allRecordsFresh = $true
+            foreach ($rs in $cached.recordStats) {
+                $rInfo = [IO.FileInfo]::new($rs.fullPath)
+                if (-not $rInfo.Exists -or $rInfo.Length -ne $rs.length -or $rInfo.LastWriteTimeUtc.Ticks -ne $rs.ticks) {
+                    $allRecordsFresh = $false
+                    break
+                }
+            }
+            if ($allRecordsFresh) {
+                return [pscustomobject]@{
+                    corpus     = $cached.corpus
+                    indexPath  = $targetPath
+                    indexState = 'ready'
+                    cacheHit   = $true
+                }
+            }
+        }
+        $script:Kb2FreshnessCache.Remove($cacheKey)
     }
-    $targetPath = Assert-KbLocalPath -Path $IndexPath -MustExist $false
+
+    $corpus = Read-KbCatalogNormalized -Root $fullRoot
     $needsBuild = -not [IO.File]::Exists($targetPath)
     if (-not $needsBuild) {
         try {
@@ -1103,10 +1156,31 @@ function Ensure-FreshKbIndex {
         $buildRes = Write-KbIndex -Corpus $corpus -IndexPath $targetPath -SkipIfCurrent
         $state = if ($buildRes.builtAt) { 'rebuilt' } else { 'ready' }
     }
+
+    $catInfoNow = [IO.FileInfo]::new($catalogPath)
+    $dbInfoNow = [IO.FileInfo]::new($targetPath)
+    $recordsDirNow = Join-Path $fullRoot 'knowledge/records'
+    $mdCountNow = if ([IO.Directory]::Exists($recordsDirNow)) { @([IO.Directory]::EnumerateFiles($recordsDirNow, '*.md')).Count } else { 0 }
+    $recStatsNow = @(foreach ($rec in $corpus.records) {
+        $absRec = Join-Path $fullRoot $rec.relPath
+        $ri = [IO.FileInfo]::new($absRec)
+        @{ fullPath = $absRec; length = $ri.Length; ticks = $ri.LastWriteTimeUtc.Ticks }
+    })
+    $script:Kb2FreshnessCache[$cacheKey] = @{
+        corpus         = $corpus
+        catalogLength  = $catInfoNow.Length
+        catalogTicks   = $catInfoNow.LastWriteTimeUtc.Ticks
+        sqliteLength   = $dbInfoNow.Length
+        sqliteTicks    = $dbInfoNow.LastWriteTimeUtc.Ticks
+        recordDirCount = $mdCountNow
+        recordStats    = $recStatsNow
+    }
+
     return [pscustomobject]@{
         corpus     = $corpus
         indexPath  = $targetPath
         indexState = $state
+        cacheHit   = $false
     }
 }
 
@@ -1747,6 +1821,7 @@ function Invoke-KbAcceptDraft {
         if ([IO.File]::Exists($tmpCatalogPath)) { [IO.File]::Delete($tmpCatalogPath) }
     }
 
+    Clear-KbIndexFreshnessCache -ProjectRoot $fullRoot
     $indexResult = Build-KbIndex -ProjectRoot $fullRoot -IndexPath $IndexPath
     return [pscustomobject][ordered]@{
         status        = 'accepted'
@@ -2195,10 +2270,234 @@ function Invoke-KbPromoteProposal {
     }
 }
 
+function Assert-KbInboxDraftId {
+    param([Parameter(Mandatory)][string]$DraftId)
+    if ([string]::IsNullOrWhiteSpace($DraftId) -or $DraftId -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9_-]{2,63}\z') {
+        throw 'KB2_INBOX_INVALID_ID'
+    }
+}
+
+function Get-KbInboxItems {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $inboxPath = Join-Path $fullRoot 'data/knowledge/inbox'
+    $inboxDir = Assert-KbLocalPath -Path $inboxPath -MustExist $false
+    if (-not [IO.Directory]::Exists($inboxDir)) {
+        return [pscustomobject][ordered]@{
+            status              = 'ok'
+            count               = 0
+            incompletePartCount = 0
+            incompleteParts     = @()
+            rejectedCount       = 0
+            items               = @()
+        }
+    }
+
+    $items = [Collections.Generic.List[object]]::new()
+    $jsonFiles = @(Get-ChildItem -LiteralPath $inboxDir -Filter '*.json' -File -Force | Sort-Object Name)
+    foreach ($jf in $jsonFiles) {
+        if (($jf.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'KB2_REPARSE_POINT' }
+        $draftId = [IO.Path]::GetFileNameWithoutExtension($jf.Name)
+        $rawBytes = [IO.File]::ReadAllBytes($jf.FullName)
+        $sha = Get-BytesSha256 $rawBytes
+        try {
+            $parsed = $script:Kb2Utf8.GetString($rawBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
+            if ($parsed -isnot [Collections.IDictionary]) { throw 'KB2_INBOX_JSON_INVALID' }
+            $items.Add([pscustomobject][ordered]@{
+                draftId   = $draftId
+                file      = "data/knowledge/inbox/$($jf.Name)"
+                title     = if ($parsed.Contains('title')) { [string]$parsed['title'] } else { $null }
+                scope     = if ($parsed.Contains('scope')) { [string]$parsed['scope'] } else { $null }
+                author    = if ($parsed.Contains('author')) { [string]$parsed['author'] } else { $null }
+                createdAt = if ($parsed.Contains('createdAt')) { [string]$parsed['createdAt'] } else { $null }
+                bytes     = $rawBytes.LongLength
+                sha256    = $sha
+                valid     = $true
+            })
+        } catch {
+            $items.Add([pscustomobject][ordered]@{
+                draftId = $draftId
+                file    = "data/knowledge/inbox/$($jf.Name)"
+                bytes   = $rawBytes.LongLength
+                sha256  = $sha
+                valid   = $false
+                error   = 'KB2_INBOX_JSON_INVALID'
+            })
+        }
+    }
+
+    $parts = [Collections.Generic.List[object]]::new()
+    $partFiles = @(Get-ChildItem -LiteralPath $inboxDir -Filter '*.part' -File -Force | Sort-Object Name)
+    foreach ($pf in $partFiles) {
+        if (($pf.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'KB2_REPARSE_POINT' }
+        $parts.Add([pscustomobject][ordered]@{
+            file         = "data/knowledge/inbox/$($pf.Name)"
+            bytes        = $pf.Length
+            lastWriteUtc = $pf.LastWriteTimeUtc.ToString('o')
+            diagnostic   = 'INCOMPLETE_CAPTURE_PART'
+        })
+    }
+
+    $rejectedCount = 0
+    $rejectedDir = Join-Path $inboxDir 'rejected'
+    if ([IO.Directory]::Exists($rejectedDir)) {
+        $null = Assert-KbLocalPath -Path $rejectedDir -MustExist $true
+        $rejectedCount = @(
+            Get-ChildItem -LiteralPath $rejectedDir -Filter '*.json' -File -Force |
+                Where-Object { -not $_.Name.EndsWith('.rejected.json', [StringComparison]::OrdinalIgnoreCase) }
+        ).Count
+    }
+
+    return [pscustomobject][ordered]@{
+        status              = 'ok'
+        count               = $items.Count
+        incompletePartCount = $parts.Count
+        incompleteParts     = @($parts)
+        rejectedCount       = $rejectedCount
+        items               = @($items)
+    }
+}
+
+function Get-KbInboxItem {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$DraftId
+    )
+
+    Assert-KbInboxDraftId -DraftId $DraftId
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $relFile = "data/knowledge/inbox/$DraftId.json"
+    $abs = Resolve-KbRelFile -Root $fullRoot -RelativePath $relFile
+    $bytes = [IO.File]::ReadAllBytes($abs)
+    if ($bytes.LongLength -gt 131072) { throw 'KB2_CAPTURE_TOO_LARGE' }
+    try {
+        $doc = $script:Kb2Utf8.GetString($bytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
+    } catch {
+        throw 'KB2_INBOX_JSON_INVALID'
+    }
+    if ($doc -isnot [Collections.IDictionary]) { throw 'KB2_INBOX_JSON_INVALID' }
+    return [pscustomobject][ordered]@{
+        draftId  = $DraftId
+        file     = $relFile
+        bytes    = $bytes.LongLength
+        sha256   = (Get-BytesSha256 $bytes)
+        proposal = $doc
+    }
+}
+
+function Test-KbInboxItem {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$DraftId
+    )
+
+    Assert-KbInboxDraftId -DraftId $DraftId
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $corpus = Read-KbCatalogNormalized -Root $fullRoot
+    $errors = [Collections.Generic.List[string]]::new()
+    $sha = $null
+
+    $item = $null
+    try {
+        $item = Get-KbInboxItem -ProjectRoot $fullRoot -DraftId $DraftId
+        $sha = $item.sha256
+    } catch {
+        $errors.Add($_.Exception.Message)
+    }
+
+    if ($null -ne $item) {
+        $doc = $item.proposal
+        foreach ($req in @('id', 'projectId', 'createdAt', 'status', 'title', 'text', 'source', 'scope', 'author', 'runtime')) {
+            if (-not $doc.Contains($req) -or $doc[$req] -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$doc[$req])) {
+                $errors.Add("MISSING_OR_INVALID_FIELD:$req")
+            }
+        }
+        if ($doc.Contains('status') -and [string]$doc['status'] -cne 'draft') {
+            $errors.Add('INVALID_STATUS')
+        }
+        if ($doc.Contains('projectId') -and [string]$doc['projectId'] -cne $corpus.projectId) {
+            $errors.Add('PROJECT_ID_MISMATCH')
+        }
+        $secretParts = [Collections.Generic.List[string]]::new()
+        foreach ($key in $doc.Keys) {
+            if ($doc[$key] -is [string]) { $secretParts.Add([string]$doc[$key]) }
+        }
+        try {
+            Assert-KbNoSecret ($secretParts -join "`n")
+        } catch {
+            $errors.Add($_.Exception.Message)
+        }
+    }
+
+    return [pscustomobject][ordered]@{
+        draftId = $DraftId
+        valid   = ($errors.Count -eq 0)
+        errors  = @($errors)
+        sha256  = $sha
+    }
+}
+
+function Invoke-KbInboxReject {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$DraftId,
+        [Parameter(Mandatory)][string]$Reason
+    )
+
+    Assert-KbInboxDraftId -DraftId $DraftId
+    if ([string]::IsNullOrWhiteSpace($Reason) -or $Reason.Length -gt 500) {
+        throw 'KB2_STRING_INVALID'
+    }
+    Assert-KbNoSecret $Reason
+
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $relFile = "data/knowledge/inbox/$DraftId.json"
+    $srcPath = Resolve-KbRelFile -Root $fullRoot -RelativePath $relFile
+    $srcBytes = [IO.File]::ReadAllBytes($srcPath)
+    $srcSha = Get-BytesSha256 $srcBytes
+
+    $rejectedDirPath = Join-Path $fullRoot 'data/knowledge/inbox/rejected'
+    $rejectedDir = Assert-KbLocalPath -Path $rejectedDirPath -MustExist $false
+    if (-not [IO.Directory]::Exists($rejectedDir)) {
+        [void][IO.Directory]::CreateDirectory($rejectedDir)
+    }
+    $null = Assert-KbLocalPath -Path $rejectedDir -MustExist $true
+
+    $destJson = Join-Path $rejectedDir "$DraftId.json"
+    $destAudit = Join-Path $rejectedDir "$DraftId.rejected.json"
+    if ([IO.File]::Exists($destJson)) { throw 'KB2_INBOX_REJECT_EXISTS' }
+
+    $auditObj = [ordered]@{
+        schemaVersion = 1
+        draftId       = $DraftId
+        rejectedAtUtc = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        reason        = $Reason.Trim()
+        sourceSha256  = $srcSha
+    }
+    $auditText = (($auditObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n").TrimEnd() + "`n"
+    [IO.File]::WriteAllBytes($destAudit, $script:Kb2Utf8.GetBytes($auditText))
+    [IO.File]::Move($srcPath, $destJson, $false)
+
+    return [pscustomobject][ordered]@{
+        status       = 'rejected'
+        draftId      = $DraftId
+        reason       = $Reason.Trim()
+        sourceSha256 = $srcSha
+        archivedFile = "data/knowledge/inbox/rejected/$DraftId.json"
+        auditFile    = "data/knowledge/inbox/rejected/$DraftId.rejected.json"
+    }
+}
+
 Export-ModuleMember -Function @(
     'Assert-KbLocalPath',
     'Resolve-KbSharedRoot',
     'Build-KbIndex',
+    'Clear-KbIndexFreshnessCache',
     'Test-KbIndexCorpus',
     'Search-KbIndex',
     'Search-KbFederated',
@@ -2206,5 +2505,9 @@ Export-ModuleMember -Function @(
     'Build-KbMentalModel',
     'Invoke-KbAcceptDraft',
     'Invoke-KbCaptureDraft',
-    'Invoke-KbPromoteProposal'
+    'Invoke-KbPromoteProposal',
+    'Get-KbInboxItems',
+    'Get-KbInboxItem',
+    'Test-KbInboxItem',
+    'Invoke-KbInboxReject'
 )

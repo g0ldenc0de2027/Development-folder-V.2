@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [ValidateSet('Audit','Commit','Publish')]
@@ -358,6 +358,21 @@ try {
             Write-Output ('BLOCKED: ignored Visual Studio artifact detected in ' + $relativeWorktree)
             $failed = $true
             continue
+        }
+
+        if ($taskPath.Success -and $Mode -in @('Publish', 'Audit')) {
+            $wtInbox = Join-Path $treePath 'data/knowledge/inbox'
+            if ([IO.Directory]::Exists($wtInbox)) {
+                $inboxAttr = [IO.File]::GetAttributes($wtInbox)
+                if (($inboxAttr -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+                    $inboxPendingFiles = @(Get-ChildItem -LiteralPath $wtInbox -File -Force | Where-Object { $_.Extension -in @('.json', '.part') })
+                    if ($inboxPendingFiles.Count -gt 0) {
+                        Write-Output ('BLOCKED: task worktree has un-triaged KB inbox drafts (' + $inboxPendingFiles.Count + ' files): ' + $relativeWorktree)
+                        $failed = $true
+                        continue
+                    }
+                }
+            }
         }
 
         if ($statusLines.Count -eq 0) {

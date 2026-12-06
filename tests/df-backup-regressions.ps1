@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -179,6 +179,44 @@ try {
     $uncErr = $false
     try { $null = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir '\\backup-nas\share\out' } catch { $uncErr = ($_.Exception.Message -ceq 'KB2_INVALID_PATH') }
     Assert-That $uncErr 'Invoke-DfBackupRun blocks UNC destination fail-closed'
+
+    # 7. V319-KB-03: Optional -IncludeInbox layer skips .part files, default excludes inbox
+    $studioInbox = Join-Path $studioDir 'data/knowledge/inbox'
+    [void][IO.Directory]::CreateDirectory($studioInbox)
+    [IO.File]::WriteAllText((Join-Path $studioInbox 'draft-001.json'), '{"id":"draft-001","status":"draft"}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $studioInbox 'partial-002.part'), 'incomplete', $utf8)
+    $noInboxDry = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $dryOut -DryRun
+    $withInboxDry = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $dryOut -IncludeInbox -DryRun
+    $noInboxPaths = @($noInboxDry.files | ForEach-Object { $_['path'] })
+    $withInboxPaths = @($withInboxDry.files | ForEach-Object { $_['path'] })
+    Assert-That ((-not ($noInboxPaths -contains 'studio/data/knowledge/inbox/draft-001.json')) -and
+        ($withInboxPaths -contains 'studio/data/knowledge/inbox/draft-001.json') -and
+        (-not ($withInboxPaths -contains 'studio/data/knowledge/inbox/partial-002.part')) -and
+        $withInboxDry.includeInbox) 'Invoke-DfBackupRun -IncludeInbox captures inbox drafts while skipping .part files'
+
+    # 8. V319-KB-03: Per-entry zip-bomb compression ratio guard (>100:1 on >=64KB entry)
+    $bombZip = Join-Path $fixtureRoot 'zip-bomb-ratio.zip'
+    $bz = [IO.Compression.ZipFile]::Open($bombZip, [IO.Compression.ZipArchiveMode]::Create, $zipUtf8)
+    try {
+        $be = $bz.CreateEntry('studio/bomb.txt', [IO.Compression.CompressionLevel]::Optimal)
+        $bs = $be.Open()
+        $zeros = [byte[]]::new(262144)
+        $bs.Write($zeros, 0, $zeros.Length)
+        $bs.Dispose()
+    } finally {
+        $bz.Dispose()
+    }
+    $ratioErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $bombZip -AllowMissingSidecar } catch { $ratioErr = ($_.Exception.Message -ceq 'BACKUP_ZIP_BOMB_RATIO') }
+    Assert-That $ratioErr 'Test-DfBackupArchive rejects high compression-ratio zip bomb entries (BACKUP_ZIP_BOMB_RATIO)'
+
+    # 9. V319-KB-03: CLI df backup drill end-to-end
+    [IO.File]::WriteAllText($recordPath, 'Synthetic restore drill note.', $utf8)
+    $dfCli = Join-Path $repoRoot 'scripts/df.ps1'
+    $drillOut = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli backup drill -ProjectRoot $drillSource -TempRoot $fixtureRoot -Json
+    Assert-That ($LASTEXITCODE -eq 0) 'CLI df backup drill exits cleanly'
+    $drillObj = ($drillOut -join "`n") | ConvertFrom-Json
+    Assert-That ($drillObj.integrity -ceq 'pass' -and $drillObj.rpoTargetOk -and $drillObj.restoredFileCount -gt 8) 'CLI df backup drill verifies restored KB cleanly'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

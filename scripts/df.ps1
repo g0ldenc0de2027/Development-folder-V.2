@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -407,7 +407,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees and agent TaskPackets (new, list, scope, audit, sync, gc, packet)' },
-                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote, ingest, capabilities)' },
+                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall, graph, reflect, accept, capture, promote, inbox, capabilities, ingest)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), or SDD/Intake/Contract/AI checks (-Spec, -SpecConverge, -Intake, -Contract, -Lifecycle, -Oracle, -AgenticSbom)' },
                 [ordered]@{ name = 'spec'; summary = 'Run SDD specification linting, convergence checks, or Gherkin test scaffolding (lint, converge, scaffold-tests)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status, verify account/repo merge safeguards, or run preflight checks (status, preflight, safeguards)' },
@@ -416,7 +416,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
                 [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -DryRun)' },
                 [ordered]@{ name = 'handover'; summary = 'Export or clean-room verify a sanitized client handover archive, UAT, release notes, RETIRED checklist, dossier, and SHA-256 manifest (-OutDir, -DeliveryMode, -IncludeUat, -IncludeReleaseNotes, -IncludeRetiredChecklist, -CleanRoomVerify, -VerifyArchive, -DryRun, -Json)' },
-                [ordered]@{ name = 'backup'; summary = 'Create or verify SHA-256 attested Studio Control Plane backups (run, verify)' },
+                [ordered]@{ name = 'backup'; summary = 'Create, verify, or restore-drill SHA-256 attested Studio Control Plane backups (run, verify, drill, keygen, sign, verify-sig)' },
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' }
             )
@@ -905,7 +905,7 @@ switch ($commandKey) {
             }
 
             'gc' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json', 'IncludeMergedWorktrees', 'Fetch') -ValueFlags @('BaseRef', 'ProjectRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json', 'IncludeMergedWorktrees', 'Fetch', 'ForceDeleteInbox') -ValueFlags @('BaseRef', 'ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $dryRun = [bool]$parsed.Switches['DryRun']
@@ -959,6 +959,7 @@ switch ($commandKey) {
                 $removedWorktrees = [Collections.Generic.List[string]]::new()
                 $skippedActive = [Collections.Generic.List[string]]::new()
                 $skippedDirtyWorktree = [Collections.Generic.List[string]]::new()
+                $skippedInboxPending = [Collections.Generic.List[string]]::new()
                 $skippedQuarantined = [Collections.Generic.List[string]]::new()
                 $skippedUnmerged = [Collections.Generic.List[string]]::new()
                 $forceDeleteBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -1058,6 +1059,19 @@ switch ($commandKey) {
                             $skippedDirtyWorktree.Add($br)
                             continue
                         }
+                        if (-not $parsed.Switches['ForceDeleteInbox']) {
+                            $wtInboxDir = Join-Path $wtPath 'data/knowledge/inbox'
+                            if ([IO.Directory]::Exists($wtInboxDir)) {
+                                $wtInboxAttr = [IO.File]::GetAttributes($wtInboxDir)
+                                if (($wtInboxAttr -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+                                    $pendingInbox = @(Get-ChildItem -LiteralPath $wtInboxDir -File -Force | Where-Object { $_.Extension -in @('.json', '.part') })
+                                    if ($pendingInbox.Count -gt 0) {
+                                        $skippedInboxPending.Add($br)
+                                        continue
+                                    }
+                                }
+                            }
+                        }
                         $eligibleWorktrees.Add($br)
                         $eligible.Add($br)
                         $null = $forceDeleteBranches.Add($br)
@@ -1107,6 +1121,7 @@ switch ($commandKey) {
                     removedWorktrees       = @($removedWorktrees)
                     skippedActiveWorktree  = @($skippedActive)
                     skippedDirtyWorktree   = @($skippedDirtyWorktree)
+                    skippedInboxPending    = @($skippedInboxPending)
                     skippedQuarantined     = @($skippedQuarantined)
                     skippedUnmerged        = @($skippedUnmerged)
                 }
@@ -1229,7 +1244,7 @@ switch ($commandKey) {
             }
             break
         }
-        if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'accept', 'capture', 'promote')) {
+        if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'accept', 'capture', 'promote', 'inbox')) {
             Import-Module (Join-Path $PSScriptRoot 'lib/KbIndex.psm1') -Force
             switch ($kbSub) {
                 'capture' {
@@ -1363,6 +1378,77 @@ switch ($commandKey) {
                     if ($parsed.Switches['DryRun']) { $pArgs['DryRun'] = $true }
                     $res = Invoke-KbPromoteProposal @pArgs
                     Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'inbox' {
+                    $inboxAct = if ($kbSubRest.Count -gt 0 -and -not ([string]$kbSubRest[0]).StartsWith('-', [StringComparison]::Ordinal)) {
+                        ([string]$kbSubRest[0]).Trim().ToLowerInvariant()
+                    } else { 'list' }
+                    $inboxTokens = if ($kbSubRest.Count -gt 0 -and -not ([string]$kbSubRest[0]).StartsWith('-', [StringComparison]::Ordinal)) {
+                        @(if ($kbSubRest.Count -gt 1) { $kbSubRest[1..($kbSubRest.Count - 1)] })
+                    } else { @($kbSubRest) }
+                    switch ($inboxAct) {
+                        'list' {
+                            $parsed = Parse-CliTokens -Tokens $inboxTokens -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+                            if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                            $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                            $res = Get-KbInboxItems -ProjectRoot $ctx.ProjectRoot
+                            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                            break
+                        }
+                        'show' {
+                            $parsed = Parse-CliTokens -Tokens $inboxTokens -SwitchFlags @('Json') -ValueFlags @('DraftId', 'ProjectRoot')
+                            if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                            if (-not $parsed.Values.Contains('DraftId')) { Fail 'DF_KB_INBOX_MISSING:DraftId' }
+                            $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                            $res = Get-KbInboxItem -ProjectRoot $ctx.ProjectRoot -DraftId ([string]$parsed.Values['DraftId'])
+                            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                            break
+                        }
+                        'validate' {
+                            $parsed = Parse-CliTokens -Tokens $inboxTokens -SwitchFlags @('Strict', 'Json') -ValueFlags @('DraftId', 'ProjectRoot')
+                            if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                            $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                            if ($parsed.Values.Contains('DraftId')) {
+                                $res = Test-KbInboxItem -ProjectRoot $ctx.ProjectRoot -DraftId ([string]$parsed.Values['DraftId'])
+                                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                                if ($parsed.Switches['Strict'] -and -not $res.valid) { Fail 'DF_KB_INBOX_INVALID' }
+                            } else {
+                                $listing = Get-KbInboxItems -ProjectRoot $ctx.ProjectRoot
+                                $valResults = [Collections.Generic.List[object]]::new()
+                                $invalidCount = 0
+                                foreach ($it in $listing.items) {
+                                    $v = Test-KbInboxItem -ProjectRoot $ctx.ProjectRoot -DraftId $it.draftId
+                                    $valResults.Add($v)
+                                    if (-not $v.valid) { $invalidCount++ }
+                                }
+                                $overallStatus = if ($invalidCount -eq 0 -and $listing.incompletePartCount -eq 0) { 'pass' } else { 'fail' }
+                                $res = [pscustomobject][ordered]@{
+                                    status              = $overallStatus
+                                    checkedCount        = $valResults.Count
+                                    invalidCount        = $invalidCount
+                                    incompletePartCount = $listing.incompletePartCount
+                                    incompleteParts     = $listing.incompleteParts
+                                    results             = @($valResults)
+                                }
+                                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                                if ($parsed.Switches['Strict'] -and $overallStatus -ceq 'fail') { Fail 'DF_KB_INBOX_INVALID' }
+                            }
+                            break
+                        }
+                        'reject' {
+                            $parsed = Parse-CliTokens -Tokens $inboxTokens -SwitchFlags @('Json') -ValueFlags @('DraftId', 'Reason', 'ProjectRoot')
+                            if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                            foreach ($req in @('DraftId', 'Reason')) {
+                                if (-not $parsed.Values.Contains($req)) { Fail "DF_KB_INBOX_MISSING:$req" }
+                            }
+                            $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                            $res = Invoke-KbInboxReject -ProjectRoot $ctx.ProjectRoot -DraftId ([string]$parsed.Values['DraftId']) -Reason ([string]$parsed.Values['Reason'])
+                            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                            break
+                        }
+                        default { Fail "DF_UNKNOWN_KB_INBOX_ACTION:$inboxAct" }
+                    }
                     break
                 }
             }
@@ -2136,7 +2222,7 @@ switch ($commandKey) {
         Import-Module (Join-Path $PSScriptRoot 'lib/StudioSigning.psm1') -Force
         switch ($sub) {
             'run' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths', 'SigningKeyPath', 'Signer')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'IncludeInbox', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths', 'SigningKeyPath', 'Signer')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_BACKUP_MISSING:OutDir' }
                 $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
@@ -2149,8 +2235,21 @@ switch ($commandKey) {
                 }
                 if ($parsed.Values.Contains('SigningKeyPath')) { $bakArgs['SigningKeyPath'] = [string]$parsed.Values['SigningKeyPath'] }
                 if ($parsed.Values.Contains('Signer')) { $bakArgs['Signer'] = [string]$parsed.Values['Signer'] }
+                if ($parsed.Switches['IncludeInbox']) { $bakArgs['IncludeInbox'] = $true }
                 if ($parsed.Switches['DryRun']) { $bakArgs['DryRun'] = $true }
                 $res = Invoke-DfBackupRun @bakArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'drill' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'ArchivePath', 'PublicKeyPath', 'TempRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
+                $drillArgs = @{ ProjectRoot = $srcRoot }
+                if ($parsed.Values.Contains('ArchivePath')) { $drillArgs['ArchivePath'] = [string]$parsed.Values['ArchivePath'] }
+                if ($parsed.Values.Contains('PublicKeyPath')) { $drillArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                if ($parsed.Values.Contains('TempRoot')) { $drillArgs['TempRoot'] = [string]$parsed.Values['TempRoot'] }
+                $res = Test-DfBackupRestoreDrill @drillArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
