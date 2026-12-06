@@ -768,7 +768,8 @@ function Invoke-DfSpecConverge {
         [string]$SpecPath = 'spec/spec.md',
         [string]$TraceabilityPath = 'plan/traceability.csv',
         [string]$AcceptanceDir = 'spec/acceptance',
-        [string]$BaseRef = ''
+        [string]$BaseRef = '',
+        [switch]$Strict
     )
 
     $specLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $SpecPath
@@ -844,14 +845,37 @@ function Invoke-DfSpecConverge {
         $evId = if ($propNames -contains 'ev_id' -and $null -ne $row.ev_id) { ([string]$row.ev_id).Trim() } else { '' }
         $evSha = if ($propNames -contains 'ev_sha' -and $null -ne $row.ev_sha) { ([string]$row.ev_sha).Trim() } else { '' }
         $evStatus = if ($propNames -contains 'ev_status' -and $null -ne $row.ev_status) { ([string]$row.ev_status).Trim().ToUpperInvariant() } else { '' }
-        $traceStatus = if ($propNames -contains 'status' -and $null -ne $row.status) { ([string]$row.status).Trim().ToLowerInvariant() } else { '' }
+
+        $testExists = $false
+        if ($testId -match '\.(?:ps1|py|[jt]sx?|cs|go|rs|dart|feature)$') {
+            try {
+                $testLoc = Resolve-SpecScopedPath -ProjectRoot $rootFull -RelativePath $testId
+                $isTestPath = $testLoc.RelPath -match '(?:^|/)(?:tests?|__tests__)/|(?:^|/)test[_-]|[._-]tests?\.|(?:tests?\.cs|test\.dart|\.feature)$'
+                $testExists = $isTestPath -and [IO.File]::Exists($testLoc.FullPath) -and
+                    -not [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($testLoc.FullPath, $script:SpecUtf8))
+            } catch {
+                $testExists = $false
+            }
+        }
+
+        $evidenceIssue = if ($evId -in @('', 'PENDING', 'NOT_RUN') -or $evSha -in @('', 'PENDING', 'NOT_RUN')) {
+            'EVIDENCE_PENDING'
+        } elseif ($evId -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$' -or $evSha -notmatch '^[0-9a-f]{40}$') {
+            'EVIDENCE_INVALID'
+        } elseif (-not $isGitRepo -or -not $headSha) {
+            'EVIDENCE_COMMIT_UNVERIFIED'
+        } elseif ($evStatus -cne 'PASS') {
+            'EVIDENCE_NOT_PASSED'
+        } else {
+            $null
+        }
 
         $staleReason = $null
         if ($evStatus -ceq 'STALE') {
             $staleReason = 'EXPLICIT_STALE'
-        } elseif (-not [string]::IsNullOrWhiteSpace($evSha) -and $isGitRepo -and -not [string]::IsNullOrWhiteSpace($headSha) -and -not $headSha.StartsWith($evSha, [StringComparison]::OrdinalIgnoreCase)) {
+        } elseif ($evSha -match '^[0-9a-f]{40}$' -and $headSha -and $headSha -ine $evSha) {
             if (-not $diffCache.ContainsKey($evSha)) {
-                $dRes = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('diff', '--name-only', "$evSha..HEAD")
+                $dRes = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('diff', '--name-only', "${evSha}^{commit}..HEAD", '--')
                 $diffCache[$evSha] = $dRes
             }
             $dRes = $diffCache[$evSha]
@@ -871,7 +895,7 @@ function Invoke-DfSpecConverge {
         $hasRef = ($null -ne $row) -or $testRefIds.Contains($rid) -or $accInfo.Tags.Contains($rid)
         $state = if ($null -ne $staleReason) {
             'stale'
-        } elseif ($null -ne $row -and -not [string]::IsNullOrWhiteSpace($testId) -and ($evStatus -in @('PASS', 'PASSED') -or ([string]::IsNullOrWhiteSpace($evStatus) -and $traceStatus -in @('done', 'verified', 'implemented', 'pass')))) {
+        } elseif ($testExists -and $null -eq $evidenceIssue) {
             'implemented'
         } elseif ($hasRef) {
             'partial'
@@ -880,7 +904,7 @@ function Invoke-DfSpecConverge {
         }
 
         $counts[$state]++
-        if ($isP0 -and ($state -ceq 'missing' -or $state -ceq 'stale')) {
+        if (($isP0 -or $Strict) -and $state -cne 'implemented') {
             $p0Gap = $true
         }
 
@@ -889,6 +913,8 @@ function Invoke-DfSpecConverge {
             priority    = $req.priority
             state       = $state
             staleReason = $staleReason
+            evidenceIssue = $evidenceIssue
+            testFileExists = $testExists
             testId      = $testId
             evId        = $evId
             evSha       = $evSha
@@ -925,6 +951,40 @@ function Invoke-DfSpecConverge {
     }
 }
 
+function Test-SpecLifecycleApproval {
+    param($Decision, [Collections.IDictionary]$TrustedApprovalKeys, [string]$Gate,
+        [string]$CurrentState, [string]$TargetState, [string]$CommitSha)
+
+    if ($Decision -isnot [Collections.IDictionary] -or -not $CommitSha) { return $false }
+    $payload = [ordered]@{}
+    foreach ($field in @('id', 'gate', 'reason', 'approvedBy', 'role', 'fromState', 'targetState', 'commitSha', 'expiresAt')) {
+        $value = $Decision[$field]
+        if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) { return $false }
+        $payload[$field] = $value
+    }
+    $role = $payload.role
+    if ($role -cnotin @('owner', 'release-authority') -or $payload.gate -cne $Gate -or
+        $payload.fromState -cne $CurrentState -or $payload.targetState -cne $TargetState -or
+        $payload.commitSha -cne $CommitSha -or -not $TrustedApprovalKeys.Contains($role)) { return $false }
+
+    $expires = [DateTimeOffset]::MinValue
+    if ($payload.expiresAt -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$' -or
+        -not [DateTimeOffset]::TryParse($payload.expiresAt, [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None, [ref]$expires) -or $expires -le [DateTimeOffset]::UtcNow) { return $false }
+
+    $key = [Security.Cryptography.ECDsa]::Create()
+    try {
+        $key.ImportFromPem([string]$TrustedApprovalKeys[$role])
+        $signature = [Convert]::FromBase64String([string]$Decision['signatureBase64'])
+        $message = [Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress))
+        return $key.KeySize -eq 256 -and $key.VerifyData($message, $signature, [Security.Cryptography.HashAlgorithmName]::SHA256)
+    } catch {
+        return $false
+    } finally {
+        $key.Dispose()
+    }
+}
+
 function Get-DfLifecycleStatus {
     <#
     .SYNOPSIS
@@ -934,7 +994,8 @@ function Get-DfLifecycleStatus {
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$StatePath = 'plan/lifecycle-state.json',
-        [string]$TargetState = ''
+        [string]$TargetState = '',
+        [Collections.IDictionary]$TrustedApprovalKeys = @{}
     )
 
     $stateLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $StatePath
@@ -946,11 +1007,12 @@ function Get-DfLifecycleStatus {
     $riskProfile = 'Standard'
     $errors = [Collections.Generic.List[string]]::new()
     $overridesCount = 0
+    $overrides = @()
 
     if ([IO.File]::Exists($stateLoc.FullPath)) {
         $initialized = $true
         try {
-            $raw = [IO.File]::ReadAllText($stateLoc.FullPath, $script:SpecUtf8) | ConvertFrom-Json -AsHashtable
+            $raw = [IO.File]::ReadAllText($stateLoc.FullPath, $script:SpecUtf8) | ConvertFrom-Json -AsHashtable -DateKind String
         } catch {
             $errors.Add('LIFECYCLE_STATE_INVALID_JSON')
             $raw = $null
@@ -971,13 +1033,14 @@ function Get-DfLifecycleStatus {
                 $errors.Add('LIFECYCLE_INVALID_RISK_PROFILE')
             }
             if ($raw.Contains('humanOverrides') -and $null -ne $raw['humanOverrides']) {
-                foreach ($ov in @($raw['humanOverrides'])) {
+                $overrides = @($raw['humanOverrides'])
+                foreach ($ov in $overrides) {
                     $overridesCount++
                     if ($ov -isnot [Collections.IDictionary]) {
                         $errors.Add('LIFECYCLE_OVERRIDE_INCOMPLETE')
                         continue
                     }
-                    foreach ($reqKey in @('id', 'gate', 'reason', 'approvedBy', 'reviewBy')) {
+                    foreach ($reqKey in @('id', 'gate', 'reason', 'approvedBy')) {
                         if (-not $ov.Contains($reqKey) -or [string]::IsNullOrWhiteSpace([string]$ov[$reqKey])) {
                             $errors.Add('LIFECYCLE_OVERRIDE_INCOMPLETE')
                             break
@@ -985,7 +1048,7 @@ function Get-DfLifecycleStatus {
                     }
                 }
             }
-        } elseif ($null -ne $raw) {
+        } elseif (-not $errors.Contains('LIFECYCLE_STATE_INVALID_JSON')) {
             $errors.Add('LIFECYCLE_STATE_INVALID_JSON')
         }
     }
@@ -1010,6 +1073,26 @@ function Get-DfLifecycleStatus {
         }
     }
 
+    $authorized = $null
+    if ($null -ne $targetNorm) {
+        $authorized = $initialized -and $transitionAllowed -and $errors.Count -eq 0
+        if ($authorized -and $requiredHumanGate) {
+            $authorized = $false
+            if ($TrustedApprovalKeys.Count -gt 0) {
+                $head = Invoke-SpecCleanGit -WorkingDirectory $stateLoc.RootFull -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
+                if ($head.ExitCode -eq 0 -and $head.StdOut.Trim() -cmatch '^[0-9a-f]{40}$') {
+                    foreach ($ov in $overrides) {
+                        if (Test-SpecLifecycleApproval -Decision $ov -TrustedApprovalKeys $TrustedApprovalKeys -Gate $requiredHumanGate -CurrentState $currentState -TargetState $targetNorm -CommitSha $head.StdOut.Trim()) {
+                            $authorized = $true
+                            break
+                        }
+                    }
+                }
+            }
+            if (-not $authorized) { $errors.Add('LIFECYCLE_HUMAN_APPROVAL_REQUIRED') }
+        }
+    }
+
     $status = if ($errors.Count -gt 0) {
         'fail'
     } elseif (-not $initialized) {
@@ -1028,7 +1111,9 @@ function Get-DfLifecycleStatus {
         riskProfile        = $riskProfile
         allowedTransitions = $allowedNext
         targetState        = $targetNorm
-        transitionAllowed  = $transitionAllowed
+        transitionEligible = $transitionAllowed
+        authorized        = $authorized
+        transitionAllowed  = $authorized
         requiredHumanGate  = $requiredHumanGate
         humanGates         = $model.humanGates
         humanOverridesCount = $overridesCount
@@ -1235,6 +1320,174 @@ function Invoke-DfIntakeAudit {
     }
 }
 
+# Parse the block and flow collections used by OpenAPI. Unsupported YAML features fail closed.
+function Split-SpecYamlTopLevel {
+    param([string]$Text, [char]$Separator, [switch]$First)
+
+    $parts = [Collections.Generic.List[string]]::new()
+    $depth = 0
+    $start = 0
+    $tokens = [regex]::Matches($Text, '"(?:\\.|[^"\\])*"|''(?:''''|[^''])*''|[\[\]{},:]')
+    foreach ($token in $tokens) {
+        if ($token.Value -in @('[', '{')) { $depth++; continue }
+        if ($token.Value -in @(']', '}')) { $depth--; continue }
+        if ($depth -eq 0 -and $token.Value -ceq [string]$Separator) {
+            if ($Separator -eq ':' -and $token.Index + 1 -lt $Text.Length -and
+                $Text[$token.Index + 1] -notmatch '[\s{\["'']') { continue }
+            $parts.Add($Text.Substring($start, $token.Index - $start))
+            $start = $token.Index + 1
+            if ($First) { break }
+        }
+    }
+    $parts.Add($Text.Substring($start))
+    return ,$parts.ToArray()
+}
+
+function ConvertFrom-SpecYamlValue {
+    param([string]$Text, [int]$Depth)
+
+    if ($Depth -gt 80) { throw 'YAML nesting limit exceeded' }
+    $value = $Text.Trim()
+    if ($value.StartsWith('{') -or $value.StartsWith('[')) {
+        $isMap = $value.StartsWith('{')
+        $close = if ($isMap) { '}' } else { ']' }
+        if (-not $value.EndsWith($close)) { throw 'Unclosed YAML flow collection' }
+        $inner = $value.Substring(1, $value.Length - 2).Trim()
+        $parts = if ($inner) { Split-SpecYamlTopLevel $inner ',' } else { @() }
+        if ($isMap) {
+            $map = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+            foreach ($part in $parts) {
+                $pair = Split-SpecYamlTopLevel $part ':' -First
+                if ($pair.Count -ne 2) { throw 'Invalid YAML flow mapping' }
+                $key = ConvertFrom-SpecYamlValue $pair[0] ($Depth + 1)
+                if ($key -isnot [string] -or -not $key -or $map.Contains($key)) { throw 'Invalid or duplicate YAML key' }
+                $map.Add($key, (ConvertFrom-SpecYamlValue $pair[1] ($Depth + 1)))
+            }
+            return ,$map
+        }
+        $list = [Collections.Generic.List[object]]::new()
+        foreach ($part in $parts) { $list.Add((ConvertFrom-SpecYamlValue $part ($Depth + 1))) }
+        return ,$list.ToArray()
+    }
+    if ($value.StartsWith('"')) { return (ConvertFrom-Json -InputObject $value -NoEnumerate) }
+    if ($value.StartsWith("'")) {
+        if ($value -notmatch "^'(?:''|[^'])*'$") { throw 'Invalid YAML quoted scalar' }
+        return $value.Substring(1, $value.Length - 2).Replace("''", "'")
+    }
+    if ($value -match '^[&*!?%@#\x60]|^(?:<<|\.\.\.)$') { throw 'Unsupported YAML scalar or directive' }
+    if ($value -in @('', '~', 'null')) { return $null }
+    return $value
+}
+
+function Read-SpecYamlBlock {
+    param([object[]]$Lines, [ref]$Index, [int]$Depth)
+
+    if ($Depth -gt 80) { throw 'YAML nesting limit exceeded' }
+    $indent = $Lines[$Index.Value].Indent
+    $sequence = $Lines[$Index.Value].Text -match '^-(?: |$)'
+    $map = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+    $list = [Collections.Generic.List[object]]::new()
+    while ($Index.Value -lt $Lines.Count -and $Lines[$Index.Value].Indent -eq $indent) {
+        $line = $Lines[$Index.Value].Text
+        if ($sequence -ne ($line -match '^-(?: |$)')) { break }
+        $Index.Value++
+        $key = $null
+        if ($sequence) {
+            $value = $line.Substring(1).Trim()
+        } else {
+            $pair = Split-SpecYamlTopLevel $line ':' -First
+            if ($pair.Count -ne 2) { throw 'Invalid YAML block mapping' }
+            $key = ConvertFrom-SpecYamlValue $pair[0] ($Depth + 1)
+            if ($key -isnot [string] -or -not $key -or $map.Contains($key)) { throw 'Invalid or duplicate YAML key' }
+            $value = $pair[1].Trim()
+        }
+
+        if ($value -match '^[|>][1-9]?[+-]?$') {
+            $scalar = [Collections.Generic.List[string]]::new()
+            while ($Index.Value -lt $Lines.Count -and $Lines[$Index.Value].Indent -gt $indent) {
+                $scalar.Add($Lines[$Index.Value].Text)
+                $Index.Value++
+            }
+            $node = $scalar -join [char]10
+        } elseif (-not $value -and $Index.Value -lt $Lines.Count -and
+            ($Lines[$Index.Value].Indent -gt $indent -or
+             (-not $sequence -and $Lines[$Index.Value].Indent -eq $indent -and $Lines[$Index.Value].Text -match '^-(?: |$)'))) {
+            $node = Read-SpecYamlBlock $Lines $Index ($Depth + 1)
+        } else {
+            $node = ConvertFrom-SpecYamlValue $value ($Depth + 1)
+        }
+        if ($sequence) { $list.Add($node) } else { $map.Add($key, $node) }
+    }
+    if ($sequence) { return ,$list.ToArray() }
+    return ,$map
+}
+
+function ConvertFrom-SpecOpenApiYaml {
+    param([string]$Text)
+
+    if ($Text.TrimStart().StartsWith('{')) {
+        return (ConvertFrom-SpecYamlValue $Text 0)
+    }
+    $lines = [Collections.Generic.List[object]]::new()
+    foreach ($rawLine in ($Text -split '\r?\n')) {
+        $line = [regex]::Replace($rawLine, '"(?:\\.|[^"\\])*"|''(?:''''|[^''])*''|(?<!\S)#.*$', {
+            param($match)
+            if ($match.Value.StartsWith('#')) { return '' }
+            return $match.Value
+        }).TrimEnd()
+        if (-not $line.Trim() -or ($lines.Count -eq 0 -and $line -ceq '---')) { continue }
+        if ($line -match '^ *\t') { throw 'Invalid YAML indentation' }
+        $content = $line.TrimStart()
+        $indent = $line.Length - $content.Length
+        if ($content -match '^-( +)(.+)$') {
+            $item = $Matches[2]
+            $itemIndent = $indent + 1 + $Matches[1].Length
+            if ($item -notmatch '^[{\[]' -and (Split-SpecYamlTopLevel $item ':' -First).Count -eq 2) {
+                $lines.Add(@{ Indent = $indent; Text = '-' })
+                $indent = $itemIndent
+                $content = $item
+            }
+        }
+        $lines.Add(@{ Indent = $indent; Text = $content })
+    }
+    if ($lines.Count -eq 0 -or $lines[0].Indent -ne 0) { throw 'Missing YAML root mapping' }
+    $position = 0
+    $document = Read-SpecYamlBlock $lines.ToArray() ([ref]$position) 0
+    if ($position -ne $lines.Count -or $document -isnot [Collections.IDictionary]) { throw 'Invalid YAML root mapping' }
+    return ,$document
+}
+
+function Get-SpecContractReferences {
+    param($Node)
+
+    if ($Node -is [Collections.IDictionary]) {
+        if ($Node['$ref'] -is [string] -and $Node['$ref'].StartsWith('#/components/', [StringComparison]::Ordinal)) {
+            $Node['$ref']
+        }
+        foreach ($value in $Node.Values) { Get-SpecContractReferences $value }
+    } elseif ($Node -is [array]) {
+        foreach ($item in $Node) { Get-SpecContractReferences $item }
+    }
+}
+
+function Test-SpecContractPointer {
+    param([Collections.IDictionary]$Document, [string]$Reference)
+
+    $node = $Document
+    foreach ($encoded in [Uri]::UnescapeDataString($Reference.Substring(2)).Split('/')) {
+        if ($encoded -match '~(?![01])') { return $false }
+        $key = $encoded.Replace('~1', '/').Replace('~0', '~')
+        if ($node -is [Collections.IDictionary] -and $node.Contains($key)) {
+            $node = $node[$key]
+        } elseif ($node -is [array] -and $key -cmatch '^(?:0|[1-9]\d{0,8})$' -and [int]$key -lt $node.Count) {
+            $node = $node[[int]$key]
+        } else {
+            return $false
+        }
+    }
+    return $null -ne $node
+}
+
 function Invoke-DfContractAudit {
     <#
     .SYNOPSIS
@@ -1275,89 +1528,64 @@ function Invoke-DfContractAudit {
         $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_SECRET_DETECTED' -Message "Secret or private key marker detected in $($loc.RelPath)."))
     }
 
-    $lines = ($raw -replace "`r`n", "`n") -split "`n"
-    $oaVersion = ''
-    $topSection = ''
-    $hasInfoTitle = $false
-    $hasInfoVersion = $false
+    try {
+        $document = ConvertFrom-SpecOpenApiYaml $raw
+    } catch {
+        $document = @{}
+        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_YAML_INVALID' -Message 'OpenAPI YAML is malformed or uses unsupported syntax.'))
+    }
+    $oaVersion = [string]$document['openapi']
+    $info = $document['info']
+    $hasInfoTitle = $info -is [Collections.IDictionary] -and $info['title'] -is [string] -and -not [string]::IsNullOrWhiteSpace($info['title'])
+    $hasInfoVersion = $info -is [Collections.IDictionary] -and $info['version'] -is [string] -and -not [string]::IsNullOrWhiteSpace($info['version'])
     $pathCount = 0
     $operationCount = 0
-    $compSection = ''
-    $compKeyIndent = -1
-    $componentsMap = @{}
-    $internalRefs = [Collections.Generic.List[string]]::new()
-    $problemFieldsSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    $inProblemProps = $false
-    $inProblemDetails = $false
-
-    foreach ($ln in $lines) {
-        if ($ln -match '^\s*#' -or [string]::IsNullOrWhiteSpace($ln)) { continue }
-
-        if ($ln -match '^openapi:\s*["'']?(3\.(?:0|1|2)\.\d+)["'']?\s*$') {
-            $oaVersion = $Matches[1]
-            continue
-        }
-        if ($ln -match '^([A-Za-z0-9_-]+):\s*(?:#.*)?$') {
-            $topSection = $Matches[1]
-            $compSection = ''
-            $compKeyIndent = -1
-            $inProblemDetails = $false
-            $inProblemProps = $false
-            continue
-        }
-
-        switch ($topSection) {
-            'info' {
-                if ($ln -match '^\s{2}title:\s*\S+') { $hasInfoTitle = $true }
-                if ($ln -match '^\s{2}version:\s*\S+') { $hasInfoVersion = $true }
-            }
-            'servers' {
-                if ($ln -match 'url:\s*["'']?http://(?!(?:localhost|127\.0\.0\.1)\b)') {
-                    $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
-                    $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_INSECURE_SERVER' -Message 'Non-localhost HTTP server URL detected in contract; prefer HTTPS.'))
-                }
-            }
-            'paths' {
-                if ($ln -match '^\s{2}(/[^:\s#]*):') {
-                    $pathCount++
-                } elseif ($ln -match '^\s{4}(get|post|put|patch|delete|head|options):') {
+    $responseMaps = [Collections.Generic.List[object]]::new()
+    $paths = $document['paths']
+    if ($paths -is [Collections.IDictionary]) {
+        foreach ($pathKey in $paths.Keys) {
+            if (-not $pathKey.StartsWith('/') -or $paths[$pathKey] -isnot [Collections.IDictionary]) { continue }
+            $pathCount++
+            foreach ($method in @('get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace', 'query')) {
+                $operation = $paths[$pathKey][$method]
+                if ($operation -is [Collections.IDictionary]) {
                     $operationCount++
-                }
-            }
-            'components' {
-                if ($ln -match '^(\s{2})([A-Za-z0-9_-]+):\s*(?:#.*)?$') {
-                    $compSection = $Matches[2]
-                    if (-not $componentsMap.ContainsKey($compSection)) {
-                        $componentsMap[$compSection] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                    }
-                    $compKeyIndent = -1
-                    $inProblemDetails = $false
-                    $inProblemProps = $false
-                } elseif ($compSection -and $ln -match '^(\s+)([A-Za-z0-9_.-]+):') {
-                    $indLen = $Matches[1].Length
-                    $keyName = $Matches[2]
-                    if ($compKeyIndent -lt 0 -or $indLen -eq $compKeyIndent) {
-                        $compKeyIndent = $indLen
-                        $null = $componentsMap[$compSection].Add($keyName)
-                        $inProblemDetails = ($compSection -ceq 'schemas' -and $keyName -ceq 'ProblemDetails')
-                        $inProblemProps = $false
-                    } elseif ($inProblemDetails) {
-                        if ($indLen -gt $compKeyIndent -and $keyName -ceq 'properties') {
-                            $inProblemProps = $true
-                        } elseif ($inProblemProps -and $indLen -gt ($compKeyIndent + 2)) {
-                            $null = $problemFieldsSeen.Add($keyName)
-                        }
-                    }
+                    if ($operation['responses'] -is [Collections.IDictionary]) { $responseMaps.Add($operation['responses']) }
                 }
             }
         }
-
-        if ($ln -match '\$ref:\s*["'']?#/components/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)["'']?') {
-            $internalRefs.Add("$($Matches[1])/$($Matches[2])")
+    }
+    foreach ($server in $document['servers']) {
+        if ($server -is [Collections.IDictionary] -and $server['url'] -match '^http://') {
+            $uri = $null
+            if (-not [Uri]::TryCreate($server['url'], [UriKind]::Absolute, [ref]$uri) -or
+                $uri.Host -notin @('localhost', '127.0.0.1')) {
+                $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+                $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_INSECURE_SERVER' -Message 'Non-localhost HTTP server URL detected in contract; prefer HTTPS.'))
+            }
+        }
+    }
+    $components = $document['components']
+    $problemProps = $null
+    if ($components -is [Collections.IDictionary]) {
+        if ($components['responses'] -is [Collections.IDictionary]) { $responseMaps.Add($components['responses']) }
+        $schemas = $components['schemas']
+        if ($schemas -is [Collections.IDictionary] -and $schemas['ProblemDetails'] -is [Collections.IDictionary]) {
+            $problemProps = $schemas['ProblemDetails']['properties']
+        }
+    }
+    $internalRefs = @(Get-SpecContractReferences $document)
+    $hasProblemMedia = $false
+    foreach ($responses in $responseMaps) {
+        foreach ($response in $responses.Values) {
+            if ($response -is [Collections.IDictionary] -and $response['content'] -is [Collections.IDictionary] -and
+                $response['content']['application/problem+json'] -is [Collections.IDictionary]) {
+                $hasProblemMedia = $true
+            }
         }
     }
 
-    if ([string]::IsNullOrWhiteSpace($oaVersion)) {
+    if ($oaVersion -cnotmatch '^3\.(?:0|1|2)\.\d+$') {
         $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_OPENAPI_VERSION_INVALID' -Message "Contract $($loc.RelPath) must declare OpenAPI 3.0.x, 3.1.x, or 3.2.x."))
     }
     if (-not $hasInfoTitle -or -not $hasInfoVersion) {
@@ -1370,13 +1598,12 @@ function Invoke-DfContractAudit {
         $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_NO_OPERATIONS' -Message "Contract $($loc.RelPath) defines zero HTTP operations."))
     }
 
-    $hasProblemMedia = $raw -match 'application/problem\+json'
     if (-not $hasProblemMedia) {
         $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
         $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_RFC9457_MISSING' -Message 'Contract omits RFC 9457 application/problem+json error response media type.'))
     }
-    if ($componentsMap.ContainsKey('schemas') -and $componentsMap['schemas'].Contains('ProblemDetails')) {
-        $missingPd = @('type', 'title', 'status' | Where-Object { -not $problemFieldsSeen.Contains($_) })
+    if ($problemProps -is [Collections.IDictionary]) {
+        $missingPd = @('type', 'title', 'status' | Where-Object { -not $problemProps.Contains($_) })
         if ($missingPd.Count -gt 0) {
             $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
             $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_PROBLEM_DETAILS_INCOMPLETE' -Message ("ProblemDetails schema misses RFC 9457 fields: " + ($missingPd -join ', '))))
@@ -1387,13 +1614,10 @@ function Invoke-DfContractAudit {
     }
 
     $brokenRefs = [Collections.Generic.List[string]]::new()
-    foreach ($refKey in ($internalRefs | Select-Object -Unique)) {
-        $parts = $refKey.Split('/', 2)
-        $sec = $parts[0]
-        $name = $parts[1]
-        if (-not $componentsMap.ContainsKey($sec) -or -not $componentsMap[$sec].Contains($name)) {
-            $brokenRefs.Add("#/components/$refKey")
-            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_BROKEN_REF' -Message "Unresolved internal component reference: #/components/$refKey"))
+    foreach ($reference in ($internalRefs | Select-Object -Unique)) {
+        if (-not (Test-SpecContractPointer -Document $document -Reference $reference)) {
+            $brokenRefs.Add($reference)
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_BROKEN_REF' -Message "Unresolved internal component reference: $reference"))
         }
     }
 
