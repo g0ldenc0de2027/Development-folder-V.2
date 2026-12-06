@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -240,13 +240,16 @@ try {
     [Environment]::SetEnvironmentVariable('GIT_COMMITTER_EMAIL', ('synthetic-committer' + [char]64 + 'example.invalid'), 'Process')
 
     [IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
-    [IO.Directory]::CreateDirectory((Join-Path $fixtureRoot 'scripts')) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $fixtureRoot 'scripts/lib')) | Out-Null
     [IO.Directory]::CreateDirectory((Join-Path $fixtureRoot 'tasks')) | Out-Null
     [IO.Directory]::CreateDirectory((Join-Path $fixtureRoot 'config')) | Out-Null
     [IO.File]::Copy((Join-Path $repoRoot 'scripts/verify-runtime.ps1'), (Join-Path $fixtureRoot 'scripts/verify-runtime.ps1'))
     [IO.File]::Copy((Join-Path $repoRoot 'scripts/verify-task-scope.ps1'), (Join-Path $fixtureRoot 'scripts/verify-task-scope.ps1'))
+    [IO.File]::Copy((Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1'), (Join-Path $fixtureRoot 'scripts/lib/GitIdentity.psm1'))
     [IO.File]::Copy((Join-Path $repoRoot 'config/runtime-support.json'), (Join-Path $fixtureRoot 'config/runtime-support.json'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/git-empty.config'), (Join-Path $fixtureRoot 'config/git-empty.config'))
     Write-Text (Join-Path $fixtureRoot 'README.md') "Synthetic scope fixture`n"
+    Write-Text (Join-Path $fixtureRoot 'fixture-extra.txt') "Fixture file for rename and delete checks`n"
     $fixtureCard = [string]::Join("`n", @(
         '# T-008 fixture',
         '',
@@ -259,6 +262,7 @@ try {
     Write-Text (Join-Path $fixtureRoot 'tasks/T-008-scope-fixture.md') $fixtureCard
     $null = Invoke-Git $fixtureRoot @('init', '--initial-branch=main')
     $null = Invoke-Git $fixtureRoot @('config', 'core.quotepath', 'true')
+    $null = Invoke-Git $fixtureRoot @('config', 'core.autocrlf', 'false')
     $null = Invoke-Git $fixtureRoot @('config', 'user.name', 'Scope Fixture')
     $fixtureEmail = 'scope-fixture' + [char]64 + 'example.invalid'
     $null = Invoke-Git $fixtureRoot @('config', 'user.email', $fixtureEmail)
@@ -501,6 +505,63 @@ try {
     $passed++
     Write-Output 'PASS: scope rejects a committed out-of-scope path'
 
+    # Poisoned GIT_DIR/GIT_WORK_TREE must NOT mask out-of-scope commit in $taskWorktree
+    $cleanDecoyRepo = Join-Path $scratch 'clean-decoy-repo'
+    Write-Text (Join-Path $cleanDecoyRepo 'README.md') "Decoy`n"
+    $null = Invoke-Git $cleanDecoyRepo @('init', '--initial-branch=main')
+    $null = Invoke-Git $cleanDecoyRepo @('config', 'user.name', 'Decoy')
+    $null = Invoke-Git $cleanDecoyRepo @('config', 'user.email', $fixtureEmail)
+    $null = Invoke-Git $cleanDecoyRepo @('add', '--all')
+    $null = Invoke-Git $cleanDecoyRepo @('commit', '-m', 'test(scope): decoy base')
+    $savedPoisonTest = Clear-GitHookEnvironment
+    try {
+        [Environment]::SetEnvironmentVariable('GIT_DIR', (Join-Path $cleanDecoyRepo '.git'), 'Process')
+        [Environment]::SetEnvironmentVariable('GIT_WORK_TREE', $cleanDecoyRepo, 'Process')
+        $poisonOut = @(& $pwsh -NoLogo -NoProfile -File (Join-Path $taskWorktree 'scripts/verify-task-scope.ps1') -TaskId 'T-008' -BaseRef 'main' 2>&1)
+        if ($LASTEXITCODE -eq 0 -or -not ($poisonOut -join "`n").Contains('Out-of-scope paths:')) {
+            throw ('Poisoned GIT_DIR masked out-of-scope commit: ' + ($poisonOut -join "`n"))
+        }
+        $passed++
+        Write-Output 'PASS: scope ignores poisoned GIT_DIR and GIT_WORK_TREE'
+    } finally {
+        Restore-GitHookEnvironment $savedPoisonTest
+    }
+
+    # Reset back before outside.txt, then test out-of-scope rename (git mv) and delete (git rm)
+    $null = Invoke-Git $taskWorktree @('reset', '--hard', 'HEAD~1')
+    $null = Invoke-Git $taskWorktree @('mv', 'fixture-extra.txt', 'fixture-renamed.txt')
+    $null = Invoke-Git $taskWorktree @('commit', '-m', 'test(scope): rename out of scope file')
+    Assert-Scope 1 'Out-of-scope paths:'
+    $passed++
+    Write-Output 'PASS: scope rejects out-of-scope rename'
+
+    $null = Invoke-Git $taskWorktree @('reset', '--hard', 'HEAD~1')
+    $null = Invoke-Git $taskWorktree @('rm', '-q', 'fixture-extra.txt')
+    $null = Invoke-Git $taskWorktree @('commit', '-m', 'test(scope): delete out of scope file')
+    Assert-Scope 1 'Out-of-scope paths:'
+    $passed++
+    Write-Output 'PASS: scope rejects out-of-scope delete'
+
+    $null = Invoke-Git $taskWorktree @('reset', '--hard', 'HEAD~1')
+    $headBeforeDetach = ((Invoke-Git $taskWorktree @('rev-parse', 'HEAD')) | Select-Object -First 1).Trim()
+    $null = Invoke-Git $taskWorktree @('checkout', '--quiet', '--detach', $headBeforeDetach)
+    Assert-Scope 1 'Task scope check could not read Git state'
+    $null = Invoke-Git $taskWorktree @('checkout', '--quiet', 'task/T-008-scope-fixture')
+    $passed++
+    Write-Output 'PASS: scope rejects detached HEAD without AllowDetachedCi'
+
+    # Zero matching task cards (T-099) & duplicate matching task cards (T-008)
+    $null = Invoke-Git $taskWorktree @('branch', '-m', 'task/T-099-missing-card')
+    Assert-Scope 1 'Task scope requires exactly one matching task card' -TaskId 'T-099'
+    $null = Invoke-Git $taskWorktree @('branch', '-m', 'task/T-008-scope-fixture')
+    Write-Text (Join-Path $taskWorktree 'tasks/T-008-duplicate.md') $fixtureCard
+    $null = Invoke-Git $taskWorktree @('add', 'tasks/T-008-duplicate.md')
+    $null = Invoke-Git $taskWorktree @('commit', '-m', 'test(scope): add duplicate T-008 card')
+    Assert-Scope 1 'Task scope requires exactly one matching task card'
+    $null = Invoke-Git $taskWorktree @('reset', '--hard', 'HEAD~1')
+    $passed++
+    Write-Output 'PASS: scope rejects missing and duplicate task cards'
+
     $cardPath = 'tasks/T-008-scope-fixture.md'
     Write-Text (Join-Path $taskWorktree $cardPath) ($fixtureCard + '- `docs/*.md`' + "`n")
     $null = Invoke-Git $taskWorktree @('add', '--', $cardPath)
@@ -510,14 +571,17 @@ try {
     Write-Output 'PASS: scope rejects wildcard syntax in a task card'
 
     $detachedRepo = Join-Path $scratch 'detached-ci'
-    [IO.Directory]::CreateDirectory((Join-Path $detachedRepo 'scripts')) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $detachedRepo 'scripts/lib')) | Out-Null
     [IO.Directory]::CreateDirectory((Join-Path $detachedRepo 'tasks')) | Out-Null
     [IO.Directory]::CreateDirectory((Join-Path $detachedRepo 'config')) | Out-Null
     [IO.File]::Copy((Join-Path $repoRoot 'scripts/verify-runtime.ps1'), (Join-Path $detachedRepo 'scripts/verify-runtime.ps1'))
     [IO.File]::Copy((Join-Path $repoRoot 'scripts/verify-task-scope.ps1'), (Join-Path $detachedRepo 'scripts/verify-task-scope.ps1'))
+    [IO.File]::Copy((Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1'), (Join-Path $detachedRepo 'scripts/lib/GitIdentity.psm1'))
     [IO.File]::Copy((Join-Path $repoRoot 'config/runtime-support.json'), (Join-Path $detachedRepo 'config/runtime-support.json'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/git-empty.config'), (Join-Path $detachedRepo 'config/git-empty.config'))
     Write-Text (Join-Path $detachedRepo 'README.md') "Detached CI base`n"
     $null = Invoke-Git $detachedRepo @('init', '--initial-branch=main')
+    $null = Invoke-Git $detachedRepo @('config', 'core.autocrlf', 'false')
     $null = Invoke-Git $detachedRepo @('config', 'user.name', 'Scope Fixture')
     $null = Invoke-Git $detachedRepo @('config', 'user.email', $fixtureEmail)
     $null = Invoke-Git $detachedRepo @('add', '--all')
@@ -559,7 +623,7 @@ try {
         Restore-GitHookEnvironment $savedDetachedEnv
     }
 
-    if ($passed -ne 14) { throw ('Expected 14 task-scope cases; found ' + $passed) }
+    if ($passed -ne 19) { throw ('Expected 19 task-scope cases; found ' + $passed) }
     Write-Output ("TASK-SCOPE-REGRESSIONS: {0} passed, 0 failed" -f $passed)
 } finally {
     try {

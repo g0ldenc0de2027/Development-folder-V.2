@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -181,9 +181,10 @@ try {
     Invoke-Git $quarantineTree @('config','--worktree','core.bare','false') | Out-Null
     Invoke-Git $admin @('worktree','add','--quiet',$registeredMainTree,'main') | Out-Null
     Invoke-Git $registeredMainTree @('config','--worktree','core.bare','false') | Out-Null
-    [IO.Directory]::CreateDirectory((Join-Path $mainTree 'scripts')) | Out-Null
+    [IO.Directory]::CreateDirectory((Join-Path $mainTree 'scripts/lib')) | Out-Null
     Copy-Item -LiteralPath $scriptPath -Destination (Join-Path $mainTree 'scripts/task-worktree-audit.ps1')
-    Invoke-Git $mainTree @('add','scripts/task-worktree-audit.ps1') | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Destination (Join-Path $mainTree 'scripts/lib/GitIdentity.psm1')
+    Invoke-Git $mainTree @('add','scripts/task-worktree-audit.ps1','scripts/lib/GitIdentity.psm1') | Out-Null
     Invoke-Git $mainTree @('commit','--quiet','-m','test: add audit script fixture') | Out-Null
     $emptyConfig = @{schemaVersion=1;quarantines=@()} | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText($configPath,$emptyConfig,$utf8)
@@ -216,12 +217,14 @@ try {
     }
     Case 'audit subprocess isolates system and global Git config' {
         $auditSource = [IO.File]::ReadAllText($scriptPath)
-        if ($auditSource -notmatch "GIT_CONFIG_NOSYSTEM.*1") { throw 'AUDIT_SYSTEM_GIT_CONFIG_ISOLATION_MISSING' }
-        if (-not $auditSource.Contains('$emptyConfig = Join-Path $scriptRepositoryRoot ''config/git-empty.config''')) { throw 'AUDIT_EMPTY_GIT_CONFIG_PATH_MISSING' }
-        if (-not $auditSource.Contains('$start.Environment[''GIT_CONFIG_GLOBAL''] = $emptyConfig')) { throw 'AUDIT_GLOBAL_GIT_CONFIG_ISOLATION_MISSING' }
-        if ($auditSource -notmatch "--no-pager") { throw 'AUDIT_PAGER_ISOLATION_MISSING' }
-        if ($auditSource -notmatch "--no-optional-locks") { throw 'AUDIT_OPTIONAL_LOCK_ISOLATION_MISSING' }
-        if ($auditSource -notmatch "'-c','core\.fsmonitor=false'") { throw 'AUDIT_REPOSITORY_FSMONITOR_ISOLATION_MISSING' }
+        $identitySource = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1'))
+        $combinedSource = $auditSource + "`n" + $identitySource
+        if ($combinedSource -notmatch "GIT_CONFIG_NOSYSTEM.*1") { throw 'AUDIT_SYSTEM_GIT_CONFIG_ISOLATION_MISSING' }
+        if (-not $combinedSource.Contains("config/git-empty.config")) { throw 'AUDIT_EMPTY_GIT_CONFIG_PATH_MISSING' }
+        if (-not $combinedSource.Contains("['GIT_CONFIG_GLOBAL'] = `$emptyConfig")) { throw 'AUDIT_GLOBAL_GIT_CONFIG_ISOLATION_MISSING' }
+        if ($combinedSource -notmatch "--no-pager") { throw 'AUDIT_PAGER_ISOLATION_MISSING' }
+        if ($combinedSource -notmatch "--no-optional-locks") { throw 'AUDIT_OPTIONAL_LOCK_ISOLATION_MISSING' }
+        if ($combinedSource -notmatch "'-c','core\.fsmonitor=false'") { throw 'AUDIT_REPOSITORY_FSMONITOR_ISOLATION_MISSING' }
         foreach ($required in @(
             'function Assert-NoReparseAncestors',
             '$repositoryRootFull = Assert-NoReparseAncestors',
@@ -272,7 +275,7 @@ try {
         $result = Invoke-NativeProcess $pwsh @('-NoLogo','-NoProfile','-File',$fixtureScript,'-Mode','Audit') -PreserveGitContext -WorkingDirectory $scratch
         if ($result.ExitCode -ne 0) { throw ('SCRIPT_ROOT_DEFAULT_FAILED: ' + $result.Output + $result.Error) }
         if ($result.Output -notmatch 'WORKTREE-AUDIT=PASS') { throw ('SCRIPT_ROOT_DEFAULT_MARKER_MISSING: ' + $result.Output + $result.Error) }
-        Invoke-Git $mainTree @('rm','--quiet','scripts/task-worktree-audit.ps1') | Out-Null
+        Invoke-Git $mainTree @('rm','--quiet','scripts/task-worktree-audit.ps1','scripts/lib/GitIdentity.psm1') | Out-Null
         Invoke-Git $mainTree @('commit','--quiet','-m','test: remove audit script fixture') | Out-Null
     }
     Case 'missing registered worktree blocks without deleting its data' {
@@ -936,8 +939,19 @@ printf '%s\n' "$task_id"
             throw ('MISMATCHED_RECOVERY_PREFIX_NOT_REJECTED:' + $mismatchErr.Output + $mismatchErr.Error)
         }
     }
+    Case 'non-bare linked worktree reporting core.bare=true is blocked' {
+        try {
+            Invoke-Git $registeredMainTree @('config','--worktree','core.bare','true') | Out-Null
+            $bareBlock = Assert-AuditExit 1 'NON_BARE_CORE_BARE_TRUE'
+            if ($bareBlock.Output -notmatch 'BLOCKED: non-bare worktree reports core\.bare=true: main') {
+                throw ('NON_BARE_CORE_BARE_TRUE_MESSAGE_MISSING:' + $bareBlock.Output + $bareBlock.Error)
+            }
+        } finally {
+            Invoke-Git $registeredMainTree @('config','--worktree','core.bare','false') | Out-Null
+        }
+    }
 
-    if ($passed -ne 33) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 33, got ' + $passed) }
+    if ($passed -ne 34) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 34, got ' + $passed) }
     Write-Output ('TASK-WORKTREE-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

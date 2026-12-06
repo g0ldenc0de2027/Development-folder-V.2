@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [ValidatePattern('^T-[0-9]{3,}$')][string]$TaskId,
@@ -12,18 +12,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'verify-runtime.ps1') -Quiet
+Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
 
 function Invoke-Git([string[]]$Arguments) {
-    $originalOutputEncoding = [Console]::OutputEncoding
-    try {
-        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $output = @(& git --no-replace-objects @Arguments)
-        $exitCode = $LASTEXITCODE
-    } finally {
-        [Console]::OutputEncoding = $originalOutputEncoding
-    }
-    if ($exitCode -ne 0) { throw 'Task scope check could not read Git state' }
-    return $output
+    $res = Invoke-CleanGit -Arguments $Arguments
+    if ($res.ExitCode -ne 0) { throw 'Task scope check could not read Git state' }
+    return $res.Lines
 }
 
 $repoRoot = if (-not [string]::IsNullOrWhiteSpace($ProjectRoot)) {

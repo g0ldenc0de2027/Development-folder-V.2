@@ -199,6 +199,19 @@ try {
     [IO.File]::WriteAllText($goodChecksFile, '[{"name":"quality-gate","conclusion":"success","required":true},{"name":"advisory","conclusion":"skipped","required":false}]', [Text.UTF8Encoding]::new($false))
     Invoke-ValidatorCase -Name 'required check success passes' -ShouldPass $true -Base $base -Head $head -Test $good -ChecksPath $goodChecksFile
 
+    $savedGitDirEnv = [Environment]::GetEnvironmentVariable('GIT_DIR', 'Process')
+    $savedWorkTreeEnv = [Environment]::GetEnvironmentVariable('GIT_WORK_TREE', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('GIT_DIR', (Join-Path $fixtureRoot 'nonexistent-git-dir'), 'Process')
+        [Environment]::SetEnvironmentVariable('GIT_WORK_TREE', $fixtureRoot, 'Process')
+        Invoke-ValidatorCase -Name 'ignores poisoned GIT_DIR and GIT_WORK_TREE' -ShouldPass $true -Base $base -Head $head -Test $good
+    } finally {
+        if ($null -eq $savedGitDirEnv) { Remove-Item -LiteralPath 'Env:GIT_DIR' -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable('GIT_DIR', $savedGitDirEnv, 'Process') }
+        if ($null -eq $savedWorkTreeEnv) { Remove-Item -LiteralPath 'Env:GIT_WORK_TREE' -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable('GIT_WORK_TREE', $savedWorkTreeEnv, 'Process') }
+    }
+
     Write-Output ("PR-MERGE-RESULT-REGRESSIONS: {0} passed, 0 failed" -f $passed)
 } finally {
     foreach ($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()) {

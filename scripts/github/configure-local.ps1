@@ -16,9 +16,7 @@ if (-not (Test-Path -LiteralPath $repoConfigPath -PathType Leaf)) {
 $config = Get-Content -LiteralPath $repoConfigPath -Raw | ConvertFrom-Json -AsHashtable
 Import-Module (Join-Path $scriptRepoRoot 'scripts/lib/GitIdentity.psm1') -Force
 $null = Assert-GitWorktreeEnvironment -RepositoryRoot $repoRoot -HookContext:$HookContext
-foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) })) {
-    Remove-Item -LiteralPath ('Env:' + [string]$name) -ErrorAction SilentlyContinue
-}
+$null = Clear-GitEnvironment
 $requiredHooks = @('.githooks/pre-commit','.githooks/pre-push','scripts/verify-git-hook-context.ps1')
 if (-not $IdentityOnly) { $requiredHooks += @('.githooks/pre-auto-gc','scripts/github/install-portable-hooks.ps1') }
 foreach ($hookPath in $requiredHooks) {
@@ -26,24 +24,25 @@ foreach ($hookPath in $requiredHooks) {
     if (-not (Test-Path -LiteralPath $fullHookPath -PathType Leaf)) { throw ('Required Git gate is missing: ' + $hookPath) }
 }
 $expectedRemoteUrl = "https://github.com/$($config.repository).git"
-$fetchUrls = @(& git -C $repoRoot remote get-url --all origin 2>$null)
-$fetchExit = $LASTEXITCODE
-$pushUrls = @(& git -C $repoRoot remote get-url --push --all origin 2>$null)
-$pushExit = $LASTEXITCODE
-if ($fetchExit -ne 0 -or $pushExit -ne 0 -or $fetchUrls.Count -ne 1 -or $pushUrls.Count -ne 1 -or
+$fetchRes = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments ('remote get-url --all origin' -split ' ')
+$pushRes = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments ('remote get-url --push --all origin' -split ' ')
+$fetchUrls = @($fetchRes.Lines | Where-Object { $_ })
+$pushUrls = @($pushRes.Lines | Where-Object { $_ })
+if ($fetchRes.ExitCode -ne 0 -or $pushRes.ExitCode -ne 0 -or $fetchUrls.Count -ne 1 -or $pushUrls.Count -ne 1 -or
     $fetchUrls[0] -cne $expectedRemoteUrl -or $pushUrls[0] -cne $expectedRemoteUrl) {
     throw 'origin fetch and push URLs must both match config/github/repository.json exactly'
 }
+if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GITHUB_CLI_MISSING_FOR_GIT_IDENTITY_SETUP' }
 $profileJson = @(& gh api --hostname github.com user 2>$null)
 $ghExit = $LASTEXITCODE
 if ($ghExit -ne 0 -or $profileJson.Count -eq 0) { throw 'GITHUB_AUTH_REQUIRED_FOR_GIT_IDENTITY_SETUP' }
-try { $profile = ($profileJson -join "`n") | ConvertFrom-Json -ErrorAction Stop }
+try { $githubProfile = ($profileJson -join "`n") | ConvertFrom-Json -ErrorAction Stop }
 catch { throw 'GITHUB_AUTH_PROFILE_INVALID' }
 $expectedIdentity = $config.commitIdentity
-if (-not [string]::Equals([string]$profile.login,[string]$expectedIdentity.login,[System.StringComparison]::OrdinalIgnoreCase) -or [string]$profile.id -cne [string]$expectedIdentity.userId) {
+if (-not [string]::Equals([string]$githubProfile.login,[string]$expectedIdentity.login,[System.StringComparison]::OrdinalIgnoreCase) -or [string]$githubProfile.id -cne [string]$expectedIdentity.userId) {
     throw 'GITHUB_AUTH_ACCOUNT_DOES_NOT_MATCH_REPOSITORY_POLICY'
 }
-$null = Set-GitWorktreeIdentity -RepositoryRoot $repoRoot -Login ([string]$profile.login) -UserId ([string]$profile.id)
+$null = Set-GitWorktreeIdentity -RepositoryRoot $repoRoot -Login ([string]$githubProfile.login) -UserId ([string]$githubProfile.id)
 
 if ($IdentityOnly) {
     Write-Output 'PASS: authenticated worktree identity configured; shared repository settings were not changed.'

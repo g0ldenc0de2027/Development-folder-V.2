@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [ValidateSet('Audit','Commit','Publish')]
@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
     $RepositoryRoot = Split-Path -Parent $PSScriptRoot
 }
+Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
 
 function Invoke-GitText {
     param(
@@ -20,58 +21,21 @@ function Invoke-GitText {
         [Parameter(Mandatory)][string]$Operation,
         [string]$IndexFile
     )
-    # Изолируем Git только в дочернем процессе, сохраняя индекс текущего commit.
-    $scriptRepositoryRoot = Split-Path -Parent $PSScriptRoot
-    $emptyConfig = Join-Path $scriptRepositoryRoot 'config/git-empty.config'
-    if (-not (Test-Path -LiteralPath $emptyConfig -PathType Leaf)) { throw 'WORKTREE_AUDIT_EMPTY_GIT_CONFIG_MISSING' }
-    $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-    $start.StandardErrorEncoding = $start.StandardOutputEncoding
-    foreach ($name in @($start.Environment.Keys)) {
-        if ($name.StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase)) {
-            $null = $start.Environment.Remove($name)
-        }
-    }
-    $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
-    $start.Environment['GIT_CONFIG_GLOBAL'] = $emptyConfig
-    if (-not [string]::IsNullOrWhiteSpace($IndexFile)) { $start.Environment['GIT_INDEX_FILE'] = $IndexFile }
-    foreach ($argument in (@('--no-pager','--no-optional-locks','-c','core.fsmonitor=false','-C',$Directory) + $Arguments)) {
-        $start.ArgumentList.Add($argument)
-    }
-
-    $process = [Diagnostics.Process]::Start($start)
-    $readCancellation = [Threading.CancellationTokenSource]::new()
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync($readCancellation.Token)
-        $stderr = $process.StandardError.ReadToEndAsync($readCancellation.Token)
-        if (-not $process.WaitForExit(30000)) {
-            if (-not $process.HasExited) { $process.Kill($true) }
-            throw "WORKTREE_AUDIT_GIT_TIMEOUT:$Operation"
-        }
-        if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr),1000)) {
-            throw "WORKTREE_AUDIT_GIT_OUTPUT_TIMEOUT:$Operation"
-        }
-        $output = $stdout.GetAwaiter().GetResult()
-        $diagnostic = $stderr.GetAwaiter().GetResult().TrimEnd()
-        if ($process.ExitCode -ne 0) {
-            throw ("WORKTREE_AUDIT_GIT_FAILED:${Operation} at " + [IO.Path]::GetFileName($Directory) + ": " + $diagnostic)
-        }
-        if ($diagnostic) { Write-Verbose $diagnostic }
-        $reader = [IO.StringReader]::new($output)
-        try {
-            while ($null -ne ($line = $reader.ReadLine())) { $line }
-        } finally {
-            $reader.Dispose()
-        }
-    } finally {
-        $readCancellation.Cancel()
-        $readCancellation.Dispose()
-        $process.Dispose()
+        $result = Invoke-CleanGit -RepositoryRoot $Directory -Arguments $Arguments -IndexFile $IndexFile -ErrorPrefix 'WORKTREE_AUDIT_GIT'
+    } catch {
+        $msg = [string]$_.Exception.Message
+        if ($msg -eq 'WORKTREE_AUDIT_GIT_EMPTY_CONFIG_MISSING') { throw 'WORKTREE_AUDIT_EMPTY_GIT_CONFIG_MISSING' }
+        if ($msg -eq 'WORKTREE_AUDIT_GIT_PROCESS_TIMEOUT') { throw "WORKTREE_AUDIT_GIT_TIMEOUT:$Operation" }
+        if ($msg -eq 'WORKTREE_AUDIT_GIT_PROCESS_OUTPUT_TIMEOUT') { throw "WORKTREE_AUDIT_GIT_OUTPUT_TIMEOUT:$Operation" }
+        throw
     }
+    $diagnostic = $result.StdErr.TrimEnd()
+    if ($result.ExitCode -ne 0) {
+        throw ("WORKTREE_AUDIT_GIT_FAILED:${Operation} at " + [IO.Path]::GetFileName($Directory) + ": " + $diagnostic)
+    }
+    if ($diagnostic) { Write-Verbose $diagnostic }
+    return $result.Lines
 }
 
 function Get-WorktreeRecords {
@@ -340,7 +304,13 @@ try {
         }
         $treePath = [IO.Path]::GetFullPath($record.Path)
         $bareState = @(Invoke-GitText -Directory $treePath -Arguments @('rev-parse','--is-bare-repository') -Operation 'verify-worktree-kind')
-        if ($bareState.Count -eq 1 -and $bareState[0] -ceq 'true') { continue }
+        if ($bareState.Count -eq 1 -and $bareState[0] -ceq 'true') {
+            $isBareAdminCommonDir = $treePath.TrimEnd('\','/').Equals($commonDir.TrimEnd('\','/'),[StringComparison]::OrdinalIgnoreCase) -and -not (Test-Path -LiteralPath (Join-Path $treePath '.git'))
+            if ($isBareAdminCommonDir) { continue }
+            Write-Output ('BLOCKED: non-bare worktree reports core.bare=true: ' + [IO.Path]::GetFileName($record.Path))
+            $failed = $true
+            continue
+        }
         $relativeWorktree = [IO.Path]::GetRelativePath($adminRoot,$treePath).Replace('\','/')
         $isCurrent = $treePath.Equals($currentRoot,[StringComparison]::OrdinalIgnoreCase)
         if ($isCurrent -and $Mode -ceq 'Publish') {

@@ -1,3 +1,4 @@
+#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BaseSha,
@@ -9,6 +10,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
 
 function Get-NormalizedSha {
     param([Parameter(Mandatory)][string]$Value, [Parameter(Mandatory)][string]$Name)
@@ -30,12 +32,11 @@ $null = Get-Command git -ErrorAction Stop
 
 function Invoke-GitReadOnly {
     param([Parameter(Mandatory)][string[]]$Arguments)
-    $output = @(& git --no-replace-objects -C $repositoryRoot @Arguments 2>$null)
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -ne 0) {
+    $res = Invoke-CleanGit -RepositoryRoot $repositoryRoot -Arguments $Arguments
+    if ($res.ExitCode -ne 0) {
         throw 'PR_MERGE_RESULT_GIT_READ_FAILED'
     }
-    return ($output -join '').Trim()
+    return $res.StdOut.Trim()
 }
 
 $replaceRefs = Invoke-GitReadOnly @('for-each-ref', '--format=%(refname)', 'refs/replace')
