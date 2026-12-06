@@ -109,72 +109,158 @@ function Get-DepsLockInventory {
         $lockedNpmCount = 0
         foreach ($m in $npmManifests) {
             $npmPath = Join-Path $m.DirFull 'package-lock.json'
-            $lockRel = if ([string]::IsNullOrWhiteSpace($m.RelDir)) { 'package-lock.json' } else { "$($m.RelDir)/package-lock.json" }
-            if (-not [IO.File]::Exists($npmPath)) { continue }
-            $lockedNpmCount++
-            $sources.Add($lockRel)
-            try {
-                $lock = Read-DepsJsonObject $npmPath 'DEPS_NPM_LOCK_INVALID'
-                if ($lock['lockfileVersion'] -in @(2, 3)) {
-                    $packages = $lock['packages']
-                    if ($packages -isnot [Collections.IDictionary] -or $packages[''] -isnot [Collections.IDictionary]) {
-                        throw 'DEPS_NPM_LOCK_INVALID'
-                    }
-                    $complete = $true
-                    $manifest = Read-DepsNpmManifest $m.FullPath
-                    $rootPackage = $packages['']
-                    foreach ($section in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
-                        $declared = $manifest[$section]
-                        $locked = $rootPackage[$section]
-                        if ($null -eq $declared -and $null -eq $locked) { continue }
-                        if ($declared -isnot [Collections.IDictionary] -or $locked -isnot [Collections.IDictionary] -or
-                            $declared.Count -ne $locked.Count) {
-                            $complete = $false
-                            continue
+            $pnpmPath = Join-Path $m.DirFull 'pnpm-lock.yaml'
+            $npmLockRel = if ([string]::IsNullOrWhiteSpace($m.RelDir)) { 'package-lock.json' } else { "$($m.RelDir)/package-lock.json" }
+            $pnpmLockRel = if ([string]::IsNullOrWhiteSpace($m.RelDir)) { 'pnpm-lock.yaml' } else { "$($m.RelDir)/pnpm-lock.yaml" }
+
+            if ([IO.File]::Exists($npmPath)) {
+                $lockedNpmCount++
+                $sources.Add($npmLockRel)
+                try {
+                    $lock = Read-DepsJsonObject $npmPath 'DEPS_NPM_LOCK_INVALID'
+                    if ($lock['lockfileVersion'] -in @(2, 3)) {
+                        $packages = $lock['packages']
+                        if ($packages -isnot [Collections.IDictionary] -or $packages[''] -isnot [Collections.IDictionary]) {
+                            throw 'DEPS_NPM_LOCK_INVALID'
                         }
-                        foreach ($dep in $declared.Keys) {
-                            if ($locked[$dep] -cne $declared[$dep] -or
-                                $packages["node_modules/$dep"] -isnot [Collections.IDictionary]) { $complete = $false }
-                        }
-                    }
-                    foreach ($item in $packages.GetEnumerator()) {
-                        if ($item.Key -notmatch '(?:^|/)node_modules/((?:@[^/]+/)?[^/]+)$') { continue }
-                        $name = $Matches[1]
-                        if (-not $item.Key.StartsWith('node_modules/', [StringComparison]::Ordinal)) { $complete = $false }
-                        $data = $item.Value
-                        if ($data -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
-                        if ($data['link'] -eq $true) { $complete = $false; continue }
-                        if ($data['version'] -isnot [string] -or $data['version'] -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$') {
-                            $complete = $false
-                            continue
-                        }
-                        if ($data['name'] -is [string] -and $data['name']) { $name = $data['name'] }
-                        foreach ($section in @('dependencies', 'optionalDependencies', 'peerDependencies')) {
-                            $edges = $data[$section]
-                            if ($null -eq $edges) { continue }
-                            if ($edges -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
-                            foreach ($dep in $edges.Keys) {
-                                $parent = $item.Key
-                                while ($parent -and -not $packages.Contains("$parent/node_modules/$dep")) {
-                                    $ancestor = $parent -replace '(?:^|/)node_modules/(?:@[^/]+/)?[^/]+$', ''
-                                    if ($ancestor -ceq $parent) { $parent = ''; break }
-                                    $parent = $ancestor
-                                }
-                                if (-not $parent -and -not $packages.Contains("node_modules/$dep")) { $complete = $false }
+                        $complete = $true
+                        $manifest = Read-DepsNpmManifest $m.FullPath
+                        $rootPackage = $packages['']
+                        foreach ($section in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
+                            $declared = $manifest[$section]
+                            $locked = $rootPackage[$section]
+                            if ($null -eq $declared -and $null -eq $locked) { continue }
+                            if ($declared -isnot [Collections.IDictionary] -or $locked -isnot [Collections.IDictionary] -or
+                                $declared.Count -ne $locked.Count) {
+                                $complete = $false
+                                continue
+                            }
+                            foreach ($dep in $declared.Keys) {
+                                if ($locked[$dep] -cne $declared[$dep] -or
+                                    $packages["node_modules/$dep"] -isnot [Collections.IDictionary]) { $complete = $false }
                             }
                         }
-                        $entries.Add([ordered]@{ name = $name; version = $data['version']; ecosystem = 'npm'; stack = 'ts-web'; file = $lockRel; license = $data['license'] })
+                        foreach ($item in $packages.GetEnumerator()) {
+                            if ($item.Key -notmatch '(?:^|/)node_modules/((?:@[^/]+/)?[^/]+)$') { continue }
+                            $name = $Matches[1]
+                            $data = $item.Value
+                            if ($data -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
+                            if ($data['link'] -eq $true) { $complete = $false; continue }
+                            if ($data['version'] -isnot [string] -or $data['version'] -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$') {
+                                $complete = $false
+                                continue
+                            }
+                            if ($data['name'] -is [string] -and $data['name']) { $name = $data['name'] }
+                            $peerMeta = if ($data['peerDependenciesMeta'] -is [Collections.IDictionary]) { $data['peerDependenciesMeta'] } else { $null }
+                            foreach ($section in @('dependencies', 'optionalDependencies', 'peerDependencies')) {
+                                $edges = $data[$section]
+                                if ($null -eq $edges) { continue }
+                                if ($edges -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
+                                foreach ($dep in $edges.Keys) {
+                                    if ($section -ceq 'optionalDependencies') { continue }
+                                    if ($section -ceq 'peerDependencies' -and $null -ne $peerMeta -and $peerMeta[$dep] -is [Collections.IDictionary] -and $peerMeta[$dep]['optional'] -eq $true) { continue }
+                                    $parent = $item.Key
+                                    while ($parent -and -not $packages.Contains("$parent/node_modules/$dep")) {
+                                        $ancestor = $parent -replace '(?:^|/)node_modules/(?:@[^/]+/)?[^/]+$', ''
+                                        if ($ancestor -ceq $parent) { $parent = ''; break }
+                                        $parent = $ancestor
+                                    }
+                                    if (-not $parent -and -not $packages.Contains("node_modules/$dep")) { $complete = $false }
+                                }
+                            }
+                            $entries.Add([ordered]@{ name = $name; version = $data['version']; ecosystem = 'npm'; stack = 'ts-web'; file = $npmLockRel; license = $data['license'] })
+                        }
+                        if ($complete) { $completeNpmCount++ }
+                    } elseif ($lock['lockfileVersion'] -ne 1) {
+                        throw 'DEPS_NPM_LOCK_INVALID'
                     }
-                    if ($complete) { $completeNpmCount++ }
-                } elseif ($lock['lockfileVersion'] -ne 1) {
-                    throw 'DEPS_NPM_LOCK_INVALID'
+                } catch {
+                    $errors.Add([ordered]@{ stack = 'ts-web'; file = $npmLockRel; code = 'DEPS_NPM_LOCK_INVALID' })
                 }
-            } catch {
-                $errors.Add([ordered]@{ stack = 'ts-web'; file = $lockRel; code = 'DEPS_NPM_LOCK_INVALID' })
+            } elseif ([IO.File]::Exists($pnpmPath)) {
+                $lockedNpmCount++
+                $sources.Add($pnpmLockRel)
+                $pnpmText = [IO.File]::ReadAllText($pnpmPath, $script:DepsUtf8) -replace "`r`n", "`n"
+                $verMatch = [regex]::Match($pnpmText, '(?m)^lockfileVersion\s*:\s*[''"]?(6|9)(?:\.\d+)?[''"]?\s*$')
+                if ($verMatch.Success) {
+                    $seenPnpmNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    $seenPkgCount = 0
+                    $pnpmLines = $pnpmText -split "`n"
+                    $inPackages = $false
+                    $curPkgLicense = $null
+                    foreach ($pl in $pnpmLines) {
+                        if ($pl -match '^[A-Za-z0-9_-]+\s*:') {
+                            $inPackages = ($pl -match '^packages\s*:\s*(?:#.*)?$')
+                            continue
+                        }
+                        if (-not $inPackages) { continue }
+                        if ($pl -match "^  ['`"]?/?((?:@[^/@'`"\s]+/)?[^/@'`"\s]+)@([0-9]+\.[0-9]+\.[0-9]+[^'`"\s(:]*)") {
+                            $pName = $Matches[1]
+                            $pVer = $Matches[2]
+                            $null = $seenPnpmNames.Add($pName)
+                            $seenPkgCount++
+                            $entries.Add([ordered]@{ name = $pName; version = $pVer; ecosystem = 'npm'; stack = 'ts-web'; file = $pnpmLockRel; license = $null })
+                        }
+                    }
+                    $manifest = Read-DepsNpmManifest $m.FullPath
+                    $complete = $true
+                    $declaredAny = $false
+                    foreach ($section in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
+                        $declared = $manifest[$section]
+                        if ($declared -isnot [Collections.IDictionary]) { continue }
+                        foreach ($dep in $declared.Keys) {
+                            $declaredAny = $true
+                            if (-not $seenPnpmNames.Contains([string]$dep)) { $complete = $false }
+                        }
+                    }
+                    if ($declaredAny -and $seenPkgCount -eq 0) { $complete = $false }
+                    if ($complete) { $completeNpmCount++ }
+                }
             }
         }
         if ($npmManifests.Count -gt 0 -and $lockedNpmCount -eq $npmManifests.Count -and $completeNpmCount -eq $npmManifests.Count) {
             $covered.Add('ts-web')
+        }
+    }
+
+    $uvPath = Join-Path $Root 'uv.lock'
+    if (('py-api' -in $Stacks -or 'py-data' -in $Stacks) -and [IO.File]::Exists($uvPath)) {
+        $sources.Add('uv.lock')
+        $uvText = ([IO.File]::ReadAllText($uvPath, $script:DepsUtf8) -replace "`r`n", "`n")
+        $uvBlocks = $uvText -split '(?m)^\[\[package\]\][ \t]*\r?$'
+        $uvComplete = $uvBlocks.Count -gt 1 -and $uvBlocks[0] -match '(?m)^version\s*=\s*1\s*$'
+        if ($uvComplete) {
+            $uvPkgNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $pyStackLabel = if ('py-api' -in $Stacks) { 'py-api' } else { 'py-data' }
+            foreach ($ub in ($uvBlocks | Select-Object -Skip 1)) {
+                $nMatch = [regex]::Match($ub, '(?m)^name\s*=\s*"([^"]+)"')
+                $vMatch = [regex]::Match($ub, '(?m)^version\s*=\s*"([^"]+)"')
+                if (-not ($nMatch.Success -and $vMatch.Success)) { $uvComplete = $false; continue }
+                $rawUvName = $nMatch.Groups[1].Value.Trim()
+                $rawUvVer = $vMatch.Groups[1].Value.Trim()
+                $normUvName = ($rawUvName -replace '[-_.]+', '-').ToLowerInvariant()
+                $null = $uvPkgNames.Add($normUvName)
+                if ($ub -match '(?m)^source\s*=\s*\{\s*virtual\s*=') { continue }
+                $entries.Add([ordered]@{ name = $normUvName; version = $rawUvVer; ecosystem = 'pypi'; stack = $pyStackLabel; file = 'uv.lock'; license = $null })
+            }
+            $pyProjPath = Join-Path $Root 'pyproject.toml'
+            if ([IO.File]::Exists($pyProjPath)) {
+                $pyRaw = [IO.File]::ReadAllText($pyProjPath, $script:DepsUtf8) -replace "`r`n", "`n"
+                $pyProjName = ''
+                if ($pyRaw -match '(?ms)^\[project\].*?^name\s*=\s*["'']([^"'']+)["'']') {
+                    $pyProjName = ($Matches[1] -replace '[-_.]+', '-').ToLowerInvariant()
+                }
+                foreach ($depMatch in [regex]::Matches($pyRaw, '["'']([A-Za-z0-9][A-Za-z0-9_.-]*)\s*(?:==|>=|<=|~=|!=|>|<)[^"'']*["'']')) {
+                    $normDep = ($depMatch.Groups[1].Value.Trim() -replace '[-_.]+', '-').ToLowerInvariant()
+                    if ($normDep -and $normDep -cne $pyProjName -and -not $uvPkgNames.Contains($normDep)) {
+                        $uvComplete = $false
+                    }
+                }
+            }
+            if ($uvComplete) {
+                if ('py-api' -in $Stacks) { $covered.Add('py-api') }
+                if ('py-data' -in $Stacks) { $covered.Add('py-data') }
+            }
         }
     }
 

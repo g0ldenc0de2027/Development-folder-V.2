@@ -51,7 +51,12 @@ try {
     Assert-That ($dcText.Contains('ubuntu-24.04')) 'devcontainer.json pins ubuntu-24.04 base image'
 
     $ciText = [IO.File]::ReadAllText((Join-Path $projDir '.github/workflows/ci.yml'), $utf8)
-    Assert-That ($ciText.Contains('jdx/mise-action@v2') -and $ciText.Contains('subosito/flutter-action@v2') -and $ciText.Contains('Walking Skeleton Spec Check')) 'Generated ci.yml provisions mise/flutter and Walking Skeleton spec check'
+    Assert-That (
+        $ciText.Contains('jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac') -and
+        $ciText.Contains('subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2') -and
+        ($ciText -notmatch '(?m)uses:\s*\S+@v[0-9]+') -and
+        $ciText.Contains('Walking Skeleton Spec Check')
+    ) 'Generated ci.yml provisions SHA-pinned mise/flutter actions (zero floating @v2) and Walking Skeleton spec check'
 
     $oaText = [IO.File]::ReadAllText((Join-Path $projDir 'contracts/openapi.yaml'), $utf8)
     Assert-That ($oaText.Contains('openapi: 3.1.0') -and $oaText.Contains('application/problem+json') -and $oaText.Contains('ProblemDetails')) 'Generated OpenAPI contract includes RFC 9457 ProblemDetails'
@@ -210,6 +215,59 @@ try {
     $cliDryRaw = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfEntry new -ProjectRoot $repoRoot -Name 'cli-client-dry' -Destination $fixtureRoot -Profiles 'go-service' -ClientContour -DryRun -Json
     $cliDryObj = ($cliDryRaw -join "`n") | ConvertFrom-Json
     Assert-That ($LASTEXITCODE -eq 0 -and $cliDryObj.clientContour -eq $true -and ($cliDryObj.files -ccontains 'client/SOW.md')) 'df new -ClientContour CLI flag creates client contour files cleanly'
+
+    # 6. T-260 V319-FACTORY-01: Atomic rollback on failure + clean retry, release CI mode, and 9-profile matrix
+    $atomicDest = Join-Path $fixtureRoot 'atomic-dest'
+    [void][IO.Directory]::CreateDirectory($atomicDest)
+    $emptyBin = Join-Path $fixtureRoot 'empty-path'
+    [void][IO.Directory]::CreateDirectory($emptyBin)
+    $savedPath = $env:PATH
+    $atomicFailedAsExpected = $false
+    try {
+        $env:PATH = $emptyBin
+        try {
+            $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'atomic-retry-app' -Destination $atomicDest -Profiles @('go-service')
+        } catch {
+            $atomicFailedAsExpected = ($_.Exception.Message -ceq 'FACTORY_GIT_UNAVAILABLE')
+        }
+    } finally {
+        $env:PATH = $savedPath
+    }
+    $residue = @(Get-ChildItem -LiteralPath $atomicDest -Force)
+    Assert-That ($atomicFailedAsExpected -and $residue.Count -eq 0) 'Atomic New-DfProject leaves zero partial files or staging directories after failure'
+    $retried = New-DfProject -ControlPlaneRoot $repoRoot -Name 'atomic-retry-app' -Destination $atomicDest -Profiles @('go-service')
+    Assert-That ($retried.status -ceq 'created' -and (Test-Path -LiteralPath (Join-Path $atomicDest 'atomic-retry-app/.git') -PathType Container)) 'New-DfProject succeeds cleanly on retry with the same name without FACTORY_TARGET_NOT_EMPTY'
+
+    $relCi = New-DfProject -ControlPlaneRoot $repoRoot -Name 'release-ci-app' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'dotnet-api') -CiMode 'release'
+    $relCiText = [IO.File]::ReadAllText((Join-Path $relCi.targetDir '.github/workflows/ci.yml'), $utf8)
+    Assert-That (
+        $relCi.ciMode -ceq 'release' -and
+        $relCiText.Contains('pnpm install --frozen-lockfile') -and
+        $relCiText.Contains('uv sync --locked') -and
+        $relCiText.Contains('dotnet restore --locked-mode') -and
+        -not $relCiText.Contains('--lockfile-only') -and
+        -not $relCiText.Contains('uv lock') -and
+        -not $relCiText.Contains('--use-lock-file')
+    ) 'New-DfProject -CiMode release emits frozen/locked CI commands without lockfile mutation fallbacks'
+
+    $matrixRoot = Join-Path $fixtureRoot 'matrix-9'
+    [void][IO.Directory]::CreateDirectory($matrixRoot)
+    $matrixOk = $true
+    foreach ($profObj in @($catalog.profiles)) {
+        $profId = [string]$profObj['id']
+        if (-not $profObj.ContainsKey('bootstrapCiCommands') -or -not $profObj.ContainsKey('releaseCiCommands')) {
+            $matrixOk = $false
+            break
+        }
+        $mApp = New-DfProject -ControlPlaneRoot $repoRoot -Name ("mx-$profId") -Destination $matrixRoot -Profiles @($profId) -Tier 'C2' -RiskProfile 'Lite'
+        $mLint = Invoke-DfSpecLint -ProjectRoot $mApp.targetDir -RiskProfile 'Lite'
+        $mCi = [IO.File]::ReadAllText((Join-Path $mApp.targetDir '.github/workflows/ci.yml'), $utf8)
+        if ($mApp.status -cne 'created' -or $mLint.status -cne 'pass' -or ($mCi -match '(?m)uses:\s*\S+@v[0-9]+')) {
+            $matrixOk = $false
+            break
+        }
+    }
+    Assert-That ($catalog.profiles.Count -eq 9 -and $matrixOk) 'All 9 stack profiles define bootstrap/release CI commands, scaffold cleanly, and pass Lite SpecLint with SHA-pinned CI actions'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
