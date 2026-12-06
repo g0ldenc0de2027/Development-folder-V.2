@@ -107,6 +107,9 @@ try {
     $rulesetSummary = $allRulesets | Where-Object { $_.name -eq $rulesConfig.name } | Select-Object -First 1
     if (-not $rulesetSummary) { throw 'Expected main ruleset was not found' }
     $ruleset = Get-GitHubJson ("repos/$slug/rulesets/{0}" -f $rulesetSummary.id)
+    if (-not $ruleset.PSObject.Properties['target'] -or $ruleset.target -cne 'branch') {
+        throw 'Main ruleset target must be branch'
+    }
     Assert-Value 'main ruleset active' $ruleset.enforcement $rulesConfig.enforcement
     if (@($ruleset.bypass_actors).Count -ne 0) { throw 'Main ruleset has unexpected bypass actors' }
     $actualIncludedRefs = @($ruleset.conditions.ref_name.include)
@@ -135,22 +138,40 @@ try {
     Assert-Value 'main ruleset review thread resolution' $prRule.parameters.required_review_thread_resolution $rulesConfig.rules.requireResolvedReviewThreads
     Assert-Value 'main ruleset merge method' (@($prRule.parameters.allowed_merge_methods) -join ',') $rulesConfig.mergeMethod
 
-    $statusRule = $ruleset.rules | Where-Object type -eq 'required_status_checks' | Select-Object -First 1
+    $statusRules = @($ruleset.rules | Where-Object type -CEQ 'required_status_checks')
     if ($rulesConfig.rules.requiredStatusChecks.state -eq 'pending-first-successful-workflow-run') {
-        if ($statusRule) { throw 'Manifest says pending but live required status exists; update the manifest before verification' }
+        if ($statusRules.Count) { throw 'Manifest says pending but live required status exists; update the manifest before verification' }
         Write-Output 'DEFERRED: required quality-gate status is not configured until its first successful run.'
         $setupIncomplete = $true
         if ($RequireStatusCheck) { throw 'Required status check is not active yet' }
     } elseif ($rulesConfig.rules.requiredStatusChecks.state -ne 'enforced') {
         throw 'Required status check rollout state is invalid'
-    } elseif (-not $statusRule) {
-        throw 'Required quality-gate status check is missing'
     } else {
-        $check = $statusRule.parameters.required_status_checks | Where-Object context -eq $rulesConfig.rules.requiredStatusChecks.context | Select-Object -First 1
-        if (-not $check) { throw 'Required quality-gate context is missing from main ruleset' }
-        Assert-Value 'required status check strictness' $statusRule.parameters.strict_required_status_checks_policy $true
-        Assert-Value 'required status check source' $check.integration_id $rulesConfig.rules.requiredStatusChecks.integrationId
-        Write-Output ('PASS: required status context {0}' -f $check.context)
+        $expectedCheck = $rulesConfig.rules.requiredStatusChecks
+        $checkCount = 0
+        foreach ($rule in $statusRules) {
+            $parameters = $rule.PSObject.Properties['parameters']
+            if (-not $parameters -or $null -eq $parameters.Value) { throw 'Invalid required status check parameters' }
+            $strictness = $parameters.Value.PSObject.Properties['strict_required_status_checks_policy']
+            $checks = $parameters.Value.PSObject.Properties['required_status_checks']
+            if (-not $strictness -or $strictness.Value -isnot [bool] -or -not $strictness.Value -or
+                -not $checks -or $checks.Value -isnot [array] -or $checks.Value.Count -eq 0) {
+                throw 'Invalid required status check list or strictness'
+            }
+            foreach ($check in $checks.Value) {
+                if ($null -eq $check) { throw 'Invalid required status check' }
+                $context = $check.PSObject.Properties['context']
+                $source = $check.PSObject.Properties['integration_id']
+                if (-not $context -or $context.Value -cne $expectedCheck.context -or
+                    -not $source -or ($source.Value -isnot [int] -and $source.Value -isnot [long]) -or
+                    $source.Value -ne $expectedCheck.integrationId) {
+                    throw 'Unexpected required status check context or source'
+                }
+                $checkCount++
+            }
+        }
+        if ($checkCount -ne 1) { throw 'Expected exactly one required status check' }
+        Write-Output ('PASS: required status context {0}' -f $expectedCheck.context)
     }
 
     $security = $repo.security_and_analysis

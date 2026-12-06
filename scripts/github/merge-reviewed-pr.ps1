@@ -63,20 +63,39 @@ $main = & gh api --hostname github.com "repos/$slug/git/ref/heads/main" --jq '.o
 if ($LASTEXITCODE -ne 0 -or $main -cne $BaseSha) { throw 'Main changed after preflight' }
 
 $query = 'mutation($id:ID!,$head:GitObjectID!,$email:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:SQUASH,authorEmail:$email}){pullRequest{merged}}}'
+$mutationDiagnostic = ''
 try {
-    $null = & gh api --hostname github.com graphql -f "query=$query" -f "id=$($pr['id'])" -f "head=$HeadSha" -f "email=$email" 2>$null
+    $response = @(& {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & gh api --hostname github.com graphql -f "query=$query" -f "id=$($pr['id'])" -f "head=$HeadSha" -f "email=$email" 2>&1
+    })
+    $mutationExit = $LASTEXITCODE
+    if ($mutationExit -ne 0) {
+        # GitHub and gh can echo credentials or request fields. Report only fixed text and a status code.
+        $mutationDiagnostic = " GraphQL squash request failed (gh exit $mutationExit)."
+        $http = [regex]::Match(($response -join [char]10), '\bHTTP(?:/\d(?:\.\d)?)?\s+([45][0-9]{2})\b', 'IgnoreCase')
+        if ($http.Success) { $mutationDiagnostic += " HTTP $($http.Groups[1].Value)." }
+    } else {
+        $json = ($response | Where-Object { $_ -is [string] }) -join [char]10
+        $mutation = $json | ConvertFrom-Json -AsHashtable
+        if ($mutation -isnot [System.Collections.IDictionary] -or $mutation.Contains('errors') -or
+            $mutation.data.mergePullRequest.pullRequest.merged -ne $true) {
+            $mutationDiagnostic = ' GraphQL did not confirm the squash.'
+        }
+    }
 } catch {
-    Write-Verbose 'GitHub did not confirm the mutation. Checking the current PR and commit.'
+    $mutationDiagnostic = ' GraphQL did not return a usable squash response.'
 }
 
 try {
     $mergedPr = Read-MergeEvidenceJson @('pr','view',"$Number",'-R',"github.com/$slug",'--json','id,state,baseRefName,headRefOid,mergeCommit')
 } catch {
-    throw 'PR state could not be verified after the squash attempt. Check it before retrying.'
+    throw "PR state could not be verified after the squash attempt. Check it before retrying.$mutationDiagnostic"
 }
 if ($mergedPr['state'] -cne 'MERGED') {
-    throw 'PR was not confirmed merged after the squash attempt. Verify its current state before retrying.'
+    throw "PR was not confirmed merged after the squash attempt. Verify its current state before retrying.$mutationDiagnostic"
 }
+if ($mutationDiagnostic) { Write-Warning $mutationDiagnostic.TrimStart() }
 if ($mergedPr['id'] -cne $pr['id'] -or $mergedPr['baseRefName'] -cne 'main' -or
     $mergedPr['headRefOid'] -cne $HeadSha -or
     $mergedPr['mergeCommit'] -isnot [System.Collections.IDictionary] -or
