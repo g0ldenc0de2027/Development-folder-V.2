@@ -1,6 +1,6 @@
 # T-225 — Risk-Weighted PERT/RCF Forecast, DORA-2025/2026+AI Metrics & Viewer Customer Dashboard
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [ValidateSet('Audit','Commit','Publish')]
@@ -235,10 +235,29 @@ try {
                 }
             }
         } else {
-            [pscustomobject]@{
-                taskId       = 'T-013'
-                branchPrefix = 'task/T-013'
-                reason       = 'T-013 is a read-only recovery source'
+            $canonicalQuarantinePath = Join-Path $PSScriptRoot '../config/worktree-quarantine.json'
+            if (Test-Path -LiteralPath $canonicalQuarantinePath -PathType Leaf) {
+                $canonicalConfig = Get-Content -LiteralPath $canonicalQuarantinePath -Raw | ConvertFrom-Json -ErrorAction Stop
+                if ($canonicalConfig.PSObject.Properties['readOnlyRecoveryBranches']) {
+                    if ($null -eq $canonicalConfig.readOnlyRecoveryBranches) {
+                        throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID'
+                    }
+                    foreach ($recEntry in @($canonicalConfig.readOnlyRecoveryBranches)) {
+                        $tId = [string]$recEntry.taskId
+                        $bPrefix = [string]$recEntry.branchPrefix
+                        $recReason = [string]$recEntry.reason
+                        if ($tId -cnotmatch '^T-[0-9]{3,}$' -or
+                            $bPrefix -cne ("task/$tId") -or
+                            [string]::IsNullOrWhiteSpace($recReason)) {
+                            throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID'
+                        }
+                        [pscustomobject]@{
+                            taskId       = $tId
+                            branchPrefix = $bPrefix
+                            reason       = $recReason
+                        }
+                    }
+                }
             }
         }
     )
@@ -313,20 +332,29 @@ try {
         }
         $relativeWorktree = [IO.Path]::GetRelativePath($adminRoot,$treePath).Replace('\','/')
         $isCurrent = $treePath.Equals($currentRoot,[StringComparison]::OrdinalIgnoreCase)
-        if ($isCurrent -and $Mode -ceq 'Publish') {
-            $branchOutput = @(Invoke-GitText -Directory $treePath -Arguments @('branch','--show-current') -Operation 'resolve-publish-branch')
-            if ($branchOutput.Count -ne 1 -or [string]::IsNullOrWhiteSpace($branchOutput[0])) { throw 'WORKTREE_AUDIT_PUBLISH_BRANCH_UNVERIFIED' }
-            $blockedRecovery = $false
-            foreach ($recEntry in $readOnlyRecoveryBranches) {
-                $recPattern = '^' + [regex]::Escape($recEntry.branchPrefix) + '(?:-|$)'
-                if ($branchOutput[0] -cmatch $recPattern) {
-                    Write-Output ('BLOCKED: ' + $recEntry.reason + ' and cannot be published: ' + $relativeWorktree)
-                    $failed = $true
-                    $blockedRecovery = $true
-                    break
-                }
+        if ($isCurrent -and $Mode -in @('Commit', 'Publish')) {
+            $opName = if ($Mode -ceq 'Publish') { 'resolve-publish-branch' } else { 'resolve-commit-branch' }
+            $branchOutput = @(Invoke-GitText -Directory $treePath -Arguments @('branch','--show-current') -Operation $opName)
+            if ($Mode -ceq 'Publish' -and ($branchOutput.Count -ne 1 -or [string]::IsNullOrWhiteSpace($branchOutput[0]))) {
+                throw 'WORKTREE_AUDIT_PUBLISH_BRANCH_UNVERIFIED'
             }
-            if ($blockedRecovery) { continue }
+            if ($branchOutput.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($branchOutput[0])) {
+                $blockedRecovery = $false
+                foreach ($recEntry in $readOnlyRecoveryBranches) {
+                    $recPattern = '^' + [regex]::Escape($recEntry.branchPrefix) + '(?:-|$)'
+                    if ($branchOutput[0] -cmatch $recPattern) {
+                        if ($Mode -ceq 'Commit') {
+                            Write-Output ('BLOCKED: ' + $recEntry.reason + '; commit through its recovery task: ' + $relativeWorktree)
+                        } else {
+                            Write-Output ('BLOCKED: ' + $recEntry.reason + ' and cannot be published: ' + $relativeWorktree)
+                        }
+                        $failed = $true
+                        $blockedRecovery = $true
+                        break
+                    }
+                }
+                if ($blockedRecovery) { continue }
+            }
         }
         $taskBranch = [regex]::Match([string]$record.Branch, '^task/(?<id>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$')
         $taskPath = [regex]::Match($relativeWorktree, '^\.worktrees/(?<id>T-[0-9]{3,})$', [Text.RegularExpressions.RegexOptions]::IgnoreCase)

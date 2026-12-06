@@ -17,7 +17,9 @@ $script:fixtureTree = 'e' * 40
 $script:fixtureRunUrl = "https://github.com/$script:fixtureSlug/actions/runs/123"
 $preflight = @{ Number = 42; HeadSha = $script:fixtureHead; BaseSha = $script:fixtureBase; MergeResultSha = $script:fixtureMerge; RunId = '123' }
 $script:fixtureMock = @{ Context = $false; JobUrl = "$script:fixtureRunUrl/job/456"; WorkflowPath = '.github/workflows/quality-gate.yml'
-    MergeFailure = $false; Target = 'branch'; ExtraCheck = $false; HistoryCalls = 0 }
+    MergeFailure = $false; Target = 'branch'; ExtraCheck = $false; HistoryCalls = 0
+    VisibilityOverride = $null; AllowMergeCommit = $null; DependabotSecurityUpdates = $null
+    StrictRequiredChecks = $null; VulnAlertStatus = $null; TransientFailEndpoint = $null; TransientFailRemaining = 0 }
 $script:fixtureSecret = 'synthetic-secret-for-redaction'
 $failures = [Collections.Generic.List[string]]::new()
 
@@ -37,8 +39,9 @@ function gh {
 
     $checks = @(@{ context = 'quality-gate'; integration_id = $script:fixturePolicy.rules.requiredStatusChecks.integrationId })
     if ($script:fixtureMock.ExtraCheck) { $checks += @{ context = 'quality-gate'; integration_id = 9 } }
+    $strictPolicy = if ($null -ne $script:fixtureMock.StrictRequiredChecks) { $script:fixtureMock.StrictRequiredChecks } else { $true }
     $statusRule = @{ type = 'required_status_checks'; parameters = @{
-            strict_required_status_checks_policy = $true; required_status_checks = $checks
+            strict_required_status_checks_policy = $strictPolicy; required_status_checks = $checks
         } }
     $prRule = @{ type = 'pull_request'; parameters = @{
             required_approving_review_count = $script:fixturePolicy.rules.requiredApprovingReviewCount
@@ -71,10 +74,16 @@ function gh {
     if ($args[0] -cne 'api') { throw 'Unexpected mock gh command' }
     if ($args -ccontains "--method") { $script:fixtureMock.HistoryCalls++; return '[[]]' }
     if ($args -ccontains '--include' -and $args -ccontains "repos/$script:fixtureSlug/vulnerability-alerts") {
+        if ($script:fixtureMock.VulnAlertStatus) { return $script:fixtureMock.VulnAlertStatus }
         return 'HTTP/2.0 204 No Content'
     }
     if ($args -ccontains '--slurp' -and $args -ccontains "repos/$script:fixtureSlug/rules/branches/main") {
         return ConvertTo-Json -InputObject (, @($statusRule)) -Depth 15 -Compress
+    }
+    if ($script:fixtureMock.TransientFailEndpoint -and $args.Count -ge 4 -and $args[3] -ceq $script:fixtureMock.TransientFailEndpoint -and $script:fixtureMock.TransientFailRemaining -gt 0) {
+        $script:fixtureMock.TransientFailRemaining--
+        $global:LASTEXITCODE = 1
+        return
     }
 
     $response = switch -CaseSensitive ($args[3]) {
@@ -113,8 +122,13 @@ function gh {
                 'secret_scanning_non_provider_patterns','secret_scanning_validity_checks') {
                 $security[$setting] = @{ status = 'enabled' }
             }
-            @{ visibility = $script:fixtureRepo.visibility; default_branch = $script:fixtureRepo.defaultBranch
-                allow_squash_merge = $true; allow_merge_commit = $false; allow_rebase_merge = $false
+            if ($script:fixtureMock.DependabotSecurityUpdates) {
+                $security['dependabot_security_updates'] = @{ status = $script:fixtureMock.DependabotSecurityUpdates }
+            }
+            $visVal = if ($script:fixtureMock.VisibilityOverride) { $script:fixtureMock.VisibilityOverride } else { $script:fixtureRepo.visibility }
+            $mergeCommitVal = if ($null -ne $script:fixtureMock.AllowMergeCommit) { $script:fixtureMock.AllowMergeCommit } else { $false }
+            @{ visibility = $visVal; default_branch = $script:fixtureRepo.defaultBranch
+                allow_squash_merge = $true; allow_merge_commit = $mergeCommitVal; allow_rebase_merge = $false
                 delete_branch_on_merge = $script:fixtureRepo.deleteHeadBranchAfterMerge; has_issues = $script:fixtureRepo.issues
                 has_discussions = $script:fixtureRepo.discussions; security_and_analysis = $security }
         }
@@ -194,6 +208,38 @@ $script:fixtureMock.Target = 'branch'
 $script:fixtureMock.ExtraCheck = $true
 $settings = Invoke-SettingsAudit
 Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('required status check')) 'GitHub settings rejects a conflicting additional required status check'
+$script:fixtureMock.ExtraCheck = $false
+
+$script:fixtureMock.VisibilityOverride = 'PUBLIC'
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains("expected 'public', actual 'PUBLIC'")) 'GitHub settings enforces case-sensitive -cne with safe actual output'
+$script:fixtureMock.VisibilityOverride = $null
+
+$script:fixtureMock.AllowMergeCommit = $true
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('merge commits allowed mismatch')) 'GitHub settings rejects merge commit drift against repository.json mergeMethods'
+$script:fixtureMock.AllowMergeCommit = $null
+
+$script:fixtureMock.DependabotSecurityUpdates = 'disabled'
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('Dependabot security updates mismatch')) 'GitHub settings rejects disabled dependabot_security_updates when manifest requires true'
+$script:fixtureMock.DependabotSecurityUpdates = $null
+
+$script:fixtureMock.StrictRequiredChecks = $false
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('Invalid required status check list or strictness')) 'GitHub settings rejects strict_required_status_checks_policy mismatch against manifest'
+$script:fixtureMock.StrictRequiredChecks = $null
+
+$script:fixtureMock.VulnAlertStatus = 'HTTP/2.0 404 Not Found'
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('Dependabot vulnerability alerts')) 'GitHub settings rejects disabled vulnerability alerts when manifest requires true'
+$script:fixtureMock.VulnAlertStatus = $null
+
+$script:fixtureMock.TransientFailEndpoint = "repos/$script:fixtureSlug/private-vulnerability-reporting"
+$script:fixtureMock.TransientFailRemaining = 1
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -eq 0 -and $settings.StdOut.Contains('GITHUB_SETTINGS_AUDIT=PASS_WITH_RECORDED_LIMITS') -and $script:fixtureMock.TransientFailRemaining -eq 0) 'GitHub settings retries transient read-only API failure'
+$script:fixtureMock.TransientFailEndpoint = $null
 
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('df-gh-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixture

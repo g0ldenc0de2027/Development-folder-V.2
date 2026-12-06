@@ -9,7 +9,7 @@
   "deleteHeadBranchAfterMerge": true,
   "issues": true,
   "discussions": false,
-  "policyVerifiedAt": "2026-11-14",
+  "policyVerifiedAt": "2026-12-06",
   "vulnerabilityAlerts": true,
   "privateVulnerabilityReporting": true,
   "dependabotSecurityUpdates": true,

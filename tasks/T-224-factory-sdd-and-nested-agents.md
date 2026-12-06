@@ -1,6 +1,6 @@
 # T-224 — Project Factory SDD Risk Profiles, Walking Skeleton, OpenAPI RFC9457 & Nested AGENTS Sync
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

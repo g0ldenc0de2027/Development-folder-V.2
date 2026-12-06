@@ -11,6 +11,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 if ($Execute -and $AcceptedHeadSha -cne $HeadSha) { throw 'Explicit acceptance for the exact head is required' }
 
 & (Join-Path $PSScriptRoot 'check-squash-preflight.ps1') -Number $Number -HeadSha $HeadSha -BaseSha $BaseSha -MergeResultSha $MergeResultSha -RunId $RunId
@@ -24,11 +25,64 @@ if ($login -notmatch '^[A-Za-z0-9-]+$' -or $userId -notmatch '^[1-9][0-9]*$') { 
 $email = "$userId+$login@users.noreply.github.com"
 if (-not $PSCmdlet.ShouldProcess("$slug PR #$Number at $HeadSha", 'Squash merge with noreply')) { return }
 
+function Invoke-GitHubReadOnly {
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [int]$TimeoutMs = 30000,
+        [int]$MaxAttempts = 3
+    )
+    $ghCmd = Get-Command gh -ErrorAction Stop
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $lastExit = 1
+    $lastLines = @()
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if ($ghCmd.CommandType -eq 'Application') {
+            $psi = [Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $ghCmd.Source
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $utf8
+            $psi.StandardErrorEncoding = $utf8
+            foreach ($arg in $Arguments) { $psi.ArgumentList.Add($arg) }
+            $proc = [Diagnostics.Process]::Start($psi)
+            $cancel = [Threading.CancellationTokenSource]::new()
+            try {
+                $outTask = $proc.StandardOutput.ReadToEndAsync($cancel.Token)
+                $errTask = $proc.StandardError.ReadToEndAsync($cancel.Token)
+                if ($proc.WaitForExit($TimeoutMs)) {
+                    $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 2000)
+                    $lastExit = $proc.ExitCode
+                    $rawText = $outTask.GetAwaiter().GetResult()
+                    $lastLines = if ([string]::IsNullOrEmpty($rawText)) { @() } else { @($rawText -split "`r?`n") }
+                } else {
+                    try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+                    $lastExit = 124
+                    $lastLines = @()
+                }
+            } finally {
+                $cancel.Cancel()
+                $cancel.Dispose()
+                $proc.Dispose()
+            }
+        } else {
+            $lastLines = @(& gh @Arguments 2>$null)
+            $lastExit = $LASTEXITCODE
+        }
+        if ($lastExit -eq 0) {
+            return $lastLines
+        }
+        if ($attempt -lt $MaxAttempts -and $ghCmd.CommandType -eq 'Application') {
+            Start-Sleep -Milliseconds (250 * $attempt)
+        }
+    }
+    throw 'GitHub evidence request failed.'
+}
+
 function Read-MergeEvidenceJson {
     param([Parameter(Mandatory)][string[]]$Arguments)
 
-    $response = & gh @Arguments 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'GitHub evidence request failed.' }
+    $response = Invoke-GitHubReadOnly -Arguments $Arguments
     try {
         $json = $response -join [char]10
         $options = [System.Text.Json.JsonDocumentOptions]::new()
@@ -59,8 +113,8 @@ if (!$pr['id'] -or $pr['state'] -cne 'OPEN' -or $pr['isDraft'] -ne $false -or
     $pr['baseRefName'] -cne 'main' -or $pr['headRefOid'] -cne $HeadSha -or $pr['baseRefOid'] -cne $BaseSha) {
     throw 'PR changed after preflight'
 }
-$main = & gh api --hostname github.com "repos/$slug/git/ref/heads/main" --jq '.object.sha' 2>$null
-if ($LASTEXITCODE -ne 0 -or $main -cne $BaseSha) { throw 'Main changed after preflight' }
+$main = (Invoke-GitHubReadOnly -Arguments @('api','--hostname','github.com',"repos/$slug/git/ref/heads/main",'--jq','.object.sha') | Select-Object -First 1)
+if ($main -cne $BaseSha) { throw 'Main changed after preflight' }
 
 $query = 'mutation($id:ID!,$head:GitObjectID!,$email:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:SQUASH,authorEmail:$email}){pullRequest{merged}}}'
 $mutationDiagnostic = ''

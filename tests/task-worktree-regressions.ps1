@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -816,13 +816,13 @@ printf '%s\n' "$task_id"
             'scripts/github/configure-local.ps1',
             'scripts/github/install-portable-hooks.ps1',
             'scripts/lib/GitIdentity.psm1',
-            'config/git-empty.config'
+            'config/git-empty.config',
+            'config/worktree-quarantine.json'
         )) {
             $dest = Join-Path $portableSeed $rel
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
             Copy-Item -LiteralPath (Join-Path $repoRoot $rel) -Destination $dest
         }
-        Write-Text (Join-Path $portableSeed 'config/worktree-quarantine.json') ("{`"schemaVersion`":1,`"quarantines`":[]}`n")
         Invoke-Git $portableSeed @('add','.') | Out-Null
         Invoke-Git $portableSeed @('-c',('core.hooksPath=' + $emptyHooks),'commit','--quiet','-m','test: canonical main with portable hooks') | Out-Null
         $mainCommit = Invoke-Git $portableSeed @('rev-parse','HEAD')
@@ -897,7 +897,7 @@ printf '%s\n' "$task_id"
         Invoke-Git $movedOldT013 @('reset','--quiet','HEAD','--','README.md') | Out-Null
         Invoke-Git $movedOldT013 @('checkout','--','README.md') | Out-Null
     }
-    Case 'readOnlyRecoveryBranches config drives publish guard for T-013 and custom entries' {
+    Case 'readOnlyRecoveryBranches config drives Commit and Publish guards for T-013 and custom entries' {
         $prodCfg = Get-Content -LiteralPath (Join-Path $repoRoot 'config/worktree-quarantine.json') -Raw | ConvertFrom-Json
         $t013Entry = @($prodCfg.readOnlyRecoveryBranches | Where-Object { $_.taskId -ceq 'T-013' -and $_.branchPrefix -ceq 'task/T-013' })
         if ($t013Entry.Count -ne 1) { throw 'PRODUCTION_QUARANTINE_READONLY_RECOVERY_T013_MISSING' }
@@ -919,6 +919,11 @@ printf '%s\n' "$task_id"
         $customBlock = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig) -PreserveGitContext
         if ($customBlock.ExitCode -eq 0 -or $customBlock.Output -notmatch 'BLOCKED: T-018 custom recovery branch and cannot be published:') {
             throw ('CUSTOM_READONLY_RECOVERY_BRANCH_NOT_BLOCKED:' + $customBlock.Output + $customBlock.Error)
+        }
+
+        $commitBlock = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Commit','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig) -PreserveGitContext
+        if ($commitBlock.ExitCode -eq 0 -or $commitBlock.Output -notmatch 'BLOCKED: T-018 custom recovery branch; commit through its recovery task:') {
+            throw ('CUSTOM_READONLY_RECOVERY_COMMIT_NOT_BLOCKED:' + $commitBlock.Output + $commitBlock.Error)
         }
 
         $mismatchConfig = Join-Path $scratch 'mismatch-recovery-config.json'

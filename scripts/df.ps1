@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -9,6 +9,38 @@ $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', '
 
 function Fail([string]$Code) {
     throw $Code
+}
+
+function Get-DfTaskCardStatus {
+    param([Parameter(Mandatory)][string]$RawText)
+    $stMatch = [regex]::Match($RawText, '(?mi)^(?:##\s*Статус\s*[\r\n]+|(?:[-*]\s+)?\*{0,2}Статус\s*:\*{0,2}\s*(?:\*\*|`)?)([a-z0-9_-]+)')
+    if ($stMatch.Success) {
+        return $stMatch.Groups[1].Value.Trim().ToLowerInvariant()
+    }
+    return 'unknown'
+}
+
+function Get-DfLongPathDiagnostics {
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+    $osEnabled = $true
+    if ($IsWindows) {
+        try {
+            $regVal = Get-ItemPropertyValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -ErrorAction Stop
+            $osEnabled = ([int]$regVal -eq 1)
+        } catch {
+            $osEnabled = $false
+        }
+    }
+    $gitRes = Invoke-CleanGit -WorkingDirectory $ProjectRoot -Arguments @('config', '--get', '--bool', 'core.longpaths')
+    $gitEnabled = ($gitRes.ExitCode -eq 0 -and $gitRes.StdOut.Trim() -ceq 'true')
+    $ok = ($osEnabled -and $gitEnabled)
+    return [ordered]@{
+        pass                    = $true
+        status                  = if ($ok) { 'enabled' } else { 'warn' }
+        windowsLongPathsEnabled = $osEnabled
+        gitCoreLongpaths        = $gitEnabled
+        remediation             = if ($ok) { $null } else { 'Enable HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled=1 and run: git config --global core.longpaths true' }
+    }
 }
 
 function Invoke-CleanGit {
@@ -481,6 +513,8 @@ switch ($commandKey) {
             $checks.kbCheck = [ordered]@{ pass = ($kbChk.ExitCode -eq 0 -and $null -ne $kbChkData -and $null -ne $kbChkData.result -and $kbChkData.result.integrity -ceq 'pass'); data = $kbChkData }
             if (-not $checks.kbCheck.pass) { $allOk = $false }
 
+            $checks.longPaths = Get-DfLongPathDiagnostics -ProjectRoot $ctx.ProjectRoot
+
             if ($deep) {
                 $mcpSmokeRes = Invoke-PwshScript -Stage 'mcpSmoke' -ScriptPath $PSCommandPath -ScriptArgs @('mcp', 'smoke', '-ProjectRoot', $ctx.ProjectRoot, '-Json') -WorkingDirectory $ctx.ProjectRoot
                 $mcpSmokeData = if ($mcpSmokeRes.ExitCode -eq 0) { try { $mcpSmokeRes.StdOut | ConvertFrom-Json } catch { $null } } else { $null }
@@ -883,11 +917,76 @@ switch ($commandKey) {
             }
 
             'audit' {
-                $parsed = Parse-CliTokens -Tokens $subRest -ValueFlags @('ProjectRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
-                & (Join-Path $PSScriptRoot 'task-worktree-audit.ps1') -Mode Audit -RepositoryRoot $ctx.ProjectRoot
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                $asJson = [bool]$parsed.Switches['Json']
+                $wtAuditRes = Invoke-PwshScript -Stage 'worktreeAudit' -ScriptPath (Join-Path $PSScriptRoot 'task-worktree-audit.ps1') -ScriptArgs @('-Mode', 'Audit', '-RepositoryRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
+                $wtAuditExit = $wtAuditRes.ExitCode
+                if (-not $asJson) {
+                    foreach ($line in @($wtAuditRes.StdOut -split "`r?`n")) {
+                        if (-not [string]::IsNullOrEmpty($line)) { Write-Output $line }
+                    }
+                }
+
+                $activeTaskId = $null
+                $branchRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('symbolic-ref', '--quiet', '--short', 'HEAD')
+                if ($branchRes.ExitCode -eq 0 -and $branchRes.StdOut.Trim() -match '\Atask/(T-[0-9]{3,})(?:-|$)') {
+                    $activeTaskId = $Matches[1]
+                }
+
+                $baseRef = $null
+                foreach ($candRef in @('origin/main', 'main')) {
+                    $ver = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-parse', '--verify', '--quiet', '--end-of-options', "$candRef^{commit}")
+                    if ($ver.ExitCode -eq 0) {
+                        $baseRef = $candRef
+                        break
+                    }
+                }
+
+                $staleCards = [Collections.Generic.List[string]]::new()
+                if ($baseRef -and [IO.Directory]::Exists((Join-Path $ctx.ProjectRoot 'tasks'))) {
+                    $treeRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('ls-tree', '--name-only', $baseRef, '--', 'tasks/')
+                    if ($treeRes.ExitCode -eq 0) {
+                        foreach ($entry in @($treeRes.StdOut -split "`r?`n")) {
+                            $relPath = $entry.Trim()
+                            if ($relPath -match '\Atasks/(T-\d+)-.*\.md\z') {
+                                $tid = $Matches[1]
+                                if ($tid -ceq $activeTaskId) { continue }
+                                $fullCardPath = Join-Path $ctx.ProjectRoot $relPath
+                                if ([IO.File]::Exists($fullCardPath)) {
+                                    $cardText = [IO.File]::ReadAllText($fullCardPath, $utf8)
+                                    $st = Get-DfTaskCardStatus -RawText $cardText
+                                    if ($st -ceq 'in_progress') {
+                                        $staleCards.Add($tid)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                $auditOk = ($wtAuditExit -eq 0 -and $staleCards.Count -eq 0)
+                if ($asJson) {
+                    $auditPayload = [ordered]@{
+                        status          = if ($auditOk) { 'pass' } else { 'fail' }
+                        worktreeAuditOk = ($wtAuditExit -eq 0)
+                        baseRef         = $baseRef
+                        activeTaskId    = $activeTaskId
+                        staleCount      = $staleCards.Count
+                        staleCards      = @($staleCards)
+                    }
+                    Write-OutputResult -Data $auditPayload -AsJson $true
+                } else {
+                    foreach ($tid in $staleCards) {
+                        Write-Output "STALE-TASK-CARD: $tid (merged in $baseRef but status is in_progress)"
+                    }
+                    if ($staleCards.Count -eq 0) {
+                        Write-Output 'TASK-CARD-AUDIT=PASS (0 stale merged in_progress cards)'
+                    }
+                }
+                if ($wtAuditExit -ne 0) { exit $wtAuditExit }
+                if ($staleCards.Count -gt 0) { Fail 'DF_TASK_AUDIT_STALE_CARDS' }
                 break
             }
 
@@ -1158,22 +1257,38 @@ switch ($commandKey) {
                 $cards = @(Get-ChildItem -LiteralPath $tasksDir -Filter 'T-*.md' -File | Where-Object { $_.Name -match '^T-(\d+)-.*\.md$' } | Sort-Object { [int]([regex]::Match($_.Name, '^T-(\d+)-').Groups[1].Value) }, Name)
                 $rows = [Collections.Generic.List[object]]::new()
                 $counts = [ordered]@{}
+                $presentNums = [System.Collections.Generic.HashSet[int]]::new()
+                $maxNum = 0
                 foreach ($c in $cards) {
                     $mId = [regex]::Match($c.Name, '^(T-\d+)-')
                     $tid = $mId.Groups[1].Value
+                    if ($tid -match '^T-(\d+)$') {
+                        $numVal = [int]$Matches[1]
+                        $null = $presentNums.Add($numVal)
+                        if ($numVal -gt $maxNum) { $maxNum = $numVal }
+                    }
                     $rawTxt = [IO.File]::ReadAllText($c.FullName, $utf8)
-                    $stMatch = [regex]::Match($rawTxt, '(?mi)^(?:##\s*Статус\s*[\r\n]+|\*{0,2}Статус\s*:\*{0,2}\s*(?:\*\*|`)?)([a-z0-9_-]+)')
-                    $st = if ($stMatch.Success) { $stMatch.Groups[1].Value.Trim().ToLowerInvariant() } else { 'unknown' }
+                    $st = Get-DfTaskCardStatus -RawText $rawTxt
                     $h1Match = [regex]::Match($rawTxt, '(?m)^#\s+(.+)$')
                     $h1 = if ($h1Match.Success) { ($h1Match.Groups[1].Value -replace '\|', '/').Trim() } else { $c.BaseName }
                     if (-not $counts.Contains($st)) { $counts[$st] = 0 }
                     $counts[$st] = [int]$counts[$st] + 1
                     $rows.Add([pscustomobject][ordered]@{ taskId = $tid; status = $st; title = $h1; file = $c.Name })
                 }
+                $skippedIds = [Collections.Generic.List[string]]::new()
+                for ($n = 1; $n -lt $maxNum; $n++) {
+                    if (-not $presentNums.Contains($n)) {
+                        $skippedIds.Add(('T-{0:D3}' -f $n))
+                    }
+                }
                 $mdLines = [Collections.Generic.List[string]]::new()
                 $mdLines.Add('# Tasks Index')
                 $mdLines.Add('')
                 $mdLines.Add("Generated by ``df task index`` (``$cliVersion``). Total tasks: **$($rows.Count)**.")
+                if ($skippedIds.Count -gt 0) {
+                    $mdLines.Add('')
+                    $mdLines.Add("Skipped historical IDs ($($skippedIds.Count)): " + ($skippedIds -join ', ') + '.')
+                }
                 $mdLines.Add('')
                 $mdLines.Add('| Task ID | Status | Title | Card |')
                 $mdLines.Add('|---|---|---|---|')
@@ -1195,11 +1310,13 @@ switch ($commandKey) {
                     $written = $true
                 }
                 $idxRes = [pscustomobject][ordered]@{
-                    status       = if ($written) { 'written' } elseif ($parsed.Switches['DryRun']) { 'dry_run' } else { 'ok' }
-                    totalTasks   = $rows.Count
-                    statusCounts = $counts
-                    outPath      = if ($written) { $indexPath } else { $null }
-                    markdown     = $mdText
+                    status         = if ($written) { 'written' } elseif ($parsed.Switches['DryRun']) { 'dry_run' } else { 'ok' }
+                    totalTasks     = $rows.Count
+                    skippedCount   = $skippedIds.Count
+                    skippedTaskIds = @($skippedIds)
+                    statusCounts   = $counts
+                    outPath        = if ($written) { $indexPath } else { $null }
+                    markdown       = $mdText
                 }
                 Write-OutputResult -Data $idxRes -AsJson ([bool]$parsed.Switches['Json'])
                 break

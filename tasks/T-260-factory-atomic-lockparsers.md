@@ -1,6 +1,6 @@
 # T-260 — Atomic project factory, SHA-pinned generated CI, and pnpm/uv lockfile parsers
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

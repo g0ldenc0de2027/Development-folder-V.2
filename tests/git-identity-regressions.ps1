@@ -487,6 +487,7 @@ try {
         Invoke-GitFixture -Directory $hookRepo -Arguments @('config','user.name','Hook Fixture') | Out-Null
         Invoke-GitFixture -Directory $hookRepo -Arguments @('config','user.email','hook@example.invalid') | Out-Null
         WriteText (Join-Path $hookRepo 'config/github/repository.json') (@{commitIdentity=@{login='synthetic-owner';userId='123456'}} | ConvertTo-Json -Depth 4)
+        WriteText (Join-Path $hookRepo 'config/worktree-quarantine.json') ([IO.File]::ReadAllText((Join-Path $repoRoot 'config/worktree-quarantine.json'), [Text.UTF8Encoding]::new($false)))
         WriteText (Join-Path $hookRepo 'scripts/verify-push-size.ps1') '# stub push size gate'
         WriteText (Join-Path $hookRepo 'README.md') 'Synthetic hook fixture.'
         Invoke-GitFixture -Directory $hookRepo -Arguments @('add','.') | Out-Null
