@@ -33,6 +33,29 @@ pwsh -NoProfile -File scripts/df.ps1 kb index
 pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<path-to-registry.json>" -Port 8765
 ```
 
+4. End-to-End Quickstart `Lite` (requirements -> API -> test -> ZIP -> clean-room UAT verify, `DF-30`):
+
+```powershell
+# Step 1: scaffold Lite/C1 service and run initial structural gates + Test-Oracle
+pwsh -NoProfile -File scripts/df.ps1 new -Name my-lite-api -Destination "<out-projects>" -Profiles go-service,ts-web -Tier C1 -RiskProfile Lite
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Spec -RiskProfile Lite
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Intake -RiskProfile Lite
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Contract -Strict
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Oracle -Strict
+
+# Step 2: add spec/acceptance/fr-001.feature (@FR-001 @NFR-001 and @negative), scaffold tests, and complete the red/green TDD loop
+pwsh -NoProfile -File scripts/df.ps1 spec scaffold-tests -ProjectRoot "<out-projects>\my-lite-api" -Stack go-service
+# Replace the scaffolded TODO checks with real assertions (GET /health, @negative GET /unknown), run `go test ./...`, and pass strict Oracle:
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Oracle -Strict
+
+# Step 3: commit tests, bind the exact tested HEAD SHA + PASS in plan/traceability.csv as a second commit, then export and verify ZIP
+git -C "<out-projects>\my-lite-api" add spec/acceptance tests cmd; git -C "<out-projects>\my-lite-api" commit -m "test: verified acceptance"
+# Record FR-001 and NFR-001 rows in plan/traceability.csv pointing to the tested commit SHA, commit plan/traceability.csv, then run:
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -SpecConverge -Strict
+pwsh -NoProfile -File scripts/df.ps1 handover -ProjectRoot "<out-projects>\my-lite-api" -OutDir "<handover-out>" -DeliveryMode CodeTransfer -IncludeUat -CleanRoomVerify
+pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-lite-api-handover.zip" -DeliveryMode CodeTransfer -RequireSbom -RequireUat -Json
+```
+
 ## 3. CLI Features and Commands
 
 Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command supports structured `-Json` output.

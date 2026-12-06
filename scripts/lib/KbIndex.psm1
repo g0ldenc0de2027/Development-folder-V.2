@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 if (-not ('KbSqliteDb' -as [type])) {
@@ -419,6 +419,7 @@ function Read-KbCatalogNormalized {
     $rawRecords = @($doc['records'])
     $normalized = [Collections.Generic.List[object]]::new()
     $seenIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $hasExplicitRecordAcl = $false
 
     foreach ($rec in $rawRecords) {
         if ($rec -isnot [Collections.IDictionary]) { throw 'KB2_RECORD_INVALID' }
@@ -441,6 +442,13 @@ function Read-KbCatalogNormalized {
         $expectedSha = [string]$rec['contentSha256']
         if ($actualSha -cne $expectedSha) { throw 'KB2_HASH_MISMATCH' }
         $bodyMd = $script:Kb2Utf8.GetString($bodyBytes).TrimStart([char]0xFEFF)
+
+        if (($rec.Contains('scope') -and $null -ne $rec['scope']) -or
+            ($rec.Contains('classification') -and $null -ne $rec['classification']) -or
+            ($rec.Contains('originProjectId') -and $null -ne $rec['originProjectId']) -or
+            ($rec.Contains('audience') -and $null -ne $rec['audience'])) {
+            $hasExplicitRecordAcl = $true
+        }
 
         $classification = if ($rec.Contains('classification') -and $null -ne $rec['classification']) {
             [string]$rec['classification']
@@ -525,8 +533,9 @@ function Read-KbCatalogNormalized {
         projectId     = $projectId
         collectionId  = $collectionId
         catalogSha256 = $catalogSha
-        rawDocument   = $doc
-        records       = @($normalized)
+        rawDocument         = $doc
+        hasExplicitRecordAcl = $hasExplicitRecordAcl
+        records             = @($normalized)
     }
 }
 
@@ -1843,8 +1852,8 @@ function Search-KbFederated {
             $sharedIndexDir = if ($IndexPath) { Split-Path -Parent (Assert-KbLocalPath -Path $IndexPath -MustExist $false) } else { Join-Path $fullLocalRoot '.index' }
             $sharedIndexPath = Join-Path $sharedIndexDir ("shared-{0}.sqlite" -f $sharedCorpus.projectId)
 
-            $effectiveCallerProject = if ($sharedCorpus.schemaVersion -eq 1) {
-                # Schema 1 catalogs omit per-record scope/classification/audience fields; use collection projectId.
+            $effectiveCallerProject = if ($sharedCorpus.schemaVersion -eq 1 -or -not $sharedCorpus.hasExplicitRecordAcl) {
+                # Collection-level shared catalogs (Schema 1 or Schema 2 without per-record ACL metadata) use collection projectId.
                 $sharedCorpus.projectId
             } elseif (-not [string]::IsNullOrWhiteSpace($CallerProjectId)) {
                 $CallerProjectId
