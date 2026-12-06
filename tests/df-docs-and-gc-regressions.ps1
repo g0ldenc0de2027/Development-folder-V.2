@@ -325,6 +325,62 @@ try {
         $liteNegLint.status -ceq 'fail' -and
         $liteNegLint.errorCount -ge 1
     ) 'T-240: Lite/C1 triggers STOP_ASSUMPTION_CARD (auth+pii) and fails Invoke-DfSpecLint -Strict cleanly'
+
+    # 8. T-264: df help parity + onboarding docs & Rule 15 Control Center exception
+    $helpObj = $helpRes.StdOut | ConvertFrom-Json
+    $helpCommandsMap = @{}
+    foreach ($cmd in @($helpObj.commands)) { $helpCommandsMap[[string]$cmd.name] = [string]$cmd.summary }
+    Assert-That (
+        $helpCommandsMap['task'].Contains('index') -and
+        $helpCommandsMap['task'].Contains('audit') -and
+        $helpCommandsMap['task'].Contains('packet') -and
+        $helpCommandsMap['kb'].Contains('inbox') -and
+        $helpCommandsMap['kb'].Contains('promote') -and
+        $helpCommandsMap['kb'].Contains('ingest') -and
+        $helpCommandsMap['gate'].Contains('-HighTrust') -and
+        $helpCommandsMap['gate'].Contains('-Capabilities') -and
+        $helpCommandsMap['gate'].Contains('-Strict') -and
+        $helpCommandsMap['spec'].Contains('context-pack') -and
+        $helpCommandsMap['handover'].Contains('-VerifyClaims') -and
+        $helpCommandsMap['handover'].Contains('-ClientContour') -and
+        $helpCommandsMap['backup'].Contains('drill') -and
+        $helpCommandsMap['backup'].Contains('keygen') -and
+        $helpCommandsMap['new'].Contains('-ClientContour')
+    ) 'T-264: df help -Json summaries stay in parity with implemented subcommands and flags'
+
+    foreach ($docRel in @('control-center/README.md', 'docs/QUICK-START-AGENT.md')) {
+        $docPath = Join-Path $repoRoot $docRel
+        Assert-That (Test-Path -LiteralPath $docPath -PathType Leaf) "T-264: $docRel exists"
+        $docBytes = [IO.File]::ReadAllBytes($docPath)
+        $docBom = ($docBytes.Length -ge 3 -and $docBytes[0] -eq 0xEF -and $docBytes[1] -eq 0xBB -and $docBytes[2] -eq 0xBF)
+        $docText = $utf8.GetString($docBytes)
+        Assert-That (-not $docBom -and -not $docText.Contains("`r")) "T-264: $docRel is LF UTF-8 no-BOM"
+        Assert-That ($docText -notmatch '(?i)(?:[a-z]:\\|@[a-z0-9.-]+\.[a-z]{2,})') "T-264: $docRel leaks zero host paths or personal emails"
+    }
+    $ccReadme = [IO.File]::ReadAllText((Join-Path $repoRoot 'control-center/README.md'), $utf8)
+    Assert-That ($ccReadme.Contains('A4') -and $ccReadme.Contains('Rule 15') -and $ccReadme.Contains('package-lock.json')) 'T-264: control-center/README.md documents Rule 15 A4 exception and supply-chain lockfile'
+
+    $ruGuideTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/studio-v3-guide.ru.md'), $utf8)
+    $enGuideTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/studio-v3-guide.en.md'), $utf8)
+    Assert-That (
+        -not $ruGuideTxt.Contains('-TargetAudience') -and -not $enGuideTxt.Contains('-TargetAudience') -and
+        $ruGuideTxt.Contains('-Audience portfolio|internal') -and $enGuideTxt.Contains('-Audience portfolio|internal')
+    ) 'T-264: studio-v3-guide RU/EN use -Audience instead of -TargetAudience'
+
+    $viewerDocTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/project-viewer.md'), $utf8)
+    Assert-That (-not $viewerDocTxt.Contains('task.ps1') -and $viewerDocTxt.Contains('87')) 'T-264: docs/project-viewer.md replaces task.ps1 and documents 87 i18n keys'
+
+    $lkAfterEnglish = ($lkRaw -split '(?m)^## English quick reference\r?\n', 2)[1]
+    Assert-That ($null -ne $lkAfterEnglish -and $lkAfterEnglish -notmatch '[\u0400-\u04FF]') 'T-264: docs/local-knowledge.md keeps English quick reference free of Cyrillic text'
+
+    Assert-That (
+        $tzTxt.Contains('g0ldenc0de2027') -and
+        -not $tzTxt.Contains('Sc0ch') -and
+        $tzTxt.Contains('G4') -and
+        $tzTxt.Contains('Merge(G7)') -and
+        $tzTxt.Contains('G9') -and
+        $tzTxt.Contains('G10')
+    ) 'T-264: spec/ТЗ.md uses g0ldenc0de2027 and documents G4/Merge(G7)/G9/G10 gate matrix'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

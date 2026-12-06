@@ -62,9 +62,9 @@ Read-only сверка live GitHub settings с versioned config (repository, rul
 
 ## RULES и файловая база знаний
 
-Новые зависимости не устанавливаются: для CLI используется PowerShell 7.6 LTS с текущим security/servicing patch; матрица ОС и CI описана выше.
-В проверке T-008 использованы PowerShell 7.6.10 и Git 2.56.0.windows.4.
-Python не нужен этому срезу. Это inventory, а не pin target будущих продуктов.
+Для ядра PowerShell CLI (`scripts/df.ps1`, `scripts/kb.ps1`) внешние пакеты не устанавливаются: используется PowerShell 7.6 LTS (`>= 7.6.10`) и встроенная Windows DLL `winsqlite3.dll`; матрица ОС и CI описана выше.
+Опциональный локальный IDE MCP App (`control-center/`) использует `Node >= 20.0.0` / `npm >= 10.0.0` с точно закреплёнными версиями в `control-center/package-lock.json` (`@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `zod`, `esbuild`), проверяемыми в `df deps audit` и CI.
+В базовой проверке T-008 использованы PowerShell 7.6.10 и Git 2.56.0.windows.4; актуальный Python-рантайм описан в `config/runtime-support.json`.
 
     pwsh -NoProfile -File scripts/kb.ps1 check
     pwsh -NoProfile -File tests/kb-regressions.ps1
