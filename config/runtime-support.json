@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "verifiedOn": "2026-11-15",
+  "verifiedOn": "2026-12-06",
   "sources": {
     "windowsReleaseHealth": "https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information",
     "windowsSupportedVersions": "https://learn.microsoft.com/en-us/windows/release-health/supported-versions-windows-client",

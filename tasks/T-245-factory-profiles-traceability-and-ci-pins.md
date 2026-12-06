@@ -1,7 +1,6 @@
 # T-245 — Честные стартовые профили, трассировка NOT_RUN, lock-bootstrap и пиннинг CI в ProjectFactory (DF-03..05, DF-19, DF-21, DF-23)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/ProjectFactory.psm1`

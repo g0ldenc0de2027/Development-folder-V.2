@@ -4,7 +4,16 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.17`.
+- Изменения после релиза `1.0.0-v3.18`.
+
+## 1.0.0-v3.18 — 2026-12-06
+
+### Усиление доказательности, Clean-Room Handover, Control Center, E2E Lite и Dual-KB Schema-2 (`T-239`..`T-253`)
+- **Clean-room сдача, Zero Claims v2 и пиннинг ключей (`T-242`, `T-246`):** исключена само-подпись `G9`/`G10` при экспорте (`PENDING` до отдельного владельческого утверждения), усилен `VerifyClaims` schema 2, реализована чистая сборка из Git commit SHA (`--no-replace-objects`), контракты `CodeTransfer|SaaS`, потоковый SHA-256 + ZIP64/EOCD bounds-check, публикация через staging и `-ExpectedKeyFingerprint` / `-RequirePinnedKey`.
+- **Верификация SpecConverge, Test-Oracle, OpenAPI и signed lifecycle (`T-247`):** диск/SHA доказательность `SpecConverge` (`EVIDENCE_PENDING` -> `partial`, без ложного `stale`), поддержка Dart/`NOT_COVERED` в `Invoke-DfTestOracleAudit`, структурный OpenAPI YAML разбор и разделение `transitionEligible` vs криптографического `authorized`.
+- **MCP, фабрика проектов и аудит цепочки поставок (`T-243`, `T-244`, `T-245`):** разделены измерения `DepsAudit` (`NOT_COVERED` на проектах без поддерживаемых стеков) и SPDX-guard в SBOM; в `df-mcp` усилены NDA-ограничения и server-side session binding; шаблоны `df new` очищены до честных `NOT_RUN`/`DRAFT` состояний с per-stack контрактами и lockfile-bootstrap CI.
+- **Отказоустойчивость профиля, GitHub CLI, гигиена gate, Viewer и БЗ (`T-239`..`T-241`, `T-248`..`T-250`):** добавлен FAQ по `df doctor`, golden-фикстура `Lite`, изоляция temp и config-карантин `config/worktree-quarantine.json`, транзакционный `StudioProfile`, mock-`gh` регрессии `tests/github-merge-regressions.ps1`, структурированный таймаут `df doctor -Release -Json` (`DF_SUBPROCESS_TIMEOUT`), калибровка прогноза и `port lock` просмотрщика, union RRF и schema-2 restore drill в БЗ.
+- **Black-box E2E Lite, Quickstart Lite, DF Control Center и совместимость Dual-KB Schema 2 (`T-251`, `T-253`, `T-252`):** добавлен сквозной black-box сьют `tests/df-e2e-blackbox-regressions.ps1` (loopback HTTP `200`/`404`/p95 + `node .ts` + распакованный clean-room ZIP), RU/EN Quickstart `Lite`, панель **DF Control Center v1.0.0** (`T-253`), поддержка коллекционной общей БЗ Schema 2 (`hasExplicitRecordAcl`), `.github/CODEOWNERS`, `CONTRIBUTING.md`, синхронизация версии `1.0.0-v3.18` и **30** параллельных CI-сьютов.
 
 ## 1.0.0-v3.17 — 2026-12-04
 

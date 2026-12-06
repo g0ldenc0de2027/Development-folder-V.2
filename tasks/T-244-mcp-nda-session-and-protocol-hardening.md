@@ -1,7 +1,6 @@
 # T-244 — Усилить NDA fail-closed, привязку сессии, handshake версий и статус worktrees в DfMcp (DF-15, DF-16, A03-04, A03-05)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/DfMcp.psm1`
