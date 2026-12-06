@@ -56,6 +56,44 @@ function Read-DepsNpmManifest {
     return $manifest
 }
 
+function Find-DepsNpmManifests {
+    param([Parameter(Mandatory)][string]$Root)
+
+    $skipDirs = [System.Collections.Generic.HashSet[string]]::new(
+        [string[]]@('.git', '.worktrees', 'node_modules', 'dist', 'build', '.index', '.venv', 'temp', 'tests', 'test', 'fixtures', '__pycache__'),
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $found = [Collections.Generic.List[object]]::new()
+    $stack = [Collections.Generic.Stack[object]]::new()
+    $stack.Push([pscustomobject]@{ Dir = [IO.DirectoryInfo]::new($Root); Depth = 0 })
+
+    while ($stack.Count -gt 0) {
+        $item = $stack.Pop()
+        $dir = $item.Dir
+        $depth = [int]$item.Depth
+        $pkgFile = Join-Path $dir.FullName 'package.json'
+        if ([IO.File]::Exists($pkgFile)) {
+            $rel = [IO.Path]::GetRelativePath($Root, $pkgFile).Replace('\', '/')
+            $relDir = Split-Path -Parent $rel
+            if ($relDir -eq '.' -or [string]::IsNullOrWhiteSpace($relDir)) { $relDir = '' } else { $relDir = $relDir.Replace('\', '/') }
+            $found.Add([pscustomobject]@{
+                FullPath = $pkgFile
+                RelPath  = $rel
+                DirFull  = $dir.FullName
+                RelDir   = $relDir
+            })
+        }
+        if ($depth -ge 3) { continue }
+        foreach ($sub in $dir.GetDirectories()) {
+            if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if ($skipDirs.Contains($sub.Name)) { continue }
+            $stack.Push([pscustomobject]@{ Dir = $sub; Depth = ($depth + 1) })
+        }
+    }
+
+    return @($found | Sort-Object RelPath)
+}
+
 function Get-DepsLockInventory {
     param([string]$Root, [string[]]$Stacks)
 
@@ -64,67 +102,78 @@ function Get-DepsLockInventory {
     $covered = [Collections.Generic.List[string]]::new()
     $errors = [Collections.Generic.List[object]]::new()
 
-    $npmPath = Join-Path $Root 'package-lock.json'
-    if ('ts-web' -in $Stacks -and [IO.File]::Exists($npmPath)) {
-        $sources.Add('package-lock.json')
-        try {
-            $lock = Read-DepsJsonObject $npmPath 'DEPS_NPM_LOCK_INVALID'
-            if ($lock['lockfileVersion'] -in @(2, 3)) {
-                $packages = $lock['packages']
-                if ($packages -isnot [Collections.IDictionary] -or $packages[''] -isnot [Collections.IDictionary]) {
-                    throw 'DEPS_NPM_LOCK_INVALID'
-                }
-                $complete = $true
-                $manifest = Read-DepsNpmManifest (Join-Path $Root 'package.json')
-                $rootPackage = $packages['']
-                foreach ($section in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
-                    $declared = $manifest[$section]
-                    $locked = $rootPackage[$section]
-                    if ($null -eq $declared -and $null -eq $locked) { continue }
-                    if ($declared -isnot [Collections.IDictionary] -or $locked -isnot [Collections.IDictionary] -or
-                        $declared.Count -ne $locked.Count) {
-                        $complete = $false
-                        continue
+    if ('ts-web' -in $Stacks) {
+        $npmManifests = @(Find-DepsNpmManifests -Root $Root)
+        $completeNpmCount = 0
+        $lockedNpmCount = 0
+        foreach ($m in $npmManifests) {
+            $npmPath = Join-Path $m.DirFull 'package-lock.json'
+            $lockRel = if ([string]::IsNullOrWhiteSpace($m.RelDir)) { 'package-lock.json' } else { "$($m.RelDir)/package-lock.json" }
+            if (-not [IO.File]::Exists($npmPath)) { continue }
+            $lockedNpmCount++
+            $sources.Add($lockRel)
+            try {
+                $lock = Read-DepsJsonObject $npmPath 'DEPS_NPM_LOCK_INVALID'
+                if ($lock['lockfileVersion'] -in @(2, 3)) {
+                    $packages = $lock['packages']
+                    if ($packages -isnot [Collections.IDictionary] -or $packages[''] -isnot [Collections.IDictionary]) {
+                        throw 'DEPS_NPM_LOCK_INVALID'
                     }
-                    foreach ($dep in $declared.Keys) {
-                        if ($locked[$dep] -cne $declared[$dep] -or
-                            $packages["node_modules/$dep"] -isnot [Collections.IDictionary]) { $complete = $false }
-                    }
-                }
-                foreach ($item in $packages.GetEnumerator()) {
-                    if ($item.Key -notmatch '(?:^|/)node_modules/((?:@[^/]+/)?[^/]+)$') { continue }
-                    $name = $Matches[1]
-                    if (-not $item.Key.StartsWith('node_modules/', [StringComparison]::Ordinal)) { $complete = $false }
-                    $data = $item.Value
-                    if ($data -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
-                    if ($data['link'] -eq $true) { $complete = $false; continue }
-                    if ($data['version'] -isnot [string] -or $data['version'] -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$') {
-                        $complete = $false
-                        continue
-                    }
-                    if ($data['name'] -is [string] -and $data['name']) { $name = $data['name'] }
-                    foreach ($section in @('dependencies', 'optionalDependencies', 'peerDependencies')) {
-                        $edges = $data[$section]
-                        if ($null -eq $edges) { continue }
-                        if ($edges -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
-                        foreach ($dep in $edges.Keys) {
-                            $parent = $item.Key
-                            while ($parent -and -not $packages.Contains("$parent/node_modules/$dep")) {
-                                $ancestor = $parent -replace '(?:^|/)node_modules/(?:@[^/]+/)?[^/]+$', ''
-                                if ($ancestor -ceq $parent) { $parent = ''; break }
-                                $parent = $ancestor
-                            }
-                            if (-not $parent -and -not $packages.Contains("node_modules/$dep")) { $complete = $false }
+                    $complete = $true
+                    $manifest = Read-DepsNpmManifest $m.FullPath
+                    $rootPackage = $packages['']
+                    foreach ($section in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
+                        $declared = $manifest[$section]
+                        $locked = $rootPackage[$section]
+                        if ($null -eq $declared -and $null -eq $locked) { continue }
+                        if ($declared -isnot [Collections.IDictionary] -or $locked -isnot [Collections.IDictionary] -or
+                            $declared.Count -ne $locked.Count) {
+                            $complete = $false
+                            continue
+                        }
+                        foreach ($dep in $declared.Keys) {
+                            if ($locked[$dep] -cne $declared[$dep] -or
+                                $packages["node_modules/$dep"] -isnot [Collections.IDictionary]) { $complete = $false }
                         }
                     }
-                    $entries.Add([ordered]@{ name = $name; version = $data['version']; ecosystem = 'npm'; stack = 'ts-web'; file = 'package-lock.json'; license = $data['license'] })
+                    foreach ($item in $packages.GetEnumerator()) {
+                        if ($item.Key -notmatch '(?:^|/)node_modules/((?:@[^/]+/)?[^/]+)$') { continue }
+                        $name = $Matches[1]
+                        if (-not $item.Key.StartsWith('node_modules/', [StringComparison]::Ordinal)) { $complete = $false }
+                        $data = $item.Value
+                        if ($data -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
+                        if ($data['link'] -eq $true) { $complete = $false; continue }
+                        if ($data['version'] -isnot [string] -or $data['version'] -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$') {
+                            $complete = $false
+                            continue
+                        }
+                        if ($data['name'] -is [string] -and $data['name']) { $name = $data['name'] }
+                        foreach ($section in @('dependencies', 'optionalDependencies', 'peerDependencies')) {
+                            $edges = $data[$section]
+                            if ($null -eq $edges) { continue }
+                            if ($edges -isnot [Collections.IDictionary]) { throw 'DEPS_NPM_LOCK_INVALID' }
+                            foreach ($dep in $edges.Keys) {
+                                $parent = $item.Key
+                                while ($parent -and -not $packages.Contains("$parent/node_modules/$dep")) {
+                                    $ancestor = $parent -replace '(?:^|/)node_modules/(?:@[^/]+/)?[^/]+$', ''
+                                    if ($ancestor -ceq $parent) { $parent = ''; break }
+                                    $parent = $ancestor
+                                }
+                                if (-not $parent -and -not $packages.Contains("node_modules/$dep")) { $complete = $false }
+                            }
+                        }
+                        $entries.Add([ordered]@{ name = $name; version = $data['version']; ecosystem = 'npm'; stack = 'ts-web'; file = $lockRel; license = $data['license'] })
+                    }
+                    if ($complete) { $completeNpmCount++ }
+                } elseif ($lock['lockfileVersion'] -ne 1) {
+                    throw 'DEPS_NPM_LOCK_INVALID'
                 }
-                if ($complete) { $covered.Add('ts-web') }
-            } elseif ($lock['lockfileVersion'] -ne 1) {
-                throw 'DEPS_NPM_LOCK_INVALID'
+            } catch {
+                $errors.Add([ordered]@{ stack = 'ts-web'; file = $lockRel; code = 'DEPS_NPM_LOCK_INVALID' })
             }
-        } catch {
-            $errors.Add([ordered]@{ stack = 'ts-web'; file = 'package-lock.json'; code = 'DEPS_NPM_LOCK_INVALID' })
+        }
+        if ($npmManifests.Count -gt 0 -and $lockedNpmCount -eq $npmManifests.Count -and $completeNpmCount -eq $npmManifests.Count) {
+            $covered.Add('ts-web')
         }
     }
 
@@ -164,7 +213,9 @@ function Invoke-DfDepsAudit {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
-        [ValidateSet('C1', 'C2', 'C3')][string]$Tier
+        [ValidateSet('C1', 'C2', 'C3')][string]$Tier,
+        [AllowEmptyCollection()][string[]]$SpdxLicenseAllowlist = @(),
+        [string]$ControlPlanePolicyPath
     )
     Get-DepsAudit @PSBoundParameters
 }
@@ -178,13 +229,34 @@ function Get-DepsAudit {
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [ValidateSet('C1', 'C2', 'C3')][string]$Tier,
+        [AllowEmptyCollection()][string[]]$SpdxLicenseAllowlist = @(),
+        [string]$ControlPlanePolicyPath,
         [ref]$LockInventoryResult
     )
 
     $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
     if (-not [IO.Directory]::Exists($root)) { throw 'DEPS_PROJECT_ROOT_NOT_DIR' }
 
-    $licenseAllowlist = @()
+    $licenseAllowListSet = [Collections.Generic.List[string]]::new()
+    foreach ($lic in $SpdxLicenseAllowlist) {
+        if ($lic -is [string] -and -not [string]::IsNullOrWhiteSpace($lic)) {
+            $licenseAllowListSet.Add($lic.Trim())
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ControlPlanePolicyPath)) {
+        $cpPolicyResolved = Assert-KbLocalPath -Path $ControlPlanePolicyPath -MustExist $true
+        $cpPolicyObj = Read-DepsJsonObject $cpPolicyResolved 'DEPS_CONTROL_PLANE_POLICY_INVALID'
+        if ($cpPolicyObj['spdxLicenseAllowlist'] -is [array]) {
+            foreach ($lic in $cpPolicyObj['spdxLicenseAllowlist']) {
+                if ($lic -is [string] -and -not [string]::IsNullOrWhiteSpace($lic)) {
+                    $licenseAllowListSet.Add($lic.Trim())
+                }
+            }
+        }
+    }
+    $licenseAllowlist = @($licenseAllowListSet | Select-Object -Unique)
+
+    $ignoredEtalonAllowlist = $false
     $licenseInputs = [Collections.Generic.List[object]]::new()
     $effectiveTier = if (-not [string]::IsNullOrWhiteSpace($Tier)) { $Tier.ToUpperInvariant() } else { 'C2' }
     $etalonPath = Join-Path $root '.etalon.json'
@@ -194,8 +266,8 @@ function Get-DepsAudit {
             if ([string]::IsNullOrWhiteSpace($Tier) -and $etalon.ContainsKey('tier') -and ($etalon['tier'] -cin @('C1', 'C2', 'C3'))) {
                 $effectiveTier = [string]$etalon['tier']
             }
-            if ($etalon['spdxLicenseAllowlist'] -is [array]) {
-                $licenseAllowlist = @($etalon['spdxLicenseAllowlist'] | Where-Object { $_ -is [string] })
+            if ($etalon['spdxLicenseAllowlist'] -is [array] -and $etalon['spdxLicenseAllowlist'].Count -gt 0) {
+                $ignoredEtalonAllowlist = $true
             }
         } catch {}
     }
@@ -204,62 +276,73 @@ function Get-DepsAudit {
     $misePresent = [IO.File]::Exists((Join-Path $root 'mise.toml'))
     $detectedStacks = [Collections.Generic.List[string]]::new()
     $findings = [Collections.Generic.List[object]]::new()
+    if ($ignoredEtalonAllowlist) {
+        Add-DepsFinding -Findings $findings -Severity 'info' -Code 'DEPS_ETALON_ALLOWLIST_IGNORED' -Stack 'policy' -File '.etalon.json' -Message 'Ignored spdxLicenseAllowlist in project .etalon.json; license exceptions must originate from the control plane.'
+    }
 
-    # 1. ts-web
-    $pkgPath = Join-Path $root 'package.json'
-    if ([IO.File]::Exists($pkgPath)) {
+    # 1. ts-web (root + nested package.json up to depth 3)
+    $npmManifests = @(Find-DepsNpmManifests -Root $root)
+    if ($npmManifests.Count -gt 0) {
         $detectedStacks.Add('ts-web')
-        $hasLock = @('pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb') |
-            Where-Object { [IO.File]::Exists((Join-Path $root $_)) } |
-            Select-Object -First 1
-        if (-not $hasLock) {
-            Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_TS_LOCKFILE_MISSING' -Stack 'ts-web' -File 'package.json' -Message 'Missing Node/pnpm/npm/yarn lockfile.'
-        }
+        foreach ($m in $npmManifests) {
+            $pkgDir = $m.DirFull
+            $relPkg = $m.RelPath
+            $hasLock = @('pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb') |
+                Where-Object { [IO.File]::Exists((Join-Path $pkgDir $_)) } |
+                Select-Object -First 1
+            if (-not $hasLock) {
+                Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_TS_LOCKFILE_MISSING' -Stack 'ts-web' -File $relPkg -Message "Missing Node/pnpm/npm/yarn lockfile alongside $relPkg."
+            }
 
-        $npmrcPath = Join-Path $root '.npmrc'
-        if (-not [IO.File]::Exists($npmrcPath)) {
-            Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File '.npmrc' -Message 'Missing .npmrc with 7-day release quarantine (minimum-release-age=10080).'
-            Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File '.npmrc' -Message 'Missing .npmrc with save-exact=true.'
-        } else {
-            $npmrcLines = ([IO.File]::ReadAllText($npmrcPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-            $lastReleaseAgeRaw = $null
-            $lastSaveExactRaw = $null
-            foreach ($rawLine in $npmrcLines) {
-                $trimmedLine = $rawLine.Trim()
-                if ([string]::IsNullOrEmpty($trimmedLine) -or $trimmedLine.StartsWith('#') -or $trimmedLine.StartsWith(';')) { continue }
-                if ($trimmedLine -match '^(?i)minimum-release-age\s*=\s*(.+?)\s*(?:[#;].*)?$') {
-                    $lastReleaseAgeRaw = $Matches[1].Trim()
-                } elseif ($trimmedLine -match '^(?i)save-exact\s*=\s*(.+?)\s*(?:[#;].*)?$') {
-                    $lastSaveExactRaw = $Matches[1].Trim()
+            $localNpmrc = Join-Path $pkgDir '.npmrc'
+            $rootNpmrc = Join-Path $root '.npmrc'
+            $npmrcPath = if ([IO.File]::Exists($localNpmrc)) { $localNpmrc } elseif ([IO.File]::Exists($rootNpmrc)) { $rootNpmrc } else { $null }
+            $npmrcRel = if ([string]::IsNullOrWhiteSpace($m.RelDir)) { '.npmrc' } else { "$($m.RelDir)/.npmrc" }
+            if ($null -eq $npmrcPath) {
+                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRel -Message 'Missing .npmrc with 7-day release quarantine (minimum-release-age=10080).'
+                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File $npmrcRel -Message 'Missing .npmrc with save-exact=true.'
+            } else {
+                $npmrcRelReport = [IO.Path]::GetRelativePath($root, $npmrcPath).Replace('\', '/')
+                $npmrcLines = ([IO.File]::ReadAllText($npmrcPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
+                $lastReleaseAgeRaw = $null
+                $lastSaveExactRaw = $null
+                foreach ($rawLine in $npmrcLines) {
+                    $trimmedLine = $rawLine.Trim()
+                    if ([string]::IsNullOrEmpty($trimmedLine) -or $trimmedLine.StartsWith('#') -or $trimmedLine.StartsWith(';')) { continue }
+                    if ($trimmedLine -match '^(?i)minimum-release-age\s*=\s*(.+?)\s*(?:[#;].*)?$') {
+                        $lastReleaseAgeRaw = $Matches[1].Trim()
+                    } elseif ($trimmedLine -match '^(?i)save-exact\s*=\s*(.+?)\s*(?:[#;].*)?$') {
+                        $lastSaveExactRaw = $Matches[1].Trim()
+                    }
+                }
+                [int]$parsedReleaseAge = 0
+                $hasValidReleaseAge = ($null -ne $lastReleaseAgeRaw) -and [int]::TryParse($lastReleaseAgeRaw, [ref]$parsedReleaseAge) -and ($parsedReleaseAge -ge 10080)
+                if (-not $hasValidReleaseAge) {
+                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRelReport -Message '.npmrc must set minimum-release-age>=10080 (7 days).'
+                }
+                if ($null -eq $lastSaveExactRaw -or -not $lastSaveExactRaw.Equals('true', [StringComparison]::OrdinalIgnoreCase)) {
+                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File $npmrcRelReport -Message '.npmrc must enable save-exact=true.'
                 }
             }
-            [int]$parsedReleaseAge = 0
-            $hasValidReleaseAge = ($null -ne $lastReleaseAgeRaw) -and [int]::TryParse($lastReleaseAgeRaw, [ref]$parsedReleaseAge) -and ($parsedReleaseAge -ge 10080)
-            if (-not $hasValidReleaseAge) {
-                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File '.npmrc' -Message '.npmrc must set minimum-release-age>=10080 (7 days).'
-            }
-            if ($null -eq $lastSaveExactRaw -or -not $lastSaveExactRaw.Equals('true', [StringComparison]::OrdinalIgnoreCase)) {
-                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File '.npmrc' -Message '.npmrc must enable save-exact=true.'
-            }
-        }
 
-        try {
-            $pkg = Read-DepsNpmManifest $pkgPath
-            $licenseInputs.Add([ordered]@{ name = $pkg['name']; stack = 'ts-web'; file = 'package.json'; license = $pkg['license'] })
-            foreach ($depSec in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
-                if ($pkg.ContainsKey($depSec) -and ($pkg[$depSec] -is [Collections.IDictionary])) {
-                    foreach ($entry in $pkg[$depSec].GetEnumerator()) {
-                        $ver = ([string]$entry.Value).Trim()
-                        if ([string]::IsNullOrEmpty($ver) -or ($ver -in @('*', 'latest', 'next', 'canary'))) {
-                            Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_TS_UNPINNED_VERSION' -Stack 'ts-web' -File 'package.json' -Message "Unpinned dependency '$($entry.Key)': '$ver'."
-                        } elseif ($effectiveTier -ceq 'C3' -and $ver -match '^[\^~]') {
-                            Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_TS_FLOATING_RANGE' -Stack 'ts-web' -File 'package.json' -Message "Floating semver range under tier C3 for '$($entry.Key)': '$ver'."
+            try {
+                $pkg = Read-DepsNpmManifest $m.FullPath
+                $licenseInputs.Add([ordered]@{ name = $pkg['name']; stack = 'ts-web'; file = $relPkg; license = $pkg['license'] })
+                foreach ($depSec in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
+                    if ($pkg.ContainsKey($depSec) -and ($pkg[$depSec] -is [Collections.IDictionary])) {
+                        foreach ($entry in $pkg[$depSec].GetEnumerator()) {
+                            $ver = ([string]$entry.Value).Trim()
+                            if ([string]::IsNullOrEmpty($ver) -or ($ver -in @('*', 'latest', 'next', 'canary'))) {
+                                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_TS_UNPINNED_VERSION' -Stack 'ts-web' -File $relPkg -Message "Unpinned dependency '$($entry.Key)': '$ver'."
+                            } elseif ($effectiveTier -ceq 'C3' -and $ver -match '^[\^~]') {
+                                Add-DepsFinding -Findings $findings -Severity 'warning' -Code 'DEPS_TS_FLOATING_RANGE' -Stack 'ts-web' -File $relPkg -Message "Floating semver range under tier C3 for '$($entry.Key)': '$ver'."
+                            }
                         }
                     }
                 }
+            } catch {
+                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_TS_INVALID_PACKAGE_JSON' -Stack 'ts-web' -File $relPkg -Message "Invalid JSON in $relPkg."
             }
-        } catch {
-            Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_TS_INVALID_PACKAGE_JSON' -Stack 'ts-web' -File 'package.json' -Message 'Invalid JSON in package.json.'
         }
     }
 
@@ -613,7 +696,9 @@ function New-DfSbom {
         [string]$Timestamp,
         [Nullable[DateTimeOffset]]$TimestampUtc,
         [ValidateSet('declarative-inventory', 'resolved-lock')][string]$Mode,
-        [ValidateSet('C1', 'C2', 'C3')][string]$Tier
+        [ValidateSet('C1', 'C2', 'C3')][string]$Tier,
+        [AllowEmptyCollection()][string[]]$SpdxLicenseAllowlist = @(),
+        [string]$ControlPlanePolicyPath
     )
 
     $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
@@ -636,6 +721,8 @@ function New-DfSbom {
 
     $auditArgs = @{ ProjectRoot = $root }
     if ($Tier) { $auditArgs.Tier = $Tier }
+    if ($SpdxLicenseAllowlist -and $SpdxLicenseAllowlist.Count -gt 0) { $auditArgs.SpdxLicenseAllowlist = $SpdxLicenseAllowlist }
+    if (-not [string]::IsNullOrWhiteSpace($ControlPlanePolicyPath)) { $auditArgs.ControlPlanePolicyPath = $ControlPlanePolicyPath }
     $lockInventory = $null
     $auditRes = Get-DepsAudit @auditArgs -LockInventoryResult ([ref]$lockInventory)
     if (@($auditRes.findings | ForEach-Object { $_.code }) -contains 'DEPS_TS_INVALID_PACKAGE_JSON') {
@@ -665,10 +752,9 @@ function New-DfSbom {
             Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $item.name -Version $item.version -Purl $purl -Stack $item.stack -SourceFile $item.file
         }
     } else {
-        # 1. ts-web
-        $pkgPath = Join-Path $root 'package.json'
-        if ([IO.File]::Exists($pkgPath)) {
-            $pkg = Read-DepsNpmManifest $pkgPath
+        # 1. ts-web (root + nested package.json)
+        foreach ($m in @(Find-DepsNpmManifests -Root $root)) {
+            $pkg = Read-DepsNpmManifest $m.FullPath
             foreach ($depSec in @('dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies')) {
                 if (-not $pkg.Contains($depSec)) { continue }
                 foreach ($entry in $pkg[$depSec].GetEnumerator()) {
@@ -676,7 +762,7 @@ function New-DfSbom {
                     $ver = ConvertTo-SbomCleanVersion $entry.Value
                     $encoded = if ($pkgName.StartsWith('@')) { '%40' + $pkgName.Substring(1) } else { $pkgName }
                     $purl = "pkg:npm/$encoded@$ver"
-                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $pkgName -Version $ver -Purl $purl -Stack 'ts-web' -SourceFile 'package.json'
+                    Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'library' -Name $pkgName -Version $ver -Purl $purl -Stack 'ts-web' -SourceFile $m.RelPath
                 }
             }
         }
@@ -845,7 +931,7 @@ function New-DfSbom {
         $TimestampUtc.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
     } elseif (-not [string]::IsNullOrWhiteSpace($Timestamp)) {
         $Timestamp.Trim()
-    } elseif ($null -ne $env:SOURCE_DATE_EPOCH) {
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:SOURCE_DATE_EPOCH)) {
         [long]$seconds = 0
         if ($env:SOURCE_DATE_EPOCH -notmatch '^[0-9]+$' -or
             -not [long]::TryParse($env:SOURCE_DATE_EPOCH, [ref]$seconds) -or $seconds -gt 253402300799) {
@@ -853,7 +939,44 @@ function New-DfSbom {
         }
         [DateTimeOffset]::FromUnixTimeSeconds($seconds).ToString('o', [Globalization.CultureInfo]::InvariantCulture)
     } else {
-        [DateTimeOffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+        $resolvedGitTs = $null
+        if ([IO.Directory]::Exists((Join-Path $root '.git')) -or [IO.File]::Exists((Join-Path $root '.git'))) {
+            $gitExe = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $gitExe) {
+                $psiGit = [Diagnostics.ProcessStartInfo]::new($gitExe.Source)
+                $psiGit.UseShellExecute = $false
+                $psiGit.RedirectStandardOutput = $true
+                $psiGit.RedirectStandardError = $true
+                $psiGit.StandardOutputEncoding = $script:DepsUtf8
+                $psiGit.StandardErrorEncoding = $script:DepsUtf8
+                foreach ($k in @($psiGit.Environment.Keys)) {
+                    if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psiGit.Environment.Remove($k) }
+                }
+                $psiGit.Environment['GCM_INTERACTIVE'] = 'never'
+                $psiGit.Environment['LC_ALL'] = 'C'
+                foreach ($a in @('-C', $root, 'log', '-1', '--format=%cI', 'HEAD')) { $psiGit.ArgumentList.Add($a) }
+                $procGit = [Diagnostics.Process]::Start($psiGit)
+                try {
+                    $gOut = $procGit.StandardOutput.ReadToEnd()
+                    $null = $procGit.StandardError.ReadToEnd()
+                    if ($procGit.WaitForExit(10000) -and $procGit.ExitCode -eq 0) {
+                        $parsedDt = [DateTimeOffset]::MinValue
+                        if ([DateTimeOffset]::TryParse($gOut.Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedDt)) {
+                            $resolvedGitTs = $parsedDt.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+                        }
+                    } else {
+                        try { if (-not $procGit.HasExited) { $procGit.Kill($true) } } catch {}
+                    }
+                } finally {
+                    $procGit.Dispose()
+                }
+            }
+        }
+        if ($null -ne $resolvedGitTs) {
+            $resolvedGitTs
+        } else {
+            [DateTimeOffset]::UnixEpoch.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+        }
     }
 
     $bom = [ordered]@{

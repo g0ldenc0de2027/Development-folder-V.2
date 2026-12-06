@@ -38,11 +38,13 @@
     },
     "head_sha": {
       "type": "string",
-      "minLength": 7
+      "minLength": 7,
+      "pattern": "^[0-9a-fA-F]{7,64}$"
     },
     "diff_digest": {
       "type": "string",
-      "minLength": 7
+      "minLength": 7,
+      "pattern": "^[0-9a-fA-F]{7,64}$"
     },
     "artifacts": {
       "type": "array",
@@ -53,7 +55,7 @@
         "properties": {
           "id": { "type": "string", "minLength": 1 },
           "path": { "type": "string", "minLength": 1 },
-          "digest": { "type": "string", "minLength": 7 }
+          "digest": { "type": "string", "minLength": 7, "pattern": "^[0-9a-fA-F]{7,64}$" }
         }
       }
     },

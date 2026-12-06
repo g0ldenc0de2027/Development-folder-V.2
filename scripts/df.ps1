@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -199,6 +199,14 @@ function Read-JsonIfExists([string]$Path) {
     [IO.File]::ReadAllText($Path, $utf8) | ConvertFrom-Json
 }
 
+function Write-Utf8Stdout {
+    param([Parameter(Mandatory)][string]$Text)
+    $bytes = $utf8.GetBytes($Text)
+    $outStream = [Console]::OpenStandardOutput()
+    $outStream.Write($bytes, 0, $bytes.Length)
+    $outStream.Flush()
+}
+
 function Write-OutputResult {
     param(
         [Parameter(Mandatory)]$Data,
@@ -208,12 +216,26 @@ function Write-OutputResult {
     )
     if ($AsJson) {
         $json = ($Data | ConvertTo-Json -Depth $JsonDepth) -replace "`r`n", "`n"
-        [Console]::Out.Write($json.TrimEnd() + "`n")
+        Write-Utf8Stdout ($json.TrimEnd() + "`n")
     } elseif ($null -ne $HumanFormatter) {
         & $HumanFormatter $Data
     } else {
         $Data | Format-List
     }
+}
+
+function Assert-SafeGitRef {
+    param(
+        [AllowEmptyString()][string]$RefValue,
+        [string]$ErrorCode = 'DF_INVALID_GIT_REF'
+    )
+    if ([string]::IsNullOrWhiteSpace($RefValue) -or
+        $RefValue.StartsWith('-', [StringComparison]::Ordinal) -or
+        $RefValue -match '[\s\x00-\x1f\x7f]' -or
+        $RefValue.Contains('..')) {
+        Fail "${ErrorCode}:$RefValue"
+    }
+    return $RefValue
 }
 
 function Read-DfQuarantineConfig {
@@ -301,22 +323,45 @@ function Get-GitBaseSyncStatus {
         [Parameter(Mandatory)][string]$RepositoryRoot,
         [switch]$Fetch
     )
+    $fetchAttempted = [bool]$Fetch
+    $fetchExitCode = $null
+    $fetchError = $null
     if ($Fetch) {
-        $null = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('fetch', 'origin', 'main')
+        $fetchRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('fetch', 'origin', 'main')
+        $fetchExitCode = $fetchRes.ExitCode
+        if ($fetchExitCode -ne 0) {
+            $fetchError = if (-not [string]::IsNullOrWhiteSpace($fetchRes.StdErr)) { $fetchRes.StdErr.Trim() } else { "git fetch exited with $fetchExitCode" }
+            return [ordered]@{
+                checked        = $false
+                status         = 'fetch_failed'
+                isSynced       = $false
+                fetchAttempted = $true
+                fetchExitCode  = $fetchExitCode
+                fetchError     = $fetchError
+                behindCount    = 0
+                aheadCount     = 0
+                headSha        = $null
+                originMainSha  = $null
+                mergeBaseSha   = $null
+            }
+        }
     }
     $headRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-parse', '--verify', 'HEAD')
     $origRes = Invoke-CleanGit -WorkingDirectory $RepositoryRoot -Arguments @('rev-parse', '--verify', '--quiet', 'origin/main')
     $headSha = if ($headRes.ExitCode -eq 0) { $headRes.StdOut.Trim() } else { $null }
     if ($headRes.ExitCode -ne 0 -or $origRes.ExitCode -ne 0) {
         return [ordered]@{
-            checked       = $false
-            status        = 'no_remote_main'
-            isSynced      = $true
-            behindCount   = 0
-            aheadCount    = 0
-            headSha       = $headSha
-            originMainSha = $null
-            mergeBaseSha  = $null
+            checked        = $false
+            status         = 'no_remote_main'
+            isSynced       = $false
+            fetchAttempted = $fetchAttempted
+            fetchExitCode  = $fetchExitCode
+            fetchError     = $fetchError
+            behindCount    = 0
+            aheadCount     = 0
+            headSha        = $headSha
+            originMainSha  = $null
+            mergeBaseSha   = $null
         }
     }
     $originMainSha = $origRes.StdOut.Trim()
@@ -333,14 +378,17 @@ function Get-GitBaseSyncStatus {
         if ($aRes.ExitCode -eq 0) { $aheadCount = [int]$aRes.StdOut.Trim() }
     }
     return [ordered]@{
-        checked       = $true
-        status        = if ($isSynced) { 'synced' } else { 'behind_origin_main' }
-        isSynced      = $isSynced
-        behindCount   = $behindCount
-        aheadCount    = $aheadCount
-        headSha       = $headSha
-        originMainSha = $originMainSha
-        mergeBaseSha  = $mbSha
+        checked        = $true
+        status         = if ($isSynced) { 'synced' } else { 'behind_origin_main' }
+        isSynced       = $isSynced
+        fetchAttempted = $fetchAttempted
+        fetchExitCode  = $fetchExitCode
+        fetchError     = $fetchError
+        behindCount    = $behindCount
+        aheadCount     = $aheadCount
+        headSha        = $headSha
+        originMainSha  = $originMainSha
+        mergeBaseSha   = $mbSha
     }
 }
 
@@ -463,11 +511,17 @@ switch ($commandKey) {
             try {
                 Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
                 $depsData = Invoke-DfDepsAudit -ProjectRoot $ctx.ProjectRoot
+                $vulnStatus = [string]$depsData.vulnerabilities.status
                 $checks.depsAudit = [ordered]@{
-                    pass    = ($depsData.status -cne 'fail')
-                    status  = $depsData.status
-                    stacks  = @($depsData.detectedStacks)
-                    summary = $depsData.summary
+                    pass                 = ($depsData.status -cne 'fail' -and $depsData.policy.status -cne 'FAIL')
+                    status               = $depsData.status
+                    policyStatus         = $depsData.policy.status
+                    resolutionStatus     = $depsData.resolution.status
+                    vulnerabilityStatus  = $vulnStatus
+                    vulnerabilityCovered = ($vulnStatus -cnotin @('NOT_COVERED', 'FAIL'))
+                    coverageNote         = 'Offline supply-chain policy check only; vulnerability DB scan is NOT_COVERED.'
+                    stacks               = @($depsData.detectedStacks)
+                    summary              = $depsData.summary
                 }
             } catch {
                 $checks.depsAudit = [ordered]@{
@@ -494,7 +548,11 @@ switch ($commandKey) {
             if (-not $checks.agentsSync.pass) { $allOk = $false }
 
             $baseSyncData = Get-GitBaseSyncStatus -RepositoryRoot $ctx.ProjectRoot
-            $baseSyncPass = ($baseSyncData.isSynced -or -not $baseSyncData.checked)
+            $baseSyncPass = if ($release) {
+                ($baseSyncData.checked -and $baseSyncData.isSynced -and $baseSyncData.status -ceq 'synced')
+            } else {
+                ($baseSyncData.status -cne 'fetch_failed') -and ($baseSyncData.isSynced -or -not $baseSyncData.checked)
+            }
             $checks.baseSync = [ordered]@{
                 pass          = $baseSyncPass
                 checked       = $baseSyncData.checked
@@ -631,6 +689,7 @@ switch ($commandKey) {
 
                 if ($taskId -cnotmatch '\AT-[0-9]{3,}\z') { Fail 'DF_INVALID_TASK_ID' }
                 if ($slug -cnotmatch '\A[a-z0-9]+(?:-[a-z0-9]+)*\z') { Fail 'DF_INVALID_TASK_SLUG' }
+                $null = Assert-SafeGitRef -RefValue $baseRef -ErrorCode 'DF_INVALID_BASEREF'
                 if ([string]::IsNullOrWhiteSpace($title)) { $title = $slug.Replace('-', ' ') }
 
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
@@ -668,46 +727,53 @@ switch ($commandKey) {
                 }
 
                 if (-not $parsed.Switches['DryRun']) {
-                    $addRes = Invoke-CleanGit -WorkingDirectory $ctx.AdminRoot -Arguments @('worktree', 'add', '-b', $branchName, $wtPath, $baseRef)
+                    $addRes = Invoke-CleanGit -WorkingDirectory $ctx.AdminRoot -Arguments @('worktree', 'add', '-b', $branchName, $wtPath, '--end-of-options', $baseRef)
                     if ($addRes.ExitCode -ne 0) { Fail ("DF_WORKTREE_ADD_FAILED:" + $addRes.StdErr.Trim()) }
 
-                    $cfgPairs = @(
-                        @('core.bare', 'false'),
-                        @('core.autocrlf', 'false'),
-                        @('user.name', $login),
-                        @('user.email', $email),
-                        @('user.useConfigOnly', 'true'),
-                        @('etalon.identity.login', $login),
-                        @('etalon.identity.userId', $uid)
-                    )
-                    foreach ($pair in $cfgPairs) {
-                        $cRes = Invoke-CleanGit -WorkingDirectory $wtPath -Arguments @('config', '--worktree', $pair[0], $pair[1])
-                        if ($cRes.ExitCode -ne 0) { Fail ("DF_WORKTREE_CONFIG_FAILED:$($pair[0])") }
-                    }
-                    $insideRes = Invoke-CleanGit -WorkingDirectory $wtPath -Arguments @('rev-parse', '--is-inside-work-tree')
-                    if ($insideRes.ExitCode -ne 0 -or $insideRes.StdOut.Trim() -cne 'true') {
-                        Fail 'DF_WORKTREE_NOT_INSIDE_TREE'
-                    }
+                    try {
+                        $cfgPairs = @(
+                            @('core.bare', 'false'),
+                            @('core.autocrlf', 'false'),
+                            @('user.name', $login),
+                            @('user.email', $email),
+                            @('user.useConfigOnly', 'true'),
+                            @('etalon.identity.login', $login),
+                            @('etalon.identity.userId', $uid)
+                        )
+                        foreach ($pair in $cfgPairs) {
+                            $cRes = Invoke-CleanGit -WorkingDirectory $wtPath -Arguments @('config', '--worktree', $pair[0], $pair[1])
+                            if ($cRes.ExitCode -ne 0) { Fail ("DF_WORKTREE_CONFIG_FAILED:$($pair[0])") }
+                        }
+                        $insideRes = Invoke-CleanGit -WorkingDirectory $wtPath -Arguments @('rev-parse', '--is-inside-work-tree')
+                        if ($insideRes.ExitCode -ne 0 -or $insideRes.StdOut.Trim() -cne 'true') {
+                            Fail 'DF_WORKTREE_NOT_INSIDE_TREE'
+                        }
 
-                    $tasksDir = Split-Path -Parent $cardPath
-                    if (-not (Test-Path -LiteralPath $tasksDir -PathType Container)) {
-                        [void][IO.Directory]::CreateDirectory($tasksDir)
+                        $tasksDir = Split-Path -Parent $cardPath
+                        if (-not (Test-Path -LiteralPath $tasksDir -PathType Container)) {
+                            [void][IO.Directory]::CreateDirectory($tasksDir)
+                        }
+                        $cardLines = @(
+                            "# $taskId — $title",
+                            '',
+                            'Статус: in_progress',
+                            '',
+                            '## Зона файлов',
+                            '',
+                            "- ``$cardRel``",
+                            '',
+                            '## Приёмка',
+                            '',
+                            '- Заполнить критерии приёмки и список изменяемых файлов до коммита.'
+                        )
+                        $cardBody = ($cardLines -join "`n") + "`n"
+                        [IO.File]::WriteAllText($cardPath, $cardBody, $utf8)
+                    } catch {
+                        $null = Invoke-CleanGit -WorkingDirectory $ctx.AdminRoot -Arguments @('worktree', 'remove', '--force', $wtPath)
+                        $null = Invoke-CleanGit -WorkingDirectory $ctx.AdminRoot -Arguments @('worktree', 'prune')
+                        $null = Invoke-CleanGit -WorkingDirectory $ctx.AdminRoot -Arguments @('branch', '-D', $branchName)
+                        throw
                     }
-                    $cardLines = @(
-                        "# $taskId — $title",
-                        '',
-                        'Статус: in_progress',
-                        '',
-                        '## Зона файлов',
-                        '',
-                        "- ``$cardRel``",
-                        '',
-                        '## Приёмка',
-                        '',
-                        '- Заполнить критерии приёмки и список изменяемых файлов до коммита.'
-                    )
-                    $cardBody = ($cardLines -join "`n") + "`n"
-                    [IO.File]::WriteAllText($cardPath, $cardBody, $utf8)
                 }
 
                 Write-OutputResult -Data $result -AsJson ([bool]$parsed.Switches['Json'])
@@ -786,19 +852,25 @@ switch ($commandKey) {
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $syncData = Get-GitBaseSyncStatus -RepositoryRoot $ctx.ProjectRoot -Fetch:([bool]$parsed.Switches['Fetch'])
                 Write-OutputResult -Data ([pscustomobject]$syncData) -AsJson ([bool]$parsed.Switches['Json'])
-                if ($parsed.Switches['Strict'] -and $syncData.checked -and -not $syncData.isSynced) {
-                    Fail "DF_TASK_BEHIND_ORIGIN_MAIN:$($syncData.behindCount)"
+                if ($parsed.Switches['Strict']) {
+                    if ($syncData.status -ceq 'fetch_failed') { Fail 'DF_TASK_FETCH_FAILED' }
+                    if (-not $syncData.checked -or -not $syncData.isSynced) { Fail "DF_TASK_BEHIND_ORIGIN_MAIN:$($syncData.behindCount)" }
                 }
                 break
             }
 
             'gc' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json', 'IncludeMergedWorktrees') -ValueFlags @('BaseRef', 'ProjectRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json', 'IncludeMergedWorktrees', 'Fetch') -ValueFlags @('BaseRef', 'ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $dryRun = [bool]$parsed.Switches['DryRun']
                 $includeMergedWorktrees = [bool]$parsed.Switches['IncludeMergedWorktrees']
                 $currentRootFull = [IO.Path]::GetFullPath($ctx.ProjectRoot).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+
+                if ($parsed.Switches['Fetch']) {
+                    $gcFetch = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('fetch', 'origin', 'main')
+                    if ($gcFetch.ExitCode -ne 0) { Fail 'DF_GC_FETCH_FAILED' }
+                }
 
                 $baseRef = if ($parsed.Values.Contains('BaseRef')) {
                     [string]$parsed.Values['BaseRef']
@@ -806,7 +878,8 @@ switch ($commandKey) {
                     $origChk = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-parse', '--verify', '--quiet', 'origin/main')
                     if ($origChk.ExitCode -eq 0) { 'origin/main' } else { 'main' }
                 }
-                $baseVerify = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-parse', '--verify', '--quiet', $baseRef)
+                $null = Assert-SafeGitRef -RefValue $baseRef -ErrorCode 'DF_GC_INVALID_BASEREF'
+                $baseVerify = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-parse', '--verify', '--quiet', '--end-of-options', "$baseRef^{commit}")
                 if ($baseVerify.ExitCode -ne 0) { Fail "DF_GC_INVALID_BASEREF:$baseRef" }
 
                 $activeBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -884,12 +957,12 @@ switch ($commandKey) {
                         continue
                     }
 
-                    $anc = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', '--is-ancestor', $br, $baseRef)
+                    $anc = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', '--is-ancestor', '--end-of-options', $br, $baseRef)
                     $isMerged = $false
                     if ($anc.ExitCode -eq 0) {
                         $isMerged = $true
                     } elseif ($anc.ExitCode -eq 1) {
-                        $chRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('cherry', $baseRef, $br)
+                        $chRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('cherry', '--end-of-options', $baseRef, $br)
                         if ($chRes.ExitCode -ne 0) { Fail "DF_GC_CHERRY_FAILED:$br" }
                         $chLines = @($chRes.StdOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
                         $hasMinus = (@($chLines | Where-Object { $_.StartsWith('- ', [StringComparison]::Ordinal) }).Count -ge 1)
@@ -897,7 +970,7 @@ switch ($commandKey) {
                         if ($hasMinus -and -not $hasPlus) {
                             $isMerged = $true
                         } elseif ($hasPlus) {
-                            $mbRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', $baseRef, $br)
+                            $mbRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('merge-base', '--end-of-options', $baseRef, $br)
                             if ($mbRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($mbRes.StdOut)) {
                                 $mbSha = $mbRes.StdOut.Trim()
                                 $brPids = @(& $getGitPatchId $ctx.ProjectRoot @('diff', '--no-ext-diff', $mbSha, $br))
@@ -1029,7 +1102,7 @@ switch ($commandKey) {
                     $mId = [regex]::Match($c.Name, '^(T-\d+)-')
                     $tid = $mId.Groups[1].Value
                     $rawTxt = [IO.File]::ReadAllText($c.FullName, $utf8)
-                    $stMatch = [regex]::Match($rawTxt, '(?mi)^(?:##\s*Статус\s*[\r\n]+|Статус\s*:\s*)([a-z0-9_-]+)')
+                    $stMatch = [regex]::Match($rawTxt, '(?mi)^(?:##\s*Статус\s*[\r\n]+|\*{0,2}Статус\s*:\*{0,2}\s*(?:\*\*|`)?)([a-z0-9_-]+)')
                     $st = if ($stMatch.Success) { $stMatch.Groups[1].Value.Trim().ToLowerInvariant() } else { 'unknown' }
                     $h1Match = [regex]::Match($rawTxt, '(?m)^#\s+(.+)$')
                     $h1 = if ($h1Match.Success) { ($h1Match.Groups[1].Value -replace '\|', '/').Trim() } else { $c.BaseName }
@@ -1262,7 +1335,10 @@ switch ($commandKey) {
         $kbScript = Join-Path $PSScriptRoot 'kb.ps1'
         if ($kbSub -ceq 'doctor') {
             $kbWorkRoot = if ($hasProjectRoot) {
-                $prIdx = [Array]::IndexOf($kbArgs, '-ProjectRoot')
+                $prIdx = -1
+                for ($ki = 0; $ki -lt $kbArgs.Count; $ki++) {
+                    if ($kbArgs[$ki] -is [string] -and $kbArgs[$ki] -ieq '-ProjectRoot') { $prIdx = $ki; break }
+                }
                 if ($prIdx -ge 0 -and ($prIdx + 1) -lt $kbArgs.Count) { [string]$kbArgs[$prIdx + 1] } else { $PSScriptRoot }
             } else { $ctx.ProjectRoot }
             $rawDoc = Invoke-PwshScript -ScriptPath $kbScript -ScriptArgs $kbArgs -WorkingDirectory $kbWorkRoot
@@ -1304,7 +1380,7 @@ switch ($commandKey) {
                 sharedProjectId = $sharedProjectId
             }
             $outJson = (($docObj | ConvertTo-Json -Depth 12) -replace "`r`n", "`n").TrimEnd() + "`n"
-            [Console]::Out.Write($outJson)
+            Write-Utf8Stdout $outJson
             break
         }
         & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $kbScript @kbArgs
@@ -1313,18 +1389,19 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if (-not $parsed.Switches['Capabilities']) { Assert-NotBareAdminRoot $ctx }
         if ($parsed.Switches['Full']) {
-            & (Join-Path $ctx.ProjectRoot 'scripts/quality-gate.ps1')
+            $qgPath = Join-Path $PSScriptRoot 'quality-gate.ps1'
+            & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } elseif ($parsed.Switches['PushSize']) {
             $psArgs = @{ RepositoryRoot = $ctx.ProjectRoot }
-            if ($parsed.Values.Contains('BaseRef')) { $psArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+            if ($parsed.Values.Contains('BaseRef')) { $psArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
             if ($parsed.Values.Contains('PushRange')) { $psArgs['PushRange'] = [string]$parsed.Values['PushRange'] }
             if ($parsed.Values.Contains('MaxBlobBytes')) { $psArgs['MaxBlobBytes'] = [long]$parsed.Values['MaxBlobBytes'] }
             if ($parsed.Values.Contains('MaxTotalBytes')) { $psArgs['MaxTotalBytes'] = [long]$parsed.Values['MaxTotalBytes'] }
@@ -1349,10 +1426,13 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('SpecPath')) { $cvArgs['SpecPath'] = [string]$parsed.Values['SpecPath'] }
             if ($parsed.Values.Contains('TraceabilityPath')) { $cvArgs['TraceabilityPath'] = [string]$parsed.Values['TraceabilityPath'] }
             if ($parsed.Values.Contains('AcceptanceDir')) { $cvArgs['AcceptanceDir'] = [string]$parsed.Values['AcceptanceDir'] }
-            if ($parsed.Values.Contains('BaseRef')) { $cvArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+            if ($parsed.Values.Contains('BaseRef')) { $cvArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
+            if ($parsed.Values.Contains('EvidenceDir')) { $cvArgs['EvidenceDir'] = [string]$parsed.Values['EvidenceDir'] }
+            if ($parsed.Switches['RequireEvidenceReports']) { $cvArgs['RequireEvidenceReports'] = $true }
+            if ($parsed.Switches['Strict']) { $cvArgs['Strict'] = $true }
             $cvRes = Invoke-DfSpecConverge @cvArgs
             Write-OutputResult -Data $cvRes -AsJson ([bool]$parsed.Switches['Json'])
-            if ($cvRes.status -ceq 'fail') { Fail 'DF_SPEC_CONVERGE_FAILED' }
+            if ($cvRes.status -ceq 'fail' -or ($parsed.Switches['Strict'] -and $cvRes.status -ceq 'drift')) { Fail 'DF_SPEC_CONVERGE_FAILED' }
         } elseif ($parsed.Switches['Intake']) {
             Import-Module (Join-Path $PSScriptRoot 'lib/SpecEngine.psm1') -Force
             $inArgs = @{ ProjectRoot = $ctx.ProjectRoot }
@@ -1378,6 +1458,7 @@ switch ($commandKey) {
             $lcArgs = @{ ProjectRoot = $ctx.ProjectRoot }
             if ($parsed.Values.Contains('StatePath')) { $lcArgs['StatePath'] = [string]$parsed.Values['StatePath'] }
             if ($parsed.Values.Contains('TargetState')) { $lcArgs['TargetState'] = [string]$parsed.Values['TargetState'] }
+            if ($parsed.Values.Contains('TrustedApprovalKeysPath')) { $lcArgs['TrustedApprovalKeysPath'] = [string]$parsed.Values['TrustedApprovalKeysPath'] }
             $lcRes = Get-DfLifecycleStatus @lcArgs
             Write-OutputResult -Data $lcRes -AsJson ([bool]$parsed.Switches['Json'])
             if ($lcRes.status -ceq 'fail') { Fail 'DF_LIFECYCLE_CHECK_FAILED' }
@@ -1390,7 +1471,7 @@ switch ($commandKey) {
             if ($parsed.Switches['Strict']) { $orArgs['Strict'] = $true }
             $orRes = Invoke-DfTestOracleAudit @orArgs
             Write-OutputResult -Data $orRes -AsJson ([bool]$parsed.Switches['Json'])
-            if ($orRes.status -ceq 'fail') { Fail 'DF_ORACLE_AUDIT_FAILED' }
+            if ($orRes.status -ceq 'fail' -or ($parsed.Switches['Strict'] -and $orRes.status -ceq 'NOT_COVERED')) { Fail 'DF_ORACLE_AUDIT_FAILED' }
         } elseif ($parsed.Switches['AgenticSbom']) {
             Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
             $asRes = Get-DfAgenticSbom -ProjectRoot $ctx.ProjectRoot
@@ -1402,7 +1483,7 @@ switch ($commandKey) {
         } elseif ($parsed.Switches['HighTrust']) {
             Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
             $htArgs = @{ RepositoryRoot = $ctx.ProjectRoot }
-            if ($parsed.Values.Contains('BaseRef')) { $htArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+            if ($parsed.Values.Contains('BaseRef')) { $htArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
             $htRes = Test-DfHighTrustChange @htArgs
             Write-OutputResult -Data $htRes -AsJson ([bool]$parsed.Switches['Json'])
         } else {
@@ -1483,17 +1564,20 @@ switch ($commandKey) {
                 break
             }
             'converge' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'BaseRef')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Strict', 'RequireEvidenceReports', 'Json') -ValueFlags @('ProjectRoot', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'BaseRef', 'EvidenceDir')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $cvArgs = @{ ProjectRoot = $ctx.ProjectRoot }
                 if ($parsed.Values.Contains('SpecPath')) { $cvArgs['SpecPath'] = [string]$parsed.Values['SpecPath'] }
                 if ($parsed.Values.Contains('TraceabilityPath')) { $cvArgs['TraceabilityPath'] = [string]$parsed.Values['TraceabilityPath'] }
                 if ($parsed.Values.Contains('AcceptanceDir')) { $cvArgs['AcceptanceDir'] = [string]$parsed.Values['AcceptanceDir'] }
-                if ($parsed.Values.Contains('BaseRef')) { $cvArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
+                if ($parsed.Values.Contains('BaseRef')) { $cvArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
+                if ($parsed.Values.Contains('EvidenceDir')) { $cvArgs['EvidenceDir'] = [string]$parsed.Values['EvidenceDir'] }
+                if ($parsed.Switches['RequireEvidenceReports']) { $cvArgs['RequireEvidenceReports'] = $true }
+                if ($parsed.Switches['Strict']) { $cvArgs['Strict'] = $true }
                 $cvRes = Invoke-DfSpecConverge @cvArgs
                 Write-OutputResult -Data $cvRes -AsJson ([bool]$parsed.Switches['Json'])
-                if ($cvRes.status -ceq 'fail') { Fail 'DF_SPEC_CONVERGE_FAILED' }
+                if ($cvRes.status -ceq 'fail' -or ($parsed.Switches['Strict'] -and $cvRes.status -ceq 'drift')) { Fail 'DF_SPEC_CONVERGE_FAILED' }
                 break
             }
             'scaffold-tests' {
@@ -1573,7 +1657,11 @@ switch ($commandKey) {
                 $parsed = Parse-CliTokens -Tokens $subRest -ValueFlags @('Number')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if ($parsed.Values.Contains('Number')) {
-                    & gh pr checks ([string]$parsed.Values['Number']) -R $repoSlug
+                    [int]$prNum = 0
+                    if (-not [int]::TryParse([string]$parsed.Values['Number'], [ref]$prNum) -or $prNum -le 0) {
+                        Fail 'DF_INVALID_PR_NUMBER'
+                    }
+                    & gh pr checks $prNum -R $repoSlug
                 } else {
                     & gh pr list -R $repoSlug --state open --limit 50
                 }
@@ -1600,8 +1688,10 @@ switch ($commandKey) {
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $projCtx = if ($parsed.Values.Contains('ProjectRoot')) { Resolve-ProjectContext $parsed.Values['ProjectRoot'] } else { $ctx }
                 $projRoot = $projCtx.ProjectRoot
-                $gitEmail = (& git -C $projRoot config --get user.email 2>$null | Select-Object -First 1)
-                $gitName = (& git -C $projRoot config --get user.name 2>$null | Select-Object -First 1)
+                $emRes = Invoke-CleanGit -WorkingDirectory $projRoot -Arguments @('config', '--get', 'user.email')
+                $nmRes = Invoke-CleanGit -WorkingDirectory $projRoot -Arguments @('config', '--get', 'user.name')
+                $gitEmail = if ($emRes.ExitCode -eq 0) { ($emRes.StdOut -split "`r?`n" | Select-Object -First 1) } else { $null }
+                $gitName = if ($nmRes.ExitCode -eq 0) { ($nmRes.StdOut -split "`r?`n" | Select-Object -First 1) } else { $null }
                 $noreplyConfigured = (-not [string]::IsNullOrWhiteSpace($gitEmail) -and ($gitEmail.Trim() -match '@users\.noreply\.github\.com\z'))
                 $pushSizeWired = (Test-Path -LiteralPath (Join-Path $projRoot 'scripts/verify-push-size.ps1') -PathType Leaf) -and
                     (Test-Path -LiteralPath (Join-Path $projRoot '.githooks/pre-push') -PathType Leaf) -and
@@ -1908,8 +1998,8 @@ switch ($commandKey) {
     'handover' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectHandover.psm1') -Force
         $parsed = Parse-CliTokens -Tokens $rest `
-            -SwitchFlags @('DryRun', 'SkipSbom', 'IncludeUat', 'IncludeReleaseNotes', 'IncludeRetiredChecklist', 'CleanRoomVerify', 'RequireSbom', 'RequireUat', 'RequireRunbooks', 'ClientContour', 'VerifyClaims', 'Json') `
-            -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer', 'DeliveryMode', 'VerifyArchive', 'PublicKeyPath', 'ClaimsJsonPath', 'ArchivePath')
+            -SwitchFlags @('DryRun', 'SkipSbom', 'IncludeUat', 'IncludeReleaseNotes', 'IncludeRetiredChecklist', 'CleanRoomVerify', 'RequireSbom', 'RequireUat', 'RequireRunbooks', 'ClientContour', 'VerifyClaims', 'TrackedOnly', 'AllowUntracked', 'RequirePinnedKey', 'RequireSignedApprovals', 'Json') `
+            -ValueFlags @('ProjectRoot', 'OutDir', 'MaxFileBytes', 'SigningKeyPath', 'Signer', 'DeliveryMode', 'VerifyArchive', 'PublicKeyPath', 'ClaimsJsonPath', 'ArchivePath', 'CommitSha', 'Allowlist', 'ExpectedKeyFingerprint', 'PolicyManifestPath', 'G9ApprovalPath', 'G10ApprovalPath', 'TrustedApprovalKeysPath')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         if ($parsed.Switches['VerifyClaims']) {
             if (-not $parsed.Values.Contains('ClaimsJsonPath')) { Fail 'DF_HANDOVER_MISSING:ClaimsJsonPath' }
@@ -1940,6 +2030,10 @@ switch ($commandKey) {
             foreach ($archiveFlag in @('ArchivePath', 'VerifyArchive')) {
                 if ($parsed.Values.Contains($archiveFlag)) { $claimArgs['ArchivePath'] = $parsed.Values[$archiveFlag] }
             }
+            foreach ($extraClaimPath in @('PolicyManifestPath', 'G9ApprovalPath', 'G10ApprovalPath', 'TrustedApprovalKeysPath')) {
+                if ($parsed.Values.Contains($extraClaimPath)) { $claimArgs[$extraClaimPath] = [string]$parsed.Values[$extraClaimPath] }
+            }
+            if ($parsed.Switches['RequireSignedApprovals']) { $claimArgs['RequireSignedApprovals'] = $true }
 
             $cRes = Test-DfDeliveryClaimsGuard @claimArgs
             Write-OutputResult -Data $cRes -AsJson ([bool]$parsed.Switches['Json'])
@@ -1950,6 +2044,8 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('VerifyArchive')) {
             $crArgs = @{ ArchivePath = [string]$parsed.Values['VerifyArchive'] }
             if ($parsed.Values.Contains('PublicKeyPath')) { $crArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+            if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $crArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
+            if ($parsed.Switches['RequirePinnedKey']) { $crArgs['RequirePinnedKey'] = $true }
             if ($parsed.Values.Contains('DeliveryMode')) { $crArgs['DeliveryMode'] = [string]$parsed.Values['DeliveryMode'] }
             if ($parsed.Switches['RequireSbom']) { $crArgs['RequireSbom'] = $true }
             if ($parsed.Switches['RequireUat']) { $crArgs['RequireUat'] = $true }
@@ -1969,6 +2065,12 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('SigningKeyPath')) { $handoverArgs['SigningKeyPath'] = [string]$parsed.Values['SigningKeyPath'] }
         if ($parsed.Values.Contains('Signer')) { $handoverArgs['Signer'] = [string]$parsed.Values['Signer'] }
         if ($parsed.Values.Contains('DeliveryMode')) { $handoverArgs['DeliveryMode'] = [string]$parsed.Values['DeliveryMode'] }
+        if ($parsed.Values.Contains('CommitSha')) { $handoverArgs['CommitSha'] = [string]$parsed.Values['CommitSha'] }
+        if ($parsed.Switches['TrackedOnly']) { $handoverArgs['TrackedOnly'] = $true }
+        if ($parsed.Switches['AllowUntracked']) { $handoverArgs['AllowUntracked'] = $true }
+        if ($parsed.Values.Contains('Allowlist') -and -not [string]::IsNullOrWhiteSpace([string]$parsed.Values['Allowlist'])) {
+            $handoverArgs['Allowlist'] = @(([string]$parsed.Values['Allowlist']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
         if ($parsed.Switches['IncludeUat']) { $handoverArgs['IncludeUat'] = $true }
         if ($parsed.Switches['IncludeReleaseNotes']) { $handoverArgs['IncludeReleaseNotes'] = $true }
         if ($parsed.Switches['IncludeRetiredChecklist']) { $handoverArgs['IncludeRetiredChecklist'] = $true }
@@ -2071,11 +2173,12 @@ switch ($commandKey) {
         Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
         switch ($sub) {
             'audit' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Tier', 'SarifOutPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Tier', 'SarifOutPath', 'ControlPlanePolicyPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $targetRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
                 $auditArgs = @{ ProjectRoot = $targetRoot }
                 if ($parsed.Values.Contains('Tier')) { $auditArgs['Tier'] = [string]$parsed.Values['Tier'] }
+                if ($parsed.Values.Contains('ControlPlanePolicyPath')) { $auditArgs['ControlPlanePolicyPath'] = [string]$parsed.Values['ControlPlanePolicyPath'] }
                 $res = Invoke-DfDepsAudit @auditArgs
                 if ($parsed.Values.Contains('SarifOutPath')) {
                     $sarifRes = ConvertTo-DfSarifReport -AuditResult $res -OutPath ([string]$parsed.Values['SarifOutPath'])
@@ -2087,11 +2190,12 @@ switch ($commandKey) {
                 break
             }
             'sbom' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'OutPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'OutPath', 'ControlPlanePolicyPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $targetRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
                 $sbomArgs = @{ ProjectRoot = $targetRoot }
                 if ($parsed.Values.Contains('OutPath')) { $sbomArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
+                if ($parsed.Values.Contains('ControlPlanePolicyPath')) { $sbomArgs['ControlPlanePolicyPath'] = [string]$parsed.Values['ControlPlanePolicyPath'] }
                 $res = New-DfSbom @sbomArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break

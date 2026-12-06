@@ -58,7 +58,7 @@ $script:ExcludedExtensions = [System.Collections.Generic.HashSet[string]]::new(
 )
 
 $script:SaasExcludedDirSegments = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('src', 'scripts', 'app', 'lib', 'cmd', 'pkg', 'internal'),
+    [string[]]@('src', 'scripts', 'app', 'lib', 'cmd', 'pkg', 'internal', 'tests', 'test', '__tests__'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 
@@ -67,15 +67,36 @@ $script:SaasExcludedExtensions = [System.Collections.Generic.HashSet[string]]::n
         '.ts', '.tsx', '.mts', '.cts',
         '.js', '.jsx', '.mjs', '.cjs',
         '.vue', '.svelte', '.astro',
-        '.py', '.pyw', '.pyx',
-        '.go', '.dart', '.rs',
+        '.py', '.pyw', '.pyx', '.ipynb',
+        '.go', '.dart', '.rs', '.zig', '.nim', '.cr', '.v', '.sol',
         '.cs', '.fs', '.fsx', '.fsi', '.vb',
         '.java', '.kt', '.kts', '.scala', '.groovy',
         '.swift', '.m', '.mm',
         '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx',
         '.rb', '.php', '.pl', '.pm', '.lua', '.r', '.jl',
         '.ex', '.exs', '.erl', '.hrl', '.hs', '.ml', '.mli', '.clj', '.cljs',
-        '.ps1', '.psm1', '.psd1', '.sh', '.bash', '.zsh', '.bat', '.cmd'
+        '.ps1', '.psm1', '.psd1', '.sh', '.bash', '.zsh', '.bat', '.cmd',
+        '.sql', '.proto', '.graphql', '.tf', '.tfvars', '.hcl'
+    ),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
+$script:SaasAllowedTopDirs = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@('docs', 'runbooks', 'spec', 'contracts', 'design', 'intake', 'plan', 'client'),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
+$script:SaasAllowedRootFiles = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@(
+        'README.md', 'CHANGELOG.md', 'SECURITY.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE',
+        '.etalon.json', 'mise.toml', 'Dockerfile',
+        'compose.yaml', 'compose.yml', 'compose.dev.yaml', 'compose.data.yaml', 'docker-compose.yaml', 'docker-compose.yml',
+        'package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb', '.npmrc',
+        'pyproject.toml', 'uv.lock', 'poetry.lock', 'requirements.lock',
+        'go.mod', 'go.sum', 'pubspec.yaml', 'pubspec.lock', 'Cargo.toml', 'Cargo.lock',
+        'Directory.Packages.props', 'Directory.Build.props', 'packages.lock.json',
+        '.gitignore', '.editorconfig', '.gitattributes', '.dockerignore',
+        'G9-RELEASE-AUTH.md', 'G10-ACCEPTANCE-ACT.md'
     ),
     [System.StringComparer]::OrdinalIgnoreCase
 )
@@ -252,19 +273,31 @@ function Test-HandoverExcludedPath {
     return $false
 }
 
-function Test-HandoverSaasSourcePath {
+function Test-HandoverSaasAllowedPath {
     param([Parameter(Mandatory)][string]$RelPath)
 
-    $norm = $RelPath.Replace('\', '/')
+    $norm = $RelPath.Replace('\', '/').TrimStart('/')
     $segments = $norm.Split('/')
-    for ($i = 0; $i -lt ($segments.Length - 1); $i++) {
-        if ($script:SaasExcludedDirSegments.Contains($segments[$i])) { return $true }
-    }
+    if ($segments.Length -eq 0 -or [string]::IsNullOrWhiteSpace($segments[-1])) { return $false }
+
     $ext = [IO.Path]::GetExtension($segments[-1])
     if (-not [string]::IsNullOrEmpty($ext) -and $script:SaasExcludedExtensions.Contains($ext)) {
-        return $true
+        return $false
     }
-    return $false
+    for ($i = 0; $i -lt ($segments.Length - 1); $i++) {
+        if ($script:SaasExcludedDirSegments.Contains($segments[$i])) { return $false }
+    }
+
+    if ($segments.Length -eq 1) {
+        return ($script:GeneratedHandoverFiles.Contains($segments[0]) -or $script:SaasAllowedRootFiles.Contains($segments[0]))
+    }
+
+    return $script:SaasAllowedTopDirs.Contains($segments[0])
+}
+
+function Test-HandoverSaasSourcePath {
+    param([Parameter(Mandatory)][string]$RelPath)
+    return (-not (Test-HandoverSaasAllowedPath -RelPath $RelPath))
 }
 
 function Get-HandoverTextEncodingKind {
@@ -964,7 +997,7 @@ function Test-DfCleanRoomHandover {
                         [IO.File]::Exists($sigSidecar)
     if ($requiresSigCheck) {
         if (-not [IO.File]::Exists($sigSidecar)) {
-            $signatureTrust = 'UNSIGNED'
+            $signatureTrust = if ($RequirePinnedKey) { 'FAIL' } else { 'UNSIGNED' }
             Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SIGNATURE_INVALID' -Target ([IO.Path]::GetFileName($sigSidecar)) -Message 'Detached signature sidecar (.sig.json) is missing.'
         } else {
             try {
@@ -2348,13 +2381,118 @@ function Get-HandoverClaimField {
     return $null
 }
 
+function Read-HandoverJsonObjectFile {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ErrorCode
+    )
+    $resolved = Assert-HandoverLocalPath -Path $Path -MustExist $true
+    try {
+        $raw = [IO.File]::ReadAllText($resolved, $script:HandoverUtf8)
+        $doc = [System.Text.Json.JsonDocument]::Parse($raw)
+        $doc.Dispose()
+        $obj = $raw | ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate -ErrorAction Stop
+        if ($obj -isnot [System.Collections.IDictionary]) { throw $ErrorCode }
+        return $obj
+    } catch {
+        throw $ErrorCode
+    }
+}
+
+function Resolve-HandoverTrustedApprovalKeys {
+    param(
+        [AllowNull()][System.Collections.IDictionary]$InlineKeys,
+        [string]$KeysPath,
+        [AllowNull()][System.Collections.IDictionary]$PolicyManifest
+    )
+
+    $merged = @{}
+    if ($null -ne $PolicyManifest -and $PolicyManifest.Contains('trustedApprovalKeys') -and ($PolicyManifest['trustedApprovalKeys'] -is [System.Collections.IDictionary])) {
+        foreach ($kv in $PolicyManifest['trustedApprovalKeys'].GetEnumerator()) {
+            if ($kv.Key -is [string] -and $kv.Value -is [string] -and -not [string]::IsNullOrWhiteSpace($kv.Value)) {
+                $merged[$kv.Key.Trim()] = $kv.Value
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($KeysPath)) {
+        $fileObj = Read-HandoverJsonObjectFile -Path $KeysPath -ErrorCode 'CLAIMS_TRUSTED_KEYS_INVALID'
+        $map = if ($fileObj.Contains('keys') -and ($fileObj['keys'] -is [System.Collections.IDictionary])) { $fileObj['keys'] } else { $fileObj }
+        foreach ($kv in $map.GetEnumerator()) {
+            if ($kv.Key -is [string] -and $kv.Value -is [string] -and -not [string]::IsNullOrWhiteSpace($kv.Value)) {
+                $merged[$kv.Key.Trim()] = $kv.Value
+            }
+        }
+    }
+    if ($null -ne $InlineKeys) {
+        foreach ($kv in $InlineKeys.GetEnumerator()) {
+            if ($kv.Key -is [string] -and $kv.Value -is [string] -and -not [string]::IsNullOrWhiteSpace($kv.Value)) {
+                $merged[$kv.Key.Trim()] = $kv.Value
+            }
+        }
+    }
+    return $merged
+}
+
+function Test-HandoverSignedGateApproval {
+    param(
+        [Parameter(Mandatory)][string]$ApprovalPath,
+        [Parameter(Mandatory)][ValidateSet('G9', 'G10')][string]$ExpectedGate,
+        [Parameter(Mandatory)][string]$ExpectedCommitSha,
+        [Parameter(Mandatory)][string]$ExpectedArtifactSha256,
+        [Parameter(Mandatory)][datetimeoffset]$AsOfUtc,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$TrustedKeys
+    )
+
+    $obj = Read-HandoverJsonObjectFile -Path $ApprovalPath -ErrorCode "CLAIMS_${ExpectedGate}_SIGNATURE_INVALID"
+    $payload = [ordered]@{}
+    foreach ($field in @('gate', 'approvedBy', 'role', 'commitSha', 'artifactSha256', 'expiresAt')) {
+        $v = Get-HandoverClaimField -Item $obj -Names @($field)
+        if ($v -isnot [string] -or [string]::IsNullOrWhiteSpace($v)) { return $false }
+        $payload[$field] = $v
+    }
+    $sigB64 = Get-HandoverClaimField -Item $obj -Names @('signatureBase64')
+    if ($sigB64 -isnot [string] -or [string]::IsNullOrWhiteSpace($sigB64)) { return $false }
+
+    $allowedRoles = if ($ExpectedGate -ceq 'G9') { @('owner', 'release-authority') } else { @('customer', 'client-approver', 'owner') }
+    if ($payload.gate -cne $ExpectedGate -or
+        $payload.role -cnotin $allowedRoles -or
+        $payload.commitSha -cne $ExpectedCommitSha -or
+        $payload.artifactSha256 -cne $ExpectedArtifactSha256 -or
+        -not $TrustedKeys.Contains($payload.role)) {
+        return $false
+    }
+
+    $expires = [datetimeoffset]::MinValue
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    if ($payload.expiresAt -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$' -or
+        -not [datetimeoffset]::TryParse($payload.expiresAt, $culture, [Globalization.DateTimeStyles]::None, [ref]$expires) -or
+        $expires -le $AsOfUtc) {
+        return $false
+    }
+
+    $ec = [Security.Cryptography.ECDsa]::Create()
+    try {
+        $ec.ImportFromPem([string]$TrustedKeys[$payload.role])
+        $ecParams = $ec.ExportParameters($false)
+        $oid = if ($null -ne $ecParams.Curve.Oid) { [string]$ecParams.Curve.Oid.Value } else { '' }
+        if ($ec.KeySize -ne 256 -or $oid -cne '1.2.840.10045.3.1.7') { return $false }
+        $sigBytes = [Convert]::FromBase64String($sigB64)
+        $msgBytes = $script:HandoverUtf8.GetBytes(($payload | ConvertTo-Json -Compress))
+        return $ec.VerifyData($msgBytes, $sigBytes, [Security.Cryptography.HashAlgorithmName]::SHA256)
+    } catch {
+        return $false
+    } finally {
+        $ec.Dispose()
+    }
+}
+
 function Test-DfDeliveryClaimsGuard {
     <#
     .SYNOPSIS
-    Verifies delivery claims against exact commit and package digests, required checks, and artifact-bound waivers.
+    Verifies delivery claims against exact commit and package digests, protected policy manifests, signed G9/G10 approvals, required checks, and artifact-bound waivers.
     .DESCRIPTION
-    Strict and ClientContour require integer schemaVersion 2. Required checks report their tested commit in commitSha.
-    ArchivePath, when supplied, binds the package digest to the archive on disk.
+    Strict and ClientContour require integer schemaVersion 2 and on-disk ArchivePath verification.
+    PolicyManifestPath, G9ApprovalPath, and G10ApprovalPath bind claims to external protected artifacts rather than self-reported JSON booleans alone.
     #>
     [CmdletBinding()]
     param(
@@ -2364,6 +2502,12 @@ function Test-DfDeliveryClaimsGuard {
         [object]$TestedPackageSha256,
         [object]$ArtifactPackageSha256,
         [string]$ArchivePath,
+        [string]$PolicyManifestPath,
+        [string]$G9ApprovalPath,
+        [string]$G10ApprovalPath,
+        [System.Collections.IDictionary]$TrustedApprovalKeys,
+        [string]$TrustedApprovalKeysPath,
+        [switch]$RequireSignedApprovals,
         [AllowEmptyCollection()][object[]]$RequiredCheckIds = @(),
         [AllowEmptyCollection()][object[]]$Checks = @(),
         [AllowEmptyCollection()][object[]]$OpenDefects = @(),
@@ -2394,7 +2538,10 @@ function Test-DfDeliveryClaimsGuard {
         $ArtifactPackageSha256 -isnot [string] -or $TestedPackageSha256 -cne $ArtifactPackageSha256) {
         Add-ClaimError 'CLAIMS_PACKAGE_SHA_MISMATCH' 'archiveSha256' 'Tested and delivered packages must have the same 64-character lowercase hexadecimal SHA-256.'
     }
-    if ($PSBoundParameters.ContainsKey('ArchivePath')) {
+
+    $archiveChecked = $false
+    $hasArchivePath = $PSBoundParameters.ContainsKey('ArchivePath') -and -not [string]::IsNullOrWhiteSpace($ArchivePath)
+    if ($hasArchivePath) {
         try {
             $localArchive = Assert-HandoverLocalPath -Path $ArchivePath -MustExist $true
             $stream = [IO.File]::OpenRead($localArchive)
@@ -2405,9 +2552,44 @@ function Test-DfDeliveryClaimsGuard {
             }
             if ($archiveDigest -cne $ArtifactPackageSha256) {
                 Add-ClaimError 'CLAIMS_ARCHIVE_SHA_MISMATCH' 'archiveSha256' 'The archive on disk does not match the artifact package digest.'
+            } else {
+                $archiveChecked = $true
             }
         } catch {
             Add-ClaimError 'CLAIMS_ARCHIVE_UNREADABLE' 'archiveSha256' 'The archive could not be read for digest verification.'
+        }
+    } elseif ($Strict -or $ClientContour) {
+        Add-ClaimError 'CLAIMS_ARCHIVE_PATH_REQUIRED' 'archivePath' 'Strict and ClientContour delivery claims require -ArchivePath to verify the on-disk archive digest.'
+    }
+
+    $policyObj = $null
+    $policyBound = $false
+    $policyRequiredCheckIds = [Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($PolicyManifestPath)) {
+        try {
+            $policyObj = Read-HandoverJsonObjectFile -Path $PolicyManifestPath -ErrorCode 'CLAIMS_POLICY_MANIFEST_INVALID'
+            $policyBound = $true
+            if ($policyObj.Contains('expectedCommitSha') -and ($policyObj['expectedCommitSha'] -is [string]) -and -not [string]::IsNullOrWhiteSpace($policyObj['expectedCommitSha'])) {
+                if ([string]$policyObj['expectedCommitSha'] -cne [string]$ExpectedCommitSha) {
+                    Add-ClaimError 'CLAIMS_POLICY_COMMIT_MISMATCH' 'expectedCommitSha' 'Expected commit SHA does not match the protected policy manifest.'
+                }
+            }
+            if ($policyObj.Contains('requiredCheckIds')) {
+                if ($policyObj['requiredCheckIds'] -isnot [array] -or $policyObj['requiredCheckIds'].Count -eq 0) {
+                    Add-ClaimError 'CLAIMS_POLICY_MANIFEST_INVALID' 'requiredCheckIds' 'Protected policy manifest must define a nonempty requiredCheckIds array.'
+                } else {
+                    foreach ($pidItem in $policyObj['requiredCheckIds']) {
+                        if ($pidItem -is [string] -and -not [string]::IsNullOrWhiteSpace($pidItem)) {
+                            $policyRequiredCheckIds.Add($pidItem)
+                        }
+                    }
+                }
+            }
+            if ($policyObj.Contains('requireSignedApprovals') -and ($policyObj['requireSignedApprovals'] -is [bool]) -and $policyObj['requireSignedApprovals']) {
+                $RequireSignedApprovals = $true
+            }
+        } catch {
+            Add-ClaimError 'CLAIMS_POLICY_MANIFEST_INVALID' 'policyManifestPath' 'Protected policy manifest could not be read or is invalid JSON.'
         }
     }
 
@@ -2430,9 +2612,44 @@ function Test-DfDeliveryClaimsGuard {
         Add-ClaimError 'CLAIMS_G10_WITHOUT_G7' 'G10' 'Gate G10 Customer Acceptance Act requires G7 Merge completion first.'
     }
 
+    $trustedKeysMap = @{}
+    $keysError = $false
+    try {
+        $trustedKeysMap = Resolve-HandoverTrustedApprovalKeys -InlineKeys $TrustedApprovalKeys -KeysPath $TrustedApprovalKeysPath -PolicyManifest $policyObj
+    } catch {
+        $keysError = $true
+        Add-ClaimError 'CLAIMS_TRUSTED_KEYS_INVALID' 'trustedApprovalKeysPath' 'Trusted approval keys file is unreadable or invalid JSON.'
+    }
+
+    $needG9Sig = [bool]$RequireSignedApprovals -or -not [string]::IsNullOrWhiteSpace($G9ApprovalPath)
+    $needG10Sig = (-not [string]::IsNullOrWhiteSpace($G10ApprovalPath)) -or ([bool]$RequireSignedApprovals -and $g10Confirmed)
+    $g9SigVerified = $false
+    $g10SigVerified = $false
+    if ($needG9Sig) {
+        if ($keysError -or [string]::IsNullOrWhiteSpace($G9ApprovalPath) -or
+            -not (Test-HandoverSignedGateApproval -ApprovalPath $G9ApprovalPath -ExpectedGate 'G9' -ExpectedCommitSha ([string]$ExpectedCommitSha) -ExpectedArtifactSha256 ([string]$ArtifactPackageSha256) -AsOfUtc $AsOfUtc -TrustedKeys $trustedKeysMap)) {
+            Add-ClaimError 'CLAIMS_G9_SIGNATURE_INVALID' 'G9' 'Signed G9 Release Authorization artifact is missing or failed ECDSA P-256 verification.'
+        } else {
+            $g9SigVerified = $true
+        }
+    }
+    if ($needG10Sig) {
+        if ($keysError -or [string]::IsNullOrWhiteSpace($G10ApprovalPath) -or
+            -not (Test-HandoverSignedGateApproval -ApprovalPath $G10ApprovalPath -ExpectedGate 'G10' -ExpectedCommitSha ([string]$ExpectedCommitSha) -ExpectedArtifactSha256 ([string]$ArtifactPackageSha256) -AsOfUtc $AsOfUtc -TrustedKeys $trustedKeysMap)) {
+            Add-ClaimError 'CLAIMS_G10_SIGNATURE_INVALID' 'G10' 'Signed G10 Customer Acceptance Act artifact is missing or failed ECDSA P-256 verification.'
+        } else {
+            $g10SigVerified = $true
+        }
+    }
+    $signedGatesVerified = if ($needG9Sig -or $needG10Sig) {
+        ((-not $needG9Sig) -or $g9SigVerified) -and ((-not $needG10Sig) -or $g10SigVerified)
+    } else {
+        $false
+    }
+
     $requiredIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $reportedIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    if (-not $RequiredCheckIds) {
+    if (-not $RequiredCheckIds -and $policyRequiredCheckIds.Count -eq 0) {
         Add-ClaimError 'CLAIMS_REQUIRED_CHECK_IDS' 'requiredCheckIds' 'A nonempty list of required check IDs is mandatory.'
     }
     foreach ($id in $RequiredCheckIds) {
@@ -2441,6 +2658,12 @@ function Test-DfDeliveryClaimsGuard {
         } else {
             [void]$requiredIds.Add($id)
         }
+    }
+    foreach ($pidReq in $policyRequiredCheckIds) {
+        if (-not $requiredIds.Contains($pidReq)) {
+            Add-ClaimError 'CLAIMS_POLICY_CHECK_MISSING' $pidReq 'Claims dropped a requiredCheckId enforced by the protected policy manifest.'
+        }
+        [void]$requiredIds.Add($pidReq)
     }
     foreach ($check in $Checks) {
         $id = Get-HandoverClaimField -Item $check -Names @('id', 'name', 'check')
@@ -2500,20 +2723,34 @@ function Test-DfDeliveryClaimsGuard {
         }
     }
 
+    $verificationScope = if (-not $hasArchivePath) {
+        'schema_only_archive_unchecked'
+    } elseif ($signedGatesVerified) {
+        'archive_and_signed_gates'
+    } elseif ($policyBound) {
+        'archive_bound_policy'
+    } else {
+        'archive_bound'
+    }
+
     return [pscustomobject][ordered]@{
-        schemaVersion  = 1
-        controlId      = 'ADR-04'
-        status         = if ($findings.Count -eq 0) { 'pass' } else { 'fail' }
-        verified       = ($findings.Count -eq 0)
-        clientContour  = [bool]$ClientContour
-        gateSeparation = [ordered]@{
+        schemaVersion       = 1
+        controlId           = 'ADR-04'
+        status              = if ($findings.Count -eq 0) { 'pass' } else { 'fail' }
+        verified            = ($findings.Count -eq 0)
+        verificationScope   = $verificationScope
+        archiveChecked      = $archiveChecked
+        policyBound         = $policyBound
+        signedGatesVerified = $signedGatesVerified
+        clientContour       = [bool]$ClientContour
+        gateSeparation      = [ordered]@{
             g7Merge                = $g7Confirmed
             g9ReleaseAuthorization = $g9Confirmed
             g10CustomerAcceptance  = $g10Confirmed
             distinctGates          = $true
         }
-        errorCount     = $findings.Count
-        findings       = $findings.ToArray()
+        errorCount          = $findings.Count
+        findings            = $findings.ToArray()
     }
 }
 

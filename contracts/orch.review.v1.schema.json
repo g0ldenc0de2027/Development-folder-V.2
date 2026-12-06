@@ -33,11 +33,11 @@
       "additionalProperties": false,
       "required": ["base_sha", "head_sha", "diff_digest", "spec_sha256", "policy_sha256"],
       "properties": {
-        "base_sha": { "type": "string", "minLength": 7 },
-        "head_sha": { "type": "string", "minLength": 7 },
-        "diff_digest": { "type": "string", "minLength": 7 },
-        "spec_sha256": { "type": "string", "minLength": 7 },
-        "policy_sha256": { "type": "string", "minLength": 7 }
+        "base_sha": { "type": "string", "minLength": 7, "pattern": "^[0-9a-fA-F]{7,64}$" },
+        "head_sha": { "type": "string", "minLength": 7, "pattern": "^[0-9a-fA-F]{7,64}$" },
+        "diff_digest": { "type": "string", "minLength": 7, "pattern": "^[0-9a-fA-F]{7,64}$" },
+        "spec_sha256": { "type": "string", "minLength": 7, "pattern": "^[0-9a-fA-F]{7,64}$" },
+        "policy_sha256": { "type": "string", "minLength": 7, "pattern": "^[0-9a-fA-F]{7,64}$" }
       }
     },
     "reviewer_principal": {

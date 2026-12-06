@@ -11,6 +11,12 @@
       "Merge",
       "G6"
     ],
+    "deliveryHumanGates": [
+      "G4 (Spec Approval)",
+      "Merge (G7 Code Integration)",
+      "G6 / G10 (Client UAT / Acceptance Act on exact package digest)",
+      "G9 (Release Authorization)"
+    ],
     "crossAiReviewDefaultSkipStyle": true
   },
   "workflows": [

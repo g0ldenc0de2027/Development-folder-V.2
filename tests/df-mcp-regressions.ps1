@@ -554,6 +554,66 @@ try {
         $driftCall.result.isError -and
         (($driftCall.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TOOL_CATALOG_DRIFT')
     ) 'Get-McpToolCatalogPin and Test-McpToolCatalogPin detect rug-pull tool definition drift fail-closed'
+
+    # T-257 V319-RELEASE-01: lifecycle_status MCP forwards trustedApprovalKeysPath
+    $lcMcpProj = Join-Path $fixtureRoot 'mcp-lc-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $lcMcpProj 'plan'))
+    $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $emptyCfg = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'config/git-empty.config')).Path
+    $invokeLcGit = {
+        param([string[]]$GitArgs)
+        $psiG = [Diagnostics.ProcessStartInfo]::new($gitExe)
+        $psiG.UseShellExecute = $false
+        $psiG.RedirectStandardOutput = $true
+        $psiG.RedirectStandardError = $true
+        $psiG.StandardOutputEncoding = $utf8
+        $psiG.StandardErrorEncoding = $utf8
+        foreach ($k in @($psiG.Environment.Keys)) {
+            if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psiG.Environment.Remove($k) }
+        }
+        $psiG.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+        $psiG.Environment['GIT_CONFIG_GLOBAL'] = $emptyCfg
+        $psiG.Environment['GCM_INTERACTIVE'] = 'never'
+        $psiG.Environment['LC_ALL'] = 'C'
+        foreach ($a in (@('-C', $lcMcpProj, '-c', 'user.name=mcp-tester', '-c', 'user.email=mcp@studio.invalid') + $GitArgs)) {
+            $psiG.ArgumentList.Add($a)
+        }
+        $pG = [Diagnostics.Process]::Start($psiG)
+        try {
+            $gOut = $pG.StandardOutput.ReadToEnd()
+            $gErr = $pG.StandardError.ReadToEnd()
+            if (-not $pG.WaitForExit(30000) -or $pG.ExitCode -ne 0) {
+                throw "MCP_LC_GIT_FAILED ($($GitArgs -join ' ')): $gErr $gOut"
+            }
+            return $gOut.Trim()
+        } finally {
+            $pG.Dispose()
+        }
+    }
+    $null = & $invokeLcGit @('init', '--initial-branch=main')
+    $lcKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    try {
+        [IO.File]::WriteAllText((Join-Path $lcMcpProj 'README.md'), "# LC`n", $utf8)
+        $null = & $invokeLcGit @('add', 'README.md')
+        $null = & $invokeLcGit @('commit', '-m', 'seed lc')
+        $lcSha = & $invokeLcGit @('rev-parse', 'HEAD')
+        $lcKeysPath = Join-Path $fixtureRoot 'mcp-lc-keys.json'
+        [IO.File]::WriteAllText($lcKeysPath, (@{ owner = ($lcKey.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n") } | ConvertTo-Json), $utf8)
+        $ovPayload = [ordered]@{
+            id = 'OVR-M1'; gate = 'G4'; reason = 'Owner signed approval'; approvedBy = 'owner-id'; role = 'owner'
+            fromState = 'SCOPE_BASELINE'; targetState = 'SPEC_READY'; commitSha = $lcSha
+            expiresAt = [DateTimeOffset]::UtcNow.AddHours(1).ToString('o')
+        }
+        $ovPayload.signatureBase64 = [Convert]::ToBase64String($lcKey.SignData($utf8.GetBytes(($ovPayload | ConvertTo-Json -Compress)), [Security.Cryptography.HashAlgorithmName]::SHA256))
+        [IO.File]::WriteAllText((Join-Path $lcMcpProj 'plan/lifecycle-state.json'), (@{ currentState = 'SCOPE_BASELINE'; riskProfile = 'Full'; humanOverrides = @($ovPayload) } | ConvertTo-Json -Depth 5), $utf8)
+        $lcCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId }
+        $lcReq = (@{ jsonrpc = '2.0'; id = 704; method = 'tools/call'; params = @{ name = 'lifecycle_status'; arguments = @{ targetState = 'SPEC_READY'; trustedApprovalKeysPath = $lcKeysPath } } } | ConvertTo-Json -Depth 6 -Compress)
+        $lcCall = (Invoke-McpRequest -RequestJson $lcReq -Context $lcCtx) | ConvertFrom-Json
+        $lcPayload = $lcCall.result.content[0].text | ConvertFrom-Json
+        Assert-That (-not $lcCall.result.isError -and $lcPayload.authorized -eq $true -and $lcPayload.status -ceq 'pass') 'MCP lifecycle_status verifies signed G4 override via trustedApprovalKeysPath'
+    } finally {
+        $lcKey.Dispose()
+    }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

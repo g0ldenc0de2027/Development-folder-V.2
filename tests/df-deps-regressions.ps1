@@ -52,30 +52,34 @@ try {
     Assert-That ($blocked -and -not [IO.File]::Exists($blockedPath)) 'C2 SPDX guard stops SBOM publication'
     Assert-That ((Invoke-DfDepsAudit -ProjectRoot $ticketDir -Tier C1).spdxLicenseGuard.status -ceq 'NOT_COVERED') 'C1 leaves the proprietary license guard inapplicable'
     [IO.File]::WriteAllText((Join-Path $ticketDir '.etalon.json'), '{"tier":"C2","spdxLicenseAllowlist":["AGPL-3.0-only"]}', $utf8)
-    $accepted = Invoke-DfDepsAudit -ProjectRoot $ticketDir
-    Assert-That ($accepted.spdxLicenseGuard.status -ceq 'PASS' -and $accepted.resolution.status -ceq 'PASS' -and $accepted.vulnerabilities.status -ceq 'NOT_COVERED') 'An exact SPDX exception passes policy while the CVE dimension remains uncovered'
+    $ignoredEtalon = Invoke-DfDepsAudit -ProjectRoot $ticketDir
+    Assert-That ($ignoredEtalon.spdxLicenseGuard.status -ceq 'FAIL' -and ('DEPS_ETALON_ALLOWLIST_IGNORED' -cin @($ignoredEtalon.findings | ForEach-Object { $_['code'] }))) 'Project .etalon.json spdxLicenseAllowlist is ignored (DEPS_ETALON_ALLOWLIST_IGNORED)'
+    $cpPolicyPath = Join-Path $fixtureRoot 'cp-deps-policy.json'
+    [IO.File]::WriteAllText($cpPolicyPath, '{"spdxLicenseAllowlist":["AGPL-3.0-only"]}', $utf8)
+    $accepted = Invoke-DfDepsAudit -ProjectRoot $ticketDir -ControlPlanePolicyPath $cpPolicyPath
+    Assert-That ($accepted.spdxLicenseGuard.status -ceq 'PASS' -and $accepted.resolution.status -ceq 'PASS' -and $accepted.vulnerabilities.status -ceq 'NOT_COVERED') 'An exact control-plane SPDX exception passes policy while the CVE dimension remains uncovered'
 
     $fixedTime = [DateTimeOffset]::FromUnixTimeSeconds(0)
     $firstPath = Join-Path $ticketDir 'first.cdx.json'
     $secondPath = Join-Path $ticketDir 'second.cdx.json'
-    $resolved = New-DfSbom -ProjectRoot $ticketDir -Mode resolved-lock -TimestampUtc $fixedTime -OutPath $firstPath
+    $resolved = New-DfSbom -ProjectRoot $ticketDir -Mode resolved-lock -TimestampUtc $fixedTime -ControlPlanePolicyPath $cpPolicyPath -OutPath $firstPath
     $savedEpoch = $env:SOURCE_DATE_EPOCH
     try {
         $env:SOURCE_DATE_EPOCH = '0'
-        $fromEpoch = New-DfSbom -ProjectRoot $ticketDir -OutPath $secondPath
+        $fromEpoch = New-DfSbom -ProjectRoot $ticketDir -ControlPlanePolicyPath $cpPolicyPath -OutPath $secondPath
     } finally {
         $env:SOURCE_DATE_EPOCH = $savedEpoch
     }
     $resolvedPurls = @($resolved.sbom.components | ForEach-Object { $_.purl })
     Assert-That ($resolved.mode -ceq 'resolved-lock' -and $resolved.complete -and $resolvedPurls.Count -eq 2 -and 'pkg:npm/direct@1.1.0' -cin $resolvedPurls -and 'pkg:npm/transitive@2.0.0' -cin $resolvedPurls) 'Resolved SBOM uses exact direct and transitive versions'
     Assert-That ($resolved.sbomSha256 -ceq $fromEpoch.sbomSha256 -and $resolved.sbomSha256 -eq (Get-FileHash -LiteralPath $firstPath).Hash -and $resolved.sbomSha256 -eq (Get-FileHash -LiteralPath $secondPath).Hash) 'TimestampUtc and SOURCE_DATE_EPOCH produce identical written SHA-256'
-    $declared = New-DfSbom -ProjectRoot $ticketDir -Mode declarative-inventory -TimestampUtc $fixedTime
+    $declared = New-DfSbom -ProjectRoot $ticketDir -Mode declarative-inventory -TimestampUtc $fixedTime -ControlPlanePolicyPath $cpPolicyPath
     Assert-That ($declared.mode -ceq 'declarative-inventory' -and -not $declared.complete -and $declared.componentCount -eq 1 -and $declared.sbom.components[0].purl -ceq 'pkg:npm/direct@1.0.0') 'Declarative SBOM uses manifest inventory and advertises incomplete resolution'
     [IO.File]::WriteAllText((Join-Path $ticketDir 'package-lock.json'), '{"packages":', $utf8)
-    $badLock = Invoke-DfDepsAudit -ProjectRoot $ticketDir
+    $badLock = Invoke-DfDepsAudit -ProjectRoot $ticketDir -ControlPlanePolicyPath $cpPolicyPath
     Assert-That ($badLock.resolution.status -ceq 'FAIL' -and $badLock.policy.status -ceq 'PASS') 'Malformed npm lock JSON fails only the resolution dimension'
     [IO.File]::WriteAllText((Join-Path $ticketDir 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"dependencies":{"direct":"^1.0.0"}},"node_modules/direct":{"version":"1.1.0","dependencies":{"missing":"2.0.0"}}}}', $utf8)
-    $incomplete = New-DfSbom -ProjectRoot $ticketDir -Mode resolved-lock -TimestampUtc $fixedTime
+    $incomplete = New-DfSbom -ProjectRoot $ticketDir -Mode resolved-lock -TimestampUtc $fixedTime -ControlPlanePolicyPath $cpPolicyPath
     Assert-That ($incomplete.mode -ceq 'resolved-lock' -and -not $incomplete.complete -and $incomplete.componentCount -eq 1) 'An unresolved transitive entry keeps lock inventory incomplete'
 
     $cargoDir = Join-Path $fixtureRoot 'cargo-lock'
@@ -252,6 +256,22 @@ try {
     $cliAuditRaw = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $repoRoot 'scripts/df.ps1') deps audit -ProjectRoot $cleanDir -SarifOutPath $cliSarifPath -Json
     $cliAuditObj = ($cliAuditRaw -join "`n") | ConvertFrom-Json
     Assert-That ($LASTEXITCODE -eq 0 -and $cliAuditObj.sarifOutPath -ceq $cliSarifPath -and (Test-Path -LiteralPath $cliSarifPath -PathType Leaf)) 'df deps audit -SarifOutPath writes SARIF artifact alongside audit JSON'
+
+    # 7. T-257 V319-RELEASE-01: Nested package.json discovery and deterministic SBOM timestamp without SOURCE_DATE_EPOCH
+    $nestedDir = Join-Path $fixtureRoot 'nested-ts'
+    [void][IO.Directory]::CreateDirectory((Join-Path $nestedDir 'control-center'))
+    [IO.File]::WriteAllText((Join-Path $nestedDir 'control-center/package.json'), '{"name":"sub-cc","dependencies":{"zod":"4.0.0"}}' + "`n", $utf8)
+    $nestedAudit = Invoke-DfDepsAudit -ProjectRoot $nestedDir -Tier 'C2'
+    $nestedSbom1 = New-DfSbom -ProjectRoot $nestedDir
+    Start-Sleep -Milliseconds 1100
+    $nestedSbom2 = New-DfSbom -ProjectRoot $nestedDir
+    Assert-That (
+        ('ts-web' -cin $nestedAudit.detectedStacks) -and
+        ('DEPS_NPMRC_QUARANTINE_MISSING' -cin @($nestedAudit.findings | ForEach-Object { $_['code'] })) -and
+        ($nestedSbom1.sbom.metadata.timestamp -ceq '1970-01-01T00:00:00.0000000+00:00') -and
+        ($nestedSbom1.sbomSha256 -ceq $nestedSbom2.sbomSha256) -and
+        ($nestedSbom1.sbom.components[0].properties | Where-Object { $_.name -ceq 'studio:manifest' } | Select-Object -First 1).value -ceq 'control-center/package.json'
+    ) 'DepsAudit/New-DfSbom discover nested control-center/package.json and produce deterministic timestamp without SOURCE_DATE_EPOCH'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
