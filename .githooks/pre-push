@@ -34,8 +34,12 @@ if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-hook-context.p
     echo "pre-push: Git hook context gate blocked push" >&2
     exit 1
 fi
-repo_root=$(git rev-parse --show-toplevel) || {
+raw_repo_root=$(git rev-parse --show-toplevel) || {
     echo "pre-push: repository root could not be resolved" >&2
+    exit 1
+}
+repo_root=$(cygpath -aw "$raw_repo_root") || {
+    echo "pre-push: repository root path could not be converted safely" >&2
     exit 1
 }
 worktree_status=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) || {
@@ -106,6 +110,13 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
             exit 1
             ;;
     esac
+    case "$local_sha" in
+        *[!0123456789abcdefABCDEF]*|'') echo "pre-push: invalid local object ID" >&2; exit 1 ;;
+    esac
+    case "$local_sha" in
+        *[!0]*) ;;
+        *) echo "pre-push: ref deletion or missing local object is forbidden" >&2; exit 1 ;;
+    esac
     if [ "$local_ref" != "$current_ref" ] || [ "$remote_ref" != "$local_ref" ]; then
         echo "pre-push: only the current same-named task branch may be updated" >&2
         exit 1
@@ -114,13 +125,6 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
         echo "pre-push: only one task ref may be updated" >&2
         exit 1
     fi
-    case "$local_sha" in
-        *[!0123456789abcdefABCDEF]*|'') echo "pre-push: invalid local object ID" >&2; exit 1 ;;
-    esac
-    case "$local_sha" in
-        *[!0]*) ;;
-        *) echo "pre-push: ref deletion or missing local object is forbidden" >&2; exit 1 ;;
-    esac
     case "$remote_sha" in
         *[!0123456789abcdefABCDEF]*|'') echo "pre-push: invalid remote object ID" >&2; exit 1 ;;
     esac
@@ -144,7 +148,7 @@ if [ "$bootstrap" = true ]; then
         echo "pre-push: main requires one approved bootstrap root SHA and a new remote ref" >&2
         exit 1
     fi
-    if [ "${#outgoing_sha}" -ne 40 ] || [ "${#previous_remote_sha}" -ne 40 ]; then
+    if { [ "${#outgoing_sha}" -ne 40 ] && [ "${#outgoing_sha}" -ne 64 ]; } || { [ "${#previous_remote_sha}" -ne 40 ] && [ "${#previous_remote_sha}" -ne 64 ]; }; then
         echo "pre-push: invalid bootstrap ref update SHA" >&2
         exit 1
     fi
@@ -166,7 +170,7 @@ published_main=$(printf '%s' "$published_main" | tr -d '\r')
 case "$published_main" in
     ''|*[!0123456789abcdef]*) echo "pre-push: verified live main SHA is invalid" >&2; exit 1 ;;
 esac
-if [ "${#published_main}" -ne 40 ]; then
+if [ "${#published_main}" -ne 40 ] && [ "${#published_main}" -ne 64 ]; then
     echo "pre-push: verified live main SHA is invalid" >&2
     exit 1
 fi
@@ -175,6 +179,9 @@ if [ -f "$repo_root/scripts/verify-push-size.ps1" ]; then
     pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-push-size.ps1" -RepositoryRoot "$repo_root" -BaseRef "$published_main" -PushRange "$push_range"
 elif [ -f "$gate_root/scripts/verify-push-size.ps1" ]; then
     pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-push-size.ps1" -RepositoryRoot "$repo_root" -BaseRef "$published_main" -PushRange "$push_range"
+else
+    echo "pre-push: required verify-push-size.ps1 gate script is missing" >&2
+    exit 1
 fi
 pwsh -NoLogo -NoProfile -File "$repo_root/scripts/quality-gate.ps1" -BaseRef "$published_main" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -PushRange "$push_range"
 

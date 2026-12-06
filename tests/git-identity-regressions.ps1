@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
@@ -487,6 +487,7 @@ try {
         Invoke-GitFixture -Directory $hookRepo -Arguments @('config','user.name','Hook Fixture') | Out-Null
         Invoke-GitFixture -Directory $hookRepo -Arguments @('config','user.email','hook@example.invalid') | Out-Null
         WriteText (Join-Path $hookRepo 'config/github/repository.json') (@{commitIdentity=@{login='synthetic-owner';userId='123456'}} | ConvertTo-Json -Depth 4)
+        WriteText (Join-Path $hookRepo 'scripts/verify-push-size.ps1') '# stub push size gate'
         WriteText (Join-Path $hookRepo 'README.md') 'Synthetic hook fixture.'
         Invoke-GitFixture -Directory $hookRepo -Arguments @('add','.') | Out-Null
         Invoke-GitFixture -Directory $hookRepo -Arguments @('commit','--quiet','-m','test: hook fixture') | Out-Null
@@ -528,18 +529,19 @@ try {
         $result = Invoke-GitProcess -Arguments @('-C',$hookRepo,'push','origin','task/T-902-hook-b') -Environment $script:hookTestEnvironment
         if ($result.ExitCode -ne 0) { throw ('SINGLE_TASK_PUSH_FAILED:' + $result.StdErr) }
         $calls = @((Read-PwshShimCalls -LogPath (Join-Path $scratch 'pwsh-calls.bin')).Calls)
-        if ($calls.Count -ne 5 -or
+        if ($calls.Count -ne 6 -or
             [string]::Join(' ',$calls[0]) -notlike '*verify-git-hook-context.ps1*' -or
             [string]::Join(' ',$calls[1]) -notlike '*task-worktree-audit.ps1*-Mode Publish*' -or
             [string]::Join(' ',$calls[2]) -notlike '*verify-git-identity.ps1*-PassThruPublishedMainSha*' -or
-            [string]::Join(' ',$calls[3]) -notlike '*verify-task-scope.ps1*-TaskId T-902*') {
+            [string]::Join(' ',$calls[3]) -notlike '*verify-task-scope.ps1*-TaskId T-902*' -or
+            [string]::Join(' ',$calls[4]) -notlike '*verify-push-size.ps1*') {
             throw 'PRE_PUSH_TASK_CHECK_SEQUENCE_INVALID'
         }
         $verifyRange = Get-PwshParameterValue -Arguments $calls[2] -Name '-CommitRange'
         $scopeBase = Get-PwshParameterValue -Arguments $calls[3] -Name '-BaseRef'
         $scopeHead = Get-PwshParameterValue -Arguments $calls[3] -Name '-ExpectedHeadSha'
-        $gateBase = Get-PwshParameterValue -Arguments $calls[4] -Name '-BaseRef'
-        $gateRange = Get-PwshParameterValue -Arguments $calls[4] -Name '-PushRange'
+        $gateBase = Get-PwshParameterValue -Arguments $calls[5] -Name '-BaseRef'
+        $gateRange = Get-PwshParameterValue -Arguments $calls[5] -Name '-PushRange'
         if ($verifyRange -cne $hookShaB -or $scopeHead -cne $hookShaB -or $gateRange -cne $verifyRange -or
             $scopeBase -cne $publishedMain -or $gateBase -cne $publishedMain) {
             throw 'TASK_PUSH_REVISIONS_MISMATCH'
@@ -553,7 +555,8 @@ try {
         $cases = @(
             @{ checkout=@('--detach',$hookShaB); input="HEAD $hookShaB $ref $hookShaB"; error='detached HEAD is not allowed' }
             @{ checkout=@('-c','task/T-903-Bad',$hookShaB); input="$badRef $hookShaB $badRef $zero"; error='task branch slug must' }
-            @{ checkout=@('task/T-902-hook-b'); input="(delete) $zero $ref $hookShaB"; error='only the current same-named task branch' }
+            @{ checkout=@('task/T-902-hook-b'); input="(delete) $zero $ref $hookShaB"; error='ref deletion or missing local object is forbidden' }
+            @{ checkout=@('task/T-902-hook-b'); input="refs/heads/task/T-901-hook-a $hookShaB $ref $hookShaB"; error='only the current same-named task branch' }
             @{ checkout=@('task/T-902-hook-b'); input="$ref $hookShaB $ref $hookShaA"; error='non-fast-forward update' }
         )
         try {
@@ -742,10 +745,7 @@ try {
         Invoke-GitFixture -Directory $bareAdmin -Arguments @('worktree','add','--quiet','-b','task/bare-one',$bareWorktree,'main') | Out-Null
         $before = @(& git -C $bareWorktree status --short --branch 2>&1)
         if ($LASTEXITCODE -eq 0) { throw 'BARE_FIXTURE_DID_NOT_REPRODUCE_SHARED_CORE_BARE' }
-        $assertFailed = $false
-        try { Assert-GitIdentityWorktree -RepositoryRoot $bareWorktree }
-        catch { $assertFailed = $true }
-        if (-not $assertFailed) { throw 'BROKEN_BARE_WORKTREE_ASSERTION_UNEXPECTEDLY_PASSED' }
+        ExpectFailure { Assert-GitWorktreeIdentity -RepositoryRoot $bareWorktree } 'GIT_IDENTITY_NOT_A_WORKTREE'
         if ((Invoke-GitFixture -Directory $bareWorktree -Arguments @('config','--local','--get','core.bare')) -cne 'true') {
             throw 'READ_ONLY_WORKTREE_ASSERTION_MUTATED_COMMON_CORE_BARE'
         }
@@ -1065,7 +1065,67 @@ function Assert-GitWorktreeEnvironment {
         $null = Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @("$base..$mergeSha") -AllowGitHubMergeCommitter
         ExpectFailure { Assert-GitCommitIdentity -RepositoryRoot $worktree -CommitRange @("$base..$singleParentSha") -AllowGitHubMergeCommitter } 'GIT_IDENTITY_COMMITTER_NAME_MISMATCH'
     }
-    if ($passed -ne 39) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 39, got ' + $passed) }
+    Case 'GIT-ID-040 Get-GitIdentityPolicy rejects leading, trailing, and consecutive hyphens in login' {
+        $badLoginRepo = Join-Path $scratch 'bad-login-policy'
+        foreach ($badLogin in @('-leading','trailing-','double--hyphen')) {
+            if (Test-Path -LiteralPath $badLoginRepo) { Remove-Item -LiteralPath $badLoginRepo -Recurse -Force }
+            WriteText (Join-Path $badLoginRepo 'config/github/repository.json') (@{commitIdentity=@{login=$badLogin;userId='123456'}} | ConvertTo-Json -Depth 4)
+            ExpectFailure { Get-GitIdentityPolicy -RepositoryRoot $badLoginRepo } 'GIT_IDENTITY_POLICY_INVALID'
+        }
+    }
+    Case 'GIT-ID-041 verify-git-identity rejects mismatched remote even when CommitRange is empty' {
+        $pwsh = Join-Path $PSHOME 'pwsh.exe'
+        $verifyScript = Join-Path $repoRoot 'scripts/verify-git-identity.ps1'
+        $cfgPath = Join-Path $worktree 'config/github/repository.json'
+        $savedCfg = [IO.File]::ReadAllText($cfgPath)
+        try {
+            WriteText $cfgPath (@{repository='synthetic-owner/repo';commitIdentity=@{login='synthetic-owner';userId=123456}} | ConvertTo-Json -Depth 4)
+            $emptyPush = Invoke-GitProcess -Executable $pwsh -WorkingDirectory $worktree -Arguments @('-NoLogo','-NoProfile','-File',$verifyScript,'-RepositoryRoot',$worktree,'-HookContext','-RemoteName','upstream','-RemoteUrl','https://example.invalid/repo.git')
+            if ($emptyPush.ExitCode -eq 0 -or $emptyPush.StdErr -notmatch 'GIT_IDENTITY_PUSH_DESTINATION_MISMATCH') {
+                throw ('EMPTY_PUSH_WRONG_REMOTE_NOT_BLOCKED:' + $emptyPush.ExitCode + ':' + $emptyPush.StdErr)
+            }
+        } finally {
+            WriteText $cfgPath $savedCfg
+        }
+    }
+    Case 'GIT-ID-042 Assert-GitWorktreeEnvironment permits GIT_TERMINAL_PROMPT=0 and rejects non-zero' {
+        $savedPrompt = [Environment]::GetEnvironmentVariable('GIT_TERMINAL_PROMPT','Process')
+        try {
+            [Environment]::SetEnvironmentVariable('GIT_TERMINAL_PROMPT','0','Process')
+            $null = Assert-GitWorktreeEnvironment -RepositoryRoot $worktree
+            [Environment]::SetEnvironmentVariable('GIT_TERMINAL_PROMPT','1','Process')
+            ExpectFailure { Assert-GitWorktreeEnvironment -RepositoryRoot $worktree } 'GIT_IDENTITY_REPOSITORY_CONTEXT_OVERRIDE:GIT_TERMINAL_PROMPT'
+        } finally {
+            if ($null -eq $savedPrompt) { Remove-Item -LiteralPath 'Env:GIT_TERMINAL_PROMPT' -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable('GIT_TERMINAL_PROMPT',$savedPrompt,'Process') }
+        }
+    }
+    Case 'GIT-ID-043 Test-GitIdentityEnvironmentBlockError classifies exit-23 codes consistently' {
+        if (-not (Test-GitIdentityEnvironmentBlockError -Message 'GIT_IDENTITY_HOOK_GIT_DIR_MISMATCH')) { throw 'BLOCK_ERROR_MISCLASSIFIED_HOOK' }
+        if (-not (Test-GitIdentityEnvironmentBlockError -Message 'GIT_IDENTITY_CONFIG_ENVIRONMENT_OVERRIDE:GIT_CONFIG_COUNT')) { throw 'BLOCK_ERROR_MISCLASSIFIED_CFG' }
+        if (Test-GitIdentityEnvironmentBlockError -Message 'GIT_IDENTITY_WORKTREE_NAME_MISMATCH') { throw 'REPAIRABLE_ERROR_MISCLASSIFIED_AS_23' }
+    }
+    Case 'GIT-ID-044 pre-push fails closed when verify-push-size.ps1 is missing' {
+        $prevBranch = Invoke-GitFixture -Directory $hookRepo -Arguments @('symbolic-ref','--quiet','--short','HEAD')
+        Invoke-GitFixture -Directory $hookRepo -Arguments @('switch','--quiet','task/T-902-hook-b') | Out-Null
+        $savedHead = Invoke-GitFixture -Directory $hookRepo -Arguments @('rev-parse','HEAD')
+        $emptyHooks = Join-Path $scratch 'empty-hooks-044'
+        [IO.Directory]::CreateDirectory($emptyHooks) | Out-Null
+        try {
+            Invoke-GitFixture -Directory $hookRepo -Arguments @('rm','-q','scripts/verify-push-size.ps1') | Out-Null
+            Invoke-GitFixture -Directory $hookRepo -Arguments @('-c',('core.hooksPath=' + $emptyHooks),'commit','--quiet','-m','test: remove verify-push-size stub') | Out-Null
+            $missingGatePush = Invoke-GitProcess -Arguments @('-C',$hookRepo,'push','origin','task/T-902-hook-b') -Environment $script:hookTestEnvironment
+            if ($missingGatePush.ExitCode -eq 0 -or $missingGatePush.StdErr -notmatch 'verify-push-size\.ps1') {
+                throw ('MISSING_PUSH_SIZE_SCRIPT_DID_NOT_FAIL_CLOSED:' + $missingGatePush.ExitCode + ':' + $missingGatePush.StdErr)
+            }
+        } finally {
+            Invoke-GitFixture -Directory $hookRepo -Arguments @('reset','--hard',$savedHead) | Out-Null
+            if ($prevBranch -and $prevBranch -cne 'task/T-902-hook-b') {
+                Invoke-GitFixture -Directory $hookRepo -Arguments @('switch','--quiet',$prevBranch) | Out-Null
+            }
+        }
+    }
+    if ($passed -ne 44) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 44, got ' + $passed) }
     Write-Output ('GIT-IDENTITY-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

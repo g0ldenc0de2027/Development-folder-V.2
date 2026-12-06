@@ -74,6 +74,8 @@ function Assert-GitWorktreeEnvironment {
 
     $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in @('GIT_PAGER','GIT_EDITOR','GIT_OPTIONAL_LOCKS','GIT_AUTHOR_NAME','GIT_AUTHOR_EMAIL','GIT_COMMITTER_NAME','GIT_COMMITTER_EMAIL')) { $null = $allowed.Add($name) }
+    $terminalPrompt = [Environment]::GetEnvironmentVariable('GIT_TERMINAL_PROMPT','Process')
+    if ($terminalPrompt -ceq '0') { $null = $allowed.Add('GIT_TERMINAL_PROMPT') }
     if ($HookContext) {
         foreach ($name in @('GIT_DIR','GIT_INDEX_FILE','GIT_PREFIX','GIT_AUTHOR_DATE','GIT_COMMITTER_DATE','GIT_EXEC_PATH')) {
             $null = $allowed.Add($name)
@@ -176,16 +178,57 @@ function Assert-GitWorktreeEnvironment {
     return $context
 }
 
-function Invoke-GitIdentityProcess {
+function Clear-GitEnvironment {
+    $saved = @{}
+    foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) } | Sort-Object -Unique)) {
+        $key = [string]$name
+        $saved[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+        if (Test-Path -LiteralPath ('Env:' + $key)) {
+            Remove-Item -LiteralPath ('Env:' + $key) -ErrorAction SilentlyContinue
+        }
+    }
+    return $saved
+}
+
+function Restore-GitEnvironment {
+    param([Parameter(Mandatory)][hashtable]$Saved)
+    $allNames = @(
+        $Saved.Keys
+        [Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) }
+    ) | Sort-Object -Unique
+    foreach ($name in $allNames) {
+        $key = [string]$name
+        $val = if ($Saved.ContainsKey($key)) { [string]$Saved[$key] } else { '' }
+        if ([string]::IsNullOrEmpty($val)) {
+            if (Test-Path -LiteralPath ('Env:' + $key)) {
+                Remove-Item -LiteralPath ('Env:' + $key) -ErrorAction SilentlyContinue
+            }
+        } else {
+            [Environment]::SetEnvironmentVariable($key,$val,'Process')
+        }
+    }
+}
+
+function Test-GitIdentityEnvironmentBlockError {
+    param([AllowNull()][string]$Message)
+    if ([string]::IsNullOrWhiteSpace($Message)) { return $false }
+    return ($Message -match '^GIT_IDENTITY_(CONFIG_)?ENVIRONMENT_OVERRIDE:|^GIT_IDENTITY_(REPOSITORY_CONTEXT_OVERRIDE|HOOK_|CONTEXT_REPARSE_POINT|CONTEXT_PATH_|GIT_MARKER_INVALID|COMMON_DIR_INVALID|GITDIR_LINK_)')
+}
+
+function Invoke-CleanGit {
     param(
+        [string]$RepositoryRoot,
         [Parameter(Mandatory)][string[]]$Arguments,
+        [string]$IndexFile,
+        [switch]$AllowLocks,
+        [string]$ErrorPrefix = 'GIT_CLEAN',
         [ValidateRange(1, 60000)][int]$ProcessTimeoutMilliseconds = 30000,
         [ValidateRange(1, 60000)][int]$OutputTimeoutMilliseconds = 5000
     )
-    $git = (Get-Command git -ErrorAction Stop).Source
+    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
     $emptyConfig = Join-Path $repoRoot 'config/git-empty.config'
-    if (-not (Test-Path -LiteralPath $emptyConfig -PathType Leaf)) { throw 'GIT_IDENTITY_EMPTY_CONFIG_MISSING' }
+    if (-not (Test-Path -LiteralPath $emptyConfig -PathType Leaf)) { throw "${ErrorPrefix}_EMPTY_CONFIG_MISSING" }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $git
     $start.UseShellExecute = $false
@@ -193,14 +236,19 @@ function Invoke-GitIdentityProcess {
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    $start.ArgumentList.Add('--no-pager')
-    $start.ArgumentList.Add('--no-replace-objects')
-    foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    $baseArguments = @('--no-pager','--no-replace-objects')
+    if (-not $AllowLocks) { $baseArguments += '--no-optional-locks' }
+    $baseArguments += @('-c','core.fsmonitor=false')
+    if (-not [string]::IsNullOrWhiteSpace($RepositoryRoot)) { $baseArguments += @('-C',$RepositoryRoot) }
+    foreach ($argument in ($baseArguments + $Arguments)) { $start.ArgumentList.Add($argument) }
     foreach ($name in @($start.Environment.Keys | Where-Object { ([string]$_).StartsWith('GIT_',[StringComparison]::OrdinalIgnoreCase) })) {
         $null = $start.Environment.Remove([string]$name)
     }
     $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
     $start.Environment['GIT_CONFIG_GLOBAL'] = $emptyConfig
+    $start.Environment['GIT_TERMINAL_PROMPT'] = '0'
+    $start.Environment['GCM_INTERACTIVE'] = 'never'
+    if (-not [string]::IsNullOrWhiteSpace($IndexFile)) { $start.Environment['GIT_INDEX_FILE'] = $IndexFile }
     $process = [Diagnostics.Process]::new()
     $readCancellation = [Threading.CancellationTokenSource]::new()
     try {
@@ -208,20 +256,20 @@ function Invoke-GitIdentityProcess {
         try {
             if (-not $process.Start()) { throw 'Git was not started' }
         } catch {
-            throw 'GIT_IDENTITY_PROCESS_START_FAILED'
+            throw "${ErrorPrefix}_PROCESS_START_FAILED"
         }
         $stdout = $process.StandardOutput.ReadToEndAsync($readCancellation.Token)
         $stderr = $process.StandardError.ReadToEndAsync($readCancellation.Token)
         $reads = [Threading.Tasks.Task[]]@($stdout,$stderr)
         $failure = if (-not $process.WaitForExit($ProcessTimeoutMilliseconds)) {
-            'GIT_IDENTITY_PROCESS_TIMEOUT'
+            "${ErrorPrefix}_PROCESS_TIMEOUT"
         } else {
             try {
                 if (-not [Threading.Tasks.Task]::WaitAll($reads,$OutputTimeoutMilliseconds)) {
-                    'GIT_IDENTITY_PROCESS_OUTPUT_TIMEOUT'
+                    "${ErrorPrefix}_PROCESS_OUTPUT_TIMEOUT"
                 }
             } catch {
-                'GIT_IDENTITY_PROCESS_OUTPUT_FAILED'
+                "${ErrorPrefix}_PROCESS_OUTPUT_FAILED"
             }
         }
         if ($failure) {
@@ -241,10 +289,20 @@ function Invoke-GitIdentityProcess {
             }
             throw $failure
         }
+        $outText = $stdout.GetAwaiter().GetResult()
+        $errText = $stderr.GetAwaiter().GetResult()
+        $lines = [Collections.Generic.List[string]]::new()
+        $reader = [IO.StringReader]::new($outText)
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) { $lines.Add($line) }
+        } finally {
+            $reader.Dispose()
+        }
         return [pscustomobject]@{
             ExitCode = $process.ExitCode
-            StdOut = $stdout.GetAwaiter().GetResult()
-            StdErr = $stderr.GetAwaiter().GetResult()
+            StdOut = $outText
+            StdErr = $errText
+            Lines = $lines.ToArray()
         }
     } finally {
         try { $readCancellation.Cancel() }
@@ -252,6 +310,20 @@ function Invoke-GitIdentityProcess {
             $readCancellation.Dispose()
             $process.Dispose()
         }
+    }
+}
+
+function Invoke-GitIdentityProcess {
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [ValidateRange(1, 60000)][int]$ProcessTimeoutMilliseconds = 30000,
+        [ValidateRange(1, 60000)][int]$OutputTimeoutMilliseconds = 5000
+    )
+    $res = Invoke-CleanGit -Arguments $Arguments -AllowLocks -ErrorPrefix 'GIT_IDENTITY' -ProcessTimeoutMilliseconds $ProcessTimeoutMilliseconds -OutputTimeoutMilliseconds $OutputTimeoutMilliseconds
+    return [pscustomobject]@{
+        ExitCode = $res.ExitCode
+        StdOut = $res.StdOut
+        StdErr = $res.StdErr
     }
 }
 
@@ -292,7 +364,7 @@ function Get-GitIdentityPolicy {
     try { $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -ErrorAction Stop }
     catch { throw 'GIT_IDENTITY_POLICY_INVALID' }
     $identity = $config.commitIdentity
-    if (-not $identity -or [string]$identity.login -notmatch '^[A-Za-z0-9-]{1,39}$' -or [string]$identity.userId -notmatch '^[1-9][0-9]{0,19}$') {
+    if (-not $identity -or [string]$identity.login -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$' -or [string]$identity.userId -notmatch '^[1-9][0-9]{0,19}$') {
         throw 'GIT_IDENTITY_POLICY_INVALID'
     }
     return [pscustomobject]@{
@@ -545,4 +617,4 @@ function Assert-GitCommitIdentity {
     return $true
 }
 
-Export-ModuleMember -Function Assert-GitWorktreeIdentity,Set-GitWorktreeIdentity,Assert-GitCommitIdentity,Get-GitIdentityPolicy,Initialize-GitWorktreeConfig,Assert-GitWorktreeEnvironment
+Export-ModuleMember -Function Assert-GitWorktreeIdentity,Set-GitWorktreeIdentity,Assert-GitCommitIdentity,Get-GitIdentityPolicy,Initialize-GitWorktreeConfig,Assert-GitWorktreeEnvironment,Clear-GitEnvironment,Restore-GitEnvironment,Invoke-CleanGit,Test-GitIdentityEnvironmentBlockError
