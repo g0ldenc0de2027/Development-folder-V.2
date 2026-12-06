@@ -6,7 +6,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectHandover.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/StudioSigning.psm1') -Force
 
@@ -55,7 +55,7 @@ function Invoke-TestCleanGit {
 function Invoke-DfCli {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $pwshExe = (Get-Process -Id $PID).Path
-    $dfScript = (Resolve-Path (Join-Path $repoRoot 'scripts/df.ps1')).Path
+    $dfScript = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.ps1')).Path
     $enc = [Text.UTF8Encoding]::new($false, $true)
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
@@ -125,7 +125,7 @@ function Invoke-NativeTool {
 }
 
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$emptyCfg = (Resolve-Path (Join-Path $repoRoot 'config/git-empty.config')).Path
+$emptyCfg = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'config/git-empty.config')).Path
 $goCmd = Get-Command go -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $nodeCmd = Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1
 

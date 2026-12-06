@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 param([string]$TempRoot = [IO.Path]::GetTempPath(), [string]$V2Root)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -235,7 +235,7 @@ CI_HEAD_SHA: $old
     [IO.File]::WriteAllText($gapFixture, ($gap | ConvertTo-Json -Depth 8))
     $config.projects += @{id='gap';name='Gap';roots=@('other');decisionsPath='gap.json';progress=@{schemaVersion=1;asOf='2026-01-02T08:00:00Z';baselines=@($gapBaseline,$gapExpanded)}}
     $config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $registry -Encoding utf8
-    $modulePath = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/lib/ProjectPeriod.psm1')).Path
+    $modulePath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../scripts/lib/ProjectPeriod.psm1')).Path
     Import-Module $modulePath -Force
     $replaceHistory = Join-Path $root 'history-replace.json'
     $replaceNext = Join-Path $root 'history-replace-next.json'
@@ -265,7 +265,7 @@ CI_HEAD_SHA: $old
     Assert-That ($replacedSnapshot.events.Count -eq 1 -and $replacedSnapshot.events[0].EventId -ceq 'old') 'T-138 open history descriptor retains the previous snapshot during atomic replacement'
     $nextSnapshot = Read-ProjectHistory -Path $replaceHistory -ProjectId 'replace'
     Assert-That ($nextSnapshot.events.Count -eq 1 -and $nextSnapshot.events[0].EventId -ceq 'new') "T-138 next history open receives the replacement snapshot (actual=$($nextSnapshot.events[0].EventId))"
-    $viewerPath = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/project-viewer.ps1')).Path
+    $viewerPath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../scripts/project-viewer.ps1')).Path
     $viewerAst = [Management.Automation.Language.Parser]::ParseFile($viewerPath, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count) { throw 'Cannot parse project viewer' }
     $evidenceFunction = $viewerAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Read-EvidenceSnapshot' }, $true)

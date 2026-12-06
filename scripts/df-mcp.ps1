@@ -5,7 +5,8 @@ param(
     [string]$IndexPath,
     [string]$AuditLogPath,
     [string]$CallerProjectId,
-    [string]$CallerRole = 'role:lead-ai'
+    [string]$CallerRole = 'role:lead-ai',
+    [string]$ExpectedCatalogSha256 = ''
 )
 
 Set-StrictMode -Version Latest
@@ -13,6 +14,18 @@ $ErrorActionPreference = 'Stop'
 
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
     $ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+}
+
+if ([string]::IsNullOrWhiteSpace($ExpectedCatalogSha256)) {
+    $capMapPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config/capability-map.json'
+    if (Test-Path -LiteralPath $capMapPath -PathType Leaf) {
+        try {
+            $capMap = [IO.File]::ReadAllText($capMapPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json -ErrorAction Stop
+            if ($null -ne $capMap.layerA -and $null -ne $capMap.layerA.mcp -and -not [string]::IsNullOrWhiteSpace([string]$capMap.layerA.mcp.catalogSha256)) {
+                $ExpectedCatalogSha256 = [string]$capMap.layerA.mcp.catalogSha256
+            }
+        } catch {}
+    }
 }
 
 Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
@@ -27,6 +40,7 @@ $context = @{
     AuditLogPath           = $AuditLogPath
     DefaultCallerProjectId = $CallerProjectId
     DefaultCallerRole      = $CallerRole
+    ExpectedCatalogSha256  = $ExpectedCatalogSha256
 }
 
 $stdin = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8NoBom)

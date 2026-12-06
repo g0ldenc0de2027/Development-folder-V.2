@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectFactory.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/StudioProfile.psm1') -Force
 

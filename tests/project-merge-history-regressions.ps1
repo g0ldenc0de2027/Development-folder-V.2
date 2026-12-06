@@ -1,8 +1,11 @@
 #Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $scriptPath = Join-Path $PSScriptRoot '../scripts/sync-project-merge-history.ps1'
-$history = [IO.Path]::GetTempFileName()
+$history = Join-Path ([IO.Path]::GetFullPath($TempRoot)) ('merge-history-' + [guid]::NewGuid().ToString('N') + '.json')
 try {
     [IO.File]::WriteAllText($history, '{"schemaVersion":1,"projectId":"demo","events":[{"sourceId":"owner","eventId":"a","taskId":"T-001","type":"accepted","at":"2026-11-01T01:00:00Z"}],"coverage":[]}')
     $mock = @{}

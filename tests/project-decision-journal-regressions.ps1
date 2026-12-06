@@ -1,4 +1,7 @@
 #Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -6,7 +9,7 @@ Import-Module (Join-Path $root 'scripts/lib/ProjectDecisionJournal.psm1')
 Import-Module (Join-Path $root 'scripts/lib/ProjectProgress.psm1')
 Import-Module (Join-Path $root 'scripts/lib/ProjectPeriod.psm1')
 $writer = Join-Path $root 'scripts/update-project-owner-decisions.ps1'
-$directory = [IO.Directory]::CreateTempSubdirectory('decision-journal-')
+$directory = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetFullPath($TempRoot)) ('decision-journal-' + [guid]::NewGuid().ToString('N'))))
 $path = Join-Path $directory.FullName 'decisions.json'
 
 function Assert-Journal($Condition, [string]$Message) {

@@ -16,7 +16,8 @@
     "mcp": {
       "entrypoint": "scripts/df-mcp.ps1",
       "toolCount": 30,
-      "hashPinned": true
+      "hashPinned": true,
+      "catalogSha256": "6f0bcf406a16f141d0ab9c731ba296612e4dc31a6dd9b23daf629a09c1f16c11"
     },
     "workflows": {
       "catalog": "config/process-workflows.json",

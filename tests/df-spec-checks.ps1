@@ -1,6 +1,6 @@
 #Requires -Version 7.6
 param(
-    [string]$V2Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    [string]$V2Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 )
 
 Set-StrictMode -Version Latest
@@ -47,7 +47,7 @@ function Invoke-SpecTestGit {
 function Invoke-SpecDf {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $pwshExe = (Get-Process -Id $PID).Path
-    $dfScript = (Resolve-Path (Join-Path $V2Root 'scripts/df.ps1')).Path
+    $dfScript = (Resolve-Path -LiteralPath (Join-Path $V2Root 'scripts/df.ps1')).Path
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -67,7 +67,7 @@ function Invoke-SpecDf {
 }
 
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$emptyCfg = (Resolve-Path (Join-Path $V2Root 'config/git-empty.config')).Path
+$emptyCfg = (Resolve-Path -LiteralPath (Join-Path $V2Root 'config/git-empty.config')).Path
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-spec-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
 

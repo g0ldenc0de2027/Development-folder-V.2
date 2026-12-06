@@ -1,6 +1,6 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 param(
-    [string]$V2Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    [string]$V2Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 )
 
 Set-StrictMode -Version Latest
@@ -17,7 +17,7 @@ function Assert-WorkflowThat([bool]$Condition, [string]$Name) {
 function Invoke-WorkflowDf {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $pwshExe = (Get-Process -Id $PID).Path
-    $dfScript = (Resolve-Path (Join-Path $V2Root 'scripts/df.ps1')).Path
+    $dfScript = (Resolve-Path -LiteralPath (Join-Path $V2Root 'scripts/df.ps1')).Path
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -244,6 +244,33 @@ try {
         $cliCap.ExitCode -eq 0 -and
         $cliCapObj.adapterCount -ge 5
     ) 'Get-DfCapabilityRegistry and Resolve-DfAdapterRoute enforce conformance, data_class, and SKIPPED -> NOT_ROUTABLE'
+
+    $passingAdapters = @($capReg.adapters | Where-Object { [string]$_['conformance']['status'] -ceq 'PASS' })
+    Assert-WorkflowThat (
+        (@($passingAdapters | Where-Object { [string]$_['conformance']['digest'] -cnotmatch '^sha256:[0-9a-f]{64}$' }).Count -eq 0)
+    ) 'config/agent-capabilities.json uses real 64-hex SHA-256 digests on all PASS adapters'
+
+    $placeholderRegPath = Join-Path $fixtureRoot 'placeholder-capabilities.json'
+    [IO.File]::WriteAllText($placeholderRegPath, (@{
+        schemaVersion = 1
+        defaultPolicy = @{ unknownStatusAction = 'NOT_ROUTABLE'; silentFallbackForbidden = $true; failoverCreatesNewAttempt = $true }
+        adapters = @(@{
+            id = 'cli:fake'
+            transport = 'HEADLESS_JSONL'
+            underlyingProvider = 'fake'
+            modelId = 'fake-v1'
+            egressClass = 'INTERNAL'
+            entitlementVerifiedAt = '2026-12-06'
+            capabilities = @{ shell = $true; structuredOutput = $true }
+            conformance = @{ date = '2026-12-06'; digest = 'sha256:placeholder-not-hex'; status = 'PASS' }
+            trustState = 'TRUSTED'
+        })
+    } | ConvertTo-Json -Depth 6), $utf8)
+    $placeholderRoute = Resolve-DfAdapterRoute -ProjectRoot $V2Root -DataClass 'INTERNAL' -RegistryPath $placeholderRegPath
+    Assert-WorkflowThat (
+        $placeholderRoute.status -ceq 'NOT_ROUTABLE' -and
+        (@($placeholderRoute.rejected | Where-Object { $_['id'] -ceq 'cli:fake' -and $_['reason'] -ceq 'NOT_ROUTABLE_CONFORMANCE' }).Count -eq 1)
+    ) 'Resolve-DfAdapterRoute rejects non-hex placeholder conformance digest as NOT_ROUTABLE_CONFORMANCE'
 
     $htHit = Test-DfHighTrustChange -ChangedPaths @('.github/workflows/ci.yml', 'scripts/quality-gate.ps1')
     $htClean = Test-DfHighTrustChange -ChangedPaths @('docs/notes.md', 'src/orders/app.ts')

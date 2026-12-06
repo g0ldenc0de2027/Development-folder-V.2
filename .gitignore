@@ -21,6 +21,10 @@ node_modules/
 control-center/runtime-*.json
 artifacts/
 *.log
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 .vs/
 .vscode/
 .idea/

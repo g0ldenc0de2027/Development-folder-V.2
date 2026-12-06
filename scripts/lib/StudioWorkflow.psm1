@@ -1,5 +1,6 @@
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
 $script:WorkflowUtf8 = [Text.UTF8Encoding]::new($false, $true)
 
@@ -994,7 +995,7 @@ function Get-DfCapabilityRegistry {
             $conf = if ($_.Contains('conformance') -and $_['conformance'] -is [Collections.IDictionary]) { $_['conformance'] } else { @{} }
             ([string]$_['trustState'] -ceq 'TRUSTED') -and
             ([string]$conf['status'] -ceq 'PASS') -and
-            -not [string]::IsNullOrWhiteSpace([string]$conf['digest'])
+            ([string]$conf['digest'] -cmatch '^sha256:[0-9a-f]{64}$')
         }
     ).Count
 
@@ -1054,7 +1055,7 @@ function Resolve-DfAdapterRoute {
         }
 
         $conf = if ($ad.Contains('conformance') -and $ad['conformance'] -is [Collections.IDictionary]) { $ad['conformance'] } else { @{} }
-        if (([string]$ad['trustState'] -cne 'TRUSTED') -or ([string]$conf['status'] -cne 'PASS') -or [string]::IsNullOrWhiteSpace([string]$conf['digest'])) {
+        if (([string]$ad['trustState'] -cne 'TRUSTED') -or ([string]$conf['status'] -cne 'PASS') -or ([string]$conf['digest'] -cnotmatch '^sha256:[0-9a-f]{64}$')) {
             $rejected.Add([ordered]@{ id = $adId; reason = 'NOT_ROUTABLE_CONFORMANCE' })
             continue
         }

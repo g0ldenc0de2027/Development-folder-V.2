@@ -1,4 +1,5 @@
-﻿[CmdletBinding()]
+#Requires -Version 7.6
+[CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
 Set-StrictMode -Version Latest
@@ -578,8 +579,8 @@ $missingSuites = @($allRegressionSuites | Where-Object { -not $gateScript.Contai
 if ($missingSuites.Count -gt 0) {
     throw ("Quality gate leaves regression suite(s) unwired: " + ($missingSuites -join ', '))
 }
-if ($gateScript -notmatch '\.psm1') {
-    throw 'Quality gate syntax scan must cover both .ps1 and .psm1 files'
+if ($gateScript -notmatch '\.psm1' -or $gateScript -notmatch '\.psd1') {
+    throw 'Quality gate syntax scan must cover .ps1, .psm1, and .psd1 files'
 }
 if (
     $gateScript -notmatch '\[string\]\$ToolCacheRoot = .*LocalApplicationData.*DevelopmentFolderV2.*tools' -or
@@ -624,7 +625,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = 'F78E9215E490EA4DEDA132411D0DC6E57F85B4E8EC96C8250245FDE7AE498CB8'
+    $expectedGateScriptSha256 = '0B8618364099712072C959E43B77CCE7897C6384648150AC90422C33141AF2CA'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
@@ -647,6 +648,7 @@ function Test-PinnedDownloadDeadline {
         '[IO.FileAccess]::Read,[IO.FileShare]::Read,65536'
         '[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)'
         'functionCopy-VerifiedArchive'
+        'PINNED_TOOL_URL_DISALLOWED'
         '$actualHash=Get-StreamSha256$stream'
         '$stream.Position=0'
         '$stream.CopyTo($output,65536)'
@@ -738,7 +740,7 @@ function Test-PinnedDownloadDeadline {
                 throw "Pinned archive verification contains an unexpected member call: $memberCall"
             }
         }
-        $expectedDownloadFunctionSha256 = 'C4C747C31CB97114D643D37087C75A10B3B486DF0BCE0D8F7035C2658B763394'
+        $expectedDownloadFunctionSha256 = '8270573C8ED5FE82B596D26FDEF4F06AD26163EF7D47CA64752C3E1F453D6A51'
         $normalizedDownloadText = $Text -replace "`r`n", "`n"
         $actualDownloadFunctionSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedDownloadText)))
         if ($actualDownloadFunctionSha256 -cne $expectedDownloadFunctionSha256) {
@@ -748,6 +750,7 @@ function Test-PinnedDownloadDeadline {
     Assert-PinnedDownloadContract $downloadFunction.Extent.Text
     $mutationCases = [ordered]@{
         'write-sharing' = { param($Text) $Text.Replace('[IO.FileShare]::Read', '[IO.FileShare]::ReadWrite') }
+        'url-allowlist-bypass' = { param($Text) $Text.Replace('PINNED_TOOL_URL_DISALLOWED', 'PINNED_TOOL_URL_IGNORED') }
         'unbound-hash' = { param($Text) $Text.Replace('[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)', '[Security.Cryptography.SHA256]::Create()') }
         'path-based-hash' = { param($Text) $Text.Replace('$actualHash = Get-StreamSha256 $stream', '$actualHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()') }
         'path-based-copy' = { param($Text) $Text.Replace('$stream.CopyTo($output, 65536)', '[IO.File]::Copy($Path, $Destination, $true)') }
@@ -798,6 +801,27 @@ function Test-PinnedDownloadDeadline {
     if ($survivors.Count -gt 0) { throw ('Pinned download mutations survived: ' + ($survivors -join ', ')) }
     Write-Output ("PINNED-DOWNLOAD-MUTATIONS: {0} passed, 0 survived" -f ($mutationCases.Count + $gateMutationCases.Count))
     . ([scriptblock]::Create($downloadFunction.Extent.Text))
+
+    foreach ($badToolUrl in @('https://github.com.evil.example/a.zip', 'http://127.0.0.1:80/a.zip', 'http://github.com/gitleaks/gitleaks/releases/download/v8.30.1/a.zip')) {
+        $urlRejected = $false
+        try {
+            $temporaryRoot = Join-Path $TempRoot ('gate-badurl-' + [guid]::NewGuid().ToString('N'))
+            $null = Get-PinnedExecutable -Name 'gitleaks' -Tool @{
+                url = $badToolUrl
+                sha256 = ('0' * 64)
+                executable = 'gitleaks.exe'
+            } -CacheRoot (Join-Path $TempRoot ('gate-badurl-cache-' + [guid]::NewGuid().ToString('N')))
+        } catch {
+            if ($_.Exception.Message -like 'PINNED_TOOL_URL_DISALLOWED:*') {
+                $urlRejected = $true
+            } else {
+                throw
+            }
+        }
+        if (-not $urlRejected) {
+            throw "Get-PinnedExecutable must reject disallowed URL: $badToolUrl"
+        }
+    }
 
     $fixturePath = Join-Path $TempRoot ('gate-download-test-' + [guid]::NewGuid().ToString('N'))
     $fixtureOwned = $false
@@ -865,7 +889,7 @@ function Test-PinnedDownloadDeadline {
                     url = $DownloadUrl
                     sha256 = ('0' * 64)
                     executable = 'unused.exe'
-                } -CacheRoot (Join-Path $Root 'cache') -DownloadBudget ([TimeSpan]::FromSeconds(10))
+                } -CacheRoot (Join-Path $Root 'cache') -DownloadBudget ([TimeSpan]::FromSeconds(10)) -AllowLoopbackForTest
                 'UNEXPECTED_SUCCESS'
             } catch [TimeoutException] {
                 if ($_.Exception.Message -cne 'deadline download exceeded its total deadline') { throw }
@@ -959,6 +983,27 @@ function Test-PinnedToolCache {
     if (-not $downloadFunction) { throw 'Pinned download function is missing' }
     . ([scriptblock]::Create($downloadFunction.Extent.Text))
 
+    foreach ($badToolUrl in @('https://github.com.evil.example/a.zip', 'http://127.0.0.1:80/a.zip', 'http://github.com/gitleaks/gitleaks/releases/download/v8.30.1/a.zip')) {
+        $urlRejected = $false
+        try {
+            $temporaryRoot = Join-Path $TempRoot ('gate-badurl-' + [guid]::NewGuid().ToString('N'))
+            $null = Get-PinnedExecutable -Name 'gitleaks' -Tool @{
+                url = $badToolUrl
+                sha256 = ('0' * 64)
+                executable = 'gitleaks.exe'
+            } -CacheRoot (Join-Path $TempRoot ('gate-badurl-cache-' + [guid]::NewGuid().ToString('N')))
+        } catch {
+            if ($_.Exception.Message -like 'PINNED_TOOL_URL_DISALLOWED:*') {
+                $urlRejected = $true
+            } else {
+                throw
+            }
+        }
+        if (-not $urlRejected) {
+            throw "Get-PinnedExecutable must reject disallowed URL: $badToolUrl"
+        }
+    }
+
     $fixturePath = Join-Path $TempRoot ('gate-cache-test-' + [guid]::NewGuid().ToString('N'))
     $fixtureOwned = $false
     $listener = $null
@@ -1016,7 +1061,7 @@ function Test-PinnedToolCache {
                     url = $DownloadUrl
                     sha256 = $Hash
                     executable = 'tool.exe'
-                } -CacheRoot $Cache
+                } -CacheRoot $Cache -AllowLoopbackForTest
             }
             Start-ThreadJob -ArgumentList $downloadFunction.Extent.Text, (Join-Path $fixturePath 'run-b'), $cacheRoot, $url, $sha256 -ScriptBlock {
                 param($FunctionText, $Root, $Cache, $DownloadUrl, $Hash)
@@ -1026,7 +1071,7 @@ function Test-PinnedToolCache {
                     url = $DownloadUrl
                     sha256 = $Hash
                     executable = 'tool.exe'
-                } -CacheRoot $Cache
+                } -CacheRoot $Cache -AllowLoopbackForTest
             }
         )
         foreach ($job in $downloadJobs) {
@@ -1067,7 +1112,7 @@ function Test-PinnedToolCache {
             url = 'http://127.0.0.1:1/unreachable.zip'
             sha256 = $sha256
             executable = 'tool.exe'
-        } -CacheRoot $cacheRoot
+        } -CacheRoot $cacheRoot -AllowLoopbackForTest
         if ([IO.File]::ReadAllText($hitPath) -cne 'cache-fixture') {
             throw 'Verified cache hit returned incorrect executable content'
         }
@@ -1085,7 +1130,7 @@ function Test-PinnedToolCache {
                 url = 'http://127.0.0.1:1/unreachable.zip'
                 sha256 = $sha256
                 executable = 'tool.exe'
-            } -CacheRoot $cacheRoot
+            } -CacheRoot $cacheRoot -AllowLoopbackForTest
         } catch {
             if ($_.Exception.Message -cne 'fixture cached archive SHA-256 did not match the pinned value') { throw }
             $corruptRejected = $true
@@ -1164,7 +1209,7 @@ function Test-PinnedArchiveCleanupPreservesPrimary {
                 url = 'http://127.0.0.1:1/unreachable.zip'
                 sha256 = $sha256
                 executable = 'tool.exe'
-            } -CacheRoot $cacheRoot
+            } -CacheRoot $cacheRoot -AllowLoopbackForTest
         } catch {
             if ($_.Exception.Message -cne 'PRIMARY_FAILED') { throw }
             $primaryRejected = $true

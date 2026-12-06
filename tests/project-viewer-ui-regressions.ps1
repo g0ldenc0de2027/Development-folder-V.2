@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $htmlPath = Join-Path $repoRoot 'scripts/project-viewer.html'
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $html = [IO.File]::ReadAllText($htmlPath, $utf8)

@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $repoRoot 'scripts/lib/DfMcp.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/KbIndex.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1') -Force
@@ -403,7 +403,7 @@ try {
 
     # 3. Live stdio subprocess test of scripts/df-mcp.ps1 with Cyrillic payload
     $pwshExe = (Get-Process -Id $PID).Path
-    $mcpScript = (Resolve-Path (Join-Path $repoRoot 'scripts/df-mcp.ps1')).Path
+    $mcpScript = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df-mcp.ps1')).Path
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardInput = $true
@@ -554,6 +554,17 @@ try {
         $driftCall.result.isError -and
         (($driftCall.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TOOL_CATALOG_DRIFT')
     ) 'Get-McpToolCatalogPin and Test-McpToolCatalogPin detect rug-pull tool definition drift fail-closed'
+
+    $capMapObj = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8) | ConvertFrom-Json
+    Assert-That (
+        $capMapObj.layerA.mcp.catalogSha256 -ceq $pinInfo.catalogSha256
+    ) 'config/capability-map.json commits the exact static MCP tool catalog SHA-256'
+
+    $dfMcpPath = Join-Path $repoRoot 'scripts/df-mcp.ps1'
+    $badShaReq = '{"jsonrpc":"2.0","id":705,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}'
+    $badShaOut = ($badShaReq | & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $dfMcpPath -ProjectRoot $repoRoot -ExpectedCatalogSha256 ('0' * 64) 2>$null | Out-String).Trim()
+    $badShaResp = $badShaOut | ConvertFrom-Json
+    Assert-That ($badShaResp.result.isError -and (($badShaResp.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TOOL_CATALOG_DRIFT')) 'df-mcp.ps1 enforces -ExpectedCatalogSha256 fail-closed'
 
     # T-257 V319-RELEASE-01: lifecycle_status MCP forwards trustedApprovalKeysPath
     $lcMcpProj = Join-Path $fixtureRoot 'mcp-lc-proj'

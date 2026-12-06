@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('gc','prune','repack','maintenance','reflog-expire')]
     [string]$Operation,
-    [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+    [string]$RepositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path,
     [string]$GitPath = (Get-Command git -ErrorAction Stop).Source,
     [string]$GitleaksPath,
     [string]$GitleaksArchivePath,

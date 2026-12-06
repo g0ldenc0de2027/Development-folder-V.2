@@ -1,3 +1,4 @@
+#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [string]$BaseRef,
@@ -132,13 +133,31 @@ function Get-PinnedExecutable {
         [Parameter(Mandatory)]$Tool,
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][string]$CacheRoot,
-        [TimeSpan]$DownloadBudget = [TimeSpan]::FromSeconds(180)
+        [TimeSpan]$DownloadBudget = [TimeSpan]::FromSeconds(180),
+        [switch]$AllowLoopbackForTest
     )
     if ($Tool.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
         throw "$Name has an invalid SHA-256 pin"
     }
     if ($Name -notmatch '^[a-z0-9][a-z0-9._-]*$') {
         throw "$Name has an invalid cache name"
+    }
+    [uri]$parsedToolUri = $null
+    $toolUrlText = [string]$Tool.url
+    if (-not [uri]::TryCreate($toolUrlText, [UriKind]::Absolute, [ref]$parsedToolUri)) {
+        throw "PINNED_TOOL_URL_DISALLOWED:$toolUrlText"
+    }
+    $urlAllowed = $false
+    if ($AllowLoopbackForTest -and $parsedToolUri.Scheme -ceq 'http' -and $parsedToolUri.Host -ceq '127.0.0.1') {
+        $urlAllowed = $true
+    } elseif ($parsedToolUri.Scheme -ceq 'https' -and (
+        $parsedToolUri.AbsoluteUri.StartsWith('https://github.com/rhysd/actionlint/releases/download/', [StringComparison]::Ordinal) -or
+        $parsedToolUri.AbsoluteUri.StartsWith('https://github.com/gitleaks/gitleaks/releases/download/', [StringComparison]::Ordinal)
+    )) {
+        $urlAllowed = $true
+    }
+    if (-not $urlAllowed) {
+        throw "PINNED_TOOL_URL_DISALLOWED:$toolUrlText"
     }
     function Assert-CacheDirectoryChain([string]$Path) {
         $directory = [IO.DirectoryInfo]::new($Path)
@@ -263,6 +282,9 @@ function Get-PinnedExecutable {
                     $operation = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($deadline.Token)
                     $operation.CancelAfter($operationTimeout)
                     $response = $client.GetAsync($Tool.url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $operation.Token).GetAwaiter().GetResult()
+                    if (-not $AllowLoopbackForTest -and $response.RequestMessage.RequestUri.Scheme -cne 'https') {
+                        throw "PINNED_TOOL_URL_DISALLOWED:$($response.RequestMessage.RequestUri.AbsoluteUri)"
+                    }
                     $status = [int]$response.StatusCode
                     if ($attempt -lt 3 -and $status -in $retryableStatus) {
                         Write-Warning "$Name download returned HTTP $status (attempt $attempt/3); retrying"
@@ -467,11 +489,12 @@ function Invoke-RegressionSuitePool {
 }
 
 try {
+    $null = Get-Command git -ErrorAction Stop
     Assert-TemporaryRootOutsideRepository
     $toolCacheRoot = [IO.Path]::GetFullPath($ToolCacheRoot)
     Assert-DirectoryOutsideRepository -Path $toolCacheRoot -Label 'QUALITY-GATE: tool cache root' -DirectoryLabel 'QUALITY-GATE: tool cache path'
     & (Join-Path $PSScriptRoot 'verify-runtime.ps1')
-    $null = Get-Command git -ErrorAction Stop
+    $gateChecks = [Collections.Generic.List[object]]::new()
     if (-not [IO.Directory]::Exists($temporaryBaseRoot)) {
         throw "QUALITY-GATE: TemporaryRoot must be an existing directory: $temporaryBaseRoot"
     }
@@ -498,7 +521,7 @@ try {
 
     . (Join-Path $repoRoot 'scripts/ide-cache.ps1')
     $scriptFiles = @(
-        Get-ProjectFiles $repoRoot | Where-Object { $_.Extension -ieq '.ps1' -or $_.Extension -ieq '.psm1' } |
+        Get-ProjectFiles $repoRoot | Where-Object { $_.Extension -ieq '.ps1' -or $_.Extension -ieq '.psm1' -or $_.Extension -ieq '.psd1' } |
             Where-Object {
                 $relativePath = [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName)
                 $relativePath -notmatch '(^|[\\/])(\.git|\.worktrees|\.work|\.manus|temp)([\\/]|$)'
@@ -517,6 +540,43 @@ try {
         }
     }
     Write-Output ("PASS: JSON manifests and {0} PowerShell files parsed" -f $scriptFiles.Count)
+    $gateChecks.Add(@{ name = 'ps-syntax'; status = 'PASS'; required = $true })
+
+    $gitBinDir = Split-Path -Parent (Split-Path -Parent (Get-Command git).Source)
+    $shExe = Join-Path $gitBinDir 'bin/sh.exe'
+    if (-not (Test-Path -LiteralPath $shExe -PathType Leaf)) {
+        $shCmd = Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $shCmd) { throw 'POSIX sh executable not found for .githooks syntax check' }
+        $shExe = $shCmd.Source
+    }
+    $hookFiles = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot '.githooks') -File | Sort-Object Name)
+    foreach ($hookFile in $hookFiles) {
+        & $shExe -n $hookFile.FullName
+        if ($LASTEXITCODE -ne 0) { throw "Shell hook syntax check failed for $($hookFile.Name)" }
+    }
+    $gateChecks.Add(@{ name = 'githooks-syntax'; status = 'PASS'; required = $true })
+
+    $viewerHtmlPath = Join-Path $repoRoot 'scripts/project-viewer.html'
+    if (Test-Path -LiteralPath $viewerHtmlPath -PathType Leaf) {
+        $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $nodeCmd) { throw 'Node.js executable not found for project-viewer.html script check' }
+        $viewerHtml = [IO.File]::ReadAllText($viewerHtmlPath, [Text.UTF8Encoding]::new($false, $true))
+        $viewerScripts = [regex]::Matches($viewerHtml, '(?is)<script(?:\s[^>]*)?>(?<code>[\s\S]*?)</script>')
+        if ($viewerScripts.Count -eq 0) { throw 'No <script> block found in scripts/project-viewer.html' }
+        $vIdx = 0
+        foreach ($m in $viewerScripts) {
+            $vIdx++
+            $tmpJs = Join-Path $temporaryRoot "gate-viewer-script-$vIdx.js"
+            [IO.File]::WriteAllText($tmpJs, $m.Groups['code'].Value, [Text.UTF8Encoding]::new($false))
+            try {
+                & $nodeCmd.Source --check $tmpJs
+                if ($LASTEXITCODE -ne 0) { throw "Embedded viewer script #$vIdx syntax check failed" }
+            } finally {
+                Remove-Item -LiteralPath $tmpJs -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $gateChecks.Add(@{ name = 'viewer-html-js'; status = 'PASS'; required = $true })
+    }
 
     Write-Output 'QUALITY-GATE: running regression checks'
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
@@ -525,13 +585,15 @@ try {
     if ($testExit -ne 0) {
         throw "quality-gate-regressions.ps1 failed with exit code $testExit"
     }
+    $gateChecks.Add(@{ name = 'quality-gate-regressions'; status = 'PASS'; required = $true })
 
     if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
-        Write-Output 'NOT APPLICABLE: hosted PR merge-result assertion requires pull_request event'
+        Write-Output 'NOT APPLICABLE: hosted PR merge-result assertion requires pull_request event (enforced by verify-pr-merge-result.ps1 in CI)'
     }
     Write-Output 'QUALITY-GATE: checking local knowledge and pinned rules'
     & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/kb.ps1') check
     if ($LASTEXITCODE -ne 0) { throw 'Knowledge integrity check failed' }
+    $gateChecks.Add(@{ name = 'kb-check'; status = 'PASS'; required = $true })
 
     $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
     $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
@@ -556,15 +618,15 @@ try {
         @{ Script = 'tests/push-size-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-cbr-fx-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-cbr-fx-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/df-deps-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-factory-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-profile-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-velocity-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-velocity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-decision-journal-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-decision-journal-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-remaining-work-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-merge-history-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-merge-history-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-viewer-ui-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-cost-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
@@ -579,12 +641,21 @@ try {
             Args = $_.Args
         }
     }
+    $discoveredSuites = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*-regressions.ps1' -File |
+        Where-Object { $_.Name -cne 'quality-gate-regressions.ps1' } | Select-Object -ExpandProperty Name)
+    $registeredNames = @($parallelSuites | ForEach-Object Name)
+    $unregisteredSuites = @($discoveredSuites | Where-Object { $_ -cnotin $registeredNames })
+    if ($unregisteredSuites.Count -gt 0) {
+        throw ('QUALITY-GATE: unregistered regression suite(s): ' + ($unregisteredSuites -join ', '))
+    }
     Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $parallelSuites.Count, $MaxParallel)
     Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel -SuiteTempRoot $temporaryRoot -ReplaceTempRoot $temporaryRoot
+    $gateChecks.Add(@{ name = 'regression-suites'; status = 'PASS'; required = $true })
 
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
     Write-Output 'PASS: actionlint'
+    $gateChecks.Add(@{ name = 'actionlint'; status = 'PASS'; required = $true })
 
     Write-Output 'QUALITY-GATE: scanning current files and Git history for secrets'
     Invoke-NativeChecked -Executable $gitleaks -Arguments @('dir', '--redact=100', '--no-banner', $repoRoot) -Label 'Gitleaks working-tree scan'
@@ -667,7 +738,10 @@ try {
         $BaseRef = 'origin/' + $env:PR_BASE_BRANCH
     }
     if ($BaseRef) {
-        & git --no-pager merge-base $BaseRef HEAD *> $null
+        if ($BaseRef.StartsWith('-')) {
+            throw "QUALITY-GATE: invalid BaseRef: $BaseRef"
+        }
+        & git --no-pager merge-base --end-of-options $BaseRef HEAD *> $null
         if ($LASTEXITCODE -ne 0) {
             throw "Base ref is unavailable or unrelated: $BaseRef"
         }
@@ -675,6 +749,13 @@ try {
     }
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check') -Label 'unstaged diff check'
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--cached', '--check') -Label 'staged diff check'
+    $gateChecks.Add(@{ name = 'gitleaks-and-diff'; status = 'PASS'; required = $true })
+
+    Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
+    $aggResult = Test-DfGateChecksAggregate -Checks @($gateChecks)
+    if (-not $aggResult.passed) {
+        throw "QUALITY-GATE: aggregate gate check failed ($($aggResult.status))"
+    }
 
     Write-Output 'NOT COVERED: no application stack is selected in the template; stack build and dependency audit do not apply to this baseline.'
 }

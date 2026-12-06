@@ -1,5 +1,6 @@
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
 if (-not ('KbSqliteDb' -as [type])) {
     Add-Type -TypeDefinition @'

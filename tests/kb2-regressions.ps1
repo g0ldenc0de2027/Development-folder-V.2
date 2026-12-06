@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Import-Module (Join-Path $repoRoot 'scripts/lib/KbIndex.psm1') -Force
 
 function Assert-That([bool]$Condition, [string]$Name) {
@@ -14,7 +14,7 @@ function Assert-That([bool]$Condition, [string]$Name) {
 function Invoke-DfCli {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $pwshExe = (Get-Process -Id $PID).Path
-    $dfScript = (Resolve-Path (Join-Path $repoRoot 'scripts/df.ps1')).Path
+    $dfScript = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.ps1')).Path
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
