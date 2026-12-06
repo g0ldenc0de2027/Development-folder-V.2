@@ -33,6 +33,29 @@ pwsh -NoProfile -File scripts/df.ps1 kb index
 pwsh -NoProfile -File scripts/df.ps1 viewer start -RegistryPath "<путь-к-registry.json>" -Port 8765
 ```
 
+4. Сквозной Quickstart `Lite` (требования -> API -> тест -> ZIP -> clean-room UAT проверка, `DF-30`):
+
+```powershell
+# Шаг 1: скаффолдинг Lite/C1 и стартовые структурные гейты + Test-Oracle
+pwsh -NoProfile -File scripts/df.ps1 new -Name my-lite-api -Destination "<out-projects>" -Profiles go-service,ts-web -Tier C1 -RiskProfile Lite
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Spec -RiskProfile Lite
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Intake -RiskProfile Lite
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Contract -Strict
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Oracle -Strict
+
+# Шаг 2: добавьте spec/acceptance/fr-001.feature (@FR-001 @NFR-001 и @negative), сгенерируйте каркас и выполните красный/зелёный цикл
+pwsh -NoProfile -File scripts/df.ps1 spec scaffold-tests -ProjectRoot "<out-projects>\my-lite-api" -Stack go-service
+# Замените TODO в сгенерированном приёмочном тесте реальными проверками (GET /health, @negative GET /unknown), прогоните `go test ./...` и строгий Oracle:
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -Oracle -Strict
+
+# Шаг 3: закоммитьте код и тесты, затем запишите в plan/traceability.csv (EV-001,<HEAD_SHA>,PASS,done) и сделайте второй коммит traceability
+git -C "<out-projects>\my-lite-api" add spec/acceptance tests cmd; git -C "<out-projects>\my-lite-api" commit -m "test: verified acceptance"
+# Обновите plan/traceability.csv с точным HEAD SHA первого коммита и закоммитьте plan/traceability.csv, затем сдача:
+pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot "<out-projects>\my-lite-api" -SpecConverge -Strict
+pwsh -NoProfile -File scripts/df.ps1 handover -ProjectRoot "<out-projects>\my-lite-api" -OutDir "<handover-out>" -DeliveryMode CodeTransfer -IncludeUat -CleanRoomVerify
+pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-lite-api-handover.zip" -DeliveryMode CodeTransfer -RequireSbom -RequireUat -Json
+```
+
 ## 3. Функции и команды CLI
 
 Единая точка входа: `scripts/df.ps1` (или `scripts/df.cmd`). Все команды поддерживают структурированный вывод `-Json`.

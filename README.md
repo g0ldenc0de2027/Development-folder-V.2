@@ -27,6 +27,37 @@
     pwsh -NoProfile -File scripts/df.ps1 mcp smoke -Json
     pwsh -NoProfile -File scripts/quality-gate.ps1
 
+### Сквозной Quickstart Lite (требования -> API -> тест -> ZIP -> UAT)
+
+Быстрый сквозной цикл создания, проверки и clean-room передачи нового сервиса на профиле `Lite` (`C1`):
+
+1. Инициализируйте проект и проверьте стартовые гейты (`Spec`, `Intake`, `Contract`, `Oracle` и стартовый тест):
+
+    pwsh -NoProfile -File scripts/df.ps1 new -Name my-lite-api -Destination <dir> -Profiles go-service,ts-web -Tier C1 -RiskProfile Lite
+    pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot <dir>/my-lite-api -Spec -RiskProfile Lite
+    pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot <dir>/my-lite-api -Intake -RiskProfile Lite
+    pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot <dir>/my-lite-api -Contract -Strict
+    pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot <dir>/my-lite-api -Oracle -Strict
+
+2. Добавьте `spec/acceptance/fr-001.feature` с тегами `@FR-001` / `@NFR-001` и `@negative`, сгенерируйте каркас, замените заглушки реальными тестами и зафиксируйте ревизию доказательств (`ev_sha`) двумя последовательными коммитами:
+
+    # (a) Создать spec/acceptance/fr-001.feature (@FR-001 @NFR-001 и @negative), затем сгенерировать каркас:
+    pwsh -NoProfile -File scripts/df.ps1 spec scaffold-tests -ProjectRoot <dir>/my-lite-api -Stack go-service
+    # (b) Заменить TODO-сценарии на реальную проверку (200/404 и latency), выполнить `go test ./...` и strict Oracle, затем коммит #1 (код/тесты):
+    pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot <dir>/my-lite-api -Oracle -Strict
+    git -C <dir>/my-lite-api add spec/acceptance tests cmd && git -C <dir>/my-lite-api commit -m "test: verified acceptance"
+    # (c) Создать plan/traceability.csv с каноническим 9-колоночным заголовком и двумя строками доказательств (`ev_sha` первого коммита), затем коммит #2:
+    # req_id,adr_id,task_id,ac_id,test_id,ev_id,ev_sha,ev_status,status
+    # FR-001,ADR-0001,T-001,AC-001,cmd/server/main_test.go,EV-001,<HEAD_SHA>,PASS,done
+    # NFR-001,ADR-0001,T-001,AC-002,tests/acceptance/fr_001_acceptance_test.go,EV-002,<HEAD_SHA>,PASS,done
+    git -C <dir>/my-lite-api add plan/traceability.csv && git -C <dir>/my-lite-api commit -m "chore: bind traceability evidence"
+
+3. Подтвердите `SpecConverge` и соберите/проверьте clean-room ZIP-пакет:
+
+    pwsh -NoProfile -File scripts/df.ps1 gate -ProjectRoot <dir>/my-lite-api -SpecConverge -Strict
+    pwsh -NoProfile -File scripts/df.ps1 handover -ProjectRoot <dir>/my-lite-api -OutDir <out> -DeliveryMode CodeTransfer -IncludeUat -CleanRoomVerify
+    pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive <out>/my-lite-api-handover.zip -DeliveryMode CodeTransfer -RequireSbom -RequireUat -Json
+
 После клонирования настройте Git в зарегистрированном рабочем дереве до первого коммита и повторяйте настройку в каждом новом linked worktree командой `pwsh -NoProfile -File scripts/github/configure-local.ps1` (или создавайте ветки через `df task new`). Порядок веток, PR и проверок: [docs/github-workflow.md](docs/github-workflow.md). Цели и границы: [spec/ТЗ.md](spec/ТЗ.md) и [spec/СОСТОЯНИЕ.md](spec/СОСТОЯНИЕ.md).
 
 ## Правила, справка и знания

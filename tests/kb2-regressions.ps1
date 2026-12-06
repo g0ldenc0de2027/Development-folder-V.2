@@ -492,11 +492,37 @@ try {
     try { $null = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'secret-note' } catch { $secErr = ($_.Exception.Message -ceq 'KB2_POSSIBLE_SECRET') }
     Assert-That $secErr 'KB2 promote rejects records matching secret patterns fail-closed'
 
-    # Verify live Schema-1 shared KB federation if configured on developer host
+    # Schema-2 shared catalog without per-record ACL metadata acts as collection-level shared KB; explicit ACL fields enforce project isolation
+    $s2ColSharedDir = Join-Path $fixtureRoot 'fed-s2-collection-shared'
+    [void][IO.Directory]::CreateDirectory((Join-Path $s2ColSharedDir 'knowledge/records'))
+    [IO.File]::WriteAllText((Join-Path $s2ColSharedDir 'knowledge/records/shared-col.md'), "# Collection Shared Guidance`nCollection federation token query.`n", $utf8)
+    $s2ColSha = Get-Utf8Sha (Join-Path $s2ColSharedDir 'knowledge/records/shared-col.md')
+    $s2ColCat = [ordered]@{
+        schemaVersion = 2
+        projectId     = $fedSharedUuid
+        records       = @(
+            [ordered]@{
+                id = 'shared-col'; kind = 'reference'; title = 'Collection Shared Guidance'; status = 'accepted'
+                path = 'knowledge/records/shared-col.md'; contentSha256 = $s2ColSha; sources = @('owner:2026-12-06')
+                review = [ordered]@{ by = 'owner'; at = '2026-12-06T00:00:00Z'; contentSha256 = $s2ColSha; evidence = @('T-251') }
+            }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $s2ColSharedDir 'knowledge/catalog.json'), (($s2ColCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
+    $s2ColFed = Search-KbFederated -ProjectRoot $fedLocalDir -SharedRoot $s2ColSharedDir -Query 'Collection federation token' -CallerProjectId $fedLocalUuid
+    Assert-That ($s2ColFed.federated -and (@($s2ColFed.hits | ForEach-Object { "$($_.origin):$($_.id)" }) -contains 'shared:shared-col')) 'KB2 federated recall queries Schema-2 collection-level shared KB cleanly'
+
+    $s2ColCat.records[0]['scope'] = 'project'
+    $s2ColCat.records[0]['originProjectId'] = $fedOtherUuid
+    [IO.File]::WriteAllText((Join-Path $s2ColSharedDir 'knowledge/catalog.json'), (($s2ColCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
+    $s2AclFed = Search-KbFederated -ProjectRoot $fedLocalDir -SharedRoot $s2ColSharedDir -Query 'Collection federation token' -CallerProjectId $fedLocalUuid
+    Assert-That ((@($s2AclFed.hits | ForEach-Object { "$($_.origin):$($_.id)" }) -notcontains 'shared:shared-col')) 'KB2 enforces strict ACL once Schema-2 shared catalog defines explicit per-record ACL metadata'
+
+    # Verify live shared KB federation if configured on developer host
     $liveShared = Resolve-KbSharedRoot -ProjectRoot $repoRoot
     if ($liveShared) {
         $liveFed = Search-KbFederated -ProjectRoot $repoRoot -Query 'Studio' -IncludeShared -Limit 10
-        Assert-That ($liveFed.federated -and $liveFed.sharedProjectId -and @($liveFed.hits | Where-Object { $_.origin -ceq 'shared' }).Count -ge 1) 'KB2 federated recall queries live Schema-1 shared portfolio KB cleanly'
+        Assert-That ($liveFed.federated -and $liveFed.sharedProjectId -and @($liveFed.hits | Where-Object { $_.origin -ceq 'shared' }).Count -ge 1) 'KB2 federated recall queries live shared portfolio KB cleanly'
     }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
