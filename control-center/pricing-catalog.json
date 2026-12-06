@@ -1,8 +1,11 @@
 {
   "schemaVersion": 1,
+  "referenceOnly": true,
+  "isTemplateEstimate": true,
+  "verifiedOn": "2026-12-06",
   "currency": "USD",
   "unit": "per_1m_tokens",
-  "note": "Editable reference rates (USD per 1M tokens) used for API-equivalent cost calculation alongside subscription quotas.",
+  "note": "Editable reference template estimates (USD per 1M tokens) for API-equivalent comparison alongside subscription quotas — NOT live vendor billing quotes.",
   "rates": {
     "codex:gpt-6.2-sol": { "inputPer1M": 3.00, "cachedInputPer1M": 0.30, "outputPer1M": 15.00, "billingModeDefault": "subscription_included" },
     "codex:gpt-6.2-astra": { "inputPer1M": 5.00, "cachedInputPer1M": 0.50, "outputPer1M": 20.00, "billingModeDefault": "subscription_included" },

@@ -1,16 +1,25 @@
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { redactSecrets } from './redaction.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_RING_CHARS = 128 * 1024;
+export const MAX_RETAINED_JOBS = 100;
 
 export function resolvePwshExecutable() {
+  const envPwsh = String(process.env.DF_PWSH_PATH || '').trim();
+  if (envPwsh && fsSync.existsSync(envPwsh)) {
+    return envPwsh;
+  }
   if (process.platform === 'win32') {
     const pf = process.env.ProgramFiles || path.join(process.env.SystemDrive || 'C:', 'Program Files');
-    return path.join(pf, 'PowerShell', '7', 'pwsh.exe');
+    const fixed = path.join(pf, 'PowerShell', '7', 'pwsh.exe');
+    if (fsSync.existsSync(fixed)) {
+      return fixed;
+    }
   }
   return 'pwsh';
 }
@@ -62,6 +71,7 @@ export class ProcessSupervisor {
       appendOutput(`\n[SUPERVISOR ERROR] ${err.message}\n`);
       record.status = 'failed';
       record.endedAtUtc = new Date().toISOString();
+      this.pruneCompletedJobs();
     });
 
     child.on('close', (code) => {
@@ -70,10 +80,27 @@ export class ProcessSupervisor {
       if (record.status === 'running') {
         record.status = record.exitCode === 0 ? 'completed' : 'failed';
       }
+      this.pruneCompletedJobs();
     });
 
     this.jobs.set(jobId, record);
+    this.pruneCompletedJobs();
     return this.serializeJob(record);
+  }
+
+  pruneCompletedJobs(maxRetained = MAX_RETAINED_JOBS) {
+    const cap = Math.max(1, Number(maxRetained) || MAX_RETAINED_JOBS);
+    if (this.jobs.size <= cap) return 0;
+    const completed = [...this.jobs.values()]
+      .filter((r) => r.status !== 'running')
+      .sort((a, b) => (a.startedAtUtc < b.startedAtUtc ? -1 : (a.startedAtUtc > b.startedAtUtc ? 1 : 0)));
+    let evicted = 0;
+    for (const rec of completed) {
+      if (this.jobs.size <= cap) break;
+      this.jobs.delete(rec.jobId);
+      evicted += 1;
+    }
+    return evicted;
   }
 
   serializeJob(record) {
@@ -136,8 +163,9 @@ export class ProcessSupervisor {
       await this.killPidTree(rec.pid);
     }
     try {
-      rec.child.kill('SIGKILL');
+      rec.child?.kill('SIGKILL');
     } catch {}
+    this.pruneCompletedJobs();
     return { stopped: true, job: this.serializeJob(rec) };
   }
 

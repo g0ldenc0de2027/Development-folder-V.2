@@ -1,9 +1,41 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSION_FILES = 250;
+const MAX_TELEMETRY_CACHE_ENTRIES = 600;
+const parsedFileCache = new Map();
+
+export function clearTelemetryFileCache() {
+  parsedFileCache.clear();
+}
+
+function setCachedFileEntry(cacheKey, entry) {
+  if (parsedFileCache.has(cacheKey)) {
+    parsedFileCache.delete(cacheKey);
+  } else if (parsedFileCache.size >= MAX_TELEMETRY_CACHE_ENTRIES) {
+    const oldestKey = parsedFileCache.keys().next().value;
+    if (oldestKey !== undefined) parsedFileCache.delete(oldestKey);
+  }
+  parsedFileCache.set(cacheKey, entry);
+}
+
+async function readJsonlLinesStreaming(filePath, onLine) {
+  const stream = fsSync.createReadStream(filePath, { encoding: 'utf8' });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  let lineIndex = 0;
+  try {
+    for await (const line of rl) {
+      onLine(line, lineIndex++);
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+}
 
 function createEmptyBucket() {
   return {
@@ -152,7 +184,7 @@ function addUsageToWindows(windowed, tsMs, nowMs, todayStartMs, usage, estCost, 
   if (tsMs >= nowMs - 30 * DAY_MS) addUsageToBucket(windowed.month, usage, estCost, cacheSaved, isNewSession);
 }
 
-async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
+export async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
   const found = [];
   async function walk(dir, depth) {
     if (depth > 5) return;
@@ -169,90 +201,111 @@ async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
       } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
         try {
           const st = await fs.stat(full);
-          found.push({ path: full, mtimeMs: st.mtimeMs });
+          found.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
         } catch {}
       }
     }
   }
   await walk(rootDir, 0);
   found.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return found.slice(0, limit);
+  return {
+    files: found.slice(0, limit),
+    totalFilesFound: found.length,
+    partial: found.length > limit,
+  };
 }
 
-export async function collectCodexTelemetry({ codexHome, nowMs = Date.now(), todayStartMs }) {
+export async function collectCodexTelemetry({ codexHome, nowMs = Date.now(), todayStartMs, maxFiles = MAX_SESSION_FILES }) {
   const baseHome = codexHome || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
   const sessionsDir = path.join(baseHome, 'sessions');
-  const files = await listJsonlFilesSorted(sessionsDir, MAX_SESSION_FILES);
+  const { files, totalFilesFound, partial } = await listJsonlFilesSorted(sessionsDir, maxFiles);
 
   const records = [];
   let latestRateLimits = null;
   let latestRateLimitTs = 0;
 
   for (const fileInfo of files) {
-    let raw = '';
-    try {
-      raw = await fs.readFile(fileInfo.path, 'utf8');
-    } catch {
-      continue;
-    }
-    const lines = raw.split(/\r?\n/);
-    let sessionModel = 'codex-default';
-    let lastTokenPayload = null;
-    let lastEventTs = fileInfo.mtimeMs;
-    let sessionContextWindow = 0;
+    const cacheKey = `codex:${fileInfo.path}`;
+    const cached = parsedFileCache.get(cacheKey);
+    let parsed;
+    if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) {
+      parsed = cached.parsed;
+    } else {
+      let sessionModel = 'codex-default';
+      let lastTokenPayload = null;
+      let lastEventTs = fileInfo.mtimeMs;
+      let sessionContextWindow = 0;
+      let fileLatestRateLimits = null;
+      let fileLatestRateLimitTs = 0;
 
-    for (const line of lines) {
-      if (!line || line[0] !== '{') continue;
-      let obj;
       try {
-        obj = JSON.parse(line);
+        await readJsonlLinesStreaming(fileInfo.path, (line) => {
+          if (!line || line[0] !== '{') return;
+          let obj;
+          try {
+            obj = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (obj.timestamp) {
+            const parsedTs = Date.parse(obj.timestamp);
+            if (Number.isFinite(parsedTs)) lastEventTs = parsedTs;
+          }
+          if (obj.type === 'turn_context' && obj.payload?.model) {
+            sessionModel = String(obj.payload.model).trim() || sessionModel;
+          }
+          if (obj.type === 'event_msg' && obj.payload?.type === 'token_count') {
+            lastTokenPayload = obj.payload;
+            if (obj.payload?.info?.model_context_window) {
+              sessionContextWindow = Number(obj.payload.info.model_context_window) || sessionContextWindow;
+            }
+            if (obj.payload?.rate_limits && lastEventTs >= fileLatestRateLimitTs) {
+              fileLatestRateLimitTs = lastEventTs;
+              fileLatestRateLimits = obj.payload.rate_limits;
+            }
+          }
+        });
       } catch {
         continue;
       }
-      if (obj.timestamp) {
-        const parsedTs = Date.parse(obj.timestamp);
-        if (Number.isFinite(parsedTs)) lastEventTs = parsedTs;
-      }
-      if (obj.type === 'turn_context' && obj.payload?.model) {
-        sessionModel = String(obj.payload.model).trim() || sessionModel;
-      }
-      if (obj.type === 'event_msg' && obj.payload?.type === 'token_count') {
-        lastTokenPayload = obj.payload;
-        if (obj.payload?.info?.model_context_window) {
-          sessionContextWindow = Number(obj.payload.info.model_context_window) || sessionContextWindow;
+
+      const total = lastTokenPayload?.info?.total_token_usage;
+      let record = null;
+      if (total && typeof total === 'object') {
+        const inputTokens = Number(total.input_tokens || 0);
+        const cachedInputTokens = Number(total.cached_input_tokens || 0);
+        const cacheWriteTokens = Number(total.cache_write_input_tokens || 0);
+        const outputTokens = Number(total.output_tokens || 0);
+        const reasoningOutputTokens = Number(total.reasoning_output_tokens || 0);
+        const totalTokens = Number(total.total_tokens || inputTokens + outputTokens);
+        if (totalTokens > 0 || inputTokens > 0) {
+          record = {
+            providerId: 'codex',
+            modelId: sessionModel,
+            tsMs: lastEventTs,
+            contextWindow: sessionContextWindow,
+            usage: {
+              inputTokens,
+              cachedInputTokens,
+              cacheWriteTokens,
+              outputTokens,
+              reasoningOutputTokens,
+              totalTokens,
+              recordedCostUsd: 0,
+            },
+          };
         }
-        if (obj.payload?.rate_limits && lastEventTs >= latestRateLimitTs) {
-          latestRateLimitTs = lastEventTs;
-          latestRateLimits = obj.payload.rate_limits;
-        }
       }
+      parsed = { record, fileLatestRateLimits, fileLatestRateLimitTs };
+      setCachedFileEntry(cacheKey, { mtimeMs: fileInfo.mtimeMs, size: fileInfo.size, parsed });
     }
 
-    const total = lastTokenPayload?.info?.total_token_usage;
-    if (total && typeof total === 'object') {
-      const inputTokens = Number(total.input_tokens || 0);
-      const cachedInputTokens = Number(total.cached_input_tokens || 0);
-      const cacheWriteTokens = Number(total.cache_write_input_tokens || 0);
-      const outputTokens = Number(total.output_tokens || 0);
-      const reasoningOutputTokens = Number(total.reasoning_output_tokens || 0);
-      const totalTokens = Number(total.total_tokens || inputTokens + outputTokens);
-      if (totalTokens > 0 || inputTokens > 0) {
-        records.push({
-          providerId: 'codex',
-          modelId: sessionModel,
-          tsMs: lastEventTs,
-          contextWindow: sessionContextWindow,
-          usage: {
-            inputTokens,
-            cachedInputTokens,
-            cacheWriteTokens,
-            outputTokens,
-            reasoningOutputTokens,
-            totalTokens,
-            recordedCostUsd: 0,
-          },
-        });
-      }
+    if (parsed.fileLatestRateLimits && parsed.fileLatestRateLimitTs >= latestRateLimitTs) {
+      latestRateLimitTs = parsed.fileLatestRateLimitTs;
+      latestRateLimits = parsed.fileLatestRateLimits;
+    }
+    if (parsed.record) {
+      records.push(parsed.record);
     }
   }
 
@@ -293,6 +346,8 @@ export async function collectCodexTelemetry({ codexHome, nowMs = Date.now(), tod
     providerId: 'codex',
     source: files.length > 0 ? 'codex_sessions_jsonl' : 'no_local_sessions',
     scannedFiles: files.length,
+    totalFilesFound,
+    partial,
     records,
     rateLimits,
     nowMs,
@@ -300,103 +355,111 @@ export async function collectCodexTelemetry({ codexHome, nowMs = Date.now(), tod
   };
 }
 
-export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), todayStartMs }) {
+export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), todayStartMs, maxFiles = MAX_SESSION_FILES }) {
   const baseHome = claudeHome || path.join(os.homedir(), '.claude');
   const projectsDir = path.join(baseHome, 'projects');
-  const files = await listJsonlFilesSorted(projectsDir, MAX_SESSION_FILES);
+  const { files, totalFilesFound, partial } = await listJsonlFilesSorted(projectsDir, maxFiles);
 
   const records = [];
   for (const fileInfo of files) {
-    let raw = '';
-    try {
-      raw = await fs.readFile(fileInfo.path, 'utf8');
-    } catch {
-      continue;
-    }
+    const cacheKey = `claude:${fileInfo.path}`;
+    const cached = parsedFileCache.get(cacheKey);
+    let fileRecords;
+    if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) {
+      fileRecords = cached.fileRecords;
+    } else {
+      // Deduplicate streaming assistant message chunks by message.id
+      const messagesById = new Map();
+      let sessionModel = 'claude-default';
 
-    // Deduplicate streaming assistant message chunks by message.id
-    const messagesById = new Map();
-    const lines = raw.split(/\r?\n/);
-    let sessionModel = 'claude-default';
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (!line || line[0] !== '{') continue;
-      let obj;
       try {
-        obj = JSON.parse(line);
+        await readJsonlLinesStreaming(fileInfo.path, (line, lineIdx) => {
+          if (!line || line[0] !== '{') return;
+          let obj;
+          try {
+            obj = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (obj.type !== 'assistant' || !obj.message || typeof obj.message !== 'object') return;
+          const model = String(obj.message.model || '').trim();
+          if (!model || model === '<synthetic>') return;
+          sessionModel = model;
+          const u = obj.message.usage;
+          if (!u || typeof u !== 'object') return;
+
+          const msgId = String(obj.message.id || obj.uuid || `line-${lineIdx}`);
+          const tsMs = obj.timestamp ? Date.parse(obj.timestamp) : fileInfo.mtimeMs;
+          const inputTokens = Number(u.input_tokens || 0);
+          const cachedInputTokens = Number(u.cache_read_input_tokens || 0);
+          const cacheWriteTokens = Number(u.cache_creation_input_tokens || 0);
+          const outputTokens = Number(u.output_tokens || 0);
+          const totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
+          const costUsd = Number(obj.costUSD || u.cost_usd || 0) || 0;
+
+          messagesById.set(msgId, {
+            modelId: model,
+            tsMs: Number.isFinite(tsMs) ? tsMs : fileInfo.mtimeMs,
+            inputTokens,
+            cachedInputTokens,
+            cacheWriteTokens,
+            outputTokens,
+            totalTokens,
+            costUsd,
+          });
+        });
       } catch {
         continue;
       }
-      if (obj.type !== 'assistant' || !obj.message || typeof obj.message !== 'object') continue;
-      const model = String(obj.message.model || '').trim();
-      if (!model || model === '<synthetic>') continue;
-      sessionModel = model;
-      const u = obj.message.usage;
-      if (!u || typeof u !== 'object') continue;
 
-      const msgId = String(obj.message.id || obj.uuid || `line-${i}`);
-      const tsMs = obj.timestamp ? Date.parse(obj.timestamp) : fileInfo.mtimeMs;
-      const inputTokens = Number(u.input_tokens || 0);
-      const cachedInputTokens = Number(u.cache_read_input_tokens || 0);
-      const cacheWriteTokens = Number(u.cache_creation_input_tokens || 0);
-      const outputTokens = Number(u.output_tokens || 0);
-      const totalTokens = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
-      const costUsd = Number(obj.costUSD || u.cost_usd || 0) || 0;
+      fileRecords = [];
+      if (messagesById.size > 0) {
+        // Group per model within session
+        const byModel = new Map();
+        for (const msg of messagesById.values()) {
+          const cur = byModel.get(msg.modelId) || {
+            modelId: msg.modelId,
+            tsMs: msg.tsMs,
+            inputTokens: 0,
+            cachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            recordedCostUsd: 0,
+          };
+          cur.tsMs = Math.max(cur.tsMs, msg.tsMs);
+          cur.inputTokens += msg.inputTokens;
+          cur.cachedInputTokens += msg.cachedInputTokens;
+          cur.cacheWriteTokens += msg.cacheWriteTokens;
+          cur.outputTokens += msg.outputTokens;
+          cur.totalTokens += msg.totalTokens;
+          cur.recordedCostUsd += msg.costUsd;
+          byModel.set(msg.modelId, cur);
+        }
 
-      messagesById.set(msgId, {
-        modelId: model,
-        tsMs: Number.isFinite(tsMs) ? tsMs : fileInfo.mtimeMs,
-        inputTokens,
-        cachedInputTokens,
-        cacheWriteTokens,
-        outputTokens,
-        totalTokens,
-        costUsd,
-      });
+        for (const agg of byModel.values()) {
+          if (agg.totalTokens <= 0) continue;
+          fileRecords.push({
+            providerId: 'claude',
+            modelId: agg.modelId || sessionModel,
+            tsMs: agg.tsMs,
+            contextWindow: 0,
+            usage: {
+              inputTokens: agg.inputTokens,
+              cachedInputTokens: agg.cachedInputTokens,
+              cacheWriteTokens: agg.cacheWriteTokens,
+              outputTokens: agg.outputTokens,
+              reasoningOutputTokens: 0,
+              totalTokens: agg.totalTokens,
+              recordedCostUsd: agg.recordedCostUsd,
+            },
+          });
+        }
+      }
+      setCachedFileEntry(cacheKey, { mtimeMs: fileInfo.mtimeMs, size: fileInfo.size, fileRecords });
     }
-
-    if (messagesById.size === 0) continue;
-    // Group per model within session
-    const byModel = new Map();
-    for (const msg of messagesById.values()) {
-      const cur = byModel.get(msg.modelId) || {
-        modelId: msg.modelId,
-        tsMs: msg.tsMs,
-        inputTokens: 0,
-        cachedInputTokens: 0,
-        cacheWriteTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        recordedCostUsd: 0,
-      };
-      cur.tsMs = Math.max(cur.tsMs, msg.tsMs);
-      cur.inputTokens += msg.inputTokens;
-      cur.cachedInputTokens += msg.cachedInputTokens;
-      cur.cacheWriteTokens += msg.cacheWriteTokens;
-      cur.outputTokens += msg.outputTokens;
-      cur.totalTokens += msg.totalTokens;
-      cur.recordedCostUsd += msg.costUsd;
-      byModel.set(msg.modelId, cur);
-    }
-
-    for (const agg of byModel.values()) {
-      if (agg.totalTokens <= 0) continue;
-      records.push({
-        providerId: 'claude',
-        modelId: agg.modelId || sessionModel,
-        tsMs: agg.tsMs,
-        contextWindow: 0,
-        usage: {
-          inputTokens: agg.inputTokens,
-          cachedInputTokens: agg.cachedInputTokens,
-          cacheWriteTokens: agg.cacheWriteTokens,
-          outputTokens: agg.outputTokens,
-          reasoningOutputTokens: 0,
-          totalTokens: agg.totalTokens,
-          recordedCostUsd: agg.recordedCostUsd,
-        },
-      });
+    if (fileRecords.length > 0) {
+      records.push(...fileRecords);
     }
   }
 
@@ -404,6 +467,8 @@ export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), t
     providerId: 'claude',
     source: files.length > 0 ? 'claude_projects_jsonl' : 'no_local_sessions',
     scannedFiles: files.length,
+    totalFilesFound,
+    partial,
     records,
     nowMs,
     todayStartMs,
@@ -485,6 +550,8 @@ export async function collectAllTelemetry({
   if (byProvider.codex) {
     byProvider.codex.source = codexRaw.source;
     byProvider.codex.scannedFiles = codexRaw.scannedFiles;
+    byProvider.codex.totalFilesFound = codexRaw.totalFilesFound;
+    byProvider.codex.partial = codexRaw.partial;
     byProvider.codex.telemetryAvailable = codexRaw.records.length > 0 || Boolean(codexRaw.rateLimits);
     byProvider.codex.quota = codexRaw.rateLimits;
   }
@@ -492,6 +559,8 @@ export async function collectAllTelemetry({
   if (byProvider.claude) {
     byProvider.claude.source = claudeRaw.source;
     byProvider.claude.scannedFiles = claudeRaw.scannedFiles;
+    byProvider.claude.totalFilesFound = claudeRaw.totalFilesFound;
+    byProvider.claude.partial = claudeRaw.partial;
     byProvider.claude.telemetryAvailable = claudeRaw.records.length > 0;
   }
 
@@ -622,6 +691,7 @@ export async function collectAllTelemetry({
   return {
     collectedAtUtc: new Date(nowMs).toISOString(),
     currency: pricingCatalog?.currency || 'USD',
+    partial: Boolean(codexRaw.partial || claudeRaw.partial),
     totals,
     dailySeries: [...dailyMap.values()],
     byProvider,

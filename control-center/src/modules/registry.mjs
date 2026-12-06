@@ -247,25 +247,28 @@ export class ModuleRegistry {
     const alerts = [];
 
     const capById = new Map((capabilities.modules || []).map((m) => [m.id, m]));
-    for (const mod of this.modules) {
-      if (typeof mod.getSummary === 'function') {
-        const res = await mod.getSummary(sharedCtx);
-        if (res && typeof res === 'object') {
-          if (res.descriptor) {
-            const capMeta = capById.get(res.descriptor.id) || {};
-            descriptors.push({
-              group: capMeta.group || 'operations',
-              icon: capMeta.icon || '•',
-              title: capMeta.title || res.descriptor.title,
-              shortTitle: capMeta.shortTitle || res.descriptor.shortTitle,
-              description: capMeta.description || '',
-              ...res.descriptor,
-            });
-          }
-          if (Array.isArray(res.descriptors)) descriptors.push(...res.descriptors);
-          if (res.data !== undefined) summaries[mod.id] = res.data;
-          if (Array.isArray(res.alerts)) alerts.push(...res.alerts);
+    const moduleResults = await Promise.all(
+      this.modules.map(async (mod) => ({
+        mod,
+        res: typeof mod.getSummary === 'function' ? await mod.getSummary(sharedCtx) : null,
+      })),
+    );
+    for (const { mod, res } of moduleResults) {
+      if (res && typeof res === 'object') {
+        if (res.descriptor) {
+          const capMeta = capById.get(res.descriptor.id) || {};
+          descriptors.push({
+            group: capMeta.group || 'operations',
+            icon: capMeta.icon || '•',
+            title: capMeta.title || res.descriptor.title,
+            shortTitle: capMeta.shortTitle || res.descriptor.shortTitle,
+            description: capMeta.description || '',
+            ...res.descriptor,
+          });
         }
+        if (Array.isArray(res.descriptors)) descriptors.push(...res.descriptors);
+        if (res.data !== undefined) summaries[mod.id] = res.data;
+        if (Array.isArray(res.alerts)) alerts.push(...res.alerts);
       }
     }
 

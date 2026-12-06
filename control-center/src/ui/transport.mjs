@@ -9,7 +9,7 @@ const ToggleAuxPaneSchema = z.object({ isError: z.boolean().optional() }).passth
  * can swap in an HTTP fetch transport with zero changes to UI view modules.
  */
 export function createAntigravityTransport() {
-  const app = new App({ name: 'DF Control Center', version: '0.1.0' }, {});
+  const app = new App({ name: 'DF Control Center', version: '1.0.0' }, {});
   let connected = false;
   let sessionToken = '';
   const listeners = {

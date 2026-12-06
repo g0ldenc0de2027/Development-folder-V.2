@@ -28,6 +28,7 @@ export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, 
   let stdout = '';
   let stderr = '';
   let exitCode = 0;
+  let timedOut = false;
 
   try {
     const res = await execFileAsync(pwsh, safeArgs, {
@@ -48,6 +49,7 @@ export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, 
     stdout = err?.stdout || '';
     stderr = err?.stderr || err?.message || '';
     exitCode = typeof err?.code === 'number' ? err.code : 1;
+    timedOut = Boolean(err?.killed && err?.signal === 'SIGTERM') || /timed out/i.test(String(err?.message || ''));
   }
 
   const cleanOut = redactSecrets(stripAnsi(stdout).trim());
@@ -68,8 +70,18 @@ export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, 
     }
   }
 
+  const processOk = exitCode === 0;
+  const payloadValid = !parseJson || data !== null;
+  const gateStatus = typeof data?.status === 'string'
+    ? data.status
+    : (typeof data?.overall === 'string' ? data.overall : (processOk ? 'pass' : 'fail'));
+
   return {
-    ok: exitCode === 0,
+    ok: processOk,
+    processOk,
+    payloadValid,
+    gateStatus,
+    timedOut,
     exitCode,
     data,
     stdout: cleanOut,

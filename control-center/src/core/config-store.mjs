@@ -188,6 +188,7 @@ export function normalizeCustomExtension(raw) {
 export function createDefaultControlConfig() {
   return {
     schemaVersion: 3,
+    revision: 0,
     updatedAtUtc: new Date().toISOString(),
     queuePaused: false,
     crossVendorRequired: true,
@@ -283,6 +284,7 @@ export function normalizeControlConfig(raw) {
   const merged = {
     ...base,
     schemaVersion: Math.max(3, Number(raw.schemaVersion) || 3),
+    revision: clampInt(raw.revision, 0, Number.MAX_SAFE_INTEGER, base.revision),
     updatedAtUtc: typeof raw.updatedAtUtc === 'string' ? raw.updatedAtUtc : base.updatedAtUtc,
     queuePaused: Boolean(raw.queuePaused),
     crossVendorRequired: raw.crossVendorRequired === undefined ? base.crossVendorRequired : Boolean(raw.crossVendorRequired),
@@ -515,9 +517,29 @@ export class ControlConfigStore {
     return normalizeControlConfig(raw);
   }
 
-  async writeControlConfig(nextConfig) {
+  async writeControlConfig(nextConfig, options = {}) {
+    const expectedUpdatedAtUtc = options.expectedUpdatedAtUtc ?? nextConfig?._expectedUpdatedAtUtc;
+    const expectedRevision = options.expectedRevision ?? nextConfig?._expectedRevision;
+    const current = await readJsonSafe(this.controlConfigPath, null);
+    if (current && typeof current === 'object') {
+      if (expectedUpdatedAtUtc && current.updatedAtUtc && current.updatedAtUtc !== expectedUpdatedAtUtc) {
+        throw new Error('CONFIG_CONFLICT:STALE_UPDATED_AT');
+      }
+      if (
+        expectedRevision !== undefined &&
+        expectedRevision !== null &&
+        Number(current.revision || 0) !== Number(expectedRevision)
+      ) {
+        throw new Error('CONFIG_CONFLICT:STALE_REVISION');
+      }
+    }
+    const cleanInput = { ...(nextConfig && typeof nextConfig === 'object' ? nextConfig : {}) };
+    delete cleanInput._expectedUpdatedAtUtc;
+    delete cleanInput._expectedRevision;
+    const nextRevision = Number(current?.revision ?? cleanInput.revision ?? 0) + 1;
     const normalized = normalizeControlConfig({
-      ...nextConfig,
+      ...cleanInput,
+      revision: nextRevision,
       updatedAtUtc: new Date().toISOString(),
     });
     await writeJsonAtomic(this.controlConfigPath, normalized);
