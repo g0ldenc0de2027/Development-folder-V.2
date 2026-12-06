@@ -1,5 +1,6 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "collectionId": "e803282e-a9ab-4da7-8579-519e3602f2fa",
   "projectId": "e803282e-a9ab-4da7-8579-519e3602f2fa",
   "records": [
     {
@@ -9,6 +10,9 @@
       "status": "accepted",
       "path": "knowledge/records/local-first.md",
       "contentSha256": "ec7ff8fbe67580d1c93f449e7ecab37e836064b97c97322baea2b761e8b5ea02",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-04T01:59:01Z",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol",
@@ -22,7 +26,26 @@
           "owner-review:T-211",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "arch:local-first",
+          "type": "architecture",
+          "label": "Local-First Control Plane"
+        },
+        {
+          "id": "repo:v2",
+          "type": "repository",
+          "label": "Development folder V.2"
+        }
+      ],
+      "relations": [
+        {
+          "from": "repo:v2",
+          "rel": "implements",
+          "to": "arch:local-first"
+        }
+      ]
     },
     {
       "id": "project-map",
@@ -31,6 +54,9 @@
       "status": "accepted",
       "path": "knowledge/records/project-map.md",
       "contentSha256": "998c275344df988cbdf57c793dbb508017d3ab955623e357bb466f3f68bd699c",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-04T01:59:01Z",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
@@ -43,7 +69,31 @@
           "owner-review:T-211",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:df-cli",
+          "type": "component",
+          "label": "df CLI"
+        },
+        {
+          "id": "component:control-center",
+          "type": "component",
+          "label": "Control Center"
+        }
+      ],
+      "relations": [
+        {
+          "from": "repo:v2",
+          "rel": "exposes",
+          "to": "component:df-cli"
+        },
+        {
+          "from": "repo:v2",
+          "rel": "exposes",
+          "to": "component:control-center"
+        }
+      ]
     },
     {
       "id": "swarm-boundaries",
@@ -52,6 +102,9 @@
       "status": "accepted",
       "path": "knowledge/records/swarm-boundaries.md",
       "contentSha256": "8efc883cde14538e430c7b7bf594b7abe2b79bd3539b393c0f10168e269fbc5c",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
@@ -64,7 +117,21 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "concept:swarm-boundaries",
+          "type": "concept",
+          "label": "Multi-Agent Swarm Boundaries"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:swarm-boundaries",
+          "rel": "governs",
+          "to": "component:dual-kb"
+        }
+      ]
     },
     {
       "id": "task-isolation",
@@ -73,6 +140,9 @@
       "status": "accepted",
       "path": "knowledge/records/task-isolation.md",
       "contentSha256": "a4f0dc205edb22c41a321dd38b5de08365e1be653ddc7e24393cf13498fe8348",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
@@ -85,7 +155,21 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "concept:worktree-isolation",
+          "type": "concept",
+          "label": "Linked Worktree Isolation"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:worktree-isolation",
+          "rel": "enforces",
+          "to": "component:worktree-audit"
+        }
+      ]
     },
     {
       "id": "git-unicode-paths",
@@ -94,6 +178,9 @@
       "status": "accepted",
       "path": "knowledge/records/git-unicode-paths.md",
       "contentSha256": "0351c6d7d9eb2ae866d56c9a731b3de807905d7087857cab709803aa307a690d",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "author:Codex:GPT-6",
         "test:tests/task-scope-regressions.ps1:2026-11-19",
@@ -117,6 +204,9 @@
       "status": "accepted",
       "path": "knowledge/records/git-windows-path-budget.md",
       "contentSha256": "0f8cc3427275a008cd3127f08037501b58a402a30b612336a9e0f81a0c0c0060",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "author:Codex:GPT-6",
         "test:tests/task-scope-regressions.ps1:2026-11-19",
@@ -139,6 +229,9 @@
       "status": "accepted",
       "path": "knowledge/records/git-fixture-config-isolation.md",
       "contentSha256": "2001066eb9374c61dc9b4a7c65cb05059c09409de52368a873876b229bf395ad",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "author:Codex:GPT-6",
         "observed:2026-11-19",
@@ -161,6 +254,9 @@
       "status": "accepted",
       "path": "knowledge/records/git-attribution-worktrees.md",
       "contentSha256": "5089a2cabe7555bb2fc76d5cac1bb74a8f2aebfd4317c836ae13701d303f7eb8",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "owner:2026-11-17",
         "review:Xiaomi-MiMo:2026-11-17",
@@ -178,7 +274,21 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:git-identity",
+          "type": "component",
+          "label": "Worktree Scoped Git Identity"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:git-identity",
+          "rel": "supports",
+          "to": "concept:worktree-isolation"
+        }
+      ]
     },
     {
       "id": "task-worktree-recovery",
@@ -187,6 +297,9 @@
       "status": "accepted",
       "path": "knowledge/records/task-worktree-recovery.md",
       "contentSha256": "86b5e15a289396f23c31ac1153dff4499d80c9be7fc06add0553ae127ed49cee",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "owner:2026-11-18",
         "author:Codex:GPT-6"
@@ -199,7 +312,21 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:worktree-audit",
+          "type": "component",
+          "label": "Global Worktree Audit"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:worktree-audit",
+          "rel": "guards",
+          "to": "repo:v2"
+        }
+      ]
     },
     {
       "id": "agent-workflow-research",
@@ -208,6 +335,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-workflow-research.md",
       "contentSha256": "fa8a9d70e2740c13615ce3e3e9f4cc532fe177203b2bbd55bab95f7e82e81ac0",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -252,6 +382,9 @@
       "status": "accepted",
       "path": "knowledge/records/progress-and-eta-research.md",
       "contentSha256": "47fe6bae3a46ba1d6c01cd39edc26d2b434bbd5280a2906fd1b5dae6495d4f8a",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "author:OpenAI Codex GPT-6",
@@ -278,6 +411,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-coordination-research.md",
       "contentSha256": "15a9ca5b7727d420dbb485c0868fd3d19b785030a44e6b69dcecc0c5fccd8964",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "author:OpenAI Codex GPT-6",
@@ -307,6 +443,9 @@
       "status": "accepted",
       "path": "knowledge/records/credential-brokering-research.md",
       "contentSha256": "b5b4a08634273ab342a23db207b5e3ad2e332684238346907cdd18be402e62af",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "author:OpenAI Codex GPT-6",
@@ -329,6 +468,9 @@
       "status": "accepted",
       "path": "knowledge/records/kb-system-architecture-research.md",
       "contentSha256": "3e5f4eb7fc98cc31e9a412302860a499fcbe288dec945671ca4b32f78d285e9c",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-16",
@@ -344,7 +486,21 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Architecture"
+        }
+      ],
+      "relations": [
+        {
+          "from": "repo:v2",
+          "rel": "implements",
+          "to": "component:dual-kb"
+        }
+      ]
     },
     {
       "id": "agent-workflow-coordination-r1",
@@ -353,6 +509,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-workflow-coordination-r1.md",
       "contentSha256": "56cfa5f89689cf3e2d451ad3066289871fe42572360170be628f79b7176d8141",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -377,6 +536,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-memory-sync-synthesis.md",
       "contentSha256": "fd58bc6b90cd555eeec8e409c0498d0484e11fa9721946f8542cf0be0527a58e",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -401,6 +563,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-workflow-source-ip.md",
       "contentSha256": "8cdba9d11389047595935e3cf3357eb30e48bb3ae1e94dff3a79f3868c9fc541",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -425,6 +590,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-admission-coordination.md",
       "contentSha256": "ce5ae6a1555828096c2889f84fd47ae85640be684bd88036c13e317343c3df54",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -449,6 +617,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-source-review-runtime.md",
       "contentSha256": "1602dd4e96c10761409feb4fd90f9e387b59f905496b7adb8a5b3e80f031aac0",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -473,6 +644,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-memory-bridge-execution.md",
       "contentSha256": "3769777e8c5f7192c136f2b91af41b138fee341cb5ba8c2cc5e498c37cfa38d0",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -497,6 +671,9 @@
       "status": "accepted",
       "path": "knowledge/records/local-kb-file-ingestion-research-2026-11-18.md",
       "contentSha256": "2f600b7ec313b9ebf992e3797c68c337350176b0a29ad61d1aba9fd6bbb94332",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "owner:2026-11-17",
         "research:Codex-GPT-6:2026-11-18",
@@ -514,7 +691,8 @@
         "repo:V2/scripts/kb.ps1@1abcd6edcd7c039d13399c6b8433890e99c1c7d5:152,239,257-294,416-420",
         "repo:V2/tasks/T-014-bounded-kb-output.md@1abcd6edcd7c039d13399c6b8433890e99c1c7d5:71-72",
         "https://learn.microsoft.com/en-us/dotnet/api/system.io.filestream.read?view=net-8.0",
-        "https://learn.microsoft.com/en-us/dotnet/standard/io/how-to-read-text-from-a-file"
+        "https://learn.microsoft.com/en-us/dotnet/standard/io/how-to-read-text-from-a-file",
+        "author:Codex:GPT-6"
       ],
       "review": {
         "by": "owner",
@@ -533,6 +711,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-coordination-solutions.md",
       "contentSha256": "f2a47d70a6e53a354b82193a1f85bff97493ef208746fa52dae574bbfc86ef8f",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "author:OpenAI Codex GPT-6",
@@ -562,6 +743,9 @@
       "status": "accepted",
       "path": "knowledge/records/agent-memory-sync-patterns.md",
       "contentSha256": "cbe4d9f18f400ef895690fc2de169d31cd23874addbdffe8f1d53f482aa2f9bf",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-02T08:00:00Z",
       "sources": [
         "task:T-009",
         "owner:2026-11-15",
@@ -586,11 +770,15 @@
       "status": "accepted",
       "path": "knowledge/records/agent-orchestration-archive.md",
       "contentSha256": "a7ed7724a5b6e29bf5120c65129558cc29ef6afb2be5fda6f15f28a95c16d2da",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-04T06:00:00Z",
       "sources": [
         "task:T-013",
         "task:T-215",
         "spec:spec/agent-orchestration.md@0.1.0-draft",
-        "research:knowledge/records/agent-orchestration-research-2026-11-16.md@1.0.0"
+        "research:knowledge/records/agent-orchestration-research-2026-11-16.md@1.0.0",
+        "author:Antigravity:gemini"
       ],
       "review": {
         "by": "owner",
@@ -600,7 +788,21 @@
           "owner-review:T-215",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:studio-workflow",
+          "type": "component",
+          "label": "StudioWorkflow Orchestration"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:studio-workflow",
+          "rel": "depends_on",
+          "to": "concept:worktree-isolation"
+        }
+      ]
     },
     {
       "id": "v314-lifecycle-and-dogfooding-lessons",
@@ -609,10 +811,14 @@
       "status": "accepted",
       "path": "knowledge/records/v314-lifecycle-and-dogfooding-lessons.md",
       "contentSha256": "fb34f71123716ea3a27b8d2ccea723d5aebd5bf296874ae118c144bb7a9f1e49",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-04T14:13:00Z",
       "sources": [
         "release:1.0.0-v3.14",
         "task:T-222..T-228",
-        "pilot:pilot-orders-v314"
+        "pilot:pilot-orders-v314",
+        "author:Antigravity:gemini"
       ],
       "review": {
         "by": "owner",
@@ -622,7 +828,21 @@
           "owner-review:T-228",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:handover-pack",
+          "type": "component",
+          "label": "Clean-Room Handover Pack"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:handover-pack",
+          "rel": "validates",
+          "to": "repo:v2"
+        }
+      ]
     },
     {
       "id": "v315-intake-contract-and-gherkin-scaffold",
@@ -631,10 +851,14 @@
       "status": "accepted",
       "path": "knowledge/records/v315-intake-contract-and-gherkin-scaffold.md",
       "contentSha256": "c5fdd710d330a2faa6ec1ea9f7642bde73a0b451a993d116db8cfd2532da10f7",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-04T15:52:00Z",
       "sources": [
         "release:1.0.0-v3.15",
         "task:T-230",
-        "PR #217"
+        "PR #217",
+        "author:Antigravity:gemini"
       ],
       "review": {
         "by": "owner",
@@ -645,7 +869,21 @@
           "PR #217",
           "release:1.0.0-v3.15"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:spec-engine",
+          "type": "component",
+          "label": "SpecEngine SDD Contracts"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:spec-engine",
+          "rel": "validates",
+          "to": "component:handover-pack"
+        }
+      ]
     },
     {
       "id": "v317-layer-a-contracts-safeguards-and-governance",
@@ -654,10 +892,14 @@
       "status": "accepted",
       "path": "knowledge/records/v317-layer-a-contracts-safeguards-and-governance.md",
       "contentSha256": "0bc9e2deacfc435bcef1c07600c4a6c14bf2ccc78e48e3cf3849a9e71c57a8a8",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-05T06:10:00Z",
       "sources": [
         "release:1.0.0-v3.17",
         "task:T-232..T-237",
-        "PR #219..#224"
+        "PR #219..#224",
+        "author:Antigravity:gemini"
       ],
       "review": {
         "by": "owner",
@@ -669,7 +911,21 @@
           "release:1.0.0-v3.17",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:governance-analytics",
+          "type": "component",
+          "label": "Governance Analytics"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:governance-analytics",
+          "rel": "governs",
+          "to": "component:studio-workflow"
+        }
+      ]
     }
   ]
 }

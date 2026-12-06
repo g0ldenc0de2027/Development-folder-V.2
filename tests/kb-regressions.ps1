@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
@@ -390,7 +390,7 @@ try {
         Write-Text (Join-Path $fixture 'knowledge/catalog.json') $raw
         $null=Run @('check') 1 'KB_JSON_DUPLICATE_KEY'
     }
-    Case 'LKB-002 unsupported schema' { $script:catalog.schemaVersion=2; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_VERSION' }
+    Case 'LKB-002 unsupported schema' { $script:catalog.schemaVersion=3; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_VERSION' }
     Case 'LKB-002 unknown field' { $script:catalog['futureField']='x'; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_FIELDS' }
     Case 'LKB-002 accepted without evidence' { $script:catalog.records[0].status='accepted'; $script:catalog.records[0].review=$null; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_FIELDS' }
     Case 'LKB-002 content-bound review' {
@@ -1008,6 +1008,50 @@ try {
             throw "Expected KB_RUNTIME_UNSUPPORTED, got: $($rtRes.stderr)"
         }
     }
+    Case 'V319-KB-05 Schema 2 catalog passes check and rejects unknown fields' {
+        $script:catalog.schemaVersion = 2
+        $script:catalog['collectionId'] = $script:catalog.projectId
+        $script:catalog.records[0]['scope'] = 'project'
+        $script:catalog.records[0]['classification'] = 'internal'
+        Save-Catalog
+        $chk = (Run @('check')).result
+        if ($chk.integrity -cne 'pass' -or $chk.records -ne 3) { throw 'Schema 2 native check failed' }
+        $script:catalog.records[0]['unexpectedField'] = 'bad'
+        Save-Catalog
+        $null = Run @('check') 1 'KB_SCHEMA_FIELDS'
+    }
+    Case 'V319-KB-05 search supports Offset pagination with deterministic nextOffset' {
+        $page1 = (Run @('search','-Query','record','-IncludeWithdrawn','-Limit','1','-Offset','0')).result
+        $page2 = (Run @('search','-Query','record','-IncludeWithdrawn','-Limit','1','-Offset','1')).result
+        $page3 = (Run @('search','-Query','record','-IncludeWithdrawn','-Limit','2','-Offset','2')).result
+        if ($page1.totalMatches -ne 3 -or $page1.returned -ne 1 -or $page1.offset -ne 0 -or $page1.nextOffset -ne 1 -or -not $page1.truncated) {
+            throw "Unexpected page1: $($page1 | ConvertTo-Json -Compress)"
+        }
+        if ($page2.returned -ne 1 -or $page2.offset -ne 1 -or $page2.nextOffset -ne 2 -or -not $page2.truncated -or $page2.records[0].id -ceq $page1.records[0].id) {
+            throw "Unexpected page2: $($page2 | ConvertTo-Json -Compress)"
+        }
+        if ($page3.returned -ne 1 -or $page3.offset -ne 2 -or $null -ne $page3.nextOffset -or $page3.truncated) {
+            throw "Unexpected page3: $($page3 | ConvertTo-Json -Compress)"
+        }
+    }
+    Case 'V319-KB-05 context supports multi-Id selection via -Ids and fails closed on missing ID' {
+        $ctxMulti = (Run @('context','-Ids','alpha,beta','-IncludeDraft')).result
+        $gotIds = @($ctxMulti.records | ForEach-Object { $_.id })
+        if ($ctxMulti.recordCount -ne 2 -or ($gotIds -notcontains 'alpha') -or ($gotIds -notcontains 'beta') -or ($gotIds -contains 'gamma')) {
+            throw "Unexpected context -Ids output: $($gotIds -join ',')"
+        }
+        $null = Run @('context','-Ids','alpha,missing-rec','-IncludeDraft') 1 'KB_NOT_FOUND'
+    }
+    Case 'V319-KB-05 search and context work cleanly on live Schema 2 V2 repository' {
+        $chkCap = Run-Captured @('check') $repo
+        if ($chkCap.exitCode -ne 0) { throw "Live V2 check failed: $($chkCap.stderr)" }
+        $liveChk = ($utf8.GetString($chkCap.stdoutBytes) | ConvertFrom-Json).result
+        if ($liveChk.integrity -cne 'pass' -or $liveChk.records -lt 27) { throw 'Live V2 check failed' }
+        $ctxCap = Run-Captured @('context','-Ids','local-first,project-map') $repo
+        if ($ctxCap.exitCode -ne 0) { throw "Live V2 context -Ids failed: $($ctxCap.stderr)" }
+        $liveCtx = ($utf8.GetString($ctxCap.stdoutBytes) | ConvertFrom-Json).result
+        if ($liveCtx.recordCount -ne 2) { throw 'Live V2 context -Ids failed' }
+    }
     # Owner contract: preserve approved rule numbers and the exact ten locales.
     $modules=@(Get-ChildItem -LiteralPath (Join-Path $repo 'rules/modules') -Filter '*.md' -File)
     if($modules.Count -ne 7){throw 'owner contract: seven thematic modules'}
@@ -1021,7 +1065,7 @@ try {
     if(($locales -join ',') -cne 'ru,en,zh-Hans,hi,es,ar,fr,bn,pt-BR,de'){throw 'owner contract: locale set'}
     $script:passed++
     Write-Output 'PASS: LKB-001 owner rule and locale contract'
-    if ($passed -ne 97) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 97, got " + $passed) }
+    if ($passed -ne 101) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 101, got " + $passed) }
     Write-Output ('KB-REGRESSIONS: '+$passed+' passed, 0 failed')
     exit 0
 } catch {

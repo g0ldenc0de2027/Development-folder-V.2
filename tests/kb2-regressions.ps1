@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -595,6 +595,41 @@ try {
     }
     $concVerify = Search-KbIndex -ProjectRoot $roleDir -IndexPath $concIndexPath -Query 'OwnerAudienceOnlyMarker' -CallerRole 'role:owner'
     Assert-That ($workerOk -and $concVerify.totalMatches -eq 1 -and -not (Test-Path -LiteralPath "$concIndexPath.lock")) 'KB2 cross-process file lock serializes concurrent Write-KbIndex rebuilds cleanly'
+
+    # V319-KB-05: Live V2 catalog.json uses Schema 2 with entities/relations and author: sources on all records
+    $liveCatObj = [IO.File]::ReadAllText((Join-Path $repoRoot 'knowledge/catalog.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    $missingAuthor = @($liveCatObj['records'] | Where-Object { -not (@($_['sources']) | Where-Object { $_ -like 'author:*' }) }).Count
+    $liveSchema2Index = Build-KbIndex -ProjectRoot $repoRoot -IndexPath $v2Index
+    Assert-That ([int]$liveCatObj['schemaVersion'] -eq 2 -and $missingAuthor -eq 0 -and $liveSchema2Index.entityCount -gt 0 -and $liveSchema2Index.relationCount -gt 0) 'KB2 live V2 catalog runs on Schema 2 with complete author provenance and populated entities/relations'
+
+    # V319-KB-05: Ensure-FreshKbIndex caches unmodified corpus SHA checks O(1) and invalidates on change
+    $kbModRef = Get-Module KbIndex
+    Clear-KbIndexFreshnessCache -ProjectRoot $roleDir
+    $fresh1 = & $kbModRef { param($r, $i) Ensure-FreshKbIndex -ProjectRoot $r -IndexPath $i } $roleDir $concIndexPath
+    $fresh2 = & $kbModRef { param($r, $i) Ensure-FreshKbIndex -ProjectRoot $r -IndexPath $i } $roleDir $concIndexPath
+    Start-Sleep -Milliseconds 30
+    [IO.File]::SetLastWriteTimeUtc($fOwnerOnly, [DateTime]::UtcNow)
+    $fresh3 = & $kbModRef { param($r, $i) Ensure-FreshKbIndex -ProjectRoot $r -IndexPath $i } $roleDir $concIndexPath
+    Assert-That ((-not $fresh1.cacheHit) -and $fresh2.cacheHit -and (-not $fresh3.cacheHit)) 'KB2 Ensure-FreshKbIndex serves O(1) cache hits on unchanged corpus and invalidates on file change'
+
+    # V319-KB-04: df kb inbox list | show | validate | reject + .part diagnostics
+    $inboxProjDir = Join-Path $fixtureRoot 'inbox-cli-proj'
+    Copy-Item -LiteralPath $roleDir -Destination $inboxProjDir -Recurse -Force
+    $capDraft = Invoke-KbCaptureDraft -ProjectRoot $inboxProjDir -Title 'Inbox CLI Draft' -Text 'Verify list, show, validate, reject.' -Source 'task:T-262' -Scope 'project' -Author 'owner' -Runtime 'test-suite'
+    $draftId = $capDraft.result.id
+    $partPath = Join-Path $inboxProjDir 'data/knowledge/inbox/unfinished.part'
+    [IO.File]::WriteAllText($partPath, 'partial', $utf8)
+    $dfCli = Join-Path $repoRoot 'scripts/df.ps1'
+    $listJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli kb inbox list -ProjectRoot $inboxProjDir -Json) -join "`n" | ConvertFrom-Json
+    $showJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli kb inbox show -DraftId $draftId -ProjectRoot $inboxProjDir -Json) -join "`n" | ConvertFrom-Json
+    $valStrictErr = $false
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli kb inbox validate -Strict -ProjectRoot $inboxProjDir -Json 2>$null
+    if ($LASTEXITCODE -ne 0) { $valStrictErr = $true }
+    Remove-Item -LiteralPath $partPath -Force
+    $valOkJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli kb inbox validate -Strict -ProjectRoot $inboxProjDir -Json) -join "`n" | ConvertFrom-Json
+    $rejJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli kb inbox reject -DraftId $draftId -Reason 'superseded in test' -ProjectRoot $inboxProjDir -Json) -join "`n" | ConvertFrom-Json
+    $afterListJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli kb inbox list -ProjectRoot $inboxProjDir -Json) -join "`n" | ConvertFrom-Json
+    Assert-That ($listJson.count -eq 1 -and $listJson.incompletePartCount -eq 1 -and $showJson.proposal.title -ceq 'Inbox CLI Draft' -and $valStrictErr -and $valOkJson.status -ceq 'pass' -and $rejJson.status -ceq 'rejected' -and $afterListJson.count -eq 0 -and $afterListJson.rejectedCount -eq 1) 'df kb inbox list|show|validate|reject and .part diagnostics work end-to-end'
 
     # Verify live shared KB federation if configured on developer host
     $liveShared = Resolve-KbSharedRoot -ProjectRoot $repoRoot
