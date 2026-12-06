@@ -70,6 +70,16 @@
         "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install --lockfile-only && pnpm install --frozen-lockfile; fi",
         "pnpm exec tsc --noEmit",
         "pnpm test"
+      ],
+      "bootstrapCiCommands": [
+        "if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install --lockfile-only && pnpm install --frozen-lockfile; fi",
+        "pnpm exec tsc --noEmit",
+        "pnpm test"
+      ],
+      "releaseCiCommands": [
+        "pnpm install --frozen-lockfile",
+        "pnpm exec tsc --noEmit",
+        "pnpm test"
       ]
     },
     {
@@ -89,6 +99,17 @@
         "uv sync --locked",
         "uv run --locked ruff check .",
         "uv run --locked pytest"
+      ],
+      "bootstrapCiCommands": [
+        "if [ ! -f uv.lock ]; then uv lock; fi",
+        "uv sync --locked",
+        "uv run --locked ruff check .",
+        "uv run --locked pytest"
+      ],
+      "releaseCiCommands": [
+        "uv sync --locked",
+        "uv run --locked ruff check .",
+        "uv run --locked pytest"
       ]
     },
     {
@@ -104,6 +125,14 @@
       "ciCommands": [
         "go vet ./...",
         "go test -race ./..."
+      ],
+      "bootstrapCiCommands": [
+        "go vet ./...",
+        "go test -race ./..."
+      ],
+      "releaseCiCommands": [
+        "go vet ./...",
+        "go test -race ./..."
       ]
     },
     {
@@ -117,6 +146,15 @@
       "ciCommands": [
         "flutter analyze",
         "flutter test"
+      ],
+      "bootstrapCiCommands": [
+        "flutter analyze",
+        "flutter test"
+      ],
+      "releaseCiCommands": [
+        "flutter pub get --enforce-lockfile",
+        "flutter analyze",
+        "flutter test"
       ]
     },
     {
@@ -128,6 +166,12 @@
         "ms-azuretools.vscode-docker"
       ],
       "ciCommands": [
+        "docker compose -f compose.dev.yaml config"
+      ],
+      "bootstrapCiCommands": [
+        "docker compose -f compose.dev.yaml config"
+      ],
+      "releaseCiCommands": [
         "docker compose -f compose.dev.yaml config"
       ]
     },
@@ -145,6 +189,16 @@
         "cargo fmt --check",
         "cargo clippy --all-targets -- -D warnings",
         "cargo test"
+      ],
+      "bootstrapCiCommands": [
+        "cargo fmt --check",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo test"
+      ],
+      "releaseCiCommands": [
+        "cargo fmt --check",
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo test --locked"
       ]
     },
     {
@@ -159,6 +213,17 @@
       ],
       "ciCommands": [
         "if [ ! -f packages.lock.json ]; then dotnet restore --use-lock-file; fi",
+        "dotnet restore --locked-mode",
+        "dotnet build --no-restore --configuration Release",
+        "dotnet run --no-build --configuration Release -- --smoke"
+      ],
+      "bootstrapCiCommands": [
+        "if [ ! -f packages.lock.json ]; then dotnet restore --use-lock-file; fi",
+        "dotnet restore --locked-mode",
+        "dotnet build --no-restore --configuration Release",
+        "dotnet run --no-build --configuration Release -- --smoke"
+      ],
+      "releaseCiCommands": [
         "dotnet restore --locked-mode",
         "dotnet build --no-restore --configuration Release",
         "dotnet run --no-build --configuration Release -- --smoke"
@@ -181,6 +246,17 @@
         "uv sync --locked",
         "uv run --locked ruff check .",
         "uv run --locked pytest"
+      ],
+      "bootstrapCiCommands": [
+        "if [ ! -f uv.lock ]; then uv lock; fi",
+        "uv sync --locked",
+        "uv run --locked ruff check .",
+        "uv run --locked pytest"
+      ],
+      "releaseCiCommands": [
+        "uv sync --locked",
+        "uv run --locked ruff check .",
+        "uv run --locked pytest"
       ]
     },
     {
@@ -192,6 +268,12 @@
         "ms-azuretools.vscode-docker"
       ],
       "ciCommands": [
+        "POSTGRES_PASSWORD=ci-placeholder docker compose -f compose.data.yaml config --quiet"
+      ],
+      "bootstrapCiCommands": [
+        "POSTGRES_PASSWORD=ci-placeholder docker compose -f compose.data.yaml config --quiet"
+      ],
+      "releaseCiCommands": [
         "POSTGRES_PASSWORD=ci-placeholder docker compose -f compose.data.yaml config --quiet"
       ]
     }

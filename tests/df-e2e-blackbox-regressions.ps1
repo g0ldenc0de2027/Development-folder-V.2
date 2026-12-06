@@ -355,6 +355,22 @@ func TestFr001Scenario2(t *testing.T) {
         $crSaasLeak.ExitCode -ne 0 -and ($crSaasLeak.StdOut | ConvertFrom-Json).findings.code -ccontains 'CLEANROOM_SAAS_SOURCE_LEAK' -and
         $tamperVerify.ExitCode -ne 0 -and -not $tamperObj.archiveIntact -and ($tamperObj.findings.code -ccontains 'CLEANROOM_SHA_MISMATCH')
     ) 'DF-32: SaaS mode excludes code cleanly while rejecting CodeTransfer leak and tampered payload CLEANROOM_SHA_MISMATCH fail-closed'
+
+    # 6. T-260 V319-FACTORY-01 E2E: ts-web scaffold + pnpm-lock.yaml produces resolved-lock SBOM
+    $e2ePnpmParent = Join-Path $fixtureRoot 'e2e-pnpm'
+    [void][IO.Directory]::CreateDirectory($e2ePnpmParent)
+    $e2eNewCli = Invoke-DfCli -Arguments @('new', '-Name', 'e2e-web-app', '-Destination', $e2ePnpmParent, '-Profiles', 'ts-web', '-Tier', 'C2', '-RiskProfile', 'Lite', '-Json')
+    if ($e2eNewCli.ExitCode -ne 0) { throw "DF-32/T-260 df new ts-web failed: $($e2eNewCli.StdErr)" }
+    $e2eWebDir = ($e2eNewCli.StdOut | ConvertFrom-Json).targetDir
+    [IO.File]::WriteAllText((Join-Path $e2eWebDir 'pnpm-lock.yaml'), "lockfileVersion: '9.0'`npackages:`n  'typescript@5.7.3':`n    resolution: {integrity: sha512-ts}`n  'vitest@3.0.0':`n    resolution: {integrity: sha512-vt}`n", $utf8)
+    $e2eSbomCli = Invoke-DfCli -Arguments @('deps', 'sbom', '-ProjectRoot', $e2eWebDir, '-Json')
+    $e2eSbomObj = $e2eSbomCli.StdOut | ConvertFrom-Json
+    Assert-That (
+        $e2eSbomCli.ExitCode -eq 0 -and
+        $e2eSbomObj.mode -ceq 'resolved-lock' -and
+        $e2eSbomObj.complete -eq $true -and
+        $e2eSbomObj.componentCount -ge 2
+    ) 'DF-32/T-260: df deps sbom on ts-web with pnpm-lock.yaml achieves resolved-lock coverage'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

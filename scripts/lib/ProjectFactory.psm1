@@ -78,6 +78,7 @@ function New-DfProject {
         [string]$ClientName = 'internal',
         [string]$GitAuthorName,
         [string]$GitAuthorEmail,
+        [ValidateSet('bootstrap', 'release')][string]$CiMode = 'bootstrap',
         [switch]$ClientContour,
         [switch]$DryRun
     )
@@ -117,7 +118,14 @@ function New-DfProject {
         foreach ($ext in @($sp['devcontainerExtensions'])) {
             if (-not $extensions.Contains([string]$ext)) { $extensions.Add([string]$ext) }
         }
-        foreach ($cmd in @($sp['ciCommands'])) {
+        $selectedCmds = if ($CiMode -ceq 'release' -and $sp.ContainsKey('releaseCiCommands') -and @($sp['releaseCiCommands']).Count -gt 0) {
+            @($sp['releaseCiCommands'])
+        } elseif ($sp.ContainsKey('bootstrapCiCommands') -and @($sp['bootstrapCiCommands']).Count -gt 0) {
+            @($sp['bootstrapCiCommands'])
+        } else {
+            @($sp['ciCommands'])
+        }
+        foreach ($cmd in $selectedCmds) {
             if (-not $ciSteps.Contains("      - run: $cmd")) { $ciSteps.Add("      - run: $cmd") }
         }
     }
@@ -678,10 +686,10 @@ function New-DfProject {
     $ciLines.Add('      - name: Walking Skeleton Spec Check')
     $ciLines.Add('        run: test -f spec/spec.md && test -f plan/lifecycle-state.json')
     if ($miseTools.Count -gt 0) {
-        $ciLines.Add('      - uses: jdx/mise-action@v2')
+        $ciLines.Add('      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2')
     }
     if ($seenProf.Contains('flutter-app')) {
-        $ciLines.Add('      - uses: subosito/flutter-action@v2')
+        $ciLines.Add('      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2')
     }
     foreach ($s in $ciSteps) { $ciLines.Add($s) }
     $files['.github/workflows/ci.yml'] = ($ciLines -join "`n")
@@ -1064,24 +1072,40 @@ public static class HealthServiceTests
     }
 
     if (-not $DryRun) {
-        [void][IO.Directory]::CreateDirectory($targetDir)
-        foreach ($rel in $files.Keys) {
-            $outPath = Assert-KbLocalPath -Path (Join-Path $targetDir $rel) -MustExist $false
-            $pDir = Split-Path -Parent $outPath
-            if (-not [IO.Directory]::Exists($pDir)) { [void][IO.Directory]::CreateDirectory($pDir) }
-            $normalized = ($files[$rel] -replace "`r`n", "`n").TrimEnd() + "`n"
-            [IO.File]::WriteAllBytes($outPath, $script:FactoryUtf8.GetBytes($normalized))
+        [void][IO.Directory]::CreateDirectory($destFull)
+        $targetExistedEmpty = (Test-Path -LiteralPath $targetDir -PathType Container)
+        $stagingDir = Join-Path $destFull (".df-staging-$Name-" + [guid]::NewGuid().ToString('N'))
+        try {
+            [void][IO.Directory]::CreateDirectory($stagingDir)
+            foreach ($rel in $files.Keys) {
+                $outPath = Assert-KbLocalPath -Path (Join-Path $stagingDir $rel) -MustExist $false
+                $pDir = Split-Path -Parent $outPath
+                if (-not [IO.Directory]::Exists($pDir)) { [void][IO.Directory]::CreateDirectory($pDir) }
+                $normalized = ($files[$rel] -replace "`r`n", "`n").TrimEnd() + "`n"
+                [IO.File]::WriteAllBytes($outPath, $script:FactoryUtf8.GetBytes($normalized))
+            }
+
+            $null = Invoke-FactoryGit -WorkingDirectory $stagingDir -Arguments @('init', '--initial-branch=main')
+            $null = Invoke-FactoryGit -WorkingDirectory $stagingDir -Arguments @('config', 'core.autocrlf', 'false')
+
+            $authorName = if (-not [string]::IsNullOrWhiteSpace($GitAuthorName)) { $GitAuthorName } else { 'studio-bootstrap' }
+            $authorEmail = if (-not [string]::IsNullOrWhiteSpace($GitAuthorEmail)) { $GitAuthorEmail } else { 'bootstrap@studio.invalid' }
+            $null = Invoke-FactoryGit -WorkingDirectory $stagingDir -Arguments @('config', 'user.name', $authorName)
+            $null = Invoke-FactoryGit -WorkingDirectory $stagingDir -Arguments @('config', 'user.email', $authorEmail)
+            $null = Invoke-FactoryGit -WorkingDirectory $stagingDir -Arguments @('add', '.')
+            $null = Invoke-FactoryGit -WorkingDirectory $stagingDir -Arguments @('commit', '-m', "chore(bootstrap): scaffold $Name ($Tier, $($seenProf -join '+'))")
+
+            if ($targetExistedEmpty -and (Test-Path -LiteralPath $targetDir -PathType Container)) {
+                if (@(Get-ChildItem -LiteralPath $targetDir -Force).Count -gt 0) { throw 'FACTORY_TARGET_NOT_EMPTY' }
+                [IO.Directory]::Delete($targetDir, $false)
+            }
+            [IO.Directory]::Move($stagingDir, $targetDir)
+        } catch {
+            if (Test-Path -LiteralPath $stagingDir) {
+                Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            throw
         }
-
-        $null = Invoke-FactoryGit -WorkingDirectory $targetDir -Arguments @('init', '--initial-branch=main')
-        $null = Invoke-FactoryGit -WorkingDirectory $targetDir -Arguments @('config', 'core.autocrlf', 'false')
-
-        $authorName = if (-not [string]::IsNullOrWhiteSpace($GitAuthorName)) { $GitAuthorName } else { 'studio-bootstrap' }
-        $authorEmail = if (-not [string]::IsNullOrWhiteSpace($GitAuthorEmail)) { $GitAuthorEmail } else { 'bootstrap@studio.invalid' }
-        $null = Invoke-FactoryGit -WorkingDirectory $targetDir -Arguments @('config', 'user.name', $authorName)
-        $null = Invoke-FactoryGit -WorkingDirectory $targetDir -Arguments @('config', 'user.email', $authorEmail)
-        $null = Invoke-FactoryGit -WorkingDirectory $targetDir -Arguments @('add', '.')
-        $null = Invoke-FactoryGit -WorkingDirectory $targetDir -Arguments @('commit', '-m', "chore(bootstrap): scaffold $Name ($Tier, $($seenProf -join '+'))")
     }
 
     return [pscustomobject][ordered]@{
@@ -1092,6 +1116,7 @@ public static class HealthServiceTests
         tier        = $Tier
         riskProfile   = $RiskProfile
         ndaLevel      = $NdaLevel
+        ciMode        = $CiMode
         profiles      = @($seenProf)
         clientContour = [bool]$ClientContour
         targetDir     = $targetDir
