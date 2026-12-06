@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$RegistryPath,
@@ -1184,6 +1184,7 @@ function Read-ProjectCostSnapshot($Entry, $Fx = $null) {
     }
 }
 
+Assert-PlainPath $RegistryPath $false
 $registryFile = Get-Item -LiteralPath $RegistryPath
 $registry = [IO.File]::ReadAllText($registryFile.FullName, $utf8) | ConvertFrom-Json -AsHashtable -DateKind String
 $queue = $null
@@ -1330,7 +1331,11 @@ try {
             $ErrorActionPreference = 'Stop'
             Import-Module -Name $Module
             do {
-                $State.latest = Update-CbrUsdRateSnapshot -Path $Path -CancellationToken $Token
+                try {
+                    $State.latest = Update-CbrUsdRateSnapshot -Path $Path -CancellationToken $Token
+                } catch {
+                    try { [Console]::Error.WriteLine('FX worker failed: ' + $_.Exception.GetType().Name) } catch {}
+                }
             } while (!$Token.WaitHandle.WaitOne([TimeSpan]::FromHours(1)))
         }).AddArgument($fxModule).AddArgument($fxPath).AddArgument($fxState).AddArgument($fxCancel.Token)
         $fxPending = $fxWorker.BeginInvoke()

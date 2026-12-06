@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param([string]$TempRoot = [IO.Path]::GetTempPath(), [string]$V2Root)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -9,15 +9,25 @@ function Assert-That([bool]$Condition, [string]$Name) {
 }
 
 function Start-RegressionViewer([string]$ScriptPath, [string]$Registry, [int]$FirstPort = 0) {
-    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+    $rng = [Random]::new()
+    for ($attempt = 0; $attempt -lt 15; $attempt++) {
         $port = $FirstPort
         $FirstPort = 0
         if (!$port) {
-            $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $candidate = $rng.Next(20000, 60000)
             try {
-                $probe.Start()
-                $port = $probe.LocalEndpoint.Port
-            } finally { $probe.Stop() }
+                $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $candidate)
+                try {
+                    $probe.Start()
+                    $port = $probe.LocalEndpoint.Port
+                } finally { $probe.Stop() }
+            } catch {
+                $probe0 = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+                try {
+                    $probe0.Start()
+                    $port = $probe0.LocalEndpoint.Port
+                } finally { $probe0.Stop() }
+            }
         }
         $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $info.UseShellExecute = $false
@@ -35,12 +45,13 @@ function Start-RegressionViewer([string]$ScriptPath, [string]$Registry, [int]$Fi
             if (!$line.Wait(15000)) { throw 'Viewer startup timed out' }
             if ($line.Result) {
                 $ready = $true
-                return @{ process = $child; url = $line.Result; port = $port }
+                return @{ process = $child; url = $line.Result; port = $port; stderrTask = $errors }
             }
             if (!$errors.Wait(5000)) { throw 'Viewer error stream did not close' }
             if ($errors.Result -notmatch 'PROJECT_VIEWER_PORT_IN_USE') {
                 throw "Viewer startup failed: $($errors.Result)"
             }
+            Start-Sleep -Milliseconds $rng.Next(50, 151)
         } finally {
             if (!$ready) {
                 if (!$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
@@ -48,7 +59,7 @@ function Start-RegressionViewer([string]$ScriptPath, [string]$Registry, [int]$Fi
             }
         }
     }
-    throw 'Viewer could not bind a port after five attempts'
+    throw 'Viewer could not bind a port after 15 attempts'
 }
 
 $temp = [IO.Path]::GetFullPath($TempRoot)
@@ -775,6 +786,25 @@ CI_HEAD_SHA: $old
     }
     Assert-That $true 'T-139 HTTP loop isolates accept, write and close failures'
 
+    $reparseRegistryPath = Join-Path $junction 'reparse-projects.json'
+    [IO.File]::WriteAllText((Join-Path $root 'other/reparse-projects.json'), '{"projects":[{"id":"demo","name":"Demo","roots":["."]}]}')
+    $reparseInfo = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $reparseInfo.UseShellExecute = $false
+    $reparseInfo.CreateNoWindow = $true
+    $reparseInfo.RedirectStandardOutput = $true
+    $reparseInfo.RedirectStandardError = $true
+    foreach ($arg in @('-NoLogo', '-NoProfile', '-File', $script, '-RegistryPath', $reparseRegistryPath, '-Port', '29876')) {
+        $reparseInfo.ArgumentList.Add($arg)
+    }
+    $reparseProc = [Diagnostics.Process]::Start($reparseInfo)
+    try {
+        if (!$reparseProc.WaitForExit(15000)) { $reparseProc.Kill($true); throw 'Reparse registry check timed out' }
+        $reparseErr = $reparseProc.StandardError.ReadToEnd()
+        Assert-That ($reparseProc.ExitCode -ne 0 -and $reparseErr -match 'REPARSE_POINT') 'V319-VIEWER-01 refuses RegistryPath under reparse point ancestor'
+    } finally {
+        $reparseProc.Dispose()
+    }
+
     $faultRoot = Join-Path $root 'http-reset'
     $faultTasks = Join-Path $faultRoot 'tasks'
     [void][IO.Directory]::CreateDirectory($faultTasks)
@@ -788,6 +818,7 @@ CI_HEAD_SHA: $old
     $faultProcess = $faultViewer.process
     $faultPort = $faultViewer.port
     $faultUrl = $faultViewer.url
+    $faultStderr = $faultViewer.stderrTask
     try {
         $retryViewer = Start-RegressionViewer $script $faultRegistry -FirstPort $faultPort
         try {
@@ -809,7 +840,7 @@ CI_HEAD_SHA: $old
         for ($i = 0; $i -lt 4; $i++) {
             $client = [Net.Sockets.TcpClient]::new()
             try {
-                $client.ReceiveBufferSize = 1024
+                $client.ReceiveBufferSize = 256
                 $client.SendTimeout = 5000
                 $client.ReceiveTimeout = 5000
                 $client.Connect('127.0.0.1', $faultPort)
@@ -832,6 +863,12 @@ CI_HEAD_SHA: $old
     } finally {
         if (!$faultProcess.HasExited) { $faultProcess.Kill($true); $faultProcess.WaitForExit(5000) | Out-Null }
         $faultProcess.Dispose()
+    }
+    if (!$faultStderr.Wait(5000)) { throw 'Fault viewer stderr did not complete' }
+    $faultErrText = $faultStderr.Result
+    if ($faultErrText) {
+        $faultErrLines = @($faultErrText -split "`r?`n" | Where-Object { $_.Trim() })
+        Assert-That ($faultErrLines.Count -gt 0 -and @($faultErrLines | Where-Object { $_ -notmatch '^(HTTP request failed|HTTP error response could not be sent|HTTP response could not be closed): [A-Za-z0-9_]+$' }).Count -eq 0) 'V319-TEST-01 process-level abort diagnostics are sanitized without stack traces'
     }
 
     $viewer = Start-RegressionViewer $script $registry
@@ -865,7 +902,10 @@ CI_HEAD_SHA: $old
         $pageResponses[0].Content.Contains('decisionsSlot.replaceChildren(list)') -and
         !$pageResponses[0].Content.Contains('container.prepend(list)') -and
         !$pageResponses[0].Content.Contains('Укажи ') -and
-        !$pageResponses[0].Content.Contains('Проверь ')) 'T-171 HTML satisfies A11y landmarks, dark progress contrast, gap label and zero-CLS decision slot'
+        !$pageResponses[0].Content.Contains('Проверь ') -and
+        !$pageResponses[0].Content.Contains('Дата ожидания: нет даты') -and
+        $pageResponses[0].Content.Contains('cardRefresh.disabled = true') -and
+        $pageResponses[0].Content.Contains("if (!byId('refresh-card').disabled) load(true)")) 'T-171/V319 HTML satisfies A11y landmarks, dark progress contrast, gap label, zero-CLS decision slot and refresh-card guard'
     $corruptHistoryPath = Join-Path $root 'corrupt-history.json'
     foreach ($badEvent in @(
         @{ at='2026-01-01T00:00:00Z'; sourceId='BAD'; eventId='e1'; taskId='T-001'; type='accepted' },

@@ -4,11 +4,24 @@ param(
     [Parameter(Mandatory)][string]$HistoryPath,
     [Parameter(Mandatory)][ValidatePattern('\A(?!.*\.\.)[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\z')][string]$Repository,
     [Parameter(Mandatory)][ValidatePattern('\A[a-z0-9][a-z0-9-]{0,63}\z')][string]$ProjectId,
+    [string[]]$AllowedNonTaskBranchPrefixes = @(),
+    [hashtable]$BranchTaskMap = @{},
     [switch]$Apply
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib/ProjectPeriod.psm1')
+
+foreach ($prefix in $AllowedNonTaskBranchPrefixes) {
+    if ($null -eq $prefix -or [string]::IsNullOrWhiteSpace($prefix)) {
+        throw 'MERGE_HISTORY_INVALID_ALLOWLIST'
+    }
+}
+foreach ($mappedTask in $BranchTaskMap.Values) {
+    if ($mappedTask -isnot [string] -or $mappedTask -cnotmatch '\AT-[0-9]{3,}\z') {
+        throw 'MERGE_HISTORY_INVALID_BRANCH_MAP'
+    }
+}
 
 function Read-MergeInstant($Value) {
     $instant = [DateTimeOffset]::MinValue
@@ -43,6 +56,7 @@ if ($pages -isnot [array] -or !$pages.Count) { throw 'MERGE_HISTORY_INVALID_PAGE
 
 $seen = [Collections.Generic.HashSet[long]]::new()
 $verified = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$skippedNonTaskPulls = [Collections.Generic.List[object]]::new()
 $additions = @(foreach ($page in $pages) {
     if ($page -isnot [array]) { throw 'MERGE_HISTORY_INVALID_PAGE' }
     foreach ($pull in $page) {
@@ -58,10 +72,31 @@ $additions = @(foreach ($page in $pages) {
             if ($map[$eventId].At -ne $at) { throw 'MERGE_HISTORY_TIME_CONFLICT' }
             continue
         }
-        if ($pull['head']['ref'] -cnotmatch '\Atask/(?<task>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?\z') {
+        $headBranch = [string]$pull['head']['ref']
+        $taskId = $null
+        if ($headBranch -cmatch '\Atask/(?<task>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?\z') {
+            $taskId = $Matches.task
+        } elseif ($BranchTaskMap.ContainsKey($headBranch)) {
+            $taskId = [string]$BranchTaskMap[$headBranch]
+        } else {
+            $allowedNonTask = $false
+            foreach ($prefix in $AllowedNonTaskBranchPrefixes) {
+                if ($headBranch.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                    $allowedNonTask = $true
+                    break
+                }
+            }
+            if ($allowedNonTask) {
+                $skippedNonTaskPulls.Add([ordered]@{
+                    number = [int]$pull['number']
+                    branch = $headBranch
+                    mergedAt = $pull['merged_at']
+                })
+                continue
+            }
             throw 'MERGE_HISTORY_TASK_MAPPING_REQUIRED'
         }
-        @{ sourceId = 'github-pr'; eventId = $eventId; type = 'merged'; at = $pull['merged_at']; taskId = $Matches.task }
+        @{ sourceId = 'github-pr'; eventId = $eventId; type = 'merged'; at = $pull['merged_at']; taskId = $taskId }
     }
 })
 foreach ($event in $map.Values) {
@@ -134,4 +169,5 @@ if ($Apply) {
     verifiedThroughExclusive = $cutoff.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     verifiedCount = $verified.Count
     additions = @($additions | Sort-Object { Read-MergeInstant $_.at }, eventId)
+    skippedNonTaskPulls = @($skippedNonTaskPulls)
 } | ConvertTo-Json -Depth 8 -Compress

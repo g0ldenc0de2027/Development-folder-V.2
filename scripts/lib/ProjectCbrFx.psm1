@@ -64,12 +64,43 @@ function ConvertFrom-CbrResponse([byte[]]$Bytes, [DateOnly]$RequestedDate) {
     }
 }
 
+function Test-CbrPathHasReparsePoint([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $true }
+    $full = [IO.Path]::GetFullPath($Path)
+    if ([IO.Directory]::Exists($full)) { return $true }
+    if ([IO.File]::Exists($full)) {
+        $leaf = [IO.FileInfo]::new($full)
+        if ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $true }
+    }
+    $cursor = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($full))
+    while ($null -ne $cursor) {
+        if ($cursor.Exists -and ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+        $cursor = $cursor.Parent
+    }
+    return $false
+}
+
+function Assert-CbrPlainPath([string]$Path) {
+    if (Test-CbrPathHasReparsePoint $Path) { throw 'CBR_FX_REPARSE_POINT' }
+}
+
 function Read-CbrCache([string]$Path, [DateOnly]$Today) {
-    if (![IO.File]::Exists($Path)) { return $null }
+    if ((Test-CbrPathHasReparsePoint $Path) -or ![IO.File]::Exists($Path)) { return $null }
     try {
-        $file = Get-Item -LiteralPath $Path -Force
-        if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 4KB) { return $null }
-        $data = [IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate
+        $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        try {
+            if ($stream.Length -gt 4KB) { return $null }
+            $reader = [IO.StreamReader]::new($stream, [Text.UTF8Encoding]::new($false, $true))
+            try {
+                $raw = $reader.ReadToEnd()
+            } finally {
+                $reader.Dispose()
+            }
+        } finally {
+            $stream.Dispose()
+        }
+        $data = $raw | ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate
         if ($data -isnot [Collections.IDictionary] -or $data['source'] -cne 'cbr') { return $null }
         $version = $data['schemaVersion']
         if (($version -isnot [int] -and $version -isnot [long]) -or $version -ne 1) { return $null }
@@ -91,6 +122,7 @@ function Update-CbrUsdRateSnapshot {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Threading.CancellationToken]$CancellationToken)
 
+    Assert-CbrPlainPath $Path
     $today = [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, $script:Moscow).DateTime)
     $previous = Read-CbrCache $Path $today
     try {
@@ -107,15 +139,24 @@ function Update-CbrUsdRateSnapshot {
             $latest = Read-CbrCache $Path $today
             if ($latest -and $latest.effectiveDate -cgt $rate.effectiveDate) { $rate = $latest }
             else {
-                $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-                if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
-                    throw 'CBR_FX_CACHE_NOT_REGULAR'
-                }
+                Assert-CbrPlainPath $Path
                 $temporary = $Path + '.pending-' + [guid]::NewGuid().ToString('N')
                 try {
                     [IO.File]::WriteAllText($temporary, ($rate | ConvertTo-Json -Compress) + [char]10)
-                    [IO.File]::Move($temporary, $Path, $true)
-                } finally { [IO.File]::Delete($temporary) }
+                    if ([IO.File]::Exists($Path)) {
+                        [IO.File]::Replace($temporary, $Path, [NullString]::Value)
+                    } else {
+                        try {
+                            [IO.File]::Move($temporary, $Path, $false)
+                        } catch [IO.IOException] {
+                            if ([IO.File]::Exists($Path)) {
+                                [IO.File]::Replace($temporary, $Path, [NullString]::Value)
+                            } else { throw }
+                        }
+                    }
+                } finally {
+                    if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+                }
             }
         } finally {
             if ($held) { $mutex.ReleaseMutex() }

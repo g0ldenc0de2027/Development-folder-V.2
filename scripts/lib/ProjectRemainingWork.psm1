@@ -1,13 +1,25 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'ProjectPeriod.psm1')
 Import-Module (Join-Path $PSScriptRoot 'ProjectProgress.psm1')
 
+function ConvertTo-StrictInstant($Value) {
+    if ($Value -is [DateTimeOffset]) { return $Value }
+    $parsed = [DateTimeOffset]::MinValue
+    if ($Value -isnot [string] -or
+        $Value -cnotmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})\z' -or
+        ![DateTimeOffset]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) {
+        throw 'REMAINING_WORK_INVALID_TIMESTAMP'
+    }
+    $parsed
+}
+
 function Get-RemainingWorkInputHash {
     param([string]$ProjectId, [DateTimeOffset]$AsOf, [object[]]$Baselines, [object[]]$Decisions)
     $previousBaselines = @(foreach ($baseline in $Baselines) {
-        if ([DateTimeOffset]$baseline['approvedAt'] -gt $AsOf) { continue }
+        if ((ConvertTo-StrictInstant $baseline['approvedAt']) -gt $AsOf) { continue }
         [ordered]@{
             projectId = $baseline['projectId']; version = $baseline['version']
             previousVersion = $baseline['previousVersion']; approvedAt = $baseline['approvedAt']
@@ -17,7 +29,7 @@ function Get-RemainingWorkInputHash {
         }
     })
     $previousDecisions = @(foreach ($decision in ($Decisions | Sort-Object { $_['eventId'] } -CaseSensitive)) {
-        if ([DateTimeOffset]$decision['at'] -gt $AsOf) { continue }
+        if ((ConvertTo-StrictInstant $decision['at']) -gt $AsOf) { continue }
         [ordered]@{
             projectId = $decision['projectId']; eventId = $decision['eventId']; itemId = $decision['itemId']
             scopeVersion = $decision['scopeVersion']; type = $decision['type']; criteriaVersion = $decision['criteriaVersion']
@@ -51,7 +63,7 @@ function Get-ProjectRemainingWork {
     $today = [DateOnly]::FromDateTime([TimeZoneInfo]::ConvertTime($SnapshotAt, $TimeZone).DateTime)
     $periodEnd = $period.EndUtc
     if ($Through -eq $today) { $periodEnd = $periodEnd.AddTicks(1) }
-    $origin = [DateTimeOffset]::Parse($Baselines[0]['approvedAt'], [Globalization.CultureInfo]::InvariantCulture)
+    $origin = ConvertTo-StrictInstant $Baselines[0]['approvedAt']
     $verifiedAt = $null
     if ($null -ne $Checkpoint) {
         $checkpointAt = [DateTimeOffset]::MinValue
@@ -68,8 +80,8 @@ function Get-ProjectRemainingWork {
     }
     $types = @('accepted', 'acceptance_revoked')
     $changeTicks = @(
-        foreach ($baseline in $Baselines) { ([DateTimeOffset]$baseline['approvedAt']).UtcTicks }
-        foreach ($decision in $Decisions) { ([DateTimeOffset]$decision['at']).UtcTicks }
+        foreach ($baseline in $Baselines) { (ConvertTo-StrictInstant $baseline['approvedAt']).UtcTicks }
+        foreach ($decision in $Decisions) { (ConvertTo-StrictInstant $decision['at']).UtcTicks }
     ) | Sort-Object -Unique
     $changeTicks = @($changeTicks)
     $changeIndex = 0
@@ -82,7 +94,7 @@ function Get-ProjectRemainingWork {
         if ($null -ne $reason -and ($reason -isnot [string] -or $reason.Length -gt 240)) {
             throw 'INVALID_SCOPE_CHANGE_REASON'
         }
-        $approvedAt = [DateTimeOffset]$baseline['approvedAt']
+        $approvedAt = ConvertTo-StrictInstant $baseline['approvedAt']
         if ($null -ne $previousBaseline -and $approvedAt -ge $period.StartUtc -and $approvedAt -lt $periodEnd) {
             @{
                 approvedAt = [TimeZoneInfo]::ConvertTime($approvedAt, $TimeZone).ToString('o')
@@ -109,7 +121,7 @@ function Get-ProjectRemainingWork {
         }
         $point = @{ date = $day.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); state = $snapshot.state }
         $point.scopeChanges = @(while ($transitionIndex -lt $transitions.Count -and
-            [DateTimeOffset]$transitions[$transitionIndex].approvedAt -lt $dayEnd) {
+            (ConvertTo-StrictInstant $transitions[$transitionIndex].approvedAt) -lt $dayEnd) {
             $transitions[$transitionIndex]
             $transitionIndex++
         })

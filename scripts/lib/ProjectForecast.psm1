@@ -1,3 +1,4 @@
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -28,7 +29,7 @@ function Get-ProjectDateForecast {
         ($null -ne $UnitsPerDayLow -and $UnitsPerDayLow -lt 0) -or
         ($null -ne $UnitsPerDayHigh -and $UnitsPerDayHigh -lt 0) -or
         ($null -ne $UnitsPerDayLow -and $null -ne $UnitsPerDayHigh -and $UnitsPerDayLow -gt $UnitsPerDayHigh) -or
-        ($null -ne $CompletedAt -and ($CompletedAt -gt $AsOf -or $RemainingWeight -ne 0))) {
+        ($null -ne $CompletedAt -and ($CompletedAt -gt $AsOf -or ($null -ne $RemainingWeight -and $RemainingWeight -ne 0)))) {
         throw 'PROJECT_FORECAST_INVALID_INPUT'
     }
 

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../scripts/lib/ProjectRemainingWork.psm1') -Force
@@ -97,3 +97,23 @@ Assert-That $threwInvalidReason 'A30-P1-12 validates scope-change reason even ou
 
 $beforeAndAfterBaseline = Get-ProjectRemainingWork -ProjectId demo -From '2026-11-19' -Through '2026-11-25' -SnapshotAt '2026-11-26T00:00:00Z' -TimeZone ([TimeZoneInfo]::Utc) -Baselines @($first, $expanded) -Decisions $later -Coverage ($initial + $filled + $resumed)
 Assert-That ($beforeAndAfterBaseline.points[0].state -ceq 'not_assessed' -and -not $beforeAndAfterBaseline.points[0].scopeChanged -and $beforeAndAfterBaseline.points[5].scopeChanged -and $beforeAndAfterBaseline.points[5].scopeChanges[0].scopeVersion -ceq 'v2') 'A30-P1-12 aligns scopeChanges transitions across non-available days'
+
+$naiveBaseline = @{ projectId = 'demo'; version = 'v1'; approvedAt = '2026-11-21T12:00:00'; items = $items }
+$rejectedNaiveBaseline = $false
+try {
+    $null = Get-ProjectRemainingWork -ProjectId demo -From '2026-11-20' -Through '2026-11-21' -SnapshotAt '2026-11-22T00:00:00Z' -TimeZone ([TimeZoneInfo]::Utc) -Baselines @($naiveBaseline)
+} catch {
+    if ($_.Exception.Message -cne 'REMAINING_WORK_INVALID_TIMESTAMP') { throw }
+    $rejectedNaiveBaseline = $true
+}
+Assert-That $rejectedNaiveBaseline 'V319-VIEWER-01 rejects baseline approvedAt without explicit UTC offset'
+
+$naiveDecision = Decision naive-d A v1 accepted '2026-11-21T12:00:00'
+$rejectedNaiveDecision = $false
+try {
+    $null = Get-RemainingWorkInputHash -ProjectId demo -AsOf ([DateTimeOffset]'2026-11-22T00:00:00Z') -Baselines @($first) -Decisions @($naiveDecision)
+} catch {
+    if ($_.Exception.Message -cne 'REMAINING_WORK_INVALID_TIMESTAMP') { throw }
+    $rejectedNaiveDecision = $true
+}
+Assert-That $rejectedNaiveDecision 'V319-VIEWER-01 rejects decision timestamp without explicit UTC offset'
