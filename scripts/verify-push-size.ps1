@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
-    $RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $RepositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 } else {
     $RepositoryRoot = (Resolve-Path -LiteralPath $RepositoryRoot).Path
 }
@@ -92,11 +92,7 @@ if (-not [string]::IsNullOrWhiteSpace($PushRange)) {
     $rangeSpec = 'HEAD'
 }
 
-$revArgs = if ($rangeSpec.Contains('..')) {
-    @('rev-list', '--objects', $rangeSpec)
-} else {
-    @('rev-list', '--objects', $rangeSpec)
-}
+$revArgs = @('rev-list', '--objects', '--end-of-options', $rangeSpec)
 $revRes = Invoke-PushGit -WorkingDirectory $RepositoryRoot -Arguments $revArgs
 if ($revRes.ExitCode -ne 0) {
     throw ("PUSH_SIZE_REVLIST_FAILED:" + $revRes.StdErr.Trim())

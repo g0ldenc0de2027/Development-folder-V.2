@@ -1,4 +1,5 @@
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
 function Read-CostRange([object]$Range, [string]$Code) {
     if ($null -eq $Range) { return $null }

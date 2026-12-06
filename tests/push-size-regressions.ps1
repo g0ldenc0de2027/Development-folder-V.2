@@ -35,10 +35,10 @@ function Invoke-SizeGit {
     return $out.Trim()
 }
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$verifyScript = (Resolve-Path (Join-Path $repoRoot 'scripts/verify-push-size.ps1')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$verifyScript = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/verify-push-size.ps1')).Path
 $prePushHook = [IO.File]::ReadAllText((Join-Path $repoRoot '.githooks/pre-push'))
-$emptyCfg = (Resolve-Path (Join-Path $repoRoot 'config/git-empty.config')).Path
+$emptyCfg = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'config/git-empty.config')).Path
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 # 1. Pre-push hook invokes verify-push-size.ps1 before quality-gate.ps1

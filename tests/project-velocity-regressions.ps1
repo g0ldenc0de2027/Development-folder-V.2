@@ -1,4 +1,7 @@
 #Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -92,7 +95,7 @@ foreach ($envName in @(Get-ChildItem Env: | Where-Object Name -like 'GIT_*' | Fo
     $savedGitEnv[$envName] = [Environment]::GetEnvironmentVariable($envName, 'Process')
     Remove-Item -LiteralPath "Env:$envName"
 }
-$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('velocity-reg-' + [guid]::NewGuid().ToString('N'))
+$fixtureRoot = Join-Path ([IO.Path]::GetFullPath($TempRoot)) ('velocity-reg-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory -Path $fixtureRoot
 try {
     $env:GIT_CONFIG_NOSYSTEM = '1'

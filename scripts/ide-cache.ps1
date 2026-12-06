@@ -1,3 +1,7 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
 # Accept only the Windows ProjFS directory tag. Unknown tags and failed queries stay excluded.
 $script:ProjectedDirectoryNativeType = $null
 function Test-ProjectedDirectory([string]$Path) {
@@ -60,20 +64,49 @@ function Test-ProjectedDirectory([string]$Path) {
 
 # Enumerate source files without descending into workspace caches.
 function Get-ProjectFiles([string]$Root) {
-    $tracked = @(& git -C $Root ls-files -- ':(icase,glob)**/.vs/**')
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect tracked IDE cache paths' }
+    $gitCmd = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $gitCmd) { throw 'IDE_CACHE_GIT_UNAVAILABLE' }
+    $psi = [Diagnostics.ProcessStartInfo]::new($gitCmd.Source)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    foreach ($envKey in @($psi.Environment.Keys)) {
+        if ($envKey.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($envKey) }
+    }
+    $psi.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+    foreach ($arg in @('--no-pager', '--no-optional-locks', '-C', $Root, 'ls-files', '--', ':(icase,glob)**/.vs/**')) {
+        $psi.ArgumentList.Add($arg)
+    }
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        $trackedOut = $outTask.GetAwaiter().GetResult()
+        $null = $errTask.GetAwaiter().GetResult()
+        if ($proc.ExitCode -ne 0) { throw 'Cannot inspect tracked IDE cache paths' }
+    } finally {
+        $proc.Dispose()
+    }
+    $tracked = @($trackedOut -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     if ($tracked.Count -gt 0) { throw 'Tracked .vs cache files are not permitted' }
     $directories = [Collections.Generic.Stack[string]]::new()
     $directories.Push($Root)
     while ($directories.Count -gt 0) {
         $dir = $directories.Pop()
-        foreach ($item in Get-ChildItem -LiteralPath $dir -Force) {
+        foreach ($item in Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) {
             if ($item.PSIsContainer) {
-                if ($item.Name -iin @('.git','.worktrees','.work','.manus','temp','.vs')) { continue }
+                if ($item.Name -iin @('.git', '.worktrees', '.work', '.manus', 'temp', '.vs', 'data', '.vscode', '.idea', '.index', 'node_modules')) { continue }
                 if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -and
                     -not (Test-ProjectedDirectory $item.FullName)) { continue }
                 $directories.Push($item.FullName)
-            } else { $item }
+            } else {
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                $item
+            }
         }
     }
 }

@@ -12,7 +12,7 @@ function Assert-That([bool]$Condition, [string]$Name) {
 function Invoke-FixtureDf {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $pwshExe = (Get-Process -Id $PID).Path
-    $dfScript = (Resolve-Path (Join-Path $PSScriptRoot '../scripts/df.ps1')).Path
+    $dfScript = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../scripts/df.ps1')).Path
     $utf8NoBom = [Text.UTF8Encoding]::new($false)
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
@@ -58,8 +58,8 @@ function Invoke-FixtureGit {
     return $out.Trim()
 }
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$emptyCfg = (Resolve-Path (Join-Path $repoRoot 'config/git-empty.config')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$emptyCfg = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'config/git-empty.config')).Path
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 # 1. Rule 16 bilingual guides validation against live df help -Json commands

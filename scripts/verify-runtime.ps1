@@ -37,9 +37,10 @@ $runtime = [System.Runtime.InteropServices.RuntimeInformation]
 if (-not $runtime::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
     throw 'The Development Folder V2 runtime is supported on Windows only.'
 }
-if ($runtime::OSArchitecture -ne [System.Runtime.InteropServices.Architecture]::X64 -or
-    $runtime::ProcessArchitecture -ne [System.Runtime.InteropServices.Architecture]::X64) {
-    throw 'The Development Folder V2 runtime requires x64 OS and x64 PowerShell process architecture.'
+$expectedArch = [System.Enum]::Parse([System.Runtime.InteropServices.Architecture], [string]$policy.developerHost.architecture, $false)
+if ($runtime::OSArchitecture -ne $expectedArch -or
+    $runtime::ProcessArchitecture -ne $expectedArch) {
+    throw "The Development Folder V2 runtime requires $($policy.developerHost.architecture) OS and process architecture."
 }
 
 if ($Mode -eq 'auto') {

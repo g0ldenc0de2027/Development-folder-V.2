@@ -1,5 +1,6 @@
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
 $script:SpecUtf8 = [Text.UTF8Encoding]::new($false, $true)
 

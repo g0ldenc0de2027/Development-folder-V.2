@@ -1,4 +1,7 @@
 #Requires -Version 7.6
+[CmdletBinding()]
+param([string]$TempRoot = [IO.Path]::GetTempPath())
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -41,7 +44,7 @@ function Start-RegressionViewer([string]$ScriptPath, [string]$Registry) {
     throw 'Viewer could not bind a port after five attempts'
 }
 
-$parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$parent = [IO.Path]::GetFullPath($TempRoot)
 $root = Join-Path $parent ('project-fx-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
 $process = $null

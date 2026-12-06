@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 [CmdletBinding()]
 param(
-    [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+    [string]$RepositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path,
     [string]$GitPath = (Get-Command git -ErrorAction Stop).Source,
     [string]$GitleaksPath,
     [string]$GitleaksArchivePath,
@@ -317,6 +317,19 @@ try {
     $scanDirectory = Join-Path $temporaryBase ('git-object-scan-' + [guid]::NewGuid().ToString('N'))
     if ([IO.Directory]::Exists($scanDirectory) -or [IO.File]::Exists($scanDirectory)) { throw 'GIT_OBJECT_SCAN_TEMP_COLLISION' }
     [void][IO.Directory]::CreateDirectory($scanDirectory)
+    if ($IsWindows) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        $inheritance = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+        $propagation = [Security.AccessControl.PropagationFlags]::None
+        foreach ($sid in @($currentUser, $systemSid)) {
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::FullControl, $inheritance, $propagation, [Security.AccessControl.AccessControlType]::Allow)
+            $acl.AddAccessRule($rule)
+        }
+        [System.IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($scanDirectory), $acl)
+    }
     $scanOwnershipMarker = Join-Path $scanDirectory '.dfv2-scan-owned'
     [IO.File]::WriteAllText($scanOwnershipMarker,$scanOwnershipValue,[Text.UTF8Encoding]::new($false))
     $scanStreamPath = Join-Path $scanDirectory 'scan-stream.txt'

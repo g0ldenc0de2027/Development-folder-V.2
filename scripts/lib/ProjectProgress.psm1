@@ -1,4 +1,5 @@
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
 function Get-ProgressInstant($Value) {
     $instant = [DateTimeOffset]::MinValue

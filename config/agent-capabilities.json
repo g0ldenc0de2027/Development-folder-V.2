@@ -27,8 +27,9 @@
       },
       "conformance": {
         "date": "2026-12-04",
-        "digest": "sha256:codex-cli-v1-verified",
-        "status": "PASS"
+        "digest": "sha256:f62e3e07199869baf3ef0180c892e07900e035fb973d923e4426b1260d8dd30b",
+        "status": "PASS",
+        "mode": "static-profile-digest"
       },
       "trustState": "TRUSTED"
     },
@@ -53,8 +54,9 @@
       },
       "conformance": {
         "date": "2026-12-04",
-        "digest": "sha256:claude-code-v1-verified",
-        "status": "PASS"
+        "digest": "sha256:660ad61e68a2d9a9a1c9abc30eab8fd336c035d7510966dc78217559eabccf59",
+        "status": "PASS",
+        "mode": "static-profile-digest"
       },
       "trustState": "TRUSTED"
     },
@@ -105,8 +107,9 @@
       },
       "conformance": {
         "date": "2026-12-04",
-        "digest": "sha256:api-vendor-b-v1-verified",
-        "status": "PASS"
+        "digest": "sha256:1fe31d911646a2f5be5f8f3d379a143d55b18fac14648facc5162b1bd631d059",
+        "status": "PASS",
+        "mode": "static-profile-digest"
       },
       "trustState": "TRUSTED"
     },
@@ -131,8 +134,9 @@
       },
       "conformance": {
         "date": "2026-12-04",
-        "digest": "sha256:local-ollama-v1-verified",
-        "status": "PASS"
+        "digest": "sha256:cb4b4a8493ed54294a7be3f518a08fde437d601c4d2cde3b817e0696dd0ca7cb",
+        "status": "PASS",
+        "mode": "static-profile-digest"
       },
       "trustState": "TRUSTED"
     }

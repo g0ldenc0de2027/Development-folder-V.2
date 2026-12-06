@@ -1,3 +1,7 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
 function Assert-GitFixtureTempRoot([string]$Root) {
     for ($directory = [IO.DirectoryInfo]::new($Root); $null -ne $directory; $directory = $directory.Parent) {
         $item = Get-Item -LiteralPath $directory.FullName -Force -ErrorAction Stop

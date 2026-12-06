@@ -1,4 +1,5 @@
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'ProjectProgress.psm1')
 Import-Module (Join-Path $PSScriptRoot 'ProjectPeriod.psm1')
 

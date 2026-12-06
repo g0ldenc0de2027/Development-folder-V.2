@@ -1,4 +1,5 @@
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
 $script:Invariant = [Globalization.CultureInfo]::InvariantCulture
 $script:Moscow = [TimeZoneInfo]::FindSystemTimeZoneById('Russian Standard Time')

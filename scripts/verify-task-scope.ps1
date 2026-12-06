@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [ValidatePattern('^T-[0-9]{3,}$')][string]$TaskId,

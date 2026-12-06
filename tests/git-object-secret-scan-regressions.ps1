@@ -9,7 +9,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $scanner = Join-Path $repoRoot 'scripts/scan-git-objects.ps1'
 $maintenance = Join-Path $repoRoot 'scripts/invoke-git-maintenance.ps1'
 $gitExecutable = (Get-Command git -ErrorAction Stop).Source
