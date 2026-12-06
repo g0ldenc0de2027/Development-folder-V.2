@@ -42,9 +42,31 @@ try {
                 $stdout.Flush()
             }
         } catch {
+            $replyId = $null
+            $doc = $null
+            try {
+                $doc = [Text.Json.JsonDocument]::Parse($line)
+                if ($doc.RootElement.ValueKind -eq [Text.Json.JsonValueKind]::Object) {
+                    $idProp = [Text.Json.JsonElement]::new()
+                    if ($doc.RootElement.TryGetProperty('id', [ref]$idProp)) {
+                        switch ($idProp.ValueKind) {
+                            ([Text.Json.JsonValueKind]::String) { $replyId = $idProp.GetString() }
+                            ([Text.Json.JsonValueKind]::Number) {
+                                $lVal = 0L
+                                if ($idProp.TryGetInt64([ref]$lVal)) { $replyId = $lVal } else { $replyId = $idProp.GetDouble() }
+                            }
+                            default { $replyId = $null }
+                        }
+                    }
+                }
+            } catch {
+                $replyId = $null
+            } finally {
+                if ($null -ne $doc) { $doc.Dispose() }
+            }
             $errReply = ([ordered]@{
                 jsonrpc = '2.0'
-                id      = $null
+                id      = $replyId
                 error   = [ordered]@{ code = -32603; message = 'Internal error' }
             } | ConvertTo-Json -Depth 4 -Compress)
             $stdout.WriteLine($errReply)

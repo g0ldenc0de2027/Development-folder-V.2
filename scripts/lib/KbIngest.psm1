@@ -40,7 +40,7 @@ function Get-KbIngestCapabilities {
 function Assert-KbIngestNoSecret {
     param([Parameter(Mandatory)][string]$Text)
 
-    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,})|(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
+    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,})|(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
     if ($Text -match $pattern) {
         throw 'KB2_POSSIBLE_SECRET'
     }
@@ -181,6 +181,19 @@ function Unescape-KbPdfLiteral {
     return $sb.ToString()
 }
 
+function Expand-KbPdfNameEscapes {
+    param([Parameter(Mandatory)][string]$PdfText)
+
+    return [regex]::Replace($PdfText, '/[A-Za-z0-9_.+#-]+', {
+        param($nameMatch)
+        return [regex]::Replace($nameMatch.Value, '#([0-9A-Fa-f]{2})', {
+            param($hexMatch)
+            $code = [Convert]::ToInt32($hexMatch.Groups[1].Value, 16)
+            return [string][char]$code
+        })
+    })
+}
+
 function Extract-KbPdfText {
     param([Parameter(Mandatory)][byte[]]$RawBytes)
 
@@ -189,8 +202,46 @@ function Extract-KbPdfText {
     if (-not $rawAscii.StartsWith('%PDF-')) {
         throw 'KB_INGEST_PDF_INVALID'
     }
-    if ($rawAscii -cmatch '/(?:JavaScript|JS|OpenAction|AA|Launch|RichMedia|EmbeddedFile)(?=[^A-Za-z0-9]|$)') {
+    $activeContentPattern = '/(?:JavaScript|JS|OpenAction|AA|Launch|RichMedia|EmbeddedFile|XFA|SubmitForm|ImportData)(?=[^A-Za-z0-9]|$)'
+    $decodedAscii = Expand-KbPdfNameEscapes -PdfText $rawAscii
+    if ($decodedAscii -cmatch $activeContentPattern) {
         throw 'KB_INGEST_PDF_ACTIVE_CONTENT'
+    }
+    if ($decodedAscii -cmatch '/FlateDecode(?=[^A-Za-z0-9]|$)') {
+        foreach ($sm in [regex]::Matches($rawAscii, '(?s)stream(?:\r\n|\n)(?<body>.*?)endstream')) {
+            $bodyGroup = $sm.Groups['body']
+            if ($bodyGroup.Length -le 0) { continue }
+            $compressed = [byte[]]::new($bodyGroup.Length)
+            [Array]::Copy($RawBytes, $bodyGroup.Index, $compressed, 0, $bodyGroup.Length)
+            $inMem = [IO.MemoryStream]::new($compressed, $false)
+            $outMem = [IO.MemoryStream]::new()
+            $zlib = $null
+            try {
+                try {
+                    $zlib = [IO.Compression.ZLibStream]::new($inMem, [IO.Compression.CompressionMode]::Decompress, $true)
+                    $buf = [byte[]]::new(65536)
+                    $total = 0L
+                    while (($n = $zlib.Read($buf, 0, $buf.Length)) -gt 0) {
+                        $total += $n
+                        if ($total -gt $script:KbIngestMaxFileBytes) {
+                            throw 'KB_INGEST_ZIP_BOMB'
+                        }
+                        $outMem.Write($buf, 0, $n)
+                    }
+                } catch [IO.InvalidDataException] {
+                    continue
+                } finally {
+                    if ($null -ne $zlib) { $zlib.Dispose() }
+                }
+                $streamText = Expand-KbPdfNameEscapes -PdfText ($latin1.GetString($outMem.ToArray()))
+                if ($streamText -cmatch $activeContentPattern) {
+                    throw 'KB_INGEST_PDF_ACTIVE_CONTENT'
+                }
+            } finally {
+                $outMem.Dispose()
+                $inMem.Dispose()
+            }
+        }
     }
 
     $chunks = [Collections.Generic.List[string]]::new()
@@ -232,8 +283,17 @@ function Invoke-KbSafeIngest {
         [string]$CallerRole = ''
     )
 
-    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron') -or
-        $Runtime.Trim() -in @('cron','role:cron','background-cron')) {
+    $cronEnvFlag = $false
+    foreach ($envKey in @('DF_CRON_CONTEXT', 'KB_CRON_CONTEXT', 'RETAIN_CRON')) {
+        $val = [Environment]::GetEnvironmentVariable($envKey)
+        if (-not [string]::IsNullOrWhiteSpace($val) -and $val.Trim() -imatch '^(1|true|yes)$') {
+            $cronEnvFlag = $true
+            break
+        }
+    }
+    if ($RetainCron -or $cronEnvFlag -or
+        $CallerRole -match '(?i)(?:^|[:_-])(cron|scheduler)(?:$|[:_-])' -or
+        $Runtime -match '(?i)(?:^|[:_-])(cron|scheduler)(?:$|[:_-])') {
         throw 'KB_INGEST_CRON_FORBIDDEN'
     }
 
@@ -285,11 +345,12 @@ function Invoke-KbSafeIngest {
     if ([string]::IsNullOrWhiteSpace($normalized)) {
         throw 'KB_INGEST_EMPTY_CONTENT'
     }
+
+    Assert-KbIngestNoSecret -Text $normalized
+
     if ($normalized.Length -gt $script:KbIngestMaxExtractedChars) {
         $normalized = $normalized.Substring(0, $script:KbIngestMaxExtractedChars).TrimEnd()
     }
-
-    Assert-KbIngestNoSecret -Text $normalized
 
     $resolvedTitle = if ([string]::IsNullOrWhiteSpace($Title)) {
         $stem = [IO.Path]::GetFileNameWithoutExtension($fi.Name)

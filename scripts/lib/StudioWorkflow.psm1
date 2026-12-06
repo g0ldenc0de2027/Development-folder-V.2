@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 $script:WorkflowUtf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -363,16 +363,19 @@ function Get-DfTaskPacket {
 
     $effectiveNda = $NdaLevel.Trim()
     if ([string]::IsNullOrWhiteSpace($effectiveNda)) {
-        $effectiveNda = 'private-cloud-ai-ok'
+        $effectiveNda = 'strict-local-only'
         $etalonPath = Join-Path $rootFull '.etalon.json'
         if ([IO.File]::Exists($etalonPath)) {
             try {
                 $et = [IO.File]::ReadAllText($etalonPath, $script:WorkflowUtf8) | ConvertFrom-Json -AsHashtable
                 if ($et -is [Collections.IDictionary] -and $et.Contains('ndaLevel') -and -not [string]::IsNullOrWhiteSpace([string]$et['ndaLevel'])) {
-                    $effectiveNda = [string]$et['ndaLevel']
+                    $effectiveNda = ([string]$et['ndaLevel']).Trim()
                 }
             } catch {}
         }
+    }
+    if ($effectiveNda -cnotin @('public', 'private-cloud-ai-ok', 'strict-local-only')) {
+        $effectiveNda = 'strict-local-only'
     }
 
     $rawText = [IO.File]::ReadAllText($cardFile.FullName, $script:WorkflowUtf8)

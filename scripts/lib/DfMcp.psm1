@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
@@ -17,7 +17,75 @@ $script:McpServerVersion = '1.0.0-v3.18'
 $script:McpDefaultProtocolVersion = '2024-11-05'
 $script:McpSupportedProtocolVersions = @('2024-11-05', '2025-03-26')
 # Ordered from least to most restrictive for request policy narrowing.
-$script:McpNdaLevels = @('public-ok', 'private-cloud-ai-ok', 'strict-local-only')
+$script:McpNdaLevels = @('public', 'private-cloud-ai-ok', 'strict-local-only')
+$script:McpToolEgressClass = @{
+    'project_brief'                = 'local-only'
+    'kb_recall'                    = 'local-only'
+    'kb_graph'                     = 'local-only'
+    'kb_capture_draft'             = 'local-only'
+    'task_get_context'             = 'local-only'
+    'gate_run'                     = 'local-only'
+    'task_list'                    = 'local-only'
+    'deps_audit'                   = 'local-only'
+    'profile_list'                 = 'local-only'
+    'handover_preview'             = 'local-only'
+    'doctor_report'                = 'local-only'
+    'backup_verify'                = 'local-only'
+    'profiles_catalog'             = 'local-only'
+    'project_scaffold_preview'     = 'local-only'
+    'task_gc_preview'              = 'local-only'
+    'agents_sync_preview'          = 'local-only'
+    'deps_sbom'                    = 'local-only'
+    'kb_promote_preview'           = 'local-only'
+    'artifact_verify_signature'    = 'local-only'
+    'kb_ingest_capabilities'       = 'local-only'
+    'spec_lint'                    = 'local-only'
+    'spec_converge'                = 'local-only'
+    'lifecycle_status'             = 'local-only'
+    'task_packet_preview'          = 'local-only'
+    'test_oracle_audit'            = 'local-only'
+    'agentic_sbom'                 = 'local-only'
+    'handover_cleanroom_verify'    = 'local-only'
+    'intake_audit'                 = 'local-only'
+    'contract_audit'               = 'local-only'
+    'spec_scaffold_tests_preview'  = 'local-only'
+}
+
+function Get-McpToolEgressClass {
+    param(
+        [Parameter(Mandatory)][string]$ToolName,
+        [AllowNull()][Collections.IDictionary]$Registry = $null
+    )
+
+    $validClasses = @('local-only', 'private-cloud-egress', 'cloud-egress', 'public-cloud-egress')
+    if ($null -ne $Registry -and $Registry.Contains($ToolName)) {
+        $v = [string]$Registry[$ToolName]
+        if ($v -cin $validClasses) { return $v }
+        return 'public-cloud-egress'
+    }
+    if ($script:McpToolEgressClass.ContainsKey($ToolName)) {
+        return [string]$script:McpToolEgressClass[$ToolName]
+    }
+    # Fail-closed default for any unregistered tool name.
+    return 'public-cloud-egress'
+}
+
+function Test-McpCronContext {
+    param(
+        [AllowEmptyString()][string]$CallerRole = '',
+        [AllowEmptyString()][string]$Runtime = ''
+    )
+
+    if ($CallerRole -match '(?i)(?:^|[:_-])(cron|scheduler)(?:$|[:_-])') { return $true }
+    if ($Runtime -match '(?i)(?:^|[:_-])(cron|scheduler)(?:$|[:_-])') { return $true }
+    foreach ($envKey in @('DF_CRON_CONTEXT', 'KB_CRON_CONTEXT', 'RETAIN_CRON')) {
+        $val = [Environment]::GetEnvironmentVariable($envKey)
+        if (-not [string]::IsNullOrWhiteSpace($val) -and $val.Trim() -imatch '^(1|true|yes)$') {
+            return $true
+        }
+    }
+    return $false
+}
 
 function Invoke-McpCleanGit {
     param(
@@ -582,7 +650,16 @@ function Invoke-McpToolCall {
             throw 'MCP_CALLER_ROLE_FORBIDDEN'
         }
 
-        $cloudEgress = $argsDict.Contains('cloudEgress') -and $argsDict['cloudEgress'] -eq $true
+        if (-not $script:McpToolEgressClass.ContainsKey($Name)) {
+            throw "MCP_UNKNOWN_TOOL:$Name"
+        }
+
+        $toolRegistry = if ($Context.ContainsKey('ToolEgressRegistry') -and $Context['ToolEgressRegistry'] -is [Collections.IDictionary]) { $Context['ToolEgressRegistry'] } else { $null }
+        $egressClass = Get-McpToolEgressClass -ToolName $Name -Registry $toolRegistry
+        $serverRequiresCloudEgress = ($egressClass -cne 'local-only')
+        # Client cloudEgress=true may only tighten (never relax) server-side egress policy.
+        $clientDeclaredCloudEgress = $argsDict.Contains('cloudEgress') -and $argsDict['cloudEgress'] -eq $true
+        $cloudEgress = $serverRequiresCloudEgress -or $clientDeclaredCloudEgress
         $requiresFullBinding = $cloudEgress -or $Name -cin @(
             'kb_recall', 'kb_graph', 'kb_capture_draft', 'profile_list',
             'task_get_context', 'gate_run', 'handover_preview', 'backup_verify', 'kb_promote_preview',
@@ -608,7 +685,9 @@ function Invoke-McpToolCall {
             }
         }
 
-        if ($cloudEgress -and $effectiveNda -ceq 'strict-local-only') {
+        $egressBlocked = ($cloudEgress -and $effectiveNda -ceq 'strict-local-only') -or
+                         ($egressClass -ceq 'public-cloud-egress' -and $effectiveNda -cne 'public')
+        if ($egressBlocked) {
             try {
                 Write-McpAuditEntry -ProjectRoot $projectRoot -AuditLogPath $auditPath -Tool $Name -CallerProject $callerProject -CallerRole $callerRole -Status 'denied' -ErrorCode 'MCP_NDA_EGRESS_BLOCKED'
             } catch {}
@@ -684,8 +763,7 @@ function Invoke-McpToolCall {
             }
 
             'kb_capture_draft' {
-                $normRole = $callerRole.Trim().ToLowerInvariant()
-                if ($normRole -in @('cron', 'role:cron', 'background-cron')) {
+                if (Test-McpCronContext -CallerRole $callerRole) {
                     throw 'MCP_CRON_WRITE_FORBIDDEN'
                 }
                 foreach ($req in @('title', 'text', 'source', 'scope', 'author', 'runtime')) {
@@ -693,8 +771,7 @@ function Invoke-McpToolCall {
                         throw "MCP_CAPTURE_MISSING:$req"
                     }
                 }
-                $normRuntime = ([string]$argsDict['runtime']).Trim().ToLowerInvariant()
-                if ($normRuntime -in @('cron', 'role:cron', 'background-cron')) {
+                if (Test-McpCronContext -CallerRole $callerRole -Runtime ([string]$argsDict['runtime'])) {
                     throw 'MCP_CRON_WRITE_FORBIDDEN'
                 }
                 Invoke-KbCaptureDraft `
@@ -884,8 +961,7 @@ function Invoke-McpToolCall {
             }
 
             'profile_list' {
-                $normRole = $callerRole.Trim().ToLowerInvariant()
-                if ($normRole -in @('cron', 'role:cron', 'background-cron')) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
+                if (Test-McpCronContext -CallerRole $callerRole) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
                 if (-not $argsDict.Contains('vaultPath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['vaultPath'])) {
                     throw 'MCP_VAULT_PATH_REQUIRED'
                 }
@@ -952,8 +1028,7 @@ function Invoke-McpToolCall {
             }
 
             'backup_verify' {
-                $normRole = $callerRole.Trim().ToLowerInvariant()
-                if ($normRole -in @('cron', 'role:cron', 'background-cron')) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
+                if (Test-McpCronContext -CallerRole $callerRole) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
                 if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
                     throw 'MCP_ARCHIVE_PATH_REQUIRED'
                 }
@@ -1173,8 +1248,7 @@ function Invoke-McpToolCall {
             }
 
             'handover_cleanroom_verify' {
-                $normRole = $callerRole.Trim().ToLowerInvariant()
-                if ($normRole -in @('cron', 'role:cron', 'background-cron')) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
+                if (Test-McpCronContext -CallerRole $callerRole) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
                 if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
                     throw 'MCP_ARCHIVE_PATH_REQUIRED'
                 }
@@ -1224,8 +1298,7 @@ function Invoke-McpToolCall {
             }
 
             'spec_scaffold_tests_preview' {
-                $normRole = $callerRole.Trim().ToLowerInvariant()
-                if ($normRole -in @('cron', 'role:cron', 'background-cron')) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
+                if (Test-McpCronContext -CallerRole $callerRole) { throw 'MCP_CRON_ACCESS_FORBIDDEN' }
                 if (-not $argsDict.Contains('stack') -or [string]::IsNullOrWhiteSpace([string]$argsDict['stack'])) {
                     throw 'MCP_STACK_REQUIRED'
                 }
@@ -1428,7 +1501,7 @@ function Invoke-DfAgentsSync {
     } else {
         $etalonPath = Join-Path $fullRoot '.etalon.json'
         $tierVal = 'C2'
-        $ndaVal = 'private-cloud-ai-ok'
+        $ndaVal = 'strict-local-only'
         if (Test-Path -LiteralPath $etalonPath -PathType Leaf) {
             try {
                 $safePassportPath = Assert-KbLocalPath -Path $etalonPath -MustExist $true

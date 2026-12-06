@@ -30,6 +30,11 @@ function Write-Text([string]$Path,[string]$Value) {
     [IO.File]::WriteAllText($Path,$Value,$utf8)
 }
 function Hash([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Update-RecordHash($Record, [string]$Path) {
+    $h = Hash $Path
+    $Record.contentSha256 = $h
+    if ($null -ne $Record.review) { $Record.review.contentSha256 = $h }
+}
 function Reset-Fixture {
     $script:fixture=Join-Path $scratch ('проект с пробелами '+[guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($fixture)|Out-Null
@@ -53,8 +58,15 @@ function Reset-Fixture {
     Write-Text (Join-Path $fixture 'rules/policy-lock.json') ($lock|ConvertTo-Json -Depth 8)
     $records=@()
     foreach($name in @('alpha','beta','old')){
-        Write-Text (Join-Path $fixture ('knowledge/records/'+$name+'.md')) ('Привет. literal [x]. Record '+$name)
-        $records+=@{id=$name;kind='reference';title=('Title '+$name);status=$(if($name -eq 'old'){'withdrawn'}else{'draft'});path=('knowledge/records/'+$name+'.md');contentSha256=(Hash (Join-Path $fixture ('knowledge/records/'+$name+'.md')));sources=@('test:synthetic');review=$null}
+        $recPath = Join-Path $fixture ('knowledge/records/'+$name+'.md')
+        Write-Text $recPath ('Привет. literal [x]. Record '+$name)
+        $sha = Hash $recPath
+        $isOld = ($name -eq 'old')
+        $records+=@{
+            id=$name;kind='reference';title=('Title '+$name);status=$(if($isOld){'withdrawn'}else{'accepted'})
+            path=('knowledge/records/'+$name+'.md');contentSha256=$sha;sources=@('test:synthetic')
+            review=$(if($isOld){$null}else{@{by='synthetic-reviewer';at='2026-01-01T00:00:00Z';contentSha256=$sha;evidence=@('test:fixture')}})
+        }
     }
     $script:catalog=@{schemaVersion=1;projectId='15daf94b-cbb7-4bbf-80ab-16331ec80393';records=$records}
     Save-Catalog
@@ -200,7 +212,7 @@ try {
         $large='Привет '+('я'*2500)
         $record=$script:catalog.records[1]
         Write-Text (Join-Path $fixture $record.path) $large
-        $record.contentSha256=Hash (Join-Path $fixture $record.path)
+        Update-RecordHash $record (Join-Path $fixture $record.path)
         Save-Catalog
 
         $limited=(Run @('search','-Query','Привет','-Limit','1','-MaxOutputBytes','4096')).result
@@ -217,7 +229,7 @@ try {
         $large='Привет '+('я'*500)
         $record=$script:catalog.records[0]
         Write-Text (Join-Path $fixture $record.path) $large
-        $record.contentSha256=Hash (Join-Path $fixture $record.path)
+        Update-RecordHash $record (Join-Path $fixture $record.path)
         Save-Catalog
 
         $checks=@(
@@ -258,8 +270,8 @@ try {
         $script:catalog.projectId=$secondId
         $alpha=Join-Path $fixture 'knowledge/records/alpha.md'
         Write-Text $alpha 'Привет from second project'
-        $secondHash=Hash $alpha
-        $script:catalog.records[0].contentSha256=$secondHash
+        Update-RecordHash $script:catalog.records[0] $alpha
+        $secondHash=$script:catalog.records[0].contentSha256
         Save-Catalog
         $compact=@('search','-Compact','-Id','alpha','-Query','Привет')
         foreach($project in @(
@@ -355,7 +367,7 @@ try {
     Case 'LKB-002 existing body with obvious secret is refused' {
         $synthetic='password'+'='+'syntheticvalueonly123'
         Write-Text (Join-Path $fixture 'knowledge/records/alpha.md') $synthetic
-        $script:catalog.records[0].contentSha256=Hash (Join-Path $fixture 'knowledge/records/alpha.md')
+        Update-RecordHash $script:catalog.records[0] (Join-Path $fixture 'knowledge/records/alpha.md')
         Save-Catalog; $null=Run @('check') 1 'KB_POSSIBLE_SECRET'
     }
     Case 'LKB-002 orphan record is refused' {
@@ -380,7 +392,7 @@ try {
     }
     Case 'LKB-002 unsupported schema' { $script:catalog.schemaVersion=2; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_VERSION' }
     Case 'LKB-002 unknown field' { $script:catalog['futureField']='x'; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_FIELDS' }
-    Case 'LKB-002 accepted without evidence' { $script:catalog.records[0].status='accepted'; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_FIELDS' }
+    Case 'LKB-002 accepted without evidence' { $script:catalog.records[0].status='accepted'; $script:catalog.records[0].review=$null; Save-Catalog; $null=Run @('check') 1 'KB_SCHEMA_FIELDS' }
     Case 'LKB-002 content-bound review' {
         $r=$script:catalog.records[0]; $r.status='reviewed'
         $r.review=@{by='synthetic-reviewer';at='2026-01-01T00:00:00Z';contentSha256=$r.contentSha256;evidence=@('test:fixture')}
@@ -434,7 +446,7 @@ try {
         Write-Text $outside 'Synthetic outside file; no real data.'
         Remove-Item -LiteralPath $recordPath -Force
         New-Item -ItemType HardLink -Path $recordPath -Target $outside | Out-Null
-        $record.contentSha256=Hash $recordPath
+        Update-RecordHash $record $recordPath
         Save-Catalog
         $result=Run-Captured @('get','-Id','alpha')
         $errorCode=if($result.stderr -match '(KB_[A-Z_]+)'){$Matches[1]}else{'none'}
@@ -457,7 +469,7 @@ try {
         Write-Text $outside 'Synthetic outside file; no real data.'
         Remove-Item -LiteralPath $recordPath -Force
         New-Item -ItemType HardLink -Path $recordPath -Target $outside | Out-Null
-        $record.contentSha256=Hash $recordPath
+        Update-RecordHash $record $recordPath
         Save-Catalog
         $result=Run-Captured @('check')
         $errorCode=if($result.stderr -match '(KB_[A-Z_]+)'){$Matches[1]}else{'none'}
@@ -479,7 +491,7 @@ try {
         $body='x'*262144
         $bodyPath=Join-Path $fixture 'knowledge/records/alpha.md'
         Write-Text $bodyPath $body
-        $script:catalog.records[0].contentSha256=Hash $bodyPath
+        Update-RecordHash $script:catalog.records[0] $bodyPath
         Save-Catalog
         $result=(Run @('check')).result
         if($result.integrity -cne 'pass' -or $result.records -ne 3){throw 'maximum body boundary'}
@@ -535,7 +547,7 @@ try {
         $body='я'*400
         $record=$script:catalog.records|Where-Object{$_.id -ceq 'alpha'}
         Write-Text (Join-Path $fixture $record.path) $body
-        $record.contentSha256=Hash (Join-Path $fixture $record.path)
+        Update-RecordHash $record (Join-Path $fixture $record.path)
         Save-Catalog
         $arguments=@('search','-Query','Title alpha','-Limit','1')
         $baseline=Run-Captured $arguments
@@ -561,7 +573,7 @@ try {
         $body='й'*400
         $record=$script:catalog.records|Where-Object{$_.id -ceq 'alpha'}
         Write-Text (Join-Path $fixture $record.path) $body
-        $record.contentSha256=Hash (Join-Path $fixture $record.path)
+        Update-RecordHash $record (Join-Path $fixture $record.path)
         Save-Catalog
         $arguments=@('get','-Id','alpha')
         $baseline=Run-Captured $arguments
@@ -579,7 +591,7 @@ try {
         $body='я'*70000
         $record=$script:catalog.records|Where-Object{$_.id -ceq 'alpha'}
         Write-Text (Join-Path $fixture $record.path) $body
-        $record.contentSha256=Hash (Join-Path $fixture $record.path)
+        Update-RecordHash $record (Join-Path $fixture $record.path)
         Save-Catalog
         $result=Run-Captured @('search','-Query','Title alpha','-Limit','1')
         if($result.exitCode -ne 1 -or $result.stderr.Trim() -cne 'KB_OUTPUT_LIMIT' -or $result.stdoutBytes.Length -ne 0){throw 'default output budget'}
@@ -638,7 +650,7 @@ try {
     Case 'LOW-08 modern secret in an existing record is refused' {
         $value='gl'+'pat-'+('P'*36)
         Write-Text (Join-Path $fixture 'knowledge/records/alpha.md') $value
-        $script:catalog.records[0].contentSha256=Hash (Join-Path $fixture 'knowledge/records/alpha.md')
+        Update-RecordHash $script:catalog.records[0] (Join-Path $fixture 'knowledge/records/alpha.md')
         Save-Catalog; $null=Run @('check') 1 'KB_POSSIBLE_SECRET'
     }
     Case 'LOW-08 short prefix-like values remain allowed' {
@@ -702,7 +714,7 @@ try {
     Case 'LKB-007 marker discovers arbitrary folder' {
         [IO.Directory]::CreateDirectory($other)|Out-Null
         Write-Text (Join-Path $fixture '.etalon.json') (@{knowledge_base=$other}|ConvertTo-Json)
-        if((Run @('doctor')).result.sharedStatus -ne 'available_not_validated'){throw 'marker'}
+        if((Run @('doctor')).result.sharedStatus -cne 'incompatible'){throw 'marker'}
     }
     Case 'LKB-007 invalid env cannot fall back to valid marker' {
         [IO.Directory]::CreateDirectory($other)|Out-Null
@@ -795,7 +807,7 @@ try {
         if((Run @('doctor')).result.sharedStatus -ne 'not_configured'){throw 'null marker'}
     }
     Case 'LKB-007 marker without optional shared field' {
-        Write-Text (Join-Path $fixture '.etalon.json') '{"project_id":"synthetic"}'
+        Write-Text (Join-Path $fixture '.etalon.json') (@{project_id=$script:catalog.projectId}|ConvertTo-Json)
         if((Run @('doctor')).result.sharedStatus -ne 'not_configured'){throw 'optional marker'}
     }
     Case 'LKB-007 malformed shared location is refused' {
@@ -896,8 +908,104 @@ try {
         $res = Run-Captured @('doctor') $wt
         if ($res.exitCode -ne 0) { throw "Linked worktree doctor failed: $($res.stderr)" }
         $doc = ($utf8.GetString($res.stdoutBytes) | ConvertFrom-Json -Depth 8).result
-        if ($doc.source -cne 'admin-root-marker' -or $doc.sharedStatus -cne 'available_not_validated') {
+        if ($doc.source -cne 'admin-root-marker' -or $doc.sharedStatus -cne 'incompatible') {
             throw "Unexpected linked-worktree doctor result: $($doc | ConvertTo-Json -Compress)"
+        }
+    }
+    Case 'V319-KB-01 draft records excluded by default and returned with warning on -IncludeDraft' {
+        $draftPath = Join-Path $fixture 'knowledge/records/draft-rec.md'
+        Write-Text $draftPath 'Unreviewed draft body token DraftOnlyMarker.'
+        $script:catalog.records += @{
+            id='draft-rec'; kind='reference'; title='DraftOnlyTitle'; status='draft'
+            path='knowledge/records/draft-rec.md'; contentSha256=(Hash $draftPath); sources=@('test:synthetic'); review=$null
+        }
+        Save-Catalog
+
+        $noDraftSearch = (Run @('search', '-Query', 'DraftOnlyMarker')).result
+        if ($noDraftSearch.totalMatches -ne 0) { throw 'Draft returned by search without -IncludeDraft' }
+        $null = Run @('get', '-Id', 'draft-rec') 1 'KB_NOT_FOUND'
+        $noDraftCtx = (Run @('context')).result
+        if (@($noDraftCtx.records | Where-Object { $_.id -ceq 'draft-rec' }).Count -ne 0) { throw 'Draft returned by context without -IncludeDraft' }
+
+        $withDraftSearch = (Run @('search', '-Query', 'DraftOnlyMarker', '-IncludeDraft')).result
+        $withDraftGet = (Run @('get', '-Id', 'draft-rec', '-IncludeDraft')).result
+        $withDraftCtx = (Run @('context', '-IncludeDraft')).result
+        if (-not $withDraftSearch.includesDrafts -or $withDraftSearch.draftWarning -cne 'includes_unreviewed_draft_records' -or $withDraftSearch.totalMatches -ne 1 -or
+            -not $withDraftGet.includesDrafts -or $withDraftGet.record.id -cne 'draft-rec' -or
+            -not $withDraftCtx.includesDrafts -or @($withDraftCtx.records | Where-Object { $_.id -ceq 'draft-rec' }).Count -ne 1) {
+            throw 'Draft records with -IncludeDraft did not include warning or records cleanly'
+        }
+        foreach ($cmd in @('check', 'capture', 'doctor')) {
+            $null = Run @($cmd, '-IncludeDraft') 1 'KB_OPTION_NOT_SUPPORTED'
+        }
+    }
+    Case 'V319-KB-02 doctor validates shared catalog, sourceCollectionId, policy-lock drift, and inboxPending' {
+        $sharedBase = Join-Path $scratch ('shared-valid-' + [guid]::NewGuid().ToString('N'))
+        Copy-Item -LiteralPath (Join-Path $fixture 'rules') -Destination (Join-Path $sharedBase 'rules') -Recurse -Force
+        [IO.Directory]::CreateDirectory((Join-Path $sharedBase 'knowledge')) | Out-Null
+        $sharedCatObj = @{
+            schemaVersion = 2
+            projectId     = 'b32e6e64-ea32-46e5-a599-f50385d6d1a5'
+            records       = @()
+        }
+        Write-Text (Join-Path $sharedBase 'knowledge/catalog.json') ($sharedCatObj | ConvertTo-Json -Depth 6)
+        Write-Text (Join-Path $fixture '.etalon.json') (@{ project_id=$script:catalog.projectId; knowledge_base=$sharedBase } | ConvertTo-Json)
+        Write-Text (Join-Path $fixture 'data/knowledge/inbox/one.json') '{"id":"1"}'
+        Write-Text (Join-Path $fixture 'data/knowledge/inbox/two.json') '{"id":"2"}'
+
+        $docCurr = (Run @('doctor')).result
+        if ($docCurr.sharedStatus -cne 'current' -or $docCurr.compatibility -cne 'compatible' -or $docCurr.sharedSchemaVersion -ne 2 -or $docCurr.inboxPending -ne 2) {
+            throw "Expected current/compatible/inboxPending=2, got: $($docCurr | ConvertTo-Json -Compress)"
+        }
+
+        $sLockPath = Join-Path $sharedBase 'rules/policy-lock.json'
+        $sLock = Get-Content -LiteralPath $sLockPath -Raw | ConvertFrom-Json -AsHashtable
+        $sLock.version = '0.9.9'
+        Write-Text $sLockPath ($sLock | ConvertTo-Json -Depth 8)
+        $docStale = (Run @('doctor')).result
+        if ($docStale.sharedStatus -cne 'stale' -or $docStale.compatibility -cne 'policy_drift' -or -not $docStale.policyDrift) {
+            throw "Expected stale/policy_drift, got: $($docStale | ConvertTo-Json -Compress)"
+        }
+
+        $sharedCatObj.projectId = [guid]::NewGuid().ToString('D')
+        Write-Text (Join-Path $sharedBase 'knowledge/catalog.json') ($sharedCatObj | ConvertTo-Json -Depth 6)
+        $docIncompat = (Run @('doctor')).result
+        if ($docIncompat.sharedStatus -cne 'incompatible' -or $docIncompat.compatibility -cne 'source_collection_mismatch') {
+            throw "Expected incompatible/source_collection_mismatch, got: $($docIncompat | ConvertTo-Json -Compress)"
+        }
+    }
+    Case 'V319-KB-06 doctor rejects marker project_id mismatch with catalog projectId' {
+        Write-Text (Join-Path $fixture '.etalon.json') (@{ project_id=[guid]::NewGuid().ToString('D') } | ConvertTo-Json)
+        $null = Run @('doctor') 1 'KB_PROJECT_ID_MISMATCH'
+    }
+    Case 'V319-KB-06 Assert-NoObviousSecret allows benign task-/risk- slugs while blocking real sk- tokens' {
+        $safe = Run (Capture-Arguments 'Review task-worktree-recovery-example and risk-assessment-documentation slugs.')
+        if ($safe.result.status -cne 'draft') { throw 'Benign slug was rejected' }
+        $realSk = 'sk' + '-proj-' + ('A' * 36)
+        $null = Run (Capture-Arguments ("Bearer $realSk")) 1 'KB_POSSIBLE_SECRET'
+    }
+    Case 'V319-KB-06 KB_DEBUG=1 emits exception class without leaking paths and verify-runtime failure returns KB_RUNTIME_UNSUPPORTED' {
+        $catPath = Join-Path $fixture 'knowledge/catalog.json'
+        $origAcl = Get-Acl -LiteralPath $catPath
+        $denyAcl = Get-Acl -LiteralPath $catPath
+        $acct = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $denyAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($acct,[Security.AccessControl.FileSystemRights]::ReadAndExecute,[Security.AccessControl.AccessControlType]::Deny))
+        try {
+            Set-Acl -LiteralPath $catPath -AclObject $denyAcl
+            $dbgRes = Run-Captured @('check') $fixture @{ KB_DEBUG = '1' }
+            if ($dbgRes.exitCode -ne 1 -or -not $dbgRes.stderr.Contains('KB_DEBUG:') -or -not $dbgRes.stderr.Contains('KB_INTERNAL_ERROR') -or $dbgRes.stderr.Contains($fixture)) {
+                throw "KB_DEBUG=1 behavior unexpected: $($dbgRes.stderr)"
+            }
+        } finally { Set-Acl -LiteralPath $catPath -AclObject $origAcl }
+
+        $rtFaultRoot = Join-Path $scratch ('rt-fault-' + [guid]::NewGuid().ToString('N'))
+        $rtScripts = Join-Path $rtFaultRoot 'scripts'
+        [IO.Directory]::CreateDirectory($rtScripts) | Out-Null
+        Copy-Item -LiteralPath $cli -Destination (Join-Path $rtScripts 'kb.ps1') -Force
+        Write-Text (Join-Path $rtScripts 'verify-runtime.ps1') "param([switch]`$Quiet)`nthrow 'RUNTIME_TOO_OLD'`n"
+        $rtRes = Run-Captured @('check') $fixture @{} (Join-Path $rtScripts 'kb.ps1')
+        if ($rtRes.exitCode -ne 1 -or $rtRes.stderr.Trim() -cne 'KB_RUNTIME_UNSUPPORTED') {
+            throw "Expected KB_RUNTIME_UNSUPPORTED, got: $($rtRes.stderr)"
         }
     }
     # Owner contract: preserve approved rule numbers and the exact ten locales.
@@ -913,7 +1021,7 @@ try {
     if(($locales -join ',') -cne 'ru,en,zh-Hans,hi,es,ar,fr,bn,pt-BR,de'){throw 'owner contract: locale set'}
     $script:passed++
     Write-Output 'PASS: LKB-001 owner rule and locale contract'
-    if ($passed -ne 92) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 92, got " + $passed) }
+    if ($passed -ne 97) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 97, got " + $passed) }
     Write-Output ('KB-REGRESSIONS: '+$passed+' passed, 0 failed')
     exit 0
 } catch {

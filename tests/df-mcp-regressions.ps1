@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -63,27 +63,85 @@ try {
     }
 
     $passportPath = Join-Path $projRoot '.etalon.json'
-    $egressRequest = '{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"project_brief","arguments":{"cloudEgress":true,"ndaLevel":"public-ok"}}}'
+    $egressRequest = '{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"project_brief","arguments":{"cloudEgress":true,"ndaLevel":"public"}}}'
     try {
         [IO.File]::Delete($passportPath)
-        foreach ($passportText in @($null, '{broken', '{"ndaLevel":"unknown"}', '[{"ndaLevel":"public-ok"}]', '{"ndaLevel":"strict-local-only"}')) {
+        foreach ($passportText in @($null, '{broken', '{"ndaLevel":"unknown"}', '[{"ndaLevel":"public"}]', '{"ndaLevel":"strict-local-only"}', $etalon.Replace('strict-local-only', 'public-ok'))) {
             if ($null -ne $passportText) { [IO.File]::WriteAllText($passportPath, $passportText, $utf8) }
             $reply = (Invoke-McpRequest -RequestJson $egressRequest -Context $ctx) | ConvertFrom-Json
             Assert-That ($reply.result.isError -and ($reply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED') "MCP denies cloud egress for passport [$passportText]"
         }
-        [IO.File]::WriteAllText($passportPath, $etalon.Replace('strict-local-only', 'public-ok'), $utf8)
+        [IO.File]::WriteAllText($passportPath, $etalon.Replace('strict-local-only', 'public'), $utf8)
         $reply = (Invoke-McpRequest -RequestJson $egressRequest -Context $ctx) | ConvertFrom-Json
         Assert-That (-not $reply.result.isError) 'MCP allows egress under a valid public passport'
-        $reply = (Invoke-McpRequest -RequestJson $egressRequest.Replace('"ndaLevel":"public-ok"', '"ndaLevel":"strict-local-only"') -Context $ctx) | ConvertFrom-Json
+        $reply = (Invoke-McpRequest -RequestJson $egressRequest.Replace('"ndaLevel":"public"', '"ndaLevel":"strict-local-only"') -Context $ctx) | ConvertFrom-Json
         Assert-That ($reply.result.isError -and ($reply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED') 'MCP honors a narrower request NDA policy'
+        $legacyReqReply = (Invoke-McpRequest -RequestJson $egressRequest.Replace('"ndaLevel":"public"', '"ndaLevel":"public-ok"') -Context $ctx) | ConvertFrom-Json
+        Assert-That ($legacyReqReply.result.isError -and ($legacyReqReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED') 'MCP rejects non-canonical request ndaLevel=public-ok fail-closed'
+
+        # V319-MCP-01 (A-04): Server-side egress registry blocks egress even when client omits cloudEgress or sets cloudEgress=false
+        [IO.File]::WriteAllText($passportPath, $etalon, $utf8)
+        $srvEgressCtx = @{
+            ProjectRoot            = $projRoot
+            IndexPath              = $indexFile
+            AuditLogPath           = $auditFile
+            DefaultCallerProjectId = $projId
+            DefaultCallerRole      = 'role:lead-ai'
+            ToolEgressRegistry     = @{ project_brief = 'cloud-egress' }
+        }
+        $spoofFalseReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1021,"method":"tools/call","params":{"name":"project_brief","arguments":{"cloudEgress":false}}}' -Context $srvEgressCtx) | ConvertFrom-Json
+        $omittedEgressReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1022,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $srvEgressCtx) | ConvertFrom-Json
+        Assert-That (
+            $spoofFalseReply.result.isError -and ($spoofFalseReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED' -and
+            $omittedEgressReply.result.isError -and ($omittedEgressReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED'
+        ) 'MCP determines egress policy from server-side registry regardless of client cloudEgress flag'
+
+        [IO.File]::WriteAllText($passportPath, $etalon.Replace('strict-local-only', 'private-cloud-ai-ok'), $utf8)
+        $pubRegistryCtx = @{
+            ProjectRoot            = $projRoot
+            IndexPath              = $indexFile
+            AuditLogPath           = $auditFile
+            DefaultCallerProjectId = $projId
+            DefaultCallerRole      = 'role:lead-ai'
+            ToolEgressRegistry     = @{ project_brief = 'public-cloud-egress' }
+        }
+        $privBlockReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1023,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $pubRegistryCtx) | ConvertFrom-Json
+        [IO.File]::WriteAllText($passportPath, $etalon.Replace('strict-local-only', 'public'), $utf8)
+        $pubAllowReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1024,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $pubRegistryCtx) | ConvertFrom-Json
+        Assert-That (
+            $privBlockReply.result.isError -and ($privBlockReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_NDA_EGRESS_BLOCKED' -and
+            -not $pubAllowReply.result.isError
+        ) 'MCP blocks public-cloud-egress tools on private-cloud-ai-ok passport and allows only on public passport'
     } finally {
         [IO.File]::WriteAllText($passportPath, $etalon, $utf8)
     }
 
-    $packetRequest = '{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{"taskId":"T-050","ndaLevel":"public-ok","providerClass":"private-cloud"}}}'
+    $packetRequest = '{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{"taskId":"T-050","ndaLevel":"public","providerClass":"private-cloud"}}}'
     $packetReply = (Invoke-McpRequest -RequestJson $packetRequest -Context $ctx) | ConvertFrom-Json
     $packetPayload = $packetReply.result.content[0].text | ConvertFrom-Json
     Assert-That ($packetPayload.status -ceq 'fail' -and 'PACKET_NDA_PROVIDER_BLOCKED' -cin $packetPayload.findings.code) 'MCP task packet keeps the server NDA policy'
+
+    # V319-MCP-01 (NEW-22): Project without .etalon.json defaults TaskPacket to strict-local-only
+    $noPassportDir = Join-Path $fixtureRoot 'no-passport-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $noPassportDir 'tasks'))
+    [IO.File]::WriteAllText((Join-Path $noPassportDir 'tasks/T-051-default.md'), "# T-051 — Default NDA`n`nСтатус: in_progress`n`n## Зона файлов`n`n- ``src/a.ts```n", $utf8)
+    $defaultNdaPkt = Get-DfTaskPacket -ProjectRoot $noPassportDir -TaskId 'T-051' -ProviderClass 'private-cloud'
+    Assert-That ($defaultNdaPkt.status -ceq 'fail' -and 'PACKET_NDA_PROVIDER_BLOCKED' -cin @($defaultNdaPkt.findings | ForEach-Object { $_['code'] })) 'Get-DfTaskPacket defaults missing passport to strict-local-only'
+
+    # V319-MCP-01 (A-17): Cron env and scheduler roles blocked cleanly
+    $schedulerCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:scheduler' }
+    $schedReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1031,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"T","text":"B","source":"s","scope":"project","author":"bot","runtime":"mcp"}}}' -Context $schedulerCtx) | ConvertFrom-Json
+    $prevDfCronEnv = $env:DF_CRON_CONTEXT
+    $env:DF_CRON_CONTEXT = '1'
+    try {
+        $envCronReply = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1032,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"T","text":"B","source":"s","scope":"project","author":"bot","runtime":"mcp"}}}' -Context $ctx) | ConvertFrom-Json
+    } finally {
+        $env:DF_CRON_CONTEXT = $prevDfCronEnv
+    }
+    Assert-That (
+        $schedReply.result.isError -and ($schedReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CRON_WRITE_FORBIDDEN' -and
+        $envCronReply.result.isError -and ($envCronReply.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CRON_WRITE_FORBIDDEN'
+    ) 'MCP cron guard blocks role:scheduler and DF_CRON_CONTEXT=1'
 
     $unboundCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile }
     $captureRequest = '{"jsonrpc":"2.0","id":104,"method":"tools/call","params":{"name":"kb_capture_draft","arguments":{"title":"Synthetic","text":"Fixture","source":"test","scope":"project","author":"test","runtime":"mcp"}}}'
@@ -384,6 +442,38 @@ try {
     # Verify audit log recorded entries cleanly without secrets
     $auditLines = @([IO.File]::ReadAllLines($auditFile, $utf8))
     Assert-That ($auditLines.Count -ge 8) 'MCP audit log writes structured JSONL entries'
+
+    # V319-MCP-01 (P3-6): df-mcp.ps1 outer catch preserves JSON-RPC request id
+    $faultMcpRoot = Join-Path $fixtureRoot 'fault-df-mcp'
+    $faultMcpScripts = Join-Path $faultMcpRoot 'scripts'
+    $faultMcpLib = Join-Path $faultMcpScripts 'lib'
+    [void][IO.Directory]::CreateDirectory($faultMcpLib)
+    Copy-Item -LiteralPath $mcpScript -Destination (Join-Path $faultMcpScripts 'df-mcp.ps1') -Force
+    [IO.File]::WriteAllText((Join-Path $faultMcpLib 'DfMcp.psm1'), "function Invoke-McpRequest { param([string]`$RequestJson, [hashtable]`$Context) throw 'FORCED_OUTER_FAULT' }`nExport-ModuleMember -Function Invoke-McpRequest`n", $utf8)
+    $fPsi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    $fPsi.UseShellExecute = $false
+    $fPsi.RedirectStandardInput = $true
+    $fPsi.RedirectStandardOutput = $true
+    $fPsi.RedirectStandardError = $true
+    $fPsi.StandardOutputEncoding = $utf8
+    $fPsi.StandardErrorEncoding = $utf8
+    foreach ($a in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $faultMcpScripts 'df-mcp.ps1'), '-ProjectRoot', $projRoot)) { $fPsi.ArgumentList.Add($a) }
+    $fProc = [Diagnostics.Process]::Start($fPsi)
+    try {
+        $fWriter = [IO.StreamWriter]::new($fProc.StandardInput.BaseStream, $utf8)
+        $fWriter.WriteLine('{"jsonrpc":"2.0","id":77,"method":"initialize","params":{}}')
+        $fWriter.WriteLine('{"jsonrpc":"2.0","id":"req-abc","method":"tools/list","params":{}}')
+        $fWriter.Flush()
+        $fWriter.Dispose()
+        $fOut = @($fProc.StandardOutput.ReadToEnd().TrimEnd() -split "`r?`n" | Where-Object { $_ })
+        if (-not $fProc.WaitForExit(15000)) { $fProc.Kill($true); throw 'MCP_FAULT_TIMEOUT' }
+        $f1 = $fOut[0] | ConvertFrom-Json
+        $f2 = $fOut[1] | ConvertFrom-Json
+        Assert-That ($f1.id -eq 77 -and $f1.error.code -eq -32603 -and $f2.id -ceq 'req-abc' -and $f2.error.code -eq -32603) 'df-mcp.ps1 outer catch preserves integer and string JSON-RPC id'
+    } finally {
+        if (-not $fProc.HasExited) { $fProc.Kill($true) }
+        $fProc.Dispose()
+    }
 
     # 4. Agents sync into isolated directory
     $syncTarget = Join-Path $fixtureRoot 'synced-adapters'

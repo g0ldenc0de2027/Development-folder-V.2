@@ -58,13 +58,25 @@ try {
     $htmlDraft = [IO.File]::ReadAllText((Join-Path $projRoot $htmlOut.draftPath), $utf8) | ConvertFrom-Json
     Assert-IngestCheck ($htmlDraft.text.Contains('Safe Heading') -and $htmlDraft.text.Contains('Useful & Clean Content') -and -not $htmlDraft.text.Contains('alert(1)') -and -not $htmlDraft.text.Contains('color:red')) 'Tier A HTML ingest strips script/style tags cleanly'
 
-    # 3. Secret refusal
+    # 3. Secret refusal (including tail past 60,000 char truncation boundary) & safe slug allowance
     $secretPath = Join-Path $samplesDir 'leak.txt'
     $fakeToken = 'ghp_' + ('A' * 24)
     [IO.File]::WriteAllText($secretPath, "token=$fakeToken`n", $utf8)
     $secBlocked = $false
     try { $null = Invoke-KbSafeIngest -ProjectRoot $projRoot -Path $secretPath } catch { $secBlocked = ($_.Exception.Message -ceq 'KB2_POSSIBLE_SECRET') }
     Assert-IngestCheck $secBlocked 'Tier A secret content fails closed with KB2_POSSIBLE_SECRET'
+
+    $longSecretPath = Join-Path $samplesDir 'long-leak.txt'
+    $tailSecret = 'sk' + '-proj-' + ('Z' * 30)
+    [IO.File]::WriteAllText($longSecretPath, (('x' * 60500) + "`n" + $tailSecret + "`n"), $utf8)
+    $longSecBlocked = $false
+    try { $null = Invoke-KbSafeIngest -ProjectRoot $projRoot -Path $longSecretPath } catch { $longSecBlocked = ($_.Exception.Message -ceq 'KB2_POSSIBLE_SECRET') }
+    Assert-IngestCheck $longSecBlocked 'Tier A secret past 60k char truncation fails closed before substring cut'
+
+    $safeSlugPath = Join-Path $samplesDir 'safe-slugs.md'
+    [IO.File]::WriteAllText($safeSlugPath, "# Task Notes`ntask-worktree-recovery-example risk-assessment-documentation`n", $utf8)
+    $safeSlugOut = Invoke-KbSafeIngest -ProjectRoot $projRoot -Path $safeSlugPath -DryRun
+    Assert-IngestCheck ($safeSlugOut.status -ceq 'dry-run') 'Benign hyphenated slugs containing task-/risk- are not flagged as secrets'
 
     # 4. Tier B DOCX clean + XXE fail-closed + ZipSlip fail-closed
     $cleanDocx = Join-Path $samplesDir 'clean.docx'
@@ -120,6 +132,26 @@ try {
     $pdfBlocked = $false
     try { $null = Invoke-KbSafeIngest -ProjectRoot $projRoot -Path $jsPdf } catch { $pdfBlocked = ($_.Exception.Message -ceq 'KB_INGEST_PDF_ACTIVE_CONTENT') }
     Assert-IngestCheck $pdfBlocked 'Tier B PDF with OpenAction/JS fails closed with KB_INGEST_PDF_ACTIVE_CONTENT'
+
+    $hexPdf = Join-Path $samplesDir 'hex-active.pdf'
+    [IO.File]::WriteAllText($hexPdf, "%PDF-1.4`n1 0 obj << /Open#41ction 2 0 R /#4A#53 (app.alert(1)) >> endobj`nBT (Text) Tj ET`n%%EOF`n", $utf8)
+    $hexBlocked = $false
+    try { $null = Invoke-KbSafeIngest -ProjectRoot $projRoot -Path $hexPdf } catch { $hexBlocked = ($_.Exception.Message -ceq 'KB_INGEST_PDF_ACTIVE_CONTENT') }
+    Assert-IngestCheck $hexBlocked 'Tier B PDF with hex-escaped #XX active-content names fails closed'
+
+    $flatePdf = Join-Path $samplesDir 'flate-active.pdf'
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $compressedMem = [IO.MemoryStream]::new()
+    $zWriter = [IO.Compression.ZLibStream]::new($compressedMem, [IO.Compression.CompressionMode]::Compress, $true)
+    $payloadBytes = $latin1.GetBytes('<< /JavaScript (app.alert(1)) >>')
+    $zWriter.Write($payloadBytes, 0, $payloadBytes.Length)
+    $zWriter.Dispose()
+    $compressedLatin1 = $latin1.GetString($compressedMem.ToArray())
+    $compressedMem.Dispose()
+    [IO.File]::WriteAllText($flatePdf, ("%PDF-1.4`n1 0 obj << /Filter /FlateDecode /Length 40 >>`nstream`n" + $compressedLatin1 + "`nendstream`nendobj`nBT (Text) Tj ET`n%%EOF`n"), $latin1)
+    $flateBlocked = $false
+    try { $null = Invoke-KbSafeIngest -ProjectRoot $projRoot -Path $flatePdf } catch { $flateBlocked = ($_.Exception.Message -ceq 'KB_INGEST_PDF_ACTIVE_CONTENT') }
+    Assert-IngestCheck $flateBlocked 'Tier B PDF with FlateDecode-compressed active content fails closed'
 
     # 6. Tier C & Tier D fail-closed
     foreach ($pair in @(
