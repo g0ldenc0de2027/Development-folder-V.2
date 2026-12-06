@@ -64,7 +64,7 @@ try {
     $fullPkt = Get-DfTaskPacket -ProjectRoot $projDir -TaskId 'T-001' -RiskProfile 'Full'
     Assert-That (
         $fullLint.status -ceq 'pass' -and $fullLint.errorCount -eq 0 -and $fullLint.warningCount -eq 0 -and
-        $fullConv.status -ceq 'fail' -and $fullConv.implemented -eq 0 -and $fullConv.stale -eq 2 -and
+        $fullConv.status -ceq 'fail' -and $fullConv.implemented -eq 0 -and $fullConv.partial -eq 2 -and $fullConv.stale -eq 0 -and
         $fullIntake.status -ceq 'fail' -and $fullIntake.protocolFactsCount -eq 0 -and $fullIntake.openQuestions -eq 12 -and $fullIntake.openBlockers -eq 0 -and $fullIntake.glossaryTermsCount -ge 3 -and
         $fullContract.status -ceq 'pass' -and $fullContract.hasRfc9457 -and
         $fullLc.transitionAllowed -eq $true -and

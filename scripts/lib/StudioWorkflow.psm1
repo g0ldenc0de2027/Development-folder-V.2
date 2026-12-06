@@ -651,36 +651,42 @@ function Invoke-DfTestOracleAudit {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
-        [string[]]$TargetPaths = @('tests'),
+        [string[]]$TargetPaths = @('tests', 'test', 'cmd', 'src'),
         [switch]$Strict
     )
 
     $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
-    $testExtensions = @('.ps1', '.py', '.ts', '.js', '.cs', '.go', '.rs')
+    $testExtensions = @('.ps1', '.py', '.ts', '.js', '.cs', '.go', '.rs', '.dart')
+    $testNamePattern = '(?i)(?:^test[_-]|[._-]tests?\.|tests?\.cs$|test\.dart$|_checks\.ps1$)'
     $filesToScan = [Collections.Generic.List[object]]::new()
     $seenRel = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($tp in $TargetPaths) {
         $loc = Resolve-WorkflowScopedPath -ProjectRoot $rootFull -RelativePath $tp
-        if ([IO.File]::Exists($loc.FullPath)) {
-            $fi = [IO.FileInfo]::new($loc.FullPath)
-            if ($fi.Extension -in $testExtensions -and -not $script:WorkflowHelperNames.Contains($fi.Name) -and $seenRel.Add($loc.RelPath)) {
-                $filesToScan.Add([pscustomobject]@{ FullPath = $fi.FullName; RelPath = $loc.RelPath })
-            }
+        $explicitFile = [IO.File]::Exists($loc.FullPath)
+        $candidates = if ($explicitFile) {
+            [IO.FileInfo]::new($loc.FullPath)
         } elseif ([IO.Directory]::Exists($loc.FullPath)) {
-            foreach ($fi in @(Get-ChildItem -LiteralPath $loc.FullPath -Recurse -File | Sort-Object FullName)) {
-                if ($fi.Extension -in $testExtensions -and -not $script:WorkflowHelperNames.Contains($fi.Name)) {
-                    $rel = [IO.Path]::GetRelativePath($rootFull, $fi.FullName).Replace('\', '/')
-                    if ($seenRel.Add($rel)) {
-                        $filesToScan.Add([pscustomobject]@{ FullPath = $fi.FullName; RelPath = $rel })
-                    }
-                }
+            Get-ChildItem -LiteralPath $loc.FullPath -Recurse -File | Sort-Object FullName
+        }
+        foreach ($fi in $candidates) {
+            if ($fi.Extension -notin $testExtensions -or $script:WorkflowHelperNames.Contains($fi.Name)) { continue }
+            $rel = [IO.Path]::GetRelativePath($rootFull, $fi.FullName).Replace('\', '/')
+            $testDirectory = $rel -match '(?:^|/)(?:tests?|__tests__)(?:/|$)'
+            $safe = Resolve-WorkflowScopedPath -ProjectRoot $rootFull -RelativePath $rel
+            if (-not ($explicitFile -or $testDirectory -or $fi.Name -match $testNamePattern)) {
+                if ($fi.Extension -ine '.rs' -or [IO.File]::ReadAllText($safe.FullPath, $script:WorkflowUtf8) -notmatch '(?m)^\s*#\[test\]') { continue }
+            }
+            if ($seenRel.Add($rel)) {
+                $filesToScan.Add([pscustomobject]@{ FullPath = $safe.FullPath; RelPath = $rel })
             }
         }
     }
 
     $findings = [Collections.Generic.List[object]]::new()
-    $skipPattern = '@pytest\.mark\.skip\b|pytest\.skip\(|\b(?:it|test|describe)\.skip\(|\b(?:xit|xdescribe)\s*\(|\[Fact\(\s*Skip\s*=|\bt\.Skip\(|#\[ignore\]'
+    $skippedPatterns = [Collections.Generic.List[object]]::new()
+    $skipPattern = '@pytest\.mark\.skip\b|pytest\.skip\(|\b(?:it|test|describe)\.skip\(|\b(?:xit|xdescribe)\s*\(|\[Fact\(\s*Skip\s*=|\bt\.Skip\(|#\[ignore(?:\s*=.*?)?\]'
+    $dartSkipPattern = '\bskip\s*:\s*(?:true\b|["''][^"'']+["''])'
     $tautologyPattern = '(?i)\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(\s*\$true\s*\)(?:\s*$|\s*#)|\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(?\s*(?:1\s*-eq\s*1|\$true\s*-eq\s*\$true)\b|\bassert\s+True\b|expect\(\s*(?:true|1)\s*\)\.toBe\(\s*(?:true|1)\s*\)'
     $weakPattern = '(?i)\bexpect\([^)]+\)\.to(?:BeDefined|BeTruthy|BeFalsy|BeNull)\(\s*\)|\.Should\(\)\.Not\.BeNull\(\s*\)|\bAssert\.(?:Is)?NotNull\([^)]+\)|\bassert\s+[A-Za-z_][A-Za-z0-9_.]*\s+is\s+not\s+None\s*(?:#.*)?$'
     $assertionPattern = '(?i)\bAssert(?:-[A-Za-z]+)?\b|\bthrow\s+["'']FAIL:|PASS:|\bassert\b|expect\(|Should\s|t\.Error|t\.Fatal|#\[test\]|def\s+test_|pytest\.|@Test\b|\[Fact\]|\[Theory\]|\b(?:test|it)\s*\('
@@ -707,11 +713,13 @@ function Invoke-DfTestOracleAudit {
         for ($idx = 0; $idx -lt $lines.Count; $idx++) {
             $ln = $lines[$idx]
             $tr = $ln.Trim()
-            if ($tr.StartsWith('#') -or $tr.StartsWith('//')) { continue }
+            if (($tr.StartsWith('#') -and -not $tr.StartsWith('#[')) -or $tr.StartsWith('//')) { continue }
             $nonCommentLines.Add($ln)
 
-            if ($tr -match $skipPattern) {
+            if ($tr -match $skipPattern -or ($item.RelPath -like '*.dart' -and $tr -match $dartSkipPattern)) {
+                $matchedSkip = $Matches[0]
                 $hasReason = ($tr -match '(?i)(?:reason|issue|ticket|todo)\s*[:=]')
+                $skippedPatterns.Add([pscustomobject]@{ path = $item.RelPath; line = $idx + 1; pattern = $matchedSkip; justified = $hasReason })
                 if (-not $hasReason) {
                     $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
                     $findings.Add((New-WorkflowFinding -Severity $sev -Code 'ORACLE_SKIPPED_TEST' -ControlId 'CTRL-06' -Target "$($item.RelPath):$($idx + 1)" -Message 'Unjustified skipped test detected (add reason:/issue:/ticket: or remove skip)'))
@@ -746,7 +754,7 @@ function Invoke-DfTestOracleAudit {
 
     $errors = @($findings | Where-Object { $_.severity -ceq 'ERROR' }).Count
     $warnings = @($findings | Where-Object { $_.severity -ceq 'WARN' }).Count
-    $status = if ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
+    $status = if ($filesToScan.Count -eq 0) { 'NOT_COVERED' } elseif ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
 
     return [pscustomobject][ordered]@{
         schemaVersion = 1
@@ -754,6 +762,10 @@ function Invoke-DfTestOracleAudit {
         status        = $status
         strict        = [bool]$Strict
         scannedFiles  = $filesToScan.Count
+        discoveredTestFiles = @($filesToScan | ForEach-Object RelPath)
+        skippedPatterns = @($skippedPatterns)
+        heuristicStaticCount = $filesToScan.Count
+        runtimeExecutedCount = 0
         errorCount    = $errors
         warningCount  = $warnings
         findings      = @($findings)
