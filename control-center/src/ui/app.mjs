@@ -453,7 +453,7 @@ document.addEventListener('click', async (ev) => {
         return render();
       }
       if (kind === 'viewer-restart') {
-        await transport.callTool('app_project_viewer_action', { action: 'restart', port: 8765 });
+        await transport.callTool('app_project_viewer_action', { action: 'restart', port: 8765, confirmAction: true });
         await refreshDashboard(true);
         return addToast('Project Viewer V2 перезапущен с новым токеном');
       }
@@ -499,12 +499,13 @@ document.addEventListener('click', async (ev) => {
       const res = await transport.callTool('app_wave_action', {
         action: 'run_wave',
         manifestName: state.selectedManifest || 'tickets-manifest.json',
+        confirmAction: true,
       });
       await refreshDashboard(true);
       return addToast(`Волна запущена (${res?.job?.jobId || 'ok'})`);
     }
     if (action === 'stop-job') {
-      await transport.callTool('app_wave_action', { action: 'stop_process', jobId: btn.dataset.job });
+      await transport.callTool('app_wave_action', { action: 'stop_process', jobId: btn.dataset.job, confirmAction: true });
       await refreshDashboard(true);
       return addToast('Процесс остановлен');
     }
@@ -513,7 +514,7 @@ document.addEventListener('click', async (ev) => {
         title: 'Аварийная остановка всех воркеров',
         message: 'Остановить все запущенные Control Center процессы и поставить очередь на паузу?',
         onConfirm: async () => {
-          await transport.callTool('app_wave_action', { action: 'emergency_stop_all' });
+          await transport.callTool('app_wave_action', { action: 'emergency_stop_all', confirmAction: true });
           await refreshDashboard(true);
           addToast('Все процессы остановлены, очередь на паузе');
         },
@@ -644,6 +645,7 @@ document.addEventListener('click', async (ev) => {
     if (action === 'submit-create-ai-ticket') {
       const ws = (document.getElementById('nt-writeset')?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       const acc = (document.getElementById('nt-acc')?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const runNow = Boolean(document.getElementById('nt-run-now')?.checked);
       const res = await transport.callTool('app_create_ai_ticket', {
         id: document.getElementById('nt-id')?.value?.trim(),
         taskId: document.getElementById('nt-taskid')?.value?.trim() || 'T-999',
@@ -655,8 +657,9 @@ document.addEventListener('click', async (ev) => {
         writeSet: ws,
         acceptance: acc,
         testCommand: document.getElementById('nt-testcmd')?.value?.trim() || '',
-        runImmediately: Boolean(document.getElementById('nt-run-now')?.checked),
+        runImmediately: runNow,
         agent: document.getElementById('nt-agent')?.value || 'auto',
+        confirmAction: runNow,
       });
       state.createAiTicketModal = false;
       state.selectedManifest = res.manifestName || state.selectedManifest;
@@ -664,7 +667,7 @@ document.addEventListener('click', async (ev) => {
       return addToast(res?.job ? `Задача создана и запущена (${res.job.jobId})` : `Задача ${res.ticket?.id} добавлена на доску`);
     }
     if (action === 'delete-ai-ticket') {
-      await transport.callTool('app_delete_ai_ticket', { ticketId: btn.dataset.ticket, manifestName: btn.dataset.manifest });
+      await transport.callTool('app_delete_ai_ticket', { ticketId: btn.dataset.ticket, manifestName: btn.dataset.manifest, confirmAction: true });
       state.selectedTicketId = null;
       await refreshDashboard(true);
       return addToast(`Задача ${btn.dataset.ticket} удалена из манифеста`);
@@ -679,6 +682,7 @@ document.addEventListener('click', async (ev) => {
         taskId: document.getElementById('vt-id')?.value?.trim(),
         slug: document.getElementById('vt-slug')?.value?.trim(),
         title: document.getElementById('vt-title')?.value?.trim(),
+        confirmAction: btn.dataset.mode === 'task_new_create',
       });
       state.newV2TaskModal = false;
       state.tasksViewMode = 'v2';
@@ -745,7 +749,11 @@ document.addEventListener('click', async (ev) => {
     if (action === 'open-link') { await transport.openExternalLink(btn.dataset.url); return; }
     if (action === 'viewer-cmd') {
       const cmd = btn.dataset.cmd || 'status';
-      const res = await transport.callTool('app_project_viewer_action', { action: cmd, port: 8765 });
+      const res = await transport.callTool('app_project_viewer_action', {
+        action: cmd,
+        port: 8765,
+        confirmAction: ['start', 'restart', 'stop'].includes(cmd),
+      });
       await refreshDashboard(true);
       const pv = res?.projectViewer;
       if (cmd === 'start') return addToast(pv?.url ? `Project Viewer V2 запущен (:${pv.port})` : 'Project Viewer V2 запущен');
@@ -797,6 +805,7 @@ document.addEventListener('click', async (ev) => {
         riskProfile: document.getElementById('fac-risk')?.value || 'Lite',
         ndaLevel: document.getElementById('fac-nda')?.value || 'private-cloud-ai-ok',
         clientContour: Boolean(document.getElementById('fac-client-contour')?.checked),
+        confirmAction: btn.dataset.mode === 'scaffold_create',
       });
       await refreshDashboard(true);
       return addToast(btn.dataset.mode === 'scaffold_preview' ? 'Dry-Run предпросмотр готов' : `Проект ${state.factoryName} создан!`);
@@ -840,7 +849,11 @@ document.addEventListener('click', async (ev) => {
     if (action === 'backup-cmd') {
       const targetId = document.getElementById('bak-target-select')?.value || 'v2:main';
       state.selectedEngTarget = targetId;
-      await transport.callTool('app_backup_action', { action: btn.dataset.cmd, targetId });
+      await transport.callTool('app_backup_action', {
+        action: btn.dataset.cmd,
+        targetId,
+        confirmAction: btn.dataset.cmd === 'backup_run',
+      });
       await refreshDashboard(true);
       return addToast(`Операция ${btn.dataset.cmd} завершена`);
     }
@@ -851,7 +864,7 @@ document.addEventListener('click', async (ev) => {
       card?.querySelectorAll('[data-ext-param]').forEach((inp) => {
         values[inp.dataset.extParam] = inp.value;
       });
-      await transport.callTool('app_run_extension', { extensionId: btn.dataset.ext, targetId, values });
+      await transport.callTool('app_run_extension', { extensionId: btn.dataset.ext, targetId, values, confirmAction: true });
       await refreshDashboard(true);
       return addToast(`Расширение ${btn.dataset.ext} выполнено`);
     }
@@ -866,18 +879,19 @@ document.addEventListener('click', async (ev) => {
         subcommand: sub,
         acceptsTargetProject: Boolean(document.getElementById('ne-target')?.checked),
         parameters: [],
+        confirmAction: true,
       });
       state.addExtensionModal = false;
       await refreshDashboard(true);
       return addToast('Команда-расширение добавлена в панель');
     }
     if (action === 'remove-extension') {
-      await transport.callTool('app_remove_extension', { extensionId: btn.dataset.ext });
+      await transport.callTool('app_remove_extension', { extensionId: btn.dataset.ext, confirmAction: true });
       await refreshDashboard(true);
       return addToast('Пользовательское расширение удалено');
     }
     if (action === 'rebuild-panel') {
-      const res = await transport.callTool('app_rebuild_panel', {});
+      const res = await transport.callTool('app_rebuild_panel', { confirmAction: true });
       return addToast(res?.message || 'UI бандл пересобран');
     }
   } catch (err) {

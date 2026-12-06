@@ -4,13 +4,19 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { discoverCodexCatalog } from '../src/core/adapters.mjs';
-import { ControlConfigStore, isCtrl03ProtectedPath } from '../src/core/config-store.mjs';
+import { discoverAntigravityCatalog, discoverCodexCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
+import {
+  ControlConfigStore,
+  isCtrl03ProtectedPath,
+  normalizeCustomExtension,
+  resolveWorkspaceRoots,
+} from '../src/core/config-store.mjs';
 import { stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
-import { redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
+import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
 import { collectAllTelemetry, estimateCacheSavingsUsd, estimateCostUsd, resolvePricingRate } from '../src/core/telemetry-collector.mjs';
 import { createBackupHandoverModule } from '../src/modules/backup-handover.mjs';
 import { createExtensionsSystemModule } from '../src/modules/extensions-system.mjs';
@@ -20,10 +26,17 @@ import { createLogsScoreboardModule } from '../src/modules/logs-scoreboard.mjs';
 import { createMissionControlModule } from '../src/modules/mission-control.mjs';
 import { createPrReleaseGateModule } from '../src/modules/pr-release-gate.mjs';
 import { createProjectsFactoryModule } from '../src/modules/projects-factory.mjs';
-import { computeWriteSetCollisions, createQueueWorkbenchesModule } from '../src/modules/queue-workbenches.mjs';
-import { createModuleRegistry } from '../src/modules/registry.mjs';
+import {
+  computeWriteSetCollisions,
+  createQueueWorkbenchesModule,
+  validateTicketTestCommand,
+} from '../src/modules/queue-workbenches.mjs';
+import { createModuleRegistry, validateToolArgs } from '../src/modules/registry.mjs';
 import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
 import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
+import { isDirectEntrypoint } from '../src/server/mcp-server.mjs';
+import '../src/ui/views/delivery-views.mjs';
+import { getView } from '../src/ui/views/registry.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CC_ROOT = path.resolve(THIS_DIR, '..');
@@ -46,17 +59,153 @@ async function makeTempSandbox() {
 }
 
 test('redaction masks secrets, stripAnsi cleans VT sequences, and resolveScopedPath rejects traversal', () => {
-  const sample = 'Authorization: Bearer secret_token_123456 ghp_1234567890abcdef sk-proj-abcdef1234567890 x-codeium-csrf-token: abc987xyz';
+  const bearerSecret = ['secret_token', '123456'].join('_');
+  const ghToken = ['ghp', '1234567890abcdef'].join('_');
+  const skToken = ['sk-proj', 'abcdef1234567890'].join('-');
+  const csrfSecret = ['abc987', 'xyz'].join('');
+  const awsKey = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+  const googleKey = ['AIza', 'SyDaGmWKa4JsXZ-HjGw7ISLn_3namWE5Qe4'].join('');
+  const jwtSig = ['SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV', 'adQssw5c'].join('_');
+  const jwtToken = [
+    ['eyJ', 'hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'].join(''),
+    ['eyJ', 'zdWIiOiIxMjM0NTY3ODkwIn0'].join(''),
+    jwtSig,
+  ].join('.');
+  const pwdSecret = ['my_lowercase', 'secret'].join('_');
+  const dbHostCreds = ['dbpass', '127.0.0.1'].join('@');
+  const dbUri = ['postgres://dbuser', ':', dbHostCreds, ':5432/appdb'].join('');
+
+  const sample = [
+    `Authorization: Bearer ${bearerSecret}`,
+    ghToken,
+    skToken,
+    `x-codeium-csrf-token: ${csrfSecret}`,
+    awsKey,
+    googleKey,
+    jwtToken,
+    `password=${pwdSecret}`,
+    dbUri,
+  ].join(' ');
   const masked = redactSecrets(sample);
-  assert.ok(!masked.includes('secret_token_123456'));
-  assert.ok(!masked.includes('ghp_1234567890abcdef'));
-  assert.ok(!masked.includes('sk-proj-abcdef1234567890'));
-  assert.ok(!masked.includes('abc987xyz'));
+  for (const leak of [
+    bearerSecret,
+    ghToken,
+    skToken,
+    csrfSecret,
+    awsKey,
+    googleKey,
+    jwtSig,
+    pwdSecret,
+    dbHostCreds,
+  ]) {
+    assert.ok(!masked.includes(leak), `expected leak to be redacted: ${leak}`);
+  }
 
   assert.equal(stripAnsi('\u001b[32m{"ok":true}\u001b[0m'), '{"ok":true}');
 
   assert.throws(() => resolveScopedPath('/tmp/root', '../escape.txt'), /PATH_OUTSIDE_ROOT/);
   assert.throws(() => resolveScopedPath('/tmp/root', '/etc/passwd'), /PATH_OUTSIDE_ROOT/);
+  assert.equal(normalizeRepoPath('./scripts/../rules/RULES.md'), 'rules/RULES.md');
+});
+
+test('CTRL-03 protects normalized traversals and queue-workbenches validates testCommand', () => {
+  assert.equal(isCtrl03ProtectedPath('scripts/../rules/RULES.md'), true);
+  assert.equal(isCtrl03ProtectedPath('../outside'), true);
+  assert.equal(isCtrl03ProtectedPath('/etc/passwd'), true);
+  assert.equal(isCtrl03ProtectedPath('C:\\Windows\\System32'), true);
+  assert.equal(isCtrl03ProtectedPath('scripts/lib/Safe.psm1'), false);
+
+  assert.equal(validateTicketTestCommand('pwsh -NoLogo -NoProfile -File tests/df-cli-regressions.ps1'), 'pwsh -NoLogo -NoProfile -File tests/df-cli-regressions.ps1');
+  assert.equal(validateTicketTestCommand('npm test'), 'npm test');
+  assert.throws(() => validateTicketTestCommand('pwsh -File tests/a.ps1; whoami'), /UNSAFE_TEST_COMMAND/);
+  assert.throws(() => validateTicketTestCommand('cmd /c calc.exe'), /UNSAFE_TEST_COMMAND/);
+  assert.throws(() => validateTicketTestCommand('pwsh -File ../evil.ps1'), /UNSAFE_TEST_COMMAND/);
+});
+
+test('config-store validates custom extensions, resolves explicit missing kbRoot safely (FR-009), and adapters enforces loopback', async (t) => {
+  assert.equal(normalizeCustomExtension({ id: 'bad1', title: 'Evil', subcommand: ['rm', '-rf', '/'] }), null);
+  assert.equal(normalizeCustomExtension({ id: 'bad2', title: 'Inject', subcommand: ['doctor', ';whoami'] }), null);
+  const safeExt = normalizeCustomExtension({ id: 'ok-doc', title: 'Doctor', subcommand: ['doctor', '-Json'] });
+  assert.equal(safeExt?.ctrl03Safe, true);
+  const mutExt = normalizeCustomExtension({ id: 'mut-new', title: 'New Task', subcommand: ['task', 'new'] });
+  assert.equal(mutExt?.ctrl03Safe, false);
+
+  const rootSandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-roots-'));
+  t.after(() => fs.rm(rootSandbox, { recursive: true, force: true }));
+  const devFolderRoot = path.join(rootSandbox, '1. Разработка');
+  const siblingKb = path.join(rootSandbox, '2. База', 'KB');
+  await fs.mkdir(devFolderRoot, { recursive: true });
+  await fs.mkdir(path.join(siblingKb, '.git'), { recursive: true });
+  await fs.mkdir(path.join(siblingKb, 'knowledge'), { recursive: true });
+
+  const prevKbEnv = process.env.DF_CONTROL_KB_ROOT;
+  const prevDevEnv = process.env.DF_CONTROL_DEV_ROOT;
+  process.env.DF_CONTROL_DEV_ROOT = devFolderRoot;
+  process.env.DF_CONTROL_KB_ROOT = path.join(rootSandbox, 'missing-explicit-kb');
+  try {
+    const roots = await resolveWorkspaceRoots({ pluginRoot: CC_ROOT });
+    assert.equal(roots.kbRoot, '');
+    assert.equal(roots.kbStatus, 'unavailable');
+    assert.equal(roots.kbUnavailableReason, 'CONFIGURED_KB_ROOT_MISSING');
+  } finally {
+    if (prevKbEnv === undefined) delete process.env.DF_CONTROL_KB_ROOT;
+    else process.env.DF_CONTROL_KB_ROOT = prevKbEnv;
+    if (prevDevEnv === undefined) delete process.env.DF_CONTROL_DEV_ROOT;
+    else process.env.DF_CONTROL_DEV_ROOT = prevDevEnv;
+  }
+
+  assert.equal(isLoopbackAddress('127.0.0.1:4242'), true);
+  assert.equal(isLoopbackAddress('localhost:8080'), true);
+  assert.equal(isLoopbackAddress('[::1]:9000'), true);
+  assert.equal(isLoopbackAddress('10.0.0.5:8080'), false);
+  assert.equal(isLoopbackAddress('evil.example:443'), false);
+  assert.equal(isLoopbackAddress('127.0.0.1:70000'), false);
+
+  const unsafeDiscovery = await discoverAntigravityCatalog({ lsAddress: '10.0.0.99:443', csrfToken: 'tok-123' });
+  assert.equal(unsafeDiscovery.source, 'fallback_aliases_unsafe_ls_address');
+});
+
+test('isDirectEntrypoint handles spaces and Cyrillic, validateToolArgs rejects invalid input, and delivery view escapes XSS', () => {
+  const cyrillicPath = 'I:\\!!_РАЗРАБОТКА_2 0 2 7\\1. ПАПКА РАЗРАБОТКИ\\control-center\\src\\server\\mcp-server.mjs';
+  const metaUrl = pathToFileURL(path.resolve(cyrillicPath)).href;
+  assert.equal(isDirectEntrypoint(path.resolve(cyrillicPath), metaUrl), true);
+  assert.equal(isDirectEntrypoint(path.resolve('other.mjs'), metaUrl), false);
+
+  const schema = {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['a', 'b'] },
+      count: { type: 'integer', minimum: 1 },
+    },
+    required: ['action'],
+  };
+  const valid = validateToolArgs('demo_tool', schema, { action: 'a', count: 2, _appToken: 'tok', confirmAction: true });
+  assert.deepEqual(valid, { action: 'a', count: 2 });
+  assert.throws(() => validateToolArgs('demo_tool', schema, {}), /INVALID_TOOL_ARGS:demo_tool:missing required field action/);
+  assert.throws(() => validateToolArgs('demo_tool', schema, { action: 'z' }), /INVALID_TOOL_ARGS:demo_tool:action must be one of/);
+  assert.throws(() => validateToolArgs('demo_tool', schema, { action: 'a', count: 0 }), /INVALID_TOOL_ARGS:demo_tool:count below minimum/);
+
+  const queueView = getView('queue-workbenches');
+  const html = queueView.render({
+    dashboard: {
+      summaries: {
+        'queue-workbenches': {
+          manifests: [],
+          tickets: [],
+          collisions: [
+            { ticketA: '<img src=x onerror=alert(1)>', ticketB: 'T-2', sharedPaths: ['<script>evil()</script>'] },
+          ],
+        },
+      },
+    },
+    tasksViewMode: 'kanban',
+    selectedManifest: '',
+    queueFilter: 'all',
+  });
+  assert.ok(!html.includes('<img src=x'));
+  assert.ok(!html.includes('<script>evil()</script>'));
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(html.includes('&lt;script&gt;evil()&lt;/script&gt;'));
 });
 
 test('config store enforces CTRL-03 immutability and collision matrix detects overlaps', async (t) => {
@@ -293,6 +442,41 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(uiContent.mimeType, 'text/html;profile=mcp-app');
   assert.ok(uiContent.text.length > 8000 && Buffer.byteLength(uiContent.text, 'utf8') < 2 * 1024 * 1024);
 
+  const dashRes = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+  const dash = dashRes.structuredContent;
+  const sessionToken = dash.sessionToken;
+  assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
+  assert.equal(dash.modules.length, 11);
+  assert.equal(dash.groups.length, 4);
+
+  const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
+  assert.equal(openRes.structuredContent.dashboard.sessionToken, undefined);
+
+  // Write authorization & confirmation enforcement
+  const unauthRes = await rpc('tools/call', {
+    name: 'app_register_extension',
+    arguments: {
+      id: 'unauth-ext',
+      title: 'Unauthorized',
+      subcommand: ['version'],
+      confirmAction: true,
+    },
+  });
+  assert.equal(unauthRes.isError, true);
+  assert.match(unauthRes.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
+
+  const unconfirmedRes = await rpc('tools/call', {
+    name: 'app_register_extension',
+    arguments: {
+      id: 'unconfirmed-ext',
+      title: 'Unconfirmed',
+      subcommand: ['version'],
+      _appToken: sessionToken,
+    },
+  });
+  assert.equal(unconfirmedRes.isError, true);
+  assert.match(unconfirmedRes.structuredContent.error, /CONFIRMATION_REQUIRED/);
+
   // Zero-code custom extension lifecycle
   const extReg = await rpc('tools/call', {
     name: 'app_register_extension',
@@ -302,26 +486,54 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
       category: 'Diagnostics',
       description: 'Prints df version JSON',
       subcommand: ['version', '-Json'],
+      _appToken: sessionToken,
+      confirmAction: true,
     },
   });
   assert.equal(extReg.structuredContent.ok, true);
 
-  const dashRes = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
-  const dash = dashRes.structuredContent;
-  assert.equal(dash.modules.length, 11);
-  assert.equal(dash.groups.length, 4);
-  assert.ok(dash.summaries['extensions-system'].extensions.some((e) => e.id === 'custom-version-check'));
+  const dashAfter = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+  assert.ok(dashAfter.structuredContent.summaries['extensions-system'].extensions.some((e) => e.id === 'custom-version-check'));
 
-  // AI Task Ticket CRUD E2E (including CTRL-03 rejection!)
+  // AI Task Ticket CRUD E2E (including CTRL-03 traversal, unsafe testCommand, and bad schema rejection)
   const blockedRes = await rpc('tools/call', {
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'BAD-CTRL03',
       title: 'Attempt protected edit',
-      writeSet: ['scripts/quality-gate.ps1'],
+      writeSet: ['scripts/../rules/RULES.md'],
+      _appToken: sessionToken,
     },
   });
   assert.equal(blockedRes.isError, true);
+  assert.match(blockedRes.structuredContent.error, /CTRL03_PROTECTED_PATH_VIOLATION/);
+
+  const unsafeTestCmdRes = await rpc('tools/call', {
+    name: 'app_create_ai_ticket',
+    arguments: {
+      id: 'BAD-TESTCMD',
+      title: 'Attempt shell injection',
+      writeSet: ['scripts/sample-feature.ps1'],
+      testCommand: 'pwsh -File tests/ok.ps1; whoami',
+      _appToken: sessionToken,
+    },
+  });
+  assert.equal(unsafeTestCmdRes.isError, true);
+  assert.match(unsafeTestCmdRes.structuredContent.error, /UNSAFE_TEST_COMMAND/);
+
+  const badArgsRes = await rpc('tools/call', {
+    name: 'app_backup_action',
+    arguments: { action: 'invalid_action' },
+  });
+  assert.equal(badArgsRes.isError, true);
+  assert.match(badArgsRes.structuredContent.error, /INVALID_TOOL_ARGS/);
+
+  const unconfirmedBackup = await rpc('tools/call', {
+    name: 'app_backup_action',
+    arguments: { action: 'backup_run', _appToken: sessionToken },
+  });
+  assert.equal(unconfirmedBackup.isError, true);
+  assert.match(unconfirmedBackup.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
   const createTicketRes = await rpc('tools/call', {
     name: 'app_create_ai_ticket',
@@ -333,20 +545,86 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
       manifestName: 'tickets-custom.json',
       writeSet: ['scripts/sample-feature.ps1'],
       acceptance: ['Pass unit checks'],
+      testCommand: 'pwsh -NoLogo -NoProfile -File tests/df-cli-regressions.ps1',
+      _appToken: sessionToken,
     },
   });
   assert.equal(createTicketRes.structuredContent.ok, true);
 
+  const unconfirmedDel = await rpc('tools/call', {
+    name: 'app_delete_ai_ticket',
+    arguments: { ticketId: 'V2-T900-SAMPLE', manifestName: 'tickets-custom.json', _appToken: sessionToken },
+  });
+  assert.equal(unconfirmedDel.isError, true);
+  assert.match(unconfirmedDel.structuredContent.error, /CONFIRMATION_REQUIRED/);
+
   const delTicketRes = await rpc('tools/call', {
     name: 'app_delete_ai_ticket',
-    arguments: { ticketId: 'V2-T900-SAMPLE', manifestName: 'tickets-custom.json' },
+    arguments: {
+      ticketId: 'V2-T900-SAMPLE',
+      manifestName: 'tickets-custom.json',
+      _appToken: sessionToken,
+      confirmAction: true,
+    },
   });
   assert.equal(delTicketRes.structuredContent.ok, true);
 
-  const extRem = await rpc('tools/call', { name: 'app_remove_extension', arguments: { extensionId: 'custom-version-check' } });
+  const extRem = await rpc('tools/call', {
+    name: 'app_remove_extension',
+    arguments: { extensionId: 'custom-version-check', _appToken: sessionToken, confirmAction: true },
+  });
   assert.equal(extRem.structuredContent.ok, true);
 
   const pvRes = await rpc('tools/call', { name: 'app_project_viewer_action', arguments: { action: 'status' } });
   assert.equal(pvRes.structuredContent.ok, true);
   assert.equal(pvRes.structuredContent.projectViewer.configured, false);
+});
+
+test('MCP stdio server launches cleanly when path contains spaces and Cyrillic characters', async (t) => {
+  const cyrRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'df cc тест-'));
+  t.after(() => fs.rm(cyrRoot, { recursive: true, force: true }));
+
+  await fs.cp(path.join(CC_ROOT, 'src'), path.join(cyrRoot, 'src'), { recursive: true });
+  await fs.copyFile(path.join(CC_ROOT, 'package.json'), path.join(cyrRoot, 'package.json'));
+  await fs.copyFile(path.join(CC_ROOT, 'capabilities.json'), path.join(cyrRoot, 'capabilities.json'));
+  await fs.symlink(
+    path.join(CC_ROOT, 'node_modules'),
+    path.join(cyrRoot, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+
+  const cyrServer = path.join(cyrRoot, 'src', 'server', 'mcp-server.mjs');
+  const child = spawn(process.execPath, [cyrServer, '--data-dir', cyrRoot], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => {
+    try { child.kill('SIGKILL'); } catch {}
+  });
+
+  const reply = await new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error('Cyrillic stdio server did not respond')), 8000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      const nl = out.indexOf('\n');
+      if (nl >= 0) {
+        clearTimeout(timer);
+        resolve(JSON.parse(out.slice(0, nl)));
+      }
+    });
+    child.on('exit', (code) => {
+      if (code !== null && code !== 0) {
+        clearTimeout(timer);
+        reject(new Error(`Cyrillic server exited prematurely with code ${code}`));
+      }
+    });
+    child.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'cyr-test', version: '1.0' } },
+    })}\n`);
+  });
+  assert.equal(reply.result?.serverInfo?.name, 'df-control-center');
 });

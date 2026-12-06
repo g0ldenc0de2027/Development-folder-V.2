@@ -4,9 +4,13 @@ const REDACTION_PATTERNS = [
   { re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, repl: '[REDACTED_PRIVATE_KEY]' },
   { re: /\bgh[pousr]_[A-Za-z0-9_]{12,}/g, repl: '[REDACTED_GH_TOKEN]' },
   { re: /\bsk-[A-Za-z0-9_-]{16,}/g, repl: '[REDACTED_API_KEY]' },
+  { re: /\bAKIA[0-9A-Z]{16}\b/g, repl: '[REDACTED_AWS_KEY]' },
+  { re: /\bAIza[0-9A-Za-z_-]{35}\b/g, repl: '[REDACTED_GOOGLE_KEY]' },
+  { re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, repl: '[REDACTED_JWT]' },
   { re: /(Bearer\s+)[A-Za-z0-9._\-+/=]{12,}/gi, repl: '$1[REDACTED_BEARER]' },
   { re: /((?:x-codeium-csrf-token|x-antigravity-csrf-token|ANTIGRAVITY_CSRF_TOKEN)\s*[:=]\s*["']?)[^\s"';,}]+/gi, repl: '$1[REDACTED_CSRF]' },
-  { re: /(\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY)\s*=\s*["']?)[^\s"';\r\n]+/g, repl: '$1[REDACTED]' },
+  { re: /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql):\/\/)[^\s"'`<>]+/gi, repl: '$1[REDACTED_CONNECTION_URI]' },
+  { re: /(\b[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN)\s*[:=]\s*["']?)[^\s"';\r\n]+/gi, repl: '$1[REDACTED]' },
 ];
 
 /**
@@ -53,8 +57,10 @@ export function resolveScopedPath(rootDir, relPath) {
  * @returns {string}
  */
 export function normalizeRepoPath(rawPath) {
-  return String(rawPath ?? '')
+  const cleaned = String(rawPath ?? '')
     .replace(/\\/g, '/')
-    .replace(/^\.\//, '')
     .trim();
+  if (!cleaned) return '';
+  const normalized = path.posix.normalize(cleaned).replace(/^\.\//, '');
+  return normalized === '.' ? '' : normalized;
 }

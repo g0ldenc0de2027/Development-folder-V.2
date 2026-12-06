@@ -1,3 +1,158 @@
+import crypto from 'node:crypto';
+
+function validateSchemaValue(toolName, schema, value, propPath = '') {
+  if (!schema || typeof schema !== 'object' || value === undefined) return;
+  const label = propPath || '<root>';
+  const expectedType = schema.type;
+
+  if (expectedType === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be an object`);
+    }
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (value[reqKey] === undefined || value[reqKey] === null) {
+          throw new Error(`INVALID_TOOL_ARGS:${toolName}:missing required field ${reqKey}`);
+        }
+      }
+    }
+    const props = schema.properties || {};
+    for (const [key, propSchema] of Object.entries(props)) {
+      if (value[key] !== undefined) {
+        validateSchemaValue(toolName, propSchema, value[key], propPath ? `${propPath}.${key}` : key);
+      }
+    }
+  } else if (expectedType === 'string') {
+    if (typeof value !== 'string') {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be a string`);
+    }
+    if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} shorter than minLength`);
+    }
+    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maxLength`);
+    }
+  } else if (expectedType === 'boolean') {
+    if (typeof value !== 'boolean') {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be a boolean`);
+    }
+  } else if (expectedType === 'integer') {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be an integer`);
+    }
+    if (typeof schema.minimum === 'number' && value < schema.minimum) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} below minimum`);
+    }
+    if (typeof schema.maximum === 'number' && value > schema.maximum) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maximum`);
+    }
+  } else if (expectedType === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be a finite number`);
+    }
+    if (typeof schema.minimum === 'number' && value < schema.minimum) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} below minimum`);
+    }
+    if (typeof schema.maximum === 'number' && value > schema.maximum) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maximum`);
+    }
+  } else if (expectedType === 'array') {
+    if (!Array.isArray(value)) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be an array`);
+    }
+    if (schema.items) {
+      for (let i = 0; i < value.length; i++) {
+        validateSchemaValue(toolName, schema.items, value[i], `${label}[${i}]`);
+      }
+    }
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be one of [${schema.enum.join(', ')}]`);
+  }
+}
+
+export function validateToolArgs(toolName, schema, rawArgs = {}) {
+  const input = rawArgs == null ? {} : rawArgs;
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error(`INVALID_TOOL_ARGS:${toolName}:arguments must be an object`);
+  }
+  if (input._appToken !== undefined && typeof input._appToken !== 'string') {
+    throw new Error(`INVALID_TOOL_ARGS:${toolName}:_appToken must be a string`);
+  }
+  if (input.confirmAction !== undefined && typeof input.confirmAction !== 'boolean') {
+    throw new Error(`INVALID_TOOL_ARGS:${toolName}:confirmAction must be a boolean`);
+  }
+  const cleanArgs = { ...input };
+  delete cleanArgs._appToken;
+  delete cleanArgs.confirmAction;
+  validateSchemaValue(toolName, schema || { type: 'object', properties: {} }, cleanArgs);
+  return cleanArgs;
+}
+
+function timingSafeTokenMatch(expectedToken, providedToken) {
+  if (typeof expectedToken !== 'string' || !expectedToken || typeof providedToken !== 'string' || !providedToken) {
+    return false;
+  }
+  const a = Buffer.from(expectedToken, 'utf8');
+  const b = Buffer.from(providedToken, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+const ALWAYS_MUTATING_TOOLS = new Set([
+  'app_rebuild_panel',
+  'app_register_extension',
+  'app_remove_extension',
+  'app_delete_ai_ticket',
+  'app_create_ai_ticket',
+  'app_update_agent_config',
+  'app_register_provider',
+  'app_remove_provider',
+  'app_update_policies',
+  'app_update_model_pricing',
+  'app_ticket_action',
+  'app_run_extension',
+  'app_wave_action',
+]);
+
+function isMutatingInvocation(name, args) {
+  if (ALWAYS_MUTATING_TOOLS.has(name)) return true;
+  if (name === 'app_backup_action') return args.action === 'backup_run';
+  if (name === 'app_kb_action') return args.action === 'rebuild_index';
+  if (name === 'app_df_task_action') return args.action === 'task_new_create' || args.action === 'task_sync';
+  if (name === 'app_factory_action') return args.action === 'scaffold_create' || args.action === 'agents_sync_apply';
+  if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
+  return false;
+}
+
+async function requiresExplicitConfirmation(name, args, ctx) {
+  if (name === 'app_backup_action') return args.action === 'backup_run';
+  if (
+    name === 'app_rebuild_panel' ||
+    name === 'app_register_extension' ||
+    name === 'app_remove_extension' ||
+    name === 'app_delete_ai_ticket'
+  ) {
+    return true;
+  }
+  if (name === 'app_create_ai_ticket') return Boolean(args.runImmediately);
+  if (name === 'app_df_task_action') return args.action === 'task_new_create';
+  if (name === 'app_factory_action') return args.action === 'scaffold_create';
+  if (name === 'app_wave_action') return ['run_wave', 'stop_process', 'emergency_stop_all'].includes(args.action);
+  if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
+  if (name === 'app_run_extension') {
+    const extId = String(args.extensionId || '').trim();
+    if (!ctx?.store) return true;
+    const repoExt = await ctx.store.readRepoExtensions().catch(() => ({ extensions: [] }));
+    const cfg = await ctx.store.readControlConfig().catch(() => ({ customExtensions: [] }));
+    const all = [...(repoExt.extensions || []), ...(cfg.customExtensions || [])];
+    const match = all.find((e) => e?.id === extId);
+    return !match || match.ctrl03Safe !== true;
+  }
+  return false;
+}
+
 /**
  * Central pluggable module registry for DF Control Center.
  * Adding a new module = implement the ControlModule contract and register it here.
@@ -32,7 +187,11 @@ export class ModuleRegistry {
       if (this.toolToHandler.has(tool.name)) {
         throw new Error(`DUPLICATE_TOOL_NAME:${tool.name}`);
       }
-      this.toolToHandler.set(tool.name, { module: mod, handler: tool.handler });
+      this.toolToHandler.set(tool.name, {
+        module: mod,
+        handler: tool.handler,
+        inputSchema: tool.inputSchema || { type: 'object', properties: {} },
+      });
       this.toolDefinitions.push({
         moduleId: mod.id,
         name: tool.name,
@@ -57,7 +216,18 @@ export class ModuleRegistry {
     if (!entry) {
       throw new Error(`UNKNOWN_TOOL:${name}`);
     }
-    return await entry.handler(args, ctx);
+    const cleanArgs = validateToolArgs(name, entry.inputSchema, args);
+    if (isMutatingInvocation(name, cleanArgs)) {
+      if (!timingSafeTokenMatch(ctx?.sessionToken, args?._appToken)) {
+        throw new Error(`WRITE_ACTION_UNAUTHORIZED:${name}`);
+      }
+      if (await requiresExplicitConfirmation(name, cleanArgs, ctx)) {
+        if (args?.confirmAction !== true) {
+          throw new Error(`CONFIRMATION_REQUIRED:${name}`);
+        }
+      }
+    }
+    return await entry.handler(cleanArgs, ctx);
   }
 
   async getDashboardSnapshot(ctx, options = {}) {
