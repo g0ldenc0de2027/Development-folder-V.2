@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -57,7 +59,8 @@ export function createControlCenterContext(roots) {
     createBackupHandoverModule(),
     createExtensionsSystemModule(),
   ]);
-  return { roots, store, supervisor, projectViewer, registry };
+  const sessionToken = crypto.randomBytes(24).toString('hex');
+  return { roots, store, supervisor, projectViewer, registry, sessionToken };
 }
 
 function buildCompactStatusText(dashboard) {
@@ -237,7 +240,10 @@ export function createControlCenterMcpServer(ctx) {
         });
         return {
           content: [{ type: 'text', text: 'dashboard_ok' }],
-          structuredContent: dashboard,
+          structuredContent: {
+            ...dashboard,
+            sessionToken: ctx.sessionToken,
+          },
         };
       }
 
@@ -263,7 +269,20 @@ export function createControlCenterMcpServer(ctx) {
   return server;
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+export function isDirectEntrypoint(argv1, metaUrl = import.meta.url) {
+  if (!argv1 || !metaUrl) return false;
+  try {
+    const target = path.resolve(argv1);
+    const self = path.resolve(fileURLToPath(metaUrl));
+    return process.platform === 'win32'
+      ? target.toLowerCase() === self.toLowerCase()
+      : target === self;
+  } catch {
+    return false;
+  }
+}
+
+const isEntrypoint = isDirectEntrypoint(process.argv[1], import.meta.url);
 
 if (isEntrypoint) {
   const { dataDir } = parseCliArgs(process.argv.slice(2));

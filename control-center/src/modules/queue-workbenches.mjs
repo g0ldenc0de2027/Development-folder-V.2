@@ -10,6 +10,35 @@ import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../core/red
 const execFileAsync = promisify(execFile);
 const MAX_ARTIFACT_BYTES = 120 * 1024;
 
+export function validateTicketTestCommand(rawCommand) {
+  const cmd = String(rawCommand ?? '').trim();
+  if (!cmd) return '';
+  if (/[\r\n\0]/.test(cmd)) {
+    throw new Error('UNSAFE_TEST_COMMAND');
+  }
+  const npmMatch = /^npm(?:\.cmd)?\s+(?:test|run\s+(?:build|test))(?:\s+--\s+[A-Za-z0-9._/=-]+)?$/i.exec(cmd);
+  if (npmMatch) {
+    return cmd;
+  }
+  const pwshMatch = /^(?:&\s*'([^'\r\n;|&`$><()]+)'\s+|pwsh(?:\.exe)?\s+)(?:-NoLogo\s+)?(?:-NoProfile\s+)?-File\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\r\n;|&`$><()]+))(?:\s+(.*))?$/i.exec(cmd);
+  if (!pwshMatch) {
+    throw new Error('UNSAFE_TEST_COMMAND');
+  }
+  const rawScript = pwshMatch[2] || pwshMatch[3] || pwshMatch[4] || '';
+  const trailingArgs = pwshMatch[5] || '';
+  const normScript = normalizeRepoPath(rawScript);
+  if (!normScript || normScript.startsWith('..') || normScript.startsWith('/') || /^[A-Za-z]:/.test(rawScript)) {
+    throw new Error('UNSAFE_TEST_COMMAND');
+  }
+  if (!/^(?:tests|scripts)\/[A-Za-z0-9._/-]+\.ps1$/i.test(normScript)) {
+    throw new Error('UNSAFE_TEST_COMMAND');
+  }
+  if (trailingArgs && /[;&|`$><()\r\n]/.test(trailingArgs)) {
+    throw new Error('UNSAFE_TEST_COMMAND');
+  }
+  return cmd;
+}
+
 export function computeWriteSetCollisions(tickets = [], ctrl03Protected = []) {
   const collisions = [];
   const ctrl03Violations = [];
@@ -311,9 +340,20 @@ export function createQueueWorkbenchesModule() {
           const title = String(args?.title || '').trim();
           if (!title) throw new Error('TICKET_TITLE_REQUIRED');
 
-          const writeSet = (Array.isArray(args?.writeSet) ? args.writeSet : [])
-            .map((p) => normalizeRepoPath(p))
-            .filter(Boolean);
+          const rawWriteSet = Array.isArray(args?.writeSet) ? args.writeSet : [];
+          const writeSet = [];
+          for (const rawEntry of rawWriteSet) {
+            const rawStr = String(rawEntry ?? '').replace(/\\/g, '/').trim();
+            if (!rawStr) continue;
+            if (rawStr.startsWith('/') || /^[A-Za-z]:/.test(rawStr) || rawStr.includes('\0')) {
+              throw new Error(`INVALID_WRITESET_PATH:${rawStr}`);
+            }
+            const norm = normalizeRepoPath(rawStr);
+            if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) {
+              throw new Error(`INVALID_WRITESET_PATH:${rawStr}`);
+            }
+            writeSet.push(norm);
+          }
           if (writeSet.length === 0) throw new Error('WRITESET_REQUIRED');
 
           const cfg = await store.readControlConfig();
@@ -322,6 +362,8 @@ export function createQueueWorkbenchesModule() {
               throw new Error(`CTRL03_PROTECTED_PATH_VIOLATION:${ws}`);
             }
           }
+
+          const validatedCustomTestCmd = validateTicketTestCommand(args?.testCommand);
 
           let manifestName = String(args?.manifestName || 'tickets-custom.json').trim();
           if (!manifestName.endsWith('.json')) manifestName += '.json';
@@ -368,7 +410,7 @@ export function createQueueWorkbenchesModule() {
             acceptance: Array.isArray(args?.acceptance) && args.acceptance.length > 0
               ? args.acceptance.map((s) => String(s).trim()).filter(Boolean)
               : [title],
-            testCommand: String(args?.testCommand || '').trim() || defaultTest,
+            testCommand: validatedCustomTestCmd || defaultTest,
           };
 
           manifest.tickets.push(newTicket);

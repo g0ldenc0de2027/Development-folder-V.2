@@ -36,7 +36,7 @@ export function fmtUsd(n) {
 export function fmtResetCountdown(iso) {
   if (!iso) return '—';
   const target = Date.parse(iso);
-  if (!Number.isFinite(target)) return iso;
+  if (!Number.isFinite(target)) return esc(iso);
   const diffMs = target - Date.now();
   const localTime = new Date(target).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   if (diffMs <= 0) return `сброшено (${localTime})`;

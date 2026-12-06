@@ -91,6 +91,45 @@ export function normalizeCustomProvider(raw) {
   };
 }
 
+const ALLOWED_EXTENSION_ROOT_SUBCOMMANDS = new Set([
+  'version',
+  'doctor',
+  'task',
+  'kb',
+  'gate',
+  'spec',
+  'pr',
+  'deps',
+  'profile',
+  'handover',
+  'backup',
+  'help',
+]);
+
+function isExtensionCtrl03Safe(subcommand = []) {
+  const lower = subcommand.map((s) => String(s || '').toLowerCase());
+  const cmd = lower[0] || '';
+  const sub = lower[1] || '';
+  const hasDryRun = lower.includes('-dryrun');
+
+  if (cmd === 'version' || cmd === 'help' || cmd === 'doctor') return true;
+  if (cmd === 'profile') return sub === 'list' || sub === 'catalog';
+  if (cmd === 'deps') return sub === 'audit' || sub === 'sbom';
+  if (cmd === 'spec') return sub === 'lint' || sub === 'converge' || sub === 'context-pack';
+  if (cmd === 'pr') return sub === 'status' || sub === 'safeguards' || sub === 'check';
+  if (cmd === 'kb') {
+    return ['search', 'query', 'recall', 'status', 'doctor', 'context', 'capabilities', 'list', 'show', 'validate', 'graph', 'reflect'].includes(sub);
+  }
+  if (cmd === 'task') {
+    if (['list', 'audit', 'check', 'packet', 'scope'].includes(sub)) return true;
+    if (sub === 'gc') return hasDryRun;
+    return false;
+  }
+  if (cmd === 'backup') return sub === 'verify' || sub === 'list' || hasDryRun;
+  if (cmd === 'handover' || cmd === 'gate') return hasDryRun;
+  return false;
+}
+
 export function normalizeCustomExtension(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = String(raw.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
@@ -98,13 +137,32 @@ export function normalizeCustomExtension(raw) {
   const title = String(raw.title || id).trim();
   const category = String(raw.category || 'Custom').trim();
   const description = String(raw.description || '').trim();
-  const subcommand = Array.isArray(raw.subcommand)
-    ? raw.subcommand.map((s) => String(s).trim()).filter((s) => s && !/[&|;><`$()]/.test(s))
-    : [];
-  if (subcommand.length === 0) return null;
+  if (!Array.isArray(raw.subcommand) || raw.subcommand.length === 0) return null;
+
+  const subcommand = [];
+  for (const rawToken of raw.subcommand) {
+    if (typeof rawToken !== 'string') return null;
+    const token = rawToken.trim();
+    if (!token || /[&|;><`$\r\n()]/.test(token) || /(^|[\\/])\.\.([\\/]|$)/.test(token)) {
+      return null;
+    }
+    subcommand.push(token);
+  }
+  if (subcommand.length === 0 || !ALLOWED_EXTENSION_ROOT_SUBCOMMANDS.has(subcommand[0].toLowerCase())) {
+    return null;
+  }
+
   const parameters = Array.isArray(raw.parameters)
     ? raw.parameters
-        .filter((p) => p && typeof p === 'object' && p.name && p.flag)
+        .filter((p) => {
+          if (!p || typeof p !== 'object' || typeof p.name !== 'string' || typeof p.flag !== 'string') return false;
+          const n = p.name.trim();
+          const f = p.flag.trim();
+          const defVal = String(p.default ?? '');
+          return /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(n) &&
+            /^-[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(f) &&
+            !/[&|;><`$\r\n()]/.test(defVal);
+        })
         .map((p) => ({
           name: String(p.name).trim(),
           flag: String(p.flag).trim(),
@@ -122,7 +180,7 @@ export function normalizeCustomExtension(raw) {
     subcommand,
     acceptsTargetProject: Boolean(raw.acceptsTargetProject),
     parameters,
-    ctrl03Safe: true,
+    ctrl03Safe: isExtensionCtrl03Safe(subcommand),
     custom: true,
   };
 }
@@ -252,13 +310,19 @@ export function normalizeControlConfig(raw) {
 }
 
 export function isCtrl03ProtectedPath(repoPath, protectedList = DEFAULT_CTRL03_PATHS) {
-  const norm = normalizeRepoPath(repoPath).toLowerCase();
-  if (!norm) return false;
+  const raw = String(repoPath ?? '').replace(/\\/g, '/').trim();
+  if (!raw || raw.includes('\0') || raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) {
+    return true;
+  }
+  const norm = normalizeRepoPath(raw).toLowerCase();
+  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) {
+    return true;
+  }
   for (const rawProt of protectedList) {
     const prot = normalizeRepoPath(rawProt).toLowerCase();
     if (!prot) continue;
     if (prot.endsWith('/')) {
-      if (norm.startsWith(prot)) return true;
+      if (norm.startsWith(prot) || norm === prot.slice(0, -1)) return true;
     } else if (norm === prot) {
       return true;
     }
@@ -331,14 +395,22 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
 
   const hubRoot = process.env.DF_CONTROL_HUB_ROOT || fileRoots.hubRoot || '';
   const v2Root = process.env.DF_CONTROL_V2_ROOT || fileRoots.v2Root || '';
-  let kbRoot = process.env.DF_CONTROL_KB_ROOT || fileRoots.kbRoot || '';
+  const explicitKbRoot = process.env.DF_CONTROL_KB_ROOT || fileRoots.kbRoot || '';
+  let kbRoot = explicitKbRoot;
+  let kbStatus = 'unavailable';
+  let kbUnavailableReason = '';
   const devFolderRoot = process.env.DF_CONTROL_DEV_ROOT || fileRoots.devFolderRoot || '';
 
-  // Auto-discover sibling Knowledge_Base repository if configured path is absent
-  if (kbRoot && !fsSync.existsSync(kbRoot)) {
-    kbRoot = '';
-  }
-  if (!kbRoot && devFolderRoot) {
+  // FR-009: When kbRoot is explicitly configured and missing, fail explicitly instead of silently substituting another repo
+  if (explicitKbRoot) {
+    if (fsSync.existsSync(explicitKbRoot)) {
+      kbStatus = 'connected';
+    } else {
+      kbRoot = '';
+      kbStatus = 'unavailable';
+      kbUnavailableReason = 'CONFIGURED_KB_ROOT_MISSING';
+    }
+  } else if (devFolderRoot) {
     const workspaceTop = path.dirname(path.resolve(devFolderRoot));
     try {
       for (const dirEntry of fsSync.readdirSync(workspaceTop, { withFileTypes: true })) {
@@ -346,10 +418,16 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
         const candKb = path.join(workspaceTop, dirEntry.name, 'KB');
         if (fsSync.existsSync(path.join(candKb, '.git')) && fsSync.existsSync(path.join(candKb, 'knowledge'))) {
           kbRoot = candKb;
+          kbStatus = 'connected';
           break;
         }
       }
     } catch {}
+    if (!kbRoot) {
+      kbUnavailableReason = 'KB_ROOT_NOT_FOUND';
+    }
+  } else {
+    kbUnavailableReason = 'KB_ROOT_NOT_CONFIGURED';
   }
 
   return {
@@ -358,6 +436,8 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
     hubRoot: hubRoot ? path.resolve(hubRoot) : '',
     v2Root: v2Root ? path.resolve(v2Root) : '',
     kbRoot: kbRoot ? path.resolve(kbRoot) : '',
+    kbStatus,
+    kbUnavailableReason,
     devFolderRoot: devFolderRoot ? path.resolve(devFolderRoot) : '',
     configured: Boolean(hubRoot && v2Root),
   };

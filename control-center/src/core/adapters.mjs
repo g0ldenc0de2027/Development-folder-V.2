@@ -100,6 +100,15 @@ function appendCustomModels(providerModels, customSlugs = [], defaultEfforts = [
   return result;
 }
 
+export function isLoopbackAddress(addr) {
+  if (typeof addr !== 'string') return false;
+  const trimmed = addr.trim();
+  const match = /^(?:127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/i.exec(trimmed);
+  if (!match) return false;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
 export async function discoverAntigravityCatalog({ store, lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS, csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN } = {}) {
   const models = [];
   const seen = new Set();
@@ -114,7 +123,9 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
   let liveOnline = false;
   let planStatus = null;
 
-  if (lsAddress && csrfToken) {
+  if (lsAddress && !isLoopbackAddress(lsAddress)) {
+    source = 'fallback_aliases_unsafe_ls_address';
+  } else if (lsAddress && csrfToken) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 2500);

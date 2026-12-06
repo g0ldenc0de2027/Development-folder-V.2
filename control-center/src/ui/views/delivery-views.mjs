@@ -233,7 +233,7 @@ registerView({
         <div class="alert-item alert-warn">
           <div>
             <strong>Коллизии WriteSet между тикетами (${collisions.length})</strong> — параллельный запуск заблокирован:
-            <div class="section-sub">${collisions.map((c) => `${c.ticketA} ↔ ${c.ticketB}: ${c.sharedPaths.join(', ')}`).join(' | ')}</div>
+            <div class="section-sub">${collisions.map((c) => `${esc(c.ticketA)} ↔ ${esc(c.ticketB)}: ${esc((c.sharedPaths || []).join(', '))}`).join(' | ')}</div>
           </div>
         </div>` : ''}
 
