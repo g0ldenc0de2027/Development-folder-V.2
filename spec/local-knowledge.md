@@ -42,10 +42,11 @@ project policy-lock с SHA-256. Редактируемый канон тольк
 ## Уточнение среза: модульные правила
 
 Повторное поручение владельца от 2026-11-15: сверить правила с прежним регламентом
-и замечаниями аудита. Допуск READY включает строго фиксированный пакет из девяти файлов:
-`rules/RULES.md`, семь канонических модулей `rules/modules/01-knowledge-and-calibration.md`,
+и замечаниями аудита. Исторический базовый срез T-004 фиксировал 9 путей с `rules/COVERAGE.md`;
+начиная с синхронного канона `RULES 0.5.1` (`T-265`), допуск включает строго фиксированный пакет из восьми файлов:
+`rules/RULES.md` и семь канонических модулей `rules/modules/01-knowledge-and-calibration.md`,
 `02-spec-and-quality.md`, `03-agents-and-workspace.md`, `04-git-and-release.md`,
-`05-security.md`, `06-ui-i18n-help.md`, `07-research-and-decisions.md` и `rules/COVERAGE.md`.
+`05-security.md`, `06-ui-i18n-help.md`, `07-research-and-decisions.md` (а оперативная карта покрытия вынесена в `docs/rules-coverage.md` вне `policy-lock.json`).
 Policy-lock schema 2 фиксирует каждый файл; CLI требует точное множество этих путей и
 отклоняет неполный, подменённый или расширенный список кодом `KB_POLICY_LOCK`, даже если
 индекс не ссылается на модули. Ссылка на не включённый в lock файл отклоняется как

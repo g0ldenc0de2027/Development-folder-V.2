@@ -4,7 +4,14 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.18`.
+- Изменения после релиза `1.0.0-v3.19`.
+
+## 1.0.0-v3.19 — 2026-12-06
+
+### Волны премиум-укрепления (P0/P1/P2), синхронный канон `RULES 0.5.1` и релиз `1.0.0-v3.19` (`T-254`..`T-265`)
+- **Безопасность, CI и `DF Control Center` (`T-254`, `T-255`, `T-257`):** усилены launch/security-контуры `control-center/` (XSS-экранирование, `zod`-валидация входных схем, fail-closed `kbRoot`, `fileURLToPath`, single-flight/TTL-кэш) с обязательным CI-шагом `npm ci && npm run build && npm test`; fail-closed проверка `.githooks/*` и `scripts/github/verify-settings.ps1`; диагностика `BaseRef` и `df doctor -Release` (`nodeRuntime`).
+- **`df-mcp`, Dual-KB 2.0 Schema 2 и гигиена карточек (`T-256`, `T-258`, `T-259`, `T-260`, `T-263`):** добавлен `df kb inbox list|show|validate|reject`, усилена фильтрация Schema 2 в `df-mcp` и `KbIndex.psm1`, синхронизирован `df backup run -IncludeInbox`, вычищены все устаревшие слитые карточки `in_progress` через `df task audit` (`staleCount: 0`), удалены жёстко зашитые ссылки `T-013` с переводом hooks на `config/worktree-quarantine.json` и манифестную проверку настроек GitHub (`verifiedAt: 2026-12-06`).
+- **Пиннинг подписей, стабильность `Project Viewer`, полная RU/EN документация и `RULES 0.5.1` (`T-261`, `T-262`, `T-264`, `T-265`):** добавлен `-RequirePinnedKey` для clean-room handover, устранены гонки `Project Viewer`, выпущены `control-center/README.md` (с `[OWNER-GATE]` `A4` исключением Правила 15) и `docs/QUICK-START-AGENT.md`, приведены в паритет `df help`, `docs/local-knowledge.md`, `spec/ТЗ.md` и `spec/СОСТОЯНИЕ.md`; канон `RULES 0.5.1` синхронно опубликован в `KB` и `V2` (`rulesFiles: 8`, `policyDrift: false`, карта покрытия вынесена в `docs/rules-coverage.md`), включена защита тегов `refs/tags/v*` и синхронизирована версия `1.0.0-v3.19`.
 
 ## 1.0.0-v3.18 — 2026-12-06
 

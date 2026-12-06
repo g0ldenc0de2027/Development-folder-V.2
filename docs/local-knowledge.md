@@ -145,13 +145,14 @@ Capture создаёт уникальный draft envelope Schema 2 в ignored `
 Редактировать RULES следует в общей БЗ. V2 хранит точную копию; policy-lock фиксирует
 версию, sourceCollectionId и SHA-256 каждого файла. После обновления канона главный ИИ проверяет diff,
 переносит полную копию и обновляет lock одной задачей, затем запускает check.
-Пакет правил содержит ровно девять обязательных путей: `rules/RULES.md`, семь
+Пакет правил содержит ровно восемь обязательных путей: `rules/RULES.md` и семь
 канонических файлов `rules/modules/01-knowledge-and-calibration.md`,
 `02-spec-and-quality.md`, `03-agents-and-workspace.md`, `04-git-and-release.md`,
-`05-security.md`, `06-ui-i18n-help.md`, `07-research-and-decisions.md` и
-`rules/COVERAGE.md`. У каждой нормы один модуль; индекс задаёт общие ограничения и маршрут чтения.
+`05-security.md`, `06-ui-i18n-help.md` и `07-research-and-decisions.md`.
+У каждой нормы один модуль; индекс задаёт общие ограничения и маршрут чтения.
+Оперативная карта покрытия вынесена в `docs/rules-coverage.md` (вне `policy-lock.json`).
 Policy-lock schemaVersion=2 фиксирует path/sha256 каждого файла. CLI требует точное
-множество этих девяти путей и возвращает `KB_POLICY_LOCK` при пропуске, подмене, лишнем
+множество этих восьми путей и возвращает `KB_POLICY_LOCK` при пропуске, подмене, лишнем
 или повторном пути; локальная ссылка на незакреплённый файл возвращает `KB_POLICY_LINK`.
 Изменённые байты возвращают `KB_POLICY_CHANGED`. Старый lock schema 1 не конвертируется
 молча: сохраните снимок, перенесите полную согласованную поставку и проверьте check/context.
@@ -229,9 +230,10 @@ Context rejects an incomplete record selection with `KB_CONTEXT_RECORD_LIMIT`.
 ### English policy-package update and recovery
 
 The editable rules canon is in the shared collection; projects keep a byte-identical snapshot.
-The package has exactly nine required paths: `rules/RULES.md`, the seven canonical files
+The package has exactly eight required paths: `rules/RULES.md` and the seven canonical files
 under `rules/modules/` (`01-knowledge-and-calibration.md` through
-`07-research-and-decisions.md`), and `rules/COVERAGE.md`. Policy-lock schema 2 pins every
+`07-research-and-decisions.md`); the operational coverage map lives in `docs/rules-coverage.md`
+outside `rules/policy-lock.json`. Policy-lock schema 2 pins every
 path and SHA-256. `check` rejects missing, substituted, extra, or duplicate lock paths as
 `KB_POLICY_LOCK`; an unpinned local Markdown link is `KB_POLICY_LINK`, and changed bytes
 are `KB_POLICY_CHANGED`. Update the entire approved package in one task; schema 1 is refused
