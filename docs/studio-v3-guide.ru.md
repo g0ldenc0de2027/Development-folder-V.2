@@ -109,8 +109,11 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
   - `df template diff [-Json]` — выявляет локальные изменения управляемых файлов Эталона отдельно от кода продукта;
   - `df template capture -Title <text> -Category <cat> -Problem <text> -Solution <text> [-Severity p0|p1|p2|p3] [-Files <csv>] [-Verification <semicolon-sep>] [-IncludePatch] [-DryRun] [-Json]` — прогоняет описание и diff через санитарный барьер и фиксирует наработку в `TEMPLATE-IMPROVEMENTS.md` и `data/template-feedback/outbox/`;
   - `df template push [-TemplateRoot <dir>] [-Id <IMP-...>] [-DryRun] [-Json]` — доставляет неотправленные наработки напрямую в `<TemplateRoot>/data/template-inbox/pending/`;
-  - `df template export -OutPath <file.zip> [-IncludePushed] [-DryRun] [-Json]` — упаковывает неотправленные наработки в переносной `.zip` + `.sha256.json` для другого ПК/диска;
-  - `df template inbox list|show|validate|import|accept|reject` — триаж входящих наработок внутри Эталона (`import -BundlePath <zip>`, `accept -Id <IMP-...> [-TaskId T-NNN]`, `reject -Id <IMP-...> -Reason <text>`).
+  - `df template export -OutPath <file.zip> [-IncludePushed] [-SigningKeyPath <pem>] [-Signer <name>] [-DryRun] [-Json]` — упаковывает неотправленные наработки в переносной `.zip` + `.sha256.json` (и опциональную ECDSA P-256 подпись `.sig.json`) для другого ПК/диска;
+  - `df template inbox list|show|validate|import|accept|reject` — триаж входящих наработок внутри Эталона (`import -BundlePath <zip> [-PublicKeyPath <pem>] [-ExpectedKeyFingerprint <sha256>] [-RequirePinnedKey]`, `accept -Id <IMP-...> [-TaskId T-NNN]`, `reject -Id <IMP-...> -Reason <text>`);
+  - `df template check-updates [-TemplateRoot <dir>] [-Json]` — сверяет управляемые файлы рабочей копии с актуальным Эталоном (`fastForward`, `newInTemplate`, `conflicts`, `localOnlyModified`);
+  - `df template upgrade [-TemplateRoot <dir>] [-Force] [-DryRun] [-Json]` — обновляет безопасные изменения Эталона с сохранением локального rollback-снимка и fail-closed остановкой при конфликтах;
+  - `df template rollback -BackupId <id> [-DryRun] [-Json]` — восстанавливает управляемый слой рабочей копии к состоянию до `df template upgrade`.
 
 ## 4. Настройки
 

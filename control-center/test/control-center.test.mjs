@@ -801,3 +801,52 @@ test('T-258: config CAS conflict detection, default-extensions fallback, Process
   const st3 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
   assert.notEqual(st3.structuredContent.generatedAtUtc, st1.structuredContent.generatedAtUtc);
 });
+
+test('T-267: mission-control validates real KB catalog/policy-lock and exposes templateInbox telemetry', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  const v2Root = path.join(sb.dir, 'v2');
+  const kbRoot = path.join(sb.dir, 'kb');
+  await Promise.all([
+    fs.mkdir(path.join(v2Root, 'data', 'template-inbox', 'pending'), { recursive: true }),
+    fs.mkdir(path.join(v2Root, 'data', 'template-inbox', 'accepted'), { recursive: true }),
+    fs.mkdir(path.join(kbRoot, 'knowledge'), { recursive: true }),
+    fs.mkdir(path.join(kbRoot, 'rules'), { recursive: true }),
+  ]);
+  await fs.writeFile(path.join(kbRoot, 'knowledge', 'catalog.json'), '{"schemaVersion":2,"records":[]}\n');
+  await fs.writeFile(path.join(kbRoot, 'rules', 'policy-lock.json'), '{"schemaVersion":2,"files":[]}\n');
+  await fs.writeFile(path.join(v2Root, 'data', 'template-inbox', 'pending', 'IMP-20261207-11223344.json'), '{"id":"IMP-20261207-11223344"}\n');
+  await fs.writeFile(path.join(v2Root, 'data', 'template-inbox', 'accepted', 'IMP-20261207-55667788.json'), '{"id":"IMP-20261207-55667788"}\n');
+
+  const store = new ControlConfigStore({
+    roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root, kbRoot, configured: true },
+  });
+  const supervisor = new ProcessSupervisor({ store });
+  const mod = createMissionControlModule();
+  const doctorTool = mod.tools.find((item) => item.name === 'app_run_doctor');
+  assert.ok(doctorTool);
+
+  const docRes = await doctorTool.handler({}, {
+    roots: { v2Root, kbRoot, hubRoot: sb.hubRoot, dataDir: sb.dataDir },
+    store,
+    supervisor,
+  });
+  const kbCheck = docRes.checks.find((c) => c.id === 'kb_root');
+  const inboxCheck = docRes.checks.find((c) => c.id === 'template_inbox');
+  assert.equal(kbCheck?.ok, true);
+  assert.equal(inboxCheck?.ok, true);
+  assert.ok(inboxCheck?.detail.includes('pending=1, accepted=1, rejected=0'));
+
+  const controlConfig = await store.readControlConfig();
+  const summary = await mod.getSummary({
+    roots: { v2Root, kbRoot, hubRoot: sb.hubRoot, dataDir: sb.dataDir },
+    controlConfig,
+    store,
+    supervisor,
+    options: { includeExternal: false },
+  });
+  assert.equal(summary.data.templateInbox.pendingCount, 1);
+  assert.equal(summary.data.templateInbox.acceptedCount, 1);
+  assert.ok(summary.alerts.some((a) => a.code === 'TEMPLATE_INBOX_PENDING'));
+});

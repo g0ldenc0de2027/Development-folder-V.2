@@ -7,6 +7,28 @@ import { redactSecrets } from '../core/redaction.mjs';
 
 const execFileAsync = promisify(execFile);
 
+async function countJsonPrefix(dirPath, prefix) {
+  try {
+    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    return entries.filter((e) => e.isFile() && e.name.startsWith(prefix) && e.name.endsWith('.json')).length;
+  } catch {
+    return 0;
+  }
+}
+
+async function readTemplateInboxSummary(v2Root) {
+  if (!v2Root) {
+    return { configured: false, pendingCount: 0, acceptedCount: 0, rejectedCount: 0 };
+  }
+  const inboxBase = path.join(v2Root, 'data', 'template-inbox');
+  const [pendingCount, acceptedCount, rejectedCount] = await Promise.all([
+    countJsonPrefix(path.join(inboxBase, 'pending'), 'IMP-'),
+    countJsonPrefix(path.join(inboxBase, 'accepted'), 'IMP-'),
+    countJsonPrefix(path.join(inboxBase, 'rejected'), 'IMP-'),
+  ]);
+  return { configured: true, pendingCount, acceptedCount, rejectedCount };
+}
+
 export function createMissionControlModule() {
   let cachedDoctor = null;
 
@@ -129,11 +151,24 @@ export function createMissionControlModule() {
 
           if (roots.kbRoot) {
             try {
-              await fs.access(path.join(roots.kbRoot, 'knowledge-base.json'));
-              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: true, detail: 'knowledge-base.json present' });
+              await Promise.all([
+                fs.access(path.join(roots.kbRoot, 'knowledge', 'catalog.json')),
+                fs.access(path.join(roots.kbRoot, 'rules', 'policy-lock.json')),
+              ]);
+              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: true, detail: 'knowledge/catalog.json and rules/policy-lock.json present' });
             } catch {
-              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: false, detail: 'knowledge-base.json missing' });
+              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: false, detail: 'knowledge/catalog.json or rules/policy-lock.json missing' });
             }
+          }
+
+          if (roots.v2Root) {
+            const inboxSummary = await readTemplateInboxSummary(roots.v2Root);
+            checks.push({
+              id: 'template_inbox',
+              label: 'Template Feedback Inbox',
+              ok: true,
+              detail: `pending=${inboxSummary.pendingCount}, accepted=${inboxSummary.acceptedCount}, rejected=${inboxSummary.rejectedCount}`,
+            });
           }
 
           if (roots.hubRoot) {
@@ -205,6 +240,7 @@ export function createMissionControlModule() {
       const projectViewer = ctx.projectViewer
         ? await ctx.projectViewer.getStatus({ fetchLive: false })
         : null;
+      const templateInbox = await readTemplateInboxSummary(ctx.roots?.v2Root);
       const alerts = [];
       if (ctx.controlConfig.queuePaused) {
         alerts.push({
@@ -212,6 +248,14 @@ export function createMissionControlModule() {
           code: 'QUEUE_PAUSED',
           title: 'Очередь на паузе',
           message: 'Новые тикеты и волны не запускаются до снятия паузы.',
+        });
+      }
+      if (templateInbox.pendingCount > 0) {
+        alerts.push({
+          severity: 'info',
+          code: 'TEMPLATE_INBOX_PENDING',
+          title: `Новые улучшения Эталона (${templateInbox.pendingCount})`,
+          message: 'Выполните `df template inbox list` и `accept|reject` для разбора входящих предложений из рабочих копий.',
         });
       }
       return {
@@ -232,6 +276,7 @@ export function createMissionControlModule() {
           externalProcesses,
           lastDoctor: cachedDoctor,
           projectViewer,
+          templateInbox,
         },
       };
     },

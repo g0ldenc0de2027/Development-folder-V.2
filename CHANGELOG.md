@@ -4,7 +4,14 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.20`.
+- Изменения после релиза `1.0.0-v3.21`.
+
+## 1.0.0-v3.21 — 2026-12-07
+
+### Двусторонняя эволюция Эталона, ECDSA-подписи, Control Center Telemetry Fix и LPT CI (`T-267`)
+- **Двустороннее обновление и откат (`TemplateFeedback.psm1`, `spec/template-feedback.md`):** добавлены `df template check-updates`, `df template upgrade` (3-way conflict detection по baseline SHA + fail-closed `TEMPLATE_UPGRADE_CONFLICTS` + локальный rollback snapshot) и `df template rollback -BackupId`, обновляющие управляемый слой Эталона на рабочих копиях без затирания продуктового кода.
+- **Криптографическая подпись и пиннинг (`df template export` / `inbox import`):** добавлены `-SigningKeyPath` / `-Signer` при упаковке `.zip` и `-PublicKeyPath` / `-ExpectedKeyFingerprint` / `-RequirePinnedKey` при импорте в Эталон поверх `StudioSigning.psm1` (ECDSA P-256).
+- **Control Center (`mission-control.mjs`, `queue-workbenches.mjs`), KB `project-map` и LPT-расписание `quality-gate.ps1`:** исправлена проверка `kb_root` (`knowledge/catalog.json` + `rules/policy-lock.json` вместо несуществующего `knowledge-base.json`), добавлена телеметрия `templateInbox` + алерт `TEMPLATE_INBOX_PENDING`, **31** параллельный сьют переупорядочен по LPT (slowest-first), и обновлена `knowledge/records/project-map.md`.
 
 ## 1.0.0-v3.20 — 2026-12-06
 

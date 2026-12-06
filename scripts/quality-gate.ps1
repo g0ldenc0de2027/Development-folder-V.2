@@ -606,35 +606,35 @@ try {
     $parallelSuites = @(
         @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = $secretScanArgs }
+        @{ Script = 'tests/df-cli-regressions.ps1'; Args = @() }
         @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/ide-cache-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/df-cli-regressions.ps1'; Args = @() }
         @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/kb2-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/pr-merge-result-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/push-size-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-cbr-fx-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/df-deps-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-factory-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/pr-merge-result-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/df-deps-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/push-size-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-profile-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-velocity-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-cbr-fx-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-decision-journal-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/github-merge-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-remaining-work-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-merge-history-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-viewer-ui-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-cost-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/project-progress-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-forecast-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/github-merge-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-cost-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-progress-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
     ) | ForEach-Object {
         [pscustomobject]@{
             Name = [IO.Path]::GetFileName($_.Script)
