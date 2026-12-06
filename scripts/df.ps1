@@ -4,8 +4,8 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.19'
-$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile')
+$cliVersion = '1.0.0-v3.20'
+$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template')
 
 function Fail([string]$Code) {
     throw $Code
@@ -450,7 +450,8 @@ switch ($commandKey) {
                 [ordered]@{ name = 'handover'; summary = 'Export or clean-room verify a sanitized client handover archive, UAT, release notes, RETIRED checklist, claims guard, and SHA-256 manifest (-OutDir, -DeliveryMode, -ClientContour, -IncludeUat, -IncludeReleaseNotes, -IncludeRetiredChecklist, -CleanRoomVerify, -VerifyArchive, -VerifyClaims, -CommitSha, -TrackedOnly, -DryRun, -Json)' },
                 [ordered]@{ name = 'backup'; summary = 'Create, verify, or restore-drill SHA-256 attested Studio Control Plane backups (run, verify, drill, keygen, sign, verify-sig)' },
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
-                [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' }
+                [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
+                [ordered]@{ name = 'template'; summary = 'Track and deliver upstream template improvements from cloned workspaces back into the canonical template (clone, stamp, diff, capture, push, export, inbox)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -739,6 +740,17 @@ switch ($commandKey) {
             }
             if ($nodeErr) { $checks.nodeRuntime['error'] = $nodeErr }
             if (-not $nodeRuntimeOk) { $allOk = $false }
+        }
+
+        try {
+            Import-Module (Join-Path $PSScriptRoot 'lib/TemplateFeedback.psm1') -Force
+            $checks.templateFeedback = Get-DfTemplateDoctorSummary -ProjectRoot $ctx.ProjectRoot
+        } catch {
+            $checks.templateFeedback = [ordered]@{
+                pass  = $true
+                mode  = 'error'
+                error = $_.Exception.Message
+            }
         }
 
         $report = [ordered]@{
@@ -2540,6 +2552,182 @@ switch ($commandKey) {
                 break
             }
             default { Fail "DF_UNKNOWN_PROFILE_SUBCOMMAND:$sub" }
+        }
+        break
+    }
+
+    'template' {
+        if ($rest.Count -lt 1) { Fail 'DF_TEMPLATE_SUBCOMMAND_REQUIRED' }
+        $sub = $rest[0].ToLowerInvariant()
+        $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }
+        Import-Module (Join-Path $PSScriptRoot 'lib/TemplateFeedback.psm1') -Force
+        switch ($sub) {
+            'clone' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('InitGit', 'LinkTemplate', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'Destination')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('Destination')) { Fail 'DF_TEMPLATE_MISSING:Destination' }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $cloneArgs = @{
+                    SourceRoot  = $ctx.ProjectRoot
+                    Destination = [string]$parsed.Values['Destination']
+                }
+                if ($parsed.Switches['InitGit']) { $cloneArgs['InitGit'] = $true }
+                if ($parsed.Switches['LinkTemplate']) { $cloneArgs['LinkTemplate'] = $true }
+                if ($parsed.Switches['DryRun']) { $cloneArgs['DryRun'] = $true }
+                $res = Copy-DfTemplateClone @cloneArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'stamp' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('FromCurrent', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'TemplateRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $stampArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('TemplateRoot')) { $stampArgs['TemplateRoot'] = [string]$parsed.Values['TemplateRoot'] }
+                if ($parsed.Switches['FromCurrent']) { $stampArgs['FromCurrent'] = $true }
+                if ($parsed.Switches['DryRun']) { $stampArgs['DryRun'] = $true }
+                $res = Set-DfTemplateOriginStamp @stampArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'diff' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $res = Get-DfTemplateDrift -ProjectRoot $ctx.ProjectRoot
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'capture' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('IncludePatch', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'Title', 'Category', 'Severity', 'Problem', 'Solution', 'Files', 'Verification', 'OriginAlias', 'TemplateRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('Title', 'Category', 'Problem', 'Solution')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_TEMPLATE_MISSING:$req" }
+                }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $capArgs = @{
+                    ProjectRoot = $ctx.ProjectRoot
+                    Title       = [string]$parsed.Values['Title']
+                    Category    = [string]$parsed.Values['Category']
+                    Problem     = [string]$parsed.Values['Problem']
+                    Solution    = [string]$parsed.Values['Solution']
+                }
+                if ($parsed.Values.Contains('Severity')) { $capArgs['Severity'] = [string]$parsed.Values['Severity'] }
+                if ($parsed.Values.Contains('Files')) {
+                    $capArgs['Files'] = @(([string]$parsed.Values['Files']) -split ',' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+                }
+                if ($parsed.Values.Contains('Verification')) {
+                    $capArgs['VerificationSteps'] = @(([string]$parsed.Values['Verification']) -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+                }
+                if ($parsed.Values.Contains('OriginAlias')) { $capArgs['OriginAlias'] = [string]$parsed.Values['OriginAlias'] }
+                if ($parsed.Values.Contains('TemplateRoot')) { $capArgs['TemplateRoot'] = [string]$parsed.Values['TemplateRoot'] }
+                if ($parsed.Switches['IncludePatch']) { $capArgs['IncludePatch'] = $true }
+                if ($parsed.Switches['DryRun']) { $capArgs['DryRun'] = $true }
+                $res = New-DfTemplateImprovement @capArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'push' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'TemplateRoot', 'Id')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $pushArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('TemplateRoot')) { $pushArgs['TemplateRoot'] = [string]$parsed.Values['TemplateRoot'] }
+                if ($parsed.Values.Contains('Id')) { $pushArgs['Id'] = [string]$parsed.Values['Id'] }
+                if ($parsed.Switches['DryRun']) { $pushArgs['DryRun'] = $true }
+                $res = Publish-DfTemplateFeedback @pushArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'export' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('IncludePushed', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutPath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('OutPath')) { Fail 'DF_TEMPLATE_MISSING:OutPath' }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $expArgs = @{
+                    ProjectRoot = $ctx.ProjectRoot
+                    OutPath     = [string]$parsed.Values['OutPath']
+                }
+                if ($parsed.Switches['IncludePushed']) { $expArgs['IncludePushed'] = $true }
+                if ($parsed.Switches['DryRun']) { $expArgs['DryRun'] = $true }
+                $res = Export-DfTemplateFeedbackBundle @expArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'inbox' {
+                if ($subRest.Count -lt 1) { Fail 'DF_TEMPLATE_INBOX_ACTION_REQUIRED' }
+                $act = $subRest[0].ToLowerInvariant()
+                $actRest = if ($subRest.Count -gt 1) { @($subRest[1..($subRest.Count - 1)]) } else { @() }
+                switch ($act) {
+                    'list' {
+                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Bucket')
+                        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                        $inArgs = @{ TemplateRoot = $ctx.ProjectRoot; Action = 'list' }
+                        if ($parsed.Values.Contains('Bucket')) { $inArgs['Bucket'] = [string]$parsed.Values['Bucket'] }
+                        $res = Get-DfTemplateInbox @inArgs
+                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        break
+                    }
+                    'show' {
+                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Id')
+                        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                        if (-not $parsed.Values.Contains('Id')) { Fail 'DF_TEMPLATE_MISSING:Id' }
+                        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                        $res = Get-DfTemplateInbox -TemplateRoot $ctx.ProjectRoot -Action 'show' -Id ([string]$parsed.Values['Id'])
+                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        break
+                    }
+                    'validate' {
+                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Id')
+                        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                        if (-not $parsed.Values.Contains('Id')) { Fail 'DF_TEMPLATE_MISSING:Id' }
+                        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                        $res = Get-DfTemplateInbox -TemplateRoot $ctx.ProjectRoot -Action 'validate' -Id ([string]$parsed.Values['Id'])
+                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        break
+                    }
+                    'import' {
+                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'BundlePath')
+                        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                        if (-not $parsed.Values.Contains('BundlePath')) { Fail 'DF_TEMPLATE_MISSING:BundlePath' }
+                        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                        $impArgs = @{ TemplateRoot = $ctx.ProjectRoot; BundlePath = [string]$parsed.Values['BundlePath'] }
+                        if ($parsed.Switches['DryRun']) { $impArgs['DryRun'] = $true }
+                        $res = Import-DfTemplateFeedbackBundle @impArgs
+                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        break
+                    }
+                    'accept' {
+                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'Id', 'TaskId')
+                        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                        if (-not $parsed.Values.Contains('Id')) { Fail 'DF_TEMPLATE_MISSING:Id' }
+                        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                        $accArgs = @{ TemplateRoot = $ctx.ProjectRoot; Id = [string]$parsed.Values['Id'] }
+                        if ($parsed.Values.Contains('TaskId')) { $accArgs['TaskId'] = [string]$parsed.Values['TaskId'] }
+                        if ($parsed.Switches['DryRun']) { $accArgs['DryRun'] = $true }
+                        $res = Approve-DfTemplateInboxItem @accArgs
+                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        break
+                    }
+                    'reject' {
+                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'Id', 'Reason')
+                        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                        foreach ($req in @('Id', 'Reason')) {
+                            if (-not $parsed.Values.Contains($req)) { Fail "DF_TEMPLATE_MISSING:$req" }
+                        }
+                        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                        $rejArgs = @{ TemplateRoot = $ctx.ProjectRoot; Id = [string]$parsed.Values['Id']; Reason = [string]$parsed.Values['Reason'] }
+                        if ($parsed.Switches['DryRun']) { $rejArgs['DryRun'] = $true }
+                        $res = Deny-DfTemplateInboxItem @rejArgs
+                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        break
+                    }
+                    default { Fail "DF_UNKNOWN_TEMPLATE_INBOX_ACTION:$act" }
+                }
+                break
+            }
+            default { Fail "DF_UNKNOWN_TEMPLATE_SUBCOMMAND:$sub" }
         }
         break
     }

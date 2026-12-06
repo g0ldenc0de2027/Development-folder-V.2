@@ -634,6 +634,7 @@ try {
         @{ Script = 'tests/project-forecast-regressions.ps1'; Args = @() }
         @{ Script = 'tests/github-merge-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
     ) | ForEach-Object {
         [pscustomobject]@{
             Name = [IO.Path]::GetFileName($_.Script)

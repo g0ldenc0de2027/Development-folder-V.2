@@ -4,7 +4,14 @@
 
 ## Unreleased
 
-- Изменения после релиза `1.0.0-v3.19`.
+- Изменения после релиза `1.0.0-v3.20`.
+
+## 1.0.0-v3.20 — 2026-12-06
+
+### Upstream Template Feedback Loop (`df template`) и релиз `1.0.0-v3.20` (`T-266`)
+- **Паспорт происхождения и детектор дрейфа (`TemplateFeedback.psm1`, `spec/template-feedback.md`, `config/template-feedback.json`):** добавлены `df template clone`, `df template stamp` и `df template diff` с автоматической прошивкой `.df-template-origin.json` (также при `df new`), отделяющей слой Эталона от кода прикладного продукта на любом диске и ПК.
+- **Локальная фиксация, санитарный барьер и гибридная доставка:** `df template capture` ведёт журнал `TEMPLATE-IMPROVEMENTS.md` и очередь `data/template-feedback/outbox/<id>.json` с 3-уровневым очищенным unified diff и fail-closed блокировкой секретов, путей хоста, личных email и кода вне управляемого слоя; поддержаны прямая доставка `df template push` и офлайн-пакеты `.zip` + `.sha256.json` (`df template export` -> `df template inbox import` с zip-slip/zip-bomb защитой).
+- **Триаж входящих наработок и диагностика (`df doctor`):** в Эталоне реализован контур `df template inbox list|show|validate|accept|reject` (генерация `task-brief.md` без обхода PR/CI), неблокирующий блок `templateFeedback` в `df doctor`, обновлены `17` CLI-команд в `df help`, `config/capability-map.json`, RU/EN руководства и regression-сьют `tests/df-template-feedback-regressions.ps1` (**31** параллельный сьют CI).
 
 ## 1.0.0-v3.19 — 2026-12-06
 

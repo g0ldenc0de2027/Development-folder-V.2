@@ -60,7 +60,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
 
 Единая точка входа: `scripts/df.ps1` (или `scripts/df.cmd`). Все команды поддерживают структурированный вывод `-Json`.
 
-- `df help` — перечисляет доступные 16 команд и краткую справку (`df help -Json`).
+- `df help` — перечисляет доступные 17 команд и краткую справку (`df help -Json`).
 - `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
 - `df doctor` — диагностика по 5 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), расширенная проверка `-Deep` (плюс `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`) и релизный контроль `df doctor -Release` по 14 проверкам (включая `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — полный жизненный цикл изолированных задач и оркестрация:
@@ -103,6 +103,14 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
   - `df backup verify-sig -ArtifactPath <file> [-SignaturePath <sig.json>] [-PublicKeyPath <pem>] [-Json]`
 - `df deps` — аудит цепочки поставок (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-SarifOutPath <file>] [-Json]`, вкл. `DEPS_DB_FLOATING_IMAGE` и экспорт SARIF 2.1.0 L2 без путей хоста) и оффлайн-генерация детерминированного CycloneDX 1.5 SBOM с PURL/OCI по всем 9 стекам (`df deps sbom [-ProjectRoot <dir>] [-OutPath <file>] [-Json]`).
 - `df profile` — управление локальным хранилищем клиентских профилей Git identity и NDA (`df profile list|add|show|apply|remove -VaultPath <json>`).
+- `df template` — обратная передача улучшений самой папки разработки из рабочих копий на любых дисках обратно в Эталон (`TemplateFeedback.psm1`):
+  - `df template clone -Destination <dir> [-InitGit] [-LinkTemplate] [-DryRun] [-Json]` — создаёт чистую изолированную рабочую копию Эталона с паспортом `.df-template-origin.json` и журналом `TEMPLATE-IMPROVEMENTS.md`;
+  - `df template stamp [-TemplateRoot <dir>] [-FromCurrent] [-DryRun] [-Json]` — обновляет/проставляет `.df-template-origin.json` на существующей рабочей папке;
+  - `df template diff [-Json]` — выявляет локальные изменения управляемых файлов Эталона отдельно от кода продукта;
+  - `df template capture -Title <text> -Category <cat> -Problem <text> -Solution <text> [-Severity p0|p1|p2|p3] [-Files <csv>] [-Verification <semicolon-sep>] [-IncludePatch] [-DryRun] [-Json]` — прогоняет описание и diff через санитарный барьер и фиксирует наработку в `TEMPLATE-IMPROVEMENTS.md` и `data/template-feedback/outbox/`;
+  - `df template push [-TemplateRoot <dir>] [-Id <IMP-...>] [-DryRun] [-Json]` — доставляет неотправленные наработки напрямую в `<TemplateRoot>/data/template-inbox/pending/`;
+  - `df template export -OutPath <file.zip> [-IncludePushed] [-DryRun] [-Json]` — упаковывает неотправленные наработки в переносной `.zip` + `.sha256.json` для другого ПК/диска;
+  - `df template inbox list|show|validate|import|accept|reject` — триаж входящих наработок внутри Эталона (`import -BundlePath <zip>`, `accept -Id <IMP-...> [-TaskId T-NNN]`, `reject -Id <IMP-...> -Reason <text>`).
 
 ## 4. Настройки
 

@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "productVersion": "1.0.0-v3.19",
+  "productVersion": "1.0.0-v3.20",
   "releaseDate": "2026-12-06",
   "layerA": {
     "status": "READY",
     "description": "Safe local Control Plane, SDD verification, Manual Relay contracts, Supply-Chain SARIF, Client Contour, and Governance Analytics without autonomous write-capable runners.",
     "cli": {
       "entrypoint": "scripts/df.ps1",
-      "commandCount": 16,
+      "commandCount": 17,
       "commands": [
         "help", "version", "doctor", "task", "kb", "gate", "spec", "pr",
-        "viewer", "mcp", "agents", "new", "handover", "backup", "deps", "profile"
+        "viewer", "mcp", "agents", "new", "handover", "backup", "deps", "profile", "template"
       ]
     },
     "mcp": {

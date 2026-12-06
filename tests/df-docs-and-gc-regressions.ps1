@@ -66,7 +66,7 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $helpRes = Invoke-FixtureDf -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json runs for guide parity check'
 $helpCmds = @(($helpRes.StdOut | ConvertFrom-Json).commands | ForEach-Object { [string]$_.name })
-Assert-That ($helpCmds.Count -eq 16) 'df help reports 16 documented commands'
+Assert-That ($helpCmds.Count -eq 17) 'df help reports 17 documented commands'
 
 foreach ($docPair in @(
     @{ path = (Join-Path $repoRoot 'docs/studio-v3-guide.ru.md'); label = 'RU' },
@@ -243,10 +243,10 @@ try {
     Assert-That ($adminGuardRes.ExitCode -ne 0 -and $adminGuardRes.StdErr.Contains('DF_ADMIN_ROOT_NOT_WORKTREE')) 'F6: df doctor fails closed on bare admin root with DF_ADMIN_ROOT_NOT_WORKTREE guidance'
 
     $readmeTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'README.md'), $utf8)
-    Assert-That ($readmeTxt.Contains('1.0.0-v3.19') -and $readmeTxt.Contains('27 принятых локальных записей') -and $readmeTxt.Contains('10 канонических записей общей БЗ') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.19 and Dual-KB 27/10 counts consistently'
+    Assert-That ($readmeTxt.Contains('1.0.0-v3.20') -and $readmeTxt.Contains('27 принятых локальных записей') -and $readmeTxt.Contains('10 канонических записей общей БЗ') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.20 and Dual-KB 27/10 counts consistently'
 
     $capMap = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8) | ConvertFrom-Json
-    Assert-That ($capMap.productVersion -ceq '1.0.0-v3.19' -and $capMap.layerA.workflows.kind -ceq 'specification workflows' -and $capMap.layerBC_v2.status -ceq 'DRAFT / NOT READY') 'F2/F3: config/capability-map.json documents v3.19 Layer A vs v2.0 DRAFT and P1-P12 specification workflows'
+    Assert-That ($capMap.productVersion -ceq '1.0.0-v3.20' -and $capMap.layerA.workflows.kind -ceq 'specification workflows' -and $capMap.layerBC_v2.status -ceq 'DRAFT / NOT READY') 'F2/F3: config/capability-map.json documents v3.20 Layer A vs v2.0 DRAFT and P1-P12 specification workflows'
 
     # DF-24 & GOV-01: sync checks for spec/ТЗ.md, spec/СОСТОЯНИЕ.md, config/*.json, CHANGELOG.md, CODEOWNERS, CONTRIBUTING.md, and RULES 0.5.1
     $tzTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'spec/ТЗ.md'), $utf8)
@@ -258,17 +258,17 @@ try {
     $contribTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'CONTRIBUTING.md'), $utf8)
     $policyLock = [IO.File]::ReadAllText((Join-Path $repoRoot 'rules/policy-lock.json'), $utf8) | ConvertFrom-Json
     Assert-That (
-        $tzTxt.Contains('1.0.0-v3.19') -and $tzTxt.Contains('87 × 10 = 870') -and $tzTxt.Contains('**30** MCP-инструментов') -and
-        $stateTxt.Contains('1.0.0-v3.19') -and $stateTxt.Contains('**30** MCP-инструментов') -and
-        $chgTxt.Contains('## 1.0.0-v3.19') -and
-        $capTxt.Contains('1.0.0-v3.19') -and $rtTxt.Contains('2026-12-06') -and
+        $tzTxt.Contains('1.0.0-v3.20') -and $tzTxt.Contains('87 × 10 = 870') -and $tzTxt.Contains('**30** MCP-инструментов') -and
+        $stateTxt.Contains('1.0.0-v3.20') -and $stateTxt.Contains('**30** MCP-инструментов') -and
+        $chgTxt.Contains('## 1.0.0-v3.20') -and
+        $capTxt.Contains('1.0.0-v3.20') -and $rtTxt.Contains('2026-12-06') -and
         $ownersTxt.Contains('@g0ldenc0de2027') -and
         $contribTxt.Contains('scripts/quality-gate.ps1') -and
         $contribTxt -notmatch '(?i)(?:[a-z]:\\|@[a-z0-9.-]+\.[a-z]{2,})' -and
         $policyLock.version -ceq '0.5.1' -and @($policyLock.files).Count -eq 8 -and
         (Test-Path -LiteralPath (Join-Path $repoRoot 'docs/rules-coverage.md') -PathType Leaf) -and
         -not (Test-Path -LiteralPath (Join-Path $repoRoot 'rules/COVERAGE.md'))
-    ) 'DF-24/GOV-01/GOV-COVERAGE: v3.19 metadata parity and RULES 0.5.1 (8 pinned files + docs/rules-coverage.md) pass cleanly'
+    ) 'DF-24/GOV-01/GOV-COVERAGE: v3.20 metadata parity and RULES 0.5.1 (8 pinned files + docs/rules-coverage.md) pass cleanly'
 
     $idxRes = Invoke-FixtureDf -Arguments @('task', 'index', '-DryRun', '-Json')
     $idxObj = $idxRes.StdOut | ConvertFrom-Json
@@ -349,8 +349,11 @@ try {
         $helpCommandsMap['handover'].Contains('-ClientContour') -and
         $helpCommandsMap['backup'].Contains('drill') -and
         $helpCommandsMap['backup'].Contains('keygen') -and
-        $helpCommandsMap['new'].Contains('-ClientContour')
-    ) 'T-264: df help -Json summaries stay in parity with implemented subcommands and flags'
+        $helpCommandsMap['new'].Contains('-ClientContour') -and
+        $helpCommandsMap['template'].Contains('clone') -and
+        $helpCommandsMap['template'].Contains('capture') -and
+        $helpCommandsMap['template'].Contains('inbox')
+    ) 'T-264/T-266: df help -Json summaries stay in parity with implemented subcommands and flags'
 
     foreach ($docRel in @('control-center/README.md', 'docs/QUICK-START-AGENT.md')) {
         $docPath = Join-Path $repoRoot $docRel

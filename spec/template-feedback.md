@@ -1,0 +1,21 @@
+# Спецификация: Upstream Template Feedback Loop (`df template`)
+
+**Статус:** READY (`T-266`, релиз `1.0.0-v3.20`)
+**Основание:** запрос владельца от 2026-12-06 на единый Эталон с записью и передачей наработок по самой папке разработки из любых скопированных проектов обратно в Эталон.
+
+## 1. Назначение
+
+Система разделяет слой Эталона (инфраструктура, скрипты, конфиги, хуки, документация) и прикладной код продукта в каждой рабочей копии на любом диске или ПК. Все улучшения самой папки разработки фиксируются в едином локальном журнале (`TEMPLATE-IMPROVEMENTS.md`) и структурированной очереди (`data/template-feedback/outbox/*.json`), проходят санитарный барьер и доставляются в Эталон (`data/template-inbox/`) гибридно: напрямую (`df template push`) или через переносной подписанный SHA-256 архив (`df template export` -> `df template inbox import`).
+
+## 2. Требования (`TFB-001`..`TFB-010`)
+
+- **TFB-001 (Паспорт происхождения `.df-template-origin.json`):** Каждая копия Эталона (`df template clone`, `df template stamp`, `df new`) хранит `schemaVersion: 1`, `copyMode` (`clone|scaffold|stamped`), `templateVersion`, `templateCommitSha`, `stampedAtUtc` и `managedFiles` (`relPath -> sha256`). Прикладной код (`src/`, `app/`, `tests/` продукта) не входит в `managedFiles`.
+- **TFB-002 (Детектор дрейфа `df template diff`):** Сравнивает текущие файлы слоя Эталона по `.df-template-origin.json` (изменённые, удалённые, новые управляемые файлы, статистика outbox), игнорируя код продукта и `data/`/`.index/`/`node_modules/`.
+- **TFB-003 (Локальная фиксация `df template capture`):** Валидирует `category` и `severity`, при отсутствии явного `-Files` собирает затронутые файлы из локального дрейфа, при `-IncludePatch` строит очищенный unified diff в 3 уровня (`live TemplateRoot` -> `local git root commit` -> `metadata_only` fallback), рассчитывает SHA-256 (`contentSha256`) и `IMP-YYYYMMDD-<hash8>`, атомарно записывает `data/template-feedback/outbox/<id>.json` и обновляет `TEMPLATE-IMPROVEMENTS.md`.
+- **TFB-004 (Fail-closed санитарный барьер):** Перед любой записью `capture`, доставкой `push` или приёмом `inbox import/validate` блокируются: секреты (`ghp_`, `github_pat_`, `AKIA...`, `sk-...`, приватные ключи PEM, токены), абсолютные пути хоста с буквой диска или `/Users/`/`/home/`, личные email (кроме `.invalid` и `users.noreply.github.com`), пути вне разрешённого управляемого слоя (`OUT_OF_SCOPE_PATH`) и превышение лимита `maxPatchBytes` (`65536` байт).
+- **TFB-005 (Путевая и FS-безопасность):** Все пути проверяются от корня проекта без UNC (`\\`), device-путей и symlink/junction (`reparse point`).
+- **TFB-006 (Прямая доставка `df template push`):** Определяет путь к Эталону из `-TemplateRoot`, `ETALON_TEMPLATE_ROOT` или поля `template_root` в `.etalon.json`; при недоступности диска завершается fail-closed с кодом `TEMPLATE_ROOT_UNAVAILABLE`, не теряя локальный outbox. Передаёт только неотправленные пакеты в `<TemplateRoot>/data/template-inbox/pending/` с идемпотентной дедупликацией по `id` и `contentSha256` и переводит локальный статус в `pushed`.
+- **TFB-007 (Офлайн-пакет `df template export`):** Упаковывает выбранные пакеты и `bundle-manifest.json` во временный staging-архив на том же томе, переносит в `.zip` с sidecar `<zip>.sha256.json` и помечает статус записей как `exported`.
+- **TFB-008 (Приём и защита архива `df template inbox import`):** Обязательно проверяет sidecar `.sha256.json`, блокирует zip-slip (`..`, rooted, ADS `:`), превышение `maxZipEntries` (`256`), `maxBundleBytes` (`10 MiB`) и `maxZipRatio` (`100x`), повторно прогоняет SHA-256 и санитайзер на каждом пакете и дедуплицирует по `pending|accepted|rejected`.
+- **TFB-009 (Триаж в Эталоне `df template inbox list|show|validate|accept|reject`):** Не изменяет отслеживаемые Git-файлы Эталона автоматически. `accept` переносит проверенный пакет в `data/template-inbox/accepted/` и формирует `<id>.task-brief.md` для последующей чистой реализации через `df task new -TaskId T-NNN`; `reject` требует непустой `-Reason` и переносит пакет в `data/template-inbox/rejected/`.
+- **TFB-010 (Диагностика `df doctor`):** Выводит неблокирующий блок `templateFeedback` (`mode: canonical` с числом ожидающих пакетов в Эталоне, либо `mode: copy` со счётчиками дрейфа и outbox).

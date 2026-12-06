@@ -60,7 +60,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
 
 Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command supports structured `-Json` output.
 
-- `df help` — lists all 16 supported commands (`df help -Json`).
+- `df help` — lists all 17 supported commands (`df help -Json`).
 - `df version` — prints CLI version, PowerShell version, active `HEAD`, branch, and repository metadata.
 - `df doctor` — runs 5 baseline health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), `-Deep` Studio diagnostics (adding `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`), or `df doctor -Release` 14-check release readiness verification (adding `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — manages isolated linked task worktrees and orchestration packets:
@@ -99,6 +99,14 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df backup verify-sig -ArtifactPath <file> [-SignaturePath <sig.json>] [-PublicKeyPath <pem>] [-Json]`
 - `df deps` — runs offline supply-chain checks across all 9 stacks (`df deps audit [-ProjectRoot <dir>] [-Tier C1|C2|C3] [-SarifOutPath <file>] [-Json]`, including `DEPS_DB_FLOATING_IMAGE` and host-path-free SARIF 2.1.0 L2 output) and generates deterministic CycloneDX 1.5 JSON SBOMs with PURL/OCI components (`df deps sbom [-ProjectRoot <dir>] [-OutPath <file>] [-Json]`).
 - `df profile` — manages multi-client Git identity and NDA profile vault entries (`df profile list|add|show|apply|remove -VaultPath <json>`).
+- `df template` — tracks and delivers upstream improvements to the Development Folder template itself from copied workspaces back into the canonical template (`TemplateFeedback.psm1`):
+  - `df template clone -Destination <dir> [-InitGit] [-LinkTemplate] [-DryRun] [-Json]` — creates a clean isolated template copy with `.df-template-origin.json` and `TEMPLATE-IMPROVEMENTS.md`;
+  - `df template stamp [-TemplateRoot <dir>] [-FromCurrent] [-DryRun] [-Json]` — stamps or refreshes `.df-template-origin.json` on an existing workspace;
+  - `df template diff [-Json]` — detects drift on managed template-layer files separately from product code;
+  - `df template capture -Title <text> -Category <cat> -Problem <text> -Solution <text> [-Severity p0|p1|p2|p3] [-Files <csv>] [-Verification <semicolon-sep>] [-IncludePatch] [-DryRun] [-Json]` — validates through the fail-closed sanitizer and records the improvement in `TEMPLATE-IMPROVEMENTS.md` and `data/template-feedback/outbox/`;
+  - `df template push [-TemplateRoot <dir>] [-Id <IMP-...>] [-DryRun] [-Json]` — delivers unsent proposals directly to `<TemplateRoot>/data/template-inbox/pending/`;
+  - `df template export -OutPath <file.zip> [-IncludePushed] [-DryRun] [-Json]` — packages unsent proposals into a portable `.zip` + `.sha256.json` bundle for offline/cross-machine transfer;
+  - `df template inbox list|show|validate|import|accept|reject` — triages incoming proposals inside the canonical template (`import -BundlePath <zip>`, `accept -Id <IMP-...> [-TaskId T-NNN]`, `reject -Id <IMP-...> -Reason <text>`).
 
 ## 4. Configuration
 
