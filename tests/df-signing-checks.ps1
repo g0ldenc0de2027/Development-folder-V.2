@@ -166,6 +166,52 @@ try {
         try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedKeyFingerprint $blankFp } catch { $blankFpErr = ($_.Exception.Message -ceq 'SIGNING_INVALID_FINGERPRINT') }
         Assert-That $blankFpErr ("Test-DfArtifactSignature rejects blank ExpectedKeyFingerprint ('" + $blankFp + "') fail-closed")
     }
+
+    # 8. T-257 V319-RELEASE-01: NIST P-256 curve enforcement, backup-dir keygen guard, and owner-only private key ACL
+    $bakKeyDir = Join-Path $fixtureRoot 'Backups/keys'
+    $bakDirErr = $false
+    try { $null = New-DfSigningKeyPair -OutDir $bakKeyDir -KeyId 'bad-bak-key' } catch { $bakDirErr = ($_.Exception.Message -ceq 'SIGNING_KEY_IN_BACKUP_DIR') }
+    Assert-That $bakDirErr 'New-DfSigningKeyPair refuses generating private keys inside Backups directory'
+
+    if ($IsWindows) {
+        $acl = Get-Acl -LiteralPath $kp.privateKeyPath
+        $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $allowedSids = @($currentSid, 'S-1-5-18')
+        $nonOwnerRules = @($acl.Access | Where-Object {
+            $sid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+            $sid -cnotin $allowedSids
+        })
+        Assert-That ($acl.AreAccessRulesProtected -and $nonOwnerRules.Count -eq 0) 'New-DfSigningKeyPair enforces owner/SYSTEM-only NTFS ACL on private key'
+    }
+
+    $p384Ec = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP384)
+    try {
+        $p384PrivPath = Join-Path $fixtureRoot 'p384.key.pem'
+        $p384PubPath = Join-Path $fixtureRoot 'p384.pub.pem'
+        [IO.File]::WriteAllText($p384PrivPath, ($p384Ec.ExportPkcs8PrivateKeyPem() -replace "`r`n", "`n"), $utf8)
+        [IO.File]::WriteAllText($p384PubPath, ($p384Ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n"), $utf8)
+
+        $p384SignErr = $false
+        try { $null = New-DfArtifactSignature -ArtifactPath $artifactFile -PrivateKeyPath $p384PrivPath } catch { $p384SignErr = ($_.Exception.Message -ceq 'SIGNING_UNSUPPORTED_CURVE') }
+        Assert-That $p384SignErr 'New-DfArtifactSignature rejects non-P256 curve (nistP384) with SIGNING_UNSUPPORTED_CURVE'
+
+        $p384PinErr = $false
+        try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedPublicKeyPath $p384PubPath } catch { $p384PinErr = ($_.Exception.Message -ceq 'SIGNING_UNSUPPORTED_CURVE') }
+        Assert-That $p384PinErr 'Test-DfArtifactSignature rejects non-P256 pinned public key with SIGNING_UNSUPPORTED_CURVE'
+
+        $spoofEnv = [IO.File]::ReadAllText($sig.signaturePath, $utf8) | ConvertFrom-Json -AsHashtable
+        $p384Spki = $p384Ec.ExportSubjectPublicKeyInfo()
+        $p384Fp = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($p384Spki)).ToLowerInvariant()
+        $spoofEnv['publicKeyPem'] = ($p384Ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n")
+        $spoofEnv['keyFingerprintSha256'] = $p384Fp
+        $spoofSigPath = Join-Path $fixtureRoot 'p384-envelope.sig.json'
+        [IO.File]::WriteAllText($spoofSigPath, ($spoofEnv | ConvertTo-Json -Depth 6), $utf8)
+        $p384EnvErr = $false
+        try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $spoofSigPath } catch { $p384EnvErr = ($_.Exception.Message -ceq 'SIGNING_UNSUPPORTED_CURVE') }
+        Assert-That $p384EnvErr 'Test-DfArtifactSignature rejects non-P256 embedded public key with SIGNING_UNSUPPORTED_CURVE'
+    } finally {
+        $p384Ec.Dispose()
+    }
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }

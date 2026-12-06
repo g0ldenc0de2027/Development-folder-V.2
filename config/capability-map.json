@@ -31,6 +31,11 @@
       "contracts/orch.evidence.v1.schema.json",
       "contracts/orch.review.v1.schema.json"
     ],
+    "harnessHumanGates": [
+      "G4",
+      "Merge",
+      "G6"
+    ],
     "humanGates": [
       "G4 (Spec Approval)",
       "Merge (G7 Code Integration)",

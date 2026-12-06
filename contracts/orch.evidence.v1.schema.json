@@ -59,14 +59,16 @@
     },
     "command_digest": {
       "type": "string",
-      "minLength": 7
+      "minLength": 7,
+      "pattern": "^[0-9a-fA-F]{7,64}$"
     },
     "result": {
       "enum": ["PASS", "FAIL", "SKIP", "NOT_COVERED", "NOT_APPLICABLE", "UNKNOWN"]
     },
     "artifact_digest": {
       "type": "string",
-      "minLength": 7
+      "minLength": 7,
+      "pattern": "^[0-9a-fA-F]{7,64}$"
     }
   }
 }

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 param(
     [string]$V2Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 )
@@ -307,6 +307,8 @@ try {
             commitSha = $approvalHead
             expiresAt = [DateTimeOffset]::UtcNow.AddHours(1).ToString('o')
         }
+        $cliTrustedKeysPath = Join-Path $fixtureRoot 'trusted-lifecycle-keys.json'
+        [IO.File]::WriteAllText($cliTrustedKeysPath, ($trustedKeys | ConvertTo-Json -Depth 4), $utf8)
         foreach ($case in @('valid', 'tampered', 'expired', 'other-commit', 'untrusted-role')) {
             $payload = [ordered]@{} + $decision
             switch ($case) {
@@ -321,6 +323,10 @@ try {
             [IO.File]::WriteAllText($stateFile, ($state | ConvertTo-Json -Depth 5), $utf8)
             $approval = Get-DfLifecycleStatus -ProjectRoot $cleanProj -TargetState 'SPEC_READY' -TrustedApprovalKeys $trustedKeys
             Assert-SpecThat ($approval.transitionEligible -and $approval.authorized -eq ($case -eq 'valid')) "Lifecycle validates signed G4 decisions ($case)"
+            if ($case -eq 'valid') {
+                $cliLc = Invoke-SpecDf -Arguments @('gate', '-Lifecycle', '-ProjectRoot', $cleanProj, '-TargetState', 'SPEC_READY', '-TrustedApprovalKeysPath', $cliTrustedKeysPath, '-Json')
+                Assert-SpecThat ($cliLc.ExitCode -eq 0 -and ($cliLc.StdOut | ConvertFrom-Json).authorized -eq $true) 'df gate -Lifecycle forwards TrustedApprovalKeysPath cleanly'
+            }
         }
     } finally {
         $approvalKey.Dispose()
@@ -468,6 +474,50 @@ try {
     $cliCtx = Invoke-SpecDf -Arguments @('spec', 'context-pack', '-ProjectRoot', $intakeClean, '-BudgetTokens', '1000', '-TaskId', 'T-234', '-ItemsJson', $itemsJsonStr, '-OutPath', $ctxOut, '-Json')
     $cliCtxObj = $cliCtx.StdOut | ConvertFrom-Json
     Assert-SpecThat ($cliCtx.ExitCode -eq 0 -and $cliCtxObj.status -ceq 'trimmed' -and (Test-Path -LiteralPath $ctxOut -PathType Leaf)) 'df spec context-pack CLI emits orch.ctxpack.v1 manifest cleanly'
+
+    # T-257 V319-RELEASE-01: EV-ID report digest verification, Strict drift fail, and non-array servers validation
+    $evProj = Join-Path $fixtureRoot 'ev-digest-proj'
+    foreach ($sub in @('spec', 'plan', 'tests', 'evidence')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $evProj $sub))
+    }
+    $evSpecMd = @(
+        '# Spec',
+        '',
+        '### FR-001 — Auth',
+        '- **Priority:** Must',
+        '- **Description:** System SHALL authenticate users cleanly.',
+        '',
+        '### FR-002 — Metrics',
+        '- **Priority:** Should',
+        '- **Description:** System SHOULD emit metrics.'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $evProj 'spec/spec.md'), "$evSpecMd`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $evProj 'tests/fr001.test.ps1'), "Assert-That `$true 'FR-001'`n", $utf8)
+    $null = Invoke-SpecTestGit -Dir $evProj -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $evProj -Args @('config', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $evProj -Args @('config', 'user.email', '351911852+g0ldenc0de2027@users.noreply.github.com') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $evProj -Args @('add', 'spec/spec.md', 'tests/fr001.test.ps1') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $evProj -Args @('commit', '-m', 'seed ev project') -EmptyCfg $emptyCfg
+    $evHeadSha = Invoke-SpecTestGit -Dir $evProj -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+
+    $repPath = Join-Path $evProj 'evidence/EV-001.json'
+    $repContent = (@{ ev_id = 'EV-001'; status = 'PASS'; commit_sha = $evHeadSha } | ConvertTo-Json -Compress) + "`n"
+    [IO.File]::WriteAllText($repPath, $repContent, $utf8)
+    $repDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$repDigest,done`n", $utf8)
+
+    $evDrift = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports
+    $evStrictCli = Invoke-SpecDf -Arguments @('gate', '-SpecConverge', '-ProjectRoot', $evProj, '-RequireEvidenceReports', '-Strict', '-Json')
+    Assert-SpecThat ($evDrift.verifiedEvidenceReports -eq 1 -and $evDrift.status -ceq 'drift' -and $evStrictCli.ExitCode -ne 0 -and ($evStrictCli.StdOut | ConvertFrom-Json).status -ceq 'fail') 'SpecConverge verifies EV-ID report digest and fails CLI under -Strict when Should requirement drifts'
+
+    [IO.File]::WriteAllText($repPath, '{"ev_id":"EV-001","status":"PASS"}' + "`n", $utf8)
+    $evTamper = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports -Strict
+    Assert-SpecThat ($evTamper.status -ceq 'fail' -and $evTamper.items[0].evidenceIssue -ceq 'EVIDENCE_REPORT_DIGEST_MISMATCH') 'SpecConverge fails closed on EV-ID report SHA-256 mismatch'
+
+    $badSrvApi = "openapi: 3.1.0`ninfo: { title: Bad, version: 1.0.0 }`nservers: https://example.invalid`npaths:`n  /ok:`n    get:`n      responses:`n        '200':`n          description: OK`n"
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), $badSrvApi, $utf8)
+    $ctBadSrv = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
+    Assert-SpecThat ($ctBadSrv.status -ceq 'fail' -and (@($ctBadSrv.findings | ForEach-Object code) -ccontains 'CONTRACT_SERVERS_NOT_ARRAY')) 'Invoke-DfContractAudit rejects non-array servers scalar cleanly with CONTRACT_SERVERS_NOT_ARRAY'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

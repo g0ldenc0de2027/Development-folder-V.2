@@ -42,6 +42,53 @@ function Get-SigningFileSha256Hex {
     }
 }
 
+function Assert-DfSigningP256Key {
+    param(
+        [Parameter(Mandatory)][Security.Cryptography.ECDsa]$Ecdsa,
+        [string]$ErrorCode = 'SIGNING_UNSUPPORTED_CURVE'
+    )
+    $ecParams = $Ecdsa.ExportParameters($false)
+    $oid = if ($null -ne $ecParams.Curve.Oid) { [string]$ecParams.Curve.Oid.Value } else { '' }
+    if ($Ecdsa.KeySize -ne 256 -or $oid -cne '1.2.840.10045.3.1.7') {
+        throw $ErrorCode
+    }
+}
+
+function Set-DfOwnerOnlyKeyPermissions {
+    param([Parameter(Mandatory)][string]$PrivateKeyPath)
+    if ($IsWindows) {
+        $acl = [System.Security.AccessControl.FileSecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $systemSid = [System.Security.Principal.SecurityIdentifier]::new([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($currentSid, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow))
+        if ($null -ne $systemSid -and $systemSid -ne $currentSid) {
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($systemSid, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow))
+        }
+        [System.IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($PrivateKeyPath), $acl)
+    } else {
+        [IO.File]::SetUnixFileMode($PrivateKeyPath, ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite))
+    }
+}
+
+function Test-PathInsideBackupDirectory {
+    param([Parameter(Mandatory)][string]$FullPath)
+    $segments = @($FullPath -split '[\\/]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    foreach ($seg in $segments) {
+        if ($seg -iin @('Backups', 'backup', 'backups')) {
+            return $true
+        }
+    }
+    if ([IO.Directory]::Exists($FullPath)) {
+        $bakFiles = @(Get-ChildItem -LiteralPath $FullPath -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase) -or
+            $_.Name.EndsWith('.sha256.json', [StringComparison]::OrdinalIgnoreCase)
+        } | Select-Object -First 1)
+        if ($bakFiles.Count -gt 0) { return $true }
+    }
+    return $false
+}
+
 function New-DfSigningKeyPair {
     <#
     .SYNOPSIS
@@ -51,7 +98,8 @@ function New-DfSigningKeyPair {
     param(
         [Parameter(Mandatory)][string]$OutDir,
         [string]$KeyId = 'studio-release',
-        [switch]$Force
+        [switch]$Force,
+        [switch]$AllowBackupDirectory
     )
 
     if ($KeyId -cnotmatch '\A[a-zA-Z0-9._-]{1,64}\z') {
@@ -61,6 +109,9 @@ function New-DfSigningKeyPair {
     $destDir = Assert-KbLocalPath -Path $OutDir -MustExist $false
     if (Test-PathInsideGitRepository -FullPath $destDir) {
         throw 'SIGNING_KEY_INSIDE_REPO'
+    }
+    if (-not $AllowBackupDirectory -and (Test-PathInsideBackupDirectory -FullPath $destDir)) {
+        throw 'SIGNING_KEY_IN_BACKUP_DIR'
     }
 
     if (-not [IO.Directory]::Exists($destDir)) {
@@ -75,12 +126,14 @@ function New-DfSigningKeyPair {
 
     $ec = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
     try {
+        Assert-DfSigningP256Key -Ecdsa $ec
         $privPem = ($ec.ExportPkcs8PrivateKeyPem() -replace "`r`n", "`n").TrimEnd("`n") + "`n"
         $pubPem = ($ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n").TrimEnd("`n") + "`n"
         $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
         $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
 
         [IO.File]::WriteAllBytes($privPath, $script:SigningUtf8.GetBytes($privPem))
+        Set-DfOwnerOnlyKeyPermissions -PrivateKeyPath $privPath
         [IO.File]::WriteAllBytes($pubPath, $script:SigningUtf8.GetBytes($pubPem))
 
         return [pscustomobject][ordered]@{
@@ -136,6 +189,7 @@ function New-DfArtifactSignature {
         } catch {
             throw 'SIGNING_INVALID_PRIVATE_KEY'
         }
+        Assert-DfSigningP256Key -Ecdsa $ec -ErrorCode 'SIGNING_UNSUPPORTED_CURVE'
         $pubPem = ($ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n").TrimEnd("`n") + "`n"
         $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
         $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
@@ -261,6 +315,7 @@ function Test-DfArtifactSignature {
         } catch {
             throw 'SIGNING_INVALID_PUBLIC_KEY'
         }
+        Assert-DfSigningP256Key -Ecdsa $ec -ErrorCode 'SIGNING_UNSUPPORTED_CURVE'
         $embeddedSpki = $ec.ExportSubjectPublicKeyInfo()
         $actualFp = Get-SigningSha256Hex -Bytes $embeddedSpki
         if ($actualFp -cne [string]$sigObj['keyFingerprintSha256']) {
@@ -277,6 +332,7 @@ function Test-DfArtifactSignature {
                 } catch {
                     throw 'SIGNING_INVALID_PUBLIC_KEY'
                 }
+                Assert-DfSigningP256Key -Ecdsa $expEc -ErrorCode 'SIGNING_UNSUPPORTED_CURVE'
                 $expSpki = $expEc.ExportSubjectPublicKeyInfo()
                 if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($embeddedSpki, $expSpki)) {
                     throw 'SIGNING_KEY_MISMATCH'

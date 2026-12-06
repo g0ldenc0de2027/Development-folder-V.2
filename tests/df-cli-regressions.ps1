@@ -385,5 +385,38 @@ Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -c
 $dfEntryPath = (Resolve-Path (Join-Path $repoRoot 'scripts/df.ps1')).Path
 $eofOut = "" | & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $dfEntryPath mcp start -ProjectRoot $repoRoot 2>&1
 Assert-That ($LASTEXITCODE -eq 0 -and ($eofOut | Out-String).Trim().Length -eq 0) 'df mcp start exits 0 cleanly on EOF without StrictMode stderr noise'
+
+# 8. T-257 V319-RELEASE-01 + A-01: BaseRef option-injection guard, bold Status parser, int PR number, honest depsAudit coverage
+$cliHardRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-t257-cli-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $cliHardRoot
+try {
+    $a01Repo = Join-Path $cliHardRoot 'a01-repo'
+    [void][IO.Directory]::CreateDirectory((Join-Path $a01Repo 'tasks'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $a01Repo 'config/github'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/github/repository.json'), (Join-Path $a01Repo 'config/github/repository.json'))
+    $null = Invoke-TestGit -Dir $a01Repo -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $a01Repo -Args @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'seed') -EmptyCfg $emptyCfg
+
+    $injGc = Invoke-DfProcess -Arguments @('task', 'gc', '-BaseRef', '--all', '-ProjectRoot', $a01Repo, '-DryRun', '-Json')
+    Assert-That ($injGc.ExitCode -ne 0 -and $injGc.StdErr.Contains('DF_GC_INVALID_BASEREF')) 'A-01 df task gc rejects leading-dash BaseRef (--all) with DF_GC_INVALID_BASEREF'
+
+    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-901-bold.md'), "# T-901 — Bold`n`n**Статус:** done`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-902-code.md'), "# T-902 — Backtick`n`n**Статус:** ``in_progress```n", $utf8)
+    $idxCli = Invoke-DfProcess -Arguments @('task', 'index', '-DryRun', '-Json', '-ProjectRoot', $a01Repo)
+    $idxObj = $idxCli.StdOut | ConvertFrom-Json
+    Assert-That ($idxCli.ExitCode -eq 0 -and $idxObj.statusCounts.done -eq 1 -and $idxObj.statusCounts.in_progress -eq 1) 'df task index parses bold **Статус:** and backticked statuses cleanly'
+
+    $badPrNum = Invoke-DfProcess -Arguments @('pr', 'status', '-Number', 'notanint')
+    Assert-That ($badPrNum.ExitCode -ne 0 -and $badPrNum.StdErr.Contains('DF_INVALID_PR_NUMBER')) 'df pr status rejects non-integer -Number with DF_INVALID_PR_NUMBER'
+
+    Assert-That (
+        $relJson.checks.depsAudit.vulnerabilityStatus -ceq 'NOT_COVERED' -and
+        $relJson.checks.depsAudit.vulnerabilityCovered -eq $false -and
+        ($relJson.checks.depsAudit.stacks -ccontains 'ts-web')
+    ) 'df doctor -Release exposes honest depsAudit.vulnerabilityStatus=NOT_COVERED and detects nested control-center ts-web'
+} finally {
+    Remove-GitFixtureTempDirectory $cliHardRoot
+}
+
 & (Join-Path $PSScriptRoot 'df-spec-checks.ps1') -V2Root $repoRoot
 & (Join-Path $PSScriptRoot 'df-workflow-checks.ps1') -V2Root $repoRoot

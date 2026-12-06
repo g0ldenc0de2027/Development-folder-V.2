@@ -861,6 +861,91 @@ try {
     $crZ64Ov = Test-DfCleanRoomHandover -ArchivePath $z64OverflowZip -MaxEntries 10
     $z64OvMsg = @($crZ64Ov.findings | Where-Object { $_['code'] -ceq 'CLEANROOM_ZIP_BOMB' } | Select-Object -First 1)
     Assert-That ($crZ64Ov.status -ceq 'fail' -and $z64OvMsg.Count -eq 1 -and ([string]$z64OvMsg[0]['message']).Contains('malformed ZIP64 End-of-Central-Directory offset')) 'Round-4 (DF-10): Int64.MaxValue ZIP64 EOCD offset fails closed without overflow'
+
+    # 18. T-257 V319-RELEASE-01: VerifyClaims mandatory ArchivePath, policy manifest, signed G9/G10, SaaS positive allowlist, and CLI pinning flags
+    $unanchoredClaims = Test-DfDeliveryClaimsGuard @validClaims -AsOfUtc $asOfUtc -ClientContour
+    Assert-That ($unanchoredClaims.status -ceq 'fail' -and ($unanchoredClaims.findings.code -ccontains 'CLAIMS_ARCHIVE_PATH_REQUIRED') -and $unanchoredClaims.verificationScope -ceq 'schema_only_archive_unchecked') 'VerifyClaims under -ClientContour fails closed without -ArchivePath (schema_only_archive_unchecked)'
+
+    $g9SignerKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    $g10SignerKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    try {
+        $trustedMapPath = Join-Path $fixtureRoot 'trusted-gate-keys.json'
+        [IO.File]::WriteAllText($trustedMapPath, (@{
+            owner    = ($g9SignerKey.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n")
+            customer = ($g10SignerKey.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n")
+        } | ConvertTo-Json -Depth 4), $utf8)
+
+        $policyPath = Join-Path $fixtureRoot 'claims-policy.json'
+        [IO.File]::WriteAllText($policyPath, (@{
+            expectedCommitSha      = $commit
+            requiredCheckIds       = @('unit', 'security')
+            requireSignedApprovals = $true
+        } | ConvertTo-Json -Depth 4), $utf8)
+
+        $g9Payload = [ordered]@{
+            gate           = 'G9'
+            approvedBy     = 'studio-owner'
+            role           = 'owner'
+            commitSha      = $commit
+            artifactSha256 = $ccRes.archiveSha256
+            expiresAt      = '2099-01-01T00:00:00Z'
+        }
+        $g9Payload.signatureBase64 = [Convert]::ToBase64String($g9SignerKey.SignData($utf8.GetBytes(($g9Payload | ConvertTo-Json -Compress)), [Security.Cryptography.HashAlgorithmName]::SHA256))
+        $g9AppPath = Join-Path $fixtureRoot 'g9-approval.json'
+        [IO.File]::WriteAllText($g9AppPath, ($g9Payload | ConvertTo-Json -Depth 4), $utf8)
+
+        $g10Payload = [ordered]@{
+            gate           = 'G10'
+            approvedBy     = 'acme-rep'
+            role           = 'customer'
+            commitSha      = $commit
+            artifactSha256 = $ccRes.archiveSha256
+            expiresAt      = '2099-01-01T00:00:00Z'
+        }
+        $g10Payload.signatureBase64 = [Convert]::ToBase64String($g10SignerKey.SignData($utf8.GetBytes(($g10Payload | ConvertTo-Json -Compress)), [Security.Cryptography.HashAlgorithmName]::SHA256))
+        $g10AppPath = Join-Path $fixtureRoot 'g10-approval.json'
+        [IO.File]::WriteAllText($g10AppPath, ($g10Payload | ConvertTo-Json -Depth 4), $utf8)
+
+        $droppedPolicyClaims = Test-DfDeliveryClaimsGuard @validClaims -ArchivePath $archive -PolicyManifestPath $policyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        Assert-That ($droppedPolicyClaims.status -ceq 'fail' -and ($droppedPolicyClaims.findings.code -ccontains 'CLAIMS_POLICY_CHECK_MISSING')) 'VerifyClaims rejects claims that drop a policyManifest requiredCheckId'
+
+        $boundClaims = $validClaims.Clone()
+        $boundClaims.requiredCheckIds = @('unit', 'security')
+        $boundClaims.checks = @(@{ id = 'unit'; status = 'pass'; commitSha = $commit }, @{ id = 'security'; status = 'pass'; commitSha = $commit })
+        $boundPass = Test-DfDeliveryClaimsGuard @boundClaims -ArchivePath $archive -PolicyManifestPath $policyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        Assert-That ($boundPass.status -ceq 'pass' -and $boundPass.policyBound -and $boundPass.signedGatesVerified -and $boundPass.verificationScope -ceq 'archive_and_signed_gates') 'VerifyClaims verifies policyManifest and signed G9/G10 artifacts'
+
+        $boundClaimsPath = Join-Path $fixtureRoot 'bound-claims.json'
+        [IO.File]::WriteAllText($boundClaimsPath, ($boundClaims | ConvertTo-Json -Depth 5), $utf8)
+        $cliBound = & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $boundClaimsPath -ArchivePath $archive -PolicyManifestPath $policyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -ClientContour -Json | ConvertFrom-Json
+        Assert-That ($LASTEXITCODE -eq 0 -and $cliBound.verified -and $cliBound.signedGatesVerified) 'df handover -VerifyClaims forwards PolicyManifestPath and signed G9/G10 approval paths'
+
+        # Positive allowlist in SaaS excludes unknown/exotic extensions like .zig and .ipynb
+        $zigProj = Join-Path $fixtureRoot 'saas-positive-allowlist'
+        [void][IO.Directory]::CreateDirectory((Join-Path $zigProj 'backend'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $zigProj 'notebooks'))
+        [IO.File]::WriteAllText((Join-Path $zigProj 'README.md'), "# SaaS Clean`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $zigProj 'backend/algo.zig'), "pub fn main() void {}`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $zigProj 'notebooks/exp.ipynb'), "{`"cells`":[]}`n", $utf8)
+        $zigSaasOut = Join-Path $fixtureRoot 'handover-zig-saas'
+        $zigSaasRes = Export-DfHandoverPack -ProjectRoot $zigProj -OutDir $zigSaasOut -DeliveryMode 'SaaS' -SkipSbom -CleanRoomVerify
+        $zigCodeOut = Join-Path $fixtureRoot 'handover-zig-code'
+        $zigCodeRes = Export-DfHandoverPack -ProjectRoot $zigProj -OutDir $zigCodeOut -DeliveryMode 'CodeTransfer' -SkipSbom
+        $crZigLeak = Test-DfCleanRoomHandover -ArchivePath (Join-Path $zigCodeOut $zigCodeRes.archiveFile) -DeliveryMode 'SaaS'
+        Assert-That (
+            $zigSaasRes.fileCount -eq 1 -and
+            ($zigSaasRes.files.path -ccontains 'README.md') -and
+            -not ($zigSaasRes.files.path -ccontains 'backend/algo.zig') -and
+            $crZigLeak.status -ceq 'fail' -and
+            ($crZigLeak.findings.code -ccontains 'CLEANROOM_SAAS_SOURCE_LEAK')
+        ) 'SaaS positive allowlist blocks exotic .zig/.ipynb sources in both export and clean-room verify'
+
+        $cliPin = & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyArchive $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey -Json | ConvertFrom-Json
+        Assert-That ($LASTEXITCODE -eq 0 -and $cliPin.signatureTrust -ceq 'PINNED_TRUSTED') 'df handover -VerifyArchive forwards ExpectedKeyFingerprint and RequirePinnedKey'
+    } finally {
+        $g9SignerKey.Dispose()
+        $g10SignerKey.Dispose()
+    }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 $script:SpecUtf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -769,14 +769,18 @@ function Invoke-DfSpecConverge {
         [string]$TraceabilityPath = 'plan/traceability.csv',
         [string]$AcceptanceDir = 'spec/acceptance',
         [string]$BaseRef = '',
+        [string]$EvidenceDir = 'evidence',
+        [switch]$RequireEvidenceReports,
         [switch]$Strict
     )
 
     $specLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $SpecPath
     $traceLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $TraceabilityPath
     $accLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $AcceptanceDir
+    $evDirLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $EvidenceDir
     $testsLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath 'tests'
     $rootFull = $specLoc.RootFull
+    $explicitEvidenceDir = $PSBoundParameters.ContainsKey('EvidenceDir')
 
     if (-not [IO.File]::Exists($specLoc.FullPath)) {
         return [pscustomobject][ordered]@{
@@ -835,6 +839,7 @@ function Invoke-DfSpecConverge {
     $items = [Collections.Generic.List[object]]::new()
     $counts = @{ implemented = 0; partial = 0; missing = 0; stale = 0 }
     $p0Gap = $false
+    $verifiedEvidenceReports = 0
 
     foreach ($req in $reqs) {
         $rid = $req.id
@@ -845,6 +850,8 @@ function Invoke-DfSpecConverge {
         $evId = if ($propNames -contains 'ev_id' -and $null -ne $row.ev_id) { ([string]$row.ev_id).Trim() } else { '' }
         $evSha = if ($propNames -contains 'ev_sha' -and $null -ne $row.ev_sha) { ([string]$row.ev_sha).Trim() } else { '' }
         $evStatus = if ($propNames -contains 'ev_status' -and $null -ne $row.ev_status) { ([string]$row.ev_status).Trim().ToUpperInvariant() } else { '' }
+        $evReportCol = if ($propNames -contains 'ev_report' -and $null -ne $row.ev_report) { ([string]$row.ev_report).Trim() } else { '' }
+        $evDigestCol = if ($propNames -contains 'ev_digest' -and $null -ne $row.ev_digest) { ([string]$row.ev_digest).Trim() } else { '' }
 
         $testExists = $false
         if ($testId -match '\.(?:ps1|py|[jt]sx?|cs|go|rs|dart|feature)$') {
@@ -868,6 +875,54 @@ function Invoke-DfSpecConverge {
             'EVIDENCE_NOT_PASSED'
         } else {
             $null
+        }
+
+        $evidenceReportVerified = $false
+        if ($null -eq $evidenceIssue) {
+            $relRepPath = if (-not [string]::IsNullOrWhiteSpace($evReportCol)) { $evReportCol } else { "$($evDirLoc.RelPath)/$evId.json" }
+            $defaultReportExists = $false
+            $repLoc = $null
+            try {
+                $repLoc = Resolve-SpecScopedPath -ProjectRoot $rootFull -RelativePath $relRepPath
+                $defaultReportExists = [IO.File]::Exists($repLoc.FullPath)
+            } catch {
+                $repLoc = $null
+            }
+            $shouldVerifyReport = [bool]$RequireEvidenceReports -or $explicitEvidenceDir -or
+                (-not [string]::IsNullOrWhiteSpace($evReportCol)) -or
+                (-not [string]::IsNullOrWhiteSpace($evDigestCol)) -or
+                $defaultReportExists
+            if ($shouldVerifyReport) {
+                if ($null -eq $repLoc -or -not [IO.File]::Exists($repLoc.FullPath)) {
+                    $evidenceIssue = 'EVIDENCE_REPORT_MISSING'
+                } else {
+                    $repBytes = [IO.File]::ReadAllBytes($repLoc.FullPath)
+                    $repDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($repBytes)).ToLowerInvariant()
+                    if (-not [string]::IsNullOrWhiteSpace($evDigestCol) -and
+                        ($evDigestCol -cnotmatch '^[0-9a-fA-F]{64}$' -or $repDigest -cne $evDigestCol.ToLowerInvariant())) {
+                        $evidenceIssue = 'EVIDENCE_REPORT_DIGEST_MISMATCH'
+                    } else {
+                        try {
+                            $repJson = [IO.File]::ReadAllText($repLoc.FullPath, $script:SpecUtf8) | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+                            if ($repJson -isnot [Collections.IDictionary]) {
+                                $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                            } else {
+                                $repEvId = if ($repJson.Contains('ev_id')) { [string]$repJson['ev_id'] } elseif ($repJson.Contains('evId')) { [string]$repJson['evId'] } else { '' }
+                                $repStatus = if ($repJson.Contains('status')) { ([string]$repJson['status']).Trim().ToUpperInvariant() } elseif ($repJson.Contains('result')) { ([string]$repJson['result']).Trim().ToUpperInvariant() } else { '' }
+                                $repSha = if ($repJson.Contains('commit_sha')) { ([string]$repJson['commit_sha']).Trim() } elseif ($repJson.Contains('commitSha')) { ([string]$repJson['commitSha']).Trim() } else { '' }
+                                if ($repEvId -cne $evId -or $repStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
+                                    $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                                } else {
+                                    $evidenceReportVerified = $true
+                                    $verifiedEvidenceReports++
+                                }
+                            }
+                        } catch {
+                            $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                        }
+                    }
+                }
+            }
         }
 
         $staleReason = $null
@@ -909,45 +964,49 @@ function Invoke-DfSpecConverge {
         }
 
         $items.Add([pscustomobject][ordered]@{
-            reqId       = $rid
-            priority    = $req.priority
-            state       = $state
-            staleReason = $staleReason
-            evidenceIssue = $evidenceIssue
-            testFileExists = $testExists
-            testId      = $testId
-            evId        = $evId
-            evSha       = $evSha
-            evStatus    = $evStatus
-            hasGherkin  = $accInfo.Tags.Contains($rid)
-            hasTestRef  = $testRefIds.Contains($rid)
+            reqId                  = $rid
+            priority               = $req.priority
+            state                  = $state
+            staleReason            = $staleReason
+            evidenceIssue          = $evidenceIssue
+            evidenceReportVerified = $evidenceReportVerified
+            testFileExists         = $testExists
+            testId                 = $testId
+            evId                   = $evId
+            evSha                  = $evSha
+            evStatus               = $evStatus
+            hasGherkin             = $accInfo.Tags.Contains($rid)
+            hasTestRef             = $testRefIds.Contains($rid)
         })
     }
 
     $status = if ($reqs.Count -eq 0 -or $p0Gap -or $counts.stale -gt 0) {
         'fail'
     } elseif ($counts.partial -gt 0 -or $counts.missing -gt 0) {
-        'drift'
+        if ($Strict) { 'fail' } else { 'drift' }
     } else {
         'pass'
     }
 
     return [pscustomobject][ordered]@{
-        schemaVersion    = 1
-        command          = 'gate -SpecConverge'
-        status           = $status
-        specPath         = $specLoc.RelPath
-        traceabilityPath = $traceLoc.RelPath
-        acceptanceDir    = $accLoc.RelPath
-        isGitRepo        = $isGitRepo
-        headSha          = $headSha
-        baseRef          = $BaseRef
-        total            = $reqs.Count
-        implemented      = $counts.implemented
-        partial          = $counts.partial
-        missing          = $counts.missing
-        stale            = $counts.stale
-        items            = @($items)
+        schemaVersion           = 1
+        command                 = 'gate -SpecConverge'
+        status                  = $status
+        strict                  = [bool]$Strict
+        specPath                = $specLoc.RelPath
+        traceabilityPath        = $traceLoc.RelPath
+        acceptanceDir           = $accLoc.RelPath
+        evidenceDir             = $evDirLoc.RelPath
+        verifiedEvidenceReports = $verifiedEvidenceReports
+        isGitRepo               = $isGitRepo
+        headSha                 = $headSha
+        baseRef                 = $BaseRef
+        total                   = $reqs.Count
+        implemented             = $counts.implemented
+        partial                 = $counts.partial
+        missing                 = $counts.missing
+        stale                   = $counts.stale
+        items                   = @($items)
     }
 }
 
@@ -975,13 +1034,51 @@ function Test-SpecLifecycleApproval {
     $key = [Security.Cryptography.ECDsa]::Create()
     try {
         $key.ImportFromPem([string]$TrustedApprovalKeys[$role])
+        $ecParams = $key.ExportParameters($false)
+        $oid = if ($null -ne $ecParams.Curve.Oid) { [string]$ecParams.Curve.Oid.Value } else { '' }
+        if ($key.KeySize -ne 256 -or $oid -cne '1.2.840.10045.3.1.7') { return $false }
         $signature = [Convert]::FromBase64String([string]$Decision['signatureBase64'])
         $message = [Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress))
-        return $key.KeySize -eq 256 -and $key.VerifyData($message, $signature, [Security.Cryptography.HashAlgorithmName]::SHA256)
+        return $key.VerifyData($message, $signature, [Security.Cryptography.HashAlgorithmName]::SHA256)
     } catch {
         return $false
     } finally {
         $key.Dispose()
+    }
+}
+
+function Read-SpecTrustedApprovalKeys {
+    param([Parameter(Mandatory)][string]$KeysPath)
+
+    $resolved = Assert-SpecLocalPath -Path $KeysPath -MustExist $true
+    if (-not [IO.File]::Exists($resolved)) { throw 'LIFECYCLE_TRUSTED_KEYS_INVALID' }
+    try {
+        $raw = [IO.File]::ReadAllText($resolved, $script:SpecUtf8)
+        $obj = $raw | ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate -ErrorAction Stop
+        if ($obj -isnot [Collections.IDictionary]) { throw 'LIFECYCLE_TRUSTED_KEYS_INVALID' }
+        $map = if ($obj.Contains('keys') -and ($obj['keys'] -is [Collections.IDictionary])) { $obj['keys'] } else { $obj }
+        $result = @{}
+        foreach ($kv in $map.GetEnumerator()) {
+            if ($kv.Key -isnot [string] -or [string]::IsNullOrWhiteSpace($kv.Key) -or $kv.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($kv.Value)) {
+                throw 'LIFECYCLE_TRUSTED_KEYS_INVALID'
+            }
+            $ec = [Security.Cryptography.ECDsa]::Create()
+            try {
+                $ec.ImportFromPem([string]$kv.Value)
+                $ecParams = $ec.ExportParameters($false)
+                $oid = if ($null -ne $ecParams.Curve.Oid) { [string]$ecParams.Curve.Oid.Value } else { '' }
+                if ($ec.KeySize -ne 256 -or $oid -cne '1.2.840.10045.3.1.7') {
+                    throw 'LIFECYCLE_TRUSTED_KEYS_INVALID'
+                }
+            } finally {
+                $ec.Dispose()
+            }
+            $result[$kv.Key.Trim()] = [string]$kv.Value
+        }
+        if ($result.Count -eq 0) { throw 'LIFECYCLE_TRUSTED_KEYS_INVALID' }
+        return $result
+    } catch {
+        throw 'LIFECYCLE_TRUSTED_KEYS_INVALID'
     }
 }
 
@@ -995,8 +1092,19 @@ function Get-DfLifecycleStatus {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$StatePath = 'plan/lifecycle-state.json',
         [string]$TargetState = '',
-        [Collections.IDictionary]$TrustedApprovalKeys = @{}
+        [Collections.IDictionary]$TrustedApprovalKeys = @{},
+        [string]$TrustedApprovalKeysPath = ''
     )
+
+    $effectiveTrustedKeys = @{}
+    if (-not [string]::IsNullOrWhiteSpace($TrustedApprovalKeysPath)) {
+        $effectiveTrustedKeys = Read-SpecTrustedApprovalKeys -KeysPath $TrustedApprovalKeysPath
+    }
+    if ($null -ne $TrustedApprovalKeys -and $TrustedApprovalKeys.Count -gt 0) {
+        foreach ($kv in $TrustedApprovalKeys.GetEnumerator()) {
+            $effectiveTrustedKeys[$kv.Key] = $kv.Value
+        }
+    }
 
     $stateLoc = Resolve-SpecScopedPath -ProjectRoot $ProjectRoot -RelativePath $StatePath
     $model = Get-DfLifecycleStates
@@ -1078,11 +1186,11 @@ function Get-DfLifecycleStatus {
         $authorized = $initialized -and $transitionAllowed -and $errors.Count -eq 0
         if ($authorized -and $requiredHumanGate) {
             $authorized = $false
-            if ($TrustedApprovalKeys.Count -gt 0) {
+            if ($effectiveTrustedKeys.Count -gt 0) {
                 $head = Invoke-SpecCleanGit -WorkingDirectory $stateLoc.RootFull -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
                 if ($head.ExitCode -eq 0 -and $head.StdOut.Trim() -cmatch '^[0-9a-f]{40}$') {
                     foreach ($ov in $overrides) {
-                        if (Test-SpecLifecycleApproval -Decision $ov -TrustedApprovalKeys $TrustedApprovalKeys -Gate $requiredHumanGate -CurrentState $currentState -TargetState $targetNorm -CommitSha $head.StdOut.Trim()) {
+                        if (Test-SpecLifecycleApproval -Decision $ov -TrustedApprovalKeys $effectiveTrustedKeys -Gate $requiredHumanGate -CurrentState $currentState -TargetState $targetNorm -CommitSha $head.StdOut.Trim()) {
                             $authorized = $true
                             break
                         }
@@ -1555,13 +1663,19 @@ function Invoke-DfContractAudit {
             }
         }
     }
-    foreach ($server in $document['servers']) {
-        if ($server -is [Collections.IDictionary] -and $server['url'] -match '^http://') {
-            $uri = $null
-            if (-not [Uri]::TryCreate($server['url'], [UriKind]::Absolute, [ref]$uri) -or
-                $uri.Host -notin @('localhost', '127.0.0.1')) {
-                $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
-                $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_INSECURE_SERVER' -Message 'Non-localhost HTTP server URL detected in contract; prefer HTTPS.'))
+    if ($document.Contains('servers') -and $null -ne $document['servers']) {
+        if ($document['servers'] -isnot [Collections.IList]) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'CONTRACT_SERVERS_NOT_ARRAY' -Message "Contract $($loc.RelPath) servers field must be an array."))
+        } else {
+            foreach ($server in $document['servers']) {
+                if ($server -is [Collections.IDictionary] -and $server['url'] -match '^http://') {
+                    $uri = $null
+                    if (-not [Uri]::TryCreate($server['url'], [UriKind]::Absolute, [ref]$uri) -or
+                        $uri.Host -notin @('localhost', '127.0.0.1')) {
+                        $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+                        $findings.Add((New-SpecFinding -Severity $sev -Code 'CONTRACT_INSECURE_SERVER' -Message 'Non-localhost HTTP server URL detected in contract; prefer HTTPS.'))
+                    }
+                }
             }
         }
     }

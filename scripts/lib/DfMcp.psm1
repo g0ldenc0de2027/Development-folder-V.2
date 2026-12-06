@@ -427,8 +427,9 @@ function Get-McpToolDefinitions {
             inputSchema = [ordered]@{
                 type       = 'object'
                 properties = [ordered]@{
-                    statePath   = [ordered]@{ type = 'string' }
-                    targetState = [ordered]@{ type = 'string' }
+                    statePath               = [ordered]@{ type = 'string' }
+                    targetState             = [ordered]@{ type = 'string' }
+                    trustedApprovalKeysPath = [ordered]@{ type = 'string' }
                 }
             }
         },
@@ -1205,6 +1206,9 @@ function Invoke-McpToolCall {
                 }
                 if ($argsDict.Contains('targetState') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['targetState'])) {
                     $lcArgs['TargetState'] = [string]$argsDict['targetState']
+                }
+                if ($argsDict.Contains('trustedApprovalKeysPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['trustedApprovalKeysPath'])) {
+                    $lcArgs['TrustedApprovalKeysPath'] = Assert-KbLocalPath -Path ([string]$argsDict['trustedApprovalKeysPath']) -MustExist $true
                 }
                 Get-DfLifecycleStatus @lcArgs
                 break
