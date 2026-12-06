@@ -105,8 +105,11 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df template diff [-Json]` — detects drift on managed template-layer files separately from product code;
   - `df template capture -Title <text> -Category <cat> -Problem <text> -Solution <text> [-Severity p0|p1|p2|p3] [-Files <csv>] [-Verification <semicolon-sep>] [-IncludePatch] [-DryRun] [-Json]` — validates through the fail-closed sanitizer and records the improvement in `TEMPLATE-IMPROVEMENTS.md` and `data/template-feedback/outbox/`;
   - `df template push [-TemplateRoot <dir>] [-Id <IMP-...>] [-DryRun] [-Json]` — delivers unsent proposals directly to `<TemplateRoot>/data/template-inbox/pending/`;
-  - `df template export -OutPath <file.zip> [-IncludePushed] [-DryRun] [-Json]` — packages unsent proposals into a portable `.zip` + `.sha256.json` bundle for offline/cross-machine transfer;
-  - `df template inbox list|show|validate|import|accept|reject` — triages incoming proposals inside the canonical template (`import -BundlePath <zip>`, `accept -Id <IMP-...> [-TaskId T-NNN]`, `reject -Id <IMP-...> -Reason <text>`).
+  - `df template export -OutPath <file.zip> [-IncludePushed] [-SigningKeyPath <pem>] [-Signer <name>] [-DryRun] [-Json]` — packages unsent proposals into a portable `.zip` + `.sha256.json` (plus optional ECDSA P-256 `.sig.json` signature) for offline/cross-machine transfer;
+  - `df template inbox list|show|validate|import|accept|reject` — triages incoming proposals inside the canonical template (`import -BundlePath <zip> [-PublicKeyPath <pem>] [-ExpectedKeyFingerprint <sha256>] [-RequirePinnedKey]`, `accept -Id <IMP-...> [-TaskId T-NNN]`, `reject -Id <IMP-...> -Reason <text>`);
+  - `df template check-updates [-TemplateRoot <dir>] [-Json]` — compares managed workspace files against the canonical template (`fastForward`, `newInTemplate`, `conflicts`, `localOnlyModified`);
+  - `df template upgrade [-TemplateRoot <dir>] [-Force] [-DryRun] [-Json]` — applies safe template updates with a local rollback snapshot and fail-closed conflict abort;
+  - `df template rollback -BackupId <id> [-DryRun] [-Json]` — restores managed workspace files to a pre-upgrade snapshot.
 
 ## 4. Configuration
 

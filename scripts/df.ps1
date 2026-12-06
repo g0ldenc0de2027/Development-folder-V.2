@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.20'
+$cliVersion = '1.0.0-v3.21'
 $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template')
 
 function Fail([string]$Code) {
@@ -451,7 +451,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'backup'; summary = 'Create, verify, or restore-drill SHA-256 attested Studio Control Plane backups (run, verify, drill, keygen, sign, verify-sig)' },
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
-                [ordered]@{ name = 'template'; summary = 'Track and deliver upstream template improvements from cloned workspaces back into the canonical template (clone, stamp, diff, capture, push, export, inbox)' }
+                [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -2640,7 +2640,7 @@ switch ($commandKey) {
                 break
             }
             'export' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('IncludePushed', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('IncludePushed', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'OutPath', 'SigningKeyPath', 'Signer')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('OutPath')) { Fail 'DF_TEMPLATE_MISSING:OutPath' }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
@@ -2648,9 +2648,44 @@ switch ($commandKey) {
                     ProjectRoot = $ctx.ProjectRoot
                     OutPath     = [string]$parsed.Values['OutPath']
                 }
+                if ($parsed.Values.Contains('SigningKeyPath')) { $expArgs['SigningKeyPath'] = [string]$parsed.Values['SigningKeyPath'] }
+                if ($parsed.Values.Contains('Signer')) { $expArgs['Signer'] = [string]$parsed.Values['Signer'] }
                 if ($parsed.Switches['IncludePushed']) { $expArgs['IncludePushed'] = $true }
                 if ($parsed.Switches['DryRun']) { $expArgs['DryRun'] = $true }
                 $res = Export-DfTemplateFeedbackBundle @expArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'check-updates' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'TemplateRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $chkArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('TemplateRoot')) { $chkArgs['TemplateRoot'] = [string]$parsed.Values['TemplateRoot'] }
+                $res = Get-DfTemplateUpdates @chkArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'upgrade' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('PruneRemoved', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'TemplateRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $upgArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('TemplateRoot')) { $upgArgs['TemplateRoot'] = [string]$parsed.Values['TemplateRoot'] }
+                if ($parsed.Switches['PruneRemoved']) { $upgArgs['PruneRemoved'] = $true }
+                if ($parsed.Switches['DryRun']) { $upgArgs['DryRun'] = $true }
+                $res = Invoke-DfTemplateUpgrade @upgArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'rollback' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'BackupId')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('BackupId')) { Fail 'DF_TEMPLATE_MISSING:BackupId' }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $rbArgs = @{ ProjectRoot = $ctx.ProjectRoot; BackupId = [string]$parsed.Values['BackupId'] }
+                if ($parsed.Switches['DryRun']) { $rbArgs['DryRun'] = $true }
+                $res = Restore-DfTemplateRollback @rbArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
@@ -2688,11 +2723,14 @@ switch ($commandKey) {
                         break
                     }
                     'import' {
-                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'BundlePath')
+                        $parsed = Parse-CliTokens -Tokens $actRest -SwitchFlags @('RequirePinnedKey', 'DryRun', 'Json') -ValueFlags @('ProjectRoot', 'BundlePath', 'PublicKeyPath', 'ExpectedKeyFingerprint')
                         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                         if (-not $parsed.Values.Contains('BundlePath')) { Fail 'DF_TEMPLATE_MISSING:BundlePath' }
                         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                         $impArgs = @{ TemplateRoot = $ctx.ProjectRoot; BundlePath = [string]$parsed.Values['BundlePath'] }
+                        if ($parsed.Values.Contains('PublicKeyPath')) { $impArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                        if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $impArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
+                        if ($parsed.Switches['RequirePinnedKey']) { $impArgs['RequirePinnedKey'] = $true }
                         if ($parsed.Switches['DryRun']) { $impArgs['DryRun'] = $true }
                         $res = Import-DfTemplateFeedbackBundle @impArgs
                         Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])

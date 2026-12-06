@@ -1,6 +1,6 @@
 # Спецификация: Upstream Template Feedback Loop (`df template`)
 
-**Статус:** READY (`T-266`, релиз `1.0.0-v3.20`)
+**Статус:** READY (`T-266`, `T-267`, релиз `1.0.0-v3.21`)
 **Основание:** запрос владельца от 2026-12-06 на единый Эталон с записью и передачей наработок по самой папке разработки из любых скопированных проектов обратно в Эталон.
 
 ## 1. Назначение
@@ -19,3 +19,6 @@
 - **TFB-008 (Приём и защита архива `df template inbox import`):** Обязательно проверяет sidecar `.sha256.json`, блокирует zip-slip (`..`, rooted, ADS `:`), превышение `maxZipEntries` (`256`), `maxBundleBytes` (`10 MiB`) и `maxZipRatio` (`100x`), повторно прогоняет SHA-256 и санитайзер на каждом пакете и дедуплицирует по `pending|accepted|rejected`.
 - **TFB-009 (Триаж в Эталоне `df template inbox list|show|validate|accept|reject`):** Не изменяет отслеживаемые Git-файлы Эталона автоматически. `accept` переносит проверенный пакет в `data/template-inbox/accepted/` и формирует `<id>.task-brief.md` для последующей чистой реализации через `df task new -TaskId T-NNN`; `reject` требует непустой `-Reason` и переносит пакет в `data/template-inbox/rejected/`.
 - **TFB-010 (Диагностика `df doctor`):** Выводит неблокирующий блок `templateFeedback` (`mode: canonical` с числом ожидающих пакетов в Эталоне, либо `mode: copy` со счётчиками дрейфа и outbox).
+- **TFB-011 (Двунаправленное обновление `check-updates` и `upgrade`):** 3-стороннее сравнение (`origin base` vs `local disk` vs `latest TemplateRoot`) классифицирует `fastForward`, `newInTemplate`, `localOnlyModified`, `conflicts`, `safeRemovals` и `removeConflicts`. Команда `df template upgrade` сохраняет нетронутыми `localOnlyModified` (и их прежний базовый SHA-256 для `diff`), а при любых конфликтах откатывается до записи (`TEMPLATE_UPGRADE_CONFLICTS`).
+- **TFB-012 (Откат обновлений `df template rollback`):** Перед применением `upgrade` создаётся снимок `data/template-feedback/upgrade-backups/UPG-.../` (`origin.prev.json`, заменённые файлы, `backup-manifest.json`), позволяющий выполнить точный откат командой `df template rollback -BackupId <id>`.
+- **TFB-013 (ECDSA P-256 подписи переносных пакетов):** `df template export -SigningKeyPath <pem> [-Signer <name>]` формирует `.sig.json`, а `df template inbox import -PublicKeyPath <pem> -ExpectedKeyFingerprint <sha256> -RequirePinnedKey` проверяет подпись fail-closed.
