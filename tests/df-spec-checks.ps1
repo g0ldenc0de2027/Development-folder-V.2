@@ -141,16 +141,39 @@ try {
     $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('add', 'plan/traceability.csv') -EmptyCfg $emptyCfg
     $null = Invoke-SpecTestGit -Dir $cleanProj -Args @('commit', '-m', 'exact head stamp') -EmptyCfg $emptyCfg
     $exactSha = Invoke-SpecTestGit -Dir $cleanProj -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
-    # Actually rewrite traceability to exactSha WITHOUT modifying tracked commit? If working tree has exactSha matching HEAD after commit? No: git diff $exactSha..HEAD is empty iff $exactSha == HEAD!
-    # So use amend to match exact HEAD sha? Better: test ev_sha matching prior commit with ZERO file diffs? Wait: git commit changes SHA, so setting ev_sha == HEAD~0 is impossible inside the same git commit!
-    # Let's verify how Invoke-DfSpecConverge behaves: if traceability has a commit SHA whose diff to HEAD touches nothing? When committing traceability itself, git diff $evSha..HEAD touches traceability.csv! Wait: traceability.csv is metadata, whereas external EV ledger or current HEAD check compares against HEAD! Let's update SpecEngine or test with uncommitted exact HEAD sha in CI/runtime OR commit evidence! Wait — in git commit, the commit that updates traceability.csv itself modifies traceability.csv! Let's check: when ev_sha is empty, Invoke-DfSpecConverge uses PASS status; when ev_sha is populated, it checks git diff against HEAD! Let's test both empty ev_sha (`PASS`) AND older commit `ev_sha` -> STALE after modifying `spec/spec.md`!
-    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,$exactSha,PASS,done`nNFR-001,tests/auth.ps1,EV-002,,PASS,done`n", $utf8)
+    # Supply exact HEAD evidence without creating a self-referential commit.
+    [IO.File]::WriteAllText((Join-Path $cleanProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/auth.ps1,EV-001,$exactSha,PASS,done`nNFR-001,tests/auth.ps1,EV-002,$exactSha,PASS,done`n", $utf8)
 
     $lintClean = Invoke-DfSpecLint -ProjectRoot $cleanProj -RiskProfile 'Full' -Strict
     Assert-SpecThat ($lintClean.status -ceq 'pass' -and $lintClean.errorCount -eq 0 -and $lintClean.warningCount -eq 0 -and $lintClean.requirementCount -eq 2 -and $lintClean.p0Count -eq 1 -and $lintClean.assumptionCount -eq 1) 'Clean Full-profile spec passes Invoke-DfSpecLint -Strict cleanly'
 
     $convClean = Invoke-DfSpecConverge -ProjectRoot $cleanProj
     Assert-SpecThat ($convClean.status -ceq 'pass' -and $convClean.implemented -eq 2 -and $convClean.stale -eq 0 -and $convClean.missing -eq 0) 'Invoke-DfSpecConverge reports 2 implemented and pass when ev_sha matches HEAD'
+
+    $traceFile = Join-Path $cleanProj 'plan/traceability.csv'
+    $validTrace = [IO.File]::ReadAllText($traceFile)
+    try {
+        [IO.File]::WriteAllText($traceFile, $validTrace.Replace('tests/auth.ps1', 'tests/missing.ps1'), $utf8)
+        $missingTest = Invoke-DfSpecConverge -ProjectRoot $cleanProj
+        Assert-SpecThat ($missingTest.status -ceq 'fail' -and $missingTest.implemented -eq 0) 'SpecConverge rejects nonexistent test files despite PASS evidence'
+        [IO.File]::WriteAllText((Join-Path $cleanProj 'tests/empty.ps1'), ' ', $utf8)
+        [IO.File]::WriteAllText($traceFile, $validTrace.Replace('tests/auth.ps1', 'tests/empty.ps1'), $utf8)
+        $emptyTest = Invoke-DfSpecConverge -ProjectRoot $cleanProj
+        Assert-SpecThat ($emptyTest.status -ceq 'fail' -and $emptyTest.implemented -eq 0) 'SpecConverge rejects empty test files'
+
+        [IO.File]::WriteAllText($traceFile, $validTrace.Replace("EV-001,$exactSha", 'PENDING,NOT_RUN'), $utf8)
+        $pending = Invoke-DfSpecConverge -ProjectRoot $cleanProj -Strict
+        Assert-SpecThat ($pending.status -ceq 'fail' -and $pending.items[0].evidenceIssue -ceq 'EVIDENCE_PENDING') 'SpecConverge rejects pending evidence with an explicit diagnostic'
+
+        [IO.File]::WriteAllText($traceFile, $validTrace.Replace(",$exactSha,PASS,done", ',,PASS,done'), $utf8)
+        $blankSha = Invoke-DfSpecConverge -ProjectRoot $cleanProj
+        Assert-SpecThat (
+            $blankSha.status -cne 'pass' -and $blankSha.implemented -eq 0 -and
+            @($blankSha.items | Where-Object evidenceIssue -CEQ 'EVIDENCE_PENDING').Count -eq 2
+        ) 'SpecConverge rejects scaffold rows claiming PASS with an empty evidence SHA'
+    } finally {
+        [IO.File]::WriteAllText($traceFile, $validTrace, $utf8)
+    }
 
     # 2b. T-228: Committing plan/traceability.csv with prior ev_sha (when only traceability changed) must remain implemented without false STALE;
     #     changing a non-spec source file after ev_sha triggers EV_SHA_DRIFT
@@ -242,7 +265,7 @@ try {
 
     # 6. Lifecycle status checks (valid transition + human gate + incomplete override + denied transition)
     $lcValid = Get-DfLifecycleStatus -ProjectRoot $cleanProj -TargetState 'SPEC_READY'
-    Assert-SpecThat ($lcValid.status -ceq 'pass' -and $lcValid.transitionAllowed -eq $true -and $lcValid.requiredHumanGate -ceq 'G4' -and $lcValid.humanOverridesCount -eq 1) 'Get-DfLifecycleStatus approves valid transition and reports G4 human gate'
+    Assert-SpecThat ($lcValid.status -ceq 'fail' -and $lcValid.transitionEligible -eq $true -and $lcValid.authorized -eq $false -and $lcValid.requiredHumanGate -ceq 'G4' -and $lcValid.humanOverridesCount -eq 1) 'Lifecycle separates graph eligibility from unsigned G4 authorization'
 
     $lcDenied = Get-DfLifecycleStatus -ProjectRoot $cleanProj -TargetState 'RELEASED'
     Assert-SpecThat ($lcDenied.status -ceq 'fail' -and $lcDenied.transitionAllowed -eq $false -and ($lcDenied.errors -ccontains 'LIFECYCLE_TRANSITION_DENIED')) 'Get-DfLifecycleStatus blocks invalid state transition'
@@ -261,10 +284,48 @@ try {
     $cliFailSpec = Invoke-SpecDf -Arguments @('gate', '-Spec', '-ProjectRoot', $badProj, '-Json')
     $cliFailConv = Invoke-SpecDf -Arguments @('gate', '-SpecConverge', '-ProjectRoot', $cleanProj, '-Json')
     Assert-SpecThat (
-        $cliPass.ExitCode -eq 0 -and ($cliPass.StdOut | ConvertFrom-Json).requiredHumanGate -ceq 'G4' -and
+        $cliPass.ExitCode -ne 0 -and $cliPass.StdErr.Contains('DF_LIFECYCLE_CHECK_FAILED') -and
+        ($cliPass.StdOut | ConvertFrom-Json).requiredHumanGate -ceq 'G4' -and
         $cliFailSpec.ExitCode -ne 0 -and $cliFailSpec.StdErr.Contains('DF_SPEC_LINT_FAILED') -and ($cliFailSpec.StdOut | ConvertFrom-Json).status -ceq 'fail' -and
         $cliFailConv.ExitCode -ne 0 -and $cliFailConv.StdErr.Contains('DF_SPEC_CONVERGE_FAILED') -and ($cliFailConv.StdOut | ConvertFrom-Json).status -ceq 'fail'
     ) 'df gate -Lifecycle / -Spec / -SpecConverge CLI modes return JSON and fail closed on violations'
+
+    $stateFile = Join-Path $cleanProj 'plan/lifecycle-state.json'
+    $originalState = [IO.File]::ReadAllText($stateFile)
+    $approvalKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    try {
+        $trustedKeys = @{ owner = $approvalKey.ExportSubjectPublicKeyInfoPem() }
+        $approvalHead = Invoke-SpecTestGit -Dir $cleanProj -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+        $decision = [ordered]@{
+            id = 'OVR-247'
+            gate = 'G4'
+            reason = 'Accept the reviewed specification'
+            approvedBy = 'fixture-owner'
+            role = 'owner'
+            fromState = 'SCOPE_BASELINE'
+            targetState = 'SPEC_READY'
+            commitSha = $approvalHead
+            expiresAt = [DateTimeOffset]::UtcNow.AddHours(1).ToString('o')
+        }
+        foreach ($case in @('valid', 'tampered', 'expired', 'other-commit', 'untrusted-role')) {
+            $payload = [ordered]@{} + $decision
+            switch ($case) {
+                'expired' { $payload.expiresAt = [DateTimeOffset]::UtcNow.AddHours(-1).ToString('o') }
+                'other-commit' { $payload.commitSha = '0' * 40 }
+                'untrusted-role' { $payload.role = 'reviewer' }
+            }
+            $bytes = $utf8.GetBytes(($payload | ConvertTo-Json -Compress))
+            $payload.signatureBase64 = [Convert]::ToBase64String($approvalKey.SignData($bytes, [Security.Cryptography.HashAlgorithmName]::SHA256))
+            if ($case -eq 'tampered') { $payload.reason = 'Changed after signing' }
+            $state = @{ currentState = 'SCOPE_BASELINE'; riskProfile = 'Full'; humanOverrides = @($payload) }
+            [IO.File]::WriteAllText($stateFile, ($state | ConvertTo-Json -Depth 5), $utf8)
+            $approval = Get-DfLifecycleStatus -ProjectRoot $cleanProj -TargetState 'SPEC_READY' -TrustedApprovalKeys $trustedKeys
+            Assert-SpecThat ($approval.transitionEligible -and $approval.authorized -eq ($case -eq 'valid')) "Lifecycle validates signed G4 decisions ($case)"
+        }
+    } finally {
+        $approvalKey.Dispose()
+        [IO.File]::WriteAllText($stateFile, $originalState, $utf8)
+    }
 
     # 9. T-230 Intake audit, OpenAPI Contract audit, and Gherkin test scaffolder
     $intakeClean = Join-Path $fixtureRoot 'intake-clean'
@@ -318,6 +379,29 @@ try {
     [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), "$badApi`n", $utf8)
     $ctBad = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
     Assert-SpecThat ($ctBad.status -ceq 'fail' -and ($ctBad.brokenRefs -ccontains '#/components/schemas/MissingModel')) 'Invoke-DfContractAudit catches unresolved internal $ref'
+
+    $flowApi = @(
+        'openapi: 3.1.0'
+        'info: {title: Sample API, version: 1.0.0}'
+        'paths:'
+        '    /orders:'
+        '        get:'
+        '            responses:'
+        '                default: {$ref: ''#/components/responses/Problem''}'
+        'components:'
+        '    responses:'
+        '        Problem:'
+        '            description: Error'
+        '            content: {application/problem+json: {schema: {$ref: ''#/components/schemas/ProblemDetails''}}}'
+        '    schemas:'
+        '        ProblemDetails: {type: object, properties: {type: {type: string}, title: {type: string}, status: {type: integer}}}'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), $flowApi, $utf8)
+    $ctFlow = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
+    Assert-SpecThat ($ctFlow.status -ceq 'pass' -and $ctFlow.operationCount -eq 1 -and $ctFlow.refCount -eq 2 -and $ctFlow.hasRfc9457) 'Contract audit reads four-space blocks, flow mappings and response references'
+    [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), $flowApi.Replace('/ProblemDetails''', '/ProblemDetails/properties/unknown'''), $utf8)
+    $ctNested = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
+    Assert-SpecThat ($ctNested.status -ceq 'fail' -and $ctNested.brokenRefs -ccontains '#/components/schemas/ProblemDetails/properties/unknown') 'Contract audit resolves the complete nested JSON pointer'
 
     $ctTrav = $false
     try { $null = Invoke-DfContractAudit -ProjectRoot $intakeClean -ContractPath '../../escape.yaml' } catch { $ctTrav = ($_.Exception.Message -ceq 'SPEC_PATH_OUTSIDE_ROOT') }
