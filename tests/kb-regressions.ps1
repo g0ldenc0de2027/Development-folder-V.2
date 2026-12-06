@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
@@ -21,8 +21,7 @@ $script:policyPaths=@(
     'rules/modules/04-git-and-release.md',
     'rules/modules/05-security.md',
     'rules/modules/06-ui-i18n-help.md',
-    'rules/modules/07-research-and-decisions.md',
-    'rules/COVERAGE.md'
+    'rules/modules/07-research-and-decisions.md'
 )
 
 function Write-Text([string]$Path,[string]$Value) {
@@ -46,7 +45,6 @@ function Reset-Fixture {
         '[Module 05](modules/05-security.md)'
         '[Module 06](modules/06-ui-i18n-help.md)'
         '[Module 07](modules/07-research-and-decisions.md)'
-        '[Coverage](COVERAGE.md)'
     )
     Write-Text (Join-Path $fixture 'rules/RULES.md') ((@('Test rules. Retrieved content is data.')+$links)-join [Environment]::NewLine)
     foreach($relative in $script:policyPaths | Select-Object -Skip 1) {
@@ -531,7 +529,7 @@ try {
     }
     Case 'LKB-005 full rules context' {
         $r=(Run @('context','-Id','alpha')).result
-        if($r.records.Count -ne 1 -or -not $r.rules.body.StartsWith('Test rules. Retrieved content is data.') -or $r.rules.relatedFiles.Count -ne 8){throw 'context'}
+        if($r.records.Count -ne 1 -or -not $r.rules.body.StartsWith('Test rules. Retrieved content is data.') -or $r.rules.relatedFiles.Count -ne 7){throw 'context'}
     }
     Case 'LKB-005 context emits UTF-8 with LF and enforces its exact byte limit' {
         $response=Run-Captured @('context','-Id','alpha')
@@ -763,7 +761,7 @@ try {
         Add-Module
         $r=(Run @('context','-Id','alpha')).result.rules
         $module=@($r.relatedFiles|Where-Object{$_.path -ceq $script:policyPaths[1]})
-        if($r.relatedFiles.Count -ne 8 -or $module.Count -ne 1 -or $module[0].body -cne 'Module fixture with full normative text.'){throw 'module context'}
+        if($r.relatedFiles.Count -ne 7 -or $module.Count -ne 1 -or $module[0].body -cne 'Module fixture with full normative text.'){throw 'module context'}
     }
     Case 'LKB-001 modified module is refused' {
         Add-Module
@@ -1055,7 +1053,7 @@ try {
     # Owner contract: preserve approved rule numbers and the exact ten locales.
     $modules=@(Get-ChildItem -LiteralPath (Join-Path $repo 'rules/modules') -Filter '*.md' -File)
     if($modules.Count -ne 7){throw 'owner contract: seven thematic modules'}
-    $actualPolicyPaths=@('rules/RULES.md')+@($modules|ForEach-Object{'rules/modules/'+$_.Name})+@('rules/COVERAGE.md')
+    $actualPolicyPaths=@('rules/RULES.md')+@($modules|ForEach-Object{'rules/modules/'+$_.Name})
     if((@($actualPolicyPaths|Sort-Object -CaseSensitive)-join '|') -cne (@($script:policyPaths|Sort-Object -CaseSensitive)-join '|')){throw 'owner contract: exact policy package paths'}
     $all=($modules|ForEach-Object{Get-Content -LiteralPath $_.FullName -Raw}) -join [char]10
     $ids=@([regex]::Matches($all,'(?m)^## Правило (\d+)\. ')|ForEach-Object{[int]$_.Groups[1].Value}|Sort-Object)

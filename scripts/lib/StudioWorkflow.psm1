@@ -7,7 +7,6 @@ $script:WorkflowUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkflowLockedPaths = [System.Collections.Generic.HashSet[string]]::new(
     [string[]]@(
         'rules/RULES.md',
-        'rules/COVERAGE.md',
         'rules/policy-lock.json',
         'scripts/quality-gate.ps1',
         'specification-system/tz_state.md'

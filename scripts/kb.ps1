@@ -515,8 +515,7 @@ function Read-Rules {
         'rules/modules/04-git-and-release.md',
         'rules/modules/05-security.md',
         'rules/modules/06-ui-i18n-help.md',
-        'rules/modules/07-research-and-decisions.md',
-        'rules/COVERAGE.md'
+        'rules/modules/07-research-and-decisions.md'
     )
     if ($lock.files -isnot [array] -or $lock.files.Count -ne $requiredPaths.Count) { Fail 'KB_POLICY_LOCK' }
     $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -524,7 +523,7 @@ function Read-Rules {
     foreach ($entry in $lock.files) {
         Assert-Keys $entry @('path','sha256')
         if ($entry.path -isnot [string] -or $entry.path.Length -gt 200 -or
-            $entry.path -cnotmatch '\Arules/(RULES\.md|COVERAGE\.md|modules/[0-9]{2}-[a-z0-9-]+\.md)\z' -or
+            $entry.path -cnotmatch '\Arules/(RULES\.md|modules/[0-9]{2}-[a-z0-9-]+\.md)\z' -or
             -not $paths.Add($entry.path)) { Fail 'KB_POLICY_LOCK' }
         if ($entry.sha256 -isnot [string] -or $entry.sha256 -cnotmatch '\A[a-f0-9]{64}\z') { Fail 'KB_POLICY_LOCK' }
         $bytes = Read-Bytes $entry.path -CheckHardLinks
