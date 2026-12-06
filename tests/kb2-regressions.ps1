@@ -518,6 +518,84 @@ try {
     $s2AclFed = Search-KbFederated -ProjectRoot $fedLocalDir -SharedRoot $s2ColSharedDir -Query 'Collection federation token' -CallerProjectId $fedLocalUuid
     Assert-That ((@($s2AclFed.hits | ForEach-Object { "$($_.origin):$($_.id)" }) -notcontains 'shared:shared-col')) 'KB2 enforces strict ACL once Schema-2 shared catalog defines explicit per-record ACL metadata'
 
+    # V319-MCP-01 (A-05): Least-privilege default CallerRole='role:reader' and -AllowRestricted owner gate
+    $roleDir = Join-Path $fixtureRoot 'role-default-corpus'
+    [void][IO.Directory]::CreateDirectory((Join-Path $roleDir 'knowledge/records'))
+    $fOwnerOnly = Join-Path $roleDir 'knowledge/records/owner-only.md'
+    $fRoleRest = Join-Path $roleDir 'knowledge/records/owner-restricted.md'
+    [IO.File]::WriteAllText($fOwnerOnly, "# Owner Only Brief`nSecret token OwnerAudienceOnlyMarker.", $utf8)
+    [IO.File]::WriteAllText($fRoleRest, "# Restricted Brief`nSecret token RestrictedOwnerMarker.", $utf8)
+    $roleCat = [ordered]@{
+        schemaVersion = 2
+        collectionId  = $projA
+        projectId     = $projA
+        records       = @(
+            [ordered]@{
+                id = 'owner-only'; kind = 'fact'; title = 'Owner Only Brief'; status = 'accepted'
+                path = 'knowledge/records/owner-only.md'; contentSha256 = (Get-Utf8Sha $fOwnerOnly)
+                originProjectId = $projA; scope = 'project'; classification = 'internal'
+                audience = @('role:owner'); recordedAt = '2026-10-10T00:00:00Z'
+                sources = @('owner:2026-10-10'); review = @{ by = 'owner'; at = '2026-10-10T00:00:00Z'; contentSha256 = (Get-Utf8Sha $fOwnerOnly); evidence = @('T-256') }
+            },
+            [ordered]@{
+                id = 'owner-restricted'; kind = 'fact'; title = 'Restricted Brief'; status = 'accepted'
+                path = 'knowledge/records/owner-restricted.md'; contentSha256 = (Get-Utf8Sha $fRoleRest)
+                originProjectId = $projA; scope = 'project'; classification = 'restricted'
+                audience = @("project:$projA", 'role:owner'); recordedAt = '2026-10-10T00:00:00Z'
+                sources = @('owner:2026-10-10'); review = @{ by = 'owner'; at = '2026-10-10T00:00:00Z'; contentSha256 = (Get-Utf8Sha $fRoleRest); evidence = @('T-256') }
+            }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $roleDir 'knowledge/catalog.json'), ($roleCat | ConvertTo-Json -Depth 10) + "`n", $utf8)
+    $defaultReaderHit = Search-KbIndex -ProjectRoot $roleDir -Query 'OwnerAudienceOnlyMarker'
+    $explicitOwnerHit = Search-KbIndex -ProjectRoot $roleDir -Query 'OwnerAudienceOnlyMarker' -CallerRole 'role:owner'
+    $restrictedDenied = $false
+    try {
+        $null = Search-KbIndex -ProjectRoot $roleDir -Query 'RestrictedOwnerMarker' -AllowRestricted
+    } catch {
+        $restrictedDenied = ($_.Exception.Message -ceq 'KB2_RESTRICTED_FORBIDDEN')
+    }
+    Assert-That ($defaultReaderHit.totalMatches -eq 0 -and $explicitOwnerHit.totalMatches -eq 1 -and $restrictedDenied) 'KB2 defaults CallerRole to least-privilege role:reader and denies AllowRestricted for non-owner'
+
+    # V319-MCP-01 (A-17): Tightened scheduler and env cron guards
+    $schedDenied = $false
+    try { $null = Invoke-KbAcceptDraft -ProjectRoot $unionDir -DraftId 'missing' -RecordId 'blocked' -CallerRole 'role:scheduler' } catch { $schedDenied = ($_.Exception.Message -ceq 'KB_RETAIN_CRON_FORBIDDEN') }
+    $prevKbCron = $env:KB_CRON_CONTEXT
+    $env:KB_CRON_CONTEXT = 'true'
+    $envCronDenied = $false
+    try {
+        try { $null = Invoke-KbCaptureDraft -ProjectRoot $s1Dir -Title 'T' -Text 'B' -Source 's' -Scope 'p' -Author 'a' -Runtime 'manual' } catch { $envCronDenied = ($_.Exception.Message -ceq 'KB_RETAIN_CRON_FORBIDDEN') }
+    } finally {
+        $env:KB_CRON_CONTEXT = $prevKbCron
+    }
+    Assert-That ($schedDenied -and $envCronDenied) 'KB2 cron guard blocks role:scheduler and KB_CRON_CONTEXT=true'
+
+    # V319-KB-06 (A-19): Cross-process lock coordinates concurrent Write-KbIndex builds without WAL/SHM corruption
+    $concIndexPath = Join-Path $fixtureRoot 'concurrent-kb/kb.sqlite'
+    $modPath = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/lib/KbIndex.psm1')).Path
+    $pwshExe = (Get-Process -Id $PID).Path
+    $workerCmd = "Import-Module '$modPath' -Force; `$r = Build-KbIndex -ProjectRoot '$roleDir' -IndexPath '$concIndexPath'; Write-Output `$r.status"
+    $procs = @()
+    foreach ($idx in 1..2) {
+        $psiW = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+        $psiW.UseShellExecute = $false
+        $psiW.RedirectStandardOutput = $true
+        $psiW.RedirectStandardError = $true
+        foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', $workerCmd)) { $psiW.ArgumentList.Add($arg) }
+        $procs += [Diagnostics.Process]::Start($psiW)
+    }
+    $workerOk = $true
+    foreach ($p in $procs) {
+        $pOut = $p.StandardOutput.ReadToEnd()
+        $pErr = $p.StandardError.ReadToEnd()
+        if (-not $p.WaitForExit(30000) -or $p.ExitCode -ne 0 -or $pOut.Trim() -cne 'ready') {
+            $workerOk = $false
+        }
+        $p.Dispose()
+    }
+    $concVerify = Search-KbIndex -ProjectRoot $roleDir -IndexPath $concIndexPath -Query 'OwnerAudienceOnlyMarker' -CallerRole 'role:owner'
+    Assert-That ($workerOk -and $concVerify.totalMatches -eq 1 -and -not (Test-Path -LiteralPath "$concIndexPath.lock")) 'KB2 cross-process file lock serializes concurrent Write-KbIndex rebuilds cleanly'
+
     # Verify live shared KB federation if configured on developer host
     $liveShared = Resolve-KbSharedRoot -ProjectRoot $repoRoot
     if ($liveShared) {

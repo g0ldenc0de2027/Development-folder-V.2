@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 
 if (-not ('KbSqliteDb' -as [type])) {
@@ -390,8 +390,27 @@ function Get-BytesSha256([byte[]]$Bytes) {
 }
 
 function Assert-KbNoSecret([string]$Text) {
-    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,})|(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
+    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,})|(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
     if ($Text -match $pattern) { throw 'KB2_POSSIBLE_SECRET' }
+}
+
+function Test-KbCronContext {
+    param(
+        [bool]$RetainCron = $false,
+        [AllowEmptyString()][string]$CallerRole = '',
+        [AllowEmptyString()][string]$Runtime = ''
+    )
+
+    if ($RetainCron) { return $true }
+    if ($CallerRole -match '(?i)(?:^|[:_-])(cron|scheduler)(?:$|[:_-])') { return $true }
+    if ($Runtime -match '(?i)(?:^|[:_-])(cron|scheduler)(?:$|[:_-])') { return $true }
+    foreach ($envKey in @('DF_CRON_CONTEXT', 'KB_CRON_CONTEXT', 'RETAIN_CRON')) {
+        $val = [Environment]::GetEnvironmentVariable($envKey)
+        if (-not [string]::IsNullOrWhiteSpace($val) -and $val.Trim() -imatch '^(1|true|yes)$') {
+            return $true
+        }
+    }
+    return $false
 }
 
 function Read-KbCatalogNormalized {
@@ -687,8 +706,39 @@ function Build-KbIndex {
     return Write-KbIndex -Corpus $corpus -IndexPath $IndexPath
 }
 
+function Acquire-KbIndexLock {
+    param(
+        [Parameter(Mandatory)][string]$TargetPath,
+        [int]$TimeoutMs = 10000
+    )
+
+    $lockPath = Assert-KbLocalPath -Path "$TargetPath.lock" -MustExist $false
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            return [IO.FileStream]::new(
+                $lockPath,
+                [IO.FileMode]::OpenOrCreate,
+                [IO.FileAccess]::ReadWrite,
+                [IO.FileShare]::None,
+                4096,
+                [IO.FileOptions]::DeleteOnClose
+            )
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($sw.ElapsedMilliseconds -ge $TimeoutMs) {
+                throw 'KB2_INDEX_LOCK_TIMEOUT'
+            }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+}
+
 function Write-KbIndex {
-    param([Parameter(Mandatory)]$Corpus, [string]$IndexPath)
+    param(
+        [Parameter(Mandatory)]$Corpus,
+        [string]$IndexPath,
+        [switch]$SkipIfCurrent
+    )
 
     if ([string]::IsNullOrWhiteSpace($IndexPath)) {
         $IndexPath = Join-Path $corpus.projectRoot '.index/kb.sqlite'
@@ -700,36 +750,73 @@ function Write-KbIndex {
         [void][IO.Directory]::CreateDirectory($parentDir)
     }
 
-    $stagingPath = "$targetPath.staging." + [guid]::NewGuid().ToString('N')
-    $shaById = @{}
-    foreach ($r in $corpus.records) { $shaById[$r.id] = $r.contentSha256 }
-
-    $entityCount = 0
-    $relationCount = 0
-    $staleModels = 0
-    $builtAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
-
-    $db = [KbSqliteDb]::Open($stagingPath, $false)
-    $moved = $false
+    $lockStream = Acquire-KbIndexLock -TargetPath $targetPath
     try {
-        $db.Exec('PRAGMA journal_mode = DELETE;')
-        $db.Exec($script:Kb2Ddl)
-        $db.Exec('BEGIN IMMEDIATE;')
-        try {
-            foreach ($rec in $corpus.records) {
-                $isStale = 0
-                foreach ($dep in $rec.derivedFrom) {
-                    if ($dep -is [Collections.IDictionary]) {
-                        $depId = [string]$dep['recordId']
-                        $depSha = [string]$dep['contentSha256']
-                        if (-not $shaById.ContainsKey($depId) -or $shaById[$depId] -cne $depSha) {
-                            $isStale = 1
-                            break
+        if ($SkipIfCurrent -and [IO.File]::Exists($targetPath)) {
+            try {
+                $existingDb = [KbSqliteDb]::Open($targetPath, $true)
+                try {
+                    $metaRows = $existingDb.ExecuteQuery('SELECT collection_id, catalog_sha256, schema_version, built_at, state FROM index_meta WHERE id = 1;')
+                    if ($metaRows.Count -eq 1 -and
+                        [string]$metaRows[0]['catalog_sha256'] -ceq $corpus.catalogSha256 -and
+                        [int64]$metaRows[0]['schema_version'] -eq 2 -and
+                        [string]$metaRows[0]['state'] -ceq 'ready') {
+                        $counts = $existingDb.ExecuteQuery(@'
+SELECT
+    (SELECT COUNT(*) FROM records) AS record_count,
+    (SELECT COUNT(*) FROM entities) AS entity_count,
+    (SELECT COUNT(*) FROM relations) AS relation_count,
+    (SELECT COUNT(*) FROM mental_models WHERE is_stale = 1) AS stale_models;
+'@)
+                        return [pscustomobject][ordered]@{
+                            status        = 'ready'
+                            collectionId  = [string]$metaRows[0]['collection_id']
+                            catalogSha256 = [string]$metaRows[0]['catalog_sha256']
+                            schemaVersion = $corpus.schemaVersion
+                            recordCount   = [int]$counts[0]['record_count']
+                            entityCount   = [int]$counts[0]['entity_count']
+                            relationCount = [int]$counts[0]['relation_count']
+                            staleModels   = [int]$counts[0]['stale_models']
+                            indexPath     = $targetPath
+                            builtAt       = [string]$metaRows[0]['built_at']
                         }
                     }
+                } finally {
+                    $existingDb.Dispose()
                 }
+            } catch {}
+        }
 
-                $db.ExecuteNonQuery(@'
+        $stagingPath = "$targetPath.staging." + [guid]::NewGuid().ToString('N')
+        $shaById = @{}
+        foreach ($r in $corpus.records) { $shaById[$r.id] = $r.contentSha256 }
+
+        $entityCount = 0
+        $relationCount = 0
+        $staleModels = 0
+        $builtAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+
+        $db = [KbSqliteDb]::Open($stagingPath, $false)
+        $moved = $false
+        try {
+            $db.Exec('PRAGMA journal_mode = DELETE;')
+            $db.Exec($script:Kb2Ddl)
+            $db.Exec('BEGIN IMMEDIATE;')
+            try {
+                foreach ($rec in $corpus.records) {
+                    $isStale = 0
+                    foreach ($dep in $rec.derivedFrom) {
+                        if ($dep -is [Collections.IDictionary]) {
+                            $depId = [string]$dep['recordId']
+                            $depSha = [string]$dep['contentSha256']
+                            if (-not $shaById.ContainsKey($depId) -or $shaById[$depId] -cne $depSha) {
+                                $isStale = 1
+                                break
+                            }
+                        }
+                    }
+
+                    $db.ExecuteNonQuery(@'
 INSERT INTO records (
     id, kind, title, body_markdown, rel_path, content_sha256, byte_size, status,
     origin_project_id, scope, classification, audience_json,
@@ -742,97 +829,68 @@ INSERT INTO records (
     :sources_json, :evidence_json, :is_stale
 );
 '@, @{
-                    id                = $rec.id
-                    kind              = $rec.kind
-                    title             = $rec.title
-                    body              = $rec.bodyMarkdown
-                    rel_path          = $rec.relPath
-                    sha               = $rec.contentSha256
-                    bytes             = [int64]$rec.byteSize
-                    status            = $rec.status
-                    origin_project_id = $rec.originProjectId
-                    scope             = $rec.scope
-                    classification    = $rec.classification
-                    audience_json     = (ConvertTo-Json -InputObject @($rec.audience) -Compress)
-                    recorded_at       = $rec.recordedAt
-                    valid_from        = $rec.validFrom
-                    valid_until       = $rec.validUntil
-                    recheck_after     = $rec.recheckAfter
-                    sources_json      = (ConvertTo-Json -InputObject @($rec.sources) -Compress)
-                    evidence_json     = (ConvertTo-Json -InputObject @($rec.evidenceIds) -Compress)
-                    is_stale          = $isStale
-                })
-
-                foreach ($principal in @($rec.audience | Select-Object -Unique)) {
-                    $db.ExecuteNonQuery('INSERT OR IGNORE INTO record_audience (record_id, principal) VALUES (:rid, :p);', @{
-                        rid = $rec.id
-                        p   = [string]$principal
+                        id                = $rec.id
+                        kind              = $rec.kind
+                        title             = $rec.title
+                        body              = $rec.bodyMarkdown
+                        rel_path          = $rec.relPath
+                        sha               = $rec.contentSha256
+                        bytes             = [int64]$rec.byteSize
+                        status            = $rec.status
+                        origin_project_id = $rec.originProjectId
+                        scope             = $rec.scope
+                        classification    = $rec.classification
+                        audience_json     = (ConvertTo-Json -InputObject @($rec.audience) -Compress)
+                        recorded_at       = $rec.recordedAt
+                        valid_from        = $rec.validFrom
+                        valid_until       = $rec.validUntil
+                        recheck_after     = $rec.recheckAfter
+                        sources_json      = (ConvertTo-Json -InputObject @($rec.sources) -Compress)
+                        evidence_json     = (ConvertTo-Json -InputObject @($rec.evidenceIds) -Compress)
+                        is_stale          = $isStale
                     })
-                }
-            }
 
-            foreach ($rec in $corpus.records) {
-                if ($null -ne $rec.supersedes -or $null -ne $rec.supersededBy) {
-                    $db.ExecuteNonQuery(@'
+                    foreach ($principal in @($rec.audience | Select-Object -Unique)) {
+                        $db.ExecuteNonQuery('INSERT OR IGNORE INTO record_audience (record_id, principal) VALUES (:rid, :p);', @{
+                            rid = $rec.id
+                            p   = [string]$principal
+                        })
+                    }
+                }
+
+                foreach ($rec in $corpus.records) {
+                    if ($null -ne $rec.supersedes -or $null -ne $rec.supersededBy) {
+                        $db.ExecuteNonQuery(@'
 UPDATE records
 SET supersedes = CASE WHEN EXISTS(SELECT 1 FROM records WHERE id = :sup) THEN :sup ELSE NULL END,
     superseded_by = CASE WHEN EXISTS(SELECT 1 FROM records WHERE id = :sup_by) THEN :sup_by ELSE NULL END
 WHERE id = :id;
 '@, @{
-                        id     = $rec.id
-                        sup    = $rec.supersedes
-                        sup_by = $rec.supersededBy
-                    })
-                }
-            }
-
-            $seenEntities = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            foreach ($rec in $corpus.records) {
-                foreach ($ent in $rec.entities) {
-                    if ($ent -isnot [Collections.IDictionary]) { continue }
-                    $eid = [string]$ent['id']
-                    $etype = [string]$ent['type']
-                    $elabel = [string]$ent['label']
-                    if ([string]::IsNullOrWhiteSpace($eid) -or [string]::IsNullOrWhiteSpace($etype) -or [string]::IsNullOrWhiteSpace($elabel)) {
-                        throw 'KB2_INVALID_ENTITY'
-                    }
-                    if ($seenEntities.Add($eid)) {
-                        $db.ExecuteNonQuery(@'
-INSERT OR IGNORE INTO entities (entity_id, entity_type, label, origin_project_id, scope, classification)
-VALUES (:eid, :etype, :elabel, :origin_project_id, :scope, :classification);
-'@, @{
-                            eid               = $eid
-                            etype             = $etype
-                            elabel            = $elabel
-                            origin_project_id = $rec.originProjectId
-                            scope             = $rec.scope
-                            classification    = $rec.classification
+                            id     = $rec.id
+                            sup    = $rec.supersedes
+                            sup_by = $rec.supersededBy
                         })
-                        $entityCount++
                     }
                 }
-            }
 
-            foreach ($rec in $corpus.records) {
-                foreach ($rel in $rec.relations) {
-                    if ($rel -isnot [Collections.IDictionary]) { continue }
-                    $from = [string]$rel['from']
-                    $rtype = [string]$rel['rel']
-                    $to = [string]$rel['to']
-                    if ([string]::IsNullOrWhiteSpace($from) -or [string]::IsNullOrWhiteSpace($rtype) -or [string]::IsNullOrWhiteSpace($to)) {
-                        throw 'KB2_INVALID_RELATION'
-                    }
-                    foreach ($endpoint in @($from, $to)) {
-                        if ($seenEntities.Add($endpoint)) {
-                            $parts = $endpoint.Split(':', 2)
-                            $eType = if ($parts.Count -eq 2) { $parts[0] } else { 'entity' }
+                $seenEntities = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($rec in $corpus.records) {
+                    foreach ($ent in $rec.entities) {
+                        if ($ent -isnot [Collections.IDictionary]) { continue }
+                        $eid = [string]$ent['id']
+                        $etype = [string]$ent['type']
+                        $elabel = [string]$ent['label']
+                        if ([string]::IsNullOrWhiteSpace($eid) -or [string]::IsNullOrWhiteSpace($etype) -or [string]::IsNullOrWhiteSpace($elabel)) {
+                            throw 'KB2_INVALID_ENTITY'
+                        }
+                        if ($seenEntities.Add($eid)) {
                             $db.ExecuteNonQuery(@'
 INSERT OR IGNORE INTO entities (entity_id, entity_type, label, origin_project_id, scope, classification)
 VALUES (:eid, :etype, :elabel, :origin_project_id, :scope, :classification);
 '@, @{
-                                eid               = $endpoint
-                                etype             = $eType
-                                elabel            = $endpoint
+                                eid               = $eid
+                                etype             = $etype
+                                elabel            = $elabel
                                 origin_project_id = $rec.originProjectId
                                 scope             = $rec.scope
                                 classification    = $rec.classification
@@ -840,82 +898,162 @@ VALUES (:eid, :etype, :elabel, :origin_project_id, :scope, :classification);
                             $entityCount++
                         }
                     }
-                    $vFrom = if ($rel.Contains('validFrom') -and $null -ne $rel['validFrom']) { ConvertTo-CanonicalUtc $rel['validFrom'] } else { $rec.validFrom }
-                    $vUntil = if ($rel.Contains('validUntil') -and $null -ne $rel['validUntil']) { ConvertTo-CanonicalUtc $rel['validUntil'] } else { $rec.validUntil }
-                    $db.ExecuteNonQuery(@'
+                }
+
+                foreach ($rec in $corpus.records) {
+                    foreach ($rel in $rec.relations) {
+                        if ($rel -isnot [Collections.IDictionary]) { continue }
+                        $from = [string]$rel['from']
+                        $rtype = [string]$rel['rel']
+                        $to = [string]$rel['to']
+                        if ([string]::IsNullOrWhiteSpace($from) -or [string]::IsNullOrWhiteSpace($rtype) -or [string]::IsNullOrWhiteSpace($to)) {
+                            throw 'KB2_INVALID_RELATION'
+                        }
+                        foreach ($endpoint in @($from, $to)) {
+                            if ($seenEntities.Add($endpoint)) {
+                                $parts = $endpoint.Split(':', 2)
+                                $eType = if ($parts.Count -eq 2) { $parts[0] } else { 'entity' }
+                                $db.ExecuteNonQuery(@'
+INSERT OR IGNORE INTO entities (entity_id, entity_type, label, origin_project_id, scope, classification)
+VALUES (:eid, :etype, :elabel, :origin_project_id, :scope, :classification);
+'@, @{
+                                    eid               = $endpoint
+                                    etype             = $eType
+                                    elabel            = $endpoint
+                                    origin_project_id = $rec.originProjectId
+                                    scope             = $rec.scope
+                                    classification    = $rec.classification
+                                })
+                                $entityCount++
+                            }
+                        }
+                        $vFrom = if ($rel.Contains('validFrom') -and $null -ne $rel['validFrom']) { ConvertTo-CanonicalUtc $rel['validFrom'] } else { $rec.validFrom }
+                        $vUntil = if ($rel.Contains('validUntil') -and $null -ne $rel['validUntil']) { ConvertTo-CanonicalUtc $rel['validUntil'] } else { $rec.validUntil }
+                        $db.ExecuteNonQuery(@'
 INSERT OR IGNORE INTO relations (from_entity_id, rel_type, to_entity_id, source_record_id, valid_from, valid_until)
 VALUES (:from, :rtype, :to, :src, :vfrom, :vuntil);
 '@, @{
-                        from   = $from
-                        rtype  = $rtype
-                        to     = $to
-                        src    = $rec.id
-                        vfrom  = $vFrom
-                        vuntil = $vUntil
-                    })
-                    $relationCount++
-                }
-            }
-
-            foreach ($rec in $corpus.records) {
-                if ($rec.kind -cne 'mental-model') { continue }
-                $mmStale = 0
-                foreach ($dep in $rec.derivedFrom) {
-                    if ($dep -is [Collections.IDictionary]) {
-                        $depId = [string]$dep['recordId']
-                        $depSha = [string]$dep['contentSha256']
-                        if (-not $shaById.ContainsKey($depId) -or $shaById[$depId] -cne $depSha) {
-                            $mmStale = 1
-                            break
-                        }
+                            from   = $from
+                            rtype  = $rtype
+                            to     = $to
+                            src    = $rec.id
+                            vfrom  = $vFrom
+                            vuntil = $vUntil
+                        })
+                        $relationCount++
                     }
                 }
-                if ($mmStale -eq 1) { $staleModels++ }
-                $db.ExecuteNonQuery(@'
+
+                foreach ($rec in $corpus.records) {
+                    if ($rec.kind -cne 'mental-model') { continue }
+                    $mmStale = 0
+                    foreach ($dep in $rec.derivedFrom) {
+                        if ($dep -is [Collections.IDictionary]) {
+                            $depId = [string]$dep['recordId']
+                            $depSha = [string]$dep['contentSha256']
+                            if (-not $shaById.ContainsKey($depId) -or $shaById[$depId] -cne $depSha) {
+                                $mmStale = 1
+                                break
+                            }
+                        }
+                    }
+                    if ($mmStale -eq 1) { $staleModels++ }
+                    $db.ExecuteNonQuery(@'
 INSERT INTO mental_models (model_key, record_id, summary_markdown, byte_size, source_hashes_json, updated_at, is_stale)
 VALUES (:mkey, :rid, :summary, :bytes, :hashes, :updated, :stale);
 '@, @{
-                    mkey    = "record:$($rec.id)"
-                    rid     = $rec.id
-                    summary = $rec.bodyMarkdown
-                    bytes   = [int64]$rec.byteSize
-                    hashes  = (ConvertTo-Json -InputObject @($rec.derivedFrom) -Compress)
-                    updated = $rec.recordedAt
-                    stale   = $mmStale
-                })
-            }
+                        mkey    = "record:$($rec.id)"
+                        rid     = $rec.id
+                        summary = $rec.bodyMarkdown
+                        bytes   = [int64]$rec.byteSize
+                        hashes  = (ConvertTo-Json -InputObject @($rec.derivedFrom) -Compress)
+                        updated = $rec.recordedAt
+                        stale   = $mmStale
+                    })
+                }
 
-            $db.ExecuteNonQuery(@'
+                $db.ExecuteNonQuery(@'
 INSERT INTO index_meta (id, collection_id, catalog_sha256, schema_version, tokenizer_version, built_at, state)
 VALUES (1, :cid, :csha, 2, 'unicode61-v1', :built, 'ready');
 '@, @{
-                cid   = $corpus.collectionId
-                csha  = $corpus.catalogSha256
-                built = $builtAt
-            })
-            $db.Exec('COMMIT;')
-        } catch {
-            try { $db.Exec('ROLLBACK;') } catch {}
-            throw
-        }
-        $db.Dispose()
+                    cid   = $corpus.collectionId
+                    csha  = $corpus.catalogSha256
+                    built = $builtAt
+                })
+                $db.Exec('COMMIT;')
+            } catch {
+                try { $db.Exec('ROLLBACK;') } catch {}
+                throw
+            }
+            $db.Dispose()
 
-        foreach ($sidecar in @("$targetPath-wal", "$targetPath-shm", "$stagingPath-wal", "$stagingPath-shm")) {
-            if ([IO.File]::Exists($sidecar)) { [IO.File]::Delete($sidecar) }
-        }
-        [IO.File]::Move($stagingPath, $targetPath, $true)
-        $moved = $true
-        $liveDb = [KbSqliteDb]::Open($targetPath, $false)
-        try {
-            $liveDb.Exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
+            foreach ($stagingSidecar in @("$stagingPath-wal", "$stagingPath-shm")) {
+                if ([IO.File]::Exists($stagingSidecar)) { [IO.File]::Delete($stagingSidecar) }
+            }
+
+            if ([IO.File]::Exists($targetPath)) {
+                try {
+                    $ckptDb = [KbSqliteDb]::Open($targetPath, $false)
+                    try {
+                        $ckptDb.Exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;')
+                    } finally {
+                        $ckptDb.Dispose()
+                    }
+                } catch {}
+
+                $replaced = $false
+                for ($attempt = 0; $attempt -lt 30; $attempt++) {
+                    try {
+                        [IO.File]::Replace($stagingPath, $targetPath, [NullString]::Value, $true)
+                        $replaced = $true
+                        break
+                    } catch {
+                        $ex = $_.Exception
+                        $inner = $ex.InnerException
+                        if ($ex -is [IO.IOException] -or $ex -is [UnauthorizedAccessException] -or
+                            $inner -is [IO.IOException] -or $inner -is [UnauthorizedAccessException]) {
+                            Start-Sleep -Milliseconds 100
+                        } else {
+                            throw
+                        }
+                    }
+                }
+                if (-not $replaced) { throw 'KB2_INDEX_BUSY' }
+                $moved = $true
+
+                foreach ($targetSidecar in @("$targetPath-wal", "$targetPath-shm")) {
+                    if (-not [IO.File]::Exists($targetSidecar)) { continue }
+                    $deletedSidecar = $false
+                    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                        try {
+                            if ([IO.File]::Exists($targetSidecar)) { [IO.File]::Delete($targetSidecar) }
+                            $deletedSidecar = $true
+                            break
+                        } catch [IO.IOException], [UnauthorizedAccessException] {
+                            Start-Sleep -Milliseconds 50
+                        }
+                    }
+                    if (-not $deletedSidecar) { throw 'KB2_INDEX_BUSY' }
+                }
+            } else {
+                [IO.File]::Move($stagingPath, $targetPath, $true)
+                $moved = $true
+            }
+
+            $liveDb = [KbSqliteDb]::Open($targetPath, $false)
+            try {
+                $liveDb.Exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
+            } finally {
+                $liveDb.Dispose()
+            }
         } finally {
-            $liveDb.Dispose()
+            $db.Dispose()
+            if (-not $moved -and [IO.File]::Exists($stagingPath)) {
+                [IO.File]::Delete($stagingPath)
+            }
         }
     } finally {
-        $db.Dispose()
-        if (-not $moved -and [IO.File]::Exists($stagingPath)) {
-            [IO.File]::Delete($stagingPath)
-        }
+        $lockStream.Dispose()
     }
 
     return [pscustomobject][ordered]@{
@@ -961,8 +1099,8 @@ function Ensure-FreshKbIndex {
     }
     $state = 'ready'
     if ($needsBuild) {
-        $null = Write-KbIndex -Corpus $corpus -IndexPath $targetPath
-        $state = 'rebuilt'
+        $buildRes = Write-KbIndex -Corpus $corpus -IndexPath $targetPath -SkipIfCurrent
+        $state = if ($buildRes.builtAt) { 'rebuilt' } else { 'ready' }
     }
     return [pscustomobject]@{
         corpus     = $corpus
@@ -995,7 +1133,10 @@ function Get-CallerSqlParams {
         [string]$AsOf
     )
     $effProject = if ([string]::IsNullOrWhiteSpace($CallerProjectId)) { $Corpus.projectId } else { $CallerProjectId }
-    $effRole = if ([string]::IsNullOrWhiteSpace($CallerRole)) { 'role:owner' } elseif ($CallerRole.StartsWith('role:', [StringComparison]::Ordinal)) { $CallerRole } else { "role:$CallerRole" }
+    $effRole = if ([string]::IsNullOrWhiteSpace($CallerRole)) { 'role:reader' } elseif ($CallerRole.StartsWith('role:', [StringComparison]::Ordinal)) { $CallerRole } else { "role:$CallerRole" }
+    if ($AllowRestricted -and $effRole -cne 'role:owner') {
+        throw 'KB2_RESTRICTED_FORBIDDEN'
+    }
     $effAsOf = if ([string]::IsNullOrWhiteSpace($AsOf)) {
         [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
     } else {
@@ -1075,7 +1216,7 @@ function Get-KbGraphWalk {
         [Parameter(Mandatory)][string]$EntityId,
         [string]$AsOf,
         [string]$CallerProjectId,
-        [string]$CallerRole = 'role:owner',
+        [string]$CallerRole = 'role:reader',
         [switch]$AllowRestricted,
         [ValidateRange(1,4)][int]$MaxDepth = 2,
         [string]$IndexPath
@@ -1126,7 +1267,7 @@ function Search-KbIndex {
         [Parameter(Mandatory)][string]$Query,
         [string]$AsOf,
         [string]$CallerProjectId,
-        [string]$CallerRole = 'role:owner',
+        [string]$CallerRole = 'role:reader',
         [string]$EntityId,
         [switch]$AllowRestricted,
         [switch]$IncludeWithdrawn,
@@ -1318,7 +1459,7 @@ function Build-KbMentalModel {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$AsOf,
         [string]$CallerProjectId,
-        [string]$CallerRole = 'role:owner',
+        [string]$CallerRole = 'role:reader',
         [switch]$AllowRestricted,
         [ValidateRange(256,8192)][int]$MaxBytes = 2048,
         [string]$IndexPath
@@ -1446,7 +1587,7 @@ function Invoke-KbAcceptDraft {
         [string]$CallerRole = ''
     )
 
-    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron')) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
+    if (Test-KbCronContext -RetainCron ([bool]$RetainCron) -CallerRole $CallerRole) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
 
     if ($DraftId -cnotmatch '\A[a-zA-Z0-9-]{3,64}\z') { throw 'KB2_INVALID_DRAFT_ID' }
     if ($RecordId -cnotmatch '\A[a-z][a-z0-9-]{2,63}\z') { throw 'KB2_RECORD_ID' }
@@ -1456,8 +1597,7 @@ function Invoke-KbAcceptDraft {
     $draft = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($draftPath)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
     if ($draft -isnot [Collections.IDictionary]) { throw 'KB2_INVALID_DRAFT' }
     if (($draft.Contains('retain_cron') -and ($draft['retain_cron'] -isnot [bool] -or $draft['retain_cron'])) -or
-        ([string]$draft['callerRole']).Trim() -in @('cron','role:cron') -or
-        ([string]$draft['runtime']).Trim() -in @('cron','role:cron','background-cron')) {
+        (Test-KbCronContext -CallerRole ([string]$draft['callerRole']) -Runtime ([string]$draft['runtime']))) {
         throw 'KB_RETAIN_CRON_FORBIDDEN'
     }
 
@@ -1634,8 +1774,7 @@ function Invoke-KbCaptureDraft {
         [string]$CallerRole = ''
     )
 
-    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron') -or
-        $Runtime.Trim() -in @('cron','role:cron','background-cron')) {
+    if (Test-KbCronContext -RetainCron ([bool]$RetainCron) -CallerRole $CallerRole -Runtime $Runtime) {
         throw 'KB_RETAIN_CRON_FORBIDDEN'
     }
 
@@ -1772,7 +1911,7 @@ function Search-KbFederated {
         [switch]$IncludeShared,
         [string]$AsOf,
         [string]$CallerProjectId,
-        [string]$CallerRole = 'role:owner',
+        [string]$CallerRole = 'role:reader',
         [string]$EntityId,
         [switch]$AllowRestricted,
         [switch]$IncludeWithdrawn,
@@ -1968,7 +2107,7 @@ function Invoke-KbPromoteProposal {
         [string]$CallerRole = ''
     )
 
-    if ($RetainCron -or $CallerRole.Trim() -in @('cron','role:cron')) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
+    if (Test-KbCronContext -RetainCron ([bool]$RetainCron) -CallerRole $CallerRole) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
 
     $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
     $localCorpus = Read-KbCatalogNormalized -Root $fullLocalRoot
