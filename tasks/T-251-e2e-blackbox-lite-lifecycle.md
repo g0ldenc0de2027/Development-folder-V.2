@@ -1,7 +1,6 @@
 # T-251 — Сквозной black-box E2E тест жизненного цикла Lite и Quickstart Lite (DF-30, DF-32)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tests/df-e2e-blackbox-regressions.ps1`

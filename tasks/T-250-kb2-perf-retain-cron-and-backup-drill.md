@@ -1,7 +1,6 @@
 # T-250 — Оптимизация union-ранжирования БЗ 2.0, запрет retain_cron и верифицированный Restore Drill Control Plane (DF-28, KB2-RETAIN-CRON, DF-31)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/KbIndex.psm1`

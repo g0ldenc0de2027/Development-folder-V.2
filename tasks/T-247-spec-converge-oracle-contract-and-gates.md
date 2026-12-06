@@ -1,7 +1,6 @@
 # T-247 — Сквозное доказательство SpecConverge, Oracle (Dart/NOT_COVERED), структурный OpenAPI и signed gate (DF-06, DF-17, DF-18, DF-22)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/SpecEngine.psm1`

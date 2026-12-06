@@ -1,7 +1,6 @@
 # T-242 — Убрать самовыставление G9/G10 при экспорте и ужесточить VerifyClaims (DF-01, DF-02)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/ProjectHandover.psm1`

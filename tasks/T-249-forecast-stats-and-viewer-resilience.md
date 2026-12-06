@@ -1,7 +1,6 @@
 # T-249 — Точная статистика окна/PERT в ProjectForecast, изоляция битого history.json и устранение гонки портов Viewer (DF-25..27, DF-29, A30-P1-10, TEST-02)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/ProjectForecast.psm1`

@@ -1,7 +1,6 @@
 # T-246 — Clean-room экспорт по Git SHA, контракты SaaS/CodeTransfer, потоковые лимиты ZIP/SHA-256, staging и пиннинг ключа подписи (DF-07..12, A03-06)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/ProjectHandover.psm1`

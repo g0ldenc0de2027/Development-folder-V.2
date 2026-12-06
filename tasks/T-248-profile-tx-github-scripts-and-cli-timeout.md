@@ -1,7 +1,6 @@
 # T-248 — Транзакционность StudioProfile, усиление GitHub-скриптов с mock-gh сьютом, конфиг карантина и структурированный таймаут df doctor (DF-20, A30-P2-05, CFG-03, A03-10)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/StudioProfile.psm1`

@@ -1,7 +1,6 @@
 # T-243 — Разделить семантику DepsAudit/SBOM и внедрить SPDX License Guard (DF-13, DF-14, V3-02)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `scripts/lib/DepsAudit.psm1`
