@@ -1,5 +1,8 @@
 #Requires -Version 7.6
-param([string]$V2Root)
+param(
+    [string]$V2Root,
+    [string]$TempRoot
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -15,7 +18,13 @@ Import-Module (Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/DfMcp.psm1') -Force
 
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-signing-' + [guid]::NewGuid().ToString('N'))
+$baseTemp = if (-not [string]::IsNullOrWhiteSpace($TempRoot)) {
+    if (-not [IO.Directory]::Exists($TempRoot)) { [void][IO.Directory]::CreateDirectory($TempRoot) }
+    (Resolve-Path -LiteralPath $TempRoot).Path
+} else {
+    [IO.Path]::GetTempPath()
+}
+$fixtureRoot = Join-Path $baseTemp ('df-signing-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixtureRoot)
 
 try {
@@ -111,6 +120,52 @@ try {
     $mcpRes = (Invoke-McpRequest -RequestJson $mcpReq -Context $mcpCtx) | ConvertFrom-Json
     $mcpPayload = $mcpRes.result.content[0].text | ConvertFrom-Json
     Assert-That ((-not $mcpRes.result.isError) -and $mcpPayload.status -ceq 'pass') 'MCP tool artifact_verify_signature (#19) verifies signature cleanly'
+
+    # 6. T-246 / DF-12: Key fingerprint pinning, RequirePinnedKey fail-closed, and streaming SHA-256
+    $verFp = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey
+    Assert-That (
+        $verFp.status -ceq 'pass' -and
+        $verFp.keyPinned -eq $true -and
+        $verFp.signatureTrust -ceq 'PINNED_TRUSTED' -and
+        $verFp.keyFingerprintSha256 -ceq $kp.keyFingerprintSha256
+    ) 'Test-DfArtifactSignature passes with ExpectedKeyFingerprint and RequirePinnedKey (PINNED_TRUSTED)'
+
+    $fpMismatchErr = $false
+    try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedKeyFingerprint $kp2.keyFingerprintSha256 } catch { $fpMismatchErr = ($_.Exception.Message -ceq 'SIGNING_FINGERPRINT_MISMATCH') }
+    Assert-That $fpMismatchErr 'Test-DfArtifactSignature rejects mismatched ExpectedKeyFingerprint fail-closed'
+
+    $bothMismatchErr = $false
+    try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedPublicKeyPath $kp.publicKeyPath -ExpectedKeyFingerprint $kp2.keyFingerprintSha256 } catch { $bothMismatchErr = ($_.Exception.Message -ceq 'SIGNING_FINGERPRINT_MISMATCH') }
+    Assert-That $bothMismatchErr 'Test-DfArtifactSignature rejects mismatched ExpectedKeyFingerprint even when ExpectedPublicKeyPath matches'
+
+    $unpinnedReqErr = $false
+    try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -RequirePinnedKey } catch { $unpinnedReqErr = ($_.Exception.Message -ceq 'SIGNING_PINNED_KEY_REQUIRED') }
+    Assert-That $unpinnedReqErr 'Test-DfArtifactSignature fails closed with SIGNING_PINNED_KEY_REQUIRED when RequirePinnedKey has no pin'
+
+    $verUnpinned = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath
+    Assert-That ($verUnpinned.status -ceq 'pass' -and $verUnpinned.keyPinned -eq $false -and $verUnpinned.signatureTrust -ceq 'CRYPTO_VALID_UNPINNED') 'Test-DfArtifactSignature marks unpinned verification as CRYPTO_VALID_UNPINNED'
+
+    # Streaming SHA-256 on 4 MiB artifact and 0-byte artifact
+    $largeArtifact = Join-Path $fixtureRoot 'large-stream.bin'
+    $largeBuf = [byte[]]::new(4194304)
+    for ($i = 0; $i -lt $largeBuf.Length; $i += 4096) { $largeBuf[$i] = [byte](($i / 4096) % 251) }
+    [IO.File]::WriteAllBytes($largeArtifact, $largeBuf)
+    $largeSig = New-DfArtifactSignature -ArtifactPath $largeArtifact -PrivateKeyPath $kp.privateKeyPath -Signer 'stream-bot'
+    $largeVer = Test-DfArtifactSignature -ArtifactPath $largeArtifact -SignaturePath $largeSig.signaturePath -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey
+    Assert-That ($largeVer.status -ceq 'pass' -and $largeVer.artifactBytes -eq 4194304 -and $largeVer.signatureTrust -ceq 'PINNED_TRUSTED') 'Streaming SHA-256 signs and verifies 4 MiB artifact cleanly'
+
+    $emptyArtifact = Join-Path $fixtureRoot 'empty-stream.bin'
+    [IO.File]::WriteAllBytes($emptyArtifact, [byte[]]@())
+    $emptySig = New-DfArtifactSignature -ArtifactPath $emptyArtifact -PrivateKeyPath $kp.privateKeyPath -Signer 'stream-bot'
+    $emptyVer = Test-DfArtifactSignature -ArtifactPath $emptyArtifact -SignaturePath $emptySig.signaturePath -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey
+    Assert-That ($emptyVer.status -ceq 'pass' -and $emptyVer.artifactBytes -eq 0 -and $emptyVer.signatureTrust -ceq 'PINNED_TRUSTED') 'Streaming SHA-256 signs and verifies 0-byte artifact cleanly'
+
+    # 7. T-246 Review P2: Blank ExpectedKeyFingerprint must fail closed with SIGNING_INVALID_FINGERPRINT
+    foreach ($blankFp in @('', '   ')) {
+        $blankFpErr = $false
+        try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedKeyFingerprint $blankFp } catch { $blankFpErr = ($_.Exception.Message -ceq 'SIGNING_INVALID_FINGERPRINT') }
+        Assert-That $blankFpErr ("Test-DfArtifactSignature rejects blank ExpectedKeyFingerprint ('" + $blankFp + "') fail-closed")
+    }
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }

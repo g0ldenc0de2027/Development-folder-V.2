@@ -1,4 +1,5 @@
 #Requires -Version 7.6
+param([string]$TempRoot)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -15,8 +16,53 @@ function Assert-That([bool]$Condition, [string]$Name) {
     Write-Host "PASS: $Name"
 }
 
+function Invoke-TestCleanGit {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [Parameter(Mandatory)][string[]]$Args,
+        [string]$StdInText
+    )
+    $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $enc = [Text.UTF8Encoding]::new($false, $true)
+    $psi = [Diagnostics.ProcessStartInfo]::new($gitExe)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    if ($null -ne $StdInText) { $psi.RedirectStandardInput = $true }
+    $psi.StandardOutputEncoding = $enc
+    $psi.StandardErrorEncoding = $enc
+    foreach ($k in @($psi.Environment.Keys)) {
+        if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psi.Environment.Remove($k) }
+    }
+    $psi.ArgumentList.Add('-C')
+    $psi.ArgumentList.Add($Dir)
+    foreach ($a in $Args) { $psi.ArgumentList.Add($a) }
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        if ($null -ne $StdInText) {
+            $proc.StandardInput.Write($StdInText)
+            $proc.StandardInput.Close()
+        }
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(30000)) { try { $proc.Kill($true) } catch {}; throw 'GIT_TEST_TIMEOUT' }
+        $out = $outTask.GetAwaiter().GetResult()
+        $err = $errTask.GetAwaiter().GetResult()
+        if ($proc.ExitCode -ne 0) { throw "GIT_TEST_FAILED ($($Args -join ' ')): $err" }
+        return $out.Trim()
+    } finally {
+        $proc.Dispose()
+    }
+}
+
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-handover-' + [guid]::NewGuid().ToString('N'))
+$baseTemp = if (-not [string]::IsNullOrWhiteSpace($TempRoot)) {
+    if (-not [IO.Directory]::Exists($TempRoot)) { [void][IO.Directory]::CreateDirectory($TempRoot) }
+    (Resolve-Path -LiteralPath $TempRoot).Path
+} else {
+    [IO.Path]::GetTempPath()
+}
+$fixtureRoot = Join-Path $baseTemp ('df-handover-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
 try {
     $projectsDir = Join-Path $fixtureRoot 'projects'
@@ -123,7 +169,7 @@ try {
     $fakeToken = 'ghp_' + ('aB12cD34' * 5)
     [IO.File]::WriteAllText((Join-Path $prodDir 'src/leak.ts'), "export const token = `"$fakeToken`";`n", $utf8)
     $secErr = $false
-    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-sec') } catch { $secErr = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak.ts') }
+    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-sec') -AllowUntracked } catch { $secErr = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak.ts') }
     Assert-That $secErr 'Export-DfHandoverPack refuses leaked token in product source'
     Remove-Item -LiteralPath (Join-Path $prodDir 'src/leak.ts') -Force
 
@@ -135,7 +181,7 @@ try {
     )) {
         [IO.File]::WriteAllText((Join-Path $prodDir 'src/modleak.ts'), "export const secret = `"$($modTok.val)`";`n", $utf8)
         $modErr = $false
-        try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot ('handover-' + $modTok.name)) } catch { $modErr = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/modleak.ts') }
+        try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot ('handover-' + $modTok.name)) -AllowUntracked } catch { $modErr = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/modleak.ts') }
         Assert-That $modErr ("Export-DfHandoverPack refuses leaked $($modTok.name) token")
         Remove-Item -LiteralPath (Join-Path $prodDir 'src/modleak.ts') -Force
     }
@@ -143,14 +189,14 @@ try {
     # 5. UTF-16LE and non-UTF-8 text files must not bypass secret scanning
     [IO.File]::WriteAllText((Join-Path $prodDir 'src/leak-utf16.txt'), "TOKEN=$fakeToken`n", [Text.Encoding]::Unicode)
     $u16Err = $false
-    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-u16') } catch { $u16Err = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak-utf16.txt') }
+    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-u16') -AllowUntracked } catch { $u16Err = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak-utf16.txt') }
     Assert-That $u16Err 'Export-DfHandoverPack blocks secret inside UTF-16LE file'
     Remove-Item -LiteralPath (Join-Path $prodDir 'src/leak-utf16.txt') -Force
 
     $rawPayload = [byte[]]@(0x23, 0x20, 0xE9, 0x0A) + $utf8.GetBytes("KEY=$fakeToken`n")
     [IO.File]::WriteAllBytes((Join-Path $prodDir 'src/leak-latin1.txt'), $rawPayload)
     $l1Err = $false
-    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-l1') } catch { $l1Err = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak-latin1.txt') }
+    try { $null = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir (Join-Path $fixtureRoot 'handover-l1') -AllowUntracked } catch { $l1Err = ($_.Exception.Message -ceq 'HANDOVER_SECRET_DETECTED:src/leak-latin1.txt') }
     Assert-That $l1Err 'Export-DfHandoverPack blocks secret inside non-UTF-8 file'
     Remove-Item -LiteralPath (Join-Path $prodDir 'src/leak-latin1.txt') -Force
 
@@ -406,6 +452,415 @@ try {
     & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $claimsJsonPath -ArchivePath $wrongArchive -Json *> $null
     Assert-That ($LASTEXITCODE -ne 0) 'df handover -VerifyClaims CLI rejects a different archive'
 
+    # 10. T-246 / DF-07: Clean-room Git-tree export ignores dirty untracked and uncommitted disk edits
+    $gitCleanProj = (New-DfProject -ControlPlaneRoot $repoRoot -Name 'git-cleanroom' -Destination $projectsDir -Profiles @('ts-web', 'docker-infra') -Tier 'C2' -NdaLevel 'public').targetDir
+    $headSha = Invoke-TestCleanGit -Dir $gitCleanProj -Args @('rev-parse', 'HEAD')
+    [IO.File]::WriteAllText((Join-Path $gitCleanProj 'untracked-dirty.txt'), "dirty untracked payload`n", $utf8)
+    $origReadme = [IO.File]::ReadAllText((Join-Path $gitCleanProj 'README.md'), $utf8)
+    [IO.File]::WriteAllText((Join-Path $gitCleanProj 'README.md'), "# DIRTY UNCOMMITTED EDIT`n", $utf8)
+
+    $gitOutDir = Join-Path $fixtureRoot 'handover-git-clean'
+    $gitRes = Export-DfHandoverPack -ProjectRoot $gitCleanProj -OutDir $gitOutDir -CommitSha $headSha -CleanRoomVerify
+    $gitUnzip = Join-Path $fixtureRoot 'unzipped-git-clean'
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $gitOutDir $gitRes.archiveFile), $gitUnzip, [Text.UTF8Encoding]::new($false))
+    $packedReadme = [IO.File]::ReadAllText((Join-Path $gitUnzip 'README.md'), $utf8)
+    Assert-That (
+        $gitRes.sourceMode -ceq 'git-tree' -and
+        $gitRes.trackedOnly -eq $true -and
+        $gitRes.commitSha -ceq $headSha -and
+        -not (Test-Path -LiteralPath (Join-Path $gitUnzip 'untracked-dirty.txt')) -and
+        $packedReadme -ceq $origReadme
+    ) 'DF-07: Export-DfHandoverPack exports strictly from Git commit tree without untracked or dirty uncommitted edits'
+
+    $badShaErr = $false
+    try { $null = Export-DfHandoverPack -ProjectRoot $gitCleanProj -OutDir (Join-Path $fixtureRoot 'handover-badsha') -CommitSha ('0' * 40) } catch { $badShaErr = ($_.Exception.Message -ceq 'HANDOVER_INVALID_COMMIT_SHA') }
+    Assert-That $badShaErr 'DF-07: Export-DfHandoverPack rejects invalid CommitSha fail-closed'
+
+    $nonGitDir = Join-Path $fixtureRoot 'non-git-fixture'
+    [void][IO.Directory]::CreateDirectory((Join-Path $nonGitDir 'docs'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $nonGitDir 'runbooks'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $nonGitDir 'node_modules/giant'))
+    [IO.File]::WriteAllText((Join-Path $nonGitDir 'README.md'), "# Non-Git Fixture`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $nonGitDir 'docs/guide.md'), "# Guide`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $nonGitDir 'runbooks/deploy.md'), "# Deploy`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $nonGitDir 'node_modules/giant/secret-leak.js'), "const k = `"$fakeToken`";`n", $utf8)
+    [IO.File]::WriteAllBytes((Join-Path $nonGitDir 'docs/.gitkeep'), [byte[]]@())
+
+    $trackedReqErr = $false
+    try { $null = Export-DfHandoverPack -ProjectRoot $nonGitDir -OutDir (Join-Path $fixtureRoot 'handover-nongit-tracked') -TrackedOnly } catch { $trackedReqErr = ($_.Exception.Message -ceq 'HANDOVER_GIT_REPO_REQUIRED') }
+    Assert-That $trackedReqErr 'DF-07: Export-DfHandoverPack -TrackedOnly fails closed on non-Git directory'
+
+    $allowOutDir = Join-Path $fixtureRoot 'handover-allowlist'
+    $allowRes = Export-DfHandoverPack -ProjectRoot $nonGitDir -OutDir $allowOutDir -SkipSbom -Allowlist @('README.md', 'docs/.gitkeep')
+    Assert-That (
+        $allowRes.fileCount -eq 2 -and
+        ($allowRes.files.path -ccontains 'README.md') -and
+        ($allowRes.files.path -ccontains 'docs/.gitkeep') -and
+        -not ($allowRes.files.path -ccontains 'docs/guide.md')
+    ) 'DF-07: Export-DfHandoverPack -Allowlist exports only explicit allowlisted files and handles 0-byte files'
+
+    # 11. DF-10: Excluded directory pruning (node_modules with huge/secret file is skipped before reading) & streaming Get-HandoverFileSha256Hex
+    $prunedOutDir = Join-Path $fixtureRoot 'handover-pruned'
+    $prunedRes = Export-DfHandoverPack -ProjectRoot $nonGitDir -OutDir $prunedOutDir -SkipSbom -MaxFileBytes 64 -CleanRoomVerify
+    $manualZipSha = Get-HandoverFileSha256Hex -FilePath (Join-Path $prunedOutDir $prunedRes.archiveFile)
+    Assert-That ($prunedRes.status -ceq 'exported' -and $prunedRes.archiveSha256 -ceq $manualZipSha) 'DF-10: Export-DfHandoverPack prunes excluded directories before reading and computes streaming SHA-256'
+
+    # 12. DF-08: SaaS vs CodeTransfer contracts
+    $saasUnzip = Join-Path $fixtureRoot 'unzipped-saas-df08'
+    [IO.Compression.ZipFile]::ExtractToDirectory($fullZip, $saasUnzip, [Text.UTF8Encoding]::new($false))
+    Assert-That (
+        -not (Test-Path -LiteralPath (Join-Path $saasUnzip 'src/index.ts')) -and
+        -not (Test-Path -LiteralPath (Join-Path $saasUnzip 'tests/index.test.ts')) -and
+        (Test-Path -LiteralPath (Join-Path $saasUnzip 'runbooks/deploy.md')) -and
+        (Test-Path -LiteralPath (Join-Path $saasUnzip 'sbom.cdx.json'))
+    ) 'DF-08: DeliveryMode=SaaS excludes source code while keeping runbooks, specs, descriptors, and SBOM'
+
+    $codeZip = Join-Path $outDir $expRes.archiveFile
+    $crSaasFail = Test-DfCleanRoomHandover -ArchivePath $codeZip -DeliveryMode 'SaaS'
+    $crSaasFailCodes = @($crSaasFail.findings | ForEach-Object { $_['code'] })
+    Assert-That ($crSaasFail.status -ceq 'fail' -and ($crSaasFailCodes -ccontains 'CLEANROOM_SAAS_SOURCE_LEAK')) 'DF-08: Test-DfCleanRoomHandover rejects CodeTransfer archive in SaaS mode with CLEANROOM_SAAS_SOURCE_LEAK'
+
+    # 13. DF-09 & DF-12: Four separated verification states and pinned key verification in Test-DfCleanRoomHandover
+    Assert-That (
+        $crFull.archiveIntact -eq $true -and
+        $crFull.signatureVerified -eq $true -and
+        $crFull.deployed -eq $false -and
+        $crFull.uatPassed -eq $false -and
+        $crFull.archiveIntegrity -ceq 'VERIFIED' -and
+        $crFull.signatureTrust -ceq 'PINNED_TRUSTED' -and
+        $crFull.cleanRoomDeploy -ceq 'NOT_RUN' -and
+        $crFull.uatScenarios -ceq 'NOT_RUN'
+    ) 'DF-09: Test-DfCleanRoomHandover reports 4 separated verification states (pinned signature, deployed=false, uatPassed=false)'
+
+    $crUnpinned = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS'
+    Assert-That (
+        $crUnpinned.status -ceq 'pass' -and
+        $crUnpinned.signatureVerified -eq $true -and
+        $crUnpinned.signatureTrust -ceq 'CRYPTO_VALID_UNPINNED' -and
+        $crUnpinned.deployed -eq $false -and
+        $crUnpinned.uatPassed -eq $false
+    ) 'DF-09/DF-12: Unpinned signature check marks signatureTrust=CRYPTO_VALID_UNPINNED'
+
+    $crRequirePinFail = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -RequirePinnedKey
+    Assert-That (
+        $crRequirePinFail.status -ceq 'fail' -and
+        $crRequirePinFail.signatureVerified -eq $false -and
+        $crRequirePinFail.signatureTrust -ceq 'FAIL'
+    ) 'DF-12: Test-DfCleanRoomHandover -RequirePinnedKey fails closed without ExpectedPublicKeyPath or ExpectedKeyFingerprint'
+
+    $crFpOk = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey
+    Assert-That ($crFpOk.status -ceq 'pass' -and $crFpOk.signatureTrust -ceq 'PINNED_TRUSTED') 'DF-12: Test-DfCleanRoomHandover accepts matching ExpectedKeyFingerprint'
+
+    $crFpBad = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint ('f' * 64)
+    Assert-That ($crFpBad.status -ceq 'fail' -and $crFpBad.signatureTrust -ceq 'FAIL') 'DF-12: Test-DfCleanRoomHandover rejects mismatched ExpectedKeyFingerprint'
+
+    $crUnsigned = Test-DfCleanRoomHandover -ArchivePath $codeZip -DeliveryMode 'CodeTransfer'
+    Assert-That (
+        $crUnsigned.status -ceq 'pass' -and
+        $crUnsigned.archiveIntact -eq $true -and
+        $crUnsigned.signatureVerified -eq $false -and
+        $crUnsigned.signatureTrust -ceq 'UNSIGNED' -and
+        $crUnsigned.deployed -eq $false -and
+        $crUnsigned.uatPassed -eq $false
+    ) 'DF-09: Unsigned valid archive reports archiveIntact=true, signatureTrust=UNSIGNED, deployed=false, uatPassed=false'
+
+    # 14. DF-10 & A03-06: Zip-bomb limits in Test-DfCleanRoomHandover
+    $crMaxEntries = Test-DfCleanRoomHandover -ArchivePath $codeZip -MaxEntries 2
+    Assert-That ($crMaxEntries.status -ceq 'fail' -and (@($crMaxEntries.findings | ForEach-Object { $_['code'] }) -ccontains 'CLEANROOM_ZIP_BOMB')) 'DF-10: Test-DfCleanRoomHandover enforces MaxEntries limit'
+
+    $crMaxEntryBytes = Test-DfCleanRoomHandover -ArchivePath $codeZip -MaxEntryBytes 64
+    Assert-That ($crMaxEntryBytes.status -ceq 'fail' -and (@($crMaxEntryBytes.findings | ForEach-Object { $_['code'] }) -ccontains 'CLEANROOM_ZIP_BOMB')) 'DF-10: Test-DfCleanRoomHandover enforces MaxEntryBytes limit'
+
+    $crMaxTotal = Test-DfCleanRoomHandover -ArchivePath $codeZip -MaxTotalUncompressedBytes 512
+    Assert-That ($crMaxTotal.status -ceq 'fail' -and (@($crMaxTotal.findings | ForEach-Object { $_['code'] }) -ccontains 'CLEANROOM_ZIP_BOMB')) 'DF-10: Test-DfCleanRoomHandover enforces MaxTotalUncompressedBytes limit'
+
+    $bombZip = Join-Path $fixtureRoot 'zip-bomb.zip'
+    $bFs = [IO.File]::Open($bombZip, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite)
+    try {
+        $bZip = [IO.Compression.ZipArchive]::new($bFs, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $eBomb = $bZip.CreateEntry('README.md', [IO.Compression.CompressionLevel]::SmallestSize)
+            $bs = $eBomb.Open()
+            try {
+                $zeros = [byte[]]::new(1048576)
+                $bs.Write($zeros, 0, $zeros.Length)
+            } finally { $bs.Dispose() }
+        } finally { $bZip.Dispose() }
+    } finally { $bFs.Dispose() }
+    $crBomb = Test-DfCleanRoomHandover -ArchivePath $bombZip
+    Assert-That ($crBomb.status -ceq 'fail' -and (@($crBomb.findings | ForEach-Object { $_['code'] }) -ccontains 'CLEANROOM_ZIP_BOMB')) 'A03-06: Test-DfCleanRoomHandover rejects high-compression-ratio zip-bomb before full extraction'
+
+    # 15. DF-11: Staging publish leaves zero partial artifacts in OutDir when export/verify fails
+    Assert-That (-not (Test-Path -LiteralPath $failedOutDir)) 'DF-11: Failed signing export via staging leaves OutDir absent with zero partial files'
+
+    $crFailSrc = Join-Path $fixtureRoot 'cr-fail-src'
+    [void][IO.Directory]::CreateDirectory((Join-Path $crFailSrc 'spec'))
+    $syntheticDriveLeak = 'C' + ':\local\host\path'
+    [IO.File]::WriteAllText((Join-Path $crFailSrc 'spec/spec.md'), "- FR-001 MUST NOT leak $syntheticDriveLeak into UAT.`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $crFailSrc 'README.md'), "# CR Fail Fixture`n", $utf8)
+    $crFailOut = Join-Path $fixtureRoot 'handover-cr-fail-out'
+    $crExportFailed = $false
+    try {
+        $null = Export-DfHandoverPack -ProjectRoot $crFailSrc -OutDir $crFailOut -SkipSbom -IncludeUat -CleanRoomVerify
+    } catch {
+        $crExportFailed = ($_.Exception.Message -ceq 'HANDOVER_CLEANROOM_FAILED')
+    }
+    Assert-That ($crExportFailed -and -not (Test-Path -LiteralPath $crFailOut)) 'DF-11: Failed CleanRoomVerify via staging leaves OutDir clean with zero partial artifacts'
+
+    # 16. T-246 Review P1/P2 regressions
+    # 16a. P1: DeliveryMode='saas' lowercase normalization
+    $saasLowerOut = Join-Path $fixtureRoot 'handover-saas-lower'
+    $saasLowerRes = Export-DfHandoverPack -ProjectRoot $fullDir -OutDir $saasLowerOut -DeliveryMode 'saas' -SkipSbom -CleanRoomVerify
+    $saasLowerZip = Join-Path $saasLowerOut $saasLowerRes.archiveFile
+    $crSaasLowerPass = Test-DfCleanRoomHandover -ArchivePath $saasLowerZip -DeliveryMode 'saas'
+    $crSaasLowerLeak = Test-DfCleanRoomHandover -ArchivePath $codeZip -DeliveryMode 'saas'
+    Assert-That (
+        $saasLowerRes.deliveryMode -ceq 'SaaS' -and
+        $crSaasLowerPass.status -ceq 'pass' -and
+        $crSaasLowerPass.deliveryMode -ceq 'SaaS' -and
+        $crSaasLowerLeak.status -ceq 'fail' -and
+        (@($crSaasLowerLeak.findings | ForEach-Object { $_['code'] }) -ccontains 'CLEANROOM_SAAS_SOURCE_LEAK')
+    ) 'Review P1 (DF-08): DeliveryMode="saas" normalizes to SaaS in both Export-DfHandoverPack and Test-DfCleanRoomHandover'
+
+    # 16b. P1: Consistent Git commit snapshot for .etalon.json, SBOM, UAT, SOW, mise.toml, and ReleaseNotes; unborn Git repo fails closed
+    $snapRepo = Join-Path $fixtureRoot 'git-snapshot-consistency'
+    [void][IO.Directory]::CreateDirectory((Join-Path $snapRepo 'spec'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $snapRepo 'src'))
+    [IO.File]::WriteAllText((Join-Path $snapRepo '.etalon.json'), '{"schemaVersion":1,"name":"snap-clean","projectId":"22222222-2222-4222-8222-222222222222","tier":"C2","ndaLevel":"public","profiles":["ts-web"]}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo '.npmrc'), "minimum-release-age=10080`nsave-exact=true`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'package-lock.json'), '{"name":"snap-clean","lockfileVersion":3,"packages":{"":{"dependencies":{"clean-pkg":"1.0.0"}},"node_modules/clean-pkg":{"version":"1.0.0","license":"MIT"}}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'package.json'), '{"name":"snap-clean","version":"1.0.0","dependencies":{"clean-pkg":"1.0.0"}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'spec/spec.md'), "- FR-001 Clean committed requirement.`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'src/index.ts'), "export const v = 1;`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'README.md'), "# Clean Snap`n", $utf8)
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('init', '--initial-branch=main')
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('config', 'user.name', 'snap-tester')
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('config', 'user.email', 'snap@studio.invalid')
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('add', '.')
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('commit', '-m', 'feat(core): clean v1 baseline')
+    $snapSha1 = Invoke-TestCleanGit -Dir $snapRepo -Args @('rev-parse', 'HEAD')
+
+    # Add a newer commit on HEAD so CommitSha=$snapSha1 must ignore it in ReleaseNotes too
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'README.md'), "# Clean Snap v2`n", $utf8)
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('add', 'README.md')
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('commit', '-m', 'feat(future): post-release head commit')
+
+    # Inject dirty uncommitted edits on disk (must NOT appear in snapshot export for $snapSha1)
+    [void][IO.Directory]::CreateDirectory((Join-Path $snapRepo 'client'))
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'client/SOW.md'), "# Dirty Untracked SOW`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'mise.toml'), "[tools]`nnode = '22.0.0'`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo '.etalon.json'), '{"schemaVersion":1,"name":"DIRTY-NAME","projectId":"22222222-2222-4222-8222-222222222222","tier":"C3","ndaLevel":"strict-local-only","profiles":["ts-web"]}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'package.json'), '{"name":"snap-clean","version":"1.0.0","dependencies":{"dirty-evil-pkg":"9.9.9"}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo 'spec/spec.md'), "- FR-001 Clean committed requirement.`n- FR-999 Dirty uncommitted requirement.`n", $utf8)
+
+    $snapOut = Join-Path $fixtureRoot 'handover-snap-consistency'
+    $snapRes = Export-DfHandoverPack -ProjectRoot $snapRepo -OutDir $snapOut -CommitSha $snapSha1 -IncludeUat -IncludeReleaseNotes -CleanRoomVerify
+    $snapSbomText = [IO.File]::ReadAllText((Join-Path $snapOut 'sbom.cdx.json'), $utf8)
+    $snapUatText = [IO.File]::ReadAllText((Join-Path $snapOut 'UAT-SCRIPT.md'), $utf8)
+    $snapRelText = [IO.File]::ReadAllText((Join-Path $snapOut 'RELEASE-NOTES.md'), $utf8)
+    $snapDossierText = [IO.File]::ReadAllText((Join-Path $snapOut 'HANDOVER-DOSSIER.md'), $utf8)
+    Assert-That (
+        $snapRes.projectName -ceq 'snap-clean' -and
+        $snapRes.clientContour -eq $false -and
+        -not (Test-Path -LiteralPath (Join-Path $snapOut 'G9-RELEASE-AUTH.md')) -and
+        $snapDossierText.Contains('mise.toml Present:** False') -and
+        $snapSbomText.Contains('clean-pkg') -and
+        -not $snapSbomText.Contains('dirty-evil-pkg') -and
+        -not $snapUatText.Contains('FR-999') -and
+        -not $snapRelText.Contains('post-release head commit') -and
+        $snapRelText.Contains('clean v1 baseline')
+    ) 'Review P1 (DF-07): CommitSha snapshot isolates .etalon.json, SOW, mise.toml, SBOM, UAT, and ReleaseNotes from dirty worktree and newer HEAD'
+
+    $unbornRepo = Join-Path $fixtureRoot 'git-unborn-repo'
+    [void][IO.Directory]::CreateDirectory($unbornRepo)
+    $null = Invoke-TestCleanGit -Dir $unbornRepo -Args @('init', '--initial-branch=main')
+    [IO.File]::WriteAllText((Join-Path $unbornRepo 'README.md'), "# Unborn`n", $utf8)
+    $unbornErr = $false
+    try { $null = Export-DfHandoverPack -ProjectRoot $unbornRepo -OutDir (Join-Path $fixtureRoot 'handover-unborn-fail') -SkipSbom } catch { $unbornErr = ($_.Exception.Message -ceq 'HANDOVER_GIT_COMMIT_REQUIRED') }
+    Assert-That $unbornErr 'Review P1 (DF-07): Unborn Git repo without AllowUntracked fails closed with HANDOVER_GIT_COMMIT_REQUIRED'
+
+    # 16c. P1: Pre-existing empty OutDir must be preserved (not deleted) if staging publish aborts
+    $preEmptyOut = Join-Path $fixtureRoot 'handover-preexisting-empty'
+    [void][IO.Directory]::CreateDirectory($preEmptyOut)
+    $preFailCaught = $false
+    try {
+        $null = Export-DfHandoverPack -ProjectRoot $fullDir -OutDir $preEmptyOut -SigningKeyPath $invalidKeyPath
+    } catch {
+        $preFailCaught = $true
+    }
+    $preDirChildren = @(Get-ChildItem -LiteralPath $preEmptyOut -Force)
+    Assert-That ($preFailCaught -and (Test-Path -LiteralPath $preEmptyOut -PathType Container) -and $preDirChildren.Count -eq 0) 'Review P1 (DF-11): Pre-existing empty OutDir remains intact and empty after failed export'
+
+    # 16d. P1: Signed export WITHOUT CleanRoomVerify must NOT claim signatureVerified=true or signatureTrust=PINNED_TRUSTED
+    $signedUnverOut = Join-Path $fixtureRoot 'handover-signed-unverified'
+    $signedUnverRes = Export-DfHandoverPack -ProjectRoot $fullDir -OutDir $signedUnverOut -SigningKeyPath $kp.privateKeyPath -Signer 'unverified-bot'
+    $signedUnverManifest = [IO.File]::ReadAllText((Join-Path $signedUnverOut 'HANDOVER-MANIFEST.json'), $utf8) | ConvertFrom-Json
+    Assert-That (
+        $signedUnverRes.signed -eq $true -and
+        $signedUnverRes.verificationStates.signed -eq $true -and
+        $signedUnverRes.verificationStates.signatureVerified -eq $false -and
+        $signedUnverRes.verificationStates.signatureTrust -ceq 'SIGNED_UNVERIFIED' -and
+        $signedUnverManifest.verificationStates.signatureTrust -ceq 'SIGNED_UNVERIFIED' -and
+        $signedUnverManifest.verificationStates.signatureVerified -eq $false
+    ) 'Review P1 (DF-09/DF-12): Signed export without verification reports signed=true, signatureVerified=false, signatureTrust=SIGNED_UNVERIFIED'
+
+    # 16e. P2: Pre-parse EOCD MaxEntries rejection on synthetic many-entry ZIP before ZipFile entry enumeration
+    $manyZip = Join-Path $fixtureRoot 'many-entries.zip'
+    $mFs = [IO.File]::Open($manyZip, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite)
+    try {
+        $mZip = [IO.Compression.ZipArchive]::new($mFs, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            for ($idx = 1; $idx -le 25; $idx++) {
+                $me = $mZip.CreateEntry("docs/f-$idx.txt")
+                $ms = $me.Open()
+                $bTxt = $utf8.GetBytes("ok`n")
+                $ms.Write($bTxt, 0, $bTxt.Length)
+                $ms.Dispose()
+            }
+        } finally { $mZip.Dispose() }
+    } finally { $mFs.Dispose() }
+    $crEocd = Test-DfCleanRoomHandover -ArchivePath $manyZip -MaxEntries 10
+    $eocdFinding = @($crEocd.findings | Where-Object { $_['code'] -ceq 'CLEANROOM_ZIP_BOMB' } | Select-Object -First 1)
+    Assert-That ($crEocd.status -ceq 'fail' -and $eocdFinding.Count -eq 1 -and ([string]$eocdFinding[0]['message']).Contains('EOCD')) 'Review P2 (DF-10/A03-06): EOCD pre-parse rejects many-entry ZIP before ZipFile entry allocation'
+
+    # 16f. P2: Root-level source extensions (.fs, .swift, .vue) excluded/blocked in SaaS mode
+    $rootSrcProj = Join-Path $fixtureRoot 'saas-root-src-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $rootSrcProj 'runbooks'))
+    [IO.File]::WriteAllText((Join-Path $rootSrcProj 'README.md'), "# Root Src Test`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $rootSrcProj 'runbooks/deploy.md'), "# Deploy`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $rootSrcProj 'Program.fs'), "printfn `"hello`"`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $rootSrcProj 'main.swift'), "print(`"hello`")`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $rootSrcProj 'index.vue'), "<template><div/></template>`n", $utf8)
+    $rootSaasOut = Join-Path $fixtureRoot 'handover-root-saas'
+    $rootSaasRes = Export-DfHandoverPack -ProjectRoot $rootSrcProj -OutDir $rootSaasOut -DeliveryMode 'saas' -SkipSbom -CleanRoomVerify
+    $rootCodeOut = Join-Path $fixtureRoot 'handover-root-code'
+    $rootCodeRes = Export-DfHandoverPack -ProjectRoot $rootSrcProj -OutDir $rootCodeOut -DeliveryMode 'CodeTransfer' -SkipSbom
+    $crRootSaasLeak = Test-DfCleanRoomHandover -ArchivePath (Join-Path $rootCodeOut $rootCodeRes.archiveFile) -DeliveryMode 'saas'
+    $rootLeakTargets = @($crRootSaasLeak.findings | Where-Object { $_['code'] -ceq 'CLEANROOM_SAAS_SOURCE_LEAK' } | ForEach-Object { $_['target'] })
+    Assert-That (
+        $rootSaasRes.fileCount -eq 2 -and
+        -not ($rootSaasRes.files.path -ccontains 'Program.fs') -and
+        -not ($rootSaasRes.files.path -ccontains 'main.swift') -and
+        -not ($rootSaasRes.files.path -ccontains 'index.vue') -and
+        ($rootLeakTargets -ccontains 'Program.fs') -and
+        ($rootLeakTargets -ccontains 'main.swift') -and
+        ($rootLeakTargets -ccontains 'index.vue')
+    ) 'Review P2 (DF-08): SaaS mode excludes and detects root-level .fs, .swift, and .vue source files'
+
+    # 16g. P2: Blank ExpectedKeyFingerprint throws CLEANROOM_INVALID_FINGERPRINT
+    foreach ($blankFp in @('', '   ')) {
+        $crBlankErr = $false
+        try { $null = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $blankFp } catch { $crBlankErr = ($_.Exception.Message -ceq 'CLEANROOM_INVALID_FINGERPRINT') }
+        Assert-That $crBlankErr ("Review P2 (DF-12): Test-DfCleanRoomHandover rejects blank ExpectedKeyFingerprint ('" + $blankFp + "')")
+    }
+
+    # 17. T-246 Round-2 fixes: fail-closed git probe, --no-replace-objects, atomic empty-OutDir swap, non-empty OutDir preservation, missing EOCD fail-closed
+    $brokenGitDir = Join-Path $fixtureRoot 'broken-git-repo'
+    [void][IO.Directory]::CreateDirectory((Join-Path $brokenGitDir '.git'))
+    [IO.File]::WriteAllText((Join-Path $brokenGitDir 'README.md'), "# Should Not Fallback`n", $utf8)
+    $brokenGitErr = $false
+    try { $null = Export-DfHandoverPack -ProjectRoot $brokenGitDir -OutDir (Join-Path $fixtureRoot 'handover-broken-git') -SkipSbom } catch { $brokenGitErr = ($_.Exception.Message -ceq 'HANDOVER_GIT_SNAPSHOT_FAILED') }
+    Assert-That $brokenGitErr 'Round-2 (DF-07): Broken .git marker without AllowUntracked fails closed with HANDOVER_GIT_SNAPSHOT_FAILED'
+
+    # git replace must be ignored (--no-replace-objects)
+    $origSnapBlob = Invoke-TestCleanGit -Dir $snapRepo -Args @('rev-parse', "${snapSha1}:README.md")
+    $evilReplaceBlob = Invoke-TestCleanGit -Dir $snapRepo -Args @('hash-object', '-w', '--stdin') -StdInText 'REPLACED SPOOFED CONTENT'
+    $null = Invoke-TestCleanGit -Dir $snapRepo -Args @('replace', $origSnapBlob, $evilReplaceBlob)
+    $noRepOut = Join-Path $fixtureRoot 'handover-no-replace'
+    $noRepRes = Export-DfHandoverPack -ProjectRoot $snapRepo -OutDir $noRepOut -CommitSha $snapSha1 -SkipSbom
+    $noRepUnzip = Join-Path $fixtureRoot 'unzipped-no-replace'
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $noRepOut $noRepRes.archiveFile), $noRepUnzip, [Text.UTF8Encoding]::new($false))
+    $noRepReadme = [IO.File]::ReadAllText((Join-Path $noRepUnzip 'README.md'), $utf8)
+    Assert-That ($noRepReadme -ceq "# Clean Snap`n") 'Round-2 (DF-07): Export-DfHandoverPack passes --no-replace-objects and ignores refs/replace/*'
+
+    # Existing empty OutDir succeeds via atomic directory swap
+    $existingEmptySuccessOut = Join-Path $fixtureRoot 'handover-existing-empty-ok'
+    [void][IO.Directory]::CreateDirectory($existingEmptySuccessOut)
+    $emptyOkRes = Export-DfHandoverPack -ProjectRoot $nonGitDir -OutDir $existingEmptySuccessOut -SkipSbom -CleanRoomVerify
+    Assert-That (
+        $emptyOkRes.status -ceq 'exported' -and
+        (Test-Path -LiteralPath (Join-Path $existingEmptySuccessOut $emptyOkRes.archiveFile) -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $existingEmptySuccessOut 'HANDOVER-MANIFEST.json') -PathType Leaf)
+    ) 'Round-2 (DF-11): Existing empty OutDir succeeds via atomic directory swap'
+
+    # Existing non-empty OutDir fails closed without touching pre-existing sentinel file
+    $nonEmptyKeepOut = Join-Path $fixtureRoot 'handover-nonempty-keep'
+    [void][IO.Directory]::CreateDirectory($nonEmptyKeepOut)
+    $sentinelPath = Join-Path $nonEmptyKeepOut 'sentinel.txt'
+    [IO.File]::WriteAllText($sentinelPath, "keep-me`n", $utf8)
+    $nonEmptyKeepErr = $false
+    try { $null = Export-DfHandoverPack -ProjectRoot $nonGitDir -OutDir $nonEmptyKeepOut -SkipSbom } catch { $nonEmptyKeepErr = ($_.Exception.Message -ceq 'HANDOVER_OUTDIR_NOT_EMPTY') }
+    Assert-That ($nonEmptyKeepErr -and (Test-Path -LiteralPath $sentinelPath -PathType Leaf) -and ([IO.File]::ReadAllText($sentinelPath, $utf8) -ceq "keep-me`n")) 'Round-2 (DF-11): Non-empty OutDir fails closed and preserves pre-existing files'
+
+    # Missing/corrupt EOCD in .zip fails closed on single stream
+    $noEocdZip = Join-Path $fixtureRoot 'corrupt-no-eocd.zip'
+    [IO.File]::WriteAllBytes($noEocdZip, [byte[]]@(0x50, 0x4B, 0x03, 0x04, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05))
+    $crNoEocd = Test-DfCleanRoomHandover -ArchivePath $noEocdZip
+    Assert-That ($crNoEocd.status -ceq 'fail' -and -not $crNoEocd.archiveIntact) 'Round-2 (DF-10): Corrupt ZIP without EOCD fails closed cleanly'
+
+    # Round-3 (DF-10): Mismatched EOCD count vs Central Directory & truncated CD fail closed
+    $spoofCountZip = Join-Path $fixtureRoot 'spoof-eocd-count.zip'
+    Copy-Item -LiteralPath $manyZip -Destination $spoofCountZip
+    $scBytes = [IO.File]::ReadAllBytes($spoofCountZip)
+    for ($si = $scBytes.Length - 22; $si -ge 0; $si--) {
+        if ($scBytes[$si] -eq 0x50 -and $scBytes[$si + 1] -eq 0x4B -and $scBytes[$si + 2] -eq 0x05 -and $scBytes[$si + 3] -eq 0x06) {
+            # Set EOCD total entries to 1 while CD actually has 25 entries, tested with MaxEntries=30 so CD count check runs
+            $scBytes[$si + 8] = 1
+            $scBytes[$si + 9] = 0
+            $scBytes[$si + 10] = 1
+            $scBytes[$si + 11] = 0
+            break
+        }
+    }
+    [IO.File]::WriteAllBytes($spoofCountZip, $scBytes)
+    $crSpoofCount = Test-DfCleanRoomHandover -ArchivePath $spoofCountZip -MaxEntries 30
+    $spoofFindings = @($crSpoofCount.findings | Where-Object { $_['code'] -ceq 'CLEANROOM_ZIP_BOMB' } | Select-Object -First 1)
+    Assert-That ($crSpoofCount.status -ceq 'fail' -and -not $crSpoofCount.archiveIntact -and $spoofFindings.Count -eq 1 -and ([string]$spoofFindings[0]['message']).Contains('does not match EOCD count')) 'Round-3 (DF-10): EOCD entry count mismatch vs Central Directory fails closed'
+
+    $truncCdZip = Join-Path $fixtureRoot 'trunc-cd.zip'
+    Copy-Item -LiteralPath $manyZip -Destination $truncCdZip
+    $tcBytes = [IO.File]::ReadAllBytes($truncCdZip)
+    for ($ti = $tcBytes.Length - 22; $ti -ge 0; $ti--) {
+        if ($tcBytes[$ti] -eq 0x50 -and $tcBytes[$ti + 1] -eq 0x4B -and $tcBytes[$ti + 2] -eq 0x05 -and $tcBytes[$ti + 3] -eq 0x06) {
+            $origCdSize = [BitConverter]::ToUInt32($tcBytes, $ti + 12)
+            $shrunk = [BitConverter]::GetBytes([uint32]([Math]::Max(1, $origCdSize - 10)))
+            [Array]::Copy($shrunk, 0, $tcBytes, $ti + 12, 4)
+            break
+        }
+    }
+    [IO.File]::WriteAllBytes($truncCdZip, $tcBytes)
+    $crTruncCd = Test-DfCleanRoomHandover -ArchivePath $truncCdZip -MaxEntries 30
+    $truncFindings = @($crTruncCd.findings | Where-Object { $_['code'] -ceq 'CLEANROOM_ZIP_BOMB' } | Select-Object -First 1)
+    Assert-That ($crTruncCd.status -ceq 'fail' -and -not $crTruncCd.archiveIntact -and $truncFindings.Count -eq 1 -and ([string]$truncFindings[0]['message'] -match 'truncated|extends past central directory bounds|does not terminate cleanly|mismatch')) 'Round-3 (DF-10): Truncated Central Directory fails closed with specific EOCD pre-parse diagnostic'
+
+    # Round-4 (DF-10): ZIP64 Locator with bad record size and Int64.MaxValue offset both fail closed
+    $z64BadSizeZip = Join-Path $fixtureRoot 'z64-bad-size.zip'
+    $msZ64 = [IO.MemoryStream]::new()
+    try {
+        # Minimal ZIP64 layout: CD (0 bytes at offset 0) + ZIP64 EOCD (56 bytes at offset 0) + ZIP64 Locator (20 bytes at offset 56) + EOCD (22 bytes at offset 76)
+        $z64Rec = [byte[]]::new(56)
+        $z64Rec[0] = 0x50; $z64Rec[1] = 0x4B; $z64Rec[2] = 0x06; $z64Rec[3] = 0x06
+        [Array]::Copy([BitConverter]::GetBytes([int64]10), 0, $z64Rec, 4, 8) # Invalid z64 record size (< 44 and != avail 44)
+        $msZ64.Write($z64Rec, 0, 56)
+        $z64Loc = [byte[]]::new(20)
+        $z64Loc[0] = 0x50; $z64Loc[1] = 0x4B; $z64Loc[2] = 0x06; $z64Loc[3] = 0x07
+        [Array]::Copy([BitConverter]::GetBytes([int64]0), 0, $z64Loc, 8, 8)
+        $msZ64.Write($z64Loc, 0, 20)
+        $eocdStd = [byte[]]::new(22)
+        $eocdStd[0] = 0x50; $eocdStd[1] = 0x4B; $eocdStd[2] = 0x05; $eocdStd[3] = 0x06
+        [IO.File]::WriteAllBytes($z64BadSizeZip, ($msZ64.ToArray() + $eocdStd))
+    } finally { $msZ64.Dispose() }
+    $crZ64BadSize = Test-DfCleanRoomHandover -ArchivePath $z64BadSizeZip -MaxEntries 10
+    $z64BadMsg = @($crZ64BadSize.findings | Where-Object { $_['code'] -ceq 'CLEANROOM_ZIP_BOMB' } | Select-Object -First 1)
+    Assert-That ($crZ64BadSize.status -ceq 'fail' -and $z64BadMsg.Count -eq 1 -and ([string]$z64BadMsg[0]['message']).Contains('record size')) 'Round-4 (DF-10): Invalid ZIP64 EOCD record size fails closed'
+
+    $z64OverflowZip = Join-Path $fixtureRoot 'z64-overflow-off.zip'
+    $ovBytes = [IO.File]::ReadAllBytes($z64BadSizeZip)
+    [Array]::Copy([BitConverter]::GetBytes([int64]::MaxValue), 0, $ovBytes, 56 + 8, 8)
+    [IO.File]::WriteAllBytes($z64OverflowZip, $ovBytes)
+    $crZ64Ov = Test-DfCleanRoomHandover -ArchivePath $z64OverflowZip -MaxEntries 10
+    $z64OvMsg = @($crZ64Ov.findings | Where-Object { $_['code'] -ceq 'CLEANROOM_ZIP_BOMB' } | Select-Object -First 1)
+    Assert-That ($crZ64Ov.status -ceq 'fail' -and $z64OvMsg.Count -eq 1 -and ([string]$z64OvMsg[0]['message']).Contains('malformed ZIP64 End-of-Central-Directory offset')) 'Round-4 (DF-10): Int64.MaxValue ZIP64 EOCD offset fails closed without overflow'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
