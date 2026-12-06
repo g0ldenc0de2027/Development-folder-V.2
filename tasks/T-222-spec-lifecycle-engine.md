@@ -1,6 +1,6 @@
 # T-222 — Spec & Lifecycle Engine, Traceability Converge, MCP & 0-byte Backup Fix
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

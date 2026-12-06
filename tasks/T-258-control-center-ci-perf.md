@@ -1,6 +1,6 @@
 # T-258 — Control Center reliability, performance, and CI integration
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

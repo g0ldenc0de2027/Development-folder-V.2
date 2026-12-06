@@ -9,11 +9,65 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+function Invoke-GitHubReadOnly {
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [int]$TimeoutMs = 30000,
+        [int]$MaxAttempts = 3
+    )
+    $ghCmd = Get-Command gh -ErrorAction Stop
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $lastExit = 1
+    $lastLines = @()
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if ($ghCmd.CommandType -eq 'Application') {
+            $psi = [Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $ghCmd.Source
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $utf8
+            $psi.StandardErrorEncoding = $utf8
+            foreach ($arg in $Arguments) { $psi.ArgumentList.Add($arg) }
+            $proc = [Diagnostics.Process]::Start($psi)
+            $cancel = [Threading.CancellationTokenSource]::new()
+            try {
+                $outTask = $proc.StandardOutput.ReadToEndAsync($cancel.Token)
+                $errTask = $proc.StandardError.ReadToEndAsync($cancel.Token)
+                if ($proc.WaitForExit($TimeoutMs)) {
+                    $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 2000)
+                    $lastExit = $proc.ExitCode
+                    $rawText = $outTask.GetAwaiter().GetResult()
+                    $lastLines = if ([string]::IsNullOrEmpty($rawText)) { @() } else { @($rawText -split "`r?`n") }
+                } else {
+                    try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+                    $lastExit = 124
+                    $lastLines = @()
+                }
+            } finally {
+                $cancel.Cancel()
+                $cancel.Dispose()
+                $proc.Dispose()
+            }
+        } else {
+            $lastLines = @(& gh @Arguments 2>$null)
+            $lastExit = $LASTEXITCODE
+        }
+        if ($lastExit -eq 0) {
+            return $lastLines
+        }
+        if ($attempt -lt $MaxAttempts -and $ghCmd.CommandType -eq 'Application') {
+            Start-Sleep -Milliseconds (250 * $attempt)
+        }
+    }
+    throw "GitHub read failed ($($Arguments[0]))"
+}
 
 function Read-GitHubJson {
     param([string[]]$Arguments)
-    $response = & gh @Arguments 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'GitHub read failed' }
+    $response = Invoke-GitHubReadOnly -Arguments $Arguments
     $result = ($response -join [char]10) | ConvertFrom-Json
     if ($null -eq $result -or $result.PSObject.Properties['errors']) {
         throw 'GitHub returned incomplete data'
@@ -86,8 +140,7 @@ function Assert-RequiredCheckSource {
     if (-not $strictCheckFound) { throw 'Strict GitHub Actions quality-gate is not required' }
 }
 
-$ruleResponse = & gh api --hostname github.com --paginate --slurp "repos/$slug/rules/branches/main" 2>$null
-if ($LASTEXITCODE -ne 0) { throw 'GitHub branch rules read failed' }
+$ruleResponse = Invoke-GitHubReadOnly -Arguments @('api','--hostname','github.com','--paginate','--slurp',"repos/$slug/rules/branches/main")
 $rulePages = ($ruleResponse -join [char]10) | ConvertFrom-Json -AsHashtable -NoEnumerate
 if ($rulePages -isnot [array]) { throw 'GitHub returned incomplete branch rules' }
 Assert-RequiredCheckSource -Pages $rulePages -Context $checkPolicy['context'] -IntegrationId $integrationId
@@ -133,8 +186,7 @@ if (-not $checkProperties['name'] -or -not $checkProperties['conclusion'] -or -n
     throw 'PR check does not match the hosted job'
 }
 
-$log = & gh run view $RunId -R $repo --job $jobId --log 2>$null
-if ($LASTEXITCODE -ne 0) { throw 'Unable to read hosted job log' }
+$log = Invoke-GitHubReadOnly -Arguments @('run','view',$RunId,'-R',$repo,'--job',$jobId,'--log')
 foreach ($entry in @{PR_HEAD_SHA=$HeadSha; PR_BASE_SHA=$BaseSha; EVENT_TEST_SHA=$MergeResultSha}.GetEnumerator()) {
     $observed = @([regex]::Matches(($log -join [char]10), "(?m)\s+$($entry.Key):[ \t]+([0-9a-f]{40})[ \t]*\r?$") |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)

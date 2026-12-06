@@ -12,5 +12,5 @@
     "pullRequestTarget": "forbidden-unless-separately-reviewed",
     "thirdPartyActions": "pin-full-commit-sha"
   },
-  "verifiedAt": "2026-11-14"
+  "verifiedAt": "2026-12-06"
 }

@@ -1,6 +1,6 @@
 # T-262 — backup inbox kb schema2
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

@@ -1,6 +1,6 @@
 # T-256 — Harden df-mcp egress/NDA, KbIndex least-privilege/WAL locking, KbIngest, and kb.ps1
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

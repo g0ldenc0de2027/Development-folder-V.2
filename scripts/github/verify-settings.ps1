@@ -6,28 +6,100 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $setupIncomplete = $false
 
+function Invoke-GitHubRead {
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [int]$TimeoutMs = 30000,
+        [int]$MaxAttempts = 3,
+        [switch]$AllowNonZero
+    )
+    $ghCmd = Get-Command gh -ErrorAction Stop
+    $lastExit = 1
+    $lastLines = @()
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if ($ghCmd.CommandType -eq 'Application') {
+            $psi = [Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $ghCmd.Source
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $utf8
+            $psi.StandardErrorEncoding = $utf8
+            foreach ($arg in $Arguments) { $psi.ArgumentList.Add($arg) }
+            $proc = [Diagnostics.Process]::Start($psi)
+            $cancel = [Threading.CancellationTokenSource]::new()
+            try {
+                $outTask = $proc.StandardOutput.ReadToEndAsync($cancel.Token)
+                $errTask = $proc.StandardError.ReadToEndAsync($cancel.Token)
+                if ($proc.WaitForExit($TimeoutMs)) {
+                    $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 2000)
+                    $lastExit = $proc.ExitCode
+                    $rawText = $outTask.GetAwaiter().GetResult()
+                    $lastLines = if ([string]::IsNullOrEmpty($rawText)) { @() } else { @($rawText -split "`r?`n") }
+                } else {
+                    try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+                    $lastExit = 124
+                    $lastLines = @()
+                }
+            } finally {
+                $cancel.Cancel()
+                $cancel.Dispose()
+                $proc.Dispose()
+            }
+        } else {
+            $lastLines = @(& gh @Arguments 2>$null)
+            $lastExit = $LASTEXITCODE
+        }
+        if ($lastExit -eq 0) {
+            return [pscustomobject]@{ ExitCode = 0; Lines = $lastLines }
+        }
+        if ($attempt -lt $MaxAttempts -and $ghCmd.CommandType -eq 'Application') {
+            Start-Sleep -Milliseconds (250 * $attempt)
+        }
+    }
+    if ($AllowNonZero) {
+        return [pscustomobject]@{ ExitCode = $lastExit; Lines = $lastLines }
+    }
+    throw "Read-only GitHub API request failed after $MaxAttempts attempt(s)"
+}
 
 function Get-GitHubJson {
     param([Parameter(Mandatory)][string]$Endpoint)
-    $raw = & gh api --hostname github.com $Endpoint 2>$null
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -ne 0) {
+    $res = Invoke-GitHubRead -Arguments @('api', '--hostname', 'github.com', $Endpoint) -AllowNonZero
+    if ($res.ExitCode -ne 0) {
         throw "Read-only GitHub API request failed: $Endpoint"
     }
-    return ($raw -join [Environment]::NewLine) | ConvertFrom-Json
+    return ($res.Lines -join [Environment]::NewLine) | ConvertFrom-Json
+}
+
+function Format-SafeActualValue {
+    param($Value)
+    if ($null -eq $Value) { return '<null>' }
+    $text = ([string]$Value) -replace '[\x00-\x1f\x7f]+', ' '
+    $text = $text.Trim()
+    if ($text.Length -gt 80) { return $text.Substring(0, 80) + '...' }
+    return $text
 }
 
 function Assert-Value {
     param(
         [Parameter(Mandatory)][string]$Name,
-        [Parameter(Mandatory)]$Actual,
+        [AllowNull()]$Actual,
         [Parameter(Mandatory)]$Expected
     )
-    if ($Actual -ne $Expected) {
-        throw "$Name mismatch: expected '$Expected'"
+    $mismatch = if ($Expected -is [string] -or $Actual -is [string]) {
+        ($Actual -isnot [string]) -or ($Expected -isnot [string]) -or ($Actual -cne $Expected)
+    } else {
+        $Actual -ne $Expected
+    }
+    if ($mismatch) {
+        $actualDisplay = Format-SafeActualValue $Actual
+        throw "$Name mismatch: expected '$Expected', actual '$actualDisplay'"
     }
     Write-Output "PASS: $Name"
 }
@@ -37,8 +109,10 @@ try {
     $repositoryConfig = Get-Content -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Raw | ConvertFrom-Json
     $actionConfig = Get-Content -LiteralPath (Join-Path $repoRoot 'config/github/actions-policy.json') -Raw | ConvertFrom-Json
     $rulesConfig = Get-Content -LiteralPath (Join-Path $repoRoot 'config/github/main-ruleset.json') -Raw | ConvertFrom-Json
-    $login = & gh api --hostname github.com user --jq .login 2>$null
-    $authExit = $LASTEXITCODE
+    # Verifies GitHub CLI auth via: gh api --hostname github.com user --jq .login
+    $loginRes = Invoke-GitHubRead -Arguments @('api', '--hostname', 'github.com', 'user', '--jq', '.login') -AllowNonZero
+    $login = $loginRes.Lines
+    $authExit = $loginRes.ExitCode
     if ($authExit -ne 0 -or -not ($login -join '').Trim()) {
         throw 'GitHub CLI authentication is missing, invalid, or expired; run gh auth login and retry.'
     }
@@ -55,23 +129,45 @@ try {
     if ($null -eq $repo.security_and_analysis) { throw 'GitHub API did not expose security settings; verify repository administration read access.' }
     Assert-Value 'repository visibility' $repo.visibility $repositoryConfig.visibility
     Assert-Value 'default branch' $repo.default_branch $repositoryConfig.defaultBranch
-    Assert-Value 'squash merge enabled' $repo.allow_squash_merge $true
-    Assert-Value 'merge commits disabled' $repo.allow_merge_commit $false
-    Assert-Value 'rebase merge disabled' $repo.allow_rebase_merge $false
+    $allowedMergeMethods = @($repositoryConfig.mergeMethods)
+    if ($allowedMergeMethods.Count -eq 0) {
+        throw 'Repository manifest mergeMethods must not be empty'
+    }
+    foreach ($method in $allowedMergeMethods) {
+        if ($method -cnotin @('squash', 'merge', 'rebase')) {
+            throw "Repository manifest contains unsupported merge method '$method'"
+        }
+    }
+    Assert-Value 'squash merge allowed' $repo.allow_squash_merge ($allowedMergeMethods -ccontains 'squash')
+    Assert-Value 'merge commits allowed' $repo.allow_merge_commit ($allowedMergeMethods -ccontains 'merge')
+    Assert-Value 'rebase merge allowed' $repo.allow_rebase_merge ($allowedMergeMethods -ccontains 'rebase')
     Assert-Value 'delete branch after merge' $repo.delete_branch_on_merge $repositoryConfig.deleteHeadBranchAfterMerge
     Assert-Value 'issues enabled' $repo.has_issues $repositoryConfig.issues
     Assert-Value 'discussions setting' $repo.has_discussions $repositoryConfig.discussions
 
-    $alertResponse = & gh api --hostname github.com --include "repos/$slug/vulnerability-alerts" 2>$null
-    $alertExit = $LASTEXITCODE
-    $alertStatus = @($alertResponse | Where-Object { $_ -match '^HTTP/' } | Select-Object -Last 1)
-    if ($alertExit -ne 0 -or $alertStatus.Count -eq 0 -or $alertStatus[0] -notmatch '\s204\s') {
-        throw 'Dependabot vulnerability alerts are not enabled'
+    if ($repositoryConfig.vulnerabilityAlerts -isnot [bool]) {
+        throw 'Repository manifest vulnerabilityAlerts must be a boolean'
+    }
+    $alertRes = Invoke-GitHubRead -Arguments @('api', '--hostname', 'github.com', '--include', "repos/$slug/vulnerability-alerts") -AllowNonZero
+    $alertExit = $alertRes.ExitCode
+    $alertStatus = @($alertRes.Lines | Where-Object { $_ -match '^HTTP/' } | Select-Object -Last 1)
+    if ($repositoryConfig.vulnerabilityAlerts) {
+        if ($alertExit -ne 0 -or $alertStatus.Count -eq 0 -or $alertStatus[0] -notmatch '\s204\s') {
+            throw 'Dependabot vulnerability alerts are not enabled'
+        }
+    } else {
+        if ($alertStatus.Count -eq 0 -or $alertStatus[0] -notmatch '\s404\s') {
+            throw 'Dependabot vulnerability alerts mismatch: expected disabled (404)'
+        }
     }
     Write-Output 'PASS: Dependabot vulnerability alerts'
     $privateReporting = Get-GitHubJson "repos/$slug/private-vulnerability-reporting"
     Assert-Value 'private vulnerability reporting' $privateReporting.enabled $repositoryConfig.privateVulnerabilityReporting
-    Assert-Value 'Dependabot security updates' $repo.security_and_analysis.dependabot_security_updates.status 'enabled'
+    if ($repositoryConfig.dependabotSecurityUpdates -isnot [bool]) {
+        throw 'Repository manifest dependabotSecurityUpdates must be a boolean'
+    }
+    $expectedDependabotUpdates = if ($repositoryConfig.dependabotSecurityUpdates) { 'enabled' } else { 'disabled' }
+    Assert-Value 'Dependabot security updates' $repo.security_and_analysis.dependabot_security_updates.status $expectedDependabotUpdates
     $dependencyGraphPolicy = $repositoryConfig.dependencyGraphVerification
     if ($dependencyGraphPolicy.method -ne 'github-sbom-api') { throw 'Dependency graph verification policy is invalid' }
     $sbom = Get-GitHubJson "repos/$slug/dependency-graph/sbom"
@@ -108,8 +204,10 @@ try {
     $rulesetSummary = $allRulesets | Where-Object { $_.name -eq $rulesConfig.name } | Select-Object -First 1
     if (-not $rulesetSummary) { throw 'Expected main ruleset was not found' }
     $ruleset = Get-GitHubJson ("repos/$slug/rulesets/{0}" -f $rulesetSummary.id)
-    if (-not $ruleset.PSObject.Properties['target'] -or $ruleset.target -cne 'branch') {
-        throw 'Main ruleset target must be branch'
+    $expectedTarget = if ($rulesConfig.PSObject.Properties['target'] -and -not [string]::IsNullOrWhiteSpace([string]$rulesConfig.target)) { [string]$rulesConfig.target } else { 'branch' }
+    if (-not $ruleset.PSObject.Properties['target'] -or $ruleset.target -cne $expectedTarget) {
+        $actualTarget = if ($ruleset.PSObject.Properties['target']) { Format-SafeActualValue $ruleset.target } else { '<null>' }
+        throw "Main ruleset target must be '$expectedTarget', actual '$actualTarget'"
     }
     Assert-Value 'main ruleset active' $ruleset.enforcement $rulesConfig.enforcement
     if (@($ruleset.bypass_actors).Count -ne 0) { throw 'Main ruleset has unexpected bypass actors' }
@@ -149,13 +247,14 @@ try {
         throw 'Required status check rollout state is invalid'
     } else {
         $expectedCheck = $rulesConfig.rules.requiredStatusChecks
+        if ($expectedCheck.strict -isnot [bool]) { throw 'Required status check strict policy must be a boolean' }
         $checkCount = 0
         foreach ($rule in $statusRules) {
             $parameters = $rule.PSObject.Properties['parameters']
             if (-not $parameters -or $null -eq $parameters.Value) { throw 'Invalid required status check parameters' }
             $strictness = $parameters.Value.PSObject.Properties['strict_required_status_checks_policy']
             $checks = $parameters.Value.PSObject.Properties['required_status_checks']
-            if (-not $strictness -or $strictness.Value -isnot [bool] -or -not $strictness.Value -or
+            if (-not $strictness -or $strictness.Value -isnot [bool] -or $strictness.Value -ne $expectedCheck.strict -or
                 -not $checks -or $checks.Value -isnot [array] -or $checks.Value.Count -eq 0) {
                 throw 'Invalid required status check list or strictness'
             }

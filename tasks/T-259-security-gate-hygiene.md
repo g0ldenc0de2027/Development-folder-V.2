@@ -1,6 +1,6 @@
 # T-259 — Security hardening, PowerShell hygiene, and quality-gate upgrades
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

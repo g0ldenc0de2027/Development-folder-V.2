@@ -1,6 +1,6 @@
 # T-261 — viewer hardening test quality
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

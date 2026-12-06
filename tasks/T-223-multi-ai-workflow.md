@@ -1,6 +1,6 @@
 # T-223 — Multi-AI TaskPacket, OWASP ASI01-ASI10 Safety Controls, Test-Oracle Audit & P1-P12 Catalog
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

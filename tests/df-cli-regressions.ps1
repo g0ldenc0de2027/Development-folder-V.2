@@ -374,6 +374,38 @@ try {
         -not $relFailObj.checks.changelogEntry.pass -and
         -not $relFailObj.checks.guidesParity.pass -and
         -not $relFailObj.checks.kbReleaseReady.pass) 'df doctor -Release -Json fails closed when CHANGELOG, guides, or KB are missing'
+
+    # 7g. df task audit verifies worktrees AND fails closed on merged in_progress task cards
+    $auditAdmin = Join-Path $fixtureRoot 'audit-admin'
+    $auditSeed = Join-Path $fixtureRoot 'audit-seed'
+    $auditMain = Join-Path $auditAdmin '.worktrees/main'
+    [void][IO.Directory]::CreateDirectory($auditAdmin)
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $auditMain))
+    $null = Invoke-TestGit -Dir $auditAdmin -Args @('init', '--bare', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditAdmin -Args @('config', 'core.bare', 'true') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditAdmin -Args @('config', 'extensions.worktreeConfig', 'true') -EmptyCfg $emptyCfg
+    [void][IO.Directory]::CreateDirectory((Join-Path $auditSeed 'config'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $auditSeed 'tasks'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/worktree-quarantine.json'), (Join-Path $auditSeed 'config/worktree-quarantine.json'), $true)
+    [IO.File]::WriteAllText((Join-Path $auditSeed 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n**Статус:** ``in_progress```n", $utf8)
+    $null = Invoke-TestGit -Dir $auditSeed -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditSeed -Args @('config', 'core.autocrlf', 'false') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditSeed -Args @('add', 'config/worktree-quarantine.json', 'tasks/T-004-code.md') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditSeed -Args @('-c', 'user.name=g0ldenc0de2027', '-c', 'user.email=351911852+g0ldenc0de2027@users.noreply.github.com', 'commit', '-m', 'add merged in_progress card') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditSeed -Args @('push', $auditAdmin, 'main:main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditAdmin -Args @('worktree', 'add', $auditMain, 'main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditMain -Args @('config', '--worktree', 'core.bare', 'false') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditMain -Args @('config', '--worktree', 'core.autocrlf', 'false') -EmptyCfg $emptyCfg
+    $staleAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')
+    $staleAudObj = try { $staleAud.StdOut | ConvertFrom-Json } catch { $null }
+    Assert-That ($staleAud.ExitCode -ne 0 -and $staleAud.StdErr.Contains('DF_TASK_AUDIT_STALE_CARDS') -and $null -ne $staleAudObj -and $staleAudObj.worktreeAuditOk -eq $true -and $staleAudObj.staleCount -eq 1 -and ($staleAudObj.staleCards -ccontains 'T-004')) 'df task audit detects merged in_progress cards on main and fails closed'
+
+    [IO.File]::WriteAllText((Join-Path $auditMain 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n**Статус:** done`n", $utf8)
+    $null = Invoke-TestGit -Dir $auditMain -Args @('add', 'tasks/T-004-code.md') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditMain -Args @('-c', 'user.name=g0ldenc0de2027', '-c', 'user.email=351911852+g0ldenc0de2027@users.noreply.github.com', 'commit', '-m', 'close T-004 card to done') -EmptyCfg $emptyCfg
+    $cleanAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')
+    $cleanAudObj = $cleanAud.StdOut | ConvertFrom-Json
+    Assert-That ($cleanAud.ExitCode -eq 0 -and $cleanAudObj.status -ceq 'pass' -and $cleanAudObj.worktreeAuditOk -eq $true -and $cleanAudObj.staleCount -eq 0) 'df task audit passes once merged cards are closed'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
@@ -401,11 +433,26 @@ try {
     $injGc = Invoke-DfProcess -Arguments @('task', 'gc', '-BaseRef', '--all', '-ProjectRoot', $a01Repo, '-DryRun', '-Json')
     Assert-That ($injGc.ExitCode -ne 0 -and $injGc.StdErr.Contains('DF_GC_INVALID_BASEREF')) 'A-01 df task gc rejects leading-dash BaseRef (--all) with DF_GC_INVALID_BASEREF'
 
-    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-901-bold.md'), "# T-901 — Bold`n`n**Статус:** done`n", $utf8)
-    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-902-code.md'), "# T-902 — Backtick`n`n**Статус:** ``in_progress```n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-001-bold.md'), "# T-001 — Bold`n`n**Статус:** done`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-003-bullet.md'), "# T-003 — Bullet`n`n- **Статус:** merged`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-004-code.md'), "# T-004 — Backtick`n`n**Статус:** ``in_progress```n", $utf8)
     $idxCli = Invoke-DfProcess -Arguments @('task', 'index', '-DryRun', '-Json', '-ProjectRoot', $a01Repo)
     $idxObj = $idxCli.StdOut | ConvertFrom-Json
-    Assert-That ($idxCli.ExitCode -eq 0 -and $idxObj.statusCounts.done -eq 1 -and $idxObj.statusCounts.in_progress -eq 1) 'df task index parses bold **Статус:** and backticked statuses cleanly'
+    Assert-That (
+        $idxCli.ExitCode -eq 0 -and
+        $idxObj.statusCounts.done -eq 1 -and
+        $idxObj.statusCounts.merged -eq 1 -and
+        $idxObj.statusCounts.in_progress -eq 1 -and
+        $idxObj.skippedCount -eq 1 -and
+        ($idxObj.skippedTaskIds -ccontains 'T-002')
+    ) 'df task index parses bold/bullet/backticked statuses with 0 unknown and reports skipped historical IDs'
+
+    Assert-That (
+        $null -ne $docJson.checks.longPaths -and
+        $docJson.checks.longPaths.pass -eq $true -and
+        ($docJson.checks.longPaths.windowsLongPathsEnabled -is [bool]) -and
+        ($docJson.checks.longPaths.gitCoreLongpaths -is [bool])
+    ) 'df doctor -Json reports longPaths diagnostics (WIN-001)'
 
     $badPrNum = Invoke-DfProcess -Arguments @('pr', 'status', '-Number', 'notanint')
     Assert-That ($badPrNum.ExitCode -ne 0 -and $badPrNum.StdErr.Contains('DF_INVALID_PR_NUMBER')) 'df pr status rejects non-integer -Number with DF_INVALID_PR_NUMBER'
