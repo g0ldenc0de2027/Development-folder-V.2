@@ -1,5 +1,16 @@
 {
   "schemaVersion": 1,
+  "stackProfileSchema": "config/stack-profiles/stack-profile.v1.schema.json",
+  "sharedCasEnvKeys": [
+    "UV_CACHE_DIR",
+    "PNPM_STORE_DIR",
+    "CARGO_HOME",
+    "SCCACHE_DIR",
+    "GOMODCACHE",
+    "NUGET_PACKAGES",
+    "GRADLE_USER_HOME",
+    "PUB_CACHE"
+  ],
   "tiers": {
     "C1": {
       "label": "Prototype / Utility",
@@ -35,8 +46,16 @@
     "go": {
       "GOWORK": "off"
     },
+    "rust": {
+      "CARGO_INCREMENTAL": "0"
+    },
+    "flutter": {
+      "GRADLE_OPTS": "-Dorg.gradle.daemon=false",
+      "ANDROID_GRADLE_NO_DAEMON": "1"
+    },
     "dotnet": {
-      "DOTNET_CLI_TELEMETRY_OPTOUT": "1"
+      "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+      "MSBUILD_ARGS": "/nr:false -p:UseSharedCompilation=false"
     },
     "daemonCleanupHints": [
       "dotnet build-server shutdown",

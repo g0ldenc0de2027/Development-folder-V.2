@@ -1,6 +1,6 @@
 # T-286 — Полиглот-фабрика стеков (stack-profile.v1.json), mise.exe и worktree-безопасные общие CAS-кэши
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -21,6 +21,9 @@
 - `orchestrator/src/runtime/stack-provisioner.mjs`
 - `orchestrator/test/stack-provisioner.test.mjs`
 - `tasks/T-286-polyglot-stack-profile-and-mise-worktree-caches.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 

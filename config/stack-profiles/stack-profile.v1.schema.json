@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stack profile v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "stackId",
+    "detect",
+    "mise_tools",
+    "windows_host_reqs",
+    "cache_strategy",
+    "daemon_kill_env",
+    "egress_allowlist",
+    "gates",
+    "package"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "stackId": {
+      "$ref": "#/$defs/nonEmptyString"
+    },
+    "detect": {
+      "type": "object",
+      "required": [
+        "files",
+        "patterns"
+      ],
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "patterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "mise_tools": {
+      "$ref": "#/$defs/stringMap"
+    },
+    "windows_host_reqs": {
+      "type": "object",
+      "required": [
+        "blockedTargets",
+        "notes"
+      ],
+      "properties": {
+        "blockedTargets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "cache_strategy": {
+      "type": "object",
+      "required": [
+        "sharedCasEnv",
+        "perWorktreeTargets"
+      ],
+      "properties": {
+        "sharedCasEnv": {
+          "description": "Shared read-only or hardlink cache locations outside the worktree.",
+          "$ref": "#/$defs/stringMap"
+        },
+        "perWorktreeTargets": {
+          "description": "Mutable directories relative to each worktree.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "daemon_kill_env": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "egress_allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$"
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": [
+        "L0",
+        "L1",
+        "L2"
+      ],
+      "properties": {
+        "L0": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "L1": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "L2": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "package": {
+      "type": "object",
+      "required": [
+        "artifactType",
+        "targets"
+      ],
+      "properties": {
+        "artifactType": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/nonEmptyString"
+      }
+    }
+  }
+}
