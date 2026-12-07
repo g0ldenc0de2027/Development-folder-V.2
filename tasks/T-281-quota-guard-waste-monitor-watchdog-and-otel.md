@@ -1,6 +1,6 @@
 # T-281 — Quota Guard v3 (Seamless Relay), Online Waste Monitor, 3-Tier Watchdog, OTel и df-mcp orch_*
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -26,8 +26,16 @@
 - `orchestrator/src/telemetry/otel-exporter.mjs`
 - `orchestrator/src/telemetry/audit-tail.mjs`
 - `scripts/lib/DfMcp.psm1`
+- `config/capability-map.json`
+- `tests/df-mcp-regressions.ps1`
+- `tests/df-workflow-checks.ps1`
+- `tests/df-cli-regressions.ps1`
+- `tests/project-viewer-regressions.ps1`
 - `orchestrator/test/guards-watchdog-and-relay.test.mjs`
 - `tasks/T-281-quota-guard-waste-monitor-watchdog-and-otel.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 
