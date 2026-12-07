@@ -1,0 +1,176 @@
+import crypto from 'node:crypto';
+import { ArbiterError } from '../ledger/db.mjs';
+
+export const MAX_PR_FILES_GITHUB_CEILING = 3000;
+
+/**
+ * Anti-TOCTOU PR Inspector:
+ * 1) Double fetch head.sha / base.sha before & after file listing,
+ * 2) Enforces changed_files <= 3000 fail-closed ceiling,
+ * 3) Inspects BOTH `filename` AND `previous_filename` for protected paths (`.github/workflows/`, `rules/`, `contracts/`),
+ * 4) Verifies count consistency and `assertPrRevisionMatches` before merge mutation.
+ */
+export function inspectPullRequestAntiToctou({
+  initialPr,
+  refetchedPr,
+  files = [],
+  protectedPrefixes = ['.github/workflows/', '.githooks/', 'rules/', 'contracts/'],
+} = {}) {
+  if (!initialPr?.headSha || !initialPr?.baseSha || !refetchedPr?.headSha || !refetchedPr?.baseSha) {
+    throw new ArbiterError('ERR_PR_MISSING_REVISION_SHAS', 400, 'Both initial and refetched PR head/base SHAs are required.');
+  }
+  if (initialPr.headSha !== refetchedPr.headSha || initialPr.baseSha !== refetchedPr.baseSha) {
+    throw new ArbiterError('ERR_PR_TOCTOU_REVISION_DRIFT', 409, 'PR head/base SHA drifted during file inspection.');
+  }
+  const declaredCount = initialPr.changedFilesCount;
+  const refetchedCount = refetchedPr.changedFilesCount ?? declaredCount;
+  if (!Number.isInteger(declaredCount) || declaredCount < 0 || refetchedCount !== declaredCount) {
+    throw new ArbiterError('ERR_PR_FILE_COUNT_MISMATCH', 409, 'PR changedFilesCount is missing, invalid, or drifted between fetches.');
+  }
+  if (declaredCount > MAX_PR_FILES_GITHUB_CEILING || files.length > MAX_PR_FILES_GITHUB_CEILING) {
+    throw new ArbiterError(
+      'ERR_PR_FILES_CEILING_EXCEEDED',
+      403,
+      `PR exceeds ${MAX_PR_FILES_GITHUB_CEILING} changed-files API ceiling; manual escalation required.`
+    );
+  }
+  const seenFiles = new Set();
+  for (const f of files) {
+    if (!f || typeof f.filename !== 'string' || !f.filename.trim() || seenFiles.has(f.filename)) {
+      throw new ArbiterError('ERR_PR_MALFORMED_FILE_ENTRY', 409, 'PR file list contains missing or duplicate filename.');
+    }
+    if (f.status === 'renamed' && (typeof f.previous_filename !== 'string' || !f.previous_filename.trim())) {
+      throw new ArbiterError('ERR_PR_RENAMED_MISSING_PREVIOUS', 409, 'Renamed PR entry must include previous_filename.');
+    }
+    seenFiles.add(f.filename);
+  }
+  if (files.length !== declaredCount) {
+    throw new ArbiterError(
+      'ERR_PR_FILE_COUNT_MISMATCH',
+      409,
+      `PR file listing count (${files.length}) mismatches initial changed_files (${declaredCount}).`
+    );
+  }
+
+  const protectedHits = [];
+  for (const f of files) {
+    const names = [f?.filename, f?.previous_filename].filter(Boolean).map((n) => String(n).replace(/\\/g, '/').toLowerCase());
+    for (const name of names) {
+      if (protectedPrefixes.some((p) => name.startsWith(p.toLowerCase()))) {
+        protectedHits.push({ filename: f.filename, previous_filename: f.previous_filename || null, matchedPath: name });
+      }
+    }
+  }
+  return {
+    ok: protectedHits.length === 0,
+    requiresProtectedReview: protectedHits.length > 0,
+    protectedHits,
+    headSha: initialPr.headSha,
+    baseSha: initialPr.baseSha,
+  };
+}
+
+export function assertPrRevisionMatches({ expectedHeadSha, expectedBaseSha, currentHeadSha, currentBaseSha }) {
+  if (!expectedHeadSha || !expectedBaseSha || expectedHeadSha !== currentHeadSha || expectedBaseSha !== currentBaseSha) {
+    throw new ArbiterError('ERR_PR_REVISION_MISMATCH_BEFORE_MUTATION', 409, 'PR head/base revision missing or mutated before permit/merge.');
+  }
+  return true;
+}
+
+export class MergePermitRegistry {
+  #consumed = new Set();
+
+  consumeOneShotPermit(permit, { currentHeadSha, currentBaseSha } = {}) {
+    if (!permit || !permit.permitId || permit.oneShot !== true) {
+      throw new ArbiterError('ERR_INVALID_MERGE_PERMIT', 403, 'Invalid or non-oneshot merge permit.');
+    }
+    if (this.#consumed.has(permit.permitId)) {
+      throw new ArbiterError('ERR_MERGE_PERMIT_ALREADY_CONSUMED', 409, `One-Shot Permit "${permit.permitId}" was already consumed.`);
+    }
+    assertPrRevisionMatches({
+      expectedHeadSha: permit.headSha,
+      expectedBaseSha: permit.baseSha,
+      currentHeadSha,
+      currentBaseSha,
+    });
+    this.#consumed.add(permit.permitId);
+    return { consumed: true, permitId: permit.permitId, headSha: permit.headSha };
+  }
+}
+
+/**
+ * Refinery Bisecting Merge Train:
+ * Snapshots exact H/B/M/S SHA tuples, isolates 1 failing PR inside an N-PR batch via binary search
+ * without reverting healthy green PRs, and issues immutable One-Shot Merge Permits.
+ */
+export async function runBisectingMergeTrain({
+  prs = [],
+  testBatchFn,
+  expectedBaseSha,
+} = {}) {
+  if (!Array.isArray(prs) || prs.length === 0 || typeof testBatchFn !== 'function') {
+    throw new ArbiterError('ERR_INVALID_MERGE_TRAIN_ARGS', 400, 'prs[] and testBatchFn are required.');
+  }
+  const seenPrs = new Set();
+  const frozenBatch = prs.map((pr) => {
+    if (!pr.headSha || !pr.baseSha || !pr.mergeResultSha || !pr.squashSha) {
+      throw new ArbiterError('ERR_INCOMPLETE_HBMS_TUPLE', 400, `PR #${pr.prNumber} missing H/B/M/S SHA tuple.`);
+    }
+    if (seenPrs.has(pr.prNumber)) {
+      throw new ArbiterError('ERR_DUPLICATE_PR_IN_TRAIN', 409, `Duplicate PR #${pr.prNumber} in merge train batch.`);
+    }
+    seenPrs.add(pr.prNumber);
+    if (expectedBaseSha && pr.baseSha !== expectedBaseSha) {
+      throw new ArbiterError('ERR_MERGE_TRAIN_STALE_BASE', 409, `PR #${pr.prNumber} baseSha ${pr.baseSha} != ${expectedBaseSha}.`);
+    }
+    return Object.freeze({
+      prNumber: pr.prNumber,
+      headSha: String(pr.headSha),
+      baseSha: String(pr.baseSha),
+      mergeResultSha: String(pr.mergeResultSha),
+      squashSha: String(pr.squashSha),
+    });
+  });
+
+  const permits = [];
+  const rejected = [];
+
+  async function processSlice(slice) {
+    if (slice.length === 0) return;
+    const outcome = await testBatchFn(slice);
+    if (outcome === true || outcome?.ok === true) {
+      for (const pr of slice) {
+        permits.push(Object.freeze({
+          permitId: `MTP-${crypto.randomBytes(6).toString('hex')}`,
+          prNumber: pr.prNumber,
+          oneShot: true,
+          headSha: pr.headSha,
+          baseSha: pr.baseSha,
+          mergeResultSha: pr.mergeResultSha,
+          squashSha: pr.squashSha,
+          status: 'ONE_SHOT_PERMIT_ISSUED',
+        }));
+      }
+      return;
+    }
+    if (slice.length === 1) {
+      rejected.push({
+        prNumber: slice[0].prNumber,
+        headSha: slice[0].headSha,
+        reason: outcome?.reason || 'BISECTION_ISOLATED_FAILURE',
+      });
+      return;
+    }
+    const mid = Math.ceil(slice.length / 2);
+    await processSlice(slice.slice(0, mid));
+    await processSlice(slice.slice(mid));
+  }
+
+  await processSlice(frozenBatch);
+  return {
+    permits,
+    rejected,
+    greenCount: permits.length,
+    isolatedFaultCount: rejected.length,
+  };
+}
