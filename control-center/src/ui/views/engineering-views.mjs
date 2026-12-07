@@ -59,6 +59,19 @@ registerView({
                   </label>`).join('')}
               </div>
             </div>
+            <div class="sub-box">
+              <div style="font-weight:600;margin-bottom:6px;">Стартовый план сроков и цены (авто по Tier, если пусто)</div>
+              <div class="field-row">
+                <div class="field"><label>Старт разработки</label><input class="input" type="date" id="fac-start" /></div>
+                <div class="field"><label>Задач (план)</label><input class="input" type="number" min="1" id="fac-tasks" placeholder="авто" /></div>
+                <div class="field"><label>Часов (план)</label><input class="input" type="number" min="1" step="0.5" id="fac-hours" placeholder="авто" /></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>Ставка (₽/ч)</label><input class="input" type="number" min="0" id="fac-rate" value="1500" /></div>
+                <div class="field"><label>Бюджет ИИ ($)</label><input class="input" type="number" min="0" step="10" id="fac-ai" placeholder="авто" /></div>
+                <div class="field"><label>Резерв риска (%)</label><input class="input" type="number" min="0" max="100" id="fac-risk-buf" placeholder="авто" /></div>
+              </div>
+            </div>
             <label class="inline-actions" style="cursor:pointer;">
               <input type="checkbox" id="fac-client-contour" />
               <span>Включить клиентский контур (SOW, оферта, акт приёмки, Change Order)</span>
@@ -88,14 +101,15 @@ registerView({
 
             <div class="table-wrap">
               <table class="cc-table">
-                <thead><tr><th>Проект в Projects/</th><th>Tier / Risk</th><th>Стеки</th></tr></thead>
+                <thead><tr><th>Проект в Projects/</th><th>Tier / Risk</th><th>Стеки</th><th></th></tr></thead>
                 <tbody>
                   ${projects.length > 0 ? projects.map((p) => `
                     <tr>
                       <td><strong>${esc(p.name)}</strong></td>
                       <td><span class="pill">${esc(p.tier || '—')}</span> <span class="pill">${esc(p.riskProfile || '—')}</span></td>
                       <td class="section-sub">${esc((p.profiles || []).join(', ') || '—')}</td>
-                    </tr>`).join('') : '<tr><td colspan="3" class="section-sub">В папке Projects пока нет проектов</td></tr>'}
+                      <td><button class="btn btn-sm" data-action="open-project-analytics" data-project="${esc(p.name)}">📊 Сроки и Цена</button></td>
+                    </tr>`).join('') : '<tr><td colspan="4" class="section-sub">В папке Projects пока нет проектов</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -149,7 +163,7 @@ registerView({
 
             <div class="sub-box">
               <strong>Worktree Audit & Full Quality Gate</strong>
-              <div class="section-sub">Проверка чистоты ворктри V2 или запуск всех 28 регрессионных наборов в фоне.</div>
+              <div class="section-sub">Проверка чистоты ворктри V2 или запуск всех 31 регрессионных наборов в фоне.</div>
               <div class="inline-actions" style="margin-top:auto;">
                 <button class="btn btn-sm" data-action="eng-check" data-check="task_audit">🔍 Task Audit</button>
                 <button class="btn btn-sm btn-ok" data-action="eng-check" data-check="run_quality_gate">⚡ Full Quality Gate (Фон)</button>

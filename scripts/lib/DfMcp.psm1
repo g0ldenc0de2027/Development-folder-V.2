@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -14,7 +14,7 @@ Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.21'
+$script:McpServerVersion = '1.0.0-v3.22'
 $script:McpDefaultProtocolVersion = '2024-11-05'
 $script:McpSupportedProtocolVersions = @('2024-11-05', '2025-03-26')
 # Ordered from least to most restrictive for request policy narrowing.

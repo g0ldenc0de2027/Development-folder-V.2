@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readJsonSafe } from '../core/config-store.mjs';
+import { normalizeProjectPlan } from '../core/project-lifecycle.mjs';
 import { discoverWorkspaceTargets, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
 import { resolveScopedPath } from '../core/redaction.mjs';
 
@@ -23,6 +24,14 @@ export function createProjectsFactoryModule() {
             riskProfile: { type: 'string', enum: ['Lite', 'Full'] },
             ndaLevel: { type: 'string' },
             clientContour: { type: 'boolean' },
+            startDate: { type: 'string' },
+            plannedTasks: { type: 'integer', minimum: 1, maximum: 10000 },
+            plannedHours: { type: 'number', minimum: 1, maximum: 50000 },
+            hoursPerDay: { type: 'number', minimum: 1, maximum: 16 },
+            workDaysPerWeek: { type: 'integer', minimum: 5, maximum: 7 },
+            rateRub: { type: 'number', minimum: 0, maximum: 1000000 },
+            plannedAiUsd: { type: 'number', minimum: 0, maximum: 1000000 },
+            riskBufferPct: { type: 'number', minimum: 0, maximum: 100 },
             targetId: { type: 'string' },
           },
           required: ['action'],
@@ -46,11 +55,11 @@ export function createProjectsFactoryModule() {
             if (!roots.devFolderRoot) throw new Error('DEV_FOLDER_ROOT_NOT_CONFIGURED');
 
             const projectsRoot = path.join(roots.devFolderRoot, 'Projects');
-            const destPath = resolveScopedPath(projectsRoot, name);
+            resolveScopedPath(projectsRoot, name);
             const cliArgs = [
               'new',
               '-Name', name,
-              '-Destination', destPath,
+              '-Destination', projectsRoot,
               '-Profiles', profiles.join(','),
               '-Tier', String(args?.tier || 'C2'),
               '-RiskProfile', String(args?.riskProfile || 'Lite'),
@@ -58,9 +67,25 @@ export function createProjectsFactoryModule() {
               '-Json',
             ];
             if (args?.clientContour) cliArgs.push('-ClientContour');
+            if (args?.startDate) cliArgs.push('-StartDate', String(args.startDate));
+            if (Number.isFinite(Number(args?.plannedTasks)) && Number(args?.plannedTasks) > 0) cliArgs.push('-PlannedTasks', String(Math.round(Number(args.plannedTasks))));
+            if (Number.isFinite(Number(args?.plannedHours)) && Number(args?.plannedHours) > 0) cliArgs.push('-PlannedHours', String(Number(args.plannedHours)));
+            if (Number.isFinite(Number(args?.hoursPerDay)) && Number(args?.hoursPerDay) >= 1) cliArgs.push('-HoursPerDay', String(Number(args.hoursPerDay)));
+            if (Number.isFinite(Number(args?.workDaysPerWeek)) && [5, 6, 7].includes(Number(args.workDaysPerWeek))) cliArgs.push('-WorkDaysPerWeek', String(Number(args.workDaysPerWeek)));
+            if (args?.rateRub !== undefined && args?.rateRub !== null && args?.rateRub !== '' && Number.isFinite(Number(args.rateRub))) cliArgs.push('-RateRub', String(Number(args.rateRub)));
+            if (args?.plannedAiUsd !== undefined && args?.plannedAiUsd !== null && args?.plannedAiUsd !== '' && Number.isFinite(Number(args.plannedAiUsd))) cliArgs.push('-PlannedAiUsd', String(Number(args.plannedAiUsd)));
+            if (args?.riskBufferPct !== undefined && args?.riskBufferPct !== null && args?.riskBufferPct !== '' && Number.isFinite(Number(args.riskBufferPct))) cliArgs.push('-RiskBufferPct', String(Number(args.riskBufferPct)));
             if (action === 'scaffold_preview') cliArgs.push('-DryRun');
 
             const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000 });
+            if (action === 'scaffold_create' && res.ok && res.data?.projectPlan) {
+              const normPlan = normalizeProjectPlan(res.data.projectPlan);
+              if (normPlan) {
+                const cfg = await store.readControlConfig();
+                cfg.projectPlans = { ...(cfg.projectPlans || {}), [name]: normPlan };
+                await store.writeControlConfig(cfg);
+              }
+            }
             lastResult = { action, timestampUtc: new Date().toISOString(), ...res };
             await store.appendOperatorAudit(action, name, `profiles=${profiles.join(',')}, ok=${res.ok}`);
             return lastResult;

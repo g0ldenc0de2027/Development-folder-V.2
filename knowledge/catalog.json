@@ -53,18 +53,18 @@
       "title": "Карта проекта",
       "status": "accepted",
       "path": "knowledge/records/project-map.md",
-      "contentSha256": "9cdb1a4d394f66cd56511c47b1fcbd35d59df2fedcd570538cc7ec2a8536ef1f",
+      "contentSha256": "8a6a6fb248c03272c9362c41f02c9e3b1a918ae7d6d2c0f0754643343d3691ec",
       "scope": "project",
       "classification": "internal",
-      "validFrom": "2026-12-06T21:32:00Z",
+      "validFrom": "2026-12-07T08:25:06Z",
       "sources": [
         "owner:2026-11-15",
         "author:Codex:gpt-6.1-sol"
       ],
       "review": {
         "by": "owner",
-        "at": "2026-12-06T21:32:00Z",
-        "contentSha256": "9cdb1a4d394f66cd56511c47b1fcbd35d59df2fedcd570538cc7ec2a8536ef1f",
+        "at": "2026-12-07T08:25:06Z",
+        "contentSha256": "8a6a6fb248c03272c9362c41f02c9e3b1a918ae7d6d2c0f0754643343d3691ec",
         "evidence": [
           "owner-review:T-267",
           "kb-check:pass"

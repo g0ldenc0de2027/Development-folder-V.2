@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -53,6 +53,40 @@ function Invoke-FactoryGit {
     }
 }
 
+function Add-FactoryWorkDays {
+    param(
+        [Parameter(Mandatory)][string]$StartDate,
+        [Parameter(Mandatory)][int]$WorkDays,
+        [int]$WorkDaysPerWeek = 5
+    )
+    $parsed = [DateTime]::MinValue
+    $ok = [DateTime]::TryParseExact(
+        $StartDate,
+        'yyyy-MM-dd',
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal,
+        [ref]$parsed
+    )
+    if (-not $ok) { throw 'FACTORY_INVALID_START_DATE' }
+    $total = [Math]::Max(0, $WorkDays)
+    if ($total -eq 0) { return $parsed.ToString('yyyy-MM-dd') }
+    $perWeek = if ($WorkDaysPerWeek -in @(5, 6, 7)) { $WorkDaysPerWeek } else { 5 }
+    $cur = [DateTime]::SpecifyKind($parsed.Date, [DateTimeKind]::Utc)
+    $counted = 0
+    $guard = 0
+    while ($counted -lt $total -and $guard -lt 15000) {
+        $guard += 1
+        $dow = [int]$cur.DayOfWeek # 0=Sun..6=Sat
+        $isWork = ($perWeek -eq 7) -or ($perWeek -eq 6 -and $dow -ne 0) -or ($perWeek -eq 5 -and $dow -ne 0 -and $dow -ne 6)
+        if ($isWork) {
+            $counted += 1
+            if ($counted -ge $total) { break }
+        }
+        $cur = $cur.AddDays(1)
+    }
+    return $cur.ToString('yyyy-MM-dd')
+}
+
 function Get-DfProjectProfiles {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$ControlPlaneRoot)
@@ -79,6 +113,14 @@ function New-DfProject {
         [string]$GitAuthorName,
         [string]$GitAuthorEmail,
         [ValidateSet('bootstrap', 'release')][string]$CiMode = 'bootstrap',
+        [string]$StartDate = '',
+        [int]$PlannedTasks = 0,
+        [double]$PlannedHours = 0,
+        [double]$HoursPerDay = 6,
+        [ValidateSet(5,6,7)][int]$WorkDaysPerWeek = 5,
+        [double]$RateRub = 1500,
+        [double]$PlannedAiUsd = -1,
+        [double]$RiskBufferPct = -1,
         [switch]$ClientContour,
         [switch]$DryRun
     )
@@ -109,6 +151,97 @@ function New-DfProject {
 
     $projectUuid = [guid]::NewGuid().ToString('D')
     $tierInfo = $catalog['tiers'][$Tier]
+
+    $resolvedStartDate = if ([string]::IsNullOrWhiteSpace($StartDate)) {
+        [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+    } else {
+        $StartDate.Trim()
+    }
+    $parsedStart = [DateTime]::MinValue
+    $startOk = $resolvedStartDate -cmatch '\A\d{4}-\d{2}-\d{2}\z' -and [DateTime]::TryParseExact(
+        $resolvedStartDate,
+        'yyyy-MM-dd',
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal,
+        [ref]$parsedStart
+    )
+    if (-not $startOk) { throw 'FACTORY_INVALID_START_DATE' }
+
+    if ($HoursPerDay -lt 1 -or $HoursPerDay -gt 16 -or $RateRub -lt 0 -or $RateRub -gt 1000000) {
+        throw 'FACTORY_INVALID_PLAN_PARAM'
+    }
+    if ($PlannedTasks -lt 0 -or $PlannedTasks -gt 10000 -or $PlannedHours -lt 0 -or $PlannedHours -gt 50000) {
+        throw 'FACTORY_INVALID_PLAN_PARAM'
+    }
+    $extraProfiles = [Math]::Max(0, $seenProf.Count - 1)
+    $scopeAddon = if ($ClientContour -or $RiskProfile -ceq 'Full') { 4 } else { 0 }
+    $resolvedTasks = if ($PlannedTasks -gt 0) {
+        $PlannedTasks
+    } else {
+        switch ($Tier) {
+            'C1' { 8 + ($extraProfiles * 2) + $scopeAddon }
+            'C2' { 16 + ($extraProfiles * 4) + $scopeAddon }
+            'C3' { 28 + ($extraProfiles * 6) + $scopeAddon }
+        }
+    }
+    $resolvedHours = if ($PlannedHours -gt 0) {
+        [Math]::Round($PlannedHours, 1)
+    } else {
+        $hrsPerTask = switch ($Tier) { 'C1' { 3.0 } 'C2' { 4.5 } 'C3' { 6.0 } }
+        [Math]::Round($resolvedTasks * $hrsPerTask, 1)
+    }
+    $resolvedHoursPerDay = [Math]::Round($HoursPerDay, 1)
+    $resolvedRateRub = [int][Math]::Round($RateRub)
+    $resolvedAiUsd = if ($PlannedAiUsd -ge 0) {
+        if ($PlannedAiUsd -gt 1000000) { throw 'FACTORY_INVALID_PLAN_PARAM' }
+        [Math]::Round($PlannedAiUsd, 2)
+    } else {
+        switch ($Tier) { 'C1' { 100.0 } 'C2' { 250.0 } 'C3' { 500.0 } }
+    }
+    $resolvedRiskBuffer = if ($RiskBufferPct -ge 0) {
+        if ($RiskBufferPct -gt 100) { throw 'FACTORY_INVALID_PLAN_PARAM' }
+        [int][Math]::Round($RiskBufferPct)
+    } else {
+        switch ($Tier) { 'C1' { 15 } 'C2' { 20 } 'C3' { 30 } }
+    }
+
+    $baseWorkDays = [Math]::Max(1, [int][Math]::Ceiling($resolvedHours / $resolvedHoursPerDay))
+    $bufferedWorkDays = [Math]::Max(1, [int][Math]::Ceiling($baseWorkDays * (1.0 + ($resolvedRiskBuffer / 100.0))))
+    $targetEndDate = Add-FactoryWorkDays -StartDate $resolvedStartDate -WorkDays $baseWorkDays -WorkDaysPerWeek $WorkDaysPerWeek
+    $pessimisticEndDate = Add-FactoryWorkDays -StartDate $resolvedStartDate -WorkDays $bufferedWorkDays -WorkDaysPerWeek $WorkDaysPerWeek
+    $rubPerUsdBaseline = 85
+    $initialLaborRub = [int][Math]::Round($resolvedHours * $resolvedRateRub)
+    $initialAiRub = [int][Math]::Round($resolvedAiUsd * $rubPerUsdBaseline)
+    $riskReserveRub = [int][Math]::Round(($initialLaborRub + $initialAiRub) * ($resolvedRiskBuffer / 100.0))
+    $initialTotalRub = $initialLaborRub + $initialAiRub + $riskReserveRub
+    $initialTotalUsd = [Math]::Round($initialTotalRub / [double]$rubPerUsdBaseline, 2)
+
+    $projectPlanObj = [ordered]@{
+        schemaVersion      = 1
+        projectId          = $projectUuid
+        name               = $Name
+        tier               = $Tier
+        riskProfile        = $RiskProfile
+        startDate          = $resolvedStartDate
+        targetEndDate      = $targetEndDate
+        pessimisticEndDate = $pessimisticEndDate
+        plannedTasks       = $resolvedTasks
+        plannedHours       = $resolvedHours
+        hoursPerDay        = $resolvedHoursPerDay
+        workDaysPerWeek    = $WorkDaysPerWeek
+        rateRub            = $resolvedRateRub
+        plannedAiUsd       = $resolvedAiUsd
+        riskBufferPct      = $resolvedRiskBuffer
+        rubPerUsdBaseline  = $rubPerUsdBaseline
+        baseWorkDays       = $baseWorkDays
+        bufferedWorkDays   = $bufferedWorkDays
+        initialLaborRub    = $initialLaborRub
+        initialAiRub       = $initialAiRub
+        riskReserveRub     = $riskReserveRub
+        initialTotalRub    = $initialTotalRub
+        initialTotalUsd    = $initialTotalUsd
+        source             = 'df-new-baseline'
+    }
 
     $miseTools = [ordered]@{}
     $extensions = [Collections.Generic.List[string]]::new()
@@ -225,10 +358,21 @@ function New-DfProject {
         "- **SBOM Required:** $($tierInfo['requiresSbom'])",
         "- **Mutation Tests Required:** $($tierInfo['requiresMutationTests'])",
         '',
+        '## Initial Schedule & Budget Baseline',
+        '',
+        "- **Start Date:** ``$resolvedStartDate``",
+        "- **Target End Date:** ``$targetEndDate`` ($baseWorkDays work days @ $resolvedHoursPerDay h/day, $WorkDaysPerWeek d/week)",
+        "- **Pessimistic End Date:** ``$pessimisticEndDate`` (+$resolvedRiskBuffer% buffer, $bufferedWorkDays work days)",
+        "- **Planned Scope / Effort:** $resolvedTasks tasks / $resolvedHours h",
+        "- **Rate / AI Budget / Buffer:** $resolvedRateRub RUB/h · USD $resolvedAiUsd · $resolvedRiskBuffer%",
+        "- **Initial Total Price:** $initialTotalRub RUB (USD $initialTotalUsd @ $rubPerUsdBaseline RUB/USD)",
+        '',
         '## Out of Scope',
         '',
         '- Standalone Studio control plane internals (project-viewer, portfolio FX, etalon tests).'
     ) -join "`n"
+
+    $files['plan/project-plan.json'] = (($projectPlanObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
 
     $starterChecks = [ordered]@{
         'py-api'       = @('GET /health returns HTTP 200 and JSON status ok', 'tests/test_app.py', 'uv run --locked uvicorn src.app:app')
@@ -1153,6 +1297,7 @@ public static class HealthServiceTests
         profiles      = @($seenProf)
         clientContour = [bool]$ClientContour
         targetDir     = $targetDir
+        projectPlan   = $projectPlanObj
         fileCount   = $files.Count
         files       = @($files.Keys)
     }
