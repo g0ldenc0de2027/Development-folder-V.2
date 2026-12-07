@@ -2,12 +2,13 @@
  * ARBITER Core Ledger schema definitions and deterministic task state machine tables.
  */
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const TASK_STATES = Object.freeze([
   'QUEUED',
   'LEASED',
   'RUNNING',
+  'PAUSED',
   'VERIFYING',
   'IN_REVIEW',
   'REWORK',
@@ -23,6 +24,7 @@ export const TASK_STATES = Object.freeze([
 export const ACTIVE_TASK_STATES = Object.freeze([
   'LEASED',
   'RUNNING',
+  'PAUSED',
   'VERIFYING',
   'IN_REVIEW',
   'REWORK',
@@ -35,8 +37,9 @@ export const TERMINAL_STATES = Object.freeze(['MERGED', 'CANCELLED']);
 
 export const ALLOWED_TRANSITIONS = Object.freeze({
   QUEUED: Object.freeze(['LEASED', 'BLOCKED', 'CANCELLED']),
-  LEASED: Object.freeze(['RUNNING', 'QUEUED', 'RECONCILING_UNKNOWN', 'CANCELLED']),
-  RUNNING: Object.freeze(['VERIFYING', 'RECONCILING_UNKNOWN', 'REWORK', 'NEEDS_OWNER', 'CANCELLED']),
+  LEASED: Object.freeze(['RUNNING', 'PAUSED', 'QUEUED', 'RECONCILING_UNKNOWN', 'CANCELLED']),
+  RUNNING: Object.freeze(['PAUSED', 'VERIFYING', 'RECONCILING_UNKNOWN', 'REWORK', 'NEEDS_OWNER', 'CANCELLED']),
+  PAUSED: Object.freeze(['LEASED', 'RUNNING', 'QUEUED', 'REWORK', 'NEEDS_OWNER', 'CANCELLED']),
   RECONCILING_UNKNOWN: Object.freeze(['QUEUED', 'NEEDS_OWNER', 'CANCELLED']),
   VERIFYING: Object.freeze(['IN_REVIEW', 'REWORK', 'NEEDS_OWNER', 'CANCELLED']),
   IN_REVIEW: Object.freeze(['TRAIN_QUEUED', 'REWORK', 'NEEDS_OWNER', 'CANCELLED']),
@@ -52,15 +55,28 @@ export const ALLOWED_TRANSITIONS = Object.freeze({
 export const CHANNELS = Object.freeze(['CLI', 'API', 'IDE_RELAY', 'LOCAL']);
 export const EFFECT_STATES = Object.freeze([
   'NONE',
+  'POSSIBLE',
+  'APPLIED',
+  'INDETERMINATE',
   'UNKNOWN_PENDING',
   'DIFF_CAPTURED',
   'NO_EFFECT_PROVEN',
   'UNCONFIRMED_EFFECT'
 ]);
-export const CANCEL_INTENTS = Object.freeze(['NONE', 'GRACEFUL', 'IMMEDIATE']);
+export const EFFECT_AXIS_4 = Object.freeze(['NONE', 'POSSIBLE', 'APPLIED', 'INDETERMINATE']);
+export const CANCEL_INTENTS = Object.freeze([
+  'NONE',
+  'GRACEFUL',
+  'IMMEDIATE',
+  'CANCEL_REQUESTED',
+  'STOP_UNCONFIRMED',
+  'STOPPED'
+]);
 export const RUN_STATES = Object.freeze([
   'STARTING',
   'RUNNING',
+  'PAUSED',
+  'INTERRUPTED',
   'SUCCEEDED',
   'FAILED',
   'TIMED_OUT',
@@ -68,6 +84,21 @@ export const RUN_STATES = Object.freeze([
   'UNKNOWN_PROCESS'
 ]);
 export const HEALTH_LIGHTS = Object.freeze(['GREEN', 'RED']);
+export const PERMIT_STATES = Object.freeze(['ISSUED', 'CONSUMED', 'EXPIRED', 'REVOKED']);
+export const RESERVATION_STATES = Object.freeze([
+  'ACTIVE',
+  'SETTLED',
+  'RELEASED',
+  'INVALIDATED_SPEC_EPOCH',
+  'UNRESOLVED'
+]);
+export const CLI_FRESHNESS_STATES = Object.freeze([
+  'UP_TO_DATE',
+  'UPDATE_AVAILABLE',
+  'NOT_INSTALLED',
+  'CHECK_FAILED',
+  'NOT_CHECKED'
+]);
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS coordinator_leases (
@@ -151,7 +182,8 @@ CREATE TABLE IF NOT EXISTS runs (
     provider_id         TEXT NOT NULL,
     model_id            TEXT NOT NULL,
     channel             TEXT NOT NULL CHECK (channel IN ('CLI','API','IDE_RELAY','LOCAL')),
-    state               TEXT NOT NULL CHECK (state IN ('STARTING','RUNNING','SUCCEEDED','FAILED','TIMED_OUT','KILLED','UNKNOWN_PROCESS')),
+    effort_level        TEXT NOT NULL DEFAULT 'default',
+    state               TEXT NOT NULL CHECK (state IN ('STARTING','RUNNING','PAUSED','INTERRUPTED','SUCCEEDED','FAILED','TIMED_OUT','KILLED','UNKNOWN_PROCESS')),
     os_pid              INTEGER,
     os_pid_start_utc    TEXT,
     boot_id             TEXT,
@@ -181,31 +213,36 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 
 CREATE TABLE IF NOT EXISTS model_telemetry_stats (
-    provider_id         TEXT NOT NULL,
-    model_id            TEXT NOT NULL,
-    channel             TEXT NOT NULL CHECK (channel IN ('CLI','API','IDE_RELAY','LOCAL')),
-    enabled             INTEGER NOT NULL DEFAULT 1,
-    health_light        TEXT NOT NULL CHECK (health_light IN ('GREEN','RED')) DEFAULT 'RED',
-    health_reason       TEXT NOT NULL DEFAULT 'NOT_PROBED',
-    runs_total          INTEGER NOT NULL DEFAULT 0,
-    runs_succeeded      INTEGER NOT NULL DEFAULT 0,
-    first_pass_count    INTEGER NOT NULL DEFAULT 0,
-    reworks_count       INTEGER NOT NULL DEFAULT 0,
-    scope_violations    INTEGER NOT NULL DEFAULT 0,
-    oracle_failures     INTEGER NOT NULL DEFAULT 0,
-    timeouts_or_crashes INTEGER NOT NULL DEFAULT 0,
-    tokens_in_total     INTEGER NOT NULL DEFAULT 0,
-    tokens_cached_total INTEGER NOT NULL DEFAULT 0,
-    tokens_out_total    INTEGER NOT NULL DEFAULT 0,
-    cost_usd_total      REAL NOT NULL DEFAULT 0,
-    cache_savings_total REAL NOT NULL DEFAULT 0,
-    avg_duration_sec    REAL NOT NULL DEFAULT 0,
-    avg_tokens_per_sec  REAL NOT NULL DEFAULT 0,
-    composite_score     REAL NOT NULL DEFAULT 0,
-    waste_ratio_avg     REAL NOT NULL DEFAULT 0,
-    domain_scores_json  TEXT NOT NULL DEFAULT '{}',
-    last_run_utc        TEXT,
-    updated_at_utc      TEXT NOT NULL,
+    provider_id          TEXT NOT NULL,
+    model_id             TEXT NOT NULL,
+    channel              TEXT NOT NULL CHECK (channel IN ('CLI','API','IDE_RELAY','LOCAL')),
+    effort_level         TEXT NOT NULL DEFAULT 'default',
+    enabled              INTEGER NOT NULL DEFAULT 1,
+    health_light         TEXT NOT NULL CHECK (health_light IN ('GREEN','RED')) DEFAULT 'RED',
+    health_reason        TEXT NOT NULL DEFAULT 'NOT_PROBED',
+    cli_version          TEXT,
+    cli_latest_version   TEXT,
+    cli_freshness_status TEXT NOT NULL DEFAULT 'NOT_CHECKED' CHECK (cli_freshness_status IN ('UP_TO_DATE','UPDATE_AVAILABLE','NOT_INSTALLED','CHECK_FAILED','NOT_CHECKED')),
+    cli_last_checked_utc TEXT,
+    runs_total           INTEGER NOT NULL DEFAULT 0,
+    runs_succeeded       INTEGER NOT NULL DEFAULT 0,
+    first_pass_count     INTEGER NOT NULL DEFAULT 0,
+    reworks_count        INTEGER NOT NULL DEFAULT 0,
+    scope_violations     INTEGER NOT NULL DEFAULT 0,
+    oracle_failures      INTEGER NOT NULL DEFAULT 0,
+    timeouts_or_crashes  INTEGER NOT NULL DEFAULT 0,
+    tokens_in_total      INTEGER NOT NULL DEFAULT 0,
+    tokens_cached_total  INTEGER NOT NULL DEFAULT 0,
+    tokens_out_total     INTEGER NOT NULL DEFAULT 0,
+    cost_usd_total       REAL NOT NULL DEFAULT 0,
+    cache_savings_total  REAL NOT NULL DEFAULT 0,
+    avg_duration_sec     REAL NOT NULL DEFAULT 0,
+    avg_tokens_per_sec   REAL NOT NULL DEFAULT 0,
+    composite_score      REAL NOT NULL DEFAULT 0,
+    waste_ratio_avg      REAL NOT NULL DEFAULT 0,
+    domain_scores_json   TEXT NOT NULL DEFAULT '{}',
+    last_run_utc         TEXT,
+    updated_at_utc       TEXT NOT NULL,
     PRIMARY KEY (provider_id, model_id, channel)
 );
 
@@ -267,9 +304,94 @@ CREATE TABLE IF NOT EXISTS merge_train (
     updated_at_utc      TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS permits (
+    permit_id             TEXT PRIMARY KEY,
+    operation_key         TEXT NOT NULL UNIQUE,
+    project_id            TEXT NOT NULL,
+    task_id               TEXT REFERENCES tasks(task_id),
+    spec_epoch            TEXT NOT NULL DEFAULT 'v1',
+    target                TEXT NOT NULL DEFAULT 'DISPATCH',
+    data_class            TEXT NOT NULL DEFAULT 'INTERNAL',
+    card_hash             TEXT NOT NULL,
+    budget_reservation_id TEXT,
+    nonce                 TEXT NOT NULL UNIQUE,
+    state                 TEXT NOT NULL CHECK (state IN ('ISSUED','CONSUMED','EXPIRED','REVOKED')) DEFAULT 'ISSUED',
+    issued_by             TEXT NOT NULL DEFAULT 'owner',
+    expires_utc           TEXT NOT NULL,
+    consumed_utc          TEXT,
+    created_at_utc        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reservations (
+    reservation_id        TEXT PRIMARY KEY,
+    project_id            TEXT NOT NULL,
+    wave_id               TEXT REFERENCES waves(wave_id),
+    task_id               TEXT REFERENCES tasks(task_id),
+    run_id                TEXT,
+    spec_epoch            TEXT NOT NULL DEFAULT 'v1',
+    cap_usd               REAL NOT NULL,
+    settled_usd           REAL NOT NULL DEFAULT 0,
+    unresolved_usd        REAL NOT NULL DEFAULT 0,
+    usage_unknown         INTEGER NOT NULL DEFAULT 0,
+    state                 TEXT NOT NULL CHECK (state IN ('ACTIVE','SETTLED','RELEASED','INVALIDATED_SPEC_EPOCH','UNRESOLVED')) DEFAULT 'ACTIVE',
+    created_at_utc        TEXT NOT NULL,
+    updated_at_utc        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_budgets (
+    project_id                  TEXT NOT NULL,
+    spec_epoch                  TEXT NOT NULL,
+    approved_cap_usd            REAL NOT NULL,
+    settled_usd                 REAL NOT NULL DEFAULT 0,
+    unresolved_liability_usd    REAL NOT NULL DEFAULT 0,
+    accepted_outcomes           INTEGER NOT NULL DEFAULT 0,
+    total_spend_with_rework_usd REAL NOT NULL DEFAULT 0,
+    max_concurrent_runs         INTEGER NOT NULL DEFAULT 32,
+    updated_at_utc              TEXT NOT NULL,
+    PRIMARY KEY (project_id, spec_epoch)
+);
+
+CREATE TABLE IF NOT EXISTS dispatch_outbox (
+    outbox_id             TEXT PRIMARY KEY,
+    operation_key         TEXT NOT NULL UNIQUE,
+    project_id            TEXT NOT NULL,
+    task_id               TEXT NOT NULL REFERENCES tasks(task_id),
+    assignment_id         TEXT NOT NULL REFERENCES assignments(assignment_id),
+    run_id                TEXT NOT NULL,
+    permit_id             TEXT NOT NULL REFERENCES permits(permit_id),
+    reservation_id        TEXT NOT NULL REFERENCES reservations(reservation_id),
+    card_hash             TEXT NOT NULL,
+    effect_axis           TEXT NOT NULL CHECK (effect_axis IN ('NONE','POSSIBLE','APPLIED','INDETERMINATE')) DEFAULT 'NONE',
+    cancel_state          TEXT NOT NULL DEFAULT 'NONE',
+    stop_epoch            INTEGER NOT NULL DEFAULT 0,
+    status                TEXT NOT NULL DEFAULT 'PENDING_DISPATCH',
+    recovery_reason       TEXT,
+    classification_json   TEXT,
+    created_at_utc        TEXT NOT NULL,
+    updated_at_utc        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pilot_submissions (
+    submission_id         TEXT PRIMARY KEY,
+    task_id               TEXT NOT NULL REFERENCES tasks(task_id),
+    revision_no           INTEGER NOT NULL,
+    attempt_no            INTEGER NOT NULL,
+    provider_id           TEXT NOT NULL,
+    ack_line              TEXT NOT NULL,
+    body_sha256           TEXT NOT NULL,
+    claims_json           TEXT NOT NULL DEFAULT '[]',
+    status                TEXT NOT NULL CHECK (status IN ('ACCEPTED','REJECTED','LATE_AUDIT','QUARANTINED_DIVERGENCE')),
+    reason                TEXT,
+    created_at_utc        TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(project_id, lifecycle_state);
 CREATE INDEX IF NOT EXISTS idx_runs_model ON runs(provider_id, model_id, created_at_utc);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq);
 CREATE INDEX IF NOT EXISTS idx_assignments_task ON assignments(task_id, status);
 CREATE INDEX IF NOT EXISTS idx_merge_train_status ON merge_train(status, position);
+CREATE INDEX IF NOT EXISTS idx_permits_project_state ON permits(project_id, state);
+CREATE INDEX IF NOT EXISTS idx_reservations_project_epoch_state ON reservations(project_id, spec_epoch, state);
+CREATE INDEX IF NOT EXISTS idx_outbox_task_status ON dispatch_outbox(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_pilot_task_rev_att ON pilot_submissions(task_id, revision_no, attempt_no);
 `;

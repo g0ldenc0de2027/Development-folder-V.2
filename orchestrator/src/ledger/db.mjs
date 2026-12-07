@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_SQL } from './schema.mjs';
+import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.mjs';
 
 const activeTxs = new WeakSet();
 
@@ -80,6 +80,15 @@ export function sha256Hex(text) {
 }
 
 /**
+ * Computes canonical SHA-256 digest of a task/dispatch card for tamper-evident permit binding.
+ * @param {unknown} card
+ * @returns {string}
+ */
+export function computeCardHash(card) {
+  return sha256Hex(canonicalJson(card ?? {}));
+}
+
+/**
  * Guards against placing SQLite WAL files inside cloud-synced folders that corrupt WAL/SHM.
  * @param {string} dbPath
  * @returns {string}
@@ -112,6 +121,120 @@ export function assertSafeLedgerPath(dbPath) {
   return resolved;
 }
 
+function migrateLegacyLedgerIfNeeded(db) {
+  const userVer = Number(db.prepare('PRAGMA user_version;').get()?.user_version ?? 0);
+  const runsMaster = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'")
+    .get();
+  const runsCols = db.prepare('PRAGMA table_info(runs)').all().map((c) => c.name);
+  const statsCols = db.prepare('PRAGMA table_info(model_telemetry_stats)').all().map((c) => c.name);
+
+  const runsNeedsRebuild =
+    runsMaster &&
+    runsMaster.sql &&
+    (!runsMaster.sql.includes("'PAUSED'") ||
+      !runsMaster.sql.includes("'INTERRUPTED'") ||
+      !runsCols.includes('effort_level'));
+
+  const statsMissingCols = [
+    ['effort_level', "TEXT NOT NULL DEFAULT 'default'"],
+    ['cli_version', 'TEXT'],
+    ['cli_latest_version', 'TEXT'],
+    ['cli_freshness_status', "TEXT NOT NULL DEFAULT 'NOT_CHECKED' CHECK (cli_freshness_status IN ('UP_TO_DATE','UPDATE_AVAILABLE','NOT_INSTALLED','CHECK_FAILED','NOT_CHECKED'))"],
+    ['cli_last_checked_utc', 'TEXT']
+  ].filter(([col]) => !statsCols.includes(col));
+
+  if (!runsNeedsRebuild && statsMissingCols.length === 0 && userVer >= SCHEMA_VERSION) {
+    return;
+  }
+
+  if (runsNeedsRebuild) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      withImmediateTx(db, () => {
+        const effortSelect = runsCols.includes('effort_level') ? 'effort_level' : "'default'";
+        db.exec(`
+          CREATE TABLE runs__v2_tmp (
+            run_id              TEXT PRIMARY KEY,
+            assignment_id       TEXT NOT NULL REFERENCES assignments(assignment_id),
+            task_id             TEXT NOT NULL REFERENCES tasks(task_id),
+            provider_id         TEXT NOT NULL,
+            model_id            TEXT NOT NULL,
+            channel             TEXT NOT NULL CHECK (channel IN ('CLI','API','IDE_RELAY','LOCAL')),
+            effort_level        TEXT NOT NULL DEFAULT 'default',
+            state               TEXT NOT NULL CHECK (state IN ('STARTING','RUNNING','PAUSED','INTERRUPTED','SUCCEEDED','FAILED','TIMED_OUT','KILLED','UNKNOWN_PROCESS')),
+            os_pid              INTEGER,
+            os_pid_start_utc    TEXT,
+            boot_id             TEXT,
+            external_session_id TEXT,
+            stdout_log_path     TEXT NOT NULL,
+            stderr_log_path     TEXT NOT NULL,
+            progress_cursor     INTEGER NOT NULL DEFAULT 0,
+            last_progress_utc   TEXT NOT NULL,
+            last_probe_utc      TEXT NOT NULL,
+            probe_fail_streak   INTEGER NOT NULL DEFAULT 0,
+            tokens_in           INTEGER NOT NULL DEFAULT 0,
+            tokens_cached       INTEGER NOT NULL DEFAULT 0,
+            tokens_out          INTEGER NOT NULL DEFAULT 0,
+            quota_units         REAL NOT NULL DEFAULT 0,
+            cost_usd_actual     REAL,
+            cost_usd_estimated  REAL NOT NULL DEFAULT 0,
+            cache_savings_usd   REAL NOT NULL DEFAULT 0,
+            duration_sec        REAL NOT NULL DEFAULT 0,
+            loc_added           INTEGER NOT NULL DEFAULT 0,
+            loc_deleted         INTEGER NOT NULL DEFAULT 0,
+            waste_ratio         REAL NOT NULL DEFAULT 0,
+            waste_signals_json  TEXT NOT NULL DEFAULT '[]',
+            error_code          TEXT,
+            result_json         TEXT,
+            created_at_utc      TEXT NOT NULL,
+            finished_at_utc     TEXT
+          );
+          INSERT INTO runs__v2_tmp (
+            run_id, assignment_id, task_id, provider_id, model_id, channel, effort_level, state,
+            os_pid, os_pid_start_utc, boot_id, external_session_id, stdout_log_path, stderr_log_path,
+            progress_cursor, last_progress_utc, last_probe_utc, probe_fail_streak,
+            tokens_in, tokens_cached, tokens_out, quota_units, cost_usd_actual, cost_usd_estimated,
+            cache_savings_usd, duration_sec, loc_added, loc_deleted, waste_ratio, waste_signals_json,
+            error_code, result_json, created_at_utc, finished_at_utc
+          )
+          SELECT
+            run_id, assignment_id, task_id, provider_id, model_id, channel, ${effortSelect}, state,
+            os_pid, os_pid_start_utc, boot_id, external_session_id, stdout_log_path, stderr_log_path,
+            progress_cursor, last_progress_utc, last_probe_utc, probe_fail_streak,
+            tokens_in, tokens_cached, tokens_out, quota_units, cost_usd_actual, cost_usd_estimated,
+            cache_savings_usd, duration_sec, loc_added, loc_deleted, waste_ratio, waste_signals_json,
+            error_code, result_json, created_at_utc, finished_at_utc
+          FROM runs;
+          DROP TABLE runs;
+          ALTER TABLE runs__v2_tmp RENAME TO runs;
+          CREATE INDEX IF NOT EXISTS idx_runs_model ON runs(provider_id, model_id, created_at_utc);
+        `);
+        const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+        if (fkViolations.length > 0) {
+          throw new ArbiterError('ERR_MIGRATION_FK_VIOLATION', 500, 'Foreign key check failed during v1->v2 migration.', {
+            violations: fkViolations
+          });
+        }
+      });
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  if (statsMissingCols.length > 0) {
+    withImmediateTx(db, () => {
+      for (const [col, def] of statsMissingCols) {
+        db.exec(`ALTER TABLE model_telemetry_stats ADD COLUMN ${col} ${def};`);
+      }
+    });
+  }
+
+  if (userVer < SCHEMA_VERSION) {
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+  }
+}
+
 /**
  * Opens or initializes an ARBITER SQLite WAL database with strict pragmas and full DDL.
  * @param {string} dbPath
@@ -136,17 +259,20 @@ export function openLedgerDb(dbPath, { allowMemory = false } = {}) {
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec('PRAGMA busy_timeout = 5000;');
     db.exec(SCHEMA_SQL);
+    migrateLegacyLedgerIfNeeded(db);
 
     const journalRow = db.prepare('PRAGMA journal_mode;').get();
     const syncRow = db.prepare('PRAGMA synchronous;').get();
     const fkRow = db.prepare('PRAGMA foreign_keys;').get();
     const busyRow = db.prepare('PRAGMA busy_timeout;').get();
+    const userVersionRow = db.prepare('PRAGMA user_version;').get();
 
     const pragmas = {
       journalMode: journalRow?.journal_mode ?? null,
       synchronous: syncRow?.synchronous ?? null,
       foreignKeys: fkRow?.foreign_keys ?? null,
-      busyTimeout: busyRow?.timeout ?? busyRow?.busy_timeout ?? null
+      busyTimeout: busyRow?.timeout ?? busyRow?.busy_timeout ?? null,
+      schemaVersion: userVersionRow?.user_version ?? SCHEMA_VERSION
     };
 
     return { db, dbPath: safePath, pragmas };
@@ -171,8 +297,8 @@ export function withImmediateTx(db, fn) {
   if (activeTxs.has(db)) {
     return fn();
   }
-  activeTxs.add(db);
   db.exec('BEGIN IMMEDIATE;');
+  activeTxs.add(db);
   try {
     const result = fn();
     db.exec('COMMIT;');

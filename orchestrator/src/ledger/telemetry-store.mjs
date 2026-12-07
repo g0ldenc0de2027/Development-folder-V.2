@@ -1,6 +1,21 @@
 import fs from 'node:fs';
-import { CHANNELS, HEALTH_LIGHTS } from './schema.mjs';
+import { CHANNELS, CLI_FRESHNESS_STATES, HEALTH_LIGHTS } from './schema.mjs';
 import { ArbiterError, withImmediateTx } from './db.mjs';
+
+function assertFreshnessStatus(status) {
+  if (!CLI_FRESHNESS_STATES.includes(status)) {
+    throw new ArbiterError('ERR_INVALID_FRESHNESS_STATUS', 400, `Unsupported CLI freshness status "${status}".`, {
+      status
+    });
+  }
+}
+
+function normalizeEffort(effortLevel, fallback = 'default') {
+  if (typeof effortLevel !== 'string' || effortLevel.trim().length === 0) {
+    return fallback;
+  }
+  return effortLevel.trim().toLowerCase();
+}
 
 function assertChannel(channel) {
   if (!CHANNELS.includes(channel)) {
@@ -62,9 +77,14 @@ export function upsertProviderHealth(db, {
   providerId,
   modelId,
   channel,
+  effortLevel = null,
   enabled = true,
   healthLight = 'RED',
   healthReason = 'NOT_PROBED',
+  cliVersion = null,
+  cliLatestVersion = null,
+  cliFreshnessStatus = null,
+  cliLastCheckedUtc = null,
   nowUtc = new Date().toISOString()
 }) {
   if (!providerId || !modelId) {
@@ -72,6 +92,9 @@ export function upsertProviderHealth(db, {
   }
   assertChannel(channel);
   assertHealthLight(healthLight);
+  if (cliFreshnessStatus !== null) {
+    assertFreshnessStatus(cliFreshnessStatus);
+  }
 
   const isEnabled = Boolean(enabled);
   const effectiveLight = isEnabled ? healthLight : 'RED';
@@ -82,16 +105,96 @@ export function upsertProviderHealth(db, {
       : 'DISABLED_BY_USER');
 
   return withImmediateTx(db, () => {
+    const existing = db
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
+      .get(providerId, modelId, channel);
+
+    const eff = normalizeEffort(effortLevel, existing?.effort_level || 'default');
+    const effCliVer = cliVersion ?? existing?.cli_version ?? null;
+    const effCliLatest = cliLatestVersion ?? existing?.cli_latest_version ?? null;
+    const effFreshness = cliFreshnessStatus ?? existing?.cli_freshness_status ?? 'NOT_CHECKED';
+    const effCheckedUtc = cliLastCheckedUtc ?? existing?.cli_last_checked_utc ?? null;
+
     db.prepare(`
       INSERT INTO model_telemetry_stats (
-        provider_id, model_id, channel, enabled, health_light, health_reason, updated_at_utc
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
+        cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, updated_at_utc
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(provider_id, model_id, channel) DO UPDATE SET
+        effort_level = excluded.effort_level,
         enabled = excluded.enabled,
         health_light = excluded.health_light,
         health_reason = excluded.health_reason,
+        cli_version = excluded.cli_version,
+        cli_latest_version = excluded.cli_latest_version,
+        cli_freshness_status = excluded.cli_freshness_status,
+        cli_last_checked_utc = excluded.cli_last_checked_utc,
         updated_at_utc = excluded.updated_at_utc
-    `).run(providerId, modelId, channel, isEnabled ? 1 : 0, effectiveLight, effectiveReason, nowUtc);
+    `).run(
+      providerId, modelId, channel, eff, isEnabled ? 1 : 0, effectiveLight, effectiveReason,
+      effCliVer, effCliLatest, effFreshness, effCheckedUtc, nowUtc
+    );
+
+    return db
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
+      .get(providerId, modelId, channel);
+  });
+}
+
+/**
+ * Updates CLI binary version, latest upstream version, freshness status, and last-checked timestamp.
+ */
+export function updateCliFreshness(db, {
+  providerId,
+  modelId = 'default',
+  channel = 'CLI',
+  cliVersion = null,
+  cliLatestVersion = null,
+  freshnessStatus = null,
+  checkedAtUtc = new Date().toISOString()
+}) {
+  if (!providerId || !modelId) {
+    throw new ArbiterError('ERR_INVALID_PROVIDER_MODEL', 400, 'providerId and modelId are required.');
+  }
+  assertChannel(channel);
+
+  let derivedStatus = freshnessStatus;
+  if (!derivedStatus) {
+    if (!cliVersion) {
+      derivedStatus = 'NOT_INSTALLED';
+    } else if (!cliLatestVersion) {
+      derivedStatus = 'CHECK_FAILED';
+    } else {
+      derivedStatus = String(cliVersion).trim() === String(cliLatestVersion).trim()
+        ? 'UP_TO_DATE'
+        : 'UPDATE_AVAILABLE';
+    }
+  }
+  assertFreshnessStatus(derivedStatus);
+
+  return withImmediateTx(db, () => {
+    const existing = db
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
+      .get(providerId, modelId, channel);
+
+    if (!existing) {
+      db.prepare(`
+        INSERT INTO model_telemetry_stats (
+          provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
+          cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, updated_at_utc
+        ) VALUES (?, ?, ?, 'default', 1, 'RED', 'NOT_PROBED', ?, ?, ?, ?, ?)
+      `).run(providerId, modelId, channel, cliVersion, cliLatestVersion, derivedStatus, checkedAtUtc, checkedAtUtc);
+    } else {
+      db.prepare(`
+        UPDATE model_telemetry_stats
+        SET cli_version = ?,
+            cli_latest_version = ?,
+            cli_freshness_status = ?,
+            cli_last_checked_utc = ?,
+            updated_at_utc = ?
+        WHERE provider_id = ? AND model_id = ? AND channel = ?
+      `).run(cliVersion, cliLatestVersion, derivedStatus, checkedAtUtc, checkedAtUtc, providerId, modelId, channel);
+    }
 
     return db
       .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
@@ -131,6 +234,7 @@ export function recordRunTelemetry(db, delta) {
     providerId,
     modelId,
     channel,
+    effortLevel = null,
     succeeded,
     firstPass = false,
     rework = false,
@@ -148,6 +252,10 @@ export function recordRunTelemetry(db, delta) {
     domainScore = null,
     healthLight = null,
     healthReason = null,
+    cliVersion = null,
+    cliLatestVersion = null,
+    cliFreshnessStatus = null,
+    cliLastCheckedUtc = null,
     nowUtc = new Date().toISOString()
   } = delta;
 
@@ -157,6 +265,9 @@ export function recordRunTelemetry(db, delta) {
   assertChannel(channel);
   if (healthLight !== null) {
     assertHealthLight(healthLight);
+  }
+  if (cliFreshnessStatus !== null) {
+    assertFreshnessStatus(cliFreshnessStatus);
   }
 
   return withImmediateTx(db, () => {
@@ -207,6 +318,11 @@ export function recordRunTelemetry(db, delta) {
     const nextReason = enabled === 0
       ? (existing?.health_reason || 'DISABLED_BY_USER')
       : (healthReason ?? (existing ? existing.health_reason : (timeoutOrCrash ? 'RUN_TIMEOUT_OR_CRASH' : 'READY')));
+    const nextEffort = normalizeEffort(effortLevel, existing?.effort_level || 'default');
+    const nextCliVer = cliVersion ?? existing?.cli_version ?? null;
+    const nextCliLatest = cliLatestVersion ?? existing?.cli_latest_version ?? null;
+    const nextFreshness = cliFreshnessStatus ?? existing?.cli_freshness_status ?? 'NOT_CHECKED';
+    const nextCheckedUtc = cliLastCheckedUtc ?? existing?.cli_last_checked_utc ?? null;
 
     const composite = computeCompositeScore({
       runs_total: nextRuns,
@@ -220,17 +336,23 @@ export function recordRunTelemetry(db, delta) {
 
     db.prepare(`
       INSERT INTO model_telemetry_stats (
-        provider_id, model_id, channel, enabled, health_light, health_reason,
+        provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
+        cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc,
         runs_total, runs_succeeded, first_pass_count, reworks_count,
         scope_violations, oracle_failures, timeouts_or_crashes,
         tokens_in_total, tokens_cached_total, tokens_out_total,
         cost_usd_total, cache_savings_total, avg_duration_sec, avg_tokens_per_sec,
         composite_score, waste_ratio_avg, domain_scores_json, last_run_utc, updated_at_utc
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(provider_id, model_id, channel) DO UPDATE SET
+        effort_level = excluded.effort_level,
         enabled = excluded.enabled,
         health_light = excluded.health_light,
         health_reason = excluded.health_reason,
+        cli_version = excluded.cli_version,
+        cli_latest_version = excluded.cli_latest_version,
+        cli_freshness_status = excluded.cli_freshness_status,
+        cli_last_checked_utc = excluded.cli_last_checked_utc,
         runs_total = excluded.runs_total,
         runs_succeeded = excluded.runs_succeeded,
         first_pass_count = excluded.first_pass_count,
@@ -251,7 +373,8 @@ export function recordRunTelemetry(db, delta) {
         last_run_utc = excluded.last_run_utc,
         updated_at_utc = excluded.updated_at_utc
     `).run(
-      providerId, modelId, channel, enabled, nextLight, nextReason,
+      providerId, modelId, channel, nextEffort, enabled, nextLight, nextReason,
+      nextCliVer, nextCliLatest, nextFreshness, nextCheckedUtc,
       nextRuns, nextSucceeded, nextFirstPass, nextReworks,
       nextScopeViol, nextOracleFail, nextTimeouts,
       nextTokensIn, nextTokensCached, nextTokensOut,
@@ -304,6 +427,11 @@ export function getModelTelemetryStats(db, {
   const rows = rawRows.map((row) => ({
     ...row,
     enabled: row.enabled === 1,
+    effortLevel: row.effort_level || 'default',
+    cliVersion: row.cli_version ?? null,
+    cliLatestVersion: row.cli_latest_version ?? null,
+    cliFreshnessStatus: row.cli_freshness_status || 'NOT_CHECKED',
+    cliLastCheckedUtc: row.cli_last_checked_utc ?? null,
     domainScores: safeParseJsonObject(row.domain_scores_json, {})
   }));
 
