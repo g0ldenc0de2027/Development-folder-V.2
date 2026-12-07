@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
 import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverCodexCatalog, discoverWorkBuddyCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
-import { readArbiterLedgerSnapshot } from '../src/core/arbiter-bridge.mjs';
+import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
+import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
 import {
   ControlConfigStore,
   isCtrl03ProtectedPath,
@@ -1394,7 +1395,9 @@ test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead 
   assert.ok(fleetHtml.includes('Lead может писать код (LEAD_HYBRID)'));
   assert.ok(fleetHtml.includes('Genspark') && fleetHtml.includes('Perplexity') && fleetHtml.includes('Devin'));
   assert.ok(fleetHtml.includes('Muse Wonder Full (Max)') && fleetHtml.includes('Ergo (Amazon)'));
+  assert.ok(fleetHtml.includes('Проверить свежесть CLI'));
   assert.ok(usageHtml.includes('Рейтинг ИИ и моделей (SVG Leaderboard)'));
+  assert.ok(usageHtml.includes('Рейтинг агентов и свежесть CLI (ИИ · Модель · Усилие · CLI · Проверка)'));
   assert.ok(usageHtml.includes('Матрица компетенций'));
 
   assert.ok(renderModelLeaderboardSvg(usageSum.data.fleetAnalytics.leaderboard, 'score').includes('<svg'));
@@ -1460,4 +1463,186 @@ test('discoverWorkBuddyCatalog parses desktop version, bundled CLI, and product 
   assert.equal(computeProviderHealth({ adapter: discovered, agentConfig: { enabled: true, channel: 'IDE' } }).light, 'GREEN');
   assert.equal(computeProviderHealth({ adapter: discovered, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
   assert.equal(computeProviderHealth({ adapter: { ...discovered, authReady: true }, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+});
+
+test('T-291: cli-freshness parses semver, caches TTL, syncs ARBITER SQLite v2 effort & freshness columns, and renders analytics UI', async (t) => {
+  assert.equal(parseSemverFromText('WorkBuddy 5.12.3 (CLI 2.181.0)'), '2.181.0');
+  assert.equal(parseSemverFromText('codex-cli 0.172.0'), '0.172.0');
+  assert.equal(compareSemver('0.172.0', '0.174.0'), -1);
+  assert.equal(compareSemver('2.1.337', '2.1.337'), 0);
+  assert.equal(compareSemver('1.2.3-beta.1', '1.2.3-beta.2'), -1);
+  assert.equal(compareSemver('1.2.3-beta.10', '1.2.3-beta.2'), 1);
+
+  const unparseableInstalled = await checkSingleCliFreshness({ providerId: 'codex', installedVersionText: 'installed-unknown', installed: true });
+  assert.equal(unparseableInstalled.freshnessStatus, 'CHECK_FAILED');
+  assert.equal(unparseableInstalled.reason, 'UNPARSEABLE_INSTALLED_VERSION');
+
+  const malformedLatest = await checkSingleCliFreshness({ providerId: 'codex', installedVersionText: '0.172.0', installed: true, fetchRegistry: async () => ({ version: 'not-semver' }) });
+  assert.equal(malformedLatest.freshnessStatus, 'CHECK_FAILED');
+  assert.equal(malformedLatest.reason, 'UNPARSEABLE_LATEST_VERSION');
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-fresh-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dataDir = path.join(dir, 'data');
+  await fs.mkdir(dataDir, { recursive: true });
+  const dbPath = path.join(dir, 'runtime.sqlite');
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  const nowIso = new Date().toISOString();
+  try {
+    db.exec(`
+      CREATE TABLE tasks (task_id TEXT PRIMARY KEY, lifecycle_state TEXT NOT NULL);
+      CREATE TABLE runs (run_id TEXT PRIMARY KEY, state TEXT NOT NULL);
+      CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL);
+      CREATE TABLE model_telemetry_stats (
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        effort_level TEXT NOT NULL DEFAULT 'default',
+        enabled INTEGER NOT NULL,
+        health_light TEXT NOT NULL,
+        health_reason TEXT NOT NULL,
+        cli_version TEXT,
+        cli_latest_version TEXT,
+        cli_freshness_status TEXT NOT NULL DEFAULT 'NOT_CHECKED',
+        cli_last_checked_utc TEXT,
+        runs_total INTEGER NOT NULL DEFAULT 0,
+        runs_succeeded INTEGER NOT NULL DEFAULT 0,
+        first_pass_count INTEGER NOT NULL DEFAULT 0,
+        reworks_count INTEGER NOT NULL DEFAULT 0,
+        scope_violations INTEGER NOT NULL DEFAULT 0,
+        oracle_failures INTEGER NOT NULL DEFAULT 0,
+        timeouts_or_crashes INTEGER NOT NULL DEFAULT 0,
+        tokens_in_total INTEGER NOT NULL DEFAULT 0,
+        tokens_cached_total INTEGER NOT NULL DEFAULT 0,
+        tokens_out_total INTEGER NOT NULL DEFAULT 0,
+        cost_usd_total REAL NOT NULL DEFAULT 0,
+        cache_savings_total REAL NOT NULL DEFAULT 0,
+        avg_duration_sec REAL NOT NULL DEFAULT 0,
+        avg_tokens_per_sec REAL NOT NULL DEFAULT 0,
+        composite_score REAL NOT NULL DEFAULT 0,
+        waste_ratio_avg REAL NOT NULL DEFAULT 0,
+        domain_scores_json TEXT NOT NULL DEFAULT '{}',
+        last_run_utc TEXT,
+        updated_at_utc TEXT NOT NULL,
+        PRIMARY KEY (provider_id, model_id, channel)
+      );
+    `);
+    db.prepare(`
+      INSERT INTO model_telemetry_stats (provider_id, model_id, channel, effort_level, enabled, health_light, health_reason, runs_total, runs_succeeded, first_pass_count, composite_score, updated_at_utc)
+      VALUES ('codex', 'gpt-6.2-sol', 'CLI', 'low', 1, 'GREEN', 'READY', 2, 2, 2, 100, ?)
+    `).run(nowIso);
+  } finally {
+    db.close();
+  }
+
+  const store = { roots: { dataDir } };
+  assert.equal((await readCachedCliFreshness(store)).autoCheckDue, true);
+
+  const adapters = {
+    all: {
+      codex: { installed: true, cliVersion: 'codex-cli 0.172.0' },
+      'workbuddy-ai': { installed: true, cliVersion: 'WorkBuddy 5.12.3 (CLI 2.181.0)' },
+      claude: { installed: true, cliVersion: '2.1.337 (Claude Code)' },
+      kimi: { installed: false, cliVersion: 'not_on_path' },
+    },
+  };
+  let netCalls = 0;
+  const versionsMap = {
+    '@openai/codex': '0.174.0',
+    '@tencent-ai/codebuddy-code': '2.190.0',
+    '@anthropic-ai/claude-code': '2.1.337',
+  };
+  const report = await checkAllCliFreshness({
+    adapters,
+    store,
+    force: true,
+    dbPathOverride: dbPath,
+    fetchRegistry: async (pkg) => {
+      netCalls += 1;
+      if (pkg === '@moonshot-ai/kimi-code') throw new Error('offline');
+      return { version: versionsMap[pkg] };
+    },
+  });
+
+  assert.equal(netCalls, 3);
+  assert.equal(report.providers.codex.freshnessStatus, 'UPDATE_AVAILABLE');
+  assert.equal(report.providers['workbuddy-ai'].cliVersion, '2.181.0');
+  assert.equal(report.providers['workbuddy-ai'].freshnessStatus, 'UPDATE_AVAILABLE');
+  assert.equal(report.providers.claude.freshnessStatus, 'UP_TO_DATE');
+  assert.equal(report.providers.kimi.freshnessStatus, 'NOT_INSTALLED');
+  assert.equal(report.summary.updateAvailableCount, 2);
+  assert.equal(report.summary.upToDateCount, 1);
+
+  const cached = await checkAllCliFreshness({
+    adapters,
+    store,
+    force: false,
+    dbPathOverride: dbPath,
+    fetchRegistry: async () => { throw new Error('must_use_cache'); },
+  });
+  assert.equal(cached.autoCheckDue, false);
+  assert.equal(cached.providers.codex.cliLatestVersion, '0.174.0');
+
+  const snap = await readArbiterLedgerSnapshot('', dbPath);
+  assert.equal(snap.telemetryRows[0].effortLevel, 'low');
+  assert.equal(snap.telemetryRows[0].cliVersion, '0.172.0');
+  assert.equal(snap.telemetryRows[0].cliLatestVersion, '0.174.0');
+  assert.equal(snap.telemetryRows[0].cliFreshnessStatus, 'UPDATE_AVAILABLE');
+  assert.ok(snap.telemetryRows[0].cliLastCheckedUtc);
+  assert.equal(snap.telemetrySummary.updateAvailableCount, 1);
+
+  const wr = await writeCliFreshnessToArbiter('', { codex: { cliVersion: '0.174.0', cliLatestVersion: '0.174.0', freshnessStatus: 'UP_TO_DATE' } }, dbPath);
+  assert.equal(wr.updatedCount, 1);
+  const snapAfter = await readArbiterLedgerSnapshot('', dbPath);
+  assert.equal(snapAfter.telemetryRows[0].cliVersion, '0.174.0');
+  assert.equal(snapAfter.telemetryRows[0].cliFreshnessStatus, 'UP_TO_DATE');
+
+  // Render UI views verifying effortLevel & freshness pills render cleanly
+  const uiDash = {
+    groups: [],
+    modules: [],
+    alerts: [],
+    summaries: {
+      'fleet-models': {
+        primary: [{
+          providerId: 'codex', displayName: 'Codex', vendor: 'openai', cliVersion: '0.172.0',
+          supportedChannels: ['CLI'], defaultChannel: 'CLI', models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' }],
+          config: { enabled: true, channel: 'CLI', model: 'gpt-6.2-sol', reasoningEffort: 'low' },
+          health: { light: 'GREEN', label: 'Готов к работе', reason: 'CLI активен' },
+          cliFreshness: { cliVersion: '0.172.0', cliLatestVersion: '0.174.0', freshnessStatus: 'UPDATE_AVAILABLE', lastCheckedUtc: nowIso },
+        }],
+        extended: [],
+        fleetSummary: { greenReadyCount: 1, totalCount: 1, parallelSlotsReady: 1, redCount: 0 },
+        arbiterLedger: { available: true, tasksTotal: 1, activeRunsCount: 0 },
+        cliFreshness: { checkedAtUtc: nowIso, autoCheckDue: false, updateAvailableCount: 1, failedCount: 0 },
+        policies: {},
+      },
+      'usage-economics': {
+        totals: { today: { totalTokens: 100 } },
+        byProvider: {},
+        dailySeries: [],
+        arbiterLedger: snap,
+        cliFreshness: { checkedAtUtc: nowIso, autoCheckDue: false, updateAvailableCount: 1, failedCount: 0 },
+        modelsBreakdown: [{
+          providerId: 'codex', displayName: 'GPT-6.2-Sol', modelId: 'gpt-6.2-sol',
+          windows: { today: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 0, outputTokens: 20, reasoningOutputTokens: 0, estimatedApiCostUsd: 0.01, cacheSavingsUsd: 0 } },
+          rate: { inputPer1M: 1, cachedInputPer1M: 0.1, outputPer1M: 2, billingMode: 'subscription_included' },
+        }],
+        fleetAnalytics: {
+          byChannel: { CLI: { providers: 1, greenProviders: 1, totalTokens: 100, costUsd: 0.01 } },
+          leaderboard: [{
+            providerId: 'codex', displayName: 'Codex', modelId: 'gpt-6.2-sol', effortLevel: 'low', channel: 'CLI',
+            enabled: true, healthLight: 'GREEN', cliVersion: '0.172.0', cliLatestVersion: '0.174.0',
+            cliFreshnessStatus: 'UPDATE_AVAILABLE', cliLastCheckedUtc: nowIso, runsTotal: 2, compositeScore: 100, totalTokens: 100,
+          }],
+          domainMatrix: { domains: ['backend'], rows: [] },
+        },
+      },
+    },
+  };
+  const fHtml = getView('fleet-models').render({ dashboard: uiDash, extendedFilter: 'all', fleetSearch: '' });
+  const uHtml = getView('usage-economics').render({ dashboard: uiDash, usagePeriod: 'today', leaderboardMetric: 'score', modelsSort: 'tokens' });
+  assert.ok(fHtml.includes('Усилие: <strong>low</strong>') && fHtml.includes('Обновить -> 0.174.0'));
+  assert.ok(uHtml.includes('Рейтинг агентов и свежесть CLI') && uHtml.includes('gpt-6.2-sol') && uHtml.includes('low'));
 });
