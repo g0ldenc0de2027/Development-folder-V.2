@@ -57,7 +57,7 @@
 - [x] `T-280`: `Sealed Test Vault` (`Red-First`), двухуровневое кросс-вендорное ревью (`5-axis`, калибровка), `Reactions` и бисектирующий `Merge Train` ([T-280](../tasks/T-280-sealed-test-vault-cross-review-and-bisecting-merge-train.md)).
 - [x] `T-281`: `Quota Guard v3` (`Seamless Relay`), `Online Waste Monitor`, 3-уровневый Watchdog, `OTel gen_ai.*` и `orch_*` в `df-mcp` ([T-281](../tasks/T-281-quota-guard-waste-monitor-watchdog-and-otel.md)).
 - [x] `T-282`: Exception-First `5-Second Cockpit`, Live Swarm Board, SVG-аналитика и 4-стадийный карантин скиллов в `DF Control Center` ([T-282](../tasks/T-282-control-center-exception-cockpit-and-swarm-board.md)).
-- [ ] `T-283`: Жёсткая изоляция `Phase B2` (`df_worker` / Docker), 4-актная клиентская приёмка и 28-тестовый сьют `ORCH-01..28` ([T-283](../tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md)).
+- [x] `T-283`: Жёсткая изоляция `Phase B2` (`df_worker` / Docker), 4-актная клиентская приёмка и 28-тестовый сьют `ORCH-01..28` ([T-283](../tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md)).
 - [ ] `T-284`: Сборка и подпись десктопного Windows `.exe` инсталлятора `DF Control Center + ARBITER` ([T-284](../tasks/T-284-desktop-exe-installer-packaging.md)).
 - [x] `T-285`: Углублённый синтез отчёта `Gemini-4-Hydrogen`, живой аудит 10 новых GitHub-доноров (`32` всего), механизмы № 21–27 и расширение бэклога ([T-285](../tasks/T-285-gemini-hydrogen-synthesis-and-donors.md)).
 - [x] `T-286`: Полиглот-фабрика стеков `stack-profile.v1.json`, портативный `mise.exe` и worktree-безопасные общие CAS-кэши для 9 стеков ([T-286](../tasks/T-286-polyglot-stack-profile-and-mise-worktree-caches.md)).

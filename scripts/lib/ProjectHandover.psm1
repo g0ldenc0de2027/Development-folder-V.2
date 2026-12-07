@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -1410,6 +1410,12 @@ function New-HandoverDossierMarkdown {
     $lines.Add('- **G7 (Merge):** Code integration onto target branch only; never grants release or customer sign-off.')
     $lines.Add('- **G9 (Release Authorization):** Internal Go/No-Go sign-off verifying tests, Oracle, SARIF/SBOM, and exact commit SHA.')
     $lines.Add('- **G10 (Customer Acceptance Act):** Client acceptance bound to exact ' + $bt + 'archiveSha256' + $bt + ' digest of the delivered package.')
+    $lines.Add('- **Four-Way Acceptance Split:** ' + $bt + 'TASK_ACCEPTED != MERGED != DELIVERED != CUSTOMER_ACCEPTED' + $bt + '; timer-based auto-acceptance is forbidden.')
+    $lines.Add('')
+    $lines.Add('## Honest Limitations & Residual Risks (Честные ограничения и остаточные риски)')
+    $lines.Add('')
+    $lines.Add('- **Runtime Assumptions:** Requires verified clean-room target execution against the exact artifact SHA-256 reported by ' + $bt + 'smoke-verify' + $bt + '.')
+    $lines.Add('- **Residual Risks:** Client operational secrets, target cloud IAM policies, and post-cutover drift outside ' + $bt + 'MANIFEST.sha256' + $bt + ' remain customer-governed.')
 
     if ($IncludeRetiredChecklist) {
         $lines.Add('')
@@ -2756,4 +2762,92 @@ function Test-DfDeliveryClaimsGuard {
 }
 
 
-Export-ModuleMember -Function @('Export-DfHandoverPack', 'New-DfUatScript', 'New-DfReleaseNotes', 'Test-DfCleanRoomHandover', 'Test-DfDeliveryClaimsGuard', 'Get-HandoverFileSha256Hex')
+function Test-DfInstalledArtifactSmokeVerify {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ManifestPath,
+        [Parameter(Mandatory)][string]$TestedArtifactSha256,
+        [Parameter(Mandatory)][string]$SmokeCommandResult
+    )
+
+    if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        return [pscustomobject][ordered]@{ status = 'fail'; verified = $false; reason = 'MANIFEST_MISSING' }
+    }
+    if ($TestedArtifactSha256 -notmatch '\A[0-9a-f]{64}\z') {
+        return [pscustomobject][ordered]@{ status = 'fail'; verified = $false; reason = 'INVALID_TESTED_ARTIFACT_SHA256' }
+    }
+    $raw = $null
+    try {
+        $text = [IO.File]::ReadAllText($ManifestPath, $script:HandoverUtf8)
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+            $raw = $text | ConvertFrom-Json -AsHashtable
+        }
+    } catch {
+        return [pscustomobject][ordered]@{ status = 'fail'; verified = $false; reason = 'MANIFEST_JSON_INVALID' }
+    }
+    if ($raw -isnot [System.Collections.IDictionary]) {
+        return [pscustomobject][ordered]@{ status = 'fail'; verified = $false; reason = 'MANIFEST_JSON_INVALID' }
+    }
+
+    $matchedCount = 0
+    if ($raw.ContainsKey('archiveSha256') -and [string]$raw['archiveSha256'] -ceq $TestedArtifactSha256) {
+        $matchedCount++
+    }
+    if ($raw.ContainsKey('artifacts') -and $raw['artifacts'] -is [System.Collections.IList]) {
+        foreach ($art in $raw['artifacts']) {
+            if ($art -is [System.Collections.IDictionary] -and $art.ContainsKey('sha256') -and [string]$art['sha256'] -ceq $TestedArtifactSha256) {
+                $matchedCount++
+            }
+        }
+    }
+    if ($matchedCount -eq 0 -or $SmokeCommandResult -cne 'PASS') {
+        return [pscustomobject][ordered]@{
+            status   = 'fail'
+            verified = $false
+            reason   = if ($matchedCount -eq 0) { 'SMOKE_VERIFY_SHA_MISMATCH' } else { 'SMOKE_VERIFY_FAILED' }
+        }
+    }
+    return [pscustomobject][ordered]@{
+        status               = 'pass'
+        verified             = $true
+        testedArtifactSha256 = $TestedArtifactSha256
+        matchedArtifacts     = $matchedCount
+    }
+}
+
+function Test-DfFourWayAcceptanceSplit {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('TASK_ACCEPTED', 'MERGED', 'DELIVERED', 'CUSTOMER_ACCEPTED')][string]$Stage,
+        [bool]$OwnerSigned = $false,
+        [string]$SignerIdentity = '',
+        [string]$ArtifactSha256 = '',
+        [bool]$AutoTimerExpired = $false,
+        [string]$IrreversibleAction = ''
+    )
+
+    $canonicalStage = $Stage.Trim().ToUpperInvariant()
+    if (-not [string]::IsNullOrWhiteSpace($IrreversibleAction) -and $IrreversibleAction -notin @('push_main', 'release', 'client_egress')) {
+        return [pscustomobject][ordered]@{ allowed = $false; stage = $canonicalStage; reason = 'UNKNOWN_IRREVERSIBLE_ACTION' }
+    }
+    $hasAttested = $OwnerSigned -and (-not [string]::IsNullOrWhiteSpace($SignerIdentity)) -and ($ArtifactSha256 -match '\A[0-9a-f]{64}\z')
+    if ($IrreversibleAction -in @('push_main', 'release', 'client_egress') -and -not $hasAttested) {
+        return [pscustomobject][ordered]@{ allowed = $false; stage = $canonicalStage; reason = 'OWNER_SIGNATURE_REQUIRED' }
+    }
+    if ($canonicalStage -ceq 'CUSTOMER_ACCEPTED' -and -not $hasAttested) {
+        $why = if ($AutoTimerExpired) { 'TIMER_AUTO_ACCEPTANCE_FORBIDDEN' } else { 'OWNER_SIGNATURE_REQUIRED' }
+        return [pscustomobject][ordered]@{ allowed = $false; stage = $canonicalStage; reason = $why }
+    }
+    return [pscustomobject][ordered]@{ allowed = $true; stage = $canonicalStage; reason = $null }
+}
+
+Export-ModuleMember -Function @(
+    'Export-DfHandoverPack',
+    'New-DfUatScript',
+    'New-DfReleaseNotes',
+    'Test-DfCleanRoomHandover',
+    'Test-DfDeliveryClaimsGuard',
+    'Get-HandoverFileSha256Hex',
+    'Test-DfInstalledArtifactSmokeVerify',
+    'Test-DfFourWayAcceptanceSplit'
+)
