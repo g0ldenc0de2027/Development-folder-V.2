@@ -43,7 +43,11 @@ import { createModuleRegistry, validateToolArgs } from '../src/modules/registry.
 import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
 import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
 import { isDirectEntrypoint } from '../src/server/mcp-server.mjs';
+import { buildCommandPaletteItems } from '../src/ui/command-palette.mjs';
+import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
+import '../src/ui/views/engineering-views.mjs';
+import '../src/ui/views/operations-views.mjs';
 import { getView } from '../src/ui/views/registry.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -454,8 +458,8 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   const dash = dashRes.structuredContent;
   const sessionToken = dash.sessionToken;
   assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
-  assert.equal(dash.modules.length, 11);
-  assert.equal(dash.groups.length, 4);
+  assert.equal(dash.modules.length, 15);
+  assert.equal(dash.groups.length, 5);
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
   assert.equal(openRes.structuredContent.dashboard.sessionToken, undefined);
@@ -849,4 +853,151 @@ test('T-267: mission-control validates real KB catalog/policy-lock and exposes t
   assert.equal(summary.data.templateInbox.pendingCount, 1);
   assert.equal(summary.data.templateInbox.acceptedCount, 1);
   assert.ok(summary.alerts.some((a) => a.code === 'TEMPLATE_INBOX_PENDING'));
+});
+
+test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & Template Evolution views, XSS safety, and confirmation gate', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  const v2Root = path.join(sb.dir, 'v2');
+  await fs.mkdir(path.join(v2Root, 'data', 'template-inbox', 'pending'), { recursive: true });
+  await fs.writeFile(
+    path.join(v2Root, 'data', 'template-inbox', 'pending', 'IMP-20261207-99887766.json'),
+    JSON.stringify({
+      id: 'IMP-20261207-99887766',
+      title: '<script>alert("xss")</script> Safe fix',
+      category: 'security',
+      severity: 'p1',
+      sourceProjectName: 'demo-proj',
+      files: ['scripts/df.ps1'],
+    }),
+  );
+
+  // 1. All 15 views from capabilities.json exist in registry and map into the 5 primary groups
+  const capRaw = await fs.readFile(path.join(CC_ROOT, 'capabilities.json'), 'utf8');
+  const cap = JSON.parse(capRaw);
+  assert.equal(cap.groups.length, 5);
+  assert.deepEqual(
+    cap.groups.map((g) => g.id),
+    ['projects', 'fleet', 'delivery', 'engineering', 'system'],
+  );
+  assert.equal(cap.modules.length, 15);
+  for (const mod of cap.modules) {
+    assert.ok(getView(mod.id), `expected UI view registered for module ${mod.id}`);
+  }
+
+  // 2. Render project-progress, project-cost, project-velocity & template-evolution with XSS payloads
+  const mockDash = {
+    groups: cap.groups,
+    modules: cap.modules,
+    summaries: {
+      'project-analytics': {
+        configured: true,
+        running: true,
+        port: 8765,
+        projects: [
+          {
+            id: 'v2',
+            name: '<img src=x onerror=alert(1)>DevFolder',
+            weightedProgress: { state: 'available', percent: 100, acceptedCount: 8, totalItems: 8, remainingWeight: 0, scopeVersion: 'v1' },
+            dateForecast: { state: 'completed', completedAt: '2026-11-27' },
+            timeline: { startDate: '2026-11-20', timeZone: 'Europe/Moscow', today: '2026-12-07', stages: [] },
+            cost: {
+              state: 'available',
+              asOf: '2026-12-07',
+              scopeVersion: 'v1',
+              values: { confirmedLaborRub: 360000, confirmedAiUsd: 200, forecastTotalRub: 376675, forecastTotalUsd: 4517.68 },
+              exchange: { forecast: { source: 'cbr', state: 'stale', rubPerUsd: 83.3782, effectiveDate: '2026-12-05' } },
+            },
+            taskCounts: { total: 1, completed: 1, inWork: 0, reviewAcceptance: 0, blockers: 0, actionsRequired: 0, unknown: 0 },
+            tasks: [{ id: 'T-268', title: '<b>Test</b>', status: 'done', actionRequired: false, assignmentsCount: 0, hash: 'abc' }],
+          },
+        ],
+        velocityByKey: {
+          'v2:24h': {
+            kpi: { mergedPrs: 12, commits: 15, filesChanged: 40, addedLines: 500, deletedLines: 100, activeHours: 3.5, prsPerActiveHour: 3.4, locPerActiveHour: 171, costPerPrRub: 418, costPerPrUsd: 0.89, ciPassRatePct: 100, oarMedianMinutes: 4, oarStatus: 'TARGET' },
+            series: { hourly: [{ label: '08:00', prs: 3, commits: 4 }] },
+            heatmap: { hours: [0, 1], rows: [{ dayLabel: 'Пн', cells: [{ hour: 0, count: 2 }, { hour: 1, count: 0 }] }] },
+            bySize: [{ size: 'M', count: 5, medianMinutes: 30, p80Minutes: 45, medianLoc: 120 }],
+            plannerBaseline: { minutesBySize: { S: 15, M: 35, L: 75, XL: 150 }, avgCiMinutesPerPr: 9.5, rateRub: 1500, rubPerUsd: 85 },
+          },
+        },
+        periodByKey: {},
+        sddByProject: {},
+      },
+      'usage-economics': { totals: { today: { totalTokens: 1000, costUsd: 1.5, cacheSavingsUsd: 0.5 } } },
+      'template-evolution': {
+        configured: true,
+        counts: { pending: 1, accepted: 0, rejected: 0 },
+        pendingItems: [
+          { id: 'IMP-20261207-99887766', title: '<script>alert("xss")</script>', category: 'security', severity: 'p1', sourceLabel: 'copy', filesCount: 1 },
+        ],
+        acceptedItems: [],
+      },
+    },
+  };
+
+  for (const vid of ['project-progress', 'project-cost', 'project-velocity', 'template-evolution']) {
+    const html = getView(vid).render({ dashboard: mockDash, selectedAnalyticsProjectId: 'v2', analyticsVelocityWindow: '24h', analyticsPeriodDays: 7 });
+    assert.ok(!html.includes('<img src=x'));
+    assert.ok(!html.includes('<script>alert'));
+  }
+
+  const cmdItems = buildCommandPaletteItems(mockDash);
+  const progressCmd = cmdItems.find((i) => i.id === 'tab:project-progress');
+  assert.ok(progressCmd && progressCmd.meta.includes('Проекты →'));
+
+  // 3. MCP server exposes app_project_analytics_query + app_template_action and gates template upgrade
+  const serverPath = path.join(CC_ROOT, 'src', 'server', 'mcp-server.mjs');
+  await fs.writeFile(path.join(sb.hubRoot, 'control-plane-config.json'), JSON.stringify({ schemaVersion: 3, queuePaused: false }));
+  const child = spawn(process.execPath, [serverPath, '--data-dir', sb.dataDir], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, DF_CONTROL_HUB_ROOT: sb.hubRoot, DF_CONTROL_V2_ROOT: v2Root, DF_CONTROL_KB_ROOT: sb.dir, DF_CONTROL_DEV_ROOT: sb.dir },
+  });
+  t.after(() => { try { child.kill('SIGKILL'); } catch {} });
+  const pending = new Map();
+  let buf = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 8000);
+    pending.set(id, (msg) => {
+      clearTimeout(timer);
+      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+  await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't268-test', version: '1.0' } });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+
+  const toolsRes = await rpc('tools/list');
+  const toolNames = new Set((toolsRes.tools || []).map((x) => x.name));
+  assert.ok(toolNames.has('app_project_analytics_query'));
+  assert.ok(toolNames.has('app_template_action'));
+
+  const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent;
+  assert.equal(dashTok.summaries['template-evolution'].counts.pending, 1);
+
+  const unconfirmedUpgrade = await rpc('tools/call', {
+    name: 'app_template_action',
+    arguments: { action: 'upgrade_apply', _appToken: dashTok.sessionToken },
+  });
+  assert.equal(unconfirmedUpgrade.isError, true);
+  assert.match(unconfirmedUpgrade.structuredContent.error, /CONFIRMATION_REQUIRED/);
 });

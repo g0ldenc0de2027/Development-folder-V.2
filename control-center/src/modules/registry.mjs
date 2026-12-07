@@ -123,6 +123,8 @@ function isMutatingInvocation(name, args) {
   if (name === 'app_df_task_action') return args.action === 'task_new_create' || args.action === 'task_sync';
   if (name === 'app_factory_action') return args.action === 'scaffold_create' || args.action === 'agents_sync_apply';
   if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
+  if (name === 'app_template_action') return args.action === 'upgrade_apply';
+  if (name === 'app_project_analytics_query') return Boolean(args.autoStart) || args.action === 'refresh' || args.action === 'sync';
   return false;
 }
 
@@ -141,6 +143,7 @@ async function requiresExplicitConfirmation(name, args, ctx) {
   if (name === 'app_factory_action') return args.action === 'scaffold_create';
   if (name === 'app_wave_action') return ['run_wave', 'stop_process', 'emergency_stop_all'].includes(args.action);
   if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
+  if (name === 'app_template_action') return args.action === 'upgrade_apply';
   if (name === 'app_run_extension') {
     const extId = String(args.extensionId || '').trim();
     if (!ctx?.store) return true;
@@ -255,18 +258,26 @@ export class ModuleRegistry {
     );
     for (const { mod, res } of moduleResults) {
       if (res && typeof res === 'object') {
+        const mergeDesc = (rawDesc) => {
+          const capMeta = capById.get(rawDesc.id) || {};
+          return {
+            ...rawDesc,
+            group: capMeta.group || rawDesc.group || 'projects',
+            icon: capMeta.icon || rawDesc.icon || '•',
+            title: capMeta.title || rawDesc.title,
+            shortTitle: capMeta.shortTitle || rawDesc.shortTitle,
+            description: capMeta.description || rawDesc.description || '',
+            order: typeof capMeta.order === 'number' ? capMeta.order : (rawDesc.order ?? 999),
+          };
+        };
         if (res.descriptor) {
-          const capMeta = capById.get(res.descriptor.id) || {};
-          descriptors.push({
-            group: capMeta.group || 'operations',
-            icon: capMeta.icon || '•',
-            title: capMeta.title || res.descriptor.title,
-            shortTitle: capMeta.shortTitle || res.descriptor.shortTitle,
-            description: capMeta.description || '',
-            ...res.descriptor,
-          });
+          descriptors.push(mergeDesc(res.descriptor));
         }
-        if (Array.isArray(res.descriptors)) descriptors.push(...res.descriptors);
+        if (Array.isArray(res.descriptors)) {
+          for (const d of res.descriptors) {
+            if (d && d.id) descriptors.push(mergeDesc(d));
+          }
+        }
         if (res.data !== undefined) summaries[mod.id] = res.data;
         if (Array.isArray(res.alerts)) alerts.push(...res.alerts);
       }

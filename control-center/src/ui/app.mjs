@@ -1,6 +1,7 @@
 import { renderCommandPaletteModal } from './command-palette.mjs';
 import { esc } from './components.mjs';
 import { createAntigravityTransport } from './transport.mjs';
+import { getSelectedAnalyticsProject } from './views/analytics-views.mjs';
 import { renderTicketDrawer } from './views/delivery-views.mjs';
 import './views/engineering-views.mjs';
 import './views/operations-views.mjs';
@@ -8,14 +9,44 @@ import { getView } from './views/registry.mjs';
 
 const transport = createAntigravityTransport();
 
+function readSavedTheme() {
+  try {
+    const v = window.localStorage?.getItem('df-cc-theme');
+    return v === 'light' || v === 'dark' ? v : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function applyThemeMode(mode) {
+  const clean = mode === 'light' || mode === 'dark' ? mode : 'auto';
+  if (typeof document !== 'undefined' && document.documentElement) {
+    if (clean === 'auto') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', clean);
+  }
+  try {
+    window.localStorage?.setItem('df-cc-theme', clean);
+  } catch {}
+}
+
 const state = {
   dashboard: null,
+  activeGroup: 'projects',
   activeTab: 'mission-control',
+  lastTabByGroup: {},
+  themeMode: readSavedTheme(),
   hostCaps: {},
   autoRefresh: true,
   refreshTimer: null,
   loading: true,
   selectedManifest: '',
+  selectedAnalyticsProjectId: '',
+  analyticsTaskFilter: 'all',
+  analyticsTaskSearch: '',
+  analyticsVelocityWindow: '24h',
+  analyticsPeriodDays: 7,
+  analyticsSyncing: false,
+  calibrator: { S: 2, M: 2, L: 1, XL: 0, rateRub: null },
   tasksViewMode: 'kanban',
   v2TaskSearch: '',
   v2TaskStatusFilter: 'all',
@@ -46,6 +77,8 @@ const state = {
   logSearch: '',
   toasts: [],
 };
+
+applyThemeMode(state.themeMode);
 
 function addToast(message, kind = 'ok') {
   const id = `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
@@ -78,10 +111,66 @@ function isUserEditingInput() {
 
 let refreshInFlight = null;
 let refreshSeq = 0;
+let analyticsSyncInFlight = null;
 
 function getViewerPort() {
   const raw = Number(state.dashboard?.summaries?.['queue-workbenches']?.projectViewer?.port);
   return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 8765;
+}
+
+function setActiveTab(tabId) {
+  const modules = state.dashboard?.modules || [];
+  const mod = modules.find((m) => m.id === tabId) || modules[0];
+  if (!mod) {
+    state.activeTab = tabId || 'mission-control';
+    return;
+  }
+  state.activeTab = mod.id;
+  state.activeGroup = mod.group || 'projects';
+  state.lastTabByGroup[state.activeGroup] = mod.id;
+}
+
+function setActiveGroup(groupId) {
+  const modules = state.dashboard?.modules || [];
+  const groupModules = modules.filter((m) => (m.group || 'projects') === groupId);
+  const remembered = state.lastTabByGroup[groupId];
+  const target = groupModules.find((m) => m.id === remembered) || groupModules[0];
+  state.activeGroup = groupId;
+  if (target) {
+    state.activeTab = target.id;
+    state.lastTabByGroup[groupId] = target.id;
+  }
+}
+
+async function ensureAnalyticsHydrated({ forceRefresh = false } = {}) {
+  const pa = state.dashboard?.summaries?.['project-analytics'] || {};
+  if (!pa.configured) return;
+  if (!forceRefresh && (pa.projects?.length > 0 || analyticsSyncInFlight)) return;
+
+  if (analyticsSyncInFlight) return analyticsSyncInFlight;
+  state.analyticsSyncing = true;
+  render();
+  analyticsSyncInFlight = (async () => {
+    try {
+      const selProj = getSelectedAnalyticsProject(state);
+      await transport.callTool('app_project_analytics_query', {
+        action: forceRefresh ? 'refresh' : 'sync',
+        projectId: selProj?.id || undefined,
+        window: state.analyticsVelocityWindow || '24h',
+        days: Number(state.analyticsPeriodDays) || 7,
+        autoStart: true,
+        port: getViewerPort(),
+      });
+      await refreshDashboard(true);
+    } catch (err) {
+      addToast(err.message || 'Не удалось загрузить аналитику проекта', 'err');
+    } finally {
+      analyticsSyncInFlight = null;
+      state.analyticsSyncing = false;
+      render();
+    }
+  })();
+  return analyticsSyncInFlight;
 }
 
 async function refreshDashboard(skipPrFetch = true, { background = false } = {}) {
@@ -291,85 +380,141 @@ function render() {
 
   const d = state.dashboard;
   const mc = d.summaries['mission-control'] || {};
+  const pa = d.summaries['project-analytics'] || {};
+  const te = d.summaries['template-evolution'] || {};
   const modules = d.modules || [];
   const groups = d.groups?.length ? d.groups : [
-    { id: 'operations', title: 'Пульт и ИИ-Флот' },
-    { id: 'delivery', title: 'Конвейер и PR' },
-    { id: 'engineering', title: 'Инженерия V2' },
-    { id: 'system', title: 'Расширения' },
+    { id: 'projects', title: 'Проекты и Сроки', shortTitle: 'Проекты', icon: '📊' },
+    { id: 'fleet', title: 'ИИ-Флот и Квоты', shortTitle: 'ИИ-Флот', icon: '🤖' },
+    { id: 'delivery', title: 'Конвейер и PR', shortTitle: 'Конвейер', icon: '🚀' },
+    { id: 'engineering', title: 'Инженерия V2', shortTitle: 'Инженерия', icon: '🛠' },
+    { id: 'system', title: 'Эталон и Расширения', shortTitle: 'Эталон', icon: '🧬' },
   ];
 
   const activeMod = modules.find((m) => m.id === state.activeTab) || modules[0];
+  const activeGroupId = activeMod?.group || state.activeGroup || groups[0]?.id || 'projects';
+  state.activeGroup = activeGroupId;
+  const activeGroupObj = groups.find((g) => g.id === activeGroupId) || groups[0];
+  const groupModules = modules.filter((m) => (m.group || 'projects') === activeGroupId);
   const viewPlugin = getView(activeMod?.id || 'mission-control');
   const bodyHtml = viewPlugin ? viewPlugin.render(state) : '<div class="section-sub">Раздел не зарегистрирован.</div>';
 
+  const analyticsProjects = Array.isArray(pa.projects) ? pa.projects : [];
+  const activeAnalyticsProj = getSelectedAnalyticsProject(state);
+  const themeLabels = { auto: '🌓 Auto', light: '☀ Светлая', dark: '🌙 Тёмная' };
+
+  const groupBadge = (gid) => {
+    if (gid === 'projects') {
+      const pct = activeAnalyticsProj?.weightedProgress?.percent;
+      return pct !== null && pct !== undefined ? `${pct}%` : (mc.alerts?.length ? `${mc.alerts.length}!` : '');
+    }
+    if (gid === 'fleet') {
+      const qCnt = (d.summaries?.['queue-workbenches']?.tickets || []).length;
+      return qCnt > 0 ? String(qCnt) : '';
+    }
+    if (gid === 'delivery') {
+      const prs = d.summaries?.['pr-release-gate'];
+      return prs ? `${prs.totalReady || 0}/${prs.totalOpen || 0}` : '';
+    }
+    if (gid === 'system') {
+      return (te.counts?.pending || 0) > 0 ? `${te.counts.pending} вх.` : '';
+    }
+    return '';
+  };
+
   root.innerHTML = `
-    <div class="cc-layout">
-      <aside class="cc-sidebar">
-        <div class="cc-brand">
-          <div class="cc-logo">DF</div>
-          <div>
-            <div class="cc-brand-title">Control Center</div>
-            <div class="cc-brand-ver">v${esc(d.version || '1.0.0')} · Studio</div>
-          </div>
-        </div>
-
-        <button class="cmdk-trigger" data-action="open-cmdk">
-          <span>🔎 Поиск и команды...</span>
-          <span class="kbd">Ctrl+K</span>
-        </button>
-
-        ${groups.map((g) => {
-          const items = modules.filter((m) => (m.group || 'operations') === g.id);
-          if (items.length === 0) return '';
-          return `
-            <div class="nav-group">
-              <div class="nav-group-label">${esc(g.title)}</div>
-              ${items.map((m) => `
-                <button class="nav-item ${state.activeTab === m.id ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
-                  <span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>
-                  ${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}
-                </button>`).join('')}
-            </div>`;
-        }).join('')}
-
-        <div class="sidebar-foot">
-          <div>Очередь: <strong>${mc.queuePaused ? 'НА ПАУЗЕ' : 'АКТИВНА'}</strong></div>
-          <div>Обновлено: ${esc(new Date(d.generatedAtUtc).toLocaleTimeString('ru-RU'))}</div>
-        </div>
-      </aside>
-
-      <div class="cc-workspace">
-        <header class="cc-topbar">
-          <div class="cc-view-heading">
-            <div class="cc-view-title">
-              <span>${esc(activeMod?.title || d.product)}</span>
-              ${mc.queuePaused ? '<span class="pill pill-warn">ПАУЗА ОЧЕРЕДИ</span>' : '<span class="pill pill-ok">ОНЛАЙН</span>'}
+    <div class="cc-shell">
+      <header class="cc-primary-header">
+        <div class="cc-header-left">
+          <div class="cc-brand">
+            <div class="cc-logo">DF</div>
+            <div>
+              <div class="cc-brand-title">DF Control Center</div>
+              <div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.21')}</div>
             </div>
-            <div class="cc-view-desc">${esc(activeMod?.description || '')}</div>
           </div>
-          <div class="cc-toolbar">
-            <button class="btn btn-sm" data-action="open-cmdk">⌘K</button>
-            <label class="inline-actions section-sub" style="cursor:pointer;">
-              <input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} />
-              <span>Авто</span>
-            </label>
-            <button class="btn btn-sm" data-action="refresh-now">↻ Обновить</button>
-            <button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">
-              ${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}
-            </button>
-            <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
+
+          <nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
+            ${groups.map((g) => {
+              const badge = groupBadge(g.id);
+              const isAct = g.id === activeGroupId;
+              return `
+                <button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}">
+                  <span>${esc(g.icon || '•')}</span>
+                  <span>${esc(g.title)}</span>
+                  ${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}
+                </button>`;
+            }).join('')}
+          </nav>
+        </div>
+
+        <div class="cc-toolbar">
+          ${analyticsProjects.length > 0 ? `
+            <select class="select" style="width:auto;max-width:190px;padding:4px 8px;font-size:11.5px;" id="analytics-project-select" title="Активный проект">
+              ${analyticsProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === activeAnalyticsProj?.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
+            </select>` : ''}
+          <button class="btn btn-sm" data-action="cycle-theme" title="Переключить тему оформления">${esc(themeLabels[state.themeMode] || '🌓 Auto')}</button>
+          <button class="btn btn-sm" data-action="open-cmdk" title="Поиск и команды (Ctrl+K)">⌘K</button>
+          <label class="inline-actions section-sub" style="cursor:pointer;">
+            <input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} />
+            <span>Авто</span>
+          </label>
+          <button class="btn btn-sm" data-action="refresh-now">↻ Обновить</button>
+          <button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">
+            ${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}
+          </button>
+          <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
+        </div>
+      </header>
+
+      <div class="cc-body-grid">
+        <aside class="cc-sidebar" aria-label="Левое меню подразделов">
+          <div class="cc-sidebar-section-head">
+            <div class="cc-sidebar-section-title">${esc(activeGroupObj?.icon || '•')} ${esc(activeGroupObj?.title || activeGroupId)}</div>
+            ${activeGroupObj?.description ? `<div class="cc-sidebar-section-desc">${esc(activeGroupObj.description)}</div>` : ''}
           </div>
-        </header>
 
-        <nav class="cc-compact-nav">
-          ${modules.map((m) => `
-            <button class="btn btn-sm ${state.activeTab === m.id ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
-              ${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}
-            </button>`).join('')}
-        </nav>
+          <button class="cmdk-trigger" data-action="open-cmdk">
+            <span>🔎 Поиск...</span>
+            <span class="kbd">Ctrl+K</span>
+          </button>
 
-        <main class="cc-content">${bodyHtml}</main>
+          <div class="nav-group">
+            <div class="nav-group-label">Подразделы (${groupModules.length})</div>
+            ${groupModules.map((m) => `
+              <button class="nav-item ${state.activeTab === m.id ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
+                <span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>
+                ${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}
+              </button>`).join('')}
+          </div>
+
+          <div class="sidebar-foot">
+            <div>Очередь ИИ: <strong>${mc.queuePaused ? 'НА ПАУЗЕ' : 'АКТИВНА'}</strong></div>
+            <div>Аналитика: <strong>${pa.running ? `LIVE :${esc(pa.port || 8765)}` : (pa.configured ? 'Готова' : 'Не задана')}</strong></div>
+            <div>Обновлено: ${esc(new Date(d.generatedAtUtc).toLocaleTimeString('ru-RU'))}</div>
+          </div>
+        </aside>
+
+        <div class="cc-workspace">
+          <div class="cc-subbar">
+            <div class="cc-view-heading">
+              <div class="cc-view-title">
+                <span>${esc(activeMod?.icon || '•')} ${esc(activeMod?.title || d.product)}</span>
+                ${mc.queuePaused ? '<span class="pill pill-warn">ПАУЗА ОЧЕРЕДИ</span>' : '<span class="pill pill-ok">ОНЛАЙН</span>'}
+              </div>
+              <div class="cc-view-desc">${esc(activeMod?.description || '')}</div>
+            </div>
+          </div>
+
+          <nav class="cc-compact-nav" aria-label="Подразделы">
+            ${groupModules.map((m) => `
+              <button class="btn btn-sm ${state.activeTab === m.id ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
+                ${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}
+              </button>`).join('')}
+          </nav>
+
+          <main class="cc-content">${bodyHtml}</main>
+        </div>
       </div>
     </div>
     ${renderTicketDrawer(state)}
@@ -437,55 +582,128 @@ document.addEventListener('click', async (ev) => {
       const kind = btn.dataset.kind;
       state.cmdPaletteOpen = false;
       if (kind === 'switch-tab') {
-        state.activeTab = btn.dataset.tab;
-        return render();
+        setActiveTab(btn.dataset.tab);
+        render();
+        if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
+          ensureAnalyticsHydrated();
+        }
+        return;
       }
       if (kind === 'quick-tool') {
-        await transport.callTool(btn.dataset.tool, {});
+        const toolName = btn.dataset.tool;
+        const toolArgs = toolName === 'app_project_analytics_query'
+          ? { action: 'sync', autoStart: true, window: state.analyticsVelocityWindow, days: state.analyticsPeriodDays }
+          : {};
+        await transport.callTool(toolName, toolArgs);
         await refreshDashboard(true);
-        return addToast(`Выполнено: ${btn.dataset.tool}`);
+        return addToast(`Выполнено: ${toolName}`);
       }
       if (kind === 'open-add-provider') {
-        state.activeTab = 'fleet-models';
+        setActiveTab('fleet-models');
         state.addProviderModal = true;
         return render();
       }
       if (kind === 'open-add-extension') {
-        state.activeTab = 'extensions-system';
+        setActiveTab('extensions-system');
         state.addExtensionModal = true;
         return render();
       }
       if (kind === 'open-ticket') {
-        state.activeTab = 'queue-workbenches';
+        setActiveTab('queue-workbenches');
         state.selectedTicketId = btn.dataset.ticket;
         return render();
       }
       if (kind === 'jump-extension') {
-        state.activeTab = 'extensions-system';
+        setActiveTab('extensions-system');
         return render();
-      }
-      if (kind === 'open-viewer-tab') {
-        state.activeTab = 'queue-workbenches';
-        state.tasksViewMode = 'viewer';
-        await transport.callTool('app_project_viewer_action', { action: 'refresh_summary', port: getViewerPort() }).catch(() => {});
-        await refreshDashboard(true);
-        return render();
-      }
-      if (kind === 'viewer-restart') {
-        await transport.callTool('app_project_viewer_action', { action: 'restart', port: getViewerPort(), confirmAction: true });
-        await refreshDashboard(true);
-        return addToast('Project Viewer V2 перезапущен с новым токеном');
       }
     }
 
-    if (action === 'switch-tab') {
-      state.activeTab = btn.dataset.tab;
+    if (action === 'switch-group') {
+      setActiveGroup(btn.dataset.group);
       render();
+      if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
+        ensureAnalyticsHydrated();
+      }
       if (state.activeTab === 'pr-release-gate' && (state.dashboard?.summaries?.['pr-release-gate']?.repos || []).length === 0) {
         await transport.callTool('app_refresh_prs', {});
         await refreshDashboard(true);
       }
       return;
+    }
+
+    if (action === 'switch-tab') {
+      setActiveTab(btn.dataset.tab);
+      render();
+      if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
+        ensureAnalyticsHydrated();
+      }
+      if (state.activeTab === 'pr-release-gate' && (state.dashboard?.summaries?.['pr-release-gate']?.repos || []).length === 0) {
+        await transport.callTool('app_refresh_prs', {});
+        await refreshDashboard(true);
+      }
+      return;
+    }
+
+    if (action === 'cycle-theme') {
+      const next = state.themeMode === 'auto' ? 'light' : (state.themeMode === 'light' ? 'dark' : 'auto');
+      state.themeMode = next;
+      applyThemeMode(next);
+      return render();
+    }
+
+    if (action === 'analytics-sync') {
+      return await ensureAnalyticsHydrated({ forceRefresh: btn.dataset.refresh === '1' });
+    }
+    if (action === 'analytics-period') {
+      const days = Number(btn.dataset.days) || 7;
+      state.analyticsPeriodDays = days;
+      const proj = getSelectedAnalyticsProject(state);
+      render();
+      await transport.callTool('app_project_analytics_query', { action: 'period', projectId: proj?.id, days, autoStart: true });
+      await refreshDashboard(true);
+      return;
+    }
+    if (action === 'analytics-velocity') {
+      const win = btn.dataset.window || '24h';
+      state.analyticsVelocityWindow = win;
+      const proj = getSelectedAnalyticsProject(state);
+      render();
+      await transport.callTool('app_project_analytics_query', { action: 'velocity', projectId: proj?.id, window: win, autoStart: true });
+      await refreshDashboard(true);
+      return;
+    }
+    if (action === 'analytics-task-filter') {
+      state.analyticsTaskFilter = btn.dataset.filter || 'all';
+      return render();
+    }
+    if (action === 'analytics-open-card') {
+      const res = await transport.callTool('app_project_analytics_query', {
+        action: 'card',
+        projectId: btn.dataset.project,
+        taskId: btn.dataset.task,
+        version: btn.dataset.hash,
+      });
+      state.artifactModal = { title: `Карточка ${btn.dataset.task}`, content: res?.card?.text || '' };
+      return render();
+    }
+    if (action === 'template-cmd') {
+      const cmd = btn.dataset.cmd;
+      if (cmd === 'upgrade_apply') {
+        state.confirmModal = {
+          title: 'Применить обновление Эталона (df template upgrade)',
+          message: 'Будет выполнена проверка 3-way конфликтов, создан снимок отката и обновлены безопасные файлы управляемого слоя. Продолжить?',
+          onConfirm: async () => {
+            await transport.callTool('app_template_action', { action: 'upgrade_apply', confirmAction: true });
+            await refreshDashboard(true);
+            addToast('df template upgrade выполнен');
+          },
+        };
+        return render();
+      }
+      await transport.callTool('app_template_action', { action: cmd });
+      await refreshDashboard(true);
+      return addToast(`Эталон: ${cmd} завершено`);
     }
 
     if (action === 'refresh-now') return await refreshDashboard(false);
@@ -748,7 +966,7 @@ document.addEventListener('click', async (ev) => {
       state.selectedLogSource = `job:${btn.dataset.job}`;
       state.logTitle = res.title;
       state.logContent = res.content;
-      state.activeTab = 'logs-scoreboard';
+      setActiveTab('logs-scoreboard');
       return render();
     }
     if (action === 'open-ide-file') {
@@ -920,6 +1138,12 @@ document.addEventListener('click', async (ev) => {
 
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
+  if (el.id === 'analytics-project-select') {
+    state.selectedAnalyticsProjectId = el.value;
+    render();
+    ensureAnalyticsHydrated();
+    return;
+  }
   if (el.dataset?.action === 'toggle-auto-refresh') { state.autoRefresh = Boolean(el.checked); return; }
   if (el.dataset?.action === 'toggle-hidden-codex') { state.showHiddenCodex = Boolean(el.checked); return render(); }
   if (el.id === 'manifest-select') { state.selectedManifest = el.value; return render(); }
@@ -957,6 +1181,19 @@ document.addEventListener('input', (ev) => {
   const id = ev.target.id;
   if (id === 'log-search-input') { state.logSearch = ev.target.value; render(); }
   else if (id === 'fleet-search-input') { state.fleetSearch = ev.target.value; render(); }
+  else if (id === 'analytics-task-search') {
+    state.analyticsTaskSearch = ev.target.value;
+    render();
+    const inp = document.getElementById('analytics-task-search');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  }
+  else if (['cal-s', 'cal-m', 'cal-l', 'cal-xl', 'cal-rate'].includes(id)) {
+    const kMap = { 'cal-s': 'S', 'cal-m': 'M', 'cal-l': 'L', 'cal-xl': 'XL', 'cal-rate': 'rateRub' };
+    state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0);
+    render();
+    const inp = document.getElementById(id);
+    if (inp) { inp.focus(); }
+  }
   else if (id === 'v2-task-search') {
     state.v2TaskSearch = ev.target.value;
     render();
@@ -975,7 +1212,8 @@ transport.onToolResult((res) => {
   const sc = res?.structuredContent;
   if (sc?.dashboard) {
     state.dashboard = sc.dashboard;
-    if (sc.initialTab) state.activeTab = sc.initialTab;
+    if (sc.initialTab) setActiveTab(sc.initialTab);
+    else setActiveTab(state.activeTab);
     state.loading = false;
     render();
   }
@@ -986,6 +1224,7 @@ async function boot() {
   const hostInfo = await transport.init();
   state.hostCaps = hostInfo.capabilities || {};
   await refreshDashboard(true);
+  ensureAnalyticsHydrated();
   state.refreshTimer = setInterval(() => {
     const activeCount = state.dashboard?.summaries?.['mission-control']?.activeJobs?.length || 0;
     if (state.autoRefresh && activeCount > 0) {

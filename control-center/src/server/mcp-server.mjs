@@ -21,10 +21,12 @@ import { createKnowledgeBaseModule } from '../modules/knowledge-base.mjs';
 import { createLogsScoreboardModule } from '../modules/logs-scoreboard.mjs';
 import { createMissionControlModule } from '../modules/mission-control.mjs';
 import { createPrReleaseGateModule } from '../modules/pr-release-gate.mjs';
+import { createProjectAnalyticsModule } from '../modules/project-analytics.mjs';
 import { createProjectsFactoryModule } from '../modules/projects-factory.mjs';
 import { createQueueWorkbenchesModule } from '../modules/queue-workbenches.mjs';
 import { createModuleRegistry } from '../modules/registry.mjs';
 import { createSpecGateSecurityModule } from '../modules/spec-gate-security.mjs';
+import { createTemplateEvolutionModule } from '../modules/template-evolution.mjs';
 import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
@@ -48,6 +50,7 @@ export function createControlCenterContext(roots) {
   const projectViewer = new ProjectViewerBridge({ roots, supervisor });
   const registry = createModuleRegistry([
     createMissionControlModule(),
+    createProjectAnalyticsModule(),
     createFleetModelsModule(),
     createUsageEconomicsModule(),
     createQueueWorkbenchesModule(),
@@ -57,6 +60,7 @@ export function createControlCenterContext(roots) {
     createSpecGateSecurityModule(),
     createKnowledgeBaseModule(),
     createBackupHandoverModule(),
+    createTemplateEvolutionModule(),
     createExtensionsSystemModule(),
   ]);
   const sessionToken = crypto.randomBytes(24).toString('hex');
@@ -175,7 +179,7 @@ export function createControlCenterMcpServer(ctx) {
           properties: {
             initialTab: {
               type: 'string',
-              description: 'Optional initial section ID (mission-control, fleet-models, usage-economics, queue-workbenches, logs-scoreboard, pr-release-gate, extension-hub).',
+              description: 'Optional initial section ID (mission-control, project-progress, project-cost, project-velocity, fleet-models, usage-economics, queue-workbenches, pr-release-gate, logs-scoreboard, projects-factory, spec-gate-security, knowledge-base, backup-handover, template-evolution, extensions-system).',
             },
           },
         },

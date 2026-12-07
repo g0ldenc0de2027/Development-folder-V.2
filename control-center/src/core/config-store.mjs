@@ -104,6 +104,7 @@ const ALLOWED_EXTENSION_ROOT_SUBCOMMANDS = new Set([
   'handover',
   'backup',
   'help',
+  'template',
 ]);
 
 function isExtensionCtrl03Safe(subcommand = []) {
@@ -127,6 +128,12 @@ function isExtensionCtrl03Safe(subcommand = []) {
   }
   if (cmd === 'backup') return sub === 'verify' || sub === 'list' || hasDryRun;
   if (cmd === 'handover' || cmd === 'gate') return hasDryRun;
+  if (cmd === 'template') {
+    const sub2 = lower[2] || '';
+    if (sub === 'diff' || sub === 'check-updates') return true;
+    if (sub === 'inbox' && ['list', 'show', 'validate'].includes(sub2)) return true;
+    return hasDryRun;
+  }
   return false;
 }
 

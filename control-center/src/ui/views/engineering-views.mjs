@@ -334,3 +334,77 @@ registerView({
     `;
   },
 });
+
+registerView({
+  id: 'template-evolution',
+  render(state) {
+    const te = state.dashboard?.summaries?.['template-evolution'] || {};
+    const counts = te.counts || { pending: 0, accepted: 0, rejected: 0 };
+    const pendingItems = te.pendingItems || [];
+    const acceptedItems = te.acceptedItems || [];
+
+    return `
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label"><span>Входящие (pending)</span>${counts.pending > 0 ? '<span class="pill pill-warn">ТРИАЖ</span>' : '<span class="pill pill-ok">CLEAN</span>'}</div>
+          <div class="kpi-value">${fmtNum(counts.pending)}</div>
+          <div class="kpi-sub">data/template-inbox/pending/</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>Принято в Эталон</span></div>
+          <div class="kpi-value">${fmtNum(counts.accepted)}</div>
+          <div class="kpi-sub">Созданы task-brief.md</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>Отклонено</span></div>
+          <div class="kpi-value">${fmtNum(counts.rejected)}</div>
+          <div class="kpi-sub">data/template-inbox/rejected/</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">Двусторонняя эволюция Эталона (df template)</div>
+            <div class="section-sub">Сверка дрейфа, входящих предложений из рабочих копий и безопасный 3-way upgrade с откатом.</div>
+          </div>
+          <div class="inline-actions">
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="diff">🔍 Проверить дрейф (diff)</button>
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="check_updates">🔄 Проверить обновления</button>
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="inbox_list">📥 Список Inbox</button>
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="upgrade_dryrun">🧪 Upgrade Dry-Run</button>
+            <button class="btn btn-sm btn-primary" data-action="template-cmd" data-cmd="upgrade_apply">⬆ Применить Upgrade</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap">
+            <table class="cc-table">
+              <thead><tr><th>ID</th><th>Улучшение</th><th>Категория</th><th>Приоритет</th><th>Источник</th><th>Файлов</th></tr></thead>
+              <tbody>
+                ${pendingItems.length > 0 ? pendingItems.map((it) => `
+                  <tr>
+                    <td class="mono"><strong>${esc(it.id)}</strong></td>
+                    <td>${esc(it.title)}</td>
+                    <td><span class="pill pill-info">${esc(it.category)}</span></td>
+                    <td><span class="pill">${esc(it.severity)}</span></td>
+                    <td class="section-sub">${esc(it.sourceLabel)}</td>
+                    <td class="mono">${fmtNum(it.filesCount)}</td>
+                  </tr>`).join('') : '<tr><td colspan="6" class="section-sub">Очередь template-inbox/pending пуста.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+
+          ${acceptedItems.length > 0 ? `
+            <div class="sub-box">
+              <div class="panel-title" style="font-size:12px;">Последние принятые наработки (${acceptedItems.length})</div>
+              <div class="chips-row">
+                ${acceptedItems.map((it) => `<span class="pill pill-ok">${esc(it.id)}: ${esc(it.title)}</span>`).join('')}
+              </div>
+            </div>` : ''}
+
+          ${renderStructuredResult(te.lastActionResult)}
+        </div>
+      </div>
+    `;
+  },
+});

@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import fsSync from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
@@ -24,6 +25,160 @@ function isPidAlive(pid) {
   } catch (err) {
     return err?.code === 'EPERM';
   }
+}
+
+export function findFreeLoopbackPort(preferredPort = 8765) {
+  const tryListen = (port) => new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', () => resolve(null));
+    srv.listen(port, '127.0.0.1', () => {
+      const addr = srv.address();
+      const bound = typeof addr === 'object' && addr ? addr.port : port;
+      srv.close(() => resolve(bound));
+    });
+  });
+
+  return (async () => {
+    const pref = Number(preferredPort);
+    if (Number.isInteger(pref) && pref >= 1024 && pref <= 65535) {
+      const ok = await tryListen(pref);
+      if (ok) return ok;
+    }
+    const ephemeral = await tryListen(0);
+    return ephemeral || 18765;
+  })();
+}
+
+function summarizeFullProject(p) {
+  const wp = p?.weightedProgress || {};
+  const df = p?.dateForecast || {};
+  const cost = p?.cost || {};
+  const timeline = p?.timeline || null;
+  const rawTasks = Array.isArray(p?.tasks) ? p.tasks : [];
+
+  const counts = {
+    total: rawTasks.length,
+    completed: 0,
+    remaining: 0,
+    inWork: 0,
+    reviewAcceptance: 0,
+    unknown: 0,
+    blockers: 0,
+    actionsRequired: 0,
+    other: 0,
+  };
+
+  const compactTasks = rawTasks.slice(0, 350).map((t) => {
+    const versions = Array.isArray(t?.versions) ? t.versions : [];
+    const latest = versions[0] || {};
+    const status = String(latest.status || '').trim();
+    const sLow = status.toLowerCase();
+    const actionReq = Boolean(t?.action?.required);
+    if (actionReq) counts.actionsRequired += 1;
+
+    if (['done', 'merged', 'completed', 'завершено'].includes(sLow)) {
+      counts.completed += 1;
+    } else if (['in_progress', 'в работе', 'working'].includes(sLow)) {
+      counts.inWork += 1;
+      counts.remaining += 1;
+    } else if (['review', 'acceptance', 'ревью', 'приёмка', 'ready_for_review'].includes(sLow)) {
+      counts.reviewAcceptance += 1;
+      counts.remaining += 1;
+    } else if (['blocked', 'блокер'].includes(sLow)) {
+      counts.blockers += 1;
+      counts.remaining += 1;
+    } else if (['queued', 'pending', 'open', 'todo', 'в очереди'].includes(sLow)) {
+      counts.remaining += 1;
+    } else if (!status || sLow === 'unknown') {
+      counts.unknown += 1;
+    } else {
+      counts.other += 1;
+    }
+
+    return {
+      id: String(t?.id || ''),
+      title: String(latest.title || t?.id || ''),
+      status: status || 'unknown',
+      hash: String(latest.hash || ''),
+      priority: String(latest.priority || ''),
+      blocker: sLow === 'blocked' || Boolean(latest.blocker),
+      actionRequired: actionReq,
+      actionReason: String(t?.action?.reason || ''),
+      actionText: String(t?.action?.text || ''),
+      assignmentsCount: Array.isArray(t?.assignments) ? t.assignments.length : 0,
+      unreadableCount: Array.isArray(t?.unreadable) ? t.unreadable.length : 0,
+    };
+  });
+
+  // Account for any tasks beyond compact cap in counts
+  for (let i = 350; i < rawTasks.length; i++) {
+    const t = rawTasks[i];
+    const latest = Array.isArray(t?.versions) ? (t.versions[0] || {}) : {};
+    const sLow = String(latest.status || '').trim().toLowerCase();
+    if (t?.action?.required) counts.actionsRequired += 1;
+    if (['done', 'merged', 'completed', 'завершено'].includes(sLow)) counts.completed += 1;
+    else if (!sLow || sLow === 'unknown') counts.unknown += 1;
+    else counts.other += 1;
+  }
+
+  return {
+    id: String(p?.id || ''),
+    name: String(p?.name || p?.id || 'Project'),
+    stale: Boolean(p?.stale),
+    historyConfigured: Boolean(p?.historyConfigured),
+    snapshotAt: p?.snapshotAt || null,
+    sources: Array.isArray(p?.sources)
+      ? p.sources.map((s) => ({
+          label: path.basename(String(s?.path || '')) || 'repo',
+          error: s?.error || null,
+          updated: s?.updated || null,
+        }))
+      : [],
+    queue: p?.queue ? { id: String(p.queue.id || ''), stale: Boolean(p.queue.stale), updated: p.queue.updated || null } : null,
+    evidence: p?.evidence || null,
+    journal: p?.journal || null,
+    frame: p?.frame || null,
+    weightedProgress: {
+      state: String(wp.state || 'unknown'),
+      percent: Number.isFinite(Number(wp.percent)) ? Math.round(Number(wp.percent) * 10) / 10 : null,
+      acceptedWeight: Number.isFinite(Number(wp.acceptedWeight)) ? Number(wp.acceptedWeight) : null,
+      totalWeight: Number.isFinite(Number(wp.totalWeight)) ? Number(wp.totalWeight) : null,
+      remainingWeight: Number.isFinite(Number(wp.remainingWeight)) ? Number(wp.remainingWeight) : null,
+      acceptedCount: Number.isFinite(Number(wp.acceptedCount)) ? Number(wp.acceptedCount) : null,
+      totalItems: Number.isFinite(Number(wp.totalItems)) ? Number(wp.totalItems) : null,
+      scopeVersion: wp.scopeVersion || null,
+      asOf: wp.asOf || null,
+      localDate: wp.localDate || null,
+    },
+    dateForecast: {
+      state: String(df.state || 'unknown'),
+      expectedDate: df.expectedDate || df.medianDate || null,
+      medianDate: df.medianDate || df.expectedDate || null,
+      optimisticDate: df.optimisticDate || null,
+      pessimisticDate: df.pessimisticDate || null,
+      completedAt: df.completedAt || null,
+      remainingWorkDays: Number.isFinite(Number(df.remainingWorkDays)) ? Number(df.remainingWorkDays) : null,
+    },
+    cost: {
+      state: String(cost.state || 'unknown'),
+      asOf: cost.asOf || null,
+      scopeVersion: cost.scopeVersion || null,
+      values: cost.values || null,
+      exchange: cost.exchange || null,
+    },
+    timeline: timeline
+      ? {
+          startDate: timeline.startDate || null,
+          timeZone: timeline.timeZone || 'UTC',
+          today: timeline.today || null,
+          stages: Array.isArray(timeline.stages) ? timeline.stages : [],
+        }
+      : null,
+    taskCounts: counts,
+    tasks: compactTasks,
+    unlinkedAssignmentsCount: Array.isArray(p?.unlinkedAssignments) ? p.unlinkedAssignments.length : 0,
+  };
 }
 
 function summarizeViewerProjects(raw) {
@@ -73,7 +228,11 @@ export class ProjectViewerBridge {
     this.port = 8765;
     this.startedAtUtc = '';
     this.lastSummary = null;
+    this.lastFullProjects = null;
     this.lastStudio = null;
+    this.lastVelocityByKey = {};
+    this.lastPeriodByKey = {};
+    this.lastSddByProject = {};
     this.lastError = '';
   }
 
@@ -153,10 +312,13 @@ export class ProjectViewerBridge {
     };
     const [rawSummary, rawStudio] = await Promise.all([fetchJson('summary'), fetchJson('studio')]);
     if (rawSummary) {
+      const list = Array.isArray(rawSummary) ? rawSummary : [rawSummary];
+      const fetchedAtUtc = new Date().toISOString();
       this.lastSummary = {
-        fetchedAtUtc: new Date().toISOString(),
-        projects: summarizeViewerProjects(rawSummary),
+        fetchedAtUtc,
+        projects: summarizeViewerProjects(list),
       };
+      this.lastFullProjects = list.slice(0, 12).map((p) => summarizeFullProject(p));
     }
     if (rawStudio && typeof rawStudio === 'object') {
       this.lastStudio = {
@@ -193,9 +355,100 @@ export class ProjectViewerBridge {
       pid: this.pid || null,
       startedAtUtc: this.startedAtUtc || '',
       lastSummary: this.lastSummary,
+      lastFullProjects: this.lastFullProjects,
       lastStudio: this.lastStudio,
+      lastVelocityByKey: this.lastVelocityByKey,
+      lastPeriodByKey: this.lastPeriodByKey,
+      lastSddByProject: this.lastSddByProject,
       lastError: this.lastError || '',
     };
+  }
+
+  async ensureRunning({ port = 8765 } = {}) {
+    await this.hydrateSavedState();
+    if (isPidAlive(this.pid) && this.url) {
+      if (!this.lastFullProjects) {
+        await this.fetchLiveSnapshots(this.url);
+      }
+      return await this.getStatus({ fetchLive: false });
+    }
+    const targetPort = await findFreeLoopbackPort(port);
+    return await this.start({ port: targetPort });
+  }
+
+  async refreshSnapshot() {
+    await this.hydrateSavedState();
+    if (!this.url || !isPidAlive(this.pid)) {
+      return await this.ensureRunning({ port: this.port || 8765 });
+    }
+    const origin = this.url.replace(/\/$/, '');
+    const res = await fetch(`${this.url}refresh`, {
+      method: 'POST',
+      headers: { Origin: origin },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new Error(`PROJECT_VIEWER_REFRESH_HTTP_${res.status}`);
+    }
+    const raw = await res.json();
+    const list = Array.isArray(raw) ? raw : [raw];
+    const fetchedAtUtc = new Date().toISOString();
+    this.lastSummary = { fetchedAtUtc, projects: summarizeViewerProjects(list) };
+    this.lastFullProjects = list.slice(0, 12).map((p) => summarizeFullProject(p));
+    await this.fetchLiveSnapshots(this.url);
+    return await this.getStatus({ fetchLive: false });
+  }
+
+  async fetchVelocity(projectId, window = '24h') {
+    if (!this.url || !this.url.startsWith('http://127.0.0.1:')) return null;
+    const pid = String(projectId || '').trim();
+    const win = ['1h', '3h', '12h', '24h', '48h', '3d', '7d', '30d', 'all'].includes(String(window || ''))
+      ? String(window)
+      : '24h';
+    if (!pid) return null;
+    const url = `${this.url}velocity?project=${encodeURIComponent(pid)}&window=${encodeURIComponent(win)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`PROJECT_VIEWER_VELOCITY_HTTP_${res.status}`);
+    const payload = await res.json();
+    this.lastVelocityByKey[`${pid}:${win}`] = payload;
+    return payload;
+  }
+
+  async fetchPeriod(projectId, days = 7) {
+    if (!this.url || !this.url.startsWith('http://127.0.0.1:')) return null;
+    const pid = String(projectId || '').trim();
+    const d = [1, 3, 7, 30].includes(Number(days)) ? Number(days) : 7;
+    if (!pid) return null;
+    const url = `${this.url}period?project=${encodeURIComponent(pid)}&days=${d}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) throw new Error(`PROJECT_VIEWER_PERIOD_HTTP_${res.status}`);
+    const payload = await res.json();
+    this.lastPeriodByKey[`${pid}:${d}`] = payload;
+    return payload;
+  }
+
+  async fetchProjectSdd(projectId) {
+    if (!this.url || !this.url.startsWith('http://127.0.0.1:')) return null;
+    const pid = String(projectId || '').trim();
+    if (!pid) return null;
+    const url = `${this.url}project-sdd?project=${encodeURIComponent(pid)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) throw new Error(`PROJECT_VIEWER_SDD_HTTP_${res.status}`);
+    const payload = await res.json();
+    this.lastSddByProject[pid] = payload;
+    return payload;
+  }
+
+  async fetchCard(projectId, taskId, version) {
+    if (!this.url || !this.url.startsWith('http://127.0.0.1:')) return null;
+    const pid = String(projectId || '').trim();
+    const tid = String(taskId || '').trim();
+    const ver = String(version || '').trim();
+    if (!pid || !tid || !ver) throw new Error('MISSING_CARD_PARAMS');
+    const url = `${this.url}card?project=${encodeURIComponent(pid)}&task=${encodeURIComponent(tid)}&version=${encodeURIComponent(ver)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) throw new Error(`PROJECT_VIEWER_CARD_HTTP_${res.status}`);
+    return await res.json();
   }
 
   async start({ port = 8765 } = {}) {
