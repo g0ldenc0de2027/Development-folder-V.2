@@ -1,6 +1,6 @@
 # T-283 — Жёсткая изоляция Phase B2 (df_worker / Docker), 4-актная сдача и Conformance-сьют ORCH-01..28
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -23,6 +23,9 @@
 - `orchestrator/test/orch-conformance-28.test.mjs`
 - `tests/orch-isolation-and-delivery.ps1`
 - `tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 
