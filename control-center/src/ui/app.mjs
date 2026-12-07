@@ -1,7 +1,7 @@
 import { renderCommandPaletteModal } from './command-palette.mjs';
 import { esc } from './components.mjs';
 import { createAntigravityTransport } from './transport.mjs';
-import { getSelectedAnalyticsProject } from './views/analytics-views.mjs';
+import { getProjectLifecycle, getSelectedAnalyticsProject } from './views/analytics-views.mjs';
 import { renderTicketDrawer } from './views/delivery-views.mjs';
 import './views/engineering-views.mjs';
 import './views/operations-views.mjs';
@@ -43,9 +43,11 @@ const state = {
   selectedAnalyticsProjectId: '',
   analyticsTaskFilter: 'all',
   analyticsTaskSearch: '',
+  analyticsGranularity: 'day',
   analyticsVelocityWindow: '24h',
   analyticsPeriodDays: 7,
   analyticsSyncing: false,
+  projectPlanModal: null,
   calibrator: { S: 2, M: 2, L: 1, XL: 0, rateRub: null },
   tasksViewMode: 'kanban',
   v2TaskSearch: '',
@@ -341,6 +343,36 @@ function renderModals() {
         </div>
       </div>`;
   }
+  if (state.projectPlanModal) {
+    const pp = state.projectPlanModal;
+    return `
+      <div class="backdrop center" data-action="close-modal">
+        <div class="modal" style="width:min(560px,100%);" onclick="event.stopPropagation()">
+          <div class="modal-head"><strong>Параметры сроков и бюджета: ${esc(pp.name || pp.projectId)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+          <div class="modal-body">
+            <div class="field-row">
+              <div class="field"><label>Начало разработки</label><input class="input" type="date" id="pp-start" value="${esc(pp.startDate || '')}" /></div>
+              <div class="field"><label>Плановая дата сдачи (необяз.)</label><input class="input" type="date" id="pp-end" value="${esc(pp.targetEndDate || '')}" /></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>Объём (задач)</label><input class="input" type="number" min="1" id="pp-tasks" value="${esc(pp.plannedTasks ?? 12)}" /></div>
+              <div class="field"><label>План трудозатрат (ч)</label><input class="input" type="number" min="1" step="0.5" id="pp-hours" value="${esc(pp.plannedHours ?? 48)}" /></div>
+              <div class="field"><label>Часов / раб. день</label><input class="input" type="number" min="1" max="16" step="0.5" id="pp-hpd" value="${esc(pp.hoursPerDay ?? 6)}" /></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>Раб. дней / нед.</label><select class="select" id="pp-wpw"><option value="5" ${Number(pp.workDaysPerWeek) === 5 ? 'selected' : ''}>5 (Пн–Пт)</option><option value="6" ${Number(pp.workDaysPerWeek) === 6 ? 'selected' : ''}>6</option><option value="7" ${Number(pp.workDaysPerWeek) === 7 ? 'selected' : ''}>7</option></select></div>
+              <div class="field"><label>Ставка (₽/ч)</label><input class="input" type="number" min="0" id="pp-rate" value="${esc(pp.rateRub ?? 1500)}" /></div>
+              <div class="field"><label>Бюджет ИИ ($)</label><input class="input" type="number" min="0" step="10" id="pp-ai" value="${esc(pp.plannedAiUsd ?? 200)}" /></div>
+              <div class="field"><label>Резерв риска (%)</label><input class="input" type="number" min="0" max="100" id="pp-risk" value="${esc(pp.riskBufferPct ?? 20)}" /></div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn btn-sm" data-action="close-modal">Отмена</button>
+            <button class="btn btn-sm btn-primary" data-action="submit-project-plan">Сохранить план и пересчитать</button>
+          </div>
+        </div>
+      </div>`;
+  }
   if (state.artifactModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
@@ -554,11 +586,12 @@ document.addEventListener('keydown', (ev) => {
     state.cmdQuery = '';
     render();
   } else if (ev.key === 'Escape') {
-    if (state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.addExtensionModal || state.artifactModal || state.confirmModal || state.selectedTicketId) {
+    if (state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.addExtensionModal || state.projectPlanModal || state.artifactModal || state.confirmModal || state.selectedTicketId) {
       state.cmdPaletteOpen = false;
       state.pricingModal = null;
       state.addProviderModal = false;
       state.addExtensionModal = false;
+      state.projectPlanModal = null;
       state.artifactModal = null;
       state.confirmModal = null;
       state.selectedTicketId = null;
@@ -654,6 +687,41 @@ document.addEventListener('click', async (ev) => {
 
     if (action === 'analytics-sync') {
       return await ensureAnalyticsHydrated({ forceRefresh: btn.dataset.refresh === '1' });
+    }
+    if (action === 'analytics-granularity') {
+      state.analyticsGranularity = btn.dataset.granularity || 'day';
+      return render();
+    }
+    if (action === 'open-project-plan') {
+      const proj = getSelectedAnalyticsProject(state);
+      if (!proj) return;
+      const lc = getProjectLifecycle(state, proj);
+      state.projectPlanModal = {
+        projectId: proj.id,
+        name: proj.name,
+        ...(lc?.plan || {}),
+        startDate: lc?.plan?.startDate || lc?.startDate || '',
+      };
+      return render();
+    }
+    if (action === 'submit-project-plan') {
+      const pp = state.projectPlanModal;
+      if (!pp) return;
+      await transport.callTool('app_save_project_plan', {
+        projectId: pp.projectId,
+        startDate: document.getElementById('pp-start')?.value || '',
+        targetEndDate: document.getElementById('pp-end')?.value || '',
+        plannedTasks: Number(document.getElementById('pp-tasks')?.value || 12),
+        plannedHours: Number(document.getElementById('pp-hours')?.value || 48),
+        hoursPerDay: Number(document.getElementById('pp-hpd')?.value || 6),
+        workDaysPerWeek: Number(document.getElementById('pp-wpw')?.value || 5),
+        rateRub: Number(document.getElementById('pp-rate')?.value || 1500),
+        plannedAiUsd: Number(document.getElementById('pp-ai')?.value || 200),
+        riskBufferPct: Number(document.getElementById('pp-risk')?.value || 20),
+      });
+      state.projectPlanModal = null;
+      await refreshDashboard(true);
+      return addToast('План сроков и бюджета сохранён');
     }
     if (action === 'analytics-period') {
       const days = Number(btn.dataset.days) || 7;
@@ -867,7 +935,7 @@ document.addEventListener('click', async (ev) => {
     if (action === 'close-drawer' || action === 'close-drawer-backdrop') { state.selectedTicketId = null; return render(); }
     if (action === 'close-modal') {
       state.cmdPaletteOpen = false; state.pricingModal = null; state.addProviderModal = false;
-      state.createAiTicketModal = false; state.newV2TaskModal = false;
+      state.createAiTicketModal = false; state.newV2TaskModal = false; state.projectPlanModal = null;
       state.addExtensionModal = false; state.artifactModal = null; state.confirmModal = null;
       return render();
     }

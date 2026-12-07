@@ -16,6 +16,7 @@ import {
 } from '../src/core/config-store.mjs';
 import { stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
+import { addWorkDays, aggregateDailySeries, computeProjectLifecycleModel } from '../src/core/project-lifecycle.mjs';
 import { ProcessSupervisor, MAX_RETAINED_JOBS, resolvePwshExecutable } from '../src/core/process-supervisor.mjs';
 import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
 import {
@@ -33,6 +34,7 @@ import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { createLogsScoreboardModule } from '../src/modules/logs-scoreboard.mjs';
 import { createMissionControlModule } from '../src/modules/mission-control.mjs';
 import { createPrReleaseGateModule } from '../src/modules/pr-release-gate.mjs';
+import { createProjectAnalyticsModule } from '../src/modules/project-analytics.mjs';
 import { createProjectsFactoryModule } from '../src/modules/projects-factory.mjs';
 import {
   computeWriteSetCollisions,
@@ -1000,4 +1002,93 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
   });
   assert.equal(unconfirmedUpgrade.isError, true);
   assert.match(unconfirmedUpgrade.structuredContent.error, /CONFIRMATION_REQUIRED/);
+});
+
+test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/week/month/all series, renders SVG charts, and persists project plans', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  assert.equal(addWorkDays('2026-12-07', 5, 5), '2026-12-11');
+
+  const daily = [
+    { date: '2026-11-24', commits: 2, prs: 1, added: 100, deleted: 20, activeHours: 1.5 },
+    { date: '2026-11-25', commits: 4, prs: 2, added: 220, deleted: 30, activeHours: 2.0 },
+    { date: '2026-12-01', commits: 5, prs: 3, added: 310, deleted: 40, activeHours: 3.0 },
+  ];
+  const byDay = aggregateDailySeries(daily, 'day', { rateRub: 1500, rubPerUsd: 80 });
+  const byWeek = aggregateDailySeries(daily, 'week', { rateRub: 1500, rubPerUsd: 80 });
+  const byMonth = aggregateDailySeries(daily, 'month', { rateRub: 1500, rubPerUsd: 80 });
+  const byAll = aggregateDailySeries(daily, 'all', { rateRub: 1500, rubPerUsd: 80 });
+
+  assert.equal(byDay.length, 3);
+  assert.equal(byDay[2].cumPrs, 6);
+  assert.equal(byWeek.length, 2);
+  assert.equal(byMonth.length, 2);
+  assert.equal(byAll.length, 1);
+  assert.equal(byAll[0].prs, 6);
+  assert.equal(byAll[0].commits, 11);
+
+  const proj = {
+    id: 'demo-proj',
+    name: 'Demo Lifecycle',
+    weightedProgress: { state: 'available', percent: 60, acceptedCount: 3, totalItems: 5, remainingWeight: 4 },
+    dateForecast: { state: 'forecast' },
+    timeline: { startDate: '', timeZone: 'Europe/Moscow', stages: [] },
+    cost: { state: 'available', asOf: '2026-12-07', values: { confirmedLaborRub: 45000, confirmedAiUsd: 50 }, exchange: { forecast: { source: 'cbr', state: 'current', rubPerUsd: 80 } } },
+    taskCounts: { total: 10, completed: 6, inWork: 2, reviewAcceptance: 1, blockers: 0, actionsRequired: 1, remaining: 4, other: 0 },
+    tasks: [],
+  };
+
+  const lc = computeProjectLifecycleModel(proj, {
+    savedPlan: { startDate: '2026-12-01', targetEndDate: '', plannedTasks: 10, plannedHours: 60, hoursPerDay: 6, workDaysPerWeek: 5, rateRub: 2000, plannedAiUsd: 100, riskBufferPct: 20 },
+    velocityAll: { kpi: { prsPerActiveHour: 1.5, mergedPrs: 6, activeHours: 6.5, ciPassRatePct: 100 }, series: { daily } },
+    todayIso: '2026-12-07',
+  });
+
+  assert.equal(lc.startDate, '2026-12-01');
+  assert.equal(lc.startSource, 'plan');
+  assert.equal(lc.schedule.baseWorkDays, 10);
+  assert.equal(lc.schedule.plannedEndDate, '2026-12-14');
+  assert.equal(lc.cost.initialLaborRub, 120000);
+  assert.equal(lc.cost.initialTotalRub, 153600);
+  assert.equal(lc.stages.length, 5);
+  assert.ok(lc.burndown.length >= 2);
+  assert.ok(lc.verdict.bullets.length >= 3);
+
+  const htmlDay = getView('project-progress').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'project-analytics': {
+          configured: true,
+          running: true,
+          port: 8765,
+          projects: [proj],
+          lifecycleByProject: { 'demo-proj': lc },
+          velocityByKey: { 'demo-proj:all': { kpi: { prsPerActiveHour: 1.5 }, series: { daily } } },
+          periodByKey: {},
+          sddByProject: {},
+        },
+      },
+    },
+    selectedAnalyticsProjectId: 'demo-proj',
+    analyticsGranularity: 'week',
+  });
+  assert.ok(htmlDay.includes('Паспорт сроков и стоимости'));
+  assert.ok(htmlDay.includes('Диаграмма сгорания остатка'));
+  assert.ok(htmlDay.includes('Как идёт разработка'));
+  assert.ok(htmlDay.includes('<polyline'));
+
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: '', kbRoot: '', configured: false } });
+  const mod = createModuleRegistry([createProjectAnalyticsModule()]);
+  const saveRes = await mod.invokeTool(
+    'app_save_project_plan',
+    { projectId: 'demo-proj', startDate: '2026-12-01', plannedTasks: 15, plannedHours: 90, rateRub: 1800, plannedAiUsd: 150, riskBufferPct: 15, _appToken: 'tok-plan' },
+    { store, sessionToken: 'tok-plan' },
+  );
+  assert.equal(saveRes.ok, true);
+  assert.equal(saveRes.plan.plannedHours, 90);
+  const reloaded = await store.readControlConfig();
+  assert.equal(reloaded.projectPlans['demo-proj']?.rateRub, 1800);
 });

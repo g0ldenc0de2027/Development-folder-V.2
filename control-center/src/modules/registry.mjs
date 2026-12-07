@@ -114,6 +114,7 @@ const ALWAYS_MUTATING_TOOLS = new Set([
   'app_ticket_action',
   'app_run_extension',
   'app_wave_action',
+  'app_save_project_plan',
 ]);
 
 function isMutatingInvocation(name, args) {
