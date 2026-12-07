@@ -2493,6 +2493,131 @@ function Invoke-KbInboxReject {
     }
 }
 
+function Get-KbSafeProp {
+    param([Parameter(Mandatory)][object]$Obj, [Parameter(Mandatory)][string]$Name, $Default = '')
+    if ($Obj -is [System.Collections.IDictionary]) {
+        if ($Obj.Contains($Name)) { return $Obj[$Name] }
+        return $Default
+    }
+    $prop = $Obj.PSObject.Properties[$Name]
+    if ($null -ne $prop) { return $prop.Value }
+    return $Default
+}
+
+function Select-KbBitemporalSlice {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Edges,
+        [Parameter(Mandatory)][string]$AsOfValidUtc,
+        [Parameter(Mandatory)][string]$AsOfTxUtc
+    )
+
+    $validAt = [DateTimeOffset]::Parse($AsOfValidUtc, [Globalization.CultureInfo]::InvariantCulture)
+    $txAt = [DateTimeOffset]::Parse($AsOfTxUtc, [Globalization.CultureInfo]::InvariantCulture)
+
+    $matched = [System.Collections.Generic.List[object]]::new()
+    foreach ($edge in $Edges) {
+        if ($null -eq $edge) { continue }
+        $vFromRaw = [string](Get-KbSafeProp -Obj $edge -Name 'valid_from' -Default '')
+        $tFromRaw = [string](Get-KbSafeProp -Obj $edge -Name 'tx_from' -Default '')
+        if ([string]::IsNullOrWhiteSpace($vFromRaw) -or [string]::IsNullOrWhiteSpace($tFromRaw)) { continue }
+        $vFrom = [DateTimeOffset]::Parse($vFromRaw, [Globalization.CultureInfo]::InvariantCulture)
+        $tFrom = [DateTimeOffset]::Parse($tFromRaw, [Globalization.CultureInfo]::InvariantCulture)
+        $vToRaw = [string](Get-KbSafeProp -Obj $edge -Name 'valid_to' -Default '')
+        $tToRaw = [string](Get-KbSafeProp -Obj $edge -Name 'tx_to' -Default '')
+        $vToOk = if ([string]::IsNullOrWhiteSpace($vToRaw)) { $true } else { $validAt -lt [DateTimeOffset]::Parse($vToRaw, [Globalization.CultureInfo]::InvariantCulture) }
+        $tToOk = if ([string]::IsNullOrWhiteSpace($tToRaw)) { $true } else { $txAt -lt [DateTimeOffset]::Parse($tToRaw, [Globalization.CultureInfo]::InvariantCulture) }
+        if ($validAt -ge $vFrom -and $vToOk -and $txAt -ge $tFrom -and $tToOk) {
+            $matched.Add($edge)
+        }
+    }
+    return @($matched)
+}
+
+function Build-KbOptMemTree {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Records
+    )
+
+    $tree = [ordered]@{}
+    foreach ($rec in $Records) {
+        if ($null -eq $rec) { continue }
+        $domVal = [string](Get-KbSafeProp -Obj $rec -Name 'domain' -Default '')
+        $dom = if ([string]::IsNullOrWhiteSpace($domVal)) { 'general' } else { $domVal }
+        if (-not $tree.Contains($dom)) {
+            $tree[$dom] = [System.Collections.Generic.List[object]]::new()
+        }
+        $tree[$dom].Add([pscustomobject][ordered]@{
+            id      = [string](Get-KbSafeProp -Obj $rec -Name 'id' -Default '')
+            title   = [string](Get-KbSafeProp -Obj $rec -Name 'title' -Default '')
+            status  = [string](Get-KbSafeProp -Obj $rec -Name 'status' -Default '')
+            summary = [string](Get-KbSafeProp -Obj $rec -Name 'summary' -Default '')
+        })
+    }
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        format        = 'OPTMEM_TREE_V1'
+        domainsCount  = $tree.Count
+        domains       = $tree
+    }
+}
+
+function Invoke-KbFreshnessRadar {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Records,
+        [Parameter(Mandatory)][hashtable]$CurrentLockHashes,
+        [hashtable]$CurrentSourceHashes = @{},
+        [string]$NowUtc = ([DateTimeOffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture))
+    )
+
+    $nowDto = [DateTimeOffset]::Parse($NowUtc, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
+    $results = [System.Collections.Generic.List[object]]::new()
+    $staleCount = 0
+
+    foreach ($rec in $Records) {
+        if ($null -eq $rec) { continue }
+        $reasons = [System.Collections.Generic.List[string]]::new()
+        $recId = [string](Get-KbSafeProp -Obj $rec -Name 'id' -Default '')
+        $staleAfter = [string](Get-KbSafeProp -Obj $rec -Name 'stale_after' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($staleAfter)) {
+            $exp = [DateTimeOffset]::Parse($staleAfter, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
+            if ($nowDto -ge $exp) {
+                $reasons.Add('STALE_AFTER_EXPIRED')
+            }
+        }
+        $lockKey = [string](Get-KbSafeProp -Obj $rec -Name 'lockfileKey' -Default '')
+        $lockHash = [string](Get-KbSafeProp -Obj $rec -Name 'lockfileSha256' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($lockKey)) {
+            if (-not $CurrentLockHashes.ContainsKey($lockKey) -or [string]$CurrentLockHashes[$lockKey] -cne $lockHash) {
+                $reasons.Add('LOCKFILE_DRIFT_DETECTED')
+            }
+        }
+        $srcHash = [string](Get-KbSafeProp -Obj $rec -Name 'sourceSha256' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($srcHash) -and $CurrentSourceHashes.ContainsKey($recId)) {
+            if ([string]$CurrentSourceHashes[$recId] -cne $srcHash) {
+                $reasons.Add('SOURCE_HASH_DRIFT_DETECTED')
+            }
+        }
+
+        $isStale = ($reasons.Count -gt 0)
+        if ($isStale) { $staleCount++ }
+        $results.Add([pscustomobject][ordered]@{
+            id              = $recId
+            freshnessStatus = if ($isStale) { 'STALE_REVIEW_REQUIRED' } else { 'FRESH' }
+            reasons         = @($reasons)
+        })
+    }
+
+    return [pscustomobject][ordered]@{
+        checkedAtUtc = $nowDto.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        totalRecords = $results.Count
+        staleCount   = $staleCount
+        records      = @($results)
+    }
+}
+
 Export-ModuleMember -Function @(
     'Assert-KbLocalPath',
     'Resolve-KbSharedRoot',
@@ -2509,5 +2634,8 @@ Export-ModuleMember -Function @(
     'Get-KbInboxItems',
     'Get-KbInboxItem',
     'Test-KbInboxItem',
-    'Invoke-KbInboxReject'
+    'Invoke-KbInboxReject',
+    'Select-KbBitemporalSlice',
+    'Build-KbOptMemTree',
+    'Invoke-KbFreshnessRadar'
 )
