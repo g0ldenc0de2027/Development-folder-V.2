@@ -154,3 +154,12 @@ pwsh -NoProfile -File scripts/df.ps1 pr preflight -Number <N> -HeadSha <head> -B
 ```
 
 Inspect live PRs and CI workflow runs at the [V2 Pull Requests](https://github.com/g0ldenc0de2027/Development-folder-V.2/pulls) and [GitHub Actions](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions) pages.
+
+## 8. Desktop Shell & Windows Installer (`T-284`)
+
+- **Build External Release Package (outside Git tree):**
+  ```powershell
+  pwsh -NoProfile -File scripts/build-desktop-installer.ps1 -OutDir <external-release-dir> -BuildExe
+  ```
+  Produces a deterministic archive, `SHA256SUMS.txt`, and an optional Windows `.exe` setup bundle strictly under the external `$OutDir` so zero binaries are committed to Git.
+- **Security & Data Persistence:** binds strictly to `127.0.0.1` with a per-launch random Bearer token, enforces a 3-runtime boundary (the renderer has no direct Node/OS access; LAN opt-in permanently blocks lifecycle/shutdown routes and applies per-source rate lockout), and persists `runtime.sqlite` in a local NTFS non-cloud-sync directory preserved across upgrades and uninstall (`uninstall.ps1`).

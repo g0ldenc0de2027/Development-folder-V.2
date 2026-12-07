@@ -158,3 +158,12 @@ pwsh -NoProfile -File scripts/df.ps1 pr preflight -Number <N> -HeadSha <head> -B
 ```
 
 Проверить состояние живых PR и запусков GitHub Actions можно в [списке PR репозитория](https://github.com/g0ldenc0de2027/Development-folder-V.2/pulls) и на [странице Actions](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions).
+
+## 8. Десктопная сборка и установка (`T-284`)
+
+- **Сборка дистрибутива (вне репозитория):**
+  ```powershell
+  pwsh -NoProfile -File scripts/build-desktop-installer.ps1 -OutDir <external-release-dir> -BuildExe
+  ```
+  Скрипт формирует детерминированный пакет, контрольные суммы `SHA256SUMS.txt` и при наличии `iexpress.exe` собирает Windows `.exe` инсталлятор строго во внешний каталог `$OutDir` (в Git бинарные `.exe` не коммитятся).
+- **Безопасность и хранение данных:** десктопная оболочка привязана к `127.0.0.1` с одноразовым Bearer-токеном запуска, разделяет 3 рантайма (`Renderer` без доступа к Node/OS API) и требует локальный каталог данных NTFS вне `OneDrive`/`Dropbox`/`Google Drive` (сохраняется при обновлении и удалении через `uninstall.ps1`).
