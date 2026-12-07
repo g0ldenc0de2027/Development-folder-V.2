@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "description": "Full Multi-AI & IDE provider catalog for DF Control Center (3 Primary Lead/Hybrid + 16 Extended Workers)",
+  "description": "Full Multi-AI & IDE provider catalog for DF Control Center (3 Primary Lead/Hybrid + 18 Extended Workers)",
   "providers": [
     {
       "id": "antigravity",
@@ -420,7 +420,53 @@
       "models": [
         { "id": "auto", "label": "Kiro Auto", "visible": true },
         { "id": "claude-sonnet", "label": "claude-sonnet", "visible": true },
-        { "id": "claude-opus", "label": "claude-opus", "visible": true }
+        { "id": "claude-opus", "label": "claude-opus", "visible": true },
+        { "id": "amazon/ergo-1.0", "label": "Amazon Ergo 1.0", "visible": true }
+      ]
+    },
+    {
+      "id": "muse-wonder",
+      "group": "extended",
+      "displayName": "Muse Wonder Full (Max)",
+      "vendor": "meta",
+      "category": "hybrid",
+      "executionMode": "cli_headless",
+      "supportedChannels": ["CLI", "API", "IDE"],
+      "defaultChannel": "CLI",
+      "binaryHints": ["muse", "muse-code"],
+      "apiEnvHints": ["META_API_KEY", "MUSE_API_KEY"],
+      "defaultCommand": "muse",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "--effort",
+      "supportsEffort": true,
+      "supportedEfforts": ["low", "medium", "high", "max"],
+      "models": [
+        { "id": "muse-wonder-full-max", "label": "Muse Wonder Full (Max)", "contextWindow": 1000000, "visible": true },
+        { "id": "muse-wonder-full", "label": "Muse Wonder Full", "contextWindow": 1000000, "visible": true },
+        { "id": "muse-wonder", "label": "Muse Wonder", "contextWindow": 1000000, "visible": true }
+      ]
+    },
+    {
+      "id": "ergo",
+      "group": "extended",
+      "displayName": "Ergo (Amazon)",
+      "vendor": "amazon",
+      "category": "hybrid",
+      "executionMode": "cli_headless",
+      "supportedChannels": ["API", "CLI", "IDE"],
+      "defaultChannel": "API",
+      "binaryHints": ["ergo", "opencode", "kiro-cli"],
+      "apiEnvHints": ["AWS_BEARER_TOKEN_BEDROCK", "OPENROUTER_API_KEY", "ERGO_API_KEY"],
+      "defaultCommand": "opencode",
+      "defaultArgs": [],
+      "modelFlag": "--model",
+      "effortFlag": "",
+      "supportsEffort": true,
+      "supportedEfforts": ["low", "medium", "high"],
+      "models": [
+        { "id": "amazon/ergo-1.0", "label": "Amazon Ergo 1.0 (1M ctx)", "contextWindow": 1000000, "visible": true },
+        { "id": "global.amazon.ergo-1.0", "label": "Bedrock Ergo 1.0 (Global)", "contextWindow": 1000000, "visible": true }
       ]
     }
   ]
