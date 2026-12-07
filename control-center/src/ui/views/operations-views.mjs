@@ -16,6 +16,29 @@ import {
 } from '../components.mjs';
 import { registerView } from './registry.mjs';
 
+function formatCheckTimestamp(iso) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return 'не проверялось';
+  return new Date(iso).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+}
+
+function renderCliFreshnessPill(freshness = {}) {
+  const status = freshness.cliFreshnessStatus || freshness.freshnessStatus || 'NOT_CHECKED';
+  const latest = freshness.cliLatestVersion;
+  if (status === 'UP_TO_DATE') {
+    return '<span class="pill pill-ok">Актуален</span>';
+  }
+  if (status === 'UPDATE_AVAILABLE') {
+    return `<span class="pill pill-warn">Обновить${latest ? ` -> ${esc(latest)}` : ''}</span>`;
+  }
+  if (status === 'NOT_INSTALLED') {
+    return '<span class="pill">Не установлен</span>';
+  }
+  if (status === 'CHECK_FAILED') {
+    return '<span class="pill pill-danger">Ошибка проверки</span>';
+  }
+  return '<span class="pill">Не проверен</span>';
+}
+
 function renderProviderCard(p, state, { isExtended = false } = {}) {
   const cfg = p.config || {};
   const health = p.health || { light: cfg.enabled ? 'GREEN' : 'RED', label: cfg.enabled ? 'Готов' : 'Выключен', reason: '' };
@@ -233,7 +256,11 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       ${domainsHtml}
 
       <div class="inline-actions" style="justify-content:space-between;margin-top:auto;">
-        <div class="section-sub">${p.scoreboard?.cooldownUntilUtc ? `Cooldown до ${esc(p.scoreboard.cooldownUntilUtc)}` : `CLI: ${esc(p.cliVersion)}`}</div>
+        <div class="section-sub">
+          ${p.scoreboard?.cooldownUntilUtc
+            ? `Cooldown до ${esc(p.scoreboard.cooldownUntilUtc)}`
+            : `Усилие: <strong>${esc(cfg.reasoningEffort || 'default')}</strong> · CLI: <strong>${esc(p.cliVersion)}</strong> ${renderCliFreshnessPill(p.cliFreshness)}${p.cliFreshness?.lastCheckedUtc ? ` · ${esc(formatCheckTimestamp(p.cliFreshness.lastCheckedUtc))}` : ''}`}
+        </div>
         <div class="inline-actions">
           ${p.scoreboard?.cooldownUntilUtc ? `<button class="btn btn-sm btn-warn" data-action="clear-cooldown" data-provider="${esc(p.providerId)}">Сброс Cooldown</button>` : ''}
           <button class="btn btn-sm btn-primary" data-action="save-provider" data-provider="${esc(p.providerId)}">Сохранить</button>
@@ -381,6 +408,7 @@ registerView({
     const extended = fleet.extended || [];
     const fs = fleet.fleetSummary || {};
     const arb = fleet.arbiterLedger || {};
+    const cliFresh = fleet.cliFreshness || {};
     const pol = fleet.policies || {};
     const search = String(state.fleetSearch || '').trim().toLowerCase();
 
@@ -406,6 +434,8 @@ registerView({
         </div>
         <div class="inline-actions">
           <span class="pill ${arb.available ? 'pill-ok' : ''}">WAL Ledger: ${arb.available ? `${arb.tasksTotal || 0} задач · ${arb.activeRunsCount || 0} актив.` : 'Не инициализирован'}</span>
+          <span class="pill ${((cliFresh.failedCount || 0) > 0 || (cliFresh.updateAvailableCount || 0) > 0) ? 'pill-warn' : 'pill-ok'}">CLI обн.: ${cliFresh.updateAvailableCount || 0}${cliFresh.failedCount ? ` · ош.: ${cliFresh.failedCount}` : ''}${cliFresh.checkedAtUtc ? ` · ${esc(formatCheckTimestamp(cliFresh.checkedAtUtc))}` : ''}</span>
+          <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
           <span class="pill pill-danger">🔴 Выкл / Проблема: ${fs.redCount ?? 0}</span>
         </div>
       </div>
@@ -486,6 +516,7 @@ registerView({
     const dailySeries = usage.dailySeries || [];
     const fa = usage.fleetAnalytics || {};
     const arb = usage.arbiterLedger || {};
+    const cliFresh = usage.cliFreshness || {};
     const periods = [
       { key: 'today', label: 'Сегодня' },
       { key: 'week', label: 'Неделя (7 дн.)' },
@@ -531,6 +562,7 @@ registerView({
           <div class="panel-title">Сводка токенов, кэша и расчётной стоимости</div>
           <div class="inline-actions">
             ${periods.map((p) => `<button class="btn btn-sm ${curPeriod === p.key ? 'btn-primary' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">${esc(p.label)}</button>`).join('')}
+            <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
             <button class="btn btn-sm" data-action="refresh-usage">🔄 Обновить метрики</button>
           </div>
         </div>
@@ -681,6 +713,37 @@ registerView({
 
       <div class="panel">
         <div class="panel-head">
+          <div class="panel-title">Рейтинг агентов и свежесть CLI (ИИ · Модель · Усилие · CLI · Проверка)</div>
+          <div class="inline-actions">
+            <span class="pill ${((cliFresh.failedCount || 0) > 0 || cliFresh.updateAvailableCount > 0) ? 'pill-warn' : 'pill-ok'}">CLI провер.: ${cliFresh.checkedAtUtc ? esc(formatCheckTimestamp(cliFresh.checkedAtUtc)) : 'ожидание автопроверки'}${cliFresh.failedCount ? ` · ош.: ${cliFresh.failedCount}` : ''}</span>
+            <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap" style="max-height:290px;overflow-y:auto;">
+            <table class="cc-table">
+              <thead>
+                <tr><th>ИИ</th><th>Модель</th><th>Усилие</th><th>Канал / Статус</th><th>Версия CLI / Свежесть</th><th>Последняя проверка</th><th>Запуски / Score</th></tr>
+              </thead>
+              <tbody>
+                ${(lbRows.length > 0 ? lbRows : []).slice().sort((a, b) => (b.compositeScore - a.compositeScore) || (b.runsTotal - a.runsTotal) || (b.enabled ? 1 : 0) - (a.enabled ? 1 : 0) || a.providerId.localeCompare(b.providerId)).map((r) => `
+                  <tr>
+                    <td><strong>${esc(r.displayName || r.providerId)}</strong><div class="section-sub mono">${esc(r.providerId)}</div></td>
+                    <td class="mono">${esc(r.modelId || 'default')}</td>
+                    <td><span class="pill">${esc(r.effortLevel || 'default')}</span></td>
+                    <td><span class="pill ${r.healthLight === 'GREEN' ? 'pill-ok' : 'pill-danger'}">${esc(r.channel)} · ${r.healthLight === 'GREEN' ? '🟢' : '🔴'}</span></td>
+                    <td class="mono section-sub">${esc(r.cliVersion || '—')} ${renderCliFreshnessPill(r)}</td>
+                    <td class="section-sub mono">${esc(formatCheckTimestamp(r.cliLastCheckedUtc))}</td>
+                    <td class="mono"><strong>${r.runsTotal || 0}</strong> / <strong>${Math.round(r.compositeScore || 0)}</strong></td>
+                  </tr>`).join('') || '<tr><td colspan="7" class="section-sub">Нет данных по агентам</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
           <div class="panel-title">Полная таблица по каждой модели (${esc(periods.find((x) => x.key === curPeriod)?.label)})</div>
           <div class="inline-actions">
             <input class="input" style="width:165px;" id="models-search-input" placeholder="Поиск модели..." value="${esc(state.modelsSearch || '')}" />
@@ -694,16 +757,33 @@ registerView({
           <div class="table-wrap">
             <table class="cc-table">
               <thead>
-                <tr><th>Провайдер</th><th>Модель</th><th>Запуски / Score</th><th>Контекст / Квота</th><th>In / Cached / Out / Reas.</th><th>Итого ток.</th><th>Тариф $/1M</th><th>Оценка $ (Сберёг кэш)</th><th></th></tr>
+                <tr><th>Провайдер</th><th>Модель</th><th>Усилие</th><th>Версия CLI / Свежесть</th><th>Запуски / Score</th><th>Контекст / Квота</th><th>In / Cached / Out / Reas.</th><th>Итого ток.</th><th>Тариф $/1M</th><th>Оценка $ (Сберёг кэш)</th><th></th></tr>
               </thead>
               <tbody>
                 ${enrichedModels.map((m) => {
                   const w = m.w || {};
                   const rateKey = `${m.providerId}:${m.modelId}`;
+                  const lbEntry = lbRows.find((r) => r.providerId === m.providerId && r.modelId === m.modelId)
+                    || lbRows.find((r) => r.providerId === m.providerId)
+                    || {};
+                  const effort = (m.arb?.effortLevel && m.arb.effortLevel !== 'default' ? m.arb.effortLevel : null)
+                    || lbEntry.effortLevel
+                    || m.arb?.effortLevel
+                    || 'default';
+                  const arbStatus = m.arb?.cliFreshnessStatus && m.arb.cliFreshnessStatus !== 'NOT_CHECKED' ? m.arb.cliFreshnessStatus : null;
+                  const lbStatus = lbEntry.cliFreshnessStatus && lbEntry.cliFreshnessStatus !== 'NOT_CHECKED' ? lbEntry.cliFreshnessStatus : null;
+                  const cliInfo = {
+                    cliVersion: m.arb?.cliVersion || lbEntry.cliVersion || null,
+                    cliLatestVersion: m.arb?.cliLatestVersion || lbEntry.cliLatestVersion || null,
+                    cliFreshnessStatus: arbStatus || lbStatus || 'NOT_CHECKED',
+                    cliLastCheckedUtc: m.arb?.cliLastCheckedUtc || lbEntry.cliLastCheckedUtc || null,
+                  };
                   return `
                     <tr>
                       <td><span class="pill">${esc(m.providerId)}</span></td>
                       <td><strong>${esc(m.displayName)}</strong><div class="section-sub mono">${esc(m.modelId)}</div></td>
+                      <td><span class="pill">${esc(effort)}</span></td>
+                      <td class="mono section-sub">${esc(cliInfo.cliVersion || '—')} ${renderCliFreshnessPill(cliInfo)}<div class="section-sub">${esc(formatCheckTimestamp(cliInfo.cliLastCheckedUtc))}</div></td>
                       <td class="mono section-sub">${m.arb ? `${m.arb.runsTotal} зап. · Score ${Math.round(m.arb.compositeScore)}` : '—'}</td>
                       <td class="section-sub">
                         ${m.contextWindow ? `ctx ${fmtCompact(m.contextWindow)}` : '—'}

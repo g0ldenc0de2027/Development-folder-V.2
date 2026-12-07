@@ -117,6 +117,19 @@ function isUserEditingInput() {
 let refreshInFlight = null;
 let refreshSeq = 0;
 let analyticsSyncInFlight = null;
+let cliFreshnessLastAttemptMs = 0;
+let cliFreshnessInFlight = null;
+
+function maybeAutoCheckCliFreshness() {
+  const cf = state.dashboard?.summaries?.['fleet-models']?.cliFreshness;
+  if (!cf?.autoCheckDue || cliFreshnessInFlight) return;
+  if (Date.now() - cliFreshnessLastAttemptMs < 60_000) return;
+  cliFreshnessLastAttemptMs = Date.now();
+  cliFreshnessInFlight = transport.callTool('app_check_cli_freshness', { force: false })
+    .then(() => refreshDashboard(true, { background: true }))
+    .catch(() => {})
+    .finally(() => { cliFreshnessInFlight = null; });
+}
 
 function getViewerPort() {
   const raw = Number(state.dashboard?.summaries?.['queue-workbenches']?.projectViewer?.port);
@@ -799,6 +812,17 @@ document.addEventListener('click', async (ev) => {
       await refreshDashboard(true);
       return addToast('Каталоги моделей и квоты обновлены');
     }
+    if (action === 'check-cli-freshness') {
+      const res = await transport.callTool('app_check_cli_freshness', { force: true });
+      await refreshDashboard(true);
+      const upd = res?.freshness?.summary?.updateAvailableCount ?? 0;
+      const tot = res?.freshness?.summary?.totalChecked ?? 0;
+      const fail = res?.freshness?.summary?.failedCount ?? 0;
+      if (tot > 0 && fail === tot) {
+        return addToast(`Не удалось проверить CLI (ошибок: ${fail})`, 'err');
+      }
+      return addToast(`Свежесть CLI проверена (${tot} пров., обновлений: ${upd}${fail ? `, ошибок: ${fail}` : ''})`);
+    }
     if (action === 'refresh-usage') {
       await transport.callTool('app_refresh_usage', {});
       await refreshDashboard(true);
@@ -1367,11 +1391,13 @@ async function boot() {
   state.hostCaps = hostInfo.capabilities || {};
   await refreshDashboard(true);
   ensureAnalyticsHydrated();
+  maybeAutoCheckCliFreshness();
   state.refreshTimer = setInterval(() => {
     const activeCount = state.dashboard?.summaries?.['mission-control']?.activeJobs?.length || 0;
     if (state.autoRefresh && activeCount > 0) {
       refreshDashboard(true, { background: true });
     }
+    maybeAutoCheckCliFreshness();
   }, 5000);
 }
 

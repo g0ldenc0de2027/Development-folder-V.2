@@ -33,6 +33,10 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
       totalTokensOut: 0,
       totalCostUsd: 0,
       totalCacheSavingsUsd: 0,
+      upToDateCount: 0,
+      updateAvailableCount: 0,
+      notInstalledCount: 0,
+      lastCheckedUtc: null,
     },
   };
 
@@ -80,6 +84,10 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
     let enabledCount = 0;
     let greenCount = 0;
     let redCount = 0;
+    let upToDateCount = 0;
+    let updateAvailableCount = 0;
+    let notInstalledCount = 0;
+    let lastCheckedUtc = null;
 
     const telemetryRows = statsRows.map((row) => {
       let domainScores = {};
@@ -93,6 +101,15 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
       if (isEnabled) enabledCount += 1;
       if (isGreen) greenCount += 1;
       else redCount += 1;
+
+      const freshness = row.cli_freshness_status || 'NOT_CHECKED';
+      if (freshness === 'UP_TO_DATE') upToDateCount += 1;
+      else if (freshness === 'UPDATE_AVAILABLE') updateAvailableCount += 1;
+      else if (freshness === 'NOT_INSTALLED') notInstalledCount += 1;
+      const checkedAt = row.cli_last_checked_utc || null;
+      if (checkedAt && (!lastCheckedUtc || checkedAt > lastCheckedUtc)) {
+        lastCheckedUtc = checkedAt;
+      }
 
       const runs = Number(row.runs_total) || 0;
       const succ = Number(row.runs_succeeded) || 0;
@@ -116,9 +133,14 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
         providerId: row.provider_id,
         modelId: row.model_id,
         channel: row.channel,
+        effortLevel: row.effort_level || 'default',
         enabled: isEnabled,
         healthLight: isGreen ? 'GREEN' : 'RED',
         healthReason: row.health_reason || 'NOT_PROBED',
+        cliVersion: row.cli_version || null,
+        cliLatestVersion: row.cli_latest_version || null,
+        cliFreshnessStatus: freshness,
+        cliLastCheckedUtc: checkedAt,
         runsTotal: runs,
         runsSucceeded: succ,
         firstPassCount: fp,
@@ -162,6 +184,10 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
         totalTokensOut,
         totalCostUsd: Math.round(totalCostUsd * 10000) / 10000,
         totalCacheSavingsUsd: Math.round(totalCacheSavingsUsd * 10000) / 10000,
+        upToDateCount,
+        updateAvailableCount,
+        notInstalledCount,
+        lastCheckedUtc,
       },
     };
   } catch (err) {
@@ -172,5 +198,91 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
     } catch {
       // ignore close errors
     }
+  }
+}
+
+const VALID_FRESHNESS_STATUSES = new Set([
+  'UP_TO_DATE',
+  'UPDATE_AVAILABLE',
+  'NOT_INSTALLED',
+  'CHECK_FAILED',
+  'NOT_CHECKED',
+]);
+
+/**
+ * Safely writes CLI version & freshness check metadata back to existing ARBITER ledger rows.
+ * Never creates or migrates the database if missing or v1.
+ * @param {string} v2Root
+ * @param {Record<string, { cliVersion?: string|null, cliLatestVersion?: string|null, freshnessStatus?: string, lastCheckedUtc?: string|null }>} freshnessByProvider
+ * @param {string} [dbPathOverride]
+ */
+export async function writeCliFreshnessToArbiter(v2Root, freshnessByProvider = {}, dbPathOverride = '') {
+  const dbPath = dbPathOverride
+    ? path.resolve(dbPathOverride)
+    : (v2Root ? path.join(v2Root, '.work', 'arbiter', 'runtime.sqlite') : '');
+  if (!dbPath || !freshnessByProvider || typeof freshnessByProvider !== 'object') {
+    return { updatedCount: 0, skipped: 'INVALID_INPUT' };
+  }
+  try {
+    await fs.access(dbPath);
+  } catch {
+    return { updatedCount: 0, skipped: 'LEDGER_MISSING' };
+  }
+
+  let db = null;
+  try {
+    const sqliteMod = await import('node:sqlite');
+    if (typeof sqliteMod?.DatabaseSync !== 'function') {
+      return { updatedCount: 0, skipped: 'NODE_SQLITE_UNAVAILABLE' };
+    }
+    db = new sqliteMod.DatabaseSync(dbPath);
+    db.exec('PRAGMA busy_timeout = 3000;');
+    const cols = new Set(db.prepare('PRAGMA table_info(model_telemetry_stats)').all().map((c) => c.name));
+    const requiredCols = ['effort_level', 'cli_version', 'cli_latest_version', 'cli_freshness_status', 'cli_last_checked_utc'];
+    if (requiredCols.some((c) => !cols.has(c))) {
+      return { updatedCount: 0, skipped: 'SCHEMA_V1_UNSUPPORTED' };
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedCount = 0;
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const stmt = db.prepare(`
+        UPDATE model_telemetry_stats
+        SET cli_version = ?,
+            cli_latest_version = ?,
+            cli_freshness_status = ?,
+            cli_last_checked_utc = ?,
+            updated_at_utc = ?
+        WHERE provider_id = ?
+      `);
+      for (const [providerId, entry] of Object.entries(freshnessByProvider)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const status = VALID_FRESHNESS_STATUSES.has(entry.freshnessStatus) ? entry.freshnessStatus : 'NOT_CHECKED';
+        const checkedAt = entry.lastCheckedUtc || nowIso;
+        const res = stmt.run(
+          entry.cliVersion ?? null,
+          entry.cliLatestVersion ?? null,
+          status,
+          checkedAt,
+          nowIso,
+          providerId,
+        );
+        updatedCount += Number(res?.changes || 0);
+      }
+      db.exec('COMMIT;');
+    } catch (txErr) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {}
+      throw txErr;
+    }
+    return { updatedCount };
+  } catch (err) {
+    return { updatedCount: 0, error: err?.message || 'ARBITER_WRITE_ERROR' };
+  } finally {
+    try {
+      db?.close();
+    } catch {}
   }
 }

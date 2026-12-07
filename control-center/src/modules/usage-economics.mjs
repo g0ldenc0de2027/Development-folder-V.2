@@ -1,14 +1,40 @@
 import { computeProviderHealth, discoverAllAdapters } from '../core/adapters.mjs';
 import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
+import { readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { collectAllTelemetry } from '../core/telemetry-collector.mjs';
 
 const STANDARD_DOMAINS = ['architecture', 'backend', 'ui', 'tests', 'security', 'review'];
 
-function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbiterLedger }) {
+function pickFreshnessForProvider(pid, adapter, arbExact, arbRows, cachedFreshness) {
+  const c = cachedFreshness?.providers?.[pid] || null;
+  const arbWithCli = arbExact?.cliLastCheckedUtc || arbExact?.cliVersion
+    ? arbExact
+    : arbRows.find((r) => r.cliLastCheckedUtc || r.cliVersion || (r.cliFreshnessStatus && r.cliFreshnessStatus !== 'NOT_CHECKED'));
+  return {
+    cliVersion: c?.cliVersion || arbWithCli?.cliVersion || adapter?.cliVersion || null,
+    cliLatestVersion: c?.cliLatestVersion || arbWithCli?.cliLatestVersion || null,
+    cliFreshnessStatus: c?.freshnessStatus || arbWithCli?.cliFreshnessStatus || 'NOT_CHECKED',
+    cliLastCheckedUtc: c?.lastCheckedUtc || arbWithCli?.cliLastCheckedUtc || null,
+  };
+}
+
+function normChannel(ch) {
+  return ch === 'IDE_RELAY' ? 'IDE' : (ch || 'IDE');
+}
+
+function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbiterLedger, cachedFreshness }) {
   const sbById = new Map((scoreboard?.agents || []).map((a) => [a.id, a]));
   const arbiterMap = new Map();
+  const arbiterByChMap = new Map();
   for (const row of arbiterLedger?.telemetryRows || []) {
-    arbiterMap.set(`${row.providerId}::${row.modelId}`, row);
+    const ch = normChannel(row.channel);
+    const chKey = `${row.providerId}::${row.modelId}::${ch}`;
+    if (!arbiterByChMap.has(chKey)) arbiterByChMap.set(chKey, row);
+    const key = `${row.providerId}::${row.modelId}`;
+    const prev = arbiterMap.get(key);
+    if (!prev || (Number(row.compositeScore) || 0) > (Number(prev.compositeScore) || 0)) {
+      arbiterMap.set(key, row);
+    }
   }
 
   const byChannel = {
@@ -47,17 +73,23 @@ function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbite
     const maxArbScore = provArbRows.reduce((m, r) => Math.max(m, Number(r.compositeScore) || 0), 0);
 
     const activeModel = agCfg.model || adapter.models?.[0]?.id || 'default';
-    const arbExact = arbiterMap.get(`${pid}::${activeModel}`);
+    const arbExact = arbiterByChMap.get(`${pid}::${activeModel}::${ch}`) || arbiterMap.get(`${pid}::${activeModel}`);
     const compositeScore = arbExact?.compositeScore ?? (maxArbScore || (sbEntry?.compositeScore ? Math.round(Number(sbEntry.compositeScore) * 100) : 0));
+    const fresh = pickFreshnessForProvider(pid, adapter, arbExact, provArbRows, cachedFreshness);
 
     leaderboardMap.set(`${pid}::${activeModel}`, {
       providerId: pid,
       displayName: adapter.displayName,
       modelId: activeModel,
+      effortLevel: agCfg.reasoningEffort || arbExact?.effortLevel || 'default',
       channel: ch,
       enabled: Boolean(agCfg.enabled),
       healthLight: health.light,
       healthReason: health.reason,
+      cliVersion: fresh.cliVersion,
+      cliLatestVersion: fresh.cliLatestVersion,
+      cliFreshnessStatus: fresh.cliFreshnessStatus,
+      cliLastCheckedUtc: fresh.cliLastCheckedUtc,
       totalTokens: (Number(wAll.totalTokens) || 0) + (Number(arbExact?.totalTokens) || 0),
       costUsd: Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arbExact?.costUsdTotal) || 0)) * 10000) / 10000,
       cacheSavingsUsd: Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arbExact?.cacheSavingsTotal) || 0)) * 10000) / 10000,
@@ -99,14 +131,21 @@ function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbite
       const adapter = adapters?.all?.[m.providerId];
       const agCfg = controlConfig?.agents?.[m.providerId] || {};
       const health = computeProviderHealth({ adapter, agentConfig: agCfg, scoreboardEntry: sbById.get(m.providerId) || null });
+      const provArbRows = (arbiterLedger?.telemetryRows || []).filter((r) => r.providerId === m.providerId);
+      const fresh = pickFreshnessForProvider(m.providerId, adapter, arb, provArbRows, cachedFreshness);
       leaderboardMap.set(k, {
         providerId: m.providerId,
         displayName: m.displayName || m.modelId,
         modelId: m.modelId,
+        effortLevel: arb?.effortLevel || agCfg.reasoningEffort || 'default',
         channel: health.channel,
         enabled: Boolean(agCfg.enabled),
         healthLight: health.light,
         healthReason: health.reason,
+        cliVersion: fresh.cliVersion,
+        cliLatestVersion: fresh.cliLatestVersion,
+        cliFreshnessStatus: fresh.cliFreshnessStatus,
+        cliLastCheckedUtc: fresh.cliLastCheckedUtc,
         totalTokens: (Number(wAll.totalTokens) || 0) + (Number(arb?.totalTokens) || 0),
         costUsd: Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arb?.costUsdTotal) || 0)) * 10000) / 10000,
         cacheSavingsUsd: Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arb?.cacheSavingsTotal) || 0)) * 10000) / 10000,
@@ -142,9 +181,10 @@ export function createUsageEconomicsModule() {
     const controlConfig = ctx.controlConfig || (await ctx.store.readControlConfig());
     const scoreboard = ctx.scoreboard || (await ctx.store.readScoreboard());
     const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
-    const [adapters, arbiterLedger] = await Promise.all([
+    const [adapters, arbiterLedger, cachedFreshness] = await Promise.all([
       discoverAllAdapters({ store: ctx.store, controlConfig }),
       readArbiterLedgerSnapshot(v2Root),
+      readCachedCliFreshness(ctx.store),
     ]);
     const baseSnap = await collectAllTelemetry({
       store: ctx.store,
@@ -157,11 +197,20 @@ export function createUsageEconomicsModule() {
       scoreboard,
       snap: baseSnap,
       arbiterLedger,
+      cachedFreshness,
     });
     cachedSnapshot = {
       ...baseSnap,
       arbiterLedger,
       fleetAnalytics,
+      cliFreshness: {
+        checkedAtUtc: cachedFreshness?.checkedAtUtc || arbiterLedger.telemetrySummary?.lastCheckedUtc || null,
+        autoCheckDue: Boolean(cachedFreshness?.autoCheckDue),
+        upToDateCount: cachedFreshness?.summary?.upToDateCount ?? arbiterLedger.telemetrySummary?.upToDateCount ?? 0,
+        updateAvailableCount: cachedFreshness?.summary?.updateAvailableCount ?? arbiterLedger.telemetrySummary?.updateAvailableCount ?? 0,
+        notInstalledCount: cachedFreshness?.summary?.notInstalledCount ?? arbiterLedger.telemetrySummary?.notInstalledCount ?? 0,
+        failedCount: cachedFreshness?.summary?.failedCount ?? 0,
+      },
     };
     return cachedSnapshot;
   }

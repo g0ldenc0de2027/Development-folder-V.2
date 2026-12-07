@@ -1,5 +1,6 @@
 import { computeProviderHealth, discoverAllAdapters } from '../core/adapters.mjs';
 import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
+import { checkAllCliFreshness, readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { clampInt, normalizeCustomProvider, PRIMARY_PROVIDER_IDS } from '../core/config-store.mjs';
 
 export function createFleetModelsModule() {
@@ -36,6 +37,36 @@ export function createFleetModelsModule() {
             probedAtUtc: new Date().toISOString(),
             providersCount: Object.keys(cachedAdapters.all).length,
           };
+        },
+      },
+      {
+        name: 'app_check_cli_freshness',
+        title: 'Check Upstream CLI Versions and Freshness',
+        description: 'Checks installed CLI binaries against npm latest releases, updates local freshness cache, and syncs ARBITER telemetry ledger.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            force: { type: 'boolean' },
+          },
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const controlConfig = await ctx.store.readControlConfig();
+          const adapters = await discoverAllAdapters({ store: ctx.store, controlConfig });
+          cachedAdapters = adapters;
+          const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
+          const report = await checkAllCliFreshness({
+            adapters,
+            store: ctx.store,
+            v2Root,
+            force: args?.force !== false,
+          });
+          await ctx.store.appendOperatorAudit(
+            'check_cli_freshness',
+            'cli_fleet',
+            `checked=${report.summary?.totalChecked || 0}, updates=${report.summary?.updateAvailableCount || 0}`,
+          );
+          return { ok: true, freshness: report };
         },
       },
       {
@@ -286,15 +317,25 @@ export function createFleetModelsModule() {
 
     async getSummary(ctx) {
       const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
-      const [adapters, arbiterLedger] = await Promise.all([
+      const [adapters, arbiterLedger, cachedFreshness] = await Promise.all([
         ensureAdapters(ctx, false),
         readArbiterLedgerSnapshot(v2Root),
+        readCachedCliFreshness(ctx.store),
       ]);
       const sbById = new Map((ctx.scoreboard.agents || []).map((a) => [a.id, a]));
       const cfg = ctx.controlConfig;
 
       const arbiterByProvider = new Map();
+      const freshnessFromArbiter = new Map();
       for (const row of arbiterLedger.telemetryRows || []) {
+        if (!freshnessFromArbiter.has(row.providerId) && (row.cliVersion || row.cliFreshnessStatus !== 'NOT_CHECKED' || row.cliLastCheckedUtc)) {
+          freshnessFromArbiter.set(row.providerId, {
+            cliVersion: row.cliVersion,
+            cliLatestVersion: row.cliLatestVersion,
+            freshnessStatus: row.cliFreshnessStatus,
+            lastCheckedUtc: row.cliLastCheckedUtc,
+          });
+        }
         const prev = arbiterByProvider.get(row.providerId) || {
           runsTotal: 0,
           runsSucceeded: 0,
@@ -340,11 +381,20 @@ export function createFleetModelsModule() {
         const sbEntry = sbById.get(pid) || null;
         const health = computeProviderHealth({ adapter, agentConfig: agCfg, scoreboardEntry: sbEntry });
         const arbStats = arbiterByProvider.get(pid) || null;
+        const cachedProv = cachedFreshness?.providers?.[pid] || null;
+        const arbFresh = freshnessFromArbiter.get(pid) || null;
+        const cliFreshness = {
+          cliVersion: cachedProv?.cliVersion || arbFresh?.cliVersion || adapter.cliVersion || null,
+          cliLatestVersion: cachedProv?.cliLatestVersion || arbFresh?.cliLatestVersion || null,
+          freshnessStatus: cachedProv?.freshnessStatus || arbFresh?.freshnessStatus || 'NOT_CHECKED',
+          lastCheckedUtc: cachedProv?.lastCheckedUtc || arbFresh?.lastCheckedUtc || null,
+        };
         return {
           ...adapter,
           config: agCfg,
           health,
           arbiterStats: arbStats,
+          cliFreshness,
           scoreboard: sbEntry
             ? {
                 tier: sbEntry.tier,
@@ -412,6 +462,14 @@ export function createFleetModelsModule() {
             activeRunsCount: arbiterLedger.activeRunsCount,
             eventsCount: arbiterLedger.eventsCount,
             tasksByState: arbiterLedger.tasksByState,
+          },
+          cliFreshness: {
+            checkedAtUtc: cachedFreshness?.checkedAtUtc || arbiterLedger.telemetrySummary?.lastCheckedUtc || null,
+            autoCheckDue: Boolean(cachedFreshness?.autoCheckDue),
+            upToDateCount: cachedFreshness?.summary?.upToDateCount ?? arbiterLedger.telemetrySummary?.upToDateCount ?? 0,
+            updateAvailableCount: cachedFreshness?.summary?.updateAvailableCount ?? arbiterLedger.telemetrySummary?.updateAvailableCount ?? 0,
+            notInstalledCount: cachedFreshness?.summary?.notInstalledCount ?? arbiterLedger.telemetrySummary?.notInstalledCount ?? 0,
+            failedCount: cachedFreshness?.summary?.failedCount ?? 0,
           },
           policies: {
             queuePaused: cfg.queuePaused,
