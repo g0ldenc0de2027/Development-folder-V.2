@@ -1,9 +1,9 @@
-# ARBITER / Studio Dispatch v2.0 — Мастер-спецификация лучших инженерных практик, аудит GitHub-доноров и план внедрения (`T-275..T-284`)
+# ARBITER / Studio Dispatch v2.0 — Мастер-спецификация лучших инженерных практик, аудит GitHub-доноров и план внедрения (`T-275..T-287`)
 
 - **Дата среза:** 2026-12-07
-- **Базовый коммит `main`:** `d85cff219e28148dafffa80efeb7293388894094` (Development Folder V2 / Studio OS V3 `1.0.0-v3.22`)
-- **Статус документа:** Архитектурный стандарт и дорожная карта внедрения `DRAFT` (каждая последующая задача `T-276..T-284` переходит в `READY` после прохождения собственного Go/No-Go гейта)
-- **Источники синтеза:** архив исследований мультиагентной работы (`DeepSeek v1.0`, `WorkBuddy ORCHESTRA v3.0`, `Qoder v2.0`, `Manus R3`, `GitHub Copilot R3`, `Kiro`, `ZCode GLM-5.3 v2.0`, `MiMo v2`, `Gemini-4-Hydrogen`, `Kimi Work`, `Ручной пилот OpenAI Codex v1.0`, `Universal AI Module 30 Protocols & 50 GitHub Projects`) + живая верификация GitHub-лидеров от 2026-12-07 через `gh api`.
+- **Базовый коммит `main`:** `5391399f6e52600381273fa953ac110fd3de1d49` (Development Folder V2 / Studio OS V3 `1.0.0-v3.22` + `T-275`)
+- **Статус документа:** Архитектурный стандарт и дорожная карта внедрения `DRAFT` (каждая последующая задача `T-276..T-287` переходит в `READY` после прохождения собственного Go/No-Go гейта)
+- **Источники синтеза:** архив исследований мультиагентной работы (`DeepSeek v1.0`, `WorkBuddy ORCHESTRA v3.0`, `Qoder v2.0`, `Manus R3`, `GitHub Copilot R3`, `Kiro`, `ZCode GLM-5.3 v2.0`, `MiMo v2`, `Gemini-4-Hydrogen`, `Kimi Work`, `Ручной пилот OpenAI Codex v1.0`, `Universal AI Module 30 Protocols & 50 GitHub Projects`) + живая верификация **32** GitHub-лидеров от 2026-12-07 через `gh api`.
 
 ---
 
@@ -14,7 +14,7 @@
 - **`T-272` — `T-274`:** обновлённый `DF Control Center` со встроенным парком из **21** ИИ (`3` Главных ИИ + `18` Рабочих, включая `Muse Wonder Full (Max)` и `Ergo (Amazon)`), выбором моделей, каналами `IDE/API/CLI`, режимом `Lead Write-Capable`, живыми индикаторами `🟢/🔴`, мостом к телеметрии ARBITER и автономным `node:sqlite`-фикстурным тестированием.
 - **Слой A (`contracts/`, `StudioWorkflow.psm1`, `SpecEngine.psm1`, `ProjectFactory.psm1`, `ProjectHandover.psm1`):** JSON-схемы `orch.{task,result,evidence,review}.v1.schema.json`, 30 инструментов `df-mcp`, Dual-KB 2.0, `df gate` и `quality-gate.ps1`.
 
-**Что остаётся закрыть в `T-276..T-284`:** транзакционные permits и бюджетный инвариант, Windows-изоляцию процессов и pull-only Git topology, реальные протокольные адаптеры (`ACP`, `MCP v2`, `A2A`, HTTP/WS API) с хостовым брокером секретов, компилятор контекста + параллельный DAG + `CR-Engine`, независимый `Sealed Test Vault` + `Merge Train` с бисекцией, финопс/сторожей/OTel, полноценный Exception-Cockpit UI, строгую изоляцию `Phase B2` / клиентский контур / `ORCH-01..28` и десктопный `.exe`-инсталлятор.
+**Что остаётся закрыть в `T-276..T-287`:** транзакционные permits и бюджетный инвариант, Windows-изоляцию (`Named Pipes + PID`, `Job Objects`) и pull-only Git, 9-канальные протокольные адаптеры (`ACP`, `MCP v2`, `A2A`, HTTP/WS, `App-Server`, `Playwright-MCP Bridge`) с хостовым брокером секретов, полиглот-фабрику `stack-profile.v1.json + mise.exe`, компилятор контекста + параллельный DAG + `CR-Engine` / `OpenSpec`, независимый `Sealed Test Vault` + `Merge Train` с бисекцией + `refs/arbiter/state` Outbox, финопс/сторожей/OTel/Empirical Bayes, би-темпоральную БЗ + `SkillRL`, Exception-Cockpit UI, строгую изоляцию `Phase B2` / клиентский контур / `ORCH-01..28` и десктопный `.exe`-инсталлятор.
 
 ---
 
@@ -46,16 +46,52 @@
 | `snyk/agent-scan` | `3,323` | `Apache-2.0` | `2817e2daf047` | Защита от MCP tool rug-pull, отравленных описаний и вредоносных скиллов | `T-278`, `T-282` |
 | `awslabs/cli-agent-orchestrator` | `1,908` | `Apache-2.0` | `9fd6f2425efe` | MCP-супервизор поверх нативных CLI с ограничениями инструментов | `T-278` |
 | `Enderfga/claw-orchestrator` | `645` | `MIT` | `155da20004da` | Правило «прогон засчитан, только если прошли проверки, которые не писал агент», spend caps, fallbackEngines | `T-276`, `T-278`, `T-280` |
+| `Fission-AI/OpenSpec` | `76,600` | `MIT` | `7413e4142d8e` | Brownfield baseline-as-is и дельты изменений `openspec/changes/CR-NNNN/` | `T-279` |
+| `microsoft/playwright-mcp` | `40,641` | `Apache-2.0` | `1c3292069e5e` | `L3` runtime UI/WCAG 2.2 AA проверка через accessibility tree + Supervised Browser Bridge (`Ch-9`) | `T-278`, `T-280` |
+| `aquasecurity/trivy` | `40,072` | `Apache-2.0` | `568ebeb9094c` | Единый `L2` аудит уязвимостей, лицензий, misconfig и SBOM | `T-280` |
+| `jdx/mise` | `36,848` | `MIT` | `60a3866672fc` | Универсальный Rust-менеджер полиглот-тулчейнов (`mise.exe`) для 9 стеков без засорения хоста | `T-286` |
+| `iOfficeAI/AionUi` | `34,692` | `Apache-2.0` | `e108b6b56b1a` | Десктопный пульт 24/7 для 20+ CLI-агентов, cron-триггеры и каталог ACP | `T-278`, `T-282` |
+| `getzep/graphiti` | `33,370` | `Apache-2.0` | `736cc2a1bf96` | Би-темпоральные рёбра БЗ (`valid_from/valid_to` + `tx_from/tx_to`) и контроль свежести | `T-287` |
+| `letta-ai/letta` | `25,673` | `Apache-2.0` | `8816d3a85168` | Git-версионируемые Context Repositories и структурированная иерархия памяти | `T-279`, `T-287` |
+| `The-PR-Agent/pr-agent` | `16,933` | `MIT` | `c5af43a14fc9` | Архитектура независимого diff-ревью PR с привязкой к контрактам | `T-280` |
+| `omnigent-ai/omnigent` | `11,706` | `Apache-2.0` | `4a1e003c00f9` | Мета-обвязка над Claude Code/Codex/Cursor/Pi: политики файлов, бюджеты и HITL | `T-278`, `T-279` |
+| `anchore/syft` | `10,035` | `Apache-2.0` | `d41af9e3af4d` | Детерминированная генерация `SPDX-2.3` и `CycloneDX` SBOM в `L2` | `T-280`, `T-283` |
 
-### Красные линии по лицензиям, архивам и ToS (Запрещено к заимствованию кода)
-1. **AGPL-3.0 (запрещено копирование кода в V2):** `claude-squad`, `claudecodeui`, `opcode`, `ouijit`, `Atrium`.
-2. **NOASSERTION / неясная лицензия / PolyForm / CC-BY-4.0:** `Tencent/LoopForge` (`NOASSERTION`), `BMAD-METHOD`, `claude-task-master`, `OpenBoard` (`PolyForm Noncommercial`), `autogen` (`CC-BY-4.0`, архив), `LiteLLM` (требует отдельной лицензионной проверки перед любым прямым импортом).
+### Красные линии по лицензиям, архивам, безопасности и ToS (Запрещено к заимствованию кода)
+1. **AGPL-3.0 / ELv2 (запрещено копирование кода в V2):** `claude-squad`, `claudecodeui`, `opcode`, `ouijit`, `Atrium`, `Paradev (superset)`, веб-интерфейс `tokscale` *(для `tokscale` допустима только идея Rust CLI-парсера, распространяемого под `MIT`)*.
+2. **NOASSERTION / NONE / Restriction Rider / PolyForm / CC-BY / NC:** `ruvnet/ruflo` *(отвергается полностью по security — см. п. 5)*, `Tencent/LoopForge` (`NOASSERTION`, `sha:74a86656e23d`), `bmad-code-org/BMAD-METHOD` (`56,310★`, `NOASSERTION`, `sha:5b9138e610fb`), `Dicklesworthstone/mcp_agent_mail` *(устарел)* и `Dicklesworthstone/mcp_agent_mail_rust` (`302★`, `NOASSERTION` с OpenAI/Anthropic Restriction Rider, `sha:839311560413`), `VictorTaelin/OptMem` (`2,503★`, `NONE`, `sha:1fb164cf3902`), `joelhooks/swarm-tools` (`758★`, `NONE`, `sha:b6852530c3dc`), `claude-task-master`, `OpenBoard` (`PolyForm Noncommercial`), `Cockpit-tools` (`CC BY-NC-SA 4.0`), `autogen` (`CC-BY-4.0`, архив), `LiteLLM` (требует отдельной лицензионной проверки). Допустимо заимствовать только чистые архитектурные идеи в clean-room переработке.
 3. **Архивные проекты (не брать за основу):** `Roo-Code`, `daytona`, `automagik-si/forge`, `knowsuchagency/fulcrum`, `1code`, `get-shit-done`, `overstory`.
 4. **Нарушения ToS провайдеров:** категорически отклоняется `CLIProxyAPI` / извлечение и проксирование потребительских OAuth-токенов (`sk-ant-oat*` и др.) в API-шлюз — Канал A (официальные CLI по подписке) и Канал B (оплаченные API-ключи) строго разделены.
+5. **Подтверждённый security-контрпример (`ruvnet/ruflo`, `83,058★`, `MIT`, `sha:c106d79f195f`):** критическая уязвимость `CVE-2026-59726 (RufRoot, CVSS 10.0)` — открытый порт `0.0.0.0:3001` без аутентификации с прямым `terminal_execute`. Запрещено к использованию; в V2 закреплена обязательная архитектура `Named Pipes` + проверка PID ядром ОС и проверка инструментов внутри самого ядра.
+
+### 2.2. Глубокий кодовый разбор ключевых GitHub-конкурентов (статический аудит исходников на 2026-12-07)
+
+Проверка проведена напрямую по реальным файлам исходного кода и спецификаций конкурентов (без доверия рекламным README и без копирования кода):
+
+1. **`Enderfga/claw-orchestrator`** (`MIT`, `sha:155da20004da`):
+   - `src/verify/protected-tests.ts`: перед стартом прогона оркестратор хеширует **сырые байты с диска** (в обход Git clean-фильтров, `.gitattributes` и CRLF) не только всех тестовых файлов и конфигов тест-раннеров (`vitest/jest/playwright/cypress/pytest/conftest/mocharc/phpunit`), но и **конфигов линтинга, форматирования и типизации** (`tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `.prettierrc*`). Это блокирует подмену правил (атака `ImpossibleBench`, `arXiv:2510.20270`), при этом код честно фиксирует слепые зоны (`#[cfg(test)]` в Rust, `vite.config.*`, `pyproject.toml`, `.gitignore`-файлы) как непокрытые (`NOT_COVERED`). Внедряется в `T-280`.
+   - `src/handoff.ts`: межагентная передача (`Seamless Relay` / смена движка) закрепляет исходный запрос целиком (`PINNED_OPENING_CHARS = 8_000`) и вставляет маркеры пропусков `omittedBefore` вместо обрезки по кольцевому буферу `getHistory()`, не трогая недокументированные внутренние файлы сессий провайдеров. Внедряется в `T-281`.
+   - `src/capability-fallbacks.ts`: универсальный 4-компонентный слой фолбэков (`plan`, `compaction` через `<conversation_summary>`, **`askAside`** — одноразовая read-only сессия того же движка с историей для ответов на боковые вопросы без срыва основного воркера, и `structured-output`). Внедряется в `T-278`.
+2. **`OrchestratorInc/agent-orchestrator`** (`Apache-2.0`, `sha:3b9e12641ccc`):
+   - `backend/internal/adapters/agent/activitystate/activitystate.go`: эталонный маппинг hook-событий в состояние активности (`session-start`/`user-prompt-submit`/`pre|post-tool-use`/`permission-resolved` -> `active`; `stop`/`stop-failure` -> `idle`; `permission-request` -> `waiting_input`, а не `blocked`, чтобы подавлять авто-подталкивания, оставляя живой ввод оператора).
+   - `backend/internal/adapters/agent/agy/*` + `agentbase/native_resume.go`: чёткое разделение слоёв адаптера (`activity`, `auth`, `bridge`, `hooks`, `native_resume`).
+   - `CONTEXT.md`: жёсткое разделение `Loopback Listener` (`127.0.0.1`) и опционального `LAN/Mobile Listener` с per-source lockout и строгим запретом отдавать маршруты управления демоном / `shutdown` наружу. Внедряется в `T-278`, `T-284`.
+3. **`gastownhall/gastown`** (`MIT`, `sha:94cc82289d2e`) и **`gastownhall/beads`** (`MIT`, `sha:c9d5848a9f84`):
+   - `gastown::docs/design/architecture.md`: двухуровневая модель ролей (**`Town / Портфель`** `hq-*` vs **`Rig / Проект`** `<prefix>-*`), выделенный эфемерный сторож **`Boot`** для триажа и перезапуска упавшего `Deacon` (решение проблемы «кто сторожит сторожа»), плюс поведенческие eval-тесты ролей (`gt-model-eval/tests/*` для `witness`, `deacon`, `refinery`). Внедряется в `T-281`.
+   - `beads`: аудит `dolt_worktree_remote_test.go` подтверждает накладные расходы и блокировки Dolt на Windows worktrees — подтверждён выбор `ARBITER` на едином `node:sqlite WAL`.
+4. **`iOfficeAI/AionUi`** (`Apache-2.0`, `sha:e108b6b56b1a`) и **`paperclipai/paperclip`** (`MIT`, `sha:756cffc4520d`):
+   - `AionUi::docs/architecture/overview.md`: строгая 3-рантаймовая модель десктопа (`Renderer` имеет **ноль** доступа к Node.js/OS API; весь доступ к ОС только через явные `contextBridge`-модули и отдельный backend-сервис). Внедряется в `T-284`.
+   - `paperclip::adapter-plugin.md` + `AionUi::examples/acp-adapter-extension/aion-extension.json`: отказ от жёсткого `z.enum` в пользу открытой строковой валидации `adapterTypeSchema`, мутабельного реестра адаптеров (`registerAdapter` / `assertKnownAdapterType`) и декларативных расширений `contributes.acpAdapters[]`. Внедряется в `T-278`.
+5. **`omnigent-ai/omnigent`** (`Apache-2.0`, `sha:4a1e003c00f9`):
+   - `.oss-scanner/threat_model.md` и `.github/scripts/security-scan/{exfil-scan.py,secret-scan.py,sensitive-paths.sh,lint-workflow-misuse.py}`: формальная модель угроз, приравнивающая любой вывод агента, результат инструмента, веб-страницу, содержимое репо и ответ MCP к поверхности prompt-инъекции, подкреплённая CI-сканерами утечек и злоупотребления workflow. Внедряется в `T-283`.
+6. **`openai/symphony`** (`Apache-2.0`, `sha:be10a1b79df7`), **`BloopAI/vibe-kanban`** (`Apache-2.0`, `sha:09576b3e6589`) и **`Fission-AI/OpenSpec`** (`MIT`, `sha:7413e4142d8e`):
+   - `symphony::SPEC.md` (`§§6.2, 8.6, 16, 17`): динамическая перезагрузка workflow-контракта, очистка терминальных worktrees на старте (`startup terminal workspace cleanup`) и эталонная 7-областная матрица conformance-тестов. Внедряется в `T-283`.
+   - `vibe-kanban`: модульное разделение крейтов `executors`, `git`, `desktop-bridge`, `preview-proxy`, `relay-client/control` (чёткая граница моста к UI).
+   - `OpenSpec`: активный экшен-ориентированный процесс дельт (`docs/editing-changes.md`, `docs/reviewing-changes.md`), тогда как `docs-lab/reference/architecture/design-decisions.md` в апстриме оказался WIP-заглушкой — подтверждение правила сверять реальный код и схемы, а не обзорные страницы.
 
 ---
 
-## 3. Двадцать лучших инженерных механизмов для внедрения (`ARBITER v2`)
+## 3. Двадцать семь отобранных инженерных механизмов (`ARBITER v2`)
 
 ### Слой 1 — Ledger, транзакции и устойчивость к сбоям (`T-276`)
 1. **Транзакционный бюджетный инвариант + Single-TX Permit Consumption:**
@@ -141,18 +177,44 @@
 20. **Настольная установка `.exe` для Windows (`T-284`):**
     - Самостоятельный Windows x64 инсталлятор/лаунчер (без требования ручного открытия терминала) для `DF Control Center` + `ARBITER Core`, проверенный в clean-room установке и удалении, с сохранением локальной политики приватности, подписи и `node:sqlite` базы в `%LOCALAPPDATA%`.
 
+### Слой 8 — Полиглот-фабрика стеков и самоэволюция БЗ / навыков (`Gemini-4-Hydrogen`, `T-277..T-287`)
+21. **Защита Named Pipes + `GetNamedPipeClientProcessId()` и `NtQuerySystemInformation` (`T-277`):**
+    - Полный отказ от локального HTTP без auth: Control Plane слушает только Windows `Named Pipes` с DACL на User SID и явным `DENY` для Low Integrity / AppContainer; воркеры получают ограниченный pipe с проверкой PID ядром через `GetNamedPipeClientProcessId()`, а проверка `DANGEROUS_TOOLS` живёт в ядре `executeTool()`.
+    - Для устранения блокировок удаления worktrees поверх `TerminateJobObject` выполняется диагностика `CWD`-локов через `NtQuerySystemInformation(SystemHandleInformation)`, так как стандартный `RmGetList` не видит процессы, удерживающие папку только как текущий каталог.
+22. **Полиглот-фабрика `stack-profile.v1.json` + `mise.exe` + Worktree-Safe CAS кэши (`T-286`):**
+    - Единый декларативный контракт стека поверх портативного `mise.exe` для **9** стеков (Python, Node/TS, Rust/Tauri, Go, C#/.NET, Java/Kotlin, Flutter, C/C++, SQL/Data) с разделением на общие read-only/hardlink кэши (`UV_CACHE_DIR`, `PNPM_STORE_DIR`, `CARGO_HOME`, `SCCACHE_DIR`, `GOMODCACHE`, `NUGET_PACKAGES`, `GRADLE_USER_HOME`, `PUB_CACHE`) и изолированные per-worktree каталоги артефактов сборки (`CARGO_TARGET_DIR`, `.venv`, `obj/bin`, `build/`).
+    - Матричная проверка совместимости фактических версий (`effective toolchain`) перед `S6` и обязательный статус `NOT_COVERED` для незаявленного стека или платформы (`BLOCKED_ON_WINDOWS`, например для сборки iOS).
+23. **Полный 9-канальный транспорт `uniai v2` и горячее подключение `manifest.yaml` (`T-278`):**
+    - К `ACP`, `CLI`, `API`, `A2A` и `MCP v2` добавляются: нативные `App-Server` протоколы (`codex app-server`, `zcode.cjs app-server`, `opencode serve`), локальный контур инференса (`Ollama / LM Studio / vLLM` — **единственный разрешённый канал для `SECRET_LOCAL_ONLY`**) и изолированный `Supervised Playwright-MCP Bridge` для `Web-Only` подписок с выделенным профилем и немедленной паузой `awaiting_human` при логине, 2FA или CAPTCHA.
+    - Подключение новых ИИ описывается в `manifest.yaml` с `vendor_family`, `egress_class` и `instruction_byte_limit` (чтобы критические правила не обрезались лимитами вроде `24000` байт); разбор CLI JSON обязан проверять `is_error`, `status` и `permission_denials`, не доверяя одному `exit 0`.
+24. **`S2-AUTO Ambiguity Breaker`, `T-000 Contract Freeze` и `tests/proposed/T-NNN/` (`T-279`, `T-280`):**
+    - В автономном режиме уточнений (`S2-AUTO`) высокий `ambiguity_score` (менее 80 структурированных токенов) или триггер риска `Standard/Full` (ПДн, деньги, auth, удаление данных) запрещает молча замораживать архитектуру и выводит компактную карточку допущений/сметы.
+    - Перед стартом параллельных воркеров задача `T-000` замораживает и хеширует контракты (`contracts.lock.json`: `openapi.yaml`, `asyncapi.yaml`, `data-model.md`, миграции, `ADR`, `threat-model.md`), а предлагаемые воркерами тесты в `tests/proposed/T-NNN/` проходят AST-фильтр, `Red-First Check` и кросс-ревью до попадания в `Sealed Test Vault`.
+25. **Single-Writer Outbox `refs/arbiter/state` + `L2 Syft/Trivy` + `L3 Playwright-MCP WCAG` (`T-280`, `T-282`):**
+    - Реестры багов и улучшений (`NEW -> TRIAGED -> ASSIGNED -> FIXED -> VERIFIED_CLOSED`) хранятся в `runtime.db` и фиксируются отдельными JSON-файлами по UUID в служебную ссылку `refs/arbiter/state/ledger/{bugs,improvements}/<UUID>.json`, не загрязняя кодовые worktrees и не создавая конфликтов в `Merge Train`. Перевод в `VERIFIED_CLOSED` доступен только Верификатору по `merge_result_sha`, а открытый `P0`-баг ставит `RELEASE_BLOCKED`.
+    - Контур `L2` интегрирует `Syft` (`SPDX-2.3`/`CycloneDX`) и `Trivy` (CVE/лицензии), а `L3` использует `Playwright-MCP` + `axe-core` для живой проверки WCAG 2.2 AA, 18 тем, RTL и 10 локалей.
+26. **Динамические навыки `SkillRL + SkillsBench` и би-темпоральная БЗ с `Freshness Radar` (`T-287`):**
+    - Скиллы по формату `agentskills.io` рождаются на лету (в том числе через `SkillRL` — рекурсивную дистилляцию сбоев в чёткие негативные ограничения) строго в `QUARANTINE`, затем `1-shot Sandbox Replay` переводит их в `CANDIDATE`, а полноценный A/B `SkillsBench` в `ACTIVE` запускается оффлайн **только при `reuse_count >= 3`** (экономия токенов в 10×), с консолидацией каждые 14 дней (`<= 3` скилла / `<= 1500` токенов в запуске, tombstoning без удаления).
+    - В локальной БЗ реализуются би-темпоральные рёбра (`valid_from/valid_to` + `tx_from/tx_to`), древовидная карта навигации `OptMem TREE/`, `Freshness Radar` (`STALE_REVIEW_REQUIRED` при устаревании источников/lockfiles) и `Sanitizer` промоушена в общую БЗ (удаление доменной привязки, локальных путей, секретов + фиксация `origin_commit_sha`).
+27. **Privacy Firewall для маршрутизатора, `Empirical Bayes P50/P80/P95` и `smoke-verify` артефакта (`T-278`, `T-281`, `T-283`):**
+    - Внешние System-1 маршрутизаторы для `INTERNAL/CONFIDENTIAL` видят только обезличенный структурный вектор (`task_type`, `lang`, `loc_delta`, `file_count`, `budget_tier`) без кода и путей; выбор Главного ИИ может опираться на `ChiefScore = 0.60 * LocalAcceptanceComposite + 0.40 * ArenaAgentCodeNorm`.
+    - Предиктор длительности (`Empirical Bayes` + 2000 Монте-Карло итераций по DAG) разделяет `agentComputeHours`, `reviewAndGateHours` и `humanReviewWaitHours`, показывает честный бейдж `CALIBRATING (n < 15)` и поднимает `P1` при дрейфе почасовой сверки биллинга `> 3%`.
+    - В финальном пакете сдачи заказчику (`S8`) обязателен прогон `smoke-verify` **поверх установленного артефакта** (`testedArtifactSha256 == artifacts[].sha256`).
+
 ---
 
-## 4. Матрица трассировки (`Механизмы -> Карточки бэклога T-276..T-284`)
+## 4. Матрица трассировки (`Механизмы -> Карточки бэклога T-276..T-287`)
 
 | Задача | Название | Покрытые механизмы из §3 |
 |---|---|---|
 | [`T-276`](../tasks/T-276-arbiter-permits-outbox-and-budget-tx.md) | Transactional Permits, Budget Invariant, Outbox & Crash/Pilot Protocol | № 1, 2, 3 |
-| [`T-277`](../tasks/T-277-windows-runtime-job-objects-and-pull-only-git.md) | Windows Process Runtime (`Job Objects`, `ConPTY`, Reparse Guard) & Pull-Only Git + Anti-MALFEX | № 4, 5, 6 |
-| [`T-278`](../tasks/T-278-acp-a2a-api-adapters-and-credential-broker.md) | Протокольные адаптеры (`ACP`, `MCP v2`, `A2A`, HTTP/WS), `models.dev`, 7-Fixture Conformance & Credential Broker | № 7, 8, 9 |
-| [`T-279`](../tasks/T-279-context-compiler-dag-scheduler-and-cr-engine.md) | `ctxpack.json` Context Compiler, Параллельный `write_set` DAG, `Lead Write-Capable` и `CR-Engine` | № 10, 11, 12 |
-| [`T-280`](../tasks/T-280-sealed-test-vault-cross-review-and-bisecting-merge-train.md) | Sealed Test Vault (`Red-First`), Cross-Vendor Review (`5-axis`, Calibration), `Reactions` & Bisecting `Merge Train` | № 13, 14, 15 |
-| [`T-281`](../tasks/T-281-quota-guard-waste-monitor-watchdog-and-otel.md) | `Quota Guard v3` + `Seamless Relay`, `Online Waste Monitor`, 3-Tier Watchdog, `OTel gen_ai.*` & `df-mcp` `orch_*` | № 16, 17 |
-| [`T-282`](../tasks/T-282-control-center-exception-cockpit-and-swarm-board.md) | Exception-First 5-Second Cockpit, Live Swarm Board, SVG-аналитика и 4-стадийный карантин скиллов в `DF Control Center` | № 18 |
-| [`T-283`](../tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md) | Фаза B2 (`df_worker` / Docker), 4-актная клиентская приёмка и 28-тестовый сьют `ORCH-01..28` | № 19 |
+| [`T-277`](../tasks/T-277-windows-runtime-job-objects-and-pull-only-git.md) | Windows Process Runtime (`Job Objects`, `Named Pipes + PID`, Reparse/CWD Guard) & Pull-Only Git + Anti-MALFEX | № 4, 5, 6, 21 |
+| [`T-278`](../tasks/T-278-acp-a2a-api-adapters-and-credential-broker.md) | 9-канальные адаптеры (`ACP`, `MCP v2`, `A2A`, `App-Server`, `Playwright-MCP`, `manifest.yaml`), Privacy Firewall & Credential Broker | № 7, 8, 9, 23, 27 |
+| [`T-279`](../tasks/T-279-context-compiler-dag-scheduler-and-cr-engine.md) | `ctxpack.json`, `S2-AUTO` Ambiguity Breaker, `T-000` Freeze, Параллельный DAG, `Lead Write-Capable` & `CR-Engine / OpenSpec` | № 10, 11, 12, 24 |
+| [`T-280`](../tasks/T-280-sealed-test-vault-cross-review-and-bisecting-merge-train.md) | Sealed Test Vault (`tests/proposed/`), `L2 Syft/Trivy`, `L3 Playwright`, Cross-Vendor Review, `Reactions` & `Merge Train` | № 13, 14, 15, 24, 25 |
+| [`T-281`](../tasks/T-281-quota-guard-waste-monitor-watchdog-and-otel.md) | `Quota Guard v3` (`Seamless Relay`), `Online Waste Monitor`, Watchdog, `Empirical Bayes ETA`, Drift Alert & `OTel` | № 16, 17, 27 |
+| [`T-282`](../tasks/T-282-control-center-exception-cockpit-and-swarm-board.md) | Exception-First 5-Second Cockpit, Live Swarm Board, Outbox `BUGS/IMPROVEMENTS` & SVG-аналитика в `DF Control Center` | № 18, 25 |
+| [`T-283`](../tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md) | Фаза B2 (`df_worker` / `docker sbx` WHP), 4-актная приёмка + `smoke-verify` артефакта и `ORCH-01..28` | № 19, 27 |
 | [`T-284`](../tasks/T-284-desktop-exe-installer-packaging.md) | Упаковка и подпись десктопного Windows `.exe` инсталлятора `DF Control Center + ARBITER` | № 20 |
+| [`T-286`](../tasks/T-286-polyglot-stack-profile-and-mise-worktree-caches.md) | Полиглот-фабрика `stack-profile.v1.json`, `mise.exe` и worktree-безопасные общие CAS-кэши для 9 стеков | № 22 |
+| [`T-287`](../tasks/T-287-skillrl-bitemporal-kb-and-freshness-radar.md) | Самоэволюция навыков (`SkillRL`, `SkillsBench` при `reuse >= 3`), би-темпоральная БЗ (`OptMem TREE/`) и `Freshness Radar` | № 26 |
