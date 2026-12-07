@@ -182,7 +182,7 @@ $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json exits 0'
 $help = $helpRes.StdOut | ConvertFrom-Json
 $cmdNames = @($help.commands | ForEach-Object name)
-Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,spec,pr,viewer,mcp,agents,new,handover,backup,deps,profile,template') 'df help exposes all 17 commands'
+Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,spec,pr,viewer,mcp,agents,new,handover,backup,deps,profile,template,orch') 'df help exposes all 18 commands'
 
 # CLI discovery and Studio smoke
 $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
@@ -232,6 +232,23 @@ try {
     Assert-That ($dAud.ExitCode -eq 0 -and $dAudObj.status -ceq 'NOT_COVERED' -and $dAudObj.policy.status -ceq 'NOT_COVERED' -and $dAudObj.vulnerabilities.status -ceq 'NOT_COVERED') 'df deps audit -Json succeeds cleanly with NOT_COVERED on stackless repo'
     Assert-That ($pLst.ExitCode -eq 0 -and ($pLst.StdOut | ConvertFrom-Json).count -eq 0) 'df profile list -Json succeeds cleanly'
     Assert-That ($psCheck.ExitCode -eq 0 -and ($psCheck.StdOut | ConvertFrom-Json).status -ceq 'pass') 'df gate -PushSize -Json passes cleanly'
+
+    # df orch init/status/verify-chain/stats on temp SQLite WAL ledger
+    $orchDb = Join-Path $cliDryRoot 'arbiter-runtime.sqlite'
+    $oInit = Invoke-DfProcess -Arguments @('orch', 'init', '-DbPath', $orchDb, '-Json')
+    $oStatus = Invoke-DfProcess -Arguments @('orch', 'status', '-DbPath', $orchDb, '-Json')
+    $oChain = Invoke-DfProcess -Arguments @('orch', 'verify-chain', '-DbPath', $orchDb, '-Json')
+    $oStats = Invoke-DfProcess -Arguments @('orch', 'stats', '-DbPath', $orchDb, '-Json')
+    $oInitObj = $oInit.StdOut | ConvertFrom-Json
+    $oStatusObj = $oStatus.StdOut | ConvertFrom-Json
+    $oChainObj = $oChain.StdOut | ConvertFrom-Json
+    $oStatsObj = $oStats.StdOut | ConvertFrom-Json
+    Assert-That (
+        $oInit.ExitCode -eq 0 -and $oInitObj.initialized -eq $true -and
+        $oStatus.ExitCode -eq 0 -and $oStatusObj.command -ceq 'status' -and
+        $oChain.ExitCode -eq 0 -and $oChainObj.valid -eq $true -and
+        $oStats.ExitCode -eq 0 -and $oStatsObj.command -ceq 'stats'
+    ) 'df orch init/status/verify-chain/stats succeed cleanly on SQLite WAL ledger'
 } finally {
     Remove-GitFixtureTempDirectory $cliDryRoot
 }
@@ -278,7 +295,7 @@ $relChecksOk = (
     $relJson.checks.changelogEntry.pass -and
     $relJson.checks.changelogEntry.exists -and
     $relJson.checks.guidesParity.pass -and
-    $relJson.checks.guidesParity.commandCount -eq 17 -and
+    $relJson.checks.guidesParity.commandCount -eq 18 -and
     $relJson.checks.guidesParity.missingSectionsRu.Count -eq 0 -and
     $relJson.checks.guidesParity.missingSectionsEn.Count -eq 0 -and
     $relJson.checks.kbReleaseReady.pass -and

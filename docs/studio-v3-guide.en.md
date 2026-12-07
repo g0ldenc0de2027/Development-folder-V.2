@@ -110,6 +110,13 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df template check-updates [-TemplateRoot <dir>] [-Json]` — compares managed workspace files against the canonical template (`fastForward`, `newInTemplate`, `conflicts`, `localOnlyModified`);
   - `df template upgrade [-TemplateRoot <dir>] [-Force] [-DryRun] [-Json]` — applies safe template updates with a local rollback snapshot and fail-closed conflict abort;
   - `df template rollback -BackupId <id> [-DryRun] [-Json]` — restores managed workspace files to a pre-upgrade snapshot.
+- `df orch` — manages the ARBITER multi-agent SQLite WAL ledger and deterministic state machine (`orchestrator/`):
+  - `df orch init [-DbPath <file.sqlite>] [-ImportScoreboard <json>] [-Json]` — initializes the SQLite WAL ledger (`.work/arbiter/runtime.sqlite` by default, refusing cloud-synced directories) with optional scoreboard import;
+  - `df orch status|lease-info [-DbPath <file.sqlite>] [-Json]` — reports active waves, tasks, running assignments, coordinator lease state, and event chain health;
+  - `df orch events [-TaskId <T-NNN>] [-Limit <n>] [-DbPath <file.sqlite>] [-Json]` — lists ledger audit events;
+  - `df orch verify-chain [-DbPath <file.sqlite>] [-Json]` — verifies the SHA-256 hash chain over `events` and fails closed on tampering;
+  - `df orch stats [-Provider <id>] [-Model <id>] [-Channel <CLI|API|IDE_RELAY|LOCAL>] [-OnlyGreen] [-DbPath <file.sqlite>] [-Json]` — inspects per-model telemetry, token/cache economics, and `GREEN`/`RED` dispatch eligibility;
+  - `df orch reconcile [-BootId <id>] [-DbPath <file.sqlite>] [-Json]` — reconciles orphaned `STARTING`/`RUNNING` runs after a crash or reboot (`QUEUED` or `NEEDS_OWNER`).
 
 ## 4. Configuration
 

@@ -114,6 +114,13 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
   - `df template check-updates [-TemplateRoot <dir>] [-Json]` — сверяет управляемые файлы рабочей копии с актуальным Эталоном (`fastForward`, `newInTemplate`, `conflicts`, `localOnlyModified`);
   - `df template upgrade [-TemplateRoot <dir>] [-Force] [-DryRun] [-Json]` — обновляет безопасные изменения Эталона с сохранением локального rollback-снимка и fail-closed остановкой при конфликтах;
   - `df template rollback -BackupId <id> [-DryRun] [-Json]` — восстанавливает управляемый слой рабочей копии к состоянию до `df template upgrade`.
+- `df orch` — управление локальным SQLite WAL ledger и машиной состояний мультиагентного оркестратора ARBITER (`orchestrator/`):
+  - `df orch init [-DbPath <file.sqlite>] [-ImportScoreboard <json>] [-Json]` — инициализирует SQLite WAL БД (`.work/arbiter/runtime.sqlite` по умолчанию, с блокировкой путей облачной синхронизации) и при необходимости импортирует базовую статистику моделей;
+  - `df orch status|lease-info [-DbPath <file.sqlite>] [-Json]` — показывает состояние волн, задач, активных запусков, лизинга координатора и целостности цепочки событий;
+  - `df orch events [-TaskId <T-NNN>] [-Limit <n>] [-DbPath <file.sqlite>] [-Json]` — выводит аудит-журнал событий `events`;
+  - `df orch verify-chain [-DbPath <file.sqlite>] [-Json]` — проверяет криптографическую SHA-256 hash-chain целостность журнала событий с fail-closed отказом при подмене;
+  - `df orch stats [-Provider <id>] [-Model <id>] [-Channel <CLI|API|IDE_RELAY|LOCAL>] [-OnlyGreen] [-DbPath <file.sqlite>] [-Json]` — возвращает статистику по моделям, токенам, кэшу, стоимости и индикатору `GREEN`/`RED`;
+  - `df orch reconcile [-BootId <id>] [-DbPath <file.sqlite>] [-Json]` — сверяет прерванные запуски после крэша/перезагрузки (`STARTING`/`RUNNING` -> `QUEUED` или `NEEDS_OWNER`).
 
 ## 4. Настройки
 

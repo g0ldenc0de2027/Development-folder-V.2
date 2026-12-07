@@ -247,3 +247,24 @@ jobs:
           } finally {
             Pop-Location
           }
+
+      - name: Verify ARBITER orchestrator SQLite WAL ledger and chaos tests
+        shell: pwsh
+        run: |
+          $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+          $minNode = [version]$runtimePolicy.node.minimumVersion
+          $rawNode = ((& node --version) -join '').Trim()
+          if ($LASTEXITCODE -ne 0 -or $rawNode -notmatch 'v?(?<ver>\d+\.\d+\.\d+)') {
+            throw "Unable to resolve node version: $rawNode"
+          }
+          $nodeVer = [version]$Matches.ver
+          if ($nodeVer -lt $minNode) {
+            throw "Node below policy minimum: node=$nodeVer (<$minNode)"
+          }
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'orchestrator')
+          try {
+            & npm test
+            if ($LASTEXITCODE -ne 0) { throw "orchestrator npm test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
