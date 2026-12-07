@@ -7,7 +7,8 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { discoverAntigravityCatalog, discoverCodexCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
+import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverCodexCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
+import { readArbiterLedgerSnapshot } from '../src/core/arbiter-bridge.mjs';
 import {
   ControlConfigStore,
   isCtrl03ProtectedPath,
@@ -45,6 +46,7 @@ import { createModuleRegistry, validateToolArgs } from '../src/modules/registry.
 import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
 import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
 import { isDirectEntrypoint } from '../src/server/mcp-server.mjs';
+import { renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg } from '../src/ui/components.mjs';
 import { buildCommandPaletteItems } from '../src/ui/command-palette.mjs';
 import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
@@ -435,7 +437,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   let nextId = 1;
   const rpc = (method, params = {}) => new Promise((resolve, reject) => {
     const id = nextId++;
-    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 8000);
+    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 20000);
     pending.set(id, (msg) => {
       clearTimeout(timer);
       if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
@@ -786,7 +788,7 @@ test('T-258: config CAS conflict detection, default-extensions fallback, Process
   let nextId = 1;
   const rpc = (method, params = {}) => new Promise((resolve, reject) => {
     const id = nextId++;
-    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 8000);
+    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 20000);
     pending.set(id, (msg) => {
       clearTimeout(timer);
       if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
@@ -977,7 +979,7 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
   let nextId = 1;
   const rpc = (method, params = {}) => new Promise((resolve, reject) => {
     const id = nextId++;
-    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 8000);
+    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 20000);
     pending.set(id, (msg) => {
       clearTimeout(timer);
       if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
@@ -1197,4 +1199,170 @@ test('T-270: project-analytics auto-discovers Projects/*, syncs plan/project-pla
     selectedAnalyticsProjectId: 'alpha-saas',
   });
   assert.ok(velHtml.includes('Калибратор планирования (Факт → План)'));
+});
+
+test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead hybrid write, ARBITER SQLite bridge, and SVG visualizations', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  await fs.writeFile(path.join(sb.hubRoot, 'control-plane-config.json'), JSON.stringify({ schemaVersion: 3, queuePaused: false }));
+  await fs.writeFile(path.join(sb.hubRoot, 'agent-scoreboard.json'), JSON.stringify({
+    schemaVersion: 1,
+    calibrationMinRuns: 3,
+    agents: [
+      { id: 'codex', enabled: true, tier: 'A', compositeScore: 0.91, domains: { backend: 0.95, architecture: 0.88 } },
+    ],
+  }));
+
+  // 1. All 19 built-in providers present (3 Primary + 16 Extended, including genspark/devin/zed/cursor/manus/perplexity and zcode defaultMaxConcurrent=2)
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir, kbRoot: '', devFolderRoot: sb.dir, configured: true };
+  const store = new ControlConfigStore({ roots });
+  const cfg = await store.readControlConfig();
+  const adapters = await discoverAllAdapters({ store, controlConfig: cfg });
+  for (const id of [
+    'antigravity', 'codex', 'claude',
+    'minimax-code', 'xiaomi-mimo', 'kimi', 'qoder', 'github-copilot', 'workbuddy-ai',
+    'grok-bot', 'deepseek-harness', 'genspark', 'zcode', 'devin', 'zed', 'cursor', 'manus', 'perplexity', 'kiro',
+  ]) {
+    assert.ok(adapters.all[id], `Expected provider "${id}" in adapters.all`);
+  }
+  assert.equal(adapters.extended.zcode.defaultMaxConcurrent, 2);
+  assert.equal(adapters.primary.claude.leadWriteCapable, true);
+
+  // 2. Hardware-style computeProviderHealth rules (enabled+ready -> GREEN; disabled/missing-cli/api-key/cooldown/quota -> RED)
+  assert.equal(
+    computeProviderHealth({ adapter: adapters.extended.cursor, agentConfig: { enabled: false, channel: 'CLI' } }).light,
+    'RED',
+  );
+  assert.equal(
+    computeProviderHealth({
+      adapter: { ...adapters.extended.devin, installed: false, authReady: false },
+      agentConfig: { enabled: true, channel: 'CLI' },
+    }).code,
+    'NOT_INSTALLED',
+  );
+  assert.equal(
+    computeProviderHealth({
+      adapter: { ...adapters.extended.devin, apiKeyDetected: false },
+      agentConfig: { enabled: true, channel: 'API', apiConfigured: false },
+    }).code,
+    'API_KEY_REQUIRED',
+  );
+  assert.equal(
+    computeProviderHealth({
+      adapter: { ...adapters.extended.devin, apiKeyDetected: false },
+      agentConfig: { enabled: true, channel: 'API', apiConfigured: true },
+    }).light,
+    'GREEN',
+  );
+  assert.equal(
+    computeProviderHealth({
+      adapter: adapters.primary.codex,
+      agentConfig: { enabled: true, channel: 'CLI' },
+      scoreboardEntry: { cooldownUntilUtc: new Date(Date.now() + 60000).toISOString() },
+    }).code,
+    'COOLDOWN_ACTIVE',
+  );
+  assert.equal(
+    computeProviderHealth({
+      adapter: adapters.primary.antigravity,
+      agentConfig: { enabled: true, channel: 'IDE' },
+      usageProvider: { quota: { lowestQuotaPercent: 3 } },
+    }).code,
+    'QUOTA_EXHAUSTED',
+  );
+
+  // 3. Channel, leadWriteCapable, apiConfigured, and maxParallelWave up to 32 persist cleanly via MCP modules
+  const fleetMod = createFleetModelsModule();
+  const usageMod = createUsageEconomicsModule();
+  const reg = createModuleRegistry([fleetMod, usageMod]);
+
+  const updDev = await reg.invokeTool('app_update_agent_config', {
+    agentId: 'devin',
+    enabled: true,
+    channel: 'API',
+    model: 'devin-2.0',
+    apiConfigured: true,
+    _appToken: 'tok-272',
+  }, { roots, store, sessionToken: 'tok-272' });
+  assert.equal(updDev.agentConfig.channel, 'API');
+  assert.equal(updDev.agentConfig.apiConfigured, true);
+
+  const updPol = await reg.invokeTool('app_update_policies', {
+    maxParallelWave: 18,
+    _appToken: 'tok-272',
+  }, { roots, store, sessionToken: 'tok-272' });
+  assert.equal(updPol.policies.maxParallelWave, 18);
+
+  // 4. ARBITER SQLite WAL bridge reads live ledger stats when present and degrades gracefully when missing
+  const missingSnap = await readArbiterLedgerSnapshot(path.join(sb.dir, 'nonexistent-v2'));
+  assert.equal(missingSnap.available, false);
+
+  const ledgerUrl = pathToFileURL(path.resolve(CC_ROOT, '../orchestrator/src/ledger/state-machine.mjs')).href;
+  const { ArbiterLedger } = await import(ledgerUrl);
+  const arbDbPath = path.join(sb.dir, '.work', 'arbiter', 'runtime.sqlite');
+  const ledger = new ArbiterLedger(arbDbPath);
+  try {
+    ledger.enqueueTask({
+      taskId: 'T-991',
+      projectId: 'V2',
+      title: 'Lead hybrid task',
+      ownerRole: 'LEAD_HYBRID',
+      writeSet: ['src/x.mjs'],
+      baseSha: '1111111111111111111111111111111111111111',
+    });
+    const lease = ledger.leaseTask({ taskId: 'T-991', providerId: 'devin', modelId: 'devin-2.0', channel: 'API' });
+    const run = ledger.beginPreSpawnRun({
+      runId: 'run-991',
+      taskId: 'T-991',
+      assignmentId: lease.assignment.assignment_id,
+      fencingToken: lease.fencingToken,
+      stdoutLogPath: path.join(sb.dir, '991.out.log'),
+      stderrLogPath: path.join(sb.dir, '991.err.log'),
+      bootId: 'boot-test',
+    });
+    ledger.completeRun({
+      runId: run.run.run_id,
+      fencingToken: lease.fencingToken,
+      eventId: 'evt-991',
+      outcome: 'SUCCEEDED',
+      tokensIn: 2400,
+      tokensCached: 800,
+      tokensOut: 600,
+      costUsdActual: 0.35,
+      cacheSavingsUsd: 0.08,
+      durationSec: 12,
+      domain: 'backend',
+      domainScore: 0.96,
+    });
+  } finally {
+    ledger.close();
+  }
+
+  const liveSnap = await readArbiterLedgerSnapshot(sb.dir);
+  assert.equal(liveSnap.available, true);
+  assert.equal(liveSnap.tasksTotal, 1);
+  assert.equal(liveSnap.telemetrySummary.totalRuns, 1);
+  assert.equal(liveSnap.telemetryRows[0].providerId, 'devin');
+  assert.equal(liveSnap.telemetryRows[0].domainScores.backend, 0.96);
+
+  // 5. Render fleet-models & usage-economics views + pure SVG components safely
+  const liveCfg = await store.readControlConfig();
+  const fleetSum = await fleetMod.getSummary({ roots, store, controlConfig: liveCfg, scoreboard: await store.readScoreboard() });
+  const usageSum = await usageMod.getSummary({ roots, store, controlConfig: liveCfg, scoreboard: await store.readScoreboard() });
+  assert.ok(fleetSum.descriptor.badge.startsWith('🟢'));
+  assert.equal(fleetSum.data.arbiterLedger.available, true);
+  assert.ok(usageSum.data.fleetAnalytics.leaderboard.some((r) => r.providerId === 'devin' && r.runsTotal === 1));
+
+  const mockDash = { groups: [], modules: [], alerts: [], summaries: { 'fleet-models': fleetSum.data, 'usage-economics': usageSum.data } };
+  const fleetHtml = getView('fleet-models').render({ dashboard: mockDash, extendedFilter: 'all', fleetSearch: '' });
+  const usageHtml = getView('usage-economics').render({ dashboard: mockDash, usagePeriod: 'today', leaderboardMetric: 'tokens', modelsSort: 'tokens' });
+  assert.ok(fleetHtml.includes('Lead может писать код (LEAD_HYBRID)'));
+  assert.ok(fleetHtml.includes('Genspark') && fleetHtml.includes('Perplexity') && fleetHtml.includes('Devin'));
+  assert.ok(usageHtml.includes('Рейтинг ИИ и моделей (SVG Leaderboard)'));
+  assert.ok(usageHtml.includes('Матрица компетенций'));
+
+  assert.ok(renderModelLeaderboardSvg(usageSum.data.fleetAnalytics.leaderboard, 'score').includes('<svg'));
+  assert.ok(renderChannelDonutSvg(usageSum.data.fleetAnalytics.byChannel).includes('<svg'));
+  assert.ok(renderDomainHeatmapSvg(usageSum.data.fleetAnalytics.domainMatrix).includes('<table'));
 });

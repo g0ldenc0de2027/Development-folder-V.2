@@ -1,5 +1,138 @@
-import { discoverAllAdapters } from '../core/adapters.mjs';
+import { computeProviderHealth, discoverAllAdapters } from '../core/adapters.mjs';
+import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
 import { collectAllTelemetry } from '../core/telemetry-collector.mjs';
+
+const STANDARD_DOMAINS = ['architecture', 'backend', 'ui', 'tests', 'security', 'review'];
+
+function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbiterLedger }) {
+  const sbById = new Map((scoreboard?.agents || []).map((a) => [a.id, a]));
+  const arbiterMap = new Map();
+  for (const row of arbiterLedger?.telemetryRows || []) {
+    arbiterMap.set(`${row.providerId}::${row.modelId}`, row);
+  }
+
+  const byChannel = {
+    IDE: { providers: 0, greenProviders: 0, totalTokens: 0, costUsd: 0 },
+    API: { providers: 0, greenProviders: 0, totalTokens: 0, costUsd: 0 },
+    CLI: { providers: 0, greenProviders: 0, totalTokens: 0, costUsd: 0 },
+  };
+
+  const leaderboardMap = new Map();
+  const domainRows = [];
+
+  for (const [pid, adapter] of Object.entries(adapters?.all || {})) {
+    const agCfg = controlConfig?.agents?.[pid] || {
+      enabled: false,
+      channel: adapter.defaultChannel || 'IDE',
+      model: adapter.models?.[0]?.id || 'default',
+      maxConcurrent: adapter.defaultMaxConcurrent || 1,
+    };
+    const sbEntry = sbById.get(pid) || null;
+    const provUsage = snap?.byProvider?.[pid] || null;
+    const health = computeProviderHealth({ adapter, agentConfig: agCfg, scoreboardEntry: sbEntry, usageProvider: provUsage });
+    const ch = ['IDE', 'API', 'CLI'].includes(health.channel) ? health.channel : 'IDE';
+    byChannel[ch].providers += 1;
+    if (health.light === 'GREEN') {
+      byChannel[ch].greenProviders += 1;
+    }
+
+    const wAll = provUsage?.windows?.allTime || {};
+    byChannel[ch].totalTokens += Number(wAll.totalTokens || 0);
+    byChannel[ch].costUsd = Math.round((byChannel[ch].costUsd + Number(wAll.estimatedApiCostUsd || 0)) * 10000) / 10000;
+
+    // Aggregate ARBITER rows for this provider if present
+    const provArbRows = (arbiterLedger?.telemetryRows || []).filter((r) => r.providerId === pid);
+    const totalArbRuns = provArbRows.reduce((s, r) => s + (Number(r.runsTotal) || 0), 0);
+    const totalArbFirstPass = provArbRows.reduce((s, r) => s + (Number(r.firstPassCount) || 0), 0);
+    const maxArbScore = provArbRows.reduce((m, r) => Math.max(m, Number(r.compositeScore) || 0), 0);
+
+    const activeModel = agCfg.model || adapter.models?.[0]?.id || 'default';
+    const arbExact = arbiterMap.get(`${pid}::${activeModel}`);
+    const compositeScore = arbExact?.compositeScore ?? (maxArbScore || (sbEntry?.compositeScore ? Math.round(Number(sbEntry.compositeScore) * 100) : 0));
+
+    leaderboardMap.set(`${pid}::${activeModel}`, {
+      providerId: pid,
+      displayName: adapter.displayName,
+      modelId: activeModel,
+      channel: ch,
+      enabled: Boolean(agCfg.enabled),
+      healthLight: health.light,
+      healthReason: health.reason,
+      totalTokens: (Number(wAll.totalTokens) || 0) + (Number(arbExact?.totalTokens) || 0),
+      costUsd: Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arbExact?.costUsdTotal) || 0)) * 10000) / 10000,
+      cacheSavingsUsd: Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arbExact?.cacheSavingsTotal) || 0)) * 10000) / 10000,
+      cacheHitPercent: Number(wAll.cacheHitPercent || 0),
+      runsTotal: totalArbRuns || Number(sbEntry?.stats?.runs || 0),
+      firstPassRate: totalArbRuns > 0
+        ? Math.round((totalArbFirstPass / totalArbRuns) * 100)
+        : (sbEntry?.stats?.firstPassRate ? Math.round(Number(sbEntry.stats.firstPassRate) * 100) : 0),
+      compositeScore: Number(compositeScore) || 0,
+    });
+
+    const scoresByDomain = {};
+    for (const dom of STANDARD_DOMAINS) {
+      const arbDom = arbExact?.domainScores?.[dom];
+      const sbDom = sbEntry?.domains?.[dom];
+      const val = arbDom !== undefined ? Number(arbDom) : (sbDom !== undefined ? Number(sbDom) : null);
+      scoresByDomain[dom] = val !== null && Number.isFinite(val) ? Math.round(val * 100) : null;
+    }
+    domainRows.push({
+      providerId: pid,
+      displayName: adapter.displayName,
+      channel: ch,
+      healthLight: health.light,
+      scores: scoresByDomain,
+    });
+  }
+
+  for (const m of snap?.modelsBreakdown || []) {
+    const k = `${m.providerId}::${m.modelId}`;
+    const existing = leaderboardMap.get(k);
+    const wAll = m.windows?.allTime || {};
+    const arb = arbiterMap.get(k);
+    if (existing) {
+      existing.totalTokens = Math.max(existing.totalTokens, (Number(wAll.totalTokens) || 0) + (Number(arb?.totalTokens) || 0));
+      existing.costUsd = Math.max(existing.costUsd, Number(wAll.estimatedApiCostUsd) || 0);
+      existing.cacheSavingsUsd = Math.max(existing.cacheSavingsUsd, Number(wAll.cacheSavingsUsd) || 0);
+      existing.cacheHitPercent = Math.max(existing.cacheHitPercent, Number(wAll.cacheHitPercent) || 0);
+    } else {
+      const adapter = adapters?.all?.[m.providerId];
+      const agCfg = controlConfig?.agents?.[m.providerId] || {};
+      const health = computeProviderHealth({ adapter, agentConfig: agCfg, scoreboardEntry: sbById.get(m.providerId) || null });
+      leaderboardMap.set(k, {
+        providerId: m.providerId,
+        displayName: m.displayName || m.modelId,
+        modelId: m.modelId,
+        channel: health.channel,
+        enabled: Boolean(agCfg.enabled),
+        healthLight: health.light,
+        healthReason: health.reason,
+        totalTokens: (Number(wAll.totalTokens) || 0) + (Number(arb?.totalTokens) || 0),
+        costUsd: Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arb?.costUsdTotal) || 0)) * 10000) / 10000,
+        cacheSavingsUsd: Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arb?.cacheSavingsTotal) || 0)) * 10000) / 10000,
+        cacheHitPercent: Number(wAll.cacheHitPercent || 0),
+        runsTotal: Number(arb?.runsTotal || 0),
+        firstPassRate: arb?.runsTotal > 0 ? Math.round((arb.firstPassCount / arb.runsTotal) * 100) : 0,
+        compositeScore: Number(arb?.compositeScore || 0),
+      });
+    }
+  }
+
+  const leaderboard = [...leaderboardMap.values()].sort((a, b) => (
+    (b.totalTokens - a.totalTokens) ||
+    (b.compositeScore - a.compositeScore) ||
+    a.providerId.localeCompare(b.providerId)
+  ));
+
+  return {
+    byChannel,
+    leaderboard,
+    domainMatrix: {
+      domains: STANDARD_DOMAINS,
+      rows: domainRows,
+    },
+  };
+}
 
 export function createUsageEconomicsModule() {
   let cachedSnapshot = null;
@@ -7,12 +140,29 @@ export function createUsageEconomicsModule() {
   async function buildSnapshot(ctx, force = false) {
     if (cachedSnapshot && !force) return cachedSnapshot;
     const controlConfig = ctx.controlConfig || (await ctx.store.readControlConfig());
-    const adapters = await discoverAllAdapters({ store: ctx.store, controlConfig });
-    cachedSnapshot = await collectAllTelemetry({
+    const scoreboard = ctx.scoreboard || (await ctx.store.readScoreboard());
+    const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
+    const [adapters, arbiterLedger] = await Promise.all([
+      discoverAllAdapters({ store: ctx.store, controlConfig }),
+      readArbiterLedgerSnapshot(v2Root),
+    ]);
+    const baseSnap = await collectAllTelemetry({
       store: ctx.store,
       adapters,
       controlConfig,
     });
+    const fleetAnalytics = buildFleetAnalytics({
+      adapters,
+      controlConfig,
+      scoreboard,
+      snap: baseSnap,
+      arbiterLedger,
+    });
+    cachedSnapshot = {
+      ...baseSnap,
+      arbiterLedger,
+      fleetAnalytics,
+    };
     return cachedSnapshot;
   }
 
@@ -22,7 +172,7 @@ export function createUsageEconomicsModule() {
       {
         name: 'app_refresh_usage',
         title: 'Refresh Token, Quota & Cost Telemetry',
-        description: 'Re-scans local session telemetry (today, 7d week, 30d month, allTime), Antigravity quotas, Codex rate limits, and Claude usage.',
+        description: 'Re-scans local session telemetry (today, 7d week, 30d month, allTime), Antigravity quotas, Codex rate limits, Claude usage, and ARBITER SQLite WAL ledger.',
         inputSchema: {
           type: 'object',
           properties: {},

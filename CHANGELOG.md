@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **`DF Control Center` — полный парк 19 ИИ (🟢/🔴, модели, `IDE/API/CLI`, Lead-запись, SVG-аналитика и мост `ARBITER`, `T-272`, Фаза B):** встроенный каталог расширен до `19` провайдеров (`3` Главных + `16` Рабочих, включая `Genspark`, `Devin`, `Zed`, `Cursor`, `Manus`, `Perplexity` и `ZCode` `2+` слота); добавлены строгий индикатор готовности `🟢 Готов / 🔴 Выкл или Проблема`, мгновенный 1-клик тумблер включения, переключатель каналов `IDE | API | CLI`, настройка `Lead может писать код (LEAD_HYBRID)`, потолок волны до `32` слотов, read-only мост `arbiter-bridge.mjs` к `.work/arbiter/runtime.sqlite`, а также `SVG Model Leaderboard`, `Channel Donut SVG`, матрица `Провайдер × Домен` и сортируемая таблица моделей.
 - **Фундамент ARBITER (`T-271`, Фаза A):** добавлен локальный транзакционный SQLite WAL ledger (`orchestrator/` на Node.js ESM + встроенный `node:sqlite`, zero external deps) с машиной состояний `Task / Assignment / Run`, `write_set` проверкой коллизий, `fencing_token`, CAS `expected_version`, SHA-256 hash-chain событий, таблицей телеметрии `model_telemetry_stats` (строгая фильтрация `enabled + GREEN`), 5 хаос-тестами (`npm test`), командой `df orch` (`18` команд CLI) и CI-шагом в `quality-gate.yml`.
 
 ## 1.0.0-v3.22 — 2026-12-07

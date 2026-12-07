@@ -59,6 +59,9 @@ const state = {
   fleetSearch: '',
   showHiddenCodex: false,
   usagePeriod: 'today',
+  leaderboardMetric: 'tokens',
+  modelsSort: 'tokens',
+  modelsSearch: '',
   selectedTicketId: null,
   ticketOverrides: {},
   selectedEngTarget: 'v2:main',
@@ -566,12 +569,21 @@ function render() {
 function readProviderForm(cardEl) {
   const getVal = (sel) => cardEl.querySelector(sel)?.value ?? '';
   const enabledEl = cardEl.querySelector('[data-field="enabled"]');
+  const leadEl = cardEl.querySelector('[data-field="leadWriteCapable"]');
+  const apiEl = cardEl.querySelector('[data-field="apiConfigured"]');
   return {
     enabled: Boolean(enabledEl?.checked),
+    channel: getVal('[data-field="channel"]') || undefined,
     model: getVal('[data-field="model"]'),
     reasoningEffort: getVal('[data-field="reasoningEffort"]'),
     fallbackModel: getVal('[data-field="fallbackModel"]'),
     profile: getVal('[data-field="profile"]'),
+    leadWriteCapable: leadEl
+      ? (leadEl.type === 'checkbox' ? Boolean(leadEl.checked) : leadEl.value === '1')
+      : undefined,
+    apiConfigured: apiEl
+      ? (apiEl.type === 'checkbox' ? Boolean(apiEl.checked) : apiEl.value === '1')
+      : undefined,
     maxConcurrent: Number(getVal('[data-field="maxConcurrent"]') || 1),
     timeoutMinutes: Number(getVal('[data-field="timeoutMinutes"]') || 25),
     executionMode: getVal('[data-field="executionMode"]') || undefined,
@@ -796,6 +808,14 @@ document.addEventListener('click', async (ev) => {
       state.usagePeriod = btn.dataset.period;
       return render();
     }
+    if (action === 'set-leaderboard-metric') {
+      state.leaderboardMetric = btn.dataset.metric || 'tokens';
+      return render();
+    }
+    if (action === 'set-models-sort') {
+      state.modelsSort = btn.dataset.sort || 'tokens';
+      return render();
+    }
     if (action === 'run-doctor') {
       await transport.callTool('app_run_doctor', {});
       await refreshDashboard(true);
@@ -842,6 +862,24 @@ document.addEventListener('click', async (ev) => {
     }
 
     // Fleet actions
+    if (action === 'toggle-provider-enabled') {
+      const nextEnabled = btn.dataset.nextEnabled === 'true';
+      await transport.callTool('app_update_agent_config', {
+        agentId: btn.dataset.provider,
+        enabled: nextEnabled,
+      });
+      await refreshDashboard(true);
+      return addToast(`${btn.dataset.provider}: ${nextEnabled ? '🟢 Включён' : '🔴 Выключен'}`);
+    }
+    if (action === 'set-channel') {
+      const ch = btn.dataset.channel;
+      await transport.callTool('app_update_agent_config', {
+        agentId: btn.dataset.provider,
+        channel: ch,
+      });
+      await refreshDashboard(true);
+      return addToast(`${btn.dataset.provider}: канал переключён на ${ch}`);
+    }
     if (action === 'set-effort') {
       const card = btn.closest('[data-provider-card]');
       const input = card?.querySelector('[data-field="reasoningEffort"]');
@@ -1273,7 +1311,18 @@ document.addEventListener('change', async (ev) => {
 document.addEventListener('input', (ev) => {
   const id = ev.target.id;
   if (id === 'log-search-input') { state.logSearch = ev.target.value; render(); }
-  else if (id === 'fleet-search-input') { state.fleetSearch = ev.target.value; render(); }
+  else if (id === 'fleet-search-input') {
+    state.fleetSearch = ev.target.value;
+    render();
+    const inp = document.getElementById('fleet-search-input');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  }
+  else if (id === 'models-search-input') {
+    state.modelsSearch = ev.target.value;
+    render();
+    const inp = document.getElementById('models-search-input');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  }
   else if (id === 'analytics-task-search') {
     state.analyticsTaskSearch = ev.target.value;
     render();
