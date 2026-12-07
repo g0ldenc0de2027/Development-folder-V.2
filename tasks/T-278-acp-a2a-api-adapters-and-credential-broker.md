@@ -1,6 +1,6 @@
 # T-278 — Протокольные адаптеры (ACP, MCP v2, A2A, HTTP/WS), models.dev, 7-Fixture Conformance и Credential Broker
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -29,6 +29,8 @@
 - `orchestrator/src/router/six-step-router.mjs`
 - `orchestrator/test/adapters-and-broker.test.mjs`
 - `tasks/T-278-acp-a2a-api-adapters-and-credential-broker.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
 
 ## Приёмка
 
