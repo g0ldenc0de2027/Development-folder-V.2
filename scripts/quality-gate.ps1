@@ -404,6 +404,9 @@ function Invoke-RegressionSuitePool {
                 $suiteCounter++
                 $psi = [Diagnostics.ProcessStartInfo]::new($PwshPath)
                 $psi.UseShellExecute = $false
+                if ($suite.PSObject.Properties['IsolateConsole'] -and [bool]$suite.IsolateConsole) {
+                    $psi.CreateNoWindow = $true
+                }
                 $psi.RedirectStandardOutput = $true
                 $psi.RedirectStandardError = $true
                 $psi.StandardOutputEncoding = $utf8NoBom
@@ -607,13 +610,13 @@ try {
         @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = $secretScanArgs }
         @{ Script = 'tests/df-cli-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
         @{ Script = 'tests/ide-cache-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/kb2-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
         @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
@@ -637,9 +640,10 @@ try {
         @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
     ) | ForEach-Object {
         [pscustomobject]@{
-            Name = [IO.Path]::GetFileName($_.Script)
-            Path = Join-Path $repoRoot $_.Script
-            Args = $_.Args
+            Name           = [IO.Path]::GetFileName($_.Script)
+            Path           = Join-Path $repoRoot $_.Script
+            Args           = $_.Args
+            IsolateConsole = ($_.ContainsKey('IsolateConsole') -and [bool]$_['IsolateConsole'])
         }
     }
     $discoveredSuites = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*-regressions.ps1' -File |
