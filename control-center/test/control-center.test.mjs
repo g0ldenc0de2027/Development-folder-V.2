@@ -1223,11 +1223,15 @@ test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead 
     'antigravity', 'codex', 'claude',
     'minimax-code', 'xiaomi-mimo', 'kimi', 'qoder', 'github-copilot', 'workbuddy-ai',
     'grok-bot', 'deepseek-harness', 'genspark', 'zcode', 'devin', 'zed', 'cursor', 'manus', 'perplexity', 'kiro',
+    'muse-wonder', 'ergo',
   ]) {
     assert.ok(adapters.all[id], `Expected provider "${id}" in adapters.all`);
   }
   assert.equal(adapters.extended.zcode.defaultMaxConcurrent, 2);
   assert.equal(adapters.primary.claude.leadWriteCapable, true);
+  assert.ok(adapters.extended['muse-wonder'].models.some((m) => m.id === 'muse-wonder-full-max'));
+  assert.ok(adapters.extended['muse-wonder'].supportedEfforts.includes('max'));
+  assert.ok(adapters.extended.ergo.models.some((m) => m.id === 'amazon/ergo-1.0'));
 
   // 2. Hardware-style computeProviderHealth rules (enabled+ready -> GREEN; disabled/missing-cli/api-key/cooldown/quota -> RED)
   assert.equal(
@@ -1378,6 +1382,7 @@ test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead 
   const usageHtml = getView('usage-economics').render({ dashboard: mockDash, usagePeriod: 'today', leaderboardMetric: 'tokens', modelsSort: 'tokens' });
   assert.ok(fleetHtml.includes('Lead может писать код (LEAD_HYBRID)'));
   assert.ok(fleetHtml.includes('Genspark') && fleetHtml.includes('Perplexity') && fleetHtml.includes('Devin'));
+  assert.ok(fleetHtml.includes('Muse Wonder Full (Max)') && fleetHtml.includes('Ergo (Amazon)'));
   assert.ok(usageHtml.includes('Рейтинг ИИ и моделей (SVG Leaderboard)'));
   assert.ok(usageHtml.includes('Матрица компетенций'));
 
