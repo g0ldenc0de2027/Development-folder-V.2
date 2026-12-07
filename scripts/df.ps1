@@ -1,10 +1,10 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.21'
+$cliVersion = '1.0.0-v3.22'
 $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template')
 
 function Fail([string]$Code) {
@@ -446,7 +446,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
                 [ordered]@{ name = 'mcp'; summary = 'Start df-mcp stdio Control Plane server, emit IDE config manifest, or run live stdio smoke test (start, manifest, smoke)' },
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
-                [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, and mise (-ListProfiles, -RiskProfile, -ClientContour, -DryRun)' },
+                [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, Day-1 schedule/budget plan, and mise (-ListProfiles, -RiskProfile, -ClientContour, -DryRun)' },
                 [ordered]@{ name = 'handover'; summary = 'Export or clean-room verify a sanitized client handover archive, UAT, release notes, RETIRED checklist, claims guard, and SHA-256 manifest (-OutDir, -DeliveryMode, -ClientContour, -IncludeUat, -IncludeReleaseNotes, -IncludeRetiredChecklist, -CleanRoomVerify, -VerifyArchive, -VerifyClaims, -CommitSha, -TrackedOnly, -DryRun, -Json)' },
                 [ordered]@{ name = 'backup'; summary = 'Create, verify, or restore-drill SHA-256 attested Studio Control Plane backups (run, verify, drill, keygen, sign, verify-sig)' },
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
@@ -2224,7 +2224,7 @@ switch ($commandKey) {
 
     'new' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot', 'StartDate', 'PlannedTasks', 'PlannedHours', 'HoursPerDay', 'WorkDaysPerWeek', 'RateRub', 'PlannedAiUsd', 'RiskBufferPct')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {
@@ -2248,6 +2248,18 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('ClientName')) { $newArgs['ClientName'] = [string]$parsed.Values['ClientName'] }
         if ($parsed.Values.Contains('GitAuthorName')) { $newArgs['GitAuthorName'] = [string]$parsed.Values['GitAuthorName'] }
         if ($parsed.Values.Contains('GitAuthorEmail')) { $newArgs['GitAuthorEmail'] = [string]$parsed.Values['GitAuthorEmail'] }
+        if ($parsed.Values.Contains('StartDate')) { $newArgs['StartDate'] = [string]$parsed.Values['StartDate'] }
+        try {
+            if ($parsed.Values.Contains('PlannedTasks')) { $newArgs['PlannedTasks'] = [int]$parsed.Values['PlannedTasks'] }
+            if ($parsed.Values.Contains('PlannedHours')) { $newArgs['PlannedHours'] = [double]$parsed.Values['PlannedHours'] }
+            if ($parsed.Values.Contains('HoursPerDay')) { $newArgs['HoursPerDay'] = [double]$parsed.Values['HoursPerDay'] }
+            if ($parsed.Values.Contains('WorkDaysPerWeek')) { $newArgs['WorkDaysPerWeek'] = [int]$parsed.Values['WorkDaysPerWeek'] }
+            if ($parsed.Values.Contains('RateRub')) { $newArgs['RateRub'] = [double]$parsed.Values['RateRub'] }
+            if ($parsed.Values.Contains('PlannedAiUsd')) { $newArgs['PlannedAiUsd'] = [double]$parsed.Values['PlannedAiUsd'] }
+            if ($parsed.Values.Contains('RiskBufferPct')) { $newArgs['RiskBufferPct'] = [double]$parsed.Values['RiskBufferPct'] }
+        } catch {
+            Fail 'FACTORY_INVALID_PLAN_PARAM'
+        }
         if ($parsed.Switches['ClientContour']) { $newArgs['ClientContour'] = $true }
         if ($parsed.Switches['DryRun']) { $newArgs['DryRun'] = $true }
         $newRes = New-DfProject @newArgs

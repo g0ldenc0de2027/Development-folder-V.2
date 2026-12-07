@@ -51,7 +51,8 @@ export function getProjectLifecycle(state, project) {
 }
 
 function renderAnalyticsHeaderBanner(pa, project, syncing) {
-  if (!pa.configured) {
+  const hasAnyProjects = Array.isArray(pa.projects) && pa.projects.length > 0;
+  if (!pa.configured && !hasAnyProjects) {
     return `
       <div class="alert-item alert-warn">
         <div>
@@ -80,12 +81,15 @@ function renderAnalyticsHeaderBanner(pa, project, syncing) {
   }
 
   const studio = pa.studio || {};
+  const isWorkspaceAuto = project.origin === 'workspace_auto';
   return `
     <div class="panel">
       <div class="panel-head">
         <div class="inline-actions">
           <span class="panel-title">📁 ${esc(project.name)}</span>
-          <span class="pill pill-ok">LIVE · :${esc(pa.port || 8765)}</span>
+          ${isWorkspaceAuto
+            ? `<span class="pill pill-info">Авто · Projects/</span>${project.tier ? `<span class="pill">${esc(project.tier)}</span>` : ''}${(project.profiles || []).length ? `<span class="pill">${esc(project.profiles.join(', '))}</span>` : ''}`
+            : `<span class="pill pill-ok">LIVE · :${esc(pa.port || 8765)}</span>`}
           ${studio.studioVersion ? `<span class="pill pill-info">Studio v${esc(studio.studioVersion)}</span>` : ''}
           ${project.stale ? '<span class="pill pill-warn">STALE</span>' : ''}
         </div>
@@ -148,7 +152,7 @@ function renderLifecyclePassport(lc, project) {
             <div class="kpi-sub">${fmtUsdOrDash(c.initialTotalUsd)} · Резерв: ${fmtRub(c.riskReserveRub)}</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Итоговый прогноз цены</span><span class="pill pill-info">${esc(c.fxSource)} · ${c.rubPerUsd.toFixed(2)} ₽/$</span></div>
+            <div class="kpi-label"><span>Итоговый прогноз цены</span><span class="pill pill-info">${esc(c.fxSource)} · ${Number(c.rubPerUsd || 85).toFixed(2)} ₽/$</span></div>
             <div class="kpi-value" style="font-size:16px;">${fmtRub(c.forecastTotalRub)}</div>
             <div class="kpi-sub">Факт: ${fmtRub(c.confirmedTotalRub)} · Эквив.: ${fmtUsdOrDash(c.forecastTotalUsd)}</div>
           </div>
@@ -413,7 +417,7 @@ registerView({
       { label: 'Завершено', value: tc.completed || 0, color: '#10b981' },
       { label: 'В работе', value: tc.inWork || 0, color: '#38bdf8' },
       { label: 'Ревью / Приёмка', value: tc.reviewAcceptance || 0, color: '#6366f1' },
-      { label: 'В очереди / проч.', value: (tc.remaining || 0) - (tc.inWork || 0) - (tc.reviewAcceptance || 0) + (tc.other || 0), color: '#f59e0b' },
+      { label: 'В очереди / проч.', value: Math.max(0, (tc.remaining || 0) - (tc.inWork || 0) - (tc.reviewAcceptance || 0) - (tc.blockers || 0) + (tc.other || 0)), color: '#f59e0b' },
       { label: 'Блокеры', value: tc.blockers || 0, color: '#ef4444' },
     ];
     const costDonut = [
@@ -704,7 +708,9 @@ registerView({
                 <div class="kpi-sub">Цикл P50: ${kpi.cycleTimeP50Minutes ?? '—'} м · Прогонов CI: ${fmtNum(kpi.ciRunsCount)}</div>
               </div>
             </div>
-          ` : '<div class="section-sub">Выберите окно (24h / 7d / 30d / all) или нажмите «Пересчитать данные проекта».</div>'}
+          ` : `<div class="section-sub">${project.origin === 'workspace_auto'
+            ? 'Проект обнаружен автоматически в Projects/. Почасовой Worklog и теплокарта 24×7 появятся после первых коммитов и подключения к реестру project-viewer.'
+            : 'Выберите окно (24h / 7d / 30d / all) или нажмите «Пересчитать данные проекта».'}</div>`}
         </div>
       </div>
 
@@ -735,7 +741,7 @@ registerView({
                 </div>` : '<div class="section-sub">Данных теплокарты за окно нет.</div>'}
             </div>
           </div>
-        </div>
+        </div>` : ''}
 
         <div class="split-2">
           <div class="panel">
@@ -745,14 +751,14 @@ registerView({
                 <table class="cc-table">
                   <thead><tr><th>Размер</th><th>Кол-во</th><th>P50 мин</th><th>P80 мин</th><th>Ср. LOC</th></tr></thead>
                   <tbody>
-                    ${(vel.bySize || []).map((s) => `
+                    ${(vel?.bySize || []).map((s) => `
                       <tr>
                         <td><strong>${esc(s.size || s.bucket)}</strong></td>
                         <td class="mono">${fmtNum(s.count)}</td>
                         <td class="mono">${s.p50Minutes ?? s.medianMinutes ?? '—'}</td>
                         <td class="mono">${s.p80Minutes ?? '—'}</td>
                         <td class="mono">${fmtNum(s.avgLoc ?? s.medianLoc ?? 0)}</td>
-                      </tr>`).join('') || '<tr><td colspan="5" class="section-sub">Нет данных</td></tr>'}
+                      </tr>`).join('') || '<tr><td colspan="5" class="section-sub">Пока нет истории завершённых PR — используется базовый эталон калибратора</td></tr>'}
                   </tbody>
                 </table>
               </div>
@@ -775,7 +781,7 @@ registerView({
               </div>
             </div>
           </div>
-        </div>` : ''}
+        </div>
     `;
   },
 });

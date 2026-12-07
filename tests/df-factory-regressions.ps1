@@ -35,8 +35,8 @@ try {
         Assert-That (-not (Test-Path -LiteralPath (Join-Path $projDir $forbidden))) "Generated repo excludes V2 Control Plane artifact $forbidden"
     }
 
-    # Verify key generated files exist with LF + UTF-8 no BOM (stack + Full SDD suite + T-230 GitHub/Intake/C4)
-    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', '.github/workflows/ci.yml', '.github/PULL_REQUEST_TEMPLATE.md', '.github/ISSUE_TEMPLATE/feature.md', '.github/ISSUE_TEMPLATE/bug.md', '.github/ISSUE_TEMPLATE/change-request.md', 'CONTRIBUTING.md', 'SECURITY.md', 'spec/delivery-brief.md', 'spec/spec.md', 'spec/glossary.md', 'spec/acceptance/fr-001.feature', 'spec/cr/README.md', 'plan/lifecycle-state.json', 'plan/traceability.csv', 'plan/risks.md', 'intake/protocol.md', 'intake/questions.md', 'intake/assumptions.md', 'docs/constitution.md', 'docs/adr/0001-stack-selection.md', 'docs/arch/c4.md', 'contracts/openapi.yaml', 'design/ux-states.md', 'runbooks/deploy.md', 'runbooks/incidents.md', 'runbooks/backup-restore.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
+    # Verify key generated files exist with LF + UTF-8 no BOM (stack + Full SDD suite + T-230 GitHub/Intake/C4 + T-270 plan/project-plan.json)
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', 'plan/project-plan.json', '.github/workflows/ci.yml', '.github/PULL_REQUEST_TEMPLATE.md', '.github/ISSUE_TEMPLATE/feature.md', '.github/ISSUE_TEMPLATE/bug.md', '.github/ISSUE_TEMPLATE/change-request.md', 'CONTRIBUTING.md', 'SECURITY.md', 'spec/delivery-brief.md', 'spec/spec.md', 'spec/glossary.md', 'spec/acceptance/fr-001.feature', 'spec/cr/README.md', 'plan/lifecycle-state.json', 'plan/traceability.csv', 'plan/risks.md', 'intake/protocol.md', 'intake/questions.md', 'intake/assumptions.md', 'docs/constitution.md', 'docs/adr/0001-stack-selection.md', 'docs/arch/c4.md', 'contracts/openapi.yaml', 'design/ux-states.md', 'runbooks/deploy.md', 'runbooks/incidents.md', 'runbooks/backup-restore.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
         $fp = Join-Path $projDir $rel
         Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
         $bytes = [IO.File]::ReadAllBytes($fp)
@@ -99,7 +99,7 @@ try {
     Assert-That ($npmrcText.Contains('minimum-release-age=10080')) 'ts-web profile sets 7-day dependency quarantine in .npmrc'
 
     $briefText = [IO.File]::ReadAllText((Join-Path $projDir 'spec/delivery-brief.md'), $utf8)
-    Assert-That ($briefText.Contains('Minimum Coverage:** 90%') -and $briefText.Contains('Mutation Tests Required:** True')) 'C3 delivery brief encodes 90% coverage and mutation testing'
+    Assert-That ($briefText.Contains('Minimum Coverage:** 90%') -and $briefText.Contains('Mutation Tests Required:** True') -and $briefText.Contains('## Initial Schedule & Budget Baseline')) 'C3 delivery brief encodes 90% coverage, mutation testing, and Day-1 baseline'
 
     $readmeText = [IO.File]::ReadAllText((Join-Path $projDir 'README.md'), $utf8)
     Assert-That ($readmeText.Contains('## Verification') -and $readmeText.Contains('pnpm test') -and $readmeText.Contains('pytest') -and $readmeText.Contains('go test')) 'Generated README includes Verification commands for selected profiles'
@@ -268,6 +268,25 @@ try {
         }
     }
     Assert-That ($catalog.profiles.Count -eq 9 -and $matrixOk) 'All 9 stack profiles define bootstrap/release CI commands, scaffold cleanly, and pass Lite SpecLint with SHA-pinned CI actions'
+
+    # 7. T-270: Day-1 schedule/cost baseline parameters & fail-closed validation
+    $plannedProj = New-DfProject -ControlPlaneRoot $repoRoot -Name 'planned-api' -Destination $fixtureRoot -Profiles @('py-api') -Tier 'C2' -StartDate '2026-12-07' -PlannedTasks 10 -PlannedHours 60 -HoursPerDay 6 -WorkDaysPerWeek 5 -RateRub 2000 -PlannedAiUsd 100 -RiskBufferPct 20
+    $planJson = [IO.File]::ReadAllText((Join-Path $plannedProj.targetDir 'plan/project-plan.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That (
+        $planJson['startDate'] -ceq '2026-12-07' -and
+        $planJson['targetEndDate'] -ceq '2026-12-18' -and
+        [int]$planJson['baseWorkDays'] -eq 10 -and
+        [int]$planJson['initialLaborRub'] -eq 120000 -and
+        [int]$planJson['initialTotalRub'] -eq 154200
+    ) 'T-270 New-DfProject writes deterministic Day-1 plan/project-plan.json schedule & budget baseline'
+
+    $badDateFailed = $false
+    try {
+        $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'bad-date-app' -Destination $fixtureRoot -Profiles @('ts-web') -StartDate '2026-02-30'
+    } catch {
+        $badDateFailed = ($_.Exception.Message -ceq 'FACTORY_INVALID_START_DATE')
+    }
+    Assert-That $badDateFailed 'T-270 New-DfProject fails closed on invalid calendar StartDate'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

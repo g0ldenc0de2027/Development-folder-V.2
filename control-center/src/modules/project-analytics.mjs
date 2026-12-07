@@ -1,4 +1,157 @@
+import path from 'node:path';
 import { computeProjectLifecycleModel, normalizeProjectPlan } from '../core/project-lifecycle.mjs';
+import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
+
+async function scanProjectTasks(projDir) {
+  const counts = {
+    total: 0,
+    completed: 0,
+    remaining: 0,
+    inWork: 0,
+    reviewAcceptance: 0,
+    unknown: 0,
+    blockers: 0,
+    actionsRequired: 0,
+    other: 0,
+  };
+  const compactTasks = [];
+  const tasksDir = path.join(projDir, 'tasks');
+  let entries = [];
+  try {
+    const fs = await import('node:fs/promises');
+    entries = await fs.readdir(tasksDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isFile() || !/^T-\d+.*\.md$/i.test(ent.name)) continue;
+      const mId = /^(T-\d+)/i.exec(ent.name);
+      const tid = mId ? mId[1].toUpperCase() : ent.name;
+      const raw = await fs.readFile(path.join(tasksDir, ent.name), 'utf8').catch(() => '');
+      const h1 = /^#\s+(.+)$/m.exec(raw);
+      const st = /^(?:##\s*Статус\s*[\r\n]+|\*{0,2}Статус\s*:\*{0,2}\s*(?:\*\*|`)?)([a-z0-9_-]+)/im.exec(raw);
+      const status = String(st ? st[1] : 'queued').trim();
+      const sLow = status.toLowerCase();
+      counts.total += 1;
+      if (['done', 'merged', 'completed', 'завершено'].includes(sLow)) {
+        counts.completed += 1;
+      } else if (['in_progress', 'в работе', 'working'].includes(sLow)) {
+        counts.inWork += 1;
+        counts.remaining += 1;
+      } else if (['review', 'acceptance', 'ревью', 'приёмка', 'ready_for_review'].includes(sLow)) {
+        counts.reviewAcceptance += 1;
+        counts.remaining += 1;
+      } else if (['blocked', 'блокер'].includes(sLow)) {
+        counts.blockers += 1;
+        counts.remaining += 1;
+      } else if (['queued', 'pending', 'open', 'todo', 'not_run', 'в очереди'].includes(sLow)) {
+        counts.remaining += 1;
+      } else {
+        counts.other += 1;
+      }
+      if (compactTasks.length < 150) {
+        compactTasks.push({
+          id: tid,
+          title: h1 ? h1[1].trim() : tid,
+          status,
+          hash: '',
+          priority: '',
+          blocker: sLow === 'blocked',
+          actionRequired: false,
+          actionReason: '',
+          actionText: '',
+          assignmentsCount: 0,
+          unreadableCount: 0,
+        });
+      }
+    }
+  } catch {}
+  return { counts, compactTasks };
+}
+
+async function discoverLocalWorkspaceProjects(roots) {
+  if (!roots?.devFolderRoot) return [];
+  const targets = await discoverWorkspaceTargets(roots).catch(() => []);
+  const projTargets = targets.filter((t) => t.kind === 'project');
+  const results = [];
+  for (const t of projTargets) {
+    const etalon = await readJsonSafe(path.join(t.path, '.etalon.json'), null);
+    const rawPlan = await readJsonSafe(path.join(t.path, 'plan', 'project-plan.json'), null);
+    const diskPlan = normalizeProjectPlan(rawPlan);
+    const { counts, compactTasks } = await scanProjectTasks(t.path);
+    const pct = counts.total > 0 ? Math.round((counts.completed / counts.total) * 1000) / 10 : 0;
+    const rubPerUsd = Number(rawPlan?.rubPerUsdBaseline) > 0 ? Number(rawPlan.rubPerUsdBaseline) : 85;
+    results.push({
+      id: t.name,
+      name: etalon?.name || t.name,
+      projectPath: t.path,
+      diskPlan,
+      synthesizedProject: {
+        id: t.name,
+        name: etalon?.name || t.name,
+        origin: 'workspace_auto',
+        tier: etalon?.tier || t.tier || '',
+        riskProfile: etalon?.riskProfile || t.riskProfile || '',
+        profiles: Array.isArray(etalon?.profiles) ? etalon.profiles : (t.profiles || []),
+        stale: false,
+        historyConfigured: false,
+        snapshotAt: null,
+        sources: [{ label: t.name, error: null, updated: null }],
+        queue: null,
+        evidence: null,
+        journal: null,
+        frame: null,
+        weightedProgress: {
+          state: counts.total > 0 ? 'tasks' : 'planned',
+          percent: pct,
+          acceptedWeight: counts.completed,
+          totalWeight: counts.total,
+          remainingWeight: Math.max(0, counts.total - counts.completed),
+          acceptedCount: counts.completed,
+          totalItems: counts.total,
+          scopeVersion: null,
+          asOf: diskPlan?.startDate || null,
+          localDate: null,
+        },
+        dateForecast: {
+          state: diskPlan ? 'planned' : 'unset',
+          expectedDate: diskPlan?.targetEndDate || null,
+          medianDate: diskPlan?.targetEndDate || null,
+          optimisticDate: null,
+          pessimisticDate: rawPlan?.pessimisticEndDate || null,
+          completedAt: null,
+          remainingWorkDays: rawPlan?.baseWorkDays ?? null,
+        },
+        cost: {
+          state: diskPlan ? 'planned' : 'unset',
+          asOf: diskPlan?.startDate || null,
+          scopeVersion: null,
+          values: rawPlan ? {
+            planHours: diskPlan?.plannedHours ?? null,
+            rateRub: diskPlan?.rateRub ?? null,
+            planTotalRub: rawPlan?.initialTotalRub ?? null,
+          } : null,
+          exchange: {
+            plan: {
+              rubPerUsd,
+              source: 'baseline',
+              effectiveDate: diskPlan?.startDate || '',
+              state: 'manual',
+            },
+          },
+        },
+        timeline: {
+          startDate: diskPlan?.startDate || null,
+          timeZone: 'UTC',
+          today: null,
+          stages: [],
+        },
+        taskCounts: counts,
+        tasks: compactTasks,
+        unlinkedAssignmentsCount: 0,
+      },
+    });
+  }
+  return results;
+}
 
 export function createProjectAnalyticsModule() {
   return {
@@ -64,10 +217,19 @@ export function createProjectAnalyticsModule() {
           }
 
           const st = await pv.getStatus({ fetchLive: false });
-          const targetId = String(args?.projectId || st.lastFullProjects?.[0]?.id || '').trim();
+          const viewerList = Array.isArray(st.lastFullProjects) ? st.lastFullProjects : [];
+          const reqProjectId = String(args?.projectId || '').trim();
+          const targetId = reqProjectId || viewerList[0]?.id || '';
+          const isViewerProject = Boolean(targetId) && viewerList.some((p) => p.id === targetId);
+
+          if (reqProjectId && !isViewerProject) {
+            if (['sync', 'refresh', 'velocity', 'period', 'sdd'].includes(action)) {
+              return { ok: true, action, projectId: targetId, workspaceAuto: true, projectViewer: st };
+            }
+          }
 
           if (action === 'sync') {
-            if (targetId && st.running) {
+            if (targetId && st.running && isViewerProject) {
               const reqWin = args?.window || '24h';
               const calls = [
                 pv.fetchPeriod(targetId, Number(args?.days) || 7),
@@ -81,7 +243,7 @@ export function createProjectAnalyticsModule() {
           }
 
           if (action === 'velocity') {
-            const velocity = targetId && st.running
+            const velocity = targetId && st.running && isViewerProject
               ? await pv.fetchVelocity(targetId, args?.window || '24h')
               : null;
             return { ok: true, action, projectId: targetId, window: args?.window || '24h', velocity };
@@ -89,12 +251,12 @@ export function createProjectAnalyticsModule() {
 
           if (action === 'period') {
             const days = Number(args?.days) || 7;
-            const period = targetId && st.running ? await pv.fetchPeriod(targetId, days) : null;
+            const period = targetId && st.running && isViewerProject ? await pv.fetchPeriod(targetId, days) : null;
             return { ok: true, action, projectId: targetId, days, period };
           }
 
           if (action === 'sdd') {
-            const sdd = targetId && st.running ? await pv.fetchProjectSdd(targetId) : null;
+            const sdd = targetId && st.running && isViewerProject ? await pv.fetchProjectSdd(targetId) : null;
             return { ok: true, action, projectId: targetId, sdd };
           }
 
@@ -131,15 +293,45 @@ export function createProjectAnalyticsModule() {
         },
         visibility: ['app'],
         async handler(args, ctx) {
-          const { store } = ctx;
+          const { store, roots } = ctx;
           const pid = String(args?.projectId || '').trim();
           const plan = normalizeProjectPlan(args);
           if (!pid || !plan) throw new Error('INVALID_PROJECT_PLAN');
           const cfg = await store.readControlConfig();
           cfg.projectPlans = { ...(cfg.projectPlans || {}), [pid]: plan };
           await store.writeControlConfig(cfg);
+
+          let syncedDiskPath = '';
+          const targets = await discoverWorkspaceTargets(roots).catch(() => []);
+          const hit = targets.find((t) => t.kind === 'project' && t.name === pid);
+          if (hit?.path) {
+            const diskFile = path.join(hit.path, 'plan', 'project-plan.json');
+            const existing = await readJsonSafe(diskFile, {});
+            const computed = computeProjectLifecycleModel({ id: pid, name: existing?.name || pid }, { savedPlan: plan });
+            const nextDisk = {
+              ...(existing && typeof existing === 'object' ? existing : {}),
+              schemaVersion: 1,
+              name: existing?.name || pid,
+              ...plan,
+              targetEndDate: plan.targetEndDate || computed?.schedule?.plannedEndDate || '',
+              pessimisticEndDate: computed?.schedule?.pessimisticEndDate || '',
+              baseWorkDays: computed?.schedule?.baseWorkDays ?? 0,
+              bufferedWorkDays: computed?.schedule?.bufferedWorkDays ?? 0,
+              initialLaborRub: computed?.cost?.initialLaborRub ?? 0,
+              initialAiRub: computed?.cost?.initialAiRub ?? 0,
+              riskReserveRub: computed?.cost?.riskReserveRub ?? 0,
+              initialTotalRub: computed?.cost?.initialTotalRub ?? 0,
+              initialTotalUsd: computed?.cost?.initialTotalUsd ?? 0,
+              rubPerUsdBaseline: computed?.cost?.rubPerUsd ?? 85,
+              updatedAtUtc: new Date().toISOString(),
+              source: 'control-center',
+            };
+            await writeJsonAtomic(diskFile, nextDisk);
+            syncedDiskPath = 'plan/project-plan.json';
+          }
+
           await store.appendOperatorAudit('save_project_plan', pid, `start=${plan.startDate}, hours=${plan.plannedHours}, rate=${plan.rateRub}`);
-          return { ok: true, projectId: pid, plan };
+          return { ok: true, projectId: pid, plan, syncedDiskPath };
         },
       },
     ],
@@ -163,23 +355,41 @@ export function createProjectAnalyticsModule() {
             lastError: '',
           };
 
-      const fullProjects = Array.isArray(status.lastFullProjects) ? status.lastFullProjects : [];
+      const viewerProjects = Array.isArray(status.lastFullProjects) ? status.lastFullProjects : [];
+      const localProjects = await discoverLocalWorkspaceProjects(ctx.roots);
+      const diskPlanById = {};
+      for (const lp of localProjects) {
+        if (lp.diskPlan) diskPlanById[lp.id] = lp.diskPlan;
+      }
+      const fullProjects = [...viewerProjects];
+      for (const lp of localProjects) {
+        const alreadyPresent = viewerProjects.some((vp) =>
+          vp.id === lp.id
+          || (Array.isArray(vp.sources) && vp.sources.some((s) => s.label === lp.id))
+        );
+        if (!alreadyPresent) {
+          fullProjects.push(lp.synthesizedProject);
+        }
+      }
+
       const firstProj = fullProjects[0] || null;
-      const projectPlans = ctx?.controlConfig?.projectPlans || {};
+      const projectPlans = { ...diskPlanById, ...(ctx?.controlConfig?.projectPlans || {}) };
       const lifecycleByProject = {};
       for (const proj of fullProjects) {
         const velAll = status.lastVelocityByKey?.[`${proj.id}:all`]
           || Object.entries(status.lastVelocityByKey || {}).find(([k]) => k.startsWith(`${proj.id}:`))?.[1]
           || null;
         const periodMatch = Object.entries(status.lastPeriodByKey || {}).find(([k]) => k.startsWith(`${proj.id}:`))?.[1] || null;
+        const matchedSourceId = proj.sources?.[0]?.label || '';
+        const resolvedSavedPlan = projectPlans[proj.id] || (matchedSourceId ? projectPlans[matchedSourceId] : null) || null;
         lifecycleByProject[proj.id] = computeProjectLifecycleModel(proj, {
-          savedPlan: projectPlans[proj.id] || null,
+          savedPlan: resolvedSavedPlan,
           velocityAll: velAll,
           periodData: periodMatch,
         });
       }
 
-      let progressBadge = status.configured ? (status.running ? 'Ready' : 'Sync') : 'Нет реестра';
+      let progressBadge = fullProjects.length > 0 ? '0%' : (status.configured ? (status.running ? 'Ready' : 'Sync') : 'Нет реестра');
       if (firstProj?.weightedProgress?.percent !== null && firstProj?.weightedProgress?.percent !== undefined) {
         progressBadge = `${firstProj.weightedProgress.percent}%`;
       } else if (firstProj?.taskCounts?.total > 0) {
@@ -187,9 +397,12 @@ export function createProjectAnalyticsModule() {
       }
 
       let costBadge = '₽ / $';
-      const forecastRub = Number(firstProj?.cost?.values?.forecastTotalRub);
-      if (Number.isFinite(forecastRub) && forecastRub > 0) {
-        costBadge = forecastRub >= 1000 ? `${Math.round(forecastRub / 1000)}k ₽` : `${Math.round(forecastRub)} ₽`;
+      const firstForecastRub = Number(
+        firstProj?.cost?.values?.forecastTotalRub
+        ?? (firstProj ? lifecycleByProject[firstProj.id]?.cost?.forecastTotalRub : NaN),
+      );
+      if (Number.isFinite(firstForecastRub) && firstForecastRub > 0) {
+        costBadge = firstForecastRub >= 1000 ? `${Math.round(firstForecastRub / 1000)}k ₽` : `${Math.round(firstForecastRub)} ₽`;
       }
 
       let velocityBadge = 'Worklog';

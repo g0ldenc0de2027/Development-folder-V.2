@@ -462,7 +462,7 @@ function render() {
             <div class="cc-logo">DF</div>
             <div>
               <div class="cc-brand-title">DF Control Center</div>
-              <div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.21')}</div>
+              <div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.22')}</div>
             </div>
           </div>
 
@@ -685,6 +685,13 @@ document.addEventListener('click', async (ev) => {
       return render();
     }
 
+    if (action === 'open-project-analytics') {
+      state.selectedAnalyticsProjectId = btn.dataset.project || '';
+      setActiveTab('project-progress');
+      render();
+      ensureAnalyticsHydrated();
+      return;
+    }
     if (action === 'analytics-sync') {
       return await ensureAnalyticsHydrated({ forceRefresh: btn.dataset.refresh === '1' });
     }
@@ -1102,18 +1109,36 @@ document.addEventListener('click', async (ev) => {
     }
     if (action === 'factory-run') {
       state.factoryName = document.getElementById('fac-name')?.value?.trim() || 'demo-app';
-      await transport.callTool('app_factory_action', {
-        action: btn.dataset.mode,
+      const facMode = btn.dataset.mode;
+      const facPayload = {
+        action: facMode,
         name: state.factoryName,
         profiles: state.factorySelectedProfiles,
         tier: document.getElementById('fac-tier')?.value || 'C2',
         riskProfile: document.getElementById('fac-risk')?.value || 'Lite',
         ndaLevel: document.getElementById('fac-nda')?.value || 'private-cloud-ai-ok',
         clientContour: Boolean(document.getElementById('fac-client-contour')?.checked),
-        confirmAction: btn.dataset.mode === 'scaffold_create',
-      });
+        confirmAction: facMode === 'scaffold_create',
+      };
+      const facStart = document.getElementById('fac-start')?.value?.trim();
+      const facTasks = document.getElementById('fac-tasks')?.value?.trim();
+      const facHours = document.getElementById('fac-hours')?.value?.trim();
+      const facRate = document.getElementById('fac-rate')?.value?.trim();
+      const facAi = document.getElementById('fac-ai')?.value?.trim();
+      const facRiskBuf = document.getElementById('fac-risk-buf')?.value?.trim();
+      if (facStart) facPayload.startDate = facStart;
+      if (facTasks) facPayload.plannedTasks = Number(facTasks);
+      if (facHours) facPayload.plannedHours = Number(facHours);
+      if (facRate !== '' && facRate !== undefined) facPayload.rateRub = Number(facRate);
+      if (facAi !== '' && facAi !== undefined) facPayload.plannedAiUsd = Number(facAi);
+      if (facRiskBuf !== '' && facRiskBuf !== undefined) facPayload.riskBufferPct = Number(facRiskBuf);
+
+      await transport.callTool('app_factory_action', facPayload);
+      if (facMode === 'scaffold_create') {
+        state.selectedAnalyticsProjectId = state.factoryName;
+      }
       await refreshDashboard(true);
-      return addToast(btn.dataset.mode === 'scaffold_preview' ? 'Dry-Run предпросмотр готов' : `Проект ${state.factoryName} создан!`);
+      return addToast(facMode === 'scaffold_preview' ? 'Dry-Run предпросмотр готов' : `Проект ${state.factoryName} создан с планом сроков и цены!`);
     }
     if (action === 'factory-sync-agents') {
       const targetId = document.getElementById('fac-sync-target')?.value || 'v2:main';

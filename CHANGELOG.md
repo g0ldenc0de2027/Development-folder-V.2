@@ -4,9 +4,14 @@
 
 ## Unreleased
 
+- Изменения после релиза `1.0.0-v3.22`.
+
+## 1.0.0-v3.22 — 2026-12-07
+
+### Единая панель DF Control Center, визуальный паспорт сроков/цены и интеграция с `df new` (`T-268`..`T-270`)
+- **Связка фабрики `df new` со стартовым планом, автообнаружение `Projects/*` и релиз `1.0.0-v3.22` (`T-270`):** `New-DfProject` (`ProjectFactory.psm1`, `scripts/df.ps1`) автоматически формирует стартовый паспорт сроков и бюджета `plan/project-plan.json` и секцию `Initial Schedule & Budget Baseline` в `spec/delivery-brief.md` (с поддержкой `-StartDate`, `-PlannedTasks`, `-PlannedHours`, `-HoursPerDay`, `-WorkDaysPerWeek`, `-RateRub`, `-PlannedAiUsd`, `-RiskBufferPct`); `DF Control Center` (`projects-factory.mjs`, `project-analytics.mjs`, `analytics-views.mjs`, `engineering-views.mjs`) автоматически обнаруживает проекты из `Projects/` (`workspace_auto`) без ручного редактирования реестра, синхронизирует `plan/project-plan.json` с диска через `app_save_project_plan`, исправляет подсчёт блокеров в Donut задач и держит офлайн-калибратор доступным с 1-го дня.
 - **`DF Control Center` — паспорт сроков/цены от приёмки до сдачи, графики Дни/Недели/Месяцы и диаграммы хода разработки (`T-269`):** добавлен движок [project-lifecycle.mjs](control-center/src/core/project-lifecycle.mjs) и настройка стартового плана `app_save_project_plan`, визуальная дорожная карта этапов, двойная шкала `Время vs Объём (SPI)`, комбо-диаграмма прогресса, Burndown сгорания остатка, кольцевые Donut-диаграммы задач/бюджета, сводная таблица хода разработки (`По дням | По неделям | По месяцам | Всё время`), управленческий вердикт и исправление привязки полей `ProjectVelocity.psm1`.
 - **`DF Control Center` — единая панель с двухуровневым меню и встроенной аналитикой проекта (`T-268`):** переработаны шапка и навигация на главное верхнее горизонтальное меню (`5` групп) + контекстное левое вертикальное подменю (`15` представлений); внутрь панели перенесены сроки, готовность объёма, стоимость в `₽ / $` с курсом ЦБ РФ, `Worklog & Velocity` и калибратор (`project-analytics.mjs`, `analytics-views.mjs`) поверх `ProjectViewerBridge`, а также раздел `Эволюция Эталона (df template)` (`template-evolution.mjs`).
-- Изменения после релиза `1.0.0-v3.21`.
 
 ## 1.0.0-v3.21 — 2026-12-07
 

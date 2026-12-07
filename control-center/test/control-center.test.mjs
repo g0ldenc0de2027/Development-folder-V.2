@@ -1092,3 +1092,109 @@ test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/we
   const reloaded = await store.readControlConfig();
   assert.equal(reloaded.projectPlans['demo-proj']?.rateRub, 1800);
 });
+
+test('T-270: project-analytics auto-discovers Projects/*, syncs plan/project-plan.json, avoids blocker double-count, and renders Day-1 Calibrator', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  const autoProjDir = path.join(sb.dir, 'Projects', 'alpha-saas');
+  await fs.mkdir(path.join(autoProjDir, 'plan'), { recursive: true });
+  await fs.mkdir(path.join(autoProjDir, 'tasks'), { recursive: true });
+  await fs.writeFile(path.join(autoProjDir, '.etalon.json'), JSON.stringify({
+    schemaVersion: 1,
+    name: 'Alpha SaaS MVP',
+    tier: 'C2',
+    riskProfile: 'Standard',
+    profiles: ['ts-web', 'py-api'],
+  }));
+  await fs.writeFile(path.join(autoProjDir, 'plan', 'project-plan.json'), JSON.stringify({
+    schemaVersion: 1,
+    name: 'Alpha SaaS MVP',
+    startDate: '2026-12-07',
+    targetEndDate: '2026-12-18',
+    pessimisticEndDate: '2026-12-22',
+    plannedTasks: 10,
+    plannedHours: 60,
+    hoursPerDay: 6,
+    workDaysPerWeek: 5,
+    rateRub: 2000,
+    plannedAiUsd: 100,
+    riskBufferPct: 20,
+    rubPerUsdBaseline: 85,
+    initialTotalRub: 154200,
+  }));
+  await fs.writeFile(path.join(autoProjDir, 'tasks', 'T-001-init.md'), '# T-001 Init\n\nСтатус: done\n');
+  await fs.writeFile(path.join(autoProjDir, 'tasks', 'T-002-blocked.md'), '# T-002 Blocked\n\nСтатус: blocked\n');
+
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: '', kbRoot: '', devFolderRoot: sb.dir, configured: true };
+  const store = new ControlConfigStore({ roots });
+  const paMod = createProjectAnalyticsModule();
+  const mod = createModuleRegistry([paMod]);
+  const fakePv = {
+    isConfigured: () => false,
+    hydrateSavedState: async () => {},
+    getStatus: async () => ({
+      configured: false,
+      running: false,
+      externalPids: [],
+      url: '',
+      port: 8765,
+      lastSummary: null,
+      lastFullProjects: null,
+      lastStudio: null,
+      lastVelocityByKey: {},
+      lastPeriodByKey: {},
+      lastSddByProject: {},
+      lastError: '',
+    }),
+  };
+
+  const summary = await paMod.getSummary({ roots, store, projectViewer: fakePv, controlConfig: await store.readControlConfig() });
+  const autoProj = summary.data.projects.find((p) => p.id === 'alpha-saas');
+  assert.ok(autoProj, 'Projects/alpha-saas auto-discovered without registry');
+  assert.equal(autoProj.origin, 'workspace_auto');
+  assert.equal(autoProj.taskCounts.completed, 1);
+  assert.equal(autoProj.taskCounts.blockers, 1);
+  assert.equal(summary.data.lifecycleByProject['alpha-saas'].schedule.plannedEndDate, '2026-12-18');
+  assert.equal(summary.data.lifecycleByProject['alpha-saas'].cost.initialTotalRub, 154200);
+
+  // Syncing a workspace_auto project when viewer IS configured must not throw 404
+  const fakeConfiguredPv = {
+    isConfigured: () => true,
+    ensureRunning: async () => {},
+    getStatus: async () => ({ configured: true, running: true, lastFullProjects: [{ id: 'v2-only', sources: [{ label: 'v2' }] }] }),
+  };
+  const syncRes = await mod.invokeTool(
+    'app_project_analytics_query',
+    { action: 'sync', projectId: 'alpha-saas', _appToken: 'tok-auto' },
+    { roots, store, projectViewer: fakeConfiguredPv, sessionToken: 'tok-auto' },
+  );
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.workspaceAuto, true);
+
+  // Two-way sync back to plan/project-plan.json
+  const updRes = await mod.invokeTool(
+    'app_save_project_plan',
+    { projectId: 'alpha-saas', startDate: '2026-12-08', plannedTasks: 12, plannedHours: 72, rateRub: 2200, plannedAiUsd: 150, riskBufferPct: 25, _appToken: 'tok-auto' },
+    { roots, store, sessionToken: 'tok-auto' },
+  );
+  assert.equal(updRes.syncedDiskPath, 'plan/project-plan.json');
+  const savedDisk = JSON.parse(await fs.readFile(path.join(autoProjDir, 'plan', 'project-plan.json'), 'utf8'));
+  assert.equal(savedDisk.rateRub, 2200);
+  assert.equal(savedDisk.plannedHours, 72);
+
+  // Blocker should not be double-counted into "В очереди / проч." (only 1 done + 1 blocker => 0 queued)
+  const progHtml = getView('project-progress').render({
+    dashboard: { groups: [], modules: [], summaries: { 'project-analytics': summary.data } },
+    selectedAnalyticsProjectId: 'alpha-saas',
+  });
+  assert.ok(progHtml.includes('Авто · Projects/'));
+  assert.match(progHtml, /В очереди \/ проч\.<\/span><\/span>\s*<span class="mono"><strong>0<\/strong><\/span>/);
+
+  // Offline Calibrator renders even when velocity series is null on Day 1
+  const velHtml = getView('project-velocity').render({
+    dashboard: { groups: [], modules: [], summaries: { 'project-analytics': summary.data } },
+    selectedAnalyticsProjectId: 'alpha-saas',
+  });
+  assert.ok(velHtml.includes('Калибратор планирования (Факт → План)'));
+});
