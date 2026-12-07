@@ -1303,7 +1303,53 @@ public static class HealthServiceTests
     }
 }
 
+function Get-DfStackProfileContract {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ControlPlaneRoot)
+    $schemaPath = Join-Path $ControlPlaneRoot 'config/stack-profiles/stack-profile.v1.schema.json'
+    if (-not (Test-Path -LiteralPath $schemaPath -PathType Leaf)) { throw 'STACK_PROFILE_SCHEMA_MISSING' }
+    $catalog = Read-ProjectProfilesCatalog -ControlPlaneRoot $ControlPlaneRoot
+    $schema = [IO.File]::ReadAllText($schemaPath, $script:FactoryUtf8) | ConvertFrom-Json -AsHashtable
+    return [pscustomobject][ordered]@{
+        schemaVersion    = 1
+        schemaTitle      = [string]$schema['title']
+        requiredSections = @($schema['required'])
+        sharedCasEnvKeys = @($catalog['sharedCasEnvKeys'])
+        windowsHygiene   = $catalog['windowsEnvHygiene']
+        profiles         = @($catalog['profiles'] | ForEach-Object { [string]$_['id'] })
+    }
+}
+
+function Test-DfStackCompatibility {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [AllowEmptyCollection()][string[]]$DeclaredStacks = @(),
+        [AllowEmptyString()][string]$DetectedStack = '',
+        [string]$TargetPlatform = 'windows',
+        [string]$TargetDevice = ''
+    )
+    $catalog = Read-ProjectProfilesCatalog -ControlPlaneRoot $ControlPlaneRoot
+    $unsupportedPattern = '\b(ios|iphone|ipad|ipados|watchos|tvos|visionos)\b'
+    if ($catalog.ContainsKey('unsupportedTargets') -and $catalog['unsupportedTargets'] -is [System.Collections.IDictionary] -and $catalog['unsupportedTargets'].ContainsKey('windows')) {
+        $targets = @($catalog['unsupportedTargets']['windows'] | ForEach-Object { [regex]::Escape([string]$_['target']) } | Where-Object { $_ })
+        if ($targets.Count -gt 0) {
+            $unsupportedPattern = '(?:' + $unsupportedPattern + '|\b(?:' + ($targets -join '|') + ')\b)'
+        }
+    }
+    if ($TargetPlatform -match '^(win32|windows)$' -and ($TargetDevice -imatch $unsupportedPattern -or $DetectedStack -imatch $unsupportedPattern)) {
+        return [pscustomobject][ordered]@{ status = 'BLOCKED_ON_WINDOWS'; stack = $DetectedStack; reason = 'APPLE_IOS_REQUIRES_MACOS' }
+    }
+    $known = @($catalog['profiles'] | ForEach-Object { [string]$_['id'] }) + @('rust-tauri')
+    if ([string]::IsNullOrWhiteSpace($DetectedStack) -or $DeclaredStacks -cnotcontains $DetectedStack -or $known -cnotcontains $DetectedStack) {
+        return [pscustomobject][ordered]@{ status = 'NOT_COVERED'; stack = $DetectedStack; reason = 'UNDECLARED_OR_UNKNOWN_STACK' }
+    }
+    return [pscustomobject][ordered]@{ status = 'PASS'; stack = $DetectedStack; reason = $null }
+}
+
 Export-ModuleMember -Function @(
     'Get-DfProjectProfiles',
-    'New-DfProject'
+    'New-DfProject',
+    'Get-DfStackProfileContract',
+    'Test-DfStackCompatibility'
 )

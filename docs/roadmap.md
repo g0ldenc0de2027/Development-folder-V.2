@@ -60,6 +60,6 @@
 - [ ] `T-283`: Жёсткая изоляция `Phase B2` (`df_worker` / Docker), 4-актная клиентская приёмка и 28-тестовый сьют `ORCH-01..28` ([T-283](../tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md)).
 - [ ] `T-284`: Сборка и подпись десктопного Windows `.exe` инсталлятора `DF Control Center + ARBITER` ([T-284](../tasks/T-284-desktop-exe-installer-packaging.md)).
 - [x] `T-285`: Углублённый синтез отчёта `Gemini-4-Hydrogen`, живой аудит 10 новых GitHub-доноров (`32` всего), механизмы № 21–27 и расширение бэклога ([T-285](../tasks/T-285-gemini-hydrogen-synthesis-and-donors.md)).
-- [ ] `T-286`: Полиглот-фабрика стеков `stack-profile.v1.json`, портативный `mise.exe` и worktree-безопасные общие CAS-кэши для 9 стеков ([T-286](../tasks/T-286-polyglot-stack-profile-and-mise-worktree-caches.md)).
+- [x] `T-286`: Полиглот-фабрика стеков `stack-profile.v1.json`, портативный `mise.exe` и worktree-безопасные общие CAS-кэши для 9 стеков ([T-286](../tasks/T-286-polyglot-stack-profile-and-mise-worktree-caches.md)).
 - [ ] `T-287`: Самоэволюция навыков (`SkillRL`, оффлайн `SkillsBench` при `reuse >= 3`), би-темпоральная БЗ (`OptMem TREE/`) и `Freshness Radar` ([T-287](../tasks/T-287-skillrl-bitemporal-kb-and-freshness-radar.md)).
 - [x] `T-288`: Синтез отчёта `GitHub Copilot (2026-11-18)`, глубокий аудит 14 GitHub-конкурентов (`42` проверенных OSS-донора всего), механизмы № 28–31 и усиление карточек `T-276..T-283` ([T-288](../tasks/T-288-copilot-report-and-14-github-donors-audit.md)).
