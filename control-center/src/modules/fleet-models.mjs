@@ -1,4 +1,5 @@
-import { discoverAllAdapters } from '../core/adapters.mjs';
+import { computeProviderHealth, discoverAllAdapters } from '../core/adapters.mjs';
+import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
 import { clampInt, normalizeCustomProvider, PRIMARY_PROVIDER_IDS } from '../core/config-store.mjs';
 
 export function createFleetModelsModule() {
@@ -51,6 +52,9 @@ export function createFleetModelsModule() {
             fallbackModel: { type: 'string' },
             profile: { type: 'string' },
             executionMode: { type: 'string', enum: ['coordinator_native', 'cli_headless', 'relay_workbench'] },
+            channel: { type: 'string', enum: ['IDE', 'API', 'CLI'] },
+            leadWriteCapable: { type: 'boolean' },
+            apiConfigured: { type: 'boolean' },
             command: { type: 'string' },
             argsTemplate: { type: 'array', items: { type: 'string' } },
             modelFlag: { type: 'string' },
@@ -75,6 +79,7 @@ export function createFleetModelsModule() {
           const cur = cfg.agents[agentId] || {
             enabled: false,
             role: 'worker_and_reviewer',
+            channel: 'IDE',
             executionMode: 'relay_workbench',
             command: '',
             argsTemplate: [],
@@ -84,7 +89,9 @@ export function createFleetModelsModule() {
             reasoningEffort: '',
             fallbackModel: '',
             profile: '',
-            maxConcurrent: 1,
+            leadWriteCapable: PRIMARY_PROVIDER_IDS.includes(agentId),
+            apiConfigured: false,
+            maxConcurrent: agentId === 'zcode' ? 2 : 1,
             timeoutMinutes: cfg.defaultTimeoutMinutes || 25,
             maxAttempts: cfg.defaultMaxAttempts || 2,
           };
@@ -94,7 +101,17 @@ export function createFleetModelsModule() {
           if (typeof args.reasoningEffort === 'string') cur.reasoningEffort = args.reasoningEffort.trim();
           if (typeof args.fallbackModel === 'string') cur.fallbackModel = args.fallbackModel.trim();
           if (typeof args.profile === 'string') cur.profile = args.profile.trim();
+          if (typeof args.channel === 'string' && ['IDE', 'API', 'CLI'].includes(args.channel)) {
+            cur.channel = args.channel;
+            if (args.executionMode === undefined) {
+              cur.executionMode = args.channel === 'CLI'
+                ? 'cli_headless'
+                : (agentId === 'antigravity' ? 'coordinator_native' : 'relay_workbench');
+            }
+          }
           if (typeof args.executionMode === 'string') cur.executionMode = args.executionMode;
+          if (args.leadWriteCapable !== undefined) cur.leadWriteCapable = Boolean(args.leadWriteCapable);
+          if (args.apiConfigured !== undefined) cur.apiConfigured = Boolean(args.apiConfigured);
           if (typeof args.command === 'string') cur.command = args.command.trim();
           if (Array.isArray(args.argsTemplate)) cur.argsTemplate = args.argsTemplate.map((x) => String(x));
           if (typeof args.modelFlag === 'string') cur.modelFlag = args.modelFlag.trim();
@@ -243,7 +260,7 @@ export function createFleetModelsModule() {
             crossVendorRequired: { type: 'boolean' },
             enableFailover: { type: 'boolean' },
             failoverOrder: { type: 'array', items: { type: 'string' } },
-            maxParallelWave: { type: 'integer', minimum: 1, maximum: 8 },
+            maxParallelWave: { type: 'integer', minimum: 1, maximum: 32 },
             defaultTimeoutMinutes: { type: 'integer', minimum: 5, maximum: 120 },
             defaultMaxAttempts: { type: 'integer', minimum: 1, maximum: 5 },
           },
@@ -257,7 +274,7 @@ export function createFleetModelsModule() {
           if (Array.isArray(args.failoverOrder) && args.failoverOrder.length > 0) {
             cfg.failoverOrder = args.failoverOrder.map((x) => String(x).trim()).filter(Boolean);
           }
-          if (args.maxParallelWave !== undefined) cfg.maxParallelWave = clampInt(args.maxParallelWave, 1, 8, cfg.maxParallelWave);
+          if (args.maxParallelWave !== undefined) cfg.maxParallelWave = clampInt(args.maxParallelWave, 1, 32, cfg.maxParallelWave);
           if (args.defaultTimeoutMinutes !== undefined) cfg.defaultTimeoutMinutes = clampInt(args.defaultTimeoutMinutes, 5, 120, cfg.defaultTimeoutMinutes);
           if (args.defaultMaxAttempts !== undefined) cfg.defaultMaxAttempts = clampInt(args.defaultMaxAttempts, 1, 5, cfg.defaultMaxAttempts);
           const saved = await ctx.store.writeControlConfig(cfg);
@@ -268,15 +285,43 @@ export function createFleetModelsModule() {
     ],
 
     async getSummary(ctx) {
-      const adapters = await ensureAdapters(ctx, false);
+      const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
+      const [adapters, arbiterLedger] = await Promise.all([
+        ensureAdapters(ctx, false),
+        readArbiterLedgerSnapshot(v2Root),
+      ]);
       const sbById = new Map((ctx.scoreboard.agents || []).map((a) => [a.id, a]));
       const cfg = ctx.controlConfig;
+
+      const arbiterByProvider = new Map();
+      for (const row of arbiterLedger.telemetryRows || []) {
+        const prev = arbiterByProvider.get(row.providerId) || {
+          runsTotal: 0,
+          runsSucceeded: 0,
+          firstPassCount: 0,
+          totalTokens: 0,
+          costUsdTotal: 0,
+          cacheSavingsTotal: 0,
+          compositeScore: 0,
+          modelsCount: 0,
+        };
+        prev.runsTotal += Number(row.runsTotal) || 0;
+        prev.runsSucceeded += Number(row.runsSucceeded) || 0;
+        prev.firstPassCount += Number(row.firstPassCount) || 0;
+        prev.totalTokens += Number(row.totalTokens) || 0;
+        prev.costUsdTotal = Math.round((prev.costUsdTotal + (Number(row.costUsdTotal) || 0)) * 10000) / 10000;
+        prev.cacheSavingsTotal = Math.round((prev.cacheSavingsTotal + (Number(row.cacheSavingsTotal) || 0)) * 10000) / 10000;
+        prev.compositeScore = Math.max(prev.compositeScore, Number(row.compositeScore) || 0);
+        prev.modelsCount += 1;
+        arbiterByProvider.set(row.providerId, prev);
+      }
 
       const buildProviderCard = (adapter) => {
         const pid = adapter.providerId;
         const agCfg = cfg.agents[pid] || {
           enabled: false,
           role: 'worker_and_reviewer',
+          channel: adapter.defaultChannel || (adapter.executionMode === 'cli_headless' ? 'CLI' : 'IDE'),
           executionMode: adapter.executionMode || 'relay_workbench',
           command: adapter.defaultCommand || '',
           argsTemplate: adapter.defaultArgs || [],
@@ -286,14 +331,20 @@ export function createFleetModelsModule() {
           reasoningEffort: adapter.supportedEfforts?.[0] || '',
           fallbackModel: '',
           profile: '',
-          maxConcurrent: 1,
+          leadWriteCapable: Boolean(adapter.leadWriteCapable),
+          apiConfigured: false,
+          maxConcurrent: Number(adapter.defaultMaxConcurrent) || 1,
           timeoutMinutes: cfg.defaultTimeoutMinutes || 25,
           maxAttempts: cfg.defaultMaxAttempts || 2,
         };
         const sbEntry = sbById.get(pid) || null;
+        const health = computeProviderHealth({ adapter, agentConfig: agCfg, scoreboardEntry: sbEntry });
+        const arbStats = arbiterByProvider.get(pid) || null;
         return {
           ...adapter,
           config: agCfg,
+          health,
+          arbiterStats: arbStats,
           scoreboard: sbEntry
             ? {
                 tier: sbEntry.tier,
@@ -315,15 +366,20 @@ export function createFleetModelsModule() {
       const extended = Object.values(adapters.extended || {}).map(buildProviderCard);
       const allProviders = [...primary, ...extended];
       const enabledCount = allProviders.filter((p) => p.config.enabled).length;
+      const greenReadyCount = allProviders.filter((p) => p.health.light === 'GREEN').length;
+      const redCount = allProviders.length - greenReadyCount;
+      const parallelSlotsReady = allProviders
+        .filter((p) => p.health.light === 'GREEN')
+        .reduce((acc, p) => acc + (Number(p.config.maxConcurrent) || 1), 0);
 
       const alerts = [];
-      for (const p of primary) {
-        if (p.config.enabled && !p.authReady) {
+      for (const p of allProviders) {
+        if (p.config.enabled && p.health.light === 'RED') {
           alerts.push({
             severity: 'warn',
-            code: 'PROVIDER_AUTH_REQUIRED',
-            title: `${p.displayName}: ${p.authStatus}`,
-            message: 'Агент включён в конфиге, но локальная авторизация CLI не подтверждена.',
+            code: `PROVIDER_${p.health.code}`,
+            title: `${p.displayName}: 🔴 ${p.health.label}`,
+            message: p.health.reason,
           });
         }
       }
@@ -336,12 +392,27 @@ export function createFleetModelsModule() {
           order: 20,
           sprint: 1,
           status: 'active',
-          badge: `${enabledCount}/${allProviders.length}`,
+          badge: `🟢 ${greenReadyCount}/${allProviders.length}`,
         },
         alerts,
         data: {
           primary,
           extended,
+          fleetSummary: {
+            totalCount: allProviders.length,
+            enabledCount,
+            greenReadyCount,
+            redCount,
+            parallelSlotsReady,
+            strictEnabledGreenOnly: true,
+          },
+          arbiterLedger: {
+            available: arbiterLedger.available,
+            tasksTotal: arbiterLedger.tasksTotal,
+            activeRunsCount: arbiterLedger.activeRunsCount,
+            eventsCount: arbiterLedger.eventsCount,
+            tasksByState: arbiterLedger.tasksByState,
+          },
           policies: {
             queuePaused: cfg.queuePaused,
             crossVendorRequired: cfg.crossVendorRequired,

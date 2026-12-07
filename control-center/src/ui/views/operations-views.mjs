@@ -6,7 +6,10 @@ import {
   fmtResetCountdown,
   fmtUsd,
   quotaFillClass,
+  renderChannelDonutSvg,
   renderDailyChartSvg,
+  renderDomainHeatmapSvg,
+  renderModelLeaderboardSvg,
   renderProjectViewerBridgePanel,
   renderRadialGaugeSvg,
   renderStatusPill,
@@ -15,6 +18,13 @@ import { registerView } from './registry.mjs';
 
 function renderProviderCard(p, state, { isExtended = false } = {}) {
   const cfg = p.config || {};
+  const health = p.health || { light: cfg.enabled ? 'GREEN' : 'RED', label: cfg.enabled ? 'Готов' : 'Выключен', reason: '' };
+  const isGreen = health.light === 'GREEN';
+  const activeChannel = ['IDE', 'API', 'CLI'].includes(cfg.channel) ? cfg.channel : (p.defaultChannel || 'IDE');
+  const channels = Array.isArray(p.supportedChannels) && p.supportedChannels.length > 0
+    ? p.supportedChannels
+    : ['IDE', 'API', 'CLI'];
+
   const usage = state.dashboard.summaries['usage-economics'] || {};
   const provUsage = usage.byProvider?.[p.providerId] || null;
   const models = (p.models || []).filter((m) => {
@@ -26,6 +36,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
 
   const selectedModelObj = (p.models || []).find((m) => m.id === cfg.model) || p.models?.[0] || null;
   const effortChoices = (selectedModelObj?.supportedEfforts?.length ? selectedModelObj.supportedEfforts : p.supportedEfforts) || [];
+  const arb = p.arbiterStats || null;
 
   let telemetryStrip = '';
   if (p.providerId === 'antigravity') {
@@ -63,6 +74,13 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
         <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong></div>
         <div class="section-sub">Флаги CLI: <code>--model</code> · <code>--effort</code> · <code>--fallback-model</code></div>
       </div>`;
+  } else if (arb) {
+    const fpPct = arb.runsTotal > 0 ? Math.round((arb.firstPassCount / arb.runsTotal) * 100) : 0;
+    telemetryStrip = `
+      <div class="sub-box">
+        <div class="section-sub">ARBITER: <strong>${arb.runsTotal}</strong> зап. · First-Pass <strong>${fpPct}%</strong> · Score <strong>${Math.round(arb.compositeScore)}</strong></div>
+        <div class="section-sub">Токены: <strong>${fmtCompact(arb.totalTokens)}</strong> · Эффект.: <strong>${fmtUsd(arb.costUsdTotal)}</strong></div>
+      </div>`;
   }
 
   const domainsHtml = p.scoreboard?.domains && !isExtended
@@ -76,34 +94,73 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       </div>`
     : '';
 
-  const modeBadge = cfg.executionMode === 'cli_headless'
-    ? '<span class="pill pill-info">CLI Headless</span>'
-    : cfg.executionMode === 'coordinator_native'
-      ? '<span class="pill pill-ok">IDE Native</span>'
-      : '<span class="pill">IDE Relay</span>';
-
   return `
-    <div class="provider-card ${cfg.enabled ? 'enabled' : ''}" data-provider-card="${esc(p.providerId)}">
+    <div class="provider-card ${cfg.enabled ? 'enabled' : ''} ${isGreen ? 'health-green' : 'health-red'}" data-provider-card="${esc(p.providerId)}">
       <div class="provider-top">
-        <div>
-          <div class="provider-name">${esc(p.displayName)}</div>
+        <div style="min-width:0;">
+          <div class="provider-name" style="display:flex;align-items:center;gap:7px;">
+            <span class="status-lamp ${isGreen ? 'lamp-green' : 'lamp-red'}" title="${esc(health.reason)}"></span>
+            <span>${esc(p.displayName)}</span>
+          </div>
           <div class="provider-meta">
+            <span class="pill ${isGreen ? 'pill-ok' : 'pill-danger'}">${isGreen ? '🟢 Готов' : `🔴 ${esc(health.label)}`}</span>
             ${renderStatusPill(p.authStatus)}
-            ${modeBadge}
             <span class="pill">${esc(p.vendor)}</span>
             <span class="pill">${models.length} мод.</span>
           </div>
         </div>
-        <div class="inline-actions">
-          <label class="inline-actions" style="font-size:12px;cursor:pointer;">
-            <input type="checkbox" data-field="enabled" ${cfg.enabled ? 'checked' : ''} />
-            <span>Вкл</span>
-          </label>
+        <div class="inline-actions" style="flex-shrink:0;">
+          <button type="button"
+            class="power-toggle ${cfg.enabled ? 'on' : 'off'}"
+            data-action="toggle-provider-enabled"
+            data-provider="${esc(p.providerId)}"
+            data-next-enabled="${cfg.enabled ? 'false' : 'true'}"
+            title="Мгновенное включение/выключение ИИ из параллельного запуска">
+            ${cfg.enabled ? '🟢 Вкл' : '🔴 Выкл'}
+          </button>
+          <input type="checkbox" data-field="enabled" ${cfg.enabled ? 'checked' : ''} style="display:none;" />
           ${p.group === 'custom' ? `<button class="btn btn-sm btn-danger" data-action="remove-provider" data-provider="${esc(p.providerId)}">✕</button>` : ''}
         </div>
       </div>
 
+      <div class="health-reason-bar ${isGreen ? 'green' : 'red'}">
+        <span>${isGreen ? '✓' : '⚠'}</span>
+        <span>${esc(health.reason)}</span>
+      </div>
+
       ${telemetryStrip}
+
+      <div class="inline-actions" style="justify-content:space-between;">
+        <span style="font-size:11px;font-weight:600;color:var(--fg-2);">Канал работы</span>
+        <div class="channel-seg">
+          ${channels.map((ch) => `
+            <button type="button"
+              class="channel-btn ${activeChannel === ch ? 'active' : ''}"
+              data-action="set-channel"
+              data-provider="${esc(p.providerId)}"
+              data-channel="${esc(ch)}">${esc(ch)}</button>
+          `).join('')}
+        </div>
+        <input type="hidden" data-field="channel" value="${esc(activeChannel)}" />
+      </div>
+
+      ${activeChannel === 'API' ? `
+        <div class="sub-box">
+          <label class="inline-actions" style="font-size:11.5px;cursor:pointer;">
+            <input type="checkbox" data-field="apiConfigured" ${cfg.apiConfigured || p.apiKeyDetected ? 'checked' : ''} />
+            <span>API-ключ настроен (ZDR / Env Vault)</span>
+          </label>
+          <div class="section-sub mono">Env: ${esc((p.apiEnvHints || ['API_KEY']).join(', '))}${p.apiKeyDetected ? ' (обнаружен в окружении)' : ''}</div>
+        </div>` : `<input type="hidden" data-field="apiConfigured" value="${cfg.apiConfigured ? '1' : ''}" />`}
+
+      ${!isExtended ? `
+        <div class="sub-box">
+          <label class="inline-actions" style="font-size:11.5px;cursor:pointer;">
+            <input type="checkbox" data-field="leadWriteCapable" ${cfg.leadWriteCapable !== false ? 'checked' : ''} />
+            <span><strong>Lead может писать код (LEAD_HYBRID)</strong></span>
+          </label>
+          <div class="section-sub">Изолированный write_set + обязательный Cross-Vendor Review другого ИИ.</div>
+        </div>` : `<input type="hidden" data-field="leadWriteCapable" value="${cfg.leadWriteCapable ? '1' : ''}" />`}
 
       <div class="field">
         <div class="inline-actions" style="justify-content:space-between;">
@@ -320,21 +377,40 @@ registerView({
     const fleet = state.dashboard.summaries['fleet-models'] || {};
     const primary = fleet.primary || [];
     const extended = fleet.extended || [];
+    const fs = fleet.fleetSummary || {};
+    const arb = fleet.arbiterLedger || {};
     const pol = fleet.policies || {};
     const search = String(state.fleetSearch || '').trim().toLowerCase();
 
     const filteredExt = extended.filter((p) => {
+      if (state.extendedFilter === 'green' && p.health?.light !== 'GREEN') return false;
+      if (state.extendedFilter === 'red' && p.health?.light !== 'RED') return false;
       if (state.extendedFilter === 'enabled' && !p.config?.enabled) return false;
-      if (state.extendedFilter === 'cli' && p.config?.executionMode !== 'cli_headless') return false;
-      if (state.extendedFilter === 'ide' && p.config?.executionMode !== 'relay_workbench') return false;
+      if (state.extendedFilter === 'ide' && (p.config?.channel || p.defaultChannel) !== 'IDE') return false;
+      if (state.extendedFilter === 'api' && (p.config?.channel || p.defaultChannel) !== 'API') return false;
+      if (state.extendedFilter === 'cli' && (p.config?.channel || p.defaultChannel) !== 'CLI') return false;
       if (search && !`${p.displayName} ${p.vendor} ${p.providerId}`.toLowerCase().includes(search)) return false;
       return true;
     });
 
     return `
+      <div class="swarm-banner">
+        <div>
+          <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:8px;">
+            <span class="status-lamp ${(fs.greenReadyCount || 0) > 0 ? 'lamp-green' : 'lamp-red'}"></span>
+            <span>Готовность роя ARBITER: 🟢 ${fs.greenReadyCount ?? 0} из ${fs.totalCount ?? (primary.length + extended.length)} ИИ готовы (${fs.parallelSlotsReady ?? 0} паралл. слотов)</span>
+          </div>
+          <div class="section-sub">Запускаются ТОЛЬКО включённые 🟢 ИИ; выключенные и 🔴 красные (без CLI/API-ключа/квоты) никогда не стартуют. Lead с LEAD_HYBRID может писать код с независимым ревью.</div>
+        </div>
+        <div class="inline-actions">
+          <span class="pill ${arb.available ? 'pill-ok' : ''}">WAL Ledger: ${arb.available ? `${arb.tasksTotal || 0} задач · ${arb.activeRunsCount || 0} актив.` : 'Не инициализирован'}</span>
+          <span class="pill pill-danger">🔴 Выкл / Проблема: ${fs.redCount ?? 0}</span>
+        </div>
+      </div>
+
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title">Стартовое ядро ИИ (Antigravity · ChatGPT/Codex · Claude Code)</div>
+          <div class="panel-title">Главные ИИ (Lead / Coordinator — могут сами писать код + Cross-Vendor Review)</div>
           <div class="inline-actions">
             <button class="btn btn-sm" data-action="probe-fleet">🔄 Опросить живые каталоги</button>
             <button class="btn btn-sm btn-primary" data-action="open-add-provider">+ Добавить ИИ / IDE</button>
@@ -349,13 +425,15 @@ registerView({
 
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title">Расширяемая экосистема ИИ и IDE (${extended.length})</div>
+          <div class="panel-title">Рабочий парк ИИ и IDE (${extended.length} провайдеров)</div>
           <div class="inline-actions">
             <input class="input" style="width:170px;" id="fleet-search-input" placeholder="Фильтр по названию..." value="${esc(state.fleetSearch || '')}" />
             <button class="btn btn-sm ${state.extendedFilter === 'all' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="all">Все (${extended.length})</button>
-            <button class="btn btn-sm ${state.extendedFilter === 'enabled' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="enabled">Включены</button>
+            <button class="btn btn-sm ${state.extendedFilter === 'green' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="green">🟢 Готовы</button>
+            <button class="btn btn-sm ${state.extendedFilter === 'red' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="red">🔴 Проблема/Выкл</button>
+            <button class="btn btn-sm ${state.extendedFilter === 'ide' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="ide">IDE</button>
+            <button class="btn btn-sm ${state.extendedFilter === 'api' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="api">API</button>
             <button class="btn btn-sm ${state.extendedFilter === 'cli' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="cli">CLI</button>
-            <button class="btn btn-sm ${state.extendedFilter === 'ide' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="ide">IDE Relay</button>
           </div>
         </div>
         <div class="panel-body">
@@ -367,22 +445,22 @@ registerView({
 
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title">Маршрутизация и Защитные Правила (Guardrails)</div>
+          <div class="panel-title">Маршрутизация, Параллелизм и Защитные Правила (Guardrails)</div>
           <button class="btn btn-sm btn-primary" data-action="save-policies">Сохранить политики</button>
         </div>
         <div class="panel-body">
           <div class="field-row">
             <label class="inline-actions" style="cursor:pointer;">
               <input type="checkbox" id="pol-cross-vendor" ${pol.crossVendorRequired ? 'checked' : ''} />
-              <span>Строгий Cross-Vendor Review (вендор ревью ≠ вендор кода)</span>
+              <span>Строгий Cross-Vendor Review (вендор ревью ≠ вендор кода, в т.ч. для Lead)</span>
             </label>
             <label class="inline-actions" style="cursor:pointer;">
               <input type="checkbox" id="pol-failover" ${pol.enableFailover ? 'checked' : ''} />
-              <span>Авто-Failover при падении / таймауте</span>
+              <span>Авто-Failover на следующий 🟢 ИИ при падении / таймауте</span>
             </label>
           </div>
           <div class="field-row">
-            <div class="field"><label>Max Parallel Wave</label><input class="input" type="number" id="pol-max-parallel" min="1" max="8" value="${esc(pol.maxParallelWave || 3)}" /></div>
+            <div class="field"><label>Max Parallel Wave (до 32)</label><input class="input" type="number" id="pol-max-parallel" min="1" max="32" value="${esc(pol.maxParallelWave || 3)}" /></div>
             <div class="field"><label>Таймаут по умолчанию (мин)</label><input class="input" type="number" id="pol-timeout" min="5" max="120" value="${esc(pol.defaultTimeoutMinutes || 25)}" /></div>
             <div class="field"><label>Попыток по умолчанию</label><input class="input" type="number" id="pol-attempts" min="1" max="5" value="${esc(pol.defaultMaxAttempts || 2)}" /></div>
             <div class="field"><label>Порядок Failover</label><input class="input" id="pol-failover-order" value="${esc((pol.failoverOrder || []).join(', '))}" /></div>
@@ -404,6 +482,8 @@ registerView({
     const tot = usage.totals || {};
     const byProv = usage.byProvider || {};
     const dailySeries = usage.dailySeries || [];
+    const fa = usage.fleetAnalytics || {};
+    const arb = usage.arbiterLedger || {};
     const periods = [
       { key: 'today', label: 'Сегодня' },
       { key: 'week', label: 'Неделя (7 дн.)' },
@@ -411,10 +491,37 @@ registerView({
       { key: 'allTime', label: 'Всё время' },
     ];
     const curPeriod = state.usagePeriod || 'today';
+    const lbMetric = state.leaderboardMetric || 'tokens';
     const ag = byProv.antigravity?.quota;
     const agModels = ag?.modelsWithQuota || [];
     const codexQ = byProv.codex?.quota;
     const models = usage.modelsBreakdown || [];
+    const arbByKey = new Map((arb.telemetryRows || []).map((r) => [`${r.providerId}::${r.modelId}`, r]));
+
+    const lbRows = fa.leaderboard || [];
+    const sortKey = state.modelsSort || 'tokens';
+    const mSearch = String(state.modelsSearch || '').trim().toLowerCase();
+    const enrichedModels = models
+      .map((m) => {
+        const w = m.windows?.[curPeriod] || {};
+        const a = arbByKey.get(`${m.providerId}::${m.modelId}`) || null;
+        return {
+          ...m,
+          w,
+          arb: a,
+          sortTokens: Number(w.totalTokens || 0) + Number(a?.totalTokens || 0),
+          sortCost: Number(w.estimatedApiCostUsd || 0) + Number(a?.costUsdTotal || 0),
+          sortScore: Number(a?.compositeScore || 0),
+          sortRuns: Number(a?.runsTotal || 0),
+        };
+      })
+      .filter((m) => !mSearch || `${m.providerId} ${m.displayName} ${m.modelId}`.toLowerCase().includes(mSearch))
+      .sort((a, b) => {
+        if (sortKey === 'cost') return b.sortCost - a.sortCost;
+        if (sortKey === 'score') return b.sortScore - a.sortScore;
+        if (sortKey === 'runs') return b.sortRuns - a.sortRuns;
+        return b.sortTokens - a.sortTokens;
+      });
 
     return `
       <div class="panel">
@@ -451,7 +558,57 @@ registerView({
       <div class="split-2">
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title">Antigravity — Живые квоты 20 моделей и кредиты</div>
+            <div class="panel-title">Рейтинг ИИ и моделей (SVG Leaderboard)</div>
+            <div class="inline-actions">
+              <button class="btn btn-sm ${lbMetric === 'tokens' ? 'btn-primary' : ''}" data-action="set-leaderboard-metric" data-metric="tokens">Токены</button>
+              <button class="btn btn-sm ${lbMetric === 'cost' ? 'btn-primary' : ''}" data-action="set-leaderboard-metric" data-metric="cost">Цена $</button>
+              <button class="btn btn-sm ${lbMetric === 'score' ? 'btn-primary' : ''}" data-action="set-leaderboard-metric" data-metric="score">Score</button>
+              <button class="btn btn-sm ${lbMetric === 'cache' ? 'btn-primary' : ''}" data-action="set-leaderboard-metric" data-metric="cache">Кэш %</button>
+              <button class="btn btn-sm ${lbMetric === 'runs' ? 'btn-primary' : ''}" data-action="set-leaderboard-metric" data-metric="runs">Запуски</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            ${renderModelLeaderboardSvg(lbRows, lbMetric)}
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title">Каналы IDE / API / CLI и ARBITER WAL Телеметрия</div>
+            <span class="pill ${arb.available ? 'pill-ok' : ''}">${arb.available ? `SQLite WAL · ${arb.telemetrySummary?.totalRuns || 0} запусков` : 'Ожидание запусков ARBITER'}</span>
+          </div>
+          <div class="panel-body">
+            ${renderChannelDonutSvg(fa.byChannel || {})}
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <div class="kpi-label"><span>First-Pass % (ARBITER)</span></div>
+                <div class="kpi-value">${arb.telemetrySummary?.totalRuns ? `${Math.round((arb.telemetrySummary.firstPassRate || 0) * 100)}%` : '—'}</div>
+                <div class="kpi-sub">Успешных: ${arb.telemetrySummary?.totalSucceeded || 0} из ${arb.telemetrySummary?.totalRuns || 0}</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label"><span>🟢 / 🔴 Моделей в БД</span></div>
+                <div class="kpi-value">${arb.telemetrySummary?.greenCount || 0} <span class="section-sub">/ ${arb.telemetrySummary?.redCount || 0} 🔴</span></div>
+                <div class="kpi-sub">Событий hash-chain: ${arb.eventsCount || 0}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Матрица компетенций «Провайдер × Домен»</div>
+          <span class="section-sub">Сила каждого ИИ по архитектуре, бэкенду, UI, тестам, безопасности и ревью</span>
+        </div>
+        <div class="panel-body">
+          ${renderDomainHeatmapSvg(fa.domainMatrix || {})}
+        </div>
+      </div>
+
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title">Antigravity — Живые квоты моделей и кредиты</div>
             <span class="pill pill-ok">${esc(ag?.planStatus?.planName || 'Pro')}</span>
           </div>
           <div class="panel-body">
@@ -494,7 +651,7 @@ registerView({
                 </div>
               </div>` : '<div class="section-sub">Codex rate-limit ещё не зафиксирован в локальных сессиях.</div>'}
 
-            <div class="table-wrap">
+            <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
               <table class="cc-table">
                 <thead><tr><th>Провайдер (${esc(periods.find((x) => x.key === curPeriod)?.label)})</th><th>In</th><th>Cached</th><th>Out</th><th>Total</th><th>API $</th></tr></thead>
                 <tbody>
@@ -523,33 +680,40 @@ registerView({
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">Полная таблица по каждой модели (${esc(periods.find((x) => x.key === curPeriod)?.label)})</div>
-          <span class="section-sub">Токены, контекст, тарифы $/1M и экономия кэша</span>
+          <div class="inline-actions">
+            <input class="input" style="width:165px;" id="models-search-input" placeholder="Поиск модели..." value="${esc(state.modelsSearch || '')}" />
+            <button class="btn btn-sm ${sortKey === 'tokens' ? 'btn-primary' : ''}" data-action="set-models-sort" data-sort="tokens">Сорт: Токены</button>
+            <button class="btn btn-sm ${sortKey === 'cost' ? 'btn-primary' : ''}" data-action="set-models-sort" data-sort="cost">Сорт: $</button>
+            <button class="btn btn-sm ${sortKey === 'score' ? 'btn-primary' : ''}" data-action="set-models-sort" data-sort="score">Сорт: Score</button>
+            <button class="btn btn-sm ${sortKey === 'runs' ? 'btn-primary' : ''}" data-action="set-models-sort" data-sort="runs">Сорт: Запуски</button>
+          </div>
         </div>
         <div class="panel-body">
           <div class="table-wrap">
             <table class="cc-table">
               <thead>
-                <tr><th>Провайдер</th><th>Модель</th><th>Контекст / Квота</th><th>In / Cached / Out / Reas.</th><th>Итого ток.</th><th>Тариф $/1M</th><th>Оценка $ (Сберёг кэш)</th><th></th></tr>
+                <tr><th>Провайдер</th><th>Модель</th><th>Запуски / Score</th><th>Контекст / Квота</th><th>In / Cached / Out / Reas.</th><th>Итого ток.</th><th>Тариф $/1M</th><th>Оценка $ (Сберёг кэш)</th><th></th></tr>
               </thead>
               <tbody>
-                ${models.map((m) => {
-                  const w = m.windows?.[curPeriod] || {};
+                ${enrichedModels.map((m) => {
+                  const w = m.w || {};
                   const rateKey = `${m.providerId}:${m.modelId}`;
                   return `
                     <tr>
                       <td><span class="pill">${esc(m.providerId)}</span></td>
                       <td><strong>${esc(m.displayName)}</strong><div class="section-sub mono">${esc(m.modelId)}</div></td>
+                      <td class="mono section-sub">${m.arb ? `${m.arb.runsTotal} зап. · Score ${Math.round(m.arb.compositeScore)}` : '—'}</td>
                       <td class="section-sub">
                         ${m.contextWindow ? `ctx ${fmtCompact(m.contextWindow)}` : '—'}
                         ${m.quotaInfo ? `<div>квота ${m.quotaInfo.remainingPercent}%</div>` : ''}
                       </td>
                       <td class="mono section-sub">${fmtCompact(w.inputTokens)} / ${fmtCompact(w.cachedInputTokens)} / ${fmtCompact(w.outputTokens)} / ${fmtCompact(w.reasoningOutputTokens)}</td>
-                      <td class="mono"><strong>${fmtCompact(w.totalTokens)}</strong></td>
+                      <td class="mono"><strong>${fmtCompact(m.sortTokens)}</strong></td>
                       <td class="mono section-sub">
                         ${m.rate.inputPer1M} / ${m.rate.cachedInputPer1M} / ${m.rate.outputPer1M}
                         <div><span class="pill">${m.rate.billingMode === 'api_payg' ? 'API' : 'Подписка'}</span></div>
                       </td>
-                      <td class="mono">${fmtUsd(w.estimatedApiCostUsd)} <span class="section-sub" style="color:var(--ok);">(${fmtUsd(w.cacheSavingsUsd)})</span></td>
+                      <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub" style="color:var(--ok);">(${fmtUsd(w.cacheSavingsUsd)})</span></td>
                       <td><button class="btn btn-sm" data-action="edit-price" data-ratekey="${esc(rateKey)}" data-in="${m.rate.inputPer1M}" data-cached="${m.rate.cachedInputPer1M}" data-out="${m.rate.outputPer1M}" data-mode="${esc(m.rate.billingMode)}">Тариф</button></td>
                     </tr>`;
                 }).join('')}

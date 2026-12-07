@@ -251,3 +251,171 @@ export function renderProjectViewerBridgePanel(pv, { compact = false } = {}) {
     </div>
   `;
 }
+
+/**
+ * Horizontal SVG bar chart leaderboard across AI providers/models (tokens, cost, composite score, cache hit, runs).
+ */
+export function renderModelLeaderboardSvg(rows = [], metricKey = 'tokens') {
+  const cleanRows = (Array.isArray(rows) ? rows : [])
+    .map((r) => {
+      let val = 0;
+      let valLabel = '0';
+      if (metricKey === 'cost') {
+        val = Number(r.costUsd || 0);
+        valLabel = fmtUsd(val);
+      } else if (metricKey === 'score') {
+        val = Number(r.compositeScore || 0);
+        valLabel = `${Math.round(val)}`;
+      } else if (metricKey === 'cache') {
+        val = Number(r.cacheHitPercent || 0);
+        valLabel = `${val}%`;
+      } else if (metricKey === 'runs') {
+        val = Number(r.runsTotal || 0);
+        valLabel = `${fmtNum(val)}`;
+      } else {
+        val = Number(r.totalTokens || 0);
+        valLabel = fmtCompact(val);
+      }
+      return { ...r, metricVal: val, metricLabel: valLabel };
+    })
+    .sort((a, b) => (b.metricVal - a.metricVal) || a.providerId.localeCompare(b.providerId))
+    .slice(0, 10);
+
+  if (cleanRows.length === 0) {
+    return '<div class="section-sub">Нет моделей для отображения рейтинга.</div>';
+  }
+
+  const maxVal = Math.max(1, ...cleanRows.map((r) => r.metricVal));
+  const rowH = 24;
+  const width = 620;
+  const labelW = 195;
+  const barAreaW = 325;
+  const height = cleanRows.length * rowH + 14;
+
+  const barsSvg = cleanRows.map((r, i) => {
+    const y = 7 + i * rowH;
+    const w = r.metricVal > 0 ? Math.max(6, (r.metricVal / maxVal) * barAreaW) : 3;
+    const fill = r.healthLight === 'GREEN' ? '#10b981' : '#6366f1';
+    const shortName = `${r.providerId} · ${r.modelId || 'default'}`;
+    const trimmed = shortName.length > 28 ? `${shortName.slice(0, 27)}…` : shortName;
+    const tip = `${r.displayName} (${r.modelId}) [${r.channel}] — ${r.metricLabel} | ${r.healthLight}`;
+    return `
+      <g class="chart-bar">
+        <title>${esc(tip)}</title>
+        <circle cx="8" cy="${y + 9}" r="4" fill="${r.healthLight === 'GREEN' ? '#10b981' : '#ef4444'}"/>
+        <text x="17" y="${y + 13}" fill="var(--fg-1)" font-size="11" font-family="var(--mono)">${esc(trimmed)}</text>
+        <rect x="${labelW}" y="${y + 3}" width="${barAreaW}" height="12" rx="4" fill="rgba(148,163,184,0.14)"/>
+        <rect x="${labelW}" y="${y + 3}" width="${w.toFixed(1)}" height="12" rx="4" fill="${fill}"/>
+        <text x="${labelW + barAreaW + 10}" y="${y + 13}" fill="var(--fg-1)" font-size="11" font-weight="700" font-family="var(--mono)">${esc(r.metricLabel)}</text>
+      </g>`;
+  }).join('');
+
+  return `
+    <div class="chart-wrap">
+      <svg viewBox="0 0 ${width} ${height}" style="width:100%;min-width:420px;height:${height}px;display:block;">
+        ${barsSvg}
+      </svg>
+    </div>
+  `;
+}
+
+/**
+ * Pure SVG Donut chart showing distribution of AI Fleet across IDE / API / CLI channels.
+ */
+export function renderChannelDonutSvg(byChannel = {}) {
+  const items = [
+    { key: 'IDE', label: 'IDE / Relay', color: '#38bdf8', data: byChannel.IDE || {} },
+    { key: 'API', label: 'API (ZDR)', color: '#6366f1', data: byChannel.API || {} },
+    { key: 'CLI', label: 'CLI Headless', color: '#10b981', data: byChannel.CLI || {} },
+  ];
+
+  const totalTokens = items.reduce((s, it) => s + (Number(it.data.totalTokens) || 0), 0);
+  const useTokens = totalTokens > 0;
+  const totalMetric = useTokens
+    ? totalTokens
+    : Math.max(1, items.reduce((s, it) => s + (Number(it.data.providers) || 0), 0));
+
+  const size = 112;
+  const r = 40;
+  const c = 2 * Math.PI * r;
+  let offset = 0;
+
+  const segments = items.map((it) => {
+    const val = useTokens ? (Number(it.data.totalTokens) || 0) : (Number(it.data.providers) || 0);
+    const frac = val / totalMetric;
+    const len = frac * c;
+    const dash = `${len.toFixed(2)} ${(c - len).toFixed(2)}`;
+    const seg = `<circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${it.color}" stroke-width="14" stroke-dasharray="${dash}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})"><title>${esc(it.label)}: ${esc(useTokens ? fmtCompact(val) : `${val} ИИ`)}</title></circle>`;
+    offset += len;
+    return seg;
+  }).join('');
+
+  return `
+    <div class="donut-wrap">
+      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="flex-shrink:0;">
+        <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="14"/>
+        ${segments}
+        <text x="50%" y="48%" text-anchor="middle" fill="var(--fg-1)" font-size="13" font-weight="700">${esc(useTokens ? fmtCompact(totalTokens) : `${totalMetric}`)}</text>
+        <text x="50%" y="62%" text-anchor="middle" fill="var(--fg-3)" font-size="9">${useTokens ? 'токенов' : 'провайд.'}</text>
+      </svg>
+      <div class="donut-legend">
+        ${items.map((it) => {
+          const provs = Number(it.data.providers) || 0;
+          const green = Number(it.data.greenProviders) || 0;
+          const tok = Number(it.data.totalTokens) || 0;
+          return `
+            <div class="donut-legend-row">
+              <div class="inline-actions"><span class="donut-dot" style="background:${it.color};"></span><strong>${esc(it.label)}</strong></div>
+              <div class="mono section-sub">🟢 ${green}/${provs} · ${tok > 0 ? fmtCompact(tok) : fmtUsd(it.data.costUsd)}</div>
+            </div>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Provider x Domain proficiency heatmap matrix (architecture, backend, ui, tests, security, review).
+ */
+export function renderDomainHeatmapSvg(domainMatrix = {}) {
+  const domains = Array.isArray(domainMatrix?.domains) ? domainMatrix.domains : [];
+  const rows = Array.isArray(domainMatrix?.rows) ? domainMatrix.rows : [];
+  if (domains.length === 0 || rows.length === 0) {
+    return '<div class="section-sub">Недостаточно данных по доменам.</div>';
+  }
+  const heatClass = (pct) => {
+    if (pct === null || pct === undefined) return 'm-none';
+    if (pct >= 85) return 'm-high';
+    if (pct >= 70) return 'm-mid';
+    return 'm-low';
+  };
+  return `
+    <div class="table-wrap" style="max-height:290px;overflow-y:auto;">
+      <table class="cc-table">
+        <thead>
+          <tr>
+            <th>Провайдер</th>
+            <th>Канал</th>
+            ${domains.map((d) => `<th>${esc(d)}</th>`).join('')}
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map((r) => `
+            <tr>
+              <td>
+                <div class="inline-actions">
+                  <span class="status-lamp ${r.healthLight === 'GREEN' ? 'lamp-green' : 'lamp-red'}"></span>
+                  <strong>${esc(r.displayName)}</strong>
+                </div>
+              </td>
+              <td><span class="pill">${esc(r.channel)}</span></td>
+              ${domains.map((d) => {
+                const v = r.scores?.[d];
+                return `<td><span class="matrix-cell ${heatClass(v)}">${v !== null && v !== undefined ? `${v}%` : '—'}</span></td>`;
+              }).join('')}
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}

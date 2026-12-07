@@ -245,7 +245,13 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
     builtIn: true,
     category: 'ide',
     executionMode: 'coordinator_native',
-    displayName: 'Antigravity (Google / Built-in IDE Fleet)',
+    supportedChannels: ['IDE', 'API', 'CLI'],
+    defaultChannel: 'IDE',
+    leadWriteCapable: true,
+    defaultMaxConcurrent: 2,
+    apiEnvHints: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+    apiKeyDetected: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
+    displayName: 'Antigravity / Gemini',
     vendor: 'google',
     installed: true,
     liveOnline,
@@ -322,7 +328,13 @@ export async function discoverCodexCatalog({ codexHomeOverride = '', codexJsOver
     builtIn: true,
     category: 'cli',
     executionMode: 'cli_headless',
-    displayName: 'ChatGPT / OpenAI Codex CLI',
+    supportedChannels: ['CLI', 'API', 'IDE'],
+    defaultChannel: 'CLI',
+    leadWriteCapable: true,
+    defaultMaxConcurrent: 1,
+    apiEnvHints: ['OPENAI_API_KEY'],
+    apiKeyDetected: Boolean(process.env.OPENAI_API_KEY),
+    displayName: 'ChatGPT / OpenAI Codex',
     vendor: 'openai',
     installed: hasJs,
     liveOnline: hasJs && authExists,
@@ -375,7 +387,13 @@ export async function discoverClaudeCatalog({ claudeHomeOverride = '', claudeBin
     builtIn: true,
     category: 'cli',
     executionMode: 'cli_headless',
-    displayName: 'Anthropic Claude Code CLI',
+    supportedChannels: ['CLI', 'API', 'IDE'],
+    defaultChannel: 'CLI',
+    leadWriteCapable: true,
+    defaultMaxConcurrent: 1,
+    apiEnvHints: ['ANTHROPIC_API_KEY'],
+    apiKeyDetected: Boolean(process.env.ANTHROPIC_API_KEY),
+    displayName: 'Anthropic Claude',
     vendor: 'anthropic',
     installed,
     liveOnline: installed && credsNonEmpty,
@@ -405,6 +423,12 @@ async function probeDeclarativeProvider(spec) {
   }
   const installed = Boolean(detectedBin);
   const mode = spec.executionMode || 'relay_workbench';
+  const supportedChannels = Array.isArray(spec.supportedChannels) && spec.supportedChannels.length > 0
+    ? spec.supportedChannels
+    : ['IDE', 'API', 'CLI'];
+  const defaultChannel = spec.defaultChannel || (mode === 'cli_headless' ? 'CLI' : 'IDE');
+  const apiEnvHints = Array.isArray(spec.apiEnvHints) ? spec.apiEnvHints : [];
+  const apiKeyDetected = apiEnvHints.some((envName) => Boolean(process.env[envName]));
   const authStatus = installed
     ? 'READY_CLI'
     : mode === 'relay_workbench'
@@ -417,6 +441,12 @@ async function probeDeclarativeProvider(spec) {
     builtIn: spec.group !== 'custom',
     category: spec.category || 'hybrid',
     executionMode: mode,
+    supportedChannels,
+    defaultChannel,
+    leadWriteCapable: Boolean(spec.leadWriteCapable),
+    defaultMaxConcurrent: Number(spec.defaultMaxConcurrent) || 1,
+    apiEnvHints,
+    apiKeyDetected,
     displayName: spec.displayName || spec.id,
     vendor: spec.vendor || 'custom',
     installed,
@@ -490,5 +520,120 @@ export async function discoverAllAdapters(options = {}) {
     primary,
     extended,
     all,
+  };
+}
+
+/**
+ * Hardware-style strict health evaluation: GREEN ONLY when enabled AND active channel + quota are ready.
+ * Disabled or unhealthy AIs ALWAYS evaluate RED and are excluded from parallel dispatch.
+ */
+export function computeProviderHealth({
+  adapter,
+  agentConfig,
+  scoreboardEntry = null,
+  usageProvider = null,
+  nowMs = Date.now(),
+} = {}) {
+  if (!agentConfig?.enabled) {
+    return {
+      light: 'RED',
+      code: 'DISABLED_BY_USER',
+      label: 'Выключен',
+      reason: 'Тумблер переведён в Выкл — не участвует в запуске',
+      dispatchEligible: false,
+      channel: agentConfig?.channel || adapter?.defaultChannel || 'IDE',
+    };
+  }
+
+  const channel = ['IDE', 'API', 'CLI'].includes(agentConfig?.channel)
+    ? agentConfig.channel
+    : (adapter?.defaultChannel || 'IDE');
+
+  const cooldownIso = scoreboardEntry?.cooldownUntilUtc;
+  if (cooldownIso) {
+    const cdMs = Date.parse(cooldownIso);
+    if (Number.isFinite(cdMs) && cdMs > nowMs) {
+      return {
+        light: 'RED',
+        code: 'COOLDOWN_ACTIVE',
+        label: 'Cooldown',
+        reason: `Временная пауза (Cooldown) до ${cooldownIso}`,
+        dispatchEligible: false,
+        channel,
+      };
+    }
+  }
+
+  const agLow = usageProvider?.quota?.lowestQuotaPercent;
+  const codexUsed = usageProvider?.quota?.primary?.usedPercent;
+  if ((typeof agLow === 'number' && agLow <= 5) || (typeof codexUsed === 'number' && codexUsed >= 98)) {
+    return {
+      light: 'RED',
+      code: 'QUOTA_EXHAUSTED',
+      label: 'Квота исчерпана',
+      reason: typeof agLow === 'number' ? `Остаток квоты ${agLow}%` : `Лимит использован на ${codexUsed}%`,
+      dispatchEligible: false,
+      channel,
+    };
+  }
+
+  if (channel === 'CLI') {
+    if (!adapter?.installed) {
+      return {
+        light: 'RED',
+        code: 'NOT_INSTALLED',
+        label: 'CLI не найден',
+        reason: 'Исполняемый файл CLI не обнаружен на PATH — выберите IDE/API или установите CLI',
+        dispatchEligible: false,
+        channel,
+      };
+    }
+    if (!adapter?.authReady) {
+      return {
+        light: 'RED',
+        code: 'AUTH_REQUIRED',
+        label: 'Нужен вход',
+        reason: `Авторизация CLI не подтверждена (${adapter?.authStatus || 'AUTH_REQUIRED'})`,
+        dispatchEligible: false,
+        channel,
+      };
+    }
+  } else if (channel === 'API') {
+    const hasKey = Boolean(agentConfig?.apiConfigured) || Boolean(adapter?.apiKeyDetected);
+    if (!hasKey) {
+      const hint = Array.isArray(adapter?.apiEnvHints) && adapter.apiEnvHints.length > 0
+        ? adapter.apiEnvHints.join(' / ')
+        : 'API_KEY';
+      return {
+        light: 'RED',
+        code: 'API_KEY_REQUIRED',
+        label: 'Нет API-ключа',
+        reason: `Задайте ${hint} или включите флаг API-ключа в карточке`,
+        dispatchEligible: false,
+        channel,
+      };
+    }
+  } else if (adapter?.providerId === 'antigravity' && adapter?.liveOnline === false && adapter?.source === 'fallback_aliases_unsafe_ls_address') {
+    return {
+      light: 'RED',
+      code: 'UNSAFE_LS_ADDRESS',
+      label: 'Ошибка IDE',
+      reason: 'Некорректный loopback-адрес Language Server IDE',
+      dispatchEligible: false,
+      channel,
+    };
+  }
+
+  return {
+    light: 'GREEN',
+    code: 'READY',
+    label: 'Готов к работе',
+    reason: channel === 'CLI'
+      ? `CLI активен (${adapter?.cliVersion || 'ready'})`
+      : channel === 'API'
+        ? 'API-канал подтверждён (ZDR / spend-cap)'
+        : (adapter?.liveOnline ? 'IDE Live подключена' : 'IDE / Relay готов к работе'),
+    dispatchEligible: true,
+    channel,
   };
 }

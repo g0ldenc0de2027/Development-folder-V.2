@@ -29,13 +29,23 @@ export function clampInt(val, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(num)));
 }
 
+function inferDefaultChannel(src = {}, fallback = {}) {
+  if (['IDE', 'API', 'CLI'].includes(src.channel)) return src.channel;
+  if (['IDE', 'API', 'CLI'].includes(fallback.channel)) return fallback.channel;
+  const mode = src.executionMode || fallback.executionMode || '';
+  if (mode === 'cli_headless') return 'CLI';
+  return 'IDE';
+}
+
 function normalizeAgentEntry(src = {}, fallback = {}) {
+  const channel = inferDefaultChannel(src, fallback);
   return {
     enabled: src.enabled === undefined ? Boolean(fallback.enabled) : Boolean(src.enabled),
     role: typeof src.role === 'string' && src.role ? src.role : (fallback.role || 'worker_and_reviewer'),
+    channel,
     executionMode: typeof src.executionMode === 'string' && src.executionMode
       ? src.executionMode
-      : (fallback.executionMode || 'relay_workbench'),
+      : (fallback.executionMode || (channel === 'CLI' ? 'cli_headless' : 'relay_workbench')),
     command: typeof src.command === 'string' ? src.command.trim() : (fallback.command || ''),
     argsTemplate: Array.isArray(src.argsTemplate)
       ? src.argsTemplate.filter((a) => typeof a === 'string')
@@ -46,6 +56,8 @@ function normalizeAgentEntry(src = {}, fallback = {}) {
     reasoningEffort: typeof src.reasoningEffort === 'string' ? src.reasoningEffort.trim() : (fallback.reasoningEffort || ''),
     fallbackModel: typeof src.fallbackModel === 'string' ? src.fallbackModel.trim() : (fallback.fallbackModel || ''),
     profile: typeof src.profile === 'string' ? src.profile.trim() : (fallback.profile || ''),
+    leadWriteCapable: src.leadWriteCapable === undefined ? Boolean(fallback.leadWriteCapable) : Boolean(src.leadWriteCapable),
+    apiConfigured: src.apiConfigured === undefined ? Boolean(fallback.apiConfigured) : Boolean(src.apiConfigured),
     maxConcurrent: clampInt(src.maxConcurrent, 1, 8, fallback.maxConcurrent || 1),
     timeoutMinutes: clampInt(src.timeoutMinutes, 5, 120, fallback.timeoutMinutes || 25),
     maxAttempts: clampInt(src.maxAttempts, 1, 5, fallback.maxAttempts || 2),
@@ -106,6 +118,7 @@ const ALLOWED_EXTENSION_ROOT_SUBCOMMANDS = new Set([
   'backup',
   'help',
   'template',
+  'orch',
 ]);
 
 function isExtensionCtrl03Safe(subcommand = []) {
@@ -134,6 +147,9 @@ function isExtensionCtrl03Safe(subcommand = []) {
     if (sub === 'diff' || sub === 'check-updates') return true;
     if (sub === 'inbox' && ['list', 'show', 'validate'].includes(sub2)) return true;
     return hasDryRun;
+  }
+  if (cmd === 'orch') {
+    return ['status', 'events', 'verify-chain', 'stats', 'lease-info'].includes(sub);
   }
   return false;
 }
@@ -215,21 +231,27 @@ export function createDefaultControlConfig() {
       antigravity: normalizeAgentEntry({}, {
         enabled: true,
         role: 'coordinator_and_reviewer',
+        channel: 'IDE',
         executionMode: 'coordinator_native',
+        leadWriteCapable: true,
         reasoningEffort: 'high',
         maxConcurrent: 3,
       }),
       codex: normalizeAgentEntry({}, {
         enabled: true,
         role: 'worker_and_reviewer',
+        channel: 'CLI',
         executionMode: 'cli_headless',
+        leadWriteCapable: true,
         reasoningEffort: 'high',
         maxConcurrent: 2,
       }),
       claude: normalizeAgentEntry({}, {
         enabled: false,
         role: 'worker_and_reviewer',
+        channel: 'CLI',
         executionMode: 'cli_headless',
+        leadWriteCapable: true,
         model: 'sonnet',
         reasoningEffort: 'high',
         fallbackModel: 'haiku',
@@ -301,7 +323,7 @@ export function normalizeControlConfig(raw) {
     failoverOrder: Array.isArray(raw.failoverOrder) && raw.failoverOrder.length > 0
       ? raw.failoverOrder.filter((id) => typeof id === 'string' && id.length > 0)
       : [...base.failoverOrder],
-    maxParallelWave: clampInt(raw.maxParallelWave, 1, 8, base.maxParallelWave),
+    maxParallelWave: clampInt(raw.maxParallelWave, 1, 32, base.maxParallelWave),
     defaultTimeoutMinutes: clampInt(raw.defaultTimeoutMinutes, 5, 120, base.defaultTimeoutMinutes),
     defaultMaxAttempts: clampInt(raw.defaultMaxAttempts, 1, 5, base.defaultMaxAttempts),
     ctrl03ProtectedPaths: [...DEFAULT_CTRL03_PATHS],
