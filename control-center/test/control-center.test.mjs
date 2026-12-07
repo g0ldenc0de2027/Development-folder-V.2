@@ -7,7 +7,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverCodexCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
+import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverCodexCatalog, discoverWorkBuddyCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot } from '../src/core/arbiter-bridge.mjs';
 import {
   ControlConfigStore,
@@ -1218,7 +1218,12 @@ test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead 
   const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir, kbRoot: '', devFolderRoot: sb.dir, configured: true };
   const store = new ControlConfigStore({ roots });
   const cfg = await store.readControlConfig();
-  const adapters = await discoverAllAdapters({ store, controlConfig: cfg });
+  const adapters = await discoverAllAdapters({
+    store,
+    controlConfig: cfg,
+    workbuddyHomeOverride: path.join(sb.dir, 'missing-wb-home'),
+    workbuddyProgramsOverride: path.join(sb.dir, 'missing-wb-prog'),
+  });
   for (const id of [
     'antigravity', 'codex', 'claude',
     'minimax-code', 'xiaomi-mimo', 'kimi', 'qoder', 'github-copilot', 'workbuddy-ai',
@@ -1232,6 +1237,12 @@ test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead 
   assert.ok(adapters.extended['muse-wonder'].models.some((m) => m.id === 'muse-wonder-full-max'));
   assert.ok(adapters.extended['muse-wonder'].supportedEfforts.includes('max'));
   assert.ok(adapters.extended.ergo.models.some((m) => m.id === 'amazon/ergo-1.0'));
+  const wbAdapter = adapters.extended['workbuddy-ai'];
+  assert.equal(wbAdapter.supportsEffort, true);
+  assert.ok(wbAdapter.supportedEfforts.includes('high') && wbAdapter.supportedEfforts.includes('max'));
+  for (const expectedWbModel of ['auto', 'max-model', 'hy4std', 'hy4flash-free', 'minimax-m4', 'deepseek-v4.1-flash', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.2-sol']) {
+    assert.ok(wbAdapter.models.some((m) => m.id === expectedWbModel), `Missing WorkBuddy model ${expectedWbModel}`);
+  }
 
   // 2. Hardware-style computeProviderHealth rules (enabled+ready -> GREEN; disabled/missing-cli/api-key/cooldown/quota -> RED)
   assert.equal(
@@ -1389,4 +1400,64 @@ test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead 
   assert.ok(renderModelLeaderboardSvg(usageSum.data.fleetAnalytics.leaderboard, 'score').includes('<svg'));
   assert.ok(renderChannelDonutSvg(usageSum.data.fleetAnalytics.byChannel).includes('<svg'));
   assert.ok(renderDomainHeatmapSvg(usageSum.data.fleetAnalytics.domainMatrix).includes('<table'));
+});
+
+test('discoverWorkBuddyCatalog parses desktop version, bundled CLI, and product cache models cleanly', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-wb-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const wbHome = path.join(dir, '.workbuddy-ai');
+  const wbPrograms = path.join(dir, 'Programs', 'WorkBuddyAI');
+  const cliDirOld = path.join(wbPrograms, 'versions', '5.9.0', 'resources', 'app.asar.unpacked', 'cli');
+  const cliDir = path.join(wbPrograms, 'versions', '5.12.3', 'resources', 'app.asar.unpacked', 'cli');
+  await fs.mkdir(path.join(wbHome, 'cache'), { recursive: true });
+  await fs.mkdir(path.join(cliDirOld, 'dist'), { recursive: true });
+  await fs.mkdir(path.join(cliDir, 'dist'), { recursive: true });
+
+  await fs.writeFile(path.join(wbHome, 'last-launch.json'), JSON.stringify({ version: '../escape' }), 'utf8');
+  await fs.writeFile(path.join(cliDirOld, 'package.json'), JSON.stringify({ name: '@genie/agent-cli', version: '2.170.0' }), 'utf8');
+  await fs.writeFile(path.join(cliDirOld, 'dist', 'codebuddy-lite-wb.mjs'), '// old\n', 'utf8');
+  await fs.writeFile(path.join(cliDir, 'package.json'), JSON.stringify({ name: '@genie/agent-cli', version: '2.181.0' }), 'utf8');
+  await fs.writeFile(path.join(cliDir, 'dist', 'codebuddy-lite-wb.mjs'), '// cli\n', 'utf8');
+  const validCachePath = path.join(wbHome, 'cache', 'acc-product-config-v3-100-fixture.json');
+  await fs.writeFile(
+    validCachePath,
+    JSON.stringify({
+      modelPromotions: [{ id: 'hy4-free', enabled: true, badge: { label: 'Free now' }, modelIds: ['hy4flash-free'] }],
+      modelTiers: [{ id: 'gpt-pro-only', enabled: true, tier: 'standard', badge: { labelEn: 'Pro Only' }, modelIds: ['gpt-6.2-sol'] }],
+      models: [
+        { id: 'hy4flash-free', name: 'Hy4 flash', credits: 'x0.00', contextWindow: { defaultLength: 300000, supportedLengths: [300000, 960000] }, reasoning: { defaultEffort: 'high', supportedEfforts: ['high'] } },
+        { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', credits: 'x1.09', contextWindow: { defaultLength: 272000, supportedLengths: [272000, 1000000] }, reasoning: { defaultEffort: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+        { id: { toString: null }, name: 'corrupt-id-ignored' },
+        { id: 'kling-video-v3', name: 'Kling-Video-V3', tags: ['text-to-video'] },
+        { id: 'quick-answer', name: 'quick-answer' },
+      ],
+    }),
+    'utf8',
+  );
+  const brokenNewerCachePath = path.join(wbHome, 'cache', 'acc-product-config-v3-200-corrupt.json');
+  await fs.writeFile(brokenNewerCachePath, '{broken json', 'utf8');
+  const futureTime = new Date(Date.now() + 5000);
+  await fs.utimes(brokenNewerCachePath, futureTime, futureTime);
+
+  const catalog = await fs.readFile(path.join(CC_ROOT, 'providers-catalog.json'), 'utf8').then((r) => JSON.parse(r));
+  const spec = catalog.providers.find((p) => p.id === 'workbuddy-ai');
+  const discovered = await discoverWorkBuddyCatalog(spec, { workbuddyHomeOverride: wbHome, workbuddyProgramsOverride: wbPrograms });
+
+  assert.equal(discovered.source, 'workbuddy_product_cache');
+  assert.equal(discovered.cliVersion, 'WorkBuddy 5.12.3 (CLI 2.181.0)');
+  assert.equal(discovered.installed, true);
+  assert.equal(discovered.supportsEffort, true);
+  assert.equal(discovered.defaultCommand, process.execPath);
+  assert.ok(discovered.defaultArgs[0].endsWith('codebuddy-lite-wb.mjs'));
+  assert.equal(discovered.models.length, 2);
+  const freeModel = discovered.models.find((m) => m.id === 'hy4flash-free');
+  const proModel = discovered.models.find((m) => m.id === 'gpt-6.2-sol');
+  assert.ok(freeModel.label.includes('Free now') && freeModel.label.includes('0.00x'));
+  assert.equal(freeModel.maxContextWindow, 960000);
+  assert.ok(proModel.label.includes('Pro Only') && proModel.label.includes('1.09x'));
+  assert.deepEqual(proModel.supportedEfforts, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(computeProviderHealth({ adapter: discovered, agentConfig: { enabled: true, channel: 'IDE' } }).light, 'GREEN');
+  assert.equal(computeProviderHealth({ adapter: discovered, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+  assert.equal(computeProviderHealth({ adapter: { ...discovered, authReady: true }, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
 });
