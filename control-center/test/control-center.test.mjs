@@ -1298,45 +1298,64 @@ test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead 
   const missingSnap = await readArbiterLedgerSnapshot(path.join(sb.dir, 'nonexistent-v2'));
   assert.equal(missingSnap.available, false);
 
-  const ledgerUrl = pathToFileURL(path.resolve(CC_ROOT, '../orchestrator/src/ledger/state-machine.mjs')).href;
-  const { ArbiterLedger } = await import(ledgerUrl);
   const arbDbPath = path.join(sb.dir, '.work', 'arbiter', 'runtime.sqlite');
-  const ledger = new ArbiterLedger(arbDbPath);
+  await fs.mkdir(path.dirname(arbDbPath), { recursive: true });
+  const { DatabaseSync } = await import('node:sqlite');
+  const arbDb = new DatabaseSync(arbDbPath);
   try {
-    ledger.enqueueTask({
-      taskId: 'T-991',
-      projectId: 'V2',
-      title: 'Lead hybrid task',
-      ownerRole: 'LEAD_HYBRID',
-      writeSet: ['src/x.mjs'],
-      baseSha: '1111111111111111111111111111111111111111',
-    });
-    const lease = ledger.leaseTask({ taskId: 'T-991', providerId: 'devin', modelId: 'devin-2.0', channel: 'API' });
-    const run = ledger.beginPreSpawnRun({
-      runId: 'run-991',
-      taskId: 'T-991',
-      assignmentId: lease.assignment.assignment_id,
-      fencingToken: lease.fencingToken,
-      stdoutLogPath: path.join(sb.dir, '991.out.log'),
-      stderrLogPath: path.join(sb.dir, '991.err.log'),
-      bootId: 'boot-test',
-    });
-    ledger.completeRun({
-      runId: run.run.run_id,
-      fencingToken: lease.fencingToken,
-      eventId: 'evt-991',
-      outcome: 'SUCCEEDED',
-      tokensIn: 2400,
-      tokensCached: 800,
-      tokensOut: 600,
-      costUsdActual: 0.35,
-      cacheSavingsUsd: 0.08,
-      durationSec: 12,
-      domain: 'backend',
-      domainScore: 0.96,
-    });
+    arbDb.exec('PRAGMA journal_mode = WAL;');
+    arbDb.exec(`
+      CREATE TABLE tasks (task_id TEXT PRIMARY KEY, lifecycle_state TEXT NOT NULL);
+      CREATE TABLE runs (run_id TEXT PRIMARY KEY, state TEXT NOT NULL);
+      CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL);
+      CREATE TABLE model_telemetry_stats (
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        enabled INTEGER NOT NULL,
+        health_light TEXT NOT NULL,
+        health_reason TEXT NOT NULL,
+        runs_total INTEGER NOT NULL DEFAULT 0,
+        runs_succeeded INTEGER NOT NULL DEFAULT 0,
+        first_pass_count INTEGER NOT NULL DEFAULT 0,
+        reworks_count INTEGER NOT NULL DEFAULT 0,
+        scope_violations INTEGER NOT NULL DEFAULT 0,
+        oracle_failures INTEGER NOT NULL DEFAULT 0,
+        timeouts_or_crashes INTEGER NOT NULL DEFAULT 0,
+        tokens_in_total INTEGER NOT NULL DEFAULT 0,
+        tokens_cached_total INTEGER NOT NULL DEFAULT 0,
+        tokens_out_total INTEGER NOT NULL DEFAULT 0,
+        cost_usd_total REAL NOT NULL DEFAULT 0,
+        cache_savings_total REAL NOT NULL DEFAULT 0,
+        avg_duration_sec REAL NOT NULL DEFAULT 0,
+        avg_tokens_per_sec REAL NOT NULL DEFAULT 0,
+        composite_score REAL NOT NULL DEFAULT 0,
+        waste_ratio_avg REAL NOT NULL DEFAULT 0,
+        domain_scores_json TEXT NOT NULL DEFAULT '{}',
+        last_run_utc TEXT,
+        updated_at_utc TEXT NOT NULL,
+        PRIMARY KEY (provider_id, model_id, channel)
+      );
+    `);
+    const nowIso = new Date().toISOString();
+    arbDb.prepare('INSERT INTO tasks (task_id, lifecycle_state) VALUES (?, ?)').run('T-991', 'VERIFYING');
+    arbDb.prepare('INSERT INTO runs (run_id, state) VALUES (?, ?)').run('run-991', 'SUCCEEDED');
+    arbDb.prepare('INSERT INTO events (event_id) VALUES (?)').run('evt-991');
+    arbDb.prepare(`
+      INSERT INTO model_telemetry_stats (
+        provider_id, model_id, channel, enabled, health_light, health_reason,
+        runs_total, runs_succeeded, first_pass_count,
+        tokens_in_total, tokens_cached_total, tokens_out_total,
+        cost_usd_total, cache_savings_total, composite_score, domain_scores_json,
+        last_run_utc, updated_at_utc
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'devin', 'devin-2.0', 'API', 1, 'GREEN', 'READY',
+      1, 1, 1, 2400, 800, 600, 0.35, 0.08, 95,
+      JSON.stringify({ backend: 0.96 }), nowIso, nowIso,
+    );
   } finally {
-    ledger.close();
+    arbDb.close();
   }
 
   const liveSnap = await readArbiterLedgerSnapshot(sb.dir);
