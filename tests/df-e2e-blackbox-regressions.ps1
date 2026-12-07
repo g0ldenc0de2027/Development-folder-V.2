@@ -56,7 +56,7 @@ function Invoke-DfCli {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $pwshExe = (Get-Process -Id $PID).Path
     $dfScript = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.ps1')).Path
-    $enc = [Text.UTF8Encoding]::new($false, $true)
+    $enc = [Text.UTF8Encoding]::new($false)
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
