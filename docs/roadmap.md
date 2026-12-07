@@ -43,8 +43,8 @@
 - [x] Монитор проекта (`18` тем WCAG 2.2 AA вкл. `.heat-3`/`.heat-4` `--vel-heat-ink`, все 10 локалей Rule 15 с RTL `<bdi>` и `87` ключами i18n = `870` строк, панели `/studio`, `/studio-kb`, неблокирующий `POST /refresh`, Worklog & Velocity, `FixedTimeEquals` token check) и полный параллельный `quality-gate.ps1` (**30** регрессионных наборов + Control Center CI `npm ci && npm run build && npm test` + `sh -n .githooks/*` + проверка всех `.psm1`/`.psd1`).
 - [ ] Отложенные расширения `v2.0`: внешние OCR/ASR-воркеры (Tier C/D fail-closed без OCR), автономные write-capable адаптеры агентов (из `T-013`) и облачный HSM release signing.
 
-## Этап 6 — ARBITER Multi-Agent Orchestrator v2.0 (`T-271`..`T-284`)
-Подробная сводная архитектура, матрица живых GitHub-доноров (на 2026-12-07) и перечень из 20 отобранных механизмов зафиксированы в [orchestrator-v2-blueprint.md](orchestrator-v2-blueprint.md).
+## Этап 6 — ARBITER Multi-Agent Orchestrator v2.0 (`T-271`..`T-287`)
+Подробная сводная архитектура, матрица 32 живых GitHub-доноров (на 2026-12-07) и перечень из 27 отобранных механизмов зафиксированы в [orchestrator-v2-blueprint.md](orchestrator-v2-blueprint.md).
 - [x] `T-271`: Ядро `ARBITER` SQLite WAL Ledger (`node:sqlite`), детерминированная машина состояний, `model_telemetry_stats`, SHA-256 hash-chain событий и CLI `df orch` ([T-271](../tasks/T-271-arbiter-core-ledger-wal.md)).
 - [x] `T-272`: Полный парк ИИ (`19` провайдеров, `🟢/🔴`, выбор модели, каналы `IDE/API/CLI`, `Lead Write-Capable` и SVG-аналитика) в `DF Control Center` ([T-272](../tasks/T-272-control-center-full-fleet-analytics.md)).
 - [x] `T-273`: Автономная `node:sqlite`-фикстура в тестах `DF Control Center` для standalone-установки ([T-273](../tasks/T-273-control-center-standalone-sqlite-test.md)).
@@ -59,3 +59,6 @@
 - [ ] `T-282`: Exception-First `5-Second Cockpit`, Live Swarm Board, SVG-аналитика и 4-стадийный карантин скиллов в `DF Control Center` ([T-282](../tasks/T-282-control-center-exception-cockpit-and-swarm-board.md)).
 - [ ] `T-283`: Жёсткая изоляция `Phase B2` (`df_worker` / Docker), 4-актная клиентская приёмка и 28-тестовый сьют `ORCH-01..28` ([T-283](../tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md)).
 - [ ] `T-284`: Сборка и подпись десктопного Windows `.exe` инсталлятора `DF Control Center + ARBITER` ([T-284](../tasks/T-284-desktop-exe-installer-packaging.md)).
+- [x] `T-285`: Углублённый синтез отчёта `Gemini-4-Hydrogen`, живой аудит 10 новых GitHub-доноров (`32` всего), механизмы № 21–27 и расширение бэклога ([T-285](../tasks/T-285-gemini-hydrogen-synthesis-and-donors.md)).
+- [ ] `T-286`: Полиглот-фабрика стеков `stack-profile.v1.json`, портативный `mise.exe` и worktree-безопасные общие CAS-кэши для 9 стеков ([T-286](../tasks/T-286-polyglot-stack-profile-and-mise-worktree-caches.md)).
+- [ ] `T-287`: Самоэволюция навыков (`SkillRL`, оффлайн `SkillsBench` при `reuse >= 3`), би-темпоральная БЗ (`OptMem TREE/`) и `Freshness Radar` ([T-287](../tasks/T-287-skillrl-bitemporal-kb-and-freshness-radar.md)).

@@ -8,7 +8,7 @@
 
 ## Ключевые механизмы и доноры
 
-- **Desktop Shell & Local-First Distribution (`DeepSeek v1.0 §4.14`, `codewhale-hq/Codewhale`, `OrchestratorInc/agent-orchestrator`):** лёгкая обёртка десктопного приложения (`Tauri 2` или упакованный Node 24/WebView2-лаунчер — фиксируется по ADR после проверки размера и скорости старта) с привязкой к 127.0.0.1 + per-launch токеном авторизации.
+- **Desktop Shell, 3-Runtime Boundary & Network Safety (`DeepSeek v1.0 §4.14`, `codewhale-hq/Codewhale`, `OrchestratorInc/agent-orchestrator::CONTEXT.md`, `iOfficeAI/AionUi::docs/architecture/overview.md`):** лёгкая обёртка десктопного приложения (`Tauri 2` или упакованный Node 24/WebView2-лаунчер — фиксируется по ADR после проверки размера и скорости старта) с привязкой к 127.0.0.1 + per-launch токеном авторизации; жёсткая 3-рантаймовая изоляция (слой `Renderer` не имеет доступа к Node.js/OS API — все вызовы ОС идут строго через типизированные `contextBridge`-модули и отдельный backend-процесс); любой будущий opt-in удалённый/LAN listener работает с per-source lockout и **никогда** не открывает маршруты остановки/управления демоном (`shutdown/lifecycle`).
 - **Standalone Data Root & SQLite WAL Safety:** хранение пользовательских конфигураций, логов и `runtime.sqlite` строго в локальной директории NTFS (вне OneDrive/облачной синхронизации), переиспользуемое при обновлениях инсталлятора.
 - **Build, Verify & Signing Integration (`StudioSigning.psm1`):** детерминированная сборка дистрибутива, проверка контрольных сумм SHA-256 и манифеста, отказ от неучтённых внешних загрузок в runtime и clean-room сценарий «установка -> запуск -> работа -> удаление» на чистой среде Windows.
 
