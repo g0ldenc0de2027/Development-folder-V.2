@@ -50,6 +50,10 @@ $script:McpToolEgressClass = @{
     'intake_audit'                 = 'local-only'
     'contract_audit'               = 'local-only'
     'spec_scaffold_tests_preview'  = 'local-only'
+    'orch_status'                  = 'local-only'
+    'orch_tasks'                   = 'local-only'
+    'orch_budget'                  = 'local-only'
+    'orch_telemetry'               = 'local-only'
 }
 
 function Get-McpToolEgressClass {
@@ -525,7 +529,126 @@ function Get-McpToolDefinitions {
                 }
             }
         }
+        [ordered]@{
+            name        = 'orch_status'
+            description = 'Read-only snapshot of ARBITER WAL orchestrator state, coordinator lease, active runs, and outbox counts.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
+            }
+        }
+        [ordered]@{
+            name        = 'orch_tasks'
+            description = 'Read-only list of ARBITER tasks and assignment statuses from runtime.sqlite.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    limit = [ordered]@{ type = 'integer'; minimum = 1; maximum = 100 }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'orch_budget'
+            description = 'Read-only view of ARBITER project budget caps, reservations, and CPAO settlement state.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{}
+            }
+        }
+        [ordered]@{
+            name        = 'orch_telemetry'
+            description = 'Read-only ARBITER agent rating leaderboard including model, effort_level, CLI version, freshness, and composite_score.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                properties = [ordered]@{
+                    limit = [ordered]@{ type = 'integer'; minimum = 1; maximum = 100 }
+                }
+            }
+        }
     )
+}
+
+function Invoke-McpArbiterReadQuery {
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][ValidateSet('status', 'tasks', 'budget', 'telemetry')][string]$Mode,
+        [int]$Limit = 25
+    )
+
+    $safeRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $dbPath = Join-Path $safeRoot '.work/arbiter/runtime.sqlite'
+    if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
+        return [ordered]@{
+            initialized = $false
+            mode        = $Mode
+            ledgerRel   = '.work/arbiter/runtime.sqlite'
+            items       = @()
+        }
+    }
+
+    $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $nodeCmd) { throw 'MCP_NODE_RUNTIME_MISSING' }
+
+    $js = @'
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+const [rootDir, dbPath, mode, limitRaw] = process.argv.slice(1);
+const realRoot = fs.realpathSync(rootDir);
+const realDb = fs.realpathSync(dbPath);
+const rel = path.relative(realRoot, realDb);
+if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+  throw new Error('MCP_ARBITER_PATH_OUTSIDE_ROOT');
+}
+const limit = Math.min(100, Math.max(1, Number.parseInt(limitRaw || '25', 10) || 25));
+const db = new DatabaseSync(realDb, { readOnly: true });
+const tbl = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+if (mode === 'status') {
+  const counts = {};
+  for (const t of ['tasks', 'assignments', 'runs', 'permits', 'reservations', 'dispatch_outbox']) {
+    counts[t] = tbl(t) ? db.prepare(`SELECT COUNT(*) AS c FROM ${t}`).get().c : 0;
+  }
+  const lease = tbl('coordinator_leases') ? db.prepare('SELECT principal_id, lease_epoch, heartbeat_utc, expires_utc FROM coordinator_leases ORDER BY id DESC LIMIT 1').get() : null;
+  console.log(JSON.stringify({ initialized: true, mode, counts, activeLease: lease || null }));
+} else if (mode === 'tasks') {
+  const rows = tbl('tasks') ? db.prepare('SELECT task_id, lifecycle_state, data_class, spec_epoch, updated_at_utc FROM tasks ORDER BY updated_at_utc DESC LIMIT ?').all(limit) : [];
+  console.log(JSON.stringify({ initialized: true, mode, items: rows }));
+} else if (mode === 'budget') {
+  const budgets = tbl('project_budgets') ? db.prepare('SELECT project_id, spec_epoch, approved_cap_usd, updated_at_utc FROM project_budgets ORDER BY spec_epoch DESC LIMIT 10').all() : [];
+  const resv = tbl('reservations') ? db.prepare('SELECT reservation_id, cap_usd, settled_usd, unresolved_usd, state FROM reservations ORDER BY updated_at_utc DESC LIMIT ?').all(limit) : [];
+  console.log(JSON.stringify({ initialized: true, mode, budgets, reservations: resv }));
+} else {
+  const rows = tbl('model_telemetry_stats')
+    ? db.prepare('SELECT provider_id, model_id, channel, effort_level, enabled, health_light, cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, runs_total, composite_score FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC LIMIT ?').all(limit)
+    : [];
+  console.log(JSON.stringify({ initialized: true, mode, items: rows }));
+}
+'@
+    $psi = [Diagnostics.ProcessStartInfo]::new($nodeCmd.Source)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $script:McpUtf8
+    $psi.StandardErrorEncoding = $script:McpUtf8
+    foreach ($a in @('--disable-warning=ExperimentalWarning', '--input-type=module', '-e', $js, $safeRoot, $dbPath, $Mode, [string]$Limit)) {
+        $psi.ArgumentList.Add($a)
+    }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(15000)) {
+        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+        $proc.Dispose()
+        throw 'MCP_ORCH_QUERY_TIMEOUT'
+    }
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $null = $errTask.GetAwaiter().GetResult()
+    $exit = $proc.ExitCode
+    $proc.Dispose()
+    if ($exit -ne 0 -or [string]::IsNullOrWhiteSpace($stdout)) {
+        throw 'MCP_ORCH_QUERY_FAILED'
+    }
+    return ($stdout | ConvertFrom-Json)
 }
 
 function Read-ProjectPassport {
@@ -1321,6 +1444,28 @@ function Invoke-McpToolCall {
                     $scArgs['OutDir'] = [string]$argsDict['outDir']
                 }
                 New-DfGherkinTestScaffold @scArgs
+                break
+            }
+
+            'orch_status' {
+                Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'status'
+                break
+            }
+
+            'orch_tasks' {
+                $lim = if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) { [int]$argsDict['limit'] } else { 25 }
+                Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'tasks' -Limit $lim
+                break
+            }
+
+            'orch_budget' {
+                Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'budget'
+                break
+            }
+
+            'orch_telemetry' {
+                $lim = if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) { [int]$argsDict['limit'] } else { 25 }
+                Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'telemetry' -Limit $lim
                 break
             }
 

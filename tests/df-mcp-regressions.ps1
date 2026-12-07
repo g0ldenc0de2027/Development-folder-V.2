@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -224,7 +224,13 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 30 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom,handover_cleanroom_verify,intake_audit,contract_audit,spec_scaffold_tests_preview') 'MCP tools/list exposes all 30 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 34 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom,handover_cleanroom_verify,intake_audit,contract_audit,spec_scaffold_tests_preview,orch_status,orch_tasks,orch_budget,orch_telemetry') 'MCP tools/list exposes all 34 Control Plane tools'
+
+    $orchStCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"orch_status","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
+    $orchStPayload = $orchStCall.result.content[0].text | ConvertFrom-Json
+    $orchTelCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":202,"method":"tools/call","params":{"name":"orch_telemetry","arguments":{"limit":5}}}' -Context $ctx) | ConvertFrom-Json
+    $orchTelPayload = $orchTelCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $orchStCall.result.isError -and $orchStPayload.mode -ceq 'status' -and -not $orchTelCall.result.isError -and $orchTelPayload.mode -ceq 'telemetry') 'MCP read-only orch_status and orch_telemetry tools respond cleanly without writing'
 
     $badJson = (Invoke-McpRequest -RequestJson '{broken' -Context $ctx) | ConvertFrom-Json
     Assert-That ($badJson.error.code -eq -32700) 'MCP returns -32700 on invalid JSON'
@@ -379,7 +385,7 @@ try {
     $orOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"test_oracle_audit","arguments":{}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $asOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"agentic_sbom","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $pkMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
-    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'NOT_COVERED' -and $orOut.scannedFiles -eq 0 -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 30 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
+    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'NOT_COVERED' -and $orOut.scannedFiles -eq 0 -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 34 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
 
     # 2f. T-230 intake_audit, contract_audit, and spec_scaffold_tests_preview MCP tools
     [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'contracts'))
@@ -544,7 +550,7 @@ try {
     $driftCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; ExpectedCatalogSha256 = ('0' * 64) }
     $driftCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":703,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $driftCtx) | ConvertFrom-Json
     Assert-That (
-        $pinInfo.toolCount -eq 30 -and
+        $pinInfo.toolCount -eq 34 -and
         $pinInfo.catalogSha256 -match '^[0-9a-f]{64}$' -and
         $pinOk.passed -and
         $pinOk.status -ceq 'PASS' -and
