@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -66,7 +66,7 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $helpRes = Invoke-FixtureDf -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json runs for guide parity check'
 $helpCmds = @(($helpRes.StdOut | ConvertFrom-Json).commands | ForEach-Object { [string]$_.name })
-Assert-That ($helpCmds.Count -eq 17) 'df help reports 17 documented commands'
+Assert-That ($helpCmds.Count -eq 18) 'df help reports 18 documented commands'
 
 foreach ($docPair in @(
     @{ path = (Join-Path $repoRoot 'docs/studio-v3-guide.ru.md'); label = 'RU' },
@@ -354,8 +354,10 @@ try {
         $helpCommandsMap['template'].Contains('capture') -and
         $helpCommandsMap['template'].Contains('inbox') -and
         $helpCommandsMap['template'].Contains('upgrade') -and
-        $helpCommandsMap['template'].Contains('rollback')
-    ) 'T-264/T-266/T-267: df help -Json summaries stay in parity with implemented subcommands and flags'
+        $helpCommandsMap['template'].Contains('rollback') -and
+        $helpCommandsMap['orch'].Contains('verify-chain') -and
+        $helpCommandsMap['orch'].Contains('reconcile')
+    ) 'T-264/T-266/T-267/T-271: df help -Json summaries stay in parity with implemented subcommands and flags'
 
     foreach ($docRel in @('control-center/README.md', 'docs/QUICK-START-AGENT.md')) {
         $docPath = Join-Path $repoRoot $docRel

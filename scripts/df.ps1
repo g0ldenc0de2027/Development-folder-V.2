@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $cliVersion = '1.0.0-v3.22'
-$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template')
+$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template', 'orch')
 
 function Fail([string]$Code) {
     throw $Code
@@ -141,6 +141,61 @@ function Invoke-PwshScript {
         }
         if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 2000)) {
             Fail 'DF_SUBPROCESS_OUTPUT_TIMEOUT'
+        }
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            StdOut   = $stdoutTask.GetAwaiter().GetResult()
+            StdErr   = $stderrTask.GetAwaiter().GetResult()
+        }
+    } finally {
+        $cancel.Cancel()
+        $cancel.Dispose()
+        $process.Dispose()
+    }
+}
+
+function Invoke-NodeJsonScript {
+    param(
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [string[]]$ScriptArgs = @(),
+        [string]$WorkingDirectory
+    )
+
+    $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $nodeCmd) { Fail 'DF_NODE_UNAVAILABLE' }
+
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $nodeCmd.Source
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.StandardErrorEncoding = $utf8
+    if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+        $psi.WorkingDirectory = $WorkingDirectory
+    }
+    foreach ($name in @($psi.Environment.Keys)) {
+        if ($name.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) {
+            $null = $psi.Environment.Remove($name)
+        }
+    }
+    $psi.Environment['GCM_INTERACTIVE'] = 'never'
+
+    foreach ($arg in (@('--disable-warning=ExperimentalWarning', $ScriptPath) + $ScriptArgs)) {
+        $psi.ArgumentList.Add($arg)
+    }
+
+    $process = [Diagnostics.Process]::Start($psi)
+    $cancel = [Threading.CancellationTokenSource]::new()
+    try {
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync($cancel.Token)
+        $stderrTask = $process.StandardError.ReadToEndAsync($cancel.Token)
+        if (-not $process.WaitForExit(120000)) {
+            try { if (-not $process.HasExited) { $process.Kill($true) } } catch {}
+            Fail 'DF_NODE_SCRIPT_TIMEOUT'
+        }
+        if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 2000)) {
+            Fail 'DF_NODE_SCRIPT_OUTPUT_TIMEOUT'
         }
         return [pscustomobject]@{
             ExitCode = $process.ExitCode
@@ -451,7 +506,8 @@ switch ($commandKey) {
                 [ordered]@{ name = 'backup'; summary = 'Create, verify, or restore-drill SHA-256 attested Studio Control Plane backups (run, verify, drill, keygen, sign, verify-sig)' },
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
-                [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' }
+                [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' },
+                [ordered]@{ name = 'orch'; summary = 'Manage ARBITER multi-agent SQLite WAL ledger, telemetry stats, hash-chain audit, and crash recovery (init, status, events, verify-chain, stats, reconcile, lease-info)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -2779,6 +2835,49 @@ switch ($commandKey) {
             }
             default { Fail "DF_UNKNOWN_TEMPLATE_SUBCOMMAND:$sub" }
         }
+        break
+    }
+
+    'orch' {
+        if ($rest.Count -lt 1) { Fail 'DF_ORCH_SUBCOMMAND_REQUIRED' }
+        $sub = $rest[0].ToLowerInvariant()
+        if ($sub -notin @('init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info')) {
+            Fail "DF_UNKNOWN_ORCH_SUBCOMMAND:$sub"
+        }
+        $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('OnlyGreen', 'Json') -ValueFlags @('ProjectRoot', 'DbPath', 'Limit', 'TaskId', 'Provider', 'Model', 'Channel', 'BootId', 'ImportScoreboard')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+
+        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        Assert-NotBareAdminRoot $ctx
+        $orchCliPath = Join-Path $PSScriptRoot '..\orchestrator\src\cli.mjs'
+        if (-not (Test-Path -LiteralPath $orchCliPath -PathType Leaf)) {
+            Fail 'DF_ORCH_CLI_MISSING'
+        }
+
+        $nodeArgs = [Collections.Generic.List[string]]::new()
+        $nodeArgs.Add($sub)
+        $nodeArgs.Add('--project-root')
+        $nodeArgs.Add($ctx.ProjectRoot)
+        if ($parsed.Values.Contains('DbPath')) { $nodeArgs.Add('--db'); $nodeArgs.Add([string]$parsed.Values['DbPath']) }
+        if ($parsed.Values.Contains('Limit')) { $nodeArgs.Add('--limit'); $nodeArgs.Add([string]$parsed.Values['Limit']) }
+        if ($parsed.Values.Contains('TaskId')) { $nodeArgs.Add('--task-id'); $nodeArgs.Add([string]$parsed.Values['TaskId']) }
+        if ($parsed.Values.Contains('Provider')) { $nodeArgs.Add('--provider'); $nodeArgs.Add([string]$parsed.Values['Provider']) }
+        if ($parsed.Values.Contains('Model')) { $nodeArgs.Add('--model'); $nodeArgs.Add([string]$parsed.Values['Model']) }
+        if ($parsed.Values.Contains('Channel')) { $nodeArgs.Add('--channel'); $nodeArgs.Add([string]$parsed.Values['Channel']) }
+        if ($parsed.Values.Contains('BootId')) { $nodeArgs.Add('--boot-id'); $nodeArgs.Add([string]$parsed.Values['BootId']) }
+        if ($parsed.Values.Contains('ImportScoreboard')) { $nodeArgs.Add('--import-scoreboard'); $nodeArgs.Add([string]$parsed.Values['ImportScoreboard']) }
+        if ($parsed.Switches['OnlyGreen']) { $nodeArgs.Add('--only-green') }
+        $nodeArgs.Add('--json')
+
+        $orchRes = Invoke-NodeJsonScript -ScriptPath $orchCliPath -ScriptArgs @($nodeArgs) -WorkingDirectory $ctx.ProjectRoot
+        if ($orchRes.ExitCode -ne 0) {
+            if (-not [string]::IsNullOrWhiteSpace($orchRes.StdOut)) { [Console]::Out.Write($orchRes.StdOut) }
+            if (-not [string]::IsNullOrWhiteSpace($orchRes.StdErr)) { [Console]::Error.Write($orchRes.StdErr) }
+            Fail "DF_ORCH_FAILED:$sub`:exit=$($orchRes.ExitCode)"
+        }
+        $orchObj = $orchRes.StdOut | ConvertFrom-Json
+        Write-OutputResult -Data $orchObj -AsJson ([bool]$parsed.Switches['Json'])
         break
     }
 
