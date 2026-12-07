@@ -1,6 +1,6 @@
 # T-277 — Windows Process Runtime (Job Objects, ConPTY, Reparse Guard), Pull-Only Git и Anti-MALFEX
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -24,6 +24,8 @@
 - `orchestrator/src/runtime/malfex-guard.mjs`
 - `config/AGENTS-HEADLESS.md`
 - `orchestrator/test/windows-runtime-and-git.test.mjs`
+- `CHANGELOG.md`
+- `tasks/INDEX.md`
 - `tasks/T-277-windows-runtime-job-objects-and-pull-only-git.md`
 
 ## Приёмка
