@@ -1,6 +1,6 @@
 # T-280 — Sealed Test Vault (Red-First), Cross-Vendor Review, Reactions и Bisecting Merge Train
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -26,6 +26,9 @@
 - `orchestrator/src/merge-train/reactions.mjs`
 - `orchestrator/test/review-oracle-and-merge-train.test.mjs`
 - `tasks/T-280-sealed-test-vault-cross-review-and-bisecting-merge-train.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 
