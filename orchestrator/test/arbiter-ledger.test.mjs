@@ -67,7 +67,12 @@ test('Schema, SQLite WAL pragmas, and Cloud-Sync folder guard', () => {
       'reviews',
       'events',
       'bus_messages',
-      'merge_train'
+      'merge_train',
+      'permits',
+      'reservations',
+      'project_budgets',
+      'dispatch_outbox',
+      'pilot_submissions'
     ]) {
       assert.ok(tables.includes(expectedTable), `Missing table ${expectedTable}`);
     }

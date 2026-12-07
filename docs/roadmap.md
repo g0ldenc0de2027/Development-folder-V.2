@@ -50,7 +50,7 @@
 - [x] `T-273`: Автономная `node:sqlite`-фикстура в тестах `DF Control Center` для standalone-установки ([T-273](../tasks/T-273-control-center-standalone-sqlite-test.md)).
 - [x] `T-274`: Добавление `Muse Wonder Full (Max)` и `Ergo (Amazon)` в каталог и тарифы `DF Control Center` — итого `21` провайдер (`3` Primary + `18` Extended) ([T-274](../tasks/T-274-control-center-add-muse-and-ergo.md)).
 - [x] `T-275`: Синтез всех исследовательских отчётов, аудит живых GitHub-доноров (2026-12-07) и формирование бэклога `T-276..T-284` ([T-275](../tasks/T-275-orchestrator-v2-blueprint-and-backlog.md)).
-- [ ] `T-276`: Transactional Permits, Budget Invariant (`CPAO`), 4-State Effect Outbox, Crash Recovery и Codex Pilot Protocol ([T-276](../tasks/T-276-arbiter-permits-outbox-and-budget-tx.md)).
+- [x] `T-276`: Transactional Permits, Budget Invariant (`CPAO`), 4-State Effect Outbox, Crash Recovery и Codex Pilot Protocol ([T-276](../tasks/T-276-arbiter-permits-outbox-and-budget-tx.md)).
 - [ ] `T-277`: Windows Process Runtime (`Job Objects`, `ConPTY`, Reparse Guard), Pull-Only Git с трейлерами, `Anti-Trust-Handoff` и `Anti-MALFEX` ([T-277](../tasks/T-277-windows-runtime-job-objects-and-pull-only-git.md)).
 - [ ] `T-278`: Протокольные адаптеры (`ACP`, `MCP v2`, `A2A v1.0.1`, HTTP/WS), синхронизация `models.dev`, 7-Fixture Conformance и Host-Side Credential Broker ([T-278](../tasks/T-278-acp-a2a-api-adapters-and-credential-broker.md)).
 - [ ] `T-279`: Context Compiler (`ctxpack.json` + `tree-sitter`), параллельный `write_set` DAG, режим `Lead Write-Capable` и `CR-Engine` ([T-279](../tasks/T-279-context-compiler-dag-scheduler-and-cr-engine.md)).

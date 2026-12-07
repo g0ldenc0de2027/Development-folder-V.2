@@ -1,6 +1,6 @@
 # T-276 — Transactional Permits, Budget Invariant (CPAO), Outbox и Codex Pilot Protocol
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -22,8 +22,12 @@
 - `orchestrator/src/ledger/pilot-parser.mjs`
 - `orchestrator/src/ledger/state-machine.mjs`
 - `orchestrator/src/ledger/db.mjs`
+- `orchestrator/src/ledger/telemetry-store.mjs`
 - `orchestrator/test/arbiter-ledger.test.mjs`
 - `orchestrator/test/permits-and-recovery.test.mjs`
+- `docs/roadmap.md`
+- `CHANGELOG.md`
+- `tasks/INDEX.md`
 - `tasks/T-276-arbiter-permits-outbox-and-budget-tx.md`
 
 ## Приёмка
