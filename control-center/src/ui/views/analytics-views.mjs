@@ -5,6 +5,7 @@ import {
   fmtUsd,
   renderStatusPill,
 } from '../components.mjs';
+import { aggregateDailySeries, computeProjectLifecycleModel } from '../../core/project-lifecycle.mjs';
 import { registerView } from './registry.mjs';
 
 function fmtRub(n) {
@@ -19,12 +20,34 @@ function fmtUsdOrDash(n) {
   return num.toLocaleString('ru-RU', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 }
 
+const SOURCE_LABELS = {
+  plan: 'задано в плане',
+  registry: 'из реестра',
+  git: '1-й коммит Git',
+  asOf: 'дата среза',
+  default: 'текущая дата',
+};
+
 export function getSelectedAnalyticsProject(state) {
   const pa = state?.dashboard?.summaries?.['project-analytics'] || {};
   const projects = Array.isArray(pa.projects) ? pa.projects : [];
   if (projects.length === 0) return null;
   const sel = String(state.selectedAnalyticsProjectId || '');
   return projects.find((p) => p.id === sel) || projects[0];
+}
+
+export function getProjectLifecycle(state, project) {
+  if (!project) return null;
+  const pa = state?.dashboard?.summaries?.['project-analytics'] || {};
+  if (pa.lifecycleByProject?.[project.id]) {
+    return pa.lifecycleByProject[project.id];
+  }
+  const savedPlan = pa.projectPlans?.[project.id] || null;
+  const velAll = pa.velocityByKey?.[`${project.id}:all`]
+    || Object.entries(pa.velocityByKey || {}).find(([k]) => k.startsWith(`${project.id}:`))?.[1]
+    || null;
+  const periodMatch = Object.entries(pa.periodByKey || {}).find(([k]) => k.startsWith(`${project.id}:`))?.[1] || null;
+  return computeProjectLifecycleModel(project, { savedPlan, velocityAll: velAll, periodData: periodMatch });
 }
 
 function renderAnalyticsHeaderBanner(pa, project, syncing) {
@@ -44,8 +67,8 @@ function renderAnalyticsHeaderBanner(pa, project, syncing) {
         <div class="panel-body">
           <div class="inline-actions" style="justify-content:space-between;">
             <div>
-              <div class="panel-title">Подключение к расчётному движку проекта (ProjectProgress / Forecast / Cost / Velocity)</div>
-              <div class="section-sub">${syncing ? 'Загружаю живые данные сроков, бюджета ₽/$ и темпа из реестра...' : 'Нажмите кнопку справа, чтобы загрузить живой срез сроков, стоимости ₽/$ и темпа разработки прямо в Control Center.'}</div>
+              <div class="panel-title">Подключение к расчётному движку проекта (Сроки, Бюджет ₽/$, Velocity)</div>
+              <div class="section-sub">${syncing ? 'Загружаю живые данные сроков, бюджета ₽/$ и истории Git из реестра...' : 'Нажмите кнопку справа, чтобы загрузить живой срез сроков, стоимости ₽/$ и графиков хода разработки.'}</div>
             </div>
             <button class="btn btn-sm btn-primary" data-action="analytics-sync" ${syncing ? 'disabled' : ''}>
               ${syncing ? '⏳ Загрузка...' : '⚡ Загрузить данные проекта'}
@@ -67,6 +90,7 @@ function renderAnalyticsHeaderBanner(pa, project, syncing) {
           ${project.stale ? '<span class="pill pill-warn">STALE</span>' : ''}
         </div>
         <div class="inline-actions">
+          <button class="btn btn-sm" data-action="open-project-plan" data-project="${esc(project.id)}">⚙ План сроков и цены</button>
           <button class="btn btn-sm btn-primary" data-action="analytics-sync" data-refresh="1" ${syncing ? 'disabled' : ''}>
             ${syncing ? '⏳ Пересчёт...' : '↻ Пересчитать данные проекта'}
           </button>
@@ -79,6 +103,241 @@ function renderAnalyticsHeaderBanner(pa, project, syncing) {
           ${project.evidence ? `<span class="pill">Evidence: ${esc(project.evidence.state)}</span>` : ''}
           ${project.journal ? `<span class="pill">Журнал решений: ${esc(project.journal.state)}</span>` : ''}
         </div>
+      </div>
+    </div>`;
+}
+
+function renderLifecyclePassport(lc, project) {
+  if (!lc) return '';
+  const sch = lc.schedule;
+  const c = lc.cost;
+  const startHint = SOURCE_LABELS[lc.startSource] || lc.startSource;
+  const spiTone = sch.status === 'DELAYED' ? 'pill-danger' : (sch.status === 'AT_RISK' ? 'pill-warn' : 'pill-ok');
+
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div class="inline-actions">
+          <span class="panel-title">🗓 Паспорт сроков и стоимости от приёмки до сдачи</span>
+          <span class="pill ${spiTone}">${esc(sch.statusLabel)} · SPI ${sch.spi}</span>
+        </div>
+        <div class="inline-actions">
+          <span class="section-sub">Модель: ${lc.plan.plannedTasks} зад. · ${lc.plan.plannedHours} ч · ${lc.plan.rateRub} ₽/ч · буфер ${lc.plan.riskBufferPct}%</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Начало разработки</span><span class="pill">${esc(startHint)}</span></div>
+            <div class="kpi-value" style="font-size:17px;">${esc(lc.startDate || '—')}</div>
+            <div class="kpi-sub">Прошло: ${sch.elapsedDays} дн. · В плане: ${sch.totalPlannedDays} дн.</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>План сдачи</span><span class="pill">${sch.baseWorkDays} раб. дн.</span></div>
+            <div class="kpi-value" style="font-size:17px;">${esc(sch.plannedEndDate || '—')}</div>
+            <div class="kpi-sub">Буфер (+${lc.plan.riskBufferPct}%): ${sch.bufferedWorkDays} раб. дн.</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>${sch.completedAt ? 'Факт завершения' : 'Предполагаемый конец'}</span><span class="pill ${spiTone}">${esc(sch.statusLabel)}</span></div>
+            <div class="kpi-value" style="font-size:17px;">${esc(sch.forecastEndDate || '—')}</div>
+            <div class="kpi-sub">${sch.pessimisticEndDate ? `Пессимист. (P85): ${esc(sch.pessimisticEndDate)}` : `Остаток: ${sch.remainingDays} дн.`}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Начальная цена проекта</span><span class="pill">От приёмки</span></div>
+            <div class="kpi-value" style="font-size:16px;">${fmtRub(c.initialTotalRub)}</div>
+            <div class="kpi-sub">${fmtUsdOrDash(c.initialTotalUsd)} · Резерв: ${fmtRub(c.riskReserveRub)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Итоговый прогноз цены</span><span class="pill pill-info">${esc(c.fxSource)} · ${c.rubPerUsd.toFixed(2)} ₽/$</span></div>
+            <div class="kpi-value" style="font-size:16px;">${fmtRub(c.forecastTotalRub)}</div>
+            <div class="kpi-sub">Факт: ${fmtRub(c.confirmedTotalRub)} · Эквив.: ${fmtUsdOrDash(c.forecastTotalUsd)}</div>
+          </div>
+        </div>
+
+        <div class="sub-box">
+          <div class="dual-bar-wrap">
+            <div class="dual-bar-row">
+              <span><strong>Время от старта до сдачи</strong></span>
+              <div class="progress-track"><div class="progress-fill fill-warn" style="width:${sch.timeProgressPct}%"></div></div>
+              <span class="mono" style="text-align:right;">${sch.timeProgressPct}%</span>
+            </div>
+            <div class="dual-bar-row">
+              <span><strong>Выполнение объёма работ</strong></span>
+              <div class="progress-track"><div class="progress-fill fill-ok" style="width:${sch.workProgressPct}%"></div></div>
+              <span class="mono" style="text-align:right;">${sch.workProgressPct}%</span>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="section-sub" style="margin-bottom:4px;">Дорожная карта этапов (${esc(project.name)}):</div>
+          <div class="lifecycle-roadmap">
+            ${(lc.stages || []).map((st) => `
+              <div class="roadmap-step ${st.state === 'done' ? 'done' : (st.state === 'active' ? 'active' : '')}">
+                <div class="roadmap-step-title">${st.state === 'done' ? '✓ ' : (st.state === 'active' ? '▶ ' : '○ ')}${esc(st.name)}</div>
+                <div class="roadmap-step-date">План: ${esc(st.plannedDate || '—')}</div>
+                <div class="roadmap-step-date">Факт: ${esc(st.actualDate || '—')}</div>
+              </div>`).join('')}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderVerdictPanel(verdict) {
+  if (!verdict) return '';
+  return `
+    <div class="verdict-box ${verdict.tone === 'warn' ? 'warn' : 'ok'}">
+      <div class="verdict-headline">
+        <span>${verdict.tone === 'warn' ? '⚠' : '✅'} Как идёт разработка: ${esc(verdict.headline)}</span>
+      </div>
+      <ul class="verdict-list">
+        ${(verdict.bullets || []).map((b) => `<li>${esc(b)}</li>`).join('')}
+      </ul>
+    </div>`;
+}
+
+function renderProgressComboSvg(buckets = []) {
+  if (!Array.isArray(buckets) || buckets.length === 0) {
+    return '<div class="section-sub">Данных по периодам пока нет — нажмите «Пересчитать данные проекта».</div>';
+  }
+  const viewBuckets = buckets.slice(-24);
+  const w = 680;
+  const h = 195;
+  const padL = 36;
+  const padR = 36;
+  const padT = 18;
+  const padB = 34;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const maxBar = Math.max(1, ...viewBuckets.map((b) => Math.max(Number(b.prs || 0), Number(b.commits || 0))));
+  const maxCum = Math.max(1, ...viewBuckets.map((b) => Number(b.cumCommits || b.cumPrs || 0)));
+  const stepX = plotW / Math.max(1, viewBuckets.length);
+  const barW = Math.max(6, Math.min(28, stepX * 0.56));
+
+  const gridLines = [0, 0.5, 1].map((f) => {
+    const y = Math.round(padT + plotH * (1 - f));
+    const val = Math.round(maxBar * f);
+    return `
+      <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(148,163,184,0.18)" stroke-dasharray="3,3" />
+      <text x="${padL - 5}" y="${y + 3}" text-anchor="end" fill="#94a3b8" font-size="9">${val}</text>`;
+  }).join('');
+
+  const barsAndLabels = viewBuckets.map((b, i) => {
+    const cx = padL + stepX * i + stepX / 2;
+    const commitsH = Math.max(2, Math.round((Number(b.commits || 0) / maxBar) * plotH));
+    const prsH = Math.max(0, Math.round((Number(b.prs || 0) / maxBar) * plotH));
+    const xBar = Math.round(cx - barW / 2);
+    const labelStride = viewBuckets.length > 14 ? 2 : 1;
+    const lbl = esc(b.label.slice(0, 11));
+    return `
+      <g>
+        <rect x="${xBar}" y="${padT + plotH - commitsH}" width="${barW}" height="${commitsH}" rx="3" fill="#6366f1" opacity="0.45">
+          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours}</title>
+        </rect>
+        ${prsH > 0 ? `<rect x="${xBar}" y="${padT + plotH - prsH}" width="${barW}" height="${prsH}" rx="3" fill="#38bdf8" opacity="0.9">
+          <title>${lbl}: PR ${b.prs} (накоп. ${b.cumPrs})</title>
+        </rect>` : ''}
+        ${i % labelStride === 0 ? `<text x="${cx}" y="${h - 10}" text-anchor="middle" fill="#94a3b8" font-size="9">${lbl}</text>` : ''}
+      </g>`;
+  }).join('');
+
+  const linePoints = viewBuckets.map((b, i) => {
+    const cx = Math.round(padL + stepX * i + stepX / 2);
+    const cy = Math.round(padT + plotH * (1 - Number(b.cumCommits || 0) / maxCum));
+    return `${cx},${cy}`;
+  }).join(' ');
+
+  return `
+    <div class="chips-row" style="margin-bottom:4px;">
+      <span class="pill" style="color:#38bdf8;">■ Задачи / PR за период</span>
+      <span class="pill" style="color:#818cf8;">■ Коммиты</span>
+      <span class="pill" style="color:#10b981;">━ Накопительный прогресс</span>
+    </div>
+    <div class="chart-wrap">
+      <svg class="chart-svg" style="height:195px;" viewBox="0 0 ${w} ${h}">
+        ${gridLines}
+        ${barsAndLabels}
+        <polyline fill="none" stroke="#10b981" stroke-width="2.4" points="${linePoints}" />
+      </svg>
+    </div>`;
+}
+
+function renderBurndownSvg(points = []) {
+  if (!Array.isArray(points) || points.length < 2) {
+    return '<div class="section-sub">Для диаграммы сгорания остатка нужно минимум 2 точки истории.</div>';
+  }
+  const viewPts = points.slice(-30);
+  const w = 680;
+  const h = 195;
+  const padL = 38;
+  const padR = 16;
+  const padT = 18;
+  const padB = 34;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const maxVal = Math.max(1, ...viewPts.map((p) => Math.max(Number(p.plannedRemaining || 0), Number(p.actualRemaining || 0))));
+
+  const toCoords = (key) => viewPts.map((p, i) => {
+    const x = Math.round(padL + (plotW * i) / Math.max(1, viewPts.length - 1));
+    const y = Math.round(padT + plotH * (1 - Number(p[key] || 0) / maxVal));
+    return `${x},${y}`;
+  }).join(' ');
+
+  const stride = Math.max(1, Math.ceil(viewPts.length / 8));
+  const xLabels = viewPts.map((p, i) => {
+    if (i % stride !== 0 && i !== viewPts.length - 1) return '';
+    const x = Math.round(padL + (plotW * i) / Math.max(1, viewPts.length - 1));
+    return `<text x="${x}" y="${h - 10}" text-anchor="middle" fill="#94a3b8" font-size="9">${esc(p.label)}</text>`;
+  }).join('');
+
+  return `
+    <div class="chips-row" style="margin-bottom:4px;">
+      <span class="pill">┄ План сгорания остатка</span>
+      <span class="pill" style="color:#f59e0b;">━ Фактический остаток</span>
+    </div>
+    <div class="chart-wrap">
+      <svg class="chart-svg" style="height:195px;" viewBox="0 0 ${w} ${h}">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="rgba(148,163,184,0.28)" />
+        <text x="${padL - 5}" y="${padT + 5}" text-anchor="end" fill="#94a3b8" font-size="9">${Math.round(maxVal)}</text>
+        <text x="${padL - 5}" y="${padT + plotH}" text-anchor="end" fill="#94a3b8" font-size="9">0</text>
+        <polyline fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="5,4" points="${toCoords('plannedRemaining')}" />
+        <polyline fill="none" stroke="#f59e0b" stroke-width="2.6" points="${toCoords('actualRemaining')}" />
+        ${xLabels}
+      </svg>
+    </div>`;
+}
+
+export function renderDonutChartSvg(segments = [], centerLabel = '', centerSub = '') {
+  const valid = segments.filter((s) => Number(s.value) > 0);
+  const total = valid.reduce((acc, s) => acc + Number(s.value), 0);
+  const r = 42;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+
+  const circles = total > 0
+    ? valid.map((s) => {
+        const pct = Number(s.value) / total;
+        const dash = pct * circ;
+        const el = `<circle cx="55" cy="55" r="${r}" fill="none" stroke="${esc(s.color)}" stroke-width="14" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 55 55)" />`;
+        offset += dash;
+        return el;
+      }).join('')
+    : `<circle cx="55" cy="55" r="${r}" fill="none" stroke="rgba(148,163,184,0.25)" stroke-width="14" />`;
+
+  return `
+    <div class="donut-wrap">
+      <svg width="110" height="110" viewBox="0 0 110 110" style="flex-shrink:0;">
+        ${circles}
+        <text x="55" y="53" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">${esc(centerLabel)}</text>
+        ${centerSub ? `<text x="55" y="67" text-anchor="middle" fill="#94a3b8" font-size="9.5">${esc(centerSub)}</text>` : ''}
+      </svg>
+      <div class="donut-legend">
+        ${segments.map((s) => `
+          <div class="donut-legend-row">
+            <span class="inline-actions"><span class="donut-dot" style="background:${esc(s.color)};"></span><span>${esc(s.label)}</span></span>
+            <span class="mono"><strong>${esc(s.display ?? fmtNum(s.value))}</strong></span>
+          </div>`).join('')}
       </div>
     </div>`;
 }
@@ -118,20 +377,24 @@ registerView({
     const header = renderAnalyticsHeaderBanner(pa, project, syncing);
     if (!project) return header;
 
+    const lc = getProjectLifecycle(state, project);
     const tc = project.taskCounts || {};
     const wp = project.weightedProgress || {};
-    const df = project.dateForecast || {};
-    const tl = project.timeline || {};
-    const stages = Array.isArray(tl.stages) ? tl.stages : [];
+    const velAll = pa.velocityByKey?.[`${project.id}:all`]
+      || Object.entries(pa.velocityByKey || {}).find(([k]) => k.startsWith(`${project.id}:`))?.[1]
+      || null;
+    const gran = String(state.analyticsGranularity || 'day');
+    const seriesBuckets = aggregateDailySeries(velAll?.series?.daily || [], gran, {
+      rateRub: lc?.plan?.rateRub,
+      rubPerUsd: lc?.cost?.rubPerUsd,
+    });
+
     const days = Number(state.analyticsPeriodDays || 7);
     const periodData = pa.periodByKey?.[`${project.id}:${days}`] || null;
     const sdd = pa.sddByProject?.[project.id] || null;
 
     const pctTasks = tc.total > 0 ? Math.round((tc.completed / tc.total) * 100) : 0;
-    const pctWeighted = wp.percent !== null && wp.percent !== undefined ? wp.percent : null;
-    const etaText = df.completedAt
-      ? `Завершено ${df.completedAt}`
-      : (df.medianDate || df.expectedDate || df.state || '—');
+    const pctWeighted = wp.percent !== null && wp.percent !== undefined ? wp.percent : pctTasks;
 
     const filter = String(state.analyticsTaskFilter || 'all');
     const q = String(state.analyticsTaskSearch || '').trim().toLowerCase();
@@ -146,69 +409,101 @@ registerView({
       return true;
     });
 
-    const periodTotals = periodData?.report?.totals || {};
+    const taskDonut = [
+      { label: 'Завершено', value: tc.completed || 0, color: '#10b981' },
+      { label: 'В работе', value: tc.inWork || 0, color: '#38bdf8' },
+      { label: 'Ревью / Приёмка', value: tc.reviewAcceptance || 0, color: '#6366f1' },
+      { label: 'В очереди / проч.', value: (tc.remaining || 0) - (tc.inWork || 0) - (tc.reviewAcceptance || 0) + (tc.other || 0), color: '#f59e0b' },
+      { label: 'Блокеры', value: tc.blockers || 0, color: '#ef4444' },
+    ];
+    const costDonut = [
+      { label: 'Подтв. труд', value: lc?.cost?.confirmedLaborRub || 0, display: fmtRub(lc?.cost?.confirmedLaborRub || 0), color: '#10b981' },
+      { label: 'Подтв. ИИ', value: Math.round((lc?.cost?.confirmedAiUsd || 0) * (lc?.cost?.rubPerUsd || 85)) + (lc?.cost?.confirmedAiRub || 0), display: fmtUsdOrDash(lc?.cost?.confirmedAiUsd || 0), color: '#38bdf8' },
+      { label: 'Остаток прогноза', value: lc?.cost?.remainingLaborRub || 0, display: fmtRub(lc?.cost?.remainingLaborRub || 0), color: '#6366f1' },
+      { label: 'Резерв риска', value: lc?.cost?.riskReserveRub || 0, display: fmtRub(lc?.cost?.riskReserveRub || 0), color: '#f59e0b' },
+    ];
 
     return `
       ${header}
+      ${renderLifecyclePassport(lc, project)}
+      ${renderVerdictPanel(lc?.verdict)}
 
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Ход разработки</span><span class="pill pill-ok">${pctTasks}%</span></div>
-          <div class="kpi-value">${fmtNum(tc.completed)} / ${fmtNum(tc.total)}</div>
-          <div class="progress-track"><div class="progress-fill fill-ok" style="width:${pctTasks}%"></div></div>
-          <div class="kpi-sub">В работе: ${fmtNum(tc.inWork)} · Ревью: ${fmtNum(tc.reviewAcceptance)}</div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">Визуализация хода разработки (PR, коммиты и остаток)</div>
+            <div class="section-sub">Переключайте масштаб времени, чтобы видеть ход работы по дням, неделям, месяцам или за весь проект.</div>
+          </div>
+          <div class="seg-group">
+            ${[
+              ['day', 'По дням'],
+              ['week', 'По неделям'],
+              ['month', 'По месяцам'],
+              ['all', 'Всё время'],
+            ].map(([k, lbl]) => `<button class="seg-btn ${gran === k ? 'active' : ''}" data-action="analytics-granularity" data-granularity="${k}">${lbl}</button>`).join('')}
+          </div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Готовность объёма</span><span class="pill">${esc(wp.scopeVersion || wp.state || '—')}</span></div>
-          <div class="kpi-value">${pctWeighted !== null ? `${pctWeighted}%` : '—'}</div>
-          <div class="progress-track"><div class="progress-fill fill-ok" style="width:${pctWeighted ?? 0}%"></div></div>
-          <div class="kpi-sub">Принято ${wp.acceptedCount ?? '—'} из ${wp.totalItems ?? '—'} · Осталось: ${wp.remainingWeight ?? '—'}</div>
+        <div class="panel-body">
+          <div class="split-2">
+            <div class="sub-box">
+              <div class="panel-title" style="font-size:12px;">Динамика и накопительный прогресс</div>
+              ${renderProgressComboSvg(seriesBuckets)}
+            </div>
+            <div class="sub-box">
+              <div class="panel-title" style="font-size:12px;">Диаграмма сгорания остатка (Burndown)</div>
+              ${renderBurndownSvg(lc?.burndown || [])}
+            </div>
+          </div>
+
+          <div class="table-wrap" style="max-height:290px;overflow:auto;">
+            <table class="cc-table">
+              <thead>
+                <tr>
+                  <th>Период</th>
+                  <th>PR</th>
+                  <th>Коммиты</th>
+                  <th>+LOC / -LOC</th>
+                  <th>Активные ч</th>
+                  <th>Темп PR/ч</th>
+                  <th>Накоп. PR</th>
+                  <th>Оценка труда</th>
+                  <th>Статус</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${seriesBuckets.slice().reverse().slice(0, 60).map((b) => `
+                  <tr>
+                    <td class="mono"><strong>${esc(b.label)}</strong></td>
+                    <td class="mono">${fmtNum(b.prs)}</td>
+                    <td class="mono">${fmtNum(b.commits)}</td>
+                    <td class="mono section-sub">+${fmtNum(b.added)} / -${fmtNum(b.deleted)}</td>
+                    <td class="mono">${b.activeHours} ч</td>
+                    <td class="mono">${b.prsPerHour}</td>
+                    <td class="mono"><strong>${fmtNum(b.cumPrs)}</strong></td>
+                    <td class="mono">${fmtRub(b.estLaborRub)}</td>
+                    <td>${b.paceStatus === 'high' ? '<span class="pill pill-ok">Высокий</span>' : (b.paceStatus === 'normal' ? '<span class="pill pill-info">Рабочий</span>' : '<span class="pill">Пауза</span>')}</td>
+                  </tr>`).join('') || '<tr><td colspan="9" class="section-sub">Нажмите «Пересчитать данные проекта» для загрузки истории периодов.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Прогноз завершения</span><span class="pill pill-info">${esc(tl.timeZone || 'UTC')}</span></div>
-          <div class="kpi-value" style="font-size:15.5px;">${esc(etaText)}</div>
-          <div class="kpi-sub">${df.pessimisticDate ? `Пессимист.: ${esc(df.pessimisticDate)}` : `Состояние: ${esc(df.state || '—')}`}</div>
+      </div>
+
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head"><div class="panel-title">Структура задач (${fmtNum(tc.total)} всего)</div></div>
+          <div class="panel-body">${renderDonutChartSvg(taskDonut, `${pctWeighted}%`, `${tc.completed}/${tc.total}`)}</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Решения и Блокеры</span>${tc.actionsRequired > 0 ? '<span class="pill pill-warn">ACTION</span>' : '<span class="pill pill-ok">OK</span>'}</div>
-          <div class="kpi-value">${fmtNum(tc.actionsRequired)} / ${fmtNum(tc.blockers)}</div>
-          <div class="kpi-sub">К решению: ${fmtNum(tc.actionsRequired)} · Блокеров: ${fmtNum(tc.blockers)}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>SDD и Oracle</span>${renderStatusPill(sdd?.oracle?.status || '—')}</div>
-          <div class="kpi-value" style="font-size:15px;">${esc(sdd?.lifecycle?.currentState || 'uninitialized')}</div>
-          <div class="kpi-sub">Oracle: ${esc(sdd?.oracle?.scannedFiles ?? '—')} файлов · ошибок: ${esc(sdd?.oracle?.errorCount ?? 0)}</div>
+        <div class="panel">
+          <div class="panel-head"><div class="panel-title">Структура бюджета проекта (${fmtRub(lc?.cost?.forecastTotalRub)})</div></div>
+          <div class="panel-body">${renderDonutChartSvg(costDonut, fmtRub(lc?.cost?.confirmedTotalRub), 'Подтв.')}</div>
         </div>
       </div>
 
       <div class="split-2">
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title">Этапы проекта и сроки (Timeline)</div>
-            <span class="section-sub">Старт: ${esc(tl.startDate || 'не задан')} · Сегодня: ${esc(tl.today || '—')}</span>
-          </div>
-          <div class="panel-body">
-            ${stages.length > 0 ? `
-              <div class="table-wrap">
-                <table class="cc-table">
-                  <thead><tr><th>Этап</th><th>План</th><th>Факт</th><th>Задачи</th></tr></thead>
-                  <tbody>
-                    ${stages.map((st) => `
-                      <tr>
-                        <td><strong>${esc(st.name)}</strong><div class="mono section-sub">${esc(st.id)}</div></td>
-                        <td class="mono">${esc(st.plannedDate || '—')}</td>
-                        <td class="mono">${esc(st.actualDate || '—')}</td>
-                        <td class="mono section-sub">${esc((st.taskIds || []).join(', ') || '—')}</td>
-                      </tr>`).join('')}
-                  </tbody>
-                </table>
-              </div>` : '<div class="section-sub">Этапы в реестре timeline пока не заданы.</div>'}
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <div class="panel-title">Работа за период и динамика остатка</div>
+            <div class="panel-title">Срез активности за окно</div>
             <div class="seg-group">
               ${[1, 3, 7, 30].map((d) => `<button class="seg-btn ${days === d ? 'active' : ''}" data-action="analytics-period" data-days="${d}">${d}д</button>`).join('')}
             </div>
@@ -218,49 +513,43 @@ registerView({
               <div class="chips-row">
                 <span class="pill">${esc(periodData.period?.From)} → ${esc(periodData.period?.Through)}</span>
                 <span class="pill">История: ${esc(periodData.historyState || '—')}</span>
-                <span class="pill">Остаток точек: ${esc((periodData.remainingWork?.points || []).length)}</span>
+                <span class="pill">SDD Oracle: ${esc(sdd?.oracle?.status || '—')}</span>
               </div>
               <div class="chips-row">
-                ${Object.entries(periodTotals).length > 0
-                  ? Object.entries(periodTotals).map(([k, v]) => `<span class="pill pill-info">${esc(k)}: ${esc(v)}</span>`).join('')
-                  : '<span class="section-sub">Событий в выбранном периоде нет.</span>'}
-              </div>` : '<div class="section-sub">Нажмите период (1д/3д/7д/30д) для загрузки среза истории.</div>'}
+                ${Object.entries(periodData?.report?.totals || {}).map(([k, v]) => `<span class="pill pill-info">${esc(k)}: ${esc(v)}</span>`).join('') || '<span class="section-sub">Событий в окне нет.</span>'}
+              </div>` : '<div class="section-sub">Выберите окно (1д/3д/7д/30д).</div>'}
           </div>
         </div>
-      </div>
 
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">Задачи проекта (${fmtNum(filteredTasks.length)} из ${fmtNum(project.tasks?.length || 0)})</div>
-          <div class="inline-actions">
-            <input class="input" style="width:200px;" id="analytics-task-search" value="${esc(state.analyticsTaskSearch || '')}" placeholder="Поиск T-NNN или заголовок..." />
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title">Задачи проекта (${fmtNum(filteredTasks.length)} из ${fmtNum(project.tasks?.length || 0)})</div>
+            <input class="input" style="width:185px;" id="analytics-task-search" value="${esc(state.analyticsTaskSearch || '')}" placeholder="Поиск T-NNN..." />
           </div>
-        </div>
-        <div class="panel-body">
-          <div class="seg-group">
-            ${[
-              ['all', `Все (${project.tasks?.length || 0})`],
-              ['completed', `Завершено (${tc.completed || 0})`],
-              ['inWork', `В работе (${tc.inWork || 0})`],
-              ['review', `Ревью (${tc.reviewAcceptance || 0})`],
-              ['blockers', `Блокеры (${tc.blockers || 0})`],
-              ['actions', `К решению (${tc.actionsRequired || 0})`],
-            ].map(([k, lbl]) => `<button class="seg-btn ${filter === k ? 'active' : ''}" data-action="analytics-task-filter" data-filter="${k}">${esc(lbl)}</button>`).join('')}
-          </div>
-          <div class="table-wrap" style="max-height:360px;overflow:auto;">
-            <table class="cc-table">
-              <thead><tr><th>ID</th><th>Задача</th><th>Статус</th><th>Очередь / Действие</th><th></th></tr></thead>
-              <tbody>
-                ${filteredTasks.slice(0, 80).map((t) => `
-                  <tr>
-                    <td class="mono"><strong>${esc(t.id)}</strong></td>
-                    <td>${esc(t.title)}</td>
-                    <td>${renderStatusPill(t.status)}</td>
-                    <td class="section-sub">${t.actionRequired ? `<span class="pill pill-warn">${esc(t.actionText || t.actionReason || 'Требует решения')}</span>` : `${t.assignmentsCount || 0} привяз.`}</td>
-                    <td>${t.hash ? `<button class="btn btn-sm" data-action="analytics-open-card" data-project="${esc(project.id)}" data-task="${esc(t.id)}" data-hash="${esc(t.hash)}">📄 Карточка</button>` : ''}</td>
-                  </tr>`).join('') || '<tr><td colspan="5" class="section-sub">Нет задач по фильтру</td></tr>'}
-              </tbody>
-            </table>
+          <div class="panel-body">
+            <div class="seg-group">
+              ${[
+                ['all', `Все (${project.tasks?.length || 0})`],
+                ['completed', `Готово (${tc.completed || 0})`],
+                ['inWork', `В работе (${tc.inWork || 0})`],
+                ['blockers', `Блокеры (${tc.blockers || 0})`],
+                ['actions', `Решения (${tc.actionsRequired || 0})`],
+              ].map(([k, lbl]) => `<button class="seg-btn ${filter === k ? 'active' : ''}" data-action="analytics-task-filter" data-filter="${k}">${esc(lbl)}</button>`).join('')}
+            </div>
+            <div class="table-wrap" style="max-height:240px;overflow:auto;">
+              <table class="cc-table">
+                <thead><tr><th>ID</th><th>Задача</th><th>Статус</th><th></th></tr></thead>
+                <tbody>
+                  ${filteredTasks.slice(0, 60).map((t) => `
+                    <tr>
+                      <td class="mono"><strong>${esc(t.id)}</strong></td>
+                      <td>${esc(t.title)}</td>
+                      <td>${renderStatusPill(t.status)}</td>
+                      <td>${t.hash ? `<button class="btn btn-sm" data-action="analytics-open-card" data-project="${esc(project.id)}" data-task="${esc(t.id)}" data-hash="${esc(t.hash)}">📄</button>` : ''}</td>
+                    </tr>`).join('') || '<tr><td colspan="4" class="section-sub">Нет задач по фильтру</td></tr>'}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
@@ -279,58 +568,41 @@ registerView({
     const header = renderAnalyticsHeaderBanner(pa, project, syncing);
     if (!project) return header;
 
+    const lc = getProjectLifecycle(state, project);
     const cost = project.cost || {};
     const v = cost.values || {};
-    const ex = cost.exchange || {};
-    const fx = ex.forecast || ex.plan || null;
-
+    const c = lc?.cost || {};
     const usageTotals = usage.totals || {};
+
+    const costDonut = [
+      { label: 'Подтверждённый труд', value: c.confirmedLaborRub || 0, display: fmtRub(c.confirmedLaborRub || 0), color: '#10b981' },
+      { label: 'Расходы на ИИ', value: Math.round((c.confirmedAiUsd || 0) * (c.rubPerUsd || 85)) + (c.confirmedAiRub || 0), display: fmtUsdOrDash(c.confirmedAiUsd || 0), color: '#38bdf8' },
+      { label: 'Остаток прогноза', value: c.remainingLaborRub || 0, display: fmtRub(c.remainingLaborRub || 0), color: '#6366f1' },
+      { label: 'Резерв риска', value: c.riskReserveRub || 0, display: fmtRub(c.riskReserveRub || 0), color: '#f59e0b' },
+    ];
 
     return `
       ${header}
-
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Подтверждённый труд</span><span class="pill pill-ok">Труд</span></div>
-          <div class="kpi-value">${fmtRub(v.confirmedLaborRub)}</div>
-          <div class="kpi-sub">Ставка: ${v.rateRub ? `${fmtNum(v.rateRub)} ₽/ч` : 'не задана'} · Часы: ${v.confirmedHours ?? 'недостаточно данных'}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Расходы на ИИ (проект)</span><span class="pill pill-info">USD / RUB</span></div>
-          <div class="kpi-value">${fmtRub(v.confirmedAiRub)}</div>
-          <div class="kpi-sub">В USD: ${fmtUsdOrDash(v.confirmedAiUsd)}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Остаток прогноза</span><span class="pill">Остаток</span></div>
-          <div class="kpi-value">${fmtRub(v.remainingLaborRub)}</div>
-          <div class="kpi-sub">+ ИИ: ${fmtRub(v.remainingAiRub)} / ${fmtUsdOrDash(v.remainingAiUsd)}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Прогноз итого</span><span class="pill pill-info">${esc(cost.scopeVersion || cost.state || '—')}</span></div>
-          <div class="kpi-value">${fmtRub(v.forecastTotalRub)}</div>
-          <div class="kpi-sub">Эквивалент: ${fmtUsdOrDash(v.forecastTotalUsd)}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Курс прогноза (ЦБ РФ / План)</span><span class="pill ${fx?.state === 'current' ? 'pill-ok' : 'pill-warn'}">${esc(fx?.source || '—')}</span></div>
-          <div class="kpi-value" style="font-size:15.5px;">${fx?.rubPerUsd ? `1 $ = ${Number(fx.rubPerUsd).toFixed(4)} ₽` : 'Курс не задан'}</div>
-          <div class="kpi-sub">Дата: ${esc(fx?.effectiveDate || cost.asOf || '—')} (${esc(fx?.state || '—')})</div>
-        </div>
-      </div>
+      ${renderLifecyclePassport(lc, project)}
 
       <div class="split-2">
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title">Сводка сметы проекта (Срез ${esc(cost.asOf || '—')})</div>
-            <span class="pill">${esc(cost.state || 'unknown')}</span>
+            <div class="panel-title">Смета: Начальный план vs Факт vs Прогноз (Срез ${esc(cost.asOf || lc?.todayIso || '—')})</div>
+            <span class="pill">${esc(cost.state || 'calculated')}</span>
           </div>
           <div class="panel-body">
             <div class="table-wrap">
               <table class="cc-table">
                 <tbody>
-                  <tr><td>Исходный план (RUB / USD)</td><td class="mono">${fmtRub(v.planTotalRub)} / ${fmtUsdOrDash(v.planTotalUsd)}</td></tr>
-                  <tr><td>План: труд + ИИ (RUB)</td><td class="mono">${fmtRub(v.planLaborRub)} + ${fmtRub(v.planAiRub)}</td></tr>
-                  <tr><td>Подтверждено итого (RUB / USD)</td><td class="mono"><strong>${fmtRub(v.confirmedTotalRub)} / ${fmtUsdOrDash(v.confirmedTotalUsd)}</strong></td></tr>
-                  <tr><td>Прогноз итого (RUB / USD)</td><td class="mono"><strong>${fmtRub(v.forecastTotalRub)} / ${fmtUsdOrDash(v.forecastTotalUsd)}</strong></td></tr>
+                  <tr><td><strong>Стартовая оценка труда</strong> (${lc.plan.plannedHours} ч × ${lc.plan.rateRub} ₽)</td><td class="mono">${fmtRub(c.initialLaborRub)}</td></tr>
+                  <tr><td><strong>Стартовый бюджет ИИ</strong> ($${lc.plan.plannedAiUsd} × ${Number(c.rubPerUsd).toFixed(2)} ₽)</td><td class="mono">${fmtRub(c.initialAiRub)} / ${fmtUsdOrDash(lc.plan.plannedAiUsd)}</td></tr>
+                  <tr><td><strong>Резерв риска (${lc.plan.riskBufferPct}%)</strong></td><td class="mono">${fmtRub(c.riskReserveRub)}</td></tr>
+                  <tr><td><strong>Итого начальная цена проекта</strong></td><td class="mono"><strong>${fmtRub(c.initialTotalRub)} / ${fmtUsdOrDash(c.initialTotalUsd)}</strong></td></tr>
+                  <tr><td>Подтверждённый труд (факт)</td><td class="mono">${fmtRub(v.confirmedLaborRub ?? c.confirmedLaborRub)}</td></tr>
+                  <tr><td>Подтверждённые расходы на ИИ</td><td class="mono">${fmtRub(v.confirmedAiRub ?? c.confirmedAiRub)} / ${fmtUsdOrDash(v.confirmedAiUsd ?? c.confirmedAiUsd)}</td></tr>
+                  <tr><td>Остаток прогноза</td><td class="mono">${fmtRub(v.remainingLaborRub ?? c.remainingLaborRub)}</td></tr>
+                  <tr><td><strong>Прогноз итого</strong></td><td class="mono"><strong>${fmtRub(c.forecastTotalRub)} / ${fmtUsdOrDash(c.forecastTotalUsd)}</strong></td></tr>
                 </tbody>
               </table>
             </div>
@@ -339,13 +611,14 @@ registerView({
 
         <div class="panel">
           <div class="panel-head">
-            <div class="panel-title">Расходы на ИИ-флот по телеметрии Control Center</div>
-            <button class="btn btn-sm" data-action="switch-tab" data-tab="usage-economics">Открыть тарифы ИИ →</button>
+            <div class="panel-title">Структура стоимости и расхода токенов ИИ</div>
+            <button class="btn btn-sm" data-action="switch-tab" data-tab="usage-economics">Тарифы моделей →</button>
           </div>
           <div class="panel-body">
+            ${renderDonutChartSvg(costDonut, fmtRub(c.forecastTotalRub), 'Прогноз')}
             <div class="table-wrap">
               <table class="cc-table">
-                <thead><tr><th>Период</th><th>Токены</th><th>API эквивалент</th><th>Экономия кэша</th></tr></thead>
+                <thead><tr><th>Период (ИИ-флот)</th><th>Токены</th><th>API экв.</th><th>Экономия кэша</th></tr></thead>
                 <tbody>
                   <tr><td>Сегодня</td><td class="mono">${fmtCompact(usageTotals.today?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.today?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.today?.cacheSavingsUsd)}</td></tr>
                   <tr><td>7 дней</td><td class="mono">${fmtCompact(usageTotals.week?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.week?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.week?.cacheSavingsUsd)}</td></tr>
@@ -375,19 +648,25 @@ registerView({
     const vel = pa.velocityByKey?.[`${project.id}:${win}`] || null;
     const kpi = vel?.kpi || {};
     const baseline = vel?.plannerBaseline || {};
-    const mins = baseline.minutesBySize || { S: 15, M: 35, L: 75, XL: 150 };
+    const minsRaw = baseline.minutesBySize || {};
+    const mins = {
+      S: Number(minsRaw.S?.p50 ?? minsRaw.S ?? 15) || 15,
+      M: Number(minsRaw.M?.p50 ?? minsRaw.M ?? 35) || 35,
+      L: Number(minsRaw.L?.p50 ?? minsRaw.L ?? 75) || 75,
+      XL: Number(minsRaw.XL?.p50 ?? minsRaw.XL ?? 150) || 150,
+    };
     const cal = state.calibrator || { S: 2, M: 2, L: 1, XL: 0, rateRub: null };
     const rateRub = Number(cal.rateRub ?? baseline.rateRub ?? 1500) || 1500;
     const rubPerUsd = Number(baseline.rubPerUsd || 85) || 85;
 
     const totalTaskCount = (Number(cal.S) || 0) + (Number(cal.M) || 0) + (Number(cal.L) || 0) + (Number(cal.XL) || 0);
     const estActiveMin =
-      (Number(cal.S) || 0) * (Number(mins.S) || 15) +
-      (Number(cal.M) || 0) * (Number(mins.M) || 35) +
-      (Number(cal.L) || 0) * (Number(mins.L) || 75) +
-      (Number(cal.XL) || 0) * (Number(mins.XL) || 150);
+      (Number(cal.S) || 0) * mins.S +
+      (Number(cal.M) || 0) * mins.M +
+      (Number(cal.L) || 0) * mins.L +
+      (Number(cal.XL) || 0) * mins.XL;
     const estCiMin = totalTaskCount * (Number(baseline.avgCiMinutesPerPr) || 9.5);
-    const estHours = (estActiveMin / 60);
+    const estHours = estActiveMin / 60;
     const estRub = Math.round(estHours * rateRub);
     const estUsd = estRub / rubPerUsd;
 
@@ -445,11 +724,11 @@ registerView({
                     <div></div>
                     ${(vel.heatmap.hours || []).map((h) => `<div style="text-align:center;" class="section-sub mono">${h}</div>`).join('')}
                     ${(vel.heatmap.rows || []).map((r) => `
-                      <div class="section-sub mono">${esc(r.dayLabel || r.day || '')}</div>
+                      <div class="section-sub mono">${esc(r.day || r.dayLabel || '')}</div>
                       ${(r.cells || []).map((c) => {
                         const cnt = Number(c.count || c || 0);
                         const lvl = cnt <= 0 ? 0 : cnt === 1 ? 1 : cnt <= 3 ? 2 : cnt <= 6 ? 3 : 4;
-                        return `<div class="heatmap-cell heat-${lvl}" title="${esc(r.dayLabel || '')} ${c.hour ?? ''}:00 — ${cnt}">${cnt > 0 ? cnt : ''}</div>`;
+                        return `<div class="heatmap-cell heat-${lvl}" title="${esc(r.day || r.dayLabel || '')} ${c.hour ?? ''}:00 — ${cnt}">${cnt > 0 ? cnt : ''}</div>`;
                       }).join('')}
                     `).join('')}
                   </div>
@@ -464,15 +743,15 @@ registerView({
             <div class="panel-body">
               <div class="table-wrap">
                 <table class="cc-table">
-                  <thead><tr><th>Размер</th><th>Кол-во</th><th>Медиана мин</th><th>P80 мин</th><th>LOC</th></tr></thead>
+                  <thead><tr><th>Размер</th><th>Кол-во</th><th>P50 мин</th><th>P80 мин</th><th>Ср. LOC</th></tr></thead>
                   <tbody>
                     ${(vel.bySize || []).map((s) => `
                       <tr>
                         <td><strong>${esc(s.size || s.bucket)}</strong></td>
                         <td class="mono">${fmtNum(s.count)}</td>
-                        <td class="mono">${s.medianMinutes ?? '—'}</td>
+                        <td class="mono">${s.p50Minutes ?? s.medianMinutes ?? '—'}</td>
                         <td class="mono">${s.p80Minutes ?? '—'}</td>
-                        <td class="mono">${fmtNum(s.medianLoc ?? 0)}</td>
+                        <td class="mono">${fmtNum(s.avgLoc ?? s.medianLoc ?? 0)}</td>
                       </tr>`).join('') || '<tr><td colspan="5" class="section-sub">Нет данных</td></tr>'}
                   </tbody>
                 </table>
@@ -484,10 +763,10 @@ registerView({
             <div class="panel-head"><div class="panel-title">Калибратор планирования (Факт → План)</div><span class="pill pill-info">Офлайн-расчёт</span></div>
             <div class="panel-body">
               <div class="calibrator-grid">
-                <div class="field"><label>S (${mins.S ?? 15}м)</label><input class="input" type="number" min="0" id="cal-s" value="${esc(cal.S)}" /></div>
-                <div class="field"><label>M (${mins.M ?? 35}м)</label><input class="input" type="number" min="0" id="cal-m" value="${esc(cal.M)}" /></div>
-                <div class="field"><label>L (${mins.L ?? 75}м)</label><input class="input" type="number" min="0" id="cal-l" value="${esc(cal.L)}" /></div>
-                <div class="field"><label>XL (${mins.XL ?? 150}м)</label><input class="input" type="number" min="0" id="cal-xl" value="${esc(cal.XL)}" /></div>
+                <div class="field"><label>S (${mins.S}м)</label><input class="input" type="number" min="0" id="cal-s" value="${esc(cal.S)}" /></div>
+                <div class="field"><label>M (${mins.M}м)</label><input class="input" type="number" min="0" id="cal-m" value="${esc(cal.M)}" /></div>
+                <div class="field"><label>L (${mins.L}м)</label><input class="input" type="number" min="0" id="cal-l" value="${esc(cal.L)}" /></div>
+                <div class="field"><label>XL (${mins.XL}м)</label><input class="input" type="number" min="0" id="cal-xl" value="${esc(cal.XL)}" /></div>
                 <div class="field"><label>Ставка (₽/ч)</label><input class="input" type="number" min="0" id="cal-rate" value="${esc(rateRub)}" /></div>
               </div>
               <div class="sub-box">

@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -209,6 +210,7 @@ export function createDefaultControlConfig() {
     customModels: {},
     customPricing: {},
     customExtensions: [],
+    projectPlans: {},
     agents: {
       antigravity: normalizeAgentEntry({}, {
         enabled: true,
@@ -307,6 +309,17 @@ export function normalizeControlConfig(raw) {
     customModels,
     customPricing,
     customExtensions,
+    projectPlans: (() => {
+      const out = {};
+      if (raw.projectPlans && typeof raw.projectPlans === 'object') {
+        for (const [pid, planRaw] of Object.entries(raw.projectPlans)) {
+          const cleanId = String(pid || '').trim();
+          const norm = normalizeProjectPlan(planRaw);
+          if (cleanId && norm) out[cleanId] = norm;
+        }
+      }
+      return out;
+    })(),
     agents: { ...base.agents },
   };
   if (raw.agents && typeof raw.agents === 'object') {

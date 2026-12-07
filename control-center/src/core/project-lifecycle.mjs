@@ -1,0 +1,439 @@
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function clampNum(val, min, max, fallback) {
+  if (val === null || val === undefined || val === '') return fallback;
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function parseUtcDate(iso) {
+  if (!ISO_DATE_RE.test(String(iso || '').trim())) return null;
+  const [y, m, d] = String(iso).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return dt;
+}
+
+function formatUtcDate(dt) {
+  return dt.toISOString().slice(0, 10);
+}
+
+export function calendarDaysBetween(fromIso, toIso) {
+  const a = parseUtcDate(fromIso);
+  const b = parseUtcDate(toIso);
+  if (!a || !b) return null;
+  return Math.round((b.getTime() - a.getTime()) / 86_400_000);
+}
+
+export function addWorkDays(startIso, workDaysNeeded, workDaysPerWeek = 5) {
+  const start = parseUtcDate(startIso);
+  if (!start) return '';
+  const total = Math.max(0, Math.ceil(Number(workDaysNeeded) || 0));
+  if (total === 0) return formatUtcDate(start);
+
+  const perWeek = [5, 6, 7].includes(Number(workDaysPerWeek)) ? Number(workDaysPerWeek) : 5;
+  const cur = new Date(start.getTime());
+  let counted = 0;
+  let guard = 0;
+  while (counted < total && guard < 15000) {
+    guard += 1;
+    const dow = cur.getUTCDay(); // 0=Sun..6=Sat
+    const isWorkDay = perWeek === 7 || (perWeek === 6 ? dow !== 0 : dow !== 0 && dow !== 6);
+    if (isWorkDay) {
+      counted += 1;
+      if (counted >= total) break;
+    }
+    cur.setUTCDate(cur.getUTCDate() + 1);
+  }
+  return formatUtcDate(cur);
+}
+
+export function normalizeProjectPlan(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const startRaw = typeof raw.startDate === 'string' && ISO_DATE_RE.test(raw.startDate.trim()) ? raw.startDate.trim() : '';
+  const endRaw = typeof raw.targetEndDate === 'string' && ISO_DATE_RE.test(raw.targetEndDate.trim()) ? raw.targetEndDate.trim() : '';
+  const wpw = [5, 6, 7].includes(Number(raw.workDaysPerWeek)) ? Number(raw.workDaysPerWeek) : 5;
+  return {
+    startDate: startRaw,
+    targetEndDate: endRaw,
+    plannedTasks: Math.round(clampNum(raw.plannedTasks, 1, 10000, 12)),
+    plannedHours: Math.round(clampNum(raw.plannedHours, 1, 50000, 48) * 10) / 10,
+    hoursPerDay: Math.round(clampNum(raw.hoursPerDay, 1, 16, 6) * 10) / 10,
+    workDaysPerWeek: wpw,
+    rateRub: Math.round(clampNum(raw.rateRub, 0, 1000000, 1500)),
+    plannedAiUsd: Math.round(clampNum(raw.plannedAiUsd, 0, 1000000, 200) * 100) / 100,
+    riskBufferPct: Math.round(clampNum(raw.riskBufferPct, 0, 100, 20)),
+  };
+}
+
+function getIsoWeekKey(isoDate) {
+  const dt = parseUtcDate(isoDate);
+  if (!dt) return isoDate;
+  const target = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+  const dayNum = (target.getUTCDay() + 6) % 7; // Mon=0..Sun=6
+  target.setUTCDate(target.getUTCDate() - dayNum + 3);
+  const firstThu = new Date(Date.UTC(target.getUTCFullYear(), 0, 4));
+  const weekNo = 1 + Math.round((target.getTime() - firstThu.getTime()) / 86_400_000 / 7);
+  return `${target.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function aggregateDailySeries(dailyList = [], granularity = 'day', { rateRub = 1500, rubPerUsd = 85 } = {}) {
+  const items = Array.isArray(dailyList)
+    ? [...dailyList].filter((d) => d && typeof d.date === 'string').sort((a, b) => a.date.localeCompare(b.date))
+    : [];
+  if (items.length === 0) return [];
+
+  const g = ['day', 'week', 'month', 'all'].includes(granularity) ? granularity : 'day';
+  const bucketsMap = new Map();
+
+  for (const d of items) {
+    let key = d.date;
+    let label = d.date.slice(5).split('-').reverse().join('.');
+    if (g === 'week') {
+      key = getIsoWeekKey(d.date);
+    } else if (g === 'month') {
+      key = d.date.slice(0, 7);
+      const [y, m] = key.split('-');
+      label = `${m}.${y}`;
+    } else if (g === 'all') {
+      key = 'all';
+      label = 'Весь проект';
+    }
+
+    if (!bucketsMap.has(key)) {
+      bucketsMap.set(key, {
+        key,
+        label,
+        fromDate: d.date,
+        toDate: d.date,
+        daysCount: 0,
+        prs: 0,
+        commits: 0,
+        added: 0,
+        deleted: 0,
+        activeMinutes: 0,
+      });
+    }
+    const b = bucketsMap.get(key);
+    if (d.date < b.fromDate) b.fromDate = d.date;
+    if (d.date > b.toDate) b.toDate = d.date;
+    b.daysCount += 1;
+    b.prs += Number(d.prs || 0);
+    b.commits += Number(d.commits || 0);
+    b.added += Number(d.added || 0);
+    b.deleted += Number(d.deleted || 0);
+    b.activeMinutes += Number(d.activeMinutes ?? (Number(d.activeHours || 0) * 60));
+  }
+
+  const cleanRate = Number(rateRub) > 0 ? Number(rateRub) : 1500;
+  const cleanFx = Number(rubPerUsd) > 0 ? Number(rubPerUsd) : 85;
+  const buckets = [...bucketsMap.values()];
+  let cumPrs = 0;
+  let cumCommits = 0;
+  let cumHours = 0;
+
+  return buckets.map((b) => {
+    const activeHours = Math.round((b.activeMinutes / 60) * 10) / 10;
+    const prsPerHour = activeHours > 0 ? Math.round((b.prs / activeHours) * 100) / 100 : 0;
+    const estLaborRub = Math.round(activeHours * cleanRate);
+    const estTotalUsd = Math.round((estLaborRub / cleanFx) * 100) / 100;
+    cumPrs += b.prs;
+    cumCommits += b.commits;
+    cumHours = Math.round((cumHours + activeHours) * 10) / 10;
+
+    let label = b.label;
+    if (g === 'week') {
+      label = `${b.fromDate.slice(5).split('-').reverse().join('.')}–${b.toDate.slice(5).split('-').reverse().join('.')}`;
+    } else if (g === 'all') {
+      label = `${b.fromDate.slice(5).split('-').reverse().join('.')} → ${b.toDate.slice(5).split('-').reverse().join('.')}`;
+    }
+
+    let paceStatus = 'idle';
+    if (b.prs >= 3 || b.commits >= 5) paceStatus = 'high';
+    else if (b.prs > 0 || b.commits > 0) paceStatus = 'normal';
+
+    return {
+      key: b.key,
+      label,
+      fromDate: b.fromDate,
+      toDate: b.toDate,
+      daysCount: b.daysCount,
+      prs: b.prs,
+      commits: b.commits,
+      added: b.added,
+      deleted: b.deleted,
+      activeHours,
+      prsPerHour,
+      estLaborRub,
+      estTotalUsd,
+      cumPrs,
+      cumCommits,
+      cumHours,
+      paceStatus,
+    };
+  });
+}
+
+export function computeProjectLifecycleModel(
+  project,
+  { savedPlan = null, velocityAll = null, periodData = null, todayIso = new Date().toISOString().slice(0, 10) } = {},
+) {
+  if (!project || typeof project !== 'object') return null;
+
+  const tc = project.taskCounts || {};
+  const wp = project.weightedProgress || {};
+  const df = project.dateForecast || {};
+  const tl = project.timeline || {};
+  const cost = project.cost || {};
+  const costVals = cost.values || {};
+  const fx = cost.exchange?.forecast || cost.exchange?.plan || {};
+  const dailyList = Array.isArray(velocityAll?.series?.daily) ? velocityAll.series.daily : [];
+
+  const nonEmptyDaily = dailyList.filter((d) => (d.commits || 0) > 0 || (d.prs || 0) > 0);
+  const firstGitDate = nonEmptyDaily[0]?.date || dailyList[0]?.date || '';
+  const lastGitDate = nonEmptyDaily[nonEmptyDaily.length - 1]?.date || '';
+
+  let startDate = '';
+  let startSource = 'unset';
+  if (savedPlan?.startDate) {
+    startDate = savedPlan.startDate;
+    startSource = 'plan';
+  } else if (tl.startDate) {
+    startDate = tl.startDate;
+    startSource = 'registry';
+  } else if (firstGitDate) {
+    startDate = firstGitDate;
+    startSource = 'git';
+  } else if (cost.asOf) {
+    startDate = String(cost.asOf).slice(0, 10);
+    startSource = 'asOf';
+  } else {
+    startDate = todayIso;
+    startSource = 'default';
+  }
+
+  const totalTasks = Number(tc.total || 0);
+  const completedTasks = Number(tc.completed || 0);
+  const pctTasks = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 1000) / 10 : 0;
+  const workProgressPct = wp.percent !== null && wp.percent !== undefined ? Number(wp.percent) : pctTasks;
+
+  const defaultPlannedHours = Number(costVals.planHours) > 0
+    ? Number(costVals.planHours)
+    : Math.max(8, (totalTasks > 0 ? totalTasks : 12) * 2);
+  const rateRub = savedPlan?.rateRub ?? (Number(costVals.rateRub) > 0 ? Number(costVals.rateRub) : 1500);
+  const rubPerUsd = Number(fx.rubPerUsd) > 0
+    ? Number(fx.rubPerUsd)
+    : (Number(velocityAll?.plannerBaseline?.rubPerUsd) > 0 ? Number(velocityAll.plannerBaseline.rubPerUsd) : 85);
+
+  const plan = normalizeProjectPlan(
+    savedPlan || {
+      startDate,
+      targetEndDate: tl.stages?.[tl.stages.length - 1]?.plannedDate || df.completedAt || '',
+      plannedTasks: totalTasks > 0 ? totalTasks : 12,
+      plannedHours: defaultPlannedHours,
+      hoursPerDay: 6,
+      workDaysPerWeek: 5,
+      rateRub,
+      plannedAiUsd: Number(costVals.confirmedAiUsd) > 0 ? Number(costVals.confirmedAiUsd) : 200,
+      riskBufferPct: 20,
+    },
+  );
+
+  const baseWorkDays = Math.max(1, Math.ceil(plan.plannedHours / Math.max(1, plan.hoursPerDay)));
+  const bufferedWorkDays = Math.max(1, Math.ceil(baseWorkDays * (1 + plan.riskBufferPct / 100)));
+  const computedPlannedEnd = addWorkDays(startDate, baseWorkDays, plan.workDaysPerWeek);
+  const plannedEndDate = plan.targetEndDate || df.expectedDate || df.medianDate || computedPlannedEnd;
+  const computedPessimisticEnd = addWorkDays(startDate, bufferedWorkDays, plan.workDaysPerWeek);
+
+  const completedAt = df.completedAt || (workProgressPct >= 100 && lastGitDate ? lastGitDate : '');
+  const forecastEndDate = completedAt || df.medianDate || df.expectedDate || computedPlannedEnd;
+  const pessimisticEndDate = df.pessimisticDate || (completedAt ? '' : computedPessimisticEnd);
+
+  const totalPlannedDays = Math.max(1, calendarDaysBetween(startDate, plannedEndDate) ?? 1);
+  const elapsedRef = completedAt || todayIso;
+  const elapsedDays = Math.max(0, calendarDaysBetween(startDate, elapsedRef) ?? 0);
+  const remainingDays = completedAt ? 0 : Math.max(0, calendarDaysBetween(todayIso, forecastEndDate) ?? 0);
+  const timeProgressPct = completedAt
+    ? 100
+    : Math.min(100, Math.max(0, Math.round((elapsedDays / totalPlannedDays) * 1000) / 10));
+
+  const spi = timeProgressPct > 0 ? Math.round((workProgressPct / timeProgressPct) * 100) / 100 : 1;
+  const scheduleDeltaDays = (plannedEndDate && forecastEndDate)
+    ? calendarDaysBetween(plannedEndDate, forecastEndDate)
+    : 0;
+
+  let scheduleStatus = 'ON_TRACK';
+  let scheduleLabel = 'В графике';
+  if (workProgressPct >= 100 || df.state === 'completed') {
+    scheduleStatus = 'COMPLETED';
+    scheduleLabel = 'Завершено';
+  } else if (scheduleDeltaDays !== null && scheduleDeltaDays < -1) {
+    scheduleStatus = 'AHEAD';
+    scheduleLabel = `Опережение на ${Math.abs(scheduleDeltaDays)} дн.`;
+  } else if (scheduleDeltaDays !== null && scheduleDeltaDays > 5) {
+    scheduleStatus = 'DELAYED';
+    scheduleLabel = `Отставание +${scheduleDeltaDays} дн.`;
+  } else if (spi < 0.85 || (tc.blockers || 0) > 0) {
+    scheduleStatus = 'AT_RISK';
+    scheduleLabel = 'Риск сдвига';
+  }
+
+  // Day-1 initial budget vs confirmed & forecast cost
+  const initialLaborRub = Math.round(plan.plannedHours * plan.rateRub);
+  const initialAiRub = Math.round(plan.plannedAiUsd * rubPerUsd);
+  const riskReserveRub = Math.round((initialLaborRub + initialAiRub) * (plan.riskBufferPct / 100));
+  const initialTotalRub = Number(costVals.planTotalRub) > 0
+    ? Number(costVals.planTotalRub)
+    : initialLaborRub + initialAiRub + riskReserveRub;
+  const initialTotalUsd = Math.round((initialTotalRub / rubPerUsd) * 100) / 100;
+
+  const confirmedLaborRub = Number(costVals.confirmedLaborRub) || 0;
+  const confirmedAiRub = Number(costVals.confirmedAiRub) || 0;
+  const confirmedAiUsd = Number(costVals.confirmedAiUsd) || 0;
+  const confirmedTotalRub = Number(costVals.confirmedTotalRub) || (confirmedLaborRub + confirmedAiRub + Math.round(confirmedAiUsd * rubPerUsd));
+  const confirmedTotalUsd = Number(costVals.confirmedTotalUsd) || Math.round((confirmedTotalRub / rubPerUsd) * 100) / 100;
+
+  const remainingLaborRub = Number(costVals.remainingLaborRub) || (workProgressPct >= 100 ? 0 : Math.max(0, initialTotalRub - confirmedTotalRub));
+  const forecastTotalRub = Number(costVals.forecastTotalRub) || (confirmedTotalRub + remainingLaborRub);
+  const forecastTotalUsd = Number(costVals.forecastTotalUsd) || Math.round((forecastTotalRub / rubPerUsd) * 100) / 100;
+  const budgetDeltaRub = forecastTotalRub - initialTotalRub;
+
+  const regStages = Array.isArray(tl.stages) ? tl.stages : [];
+  let stages;
+  if (regStages.length > 0) {
+    stages = regStages.map((s) => ({
+      id: s.id,
+      name: s.name,
+      plannedDate: s.plannedDate || '—',
+      actualDate: s.actualDate || '—',
+      state: s.actualDate ? 'done' : 'pending',
+      taskCount: Array.isArray(s.taskIds) ? s.taskIds.length : 0,
+    }));
+  } else {
+    const milestoneNames = [
+      '1. Приёмка и ТЗ (G4)',
+      '2. Архитектура и Контракты',
+      '3. Реализация ядра',
+      '4. Тесты и Quality Gate',
+      '5. Приёмка и Сдача',
+    ];
+    stages = milestoneNames.map((name, idx) => {
+      const frac = (idx + 1) / milestoneNames.length;
+      const doneThresh = (idx + 1) * 20;
+      const prevThresh = idx * 20;
+      const stageWorkDay = Math.max(1, Math.round(baseWorkDays * frac));
+      const stDate = idx === 0 ? startDate : addWorkDays(startDate, stageWorkDay, plan.workDaysPerWeek);
+      const stState = workProgressPct >= doneThresh ? 'done' : (workProgressPct > prevThresh ? 'active' : 'pending');
+      return {
+        id: `stage-${idx + 1}`,
+        name,
+        plannedDate: stDate,
+        actualDate: stState === 'done' ? (completedAt || stDate) : '—',
+        state: stState,
+        taskCount: Math.round(plan.plannedTasks / milestoneNames.length),
+      };
+    });
+  }
+
+  // Burndown series
+  let burndown = [];
+  const rwPoints = Array.isArray(periodData?.remainingWork?.points) ? periodData.remainingWork.points : [];
+  if (rwPoints.length >= 2) {
+    const firstRem = Number(rwPoints[0]?.remainingWeight ?? 100) || 100;
+    burndown = rwPoints.map((pt, i) => {
+      const planned = Math.round((firstRem * (1 - i / Math.max(1, rwPoints.length - 1))) * 10) / 10;
+      return {
+        label: String(pt.date || pt.label || i).slice(5),
+        plannedRemaining: Math.max(0, planned),
+        actualRemaining: Number(pt.remainingWeight ?? 0),
+      };
+    });
+  } else if (dailyList.length > 0) {
+    const targetTotal = Math.max(totalTasks, plan.plannedTasks, 1);
+    let doneSoFar = 0;
+    const totalWindowDays = Math.max(1, dailyList.length - 1);
+    burndown = dailyList.map((d, i) => {
+      doneSoFar += Number(d.prs || d.commits || 0);
+      const scaleDone = Math.min(targetTotal, doneSoFar);
+      const plannedRem = Math.round(targetTotal * (1 - i / totalWindowDays));
+      return {
+        label: d.date.slice(5).split('-').reverse().join('.'),
+        plannedRemaining: Math.max(0, plannedRem),
+        actualRemaining: Math.max(0, targetTotal - scaleDone),
+      };
+    });
+  }
+
+  const velKpi = velocityAll?.kpi || {};
+  const avgPrPerHr = Number(velKpi.prsPerActiveHour || 0);
+  const verdictBullets = [
+    `Готовность: ${workProgressPct}% (${completedTasks} из ${totalTasks || plan.plannedTasks} задач), освоение календарного срока: ${timeProgressPct}% (${elapsedDays} дн. от старта ${startDate}).`,
+    avgPrPerHr > 0
+      ? `Средний темп за всё время: ${avgPrPerHr} PR/ч · PR: ${velKpi.mergedPrs ?? 0} · Активных часов: ~${velKpi.activeHours ?? 0} ч · CI Pass: ${velKpi.ciPassRatePct ?? '—'}%.`
+      : 'Загрузите серию Worklog & Velocity (окно «all») для детального расчёта темпа PR/ч и активных часов.',
+    `Начальная оценка проекта: ${initialTotalRub.toLocaleString('ru-RU')} ₽ (${initialTotalUsd.toLocaleString('ru-RU')} $) · Подтверждено: ${confirmedTotalRub.toLocaleString('ru-RU')} ₽ · Прогноз итого: ${forecastTotalRub.toLocaleString('ru-RU')} ₽.`,
+    (tc.blockers || 0) > 0 || (tc.actionsRequired || 0) > 0
+      ? `Требует внимания: блокеров ${tc.blockers || 0}, задач к решению владельца ${tc.actionsRequired || 0}.`
+      : 'Блокеров нет; конвейер и качество в рабочем состоянии.',
+  ];
+
+  return {
+    projectId: project.id,
+    startDate,
+    startSource,
+    todayIso,
+    firstGitDate,
+    lastGitDate,
+    plan,
+    schedule: {
+      plannedEndDate,
+      forecastEndDate,
+      pessimisticEndDate,
+      completedAt,
+      elapsedDays,
+      totalPlannedDays,
+      remainingDays,
+      baseWorkDays,
+      bufferedWorkDays,
+      timeProgressPct,
+      workProgressPct,
+      spi,
+      scheduleDeltaDays,
+      status: scheduleStatus,
+      statusLabel: scheduleLabel,
+    },
+    cost: {
+      initialLaborRub,
+      initialAiRub,
+      riskReserveRub,
+      initialTotalRub,
+      initialTotalUsd,
+      confirmedLaborRub,
+      confirmedAiRub,
+      confirmedAiUsd,
+      confirmedTotalRub,
+      confirmedTotalUsd,
+      remainingLaborRub,
+      forecastTotalRub,
+      forecastTotalUsd,
+      budgetDeltaRub,
+      rubPerUsd,
+      fxSource: fx.source || 'baseline',
+      fxDate: fx.effectiveDate || cost.asOf || '',
+      fxState: fx.state || 'manual',
+    },
+    stages,
+    burndown,
+    verdict: {
+      statusLabel: scheduleLabel,
+      tone: scheduleStatus === 'COMPLETED' || scheduleStatus === 'AHEAD' || scheduleStatus === 'ON_TRACK' ? 'ok' : 'warn',
+      headline: scheduleStatus === 'COMPLETED'
+        ? `Проект завершён ${completedAt || forecastEndDate} (готовность ${workProgressPct}%)`
+        : `${scheduleLabel}: старт ${startDate} → прогноз ${forecastEndDate} (готовность ${workProgressPct}%)`,
+      bullets: verdictBullets,
+    },
+  };
+}

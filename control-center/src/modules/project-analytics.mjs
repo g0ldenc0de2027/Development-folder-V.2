@@ -1,3 +1,5 @@
+import { computeProjectLifecycleModel, normalizeProjectPlan } from '../core/project-lifecycle.mjs';
+
 export function createProjectAnalyticsModule() {
   return {
     id: 'project-analytics',
@@ -43,11 +45,14 @@ export function createProjectAnalyticsModule() {
             const st = await pv.refreshSnapshot();
             const firstId = args?.projectId || st.lastFullProjects?.[0]?.id || '';
             if (firstId && st.running) {
-              await Promise.allSettled([
+              const reqWin = args?.window || '24h';
+              const calls = [
                 pv.fetchPeriod(firstId, Number(args?.days) || 7),
                 pv.fetchProjectSdd(firstId),
-                pv.fetchVelocity(firstId, args?.window || '24h'),
-              ]);
+                pv.fetchVelocity(firstId, reqWin),
+              ];
+              if (reqWin !== 'all') calls.push(pv.fetchVelocity(firstId, 'all'));
+              await Promise.allSettled(calls);
             }
             return { ok: true, action, projectViewer: await pv.getStatus({ fetchLive: false }) };
           }
@@ -63,11 +68,14 @@ export function createProjectAnalyticsModule() {
 
           if (action === 'sync') {
             if (targetId && st.running) {
-              await Promise.allSettled([
+              const reqWin = args?.window || '24h';
+              const calls = [
                 pv.fetchPeriod(targetId, Number(args?.days) || 7),
                 pv.fetchProjectSdd(targetId),
-                pv.fetchVelocity(targetId, args?.window || '24h'),
-              ]);
+                pv.fetchVelocity(targetId, reqWin),
+              ];
+              if (reqWin !== 'all') calls.push(pv.fetchVelocity(targetId, 'all'));
+              await Promise.allSettled(calls);
             }
             return { ok: true, action, projectViewer: await pv.getStatus({ fetchLive: false }) };
           }
@@ -101,6 +109,39 @@ export function createProjectAnalyticsModule() {
           throw new Error(`UNSUPPORTED_ANALYTICS_ACTION:${action}`);
         },
       },
+      {
+        name: 'app_save_project_plan',
+        title: 'Save Project Schedule & Cost Baseline Plan',
+        description: 'Saves start date, target completion, planned hours, hourly rate, AI budget, and risk buffer for a project to calculate Day-1 schedule and price.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            projectId: { type: 'string', minLength: 1, maxLength: 64 },
+            startDate: { type: 'string', maxLength: 10 },
+            targetEndDate: { type: 'string', maxLength: 10 },
+            plannedTasks: { type: 'integer', minimum: 1, maximum: 10000 },
+            plannedHours: { type: 'number', minimum: 1, maximum: 50000 },
+            hoursPerDay: { type: 'number', minimum: 1, maximum: 16 },
+            workDaysPerWeek: { type: 'integer', minimum: 5, maximum: 7 },
+            rateRub: { type: 'number', minimum: 0, maximum: 1000000 },
+            plannedAiUsd: { type: 'number', minimum: 0, maximum: 1000000 },
+            riskBufferPct: { type: 'number', minimum: 0, maximum: 100 },
+          },
+          required: ['projectId'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const { store } = ctx;
+          const pid = String(args?.projectId || '').trim();
+          const plan = normalizeProjectPlan(args);
+          if (!pid || !plan) throw new Error('INVALID_PROJECT_PLAN');
+          const cfg = await store.readControlConfig();
+          cfg.projectPlans = { ...(cfg.projectPlans || {}), [pid]: plan };
+          await store.writeControlConfig(cfg);
+          await store.appendOperatorAudit('save_project_plan', pid, `start=${plan.startDate}, hours=${plan.plannedHours}, rate=${plan.rateRub}`);
+          return { ok: true, projectId: pid, plan };
+        },
+      },
     ],
 
     async getSummary(ctx) {
@@ -124,6 +165,19 @@ export function createProjectAnalyticsModule() {
 
       const fullProjects = Array.isArray(status.lastFullProjects) ? status.lastFullProjects : [];
       const firstProj = fullProjects[0] || null;
+      const projectPlans = ctx?.controlConfig?.projectPlans || {};
+      const lifecycleByProject = {};
+      for (const proj of fullProjects) {
+        const velAll = status.lastVelocityByKey?.[`${proj.id}:all`]
+          || Object.entries(status.lastVelocityByKey || {}).find(([k]) => k.startsWith(`${proj.id}:`))?.[1]
+          || null;
+        const periodMatch = Object.entries(status.lastPeriodByKey || {}).find(([k]) => k.startsWith(`${proj.id}:`))?.[1] || null;
+        lifecycleByProject[proj.id] = computeProjectLifecycleModel(proj, {
+          savedPlan: projectPlans[proj.id] || null,
+          velocityAll: velAll,
+          periodData: periodMatch,
+        });
+      }
 
       let progressBadge = status.configured ? (status.running ? 'Ready' : 'Sync') : 'Нет реестра';
       if (firstProj?.weightedProgress?.percent !== null && firstProj?.weightedProgress?.percent !== undefined) {
@@ -186,11 +240,12 @@ export function createProjectAnalyticsModule() {
           port: status.port || 8765,
           lastError: status.lastError || '',
           projects: fullProjects,
+          projectPlans,
+          lifecycleByProject,
           studio: status.lastStudio || null,
           velocityByKey: status.lastVelocityByKey || {},
           periodByKey: status.lastPeriodByKey || {},
           sddByProject: status.lastSddByProject || {},
-          usageTotals: ctx?.controlConfig ? undefined : undefined,
         },
       };
     },
