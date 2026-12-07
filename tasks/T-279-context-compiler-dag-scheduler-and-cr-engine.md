@@ -1,6 +1,6 @@
 # T-279 — Context Compiler (ctxpack.json), Параллельный write_set DAG, Lead Write-Capable и CR-Engine
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -24,6 +24,9 @@
 - `orchestrator/src/bus/artifact-bus.mjs`
 - `orchestrator/test/scheduler-dag-and-cr.test.mjs`
 - `tasks/T-279-context-compiler-dag-scheduler-and-cr-engine.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 
