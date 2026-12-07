@@ -1,6 +1,6 @@
 # T-287 — Самоэволюция навыков (SkillRL, SkillsBench), Би-темпоральная БЗ (OptMem TREE) и Freshness Radar
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -21,6 +21,9 @@
 - `orchestrator/src/skills/skill-scanner.mjs`
 - `orchestrator/test/skills-and-bitemporal-kb.test.mjs`
 - `tasks/T-287-skillrl-bitemporal-kb-and-freshness-radar.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 
