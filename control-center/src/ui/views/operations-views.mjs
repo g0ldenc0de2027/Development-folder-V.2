@@ -35,7 +35,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
   });
 
   const selectedModelObj = (p.models || []).find((m) => m.id === cfg.model) || p.models?.[0] || null;
-  const effortChoices = (selectedModelObj?.supportedEfforts?.length ? selectedModelObj.supportedEfforts : p.supportedEfforts) || [];
+  const effortChoices = selectedModelObj && Array.isArray(selectedModelObj.supportedEfforts)
+    ? selectedModelObj.supportedEfforts
+    : (p.supportedEfforts || []);
   const arb = p.arbiterStats || null;
 
   let telemetryStrip = '';
