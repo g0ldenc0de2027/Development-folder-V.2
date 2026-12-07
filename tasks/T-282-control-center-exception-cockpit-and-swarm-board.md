@@ -1,6 +1,6 @@
 # T-282 — Exception-First Cockpit, Live Swarm Board, SVG-аналитика и Карантин скиллов в DF Control Center
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -21,8 +21,12 @@
 - `control-center/src/ui/views/swarm-board.mjs`
 - `control-center/src/ui/views/fleet-analytics.mjs`
 - `control-center/src/ui/views/operations-views.mjs`
+- `control-center/src/ui/app.mjs`
 - `control-center/test/control-center.test.mjs`
 - `tasks/T-282-control-center-exception-cockpit-and-swarm-board.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 

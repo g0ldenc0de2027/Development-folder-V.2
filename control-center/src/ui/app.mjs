@@ -3,6 +3,8 @@ import { esc } from './components.mjs';
 import { createAntigravityTransport } from './transport.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './views/analytics-views.mjs';
 import { renderTicketDrawer } from './views/delivery-views.mjs';
+import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../modules/fleet-cockpit.mjs';
+import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-analytics.mjs';
 import './views/engineering-views.mjs';
 import './views/operations-views.mjs';
 import { getView } from './views/registry.mjs';
@@ -80,6 +82,8 @@ const state = {
   logTitle: '',
   logFilter: 'ALL',
   logSearch: '',
+  prDigests: {},
+  prReviewedHeads: {},
   toasts: [],
 };
 
@@ -610,6 +614,13 @@ document.addEventListener('keydown', (ev) => {
     state.cmdPaletteOpen = !state.cmdPaletteOpen;
     state.cmdQuery = '';
     render();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'j') {
+    ev.preventDefault();
+    setActiveTab('mission-control');
+    render();
+    const el = document.getElementById('t282-exception-cockpit');
+    if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    addToast('Переход к ближайшему блокеру (Exception Queue)', 'ok');
   } else if (ev.key === 'Escape') {
     if (state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.addExtensionModal || state.projectPlanModal || state.artifactModal || state.confirmModal || state.selectedTicketId) {
       state.cmdPaletteOpen = false;
@@ -631,6 +642,71 @@ document.addEventListener('click', async (ev) => {
   const action = btn.dataset.action;
 
   try {
+    if (action === 'jump-next-blocker') {
+      const q = state.dashboard?.summaries?.['queue-workbenches'] || {};
+      const cState = deriveCockpitState({
+        tasks: (q.tickets || []).map((t) => ({ id: t.ticketId || t.id, effectState: t.effectState, budgetExceeded: Boolean(t.budgetExceeded), reviewOverdue: Boolean(t.reviewOverdue), hasConflict: Boolean(t.hasConflict) })),
+        events: q.arbiterEvents || [],
+        bugItems: q.bugItems || [],
+      });
+      setActiveTab('mission-control');
+      render();
+      const first = cState.blockers[0];
+      addToast(first ? `Блокер: ${first.id || first.bugId} (${first.blockerPriority || first.priority || 'P1'})` : 'Активных блокеров не обнаружено');
+      return;
+    }
+    if (action === 'refresh-pr-digest' || action === 'approve-pr-gated') {
+      const prId = String(btn.dataset.pr || '');
+      const prsSummary = state.dashboard?.summaries?.['pr-release-gate'] || {};
+      const queuePrs = state.dashboard?.summaries?.['queue-workbenches']?.pullRequests || [];
+      const allPrs = [...(prsSummary.pullRequests || []), ...(prsSummary.repos || []).flatMap((r) => r.prs || []), ...queuePrs];
+      const match = allPrs.find((p) => String(p.number || p.id || '') === prId);
+      if (!match) {
+        return addToast(`PR #${prId} не найден в актуальном снимке`, 'err');
+      }
+      if (action === 'refresh-pr-digest') {
+        const tuple = {
+          headSha: match.headSha || match.headRefOid || '',
+          baseSha: match.baseSha || match.baseRefOid || '',
+          mergeResultSha: match.mergeResultSha || '',
+          suiteRunId: match.suiteRunId || '',
+        };
+        state.prDigests[prId] = computeHbmsDigest(tuple);
+        state.prReviewedHeads[prId] = tuple.headSha;
+        addToast(`Дайджест H/B/M/S для PR #${prId} обновлён (${state.prDigests[prId].slice(0, 12)})`);
+        return render();
+      }
+      const gate = evaluatePrApproveGate(
+        {
+          headSha: match.headSha || match.headRefOid || '',
+          reviewedHeadSha: state.prReviewedHeads?.[prId] || match.reviewedHeadSha || '',
+          baseSha: match.baseSha || match.baseRefOid || '',
+          mergeResultSha: match.mergeResultSha || '',
+          suiteRunId: match.suiteRunId || '',
+        },
+        state.prDigests?.[prId] || match.visibleDigest || '',
+      );
+      if (!gate.allowed) {
+        return addToast(`Блокировка Approve для PR #${prId}: ${gate.reason}`, 'err');
+      }
+      addToast(`Approve PR #${prId} подтверждён (digest ${gate.expectedDigest.slice(0, 12)})`);
+      return render();
+    }
+    if (action === 'export-analytics-csv' || action === 'export-analytics-json') {
+      const usage = state.dashboard?.summaries?.['usage-economics'] || {};
+      const rows = buildAnalyticsExportRows(usage.modelsBreakdown || [], state.usagePeriod || 'today');
+      const payload = action === 'export-analytics-csv' ? formatAnalyticsCsv(rows) : JSON.stringify(rows, null, 2);
+      const mime = action === 'export-analytics-csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8';
+      const ext = action === 'export-analytics-csv' ? 'csv' : 'json';
+      const blob = new Blob([payload], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `df-fleet-analytics-${state.usagePeriod || 'today'}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return addToast(`Экспортировано (${rows.length} строк) в ${ext.toUpperCase()}`);
+    }
     if (action === 'open-cmdk') {
       state.cmdPaletteOpen = true;
       state.cmdQuery = '';

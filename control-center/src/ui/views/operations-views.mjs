@@ -15,6 +15,9 @@ import {
   renderStatusPill,
 } from '../components.mjs';
 import { registerView } from './registry.mjs';
+import { renderExceptionCockpitPanel } from './exception-queue.mjs';
+import { renderSwarmBoardPanel } from './swarm-board.mjs';
+import { renderFleetAnalyticsSummaryBar } from './fleet-analytics.mjs';
 
 function formatCheckTimestamp(iso) {
   if (!iso || !Number.isFinite(Date.parse(iso))) return 'не проверялось';
@@ -368,6 +371,8 @@ registerView({
         </div>
       </div>
 
+      ${renderExceptionCockpitPanel(d, state)}
+
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">Оперативный пульт и системные оповещения</div>
@@ -439,6 +444,8 @@ registerView({
           <span class="pill pill-danger">🔴 Выкл / Проблема: ${fs.redCount ?? 0}</span>
         </div>
       </div>
+
+      ${renderSwarmBoardPanel(fleet)}
 
       <div class="panel">
         <div class="panel-head">
@@ -558,12 +565,14 @@ registerView({
 
     return `
       <div class="panel">
-        <div class="panel-head">
+          <div class="panel-head">
           <div class="panel-title">Сводка токенов, кэша и расчётной стоимости</div>
           <div class="inline-actions">
             ${periods.map((p) => `<button class="btn btn-sm ${curPeriod === p.key ? 'btn-primary' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">${esc(p.label)}</button>`).join('')}
             <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
             <button class="btn btn-sm" data-action="refresh-usage">🔄 Обновить метрики</button>
+            <button class="btn btn-sm" data-action="export-analytics-csv">⬇ CSV</button>
+            <button class="btn btn-sm" data-action="export-analytics-json">⬇ JSON</button>
           </div>
         </div>
         <div class="panel-body">
@@ -681,7 +690,7 @@ registerView({
                 ${renderRadialGaugeSvg(codexQ.primary.remainingPercent, 48)}
                 <div style="flex:1;">
                   <div><strong>Codex Rate Limit (${esc(Math.round((codexQ.primary.windowMinutes || 0) / 60))}ч окно): ${codexQ.primary.remainingPercent}% свободно</strong></div>
-                  <div class="section-sub">Использовано ${codexQ.primary.usedPercent}% · Сброс ${fmtResetCountdown(codexQ.primary.resetsAtIso)} · Кредиты: ${codexQ.credits?.unlimited ? 'безлимит' : (codexQ.credits?.balance || '0')}</div>
+                  <div class="section-sub">Использовано ${codexQ.primary.usedPercent}% · Сброс ${fmtResetCountdown(codexQ.primary.resetsAtIso)} · Кредиты: ${codexQ.credits?.unlimited ? 'безлимит' : esc(codexQ.credits?.balance ?? '0')}</div>
                 </div>
               </div>` : '<div class="section-sub">Codex rate-limit ещё не зафиксирован в локальных сессиях.</div>'}
 
@@ -741,6 +750,8 @@ registerView({
           </div>
         </div>
       </div>
+
+      ${renderFleetAnalyticsSummaryBar(usage, state)}
 
       <div class="panel">
         <div class="panel-head">
