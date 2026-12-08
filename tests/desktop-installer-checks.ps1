@@ -155,3 +155,65 @@ Assert-That (
     $idxNpmCi -gt 0 -and $idxNpmBuild -gt $idxNpmCi -and
     $idxNpmTest -gt $idxNpmBuild -and $idxNpmPrune -gt $idxNpmTest
 ) 'T-293: install-control-center.ps1 runs npm ci (with devDeps/esbuild) before build/test and npm prune --omit=dev after'
+
+# T-296: Exercise provenance using a dependency-free synthetic plugin.
+. (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
+Import-Module (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Force
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('cc-provenance-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-GitFixtureTempDirectory $fixture
+try {
+    $source = Join-Path $fixture 'source'
+    foreach ($subdir in 'scripts/lib','config','control-center/src','control-center/scripts') {
+        [void][IO.Directory]::CreateDirectory((Join-Path $source $subdir))
+    }
+    Copy-Item -LiteralPath $installerScriptPath -Destination (Join-Path $source 'scripts/install-control-center.ps1')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Destination (Join-Path $source 'scripts/lib/GitIdentity.psm1')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config/git-empty.config') -Destination (Join-Path $source 'config/git-empty.config')
+    [IO.File]::WriteAllLines((Join-Path $source 'control-center/.gitignore'), [string[]]@('.env'))
+    [IO.File]::WriteAllText((Join-Path $source 'control-center/src/runtime.mjs'), 'export const fixture = true;')
+    [IO.File]::WriteAllText((Join-Path $source 'control-center/src/.env'), 'fixture-local-only')
+    [IO.File]::WriteAllText((Join-Path $source 'control-center/package.json'), '{"name":"cc-provenance-fixture","version":"1.0.0","scripts":{"build":"node scripts/fixture-build.mjs"}}')
+    [IO.File]::WriteAllText((Join-Path $source 'control-center/scripts/fixture-build.mjs'), 'import fs from "node:fs"; fs.mkdirSync("dist", { recursive: true }); fs.writeFileSync("dist/app.html", "<title>Fixture</title>");')
+
+    foreach ($argsList in @(
+        @('init','-q'),
+        @('add','--','.'),
+        @('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture')
+    )) {
+        $run = Invoke-CleanGit -RepositoryRoot $source -Arguments $argsList -AllowLocks
+        if ($run.ExitCode -ne 0) { throw 'Failed to initialize Control Center fixture repository' }
+    }
+    $head = (Invoke-CleanGit -RepositoryRoot $source -Arguments @('rev-parse','HEAD')).StdOut.Trim()
+    foreach ($case in @(
+        @{ Root = $source; Label = 'tracked'; Commit = $head; State = 'clean' },
+        @{ Root = (Join-Path $source 'nested-export'); Label = 'export'; Commit = $null; State = 'unavailable' }
+    )) {
+        if ($case.Label -eq 'export') {
+            [void][IO.Directory]::CreateDirectory($case.Root)
+            Copy-Item -LiteralPath (Join-Path $source 'scripts') -Destination $case.Root -Recurse
+            Copy-Item -LiteralPath (Join-Path $source 'control-center') -Destination $case.Root -Recurse
+        }
+        $destination = Join-Path $fixture $case.Label
+        & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $case.Root 'scripts/install-control-center.ps1') -PluginDir $destination -V2Root $fixture -DevFolderRoot $fixture -KbRoot $fixture -HubRoot $fixture -SkipTests
+        if ($LASTEXITCODE -ne 0) { throw "Control Center fixture installation failed: $($case.Label)" }
+        $marker = Get-Content -Raw -LiteralPath (Join-Path $destination '.df-control-center-managed') | ConvertFrom-Json -AsHashtable
+        $manifestPath = Join-Path $destination 'install-manifest.json'
+        $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
+        Assert-That ($marker.sourceCommit -ceq $case.Commit -and $marker.sourceState -ceq $case.State) "T-296 $($case.Label) reports only its own Git provenance"
+        Assert-That ($manifest.dependencyMode -ceq 'npm-install' -and $null -eq $manifest.testsPassed) "T-296 $($case.Label) marks fallback npm install and skipped tests"
+        Assert-That ($marker.lockfileSha256 -ieq (Get-FileHash -LiteralPath (Join-Path $destination 'package-lock.json')).Hash -and
+            $marker.lockfileSha256 -ceq $manifest.files['package-lock.json'] -and
+            $marker.manifestSha256 -ieq (Get-FileHash -LiteralPath $manifestPath).Hash) "T-296 $($case.Label) hashes generated lockfile and manifest"
+        if ($case.Label -eq 'tracked') {
+            Assert-That (!(Test-Path -LiteralPath (Join-Path $destination 'src/.env')) -and !$manifest.files.Contains('src/.env')) 'T-296 excludes ignored files from repository installations'
+        }
+    }
+    Rename-Item -LiteralPath (Join-Path $source 'config/git-empty.config') -NewName 'git-empty.disabled'
+    $failedDestination = Join-Path $fixture 'broken-inventory'
+    $failure = @(& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $source 'scripts/install-control-center.ps1') -PluginDir $failedDestination -V2Root $fixture -DevFolderRoot $fixture -KbRoot $fixture -HubRoot $fixture -SkipTests 2>&1)
+    Assert-That ($LASTEXITCODE -ne 0 -and ($failure -join ' ') -match 'GIT_CLEAN_EMPTY_CONFIG_MISSING') 'T-296 repository installation refuses unverifiable source inventory'
+    Assert-That (!(Test-Path -LiteralPath $failedDestination) -and
+        @(Get-ChildItem -LiteralPath $fixture -Filter 'broken-inventory.staging.*' -Force).Count -eq 0) 'T-296 source inventory failure leaves no installed or staged files'
+} finally {
+    Remove-GitFixtureTempDirectory $fixture
+}

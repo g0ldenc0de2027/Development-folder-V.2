@@ -21,16 +21,21 @@ $ownershipMarkerName = '.df-control-center-managed'
 
 function Get-ControlCenterSourceRevision {
     $revision = [ordered]@{ commit = $null; state = 'unavailable' }
-    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $git) { return $revision }
+    $gitModule = Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1'
+    if (!(Test-Path -LiteralPath (Join-Path $repoRoot '.git')) -or
+        !(Test-Path -LiteralPath $gitModule -PathType Leaf) -or
+        $null -eq (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) { return $revision }
 
-    $head = @(& $git.Source -C $repoRoot rev-parse --verify HEAD 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $head.Count -ne 1 -or $head[0] -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') { return $revision }
+    Import-Module $gitModule -ErrorAction Stop
+    $root = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('rev-parse', '--show-toplevel')
+    if ($root.ExitCode -ne 0 -or [IO.Path]::GetFullPath($root.StdOut.Trim()) -ine [IO.Path]::GetFullPath($repoRoot)) { return $revision }
+    $head = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('rev-parse', '--verify', 'HEAD')
+    if ($head.ExitCode -ne 0 -or $head.StdOut.Trim() -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') { return $revision }
 
-    $changes = @(& $git.Source -C $repoRoot status --porcelain=v1 --untracked-files=all -- control-center config/control-center/extensions.json scripts/install-control-center.ps1 2>$null)
-    if ($LASTEXITCODE -ne 0) { return $revision }
-    $revision.commit = $head[0]
-    $revision.state = if ($changes.Count -eq 0) { 'clean' } else { 'modified' }
+    $changes = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('status', '--porcelain=v1', '--untracked-files=all', '--', 'control-center', 'config/control-center/extensions.json', 'scripts/install-control-center.ps1')
+    if ($changes.ExitCode -ne 0) { return $revision }
+    $revision.commit = $head.StdOut.Trim()
+    $revision.state = if ([string]::IsNullOrWhiteSpace($changes.StdOut)) { 'clean' } else { 'modified' }
     return $revision
 }
 
@@ -166,18 +171,44 @@ $itemsToCopy = @(
     'test'
 )
 
-$sourceBefore = Get-ControlCenterSourceRevision
 $movedBackup = $false
 try {
-    foreach ($rel in $itemsToCopy) {
-        $srcPath = Join-Path $sourceDir $rel
-        $dstPath = Join-Path $stagingDir $rel
-        if (-not (Test-Path -LiteralPath $srcPath)) { continue }
-        Copy-Item -LiteralPath $srcPath -Destination $dstPath -Recurse:$((Test-Path -LiteralPath $srcPath -PathType Container)) -Force
+    $sourceBefore = Get-ControlCenterSourceRevision
+    $extManifestIsIncluded = $true
+    if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
+        if ($null -eq $sourceBefore.commit) { throw 'CONTROL_CENTER_SOURCE_INVENTORY_UNAVAILABLE' }
+        $fileList = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('-c', 'core.quotepath=false', 'ls-files', '--deduplicate', '--cached', '--others', '--exclude-standard', '--', 'control-center/', 'config/control-center/extensions.json')
+        if ($fileList.ExitCode -ne 0) { throw 'CONTROL_CENTER_SOURCE_INVENTORY_FAILED' }
+        $sourceFiles = @($fileList.StdOut -split "\r?\n")
+        $extManifestIsIncluded = $sourceFiles -ccontains 'config/control-center/extensions.json'
+        foreach ($file in $sourceFiles) {
+            if (!$file.StartsWith('control-center/', [StringComparison]::Ordinal)) { continue }
+            $rel = $file.Substring('control-center/'.Length)
+            if ($itemsToCopy -cnotcontains $rel.Split('/')[0]) { continue }
+            $srcPath = Join-Path $sourceDir $rel
+            if (!(Test-Path -LiteralPath $srcPath -PathType Leaf)) { continue }
+            $item = Get-Item -LiteralPath $srcPath -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "CONTROL_CENTER_SOURCE_REPARSE_POINT:$rel" }
+            $directory = $item.Directory
+            while ($null -ne $directory -and $directory.FullName -ine $repoRoot) {
+                if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "CONTROL_CENTER_SOURCE_REPARSE_POINT:$rel" }
+                $directory = $directory.Parent
+            }
+            $dstPath = Join-Path $stagingDir $rel
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dstPath))
+            [IO.File]::Copy($srcPath, $dstPath)
+        }
+    } else {
+        foreach ($rel in $itemsToCopy) {
+            $srcPath = Join-Path $sourceDir $rel
+            $dstPath = Join-Path $stagingDir $rel
+            if (!(Test-Path -LiteralPath $srcPath)) { continue }
+            Copy-Item -LiteralPath $srcPath -Destination $dstPath -Recurse:$((Test-Path -LiteralPath $srcPath -PathType Container)) -Force
+        }
     }
 
     $extManifestSrc = Join-Path (Join-Path (Join-Path $repoRoot 'config') 'control-center') 'extensions.json'
-    if (Test-Path -LiteralPath $extManifestSrc -PathType Leaf) {
+    if ($extManifestIsIncluded -and (Test-Path -LiteralPath $extManifestSrc -PathType Leaf)) {
         Copy-Item -LiteralPath $extManifestSrc -Destination (Join-Path $stagingDir 'default-extensions.json') -Force
     }
 
@@ -257,19 +288,23 @@ try {
         }
     }
 
+    $dependencyMode = 'skipped'
     $existingNodeModules = Join-Path $pluginDirFull 'node_modules'
     Push-Location -LiteralPath $stagingDir
     try {
         if (-not $SkipNpmInstall) {
             if (Test-Path -LiteralPath (Join-Path $stagingDir 'package-lock.json') -PathType Leaf) {
                 # Install lockfile-pinned devDependencies (esbuild) for UI build and tests, then prune after
+                $dependencyMode = 'npm-ci'
                 & npm ci --no-fund --no-audit
                 if ($LASTEXITCODE -ne 0) { throw "NPM_CI_FAILED:$LASTEXITCODE" }
             } else {
+                $dependencyMode = 'npm-install'
                 & npm install --no-fund --no-audit
                 if ($LASTEXITCODE -ne 0) { throw "NPM_INSTALL_FAILED:$LASTEXITCODE" }
             }
         } elseif ([IO.Directory]::Exists($existingNodeModules)) {
+            $dependencyMode = 'reused'
             Copy-Item -LiteralPath $existingNodeModules -Destination (Join-Path $stagingDir 'node_modules') -Recurse -Force
         }
         & npm run build
@@ -296,6 +331,9 @@ try {
     }
     $sourceCommit = if ($sourceState -eq 'unavailable') { $null } else { $sourceAfter.commit }
     $shippedPaths += 'dist/app.html'
+    if ($shippedPaths -cnotcontains 'package-lock.json' -and [IO.File]::Exists((Join-Path $stagingDir 'package-lock.json'))) {
+        $shippedPaths += 'package-lock.json'
+    }
     [Array]::Sort($shippedPaths, [StringComparer]::Ordinal)
     $fileHashes = [ordered]@{}
     foreach ($rel in $shippedPaths) {
@@ -307,7 +345,7 @@ try {
         schemaVersion = 1
         sourceCommit = $sourceCommit
         sourceState = $sourceState
-        dependencyMode = if ($SkipNpmInstall) { 'reused' } elseif ($fileHashes.Contains('package-lock.json')) { 'npm-ci' } else { 'npm-install' }
+        dependencyMode = $dependencyMode
         testsPassed = if ($SkipTests) { $null } else { $true }
         files = $fileHashes
     } | ConvertTo-Json -Depth 4
