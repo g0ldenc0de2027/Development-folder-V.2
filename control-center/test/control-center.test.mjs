@@ -21,7 +21,7 @@ import {
   PLUGIN_ROOT,
   resolveWorkspaceRoots,
 } from '../src/core/config-store.mjs';
-import { stripAnsi } from '../src/core/df-runner.mjs';
+import { runDfCli, stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
 import { addWorkDays, aggregateDailySeries, computeProjectLifecycleModel } from '../src/core/project-lifecycle.mjs';
 import { ProcessSupervisor, MAX_RETAINED_JOBS, resolvePwshExecutable } from '../src/core/process-supervisor.mjs';
@@ -116,6 +116,81 @@ async function makeTempSandbox() {
   ]);
   return { dir, hubRoot, codexHome, claudeHome, dataDir };
 }
+
+test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-json-'));
+  const scripts = path.join(root, 'scripts');
+  const script = path.join(scripts, 'df.ps1');
+  await fs.mkdir(scripts);
+  t.after(async () => {
+    await fs.unlink(script);
+    await fs.rmdir(scripts);
+    await fs.rmdir(root);
+  });
+  await fs.writeFile(script, [
+    'param([string]$Payload, [string]$Code)',
+    'if ($Payload -ceq "task" -and $Code -ceq "audit") { Write-Output "WORKTREE-AUDIT=PASS"; exit 0 }',
+    "if ($Payload -ceq 'version') { if ((@($Code) + $args) -match '^-+json$') { Write-Output '{\"version\":\"fixture\"}' } else { Write-Output 'fixture version' }; exit 0 }",
+    'if ($Payload -ceq "task" -and $Code -ceq "new") { Write-Output "fixture dry run"; exit 0 }',
+    'if ($Payload -ceq "doctor") { Write-Output "not JSON"; exit 0 }',
+    "if ($Payload -ceq 'warning') { Write-Output 'WARNING: fixture'; $Payload = '{\"status\":\"ready\"}' }",
+    'if ($Payload) { Write-Output $Payload }',
+    'exit $Code',
+  ].join('\n'));
+
+  for (const [payload, code, parseJson, ok, payloadValid, gateStatus] of [
+    ['warning', 0, true, true, true, 'ready'],
+    ['{"overall":"pass"}', 0, true, true, true, 'pass'],
+    ['[1,2]', 0, true, true, true, 'pass'],
+    ['', 0, true, false, false, 'invalid_payload'],
+    ['{broken', 0, true, false, false, 'invalid_payload'],
+    ['null', 0, true, false, false, 'invalid_payload'],
+    ['{broken', 4, true, false, false, 'fail'],
+    ['{"status":"rejected"}', 4, true, false, true, 'rejected'],
+    ['plain text', 0, false, true, true, 'pass'],
+  ]) {
+    const result = await runDfCli({ v2Root: root }, [payload, code], { parseJson });
+    const expected = { ok, payloadValid, gateStatus, exitCode: code, processOk: code === 0 };
+    const actual = Object.fromEntries(Object.keys(expected).map((key) => [key, result[key]]));
+    assert.deepEqual(actual, expected, JSON.stringify({ payload, code, parseJson }));
+  }
+
+  const auditEntries = [];
+  const ctx = {
+    roots: { v2Root: root },
+    store: {
+      appendOperatorAudit: async (...entry) => auditEntries.push(entry),
+      readRepoExtensions: async () => ({ extensions: [{ id: 'builtin-doctor', subcommand: ['doctor', '-Json'] }] }),
+      readControlConfig: async () => ({ customExtensions: [
+        { id: 'plain-version', subcommand: ['version'] },
+        { id: 'json-version', subcommand: ['version', '-Json'] },
+        { id: 'json-version-long', subcommand: ['version', '--jSoN'] },
+        { id: 'title-value', subcommand: ['task', 'new', '-DryRun', '-Title', '-Json'] },
+      ] }),
+    },
+  };
+  const taskTool = createQueueWorkbenchesModule().tools.find((tool) => tool.name === 'app_df_task_action');
+  const audit = await taskTool.handler({ action: 'task_audit' }, ctx);
+  assert.equal(audit.ok, true);
+  assert.equal(audit.stdout, 'WORKTREE-AUDIT=PASS');
+  assert.equal(auditEntries.at(-1)[2], 'ok=true');
+
+  const extensionTool = createExtensionsSystemModule().tools.find((tool) => tool.name === 'app_run_extension');
+  const plain = await extensionTool.handler({ extensionId: 'plain-version' }, ctx);
+  assert.equal(plain.ok, true);
+  for (const extensionId of ['json-version', 'json-version-long']) {
+    const json = await extensionTool.handler({ extensionId }, ctx);
+    assert.equal(json.ok, true);
+    assert.deepEqual(json.data, { version: 'fixture' });
+  }
+  const titleValue = await extensionTool.handler({ extensionId: 'title-value' }, ctx);
+  assert.equal(titleValue.ok, true);
+  assert.equal(titleValue.stdout, 'fixture dry run');
+  const invalidJson = await extensionTool.handler({ extensionId: 'builtin-doctor' }, ctx);
+  assert.equal(invalidJson.exitCode, 0);
+  assert.equal(invalidJson.ok, false);
+  assert.equal(invalidJson.gateStatus, 'invalid_payload');
+});
 
 test('redaction masks secrets, stripAnsi cleans VT sequences, and resolveScopedPath rejects traversal', () => {
   const bearerSecret = ['secret_token', '123456'].join('_');
