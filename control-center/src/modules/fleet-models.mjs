@@ -1,7 +1,14 @@
 import { computeProviderHealth, discoverAllAdapters } from '../core/adapters.mjs';
 import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, readCachedCliFreshness } from '../core/cli-freshness.mjs';
+import { buildFreeModelsSnapshot, readCachedFreeModelsRadar, scanAllFreeModels } from '../core/free-models-radar.mjs';
 import { clampInt, normalizeCustomProvider, PRIMARY_PROVIDER_IDS } from '../core/config-store.mjs';
+import {
+  getMimoDesktopSessionReply,
+  listMimoDesktopContacts,
+  reportMimoDesktopEvent,
+  talkToMimoDesktopSession,
+} from '../core/mimo-gateway-client.mjs';
 
 export function createFleetModelsModule() {
   let cachedAdapters = null;
@@ -31,12 +38,60 @@ export function createFleetModelsModule() {
         async handler(_args, ctx) {
           const controlConfig = await ctx.store.readControlConfig();
           cachedAdapters = await discoverAllAdapters({ store: ctx.store, controlConfig });
-          await ctx.store.appendOperatorAudit('probe_fleet', 'all_providers', 'Refreshed live health and model catalogs');
+          const [pricingCatalog, providersCatalog] = await Promise.all([
+            ctx.store.readPricingCatalog(),
+            ctx.store.readProvidersCatalog(),
+          ]);
+          const freeModelsRadar = await scanAllFreeModels({
+            adapters: cachedAdapters,
+            controlConfig,
+            pricingCatalog,
+            providersCatalog,
+            store: ctx.store,
+            force: true,
+          });
+          await ctx.store.appendOperatorAudit('probe_fleet', 'all_providers', `Refreshed live health, catalogs, and free models (${freeModelsRadar.freeCount})`);
           return {
             ok: true,
             probedAtUtc: new Date().toISOString(),
             providersCount: Object.keys(cachedAdapters.all).length,
+            freeModelsRadar,
           };
+        },
+      },
+      {
+        name: 'app_scan_free_models',
+        title: 'Scan All AI & IDE Providers for Free Models',
+        description: 'Periodically checks all installed and catalog AI/IDE providers for free (0.00x / $0 / promo) models and updates the cache.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            force: { type: 'boolean' },
+          },
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const controlConfig = await ctx.store.readControlConfig();
+          const adapters = await discoverAllAdapters({ store: ctx.store, controlConfig });
+          cachedAdapters = adapters;
+          const [pricingCatalog, providersCatalog] = await Promise.all([
+            ctx.store.readPricingCatalog(),
+            ctx.store.readProvidersCatalog(),
+          ]);
+          const freeModelsRadar = await scanAllFreeModels({
+            adapters,
+            controlConfig,
+            pricingCatalog,
+            providersCatalog,
+            store: ctx.store,
+            force: args?.force !== false,
+          });
+          await ctx.store.appendOperatorAudit(
+            'scan_free_models',
+            'free_radar',
+            `free=${freeModelsRadar.freeCount}, connected=${freeModelsRadar.connectedFreeAiCount}/${freeModelsRadar.totalFreeAiCount}`,
+          );
+          return { ok: true, freeModelsRadar };
         },
       },
       {
@@ -106,64 +161,66 @@ export function createFleetModelsModule() {
             throw new Error('INVALID_AGENT_ID');
           }
 
-          const cfg = await ctx.store.readControlConfig();
-          const cur = cfg.agents[agentId] || {
-            enabled: false,
-            role: 'worker_and_reviewer',
-            channel: 'IDE',
-            executionMode: 'relay_workbench',
-            command: '',
-            argsTemplate: [],
-            modelFlag: '--model',
-            effortFlag: '',
-            model: '',
-            reasoningEffort: '',
-            fallbackModel: '',
-            profile: '',
-            leadWriteCapable: PRIMARY_PROVIDER_IDS.includes(agentId),
-            apiConfigured: false,
-            maxConcurrent: agentId === 'zcode' ? 2 : 1,
-            timeoutMinutes: cfg.defaultTimeoutMinutes || 25,
-            maxAttempts: cfg.defaultMaxAttempts || 2,
-          };
+          const savedCfg = await ctx.store.mutateControlConfig((cfg) => {
+            const cur = cfg.agents[agentId] || {
+              enabled: false,
+              role: 'worker_and_reviewer',
+              channel: 'IDE',
+              executionMode: 'relay_workbench',
+              command: '',
+              argsTemplate: [],
+              modelFlag: '--model',
+              effortFlag: '',
+              model: '',
+              reasoningEffort: '',
+              fallbackModel: '',
+              profile: '',
+              leadWriteCapable: PRIMARY_PROVIDER_IDS.includes(agentId),
+              apiConfigured: false,
+              maxConcurrent: agentId === 'zcode' ? 2 : 1,
+              timeoutMinutes: cfg.defaultTimeoutMinutes || 25,
+              maxAttempts: cfg.defaultMaxAttempts || 2,
+            };
 
-          if (args.enabled !== undefined) cur.enabled = Boolean(args.enabled);
-          if (typeof args.model === 'string') cur.model = args.model.trim();
-          if (typeof args.reasoningEffort === 'string') cur.reasoningEffort = args.reasoningEffort.trim();
-          if (typeof args.fallbackModel === 'string') cur.fallbackModel = args.fallbackModel.trim();
-          if (typeof args.profile === 'string') cur.profile = args.profile.trim();
-          if (typeof args.channel === 'string' && ['IDE', 'API', 'CLI'].includes(args.channel)) {
-            cur.channel = args.channel;
-            if (args.executionMode === undefined) {
-              cur.executionMode = args.channel === 'CLI'
-                ? 'cli_headless'
-                : (agentId === 'antigravity' ? 'coordinator_native' : 'relay_workbench');
+            if (args.enabled !== undefined) cur.enabled = Boolean(args.enabled);
+            if (typeof args.model === 'string') cur.model = args.model.trim();
+            if (typeof args.reasoningEffort === 'string') cur.reasoningEffort = args.reasoningEffort.trim();
+            if (typeof args.fallbackModel === 'string') cur.fallbackModel = args.fallbackModel.trim();
+            if (typeof args.profile === 'string') cur.profile = args.profile.trim();
+            if (typeof args.channel === 'string' && ['IDE', 'API', 'CLI'].includes(args.channel)) {
+              cur.channel = args.channel;
+              if (args.executionMode === undefined) {
+                cur.executionMode = args.channel === 'CLI'
+                  ? 'cli_headless'
+                  : (agentId === 'antigravity' ? 'coordinator_native' : 'relay_workbench');
+              }
             }
-          }
-          if (typeof args.executionMode === 'string') cur.executionMode = args.executionMode;
-          if (args.leadWriteCapable !== undefined) cur.leadWriteCapable = Boolean(args.leadWriteCapable);
-          if (args.apiConfigured !== undefined) cur.apiConfigured = Boolean(args.apiConfigured);
-          if (typeof args.command === 'string') cur.command = args.command.trim();
-          if (Array.isArray(args.argsTemplate)) cur.argsTemplate = args.argsTemplate.map((x) => String(x));
-          if (typeof args.modelFlag === 'string') cur.modelFlag = args.modelFlag.trim();
-          if (typeof args.effortFlag === 'string') cur.effortFlag = args.effortFlag.trim();
-          if (args.maxConcurrent !== undefined) cur.maxConcurrent = clampInt(args.maxConcurrent, 1, 8, cur.maxConcurrent);
-          if (args.timeoutMinutes !== undefined) cur.timeoutMinutes = clampInt(args.timeoutMinutes, 5, 120, cur.timeoutMinutes);
-          if (args.maxAttempts !== undefined) cur.maxAttempts = clampInt(args.maxAttempts, 1, 5, cur.maxAttempts);
+            if (typeof args.executionMode === 'string') cur.executionMode = args.executionMode;
+            if (args.leadWriteCapable !== undefined) cur.leadWriteCapable = Boolean(args.leadWriteCapable);
+            if (args.apiConfigured !== undefined) cur.apiConfigured = Boolean(args.apiConfigured);
+            if (typeof args.command === 'string') cur.command = args.command.trim();
+            if (Array.isArray(args.argsTemplate)) cur.argsTemplate = args.argsTemplate.map((x) => String(x));
+            if (typeof args.modelFlag === 'string') cur.modelFlag = args.modelFlag.trim();
+            if (typeof args.effortFlag === 'string') cur.effortFlag = args.effortFlag.trim();
+            if (args.maxConcurrent !== undefined) cur.maxConcurrent = clampInt(args.maxConcurrent, 1, 8, cur.maxConcurrent);
+            if (args.timeoutMinutes !== undefined) cur.timeoutMinutes = clampInt(args.timeoutMinutes, 5, 120, cur.timeoutMinutes);
+            if (args.maxAttempts !== undefined) cur.maxAttempts = clampInt(args.maxAttempts, 1, 5, cur.maxAttempts);
 
-          if (typeof args.addCustomModel === 'string' && args.addCustomModel.trim()) {
-            const slug = args.addCustomModel.trim();
-            if (!cfg.customModels[agentId]) cfg.customModels[agentId] = [];
-            if (!cfg.customModels[agentId].includes(slug)) {
-              cfg.customModels[agentId].push(slug);
+            if (typeof args.addCustomModel === 'string' && args.addCustomModel.trim()) {
+              const slug = args.addCustomModel.trim();
+              if (!cfg.customModels[agentId]) cfg.customModels[agentId] = [];
+              if (!cfg.customModels[agentId].includes(slug)) {
+                cfg.customModels[agentId].push(slug);
+              }
+              if (args.model === undefined) {
+                cur.model = slug;
+              }
             }
-            if (args.model === undefined) {
-              cur.model = slug;
-            }
-          }
 
-          cfg.agents[agentId] = cur;
-          const savedCfg = await ctx.store.writeControlConfig(cfg);
+            cfg.agents[agentId] = cur;
+            return cfg;
+          });
+          const cur = savedCfg.agents[agentId];
 
           // Sync relevant fields to agent-scoreboard.json if agent entry exists
           const sb = await ctx.store.readScoreboard();
@@ -227,26 +284,28 @@ export function createFleetModelsModule() {
             throw new Error(`PROVIDER_ID_RESERVED:${normalized.id}`);
           }
 
-          const cfg = await ctx.store.readControlConfig();
-          cfg.customProviders = cfg.customProviders.filter((p) => p.id !== normalized.id);
-          cfg.customProviders.push(normalized);
-          cfg.agents[normalized.id] = {
-            enabled: Boolean(args?.enabled ?? true),
-            role: 'worker_and_reviewer',
-            executionMode: normalized.executionMode,
-            command: normalized.defaultCommand,
-            argsTemplate: normalized.defaultArgs,
-            modelFlag: normalized.modelFlag,
-            effortFlag: normalized.effortFlag,
-            model: normalized.models[0]?.id || '',
-            reasoningEffort: normalized.supportedEfforts[0] || '',
-            fallbackModel: '',
-            profile: '',
-            maxConcurrent: 1,
-            timeoutMinutes: cfg.defaultTimeoutMinutes || 25,
-            maxAttempts: cfg.defaultMaxAttempts || 2,
-          };
-          await ctx.store.writeControlConfig(cfg);
+          await ctx.store.mutateControlConfig((c) => {
+            c.customProviders = (c.customProviders || []).filter((p) => p.id !== normalized.id);
+            c.customProviders.push(normalized);
+            c.agents[normalized.id] = {
+              enabled: Boolean(args?.enabled ?? true),
+              role: 'worker_and_reviewer',
+              channel: normalized.category === 'ide' ? 'IDE' : 'CLI',
+              executionMode: normalized.executionMode,
+              command: normalized.defaultCommand,
+              argsTemplate: normalized.defaultArgs,
+              modelFlag: normalized.modelFlag,
+              effortFlag: normalized.effortFlag,
+              model: normalized.models[0]?.id || '',
+              reasoningEffort: normalized.supportedEfforts[0] || '',
+              fallbackModel: '',
+              profile: '',
+              maxConcurrent: 1,
+              timeoutMinutes: c.defaultTimeoutMinutes || 25,
+              maxAttempts: c.defaultMaxAttempts || 2,
+            };
+            return c;
+          });
           cachedAdapters = null;
           await ctx.store.appendOperatorAudit('register_provider', normalized.id, `${normalized.displayName} (${normalized.executionMode})`);
           return { ok: true, provider: normalized };
@@ -266,15 +325,16 @@ export function createFleetModelsModule() {
         visibility: ['app'],
         async handler(args, ctx) {
           const pid = String(args?.providerId || '').trim().toLowerCase();
-          const cfg = await ctx.store.readControlConfig();
-          const before = cfg.customProviders.length;
-          cfg.customProviders = cfg.customProviders.filter((p) => p.id !== pid);
-          if (cfg.customProviders.length === before) {
-            throw new Error(`CUSTOM_PROVIDER_NOT_FOUND:${pid}`);
-          }
-          delete cfg.agents[pid];
-          delete cfg.customModels[pid];
-          await ctx.store.writeControlConfig(cfg);
+          await ctx.store.mutateControlConfig((cfg) => {
+            const before = cfg.customProviders.length;
+            cfg.customProviders = cfg.customProviders.filter((p) => p.id !== pid);
+            if (cfg.customProviders.length === before) {
+              throw new Error(`CUSTOM_PROVIDER_NOT_FOUND:${pid}`);
+            }
+            delete cfg.agents[pid];
+            delete cfg.customModels[pid];
+            return cfg;
+          });
           cachedAdapters = null;
           await ctx.store.appendOperatorAudit('remove_provider', pid, 'Removed custom provider');
           return { ok: true, providerId: pid };
@@ -298,29 +358,99 @@ export function createFleetModelsModule() {
         },
         visibility: ['app'],
         async handler(args, ctx) {
-          const cfg = await ctx.store.readControlConfig();
-          if (args.queuePaused !== undefined) cfg.queuePaused = Boolean(args.queuePaused);
-          if (args.crossVendorRequired !== undefined) cfg.crossVendorRequired = Boolean(args.crossVendorRequired);
-          if (args.enableFailover !== undefined) cfg.enableFailover = Boolean(args.enableFailover);
-          if (Array.isArray(args.failoverOrder) && args.failoverOrder.length > 0) {
-            cfg.failoverOrder = args.failoverOrder.map((x) => String(x).trim()).filter(Boolean);
-          }
-          if (args.maxParallelWave !== undefined) cfg.maxParallelWave = clampInt(args.maxParallelWave, 1, 32, cfg.maxParallelWave);
-          if (args.defaultTimeoutMinutes !== undefined) cfg.defaultTimeoutMinutes = clampInt(args.defaultTimeoutMinutes, 5, 120, cfg.defaultTimeoutMinutes);
-          if (args.defaultMaxAttempts !== undefined) cfg.defaultMaxAttempts = clampInt(args.defaultMaxAttempts, 1, 5, cfg.defaultMaxAttempts);
-          const saved = await ctx.store.writeControlConfig(cfg);
+          const saved = await ctx.store.mutateControlConfig((cfg) => {
+            if (args.queuePaused !== undefined) cfg.queuePaused = Boolean(args.queuePaused);
+            if (args.crossVendorRequired !== undefined) cfg.crossVendorRequired = Boolean(args.crossVendorRequired);
+            if (args.enableFailover !== undefined) cfg.enableFailover = Boolean(args.enableFailover);
+            if (Array.isArray(args.failoverOrder) && args.failoverOrder.length > 0) {
+              cfg.failoverOrder = args.failoverOrder.map((x) => String(x).trim()).filter(Boolean);
+            }
+            if (args.maxParallelWave !== undefined) cfg.maxParallelWave = clampInt(args.maxParallelWave, 1, 32, cfg.maxParallelWave);
+            if (args.defaultTimeoutMinutes !== undefined) cfg.defaultTimeoutMinutes = clampInt(args.defaultTimeoutMinutes, 5, 120, cfg.defaultTimeoutMinutes);
+            if (args.defaultMaxAttempts !== undefined) cfg.defaultMaxAttempts = clampInt(args.defaultMaxAttempts, 1, 5, cfg.defaultMaxAttempts);
+            return cfg;
+          });
           await ctx.store.appendOperatorAudit('update_policies', 'guardrails', `crossVendor=${saved.crossVendorRequired}, failover=${saved.enableFailover}, maxParallel=${saved.maxParallelWave}`);
           return { ok: true, policies: saved };
+        },
+      },
+      {
+        name: 'app_mimo_desktop_gateway',
+        title: 'Invoke Xiaomi MiMo Desktop Agent Gateway',
+        description: 'Sends prompts or queries contacts/replies directly through the running Xiaomi MiMo AI Desktop gateway without consuming separate platform API balance.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['contacts', 'talk', 'reply', 'report_event'] },
+            message: { type: 'string' },
+            contact: { type: 'string' },
+            contactId: { type: 'string' },
+            mode: { type: 'string', enum: ['sync', 'async'] },
+            requestId: { type: 'string' },
+            source: { type: 'string' },
+            type: { type: 'string' },
+            subject: { type: 'string' },
+            summary: { type: 'string' },
+            timeoutMs: { type: 'number' },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || '').trim();
+          const opts = ctx?.mimoGatewayOptions && typeof ctx.mimoGatewayOptions === 'object'
+            ? { ...ctx.mimoGatewayOptions }
+            : {};
+          let result;
+          if (action === 'contacts') {
+            result = await listMimoDesktopContacts({ ...opts, timeoutMs: args?.timeoutMs || 15000 });
+          } else if (action === 'talk') {
+            result = await talkToMimoDesktopSession({
+              ...opts,
+              message: String(args?.message || ''),
+              contact: args?.contact ? String(args.contact) : '',
+              contactId: args?.contactId ? String(args.contactId) : '',
+              mode: args?.mode === 'async' ? 'async' : 'sync',
+              requestId: args?.requestId ? String(args.requestId) : '',
+              timeoutMs: args?.timeoutMs || (args?.mode === 'async' ? 15000 : 135000),
+            });
+          } else if (action === 'reply') {
+            result = await getMimoDesktopSessionReply({
+              ...opts,
+              requestId: String(args?.requestId || ''),
+              timeoutMs: args?.timeoutMs || 15000,
+            });
+          } else if (action === 'report_event') {
+            result = await reportMimoDesktopEvent({
+              ...opts,
+              source: args?.source ? String(args.source) : 'df-control-center',
+              type: String(args?.type || 'task.event'),
+              subject: String(args?.subject || ''),
+              summary: String(args?.summary || ''),
+              timeoutMs: args?.timeoutMs || 15000,
+            });
+          } else {
+            return { ok: false, error: `Unknown action: ${action}` };
+          }
+          await ctx.store.appendOperatorAudit(
+            'mimo_desktop_gateway',
+            action,
+            `ok=${Boolean(result?.ok)}${result?.error ? ` err=${String(result.error).slice(0, 120)}` : ''}`,
+          );
+          return result;
         },
       },
     ],
 
     async getSummary(ctx) {
       const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
-      const [adapters, arbiterLedger, cachedFreshness] = await Promise.all([
+      const [adapters, arbiterLedger, cachedFreshness, cachedFreeRadar, pricingCatalog, providersCatalog] = await Promise.all([
         ensureAdapters(ctx, false),
         readArbiterLedgerSnapshot(v2Root),
         readCachedCliFreshness(ctx.store),
+        readCachedFreeModelsRadar(ctx.store),
+        ctx.store.readPricingCatalog(),
+        ctx.store.readProvidersCatalog(),
       ]);
       const sbById = new Map((ctx.scoreboard.agents || []).map((a) => [a.id, a]));
       const cfg = ctx.controlConfig;
@@ -422,6 +552,17 @@ export function createFleetModelsModule() {
         .filter((p) => p.health.light === 'GREEN')
         .reduce((acc, p) => acc + (Number(p.config.maxConcurrent) || 1), 0);
 
+      const freeModelsRadar = buildFreeModelsSnapshot({
+        providerCards: allProviders,
+        controlConfig: cfg,
+        pricingCatalog,
+        providersCatalog,
+        prevItems: cachedFreeRadar.items || [],
+        checkedAtUtc: cachedFreeRadar.checkedAtUtc,
+        ttlMs: cachedFreeRadar.ttlMs,
+        autoCheckDue: cachedFreeRadar.autoCheckDue,
+      });
+
       const alerts = [];
       for (const p of allProviders) {
         if (p.config.enabled && p.health.light === 'RED') {
@@ -471,6 +612,7 @@ export function createFleetModelsModule() {
             notInstalledCount: cachedFreshness?.summary?.notInstalledCount ?? arbiterLedger.telemetrySummary?.notInstalledCount ?? 0,
             failedCount: cachedFreshness?.summary?.failedCount ?? 0,
           },
+          freeModelsRadar,
           policies: {
             queuePaused: cfg.queuePaused,
             crossVendorRequired: cfg.crossVendorRequired,

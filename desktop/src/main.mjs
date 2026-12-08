@@ -1,8 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const BRIDGE_CHANNELS = Object.freeze([
   'cockpit:status', 'arbiter:summary', 'telemetry:read', 'kb:search', 'control:ping',
@@ -66,7 +67,99 @@ function isRecord(value) {
     Object.getPrototypeOf(value) === Object.prototype;
 }
 
-export function invokeBridgeChannel({ channel, payload, role = 'renderer' } = {}) {
+function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
+  const candidates = [];
+  if (arbiterDbPath) candidates.push(arbiterDbPath);
+  if (dataRoot) candidates.push(path.join(dataRoot, 'runtime.sqlite'));
+  for (const dbFile of candidates) {
+    if (!dbFile || !existsSync(dbFile)) continue;
+    let db = null;
+    try {
+      db = new DatabaseSync(dbFile, { readOnly: true });
+      const hasTasks = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").get());
+      const hasRuns = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get());
+      const hasWaves = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='waves'").get());
+      if (!hasTasks && !hasRuns && !hasWaves) {
+        return { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0 };
+      }
+      const tasks = hasTasks ? Number(db.prepare('SELECT COUNT(*) AS c FROM tasks').get()?.c || 0) : 0;
+      const activeRuns = hasRuns ? Number(db.prepare("SELECT COUNT(*) AS c FROM runs WHERE state IN ('STARTING', 'RUNNING')").get()?.c || 0) : 0;
+      const waves = hasWaves ? Number(db.prepare('SELECT COUNT(*) AS c FROM waves').get()?.c || 0) : 0;
+      return { status: 'ready', dbPresent: true, activeRuns, tasks, waves };
+    } catch {
+      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0 };
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  }
+  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0 };
+}
+
+function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
+  if (!dataRoot) return { source: 'none', events: [] };
+  const logsDir = path.join(dataRoot, 'logs');
+  const candidates = [
+    path.join(logsDir, 'telemetry.jsonl'),
+    path.join(logsDir, 'operator-audit.jsonl'),
+  ];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    let fd = null;
+    try {
+      const st = statSync(filePath);
+      if (st.size <= 0) return { source: path.basename(filePath), events: [] };
+      const readSize = Math.min(st.size, 64 * 1024);
+      const start = Math.max(0, st.size - readSize);
+      const buf = Buffer.allocUnsafe(readSize);
+      fd = openSync(filePath, 'r');
+      const bytesRead = readSync(fd, buf, 0, readSize, start);
+      let raw = buf.subarray(0, bytesRead).toString('utf8');
+      if (start > 0) {
+        const nl = raw.indexOf('\n');
+        raw = nl >= 0 ? raw.slice(nl + 1) : '';
+      }
+      const lines = raw.replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim().length > 0);
+      const events = [];
+      for (const line of lines.slice(-maxEvents)) {
+        try {
+          events.push(JSON.parse(line));
+        } catch {}
+      }
+      return { source: path.basename(filePath), events };
+    } catch {
+      return { source: path.basename(filePath), events: [] };
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd); } catch {}
+      }
+    }
+  }
+  return { source: 'none', events: [] };
+}
+
+function resolveDesktopUiHtml(uiBundlePath = '') {
+  const candidates = [];
+  if (uiBundlePath) candidates.push(uiBundlePath);
+  const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  candidates.push(path.resolve(selfDir, '../../control-center/dist/app.html'));
+  for (const cand of candidates) {
+    if (cand && existsSync(cand)) {
+      try {
+        return readFileSync(cand, 'utf8');
+      } catch {}
+    }
+  }
+  return [
+    '<!doctype html>',
+    '<html lang="ru"><head><meta charset="utf-8"><title>DF Control Center Desktop</title></head>',
+    '<body style="font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:24px;">',
+    '<h1>DF Control Center Desktop Shell</h1>',
+    '<p id="status">Desktop bridge is online on 127.0.0.1. Connect Control Center UI bundle at control-center/dist/app.html.</p>',
+    '</body></html>',
+  ].join('');
+}
+
+export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataRoot = '', arbiterDbPath = '' } = {}) {
   if (role !== 'renderer' || !BRIDGE_CHANNELS.includes(channel)) {
     throw new Error('FORBIDDEN_BRIDGE_CHANNEL');
   }
@@ -84,10 +177,15 @@ export function invokeBridgeChannel({ channel, payload, role = 'renderer' } = {}
     throw new Error('INVALID_BRIDGE_PAYLOAD');
   }
 
+  if (channel === 'arbiter:summary') {
+    return { ok: true, channel, payload: readArbiterSummaryFromDisk(dataRoot, arbiterDbPath) };
+  }
+  if (channel === 'telemetry:read') {
+    return { ok: true, channel, payload: readBoundedTelemetryEvents(dataRoot) };
+  }
+
   const results = {
     'cockpit:status': { status: 'ready' },
-    'arbiter:summary': { status: 'unavailable' },
-    'telemetry:read': { events: [] },
     'control:ping': { pong: true },
   };
   return { ok: true, channel, payload: results[channel] };
@@ -129,6 +227,7 @@ function hash(value) {
 export function createDesktopServer({
   dataRoot, host = '127.0.0.1', port = 0, allowLan = false,
   launchToken = generateLaunchToken(), maxAuthFailures = 3, lockoutMs = 60000,
+  arbiterDbPath = '', uiBundlePath = '',
 } = {}) {
   dataRoot = assertSafeNtfsDataRoot(dataRoot);
   allowLan = allowLan === true;
@@ -199,6 +298,18 @@ export function createDesktopServer({
       return;
     }
 
+    if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      const html = resolveDesktopUiHtml(uiBundlePath);
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'self' 'unsafe-inline'",
+      });
+      response.end(html);
+      return;
+    }
+
     if (request.method === 'GET' && pathname === '/api/health') {
       sendJson(response, 200, { ok: true, bridgeChannels: BRIDGE_CHANNELS, dataRootConfigured: true, dataRootName: path.basename(dataRoot), allowLan });
       return;
@@ -209,7 +320,7 @@ export function createDesktopServer({
         const body = await readBridgeRequest(request);
         if (!isRecord(body)) throw new Error('INVALID_BRIDGE_PAYLOAD');
         const { channel, payload } = body;
-        sendJson(response, 200, invokeBridgeChannel({ channel, payload }));
+        sendJson(response, 200, invokeBridgeChannel({ channel, payload, dataRoot, arbiterDbPath }));
       } catch (error) {
         if (response.destroyed) return;
         const statuses = new Map([

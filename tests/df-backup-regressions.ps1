@@ -217,6 +217,49 @@ try {
     Assert-That ($LASTEXITCODE -eq 0) 'CLI df backup drill exits cleanly'
     $drillObj = ($drillOut -join "`n") | ConvertFrom-Json
     Assert-That ($drillObj.integrity -ceq 'pass' -and $drillObj.rpoTargetOk -and $drillObj.restoredFileCount -gt 8) 'CLI df backup drill verifies restored KB cleanly'
+
+    # 10. A3-09: Highly compressible >64KB file backed up cleanly without failing BACKUP_ZIP_BOMB_RATIO in verifier
+    $compStudio = Join-Path $fixtureRoot 'comp-studio'
+    [void][IO.Directory]::CreateDirectory((Join-Path $compStudio 'tasks'))
+    [IO.File]::WriteAllText((Join-Path $compStudio 'AGENTS.md'), "# Comp Studio`n", $utf8)
+    [IO.File]::WriteAllBytes((Join-Path $compStudio 'tasks/large-sparse.log'), [byte[]]::new(262144))
+    $compOut = Join-Path $fixtureRoot 'comp-bak-out'
+    $compBak = Invoke-DfBackupRun -ProjectRoot $compStudio -OutDir $compOut
+    $compVer = Test-DfBackupArchive -ArchivePath $compBak.archivePath
+    Assert-That ($compBak.status -ceq 'created' -and $compVer.status -ceq 'pass' -and $compVer.verifiedFiles -eq 2) 'A3-09: Backup stores high-ratio compressible files cleanly so Test-DfBackupArchive passes'
+
+    # 11. Wave 4 (REQ-02, REQ-09): Restore-DfBackupArchive, CLI df backup restore, and drill primary error propagation
+    $cyrStudio = Join-Path $fixtureRoot 'cyr-studio'
+    [void][IO.Directory]::CreateDirectory((Join-Path $cyrStudio 'rules'))
+    [IO.File]::WriteAllText((Join-Path $cyrStudio 'AGENTS.md'), "# Cyr Studio`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $cyrStudio 'rules/Заметка.md'), "Кириллица restored ok.`n", $utf8)
+    $cyrOut = Join-Path $fixtureRoot 'cyr-bak-out'
+    $cyrBak = Invoke-DfBackupRun -ProjectRoot $cyrStudio -OutDir $cyrOut
+
+    $restoreDryDir = Join-Path $fixtureRoot 'restore-dry'
+    $restDry = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $restoreDryDir -DryRun
+    Assert-That ($restDry.status -ceq 'dry_run' -and $restDry.restoredFiles -eq 2 -and (-not [IO.Directory]::Exists($restoreDryDir))) 'REQ-02: Restore-DfBackupArchive -DryRun verifies archive without writing files'
+
+    $restoreDir = Join-Path $fixtureRoot 'restore-target'
+    $restLive = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli backup restore -ArchivePath $cyrBak.archivePath -OutDir $restoreDir -Json
+    Assert-That ($LASTEXITCODE -eq 0) 'REQ-02: CLI df backup restore exits cleanly'
+    $restObj = ($restLive -join "`n") | ConvertFrom-Json
+    Assert-That ($restObj.status -ceq 'restored' -and $restObj.restoredFiles -eq 2 -and [IO.File]::Exists((Join-Path $restoreDir 'studio/rules/Заметка.md'))) 'REQ-02: CLI df backup restore restores UTF-8 Cyrillic files accurately'
+
+    $nonEmptyErr = $false
+    try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $restoreDir } catch { $nonEmptyErr = ($_.Exception.Message -ceq 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY') }
+    Assert-That $nonEmptyErr 'REQ-02: Restore-DfBackupArchive blocks non-empty OutDir without -Force'
+
+    $restForce = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $restoreDir -Force
+    Assert-That ($restForce.status -ceq 'restored' -and $restForce.restoredFiles -eq 2) 'REQ-02: Restore-DfBackupArchive -Force overwrites existing OutDir cleanly'
+
+    $insideRepoRestoreErr = $false
+    try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir (Join-Path $repoRoot 'temp/restore-should-fail') } catch { $insideRepoRestoreErr = ($_.Exception.Message -ceq 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO') }
+    Assert-That $insideRepoRestoreErr 'REQ-02: Restore-DfBackupArchive blocks OutDir inside Git repository'
+
+    $drillErrMsg = ''
+    try { $null = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot -ArchivePath (Join-Path $fixtureRoot 'nonexistent-archive.zip') } catch { $drillErrMsg = $_.Exception.Message }
+    Assert-That ($drillErrMsg -cne '' -and $drillErrMsg -cne 'BACKUP_DRILL_CLEANUP_UNSAFE') 'REQ-09: Test-DfBackupRestoreDrill preserves primary exception when staging fails before completion'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

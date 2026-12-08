@@ -263,9 +263,10 @@ export function settleReservationInTx(db, {
     }
 
     if (usageUnknown || actualUsd === null || actualUsd === undefined) {
+      const remainingCap = Math.max(0.01, roundUsd(Number(res.cap_usd) - Number(res.settled_usd)));
       const worstCase = worstCaseUsd !== null && worstCaseUsd !== undefined
-        ? Math.max(0.01, roundUsd(worstCaseUsd))
-        : Math.max(0.01, roundUsd(Number(res.cap_usd) - Number(res.settled_usd)));
+        ? Math.max(remainingCap, roundUsd(worstCaseUsd))
+        : remainingCap;
       const addedUnresolved = Math.max(0, roundUsd(worstCase - Number(res.unresolved_usd)));
       const nextUnresolved = roundUsd(Number(res.unresolved_usd) + addedUnresolved);
 

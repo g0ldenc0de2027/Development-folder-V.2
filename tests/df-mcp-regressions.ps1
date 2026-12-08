@@ -628,6 +628,44 @@ try {
         $lcCall = (Invoke-McpRequest -RequestJson $lcReq -Context $lcCtx) | ConvertFrom-Json
         $lcPayload = $lcCall.result.content[0].text | ConvertFrom-Json
         Assert-That (-not $lcCall.result.isError -and $lcPayload.authorized -eq $true -and $lcPayload.status -ceq 'pass') 'MCP lifecycle_status verifies signed G4 override via trustedApprovalKeysPath'
+
+        # A3-14: orch_status activeRuns, orch_tasks latestAssignmentStatus, and orch_budget cpao
+        $arbDir = Join-Path $lcMcpProj '.work/arbiter'
+        [void][IO.Directory]::CreateDirectory($arbDir)
+        $arbDb = (Join-Path $arbDir 'runtime.sqlite').Replace('\', '/')
+        $seedSql = @(
+            'CREATE TABLE tasks (task_id TEXT PRIMARY KEY, lifecycle_state TEXT, data_class TEXT, spec_epoch TEXT, updated_at_utc TEXT);',
+            'CREATE TABLE assignments (assignment_id TEXT PRIMARY KEY, task_id TEXT, revision_no INTEGER, attempt_no INTEGER, status TEXT);',
+            'CREATE TABLE runs (run_id TEXT PRIMARY KEY, state TEXT);',
+            'CREATE TABLE permits (permit_id TEXT PRIMARY KEY);',
+            'CREATE TABLE reservations (reservation_id TEXT PRIMARY KEY, cap_usd REAL, settled_usd REAL, unresolved_usd REAL, state TEXT, updated_at_utc TEXT);',
+            'CREATE TABLE dispatch_outbox (outbox_id TEXT PRIMARY KEY);',
+            'CREATE TABLE coordinator_leases (id INTEGER PRIMARY KEY, principal_id TEXT, lease_epoch INTEGER, heartbeat_utc TEXT, expires_utc TEXT);',
+            'CREATE TABLE project_budgets (project_id TEXT, spec_epoch TEXT, approved_cap_usd REAL, settled_usd REAL, unresolved_liability_usd REAL, accepted_outcomes INTEGER, total_spend_with_rework_usd REAL, updated_at_utc TEXT);',
+            "INSERT INTO tasks VALUES ('T-901', 'RUNNING', 'INTERNAL', 'v1', '2026-12-08T10:00:00Z');",
+            "INSERT INTO assignments VALUES ('A-1', 'T-901', 0, 1, 'SUPERSEDED'), ('A-2', 'T-901', 0, 2, 'ACTIVE');",
+            "INSERT INTO runs VALUES ('R-1', 'RUNNING'), ('R-2', 'SUCCEEDED');",
+            "INSERT INTO project_budgets VALUES ('V2', 'v1', 100.0, 12.5, 0.0, 5, 12.5, '2026-12-08T10:00:00Z');"
+        ) -join ' '
+        $seedJs = @"
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync('$arbDb');
+db.exec($(ConvertTo-Json $seedSql -Compress));
+db.close();
+"@
+        $nodeExe = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+        $seedJs | & $nodeExe --input-type=module -
+        if ($LASTEXITCODE -ne 0) { throw "SEED_ARBITER_DB_FAILED:$LASTEXITCODE" }
+        $arbCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId }
+        $oSt = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":706,"method":"tools/call","params":{"name":"orch_status","arguments":{}}}' -Context $arbCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+        $oTk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":707,"method":"tools/call","params":{"name":"orch_tasks","arguments":{"limit":10}}}' -Context $arbCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+        $oBg = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":708,"method":"tools/call","params":{"name":"orch_budget","arguments":{}}}' -Context $arbCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+        Assert-That (
+            $oSt.activeRuns -eq 1 -and
+            $oTk.items[0].latestAssignmentStatus -ceq 'ACTIVE' -and
+            $oBg.cpao.acceptedOutcomes -eq 5 -and
+            $oBg.cpao.costPerAcceptedOutcomeUsd -eq 2.5
+        ) 'A3-14: orch_status returns activeRuns, orch_tasks returns latestAssignmentStatus, and orch_budget returns cpao'
     } finally {
         $lcKey.Dispose()
     }

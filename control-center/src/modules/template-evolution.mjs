@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { runDfCli } from '../core/df-runner.mjs';
+import { assertPathWithinRoots } from '../core/redaction.mjs';
 
 async function readInboxBucket(bucketDir) {
   try {
@@ -66,7 +67,13 @@ export function createTemplateEvolutionModule() {
           const { roots, store } = ctx;
           if (!roots.v2Root) throw new Error('V2_ROOT_NOT_CONFIGURED');
           const action = String(args?.action || '');
-          const target = String(args?.targetRoot || roots.v2Root).trim() || roots.v2Root;
+          const rawTarget = String(args?.targetRoot || '').trim();
+          const target = rawTarget
+            ? assertPathWithinRoots(
+                path.isAbsolute(rawTarget) ? rawTarget : path.join(roots.v2Root, rawTarget),
+                [roots.v2Root, roots.hubRoot, roots.devFolderRoot],
+              )
+            : roots.v2Root;
 
           let subcmd = [];
           if (action === 'diff') subcmd = ['template', 'diff', '-ProjectRoot', target, '-Json'];

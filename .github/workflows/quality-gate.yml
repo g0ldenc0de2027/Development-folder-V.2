@@ -268,3 +268,14 @@ jobs:
           } finally {
             Pop-Location
           }
+
+      - name: Verify Desktop shell HTTP, bridge, and UI route tests
+        shell: pwsh
+        run: |
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'desktop')
+          try {
+            & npm test
+            if ($LASTEXITCODE -ne 0) { throw "desktop npm test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }

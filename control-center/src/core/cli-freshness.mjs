@@ -6,8 +6,12 @@ export const NPM_CLI_PACKAGES = Object.freeze({
   codex: '@openai/codex',
   claude: '@anthropic-ai/claude-code',
   'workbuddy-ai': '@tencent-ai/codebuddy-code',
+  'xiaomi-mimo': '@mimo-ai/cli',
+  qoder: '@qoder-ai/qodercli',
+  'github-copilot': '@github/copilot',
   kimi: '@moonshot-ai/kimi-code',
-  'minimax-code': 'mmx-cli',
+  'minimax-code': '@minimax-ai/code',
+  'deepseek-harness': '@deepseek-ai/dsh',
   antigravity: '@google/gemini-cli',
   opencode: 'opencode-ai',
 });

@@ -3,28 +3,38 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverCodexCatalog, discoverWorkBuddyCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
+import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverClaudeCatalog, discoverCodexCatalog, discoverCursorCatalog, discoverDeepSeekHarnessCatalog, discoverGitHubCopilotCatalog, discoverGrokBotCatalog, discoverKimiCatalog, discoverKiroCatalog, discoverMiniMaxCodeCatalog, discoverQoderCatalog, discoverWorkBuddyCatalog, discoverXiaomiMimoCatalog, discoverZCodeCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
-import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
+import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, NPM_CLI_PACKAGES, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
+import { buildFreeModelsSnapshot, classifyFreeModel, readCachedFreeModelsRadar, scanAllFreeModels } from '../src/core/free-models-radar.mjs';
 import {
   ControlConfigStore,
   isCtrl03ProtectedPath,
   normalizeCustomExtension,
+  normalizeCustomProvider,
+  PLUGIN_ROOT,
   resolveWorkspaceRoots,
 } from '../src/core/config-store.mjs';
 import { stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
 import { addWorkDays, aggregateDailySeries, computeProjectLifecycleModel } from '../src/core/project-lifecycle.mjs';
 import { ProcessSupervisor, MAX_RETAINED_JOBS, resolvePwshExecutable } from '../src/core/process-supervisor.mjs';
-import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
+import { assertPathWithinRoots, normalizeRepoPath, redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
 import {
   clearTelemetryFileCache,
   collectAllTelemetry,
   collectCodexTelemetry,
+  collectCursorTelemetry,
+  collectDeepSeekHarnessTelemetry,
+  collectGrokBotTelemetry,
+  collectKimiTelemetry,
+  collectMiniMaxCodeTelemetry,
   estimateCacheSavingsUsd,
   estimateCostUsd,
   resolvePricingRate,
@@ -46,13 +56,30 @@ import {
 import { createModuleRegistry, validateToolArgs } from '../src/modules/registry.mjs';
 import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
 import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
-import { isDirectEntrypoint } from '../src/server/mcp-server.mjs';
-import { renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg } from '../src/ui/components.mjs';
-import { buildCommandPaletteItems } from '../src/ui/command-palette.mjs';
+import { createControlCenterContext, createControlCenterMcpServer, isDirectEntrypoint } from '../src/server/mcp-server.mjs';
+import { createTemplateEvolutionModule } from '../src/modules/template-evolution.mjs';
+import {
+  buildProviderCacheEnvelope,
+  compileStablePrefix,
+  compressToolOutput,
+  lintPromptPrefix,
+  LocalCasCache,
+  readCacheEngineStats,
+} from '../src/core/cache-engine.mjs';
+import { collectGitHubCopilotTelemetry, collectKiroTelemetry, collectQoderTelemetry, collectWorkBuddyTelemetry, collectXiaomiMimoTelemetry, collectZCodeTelemetry } from '../src/core/telemetry-collector.mjs';
+import {
+  getMimoDesktopSessionReply,
+  listMimoDesktopContacts,
+  reportMimoDesktopEvent,
+  talkToMimoDesktopSession,
+} from '../src/core/mimo-gateway-client.mjs';
+import { renderCacheEfficiencyBarsSvg, renderCacheSavingsTrendSvg, renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg } from '../src/ui/components.mjs';
+import { getView } from '../src/ui/views/registry.mjs';
+import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/command-palette.mjs';
 import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
-import '../src/ui/views/operations-views.mjs';
+import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from '../src/ui/views/operations-views.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
 import { renderSwarmBoardPanel } from '../src/ui/views/swarm-board.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv, renderFleetAnalyticsSummaryBar } from '../src/ui/views/fleet-analytics.mjs';
@@ -69,7 +96,6 @@ import {
   scanSkillContent,
   SkillQuarantineManager,
 } from '../src/modules/skill-quarantine.mjs';
-import { getView } from '../src/ui/views/registry.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CC_ROOT = path.resolve(THIS_DIR, '..');
@@ -364,9 +390,10 @@ test('telemetry collector aggregates 4 windows + 14-day dailySeries + cacheSavin
   assert.ok(estimateCacheSavingsUsd({ cachedInputTokens: 1_000_000 }, rate) > 2.5);
 });
 
-test('all 11 active modules register cleanly with unique IDs and tool names', async () => {
+test('all 13 active modules register cleanly with unique IDs and tool names', async () => {
   const reg = createModuleRegistry([
     createMissionControlModule(),
+    createProjectAnalyticsModule(),
     createFleetModelsModule(),
     createUsageEconomicsModule(),
     createQueueWorkbenchesModule(),
@@ -376,13 +403,14 @@ test('all 11 active modules register cleanly with unique IDs and tool names', as
     createSpecGateSecurityModule(),
     createKnowledgeBaseModule(),
     createBackupHandoverModule(),
+    createTemplateEvolutionModule(),
     createExtensionsSystemModule(),
   ]);
-  assert.equal(reg.modules.length, 11);
+  assert.equal(reg.modules.length, 13);
   const tools = reg.listTools();
   const names = new Set(tools.map((t) => t.name));
   assert.equal(names.size, tools.length);
-  for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension', 'app_project_viewer_action']) {
+  for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension', 'app_project_viewer_action', 'app_template_action', 'app_project_analytics_query']) {
     assert.ok(names.has(expected), `missing tool ${expected}`);
   }
 });
@@ -1757,4 +1785,2124 @@ test('T-282: Exception Cockpit, H/B/M/S PR digest gate, Derived-Only lanes, 4-st
   assert.ok(formatAnalyticsCsv(rows).includes("'\t=CMD()") || formatAnalyticsCsv(rows).includes("'=CMD()"));
   const barHtml = renderFleetAnalyticsSummaryBar({ modelsBreakdown: [{ providerId: 'codex', modelId: 'gpt-6.2-sol', windows: { today: { totalTokens: 120 } } }], fleetAnalytics: { leaderboard: [], byChannel: {} } }, { usagePeriod: 'today' });
   assert.ok(barHtml.includes('export-analytics-csv') && barHtml.includes('export-analytics-json'));
+});
+
+test('Free Models Radar classifies free models across providers, tracks diffs, caches TTL, and exposes UI panel + MCP scan tool', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-free-radar-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dataDir = path.join(dir, 'data');
+  await fs.mkdir(dataDir, { recursive: true });
+  const root = { pluginRoot: PLUGIN_ROOT, dataDir, hubRoot: dataDir, v2Root: dir };
+  const store = new ControlConfigStore({ roots: root });
+
+  assert.equal(classifyFreeModel({ id: 'deepseek-v4.1-flash', isFree: true }).isFree, true);
+  assert.equal(classifyFreeModel({ id: 'llama-3.3:free' }).isFree, true);
+  assert.equal(classifyFreeModel({ id: 'zero-priced' }, { 'zero-priced': { inputPer1M: 0, outputPer1M: 0 } }).isFree, true);
+  assert.equal(classifyFreeModel({ id: 'gpt-6.2-sol', isFree: false }, { 'gpt-6.2-sol': { inputPer1M: 5, outputPer1M: 15 } }).isFree, false);
+
+  const adaptersV1 = {
+    all: {
+      'workbuddy-ai': {
+        providerId: 'workbuddy-ai', displayName: 'WorkBuddy AI', vendor: 'workbuddy',
+        installed: true, authReady: true, supportedChannels: ['IDE', 'CLI', 'API'], defaultChannel: 'CLI',
+        models: [
+          { id: 'hy4flash-free', label: 'Hy4 flash (Free now • 0.00x)', isFree: true, contextWindow: 300000 },
+          { id: 'deepseek-v4.1-flash', label: 'Deepseek-V4.1-Flash (Free now • 0.00x)', isFree: true, contextWindow: 300000 },
+          { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol (Pro Only • 1.09x)', isFree: false },
+        ],
+      },
+      'custom-router': {
+        providerId: 'custom-router', displayName: 'Custom Router', vendor: 'custom',
+        installed: false, authReady: true, executionMode: 'relay_workbench', supportedChannels: ['API'], defaultChannel: 'API',
+        models: [
+          { id: 'qwen-free', label: 'Qwen 3 Free', tier: 'free' },
+          { id: 'paid-pro', label: 'Paid Pro' },
+        ],
+      },
+    },
+  };
+  const cfg = await store.readControlConfig();
+  cfg.agents['workbuddy-ai'] = {
+    ...(cfg.agents['workbuddy-ai'] || {}),
+    enabled: true,
+    channel: 'CLI',
+    model: 'deepseek-v4.1-flash',
+  };
+
+  const r1 = await scanAllFreeModels({ adapters: adaptersV1, controlConfig: cfg, store, force: true, nowIso: new Date().toISOString() });
+  assert.equal(r1.providersChecked, 2);
+  assert.equal(r1.totalModelsScanned, 5);
+  assert.equal(r1.freeCount, 3);
+  assert.equal(r1.providersWithFreeCount, 2);
+  assert.equal(r1.connectedFreeAiCount, 1);
+  assert.equal(r1.disconnectedFreeAiCount, 1);
+  assert.equal(r1.freeProvidersConnected[0].providerId, 'workbuddy-ai');
+  assert.equal(r1.freeProvidersConnected[0].statusBucket, 'connected_working');
+  assert.equal(r1.freeProvidersDisconnected[0].providerId, 'custom-router');
+  assert.equal(r1.freeProvidersDisconnected[0].statusBucket, 'not_connected');
+  assert.equal(r1.items.find((x) => x.modelId === 'deepseek-v4.1-flash').selectedNow, true);
+
+  const cached = await scanAllFreeModels({
+    adapters: { all: {} },
+    controlConfig: cfg,
+    store,
+    force: false,
+  });
+  assert.equal(cached.autoCheckDue, false);
+  assert.equal(cached.freeCount, 3);
+
+  const adaptersV2 = {
+    all: {
+      ...adaptersV1.all,
+      'workbuddy-ai': {
+        ...adaptersV1.all['workbuddy-ai'],
+        models: [
+          { id: 'deepseek-v4.1-flash', label: 'Deepseek-V4.1-Flash (Free now • 0.00x)', isFree: true },
+          { id: 'new-promo-model', label: 'New Promo', isFree: true },
+        ],
+      },
+    },
+  };
+  const r2 = await scanAllFreeModels({ adapters: adaptersV2, controlConfig: cfg, store, force: true, nowIso: new Date().toISOString() });
+  assert.deepEqual(r2.diff.added, ['workbuddy-ai::new-promo-model']);
+  assert.deepEqual(r2.diff.removed, ['workbuddy-ai::hy4flash-free']);
+
+  const mod = createFleetModelsModule();
+  const scanTool = mod.tools.find((t) => t.name === 'app_scan_free_models');
+  assert.ok(scanTool, 'app_scan_free_models tool must be registered');
+  const toolRes = await scanTool.handler({ force: true }, { store, roots: root });
+  assert.equal(toolRes.ok, true);
+  assert.ok(toolRes.freeModelsRadar.providersChecked >= 19);
+
+  const panelHtml = renderFreeModelsRadarPanel({ freeModelsRadar: r1 }, { freeRadarFilter: 'all' }, { showFleetLink: true });
+  assert.ok(
+    panelHtml.includes('FREE Radar')
+    && panelHtml.includes('Подключены и работают (1)')
+    && panelHtml.includes('Не подключены / Не работают (1)')
+    && panelHtml.includes('WorkBuddy AI')
+    && panelHtml.includes('Custom Router'),
+  );
+
+  // Verify installed-but-disabled bucket renders 1-click enable button & Global Signal Ribbon/Drawer render cleanly
+  const rWithDisabled = buildFreeModelsSnapshot({
+    adapters: {
+      all: {
+        ...adaptersV1.all,
+        kimi: {
+          providerId: 'kimi', displayName: 'Kimi', vendor: 'moonshot',
+          installed: true, authReady: true, supportedChannels: ['CLI'], defaultChannel: 'CLI',
+          freeOffer: { available: true, tierLabel: 'Kimi Free tier', freeModelsHint: ['kimi-k2.5'], connectHint: 'Включить Kimi' },
+          models: [{ id: 'kimi-k2.5', label: 'kimi-k2.5' }],
+        },
+      },
+    },
+    controlConfig: { ...cfg, agents: { ...cfg.agents, kimi: { enabled: false, channel: 'CLI', model: 'kimi-k2.5' } } },
+    nowIso: new Date().toISOString(),
+  });
+  const kimiRow = rWithDisabled.freeProvidersDisconnected.find((p) => p.providerId === 'kimi');
+  assert.equal(kimiRow?.statusBucket, 'installed_disabled');
+  const panelWithEnable = renderFreeModelsRadarPanel({ freeModelsRadar: rWithDisabled }, { freeRadarFilter: 'all' });
+  assert.ok(panelWithEnable.includes('data-action="toggle-provider-enabled"') && panelWithEnable.includes('data-provider="kimi"'));
+
+  const mockDash = {
+    alerts: [{ severity: 'warn', code: 'TEST_WARN', title: 'Test Alert', message: 'Check alert drawer' }],
+    summaries: {
+      'fleet-models': { freeModelsRadar: rWithDisabled, cliFreshness: { updateAvailableCount: 1 } },
+      'usage-economics': { byProvider: { antigravity: { quota: { lowestQuotaPercent: 80 } }, codex: { quota: { primary: { remainingPercent: 90 } } } } },
+      'mission-control': { activeJobs: [], externalProcesses: [] },
+      'pr-release-gate': { totalReady: 2 },
+    },
+  };
+  const ribbonHtml = renderGlobalSignalRibbon(mockDash, { signalRibbonCollapsed: false });
+  assert.ok(ribbonHtml.includes('cc-global-signal-ribbon') && ribbonHtml.includes('🟢 1 раб.') && ribbonHtml.includes('🔴 2 не подкл.') && ribbonHtml.includes('Алерты: 1'));
+  const drawerHtml = renderGlobalSignalsDrawer(mockDash, { signalsDrawerOpen: true, signalsDrawerTab: 'free', freeRadarFilter: 'all' });
+  assert.ok(drawerHtml.includes('global-signals-backdrop') && drawerHtml.includes('Подключены и работают (1)') && drawerHtml.includes('Не подключены / Не работают (2)'));
+});
+
+test('4-Tier Cache Engine optimizes prefixes, compresses noisy CLI logs, caches via CAS, fixes Hit% & tracks WorkBuddy JSONL', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cache-engine-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dataDir = path.join(dir, 'data');
+  const codebuddyHome = path.join(dir, '.codebuddy');
+  await fs.mkdir(path.join(codebuddyHome, 'projects', 'demo'), { recursive: true });
+  await fs.mkdir(dataDir, { recursive: true });
+
+  // 1. Prefix lint detects timestamps, UUIDs & unsorted tools; compileStablePrefix stabilizes hash
+  const dirtyLint = lintPromptPrefix({
+    systemPrompt: 'Current time: 2026-12-08T10:15:00Z id=550e8400-e29b-41d4-a716-446655440000',
+    tools: [{ name: 'zeta' }, { name: 'alpha' }],
+  });
+  assert.equal(dirtyLint.stable, false);
+  assert.ok(dirtyLint.findings.some((f) => f.code === 'ISO_TIMESTAMP'));
+  assert.ok(dirtyLint.findings.some((f) => f.code === 'UUID_SESSION_ID'));
+  assert.ok(dirtyLint.findings.some((f) => f.code === 'UNSORTED_TOOLS'));
+
+  assert.throws(
+    () => compileStablePrefix({ systemPrompt: 'code', fuzzySemanticCacheRequested: true }),
+    /ERR_FUZZY_CACHE_FORBIDDEN_FOR_CODEGEN|forbidden/i,
+  );
+
+  const c1 = compileStablePrefix({
+    projectId: 'v2',
+    specEpoch: 3,
+    providerId: 'codex',
+    modelId: 'gpt-6.2-sol',
+    systemPrompt: 'Rules block',
+    tools: [{ name: 'zeta', description: 'z' }, { name: 'alpha', description: 'a' }],
+    repoContext: 'Repo skeleton',
+  });
+  const c2 = compileStablePrefix({
+    projectId: 'v2',
+    specEpoch: 3,
+    providerId: 'codex',
+    modelId: 'gpt-6.2-sol',
+    systemPrompt: 'Rules block',
+    tools: [{ name: 'alpha', description: 'a' }, { name: 'zeta', description: 'z' }],
+    repoContext: 'Repo skeleton',
+  });
+  assert.equal(c1.prefixHash, c2.prefixHash);
+  assert.equal(c1.promptCacheKey, c2.promptCacheKey);
+  assert.equal(c1.envelope.mode, 'implicit_sticky_key');
+  assert.equal(buildProviderCacheEnvelope({ providerId: 'claude', staticTokens: 4096, hitlPauseMinutes: 10 }).directives.ttl, '1h');
+  assert.equal(buildProviderCacheEnvelope({ providerId: 'antigravity', staticTokens: 40000 }).explicitCachedContentRecommended, true);
+
+  // 2. Deterministic CLI/Test output compressor preserves FAIL lines and saves tokens
+  const noisyTestOut = [
+    '\u001b[32m✔ test alpha passed\u001b[0m',
+    '✔ test beta passed',
+    '✔ test gamma passed',
+    '✔ test delta passed',
+    'FAIL: expected 42 to equal 43',
+  ].join('\n');
+  const comp = compressToolOutput(noisyTestOut, { mode: 'test' });
+  assert.ok(comp.tokensSaved > 0 && comp.text.includes('FAIL: expected 42 to equal 43') && !comp.text.includes('test alpha passed'));
+
+  // 3. Local CAS put/get/stats
+  const store = { roots: { dataDir } };
+  const cas = new LocalCasCache({ store });
+  const casKey = LocalCasCache.makeKey({ prefixHash: c1.prefixHash, action: 'review', payload: { file: 'a.mjs' } });
+  await cas.put({ key: casKey, value: { ok: true }, providerId: 'codex', tokens: 2500 });
+  const hitRes = await cas.get({ key: casKey, providerId: 'codex', usdPer1MTokens: 3 });
+  assert.equal(hitRes.hit, true);
+  assert.equal(hitRes.tokensSaved, 2500);
+  const stats = await readCacheEngineStats(store);
+  assert.equal(stats.byAgent.codex.casHits, 1);
+  assert.equal(stats.byAgent.codex.casTokensSaved, 2500);
+
+  // 4. WorkBuddy JSONL collector + Claude write-inclusive Hit%
+  await fs.writeFile(
+    path.join(codebuddyHome, 'projects', 'demo', 'wb1.jsonl'),
+    JSON.stringify({
+      type: 'message',
+      role: 'assistant',
+      id: 'wb-msg-1',
+      timestamp: Date.now(),
+      providerData: {
+        model: 'deepseek-v4.1-flash',
+        rawUsage: {
+          prompt_tokens: 10000,
+          prompt_cache_hit_tokens: 8000,
+          prompt_cache_miss_tokens: 2000,
+          prompt_cache_write_tokens: 0,
+          completion_tokens: 100,
+          total_tokens: 10100,
+        },
+      },
+    }),
+  );
+  const wbSnap = await collectWorkBuddyTelemetry({ codebuddyHome, nowMs: Date.now(), todayStartMs: Date.now() - 3600_000 });
+  assert.equal(wbSnap.records.length, 1);
+  assert.equal(wbSnap.records[0].usage.cachedInputTokens, 8000);
+  assert.equal(wbSnap.records[0].usage.uncachedInputTokens, 2000);
+
+  // 5. Visual SVG charts & usage-economics Cache Intelligence panel + ribbon cache pill
+  const usageMod = createUsageEconomicsModule();
+  const root = { pluginRoot: PLUGIN_ROOT, dataDir, hubRoot: dataDir, v2Root: dir };
+  const realStore = new ControlConfigStore({ roots: root });
+  const cacheTool = usageMod.tools.find((x) => x.name === 'app_cache_engine_action');
+  assert.ok(cacheTool, 'app_cache_engine_action must be registered');
+  const lintCall = await cacheTool.handler({ action: 'lint_prefix', providerId: 'codex', systemPrompt: 'Stable prompt' }, { store: realStore, roots: root });
+  assert.equal(lintCall.ok, true);
+
+  const agentRows = [{
+    providerId: 'codex', displayName: 'ChatGPT / Codex', channel: 'CLI', healthLight: 'GREEN',
+    strategy: 'implicit_sticky_key', recommendation: 'Sticky key', localCasHits: 1, healthBadge: 'OPTIMAL',
+    windows: { allTime: { totalPromptTokens: 1000, cachedInputTokens: 800, cacheWriteTokens: 0, uncachedInputTokens: 200, cacheHitPercent: 80, casTokensSaved: 2500, compressionTokensSaved: 200, totalTokensSaved: 3500, totalSavingsUsd: 1.25 } },
+  }];
+  assert.ok(renderCacheEfficiencyBarsSvg(agentRows, 'allTime').includes('#10b981') && renderCacheSavingsTrendSvg([{ date: '2026-12-08', label: '08.12', cachedTokens: 800, cacheSavingsUsd: 1.25, cacheHitPercent: 80 }]).includes('$1.25'));
+  const usageView = getView('usage-economics');
+  const usageHtml = usageView.render({
+    usagePeriod: 'allTime',
+    dashboard: {
+      summaries: {
+        'usage-economics': {
+          totals: { allTime: { totalTokens: 1200, cachedInputTokens: 800, cacheHitPercent: 80, cacheSavingsUsd: 1.25, estimatedApiCostUsd: 0.4 } },
+          dailySeries: [{ date: '2026-12-08', label: '08.12', totalTokens: 1200, cachedTokens: 800, cacheSavingsUsd: 1.25, cacheHitPercent: 80 }],
+          cacheAnalytics: { totals: { allTime: { totalPromptTokens: 1000, cachedInputTokens: 800, uncachedInputTokens: 200, cacheWriteTokens: 0, cacheHitPercent: 80, providerCacheSavingsUsd: 1.25, localCasTokensSaved: 2500, compressionTokensSaved: 200, localSavingsUsd: 0.01, totalTokensSaved: 3500, totalSavingsUsd: 1.26, costReductionPercent: 75.9 } }, byAgent: agentRows, localEngine: { entriesCount: 1, totalCasHits: 1, totalCasMisses: 0, prefixLintRuns: 1 } },
+          byProvider: {}, modelsBreakdown: [], fleetAnalytics: { leaderboard: [], byChannel: {} },
+        },
+      },
+    },
+  });
+  assert.ok(usageHtml.includes('cache-intelligence-panel') && usageHtml.includes('Hit Rate: 80%') && usageHtml.includes('$1.26'));
+});
+
+test('Xiaomi MiMo AI adapter, SQLite telemetry, KV caching envelope, and CLI freshness work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-xiaomi-mimo-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const appDataDir = path.join(dir, 'AppDataXiaomi');
+  const mimoDataDir = path.join(dir, 'mimo-data');
+  const binDir = path.join(dir, 'bin');
+  const dataDir = path.join(dir, 'data');
+  await Promise.all([
+    fs.mkdir(path.join(appDataDir, 'bin'), { recursive: true }),
+    fs.mkdir(mimoDataDir, { recursive: true }),
+    fs.mkdir(binDir, { recursive: true }),
+    fs.mkdir(dataDir, { recursive: true }),
+  ]);
+
+  const fakeMimoBin = path.join(binDir, process.platform === 'win32' ? 'mimo.exe' : 'mimo');
+  await fs.writeFile(fakeMimoBin, 'stub');
+  await fs.writeFile(path.join(appDataDir, 'xiaomi-last-confirmed.json'), JSON.stringify({ userId: '6900', displayName: 'TestUser', region: 'SGP' }));
+  await fs.writeFile(path.join(appDataDir, 'bin', 'mimo-agent-gateway.cmd'), '@echo off');
+  await fs.writeFile(path.join(appDataDir, 'agent-gateway.json'), JSON.stringify({ port: 60533, token: 'gw-test-token' }));
+  await fs.writeFile(path.join(appDataDir, 'model-catalog.json'), JSON.stringify({
+    models: [
+      { id: 'mimo-v2.6-flash', name: 'MiMo V2.6 Flash', displayRatio: 0.4, modelType: 'TEXT', extraInfo: { limit: { context: 1000000, output: 131072 }, modalities: { input: ['text', 'image'] } } },
+      { id: 'mimo-v2.6-pro', name: 'MiMo V2.6 Pro', displayRatio: 1, modelType: 'TEXT', extraInfo: { limit: { context: 1000000, output: 131072 }, modalities: { input: ['text', 'image', 'audio'] } } },
+      { id: 'gpt-image-2', name: 'gpt-image-2', displayRatio: 0, modelType: 'IMAGE_GENERATION' },
+    ],
+  }));
+
+  // 1. Desktop active + gateway ready, CLI auth missing => honest READY_IDE_GATEWAY, CLI channel = RED/AUTH_REQUIRED, IDE channel = GREEN
+  const adapterNoAuth = await discoverXiaomiMimoCatalog({
+    id: 'xiaomi-mimo',
+    displayName: 'Xiaomi MiMo AI',
+    vendor: 'xiaomi',
+    supportedChannels: ['IDE', 'API', 'CLI'],
+    defaultChannel: 'IDE',
+    apiEnvHints: ['XIAOMI_MIMO_API_KEY', 'MIMO_API_KEY'],
+  }, {
+    mimoAppDataOverride: appDataDir,
+    mimoDataDirOverride: mimoDataDir,
+    mimoBinOverride: fakeMimoBin,
+    mimoEnvOverride: {},
+  });
+
+  assert.equal(adapterNoAuth.installed, true);
+  assert.equal(adapterNoAuth.authReady, false);
+  assert.equal(adapterNoAuth.liveOnline, true);
+  assert.equal(adapterNoAuth.authStatus, 'READY_IDE_GATEWAY');
+  assert.equal(adapterNoAuth.source, 'xiaomi_mimo_desktop_catalog');
+  assert.equal(adapterNoAuth.models[0].id, 'mimo-v2.6-pro');
+  assert.equal(adapterNoAuth.models.length, 3);
+  assert.equal(adapterNoAuth.models.every((m) => m.isFree === false), true);
+  assert.equal(computeProviderHealth({ adapter: adapterNoAuth, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'RED');
+  assert.equal(computeProviderHealth({ adapter: adapterNoAuth, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+  assert.equal(computeProviderHealth({ adapter: adapterNoAuth, agentConfig: { enabled: true, channel: 'IDE' } }).light, 'GREEN');
+
+  // 2. CLI auth present in auth.json => READY_CLI and CLI channel becomes GREEN
+  await fs.writeFile(path.join(mimoDataDir, 'auth.json'), JSON.stringify({ xiaomi: { type: 'api', key: 'sk-test-123' } }));
+  const adapterWithAuth = await discoverXiaomiMimoCatalog({
+    id: 'xiaomi-mimo',
+    supportedChannels: ['IDE', 'API', 'CLI'],
+  }, {
+    mimoAppDataOverride: appDataDir,
+    mimoDataDirOverride: mimoDataDir,
+    mimoBinOverride: fakeMimoBin,
+    mimoEnvOverride: {},
+  });
+  assert.equal(adapterWithAuth.authReady, true);
+  assert.equal(adapterWithAuth.authStatus, 'READY_CLI');
+  assert.equal(computeProviderHealth({ adapter: adapterWithAuth, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+
+  // 3. mimocode.db telemetry collects mimo-desktop/xiaomi rows and strictly excludes anthropic rows
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(path.join(mimoDataDir, 'mimocode.db'));
+  db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);');
+  const insertStmt = db.prepare('INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)');
+  const nowMs = Date.now();
+  insertStmt.run('m1', 's1', nowMs, JSON.stringify({
+    role: 'assistant',
+    providerID: 'mimo-desktop',
+    modelID: 'mimo-v2.6-flash',
+    cost: 0.05,
+    tokens: { total: 10100, input: 900, output: 100, reasoning: 100, cache: { read: 9000, write: 0 } },
+  }));
+  insertStmt.run('m2', 's1', nowMs, JSON.stringify({
+    role: 'assistant',
+    providerID: 'anthropic',
+    modelID: 'claude-opus-4-8',
+    cost: 99,
+    tokens: { total: 500000, input: 10000, output: 5000, cache: { read: 485000, write: 0 } },
+  }));
+  db.close();
+
+  clearTelemetryFileCache();
+  const mimoTel = await collectXiaomiMimoTelemetry({ mimocodeDataDir: mimoDataDir, nowMs, todayStartMs: nowMs - 3600_000 });
+  assert.equal(mimoTel.source, 'mimocode_sqlite');
+  assert.equal(mimoTel.records.length, 1);
+  assert.equal(mimoTel.records[0].providerId, 'xiaomi-mimo');
+  assert.equal(mimoTel.records[0].modelId, 'mimo-v2.6-flash');
+  assert.equal(mimoTel.records[0].usage.uncachedInputTokens, 900);
+  assert.equal(mimoTel.records[0].usage.cachedInputTokens, 9000);
+  assert.equal(mimoTel.records[0].usage.outputTokens, 100);
+  assert.equal(mimoTel.records[0].usage.recordedCostUsd, 0.05);
+
+  // 4. Dedicated KV caching envelope & CLI npm mapping
+  const env = buildProviderCacheEnvelope({ providerId: 'xiaomi-mimo', modelId: 'mimo-v2.6-pro', staticTokens: 4096 });
+  assert.equal(env.mode, 'auto_prefix_kv_99');
+  assert.equal(env.expectedDiscountPercent, 98);
+  assert.equal(env.eligible, true);
+  assert.equal(NPM_CLI_PACKAGES['xiaomi-mimo'], '@mimo-ai/cli');
+});
+
+test('mimo-gateway-client & app_mimo_desktop_gateway communicate cleanly over MCP stdio', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-mimo-gw-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const mockServer = path.join(dir, 'mock-mimo-gw.mjs');
+  await fs.writeFile(mockServer, `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'mock-mimo', version: '1.0' } } }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    const name = msg.params?.name;
+    const args = msg.params?.arguments || {};
+    let payload = { ok: true };
+    if (name === 'contacts') payload = { ok: true, roles: [{ title: 'Main', id: 'ses_main', default: true }] };
+    else if (name === 'talk_to_session') payload = { ok: true, reply: 'MOCK_REPLY:' + args.message, request_id: 'req-1' };
+    else if (name === 'get_session_reply') payload = { ok: true, status: 'replied', reply: 'ASYNC_OK:' + args.request_id };
+    else if (name === 'report_event') payload = { ok: true, event_id: 'ev-1', type: args.type };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } }) + '\\n');
+  }
+});
+`);
+
+  const cRes = await listMimoDesktopContacts({ nodeScriptOverride: mockServer });
+  assert.equal(cRes.ok, true);
+  assert.equal(cRes.data.roles[0].id, 'ses_main');
+
+  const tRes = await talkToMimoDesktopSession({ message: 'ping', mode: 'sync', nodeScriptOverride: mockServer });
+  assert.equal(tRes.ok, true);
+  assert.equal(tRes.data.reply, 'MOCK_REPLY:ping');
+
+  const rRes = await getMimoDesktopSessionReply({ requestId: 'req-1', nodeScriptOverride: mockServer });
+  assert.equal(rRes.ok, true);
+  assert.equal(rRes.data.reply, 'ASYNC_OK:req-1');
+
+  const eRes = await reportMimoDesktopEvent({ type: 'task.done', subject: 'T-1', summary: 'Done', nodeScriptOverride: mockServer });
+  assert.equal(eRes.ok, true);
+  assert.equal(eRes.data.event_id, 'ev-1');
+
+  const fleetMod = createFleetModelsModule();
+  const regGw = createModuleRegistry([fleetMod]);
+  const gwTool = fleetMod.tools.find((item) => item.name === 'app_mimo_desktop_gateway');
+  assert.ok(gwTool, 'app_mimo_desktop_gateway tool must be registered');
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  await assert.rejects(
+    () => regGw.invokeTool('app_mimo_desktop_gateway', { action: 'contacts', nodeScriptOverride: mockServer }, { store, roots: { dataDir: sb.dataDir } }),
+    /UNKNOWN_PROPERTY/,
+  );
+  const callRes = await gwTool.handler(
+    { action: 'contacts' },
+    { store, roots: { dataDir: sb.dataDir }, mimoGatewayOptions: { nodeScriptOverride: mockServer } },
+  );
+  assert.equal(callRes.ok, true);
+  assert.equal(callRes.data.roles[0].title, 'Main');
+});
+
+test('Qoder adapter, JSONL telemetry, KV caching envelope, and CLI freshness work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-qoder-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const qoderHome = path.join(dir, '.qoder');
+  const qoderPrograms = path.join(dir, 'ProgramsQoder');
+  const qoderBin = path.join(dir, 'qodercli');
+  await Promise.all([
+    fs.mkdir(path.join(qoderHome, 'projects', 'demo'), { recursive: true }),
+    fs.mkdir(qoderPrograms, { recursive: true }),
+  ]);
+
+  await fs.writeFile(qoderBin, 'stub');
+  await fs.writeFile(path.join(qoderPrograms, 'Qoder.exe'), 'exe');
+  await fs.writeFile(path.join(qoderHome, '.qoder-app-status.json'), JSON.stringify({
+    logged_in: true,
+    name: 'TestDev',
+    version: '0.6.2',
+  }));
+
+  // 1. Desktop logged in, CLI unauthenticated => honest READY_IDE_DESKTOP, CLI RED/AUTH_REQUIRED, IDE GREEN
+  const adapterDesktopOnly = await discoverQoderCatalog({
+    id: 'qoder',
+    displayName: 'Qoder',
+    vendor: 'alibaba',
+    supportedChannels: ['IDE', 'CLI', 'API'],
+    defaultChannel: 'IDE',
+    apiEnvHints: ['QODER_PERSONAL_ACCESS_TOKEN', 'QODER_API_KEY'],
+  }, {
+    qoderHomeOverride: qoderHome,
+    qoderProgramsOverride: qoderPrograms,
+    qoderBinOverride: qoderBin,
+    qoderEnvOverride: {},
+    qoderStatusOverride: { logged_in: false, version: '1.1.107' },
+  });
+
+  assert.equal(adapterDesktopOnly.installed, true);
+  assert.equal(adapterDesktopOnly.authReady, false);
+  assert.equal(adapterDesktopOnly.liveOnline, true);
+  assert.equal(adapterDesktopOnly.authStatus, 'READY_IDE_DESKTOP');
+  assert.equal(adapterDesktopOnly.desktopMeta.version, '0.6.2');
+  assert.equal(computeProviderHealth({ adapter: adapterDesktopOnly, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'RED');
+  assert.equal(computeProviderHealth({ adapter: adapterDesktopOnly, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+  assert.equal(computeProviderHealth({ adapter: adapterDesktopOnly, agentConfig: { enabled: true, channel: 'IDE' } }).light, 'GREEN');
+
+  // 2. CLI logged in => READY_CLI and CLI channel becomes GREEN
+  const adapterCliReady = await discoverQoderCatalog({
+    id: 'qoder',
+    supportedChannels: ['IDE', 'CLI', 'API'],
+  }, {
+    qoderHomeOverride: qoderHome,
+    qoderProgramsOverride: qoderPrograms,
+    qoderBinOverride: qoderBin,
+    qoderEnvOverride: {},
+    qoderStatusOverride: { logged_in: true, version: '1.1.107' },
+  });
+  assert.equal(adapterCliReady.authReady, true);
+  assert.equal(adapterCliReady.authStatus, 'READY_CLI');
+  assert.equal(computeProviderHealth({ adapter: adapterCliReady, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+
+  // 3. JSONL telemetry collects both token-bearing messages and credit-based messages cleanly
+  const tsNow = Date.now();
+  await fs.writeFile(
+    path.join(qoderHome, 'projects', 'demo', 'session1.jsonl'),
+    [
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: new Date(tsNow).toISOString(),
+        message: {
+          id: 'q-msg-1',
+          model: 'qmodel_latest',
+          usage: { input_tokens: 1500, cache_read_input_tokens: 8500, cache_creation_input_tokens: 500, output_tokens: 300, credits: 1.5, billable: true },
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: new Date(tsNow).toISOString(),
+        message: {
+          id: 'q-msg-2',
+          model: 'hmodel',
+          usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, credits: 2.0, billable: false },
+        },
+      }),
+    ].join('\n'),
+  );
+
+  clearTelemetryFileCache();
+  const qTel = await collectQoderTelemetry({ qoderHome, nowMs: tsNow, todayStartMs: tsNow - 3600_000 });
+  assert.equal(qTel.source, 'qoder_projects_jsonl');
+  assert.equal(qTel.records.length, 2);
+  const qModelRec = qTel.records.find((r) => r.modelId === 'qmodel_latest');
+  assert.equal(qModelRec.usage.uncachedInputTokens, 1500);
+  assert.equal(qModelRec.usage.cachedInputTokens, 8500);
+  assert.equal(qModelRec.usage.cacheWriteTokens, 500);
+  assert.equal(qModelRec.usage.outputTokens, 300);
+
+  // 4. Dedicated KV caching envelope & CLI npm mapping
+  const env = buildProviderCacheEnvelope({ providerId: 'qoder', modelId: 'auto', staticTokens: 4096, hitlPauseMinutes: 10 });
+  assert.equal(env.mode, 'auto_ephemeral_kv');
+  assert.equal(env.expectedDiscountPercent, 90);
+  assert.equal(env.directives.ttl, '1h');
+  assert.equal(NPM_CLI_PACKAGES.qoder, '@qoder-ai/qodercli');
+});
+
+test('T-283: GitHub Copilot adapter, JSON-RPC Free/Pro models, SQLite telemetry, KV envelope, CLI freshness, and UI gauge work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-copilot-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const copilotHome = path.join(dir, '.copilot');
+  const copilotPrograms = path.join(dir, 'ProgramsCopilot');
+  const copilotBin = path.join(dir, 'copilot.js');
+  await fs.mkdir(copilotHome, { recursive: true });
+  await fs.writeFile(copilotBin, '// stub');
+
+  // 1. Missing auth and missing RPC => honest AUTH_REQUIRED (never false-positive on gh on PATH)
+  const unauth = await discoverGitHubCopilotCatalog({ id: 'github-copilot' }, {
+    copilotHomeOverride: copilotHome,
+    copilotProgramsOverride: copilotPrograms,
+    copilotBinOverride: copilotBin,
+    copilotEnvOverride: {},
+    copilotRpcOverride: { ok: false, auth: { isAuthenticated: false } },
+  });
+  assert.equal(unauth.installed, true);
+  assert.equal(unauth.authReady, false);
+  assert.equal(unauth.authStatus, 'AUTH_REQUIRED');
+  assert.equal(computeProviderHealth({ adapter: unauth, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+
+  // 2. Copilot Free live RPC snapshot => READY_CLI, Copilot Free, 83% quota, auto marked Free 0x
+  const freeAdapter = await discoverGitHubCopilotCatalog({
+    id: 'github-copilot',
+    displayName: 'GitHub Copilot',
+    vendor: 'github',
+    supportedChannels: ['CLI', 'IDE', 'API'],
+    defaultChannel: 'CLI',
+  }, {
+    copilotHomeOverride: copilotHome,
+    copilotProgramsOverride: copilotPrograms,
+    copilotBinOverride: copilotBin,
+    copilotEnvOverride: {},
+    copilotRpcOverride: {
+      ok: true,
+      auth: { isAuthenticated: true, authType: 'gh-cli', login: 'testuser', host: 'https://github.com' },
+      status: { version: '1.0.122', protocolVersion: 4 },
+      modelsPayload: { models: [], auto: { defaultTier: 'balance', tiers: [{ id: 'balance', status: { enabled: true } }] } },
+      quota: {
+        quotaSnapshots: {
+          chat: { entitlementRequests: 200, usedRequests: 34, remainingPercentage: 83, hasQuota: true, resetDate: '2027-01-01T00:00:00.000Z' },
+          completions: { entitlementRequests: 2000, usedRequests: 0, remainingPercentage: 100, hasQuota: true },
+          premium_interactions: { isUnlimitedEntitlement: false, entitlementRequests: 0, usedRequests: 0, remainingPercentage: 0, hasQuota: false },
+        },
+      },
+    },
+  });
+  assert.equal(freeAdapter.authReady, true);
+  assert.equal(freeAdapter.authStatus, 'READY_CLI');
+  assert.equal(freeAdapter.quota.planTier, 'Copilot Free');
+  assert.equal(freeAdapter.quota.lowestQuotaPercent, 83);
+  assert.equal(freeAdapter.copilotMeta.login, 'testuser');
+  const autoM = freeAdapter.models.find((m) => m.id === 'auto');
+  assert.ok(autoM?.isFree, 'auto must be marked Free 0x on Copilot Free');
+  assert.equal(computeProviderHealth({ adapter: freeAdapter, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+
+  // 3. Pro/Enterprise dynamic model list surfaces multipliers and reasoning efforts
+  const proAdapter = await discoverGitHubCopilotCatalog({ id: 'github-copilot' }, {
+    copilotHomeOverride: copilotHome,
+    copilotProgramsOverride: copilotPrograms,
+    copilotBinOverride: copilotBin,
+    copilotEnvOverride: {},
+    copilotRpcOverride: {
+      ok: true,
+      auth: { isAuthenticated: true, authType: 'oauth', login: 'prouser' },
+      modelsPayload: {
+        models: [
+          { id: 'gpt-5-mini', name: 'GPT-5 mini', billing: { multiplier: 0, is_free: true }, capabilities: { limits: { max_context_window_tokens: 128000 } } },
+          { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', billing: { multiplier: 1 }, supported_reasoning_efforts: ['low', 'medium', 'high'], default_reasoning_effort: 'medium' },
+        ],
+      },
+      quota: { quotaSnapshots: { premium_interactions: { entitlementRequests: 300, usedRequests: 30, remainingPercentage: 90, hasQuota: true } } },
+    },
+  });
+  assert.equal(proAdapter.quota.planTier, 'Copilot Pro/Business');
+  assert.equal(proAdapter.models.find((m) => m.id === 'gpt-5-mini')?.isFree, true);
+  assert.equal(proAdapter.models.find((m) => m.id === 'claude-sonnet-4.5')?.defaultReasoningLevel, 'medium');
+
+  // 4. Synthetic session-store.db verifies non-double-counted uncachedInputTokens and cacheHitPercent
+  const { DatabaseSync } = await import('node:sqlite');
+  const ssPath = path.join(copilotHome, 'session-store.db');
+  const tsNow = Date.now();
+  const db = new DatabaseSync(ssPath);
+  db.exec(`
+    CREATE TABLE assistant_usage_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL,
+      model TEXT NOT NULL,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      cache_read_tokens INTEGER,
+      cache_write_tokens INTEGER,
+      reasoning_tokens INTEGER,
+      request_multiplier REAL,
+      created_at TEXT
+    );
+  `);
+  db.prepare(`
+    INSERT INTO assistant_usage_events (session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, request_multiplier, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('sess-1', 'mai-code-2-flash', 10000, 200, 8000, 500, 20, 1, new Date(tsNow).toISOString());
+  db.close();
+
+  clearTelemetryFileCache();
+  const copilotTel = await collectGitHubCopilotTelemetry({ copilotHome, nowMs: tsNow, todayStartMs: tsNow - 3600_000 });
+  assert.equal(copilotTel.source, 'copilot_session_store_sqlite');
+  assert.equal(copilotTel.records.length, 1);
+  assert.equal(copilotTel.records[0].usage.inputTokens, 10000);
+  assert.equal(copilotTel.records[0].usage.uncachedInputTokens, 1500);
+  assert.equal(copilotTel.records[0].usage.cachedInputTokens, 8000);
+  assert.equal(copilotTel.records[0].usage.cacheWriteTokens, 500);
+  assert.equal(copilotTel.records[0].usage.outputTokens, 200);
+  assert.equal(copilotTel.records[0].usage.totalTokens, 10200);
+
+  // 5. KV cache envelope & CLI freshness mapping & UI quota gauge rendering
+  const env = buildProviderCacheEnvelope({ providerId: 'github-copilot', modelId: 'auto', staticTokens: 4096 });
+  assert.equal(env.mode, 'copilot_ephemeral_kv');
+  assert.equal(env.directives.copilot_cache_control.type, 'ephemeral');
+  assert.equal(NPM_CLI_PACKAGES['github-copilot'], '@github/copilot');
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{ ...freeAdapter, config: cfg.agents['github-copilot'], health: computeProviderHealth({ adapter: freeAdapter, agentConfig: { enabled: true, channel: 'CLI' } }) }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            'github-copilot': {
+              quota: freeAdapter.quota,
+              windows: { today: { totalTokens: 10200 }, allTime: { totalTokens: 10200, cachedInputTokens: 8000, cacheHitPercent: 80, cacheSavingsUsd: 0.1 } },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('Copilot Free'), 'UI should render Copilot Free tier label');
+  assert.ok(uiHtml.includes('83% свободно'), 'UI should render Copilot Free remaining %');
+  assert.ok(uiHtml.includes('@testuser'), 'UI should render Copilot login handle');
+});
+
+test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV envelope, Multi-Slot 2x, and UI gauge work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-zcode-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const zcodeHome = path.join(dir, '.zcode');
+  const zcodePrograms = path.join(dir, 'ProgramsZCode');
+  const zcodeCliDir = path.join(zcodePrograms, 'resources', 'glm');
+  const zcodeBin = path.join(zcodeCliDir, 'zcode.cjs');
+  await Promise.all([
+    fs.mkdir(path.join(zcodeHome, 'cli', 'db'), { recursive: true }),
+    fs.mkdir(path.join(zcodeHome, 'v2', 'runtime', 'provider', 'windows-x86_64', '4.1.2'), { recursive: true }),
+    fs.mkdir(zcodeCliDir, { recursive: true }),
+  ]);
+  await fs.writeFile(zcodeBin, 'console.log("0.18.3");');
+  await fs.writeFile(path.join(zcodePrograms, 'ZCode.exe'), 'exe');
+
+  // 1. Unauthenticated sandbox => AUTH_REQUIRED
+  const unauth = await discoverZCodeCatalog({ id: 'zcode', defaultMaxConcurrent: 2 }, {
+    zcodeHomeOverride: zcodeHome,
+    zcodeProgramsOverride: zcodePrograms,
+    zcodeBinOverride: zcodeBin,
+    zcodeEnvOverride: {},
+  });
+  assert.equal(unauth.installed, true);
+  assert.equal(unauth.authReady, false);
+  assert.equal(unauth.authStatus, 'AUTH_REQUIRED');
+  assert.equal(unauth.defaultMaxConcurrent, 2);
+
+  // 2. OAuth credentials + synthetic db.sqlite with active future rate limit [1310]
+  await fs.writeFile(path.join(zcodeHome, 'v2', 'credentials.json'), JSON.stringify({
+    'oauth:zai:access_token': 'enc:v2:os:mock',
+  }));
+  await fs.writeFile(path.join(zcodeHome, 'v2', 'config.json'), JSON.stringify({
+    provider: {
+      'builtin:zai-coding-plan': {
+        models: {
+          'GLM-5.3-Flash': { limit: { context: 1000000 }, reasoning: { variants: ['low', 'high', 'max'], defaultVariant: 'high' } },
+        },
+      },
+    },
+  }));
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbPath = path.join(zcodeHome, 'cli', 'db', 'db.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE model_usage (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      provider_id TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      completed_at INTEGER,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+      cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+      cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+      computed_total_tokens INTEGER NOT NULL DEFAULT 0,
+      error_type TEXT,
+      error_message TEXT
+    );
+  `);
+  const tNow = Date.parse('2026-12-08T09:30:00.000Z');
+  db.prepare(`
+    INSERT INTO model_usage (id, session_id, provider_id, model_id, status, started_at, completed_at, input_tokens, output_tokens, reasoning_tokens, cache_creation_input_tokens, cache_read_input_tokens, computed_total_tokens)
+    VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, 0, ?, ?, ?)
+  `).run('u1', 'sess-z1', 'account:zai-individual-coding-plan', 'GLM-5.3-Flash', tNow - 60_000, tNow - 50_000, 100000, 500, 1000, 95000, 100500);
+  db.prepare(`
+    INSERT INTO model_usage (id, session_id, provider_id, model_id, status, started_at, error_type, error_message, computed_total_tokens)
+    VALUES (?, ?, ?, ?, 'error', ?, 'rate_limited', '[1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-10 03:51:14]', 0)
+  `).run('u2', 'sess-z1', 'account:zai-individual-coding-plan', 'GLM-5.3-Flash', tNow - 10_000);
+  db.close();
+
+  const limitedAdapter = await discoverZCodeCatalog({ id: 'zcode', defaultMaxConcurrent: 2 }, {
+    zcodeHomeOverride: zcodeHome,
+    zcodeProgramsOverride: zcodePrograms,
+    zcodeBinOverride: zcodeBin,
+    zcodeEnvOverride: {},
+    zcodeNowMsOverride: tNow,
+  });
+  assert.equal(limitedAdapter.authReady, true);
+  assert.equal(limitedAdapter.authStatus, 'READY_CLI');
+  assert.equal(limitedAdapter.quota.rateLimited, true);
+  assert.equal(limitedAdapter.quota.lowestQuotaPercent, 0);
+  assert.equal(computeProviderHealth({
+    adapter: limitedAdapter,
+    agentConfig: { enabled: true, channel: 'CLI' },
+    usageProvider: { quota: limitedAdapter.quota },
+  }).code, 'QUOTA_EXHAUSTED');
+
+  // After reset timestamp passes -> rate limit clears automatically to 100% and GREEN READY!
+  const recoveredAdapter = await discoverZCodeCatalog({ id: 'zcode', defaultMaxConcurrent: 2 }, {
+    zcodeHomeOverride: zcodeHome,
+    zcodeProgramsOverride: zcodePrograms,
+    zcodeBinOverride: zcodeBin,
+    zcodeEnvOverride: {},
+    zcodeNowMsOverride: Date.parse('2026-12-11T00:00:00.000Z'),
+  });
+  assert.equal(recoveredAdapter.quota.rateLimited, false);
+  assert.equal(recoveredAdapter.quota.lowestQuotaPercent, 100);
+  assert.equal(computeProviderHealth({
+    adapter: recoveredAdapter,
+    agentConfig: { enabled: true, channel: 'CLI' },
+    usageProvider: { quota: recoveredAdapter.quota },
+  }).light, 'GREEN');
+
+  // 3. Telemetry collector verifies non-double-counted tokens and excludes error rows
+  clearTelemetryFileCache();
+  const zTel = await collectZCodeTelemetry({ zcodeHome, nowMs: tNow, todayStartMs: tNow - 3600_000 });
+  assert.equal(zTel.source, 'zcode_cli_sqlite');
+  assert.equal(zTel.records.length, 1);
+  assert.equal(zTel.records[0].usage.inputTokens, 100000);
+  assert.equal(zTel.records[0].usage.cachedInputTokens, 95000);
+  assert.equal(zTel.records[0].usage.cacheWriteTokens, 1000);
+  assert.equal(zTel.records[0].usage.uncachedInputTokens, 4000);
+  assert.equal(zTel.records[0].usage.outputTokens, 500);
+  assert.equal(zTel.records[0].usage.totalTokens, 100500);
+
+  // 4. KV cache envelope & UI Multi-Slot + quota gauge rendering
+  const env = buildProviderCacheEnvelope({ providerId: 'zcode', modelId: 'GLM-5.3-Flash', staticTokens: 4096 });
+  assert.equal(env.mode, 'zcode_anthropic_kv_98');
+  assert.equal(env.directives.zeroCacheWriteSurcharge, true);
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...limitedAdapter,
+            config: { enabled: true, channel: 'CLI', model: 'GLM-5.3-Flash', maxConcurrent: 2 },
+            health: computeProviderHealth({
+              adapter: limitedAdapter,
+              agentConfig: { enabled: true, channel: 'CLI' },
+              usageProvider: { quota: limitedAdapter.quota },
+            }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            zcode: {
+              quota: limitedAdapter.quota,
+              windows: { today: { totalTokens: 0 }, allTime: { totalTokens: 100500, cachedInputTokens: 95000, cacheHitPercent: 95, cacheSavingsUsd: 0.02 } },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('Z.AI Individual Coding Plan'), 'UI should render ZCode plan tier');
+  assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render ZCode Multi-Slot label');
+  assert.ok(uiHtml.includes('Лимит исчерпан'), 'UI should render active rate limit warning');
+});
+
+test('T-285: Kiro IDE+CLI adapter, 50-credit quota gauge, session JSONL telemetry, Bedrock KV envelope, and UI work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-kiro-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const kiroHome = path.join(dir, '.kiro');
+  const kiroAppData = path.join(dir, 'AppDataKiro');
+  const kiroPrograms = path.join(dir, 'ProgramsKiro');
+  const awsCacheDir = path.join(dir, 'AwsCache');
+  const kiroCliBin = path.join(dir, 'kiro-cli');
+  await Promise.all([
+    fs.mkdir(path.join(kiroHome, 'sessions', 'ws1', 'sess_1'), { recursive: true }),
+    fs.mkdir(path.join(kiroAppData, 'User', 'globalStorage'), { recursive: true }),
+    fs.mkdir(path.join(kiroPrograms, 'resources', 'app'), { recursive: true }),
+    fs.mkdir(awsCacheDir, { recursive: true }),
+  ]);
+
+  await fs.writeFile(kiroCliBin, 'stub');
+  await fs.writeFile(path.join(kiroPrograms, 'Kiro.exe'), 'exe');
+  await fs.writeFile(path.join(kiroPrograms, 'resources', 'app', 'package.json'), JSON.stringify({ name: 'Kiro', version: '1.6.42' }));
+  await fs.writeFile(path.join(awsCacheDir, 'kiro-auth-token.json'), JSON.stringify({
+    accessToken: 'mock-access',
+    refreshToken: 'mock-refresh',
+    provider: 'Google',
+    authMethod: 'social',
+  }));
+
+  // Synthetic IDE state.vscdb with 34.18/50 credits used (31.6% remaining)
+  const { DatabaseSync } = await import('node:sqlite');
+  const vscdbPath = path.join(kiroAppData, 'User', 'globalStorage', 'state.vscdb');
+  const db = new DatabaseSync(vscdbPath);
+  db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);');
+  db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run('kiro.kiroAgent', JSON.stringify({
+    'kiro.resourceNotifications.usageState': {
+      usageBreakdowns: [{
+        currentUsage: 34.18,
+        usageLimit: 50,
+        percentageUsed: 68.36,
+        overageRate: 0.04,
+        resetDate: '2027-01-01T00:00:00.000Z',
+        displayName: 'Credit',
+        type: 'CREDIT',
+      }],
+    },
+    lastSelectedAutonomyMode: 'Autopilot',
+  }));
+  db.close();
+
+  // 1. IDE logged in + CLI unauthenticated => READY_IDE_DESKTOP, IDE GREEN, CLI AUTH_REQUIRED
+  const ideOnly = await discoverKiroCatalog({ id: 'kiro', displayName: 'Kiro', vendor: 'aws', supportedChannels: ['CLI', 'IDE', 'API'] }, {
+    kiroHomeOverride: kiroHome,
+    kiroAppDataOverride: kiroAppData,
+    kiroProgramsOverride: kiroPrograms,
+    kiroCliBinOverride: kiroCliBin,
+    kiroAwsCacheOverride: awsCacheDir,
+    kiroEnvOverride: {},
+    kiroWhoamiOverride: { loggedIn: false },
+  });
+  assert.equal(ideOnly.installed, true);
+  assert.equal(ideOnly.authReady, false);
+  assert.equal(ideOnly.liveOnline, true);
+  assert.equal(ideOnly.authStatus, 'READY_IDE_DESKTOP');
+  assert.equal(ideOnly.quota.planTier, 'Kiro Free (50 Credits)');
+  assert.equal(ideOnly.quota.lowestQuotaPercent, 31.6);
+  assert.equal(ideOnly.quota.remainingCredits, 15.82);
+  assert.equal(computeProviderHealth({ adapter: ideOnly, agentConfig: { enabled: true, channel: 'IDE' } }).light, 'GREEN');
+  assert.equal(computeProviderHealth({ adapter: ideOnly, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+
+  // 2. CLI logged in + dynamic models => READY_CLI & CLI GREEN
+  const cliReady = await discoverKiroCatalog({ id: 'kiro', supportedChannels: ['CLI', 'IDE', 'API'] }, {
+    kiroHomeOverride: kiroHome,
+    kiroAppDataOverride: kiroAppData,
+    kiroProgramsOverride: kiroPrograms,
+    kiroCliBinOverride: kiroCliBin,
+    kiroAwsCacheOverride: awsCacheDir,
+    kiroEnvOverride: {},
+    kiroWhoamiOverride: { loggedIn: true, identity: 'google-user' },
+    kiroModelsOverride: [
+      { id: 'auto', name: 'Kiro Auto', creditMultiplier: 0 },
+      { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', creditMultiplier: 1.3 },
+    ],
+  });
+  assert.equal(cliReady.authReady, true);
+  assert.equal(cliReady.authStatus, 'READY_CLI');
+  assert.equal(cliReady.models.find((m) => m.id === 'auto')?.isFree, true);
+  assert.equal(computeProviderHealth({ adapter: cliReady, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+
+  // 3. Session JSONL credit telemetry deduplicates executionId cleanly
+  const tsNow = Date.now();
+  await fs.writeFile(path.join(kiroHome, 'sessions', 'ws1', 'sess_1', 'session.json'), JSON.stringify({
+    id: 'sess_1',
+    modelId: 'auto',
+    createdAt: new Date(tsNow - 10000).toISOString(),
+    lastModifiedAt: new Date(tsNow).toISOString(),
+  }));
+  await fs.writeFile(path.join(kiroHome, 'sessions', 'ws1', 'sess_1', 'messages.jsonl'), [
+    JSON.stringify({ id: 'u1', timestamp: new Date(tsNow).toISOString(), payload: { type: 'usage_summary', executionId: 'ex-1', requestIds: ['r1', 'r2'], promptTurnSummaries: [{ usage: 2.5 }] } }),
+    JSON.stringify({ id: 'u1-dup', timestamp: new Date(tsNow).toISOString(), payload: { type: 'usage_summary', executionId: 'ex-1', requestIds: ['r1', 'r2'], promptTurnSummaries: [{ usage: 2.5 }] } }),
+  ].join('\n'));
+
+  clearTelemetryFileCache();
+  const kTel = await collectKiroTelemetry({ kiroHome, nowMs: tsNow, todayStartMs: tsNow - 3600_000 });
+  assert.equal(kTel.source, 'kiro_sessions_jsonl');
+  assert.equal(kTel.scannedFiles, 1);
+  assert.equal(kTel.totalCredits, 2.5);
+  assert.equal(kTel.records[0].usage.recordedCostUsd, 0.1);
+
+  // 4. Bedrock KV cache envelope & UI gauge rendering
+  const env = buildProviderCacheEnvelope({ providerId: 'kiro', modelId: 'auto', staticTokens: 4096 });
+  assert.equal(env.mode, 'kiro_bedrock_ephemeral_kv');
+  assert.ok(env.directives.bedrockCachePoints.includes('steering'));
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...ideOnly,
+            config: { enabled: true, channel: 'IDE', model: 'auto' },
+            health: computeProviderHealth({ adapter: ideOnly, agentConfig: { enabled: true, channel: 'IDE' } }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            kiro: {
+              quota: ideOnly.quota,
+              scannedFiles: 1,
+              totalCredits: 2.5,
+              windows: { today: { totalTokens: 0, recordedCostUsd: 0.1 }, allTime: { totalTokens: 0, recordedCostUsd: 0.1 } },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('Kiro Free (50 Credits)'), 'UI should render Kiro Free plan');
+  assert.ok(uiHtml.includes('31.6% свободно'), 'UI should render Kiro remaining quota percentage');
+  assert.ok(uiHtml.includes('34.18/50 cr'), 'UI should render Kiro credit counter');
+});
+
+test('T-286: MiniMax Code adapter, OAuth state, config.yaml models, runtime-state SQLite telemetry, Anthropic KV envelope, CLI freshness, and UI work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-minimax-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const minimaxHome = path.join(dir, '.minimax');
+  const minimaxCodeDir = path.join(dir, '.minimax-code');
+  const minimaxPrograms = path.join(dir, 'ProgramsMiniMax');
+  const mcodeBin = path.join(dir, 'mcode.cmd');
+  await Promise.all([
+    fs.mkdir(path.join(minimaxHome, 'auth', 'prod', 'en', 'mcode-public'), { recursive: true }),
+    fs.mkdir(path.join(minimaxHome, 'preferences'), { recursive: true }),
+    fs.mkdir(path.join(minimaxHome, 'v2', 'sqlite'), { recursive: true }),
+    fs.mkdir(minimaxCodeDir, { recursive: true }),
+    fs.mkdir(minimaxPrograms, { recursive: true }),
+  ]);
+
+  await fs.writeFile(mcodeBin, '@echo off\r\n');
+  await fs.writeFile(path.join(minimaxCodeDir, 'current'), '0.8.5\n');
+  await fs.writeFile(path.join(minimaxPrograms, 'MiniMax Code.exe'), 'exe');
+  await fs.writeFile(path.join(minimaxHome, 'preferences', 'mcode-region.json'), JSON.stringify({ version: 1, regions: { prod: 'en' } }));
+  await fs.writeFile(path.join(minimaxHome, 'local-runtime.auth.json'), JSON.stringify({
+    version: 1,
+    auth: { accessToken: 'mock-desktop-token', userName: 'Test Operator' },
+  }));
+  await fs.writeFile(path.join(minimaxHome, 'config.yaml'), [
+    'provider:',
+    '  minimax:',
+    '    models:',
+    '      MiniMax-M3:',
+    '        name: M3',
+    '      MiniMax-M3.1-Flash:',
+    '        name: M3.1-Flash',
+    '      MiniMax-M4:',
+    '        name: M4',
+    '    whitelist:',
+    '      - MiniMax-M4',
+    '      - MiniMax-M3',
+    '      - MiniMax-M3.1-Flash',
+    '    options:',
+    '      baseURL: https://agent.minimax.io/mavis/api/v1/llm/v1',
+    'defaultModel: minimax/MiniMax-M3.1-Flash',
+    'beta:',
+    '  ptc: true',
+  ].join('\n'));
+
+  // 1. Desktop-only without CLI OAuth => READY_IDE_DESKTOP
+  const desktopOnly = await discoverMiniMaxCodeCatalog({ id: 'minimax-code', displayName: 'MiniMax Code', vendor: 'minimax', supportedChannels: ['CLI', 'IDE', 'API'] }, {
+    minimaxHomeOverride: minimaxHome,
+    minimaxCodeDirOverride: minimaxCodeDir,
+    minimaxProgramsOverride: minimaxPrograms,
+    minimaxCliBinOverride: mcodeBin,
+    minimaxEnvOverride: {},
+  });
+  assert.equal(desktopOnly.installed, true);
+  assert.equal(desktopOnly.authReady, false);
+  assert.equal(desktopOnly.authStatus, 'READY_IDE_DESKTOP');
+  assert.equal(computeProviderHealth({ adapter: desktopOnly, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+
+  // 2. Managed OAuth active => READY_CLI, 0.8.5 semver, Free Flash & M3, PTC enabled
+  await fs.writeFile(path.join(minimaxHome, 'auth', 'prod', 'en', 'mcode-public', 'auth-state.json'), JSON.stringify({
+    schemaVersion: 2,
+    status: 'authenticated',
+    region: 'en',
+  }));
+  const cliReady = await discoverMiniMaxCodeCatalog({ id: 'minimax-code', displayName: 'MiniMax Code', vendor: 'minimax', supportedChannels: ['CLI', 'IDE', 'API'] }, {
+    minimaxHomeOverride: minimaxHome,
+    minimaxCodeDirOverride: minimaxCodeDir,
+    minimaxProgramsOverride: minimaxPrograms,
+    minimaxCliBinOverride: mcodeBin,
+    minimaxEnvOverride: {},
+  });
+  assert.equal(cliReady.authReady, true);
+  assert.equal(cliReady.authStatus, 'READY_CLI');
+  assert.equal(parseSemverFromText(cliReady.cliVersion), '0.8.5');
+  assert.equal(cliReady.minimaxMeta.ptcEnabled, true);
+  assert.equal(cliReady.models.find((m) => m.id === 'minimax/MiniMax-M3.1-Flash')?.isFree, true);
+  assert.equal(cliReady.models.find((m) => m.id === 'minimax/MiniMax-M3')?.isFree, true);
+  assert.equal(cliReady.models.find((m) => m.id === 'minimax/MiniMax-M4')?.isFree, false);
+  assert.equal(computeProviderHealth({ adapter: cliReady, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+
+  // 3. Synthetic runtime-state.sqlite local_runtime_token_usage aggregation
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbPath = path.join(minimaxHome, 'v2', 'sqlite', 'runtime-state.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE local_runtime_token_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT,
+      model TEXT,
+      ts INTEGER,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      reasoning_tokens INTEGER,
+      cache_read_tokens INTEGER,
+      cache_write_tokens INTEGER,
+      cost_usd REAL
+    );
+  `);
+  const tsNow = Date.now();
+  const ins = db.prepare('INSERT INTO local_runtime_token_usage (session_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  ins.run('s1', 'minimax/MiniMax-M3.1-Flash', tsNow - 1000, 1000, 200, 0, 9000, 0, 0);
+  ins.run('s1', 'minimax/MiniMax-M3.1-Flash', tsNow, 500, 100, 0, 1000, 0, 0);
+  ins.run('s2', 'minimax/MiniMax-M4', tsNow, 400, 50, 0, 0, 0, 0.01);
+  db.close();
+
+  clearTelemetryFileCache();
+  const mTel = await collectMiniMaxCodeTelemetry({ minimaxHome, nowMs: tsNow, todayStartMs: tsNow - 3600_000 });
+  assert.equal(mTel.source, 'minimax_v2_sqlite');
+  assert.equal(mTel.scannedFiles, 2);
+  assert.equal(mTel.records.length, 2);
+  const flashRec = mTel.records.find((r) => r.modelId === 'minimax/MiniMax-M3.1-Flash');
+  assert.equal(flashRec.usage.uncachedInputTokens, 1500);
+  assert.equal(flashRec.usage.cachedInputTokens, 10000);
+  assert.equal(flashRec.usage.inputTokens, 11500);
+  assert.equal(flashRec.usage.outputTokens, 300);
+  assert.equal(flashRec.usage.totalTokens, 11800);
+  assert.equal(flashRec.contextWindow, 512000);
+  assert.equal(mTel.records.find((r) => r.modelId === 'minimax/MiniMax-M4')?.contextWindow, 400000);
+
+  // 4. CLI freshness mapping, Anthropic KV envelope, and UI rendering
+  assert.equal(NPM_CLI_PACKAGES['minimax-code'], '@minimax-ai/code');
+  const env = buildProviderCacheEnvelope({ providerId: 'minimax-code', modelId: 'minimax/MiniMax-M3.1-Flash', staticTokens: 4096 });
+  assert.equal(env.mode, 'minimax_anthropic_kv_96');
+  assert.equal(env.directives.ptcEnabled, true);
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...cliReady,
+            config: { enabled: true, channel: 'CLI', model: 'minimax/MiniMax-M3.1-Flash', maxConcurrent: 2 },
+            health: computeProviderHealth({ adapter: cliReady, agentConfig: { enabled: true, channel: 'CLI' } }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            'minimax-code': {
+              quota: cliReady.quota,
+              scannedFiles: 2,
+              windows: {
+                today: { totalTokens: 12250, cacheHitPercent: 94.6 },
+                allTime: { totalTokens: 491700000, cacheHitPercent: 94.6 },
+              },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('MiniMax Managed OAuth'), 'UI should render MiniMax OAuth plan');
+  assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
+  assert.ok(uiHtml.includes('KV Hit <strong>94.6%</strong>'), 'UI should render MiniMax KV Hit percentage');
+});
+
+test('T-287: Anthropic Claude adapter detects empty expired credentials as AUTH_REQUIRED, parses live auth/Fable-5[1m] cache, 2.1.337 KV directives, and UI card accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-claude-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const claudeHome = path.join(dir, '.claude');
+  const claudeJsonPath = path.join(dir, '.claude.json');
+  await fs.mkdir(claudeHome, { recursive: true });
+
+  // 1. Regression check: non-empty .credentials.json (>20B) with empty tokens + expiresAt=0 MUST report AUTH_REQUIRED, not READY!
+  await fs.writeFile(path.join(claudeHome, '.credentials.json'), JSON.stringify({
+    claudeAiOauth: {
+      accessToken: '',
+      refreshToken: '',
+      expiresAt: 0,
+      subscriptionType: 'max',
+      rateLimitTier: 'default_claude_max_20x',
+    },
+  }));
+  await fs.writeFile(claudeJsonPath, JSON.stringify({
+    installMethod: 'native',
+    oauthAccount: {
+      organizationType: 'claude_max',
+      organizationRateLimitTier: 'default_claude_max_20x',
+      displayName: 'Test Operator',
+    },
+    additionalModelOptionsCache: [
+      { value: 'claude-fable-5[1m]', label: 'Fable', description: 'Fable 5 flagship' },
+    ],
+  }));
+
+  const loggedOut = await discoverClaudeCatalog({
+    claudeHomeOverride: claudeHome,
+    claudeBinOverride: process.execPath,
+    claudeJsonOverride: claudeJsonPath,
+    claudeEnvOverride: {},
+  });
+  assert.equal(loggedOut.installed, true);
+  assert.equal(loggedOut.authReady, false);
+  assert.equal(loggedOut.authStatus, 'AUTH_REQUIRED');
+  assert.equal(loggedOut.claudeMeta.planTier, 'Claude Max (20x)');
+  assert.equal(computeProviderHealth({ adapter: loggedOut, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+
+  // 2. Live authenticated state + dynamic additionalModelOptionsCache + 1M context window
+  const loggedIn = await discoverClaudeCatalog({
+    claudeHomeOverride: claudeHome,
+    claudeBinOverride: process.execPath,
+    claudeJsonOverride: claudeJsonPath,
+    claudeAuthOverride: { loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' },
+    claudeEnvOverride: {},
+  });
+  assert.equal(loggedIn.authReady, true);
+  assert.equal(loggedIn.authStatus, 'READY_CLI');
+  assert.equal(computeProviderHealth({ adapter: loggedIn, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+  const fable1m = loggedIn.models.find((m) => m.id === 'claude-fable-5[1m]');
+  assert.ok(fable1m, 'claude-fable-5[1m] should be present in discovered models');
+  assert.equal(fable1m.contextWindow, 1000000);
+
+  // 3. Cache Engine 2.1.337 KV directives
+  const env = buildProviderCacheEnvelope({ providerId: 'claude', staticTokens: 4096, hitlPauseMinutes: 10 });
+  assert.equal(env.directives.ttl, '1h');
+  assert.equal(env.directives.excludeDynamicSystemPromptSections, true);
+  assert.equal(env.directives.systemPromptSnapshot, 'on');
+
+  // 4. Primary UI card rendering
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [{
+            ...loggedIn,
+            config: { enabled: true, channel: 'CLI', model: 'opus', maxConcurrent: 2 },
+            health: computeProviderHealth({ adapter: loggedIn, agentConfig: { enabled: true, channel: 'CLI' } }),
+          }],
+          extended: [],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            claude: {
+              quota: loggedIn.quota,
+              scannedFiles: 250,
+              windows: {
+                today: { totalTokens: 0, cacheHitPercent: 0 },
+                month: { totalTokens: 500000, cacheHitPercent: 98.0 },
+                allTime: { totalTokens: 1364744099, cacheHitPercent: 98.0 },
+              },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('Claude Max (20x)'), 'UI should render Claude plan tier');
+  assert.ok(uiHtml.includes('KV Hit <strong>98%</strong>'), 'UI should render Claude KV Hit percentage');
+  assert.ok(uiHtml.includes('ultrareview'), 'UI should render Claude ultrareview capability');
+});
+
+test('T-288: Kimi adapter, config.toml models, OAuth & 429 quota_exhausted detection, CLI+Desktop telemetry, Moonshot KV envelope, and UI gauge work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-kimi-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const kimiHome = path.join(dir, '.kimi-code');
+  const kimiDesktopAppData = path.join(dir, 'kimi-desktop');
+  const kimiPrograms = path.join(dir, 'Programs');
+  const kimiBin = path.join(dir, 'kimi.cmd');
+  const sessDir = path.join(kimiHome, 'sessions', 'wd_proj', 'sess_k1');
+
+  await Promise.all([
+    fs.mkdir(path.join(kimiHome, 'credentials'), { recursive: true }),
+    fs.mkdir(path.join(sessDir, 'logs'), { recursive: true }),
+    fs.mkdir(path.join(sessDir, 'agents', 'main'), { recursive: true }),
+    fs.mkdir(path.join(kimiDesktopAppData, 'kimi-agent'), { recursive: true }),
+    fs.mkdir(path.join(kimiPrograms, 'Kimi Code'), { recursive: true }),
+  ]);
+
+  await fs.writeFile(kimiBin, '@echo off\r\n');
+  await fs.writeFile(path.join(kimiPrograms, 'Kimi Code', 'Kimi Code.exe'), 'exe');
+  await fs.writeFile(path.join(kimiDesktopAppData, '.launch-sentinel.json'), JSON.stringify({ appVersion: '3.2.31', reached: 'running' }));
+  await fs.writeFile(path.join(kimiHome, 'credentials', 'kimi-code-env-test.json'), JSON.stringify({
+    access_token: 'mock-kimi-access',
+    refresh_token: 'mock-kimi-refresh',
+    expires_at: Math.floor(Date.now() / 1000) + 900,
+  }));
+  await fs.writeFile(path.join(kimiHome, 'config.toml'), [
+    'default_model = "kimi-code/kimi-for-coding"',
+    '[providers."managed:kimi-code".oauth]',
+    'key = "oauth/kimi-code-env-test"',
+    '[models."kimi-code/kimi-for-coding"]',
+    'max_context_size = 1048576',
+    'display_name = "K2.8 Preview"',
+    '[models."kimi-code/k3"]',
+    'max_context_size = 1048576',
+    'display_name = "K3"',
+    '[models."kimi-code/k3.1-pro"]',
+    'max_context_size = 1048576',
+    'display_name = "K3.1 Pro"',
+    '[models."kimi-code/k3.1-pro-highspeed"]',
+    'max_context_size = 1048576',
+    'display_name = "K3.1 Pro Highspeed 2x"',
+    '[models."kimi-code/k3-256k"]',
+    'max_context_size = 262144',
+    'display_name = "K3-256k"',
+    '[models."kimi-code/kimi-for-coding-highspeed"]',
+    'max_context_size = 262144',
+    'display_name = "K2.7 Code Highspeed"',
+  ].join('\n'));
+
+  const tNow = Date.parse('2026-12-08T12:00:00.000Z');
+
+  // 1. OAuth valid + no 429 => READY_CLI, 6 models parsed, 100% quota, GREEN
+  const readyAdapter = await discoverKimiCatalog({ id: 'kimi', defaultMaxConcurrent: 2 }, {
+    kimiHomeOverride: kimiHome,
+    kimiDesktopAppDataOverride: kimiDesktopAppData,
+    kimiProgramsOverride: kimiPrograms,
+    kimiBinOverride: kimiBin,
+    kimiEnvOverride: {},
+    kimiNowMsOverride: tNow,
+  });
+  assert.equal(readyAdapter.installed, true);
+  assert.equal(readyAdapter.authReady, true);
+  assert.equal(readyAdapter.authStatus, 'READY_CLI');
+  assert.equal(readyAdapter.models.length, 6);
+  assert.equal(readyAdapter.models.find((m) => m.id === 'kimi-code/kimi-for-coding')?.contextWindow, 1048576);
+  assert.equal(readyAdapter.quota.lowestQuotaPercent, 100);
+  assert.equal(computeProviderHealth({
+    adapter: readyAdapter,
+    agentConfig: { enabled: true, channel: 'CLI' },
+    usageProvider: { quota: readyAdapter.quota },
+  }).light, 'GREEN');
+
+  // 2. Recent 429 quota_exhausted in session log => quotaExhausted=true, QUOTA_EXHAUSTED
+  const logTimeIso = '2026-12-08T11:30:00.000Z';
+  await fs.writeFile(path.join(sessDir, 'logs', 'kimi-code.log'), `${logTimeIso} WARN  llm request failed  turnStep=0.1 errorName=quota_exhausted statusCode=429\n`);
+  const limitedAdapter = await discoverKimiCatalog({ id: 'kimi', defaultMaxConcurrent: 2 }, {
+    kimiHomeOverride: kimiHome,
+    kimiDesktopAppDataOverride: kimiDesktopAppData,
+    kimiProgramsOverride: kimiPrograms,
+    kimiBinOverride: kimiBin,
+    kimiEnvOverride: {},
+    kimiNowMsOverride: tNow,
+  });
+  assert.equal(limitedAdapter.quota.quotaExhausted, true);
+  assert.equal(limitedAdapter.quota.lowestQuotaPercent, 0);
+  assert.equal(computeProviderHealth({
+    adapter: limitedAdapter,
+    agentConfig: { enabled: true, channel: 'CLI' },
+    usageProvider: { quota: limitedAdapter.quota },
+  }).code, 'QUOTA_EXHAUSTED');
+
+  // 3. Auto-recovers after 25h without newer 429
+  const recoveredAdapter = await discoverKimiCatalog({ id: 'kimi', defaultMaxConcurrent: 2 }, {
+    kimiHomeOverride: kimiHome,
+    kimiDesktopAppDataOverride: kimiDesktopAppData,
+    kimiProgramsOverride: kimiPrograms,
+    kimiBinOverride: kimiBin,
+    kimiEnvOverride: {},
+    kimiNowMsOverride: tNow + 25 * 3600_000,
+  });
+  assert.equal(recoveredAdapter.quota.quotaExhausted, false);
+  assert.equal(recoveredAdapter.quota.lowestQuotaPercent, 100);
+
+  // 4. Telemetry collector aggregates CLI wire.jsonl + Desktop conversation-context-usage.json
+  await fs.writeFile(path.join(sessDir, 'agents', 'main', 'wire.jsonl'), [
+    JSON.stringify({ type: 'turn.ended', time: tNow - 5000, reason: 'completed', modelSteps: [{ model: 'kimi-for-coding' }] }),
+    JSON.stringify({ type: 'token_counting.turn_recorded', time: tNow - 4000, tokens: 1200 }),
+  ].join('\n'));
+  await fs.writeFile(path.join(kimiDesktopAppData, 'kimi-agent', 'conversation-context-usage.json'), JSON.stringify({
+    c1: { contextTokens: 50000, maxContextTokens: 262144, model: 'k3-agent', updatedAt: '2026-12-08T11:00:00.000Z' },
+  }));
+
+  clearTelemetryFileCache();
+  const kTel = await collectKimiTelemetry({ kimiHome, kimiDesktopAppData, nowMs: tNow, todayStartMs: tNow - 3600_000 });
+  assert.equal(kTel.source, 'kimi_cli_and_desktop');
+  assert.equal(kTel.cliSessions, 1);
+  assert.equal(kTel.desktopConversations, 1);
+  assert.equal(kTel.records.reduce((s, r) => s + r.usage.totalTokens, 0), 51200);
+
+  // 5. CLI freshness, Moonshot KV envelope, and UI rendering
+  assert.equal(NPM_CLI_PACKAGES.kimi, '@moonshot-ai/kimi-code');
+  const env = buildProviderCacheEnvelope({ providerId: 'kimi', modelId: 'kimi-code/kimi-for-coding', staticTokens: 4096 });
+  assert.equal(env.mode, 'moonshot_auto_prefix_kv');
+  assert.equal(env.directives.contextWindow, 1048576);
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...limitedAdapter,
+            config: { enabled: true, channel: 'CLI', model: 'kimi-code/kimi-for-coding', maxConcurrent: 2 },
+            health: computeProviderHealth({
+              adapter: limitedAdapter,
+              agentConfig: { enabled: true, channel: 'CLI' },
+              usageProvider: { quota: limitedAdapter.quota },
+            }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            kimi: {
+              quota: limitedAdapter.quota,
+              cliSessions: 1,
+              desktopConversations: 17,
+              windows: { today: { totalTokens: 1200 }, allTime: { totalTokens: 1504183 } },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('Kimi Plus (OAuth)'), 'UI should render Kimi Plus plan');
+  assert.ok(uiHtml.includes('Лимит цикла исчерпан (429)'), 'UI should render 429 quota exhausted state');
+  assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
+});
+
+test('T-289: Grok Bot adapter, Desktop+CLI auth, models_cache.json, usage.json costUsdTicks telemetry, xAI KV envelope, and UI work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-grok-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const grokHome = path.join(dir, '.grok');
+  const grokBotDir = path.join(dir, '.grokbot');
+  const grokDesktopAppData = path.join(dir, 'AppDataGrokBot');
+  const grokPrograms = path.join(dir, 'ProgramsGrokBot');
+  const sessDir = path.join(grokHome, 'sessions', 'ws1', 'sess_g1');
+
+  await Promise.all([
+    fs.mkdir(sessDir, { recursive: true }),
+    fs.mkdir(grokBotDir, { recursive: true }),
+    fs.mkdir(grokDesktopAppData, { recursive: true }),
+    fs.mkdir(grokPrograms, { recursive: true }),
+  ]);
+
+  await fs.writeFile(path.join(grokPrograms, 'Grok Bot.exe'), 'exe');
+  await fs.writeFile(path.join(grokDesktopAppData, 'desktop-status.json'), JSON.stringify({
+    version: 1, appVersion: '1.9.0', signedIn: true,
+  }));
+  await fs.writeFile(path.join(grokBotDir, 'local-exec-daemon.json'), JSON.stringify({
+    pid: 1234, servingAt: Date.now(),
+  }));
+  await fs.writeFile(path.join(grokHome, 'auth.json'), JSON.stringify({
+    'https://auth.x.ai::client': {
+      key: 'expired-tok',
+      email: 'test@example.com',
+      coding_data_team: 'personal',
+      expires_at: '2025-01-01T00:00:00Z',
+    },
+  }));
+  await fs.writeFile(path.join(grokHome, 'models_cache.json'), JSON.stringify({
+    grok_version: '1.0.106',
+    models: {
+      'grok-4.7': { info: { id: 'grok-4.7', name: 'Grok 4.7', context_window: 256000, context_windows: [256000, 500000], reasoning_efforts: [{ value: 'low' }, { value: 'high', default: true }, { value: 'xhigh' }] } },
+      'grok-4.7-build-fast': { info: { id: 'grok-4.7-build-fast', name: 'Grok 4.7 Fast', context_window: 256000, context_windows: [256000, 500000] } },
+    },
+  }));
+
+  // 1. Desktop signed in + CLI unauthenticated => READY_IDE_DESKTOP, IDE GREEN, CLI AUTH_REQUIRED
+  const ideOnly = await discoverGrokBotCatalog({ id: 'grok-bot', defaultMaxConcurrent: 2 }, {
+    grokHomeOverride: grokHome,
+    grokBotDirOverride: grokBotDir,
+    grokDesktopAppDataOverride: grokDesktopAppData,
+    grokProgramsOverride: grokPrograms,
+    grokBinOverride: process.execPath,
+    grokEnvOverride: {},
+    grokAuthOverride: { loggedIn: false },
+  });
+  assert.equal(ideOnly.installed, true);
+  assert.equal(ideOnly.authReady, false);
+  assert.equal(ideOnly.authStatus, 'READY_IDE_DESKTOP');
+  assert.equal(ideOnly.models.length, 2);
+  assert.equal(ideOnly.models[0].maxContextWindow, 500000);
+  assert.equal(computeProviderHealth({ adapter: ideOnly, agentConfig: { enabled: true, channel: 'IDE' } }).light, 'GREEN');
+  assert.equal(computeProviderHealth({ adapter: ideOnly, agentConfig: { enabled: true, channel: 'CLI' } }).code, 'AUTH_REQUIRED');
+
+  // 2. CLI logged in => READY_CLI & CLI GREEN
+  const cliReady = await discoverGrokBotCatalog({ id: 'grok-bot', defaultMaxConcurrent: 2 }, {
+    grokHomeOverride: grokHome,
+    grokBotDirOverride: grokBotDir,
+    grokDesktopAppDataOverride: grokDesktopAppData,
+    grokProgramsOverride: grokPrograms,
+    grokBinOverride: process.execPath,
+    grokEnvOverride: {},
+    grokAuthOverride: { loggedIn: true },
+  });
+  assert.equal(cliReady.authReady, true);
+  assert.equal(cliReady.authStatus, 'READY_CLI');
+  assert.equal(computeProviderHealth({ adapter: cliReady, agentConfig: { enabled: true, channel: 'CLI' } }).light, 'GREEN');
+
+  // 3. Telemetry collector reads usage.json (inputTokens includes cachedReadTokens; costUsdTicks in 1e-10 USD)
+  const tNow = Date.now();
+  await fs.writeFile(path.join(sessDir, 'usage.json'), JSON.stringify({
+    sessionId: 'sess_g1',
+    updatedAt: new Date(tNow).toISOString(),
+    session: {
+      primaryModelId: 'grok-4.7-build',
+      modelUsage: {
+        'grok-4.7-build': {
+          inputTokens: 100000,
+          outputTokens: 2000,
+          cachedReadTokens: 90000,
+          cacheCreationTokens: 0,
+          reasoningTokens: 1500,
+          costUsdTicks: 15000000000,
+        },
+      },
+    },
+  }));
+
+  clearTelemetryFileCache();
+  const gTel = await collectGrokBotTelemetry({ grokHome, nowMs: tNow, todayStartMs: tNow - 3600_000 });
+  assert.equal(gTel.source, 'grok_sessions_usage_json');
+  assert.equal(gTel.scannedFiles, 1);
+  assert.equal(gTel.records[0].usage.inputTokens, 100000);
+  assert.equal(gTel.records[0].usage.cachedInputTokens, 90000);
+  assert.equal(gTel.records[0].usage.uncachedInputTokens, 10000);
+  assert.equal(gTel.records[0].usage.totalTokens, 102000);
+  assert.equal(gTel.records[0].usage.recordedCostUsd, 1.5);
+
+  // 4. xAI Responses KV envelope & UI rendering
+  const env = buildProviderCacheEnvelope({ providerId: 'grok-bot', modelId: 'grok-4.7', staticTokens: 4096 });
+  assert.equal(env.mode, 'xai_responses_auto_kv');
+  assert.equal(env.directives.apiBackend, 'responses');
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...ideOnly,
+            config: { enabled: true, channel: 'IDE', model: 'grok-4.7', maxConcurrent: 2 },
+            health: computeProviderHealth({ adapter: ideOnly, agentConfig: { enabled: true, channel: 'IDE' } }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            'grok-bot': {
+              quota: ideOnly.quota,
+              scannedFiles: 49,
+              windows: {
+                today: { totalTokens: 0 },
+                allTime: { totalTokens: 55978214, cacheHitPercent: 89.8, recordedCostUsd: 18.0313 },
+              },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('Grok Bot 1.9.0'), 'UI should render Grok Bot Desktop version');
+  assert.ok(uiHtml.includes('KV Hit <strong>89.8%</strong>'), 'UI should render Grok KV Hit percentage');
+  assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
+});
+
+test('T-290: DeepSeek Harness adapter, platform grant vs invalid API key, .zstd telemetry, Disk KV envelope, npm freshness, and UI render work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-dsh-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const dshHome = path.join(dir, '.dsh');
+  const dshPrograms = path.join(dir, 'Programs', 'DeepSeek Harness');
+  const dshBinDir = path.join(dir, 'npm');
+  const dshBin = path.join(dshBinDir, 'dsh.cmd');
+  const sessDir = path.join(dshHome, 'sessions', '--proj--', 'session-dsh-1');
+
+  await Promise.all([
+    fs.mkdir(path.join(dshHome, 'profiles', 'desktop'), { recursive: true }),
+    fs.mkdir(sessDir, { recursive: true }),
+    fs.mkdir(path.join(dshPrograms, 'resources', 'runtime', 'primary-runtime'), { recursive: true }),
+    fs.mkdir(path.join(dshBinDir, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true }),
+  ]);
+
+  await fs.writeFile(dshBin, '@echo off\r\n');
+  await fs.writeFile(path.join(dshBinDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' }));
+  await fs.writeFile(path.join(dshPrograms, 'DeepSeek Harness.exe'), 'exe');
+  await fs.writeFile(path.join(dshPrograms, 'resources', 'runtime', 'primary-runtime', 'runtime.json'), JSON.stringify({ desktopVersion: '0.2.2-rc.5' }));
+
+  await fs.writeFile(path.join(dshHome, '.credentials.yaml'), [
+    'version: 1',
+    'records:',
+    '  deepseek-account-platform/default:',
+    '    kind: grant',
+    '    payload:',
+    '      version: 1',
+    '      token: mock-platform-grant-token',
+    '      issuer: https://platform.deepseek.com',
+  ].join('\n'));
+  await fs.writeFile(path.join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '  config:',
+    '    provider: deepseek-account',
+    '    model: deepseek-flash',
+  ].join('\n'));
+
+  // Write real .zstd compressed session log
+  const jsonlLines = [
+    JSON.stringify({
+      type: 'request/header',
+      seq: 1,
+      time: '2026-12-08T09:00:00.000Z',
+      data: { header: { config: { provider: 'deepseek-account', model: 'deepseek-flash', maxTokens: 256000, reasoningEffort: 'high' } } },
+    }),
+    JSON.stringify({
+      type: 'assistant/message',
+      seq: 2,
+      time: '2026-12-08T09:00:05.000Z',
+      data: {
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 500,
+          cacheReadTokens: 9000,
+          cacheWriteTokens: 0,
+          totalTokens: 10500,
+        },
+      },
+    }),
+  ].join('\n') + '\n';
+  await fs.writeFile(path.join(sessDir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(jsonlLines, 'utf8')));
+
+  const catalog = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'providers-catalog.json'), 'utf8'));
+  const dshSpec = catalog.providers.find((p) => p.id === 'deepseek-harness');
+  assert.ok(dshSpec, 'deepseek-harness spec should exist in providers-catalog.json');
+
+  // 1. Desktop + platform grant + invalid API key => READY_IDE_DESKTOP, CLI RED if channel='CLI'
+  const ideOnly = await discoverDeepSeekHarnessCatalog(dshSpec, {
+    dshHomeOverride: dshHome,
+    dshProgramsOverride: dshPrograms,
+    dshBinOverride: dshBin,
+    dshEnvOverride: { DEEPSEEK_API_KEY: 'invalid-key' },
+    dshAuthOverride: { apiKeyValid: false, apiKeyError: 'HTTP 401' },
+  });
+  assert.equal(ideOnly.installed, true);
+  assert.equal(ideOnly.authReady, true);
+  assert.equal(ideOnly.authStatus, 'READY_IDE_DESKTOP');
+  assert.equal(ideOnly.dshMeta.desktopVersion, '0.2.2-rc.5');
+  assert.equal(ideOnly.dshMeta.cliSemver, '0.2.2-rc.5');
+  assert.equal(ideOnly.dshMeta.hasPlatformGrant, true);
+  assert.equal(computeProviderHealth({
+    adapter: ideOnly,
+    agentConfig: { enabled: true, channel: 'IDE' },
+  }).light, 'GREEN');
+
+  // 2. Valid DEEPSEEK_API_KEY + dsh CLI => READY_CLI
+  const cliReady = await discoverDeepSeekHarnessCatalog(dshSpec, {
+    dshHomeOverride: dshHome,
+    dshProgramsOverride: dshPrograms,
+    dshBinOverride: dshBin,
+    dshEnvOverride: { DEEPSEEK_API_KEY: 'valid-key-mock' },
+    dshAuthOverride: { apiKeyValid: true },
+  });
+  assert.equal(cliReady.authStatus, 'READY_CLI');
+  assert.equal(computeProviderHealth({
+    adapter: cliReady,
+    agentConfig: { enabled: true, channel: 'CLI' },
+  }).light, 'GREEN');
+
+  // 3. .zstd telemetry parser
+  const dshTel = await collectDeepSeekHarnessTelemetry({ dshHome, nowMs: Date.parse('2026-12-08T12:00:00.000Z') });
+  assert.equal(dshTel.source, 'dsh_sessions_zstd');
+  assert.equal(dshTel.scannedFiles, 1);
+  assert.equal(dshTel.records[0].modelId, 'deepseek-flash');
+  assert.equal(dshTel.records[0].usage.inputTokens, 10000);
+  assert.equal(dshTel.records[0].usage.uncachedInputTokens, 1000);
+  assert.equal(dshTel.records[0].usage.cachedInputTokens, 9000);
+  assert.equal(dshTel.records[0].usage.outputTokens, 500);
+  assert.equal(dshTel.records[0].usage.totalTokens, 10500);
+
+  // 4. Freshness npm mapping, Disk KV envelope, and UI strip
+  assert.equal(NPM_CLI_PACKAGES['deepseek-harness'], '@deepseek-ai/dsh');
+  const env = buildProviderCacheEnvelope({ providerId: 'deepseek-harness', modelId: 'deepseek-flash', staticTokens: 4096 });
+  assert.equal(env.mode, 'deepseek_disk_kv_90');
+  assert.equal(env.expectedDiscountPercent, 90);
+  assert.equal(env.directives.systemPromptUpdate, 'in-history');
+  assert.equal(env.directives.toolUpdate, 'addition-only');
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...ideOnly,
+            config: { enabled: true, channel: 'IDE', model: 'deepseek-flash', maxConcurrent: 2 },
+            health: computeProviderHealth({ adapter: ideOnly, agentConfig: { enabled: true, channel: 'IDE' } }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            'deepseek-harness': {
+              scannedFiles: 304,
+              windows: {
+                today: { totalTokens: 0 },
+                allTime: { totalTokens: 42000000, cacheHitPercent: 90.0, estimatedApiCostUsd: 3.15 },
+              },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('DeepSeek Harness 0.2.2-rc.5'), 'UI should render DeepSeek Harness Desktop version');
+  assert.ok(uiHtml.includes('KV Hit <strong>90%</strong>'), 'UI should render DeepSeek KV Hit percentage');
+  assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
+});
+
+test('T-292: Cursor adapter, IDE state.vscdb auth & live models, agent CLI, bubble/composer telemetry, Composer KV envelope, and UI strip work accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-cursor-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const cursorHome = path.join(dir, '.cursor');
+  const cursorAppData = path.join(dir, 'AppData', 'Roaming', 'Cursor');
+  const cursorPrograms = path.join(dir, 'Programs', 'cursor');
+  const cursorAgentDir = path.join(dir, 'cursor-agent');
+  const cursorBin = path.join(cursorAgentDir, 'agent.cmd');
+  const globalStorage = path.join(cursorAppData, 'User', 'globalStorage');
+
+  await Promise.all([
+    fs.mkdir(path.join(cursorHome, 'ai-tracking'), { recursive: true }),
+    fs.mkdir(globalStorage, { recursive: true }),
+    fs.mkdir(path.join(cursorPrograms, 'resources', 'app'), { recursive: true }),
+    fs.mkdir(path.join(cursorAgentDir, 'versions', '2026.12.04-3564be9'), { recursive: true }),
+  ]);
+
+  await fs.writeFile(cursorBin, '@echo off\r\n');
+  await fs.writeFile(path.join(cursorPrograms, 'Cursor.exe'), 'exe');
+  await fs.writeFile(path.join(cursorPrograms, 'resources', 'app', 'product.json'), JSON.stringify({ version: '3.29.15', vscodeVersion: '1.128.0' }));
+  await fs.writeFile(path.join(cursorHome, 'cli-config.json'), JSON.stringify({ version: 1, approvalMode: 'allowlist' }));
+  await fs.writeFile(path.join(cursorHome, 'mcp.json'), JSON.stringify({ mcpServers: { 'df-studio': { command: 'pwsh' } } }));
+
+  const stateDbPath = path.join(globalStorage, 'state.vscdb');
+  const sdb = new DatabaseSync(stateDbPath);
+  sdb.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);');
+  sdb.exec('CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);');
+  sdb.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run('cursorAuth/cachedEmail', 'dev@example.com');
+  sdb.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run('cursorAuth/stripeMembershipType', 'free');
+  sdb.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run('cursorAuth/accessToken', 'mock-cursor-ide-jwt-token-value');
+  sdb.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(
+    'src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser',
+    JSON.stringify({
+      availableDefaultModels2: [
+        { name: 'default', clientDisplayName: 'Auto', defaultOn: true, supportsImages: true },
+        { name: 'composer-2.5', clientDisplayName: 'Composer 2.5', defaultOn: true, contextTokenLimit: 200000, contextTokenLimitForMaxMode: 200000 },
+        { name: 'claude-opus-5-5', clientDisplayName: 'Claude Opus 5.5', defaultOn: false, contextTokenLimit: 300000, contextTokenLimitForMaxMode: 1000000 },
+      ],
+    }),
+  );
+  // Composer 1 has bubbleId tokens AND contextTokensUsed -> must NOT double-count composerData.contextTokensUsed
+  sdb.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)').run(
+    'composerData:c1',
+    JSON.stringify({ createdAt: Date.parse('2026-12-08T08:00:00Z'), modelConfig: { modelName: 'composer-2.5' }, contextTokensUsed: 50000, totalLinesAdded: 120 }),
+  );
+  sdb.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)').run(
+    'bubbleId:c1:b1',
+    JSON.stringify({ type: 2, tokenCount: { inputTokens: 10000, outputTokens: 500 }, timingInfo: { clientEndTime: Date.parse('2026-12-08T09:00:00Z') } }),
+  );
+  // Composer 2 has only contextTokensUsed
+  sdb.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)').run(
+    'composerData:c2',
+    JSON.stringify({ lastUpdatedAt: Date.parse('2026-12-08T10:00:00Z'), modelConfig: { modelName: 'default' }, contextTokensUsed: 25000, totalLinesAdded: 45 }),
+  );
+  sdb.close();
+
+  const aiDb = new DatabaseSync(path.join(cursorHome, 'ai-tracking', 'ai-code-tracking.db'));
+  aiDb.exec('CREATE TABLE ai_code_hashes (hash TEXT PRIMARY KEY);');
+  aiDb.prepare('INSERT INTO ai_code_hashes (hash) VALUES (?)').run('h1');
+  aiDb.prepare('INSERT INTO ai_code_hashes (hash) VALUES (?)').run('h2');
+  aiDb.close();
+
+  const catalog = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'providers-catalog.json'), 'utf8'));
+  const cursorSpec = catalog.providers.find((p) => p.id === 'cursor');
+  assert.ok(cursorSpec, 'cursor spec should exist in providers-catalog.json');
+
+  // 1. IDE signed in + CLI installed without login => READY_IDE_DESKTOP, live defaultOn models
+  const ideReady = await discoverCursorCatalog(cursorSpec, {
+    cursorHomeOverride: cursorHome,
+    cursorAppDataOverride: cursorAppData,
+    cursorProgramsOverride: cursorPrograms,
+    cursorAgentDirOverride: cursorAgentDir,
+    cursorBinOverride: cursorBin,
+    cursorEnvOverride: {},
+  });
+  assert.equal(ideReady.installed, true);
+  assert.equal(ideReady.authReady, true);
+  assert.equal(ideReady.authStatus, 'READY_IDE_DESKTOP');
+  assert.equal(ideReady.cursorMeta.ideVersion, '3.29.15');
+  assert.equal(ideReady.cursorMeta.agentCliVersion, '2026.12.04-3564be9');
+  assert.equal(ideReady.cursorMeta.totalCatalogModels, 3);
+  assert.equal(ideReady.cursorMeta.mcpServerCount, 1);
+  assert.equal(ideReady.models.length, 2);
+  assert.equal(computeProviderHealth({
+    adapter: ideReady,
+    agentConfig: { enabled: true, channel: 'IDE' },
+  }).light, 'GREEN');
+
+  // 2. CLI logged in via CURSOR_API_KEY => READY_CLI
+  const cliReady = await discoverCursorCatalog(cursorSpec, {
+    cursorHomeOverride: cursorHome,
+    cursorAppDataOverride: cursorAppData,
+    cursorProgramsOverride: cursorPrograms,
+    cursorAgentDirOverride: cursorAgentDir,
+    cursorBinOverride: cursorBin,
+    cursorEnvOverride: { CURSOR_API_KEY: 'mock-cursor-api-key' },
+  });
+  assert.equal(cliReady.authStatus, 'READY_CLI');
+  assert.equal(computeProviderHealth({
+    adapter: cliReady,
+    agentConfig: { enabled: true, channel: 'CLI' },
+  }).light, 'GREEN');
+
+  // 3. state.vscdb + ai-code-tracking.db telemetry (no double count)
+  const cTel = await collectCursorTelemetry({
+    cursorHome,
+    cursorAppData,
+    nowMs: Date.parse('2026-12-08T12:00:00Z'),
+  });
+  assert.equal(cTel.source, 'cursor_state_vscdb');
+  assert.equal(cTel.scannedFiles, 2);
+  assert.equal(cTel.aiCodeHashes, 2);
+  assert.equal(cTel.totalLinesAdded, 165);
+  const c1Rec = cTel.records.find((r) => r.sessionId === 'c1');
+  const c2Rec = cTel.records.find((r) => r.sessionId === 'c2');
+  assert.equal(c1Rec?.usage?.totalTokens, 10500);
+  assert.equal(c2Rec?.usage?.totalTokens, 25000);
+
+  // 4. Composer Warm KV envelope & UI card render
+  const env = buildProviderCacheEnvelope({ providerId: 'cursor', modelId: 'composer-2.5', staticTokens: 4096 });
+  assert.equal(env.mode, 'cursor_composer_warm_kv');
+  assert.equal(env.directives.composerWarmCacheDelayMs, 60000);
+
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  const cfg = await store.readControlConfig();
+  const uiHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...ideReady,
+            config: { enabled: true, channel: 'IDE', model: 'default', maxConcurrent: 2 },
+            health: computeProviderHealth({ adapter: ideReady, agentConfig: { enabled: true, channel: 'IDE' } }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': {
+          byProvider: {
+            cursor: {
+              quota: ideReady.quota,
+              scannedFiles: 8,
+              aiCodeHashes: 421,
+              windows: {
+                today: { totalTokens: 0 },
+                allTime: { totalTokens: 35500 },
+              },
+            },
+          },
+          cacheAnalytics: { byAgent: [] },
+        },
+      },
+    },
+  });
+  assert.ok(uiHtml.includes('IDE 3.29.15'), 'UI should render Cursor IDE version');
+  assert.ok(uiHtml.includes('AI Hashes: <strong>421</strong>'), 'UI should render tracked AI code hashes');
+  assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
+});
+
+test('T-293 audit remediation regressions: security boundaries, config lock, emergency stop, telemetry & UI a11y', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t293-remediation-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  // 1. SEC-01 / SEC-02 / A3-14: strict validateToolArgs rejects unknown properties & oversized strings
+  assert.throws(
+    () => validateToolArgs('app_mimo_desktop_gateway', { type: 'object', properties: { action: { type: 'string' } } }, { action: 'contacts', gatewayCmdOverride: 'cmd.exe' }),
+    /UNKNOWN_PROPERTY:gatewayCmdOverride/,
+  );
+  assert.throws(
+    () => validateToolArgs('open_control_center', { type: 'object', properties: { initialTab: { type: 'string', maxLength: 64 } } }, { initialTab: 'mission-control', extra: 1 }),
+    /UNKNOWN_PROPERTY:extra/,
+  );
+
+  // 2. SEC-03: validateTicketTestCommand blocks arbitrary '& ...' invocation & unsafe trailing args
+  assert.throws(() => validateTicketTestCommand("& 'C:\\temp\\evil.exe' -File tests/x.ps1"), /UNSAFE_TEST_COMMAND/);
+  assert.throws(() => validateTicketTestCommand("pwsh -File tests/df-cli-regressions.ps1 -Param $(calc)"), /UNSAFE_TEST_COMMAND/);
+
+  // 3. SEC-06 / SEC-07 / A3-14: symlink escape & template targetRoot confinement
+  const allowedRoot = path.join(dir, 'allowed');
+  const outsideDir = path.join(dir, 'outside');
+  await Promise.all([fs.mkdir(allowedRoot, { recursive: true }), fs.mkdir(outsideDir, { recursive: true })]);
+  await fs.writeFile(path.join(outsideDir, 'secret.txt'), 'nope');
+  const linkPath = path.join(allowedRoot, 'escape-link');
+  let symlinkCreated = false;
+  try {
+    await fs.symlink(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkCreated = true;
+  } catch {}
+  if (symlinkCreated) {
+    assert.throws(() => resolveScopedPath(allowedRoot, 'escape-link/secret.txt'), /PATH_OUTSIDE_ROOT/);
+    assert.throws(() => assertPathWithinRoots(linkPath, [allowedRoot]), /PATH_OUTSIDE_ROOT/);
+  }
+  const tplMod = createTemplateEvolutionModule();
+  const tplTool = tplMod.tools.find((x) => x.name === 'app_template_action');
+  await assert.rejects(
+    () => tplTool.handler({ action: 'diff', targetRoot: outsideDir }, { roots: { v2Root: allowedRoot }, store: {} }),
+    /PATH_OUTSIDE_ROOT/,
+  );
+
+  // 4. A3-04: fail-closed CONFIG_CORRUPT & serialized concurrent mutateControlConfig
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir } });
+  await Promise.all([
+    store.mutateControlConfig((cfg) => { cfg.customModels.m1 = ['a']; return cfg; }),
+    store.mutateControlConfig((cfg) => { cfg.customModels.m2 = ['b']; return cfg; }),
+    store.mutateControlConfig((cfg) => { cfg.queuePaused = true; return cfg; }),
+  ]);
+  const merged = await store.readControlConfig();
+  assert.deepEqual(merged.customModels.m1, ['a']);
+  assert.deepEqual(merged.customModels.m2, ['b']);
+  assert.equal(merged.queuePaused, true);
+
+  await fs.writeFile(store.controlConfigPath, '{ broken json', 'utf8');
+  await assert.rejects(() => store.readControlConfig(), /CONFIG_CORRUPT/);
+  await fs.unlink(store.controlConfigPath);
+
+  // 5. A3-03: emergency_stop_all pauses queue FIRST and reports failed kill honestly
+  const missionMod = createMissionControlModule();
+  const waveTool = missionMod.tools.find((x) => x.name === 'app_wave_action');
+  const order = [];
+  const fakeSupervisor = {
+    async emergencyStopAll() {
+      const cfgDuringKill = await store.readControlConfig();
+      order.push(`pausedDuringKill=${cfgDuringKill.queuePaused}`);
+      return { allStopped: false, stoppedCount: 1, stoppedIds: ['j1'], failedCount: 1, failedJobs: [{ jobId: 'j2', reason: 'KILL_FAILED' }] };
+    },
+  };
+  await store.writeControlConfig({ queuePaused: false });
+  const stopRes = await waveTool.handler({ action: 'emergency_stop_all' }, { store, supervisor: fakeSupervisor, roots: sb });
+  assert.equal(order[0], 'pausedDuringKill=true', 'queuePaused must be persisted before stopping processes');
+  assert.equal(stopRes.ok, false, 'emergency_stop_all must not report ok:true when a kill fails');
+  assert.equal(stopRes.failedCount, 1);
+
+  const realSup = new ProcessSupervisor();
+  const failStop = await realSup.stopJob('nonexistent-job');
+  assert.equal(failStop.stopped, false);
+
+  // 6. A3-10: estimateCostUsd honors explicit uncachedInputTokens & dailySeries avoids premature per-record rounding
+  const costZeroUncached = estimateCostUsd(
+    { inputTokens: 1000, uncachedInputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+    { inputPer1M: 10, cachedInputPer1M: 1, outputPer1M: 20 },
+  );
+  assert.equal(costZeroUncached, 0);
+
+  clearTelemetryFileCache();
+  const tinyHome = path.join(dir, 'tiny-codex');
+  const sessDir = path.join(tinyHome, 'sessions', '2026');
+  await fs.mkdir(sessDir, { recursive: true });
+  const nowMs = Date.now();
+  const tsIso = new Date(nowMs).toISOString();
+  for (let i = 0; i < 10; i++) {
+    const sf = path.join(sessDir, `tiny-${i}.jsonl`);
+    await fs.writeFile(sf, [
+      JSON.stringify({ timestamp: tsIso, type: 'turn_context', payload: { model: 'gpt-5-codex' } }),
+      JSON.stringify({ timestamp: tsIso, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } } }),
+    ].join('\n'), 'utf8');
+  }
+  const tel = await collectAllTelemetry({
+    codexHome: tinyHome,
+    nowMs,
+    controlConfig: { customPricing: { 'codex:gpt-5-codex': { inputPer1M: 2, cachedInputPer1M: 0.5, outputPer1M: 10 } } },
+  });
+  const todayBucket = tel.dailySeries[tel.dailySeries.length - 1];
+  assert.equal(todayBucket.estimatedApiCostUsd, 0.0004, `10 tiny events ($0.00004 each) should aggregate to 0.0004 (got ${todayBucket.estimatedApiCostUsd})`);
+
+  // 7. A3-11: Cursor -wal invalidates cache and broken DB is not cached + partial:true; app_refresh_prs surfaces failedRepos
+  clearTelemetryFileCache();
+  const cursorHome = path.join(dir, 'cursor-home');
+  const cursorAppData = path.join(dir, 'cursor-app');
+  const gStorage = path.join(cursorAppData, 'User', 'globalStorage');
+  await fs.mkdir(gStorage, { recursive: true });
+  const vscdbPath = path.join(gStorage, 'state.vscdb');
+  const cdb = new DatabaseSync(vscdbPath);
+  cdb.exec('PRAGMA journal_mode=WAL; CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);');
+  cdb.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)').run('composerData:c1', JSON.stringify({ lastUpdatedAt: nowMs, modelConfig: { modelName: 'composer-2.5' }, contextTokensUsed: 1200 }));
+  const cur1 = await collectCursorTelemetry({ cursorHome, cursorAppData, nowMs, todayStartMs: nowMs - 3600_000 });
+  assert.equal(cur1.partial, false);
+  assert.equal(cur1.records.length, 1);
+  // Write a second composer while WAL may not checkpoint yet
+  cdb.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)').run('composerData:c2', JSON.stringify({ lastUpdatedAt: nowMs, modelConfig: { modelName: 'composer-2.5' }, contextTokensUsed: 800 }));
+  const cur2 = await collectCursorTelemetry({ cursorHome, cursorAppData, nowMs, todayStartMs: nowMs - 3600_000 });
+  assert.equal(cur2.records.length, 2, 'Cursor telemetry cache must observe WAL updates');
+  cdb.close();
+
+  const badCursorApp = path.join(dir, 'cursor-bad-app');
+  const badStorage = path.join(badCursorApp, 'User', 'globalStorage');
+  await fs.mkdir(badStorage, { recursive: true });
+  await fs.writeFile(path.join(badStorage, 'state.vscdb'), 'not-a-sqlite-db', 'utf8');
+  const curBad1 = await collectCursorTelemetry({ cursorHome, cursorAppData: badCursorApp, nowMs, todayStartMs: nowMs - 3600_000 });
+  assert.equal(curBad1.partial, true);
+  assert.ok(curBad1.error);
+
+  const prMod = createPrReleaseGateModule();
+  const refreshPrTool = prMod.tools.find((x) => x.name === 'app_refresh_prs');
+  const prRes = await refreshPrTool.handler({}, {
+    roots: { v2Root: path.join(dir, 'non-git-repo'), kbRoot: '' },
+    store,
+  });
+  assert.equal(prRes.ok, false);
+  assert.equal(prRes.partial, true);
+  assert.ok(Array.isArray(prRes.failedRepos) && prRes.failedRepos.length >= 1);
+
+  // 8. A3-04(WB): localEngineStats isolated to allTime window (not added to today/week/month)
+  const usageMod = createUsageEconomicsModule();
+  const casCache = new LocalCasCache({ store });
+  await casCache.put({ key: 't293:key', value: 'hello world', providerId: 'codex', tokens: 1500 });
+  await casCache.get({ key: 't293:key', providerId: 'codex' });
+  const usageSum = await usageMod.getSummary({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, v2Root: dir }, store });
+  assert.equal(usageSum.data.cacheAnalytics.totals.today.localCasTokensSaved, 0);
+  assert.equal(usageSum.data.cacheAnalytics.totals.allTime.localCasTokensSaved, 1500);
+  assert.equal(usageSum.data.cacheAnalytics.localEngine.scope, 'lifetime');
+
+  // 9. A3-16: Command Palette dialog semantics
+  const cmdkHtml = renderCommandPaletteModal({ cmdPaletteOpen: true, cmdQuery: '', dashboard: { groups: [], modules: [] } });
+  assert.ok(cmdkHtml.includes('role="dialog"') && cmdkHtml.includes('aria-modal="true"'));
+});
+
+test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async () => {
+  // 1. SEC-08: CSP meta tag verified in dist/app.html
+  const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
+  assert.ok(builtHtml.includes('http-equiv="Content-Security-Policy"'), 'Built UI bundle must emit Content-Security-Policy meta tag');
+  assert.ok(builtHtml.includes('aria-live="polite"'), 'UI shell must include polite live region for toasts');
+
+  // 2. SEC-09: normalizeCustomProvider blocks shell metacharacters in command and argsTemplate
+  assert.equal(normalizeCustomProvider({ id: 'bad1', displayName: 'Bad1', command: 'claude & calc' }), null);
+  assert.equal(normalizeCustomProvider({ id: 'bad2', displayName: 'Bad2', command: 'claude', argsTemplate: ['--ok', '$(calc)'] }), null);
+  assert.ok(normalizeCustomProvider({ id: 'good1', displayName: 'Good1', command: 'good-cli', argsTemplate: ['--json'] }));
+
+  // 3. SEC-10: redactSecrets covers Slack, GitLab, npm, Stripe, Basic auth, Cookie, and truncated PEM
+  assert.ok(redactSecrets(['xoxb', '1234567890', 'abcdef'].join('-')).includes('[REDACTED_SLACK_TOKEN]'));
+  assert.ok(redactSecrets(['glpat', 'AbCdEf1234567890abcd'].join('-')).includes('[REDACTED_GITLAB_TOKEN]'));
+  assert.ok(redactSecrets(['npm', '1234567890abcdefghij1234'].join('_')).includes('[REDACTED_NPM_TOKEN]'));
+  assert.ok(redactSecrets(['sk', 'live', '1234567890abcdefgh'].join('_')).includes('[REDACTED_STRIPE_KEY]'));
+  assert.ok(redactSecrets('Authorization: Basic ' + 'dXNlcjpwYXNz').includes('[REDACTED_BASIC_AUTH]'));
+  assert.ok(redactSecrets('Cookie: session=' + 'supersecret').includes('[REDACTED_COOKIE]'));
+  assert.equal(redactSecrets(['-----BEGIN RSA PRIVATE ', 'KEY-----\nMIIEpAIBAAKCAQ'].join('')), '[REDACTED_PRIVATE_KEY]');
+
+  // 4. DATA-02 + SEC-14: usage-economics shows estimate banner and unconfigured rate badge
+  const usageHtml = getView('usage-economics').render({
+    usagePeriod: 'allTime',
+    dashboard: {
+      summaries: {
+        'usage-economics': {
+          pricingMeta: { isTemplateEstimate: true, referenceOnly: true, verifiedOn: '2026-12-06' },
+          totals: { allTime: { totalTokens: 100, cachedInputTokens: 0, cacheHitPercent: 0, cacheSavingsUsd: 0, estimatedApiCostUsd: 0 } },
+          dailySeries: [],
+          cacheAnalytics: { totals: { allTime: { totalPromptTokens: 100, cachedInputTokens: 0, uncachedInputTokens: 100, cacheWriteTokens: 0, cacheHitPercent: 0, providerCacheSavingsUsd: 0, localCasTokensSaved: 0, compressionTokensSaved: 0, localSavingsUsd: 0, totalTokensSaved: 0, totalSavingsUsd: 0, costReductionPercent: 0 } }, byAgent: [], localEngine: {} },
+          byProvider: {},
+          modelsBreakdown: [{
+            providerId: 'custom',
+            modelId: 'unrated-model',
+            displayName: 'Unrated Model',
+            rate: { inputPer1M: 0, cachedInputPer1M: 0, outputPer1M: 0, billingMode: 'subscription_included', rateSource: 'unconfigured' },
+            windows: { allTime: { totalTokens: 100, inputTokens: 100, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, estimatedApiCostUsd: 0, cacheSavingsUsd: 0 } },
+          }],
+          fleetAnalytics: { leaderboard: [], byChannel: {} },
+        },
+      },
+    },
+  });
+  assert.ok(usageHtml.includes('Расчётные справочные оценки стоимости'));
+  assert.ok(usageHtml.includes('Тариф не задан'));
 });

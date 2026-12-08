@@ -56,9 +56,10 @@ export function createMissionControlModule() {
           const { store, supervisor, roots } = ctx;
 
           if (action === 'pause_queue' || action === 'resume_queue') {
-            const cfg = await store.readControlConfig();
-            cfg.queuePaused = action === 'pause_queue';
-            const saved = await store.writeControlConfig(cfg);
+            const saved = await store.mutateControlConfig((cfg) => {
+              cfg.queuePaused = action === 'pause_queue';
+              return cfg;
+            });
             await store.appendOperatorAudit(action, 'queue', `queuePaused=${saved.queuePaused}`);
             return { ok: true, action, queuePaused: saved.queuePaused };
           }
@@ -71,12 +72,17 @@ export function createMissionControlModule() {
           }
 
           if (action === 'emergency_stop_all') {
+            await store.mutateControlConfig((cfg) => {
+              cfg.queuePaused = true;
+              return cfg;
+            });
             const res = await supervisor.emergencyStopAll();
-            const cfg = await store.readControlConfig();
-            cfg.queuePaused = true;
-            await store.writeControlConfig(cfg);
-            await store.appendOperatorAudit('emergency_stop_all', 'fleet', `Stopped ${res.stoppedCount} active jobs and paused queue`);
-            return { ok: true, ...res, queuePaused: true };
+            await store.appendOperatorAudit(
+              'emergency_stop_all',
+              'fleet',
+              `Paused queue; stopped=${res.stoppedCount}, failed=${res.failedCount}`,
+            );
+            return { ok: res.allStopped, ...res, queuePaused: true };
           }
 
           if (action === 'run_wave') {

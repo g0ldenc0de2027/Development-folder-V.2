@@ -9,9 +9,10 @@ function Assert-That {
     Write-Output "PASS: $Message"
 }
 
-# 1. Verify zero .exe binaries are committed in the Git working tree (verify-push-size rule)
-$exeInRepo = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })
-Assert-That ($exeInRepo.Count -eq 0) 'Zero .exe binaries reside inside the Git working tree'
+# 1. Verify zero .exe binaries are committed or left inside the Git working tree outside ignored node_modules (verify-push-size rule)
+$exeInRepo = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:\.git|node_modules)[\\/]' })
+$trackedExe = @(& git -C $repoRoot ls-files '*.exe' 2>$null)
+Assert-That ($exeInRepo.Count -eq 0 -and $trackedExe.Count -eq 0) 'Zero .exe binaries reside inside the Git working tree (outside ignored node_modules)'
 
 # 2. Live HTTP & security boundary tests against desktop/src/main.mjs
 $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ("t284-desktop-" + [guid]::NewGuid().ToString('N').Substring(0, 8))

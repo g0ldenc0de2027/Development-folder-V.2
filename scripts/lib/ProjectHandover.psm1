@@ -958,7 +958,8 @@ function Test-DfCleanRoomHandover {
         [ValidateRange(1, 1000000)][int]$MaxEntries = 10000,
         [ValidateRange(1, 10737418240)][long]$MaxTotalUncompressedBytes = 536870912,
         [ValidateRange(1, 1073741824)][long]$MaxEntryBytes = 104857600,
-        [ValidateRange(1.0, 10000.0)][double]$MaxCompressionRatio = 100.0
+        [ValidateRange(1.0, 10000.0)][double]$MaxCompressionRatio = 100.0,
+        [scriptblock]$SmokeCommand = $null
     )
 
     $DeliveryMode = if ($DeliveryMode -ieq 'SaaS') { 'SaaS' } else { 'CodeTransfer' }
@@ -1025,6 +1026,11 @@ function Test-DfCleanRoomHandover {
             }
         }
     }
+
+    $deployed = $false
+    $uatPassed = $false
+    $cleanRoomDeploy = 'NOT_RUN'
+    $uatScenarios = 'NOT_RUN'
 
     $extractDir = Join-Path ([IO.Path]::GetTempPath()) ('df-cleanroom-' + [guid]::NewGuid().ToString('N'))
     $extractNorm = [IO.Path]::GetFullPath($extractDir).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
@@ -1258,6 +1264,33 @@ function Test-DfCleanRoomHandover {
             if ($RequireRunbooks -and -not [IO.File]::Exists((Join-Path $extractDir 'runbooks/deploy.md'))) {
                 Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_MISSING_RUNBOOK' -Target 'runbooks/deploy.md' -Message 'Operational deploy runbook is required by clean-room policy.'
             }
+
+            if ($null -ne $SmokeCommand -and @($findings | Where-Object { $_['severity'] -ceq 'ERROR' }).Count -eq 0) {
+                $smokeExitOk = $false
+                Push-Location -LiteralPath $extractDir
+                try {
+                    $global:LASTEXITCODE = 0
+                    $null = & $SmokeCommand $extractDir
+                    if ($LASTEXITCODE -eq 0 -or $null -eq $LASTEXITCODE) {
+                        $smokeExitOk = $true
+                    }
+                } catch {
+                    $smokeExitOk = $false
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SMOKE_FAILED' -Target ([IO.Path]::GetFileName($resolvedArchive)) -Message ("Clean-room smoke execution failed: " + $_.Exception.Message)
+                } finally {
+                    Pop-Location
+                }
+                if ($smokeExitOk) {
+                    $deployed = $true
+                    $cleanRoomDeploy = 'PASS'
+                } else {
+                    $deployed = $false
+                    $cleanRoomDeploy = 'FAIL'
+                    if (@($findings | Where-Object { $_['code'] -ceq 'CLEANROOM_SMOKE_FAILED' }).Count -eq 0) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SMOKE_FAILED' -Target ([IO.Path]::GetFileName($resolvedArchive)) -Message 'Clean-room smoke execution exited with non-zero status.'
+                    }
+                }
+            }
         }
     } finally {
         if ([IO.Directory]::Exists($extractDir)) {
@@ -1268,13 +1301,9 @@ function Test-DfCleanRoomHandover {
     $errorCount = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' }).Count
     $warningCount = @($findings | Where-Object { $_['severity'] -ceq 'WARN' }).Count
     $status = if ($errorCount -eq 0) { 'pass' } else { 'fail' }
-    $integrityErrors = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' -and $_['code'] -cne 'CLEANROOM_SIGNATURE_INVALID' }).Count
+    $integrityErrors = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' -and $_['code'] -cne 'CLEANROOM_SIGNATURE_INVALID' -and $_['code'] -cne 'CLEANROOM_SMOKE_FAILED' }).Count
     $archiveIntact = (-not $zipLimitExceeded) -and ($integrityErrors -eq 0)
     $archiveIntegrity = if ($archiveIntact) { 'VERIFIED' } else { 'FAIL' }
-    $deployed = $false
-    $uatPassed = $false
-    $cleanRoomDeploy = 'NOT_RUN'
-    $uatScenarios = 'NOT_RUN'
 
     $verificationStates = [ordered]@{
         archiveIntact     = $archiveIntact

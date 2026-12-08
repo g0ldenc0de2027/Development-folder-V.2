@@ -141,14 +141,36 @@ export class ProcessSupervisor {
       throw new Error('INVALID_NUMERIC_PID');
     }
     if (process.platform === 'win32') {
-      await execFileAsync('taskkill', ['/PID', String(numericPid), '/T', '/F'], {
-        timeout: 5000,
-        windowsHide: true,
-      }).catch(() => {});
-    } else {
       try {
-        process.kill(numericPid, 'SIGKILL');
-      } catch {}
+        await execFileAsync('taskkill', ['/PID', String(numericPid), '/T', '/F'], {
+          timeout: 5000,
+          windowsHide: true,
+        });
+        return { killed: true, method: 'win32_taskkill' };
+      } catch (err) {
+        const msg = `${err?.stderr || ''} ${err?.stdout || ''} ${err?.message || ''}`.trim();
+        if (/not found|no running instance|не найден/i.test(msg)) {
+          return { killed: true, method: 'already_exited', detail: msg };
+        }
+        try {
+          process.kill(numericPid, 'SIGKILL');
+          return { killed: true, method: 'node_sigkill_fallback', detail: msg };
+        } catch (innerErr) {
+          if (innerErr?.code === 'ESRCH') {
+            return { killed: true, method: 'already_exited', detail: msg };
+          }
+          return { killed: false, method: 'win32_kill_failed', detail: innerErr?.message || msg };
+        }
+      }
+    }
+    try {
+      process.kill(numericPid, 'SIGKILL');
+      return { killed: true, method: 'posix_sigkill' };
+    } catch (err) {
+      if (err?.code === 'ESRCH') {
+        return { killed: true, method: 'already_exited' };
+      }
+      return { killed: false, method: 'posix_kill_failed', detail: err?.message || 'kill failed' };
     }
   }
 
@@ -157,26 +179,62 @@ export class ProcessSupervisor {
     if (!rec) {
       return { stopped: false, reason: 'JOB_NOT_FOUND' };
     }
-    rec.status = 'stopped';
-    rec.endedAtUtc = new Date().toISOString();
+    let killResult = { killed: true, method: 'no_pid' };
     if (rec.pid) {
-      await this.killPidTree(rec.pid);
+      killResult = await this.killPidTree(rec.pid);
     }
     try {
       rec.child?.kill('SIGKILL');
-    } catch {}
+    } catch (err) {
+      if (err?.code !== 'ESRCH' && !killResult.killed) {
+        killResult.detail = `${killResult.detail || ''} ${err?.message || ''}`.trim();
+      }
+    }
+    let stillAlive = false;
+    if (rec.pid && !killResult.killed) {
+      try {
+        process.kill(Number(rec.pid), 0);
+        stillAlive = true;
+      } catch (err) {
+        if (err?.code !== 'ESRCH') {
+          stillAlive = true;
+        }
+      }
+    }
+    if (!killResult.killed || stillAlive) {
+      rec.status = 'stop_failed';
+      return {
+        stopped: false,
+        reason: 'KILL_FAILED',
+        detail: killResult.detail || 'Process termination could not be verified',
+        job: this.serializeJob(rec),
+      };
+    }
+    rec.status = 'stopped';
+    rec.endedAtUtc = new Date().toISOString();
     this.pruneCompletedJobs();
-    return { stopped: true, job: this.serializeJob(rec) };
+    return { stopped: true, method: killResult.method, job: this.serializeJob(rec) };
   }
 
   async emergencyStopAll() {
     const active = [...this.jobs.values()].filter((r) => r.status === 'running');
     const stoppedIds = [];
+    const failedJobs = [];
     for (const rec of active) {
-      await this.stopJob(rec.jobId);
-      stoppedIds.push(rec.jobId);
+      const res = await this.stopJob(rec.jobId);
+      if (res.stopped) {
+        stoppedIds.push(rec.jobId);
+      } else {
+        failedJobs.push({ jobId: rec.jobId, reason: res.reason || 'KILL_FAILED', detail: res.detail || '' });
+      }
     }
-    return { stoppedCount: stoppedIds.length, stoppedIds };
+    return {
+      allStopped: failedJobs.length === 0,
+      stoppedCount: stoppedIds.length,
+      stoppedIds,
+      failedCount: failedJobs.length,
+      failedJobs,
+    };
   }
 
   async discoverExternalProcesses() {

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+runtime-*.json
+*-cache.json
+control-plane-config.json
+*.sqlite*
+.env*
+.df-control-center-managed

@@ -588,6 +588,14 @@ test('Chaos Test #5: Hash-chain tamper detection, Derived status drift, GREEN/RE
   assert.equal(statusOut.command, 'status');
   assert.equal(statusOut.hashChain.valid, false);
 
+  const fastStatusOut = JSON.parse(execFileSync(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', CLI_PATH, 'status', '--db', dbPath, '--fast', '--json'],
+    { encoding: 'utf8' }
+  ));
+  assert.equal(fastStatusOut.command, 'status');
+  assert.equal(fastStatusOut.hashChain.skipped, true);
+
   const statsOut = JSON.parse(execFileSync(
     process.execPath,
     ['--disable-warning=ExperimentalWarning', CLI_PATH, 'stats', '--db', dbPath, '--only-green', '--json'],

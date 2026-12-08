@@ -6,7 +6,7 @@ import { renderTicketDrawer } from './views/delivery-views.mjs';
 import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../modules/fleet-cockpit.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-analytics.mjs';
 import './views/engineering-views.mjs';
-import './views/operations-views.mjs';
+import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { getView } from './views/registry.mjs';
 
 const transport = createAntigravityTransport();
@@ -58,6 +58,10 @@ const state = {
   newV2TaskModal: false,
   queueFilter: 'all',
   extendedFilter: 'all',
+  freeRadarFilter: 'all',
+  signalRibbonCollapsed: false,
+  signalsDrawerOpen: false,
+  signalsDrawerTab: 'free',
   fleetSearch: '',
   showHiddenCodex: false,
   usagePeriod: 'today',
@@ -123,6 +127,8 @@ let refreshSeq = 0;
 let analyticsSyncInFlight = null;
 let cliFreshnessLastAttemptMs = 0;
 let cliFreshnessInFlight = null;
+let freeScanLastAttemptMs = 0;
+let freeScanInFlight = null;
 
 function maybeAutoCheckCliFreshness() {
   const cf = state.dashboard?.summaries?.['fleet-models']?.cliFreshness;
@@ -133,6 +139,17 @@ function maybeAutoCheckCliFreshness() {
     .then(() => refreshDashboard(true, { background: true }))
     .catch(() => {})
     .finally(() => { cliFreshnessInFlight = null; });
+}
+
+function maybeAutoScanFreeModels() {
+  const radar = state.dashboard?.summaries?.['fleet-models']?.freeModelsRadar;
+  if (!radar?.autoCheckDue || freeScanInFlight) return;
+  if (Date.now() - freeScanLastAttemptMs < 60_000) return;
+  freeScanLastAttemptMs = Date.now();
+  freeScanInFlight = transport.callTool('app_scan_free_models', { force: false })
+    .then(() => refreshDashboard(true, { background: true }))
+    .catch(() => {})
+    .finally(() => { freeScanInFlight = null; });
 }
 
 function getViewerPort() {
@@ -476,6 +493,7 @@ function render() {
 
   root.innerHTML = `
     <div class="cc-shell">
+      <div class="cc-top-chrome">
       <header class="cc-primary-header">
         <div class="cc-header-left">
           <div class="cc-brand">
@@ -505,8 +523,8 @@ function render() {
             <select class="select" style="width:auto;max-width:190px;padding:4px 8px;font-size:11.5px;" id="analytics-project-select" title="Активный проект">
               ${analyticsProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === activeAnalyticsProj?.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
             </select>` : ''}
-          <button class="btn btn-sm" data-action="cycle-theme" title="Переключить тему оформления">${esc(themeLabels[state.themeMode] || '🌓 Auto')}</button>
-          <button class="btn btn-sm" data-action="open-cmdk" title="Поиск и команды (Ctrl+K)">⌘K</button>
+          <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${esc(themeLabels[state.themeMode] || '🌓 Auto')}</button>
+          <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
           <label class="inline-actions section-sub" style="cursor:pointer;">
             <input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} />
             <span>Авто</span>
@@ -518,9 +536,11 @@ function render() {
           <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
         </div>
       </header>
+      ${renderGlobalSignalRibbon(d, state)}
+      </div>
 
       <div class="cc-body-grid">
-        <aside class="cc-sidebar" aria-label="Левое меню подразделов">
+        <aside class="cc-sidebar" role="navigation" aria-label="Левое меню подразделов">
           <div class="cc-sidebar-section-head">
             <div class="cc-sidebar-section-title">${esc(activeGroupObj?.icon || '•')} ${esc(activeGroupObj?.title || activeGroupId)}</div>
             ${activeGroupObj?.description ? `<div class="cc-sidebar-section-desc">${esc(activeGroupObj.description)}</div>` : ''}
@@ -565,13 +585,14 @@ function render() {
               </button>`).join('')}
           </nav>
 
-          <main class="cc-content">${bodyHtml}</main>
+          <main class="cc-content" role="main">${bodyHtml}</main>
         </div>
       </div>
     </div>
     ${renderTicketDrawer(state)}
+    ${renderGlobalSignalsDrawer(d, state)}
     ${renderModals()}
-    <div id="toast-stack" class="toast-stack"></div>
+    <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
   `;
 
   renderToasts();
@@ -580,7 +601,27 @@ function render() {
   if (winScrollY > 0) window.scrollTo(0, winScrollY);
   if (state.cmdPaletteOpen) {
     document.getElementById('cmdk-search-input')?.focus();
+  } else if (restoreFocusAfterCmdk && lastCmdkFocus && lastCmdkFocus.isConnected && typeof lastCmdkFocus.focus === 'function') {
+    lastCmdkFocus.focus();
+    restoreFocusAfterCmdk = false;
+    lastCmdkFocus = null;
+  } else {
+    restoreFocusAfterCmdk = false;
   }
+}
+
+function syncCardFreeModelHighlight(cardEl) {
+  if (!cardEl) return;
+  const sel = cardEl.querySelector('[data-field="model"]');
+  if (!sel) return;
+  const opt = sel.selectedOptions?.[0] || [...(sel.options || [])].find((o) => o.value === sel.value);
+  const isFree = opt?.dataset?.free === '1';
+  sel.classList.toggle('select-free', isFree);
+  const badge = cardEl.querySelector('[data-free-selected-badge]');
+  if (badge) badge.style.display = isFree ? '' : 'none';
+  cardEl.querySelectorAll('[data-action="pick-free-model"]').forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.model === sel.value);
+  });
 }
 
 function readProviderForm(cardEl) {
@@ -608,12 +649,52 @@ function readProviderForm(cardEl) {
   };
 }
 
+let lastCmdkFocus = null;
+let restoreFocusAfterCmdk = false;
+
+function openCmdPalette() {
+  if (!state.cmdPaletteOpen) {
+    lastCmdkFocus = document.activeElement;
+    restoreFocusAfterCmdk = false;
+  }
+  state.cmdPaletteOpen = true;
+  state.cmdQuery = '';
+  render();
+}
+
+function closeCmdPalette({ restoreFocus = true } = {}) {
+  if (state.cmdPaletteOpen) {
+    restoreFocusAfterCmdk = Boolean(restoreFocus);
+  }
+  state.cmdPaletteOpen = false;
+}
+
 document.addEventListener('keydown', (ev) => {
+  if (state.cmdPaletteOpen && ev.key === 'Tab') {
+    const dialog = document.querySelector('.cmdk-box');
+    if (dialog) {
+      const focusables = [...dialog.querySelectorAll('input, button:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (focusables.length > 0) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    }
+  }
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
     ev.preventDefault();
-    state.cmdPaletteOpen = !state.cmdPaletteOpen;
-    state.cmdQuery = '';
-    render();
+    if (state.cmdPaletteOpen) {
+      closeCmdPalette({ restoreFocus: true });
+      render();
+    } else {
+      openCmdPalette();
+    }
   } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'j') {
     ev.preventDefault();
     setActiveTab('mission-control');
@@ -622,8 +703,8 @@ document.addEventListener('keydown', (ev) => {
     if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     addToast('Переход к ближайшему блокеру (Exception Queue)', 'ok');
   } else if (ev.key === 'Escape') {
-    if (state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.addExtensionModal || state.projectPlanModal || state.artifactModal || state.confirmModal || state.selectedTicketId) {
-      state.cmdPaletteOpen = false;
+    if (state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.addExtensionModal || state.projectPlanModal || state.artifactModal || state.confirmModal || state.selectedTicketId || state.signalsDrawerOpen) {
+      closeCmdPalette({ restoreFocus: true });
       state.pricingModal = null;
       state.addProviderModal = false;
       state.addExtensionModal = false;
@@ -631,6 +712,7 @@ document.addEventListener('keydown', (ev) => {
       state.artifactModal = null;
       state.confirmModal = null;
       state.selectedTicketId = null;
+      state.signalsDrawerOpen = false;
       render();
     }
   }
@@ -708,13 +790,11 @@ document.addEventListener('click', async (ev) => {
       return addToast(`Экспортировано (${rows.length} строк) в ${ext.toUpperCase()}`);
     }
     if (action === 'open-cmdk') {
-      state.cmdPaletteOpen = true;
-      state.cmdQuery = '';
-      return render();
+      return openCmdPalette();
     }
     if (action === 'exec-cmdk') {
       const kind = btn.dataset.kind;
-      state.cmdPaletteOpen = false;
+      closeCmdPalette({ restoreFocus: false });
       if (kind === 'switch-tab') {
         setActiveTab(btn.dataset.tab);
         render();
@@ -904,6 +984,39 @@ document.addEventListener('click', async (ev) => {
       await refreshDashboard(true);
       return addToast('Телеметрия и стоимость пересчитаны');
     }
+    if (action === 'run-cache-diagnostic') {
+      const sampleLog = [
+        '✔ PASS: suite 1 ok',
+        '✔ PASS: suite 2 ok',
+        '✔ PASS: suite 3 ok',
+        '✘ FAIL: sample assertion error at line 42',
+      ].join('\n');
+      const [lintRes, compRes] = await Promise.all([
+        transport.callTool('app_cache_engine_action', {
+          action: 'lint_prefix',
+          providerId: 'codex',
+          modelId: 'gpt-6.2-sol',
+          systemPrompt: 'Static system rules block',
+          tools: [{ name: 'b_tool' }, { name: 'a_tool' }],
+          repoContext: 'Stable repo context',
+        }),
+        transport.callTool('app_cache_engine_action', {
+          action: 'compress_output',
+          providerId: 'codex',
+          rawText: sampleLog,
+          mode: 'test',
+        }),
+      ]);
+      await refreshDashboard(true);
+      const score = lintRes?.compiled?.lint?.score ?? 100;
+      const pct = compRes?.compressed?.savingsPercent ?? 0;
+      return addToast(`4-Tier Cache Test: Prefix Score ${score}/100 · Сжатие тестов -${pct}%`);
+    }
+    if (action === 'clear-local-cas') {
+      await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache' });
+      await refreshDashboard(true);
+      return addToast('Локальный CAS-кэш и счётчики сжатия очищены');
+    }
     if (action === 'set-usage-period') {
       state.usagePeriod = btn.dataset.period;
       return render();
@@ -961,7 +1074,49 @@ document.addEventListener('click', async (ev) => {
       return;
     }
 
+    // Global Signal Ribbon & Drawer actions
+    if (action === 'filter-free-radar') {
+      state.freeRadarFilter = btn.dataset.filter || 'all';
+      return render();
+    }
+    if (action === 'toggle-signal-ribbon') {
+      state.signalRibbonCollapsed = !state.signalRibbonCollapsed;
+      return render();
+    }
+    if (action === 'open-signals-drawer') {
+      state.signalsDrawerOpen = true;
+      state.signalsDrawerTab = btn.dataset.tab || 'free';
+      if (btn.dataset.filter) state.freeRadarFilter = btn.dataset.filter;
+      return render();
+    }
+    if (action === 'toggle-signals-drawer') {
+      state.signalsDrawerOpen = !state.signalsDrawerOpen;
+      return render();
+    }
+    if (action === 'close-signals-drawer') {
+      state.signalsDrawerOpen = false;
+      return render();
+    }
+    if (action === 'switch-signals-drawer-tab') {
+      state.signalsDrawerTab = btn.dataset.tab || 'free';
+      return render();
+    }
+
     // Fleet actions
+    if (action === 'scan-free-models') {
+      const res = await transport.callTool('app_scan_free_models', { force: true });
+      await refreshDashboard(true);
+      const r = res?.freeModelsRadar || {};
+      return addToast(`FREE Radar: ${r.freeCount ?? 0} бесплатных мод. (проверено ${r.providersChecked ?? 0} ИИ/IDE)`);
+    }
+    if (action === 'activate-free-model') {
+      await transport.callTool('app_update_agent_config', {
+        agentId: btn.dataset.provider,
+        model: btn.dataset.model,
+      });
+      await refreshDashboard(true);
+      return addToast(`${btn.dataset.provider}: выбрана бесплатная модель ${btn.dataset.model}`);
+    }
     if (action === 'toggle-provider-enabled') {
       const nextEnabled = btn.dataset.nextEnabled === 'true';
       await transport.callTool('app_update_agent_config', {
@@ -985,6 +1140,15 @@ document.addEventListener('click', async (ev) => {
       const input = card?.querySelector('[data-field="reasoningEffort"]');
       if (input) input.value = btn.dataset.effort;
       card?.querySelectorAll('[data-action="set-effort"]').forEach((b) => b.classList.toggle('active', b === btn));
+      return;
+    }
+    if (action === 'pick-free-model') {
+      const card = btn.closest('[data-provider-card]');
+      const sel = card?.querySelector('[data-field="model"]');
+      if (sel) {
+        sel.value = btn.dataset.model || '';
+        syncCardFreeModelHighlight(card);
+      }
       return;
     }
     if (action === 'add-custom-model') {
@@ -1079,7 +1243,8 @@ document.addEventListener('click', async (ev) => {
     if (action === 'inspect-ticket') { state.selectedTicketId = btn.dataset.ticket; return render(); }
     if (action === 'close-drawer' || action === 'close-drawer-backdrop') { state.selectedTicketId = null; return render(); }
     if (action === 'close-modal') {
-      state.cmdPaletteOpen = false; state.pricingModal = null; state.addProviderModal = false;
+      closeCmdPalette({ restoreFocus: true });
+      state.pricingModal = null; state.addProviderModal = false;
       state.createAiTicketModal = false; state.newV2TaskModal = false; state.projectPlanModal = null;
       state.addExtensionModal = false; state.artifactModal = null; state.confirmModal = null;
       return render();
@@ -1377,6 +1542,10 @@ document.addEventListener('change', async (ev) => {
   }
   if (el.dataset?.action === 'toggle-auto-refresh') { state.autoRefresh = Boolean(el.checked); return; }
   if (el.dataset?.action === 'toggle-hidden-codex') { state.showHiddenCodex = Boolean(el.checked); return render(); }
+  if (el.matches?.('[data-field="model"]')) {
+    syncCardFreeModelHighlight(el.closest('[data-provider-card]'));
+    return;
+  }
   if (el.id === 'manifest-select') { state.selectedManifest = el.value; return render(); }
   if (el.id === 'v2-task-status') { state.v2TaskStatusFilter = el.value; return render(); }
   if (el.id === 'spec-target-select' || el.id === 'bak-target-select' || el.id === 'fac-sync-target') {
@@ -1468,12 +1637,14 @@ async function boot() {
   await refreshDashboard(true);
   ensureAnalyticsHydrated();
   maybeAutoCheckCliFreshness();
+  maybeAutoScanFreeModels();
   state.refreshTimer = setInterval(() => {
     const activeCount = state.dashboard?.summaries?.['mission-control']?.activeJobs?.length || 0;
     if (state.autoRefresh && activeCount > 0) {
       refreshDashboard(true, { background: true });
     }
     maybeAutoCheckCliFreshness();
+    maybeAutoScanFreeModels();
   }, 5000);
 }
 

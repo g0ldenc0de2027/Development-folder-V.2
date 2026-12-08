@@ -128,6 +128,8 @@ function migrateLegacyLedgerIfNeeded(db) {
     .get();
   const runsCols = db.prepare('PRAGMA table_info(runs)').all().map((c) => c.name);
   const statsCols = db.prepare('PRAGMA table_info(model_telemetry_stats)').all().map((c) => c.name);
+  const permitCols = db.prepare('PRAGMA table_info(permits)').all().map((c) => c.name);
+  const permitNeedsWriteScopeDigest = permitCols.length > 0 && !permitCols.includes('write_scope_digest');
 
   const runsNeedsRebuild =
     runsMaster &&
@@ -144,7 +146,7 @@ function migrateLegacyLedgerIfNeeded(db) {
     ['cli_last_checked_utc', 'TEXT']
   ].filter(([col]) => !statsCols.includes(col));
 
-  if (!runsNeedsRebuild && statsMissingCols.length === 0 && userVer >= SCHEMA_VERSION) {
+  if (!runsNeedsRebuild && statsMissingCols.length === 0 && !permitNeedsWriteScopeDigest && userVer >= SCHEMA_VERSION) {
     return;
   }
 
@@ -227,6 +229,12 @@ function migrateLegacyLedgerIfNeeded(db) {
       for (const [col, def] of statsMissingCols) {
         db.exec(`ALTER TABLE model_telemetry_stats ADD COLUMN ${col} ${def};`);
       }
+    });
+  }
+
+  if (permitNeedsWriteScopeDigest) {
+    withImmediateTx(db, () => {
+      db.exec('ALTER TABLE permits ADD COLUMN write_scope_digest TEXT;');
     });
   }
 

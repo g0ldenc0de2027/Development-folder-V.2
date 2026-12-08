@@ -68,7 +68,7 @@ export function quotaFillClass(remainingPct) {
 
 export function renderStatusPill(status) {
   const s = String(status || '').toUpperCase();
-  if (['READY', 'READY_CLI', 'READY_LIVE_LS', 'READY_NATIVE', 'SUCCESS', 'CLEAN', 'CALIBRATED', 'APPROVED_FOR_CANONICAL_PR', 'COMPLETED', 'PASS', 'OK'].includes(s)) {
+  if (['READY', 'READY_CLI', 'READY_IDE_GATEWAY', 'READY_IDE_DESKTOP', 'READY_LIVE_LS', 'READY_NATIVE', 'SUCCESS', 'CLEAN', 'CALIBRATED', 'APPROVED_FOR_CANONICAL_PR', 'COMPLETED', 'PASS', 'OK'].includes(s)) {
     return `<span class="pill pill-ok">${esc(status)}</span>`;
   }
   if (['RUNNING', 'READY_FOR_CROSS_VENDOR_REVIEW', 'PENDING', 'RELAY_WORKBENCH'].includes(s)) {
@@ -416,6 +416,131 @@ export function renderDomainHeatmapSvg(domainMatrix = {}) {
             </tr>`).join('')}
         </tbody>
       </table>
+    </div>
+  `;
+}
+
+/**
+ * Pure inline SVG Horizontal Stacked Cache Hit Efficiency Chart per AI / Agent.
+ */
+export function renderCacheEfficiencyBarsSvg(agentRows = [], period = 'allTime') {
+  const rows = (Array.isArray(agentRows) ? agentRows : [])
+    .map((a) => {
+      const w = a?.windows?.[period] || a?.windows?.allTime || {};
+      const cached = Number(w.cachedInputTokens || 0);
+      const write = Number(w.cacheWriteTokens || 0);
+      const uncached = Number(w.uncachedInputTokens || 0);
+      const localSaved = Number(w.casTokensSaved || 0) + Number(w.compressionTokensSaved || 0);
+      const denom = uncached + cached + write;
+      return {
+        providerId: a.providerId,
+        displayName: a.displayName || a.providerId,
+        cached,
+        write,
+        uncached,
+        localSaved,
+        denom,
+        hitPct: Number(w.cacheHitPercent || 0),
+        savedUsd: Number(w.totalSavingsUsd || 0),
+      };
+    })
+    .filter((r) => r.denom > 0 || r.localSaved > 0)
+    .slice(0, 10);
+
+  if (rows.length === 0) {
+    return '<div class="section-sub">Данных по кэшированию за выбранный период ещё нет.</div>';
+  }
+
+  const width = 640;
+  const rowH = 30;
+  const padTop = 18;
+  const labelW = 152;
+  const rightW = 148;
+  const trackW = width - labelW - rightW;
+  const height = padTop + rows.length * rowH + 14;
+
+  const barsHtml = rows.map((r, idx) => {
+    const y = padTop + idx * rowH;
+    const total = Math.max(1, r.denom);
+    const wCached = (r.cached / total) * trackW;
+    const wWrite = (r.write / total) * trackW;
+    const wUncached = Math.max(0, trackW - wCached - wWrite);
+    const tip = `${r.displayName}: Hit ${r.hitPct}% · Cached ${fmtCompact(r.cached)} · Write ${fmtCompact(r.write)} · Uncached ${fmtCompact(r.uncached)} · Сэкономлено ${fmtUsd(r.savedUsd)}`;
+
+    return `
+      <g>
+        <title>${esc(tip)}</title>
+        <text x="4" y="${y + 15}" fill="var(--fg-1)" font-size="11" font-weight="600">${esc(r.displayName.slice(0, 21))}</text>
+        <rect x="${labelW}" y="${y + 5}" width="${trackW}" height="14" rx="4" fill="rgba(148,163,184,0.14)"/>
+        ${r.denom > 0 ? `
+          <rect x="${labelW}" y="${y + 5}" width="${wCached.toFixed(1)}" height="14" rx="4" fill="#10b981"/>
+          ${wWrite > 0.5 ? `<rect x="${(labelW + wCached).toFixed(1)}" y="${y + 5}" width="${wWrite.toFixed(1)}" height="14" fill="#f59e0b"/>` : ''}
+          ${wUncached > 0.5 ? `<rect x="${(labelW + wCached + wWrite).toFixed(1)}" y="${y + 5}" width="${wUncached.toFixed(1)}" height="14" rx="3" fill="rgba(148,163,184,0.32)"/>` : ''}
+        ` : ''}
+        <text x="${labelW + trackW + 8}" y="${y + 15}" fill="var(--fg-1)" font-size="10.5" font-weight="700">${r.hitPct}% · ${esc(fmtCompact(r.cached + r.localSaved))} · ${esc(fmtUsd(r.savedUsd))}</text>
+      </g>`;
+  }).join('');
+
+  return `
+    <div class="chart-wrap">
+      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
+        <g font-size="9.5" fill="var(--fg-2)">
+          <rect x="${labelW}" y="2" width="10" height="8" rx="2" fill="#10b981"/><text x="${labelW + 14}" y="9">Cache Read</text>
+          <rect x="${labelW + 86}" y="2" width="10" height="8" rx="2" fill="#f59e0b"/><text x="${labelW + 100}" y="9">Cache Write</text>
+          <rect x="${labelW + 178}" y="2" width="10" height="8" rx="2" fill="rgba(148,163,184,0.35)"/><text x="${labelW + 192}" y="9">Uncached</text>
+        </g>
+        ${barsHtml}
+      </svg>
+    </div>
+  `;
+}
+
+/**
+ * Pure inline SVG 14-Day Cache Read Tokens & Savings Trend Bar Chart.
+ */
+export function renderCacheSavingsTrendSvg(dailySeries = []) {
+  if (!Array.isArray(dailySeries) || dailySeries.length === 0) {
+    return '<div class="section-sub">Нет данных по дням для графика кэширования.</div>';
+  }
+  const width = 640;
+  const height = 160;
+  const padTop = 20;
+  const padBottom = 26;
+  const chartH = height - padTop - padBottom;
+  const maxCached = Math.max(1, ...dailySeries.map((d) => Number(d.cachedTokens || 0)));
+  const slotW = width / dailySeries.length;
+  const barW = Math.max(12, Math.min(30, slotW * 0.62));
+
+  const bars = dailySeries.map((d, idx) => {
+    const val = Number(d.cachedTokens || 0);
+    const saved = Number(d.cacheSavingsUsd || 0);
+    const hitPct = Number(d.cacheHitPercent || 0);
+    const h = val > 0 ? Math.max(4, (val / maxCached) * chartH) : 2;
+    const x = idx * slotW + (slotW - barW) / 2;
+    const y = padTop + chartH - h;
+    const tip = `${d.date}: закэш. ${fmtCompact(val)} (${hitPct}%) · экономия ${fmtUsd(saved)} · сессий: ${d.sessions || 0}`;
+    return `
+      <g class="chart-bar">
+        <title>${esc(tip)}</title>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4"
+          fill="${val > 0 ? 'url(#ccCacheGrad)' : 'rgba(148,163,184,0.16)'}" />
+        ${val > 0 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" fill="var(--ok)" font-size="9.5" font-weight="700">${esc(saved >= 0.01 ? fmtUsd(saved) : fmtCompact(val))}</text>` : ''}
+        <text x="${(x + barW / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle" fill="var(--fg-3)" font-size="10">${esc(d.label)}</text>
+      </g>`;
+  }).join('');
+
+  return `
+    <div class="chart-wrap">
+      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="ccCacheGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#34d399"/>
+            <stop offset="100%" stop-color="#059669"/>
+          </linearGradient>
+        </defs>
+        <line x1="0" y1="${padTop + chartH}" x2="${width}" y2="${padTop + chartH}" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
+        ${bars}
+      </svg>
     </div>
   `;
 }

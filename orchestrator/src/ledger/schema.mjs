@@ -312,6 +312,7 @@ CREATE TABLE IF NOT EXISTS permits (
     spec_epoch            TEXT NOT NULL DEFAULT 'v1',
     target                TEXT NOT NULL DEFAULT 'DISPATCH',
     data_class            TEXT NOT NULL DEFAULT 'INTERNAL',
+    write_scope_digest    TEXT,
     card_hash             TEXT NOT NULL,
     budget_reservation_id TEXT,
     nonce                 TEXT NOT NULL UNIQUE,

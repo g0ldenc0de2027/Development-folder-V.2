@@ -16,7 +16,7 @@ function parseArgs(argv) {
       continue;
     }
     const key = token.slice(2);
-    if (key === 'json' || key === 'only-green') {
+    if (key === 'json' || key === 'only-green' || key === 'fast' || key === 'no-verify-chain') {
       flags[key] = true;
       continue;
     }
@@ -64,11 +64,12 @@ export function runCli(argv = process.argv.slice(2)) {
         };
       }
       case 'status': {
+        const fastMode = Boolean(flags.fast || flags['no-verify-chain']);
         return {
           exitCode: 0,
           data: {
             command: 'status',
-            ...ledger.getStatus()
+            ...ledger.getStatus({ verifyChain: !fastMode })
           }
         };
       }

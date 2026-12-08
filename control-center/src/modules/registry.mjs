@@ -17,6 +17,13 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
       }
     }
     const props = schema.properties || {};
+    if (schema.additionalProperties !== true) {
+      for (const key of Object.keys(value)) {
+        if (!Object.prototype.hasOwnProperty.call(props, key)) {
+          throw new Error(`INVALID_TOOL_ARGS:${toolName}:UNKNOWN_PROPERTY:${propPath ? `${propPath}.${key}` : key}`);
+        }
+      }
+    }
     for (const [key, propSchema] of Object.entries(props)) {
       if (value[key] !== undefined) {
         validateSchemaValue(toolName, propSchema, value[key], propPath ? `${propPath}.${key}` : key);
@@ -29,7 +36,8 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
     if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
       throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} shorter than minLength`);
     }
-    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
+    const maxLen = typeof schema.maxLength === 'number' ? schema.maxLength : 65536;
+    if (value.length > maxLen) {
       throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maxLength`);
     }
   } else if (expectedType === 'boolean') {
@@ -59,6 +67,10 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
   } else if (expectedType === 'array') {
     if (!Array.isArray(value)) {
       throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must be an array`);
+    }
+    const maxItems = typeof schema.maxItems === 'number' ? schema.maxItems : 500;
+    if (value.length > maxItems) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maxItems`);
     }
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {

@@ -942,6 +942,12 @@ try {
 
         $cliPin = & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyArchive $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey -Json | ConvertFrom-Json
         Assert-That ($LASTEXITCODE -eq 0 -and $cliPin.signatureTrust -ceq 'PINNED_TRUSTED') 'df handover -VerifyArchive forwards ExpectedKeyFingerprint and RequirePinnedKey'
+
+        # A3-08: Clean-room SmokeCommand executes inside extracted root and populates honest deployed/cleanRoomDeploy states
+        $smokeOk = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey -SmokeCommand { param($dir) if (-not (Test-Path (Join-Path $dir 'HANDOVER-DOSSIER.md'))) { throw 'MISSING_DOSSIER' } }
+        Assert-That ($smokeOk.status -ceq 'pass' -and $smokeOk.deployed -eq $true -and $smokeOk.cleanRoomDeploy -ceq 'PASS') 'A3-08: Test-DfCleanRoomHandover executes -SmokeCommand inside extractDir and records PASS'
+        $smokeFail = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey -SmokeCommand { param($dir) throw 'SYNTHETIC_SMOKE_FAILURE' }
+        Assert-That ($smokeFail.status -ceq 'fail' -and $smokeFail.deployed -eq $false -and $smokeFail.cleanRoomDeploy -ceq 'FAIL' -and ($smokeFail.findings.code -ccontains 'CLEANROOM_SMOKE_FAILED')) 'A3-08: Test-DfCleanRoomHandover fails closed when -SmokeCommand throws'
     } finally {
         $g9SignerKey.Dispose()
         $g10SignerKey.Dispose()
