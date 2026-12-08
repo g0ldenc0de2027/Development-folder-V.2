@@ -193,10 +193,8 @@ function Invoke-DfBackupRun {
     })
 
     $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMdd-HHmmss')
-    $archiveName = "studio-backup-$stamp.zip"
-    if ([IO.File]::Exists((Join-Path $destDir $archiveName))) {
-        $archiveName = "studio-backup-$stamp-" + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.zip'
-    }
+    # Concurrent runs select their own names before staging any archive files.
+    $archiveName = "studio-backup-$stamp-" + [guid]::NewGuid().ToString('N').Substring(0, 12) + '.zip'
     $archivePath = Join-Path $destDir $archiveName
     $sidecarPath = "$archivePath.sha256.json"
     $archiveSha256 = $null

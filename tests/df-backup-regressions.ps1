@@ -69,6 +69,35 @@ try {
     $retry = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $failedOut
     Assert-That ($retry.status -ceq 'created' -and [IO.File]::Exists($retry.sidecarPath)) 'Backup can retry after signing failure'
 
+    $parallelOut = Join-Path $fixtureRoot 'parallel-backups'
+    $backupModule = Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1'
+    $jobs = @()
+    try {
+        foreach ($attempt in 1..2) {
+            $jobs += Start-ThreadJob -ArgumentList $backupModule, $studioDir, $parallelOut -ScriptBlock {
+                param($ModulePath, $Source, $Destination)
+                $ErrorActionPreference = 'Stop'
+                Import-Module $ModulePath -Force
+                Invoke-DfBackupRun -ProjectRoot $Source -OutDir $Destination
+            }
+        }
+        $null = Wait-Job -Job $jobs -Timeout 30
+        Assert-That (@($jobs | Where-Object State -ne 'Completed').Count -eq 0) 'Both concurrent backups complete'
+        $results = @(Receive-Job -Job $jobs -ErrorAction Stop)
+        Assert-That ($results.Count -eq 2 -and $results[0].archiveFile -cne $results[1].archiveFile) 'Concurrent backups publish distinct archive names'
+        foreach ($result in $results) {
+            Assert-That ($result.archiveFile -cmatch '^studio-backup-\d{8}-\d{6}-[0-9a-f]{12}\.zip$') 'Backup selects a unique suffix before publication'
+            $verified = Test-DfBackupArchive -ArchivePath $result.archivePath
+            Assert-That ($verified.status -ceq 'pass' -and $verified.archiveSha256 -ceq $result.archiveSha256) 'Concurrent backup archive and checksum verify'
+        }
+        Assert-That (@(Get-ChildItem -Force -LiteralPath $parallelOut).Count -eq 4) 'Concurrent backup leaves only complete outputs'
+    } finally {
+        if ($jobs.Count) {
+            $jobs | Stop-Job -ErrorAction SilentlyContinue
+            $jobs | Remove-Job -Force -ErrorAction Stop
+        }
+    }
+
     $bakRes = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $bakOut -ExtraPaths @($extraDir)
     Assert-That ($bakRes.status -ceq 'created' -and (Test-Path -LiteralPath $bakRes.archivePath) -and (Test-Path -LiteralPath $bakRes.sidecarPath)) 'Invoke-DfBackupRun creates backup ZIP and sha256 sidecar'
 
