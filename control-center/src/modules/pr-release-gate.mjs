@@ -124,14 +124,29 @@ export function createPrReleaseGateModule() {
         visibility: ['app'],
         async handler(_args, ctx) {
           const data = await refreshAll(ctx);
-          await ctx.store.appendOperatorAudit('refresh_prs', 'github', `open=${data.totalOpen}, ready=${data.totalReady}`);
-          return { ok: true, ...data };
+          const failedRepos = (data.repos || [])
+            .filter((r) => r.ok === false)
+            .map((r) => ({ repo: r.repoLabel, error: r.error || 'PR_QUERY_FAILED' }));
+          await ctx.store.appendOperatorAudit(
+            'refresh_prs',
+            'github',
+            `open=${data.totalOpen}, ready=${data.totalReady}, failed=${failedRepos.length}`,
+          );
+          return {
+            ok: failedRepos.length === 0,
+            partial: failedRepos.length > 0,
+            failedRepos,
+            ...data,
+          };
         },
       },
     ],
 
     async getSummary(ctx) {
-      if (!cachedPrs && ctx.options?.skipExternalPrFetch !== true) {
+      const PR_CACHE_TTL_MS = 120_000;
+      const cacheAgeMs = cachedPrs?.refreshedAtUtc ? (Date.now() - Date.parse(cachedPrs.refreshedAtUtc)) : Infinity;
+      const cacheExpired = !cachedPrs || !Number.isFinite(cacheAgeMs) || cacheAgeMs > PR_CACHE_TTL_MS;
+      if (cacheExpired && ctx.options?.skipExternalPrFetch !== true) {
         cachedPrs = await refreshAll(ctx);
       }
       const data = cachedPrs || {

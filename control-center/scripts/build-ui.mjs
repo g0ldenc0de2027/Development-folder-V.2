@@ -35,6 +35,9 @@ async function build() {
   if (/<script[^>]+src\s*=|<link[^>]+href\s*=\s*["']https?:/i.test(html)) {
     throw new Error('EXTERNAL_CDN_TAG_FORBIDDEN_BY_CSP');
   }
+  if (!html.includes('http-equiv="Content-Security-Policy"')) {
+    throw new Error('MISSING_CSP_META_TAG');
+  }
 
   await fs.writeFile(OUT_HTML, html, 'utf8');
   console.log(`Built ${OUT_HTML} (${Math.round(Buffer.byteLength(html, 'utf8') / 1024)} KB)`);

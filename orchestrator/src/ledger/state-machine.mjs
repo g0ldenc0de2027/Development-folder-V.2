@@ -226,7 +226,7 @@ export class ArbiterLedger {
     return this.db.prepare('SELECT * FROM runs WHERE run_id = ?').get(runId) ?? null;
   }
 
-  getStatus() {
+  getStatus({ verifyChain = true } = {}) {
     const stateRows = this.db
       .prepare('SELECT lifecycle_state AS state, COUNT(*) AS cnt FROM tasks GROUP BY lifecycle_state')
       .all();
@@ -252,7 +252,7 @@ export class ArbiterLedger {
       tasksByState: stateCounts,
       activeRunsCount: activeRuns,
       telemetrySummary: telemetry.summary,
-      hashChain: this.verifyChain()
+      hashChain: verifyChain ? this.verifyChain() : { skipped: true, reason: 'FAST_STATUS_MODE' }
     };
   }
 
@@ -674,6 +674,9 @@ export class ArbiterLedger {
         operationKey,
         target: 'DISPATCH',
         cardHash: resolvedCardHash,
+        taskId,
+        specEpoch: task.spec_epoch,
+        writeScopeDigest: computeCardHash(writeSet),
         reservationId,
         nowUtc
       });

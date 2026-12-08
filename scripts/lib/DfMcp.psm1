@@ -608,15 +608,35 @@ if (mode === 'status') {
   for (const t of ['tasks', 'assignments', 'runs', 'permits', 'reservations', 'dispatch_outbox']) {
     counts[t] = tbl(t) ? db.prepare(`SELECT COUNT(*) AS c FROM ${t}`).get().c : 0;
   }
+  const activeRuns = tbl('runs') ? db.prepare("SELECT COUNT(*) AS c FROM runs WHERE state IN ('STARTING', 'RUNNING')").get().c : 0;
   const lease = tbl('coordinator_leases') ? db.prepare('SELECT principal_id, lease_epoch, heartbeat_utc, expires_utc FROM coordinator_leases ORDER BY id DESC LIMIT 1').get() : null;
-  console.log(JSON.stringify({ initialized: true, mode, counts, activeLease: lease || null }));
+  console.log(JSON.stringify({ initialized: true, mode, counts, activeRuns, activeLease: lease || null }));
 } else if (mode === 'tasks') {
-  const rows = tbl('tasks') ? db.prepare('SELECT task_id, lifecycle_state, data_class, spec_epoch, updated_at_utc FROM tasks ORDER BY updated_at_utc DESC LIMIT ?').all(limit) : [];
+  const hasAsgn = tbl('assignments');
+  const sql = hasAsgn
+    ? `SELECT t.task_id, t.lifecycle_state, t.data_class, t.spec_epoch, t.updated_at_utc,
+              (SELECT a.status FROM assignments a WHERE a.task_id = t.task_id ORDER BY a.revision_no DESC, a.attempt_no DESC LIMIT 1) AS latestAssignmentStatus
+       FROM tasks t ORDER BY t.updated_at_utc DESC LIMIT ?`
+    : 'SELECT task_id, lifecycle_state, data_class, spec_epoch, updated_at_utc, NULL AS latestAssignmentStatus FROM tasks ORDER BY updated_at_utc DESC LIMIT ?';
+  const rows = tbl('tasks') ? db.prepare(sql).all(limit) : [];
   console.log(JSON.stringify({ initialized: true, mode, items: rows }));
 } else if (mode === 'budget') {
-  const budgets = tbl('project_budgets') ? db.prepare('SELECT project_id, spec_epoch, approved_cap_usd, updated_at_utc FROM project_budgets ORDER BY spec_epoch DESC LIMIT 10').all() : [];
+  const budgets = tbl('project_budgets')
+    ? db.prepare('SELECT project_id, spec_epoch, approved_cap_usd, settled_usd, unresolved_liability_usd, accepted_outcomes, total_spend_with_rework_usd, updated_at_utc FROM project_budgets ORDER BY spec_epoch DESC LIMIT 10').all()
+    : [];
   const resv = tbl('reservations') ? db.prepare('SELECT reservation_id, cap_usd, settled_usd, unresolved_usd, state FROM reservations ORDER BY updated_at_utc DESC LIMIT ?').all(limit) : [];
-  console.log(JSON.stringify({ initialized: true, mode, budgets, reservations: resv }));
+  let totalSpend = 0;
+  let totalAccepted = 0;
+  for (const b of budgets) {
+    totalSpend += Number(b.total_spend_with_rework_usd ?? b.settled_usd ?? 0);
+    totalAccepted += Number(b.accepted_outcomes ?? 0);
+  }
+  const cpao = {
+    totalSpendWithReworkUsd: Math.round(totalSpend * 1000000) / 1000000,
+    acceptedOutcomes: totalAccepted,
+    costPerAcceptedOutcomeUsd: totalAccepted > 0 ? Math.round((totalSpend / totalAccepted) * 1000000) / 1000000 : null,
+  };
+  console.log(JSON.stringify({ initialized: true, mode, budgets, reservations: resv, cpao }));
 } else {
   const rows = tbl('model_telemetry_stats')
     ? db.prepare('SELECT provider_id, model_id, channel, effort_level, enabled, health_light, cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, runs_total, composite_score FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC LIMIT ?').all(limit)

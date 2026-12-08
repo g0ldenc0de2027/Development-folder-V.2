@@ -47,6 +47,7 @@ export function issuePermit(db, {
   specEpoch = 'v1',
   target = 'DISPATCH',
   dataClass = 'INTERNAL',
+  writeScopeDigest = null,
   card = null,
   cardHash = null,
   issuedBy = 'owner',
@@ -85,8 +86,8 @@ export function issuePermit(db, {
     db.prepare(`
       INSERT INTO permits (
         permit_id, operation_key, project_id, task_id, spec_epoch, target,
-        data_class, card_hash, nonce, state, issued_by, expires_utc, created_at_utc
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ISSUED', ?, ?, ?)
+        data_class, write_scope_digest, card_hash, nonce, state, issued_by, expires_utc, created_at_utc
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ISSUED', ?, ?, ?)
     `).run(
       permitId,
       operationKey,
@@ -95,6 +96,7 @@ export function issuePermit(db, {
       specEpoch,
       target,
       dataClass,
+      writeScopeDigest,
       resolvedHash,
       nonce,
       issuedBy,
@@ -131,6 +133,9 @@ export function consumePermitInTx(db, {
   operationKey = null,
   target = 'DISPATCH',
   cardHash = null,
+  taskId = null,
+  specEpoch = null,
+  writeScopeDigest = null,
   reservationId,
   nowUtc = new Date().toISOString()
 }) {
@@ -192,6 +197,67 @@ export function consumePermitInTx(db, {
         `Permit card_hash mismatch for "${permitId}".`,
         { permitId, expectedCardHash: permit.card_hash, suppliedCardHash: cardHash }
       );
+    }
+    if (taskId && permit.task_id && permit.task_id !== taskId) {
+      throw new ArbiterError(
+        'ERR_PERMIT_TASK_MISMATCH',
+        409,
+        `Permit taskId mismatch: expected "${permit.task_id}", got "${taskId}".`,
+        { permitId, expectedTaskId: permit.task_id, suppliedTaskId: taskId }
+      );
+    }
+    if (specEpoch && permit.spec_epoch && permit.spec_epoch !== specEpoch) {
+      throw new ArbiterError(
+        'ERR_PERMIT_EPOCH_MISMATCH',
+        409,
+        `Permit specEpoch mismatch: expected "${permit.spec_epoch}", got "${specEpoch}".`,
+        { permitId, expectedSpecEpoch: permit.spec_epoch, suppliedSpecEpoch: specEpoch }
+      );
+    }
+    if (permit.write_scope_digest && writeScopeDigest !== permit.write_scope_digest) {
+      throw new ArbiterError(
+        'ERR_PERMIT_SCOPE_MISMATCH',
+        409,
+        `Permit writeScopeDigest mismatch for "${permitId}".`,
+        { permitId, expectedWriteScopeDigest: permit.write_scope_digest, suppliedWriteScopeDigest: writeScopeDigest }
+      );
+    }
+    if (writeScopeDigest && permit.task_id) {
+      const taskRow = db.prepare('SELECT write_set_json FROM tasks WHERE task_id = ?').get(permit.task_id);
+      if (taskRow) {
+        let parsedSet = [];
+        try {
+          parsedSet = JSON.parse(taskRow.write_set_json || '[]');
+        } catch {}
+        const expectedDigest = computeCardHash(parsedSet);
+        if (expectedDigest !== writeScopeDigest) {
+          throw new ArbiterError(
+            'ERR_PERMIT_SCOPE_MISMATCH',
+            409,
+            `Permit writeScopeDigest does not match current task write_set for "${permit.task_id}".`,
+            { permitId, taskId: permit.task_id, expectedWriteScopeDigest: expectedDigest, suppliedWriteScopeDigest: writeScopeDigest }
+          );
+        }
+      }
+    }
+    const resRow = db.prepare('SELECT task_id, spec_epoch FROM reservations WHERE reservation_id = ?').get(reservationId);
+    if (resRow) {
+      if (permit.task_id && resRow.task_id && resRow.task_id !== permit.task_id) {
+        throw new ArbiterError(
+          'ERR_PERMIT_TASK_MISMATCH',
+          409,
+          `Reservation taskId "${resRow.task_id}" does not match permit taskId "${permit.task_id}".`,
+          { permitId, reservationId, permitTaskId: permit.task_id, reservationTaskId: resRow.task_id }
+        );
+      }
+      if (permit.spec_epoch && resRow.spec_epoch && resRow.spec_epoch !== permit.spec_epoch) {
+        throw new ArbiterError(
+          'ERR_PERMIT_EPOCH_MISMATCH',
+          409,
+          `Reservation specEpoch "${resRow.spec_epoch}" does not match permit specEpoch "${permit.spec_epoch}".`,
+          { permitId, reservationId, permitSpecEpoch: permit.spec_epoch, reservationSpecEpoch: resRow.spec_epoch }
+        );
+      }
     }
 
     const res = db.prepare(`

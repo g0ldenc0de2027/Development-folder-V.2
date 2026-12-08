@@ -6,6 +6,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { ArbiterError, computeCardHash, sha256Hex } from '../src/ledger/db.mjs';
+import { settleReservationInTx } from '../src/ledger/budget-tx.mjs';
+import { consumePermitInTx } from '../src/ledger/permits.mjs';
 import { ArbiterLedger } from '../src/ledger/state-machine.mjs';
 import { validatePilotSubmission } from '../src/ledger/pilot-parser.mjs';
 
@@ -530,6 +532,56 @@ test('T-276 #5: Codex Pilot Protocol (ACK, Citations, Speed Rejection, Revision 
     });
     assert.equal(f2.cli_freshness_status, 'UPDATE_AVAILABLE');
     assert.equal(ledger.verifyChain().valid, true);
+  } finally {
+    ledger.close();
+  }
+});
+
+test('A3-07: usageUnknown settlement never lowers unresolved liability below remaining cap, and consumePermitInTx verifies taskId/specEpoch/writeScopeDigest', () => {
+  const dir = makeTempDir('arbiter-a307-');
+  const ledger = new ArbiterLedger(path.join(dir, 'runtime.sqlite'));
+  try {
+    ledger.createWave({ waveId: 'W-07', projectId: 'P-07', repoRoot: 'D:/repo', specEpoch: 'v1' });
+    ledger.setProjectBudget({ projectId: 'P-07', specEpoch: 'v1', approvedCapUsd: 20, maxConcurrentRuns: 4 });
+    ledger.enqueueTask({
+      taskId: 'T-07', projectId: 'P-07', waveId: 'W-07', title: 'Bounded write',
+      writeSet: ['src/app.js'], specEpoch: 'v1', baseSha: 'bbbb'.repeat(10), budgetCapUsd: 10,
+    });
+    const scopeDigest = computeCardHash(['src/app.js']);
+    ledger.issuePermit({
+      permitId: 'prm-07', operationKey: 'op-07', projectId: 'P-07', taskId: 'T-07',
+      specEpoch: 'v1', writeScopeDigest: scopeDigest,
+    });
+
+    // Reject wrong taskId / wrong specEpoch / wrong writeScopeDigest before consuming
+    assert.throws(
+      () => consumePermitInTx(ledger.db, { permitId: 'prm-07', reservationId: 'res-missing', taskId: 'T-OTHER', specEpoch: 'v1', writeScopeDigest: scopeDigest }),
+      (e) => e instanceof ArbiterError && e.code === 'ERR_PERMIT_TASK_MISMATCH',
+    );
+    assert.throws(
+      () => consumePermitInTx(ledger.db, { permitId: 'prm-07', reservationId: 'res-missing', taskId: 'T-07', specEpoch: 'v2', writeScopeDigest: scopeDigest }),
+      (e) => e instanceof ArbiterError && e.code === 'ERR_PERMIT_EPOCH_MISMATCH',
+    );
+    assert.throws(
+      () => consumePermitInTx(ledger.db, { permitId: 'prm-07', reservationId: 'res-missing', taskId: 'T-07', specEpoch: 'v1', writeScopeDigest: 'wrong-digest' }),
+      (e) => e instanceof ArbiterError && e.code === 'ERR_PERMIT_SCOPE_MISMATCH',
+    );
+
+    const dispatched = ledger.dispatchTaskWithPermit({
+      taskId: 'T-07', permitId: 'prm-07', operationKey: 'op-07', reservationId: 'res-07', estimatedCapUsd: 10,
+      providerId: 'codex', modelId: 'gpt-5.3-codex', channel: 'CLI', expectedVersion: 1,
+      stdoutLogPath: path.join(dir, 'out.log'), stderrLogPath: path.join(dir, 'err.log'),
+    });
+    assert.equal(dispatched.permit.state, 'CONSUMED');
+
+    // usageUnknown with smaller worstCaseUsd=1 must hold full remainingCap=10 instead of releasing $9
+    const settled = settleReservationInTx(ledger.db, {
+      reservationId: 'res-07',
+      usageUnknown: true,
+      worstCaseUsd: 1,
+    });
+    assert.equal(settled.reservation.unresolved_usd, 10);
+    assert.equal(settled.snapshot.unresolvedLiabilityUsd, 10);
   } finally {
     ledger.close();
   }

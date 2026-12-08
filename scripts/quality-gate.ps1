@@ -638,6 +638,8 @@ try {
         @{ Script = 'tests/project-cost-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-progress-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/desktop-installer-checks.ps1'; Args = @() }
+        @{ Script = 'tests/orch-isolation-and-delivery.ps1'; Args = @() }
     ) | ForEach-Object {
         [pscustomobject]@{
             Name           = [IO.Path]::GetFileName($_.Script)
@@ -646,8 +648,11 @@ try {
             IsolateConsole = ($_.ContainsKey('IsolateConsole') -and [bool]$_['IsolateConsole'])
         }
     }
-    $discoveredSuites = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*-regressions.ps1' -File |
-        Where-Object { $_.Name -cne 'quality-gate-regressions.ps1' } | Select-Object -ExpandProperty Name)
+    $discoveredSuites = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*.ps1' -File |
+        Where-Object {
+            $_.Name -cne 'quality-gate-regressions.ps1' -and
+            ($_.Name -like '*-regressions.ps1' -or $_.Name -like 'desktop-*.ps1' -or $_.Name -like 'orch-*.ps1')
+        } | Select-Object -ExpandProperty Name)
     $registeredNames = @($parallelSuites | ForEach-Object Name)
     $unregisteredSuites = @($discoveredSuites | Where-Object { $_ -cnotin $registeredNames })
     if ($unregisteredSuites.Count -gt 0) {

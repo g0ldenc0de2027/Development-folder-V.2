@@ -229,7 +229,21 @@ function Invoke-DfBackupRun {
                     if ((Get-BackupSha256Hex -Bytes $diskBytes) -cne $item['sha256']) {
                         throw "BACKUP_TOCTOU_MODIFIED:$($item['path'])"
                     }
-                    $ze = $zip.CreateEntry($item['path'], [IO.Compression.CompressionLevel]::Optimal)
+                    $entryLevel = [IO.Compression.CompressionLevel]::Optimal
+                    if ($diskBytes.Length -ge 65536) {
+                        $probeStream = [IO.MemoryStream]::new()
+                        try {
+                            $deflate = [IO.Compression.DeflateStream]::new($probeStream, [IO.Compression.CompressionLevel]::Optimal, $true)
+                            try { $deflate.Write($diskBytes, 0, $diskBytes.Length) } finally { $deflate.Dispose() }
+                            $compLen = [double]$probeStream.Length
+                            if ($compLen -le 0 -or (($diskBytes.Length / $compLen) -gt 95.0)) {
+                                $entryLevel = [IO.Compression.CompressionLevel]::NoCompression
+                            }
+                        } finally {
+                            $probeStream.Dispose()
+                        }
+                    }
+                    $ze = $zip.CreateEntry($item['path'], $entryLevel)
                     $zs = $ze.Open()
                     try {
                         $zs.Write($diskBytes, 0, $diskBytes.Length)
@@ -473,6 +487,108 @@ function Invoke-BackupArchiveVerification {
     }
 }
 
+function Assert-BackupPathOutsideGit {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ErrorCode
+    )
+    for ($parent = [IO.DirectoryInfo]::new($Path); $null -ne $parent; $parent = $parent.Parent) {
+        $dir = $parent.FullName
+        if ((Test-Path -LiteralPath (Join-Path $dir '.git')) -or
+            (([IO.File]::Exists((Join-Path $dir 'HEAD'))) -and
+             ([IO.File]::Exists((Join-Path $dir 'config'))) -and
+             ([IO.Directory]::Exists((Join-Path $dir 'objects'))) -and
+             ([IO.Directory]::Exists((Join-Path $dir 'refs'))))) {
+            throw $ErrorCode
+        }
+    }
+}
+
+function Restore-DfBackupArchive {
+    <#
+    .SYNOPSIS
+    Verifies a backup ZIP archive and restores its contents into a target directory (or validates via -DryRun).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ArchivePath,
+        [Parameter(Mandatory)][string]$OutDir,
+        [string]$PublicKeyPath,
+        [switch]$AllowMissingSidecar,
+        [switch]$Force,
+        [switch]$DryRun
+    )
+
+    $zip = Assert-KbLocalPath -Path $ArchivePath -MustExist $true
+    if (-not [IO.File]::Exists($zip)) { throw 'BACKUP_ARCHIVE_NOT_FOUND' }
+
+    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist $false
+    if ([IO.File]::Exists($destDir)) { throw 'BACKUP_RESTORE_OUTDIR_IS_FILE' }
+    Assert-BackupPathOutsideGit -Path $destDir -ErrorCode 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO'
+
+    if (-not $DryRun -and [IO.Directory]::Exists($destDir) -and -not $Force) {
+        $hasEntries = $null -ne (Get-ChildItem -LiteralPath $destDir -Force | Select-Object -First 1)
+        if ($hasEntries) { throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY' }
+    }
+
+    $tempRoot = [IO.Path]::TrimEndingDirectorySeparator((Assert-KbLocalPath -Path ([IO.Path]::GetTempPath()) -MustExist $true))
+    $stage = Join-Path $tempRoot ('df-restore-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($tempRoot)) -Name ([IO.Path]::GetFileName($stage)) -ErrorAction Stop
+    $restoreSucceeded = $false
+    try {
+        $restored = Join-Path $stage 'extracted'
+        $archiveHandle = [IO.File]::OpenRead($zip)
+        try {
+            $verified = Invoke-BackupArchiveVerification `
+                -ArchivePath $zip `
+                -PublicKeyPath $PublicKeyPath `
+                -AllowMissingSidecar:$AllowMissingSidecar `
+                -ExtractionRoot $restored `
+                -KeepExtraction
+        } finally {
+            $archiveHandle.Dispose()
+        }
+
+        if (-not $DryRun) {
+            [void][IO.Directory]::CreateDirectory($destDir)
+            foreach ($entry in @(Get-ChildItem -LiteralPath $restored -Recurse -File -Force)) {
+                $rel = [IO.Path]::GetRelativePath($restored, $entry.FullName)
+                $targetPath = [IO.Path]::Combine($destDir, $rel)
+                $parentDir = [IO.Path]::GetDirectoryName($targetPath)
+                if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+                    [void][IO.Directory]::CreateDirectory($parentDir)
+                }
+                [IO.File]::Copy($entry.FullName, $targetPath, [bool]$Force)
+            }
+        }
+
+        $restoreSucceeded = $true
+        return [pscustomobject][ordered]@{
+            status               = if ($DryRun) { 'dry_run' } else { 'restored' }
+            archivePath          = $zip
+            outDir               = $destDir
+            archiveSha256        = $verified.archiveSha256
+            signatureVerified    = $verified.signatureVerified
+            keyFingerprintSha256 = $verified.keyFingerprintSha256
+            restoredFiles        = $verified.verifiedFiles
+            totalBytes           = $verified.totalBytes
+        }
+    } finally {
+        if ([IO.Directory]::Exists($stage)) {
+            if ($restoreSucceeded) {
+                $safeStage = Assert-KbLocalPath -Path $stage -MustExist $true
+                if ([IO.Path]::GetDirectoryName($safeStage) -cne $tempRoot -or
+                    [IO.Path]::GetFileName($safeStage) -cnotmatch '^df-restore-[a-f0-9]{32}$') {
+                    throw 'BACKUP_RESTORE_CLEANUP_UNSAFE'
+                }
+                Remove-Item -LiteralPath $safeStage -Recurse -Force -ErrorAction Stop
+            } else {
+                Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
 function Test-DfBackupRestoreDrill {
     <#
     .SYNOPSIS
@@ -496,21 +612,13 @@ function Test-DfBackupRestoreDrill {
             $relative -ne '..' -and -not $relative.StartsWith('..\', [StringComparison]::Ordinal))) {
         throw 'BACKUP_DRILL_TEMP_INSIDE_SOURCE'
     }
-    for ($parent = [IO.DirectoryInfo]::new($temp); $null -ne $parent; $parent = $parent.Parent) {
-        $path = $parent.FullName
-        if ((Test-Path -LiteralPath (Join-Path $path '.git')) -or
-            (([IO.File]::Exists((Join-Path $path 'HEAD'))) -and
-             ([IO.File]::Exists((Join-Path $path 'config'))) -and
-             ([IO.Directory]::Exists((Join-Path $path 'objects'))) -and
-             ([IO.Directory]::Exists((Join-Path $path 'refs'))))) {
-            throw 'BACKUP_DRILL_TEMP_INSIDE_REPO'
-        }
-    }
+    Assert-BackupPathOutsideGit -Path $temp -ErrorCode 'BACKUP_DRILL_TEMP_INSIDE_REPO'
 
     $liveCatalog = Assert-KbLocalPath -Path (Join-Path $source 'knowledge/catalog.json') -MustExist $true
     $sourceSha = Get-BackupFileSha256Hex -FilePath $liveCatalog
     $stage = Join-Path $temp ('df-drill-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($temp)) -Name ([IO.Path]::GetFileName($stage)) -ErrorAction Stop
+    $drillSucceeded = $false
     try {
         if ([string]::IsNullOrWhiteSpace($ArchivePath)) {
             $backup = Invoke-DfBackupRun -ProjectRoot $source -OutDir (Join-Path $stage 'backup')
@@ -536,6 +644,7 @@ function Test-DfBackupRestoreDrill {
         $check = ($checkOutput -join "`n") | ConvertFrom-Json -AsHashtable
         if ($check['result']['integrity'] -cne 'pass') { throw 'BACKUP_DRILL_KB_CHECK_FAILED' }
         $timer.Stop()
+        $drillSucceeded = $true
         return [pscustomobject][ordered]@{
             integrity         = 'pass'
             rpoTargetOk       = ($check['result']['catalogSha256'] -ceq $sourceSha)
@@ -543,12 +652,18 @@ function Test-DfBackupRestoreDrill {
             restoredFileCount = $verified.verifiedFiles
         }
     } finally {
-        $safeStage = Assert-KbLocalPath -Path $stage -MustExist $true
-        if ([IO.Path]::GetDirectoryName($safeStage) -cne $temp -or
-            [IO.Path]::GetFileName($safeStage) -cnotmatch '^df-drill-[a-f0-9]{32}$') {
-            throw 'BACKUP_DRILL_CLEANUP_UNSAFE'
+        if ([IO.Directory]::Exists($stage)) {
+            if ($drillSucceeded) {
+                $safeStage = Assert-KbLocalPath -Path $stage -MustExist $true
+                if ([IO.Path]::GetDirectoryName($safeStage) -cne $temp -or
+                    [IO.Path]::GetFileName($safeStage) -cnotmatch '^df-drill-[a-f0-9]{32}$') {
+                    throw 'BACKUP_DRILL_CLEANUP_UNSAFE'
+                }
+                Remove-Item -LiteralPath $safeStage -Recurse -Force -ErrorAction Stop
+            } else {
+                Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+            }
         }
-        Remove-Item -LiteralPath $safeStage -Recurse -Force -ErrorAction Stop
     }
 }
 
@@ -556,5 +671,6 @@ function Test-DfBackupRestoreDrill {
 Export-ModuleMember -Function @(
     'Invoke-DfBackupRun',
     'Test-DfBackupArchive',
+    'Restore-DfBackupArchive',
     'Test-DfBackupRestoreDrill'
 )

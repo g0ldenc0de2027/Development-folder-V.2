@@ -6,7 +6,7 @@
   "type": "module",
   "description": "DF Control Center — unified multi-AI fleet and Development Folder V.2 MCP App",
   "engines": {
-    "node": ">=20.0.0",
+    "node": ">=24.0.0",
     "npm": ">=10.0.0"
   },
   "scripts": {

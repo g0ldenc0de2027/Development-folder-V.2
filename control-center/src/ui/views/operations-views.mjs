@@ -6,6 +6,8 @@ import {
   fmtResetCountdown,
   fmtUsd,
   quotaFillClass,
+  renderCacheEfficiencyBarsSvg,
+  renderCacheSavingsTrendSvg,
   renderChannelDonutSvg,
   renderDailyChartSvg,
   renderDomainHeatmapSvg,
@@ -42,6 +44,351 @@ function renderCliFreshnessPill(freshness = {}) {
   return '<span class="pill">Не проверен</span>';
 }
 
+const FREE_MODEL_RE = /(?:^|[\s(:_/-])free(?:$|[\s):_/-])|free\s*now|\b0\.00x\b|\b0x\b|бесплат/i;
+
+export function isFreeModel(model) {
+  if (!model || typeof model !== 'object') return false;
+  if (model.isFree === true || model.free === true) return true;
+  if (String(model.tier || '').trim().toLowerCase() === 'free') return true;
+  return FREE_MODEL_RE.test(`${model.id || ''} ${model.label || ''}`);
+}
+
+function formatFreeChipLabel(model) {
+  const raw = String(model?.label || model?.id || 'free')
+    .replace(/\(\s*Free now\s*[•·-]\s*0\.00x\s*\)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return raw || model?.id || 'free';
+}
+
+function normalizeRadarFallback(fleet = {}) {
+  const existing = fleet?.freeModelsRadar;
+  if (existing && Array.isArray(existing.items) && Array.isArray(existing.freeProvidersConnected) && Array.isArray(existing.freeProvidersDisconnected)) {
+    return existing;
+  }
+  const combined = [...(fleet?.primary || []), ...(fleet?.extended || [])];
+  const items = Array.isArray(existing?.items) ? existing.items : [];
+  const freeProvidersConnected = [];
+  const freeProvidersDisconnected = [];
+  let totalModelsScanned = 0;
+
+  for (const p of combined) {
+    const models = Array.isArray(p?.models) ? p.models : [];
+    totalModelsScanned += models.length;
+    const liveFree = [];
+    for (const m of models) {
+      if (!isFreeModel(m) || !m?.id) continue;
+      const entry = {
+        key: `${p.providerId}::${m.id}`,
+        providerId: p.providerId,
+        providerName: p.displayName || p.providerId,
+        supportedChannels: p.supportedChannels || ['IDE', 'API', 'CLI'],
+        activeChannel: p.config?.channel || p.defaultChannel || 'IDE',
+        providerReady: p.health?.light === 'GREEN',
+        modelId: m.id,
+        modelLabel: m.label || m.id,
+        contextWindow: m.contextWindow || null,
+        reason: 'Free model',
+        selectedNow: Boolean(p.config?.model === m.id),
+      };
+      liveFree.push(entry);
+      if (!existing?.items) items.push(entry);
+    }
+    const offer = p?.freeOffer || null;
+    if (liveFree.length > 0 || offer?.available) {
+      const isGreen = p.health?.light === 'GREEN';
+      const statusBucket = isGreen
+        ? 'connected_working'
+        : (p.installed && !p.config?.enabled ? 'installed_disabled' : 'not_connected');
+      const card = {
+        providerId: p.providerId,
+        providerName: p.displayName || p.providerId,
+        activeChannel: p.config?.channel || p.defaultChannel || 'IDE',
+        supportedChannels: p.supportedChannels || ['IDE', 'API', 'CLI'],
+        installed: Boolean(p.installed),
+        enabled: Boolean(p.config?.enabled),
+        providerReady: isGreen,
+        healthCode: p.health?.code || (isGreen ? 'READY' : 'DISABLED_BY_USER'),
+        healthLabel: p.health?.label || (isGreen ? 'Готов' : 'Не работает'),
+        healthReason: p.health?.reason || '',
+        statusBucket,
+        tierLabel: offer?.tierLabel || 'Free models',
+        connectHint: offer?.connectHint || '',
+        freeModelsHint: Array.isArray(offer?.freeModelsHint) ? offer.freeModelsHint : [],
+        liveFreeModels: liveFree,
+        selectedModel: p.config?.model || '',
+      };
+      if (statusBucket === 'connected_working') freeProvidersConnected.push(card);
+      else freeProvidersDisconnected.push(card);
+    }
+  }
+
+  return {
+    checkedAtUtc: existing?.checkedAtUtc || null,
+    ttlMs: existing?.ttlMs || 30 * 60 * 1000,
+    providersChecked: existing?.providersChecked ?? combined.length,
+    totalModelsScanned: existing?.totalModelsScanned ?? totalModelsScanned,
+    freeCount: items.length,
+    providersWithFreeCount: existing?.providersWithFreeCount ?? new Set(items.map((i) => i.providerId)).size,
+    items,
+    freeProvidersConnected,
+    freeProvidersDisconnected,
+    connectedFreeAiCount: freeProvidersConnected.length,
+    disconnectedFreeAiCount: freeProvidersDisconnected.length,
+    totalFreeAiCount: freeProvidersConnected.length + freeProvidersDisconnected.length,
+    diff: existing?.diff || { added: [], removed: [] },
+  };
+}
+
+function renderFreeProviderCard(ai, { connected }) {
+  const live = Array.isArray(ai.liveFreeModels) ? ai.liveFreeModels : [];
+  const hints = Array.isArray(ai.freeModelsHint) ? ai.freeModelsHint : [];
+  const statusPill = connected
+    ? '<span class="pill pill-ok">🟢 Работает</span>'
+    : (ai.statusBucket === 'installed_disabled'
+      ? '<span class="pill pill-warn">Установлен, выключен</span>'
+      : `<span class="pill pill-danger">${esc(ai.healthLabel || (ai.installed ? 'Нужен вход / ключ' : 'Не установлен'))}</span>`);
+
+  const modelsHtml = live.length > 0
+    ? `<div class="free-quick-row">
+        ${live.map((m) => (m.selectedNow || ai.selectedModel === m.modelId)
+          ? `<span class="free-chip-btn active" title="Выбрана сейчас">✓ ${esc(formatFreeChipLabel({ id: m.modelId, label: m.modelLabel }))}</span>`
+          : `<button type="button" class="free-chip-btn" data-action="activate-free-model" data-provider="${esc(ai.providerId)}" data-model="${esc(m.modelId)}" title="${esc(m.modelLabel)}">★ ${esc(formatFreeChipLabel({ id: m.modelId, label: m.modelLabel }))}</button>`).join('')}
+      </div>`
+    : (hints.length > 0
+      ? `<div class="chips-row">${hints.map((h) => `<span class="pill pill-free">★ ${esc(h)}</span>`).join('')}</div>`
+      : '');
+
+  return `
+    <div class="free-ai-card ${connected ? 'connected' : `disconnected ${ai.installed ? '' : 'not-installed'}`}">
+      <div class="free-radar-provider">
+        <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;">
+          <span class="status-lamp ${connected ? 'lamp-green' : 'lamp-red'}"></span>
+          <span>${esc(ai.providerName)}</span>
+        </span>
+        <div class="inline-actions">
+          ${statusPill}
+          <span class="pill">${esc(ai.activeChannel)}</span>
+        </div>
+      </div>
+      <div class="inline-actions" style="justify-content:space-between;">
+        <span class="pill pill-free">${esc(ai.tierLabel || 'Free tier')}</span>
+        ${connected
+          ? (ai.selectedModel ? `<span class="mono section-sub">модель: ${esc(ai.selectedModel)}</span>` : '<span class="section-sub">IDE/CLI готов</span>')
+          : (ai.installed && !ai.enabled
+            ? `<button type="button" class="btn btn-sm btn-ok" data-action="toggle-provider-enabled" data-provider="${esc(ai.providerId)}" data-next-enabled="true">🟢 Включить</button>`
+            : '<span class="section-sub">Не готов</span>')}
+      </div>
+      ${!connected && (ai.healthReason || ai.connectHint)
+        ? `<div class="section-sub">${esc(ai.healthReason || '')}${ai.healthReason && ai.connectHint ? ' · ' : ''}${ai.connectHint ? `<strong>Как подключить:</strong> ${esc(ai.connectHint)}` : ''}</div>`
+        : ''}
+      ${modelsHtml}
+    </div>`;
+}
+
+export function renderFreeModelsRadarPanel(fleet = {}, stateOrOpts = {}, maybeOpts = {}) {
+  const isOptsObj = stateOrOpts && ('showFleetLink' in stateOrOpts) && !('freeRadarFilter' in stateOrOpts);
+  const state = isOptsObj ? {} : (stateOrOpts || {});
+  const opts = isOptsObj ? stateOrOpts : (maybeOpts || {});
+  const showFleetLink = Boolean(opts.showFleetLink);
+  const radar = normalizeRadarFallback(fleet);
+
+  const filter = state.freeRadarFilter || 'all';
+  const connected = radar.freeProvidersConnected || [];
+  const disconnected = radar.freeProvidersDisconnected || [];
+  const intervalMin = Math.max(1, Math.round((Number(radar.ttlMs) || 1800000) / 60000));
+  const addedCount = radar.diff?.added?.length || 0;
+  const removedCount = radar.diff?.removed?.length || 0;
+  const diffHtml = (addedCount > 0 || removedCount > 0)
+    ? `<div class="alert-item" style="margin-bottom:8px;border-color:var(--free-border);background:var(--free-bg);">
+        <div><strong>Изменение раздачи:</strong> ${addedCount > 0 ? `+${addedCount} новых free` : ''}${addedCount > 0 && removedCount > 0 ? ' · ' : ''}${removedCount > 0 ? `-${removedCount} сняты с free` : ''}</div>
+        <span class="pill pill-free">ОБНОВЛЕНО</span>
+      </div>`
+    : '';
+
+  const showConnected = filter === 'all' || filter === 'connected';
+  const showDisconnected = filter === 'all' || filter === 'disconnected';
+
+  return `
+    <div class="panel free-radar-panel" id="free-models-radar-panel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>★ Бесплатные ИИ и модели сейчас (FREE Radar)</span>
+            <span class="pill pill-ok">🟢 Работают: ${esc(connected.length)}</span>
+            <span class="pill pill-danger">🔴 Не подкл.: ${esc(disconnected.length)}</span>
+            <span class="pill pill-free">★ ${esc(radar.freeCount)} FREE мод.</span>
+          </div>
+          <div class="section-sub">Автопроверка каждые ${intervalMin} мин · Проверено: ${esc(radar.providersChecked)} ИИ/IDE (${esc(radar.totalModelsScanned)} мод.) · Обновлено: ${esc(formatCheckTimestamp(radar.checkedAtUtc))}</div>
+        </div>
+        <div class="inline-actions">
+          <button type="button" class="btn btn-sm ${filter === 'all' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="all">Все (${esc(connected.length + disconnected.length)})</button>
+          <button type="button" class="btn btn-sm ${filter === 'connected' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="connected">🟢 Работают (${esc(connected.length)})</button>
+          <button type="button" class="btn btn-sm ${filter === 'disconnected' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="disconnected">🔴 Не подкл. (${esc(disconnected.length)})</button>
+          <button type="button" class="btn btn-sm" data-action="scan-free-models">🔄 Проверить сейчас</button>
+          ${showFleetLink ? '<button type="button" class="btn btn-sm" data-action="switch-tab" data-tab="fleet-models">→ Парк ИИ</button>' : ''}
+        </div>
+      </div>
+      <div class="panel-body">
+        ${diffHtml}
+        ${showConnected ? `
+          <div class="free-status-section">
+            <div class="free-status-head">
+              <span>🟢 Подключены и работают (${esc(connected.length)})</span>
+              <span class="section-sub">Готовы к запуску прямо сейчас · можно выбрать бесплатную модель в 1 клик</span>
+            </div>
+            ${connected.length > 0
+              ? `<div class="free-radar-grid">${connected.map((ai) => renderFreeProviderCard(ai, { connected: true })).join('')}</div>`
+              : '<div class="section-sub">Ни один ИИ с бесплатным тарифом сейчас не активен в зелёном статусе.</div>'}
+          </div>` : ''}
+        ${showDisconnected ? `
+          <div class="free-status-section" style="margin-top:12px;">
+            <div class="free-status-head">
+              <span>🔴 Не подключены / Не работают (${esc(disconnected.length)})</span>
+              <span class="section-sub">Выключенные (уже на ПК) или требующие установки / входа / API-ключа</span>
+            </div>
+            ${disconnected.length > 0
+              ? `<div class="free-radar-grid">${disconnected.map((ai) => renderFreeProviderCard(ai, { connected: false })).join('')}</div>`
+              : '<div class="section-sub">Все известные бесплатные ИИ подключены и работают.</div>'}
+          </div>` : ''}
+      </div>
+    </div>`;
+}
+
+export function renderGlobalSignalRibbon(d = {}, state = {}) {
+  const summaries = d?.summaries || {};
+  const fleet = summaries['fleet-models'] || {};
+  const usage = summaries['usage-economics'] || {};
+  const mc = summaries['mission-control'] || {};
+  const prs = summaries['pr-release-gate'] || {};
+  const radar = normalizeRadarFallback(fleet);
+
+  const connectedCount = radar.connectedFreeAiCount ?? radar.freeProvidersConnected?.length ?? 0;
+  const disconnectedCount = radar.disconnectedFreeAiCount ?? radar.freeProvidersDisconnected?.length ?? 0;
+  const liveItems = radar.items || [];
+  const alerts = d?.alerts || [];
+  const alertsCount = alerts.length;
+  const hasDanger = alerts.some((a) => a.severity === 'danger');
+
+  const agQuota = usage.byProvider?.antigravity?.quota?.lowestQuotaPercent;
+  const codexRem = usage.byProvider?.codex?.quota?.primary?.remainingPercent;
+  const minQuota = [agQuota, codexRem].filter((x) => typeof x === 'number').reduce((a, b) => Math.min(a, b), 100);
+  const quotaClass = (typeof agQuota === 'number' || typeof codexRem === 'number')
+    ? (minQuota <= 15 ? 'signal-danger' : (minQuota <= 35 ? 'signal-warn' : 'signal-ok'))
+    : 'signal-info';
+  const cliUpdates = fleet.cliFreshness?.updateAvailableCount || 0;
+  const activeWorkers = (mc.activeJobs || []).length + (mc.externalProcesses || []).length;
+  const readyPrs = prs.totalReady || 0;
+  const caAll = usage.cacheAnalytics?.totals?.allTime || {};
+  const cacheHitPct = caAll.cacheHitPercent ?? usage.totals?.allTime?.cacheHitPercent ?? 0;
+  const totalCachedTok = caAll.totalTokensSaved ?? usage.totals?.allTime?.cachedInputTokens ?? 0;
+  const totalCacheUsd = caAll.totalSavingsUsd ?? usage.totals?.allTime?.cacheSavingsUsd ?? 0;
+
+  if (state.signalRibbonCollapsed) {
+    return `
+      <div class="cc-signal-ribbon" id="cc-global-signal-ribbon">
+        <div class="signal-strip">
+          <button type="button" class="signal-pill signal-free" data-action="open-signals-drawer" data-tab="free">★ FREE ИИ: 🟢 ${esc(connectedCount)} / 🔴 ${esc(disconnectedCount)} · ★ ${esc(radar.freeCount)} мод.</button>
+          <button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics">⚡ Кэш: ${esc(cacheHitPct)}% · ${esc(fmtCompact(totalCachedTok))} · ${esc(fmtUsd(totalCacheUsd))}</button>
+          ${alertsCount > 0 ? `<button type="button" class="signal-pill ${hasDanger ? 'signal-danger' : 'signal-warn'}" data-action="open-signals-drawer" data-tab="alerts">⚠ Алерты: ${esc(alertsCount)}</button>` : ''}
+        </div>
+        <div class="inline-actions">
+          <button type="button" class="btn btn-sm" data-action="toggle-signal-ribbon" title="Развернуть ленту важных сигналов">▼ Лента</button>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="cc-signal-ribbon" id="cc-global-signal-ribbon">
+      <div class="signal-strip">
+        <button type="button" class="signal-pill signal-free" data-action="open-signals-drawer" data-tab="free" data-filter="all" title="Открыть полный список бесплатных ИИ (подключённые vs неподключённые)">
+          <span>★ FREE ИИ:</span>
+          <span>🟢 ${esc(connectedCount)} раб.</span>
+          <span>· 🔴 ${esc(disconnectedCount)} не подкл.</span>
+          <span>(★ ${esc(radar.freeCount)} мод.)</span>
+        </button>
+
+        ${liveItems.slice(0, 3).map((it) => `
+          <button type="button" class="signal-pill signal-free" data-action="activate-free-model" data-provider="${esc(it.providerId)}" data-model="${esc(it.modelId)}" title="Бесплатно сейчас у ${esc(it.providerName)} (${esc(it.activeChannel)}) — нажать чтобы выбрать">
+            <span>★ ${esc(formatFreeChipLabel({ id: it.modelId, label: it.modelLabel }))}</span>
+            <span style="opacity:0.85;">(${esc(it.providerName)})${it.selectedNow ? ' ✓' : ''}</span>
+          </button>`).join('')}
+
+        <button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics" title="Сводка по кэшированию токенов и экономии $ (перейти на вкладку Quotas & Cost)">
+          ⚡ Кэш: ${esc(cacheHitPct)}% · ${esc(fmtCompact(totalCachedTok))} ток. · ${esc(fmtUsd(totalCacheUsd))}
+        </button>
+
+        <button type="button" class="signal-pill ${alertsCount > 0 ? (hasDanger ? 'signal-danger' : 'signal-warn') : 'signal-ok'}" data-action="open-signals-drawer" data-tab="alerts" title="Открыть системные предупреждения и блокеры">
+          ${alertsCount > 0 ? `⚠ Алерты: ${esc(alertsCount)}` : '✓ 0 алертов'}
+        </button>
+
+        <button type="button" class="signal-pill ${quotaClass}" data-action="switch-tab" data-tab="usage-economics" title="Остатки квот IDE Antigravity и Codex">
+          Квоты: AG ${typeof agQuota === 'number' ? `${esc(agQuota)}%` : '—'} · Codex ${typeof codexRem === 'number' ? `${esc(codexRem)}%` : '—'}
+        </button>
+
+        ${cliUpdates > 0 ? `
+          <button type="button" class="signal-pill signal-warn" data-action="switch-tab" data-tab="fleet-models" title="Есть обновления глобальных CLI">
+            ⬆ CLI обн.: ${esc(cliUpdates)}
+          </button>` : ''}
+
+        ${activeWorkers > 0 ? `
+          <button type="button" class="signal-pill signal-info" data-action="switch-tab" data-tab="mission-control">
+            ▶ Воркеры: ${esc(activeWorkers)}
+          </button>` : ''}
+
+        ${readyPrs > 0 ? `
+          <button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="pr-release-gate">
+            ✓ PR готовы: ${esc(readyPrs)}
+          </button>` : ''}
+      </div>
+
+      <div class="inline-actions" style="flex-shrink:0;">
+        <button type="button" class="btn btn-sm" data-action="scan-free-models" title="Обновить радар бесплатных моделей по всем ИИ/IDE">🔄</button>
+        <button type="button" class="btn btn-sm" data-action="toggle-signals-drawer" title="Открыть панель важных сигналов поверх любого меню">📋 Сигналы</button>
+        <button type="button" class="btn btn-sm" data-action="toggle-signal-ribbon" title="Свернуть ленту">▲</button>
+      </div>
+    </div>`;
+}
+
+export function renderGlobalSignalsDrawer(d = {}, state = {}) {
+  if (!state.signalsDrawerOpen) return '';
+  const summaries = d?.summaries || {};
+  const fleet = summaries['fleet-models'] || {};
+  const alerts = d?.alerts || [];
+  const tab = state.signalsDrawerTab === 'alerts' ? 'alerts' : 'free';
+  const radar = normalizeRadarFallback(fleet);
+
+  const alertsBody = alerts.length > 0
+    ? `<div class="alert-list">${alerts.map((a) => `
+        <div class="alert-item ${a.severity === 'danger' ? 'alert-danger' : 'alert-warn'}">
+          <div><strong>${esc(a.title)}</strong><div class="section-sub">${esc(a.message)}</div></div>
+          <span class="pill">${esc(a.code)}</span>
+        </div>`).join('')}</div>`
+    : '<div class="section-sub">Системных предупреждений сейчас нет.</div>';
+
+  return `
+    <div class="backdrop" id="global-signals-backdrop" data-action="close-signals-drawer">
+      <div class="drawer" style="width:min(760px, 100vw);" onclick="event.stopPropagation()">
+        <div class="drawer-head">
+          <div>
+            <div class="panel-title">📋 Важные сигналы и Бесплатные ИИ</div>
+            <div class="section-sub">Доступно из любого раздела DF Control Center</div>
+          </div>
+          <div class="inline-actions">
+            <button type="button" class="btn btn-sm ${tab === 'free' ? 'btn-primary' : ''}" data-action="switch-signals-drawer-tab" data-tab="free">★ Бесплатные ИИ (🟢 ${esc(radar.connectedFreeAiCount)} / 🔴 ${esc(radar.disconnectedFreeAiCount)})</button>
+            <button type="button" class="btn btn-sm ${tab === 'alerts' ? 'btn-primary' : ''}" data-action="switch-signals-drawer-tab" data-tab="alerts">⚠ Алерты (${esc(alerts.length)})</button>
+            <button type="button" class="btn btn-sm" data-action="close-signals-drawer">✕ Закрыть</button>
+          </div>
+        </div>
+        <div class="drawer-body">
+          ${tab === 'free'
+            ? renderFreeModelsRadarPanel(fleet, state, { showFleetLink: true })
+            : `<div class="panel"><div class="panel-head"><div class="panel-title">Текущие системные оповещения (${esc(alerts.length)})</div><button type="button" class="btn btn-sm" data-action="switch-tab" data-tab="mission-control">Открыть Обзор</button></div><div class="panel-body">${alertsBody}</div></div>`}
+        </div>
+      </div>
+    </div>`;
+}
+
 function renderProviderCard(p, state, { isExtended = false } = {}) {
   const cfg = p.config || {};
   const health = p.health || { light: cfg.enabled ? 'GREEN' : 'RED', label: cfg.enabled ? 'Готов' : 'Выключен', reason: '' };
@@ -61,12 +408,20 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
   });
 
   const selectedModelObj = (p.models || []).find((m) => m.id === cfg.model) || p.models?.[0] || null;
+  const freeModels = models.filter(isFreeModel);
+  const selectedIsFree = isFreeModel(selectedModelObj) || isFreeModel({ id: cfg.model });
   const effortChoices = selectedModelObj && Array.isArray(selectedModelObj.supportedEfforts)
     ? selectedModelObj.supportedEfforts
     : (p.supportedEfforts || []);
   const arb = p.arbiterStats || null;
 
   let telemetryStrip = '';
+  const cacheW = usage.cacheAnalytics?.byAgent?.find((x) => x.providerId === p.providerId)?.windows?.allTime || provUsage?.windows?.allTime;
+  const cacheStripHtml = cacheW && (cacheW.cachedInputTokens > 0 || cacheW.totalTokensSaved > 0)
+    ? `<div class="sub-box" style="border-color:rgba(16,185,129,0.35);">
+        <div class="section-sub">⚡ Кэш: <strong style="color:var(--ok);">${esc(cacheW.cacheHitPercent || 0)}%</strong> · закэш. <strong>${fmtCompact(cacheW.totalTokensSaved ?? cacheW.cachedInputTokens)}</strong> · экон. <strong style="color:var(--ok);">${fmtUsd(cacheW.totalSavingsUsd ?? cacheW.cacheSavingsUsd)}</strong></div>
+      </div>`
+    : '';
   if (p.providerId === 'antigravity') {
     const q = provUsage?.quota;
     const selQuota = selectedModelObj?.quotaInfo?.remainingPercent ?? q?.lowestQuotaPercent;
@@ -97,10 +452,172 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
   } else if (p.providerId === 'claude') {
     const wToday = provUsage?.windows?.today?.totalTokens || 0;
     const wMonth = provUsage?.windows?.month?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const cacheHit = provUsage?.windows?.allTime?.cacheHitPercent;
+    const planTier = p.claudeMeta?.planTier || 'Claude CLI';
+    const sessCount = provUsage?.scannedFiles || 0;
+    const authHint = p.authReady ? 'Авторизован' : 'Нужен вход: <code>claude auth login</code>';
     telemetryStrip = `
       <div class="sub-box">
-        <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong></div>
-        <div class="section-sub">Флаги CLI: <code>--model</code> · <code>--effort</code> · <code>--fallback-model</code></div>
+        <div><strong>${esc(planTier)}</strong> · ${authHint}</div>
+        <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · <code>--exclude-dynamic-system-prompt-sections</code> · <code>--fallback-model</code> · <code>--worktree</code> · <code>ultrareview</code></div>
+        <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}</div>
+      </div>`;
+  } else if (p.providerId === 'github-copilot') {
+    const q = provUsage?.quota || p.quota || null;
+    const chatQ = q?.chat || null;
+    const complQ = q?.completions || null;
+    const rem = chatQ?.remainingPercentage ?? q?.lowestQuotaPercent;
+    const wToday = provUsage?.windows?.today?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const planTier = q?.planTier || p.copilotMeta?.planTier || 'Copilot';
+    const loginTxt = p.copilotMeta?.login ? ` · @${esc(p.copilotMeta.login)}` : '';
+    const chatTxt = chatQ ? `Chat ${chatQ.usedRequests ?? 0}/${chatQ.entitlementRequests ?? 0}` : '';
+    const complTxt = complQ?.hasQuota ? ` · Compl ${complQ.remainingPercentage}%` : '';
+    const resetTxt = q?.resetTime ? ` · Сброс ${fmtResetCountdown(q.resetTime)}` : '';
+    telemetryStrip = `
+      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+        ${renderRadialGaugeSvg(rem, 42)}
+        <div style="flex:1;min-width:0;">
+          <div><strong>${esc(planTier)}: ${rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов'}</strong>${loginTxt}</div>
+          <div class="section-sub">${[chatTxt + complTxt, resetTxt.replace(/^ · /, '')].filter(Boolean).join(' · ') || 'Токен-биллинг'}</div>
+          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong> · <code>--auto-tier</code> · <code>--fleet</code></div>
+        </div>
+      </div>`;
+  } else if (p.providerId === 'zcode') {
+    const q = provUsage?.quota || p.quota || null;
+    const rem = q?.lowestQuotaPercent;
+    const wToday = provUsage?.windows?.today?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const planTier = q?.planTier || p.zcodeMeta?.activePlan || 'Z.AI Coding Plan';
+    const statusTxt = q?.rateLimited
+      ? `Лимит исчерпан · сброс ${q?.resetTime ? fmtResetCountdown(q.resetTime) : 'скоро'}`
+      : (rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов');
+    telemetryStrip = `
+      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+        ${renderRadialGaugeSvg(rem, 42)}
+        <div style="flex:1;min-width:0;">
+          <div><strong>${esc(planTier)} · ${esc(statusTxt)}</strong></div>
+          <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · <code>app-server</code> / <code>-p --json</code></div>
+          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong></div>
+        </div>
+      </div>`;
+  } else if (p.providerId === 'kiro') {
+    const q = provUsage?.quota || p.quota || null;
+    const rem = q?.lowestQuotaPercent;
+    const planTier = q?.planTier || 'Kiro Free';
+    const usedCr = q?.currentUsage ?? 0;
+    const limCr = q?.usageLimit ?? 50;
+    const remCr = q?.remainingCredits ?? Math.max(0, Math.round((limCr - usedCr) * 100) / 100);
+    const resetTxt = q?.resetTime ? `Сброс ${fmtResetCountdown(q.resetTime)} · ` : '';
+    const authProv = p.kiroMeta?.authProvider || 'AWS';
+    const sessCount = provUsage?.scannedFiles || 0;
+    const recCr = provUsage?.totalCredits ?? 0;
+    const recUsd = provUsage?.windows?.allTime?.recordedCostUsd || 0;
+    telemetryStrip = `
+      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+        ${renderRadialGaugeSvg(rem, 42)}
+        <div style="flex:1;min-width:0;">
+          <div><strong>${esc(planTier)}: ${rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов'}</strong> · ${esc(usedCr)}/${esc(limCr)} cr (${esc(remCr)} ост.)</div>
+          <div class="section-sub">${resetTxt}${esc(authProv)} · <code>--mode spec</code> · <code>acp</code> · Autopilot</div>
+          <div class="section-sub">Сессий: <strong>${sessCount}</strong>${recCr > 0 ? ` · учт. ${esc(recCr)} cr (${fmtUsd(recUsd)})` : ''}</div>
+        </div>
+      </div>`;
+  } else if (p.providerId === 'minimax-code') {
+    const q = provUsage?.quota || p.quota || null;
+    const rem = q?.lowestQuotaPercent ?? 100;
+    const wToday = provUsage?.windows?.today?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const cacheHit = provUsage?.windows?.allTime?.cacheHitPercent;
+    const planTier = q?.planTier || 'MiniMax Managed OAuth';
+    const ptcTxt = p.minimaxMeta?.ptcEnabled !== false ? 'PTC' : 'Direct';
+    const sessCount = provUsage?.scannedFiles || 0;
+    telemetryStrip = `
+      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+        ${renderRadialGaugeSvg(rem, 42)}
+        <div style="flex:1;min-width:0;">
+          <div><strong>${esc(planTier)}</strong> · Free M3.1-Flash &amp; M3</div>
+          <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 512K–1M ctx · <code>${esc(ptcTxt)}</code> · <code>acp</code> · <code>exec review</code></div>
+          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}</div>
+        </div>
+      </div>`;
+  } else if (p.providerId === 'kimi') {
+    const q = provUsage?.quota || p.quota || null;
+    const rem = q?.lowestQuotaPercent ?? 100;
+    const wToday = provUsage?.windows?.today?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const planTier = q?.planTier || 'Kimi Plus (OAuth)';
+    const statusTxt = q?.quotaExhausted
+      ? 'Лимит цикла исчерпан (429)'
+      : `${rem}% свободно`;
+    const convs = provUsage?.desktopConversations || 0;
+    const sess = provUsage?.cliSessions || 0;
+    telemetryStrip = `
+      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+        ${renderRadialGaugeSvg(rem, 42)}
+        <div style="flex:1;min-width:0;">
+          <div><strong>${esc(planTier)}</strong> · ${esc(statusTxt)}</div>
+          <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · <code>--auto</code> · <code>acp</code> · <code>web / rc</code> · K3.1 Pro</div>
+          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${(convs + sess) > 0 ? ` · Сессий/диалогов: <strong>${sess}/${convs}</strong>` : ''}</div>
+        </div>
+      </div>`;
+  } else if (p.providerId === 'grok-bot') {
+    const q = provUsage?.quota || p.quota || null;
+    const wToday = provUsage?.windows?.today?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const cacheHit = provUsage?.windows?.allTime?.cacheHitPercent;
+    const recUsd = provUsage?.windows?.allTime?.recordedCostUsd || 0;
+    const sessCount = provUsage?.scannedFiles || 0;
+    const desktopVer = p.grokMeta?.desktopVersion || '1.9.0';
+    const desktopTxt = p.grokMeta?.desktopSignedIn
+      ? `Desktop ${desktopVer} · Вход выполнен${p.grokMeta?.daemonServing ? ' (Daemon)' : ''}`
+      : 'Desktop оффлайн';
+    const cliHtml = p.grokMeta?.cliLoggedIn
+      ? esc(`CLI ${p.grokMeta?.cliSemver || 'ready'}`)
+      : 'CLI: нужен <code>grok login</code>';
+    telemetryStrip = `
+      <div class="sub-box">
+        <div><strong>${esc(q?.planTier || `Grok Bot ${desktopVer}`)}</strong> · ${esc(desktopTxt)} · ${cliHtml}</div>
+        <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 256K–500K ctx · <code>--reasoning-effort</code> · <code>--worktree</code> · <code>responses</code></div>
+        <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}${recUsd > 0 ? ` · <strong>${fmtUsd(recUsd)}</strong>` : ''}</div>
+      </div>`;
+  } else if (p.providerId === 'deepseek-harness') {
+    const wToday = provUsage?.windows?.today?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const cacheHit = provUsage?.windows?.allTime?.cacheHitPercent;
+    const estUsd = provUsage?.windows?.allTime?.estimatedApiCostUsd || 0;
+    const sessCount = provUsage?.scannedFiles || 0;
+    const desktopVer = p.dshMeta?.desktopVersion || '0.2.2-rc.5';
+    const desktopTxt = p.dshMeta?.hasPlatformGrant
+      ? `Desktop ${desktopVer} · Platform Grant`
+      : (p.dshMeta?.desktopInstalled ? `Desktop ${desktopVer}` : 'Desktop не найден');
+    const cliTxt = p.dshMeta?.cliInstalled
+      ? (p.dshMeta?.apiKeyValid ? `CLI dsh ${p.dshMeta?.cliSemver || 'ready'}` : `CLI dsh ${p.dshMeta?.cliSemver || ''} (нужен валидный DEEPSEEK_API_KEY)`)
+      : 'CLI не найден';
+    telemetryStrip = `
+      <div class="sub-box">
+        <div><strong>DeepSeek Harness ${esc(desktopVer)}</strong> · ${esc(desktopTxt)} · ${esc(cliTxt)}</div>
+        <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · 256K out · Disk KV <strong>90%</strong> · <code>--profile headless</code></div>
+        <div class="section-sub">Токены (.zstd): сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}${estUsd > 0 ? ` · API экв. <strong>${fmtUsd(estUsd)}</strong>` : ''}</div>
+      </div>`;
+  } else if (p.providerId === 'cursor') {
+    const q = provUsage?.quota || p.quota || null;
+    const wToday = provUsage?.windows?.today?.totalTokens || 0;
+    const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
+    const sessCount = provUsage?.scannedFiles || 0;
+    const hashesCount = provUsage?.aiCodeHashes || 0;
+    const ideVer = p.cursorMeta?.ideVersion || '3.29.15';
+    const ideTxt = p.cursorMeta?.hasIdeToken
+      ? `IDE ${ideVer} · ${p.cursorMeta?.email || 'вход выполнен'}`
+      : `IDE ${ideVer} (требуется вход)`;
+    const cliTxt = p.cursorMeta?.agentCliInstalled
+      ? (p.cursorMeta?.cliLoggedIn ? `CLI ${p.cursorMeta?.agentCliVersion || 'ready'}` : `CLI ${p.cursorMeta?.agentCliVersion || ''} (нужен agent login)`)
+      : 'CLI не установлен';
+    telemetryStrip = `
+      <div class="sub-box">
+        <div><strong>${esc(q?.planTier || 'Cursor Hobby')}</strong> · ${esc(ideTxt)} · ${cliTxt}</div>
+        <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 200K–1M Max · <strong>${esc(p.cursorMeta?.totalCatalogModels || models.length)}</strong> мод. · MCP <strong>${esc(p.cursorMeta?.mcpServerCount || 0)}</strong></div>
+        <div class="section-sub">Токены (state.vscdb): сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Диалогов: <strong>${sessCount}</strong>` : ''}${hashesCount > 0 ? ` · AI Hashes: <strong>${hashesCount}</strong>` : ''}</div>
       </div>`;
   } else if (arb) {
     const fpPct = arb.runsTotal > 0 ? Math.round((arb.firstPassCount / arb.runsTotal) * 100) : 0;
@@ -135,6 +652,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
             ${renderStatusPill(p.authStatus)}
             <span class="pill">${esc(p.vendor)}</span>
             <span class="pill">${models.length} мод.</span>
+            ${freeModels.length > 0 ? `<span class="pill pill-free" title="Бесплатные модели этого ИИ">★ ${freeModels.length} FREE</span>` : ''}
           </div>
         </div>
         <div class="inline-actions" style="flex-shrink:0;">
@@ -157,6 +675,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       </div>
 
       ${telemetryStrip}
+      ${cacheStripHtml}
 
       <div class="inline-actions" style="justify-content:space-between;">
         <span style="font-size:11px;font-weight:600;color:var(--fg-2);">Канал работы</span>
@@ -192,15 +711,31 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
 
       <div class="field">
         <div class="inline-actions" style="justify-content:space-between;">
-          <label>Модель</label>
+          <label class="inline-actions" style="gap:6px;">
+            <span>Модель</span>
+            <span class="pill pill-free" data-free-selected-badge style="${selectedIsFree ? '' : 'display:none;'}">★ FREE</span>
+          </label>
           ${p.providerId === 'codex' ? `<label style="font-size:11px;display:flex;gap:4px;align-items:center;cursor:pointer;"><input type="checkbox" data-action="toggle-hidden-codex" ${state.showHiddenCodex ? 'checked' : ''} /> Скрытые</label>` : ''}
         </div>
-        <select class="select" data-field="model">
+        <select class="select ${selectedIsFree ? 'select-free' : ''}" data-field="model">
           ${models.map((m) => {
             const qTxt = m.quotaInfo ? ` [${m.quotaInfo.remainingPercent}%]` : (m.contextWindow ? ` [${fmtCompact(m.contextWindow)}]` : '');
-            return `<option value="${esc(m.id)}" ${m.id === cfg.model ? 'selected' : ''}>${esc(m.label || m.id || 'default')}${esc(qTxt)}</option>`;
+            const free = isFreeModel(m);
+            const optText = `${free ? '★ FREE · ' : ''}${m.label || m.id || 'default'}${qTxt}`;
+            return `<option value="${esc(m.id)}" ${free ? 'class="model-opt-free" data-free="1"' : ''} ${m.id === cfg.model ? 'selected' : ''}>${esc(optText)}</option>`;
           }).join('')}
         </select>
+        ${freeModels.length > 0 ? `
+          <div class="free-quick-row">
+            ${freeModels.map((m) => `
+              <button type="button"
+                class="free-chip-btn ${m.id === cfg.model ? 'active' : ''}"
+                data-action="pick-free-model"
+                data-provider="${esc(p.providerId)}"
+                data-model="${esc(m.id)}"
+                title="${esc(m.label || m.id)}">★ ${esc(formatFreeChipLabel(m))}</button>
+            `).join('')}
+          </div>` : ''}
       </div>
 
       <div class="inline-actions">
@@ -371,6 +906,8 @@ registerView({
         </div>
       </div>
 
+      ${renderFreeModelsRadarPanel(d.summaries['fleet-models'] || {}, state, { showFleetLink: true })}
+
       ${renderExceptionCockpitPanel(d, state)}
 
       <div class="panel">
@@ -424,6 +961,7 @@ registerView({
       if (state.extendedFilter === 'ide' && (p.config?.channel || p.defaultChannel) !== 'IDE') return false;
       if (state.extendedFilter === 'api' && (p.config?.channel || p.defaultChannel) !== 'API') return false;
       if (state.extendedFilter === 'cli' && (p.config?.channel || p.defaultChannel) !== 'CLI') return false;
+      if (state.extendedFilter === 'free' && !((p.models || []).some(isFreeModel) || p.freeOffer?.available)) return false;
       if (search && !`${p.displayName} ${p.vendor} ${p.providerId}`.toLowerCase().includes(search)) return false;
       return true;
     });
@@ -444,6 +982,8 @@ registerView({
           <span class="pill pill-danger">🔴 Выкл / Проблема: ${fs.redCount ?? 0}</span>
         </div>
       </div>
+
+      ${renderFreeModelsRadarPanel(fleet, state, { showFleetLink: false })}
 
       ${renderSwarmBoardPanel(fleet)}
 
@@ -473,6 +1013,7 @@ registerView({
             <button class="btn btn-sm ${state.extendedFilter === 'ide' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="ide">IDE</button>
             <button class="btn btn-sm ${state.extendedFilter === 'api' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="api">API</button>
             <button class="btn btn-sm ${state.extendedFilter === 'cli' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="cli">CLI</button>
+            <button class="btn btn-sm ${state.extendedFilter === 'free' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="free">★ FREE</button>
           </div>
         </div>
         <div class="panel-body">
@@ -514,6 +1055,141 @@ registerView({
   },
 });
 
+export function renderCacheIntelligencePanel(usage = {}, state = {}) {
+  const curPeriod = state.usagePeriod || 'allTime';
+  const ca = usage?.cacheAnalytics || {};
+  const totAll = ca.totals?.[curPeriod] || ca.totals?.allTime || {
+    totalPromptTokens: 0,
+    cachedInputTokens: 0,
+    uncachedInputTokens: 0,
+    cacheWriteTokens: 0,
+    cacheHitPercent: 0,
+    providerCacheSavingsUsd: 0,
+    localCasTokensSaved: 0,
+    compressionTokensSaved: 0,
+    localSavingsUsd: 0,
+    totalTokensSaved: 0,
+    totalSavingsUsd: 0,
+    costReductionPercent: 0,
+  };
+  const loc = ca.localEngine || {};
+  const agents = ca.byAgent || [];
+  const dailySeries = usage.dailySeries || [];
+  const stratLabels = {
+    explicit_breakpoints: '4-Breakpoint TTL',
+    implicit_sticky_key: 'Sticky prompt_cache_key',
+    explicit_cached_content: 'Gemini CachedContent',
+    implicit_prefix: 'Gemini Implicit Prefix',
+    auto_disk_kv: 'Disk KV Prefix (64t+)',
+  };
+
+  return `
+    <div class="panel cache-hero-panel" id="cache-intelligence-panel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>⚡ Интеллектуальное 4-уровневое кэширование и экономия токенов</span>
+            <span class="pill pill-ok">Hit Rate: ${esc(totAll.cacheHitPercent || 0)}%</span>
+            <span class="pill pill-ok">Сэкономлено: ${esc(fmtUsd(totAll.totalSavingsUsd || 0))}</span>
+          </div>
+          <div class="section-sub">Tier 1: Стабильный префикс & Lint · Tier 2: Провайдер-директивы (4-breakpoint / prompt_cache_key / Disk KV) · Tier 3: SHA-256 CAS · Tier 4: CLI-сжатие</div>
+        </div>
+        <div class="inline-actions">
+          <button type="button" class="btn btn-sm" data-action="run-cache-diagnostic">🧪 Тест префикса и сжатия</button>
+          <button type="button" class="btn btn-sm" data-action="clear-local-cas">🧹 Сброс локального CAS</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Общий Cache Hit Rate</span><span class="pill">${esc(curPeriod)}</span></div>
+            <div class="inline-actions" style="gap:10px;margin-top:2px;">
+              ${renderRadialGaugeSvg(totAll.cacheHitPercent || 0, 44)}
+              <div>
+                <div class="kpi-value" style="font-size:18px;">${esc(totAll.cacheHitPercent || 0)}%</div>
+                <div class="section-sub">Из ${fmtCompact(totAll.totalPromptTokens)} входных ток.</div>
+              </div>
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Всего закешировано</span><span class="pill pill-ok">KV + CAS + Сжатие</span></div>
+            <div class="kpi-value">${fmtCompact(totAll.totalTokensSaved || 0)}</div>
+            <div class="kpi-sub">KV Read: <strong>${fmtCompact(totAll.cachedInputTokens)}</strong> · CAS: <strong>${fmtCompact(totAll.localCasTokensSaved)}</strong> · Сжатие: <strong>${fmtCompact(totAll.compressionTokensSaved)}</strong></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Общая экономия ($)</span><span class="pill pill-ok">-${esc(totAll.costReductionPercent || 0)}%</span></div>
+            <div class="kpi-value" style="color:var(--ok);">${fmtUsd(totAll.totalSavingsUsd || 0)}</div>
+            <div class="kpi-sub">KV провайдеров: <strong>${fmtUsd(totAll.providerCacheSavingsUsd)}</strong> · Лок. CAS/Сжатие: <strong>${fmtUsd(totAll.localSavingsUsd)}</strong></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>4-Tier Engine (CAS & Lint)</span></div>
+            <div class="kpi-value">${esc(loc.entriesCount || 0)} <span class="section-sub">CAS зап.</span></div>
+            <div class="kpi-sub">CAS Hits/Miss: <strong>${esc(loc.totalCasHits || 0)}/${esc(loc.totalCasMisses || 0)}</strong> · Lint: <strong>${esc(loc.prefixLintRuns || 0)}</strong></div>
+          </div>
+        </div>
+
+        <div class="split-2">
+          <div class="sub-box">
+            <strong>Эффективность кэширования по каждому агенту ИИ</strong>
+            ${renderCacheEfficiencyBarsSvg(agents, curPeriod)}
+          </div>
+          <div class="sub-box">
+            <strong>Динамика закешированных токенов и экономии за 14 дней</strong>
+            ${renderCacheSavingsTrendSvg(dailySeries)}
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="cc-table">
+            <thead>
+              <tr>
+                <th>Агент / ИИ</th>
+                <th>Стратегия кэша</th>
+                <th>Вход (всего)</th>
+                <th>Закешировано</th>
+                <th>Запись (Write)</th>
+                <th>Hit %</th>
+                <th>CAS / Сжатие</th>
+                <th>Сэкономлено ($)</th>
+                <th>Статус и рекомендация</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${agents.length > 0 ? agents.map((a) => {
+                const w = a.windows?.[curPeriod] || a.windows?.allTime || {};
+                const casComp = (Number(w.casTokensSaved) || 0) + (Number(w.compressionTokensSaved) || 0);
+                const badgeCls = a.healthBadge === 'OPTIMAL'
+                  ? 'cache-badge-optimal'
+                  : (a.healthBadge === 'GOOD' || a.healthBadge === 'LOCAL_ACTIVE' ? 'cache-badge-good' : (a.healthBadge === 'LOW_HIT' ? 'cache-badge-low' : ''));
+                return `
+                  <tr>
+                    <td>
+                      <div class="inline-actions">
+                        <span class="status-lamp ${a.healthLight === 'GREEN' ? 'lamp-green' : 'lamp-red'}"></span>
+                        <strong>${esc(a.displayName)}</strong>
+                      </div>
+                      <div class="section-sub mono">${esc(a.activeModel)} · ${esc(a.channel)}</div>
+                    </td>
+                    <td><span class="pill">${esc(stratLabels[a.strategy] || a.strategy)}</span></td>
+                    <td class="mono">${fmtCompact(w.totalPromptTokens)}</td>
+                    <td class="mono" style="color:var(--ok);font-weight:700;">${fmtCompact(w.cachedInputTokens)}</td>
+                    <td class="mono">${fmtCompact(w.cacheWriteTokens)}</td>
+                    <td class="mono"><strong>${esc(w.cacheHitPercent || 0)}%</strong></td>
+                    <td class="mono">${fmtCompact(casComp)} <span class="section-sub">(${esc(a.localCasHits)}h)</span></td>
+                    <td class="mono" style="color:var(--ok);font-weight:700;">${fmtUsd(w.totalSavingsUsd)}</td>
+                    <td>
+                      <span class="pill ${badgeCls}">${esc(a.healthBadge)}</span>
+                      <div class="section-sub" style="margin-top:2px;">${esc(a.recommendation)}</div>
+                    </td>
+                  </tr>`;
+              }).join('') : '<tr><td colspan="9" class="section-sub">Запустите любой агент или диагностику кэша для сбора статистики по моделям.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
 registerView({
   id: 'usage-economics',
   render(state) {
@@ -530,7 +1206,7 @@ registerView({
       { key: 'month', label: 'Месяц (30 дн.)' },
       { key: 'allTime', label: 'Всё время' },
     ];
-    const curPeriod = state.usagePeriod || 'today';
+    const curPeriod = state.usagePeriod || 'allTime';
     const lbMetric = state.leaderboardMetric || 'tokens';
     const ag = byProv.antigravity?.quota;
     const agModels = ag?.modelsWithQuota || [];
@@ -564,6 +1240,8 @@ registerView({
       });
 
     return `
+      ${renderCacheIntelligencePanel(usage, state)}
+
       <div class="panel">
           <div class="panel-head">
           <div class="panel-title">Сводка токенов, кэша и расчётной стоимости</div>
@@ -576,6 +1254,9 @@ registerView({
           </div>
         </div>
         <div class="panel-body">
+          ${usage.pricingMeta?.isTemplateEstimate || usage.pricingMeta?.referenceOnly
+            ? `<div class="sub-box" style="margin-bottom:10px;border-left:3px solid var(--warn,#f59e0b);">Расчётные справочные оценки стоимости API-эквивалента (не выставленные счета${usage.pricingMeta?.verifiedOn ? `, каталог от ${esc(usage.pricingMeta.verifiedOn)}` : ''}).</div>`
+            : ''}
           <div class="kpi-grid">
             ${periods.map((p) => {
               const b = tot[p.key] || {};
@@ -806,7 +1487,7 @@ registerView({
                         ${m.rate.inputPer1M} / ${m.rate.cachedInputPer1M} / ${m.rate.outputPer1M}
                         <div><span class="pill">${m.rate.billingMode === 'api_payg' ? 'API' : 'Подписка'}</span></div>
                       </td>
-                      <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub" style="color:var(--ok);">(${fmtUsd(w.cacheSavingsUsd)})</span></td>
+                      <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub" style="color:var(--ok);">(${fmtUsd(w.cacheSavingsUsd)})</span>${m.rate?.rateSource === 'unconfigured' ? '<div><span class="pill pill-warn">Тариф не задан</span></div>' : ''}</td>
                       <td><button class="btn btn-sm" data-action="edit-price" data-ratekey="${esc(rateKey)}" data-in="${m.rate.inputPer1M}" data-cached="${m.rate.cachedInputPer1M}" data-out="${m.rate.outputPer1M}" data-mode="${esc(m.rate.billingMode)}">Тариф</button></td>
                     </tr>`;
                 }).join('')}

@@ -13,7 +13,7 @@ import {
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
-import { redactSecrets } from '../core/redaction.mjs';
+import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
 import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
 import { createFleetModelsModule } from '../modules/fleet-models.mjs';
@@ -24,7 +24,7 @@ import { createPrReleaseGateModule } from '../modules/pr-release-gate.mjs';
 import { createProjectAnalyticsModule } from '../modules/project-analytics.mjs';
 import { createProjectsFactoryModule } from '../modules/projects-factory.mjs';
 import { createQueueWorkbenchesModule } from '../modules/queue-workbenches.mjs';
-import { createModuleRegistry } from '../modules/registry.mjs';
+import { createModuleRegistry, validateToolArgs } from '../modules/registry.mjs';
 import { createSpecGateSecurityModule } from '../modules/spec-gate-security.mjs';
 import { createTemplateEvolutionModule } from '../modules/template-evolution.mjs';
 import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
@@ -148,9 +148,12 @@ export function createControlCenterMcpServer(ctx) {
     if (uri !== UI_RESOURCE_URI) {
       throw new Error(`UNKNOWN_RESOURCE_URI:${uri}`);
     }
-    const htmlPath = process.env.DF_CONTROL_CENTER_HTML
-      ? path.resolve(process.env.DF_CONTROL_CENTER_HTML)
-      : path.join(ctx.roots.pluginRoot, 'dist', 'app.html');
+    let htmlPath = path.join(ctx.roots.pluginRoot, 'dist', 'app.html');
+    if (process.env.DF_CONTROL_CENTER_HTML) {
+      const candidateAbs = path.resolve(process.env.DF_CONTROL_CENTER_HTML);
+      const relToPlugin = path.relative(path.resolve(ctx.roots.pluginRoot), candidateAbs);
+      htmlPath = resolveScopedPath(ctx.roots.pluginRoot, relToPlugin);
+    }
     const html = await fs.readFile(htmlPath, 'utf8');
     return {
       contents: [
@@ -253,20 +256,31 @@ export function createControlCenterMcpServer(ctx) {
 
     try {
       if (name === 'open_control_center') {
+        const cleanArgs = validateToolArgs(name, {
+          type: 'object',
+          properties: { initialTab: { type: 'string', maxLength: 64 } },
+        }, args);
         const dashboard = await getCachedDashboard({ skipExternalPrFetch: true });
         return {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
-            initialTab: typeof args?.initialTab === 'string' ? args.initialTab : 'mission-control',
+            initialTab: typeof cleanArgs?.initialTab === 'string' ? cleanArgs.initialTab : 'mission-control',
             dashboard,
           },
         };
       }
 
       if (name === 'get_control_center_status') {
+        const cleanArgs = validateToolArgs(name, {
+          type: 'object',
+          properties: {
+            includeExternalPrs: { type: 'boolean' },
+            forceRefresh: { type: 'boolean' },
+          },
+        }, args);
         const dashboard = await getCachedDashboard({
-          skipExternalPrFetch: !Boolean(args?.includeExternalPrs),
-          forceRefresh: Boolean(args?.forceRefresh),
+          skipExternalPrFetch: cleanArgs?.includeExternalPrs !== true,
+          forceRefresh: cleanArgs?.forceRefresh === true,
         });
         return {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
@@ -281,9 +295,16 @@ export function createControlCenterMcpServer(ctx) {
       }
 
       if (name === 'app_get_dashboard') {
+        const cleanArgs = validateToolArgs(name, {
+          type: 'object',
+          properties: {
+            skipPrFetch: { type: 'boolean' },
+            useCache: { type: 'boolean' },
+          },
+        }, args);
         const dashboard = await getCachedDashboard({
-          skipExternalPrFetch: Boolean(args?.skipPrFetch),
-          forceRefresh: args?.useCache !== true,
+          skipExternalPrFetch: cleanArgs?.skipPrFetch === true,
+          forceRefresh: cleanArgs?.useCache !== true,
         });
         return {
           content: [{ type: 'text', text: 'dashboard_ok' }],

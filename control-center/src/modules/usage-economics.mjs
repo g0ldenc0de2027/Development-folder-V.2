@@ -1,7 +1,15 @@
 import { computeProviderHealth, discoverAllAdapters } from '../core/adapters.mjs';
 import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
+import {
+  buildProviderCacheEnvelope,
+  compileStablePrefix,
+  compressToolOutput,
+  LocalCasCache,
+  readCacheEngineStats,
+  recordLocalCacheSaving,
+} from '../core/cache-engine.mjs';
 import { readCachedCliFreshness } from '../core/cli-freshness.mjs';
-import { collectAllTelemetry } from '../core/telemetry-collector.mjs';
+import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-collector.mjs';
 
 const STANDARD_DOMAINS = ['architecture', 'backend', 'ui', 'tests', 'security', 'review'];
 
@@ -173,6 +181,179 @@ function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbite
   };
 }
 
+function buildCacheAnalytics({ adapters, controlConfig, snap, arbiterLedger, localEngineStats, pricingCatalog }) {
+  const customPricing = controlConfig?.customPricing || {};
+  const periods = ['today', 'week', 'month', 'allTime'];
+  const localByAgent = localEngineStats?.byAgent || {};
+
+  let totalCasHits = 0;
+  let totalCasMisses = 0;
+  let totalCasTokensSaved = 0;
+  let totalCompressionTokensSaved = 0;
+  let totalLocalUsdSaved = 0;
+  let totalPrefixLintRuns = 0;
+
+  for (const row of Object.values(localByAgent)) {
+    totalCasHits += Number(row?.casHits) || 0;
+    totalCasMisses += Number(row?.casMisses) || 0;
+    totalCasTokensSaved += Number(row?.casTokensSaved) || 0;
+    totalCompressionTokensSaved += Number(row?.compressionTokensSaved) || 0;
+    totalLocalUsdSaved += Number(row?.estimatedUsdSaved) || 0;
+    totalPrefixLintRuns += Number(row?.prefixLintRuns) || 0;
+  }
+
+  const arbByPid = new Map();
+  for (const row of arbiterLedger?.telemetryRows || []) {
+    const cur = arbByPid.get(row.providerId) || { cachedTokens: 0, inputTokens: 0, cacheSavingsUsd: 0 };
+    cur.cachedTokens += Number(row.tokensCachedTotal) || 0;
+    cur.inputTokens += Number(row.tokensInTotal) || 0;
+    cur.cacheSavingsUsd += Number(row.cacheSavingsTotal) || 0;
+    arbByPid.set(row.providerId, cur);
+  }
+
+  const totalsByPeriod = {};
+  for (const pKey of periods) {
+    const b = snap?.totals?.[pKey] || {};
+    const uncached = Number(b.uncachedInputTokens ?? Math.max(0, (Number(b.inputTokens) || 0) - (Number(b.cachedInputTokens) || 0)));
+    const cached = Number(b.cachedInputTokens || 0);
+    const write = Number(b.cacheWriteTokens || 0);
+    const denom = uncached + cached + write;
+    const hitPct = denom > 0 ? Math.round((cached / denom) * 1000) / 10 : 0;
+    const providerSavedUsd = Number(b.cacheSavingsUsd || 0);
+    const apiCostUsd = Number(b.estimatedApiCostUsd || 0);
+    const includeLocal = pKey === 'allTime';
+    const casTok = includeLocal ? totalCasTokensSaved : 0;
+    const compTok = includeLocal ? totalCompressionTokensSaved : 0;
+    const locUsd = includeLocal ? totalLocalUsdSaved : 0;
+    const totalSavedUsd = Math.round((providerSavedUsd + locUsd) * 10000) / 10000;
+    const hypotheticalFullUsd = apiCostUsd + totalSavedUsd;
+    const costReductionPercent = hypotheticalFullUsd > 0 ? Math.round((totalSavedUsd / hypotheticalFullUsd) * 1000) / 10 : 0;
+
+    totalsByPeriod[pKey] = {
+      totalPromptTokens: denom,
+      cachedInputTokens: cached,
+      uncachedInputTokens: uncached,
+      cacheWriteTokens: write,
+      cacheHitPercent: hitPct,
+      providerCacheSavingsUsd: Math.round(providerSavedUsd * 10000) / 10000,
+      localCasTokensSaved: casTok,
+      compressionTokensSaved: compTok,
+      localSavingsUsd: Math.round(locUsd * 10000) / 10000,
+      totalTokensSaved: cached + casTok + compTok,
+      totalSavingsUsd: totalSavedUsd,
+      estimatedApiCostUsd: Math.round(apiCostUsd * 10000) / 10000,
+      costReductionPercent,
+    };
+  }
+
+  const byAgent = [];
+  for (const [pid, adapter] of Object.entries(adapters?.all || {})) {
+    const agCfg = controlConfig?.agents?.[pid] || { enabled: false, channel: adapter.defaultChannel || 'IDE', model: adapter.models?.[0]?.id || 'default' };
+    const health = computeProviderHealth({ adapter, agentConfig: agCfg });
+    const provSnap = snap?.byProvider?.[pid] || null;
+    const arbAgg = arbByPid.get(pid) || null;
+    const loc = localByAgent[pid] || {};
+    const activeModel = agCfg.model || adapter.models?.[0]?.id || 'default';
+    const env = buildProviderCacheEnvelope({ providerId: pid, modelId: activeModel, staticTokens: 2048 });
+    const rate = resolvePricingRate({ providerId: pid, modelId: activeModel, pricingCatalog, customPricing });
+
+    const windows = {};
+    let maxActivity = 0;
+    for (const pKey of periods) {
+      const wb = provSnap?.windows?.[pKey] || {};
+      const arbCached = pKey === 'allTime' ? Math.max(0, Number(arbAgg?.cachedTokens || 0)) : 0;
+      const arbInput = pKey === 'allTime' ? Math.max(0, Number(arbAgg?.inputTokens || 0)) : 0;
+      const arbSaved = pKey === 'allTime' ? Math.max(0, Number(arbAgg?.cacheSavingsUsd || 0)) : 0;
+
+      const sessCached = Number(wb.cachedInputTokens || 0);
+      const sessUncached = Number(wb.uncachedInputTokens ?? Math.max(0, (Number(wb.inputTokens) || 0) - sessCached));
+      const sessWrite = Number(wb.cacheWriteTokens || 0);
+
+      // Avoid double counting if ARBITER also tracked same provider; take max of session logs vs ARBITER for allTime
+      const cached = Math.max(sessCached, arbCached);
+      const uncached = Math.max(sessUncached, Math.max(0, arbInput - arbCached));
+      const write = sessWrite;
+      const denom = uncached + cached + write;
+      const hitPct = denom > 0 ? Math.round((cached / denom) * 1000) / 10 : 0;
+      const fallbackRateUsd = cached > 0 && Number(wb.cacheSavingsUsd || 0) === 0 && arbSaved === 0
+        ? (cached * Math.max(0, Number(rate.inputPer1M || 0) - Number(rate.cachedInputPer1M || 0))) / 1_000_000
+        : 0;
+      const provSavedUsd = Math.max(Number(wb.cacheSavingsUsd || 0), arbSaved, fallbackRateUsd);
+      const includeLocal = pKey === 'allTime';
+      const casTok = includeLocal ? Number(loc.casTokensSaved || 0) : 0;
+      const compTok = includeLocal ? Number(loc.compressionTokensSaved || 0) : 0;
+      const locUsd = includeLocal ? Number(loc.estimatedUsdSaved || 0) : 0;
+      const totalSavedTok = cached + casTok + compTok;
+      const totalSavedUsd = Math.round((provSavedUsd + locUsd) * 10000) / 10000;
+      maxActivity = Math.max(maxActivity, denom + casTok + compTok);
+
+      windows[pKey] = {
+        totalPromptTokens: denom,
+        cachedInputTokens: cached,
+        uncachedInputTokens: uncached,
+        cacheWriteTokens: write,
+        cacheHitPercent: hitPct,
+        casTokensSaved: casTok,
+        compressionTokensSaved: compTok,
+        providerCacheSavingsUsd: Math.round(provSavedUsd * 10000) / 10000,
+        localSavingsUsd: Math.round(locUsd * 10000) / 10000,
+        totalTokensSaved: totalSavedTok,
+        totalSavingsUsd: totalSavedUsd,
+      };
+    }
+
+    if (maxActivity <= 0 && !agCfg.enabled && health.light !== 'GREEN') continue;
+
+    const allW = windows.allTime;
+    let healthBadge = 'IDLE';
+    if (allW.totalPromptTokens > 0) {
+      healthBadge = allW.cacheHitPercent >= 70 ? 'OPTIMAL' : (allW.cacheHitPercent >= 40 ? 'GOOD' : 'LOW_HIT');
+    } else if ((allW.casTokensSaved + allW.compressionTokensSaved) > 0) {
+      healthBadge = 'LOCAL_ACTIVE';
+    }
+
+    byAgent.push({
+      providerId: pid,
+      displayName: adapter.displayName,
+      activeModel,
+      channel: health.channel,
+      enabled: Boolean(agCfg.enabled),
+      healthLight: health.light,
+      strategy: env.mode,
+      expectedDiscountPercent: env.expectedDiscountPercent,
+      minTokens: env.minTokens,
+      localCasHits: Number(loc.casHits || 0),
+      localCasMisses: Number(loc.casMisses || 0),
+      prefixLintAvgScore: Number(loc.prefixLintAvgScore || 0),
+      healthBadge,
+      recommendation: env.recommendation,
+      windows,
+    });
+  }
+
+  byAgent.sort((a, b) => (
+    (b.windows.allTime.totalTokensSaved - a.windows.allTime.totalTokensSaved)
+    || (b.windows.allTime.cacheHitPercent - a.windows.allTime.cacheHitPercent)
+    || a.providerId.localeCompare(b.providerId)
+  ));
+
+  return {
+    totals: totalsByPeriod,
+    byAgent,
+    localEngine: {
+      scope: 'lifetime',
+      entriesCount: Number(localEngineStats?.entriesCount || 0),
+      totalCasHits,
+      totalCasMisses,
+      casTokensSaved: totalCasTokensSaved,
+      compressionTokensSaved: totalCompressionTokensSaved,
+      estimatedUsdSaved: Math.round(totalLocalUsdSaved * 10000) / 10000,
+      prefixLintRuns: totalPrefixLintRuns,
+      updatedAtUtc: localEngineStats?.updatedAtUtc || null,
+    },
+  };
+}
+
 export function createUsageEconomicsModule() {
   let cachedSnapshot = null;
 
@@ -181,10 +362,12 @@ export function createUsageEconomicsModule() {
     const controlConfig = ctx.controlConfig || (await ctx.store.readControlConfig());
     const scoreboard = ctx.scoreboard || (await ctx.store.readScoreboard());
     const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
-    const [adapters, arbiterLedger, cachedFreshness] = await Promise.all([
+    const [adapters, arbiterLedger, cachedFreshness, localEngineStats, pricingCatalog] = await Promise.all([
       discoverAllAdapters({ store: ctx.store, controlConfig }),
       readArbiterLedgerSnapshot(v2Root),
       readCachedCliFreshness(ctx.store),
+      readCacheEngineStats(ctx.store),
+      ctx.store.readPricingCatalog(),
     ]);
     const baseSnap = await collectAllTelemetry({
       store: ctx.store,
@@ -199,10 +382,24 @@ export function createUsageEconomicsModule() {
       arbiterLedger,
       cachedFreshness,
     });
+    const cacheAnalytics = buildCacheAnalytics({
+      adapters,
+      controlConfig,
+      snap: baseSnap,
+      arbiterLedger,
+      localEngineStats,
+      pricingCatalog,
+    });
     cachedSnapshot = {
       ...baseSnap,
+      pricingMeta: {
+        isTemplateEstimate: Boolean(pricingCatalog?.isTemplateEstimate),
+        referenceOnly: Boolean(pricingCatalog?.referenceOnly),
+        verifiedOn: String(pricingCatalog?.verifiedOn || ''),
+      },
       arbiterLedger,
       fleetAnalytics,
+      cacheAnalytics,
       cliFreshness: {
         checkedAtUtc: cachedFreshness?.checkedAtUtc || arbiterLedger.telemetrySummary?.lastCheckedUtc || null,
         autoCheckDue: Boolean(cachedFreshness?.autoCheckDue),
@@ -279,6 +476,101 @@ export function createUsageEconomicsModule() {
             `in=${inp}, cached=${cached}, out=${out}, mode=${billingMode}`,
           );
           return { ok: true, modelKey, rate: cfg.customPricing[modelKey] };
+        },
+      },
+      {
+        name: 'app_cache_engine_action',
+        title: '4-Tier Prompt, CAS & CLI-Compression Cache Engine',
+        description: 'Inspects cache telemetry, lints & compiles stable prompts, compresses verbose CLI/test output, or reads/writes/clears deterministic local CAS.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['status', 'lint_prefix', 'compress_output', 'cas_put', 'cas_get', 'cas_prune', 'clear_local_cache'] },
+            providerId: { type: 'string' },
+            modelId: { type: 'string' },
+            projectId: { type: 'string' },
+            specEpoch: { type: 'integer', minimum: 1 },
+            systemPrompt: { type: 'string' },
+            tools: { type: 'array' },
+            repoContext: { type: 'string' },
+            dynamicContext: { type: 'string' },
+            fuzzySemanticCacheRequested: { type: 'boolean' },
+            rawText: { type: 'string' },
+            mode: { type: 'string', enum: ['auto', 'test', 'build', 'git', 'generic'] },
+            key: { type: 'string' },
+            value: {},
+            tokens: { type: 'number', minimum: 0 },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || 'status');
+          const cas = new LocalCasCache({ store: ctx.store });
+          if (action === 'status') {
+            const snap = await buildSnapshot(ctx, true);
+            return { ok: true, cacheAnalytics: snap.cacheAnalytics };
+          }
+          if (action === 'lint_prefix') {
+            const compiled = compileStablePrefix({
+              projectId: args.projectId || 'default',
+              specEpoch: args.specEpoch || 1,
+              modelId: args.modelId || 'default',
+              providerId: args.providerId || 'codex',
+              systemPrompt: args.systemPrompt || '',
+              tools: Array.isArray(args.tools) ? args.tools : [],
+              repoContext: args.repoContext || '',
+              dynamicContext: args.dynamicContext || '',
+              autoStabilize: true,
+              fuzzySemanticCacheRequested: Boolean(args.fuzzySemanticCacheRequested),
+            });
+            await recordLocalCacheSaving(ctx.store, {
+              providerId: args.providerId || 'global',
+              kind: 'prefix_lint',
+              lintScore: compiled.lint.score,
+            });
+            cachedSnapshot = null;
+            return { ok: true, compiled };
+          }
+          if (action === 'compress_output') {
+            const compressed = compressToolOutput(args.rawText || '', { mode: args.mode || 'auto' });
+            const usdSaved = (compressed.tokensSaved * 2.0) / 1_000_000;
+            await recordLocalCacheSaving(ctx.store, {
+              providerId: args.providerId || 'global',
+              kind: 'compression',
+              tokensSaved: compressed.tokensSaved,
+              usdSaved,
+            });
+            cachedSnapshot = null;
+            return { ok: true, compressed };
+          }
+          if (action === 'cas_put') {
+            const res = await cas.put({
+              key: args.key || LocalCasCache.makeKey({ action: 'put', payload: args.value ?? '' }),
+              value: args.value ?? '',
+              providerId: args.providerId || 'global',
+              tokens: args.tokens,
+            });
+            cachedSnapshot = null;
+            return res;
+          }
+          if (action === 'cas_get') {
+            const res = await cas.get({ key: String(args.key || ''), providerId: args.providerId || 'global' });
+            cachedSnapshot = null;
+            return { ok: true, ...res };
+          }
+          if (action === 'cas_prune') {
+            const res = await cas.prune();
+            cachedSnapshot = null;
+            return { ok: true, ...res };
+          }
+          if (action === 'clear_local_cache') {
+            const res = await cas.clear();
+            cachedSnapshot = null;
+            await ctx.store.appendOperatorAudit('clear_local_cache', 'cache_engine', 'Cleared local CAS & engine counters');
+            return res;
+          }
+          throw new Error(`UNSUPPORTED_CACHE_ACTION:${action}`);
         },
       },
     ],

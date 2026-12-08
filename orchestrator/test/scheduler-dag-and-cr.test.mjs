@@ -22,6 +22,7 @@ import {
 import { ResourceGovernor } from '../src/scheduler/resource-governor.mjs';
 import { CrEngine } from '../src/scheduler/cr-engine.mjs';
 import { ArtifactBus } from '../src/bus/artifact-bus.mjs';
+import { spawnJobBoundProcess } from '../src/runtime/job-object.mjs';
 
 test('T-279 #1: ContextCompiler preserves T_rules/AC never truncated, enforces W_context, logs dropped[], caps skills, and blocks fuzzy cache', () => {
   const resolved = resolvePlaceholders('Rule={{SPEC:R1}} Lock={{CONTRACT:API}} Hint={{LESSON:L1}} Missing={{SPEC:NOPE}}', {
@@ -277,4 +278,29 @@ test('T-279 #5: Codex security regressions (case/dot/wildcard overlap, Lead miss
     () => bus2.postMessage({ threadId: 't-sec', fromAgent: 'b', toAgent: 'a', cc: ['chief_ai'], hopCount: 0, summary: 'm3' }),
     (err) => err.code === 'ERR_BUS_MAX_HOPS_EXCEEDED',
   );
+});
+
+test('A3-06 / A3-12: MRV scheduler preserves scarce specialists and job-object reports honest OS cleanup semantics', async () => {
+  const wave = scheduleParallelDagWave({
+    tasks: [
+      { taskId: 'T-GEN', writeSet: ['a.js'], requiredCapabilities: [] },
+      { taskId: 'T-SPEC', writeSet: ['b.js'], requiredCapabilities: ['rust'] },
+    ],
+    agents: [
+      { providerId: 'codex', modelId: 'gpt-5', enabled: true, healthLight: 'GREEN', capabilities: ['rust', 'sql'] },
+      { providerId: 'claude', modelId: 'sonnet', enabled: true, healthLight: 'GREEN', capabilities: [] },
+    ],
+  });
+  assert.equal(wave.assigned.length, 2, 'Both tasks must schedule in parallel when scarcity-first matching is used');
+  assert.equal(wave.waiting.length, 0);
+  const specAsgn = wave.assigned.find((a) => a.taskId === 'T-SPEC');
+  const genAsgn = wave.assigned.find((a) => a.taskId === 'T-GEN');
+  assert.equal(specAsgn.providerId, 'codex');
+  assert.equal(genAsgn.providerId, 'claude');
+
+  const spawned = spawnJobBoundProcess(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
+  assert.equal(spawned.osJobObjectBound, false);
+  assert.ok(['win32_taskkill_tree', 'posix_pgid_sigkill'].includes(spawned.cleanupMechanism));
+  const killRes = await spawned.terminate();
+  assert.equal(killRes.killed, true);
 });

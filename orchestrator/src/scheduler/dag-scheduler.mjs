@@ -143,52 +143,85 @@ export function scheduleParallelDagWave({
   const waiting = [];
   const lockedWriteSets = activeTasks.map((t) => ({ taskId: t.taskId, writeSet: t.writeSet || [] }));
 
-  let agentCursor = 0;
-  for (const task of tasks) {
+  const isAgentCompatible = (agent, task) => {
+    if (agent.isLead) {
+      if (!agent.leadWriteCapable) return false;
+      try {
+        validateLeadWriteAssignment({
+          agent,
+          task,
+          activeAssignments: lockedWriteSets,
+          reviewer: task.reviewer || null,
+        });
+      } catch {
+        return false;
+      }
+    }
+    const reqCaps = Array.isArray(task.requiredCapabilities) ? task.requiredCapabilities : [];
+    return reqCaps.every((c) => (agent.capabilities || []).includes(c));
+  };
+
+  // Pre-filter structurally blocked tasks before scarcity-first (MRV) agent allocation
+  const candidateQueue = [];
+  for (let idx = 0; idx < tasks.length; idx += 1) {
+    const task = tasks[idx];
     const deps = Array.isArray(task.dependsOn) ? task.dependsOn : [];
     const unmetDeps = deps.filter((d) => !completed.has(d));
     if (unmetDeps.length > 0) {
       waiting.push({ taskId: task.taskId, reason: 'UNMET_DAG_DEPENDENCY', unmetDeps });
       continue;
     }
-    const collision = lockedWriteSets.find((l) => writeSetsOverlap(task.writeSet || [], l.writeSet));
-    if (collision) {
-      waiting.push({ taskId: task.taskId, reason: 'WRITE_SET_CONFLICT', blockedByTaskId: collision.taskId });
-      continue;
-    }
-    if (activeTasks.length + assigned.length >= governorSlots) {
-      waiting.push({ taskId: task.taskId, reason: 'RESOURCE_GOVERNOR_LIMIT' });
-      continue;
-    }
+    candidateQueue.push({ task, order: idx });
+  }
 
-    let pickedIdx = -1;
-    for (let i = agentCursor; i < eligibleAgents.length; i += 1) {
-      const candidate = eligibleAgents[i];
-      if (candidate.isLead) {
-        if (!candidate.leadWriteCapable) continue;
-        try {
-          validateLeadWriteAssignment({
-            agent: candidate,
-            task,
-            activeAssignments: lockedWriteSets,
-            reviewer: task.reviewer || null,
-          });
-        } catch {
-          continue;
-        }
+  // MRV loop: always pick the remaining task with the fewest compatible remaining agents (> 0)
+  // and pair it with the least-broad compatible agent so specialists are preserved for specialist tasks.
+  while (candidateQueue.length > 0) {
+    let bestTaskPos = -1;
+    let bestAgentIdx = -1;
+    let bestOptionCount = Number.POSITIVE_INFINITY;
+    let deferredReason = null;
+
+    for (let pos = candidateQueue.length - 1; pos >= 0; pos -= 1) {
+      const { task } = candidateQueue[pos];
+      const collision = lockedWriteSets.find((l) => writeSetsOverlap(task.writeSet || [], l.writeSet));
+      if (collision) {
+        waiting.push({ taskId: task.taskId, reason: 'WRITE_SET_CONFLICT', blockedByTaskId: collision.taskId });
+        candidateQueue.splice(pos, 1);
+        continue;
       }
-      const reqCaps = Array.isArray(task.requiredCapabilities) ? task.requiredCapabilities : [];
-      const capsOk = reqCaps.every((c) => (candidate.capabilities || []).includes(c));
-      if (!capsOk) continue;
-      pickedIdx = i;
-      break;
-    }
-    if (pickedIdx === -1) {
-      waiting.push({ taskId: task.taskId, reason: 'NO_ELIGIBLE_GREEN_ENABLED_AGENT' });
-      continue;
+      if (activeTasks.length + assigned.length >= governorSlots) {
+        waiting.push({ taskId: task.taskId, reason: 'RESOURCE_GOVERNOR_LIMIT' });
+        candidateQueue.splice(pos, 1);
+        continue;
+      }
+      const compatIndices = [];
+      for (let i = 0; i < eligibleAgents.length; i += 1) {
+        if (isAgentCompatible(eligibleAgents[i], task)) compatIndices.push(i);
+      }
+      if (compatIndices.length === 0) {
+        waiting.push({ taskId: task.taskId, reason: 'NO_ELIGIBLE_GREEN_ENABLED_AGENT' });
+        candidateQueue.splice(pos, 1);
+        continue;
+      }
+      if (
+        compatIndices.length < bestOptionCount ||
+        (compatIndices.length === bestOptionCount && bestTaskPos !== -1 && candidateQueue[pos].order < candidateQueue[bestTaskPos].order)
+      ) {
+        bestOptionCount = compatIndices.length;
+        bestTaskPos = pos;
+        // Pick compatible agent with fewest total capabilities so generalists aren't wasted on narrow tasks or vice-versa
+        bestAgentIdx = compatIndices.reduce((bestIdx, candIdx) => {
+          const bestCaps = (eligibleAgents[bestIdx].capabilities || []).length;
+          const candCaps = (eligibleAgents[candIdx].capabilities || []).length;
+          return candCaps < bestCaps ? candIdx : bestIdx;
+        }, compatIndices[0]);
+      }
     }
 
-    const [agent] = eligibleAgents.splice(pickedIdx, 1);
+    if (bestTaskPos === -1) break;
+    const { task } = candidateQueue.splice(bestTaskPos, 1)[0];
+    const [agent] = eligibleAgents.splice(bestAgentIdx, 1);
     lockedWriteSets.push({ taskId: task.taskId, writeSet: task.writeSet || [] });
     assigned.push({
       taskId: task.taskId,
@@ -197,6 +230,7 @@ export function scheduleParallelDagWave({
       writeSet: task.writeSet || [],
       isLeadSlice: Boolean(agent.isLead),
     });
+    void deferredReason;
   }
 
   return { assigned, waiting, eligibleAgentsRemaining: eligibleAgents.length };

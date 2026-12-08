@@ -503,7 +503,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'agents'; summary = 'Sync thin AI adapter entrypoints from AGENTS.md and policy-lock (sync)' },
                 [ordered]@{ name = 'new'; summary = 'Scaffold an isolated polyglot product repository with profiles, CI, Day-1 schedule/budget plan, and mise (-ListProfiles, -RiskProfile, -ClientContour, -DryRun)' },
                 [ordered]@{ name = 'handover'; summary = 'Export or clean-room verify a sanitized client handover archive, UAT, release notes, RETIRED checklist, claims guard, and SHA-256 manifest (-OutDir, -DeliveryMode, -ClientContour, -IncludeUat, -IncludeReleaseNotes, -IncludeRetiredChecklist, -CleanRoomVerify, -VerifyArchive, -VerifyClaims, -CommitSha, -TrackedOnly, -DryRun, -Json)' },
-                [ordered]@{ name = 'backup'; summary = 'Create, verify, or restore-drill SHA-256 attested Studio Control Plane backups (run, verify, drill, keygen, sign, verify-sig)' },
+                [ordered]@{ name = 'backup'; summary = 'Create, verify, restore, or restore-drill SHA-256 attested Studio Control Plane backups (run, verify, restore, drill, keygen, sign, verify-sig)' },
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
                 [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' },
@@ -2457,6 +2457,24 @@ switch ($commandKey) {
                 $verArgs = @{ ArchivePath = [string]$parsed.Values['ArchivePath'] }
                 if ($parsed.Values.Contains('PublicKeyPath')) { $verArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
                 $res = Test-DfBackupArchive @verArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'restore' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('AllowMissingSidecar', 'Force', 'DryRun', 'Json') -ValueFlags @('ArchivePath', 'OutDir', 'PublicKeyPath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('ArchivePath', 'OutDir')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_BACKUP_MISSING:$req" }
+                }
+                $restArgs = @{
+                    ArchivePath = [string]$parsed.Values['ArchivePath']
+                    OutDir      = [string]$parsed.Values['OutDir']
+                }
+                if ($parsed.Values.Contains('PublicKeyPath')) { $restArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                if ($parsed.Switches['AllowMissingSidecar']) { $restArgs['AllowMissingSidecar'] = $true }
+                if ($parsed.Switches['Force']) { $restArgs['Force'] = $true }
+                if ($parsed.Switches['DryRun']) { $restArgs['DryRun'] = $true }
+                $res = Restore-DfBackupArchive @restArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }

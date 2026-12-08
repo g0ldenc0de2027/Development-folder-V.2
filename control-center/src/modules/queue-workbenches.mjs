@@ -20,12 +20,12 @@ export function validateTicketTestCommand(rawCommand) {
   if (npmMatch) {
     return cmd;
   }
-  const pwshMatch = /^(?:&\s*'([^'\r\n;|&`$><()]+)'\s+|pwsh(?:\.exe)?\s+)(?:-NoLogo\s+)?(?:-NoProfile\s+)?-File\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\r\n;|&`$><()]+))(?:\s+(.*))?$/i.exec(cmd);
+  const pwshMatch = /^pwsh(?:\.exe)?\s+(?:-NoLogo\s+)?(?:-NoProfile\s+)?-File\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\r\n;|&`$><()]+))(?:\s+(.*))?$/i.exec(cmd);
   if (!pwshMatch) {
     throw new Error('UNSAFE_TEST_COMMAND');
   }
-  const rawScript = pwshMatch[2] || pwshMatch[3] || pwshMatch[4] || '';
-  const trailingArgs = pwshMatch[5] || '';
+  const rawScript = pwshMatch[1] || pwshMatch[2] || pwshMatch[3] || '';
+  const trailingArgs = (pwshMatch[4] || '').trim();
   const normScript = normalizeRepoPath(rawScript);
   if (!normScript || normScript.startsWith('..') || normScript.startsWith('/') || /^[A-Za-z]:/.test(rawScript)) {
     throw new Error('UNSAFE_TEST_COMMAND');
@@ -33,8 +33,16 @@ export function validateTicketTestCommand(rawCommand) {
   if (!/^(?:tests|scripts)\/[A-Za-z0-9._/-]+\.ps1$/i.test(normScript)) {
     throw new Error('UNSAFE_TEST_COMMAND');
   }
-  if (trailingArgs && /[;&|`$><()\r\n]/.test(trailingArgs)) {
-    throw new Error('UNSAFE_TEST_COMMAND');
+  if (trailingArgs) {
+    if (/[;&|`$><()'"\r\n]/.test(trailingArgs)) {
+      throw new Error('UNSAFE_TEST_COMMAND');
+    }
+    const tokens = trailingArgs.split(/\s+/).filter(Boolean);
+    for (const tok of tokens) {
+      if (!/^[A-Za-z0-9._:/=-]+$/.test(tok)) {
+        throw new Error('UNSAFE_TEST_COMMAND');
+      }
+    }
   }
   return cmd;
 }

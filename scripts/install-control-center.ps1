@@ -46,6 +46,29 @@ if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
     if (-not [IO.File]::Exists($markerPath)) {
         throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull (missing $ownershipMarkerName; pass -Force to adopt)"
     }
+    $srcFiles = @{}
+    foreach ($rf in (Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Include '*.mjs', '*.json' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })) {
+        $rel = $rf.FullName.Substring($sourceDir.Length).TrimStart('\', '/')
+        if ($rel -notmatch '^(?:runtime-|\.df-)') {
+            $srcFiles[$rel] = (Get-FileHash -LiteralPath $rf.FullName -Algorithm SHA256).Hash
+        }
+    }
+    $drifted = [Collections.Generic.List[string]]::new()
+    foreach ($lf in (Get-ChildItem -LiteralPath $pluginDirFull -Recurse -File -Include '*.mjs' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })) {
+        $rel = $lf.FullName.Substring($pluginDirFull.Length).TrimStart('\', '/')
+        if (-not $srcFiles.ContainsKey($rel)) {
+            $drifted.Add("extra:$rel")
+        } else {
+            $lHash = (Get-FileHash -LiteralPath $lf.FullName -Algorithm SHA256).Hash
+            if ($lHash -cne $srcFiles[$rel]) {
+                $drifted.Add("modified:$rel")
+            }
+        }
+    }
+    if ($drifted.Count -gt 0) {
+        $sample = ($drifted | Select-Object -First 5) -join ', '
+        throw "LIVE_PLUGIN_DRIFT_DETECTED:$($drifted.Count) file(s) differ in $pluginDirFull ($sample). Sync control-center/ in repo first or pass -Force."
+    }
 }
 
 $etalon = $null
@@ -118,6 +141,7 @@ $itemsToCopy = @(
     'plugin.json',
     'mcp_config.json',
     'package.json',
+    'package-lock.json',
     'capabilities.json',
     'providers-catalog.json',
     'pricing-catalog.json',
@@ -223,8 +247,13 @@ try {
     Push-Location -LiteralPath $stagingDir
     try {
         if (-not $SkipNpmInstall) {
-            & npm install --no-fund --no-audit
-            if ($LASTEXITCODE -ne 0) { throw "NPM_INSTALL_FAILED:$LASTEXITCODE" }
+            if (Test-Path -LiteralPath (Join-Path $stagingDir 'package-lock.json') -PathType Leaf) {
+                & npm ci --omit=dev --no-fund --no-audit
+                if ($LASTEXITCODE -ne 0) { throw "NPM_CI_FAILED:$LASTEXITCODE" }
+            } else {
+                & npm install --no-fund --no-audit
+                if ($LASTEXITCODE -ne 0) { throw "NPM_INSTALL_FAILED:$LASTEXITCODE" }
+            }
         } elseif ([IO.Directory]::Exists($existingNodeModules)) {
             Copy-Item -LiteralPath $existingNodeModules -Destination (Join-Path $stagingDir 'node_modules') -Recurse -Force
         }

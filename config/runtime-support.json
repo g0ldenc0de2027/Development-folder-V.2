@@ -26,7 +26,7 @@
     "minimumVersion": "7.6.10"
   },
   "node": {
-    "minimumVersion": "20.0.0",
+    "minimumVersion": "24.0.0",
     "recommendedMajor": 24,
     "npmMinimumVersion": "10.0.0"
   },

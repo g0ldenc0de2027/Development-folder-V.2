@@ -177,7 +177,9 @@ export function spawnJobBoundProcess(command, args = [], options = {}) {
   return {
     child,
     pid: child.pid ?? null,
-    jobStrategy: process.platform === 'win32' ? 'win32_job_and_taskkill_tree' : 'posix_process_group',
+    osJobObjectBound: false,
+    cleanupMechanism: process.platform === 'win32' ? 'win32_taskkill_tree' : 'posix_pgid_sigkill',
+    jobStrategy: process.platform === 'win32' ? 'win32_taskkill_tree_no_job_object' : 'posix_process_group',
     terminate: async () => (child.pid ? killProcessTree(child.pid) : { killed: true, method: 'no_pid' }),
   };
 }

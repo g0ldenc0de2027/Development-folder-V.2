@@ -74,6 +74,17 @@ export function normalizeCustomProvider(raw) {
   const executionMode = ['cli_headless', 'relay_workbench'].includes(raw.executionMode)
     ? raw.executionMode
     : 'relay_workbench';
+  const UNSAFE_SHELL_RE = /[&|;><`$\r\n()]/;
+  const defaultCommand = typeof raw.command === 'string' ? raw.command.trim() : id;
+  if (!defaultCommand || defaultCommand.length > 256 || UNSAFE_SHELL_RE.test(defaultCommand)) {
+    return null;
+  }
+  const rawArgs = Array.isArray(raw.argsTemplate) ? raw.argsTemplate.map((a) => String(a)) : [];
+  for (const arg of rawArgs) {
+    if (arg.length > 256 || UNSAFE_SHELL_RE.test(arg)) {
+      return null;
+    }
+  }
   const models = Array.isArray(raw.models)
     ? raw.models
         .map((m) => (typeof m === 'string' ? m.trim() : String(m?.id || m?.label || '').trim()))
@@ -92,10 +103,10 @@ export function normalizeCustomProvider(raw) {
     category,
     executionMode,
     binaryHints: Array.isArray(raw.binaryHints)
-      ? raw.binaryHints.map((b) => String(b).trim()).filter(Boolean)
-      : (raw.command ? [String(raw.command).trim()] : [id]),
-    defaultCommand: typeof raw.command === 'string' ? raw.command.trim() : id,
-    defaultArgs: Array.isArray(raw.argsTemplate) ? raw.argsTemplate.map((a) => String(a)) : [],
+      ? raw.binaryHints.map((b) => String(b).trim()).filter((b) => Boolean(b) && b.length <= 256 && !UNSAFE_SHELL_RE.test(b))
+      : [defaultCommand],
+    defaultCommand,
+    defaultArgs: rawArgs,
     modelFlag: typeof raw.modelFlag === 'string' ? raw.modelFlag.trim() : '--model',
     effortFlag: typeof raw.effortFlag === 'string' ? raw.effortFlag.trim() : '',
     supportsEffort: supportedEfforts.length > 0,
@@ -251,6 +262,10 @@ export function createDefaultControlConfig() {
         role: 'worker_and_reviewer',
         channel: 'CLI',
         executionMode: 'cli_headless',
+        command: 'claude',
+        argsTemplate: ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', '--exclude-dynamic-system-prompt-sections', '--system-prompt-snapshot', 'on'],
+        modelFlag: '--model',
+        effortFlag: '--effort',
         leadWriteCapable: true,
         model: 'sonnet',
         reasoningEffort: 'high',
@@ -399,11 +414,40 @@ export async function writeJsonAtomic(filePath, data) {
   }
 }
 
-export async function readJsonLinesTail(filePath, limit = 150) {
+export async function readJsonStrict(filePath, missingFallback = null) {
+  let raw = '';
   try {
-    const raw = await fs.readFile(filePath, 'utf8');
+    raw = await fs.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return missingFallback;
+    throw new Error(`CONFIG_READ_ERROR:${err?.message || 'IO_FAILURE'}`);
+  }
+  try {
+    return JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch (err) {
+    throw new Error(`CONFIG_CORRUPT:${err?.message || 'INVALID_JSON'}`);
+  }
+}
+
+export async function readJsonLinesTail(filePath, limit = 150) {
+  const maxLines = Math.max(1, Math.min(2000, Number(limit) || 150));
+  const MAX_TAIL_BYTES = 64 * 1024;
+  let fh = null;
+  try {
+    fh = await fs.open(filePath, 'r');
+    const st = await fh.stat();
+    if (st.size <= 0) return [];
+    const readSize = Math.min(st.size, MAX_TAIL_BYTES);
+    const startOffset = Math.max(0, st.size - readSize);
+    const buf = Buffer.allocUnsafe(readSize);
+    const { bytesRead } = await fh.read(buf, 0, readSize, startOffset);
+    let raw = buf.subarray(0, bytesRead).toString('utf8');
+    if (startOffset > 0) {
+      const firstNl = raw.indexOf('\n');
+      raw = firstNl >= 0 ? raw.slice(firstNl + 1) : '';
+    }
     const lines = raw.replace(/\r\n/g, '\n').split('\n').filter((line) => line.trim().length > 0);
-    const slice = lines.slice(Math.max(0, lines.length - limit));
+    const slice = lines.slice(Math.max(0, lines.length - maxLines));
     const parsed = [];
     for (const line of slice) {
       try {
@@ -413,6 +457,8 @@ export async function readJsonLinesTail(filePath, limit = 150) {
     return parsed;
   } catch {
     return [];
+  } finally {
+    try { await fh?.close(); } catch {}
   }
 }
 
@@ -554,15 +600,47 @@ export class ControlConfigStore {
     return { schemaVersion: 1, extensions: [] };
   }
 
+  async withConfigLock(fn, timeoutMs = 4000) {
+    const lockPath = `${this.controlConfigPath}.lock`;
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    const deadline = Date.now() + timeoutMs;
+    let fh = null;
+    while (!fh) {
+      try {
+        fh = await fs.open(lockPath, 'wx');
+        await fh.writeFile(JSON.stringify({ pid: process.pid, atUtc: new Date().toISOString() }), 'utf8');
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+        try {
+          const st = await fs.stat(lockPath);
+          if ((Date.now() - st.mtimeMs) > 15000) {
+            await fs.unlink(lockPath).catch(() => {});
+            continue;
+          }
+        } catch {}
+        if (Date.now() >= deadline) {
+          throw new Error('CONFIG_LOCK_TIMEOUT');
+        }
+        await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 20)));
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      try { await fh.close(); } catch {}
+      try { await fs.unlink(lockPath); } catch {}
+    }
+  }
+
   async readControlConfig() {
-    const raw = await readJsonSafe(this.controlConfigPath, null);
+    const raw = await readJsonStrict(this.controlConfigPath, null);
     return normalizeControlConfig(raw);
   }
 
-  async writeControlConfig(nextConfig, options = {}) {
+  async _writeControlConfigUnlocked(nextConfig, options = {}) {
     const expectedUpdatedAtUtc = options.expectedUpdatedAtUtc ?? nextConfig?._expectedUpdatedAtUtc;
     const expectedRevision = options.expectedRevision ?? nextConfig?._expectedRevision;
-    const current = await readJsonSafe(this.controlConfigPath, null);
+    const current = await readJsonStrict(this.controlConfigPath, null);
     if (current && typeof current === 'object') {
       if (expectedUpdatedAtUtc && current.updatedAtUtc && current.updatedAtUtc !== expectedUpdatedAtUtc) {
         throw new Error('CONFIG_CONFLICT:STALE_UPDATED_AT');
@@ -586,6 +664,22 @@ export class ControlConfigStore {
     });
     await writeJsonAtomic(this.controlConfigPath, normalized);
     return normalized;
+  }
+
+  async writeControlConfig(nextConfig, options = {}) {
+    return await this.withConfigLock(() => this._writeControlConfigUnlocked(nextConfig, options));
+  }
+
+  async mutateControlConfig(mutator, options = {}) {
+    return await this.withConfigLock(async () => {
+      const currentRaw = await readJsonStrict(this.controlConfigPath, null);
+      const current = normalizeControlConfig(currentRaw);
+      const updated = (await mutator(current)) || current;
+      return await this._writeControlConfigUnlocked(updated, {
+        ...options,
+        expectedRevision: currentRaw ? current.revision : undefined,
+      });
+    });
   }
 
   async readScoreboard() {
