@@ -17,7 +17,7 @@ export function stripAnsi(text) {
 /**
  * Safely executes scripts/df.ps1 with NO_COLOR=1, shell:false, ANSI stripping, and secret redaction.
  */
-export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, parseJson = true } = {}) {
+export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, parseJson = true, requireJson = parseJson } = {}) {
   if (!roots?.v2Root) {
     throw new Error('V2_ROOT_NOT_CONFIGURED');
   }
@@ -72,12 +72,16 @@ export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, 
 
   const processOk = exitCode === 0;
   const payloadValid = !parseJson || data !== null;
-  const gateStatus = typeof data?.status === 'string'
-    ? data.status
-    : (typeof data?.overall === 'string' ? data.overall : (processOk ? 'pass' : 'fail'));
+  const invalidPayload = requireJson && !payloadValid;
+  let gateStatus = processOk ? 'invalid_payload' : 'fail';
+  if (!invalidPayload) {
+    gateStatus = typeof data?.status === 'string'
+      ? data.status
+      : (typeof data?.overall === 'string' ? data.overall : (processOk ? 'pass' : 'fail'));
+  }
 
   return {
-    ok: processOk,
+    ok: processOk && !invalidPayload,
     processOk,
     payloadValid,
     gateStatus,
