@@ -142,3 +142,16 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# 5. T-293: install-control-center.ps1 installs lockfile devDependencies (esbuild) before UI build, then prunes after build/test
+$installerScriptPath = Join-Path $repoRoot 'scripts/install-control-center.ps1'
+$installerText = [IO.File]::ReadAllText($installerScriptPath, [Text.UTF8Encoding]::new($false, $true))
+$idxNpmCi = $installerText.IndexOf('& npm ci --no-fund --no-audit', [StringComparison]::Ordinal)
+$idxNpmBuild = $installerText.IndexOf('& npm run build', [StringComparison]::Ordinal)
+$idxNpmTest = $installerText.IndexOf('& npm test', [StringComparison]::Ordinal)
+$idxNpmPrune = $installerText.IndexOf('& npm prune --omit=dev --no-fund --no-audit', [StringComparison]::Ordinal)
+Assert-That (
+    (-not $installerText.Contains('npm ci --omit=dev')) -and
+    $idxNpmCi -gt 0 -and $idxNpmBuild -gt $idxNpmCi -and
+    $idxNpmTest -gt $idxNpmBuild -and $idxNpmPrune -gt $idxNpmTest
+) 'T-293: install-control-center.ps1 runs npm ci (with devDeps/esbuild) before build/test and npm prune --omit=dev after'

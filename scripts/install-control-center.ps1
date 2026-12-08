@@ -248,7 +248,8 @@ try {
     try {
         if (-not $SkipNpmInstall) {
             if (Test-Path -LiteralPath (Join-Path $stagingDir 'package-lock.json') -PathType Leaf) {
-                & npm ci --omit=dev --no-fund --no-audit
+                # Install lockfile-pinned devDependencies (esbuild) for UI build and tests, then prune after
+                & npm ci --no-fund --no-audit
                 if ($LASTEXITCODE -ne 0) { throw "NPM_CI_FAILED:$LASTEXITCODE" }
             } else {
                 & npm install --no-fund --no-audit
@@ -263,6 +264,10 @@ try {
         if (-not $SkipTests) {
             & npm test
             if ($LASTEXITCODE -ne 0) { throw "CONTROL_CENTER_TESTS_FAILED:$LASTEXITCODE" }
+        }
+        if (-not $SkipNpmInstall -and (Test-Path -LiteralPath (Join-Path $stagingDir 'package-lock.json') -PathType Leaf)) {
+            & npm prune --omit=dev --no-fund --no-audit
+            if ($LASTEXITCODE -ne 0) { throw "NPM_PRUNE_FAILED:$LASTEXITCODE" }
         }
     } finally {
         Pop-Location
