@@ -57,6 +57,18 @@ try {
 
     # 2. Real backup + UTF-8 Cyrillic file + verification
     $bakOut = Join-Path $fixtureRoot 'bak-real'
+    $failedOut = Join-Path $fixtureRoot 'failed-signing'
+    $signingFailed = $false
+    try {
+        $null = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $failedOut -SigningKeyPath (Join-Path $fixtureRoot 'missing-key.pem')
+    } catch {
+        $signingFailed = $_.Exception.Message -ceq 'KB2_PATH_MISSING'
+    }
+    Assert-That $signingFailed 'Backup reports the original signing failure'
+    Assert-That (@(Get-ChildItem -LiteralPath $failedOut -Force).Count -eq 0) 'Failed signing leaves no published or staged backup files'
+    $retry = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $failedOut
+    Assert-That ($retry.status -ceq 'created' -and [IO.File]::Exists($retry.sidecarPath)) 'Backup can retry after signing failure'
+
     $bakRes = Invoke-DfBackupRun -ProjectRoot $studioDir -OutDir $bakOut -ExtraPaths @($extraDir)
     Assert-That ($bakRes.status -ceq 'created' -and (Test-Path -LiteralPath $bakRes.archivePath) -and (Test-Path -LiteralPath $bakRes.sidecarPath)) 'Invoke-DfBackupRun creates backup ZIP and sha256 sidecar'
 

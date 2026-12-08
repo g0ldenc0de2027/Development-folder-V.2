@@ -201,86 +201,117 @@ function Invoke-DfBackupRun {
     $sidecarPath = "$archivePath.sha256.json"
     $archiveSha256 = $null
 
-    if (-not $DryRun) {
-        if (-not [IO.Directory]::Exists($destDir)) {
-            [void][IO.Directory]::CreateDirectory($destDir)
-        }
-
-        $manifestObj = [ordered]@{
-            schemaVersion = 1
-            createdAtUtc  = [DateTimeOffset]::UtcNow.ToString('o')
-            includeInbox  = [bool]$IncludeInbox
-            fileCount     = $manifestFiles.Count
-            totalBytes    = $totalBytes
-            files         = $manifestFiles
-        }
-        $manifestBytes = $script:BackupUtf8.GetBytes((($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n")
-
-        $fs = [IO.File]::Open($archivePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-        try {
-            $zip = [IO.Compression.ZipArchive]::new($fs, [IO.Compression.ZipArchiveMode]::Create, $false, $script:BackupZipUtf8)
-            try {
-                $me = $zip.CreateEntry('BACKUP-MANIFEST.json', [IO.Compression.CompressionLevel]::Optimal)
-                $ms = $me.Open()
-                try { $ms.Write($manifestBytes, 0, $manifestBytes.Length) } finally { $ms.Dispose() }
-
-                foreach ($item in $sorted) {
-                    $diskBytes = [IO.File]::ReadAllBytes($item['fullPath'])
-                    if ((Get-BackupSha256Hex -Bytes $diskBytes) -cne $item['sha256']) {
-                        throw "BACKUP_TOCTOU_MODIFIED:$($item['path'])"
-                    }
-                    $entryLevel = [IO.Compression.CompressionLevel]::Optimal
-                    if ($diskBytes.Length -ge 65536) {
-                        $probeStream = [IO.MemoryStream]::new()
-                        try {
-                            $deflate = [IO.Compression.DeflateStream]::new($probeStream, [IO.Compression.CompressionLevel]::Optimal, $true)
-                            try { $deflate.Write($diskBytes, 0, $diskBytes.Length) } finally { $deflate.Dispose() }
-                            $compLen = [double]$probeStream.Length
-                            if ($compLen -le 0 -or (($diskBytes.Length / $compLen) -gt 95.0)) {
-                                $entryLevel = [IO.Compression.CompressionLevel]::NoCompression
-                            }
-                        } finally {
-                            $probeStream.Dispose()
-                        }
-                    }
-                    $ze = $zip.CreateEntry($item['path'], $entryLevel)
-                    $zs = $ze.Open()
-                    try {
-                        $zs.Write($diskBytes, 0, $diskBytes.Length)
-                    } finally {
-                        $zs.Dispose()
-                    }
-                }
-            } finally {
-                $zip.Dispose()
-            }
-        } finally {
-            $fs.Dispose()
-        }
-
-        $archiveSha256 = Get-BackupFileSha256Hex -FilePath $archivePath
-        $sidecarObj = [ordered]@{
-            archiveFile   = $archiveName
-            archiveSha256 = $archiveSha256
-            fileCount     = $manifestFiles.Count
-            totalBytes    = $totalBytes
-        }
-        $sidecarJson = (($sidecarObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n") + "`n"
-        [IO.File]::WriteAllBytes($sidecarPath, $script:BackupUtf8.GetBytes($sidecarJson))
-    }
-
     $sigOutPath = $null
     $keyFingerprint = $null
-    if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
-        if (-not $DryRun) {
-            $sigRes = New-DfArtifactSignature -ArtifactPath $archivePath -PrivateKeyPath $SigningKeyPath -Signer $Signer
-            $sigOutPath = $sigRes.signaturePath
-            $keyFingerprint = $sigRes.keyFingerprintSha256
-        } else {
+    $shouldSign = -not [string]::IsNullOrWhiteSpace($SigningKeyPath)
+    if ($DryRun) {
+        if ($shouldSign) {
             $null = Assert-KbLocalPath -Path $SigningKeyPath -MustExist $true
             $sigOutPath = "$archivePath.sig.json"
         }
+    } else {
+        [void][IO.Directory]::CreateDirectory($destDir)
+        $stagingName = '.backup-stage-' + [guid]::NewGuid().ToString('N')
+        $stage = (New-Item -ItemType Directory -Path (Join-Path $destDir $stagingName) -ErrorAction Stop).FullName
+        $stagedArchive = Join-Path $stage $archiveName
+        $stagedSidecar = "$stagedArchive.sha256.json"
+        $stagedSignature = "$stagedArchive.sig.json"
+        $published = [Collections.Generic.List[string]]::new()
+        try {
+            $manifestObj = [ordered]@{
+                schemaVersion = 1
+                createdAtUtc  = [DateTimeOffset]::UtcNow.ToString('o')
+                includeInbox  = [bool]$IncludeInbox
+                fileCount     = $manifestFiles.Count
+                totalBytes    = $totalBytes
+                files         = $manifestFiles
+            }
+            $manifestBytes = $script:BackupUtf8.GetBytes((($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n")
+
+            $fs = [IO.File]::Open($stagedArchive, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            try {
+                $zip = [IO.Compression.ZipArchive]::new($fs, [IO.Compression.ZipArchiveMode]::Create, $false, $script:BackupZipUtf8)
+                try {
+                    $me = $zip.CreateEntry('BACKUP-MANIFEST.json', [IO.Compression.CompressionLevel]::Optimal)
+                    $ms = $me.Open()
+                    try { $ms.Write($manifestBytes, 0, $manifestBytes.Length) } finally { $ms.Dispose() }
+
+                    foreach ($item in $sorted) {
+                        $diskBytes = [IO.File]::ReadAllBytes($item['fullPath'])
+                        if ((Get-BackupSha256Hex -Bytes $diskBytes) -cne $item['sha256']) {
+                            throw "BACKUP_TOCTOU_MODIFIED:$($item['path'])"
+                        }
+                        $entryLevel = [IO.Compression.CompressionLevel]::Optimal
+                        if ($diskBytes.Length -ge 65536) {
+                            $probeStream = [IO.MemoryStream]::new()
+                            try {
+                                $deflate = [IO.Compression.DeflateStream]::new($probeStream, [IO.Compression.CompressionLevel]::Optimal, $true)
+                                try { $deflate.Write($diskBytes, 0, $diskBytes.Length) } finally { $deflate.Dispose() }
+                                $compLen = [double]$probeStream.Length
+                                if ($compLen -le 0 -or (($diskBytes.Length / $compLen) -gt 95.0)) {
+                                    $entryLevel = [IO.Compression.CompressionLevel]::NoCompression
+                                }
+                            } finally {
+                                $probeStream.Dispose()
+                            }
+                        }
+                        $ze = $zip.CreateEntry($item['path'], $entryLevel)
+                        $zs = $ze.Open()
+                        try {
+                            $zs.Write($diskBytes, 0, $diskBytes.Length)
+                        } finally {
+                            $zs.Dispose()
+                        }
+                    }
+                } finally {
+                    $zip.Dispose()
+                }
+            } finally {
+                $fs.Dispose()
+            }
+
+            $archiveSha256 = Get-BackupFileSha256Hex -FilePath $stagedArchive
+            $sidecarObj = [ordered]@{
+                archiveFile   = $archiveName
+                archiveSha256 = $archiveSha256
+                fileCount     = $manifestFiles.Count
+                totalBytes    = $totalBytes
+            }
+            $sidecarJson = (($sidecarObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n") + "`n"
+            [IO.File]::WriteAllBytes($stagedSidecar, $script:BackupUtf8.GetBytes($sidecarJson))
+
+            if ($shouldSign) {
+                $sigRes = New-DfArtifactSignature -ArtifactPath $stagedArchive -PrivateKeyPath $SigningKeyPath -Signer $Signer
+                $sigOutPath = "$archivePath.sig.json"
+                $keyFingerprint = $sigRes.keyFingerprintSha256
+            }
+
+            # Publish the archive last so restore never discovers an incomplete set.
+            [IO.File]::Move($stagedSidecar, $sidecarPath)
+            $published.Add($sidecarPath)
+            if ($shouldSign) {
+                [IO.File]::Move($stagedSignature, $sigOutPath)
+                $published.Add($sigOutPath)
+            }
+            [IO.File]::Move($stagedArchive, $archivePath)
+        } catch {
+            foreach ($file in $published) {
+                try { [IO.File]::Delete($file) }
+                catch { Write-Warning "Backup could not remove '$file' after publication failed: $($_.Exception.Message)" }
+            }
+            throw
+        } finally {
+            try {
+                foreach ($file in @($stagedArchive, $stagedSidecar, $stagedSignature)) {
+                    [IO.File]::Delete($file)
+                }
+                [IO.Directory]::Delete($stage)
+            } catch {
+                Write-Warning "Backup could not remove staging directory '$stage': $($_.Exception.Message)"
+            }
+        }
     }
+
 
     return [pscustomobject][ordered]@{
         status               = if ($DryRun) { 'dry_run' } else { 'created' }
