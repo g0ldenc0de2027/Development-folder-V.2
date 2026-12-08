@@ -130,7 +130,9 @@ test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
   await fs.writeFile(script, [
     'param([string]$Payload, [string]$Code)',
     'if ($Payload -ceq "task" -and $Code -ceq "audit") { Write-Output "WORKTREE-AUDIT=PASS"; exit 0 }',
-    'if ($Payload -ceq "version") { Write-Output "fixture version"; exit 0 }',
+    "if ($Payload -ceq 'version') { if ((@($Code) + $args) -match '^-+json$') { Write-Output '{\"version\":\"fixture\"}' } else { Write-Output 'fixture version' }; exit 0 }",
+    'if ($Payload -ceq "task" -and $Code -ceq "new") { Write-Output "fixture dry run"; exit 0 }',
+    'if ($Payload -ceq "doctor") { Write-Output "not JSON"; exit 0 }',
     "if ($Payload -ceq 'warning') { Write-Output 'WARNING: fixture'; $Payload = '{\"status\":\"ready\"}' }",
     'if ($Payload) { Write-Output $Payload }',
     'exit $Code',
@@ -158,10 +160,12 @@ test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
     roots: { v2Root: root },
     store: {
       appendOperatorAudit: async (...entry) => auditEntries.push(entry),
-      readRepoExtensions: async () => ({ extensions: [] }),
+      readRepoExtensions: async () => ({ extensions: [{ id: 'builtin-doctor', subcommand: ['doctor', '-Json'] }] }),
       readControlConfig: async () => ({ customExtensions: [
         { id: 'plain-version', subcommand: ['version'] },
         { id: 'json-version', subcommand: ['version', '-Json'] },
+        { id: 'json-version-long', subcommand: ['version', '--jSoN'] },
+        { id: 'title-value', subcommand: ['task', 'new', '-DryRun', '-Title', '-Json'] },
       ] }),
     },
   };
@@ -174,9 +178,17 @@ test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
   const extensionTool = createExtensionsSystemModule().tools.find((tool) => tool.name === 'app_run_extension');
   const plain = await extensionTool.handler({ extensionId: 'plain-version' }, ctx);
   assert.equal(plain.ok, true);
-  const invalidJson = await extensionTool.handler({ extensionId: 'json-version' }, ctx);
-  assert.equal(invalidJson.ok, false);
+  for (const extensionId of ['json-version', 'json-version-long']) {
+    const json = await extensionTool.handler({ extensionId }, ctx);
+    assert.equal(json.ok, true);
+    assert.deepEqual(json.data, { version: 'fixture' });
+  }
+  const titleValue = await extensionTool.handler({ extensionId: 'title-value' }, ctx);
+  assert.equal(titleValue.ok, true);
+  assert.equal(titleValue.stdout, 'fixture dry run');
+  const invalidJson = await extensionTool.handler({ extensionId: 'builtin-doctor' }, ctx);
   assert.equal(invalidJson.exitCode, 0);
+  assert.equal(invalidJson.ok, false);
   assert.equal(invalidJson.gateStatus, 'invalid_payload');
 });
 

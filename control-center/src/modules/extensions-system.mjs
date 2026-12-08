@@ -66,8 +66,8 @@ export function createExtensionsSystemModule() {
             }
           }
 
-          const parseJson = cliArgs.some((arg) => arg.toLowerCase() === '-json');
-          const res = await runDfCli(ctx.roots, cliArgs, { timeoutMs: 25000, parseJson });
+          // Custom commands can return text or JSON, and flag-like values are allowed.
+          const res = await runDfCli(ctx.roots, cliArgs, { timeoutMs: 25000, requireJson: !ext.custom });
           lastExtensionRun = {
             extensionId: ext.id,
             title: ext.title,
