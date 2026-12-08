@@ -19,6 +19,21 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $sourceDir = Join-Path $repoRoot 'control-center'
 $ownershipMarkerName = '.df-control-center-managed'
 
+function Get-ControlCenterSourceRevision {
+    $revision = [ordered]@{ commit = $null; state = 'unavailable' }
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $git) { return $revision }
+
+    $head = @(& $git.Source -C $repoRoot rev-parse --verify HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $head.Count -ne 1 -or $head[0] -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') { return $revision }
+
+    $changes = @(& $git.Source -C $repoRoot status --porcelain=v1 --untracked-files=all -- control-center config/control-center/extensions.json scripts/install-control-center.ps1 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $revision }
+    $revision.commit = $head[0]
+    $revision.state = if ($changes.Count -eq 0) { 'clean' } else { 'modified' }
+    return $revision
+}
+
 function Test-LoopbackAddress {
     param([string]$Address)
     if ([string]::IsNullOrWhiteSpace($Address)) { return $false }
@@ -151,6 +166,7 @@ $itemsToCopy = @(
     'test'
 )
 
+$sourceBefore = Get-ControlCenterSourceRevision
 $movedBackup = $false
 try {
     foreach ($rel in $itemsToCopy) {
@@ -165,11 +181,9 @@ try {
         Copy-Item -LiteralPath $extManifestSrc -Destination (Join-Path $stagingDir 'default-extensions.json') -Force
     }
 
-    $markerPayload = [ordered]@{
-        managedBy   = 'df-control-center-installer'
-        installedAt = [DateTimeOffset]::UtcNow.ToString('o')
-    } | ConvertTo-Json -Depth 2
-    [IO.File]::WriteAllText((Join-Path $stagingDir $ownershipMarkerName), ($markerPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
+    $shippedPaths = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force | ForEach-Object {
+        [IO.Path]::GetRelativePath($stagingDir, $_.FullName).Replace('\', '/')
+    })
 
     $rootsPayload = [ordered]@{
         schemaVersion = 1
@@ -272,6 +286,43 @@ try {
     } finally {
         Pop-Location
     }
+
+    $sourceAfter = Get-ControlCenterSourceRevision
+    $sourceState = $sourceAfter.state
+    if ($null -eq $sourceBefore.commit -or $sourceBefore.commit -cne $sourceAfter.commit) {
+        $sourceState = 'unavailable'
+    } elseif ($sourceBefore.state -eq 'modified') {
+        $sourceState = 'modified'
+    }
+    $sourceCommit = if ($sourceState -eq 'unavailable') { $null } else { $sourceAfter.commit }
+    $shippedPaths += 'dist/app.html'
+    [Array]::Sort($shippedPaths, [StringComparer]::Ordinal)
+    $fileHashes = [ordered]@{}
+    foreach ($rel in $shippedPaths) {
+        $fileHashes[$rel] = (Get-FileHash -LiteralPath (Join-Path $stagingDir $rel) -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $manifestName = 'install-manifest.json'
+    $manifestPath = Join-Path $stagingDir $manifestName
+    $manifestPayload = [ordered]@{
+        schemaVersion = 1
+        sourceCommit = $sourceCommit
+        sourceState = $sourceState
+        dependencyMode = if ($SkipNpmInstall) { 'reused' } elseif ($fileHashes.Contains('package-lock.json')) { 'npm-ci' } else { 'npm-install' }
+        testsPassed = if ($SkipTests) { $null } else { $true }
+        files = $fileHashes
+    } | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText($manifestPath, ($manifestPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
+
+    $markerPayload = [ordered]@{
+        managedBy = 'df-control-center-installer'
+        installedAt = [DateTimeOffset]::UtcNow.ToString('o')
+        sourceCommit = $sourceCommit
+        sourceState = $sourceState
+        lockfileSha256 = $fileHashes['package-lock.json']
+        manifest = $manifestName
+        manifestSha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    } | ConvertTo-Json -Depth 2
+    [IO.File]::WriteAllText((Join-Path $stagingDir $ownershipMarkerName), ($markerPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
 
     if ([IO.Directory]::Exists($pluginDirFull)) {
         Move-Item -LiteralPath $pluginDirFull -Destination $backupDir -Force
