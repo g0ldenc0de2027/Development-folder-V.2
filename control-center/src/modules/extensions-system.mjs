@@ -66,7 +66,8 @@ export function createExtensionsSystemModule() {
             }
           }
 
-          const res = await runDfCli(ctx.roots, cliArgs, { timeoutMs: 25000 });
+          const parseJson = cliArgs.some((arg) => arg.toLowerCase() === '-json');
+          const res = await runDfCli(ctx.roots, cliArgs, { timeoutMs: 25000, parseJson });
           lastExtensionRun = {
             extensionId: ext.id,
             title: ext.title,

@@ -7,6 +7,8 @@ CC-CLI-01. Успешный процесс в JSON-режиме считаетс
 ## Зона файлов
 
 - `control-center/src/core/df-runner.mjs`
+- `control-center/src/modules/queue-workbenches.mjs`
+- `control-center/src/modules/extensions-system.mjs`
 - `control-center/test/control-center.test.mjs`
 - `docs/handoff.md`
 - `tasks/T-295-cli-json-contract.md`
@@ -22,3 +24,7 @@ CC-CLI-01. Успешный процесс в JSON-режиме считаетс
 - До правки синтетический CLI вернул пустой stdout и exit 0. Тест выявил ok=true, payloadValid=false и gateStatus=pass.
 - После правки проверка CC-CLI-01 прошла во всех девяти сценариях. npm ci, npm run build и npm test прошли. 36 тестов, 0 ошибок, 0 пропусков.
 - Временные node_modules и dist удалены после проверок. Полный репозиторный gate остаётся проверкой перед публикацией.
+
+## Независимое ревью PR #282
+
+На head c5ecccba0ed365c153ea4022a38e67ed6935dd8b выявлены два текстовых потребителя общего CLI-моста: аудит worktree и пользовательские расширения без -Json. Аудит теперь явно работает в текстовом режиме, а расширения требуют JSON при выборе -Json. Синтетическая регрессия через обработчики воспроизвела ошибку до правки и прошла после неё. Сборка и 36 тестов Control Center прошли. Доказательства CI на предыдущем head сохраняются в истории PR.

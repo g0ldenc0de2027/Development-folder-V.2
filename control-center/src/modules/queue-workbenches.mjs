@@ -541,7 +541,7 @@ export function createQueueWorkbenchesModule() {
             throw new Error(`UNSUPPORTED_DF_TASK_ACTION:${action}`);
           }
 
-          const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000 });
+          const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000, parseJson: action !== 'task_audit' });
           lastDfTaskResult = { action, timestampUtc: new Date().toISOString(), ...res };
           await store.appendOperatorAudit(action, String(args?.taskId || 'v2_tasks'), `ok=${res.ok}`);
           return lastDfTaskResult;

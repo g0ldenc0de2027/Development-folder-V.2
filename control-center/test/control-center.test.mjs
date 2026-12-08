@@ -128,7 +128,9 @@ test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
     await fs.rmdir(root);
   });
   await fs.writeFile(script, [
-    'param([string]$Payload, [int]$Code)',
+    'param([string]$Payload, [string]$Code)',
+    'if ($Payload -ceq "task" -and $Code -ceq "audit") { Write-Output "WORKTREE-AUDIT=PASS"; exit 0 }',
+    'if ($Payload -ceq "version") { Write-Output "fixture version"; exit 0 }',
     "if ($Payload -ceq 'warning') { Write-Output 'WARNING: fixture'; $Payload = '{\"status\":\"ready\"}' }",
     'if ($Payload) { Write-Output $Payload }',
     'exit $Code',
@@ -150,6 +152,32 @@ test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
     const actual = Object.fromEntries(Object.keys(expected).map((key) => [key, result[key]]));
     assert.deepEqual(actual, expected, JSON.stringify({ payload, code, parseJson }));
   }
+
+  const auditEntries = [];
+  const ctx = {
+    roots: { v2Root: root },
+    store: {
+      appendOperatorAudit: async (...entry) => auditEntries.push(entry),
+      readRepoExtensions: async () => ({ extensions: [] }),
+      readControlConfig: async () => ({ customExtensions: [
+        { id: 'plain-version', subcommand: ['version'] },
+        { id: 'json-version', subcommand: ['version', '-Json'] },
+      ] }),
+    },
+  };
+  const taskTool = createQueueWorkbenchesModule().tools.find((tool) => tool.name === 'app_df_task_action');
+  const audit = await taskTool.handler({ action: 'task_audit' }, ctx);
+  assert.equal(audit.ok, true);
+  assert.equal(audit.stdout, 'WORKTREE-AUDIT=PASS');
+  assert.equal(auditEntries.at(-1)[2], 'ok=true');
+
+  const extensionTool = createExtensionsSystemModule().tools.find((tool) => tool.name === 'app_run_extension');
+  const plain = await extensionTool.handler({ extensionId: 'plain-version' }, ctx);
+  assert.equal(plain.ok, true);
+  const invalidJson = await extensionTool.handler({ extensionId: 'json-version' }, ctx);
+  assert.equal(invalidJson.ok, false);
+  assert.equal(invalidJson.exitCode, 0);
+  assert.equal(invalidJson.gateStatus, 'invalid_payload');
 });
 
 test('redaction masks secrets, stripAnsi cleans VT sequences, and resolveScopedPath rejects traversal', () => {
