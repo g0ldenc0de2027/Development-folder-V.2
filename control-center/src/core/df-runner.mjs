@@ -72,12 +72,15 @@ export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, 
 
   const processOk = exitCode === 0;
   const payloadValid = !parseJson || data !== null;
-  const gateStatus = typeof data?.status === 'string'
-    ? data.status
-    : (typeof data?.overall === 'string' ? data.overall : (processOk ? 'pass' : 'fail'));
+  let gateStatus = processOk ? 'invalid_payload' : 'fail';
+  if (payloadValid) {
+    gateStatus = typeof data?.status === 'string'
+      ? data.status
+      : (typeof data?.overall === 'string' ? data.overall : (processOk ? 'pass' : 'fail'));
+  }
 
   return {
-    ok: processOk,
+    ok: processOk && payloadValid,
     processOk,
     payloadValid,
     gateStatus,

@@ -21,7 +21,7 @@ import {
   PLUGIN_ROOT,
   resolveWorkspaceRoots,
 } from '../src/core/config-store.mjs';
-import { stripAnsi } from '../src/core/df-runner.mjs';
+import { runDfCli, stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
 import { addWorkDays, aggregateDailySeries, computeProjectLifecycleModel } from '../src/core/project-lifecycle.mjs';
 import { ProcessSupervisor, MAX_RETAINED_JOBS, resolvePwshExecutable } from '../src/core/process-supervisor.mjs';
@@ -116,6 +116,41 @@ async function makeTempSandbox() {
   ]);
   return { dir, hubRoot, codexHome, claudeHome, dataDir };
 }
+
+test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-json-'));
+  const scripts = path.join(root, 'scripts');
+  const script = path.join(scripts, 'df.ps1');
+  await fs.mkdir(scripts);
+  t.after(async () => {
+    await fs.unlink(script);
+    await fs.rmdir(scripts);
+    await fs.rmdir(root);
+  });
+  await fs.writeFile(script, [
+    'param([string]$Payload, [int]$Code)',
+    "if ($Payload -ceq 'warning') { Write-Output 'WARNING: fixture'; $Payload = '{\"status\":\"ready\"}' }",
+    'if ($Payload) { Write-Output $Payload }',
+    'exit $Code',
+  ].join('\n'));
+
+  for (const [payload, code, parseJson, ok, payloadValid, gateStatus] of [
+    ['warning', 0, true, true, true, 'ready'],
+    ['{"overall":"pass"}', 0, true, true, true, 'pass'],
+    ['[1,2]', 0, true, true, true, 'pass'],
+    ['', 0, true, false, false, 'invalid_payload'],
+    ['{broken', 0, true, false, false, 'invalid_payload'],
+    ['null', 0, true, false, false, 'invalid_payload'],
+    ['{broken', 4, true, false, false, 'fail'],
+    ['{"status":"rejected"}', 4, true, false, true, 'rejected'],
+    ['plain text', 0, false, true, true, 'pass'],
+  ]) {
+    const result = await runDfCli({ v2Root: root }, [payload, code], { parseJson });
+    const expected = { ok, payloadValid, gateStatus, exitCode: code, processOk: code === 0 };
+    const actual = Object.fromEntries(Object.keys(expected).map((key) => [key, result[key]]));
+    assert.deepEqual(actual, expected, JSON.stringify({ payload, code, parseJson }));
+  }
+});
 
 test('redaction masks secrets, stripAnsi cleans VT sequences, and resolveScopedPath rejects traversal', () => {
   const bearerSecret = ['secret_token', '123456'].join('_');
