@@ -1,0 +1,143 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+function Assert-That {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw "FAIL: $Message" }
+    Write-Output "PASS: $Message"
+}
+
+# 1. Verify zero .exe binaries are committed in the Git working tree (verify-push-size rule)
+$exeInRepo = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })
+Assert-That ($exeInRepo.Count -eq 0) 'Zero .exe binaries reside inside the Git working tree'
+
+# 2. Live HTTP & security boundary tests against desktop/src/main.mjs
+$tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ("t284-desktop-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+[void][IO.Directory]::CreateDirectory($tmpRoot)
+try {
+    $dataRoot = Join-Path $tmpRoot 'ntfs-data'
+    $dataRootJson = $dataRoot | ConvertTo-Json -Compress
+    $mainJs = (Join-Path $repoRoot 'desktop/src/main.mjs').Replace('\', '/')
+    $nodeScript = @"
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const mod = await import(pathToFileURL('$mainJs').href);
+assert.throws(() => mod.assertSafeNtfsDataRoot('\\\\server\\share\\df'), /UNSAFE_CLOUD_SYNC_OR_UNC_DATA_ROOT/);
+assert.throws(() => mod.assertSafeNtfsDataRoot('C:\\Users\\demo\\OneDrive\\df-data'), /UNSAFE_CLOUD_SYNC_OR_UNC_DATA_ROOT/);
+
+// Pre-seed runtime.sqlite to confirm persistence across restarts
+const dataDir = $dataRootJson;
+const safeRoot = mod.assertSafeNtfsDataRoot(dataDir);
+const dbStub = path.join(safeRoot, 'runtime.sqlite');
+fs.writeFileSync(dbStub, 'EXISTING_WAL_DATA');
+mod.assertSafeNtfsDataRoot(dataDir);
+assert.equal(fs.readFileSync(dbStub, 'utf8'), 'EXISTING_WAL_DATA');
+
+const srv = mod.createDesktopServer({ dataRoot: safeRoot, allowLan: false });
+await srv.listen();
+try {
+  const baseUrl = 'http://' + srv.host + ':' + srv.port;
+  assert.equal((await fetch(baseUrl + '/api/health')).status, 401);
+  const okRes = await fetch(baseUrl + '/api/health', { headers: { Authorization: 'Bearer ' + srv.token } });
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.dataRootConfigured, true);
+  assert.equal(Object.hasOwn(okBody, 'dataRoot'), false);
+  const badBridge = await fetch(baseUrl + '/api/bridge', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + srv.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'os:shell' }),
+  });
+  assert.equal(badBridge.status, 403);
+  const okBridge = await fetch(baseUrl + '/api/bridge', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + srv.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: 'control:ping' }),
+  });
+  assert.equal(okBridge.status, 200);
+} finally {
+  await srv.close();
+}
+
+// Opt-in LAN listener: lifecycle routes forbidden (403) even with valid token, 3 bad attempts trigger 429 lockout, yet valid launchToken stays unblocked against loopback DoS
+const lanSrv = mod.createDesktopServer({ dataRoot: safeRoot, host: '127.0.0.1', allowLan: true, maxAuthFailures: 3 });
+await lanSrv.listen();
+try {
+  const lanUrl = 'http://' + lanSrv.host + ':' + lanSrv.port;
+  const shutRes = await fetch(lanUrl + '/api/shutdown', { headers: { Authorization: 'Bearer ' + lanSrv.token } });
+  assert.equal(shutRes.status, 403);
+  const r1 = await fetch(lanUrl + '/api/health', { headers: { Authorization: 'Bearer bad1' } });
+  const r2 = await fetch(lanUrl + '/api/health', { headers: { Authorization: 'Bearer bad2' } });
+  const r3 = await fetch(lanUrl + '/api/health', { headers: { Authorization: 'Bearer bad3' } });
+  assert.equal(r1.status, 401);
+  assert.equal(r2.status, 401);
+  assert.equal(r3.status, 429);
+  assert.equal((await fetch(lanUrl + '/api/health', { headers: { Authorization: 'Bearer ' + lanSrv.token } })).status, 200);
+} finally {
+  await lanSrv.close();
+}
+console.log('DESKTOP_RUNTIME_CHECKS=PASS');
+"@
+    $nodeOut = $nodeScript | & node --input-type=module - 2>&1
+    if ($LASTEXITCODE -ne 0 -or ($nodeOut -join "`n") -notmatch 'DESKTOP_RUNTIME_CHECKS=PASS') {
+        throw ("Desktop runtime check failed: " + ($nodeOut -join "`n"))
+    }
+    Assert-That $true 'desktop/src/main.mjs enforces Bearer auth, typed bridge, LAN lifecycle lockout, 429 rate-limit, and NTFS non-cloud data root'
+
+    # 3. Installer packaging refuses inside-repo OutDir and builds bit-for-bit reproducible external packages
+    $buildScript = Join-Path $repoRoot 'scripts/build-desktop-installer.ps1'
+    $repoRejected = $false
+    try {
+        & pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir (Join-Path $repoRoot 'desktop/dist-bad') | Out-Null
+        if ($LASTEXITCODE -ne 0) { $repoRejected = $true }
+    } catch { $repoRejected = $true }
+    Assert-That $repoRejected 'build-desktop-installer blocks OutDir inside Git repository fail-closed'
+
+    $badVerRejected = $false
+    try {
+        & pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir (Join-Path $tmpRoot 'outVer') -Version '../evil' | Out-Null
+        if ($LASTEXITCODE -ne 0) { $badVerRejected = $true }
+    } catch { $badVerRejected = $true }
+    Assert-That $badVerRejected 'build-desktop-installer rejects traversal in Version fail-closed'
+
+    $outA = Join-Path $tmpRoot 'outA'
+    $outB = Join-Path $tmpRoot 'outB'
+    $iexpressAvail = $null -ne (Get-Command iexpress.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($iexpressAvail) {
+        $manA = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outA -Version '1.0.0-test' -BuildExe -Json) | ConvertFrom-Json
+        Assert-That (@($manA.artifacts | Where-Object { $_.type -ceq 'windows_exe_setup' }).Count -eq 1) 'BuildExe generates self-contained Windows .exe setup with SHA-256 manifest'
+    } else {
+        $manA = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outA -Version '1.0.0-test' -Json) | ConvertFrom-Json
+    }
+    $manB = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outB -Version '1.0.0-test' -Json) | ConvertFrom-Json
+    Assert-That ($manA.artifacts[0].sha256 -ceq $manB.artifacts[0].sha256 -and (Test-Path -LiteralPath (Join-Path $outA 'SHA256SUMS.txt'))) 'Desktop build produces deterministic reproducible ZIP SHA-256 across builds'
+
+    # 4. Clean-room extract -> nested DataRoot blocked -> install -> verify installed runtime works & config preserved -> uninstall
+    $unzipDir = Join-Path $tmpRoot 'unpacked'
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $outA $manA.artifacts[0].path), $unzipDir)
+    $installDir = Join-Path $tmpRoot 'installed-app'
+    $nestedFailed = $false
+    try {
+        & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $unzipDir 'install.ps1') -InstallDir $installDir -DataRoot (Join-Path $installDir 'nested-db') | Out-Null
+        if ($LASTEXITCODE -ne 0) { $nestedFailed = $true }
+    } catch { $nestedFailed = $true }
+    Assert-That $nestedFailed 'Installer refuses DataRoot nested inside InstallDir to protect DB on uninstall'
+
+    $userDataDir = Join-Path $tmpRoot 'user-ntfs-data'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $unzipDir 'install.ps1') -InstallDir $installDir -DataRoot $userDataDir
+    'USER_DB_KEEP' | Set-Content -LiteralPath (Join-Path $userDataDir 'runtime.sqlite') -NoNewline
+    $installedMain = (Join-Path $installDir 'main.mjs').Replace('\', '/')
+    $userDataJson = $userDataDir | ConvertTo-Json -Compress
+    $smokeCode = "import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL('$installedMain').href); const s = m.createDesktopServer({ dataRoot: $userDataJson }); await s.listen(); try { const r = await fetch('http://' + s.host + ':' + s.port + '/api/health', { headers: { Authorization: 'Bearer ' + s.token } }); if (r.status !== 200) process.exit(2); } finally { await s.close(); }"
+    $smokeCode | & node --input-type=module -
+    if ($LASTEXITCODE -ne 0) { throw 'Installed desktop main.mjs health smoke failed' }
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $unzipDir 'uninstall.ps1') -InstallDir $installDir -DataRoot $userDataDir
+    Assert-That (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath (Join-Path $userDataDir 'runtime.sqlite'))) 'Clean-room install -> live health launch -> uninstall removes app while preserving user NTFS runtime.sqlite'
+} finally {
+    Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+}

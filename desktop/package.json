@@ -1,0 +1,14 @@
+{
+  "name": "df-studio-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Development Folder V2 / DF Control Center + ARBITER Desktop Shell Runtime",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "check": "node --check src/main.mjs"
+  }
+}

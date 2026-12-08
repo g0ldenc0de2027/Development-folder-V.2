@@ -1,6 +1,6 @@
 # T-284 — Десктопная сборка и Windows .exe инсталлятор DF Control Center + ARBITER
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -14,13 +14,18 @@
 
 ## Зона файлов
 
+- `desktop/.npmrc`
 - `desktop/package.json`
+- `desktop/package-lock.json`
 - `desktop/src/main.mjs`
 - `scripts/build-desktop-installer.ps1`
 - `tests/desktop-installer-checks.ps1`
 - `docs/studio-v3-guide.ru.md`
 - `docs/studio-v3-guide.en.md`
 - `tasks/T-284-desktop-exe-installer-packaging.md`
+- `tasks/INDEX.md`
+- `CHANGELOG.md`
+- `docs/roadmap.md`
 
 ## Приёмка
 
