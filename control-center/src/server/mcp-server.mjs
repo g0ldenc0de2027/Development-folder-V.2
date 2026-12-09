@@ -66,6 +66,17 @@ export function createControlCenterContext(roots) {
   return { roots, store, supervisor, projectViewer, registry };
 }
 
+async function getHubStatus(hubRoot) {
+  if (!hubRoot) return 'not_configured';
+  try {
+    const directory = await fs.opendir(hubRoot);
+    await directory.close();
+    return 'available';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 function buildCompactStatusText(dashboard) {
   const fleet = dashboard.summaries['fleet-models'] || {};
   const usage = dashboard.summaries['usage-economics'] || {};
@@ -83,8 +94,11 @@ function buildCompactStatusText(dashboard) {
   const tWeek = tot.week?.totalTokens || 0;
   const tMonth = tot.month?.totalTokens || 0;
 
+  const queueStatus = dashboard.roots.hubStatus === 'available'
+    ? (mission.queuePaused ? 'PAUSED' : 'ACTIVE')
+    : 'UNAVAILABLE';
   return [
-    `DF Control Center | Queue: ${mission.queuePaused ? 'PAUSED' : 'ACTIVE'} | Active jobs: ${(mission.activeJobs || []).length}`,
+    `DF Control Center | Queue: ${queueStatus} | Active jobs: ${(mission.activeJobs || []).length}`,
     `Primary fleet: ${primary.join(', ')}`,
     `Tokens — today: ${tToday.toLocaleString('en-US')}, 7d: ${tWeek.toLocaleString('en-US')}, 30d: ${tMonth.toLocaleString('en-US')}`,
     `Tickets: ${(queue.tickets || []).length} (collisions: ${(queue.collisions || []).length}) | Open PRs: ${prs.totalOpen || 0} (ready: ${prs.totalReady || 0})`,
@@ -111,15 +125,23 @@ export function createControlCenterMcpServer(ctx) {
   const getCachedDashboard = async ({ skipExternalPrFetch = true, forceRefresh = false } = {}) => {
     const now = Date.now();
     const wantsExternalPrs = !skipExternalPrFetch;
+    const hubStatus = await getHubStatus(ctx.roots.hubRoot);
     const cacheValid =
       !forceRefresh &&
       cachedSnapshot !== null &&
+      cachedSnapshot.roots.hubStatus === hubStatus &&
       (now - cachedSnapshotAt) < STATUS_CACHE_TTL_MS &&
       (!wantsExternalPrs || cachedIncludeExternalPrs);
     if (cacheValid) {
       return cachedSnapshot;
     }
-    const fresh = await ctx.registry.getDashboardSnapshot(readContext, { skipExternalPrFetch });
+    let snapshotContext = readContext;
+    if (hubStatus === 'unavailable') {
+      const roots = { ...ctx.roots, hubRoot: '', configured: false };
+      snapshotContext = { ...readContext, roots, store: new ControlConfigStore({ roots }) };
+    }
+    const fresh = await ctx.registry.getDashboardSnapshot(snapshotContext, { skipExternalPrFetch });
+    fresh.roots = { ...fresh.roots, hubConfigured: Boolean(ctx.roots.hubRoot), hubStatus };
     cachedSnapshot = fresh;
     cachedSnapshotAt = Date.now();
     cachedIncludeExternalPrs = wantsExternalPrs;
@@ -239,8 +261,12 @@ export function createControlCenterMcpServer(ctx) {
       },
     ];
 
+    const hubStatus = await getHubStatus(ctx.roots.hubRoot);
     const moduleTools = ctx.registry.listTools().filter((tool) => ideModuleReadTools.has(tool.name)).map((tool) => {
       const { property, values } = ideModuleReadTools.get(tool.name);
+      const availableValues = tool.name === 'app_read_artifact' && hubStatus !== 'available'
+        ? values.filter((value) => value === 'job-log')
+        : values;
       return {
         name: tool.name,
         title: tool.name === 'app_df_task_action' ? 'Read V2 Task Card' : 'Read Ticket Report or Log',
@@ -248,7 +274,7 @@ export function createControlCenterMcpServer(ctx) {
           ...tool.inputSchema,
           properties: {
             ...tool.inputSchema.properties,
-            [property]: { ...tool.inputSchema.properties[property], enum: values },
+            [property]: { ...tool.inputSchema.properties[property], enum: availableValues },
           },
         },
         _meta: { ui: { visibility: ['app'] } },
@@ -294,6 +320,7 @@ export function createControlCenterMcpServer(ctx) {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
             generatedAtUtc: dashboard.generatedAtUtc,
+            roots: dashboard.roots,
             alerts: dashboard.alerts,
             missionControl: dashboard.summaries['mission-control'],
             usageTotals: dashboard.summaries['usage-economics']?.totals,
@@ -323,6 +350,11 @@ export function createControlCenterMcpServer(ctx) {
       if (ctx.registry.hasTool(name)) {
         if (!isIdeModuleRead(name, args)) {
           throw new Error(`WRITE_ACTION_UNAUTHORIZED:${name}`);
+        }
+        if (name === 'app_read_artifact' && args.kind !== 'job-log') {
+          const hubStatus = await getHubStatus(ctx.roots.hubRoot);
+          if (hubStatus === 'not_configured') throw new Error('HUB_ROOT_NOT_CONFIGURED');
+          if (hubStatus === 'unavailable') throw new Error('HUB_ROOT_UNAVAILABLE');
         }
         const result = await ctx.registry.invokeTool(name, args, readContext);
         return {

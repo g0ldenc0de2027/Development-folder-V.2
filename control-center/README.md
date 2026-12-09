@@ -35,6 +35,10 @@ pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-ins
 - **CSRF & Secret Hygiene:** CSRF tokens are sent only over loopback/HTTPS origins; `redaction.mjs` strips AWS/Google keys, bearer tokens, bare JWTs, lowercase passwords, and connection strings.
 - **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run build && npm test`).
 
+## Доступность Hub
+
+Панель сообщает, если каталог Hub не настроен или недоступен. В этом режиме она показывает карточки V2 вместо недоступной очереди ИИ. MCP оставляет чтение карточек V2 и журналов текущих процессов. Виды артефактов, требующие Hub, исчезают из схемы инструмента и возвращают явный отказ при прямом вызове. Статус панели обновляется при повторном опросе.
+
 ## Локальный терминал оператора
 
 Запустите команды из каталога `control-center` настроенной установки. Команда покажет путь к конфигу очереди и попросит ввести `pause` или `resume`. Для записи действуют права текущей учётной записи Windows на конфиг и журнал операций.

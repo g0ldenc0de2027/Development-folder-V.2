@@ -1,4 +1,4 @@
-import { esc, renderProjectViewerBridgePanel, renderStatusPill, renderStructuredResult } from '../components.mjs';
+import { esc, getHubNotice, renderProjectViewerBridgePanel, renderStatusPill, renderStructuredResult } from '../components.mjs';
 import { registerView } from './registry.mjs';
 
 export function renderTicketDrawer(state) {
@@ -216,7 +216,9 @@ registerView({
     const queue = state.dashboard.summaries['queue-workbenches'] || {};
     const manifests = queue.manifests || [];
     const allTickets = queue.tickets || [];
-    const viewMode = state.tasksViewMode || 'kanban';
+    const hubNotice = getHubNotice(state.dashboard.roots);
+    const requestedMode = state.tasksViewMode || 'kanban';
+    const viewMode = hubNotice && ['kanban', 'table'].includes(requestedMode) ? 'v2' : requestedMode;
 
     const byManifest = allTickets.filter((t) => !state.selectedManifest || t.manifestName === state.selectedManifest);
     const filteredTable = byManifest.filter((t) => {
@@ -229,6 +231,7 @@ registerView({
     const collisions = queue.collisions || [];
 
     return `
+      ${hubNotice ? `<div class="alert-item alert-warn" role="status">${esc(hubNotice)} Очередь ИИ и отчёты Hub недоступны.</div>` : ''}
       ${collisions.length > 0 ? `
         <div class="alert-item alert-warn">
           <div>
@@ -240,8 +243,8 @@ registerView({
       <div class="panel">
         <div class="panel-head">
           <div class="inline-actions">
-            <button class="btn btn-sm ${viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="kanban">▤ Канбан ИИ</button>
-            <button class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="table">☰ Таблица ИИ (${byManifest.length})</button>
+            <button class="btn btn-sm ${viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="kanban"${hubNotice ? ' disabled' : ''}>▤ Канбан ИИ</button>
+            <button class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="table"${hubNotice ? ' disabled' : ''}>☰ Таблица ИИ (${byManifest.length})</button>
             <button class="btn btn-sm ${viewMode === 'v2' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="v2">⑂ Задачи V2 & Ворктри (${queue.canonicalV2?.total || 0})</button>
             <button class="btn btn-sm ${viewMode === 'viewer' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="viewer">📊 Project Viewer V2</button>
             ${viewMode !== 'v2' && viewMode !== 'viewer' ? `
@@ -295,7 +298,7 @@ registerView({
   render(state) {
     const ls = state.dashboard.summaries['logs-scoreboard'] || {};
     const jobs = ls.jobs || [];
-    const files = ls.logFiles || [];
+    const files = getHubNotice(state.dashboard.roots) ? [] : (ls.logFiles || []);
     const agents = ls.scoreboard?.agents || [];
     const audit = ls.operatorAudit || [];
 

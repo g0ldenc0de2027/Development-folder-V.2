@@ -624,6 +624,53 @@ test('MCP stdio serves the read-only IDE dashboard and enforces its tool allowli
   }
   assert.equal(await fs.readFile(config, 'utf8'), before);
   await assert.rejects(fs.stat(path.join(sb.hubRoot, 'logs', 'operator-audit.jsonl')), { code: 'ENOENT' });
+
+  assert.equal(dash.roots.hubStatus, 'available');
+  assert.deepEqual(tools.find(({ name }) => name === 'app_read_artifact').inputSchema.properties.kind.enum, [
+    'hand-in-report', 'ticket-log', 'job-log',
+  ]);
+
+  const savedHub = path.join(sb.dir, 'unmounted-hub');
+  await fs.rename(sb.hubRoot, savedHub);
+  const status = await rpc('tools/call', { name: 'get_control_center_status', arguments: { forceRefresh: true } });
+  assert.equal(status.structuredContent.roots.hubStatus, 'unavailable');
+  assert.match(status.content[0].text, /Queue: UNAVAILABLE/);
+  assert.ok(!JSON.stringify(status).includes(JSON.stringify(sb.hubRoot).slice(1, -1)));
+  const unavailable = (await rpc('tools/call', {
+    name: 'app_get_dashboard', arguments: { skipPrFetch: true, useCache: true },
+  })).structuredContent;
+  assert.deepEqual(unavailable.roots, {
+    hubConfigured: true, hubStatus: 'unavailable', v2Configured: true, kbConfigured: true,
+  });
+  const withoutHub = (await rpc('tools/list')).tools.find(({ name }) => name === 'app_read_artifact');
+  assert.deepEqual(withoutHub.inputSchema.properties.kind.enum, ['job-log']);
+  const deniedRead = await rpc('tools/call', {
+    name: 'app_read_artifact', arguments: { kind: 'hand-in-report', ticketId: 'T-TEST-1' },
+  });
+  assert.equal(deniedRead.structuredContent.error, 'HUB_ROOT_UNAVAILABLE');
+  const cardWithoutHub = await rpc('tools/call', {
+    name: 'app_df_task_action', arguments: { action: 'read_task_card', fileName: 'T-900-example.md' },
+  });
+  assert.equal(cardWithoutHub.structuredContent.content, 'Synthetic task card');
+  const queueView = getView('queue-workbenches');
+  const offlineHtml = queueView.render({ dashboard: unavailable, tasksViewMode: 'kanban' });
+  assert.match(offlineHtml, /Каталог Hub недоступен/);
+  assert.match(offlineHtml, /Задачи V2 & Ворктри/);
+  assert.match(offlineHtml, /data-mode="kanban" disabled/);
+  assert.doesNotMatch(offlineHtml, /kanban-board/);
+  const unconfiguredHtml = queueView.render({
+    dashboard: { ...unavailable, roots: { hubConfigured: false, hubStatus: 'not_configured' } },
+    tasksViewMode: 'table',
+  });
+  assert.match(unconfiguredHtml, /Каталог Hub не настроен/);
+  assert.match(unconfiguredHtml, /data-mode="table" disabled/);
+  await assert.rejects(fs.stat(sb.hubRoot), { code: 'ENOENT' });
+
+  await fs.rename(savedHub, sb.hubRoot);
+  const recovered = (await rpc('tools/call', {
+    name: 'app_get_dashboard', arguments: { skipPrFetch: true, useCache: true },
+  })).structuredContent;
+  assert.equal(recovered.roots.hubStatus, 'available');
 });
 
 test('Local operator requires a terminal and confirmation before updating the queue', async (t) => {

@@ -1,5 +1,5 @@
 import { renderCommandPaletteModal } from './command-palette.mjs';
-import { esc } from './components.mjs';
+import { esc, getHubNotice } from './components.mjs';
 import { createAntigravityTransport } from './transport.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './views/analytics-views.mjs';
 import { renderTicketDrawer } from './views/delivery-views.mjs';
@@ -399,6 +399,7 @@ function render() {
   const winScrollY = window.scrollY;
 
   const d = state.dashboard;
+  const hubNotice = getHubNotice(d.roots);
   const mc = d.summaries['mission-control'] || {};
   const pa = d.summaries['project-analytics'] || {};
   const te = d.summaries['template-evolution'] || {};
@@ -509,7 +510,7 @@ function render() {
           </div>
 
           <div class="sidebar-foot">
-            <div>Очередь ИИ: <strong>${mc.queuePaused ? 'НА ПАУЗЕ' : 'АКТИВНА'}</strong></div>
+            <div title="${esc(hubNotice)}">Очередь ИИ: <strong>${hubNotice ? 'НЕДОСТУПНА' : (mc.queuePaused ? 'НА ПАУЗЕ' : 'АКТИВНА')}</strong></div>
             <div>Аналитика: <strong>${pa.running ? `LIVE :${esc(pa.port || 8765)}` : (pa.configured ? 'Готова' : 'Не задана')}</strong></div>
             <div>Обновлено: ${esc(new Date(d.generatedAtUtc).toLocaleTimeString('ru-RU'))}</div>
           </div>

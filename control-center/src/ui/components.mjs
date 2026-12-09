@@ -7,6 +7,12 @@ export function esc(val) {
     .replace(/'/g, '&#39;');
 }
 
+export function getHubNotice(roots) {
+  if (roots?.hubStatus === 'unavailable') return 'Каталог Hub недоступен.';
+  if (roots?.hubStatus === 'not_configured' || roots?.hubConfigured === false) return 'Каталог Hub не настроен.';
+  return '';
+}
+
 export function fmtNum(n) {
   const num = Number(n || 0);
   return Number.isFinite(num) ? Math.round(num).toLocaleString('ru-RU') : '0';
