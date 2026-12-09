@@ -231,7 +231,9 @@ try {
             '$currentRoot = Assert-NoReparseAncestors',
             '$commonDir = Assert-NoReparseAncestors',
             '$adminRoot = Assert-NoReparseAncestors',
-            '$QuarantineConfigPath = Assert-NoReparseAncestors',
+            '$pathFull = Assert-NoReparseAncestors -Path $Path -RequireFile',
+            '$config = Read-QuarantineConfig $QuarantineConfigPath',
+            'else { Read-QuarantineConfig $canonicalPath }',
             '$treePath = Assert-NoReparseAncestors'
         )) {
             if (-not $auditSource.Contains($required)) { throw ('AUDIT_REPARSE_GUARD_MISSING:' + $required) }
@@ -604,6 +606,12 @@ printf '%s\n' "$task_id"
         Copy-Item -LiteralPath $scriptPath -Destination (Join-Path $testScripts 'task-worktree-audit.ps1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-git-hook-context.ps1') -Destination (Join-Path $testScripts 'verify-git-hook-context.ps1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-git-identity.ps1') -Destination (Join-Path $testScripts 'verify-git-identity.ps1')
+        Write-Text (Join-Path $testScripts 'scan-git-objects.ps1') @'
+param([string]$RepositoryRoot,[switch]$StagedOnly,[switch]$Quiet)
+if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path) {
+    throw 'UNEXPECTED_STAGED_SCAN_INVOCATION'
+}
+'@
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/github/configure-local.ps1') -Destination (Join-Path $testGithubScripts 'configure-local.ps1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Destination (Join-Path $testLib 'GitIdentity.psm1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $testGithub 'repository.json')
@@ -626,6 +634,7 @@ printf '%s\n' "$task_id"
             'scripts/task-worktree-audit.ps1',
             'scripts/verify-git-hook-context.ps1',
             'scripts/verify-git-identity.ps1',
+            'scripts/scan-git-objects.ps1',
             'scripts/github/configure-local.ps1',
             'scripts/lib/GitIdentity.psm1',
             'config/github/repository.json',
@@ -810,6 +819,7 @@ printf '%s\n' "$task_id"
             '.githooks/pre-commit',
             '.githooks/pre-push',
             '.githooks/pre-auto-gc',
+            '.githooks/commit-msg',
             'scripts/task-worktree-audit.ps1',
             'scripts/verify-git-hook-context.ps1',
             'scripts/verify-git-identity.ps1',
@@ -910,19 +920,19 @@ printf '%s\n' "$task_id"
                 @{
                     taskId = 'T-018'
                     branchPrefix = 'task/T-018'
-                    reason = 'T-018 custom recovery branch'
+                    reason = 'T-018 custom recovery branch with } | and "quoted text"'
                 }
             )
         } | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText($customRecoveryConfig, $customCfgJson, $utf8)
         $pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
         $customBlock = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig) -PreserveGitContext
-        if ($customBlock.ExitCode -eq 0 -or $customBlock.Output -notmatch 'BLOCKED: T-018 custom recovery branch and cannot be published:') {
+        if ($customBlock.ExitCode -eq 0 -or -not $customBlock.Output.Contains('BLOCKED: T-018 custom recovery branch with } | and "quoted text" and cannot be published:')) {
             throw ('CUSTOM_READONLY_RECOVERY_BRANCH_NOT_BLOCKED:' + $customBlock.Output + $customBlock.Error)
         }
 
         $commitBlock = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Commit','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig) -PreserveGitContext
-        if ($commitBlock.ExitCode -eq 0 -or $commitBlock.Output -notmatch 'BLOCKED: T-018 custom recovery branch; commit through its recovery task:') {
+        if ($commitBlock.ExitCode -eq 0 -or -not $commitBlock.Output.Contains('BLOCKED: T-018 custom recovery branch with } | and "quoted text"; commit through its recovery task:')) {
             throw ('CUSTOM_READONLY_RECOVERY_COMMIT_NOT_BLOCKED:' + $commitBlock.Output + $commitBlock.Error)
         }
 
@@ -942,6 +952,23 @@ printf '%s\n' "$task_id"
         $mismatchErr = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$mismatchConfig) -PreserveGitContext
         if ($mismatchErr.ExitCode -eq 0 -or ($mismatchErr.Output + $mismatchErr.Error) -notmatch 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID') {
             throw ('MISMATCHED_RECOVERY_PREFIX_NOT_REJECTED:' + $mismatchErr.Output + $mismatchErr.Error)
+        }
+        $refs = @('-PublishLocalRef','refs/heads/task/T-019','-PublishRemoteRef','refs/heads/task/T-018-recovery')
+        $baseArgs = @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig)
+        $target = Invoke-NativeProcess $pwshExe ($baseArgs + $refs) -PreserveGitContext
+        if ($target.ExitCode -eq 0 -or -not $target.Output.Contains('and cannot be published: refs/heads/task/T-018-recovery')) {
+            throw 'PUBLISH_TARGET_RECOVERY_RULE_NOT_ENFORCED'
+        }
+        [IO.File]::WriteAllText($customRecoveryConfig, '{"schemaVersion":1,"quarantines":[],"readOnlyRecoveryBranches":[]}', $utf8)
+        $refs[3] = 'refs/heads/task/T-013-recovery'
+        $canonical = Invoke-NativeProcess $pwshExe ($baseArgs + $refs) -PreserveGitContext
+        if ($canonical.ExitCode -eq 0 -or -not $canonical.Output.Contains('and cannot be published: refs/heads/task/T-013-recovery')) {
+            throw 'CANONICAL_PUBLISH_RECOVERY_RULE_NOT_ENFORCED'
+        }
+        [IO.File]::WriteAllText($customRecoveryConfig, '{"schemaVersion":1,"quarantines":[],"readOnlyRecoveryBranches":{} }', $utf8)
+        $malformed = Invoke-NativeProcess $pwshExe ($baseArgs + $refs) -PreserveGitContext
+        if ($malformed.ExitCode -eq 0 -or $malformed.Error -notmatch 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID') {
+            throw 'MALFORMED_RECOVERY_CONFIG_NOT_REJECTED'
         }
     }
     Case 'non-bare linked worktree reporting core.bare=true is blocked' {

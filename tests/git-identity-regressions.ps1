@@ -139,6 +139,14 @@ printf '%s\000' "$#" >> "$PWSSHIM_LOG"
 for argument in "$@"; do printf '%s\000' "$argument" >> "$PWSSHIM_LOG"; done
 printf '\000' >> "$PWSSHIM_LOG"
 case "$PWSSHIM_MODE" in
+    recovery-policy)
+        case "${4:-}" in
+            *task-worktree-audit.ps1)
+                shift 4
+                exec "$(cygpath -u "$PWSSHIM_REAL_PWSH")" -NoLogo -NoProfile -File "$PWSSHIM_REAL_AUDIT" "$@"
+                ;;
+        esac
+        ;;
     precommit-block)
         case "$*" in *verify-git-identity.ps1*) exit 23 ;; esac
         ;;
@@ -584,7 +592,9 @@ try {
             PATH=($script:hookShim.Directory + [IO.Path]::PathSeparator + $env:PATH)
             PWSSHIM_LOG=$script:hookShim.LogPath
             PWSSHIM_STATE=$script:hookShim.StatePath
-            PWSSHIM_MODE='pass'
+            PWSSHIM_MODE='recovery-policy'
+            PWSSHIM_REAL_PWSH=(Get-Process -Id $PID).Path
+            PWSSHIM_REAL_AUDIT=(Join-Path $repoRoot 'scripts/task-worktree-audit.ps1')
             PWSSHIM_DIR=$script:hookShim.DirectoryPosix
             REAL_PRE_PUSH_HOOK=$script:hookShim.PrePushHookPosix
             REAL_PRE_COMMIT_HOOK=$script:hookShim.PreCommitHookPosix

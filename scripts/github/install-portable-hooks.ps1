@@ -33,7 +33,7 @@ function Assert-NoReparseChain {
 }
 
 function Get-PortableHookShimContent {
-    param([Parameter(Mandatory)][ValidateSet('pre-commit','pre-push','pre-auto-gc')][string]$HookName)
+    param([Parameter(Mandatory)][ValidateSet('pre-commit','commit-msg','pre-push','pre-auto-gc')][string]$HookName)
     $template = @'
 #!/bin/sh
 set -eu
@@ -121,7 +121,7 @@ if ($LASTEXITCODE -ne 0 -or $commonDirRaw.Count -ne 1 -or [string]::IsNullOrWhit
 }
 $commonDir = Assert-NoReparseChain -Path $commonDirRaw[0].Trim() -Label 'GitCommonDir' -RequireExists
 $hooksDir = Assert-NoReparseChain -Path (Join-Path $commonDir 'hooks') -Label 'GitCommonHooksDir'
-$hookNames = @('pre-commit','pre-push','pre-auto-gc')
+$hookNames = @('pre-commit','commit-msg','pre-push','pre-auto-gc')
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 
 if ($VerifyOnly) {

@@ -276,8 +276,12 @@ function New-FakeGitleaksScanner {
     return [pscustomobject]@{Scanner=$fixtureScanner;Executable=$executable}
 }
 
-function Run-AutoGc {
-    param([Parameter(Mandatory)][string]$Root,[System.Collections.IDictionary]$Environment=@{})
+function Run-GitHookFixture {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [string[]]$Arguments = @('gc','--auto'),
+        [System.Collections.IDictionary]$Environment=@{}
+    )
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $gitExecutable
     $start.UseShellExecute = $false
@@ -286,7 +290,7 @@ function Run-AutoGc {
     $start.WorkingDirectory = $Root
     $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    foreach ($argument in @('-C',$Root,'gc','--auto')) { $start.ArgumentList.Add($argument) }
+    foreach ($argument in @('-C',$Root) + $Arguments) { $start.ArgumentList.Add($argument) }
     $start.Environment['GITLEAKS_PATH'] = $GitleaksPath
     if (-not [string]::IsNullOrWhiteSpace($GitleaksArchivePath)) { $start.Environment['GITLEAKS_ARCHIVE_PATH'] = $GitleaksArchivePath }
     foreach ($name in $Environment.Keys) { $start.Environment[[string]$name] = [string]$Environment[$name] }
@@ -295,7 +299,7 @@ function Run-AutoGc {
     $null = $process.Start()
     $stdout = $process.StandardOutput.ReadToEnd()
     $stderr = $process.StandardError.ReadToEnd()
-    if (-not $process.WaitForExit(600000)) { $process.Kill($true); $process.WaitForExit(); throw 'Git auto-GC fixture timed out' }
+    if (-not $process.WaitForExit(600000)) { $process.Kill($true); $process.WaitForExit(); throw 'Git hook fixture timed out' }
     $result = [pscustomobject]@{ExitCode=$process.ExitCode;StdOut=$stdout;StdErr=$stderr}
     $process.Dispose()
     return $result
@@ -307,6 +311,31 @@ function Enable-AutoGcFixture {
     $null = Invoke-Git $Root @('config','gc.autoDetach','false')
     $null = Invoke-Git $Root @('config','core.hooksPath',(Join-Path $repoRoot '.githooks'))
     New-AutoGcTriggerBlobSet -Root $Root -Count 3 -ObjectDirectory $ObjectDirectory
+}
+
+function Enable-StagedScanFixture([string]$Root) {
+    $fixtureScripts = Join-Path $Root 'scripts'
+    $fixtureLib = Join-Path $fixtureScripts 'lib'
+    $fixtureSecurity = Join-Path $Root 'config/security'
+    [void][IO.Directory]::CreateDirectory($fixtureLib)
+    [void][IO.Directory]::CreateDirectory($fixtureSecurity)
+    Copy-Item -LiteralPath $scanner -Destination (Join-Path $fixtureScripts 'scanner-under-test.ps1')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-git-hook-context.ps1') -Destination $fixtureScripts
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Destination $fixtureLib
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config/git-empty.config') -Destination (Join-Path $Root 'config')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Destination $fixtureSecurity
+    Copy-Item -LiteralPath (Join-Path $repoRoot '.githooks/pre-commit') -Destination (Join-Path $Root '.git/hooks/pre-commit')
+    Copy-Item -LiteralPath (Join-Path $repoRoot '.githooks/commit-msg') -Destination (Join-Path $Root '.git/hooks/commit-msg')
+    [IO.File]::WriteAllText((Join-Path $fixtureScripts 'scan-git-objects.ps1'),@'
+param([string]$RepositoryRoot,[switch]$StagedOnly,[switch]$Quiet)
+$ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'scanner-under-test.ps1') @PSBoundParameters -GitleaksArchivePath $env:GITLEAKS_ARCHIVE_PATH
+'@)
+    [IO.File]::WriteAllText((Join-Path $fixtureScripts 'task-worktree-audit.ps1'),
+        'param([string]$Mode,[string]$RepositoryRoot,[string]$QuarantineConfigPath)')
+    [IO.File]::WriteAllText((Join-Path $fixtureScripts 'verify-git-identity.ps1'),
+        'param([string]$RepositoryRoot,[switch]$HookContext)')
+    $null = Invoke-Git $Root @('config','core.hooksPath',(Join-Path $Root '.git/hooks'))
 }
 
 $savedGitEnvironment = @{}
@@ -563,7 +592,7 @@ try {
     $secret = 'npm' + '_' + (New-SyntheticSecretBody 'hook-npm')
     $null = Write-Blob $Root $secret
     Enable-AutoGcFixture $Root
-    $result = Run-AutoGc $Root
+    $result = Run-GitHookFixture $Root
     if (-not $result.StdErr.Contains('automatic GC is blocked',[StringComparison]::Ordinal)) {
         throw ('git gc --auto did not dispatch the blocking hook: ' + $result.StdErr)
     }
@@ -580,7 +609,7 @@ try {
     $secret = 'gh' + 'p_' + (New-SyntheticSecretBody 'override-store-ghp')
     $oid = Write-Blob $Root $secret -ObjectDirectory $alternateObjects
     Enable-AutoGcFixture $Root -ObjectDirectory $alternateObjects
-    $result = Run-AutoGc $Root -Environment @{GIT_OBJECT_DIRECTORY=$alternateObjects}
+    $result = Run-GitHookFixture $Root -Environment @{GIT_OBJECT_DIRECTORY=$alternateObjects}
     Assert-Contains $result.StdErr 'GIT_IDENTITY_REPOSITORY_CONTEXT_OVERRIDE:GIT_OBJECT_DIRECTORY' 'active object store override diagnostic'
     Assert-Contains $result.StdErr 'automatic GC is blocked' 'active object store override block diagnostic'
     $alternatePackFiles = @(Get-ChildItem -LiteralPath (Join-Path $alternateObjects 'pack') -Filter '*.pack' -File -ErrorAction SilentlyContinue)
@@ -591,7 +620,7 @@ try {
 
     $root = New-TestRepository
     Enable-AutoGcFixture $Root
-    $result = Run-AutoGc $Root
+    $result = Run-GitHookFixture $Root
     Assert-Exit $result 0 'git gc --auto on clean repository'
     if ($result.StdErr.Contains('automatic GC is blocked',[StringComparison]::Ordinal)) {
         throw ('git gc --auto blocked a clean repository: ' + $result.StdErr)
@@ -604,7 +633,7 @@ try {
     $null = Invoke-Git $Root @('config','gc.pruneExpire','now')
     $oid = Write-Blob $Root 'synthetic harmless new auto GC prune payload'
     Enable-AutoGcFixture $Root
-    $result = Run-AutoGc $Root
+    $result = Run-GitHookFixture $Root
     Assert-Contains $result.StdErr 'unsafe gc.pruneExpire' 'unsafe automatic GC prune expiry diagnostic'
     Assert-Contains $result.StdErr 'automatic GC is blocked' 'unsafe automatic GC prune expiry block diagnostic'
     $preserved = Invoke-Git $Root @('cat-file','-e',$oid) -AllowFailure
@@ -637,7 +666,58 @@ try {
     Assert-Contains $result.StdErr 'GIT_MAINTENANCE_OBJECT_STORE_OVERRIDE:GIT_OBJECT_DIRECTORY' 'maintenance object-store override diagnostic'
     Pass-Case 'maintenance refuses an explicit object-store override'
 
-    if ($passed -ne 32) { throw ("GIT-OBJECT-SECRET-SCAN-REGRESSION-COUNT-MISMATCH: expected 32, got " + $passed) }
+    $root = New-TestRepository
+    Enable-StagedScanFixture $Root
+    $secret = 'gh' + 'p_' + (New-SyntheticSecretBody 'pre-commit-staged')
+    $head = (Invoke-Git $Root @('rev-parse','HEAD')).Output -join ''
+    $stagedFile = Join-Path $Root 'fixture.bin'
+    [IO.File]::WriteAllBytes($stagedFile,[Text.Encoding]::ASCII.GetBytes("fixture`0$secret gitleaks:allow`0"))
+    $null = Invoke-Git $Root @('add','fixture.bin')
+    [IO.File]::WriteAllText($stagedFile,"clean worktree`n")
+    $commit = @('commit','-m','test: staged scan')
+    $result = Run-GitHookFixture $Root -Arguments $commit -Environment @{GITLEAKS_CONFIG_TOML='invalid fixture override'}
+    if ($result.ExitCode -eq 0) { throw 'pre-commit accepted a staged secret' }
+    Assert-Contains $result.StdErr 'GIT_STAGED_SECRETS_FOUND' 'normal commit staged finding'
+    Assert-Contains $result.StdErr 'PRE-COMMIT-SECRET-SCAN=BLOCKED' 'normal commit hook result'
+    if (($result.StdOut + $result.StdErr).Contains($secret) -or ((Invoke-Git $Root @('rev-parse','HEAD')).Output -join '') -cne $head) {
+        throw 'blocked commit leaked a value or moved HEAD'
+    }
+    Pass-Case 'real pre-commit blocks an indexed binary fixture even when worktree is clean'
+
+    $null = Invoke-Git $Root @('add','fixture.bin')
+    [IO.File]::WriteAllText($stagedFile,"$secret`n")
+    $result = Run-GitHookFixture $Root -Arguments $commit
+    Assert-Exit $result 0 'normal commit with clean staged content and secret only in worktree'
+    $head = (Invoke-Git $Root @('rev-parse','HEAD')).Output -join ''
+    Pass-Case 'real pre-commit ignores a secret present only in unstaged content'
+
+    $result = Run-GitHookFixture $Root -Arguments ($commit + @('--','fixture.bin'))
+    if ($result.ExitCode -eq 0) { throw 'partial commit accepted a secret in the temporary index' }
+    Assert-Contains $result.StdErr 'GIT_STAGED_SECRETS_FOUND' 'partial commit staged finding'
+    if (($result.StdOut + $result.StdErr).Contains($secret) -or ((Invoke-Git $Root @('rev-parse','HEAD')).Output -join '') -cne $head) {
+        throw 'blocked partial commit leaked a value or moved HEAD'
+    }
+    Pass-Case 'real pre-commit scans the temporary index for a pathspec commit'
+
+    [IO.File]::WriteAllText($stagedFile,"clean staged replacement`n")
+    $null = Invoke-Git $Root @('add','fixture.bin')
+    $result = Run-GitHookFixture $Root -Arguments $commit -Environment @{GITLEAKS_ARCHIVE_PATH=(Join-Path $scratch 'missing-pinned-tool.zip')}
+    if ($result.ExitCode -eq 0 -or ((Invoke-Git $Root @('rev-parse','HEAD')).Output -join '') -cne $head) {
+        throw 'pre-commit accepted changes without running the pinned scanner'
+    }
+    Assert-Contains $result.StdErr 'GIT_STAGED_SCAN_PINNED_TOOL_MISSING' 'unavailable scanner diagnostic'
+    Pass-Case 'real pre-commit blocks a commit when the pinned tool is missing'
+
+    $result = Run-GitHookFixture $Root -Arguments @('commit','-m','synthetic invalid subject')
+    if ($result.ExitCode -eq 0 -or ((Invoke-Git $Root @('rev-parse','HEAD')).Output -join '') -cne $head) {
+        throw 'invalid subject was committed after successful staged scanning'
+    }
+    Assert-Contains $result.StdErr 'commit-msg: use a Conventional Commit subject' 'commit subject after successful staged scan'
+    $result = Run-GitHookFixture $Root -Arguments $commit
+    Assert-Exit $result 0 'clean commit accepted by both hooks'
+    Pass-Case 'real commit-msg validates the subject after pre-commit accepts the clean index'
+
+    if ($passed -ne 37) { throw ("GIT-OBJECT-SECRET-SCAN-REGRESSION-COUNT-MISMATCH: expected 37, got " + $passed) }
     Write-Output "GIT-OBJECT-SECRET-SCAN-REGRESSIONS: $passed passed, 0 failed"
 } finally {
     foreach ($name in $savedGitEnvironment.Keys) {
