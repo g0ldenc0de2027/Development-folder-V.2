@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import { PassThrough } from 'node:stream';
@@ -10,7 +11,7 @@ import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
-import { runQueueOperator } from '../scripts/operator.mjs';
+import { runOperator } from '../scripts/operator.mjs';
 import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverClaudeCatalog, discoverCodexCatalog, discoverCursorCatalog, discoverDeepSeekHarnessCatalog, discoverGitHubCopilotCatalog, discoverGrokBotCatalog, discoverKimiCatalog, discoverKiroCatalog, discoverMiniMaxCodeCatalog, discoverQoderCatalog, discoverWorkBuddyCatalog, discoverXiaomiMimoCatalog, discoverZCodeCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, NPM_CLI_PACKAGES, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
@@ -689,7 +690,7 @@ test('Local operator requires a terminal and confirmation before updating the qu
     output.on('data', (chunk) => {
       if (chunk.toString().includes('to confirm')) setImmediate(() => input.write(answer + '\n'));
     });
-    return runQueueOperator(['queue', command, ...args], { input, output, resolveRoots: getRoots });
+    return runOperator(['queue', command, ...args], { input, output, resolveRoots: getRoots });
   }
 
   await assert.rejects(run('pause', 'pause', { interactive: false }), /INTERACTIVE_TERMINAL_REQUIRED/);
@@ -711,6 +712,137 @@ test('Local operator requires a terminal and confirmation before updating the qu
   assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
   const event = JSON.parse(await fs.readFile(path.join(sb.dataDir, 'operator-audit.jsonl'), 'utf8'));
   assert.equal(event.action, 'pause_queue');
+});
+
+test('Local operator launches only a confirmed wave and stops its owned Windows process tree', {
+  skip: process.platform !== 'win32', timeout: 45_000,
+}, async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const hubRoot = path.join(sb.hubRoot, 'Тест Hub & локальный');
+  await fs.mkdir(hubRoot);
+  const config = path.join(hubRoot, 'control-plane-config.json');
+  const manifestName = 'tickets-proof.json';
+  const manifest = path.join(hubRoot, manifestName);
+  const target = path.join(hubRoot, 'Invoke-AutoOrchestrator.ps1');
+  const store = new ControlConfigStore({ roots: { ...sb, hubRoot } });
+  await store.writeControlConfig({ maxParallelWave: 2, queuePaused: false });
+  await fs.writeFile(manifest, '[]');
+  await fs.writeFile(target, [
+    'param($Action,$ManifestPath,$MaxParallel,$TimeoutMinutes,$MaxAttempts,$ControlConfigPath,[switch]$EnableFailover)',
+    'if ($Action -ne "RunWave" -or $MaxParallel -ne "2" -or !(Test-Path -LiteralPath $ManifestPath) -or !(Test-Path -LiteralPath $ControlConfigPath)) { exit 81 }',
+    '[Console]::WriteLine("SYNTHETIC_READY")',
+    'if ((Get-Content -LiteralPath $ManifestPath -Raw) -eq "[]") { exit 7 }',
+    '$child = Start-Process -FilePath (Join-Path $PSHOME "pwsh.exe") -ArgumentList "-NoProfile", "-Command", "Start-Sleep -Seconds 14" -PassThru -WindowStyle Hidden',
+    '[Console]::WriteLine("SYNTHETIC_TREE:$PID,$($child.Id)")',
+    'Start-Sleep -Seconds 15',
+    'exit 82',
+  ].join('\n'));
+
+  function run(answer, { stop = false, name = manifestName } = {}) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const signals = new EventEmitter();
+    let text = '';
+    let managedIds = [];
+    let requested = false;
+    input.isTTY = true;
+    output.isTTY = true;
+    output.on('data', (chunk) => {
+      const seen = chunk.toString();
+      text += seen;
+      if (seen.includes('to confirm')) {
+        setImmediate(() => answer === null ? input.end() : input.write(answer + '\n'));
+      }
+      const tree = /SYNTHETIC_TREE:(\d+),(\d+)\r?\n/.exec(text);
+      if (stop && tree && !requested) {
+        managedIds = tree.slice(1).map(Number);
+        requested = true;
+        signals.emit('SIGINT');
+      }
+    });
+    return runOperator(['wave', 'run', name], {
+      input, output, signals, resolveRoots: async () => ({ ...sb, hubRoot }),
+    }).then((code) => ({ code, text, managedIds }));
+  }
+
+  await assert.rejects(run('run ../tickets.json', { name: '../tickets.json' }), /INVALID_MANIFEST_NAME/);
+  assert.equal((await run('cancel')).code, 1);
+  assert.equal((await run(null)).code, 1);
+  await store.writeControlConfig({ maxParallelWave: 2, queuePaused: true });
+  await assert.rejects(run('run ' + manifestName), /QUEUE_PAUSED_RESUME_BEFORE_RUN/);
+  await store.writeControlConfig({ maxParallelWave: 2, queuePaused: false });
+  const completed = await run('run ' + manifestName);
+  assert.equal(completed.code, 7, completed.text);
+  assert.match(completed.text, /SYNTHETIC_READY/);
+
+  await fs.writeFile(manifest, '[1]');
+  const spectator = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { windowsHide: true, stdio: 'ignore' });
+  t.after(() => new Promise((resolve) => {
+    if (spectator.exitCode !== null || spectator.signalCode !== null) return resolve();
+    spectator.once('exit', resolve);
+    spectator.kill();
+  }));
+  const stopped = await run('run ' + manifestName, { stop: true });
+  assert.equal(stopped.code, 130, stopped.text);
+  assert.equal(stopped.managedIds.length, 2);
+  for (const id of stopped.managedIds) assert.throws(() => process.kill(id, 0), { code: 'ESRCH' });
+  assert.equal(process.kill(spectator.pid, 0), true);
+
+  const audit = (await fs.readFile(path.join(hubRoot, 'logs', 'operator-audit.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(audit.map((event) => event.action), [
+    'run_wave_requested', 'run_wave_finished', 'run_wave_requested', 'run_wave_finished',
+  ]);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
+
+  // An abrupt Node exit must release the helper's control pipe and clean the whole job.
+  const runnerUrl = pathToFileURL(path.join(CC_ROOT, 'scripts', 'operator.mjs')).href;
+  const ownerProgram = [
+    'import { PassThrough } from "node:stream";',
+    'import { runOperator } from ' + JSON.stringify(runnerUrl) + ';',
+    'const input = new PassThrough();',
+    'input.isTTY = true; process.stdout.isTTY = true;',
+    'const config = JSON.parse(process.argv[1]);',
+    'setImmediate(() => input.write(config.confirm + "\\n"));',
+    'process.exitCode = await runOperator(config.args, { input, output: process.stdout, errorOutput: process.stderr, resolveRoots: async () => config.roots });',
+  ].join('\n');
+  const owner = spawn(process.execPath, ['--input-type=module', '-e', ownerProgram, JSON.stringify({
+    confirm: 'run ' + manifestName, args: ['wave', 'run', manifestName], roots: { ...sb, hubRoot },
+  })], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let diagnostic = '';
+  owner.stderr.on('data', (chunk) => { diagnostic += chunk.toString(); });
+  const ownerClosed = new Promise((resolve, reject) => {
+    owner.once('close', resolve);
+    owner.once('error', reject);
+  });
+  const { promise: treeReady, resolve: foundTree } = Promise.withResolvers();
+  let ownerOutput = '';
+  owner.stdout.on('data', (chunk) => {
+    ownerOutput += chunk.toString();
+    const match = /SYNTHETIC_TREE:(\d+),(\d+)\r?\n/.exec(ownerOutput);
+    if (match) foundTree(match.slice(1).map(Number));
+  });
+  let tree;
+  try {
+    tree = await Promise.race([treeReady, ownerClosed.then(() => {
+      throw new Error('Synthetic operator exited before launching a tree: ' + diagnostic + ownerOutput);
+    })]);
+    for (const id of tree) assert.equal(process.kill(id, 0), true);
+  } finally {
+    if (owner.exitCode === null && owner.signalCode === null) owner.kill();
+    await ownerClosed;
+  }
+  function isAlive(id) {
+    try { return process.kill(id, 0); }
+    catch (err) { if (err.code === 'ESRCH') return false; throw err; }
+  }
+  const deadline = Date.now() + 5000;
+  while (tree.some(isAlive) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(tree.map(isAlive), [false, false]);
+  assert.equal(process.kill(spectator.pid, 0), true);
+  const afterOwnerLoss = (await fs.readFile(path.join(hubRoot, 'logs', 'operator-audit.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(afterOwnerLoss.length, 5);
+  assert.equal(afterOwnerLoss.at(-1).action, 'run_wave_requested');
 });
 
 test('Trusted registry preserves extension and ticket validation, confirmation and lifecycle', async (t) => {
