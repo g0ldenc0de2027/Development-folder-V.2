@@ -53,6 +53,9 @@ function gh {
             required_review_thread_resolution = $script:fixturePolicy.rules.requireResolvedReviewThreads
             allowed_merge_methods = @($script:fixturePolicy.mergeMethod)
         } }
+    if ($null -ne $script:fixtureMock['ReviewCountOverride']) {
+        $prRule.parameters.required_approving_review_count = $script:fixtureMock.ReviewCountOverride
+    }
 
     if ($args[0] -ceq 'pr' -and $args[1] -ceq 'view') {
         if ($args[-1] -like '*mergeCommit*' -and -not $script:fixtureMock.MergeFailure) {
@@ -78,6 +81,11 @@ function gh {
         return 'HTTP/2.0 204 No Content'
     }
     if ($args -ccontains '--slurp' -and $args -ccontains "repos/$script:fixtureSlug/rules/branches/main") {
+        if ($script:fixtureMock['ReadActiveRules']) {
+            if ($script:fixtureMock['ActiveRulesUnavailable']) { $global:LASTEXITCODE = 1; return }
+            $firstPage = @($prRule, @{type='deletion'}, @{type='non_fast_forward'}, @{type='required_linear_history'})
+            return ConvertTo-Json -InputObject @($firstPage, @($statusRule)) -Depth 15 -Compress
+        }
         return ConvertTo-Json -InputObject (, @($statusRule)) -Depth 15 -Compress
     }
     if ($script:fixtureMock.TransientFailEndpoint -and $args.Count -ge 4 -and $args[3] -ceq $script:fixtureMock.TransientFailEndpoint -and $script:fixtureMock.TransientFailRemaining -gt 0) {
@@ -147,10 +155,12 @@ function gh {
         }
         "repos/$script:fixtureSlug/rulesets?per_page=100" { , @(@{ id = 21; name = $script:fixturePolicy.name }) }
         "repos/$script:fixtureSlug/rulesets/21" {
-            @{ target = $script:fixtureMock.Target; enforcement = $script:fixturePolicy.enforcement; bypass_actors = @()
+            $ruleset = @{ target = $script:fixtureMock.Target; enforcement = $script:fixturePolicy.enforcement
                 conditions = @{ ref_name = @{ include = $script:fixturePolicy.include; exclude = @() } }
                 rules = @($prRule, $statusRule, @{ type = 'deletion' }, @{ type = 'non_fast_forward' },
                     @{ type = 'required_linear_history' }) }
+            if (-not $script:fixtureMock['BypassActorsHidden']) { $ruleset.bypass_actors = @() }
+            $ruleset
         }
         default { throw "Unexpected mock gh endpoint: $($args[3])" }
     }
@@ -166,12 +176,12 @@ function Invoke-Preflight {
     } catch { return $_.Exception.Message }
 }
 
-function Invoke-SettingsAudit {
+function Invoke-SettingsAudit([switch]$ActiveMainRulesOnly) {
     $originalError = [Console]::Error
     $capturedError = [IO.StringWriter]::new()
     try {
         [Console]::SetError($capturedError)
-        $stdout = & (Join-Path $github 'verify-settings.ps1') -RequireStatusCheck
+        $stdout = & (Join-Path $github 'verify-settings.ps1') -RequireStatusCheck -ActiveMainRulesOnly:$ActiveMainRulesOnly
         return @{ ExitCode = $LASTEXITCODE; StdOut = $stdout -join [char]10; StdErr = $capturedError.ToString() }
     } finally {
         [Console]::SetError($originalError)
@@ -201,6 +211,27 @@ Assert-That ($mutationMessage.Contains('HTTP 403') -and -not $mutationMessage.Co
 
 $settings = Invoke-SettingsAudit
 Assert-That ($settings.ExitCode -eq 0 -and $settings.StdOut.Contains('GITHUB_SETTINGS_AUDIT=PASS_WITH_RECORDED_LIMITS')) 'GitHub settings accepts the branch ruleset and required check'
+$script:fixtureMock.ReadActiveRules = $true
+$settings = Invoke-SettingsAudit -ActiveMainRulesOnly
+Assert-That ($settings.ExitCode -eq 0 -and $settings.StdOut.Contains('GITHUB_ACTIVE_MAIN_RULES=PASS') -and
+    -not $settings.StdOut.Contains('GitHub CLI authentication')) 'Active-main audit accepts paginated rules without privileged settings checks'
+$script:fixtureMock.ReviewCountOverride = [int]$script:fixturePolicy.rules.requiredApprovingReviewCount + 1
+$settings = Invoke-SettingsAudit -ActiveMainRulesOnly
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('review count mismatch')) 'Active-main audit detects drift in required approving reviews'
+$script:fixtureMock.ReviewCountOverride = $null
+$script:fixtureMock.ExtraCheck = $true
+$settings = Invoke-SettingsAudit -ActiveMainRulesOnly
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('required status check')) 'Active-main audit rejects a conflicting status source'
+$script:fixtureMock.ExtraCheck = $false
+$script:fixtureMock.ActiveRulesUnavailable = $true
+$settings = Invoke-SettingsAudit -ActiveMainRulesOnly
+Assert-That ($settings.ExitCode -ne 0 -and -not $settings.StdOut.Contains('GITHUB_ACTIVE_MAIN_RULES=PASS')) 'Active-main audit fails closed when API access is unavailable'
+$script:fixtureMock.ActiveRulesUnavailable = $false
+$script:fixtureMock.ReadActiveRules = $false
+$script:fixtureMock.BypassActorsHidden = $true
+$settings = Invoke-SettingsAudit
+Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('bypass actors are unavailable')) 'Full settings audit reports insufficient visibility of bypass actors'
+$script:fixtureMock.BypassActorsHidden = $false
 $script:fixtureMock.Target = 'tag'
 $settings = Invoke-SettingsAudit
 Assert-That ($settings.ExitCode -ne 0 -and $settings.StdErr.Contains('ruleset target')) 'GitHub settings rejects a non-branch ruleset'
