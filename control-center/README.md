@@ -35,6 +35,16 @@ pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-ins
 - **CSRF & Secret Hygiene:** CSRF tokens are sent only over loopback/HTTPS origins; `redaction.mjs` strips AWS/Google keys, bearer tokens, bare JWTs, lowercase passwords, and connection strings.
 - **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run build && npm test`).
 
+## Configuration lock recovery
+
+Concurrent writers wait for the config lock. An interrupted process can leave
+a `control-plane-config.json.lock` file. The lock records the process ID and
+acquisition time when owner metadata could be written. Stop all Control Center
+processes and local config writers and confirm they have exited before
+removing an abandoned lock. After `CONFIG_LOCK_RELEASE_FAILED`, check the
+configuration before retrying because the preceding write may have succeeded.
+
+
 ## Rule 15 Internationalization Exception (`[OWNER-GATE] A4`)
 
 Per approved owner decision **`A4`**, DF Control Center (`control-center/`) is a local developer-only IDE MCP App intentionally delivered with Russian UI labels on the owner's workstation and therefore carries an explicit Rule 15 exemption in `spec/ТЗ.md` (`NFR-006`). End-user / portable dashboard UI in `scripts/project-viewer.html` maintains full 10-locale Rule 15 localization (`87` keys × `10` locales = `870` strings).

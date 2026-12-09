@@ -603,32 +603,37 @@ export class ControlConfigStore {
   async withConfigLock(fn, timeoutMs = 4000) {
     const lockPath = `${this.controlConfigPath}.lock`;
     await fs.mkdir(path.dirname(lockPath), { recursive: true });
-    const deadline = Date.now() + timeoutMs;
-    let fh = null;
-    while (!fh) {
+    const deadline = performance.now() + timeoutMs;
+    let handle;
+    while (!handle) {
       try {
-        fh = await fs.open(lockPath, 'wx');
-        await fh.writeFile(JSON.stringify({ pid: process.pid, atUtc: new Date().toISOString() }), 'utf8');
+        handle = await fs.open(lockPath, 'wx');
       } catch (err) {
-        if (err?.code !== 'EEXIST') throw err;
-        try {
-          const st = await fs.stat(lockPath);
-          if ((Date.now() - st.mtimeMs) > 15000) {
-            await fs.unlink(lockPath).catch(() => {});
-            continue;
-          }
-        } catch {}
-        if (Date.now() >= deadline) {
-          throw new Error('CONFIG_LOCK_TIMEOUT');
+        const exists = err?.code === 'EEXIST';
+        const windowsSharingError = process.platform === 'win32' && err?.code === 'EPERM';
+        if (!exists && !windowsSharingError) throw err;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          if (exists) throw new Error('CONFIG_LOCK_TIMEOUT');
+          throw err;
         }
-        await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 20)));
+        await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, 15 + Math.random() * 20)));
       }
     }
+
+    let operationSucceeded = false;
     try {
-      return await fn();
+      await handle.writeFile(JSON.stringify({ pid: process.pid, atUtc: new Date().toISOString() }), 'utf8');
+      const result = await fn();
+      operationSucceeded = true;
+      return result;
     } finally {
-      try { await fh.close(); } catch {}
-      try { await fs.unlink(lockPath); } catch {}
+      try {
+        await handle.close();
+        await fs.unlink(lockPath);
+      } catch (err) {
+        if (operationSucceeded) throw new Error('CONFIG_LOCK_RELEASE_FAILED', { cause: err });
+      }
     }
   }
 

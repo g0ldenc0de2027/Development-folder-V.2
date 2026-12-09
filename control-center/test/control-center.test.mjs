@@ -3935,6 +3935,91 @@ test('T-293 audit remediation regressions: security boundaries, config lock, eme
   assert.ok(cmdkHtml.includes('role="dialog"') && cmdkHtml.includes('aria-modal="true"'));
 });
 
+test('config lock cleans up when owner metadata cannot be written', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: sb });
+  const lockPath = `${store.controlConfigPath}.lock`;
+  const nativeOpen = fs.open.bind(fs);
+  const metadataError = Object.assign(new Error('simulated short write'), { code: 'EIO' });
+  const mock = t.mock.method(fs, 'open', async (file, flags, ...rest) => {
+    const handle = await nativeOpen(file, flags, ...rest);
+    if (file === lockPath && flags === 'wx') {
+      t.mock.method(handle, 'writeFile', async () => { throw metadataError; });
+    }
+    return handle;
+  });
+
+  await assert.rejects(store.mutateControlConfig(() => assert.fail('unexpected commit')), metadataError);
+  mock.mock.restore();
+  await assert.rejects(fs.stat(lockPath), { code: 'ENOENT' });
+  const result = await store.mutateControlConfig((config) => ({ ...config, queuePaused: true }));
+  assert.equal(result.queuePaused, true);
+});
+
+test('config lock bounds Windows sharing errors and never expires an active lock by age', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: sb });
+  const lockPath = `${store.controlConfigPath}.lock`;
+
+  if (process.platform === 'win32') {
+    const nativeOpen = fs.open.bind(fs);
+    const denied = Object.assign(new Error('simulated Windows sharing error'), { code: 'EPERM' });
+    let remaining = 1;
+    const mock = t.mock.method(fs, 'open', (file, flags, ...rest) => {
+      if (file === lockPath && flags === 'wx' && remaining > 0) {
+        remaining--;
+        return Promise.reject(denied);
+      }
+      return nativeOpen(file, flags, ...rest);
+    });
+    assert.equal(await store.withConfigLock(() => 'acquired'), 'acquired');
+    mock.mock.restore();
+
+    const permanent = t.mock.method(fs, 'open', (file, flags, ...rest) => {
+      if (file === lockPath && flags === 'wx') return Promise.reject(denied);
+      return nativeOpen(file, flags, ...rest);
+    });
+    await assert.rejects(store.withConfigLock(() => assert.fail('unexpected commit'), 40), denied);
+    permanent.mock.restore();
+  }
+
+  await store.withConfigLock(async () => {
+    const previousTime = new Date(Date.now() - 60_000);
+    await fs.utimes(lockPath, previousTime, previousTime);
+    await assert.rejects(
+      () => store.withConfigLock(() => assert.fail('second writer acquired active lock'), 30),
+      /CONFIG_LOCK_TIMEOUT/,
+    );
+    assert.equal(JSON.parse(await fs.readFile(lockPath, 'utf8')).pid, process.pid);
+  });
+  await assert.rejects(fs.stat(lockPath), { code: 'ENOENT' });
+});
+
+test('config lock reports release failure without replacing a failed operation', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: sb });
+  const lockPath = `${store.controlConfigPath}.lock`;
+  const nativeUnlink = fs.unlink.bind(fs);
+  const releaseError = Object.assign(new Error('simulated release failure'), { code: 'EPERM' });
+  const mock = t.mock.method(fs, 'unlink', (file) => {
+    if (file === lockPath) return Promise.reject(releaseError);
+    return nativeUnlink(file);
+  });
+
+  await assert.rejects(
+    store.withConfigLock(() => 'committed'),
+    (error) => error.message === 'CONFIG_LOCK_RELEASE_FAILED' && error.cause === releaseError,
+  );
+  await nativeUnlink(lockPath);
+
+  const primary = new Error('simulated operation failure');
+  await assert.rejects(store.withConfigLock(() => { throw primary; }), primary);
+  mock.mock.restore();
+});
+
 test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async () => {
   // 1. SEC-08: CSP meta tag verified in dist/app.html
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
