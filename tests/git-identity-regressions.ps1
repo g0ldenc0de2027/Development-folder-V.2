@@ -124,12 +124,12 @@ function Find-GitForWindowsShellRoot([string[]]$StartPaths) {
     return $null
 }
 function ConvertTo-FixtureMsysPath([string]$Cygpath, [string]$Path) {
-    $result = Invoke-GitProcess -Executable $Cygpath -Arguments @('-u', '--', $Path)
-    $converted = $result.StdOut.Trim()
-    if ($result.ExitCode -ne 0 -or -not $converted.StartsWith('/')) {
+    # cygpath -u can emit /tmp, whose target depends on the child process environment.
+    $result = Invoke-GitProcess -Executable $Cygpath -Arguments @('-m', '--', $Path)
+    if ($result.ExitCode -ne 0 -or $result.StdOut.Trim() -notmatch '^(?<drive>[A-Z]):(?<suffix>/.*)$') {
         throw ('GIT_IDENTITY_SHIM_PATH_CONVERSION_FAILED:' + $result.ExitCode)
     }
-    return $converted
+    return '/' + $Matches.drive.ToLowerInvariant() + $Matches.suffix
 }
 function New-PwshShim([string]$Directory,[string]$LogPath) {
     $gitExe = (Get-Command git -ErrorAction Stop).Source
@@ -191,6 +191,7 @@ exit 0
     return [pscustomobject]@{
         Directory=$Directory
         ShellPath=$sh
+        Cygpath=$cygpath
         DirectoryPosix=(ConvertTo-FixtureMsysPath $cygpath $Directory)
         LogPath=(ConvertTo-FixtureMsysPath $cygpath $LogPath)
         StatePath=(ConvertTo-FixtureMsysPath $cygpath (Join-Path $Directory 'state.txt'))
@@ -1180,7 +1181,29 @@ function Assert-GitWorktreeEnvironment {
             }
         }
     }
-    if ($passed -ne 44) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 44, got ' + $passed) }
+    Case 'GIT-ID-045 shim file paths are independent of the child process temporary directory' {
+        $conversionTemp = Join-Path $scratch 'convert-temp'
+        $executionTemp = Join-Path $scratch 'execute-temp'
+        [void][IO.Directory]::CreateDirectory($executionTemp)
+        $probe = Join-Path $conversionTemp 'probe.txt'
+        WriteText $probe 'temporary path fixture'
+        $savedTemp = $env:TEMP
+        $savedTmp = $env:TMP
+        try {
+            $env:TEMP = $conversionTemp
+            $env:TMP = $conversionTemp
+            $pathInShell = ConvertTo-FixtureMsysPath $hookShim.Cygpath $probe
+        } finally {
+            $env:TEMP = $savedTemp
+            $env:TMP = $savedTmp
+        }
+        $found = Invoke-GitProcess -Executable $hookShim.ShellPath -Arguments @('-c','test -f "$1"','sh',$pathInShell) -Environment @{
+            TEMP=$executionTemp
+            TMP=$executionTemp
+        }
+        if ($found.ExitCode -ne 0) { throw 'GIT_IDENTITY_SHIM_FILE_NOT_FOUND_WITH_DIFFERENT_TEMP' }
+    }
+    if ($passed -ne 45) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 45, got ' + $passed) }
     Write-Output ('GIT-IDENTITY-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {
