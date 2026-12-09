@@ -14,7 +14,7 @@ const ideViewActions = new Set([
   'analytics-granularity', 'analytics-sync', 'analytics-task-filter', 'close-drawer',
   'close-modal', 'close-signals-drawer', 'copy-batch-summary', 'cycle-theme', 'exec-cmdk',
   'export-analytics-csv', 'export-analytics-json', 'filter-extended', 'filter-free-radar',
-  'inspect-ticket', 'jump-next-blocker', 'open-cmdk', 'open-ide-file', 'open-link',
+  'inspect-ticket', 'jump-next-blocker', 'open-cmdk', 'open-link',
   'open-project-analytics', 'open-signals-drawer', 'refresh-now', 'refresh-pr-digest',
   'refresh-prs', 'read-ticket-artifact', 'read-v2-card', 'set-channel', 'set-leaderboard-metric',
   'set-log-filter', 'set-models-sort', 'set-queue-filter', 'set-tasks-mode', 'set-usage-period',
@@ -1272,10 +1272,6 @@ document.addEventListener('click', async (ev) => {
       state.logContent = res.content;
       setActiveTab('logs-scoreboard');
       return render();
-    }
-    if (action === 'open-ide-file') {
-      const ok = await transport.openWorkspaceFile(btn.dataset.path);
-      return addToast(ok ? 'Открыто во вкладке IDE' : 'В текущем окне вкладка файла недоступна', ok ? 'ok' : 'err');
     }
     if (action === 'ask-coordinator-ticket') {
       await transport.sendCoordinatorMessage(`Проверь тикет ${btn.dataset.ticket} через DF Control Center.`);

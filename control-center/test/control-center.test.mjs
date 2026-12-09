@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
 import { runOperator } from '../scripts/operator.mjs';
+import { renderTicketDrawer } from '../src/ui/views/delivery-views.mjs';
 import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverClaudeCatalog, discoverCodexCatalog, discoverCursorCatalog, discoverDeepSeekHarnessCatalog, discoverGitHubCopilotCatalog, discoverGrokBotCatalog, discoverKimiCatalog, discoverKiroCatalog, discoverMiniMaxCodeCatalog, discoverQoderCatalog, discoverWorkBuddyCatalog, discoverXiaomiMimoCatalog, discoverZCodeCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, NPM_CLI_PACKAGES, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
@@ -521,9 +522,16 @@ test('MCP stdio serves the read-only IDE dashboard and enforces its tool allowli
   await fs.writeFile(path.join(sb.hubRoot, 'agent-scoreboard.json'), JSON.stringify({ schemaVersion: 1, calibrationMinRuns: 3, agents: [] }));
   await fs.writeFile(
     path.join(sb.hubRoot, 'tickets-manifest.json'),
-    JSON.stringify({ tickets: [{ id: 'T-TEST-1', title: 'Sample ticket', repo: 'V2', priority: 'P1', writeSet: ['scripts/sample.ps1'] }] }),
+    JSON.stringify({ tickets: [{ id: 'T-TEST-1', title: 'Sample ticket', repo: '\\\\synthetic-host.test\\private\\local-worktree', priority: 'P1', writeSet: ['scripts/sample.ps1'] }] }),
   );
 
+  const ticketDir = path.join(sb.hubRoot, 'workbenches', 'T-TEST-1');
+  await fs.mkdir(ticketDir, { recursive: true });
+  await fs.writeFile(path.join(ticketDir, 'HAND-IN-REPORT.md'), 'Synthetic report');
+  await fs.mkdir(path.join(sb.hubRoot, 'logs'), { recursive: true });
+  const logPath = path.join(sb.hubRoot, 'logs', 'operator-output.log');
+  const artifact = path.join(sb.hubRoot, 'output', 'result.json');
+  await fs.writeFile(logPath, 'Built "' + artifact + '"\nFile: ' + pathToFileURL(artifact).href + '\nSee https://example.com/readme');
   const viewerUrl = 'http://127.0.0.1:8765/0123456789abcdef0123456789abcdef/';
   await fs.writeFile(path.join(sb.dataDir, 'runtime-project-viewer.json'), JSON.stringify({ url: viewerUrl, pid: process.pid }));
   const serverPath = path.join(CC_ROOT, 'src', 'server', 'mcp-server.mjs');
@@ -590,6 +598,16 @@ test('MCP stdio serves the read-only IDE dashboard and enforces its tool allowli
   assert.ok(!JSON.stringify(dash).includes(viewerUrl));
   assert.equal(dash.modules.length, 15);
   assert.equal(dash.groups.length, 5);
+  const ticket = dash.summaries['queue-workbenches'].tickets.find(({ id }) => id === 'T-TEST-1');
+  assert.equal(ticket.handInReportReady, true);
+  assert.equal(ticket.reportPath, undefined);
+  assert.equal(ticket.repo, '[local path]');
+  assert.deepEqual(ticket.writeSet, ['scripts/sample.ps1']);
+  const drawer = renderTicketDrawer({ selectedTicketId: ticket.id, dashboard: dash, ticketOverrides: {} });
+  assert.match(drawer, /data-kind="hand-in-report" data-ticket="T-TEST-1"\s*>/);
+  assert.doesNotMatch(drawer, /file:\/\/|open-ide-file/);
+  assert.ok(!JSON.stringify(dash).includes(JSON.stringify(sb.dir).slice(1, -1)));
+
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
   assert.equal(openRes.structuredContent.dashboard.sessionToken, undefined);
@@ -609,6 +627,24 @@ test('MCP stdio serves the read-only IDE dashboard and enforces its tool allowli
     arguments: { action: 'read_task_card', fileName: 'T-900-example.md' },
   });
   assert.equal(task.structuredContent.content, 'Synthetic task card');
+  assert.equal(task.structuredContent.filePath, 'tasks/T-900-example.md');
+
+  const report = await rpc('tools/call', {
+    name: 'app_read_artifact', arguments: { kind: 'hand-in-report', ticketId: 'T-TEST-1' },
+  });
+  assert.equal(report.structuredContent.content, 'Synthetic report');
+  assert.equal(report.structuredContent.filePath, 'workbenches/T-TEST-1/HAND-IN-REPORT.md');
+  const log = await rpc('tools/call', {
+    name: 'app_read_artifact', arguments: { kind: 'ticket-log', logFile: 'operator-output.log' },
+  });
+  assert.equal(log.structuredContent.content, 'Built "[Hub]' + path.sep + path.join('output', 'result.json') + '"\nFile: [Hub]/output/result.json\nSee https://example.com/readme');
+  const missing = await rpc('tools/call', {
+    name: 'app_df_task_action', arguments: { action: 'read_task_card', fileName: 'T-901-missing.md' },
+  });
+  assert.equal(missing.isError, true);
+  assert.ok(!missing.structuredContent.error.includes(sb.dir));
+  assert.ok(!missing.content[0].text.includes(sb.dir));
+
 
   const config = path.join(sb.hubRoot, 'control-plane-config.json');
   const before = await fs.readFile(config, 'utf8');
@@ -617,6 +653,7 @@ test('MCP stdio serves the read-only IDE dashboard and enforces its tool allowli
     ['app_df_task_action', 'task_new_create'],
     ['app_project_viewer_action', 'status'],
     ['app_register_extension', undefined],
+    ['app_rebuild_panel', undefined],
     ['app_cache_engine_action', 'clear_local_cache'],
   ]) {
     const denied = await rpc('tools/call', { name, arguments: { action, confirmAction: true } });
@@ -718,7 +755,8 @@ test('Local operator launches only a confirmed wave and stops its owned Windows 
   skip: process.platform !== 'win32', timeout: 45_000,
 }, async (t) => {
   const sb = await makeTempSandbox();
-  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  // Windows can release a terminated process's working directory just after its PID disappears.
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }));
   const hubRoot = path.join(sb.hubRoot, 'Тест Hub & локальный');
   await fs.mkdir(hubRoot);
   const config = path.join(hubRoot, 'control-plane-config.json');

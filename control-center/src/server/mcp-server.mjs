@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -105,7 +106,48 @@ function buildCompactStatusText(dashboard) {
   ].join('\n');
 }
 
+function createLocalPathRedactor(roots) {
+  const locations = [
+    [roots.hubRoot, '[Hub]'],
+    [roots.v2Root, '[V2]'],
+    [roots.kbRoot, '[KB]'],
+    [roots.devFolderRoot, '[Projects]'],
+    [roots.pluginRoot, '[Plugin]'],
+    [roots.dataDir, '[Data]'],
+    [homedir(), '[Home]'],
+  ].filter(([location]) => location && path.isAbsolute(location))
+    .map(([location, label]) => [path.resolve(location), label])
+    .filter(([location]) => location !== path.parse(location).root)
+    .sort(([a], [b]) => b.length - a.length);
+  const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matcher = (pattern) => new RegExp(
+    String.raw`(?<![\p{L}\p{N}_:\\/])(?:${pattern})(?=$|[\\/\s'"\x60<>()[\],;:])`,
+    process.platform === 'win32' ? 'giu' : 'gu',
+  );
+  const replacements = locations.map(([location, label]) => {
+    const nativePath = location.split(/[\\/]/).map(escapePattern).join(String.raw`[\\/]`);
+    const uri = pathToFileURL(location).href;
+    return [matcher(nativePath + '|' + escapePattern(uri)), label];
+  });
+
+  return function redactLocalPaths(value) {
+    if (Array.isArray(value)) return value.map(redactLocalPaths);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactLocalPaths(item)]));
+    }
+    if (typeof value !== 'string') return value;
+
+    const localized = replacements.reduce((text, [pattern, label]) => text.replace(pattern, label), value);
+    // Standalone unscoped paths can include external worktrees, custom CLI binaries, and UNC shares.
+    if (!/[\r\n]/.test(localized) && /^(?:[a-z]:[\\/]|[\\/]|file:[\\/])/i.test(localized.trim())) {
+      return '[local path]';
+    }
+    return localized;
+  };
+}
+
 export function createControlCenterMcpServer(ctx) {
+  const redactLocalPaths = createLocalPathRedactor(ctx.roots);
   const STATUS_CACHE_TTL_MS = 10_000;
   let cachedSnapshot = null;
   let cachedSnapshotAt = 0;
@@ -142,10 +184,10 @@ export function createControlCenterMcpServer(ctx) {
     }
     const fresh = await ctx.registry.getDashboardSnapshot(snapshotContext, { skipExternalPrFetch });
     fresh.roots = { ...fresh.roots, hubConfigured: Boolean(ctx.roots.hubRoot), hubStatus };
-    cachedSnapshot = fresh;
+    cachedSnapshot = redactLocalPaths(fresh);
     cachedSnapshotAt = Date.now();
     cachedIncludeExternalPrs = wantsExternalPrs;
-    return fresh;
+    return cachedSnapshot;
   };
 
   const server = new Server(
@@ -359,13 +401,13 @@ export function createControlCenterMcpServer(ctx) {
         const result = await ctx.registry.invokeTool(name, args, readContext);
         return {
           content: [{ type: 'text', text: `${name}: ok` }],
-          structuredContent: result,
+          structuredContent: redactLocalPaths(result),
         };
       }
 
       throw new Error(`UNKNOWN_TOOL:${name}`);
     } catch (err) {
-      const msg = redactSecrets(err?.message || String(err));
+      const msg = redactLocalPaths(redactSecrets(err?.message || String(err)));
       return {
         isError: true,
         content: [{ type: 'text', text: msg }],

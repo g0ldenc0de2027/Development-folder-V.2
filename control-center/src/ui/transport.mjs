@@ -1,8 +1,5 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
-import { z } from 'zod';
 import { isIdeModuleRead } from '../core/ide-tool-policy.mjs';
-
-const ToggleAuxPaneSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
 /**
  * Transport abstraction decoupling UI views from the host runtime.
@@ -79,26 +76,6 @@ export function createAntigravityTransport() {
       if (!caps.openLinks) return false;
       await app.openLink({ url });
       return true;
-    },
-
-    async openWorkspaceFile(filePath) {
-      if (!filePath) return false;
-      const normalized = filePath.replace(/\\/g, '/');
-      const uri = normalized.startsWith('file://')
-        ? normalized
-        : `file:///${normalized.replace(/^\/+/, '')}`;
-      try {
-        const res = await app.request(
-          {
-            method: 'com.google.antigravity/toggle-aux-pane',
-            params: { tabType: 'fileView', uri },
-          },
-          ToggleAuxPaneSchema,
-        );
-        return !res?.isError;
-      } catch {
-        return false;
-      }
     },
 
     async sendCoordinatorMessage(text) {
