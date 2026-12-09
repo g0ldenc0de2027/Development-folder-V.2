@@ -252,14 +252,20 @@ jobs:
         shell: pwsh
         run: |
           $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
-          $minNode = [version]$runtimePolicy.node.minimumVersion
+          $arbiterManifest = Get-Content -LiteralPath orchestrator/package.json -Raw | ConvertFrom-Json
+          if ($arbiterManifest.engines.node -cnotmatch '\A>=\s*(?<minimum>\d+\.\d+\.\d+)\z') {
+            throw 'ARBITER engines.node must declare one lower bound in the form >=X.Y.Z'
+          }
+          $packageMinimum = [version]$Matches.minimum
+          $policyMinimum = [version]$runtimePolicy.node.minimumVersion
+          $minNode = if ($packageMinimum -gt $policyMinimum) { $packageMinimum } else { $policyMinimum }
           $rawNode = ((& node --version) -join '').Trim()
-          if ($LASTEXITCODE -ne 0 -or $rawNode -notmatch 'v?(?<ver>\d+\.\d+\.\d+)') {
-            throw "Unable to resolve node version: $rawNode"
+          if ($LASTEXITCODE -ne 0 -or $rawNode -cnotmatch '\Av?(?<ver>\d+\.\d+\.\d+)(?:\+[0-9A-Za-z.-]+)?\z') {
+            throw "Unable to resolve stable Node version: $rawNode"
           }
           $nodeVer = [version]$Matches.ver
           if ($nodeVer -lt $minNode) {
-            throw "Node below policy minimum: node=$nodeVer (<$minNode)"
+            throw "Node below ARBITER minimum: node=$nodeVer (<$minNode)"
           }
           Push-Location (Join-Path $env:GITHUB_WORKSPACE 'orchestrator')
           try {

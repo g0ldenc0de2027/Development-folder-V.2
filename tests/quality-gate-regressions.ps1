@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -120,6 +120,56 @@ if (
 ) {
     throw 'Hosted CI must use the Windows Server 2025 runner, a SHA-256-verified pinned PowerShell runtime, and pull_request task scope and commit identity checks'
 }
+# Exercise the exact hosted PowerShell step with synthetic version output.
+$arbiterStep = [regex]::Match($workflow, '(?ms)^      - name: Verify ARBITER orchestrator SQLite WAL ledger and chaos tests\r?\n        shell: pwsh\r?\n        run: \|\r?\n(?<body>(?:^ {10}[^\r\n]*\r?\n|^\r?\n)+)')
+if (!$arbiterStep.Success) { throw 'ARBITER runtime workflow step missing' }
+$runtimeBody = [ScriptBlock]::Create($arbiterStep.Groups['body'].Value)
+function Test-ArbiterRuntimeStep([string]$probe, [bool]$shouldRun, [string]$message = '') {
+    $previousWorkspace = $env:GITHUB_WORKSPACE
+    $previousExitCode = $global:LASTEXITCODE
+    $env:GITHUB_WORKSPACE = $repoRoot
+    $calls = [Collections.Generic.List[string]]::new()
+    function node {
+        if (($args -join ' ') -cne '--version') { throw 'Unexpected Node invocation in ARBITER step' }
+        $global:LASTEXITCODE = 0
+        return $probe
+    }
+    function npm {
+        $calls.Add($args -join ' ')
+        $global:LASTEXITCODE = 0
+    }
+    Push-Location -LiteralPath $repoRoot
+    try {
+        $problem = ''
+        try { $null = & $runtimeBody } catch { $problem = $_.Exception.Message }
+        if ($shouldRun -and ($problem -or $calls.Count -ne 1 -or $calls[0] -cne 'test')) {
+            throw "ARBITER CI should run npm test on $probe. Error: $problem"
+        }
+        if (!$shouldRun -and ($problem -notlike $message -or $calls.Count)) {
+            throw "ARBITER CI should reject $probe before npm test. Error: $problem"
+        }
+    } finally {
+        Pop-Location
+        $env:GITHUB_WORKSPACE = $previousWorkspace
+        $global:LASTEXITCODE = $previousExitCode
+    }
+}
+$arbiterManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'orchestrator/package.json') -Raw | ConvertFrom-Json
+if ($arbiterManifest.engines.node -cnotmatch '\A>=\s*(?<minimum>\d+\.\d+\.\d+)\z') {
+    throw 'ARBITER Node engine must declare a single lower bound'
+}
+$arbiterPackageMin = [version]$Matches.minimum
+$policyNodeMin = [version]$runtimePolicy.node.minimumVersion
+$arbiterMin = if ($arbiterPackageMin -gt $policyNodeMin) { $arbiterPackageMin } else { $policyNodeMin }
+$below = if ($arbiterMin.Build -gt 0) { [version]::new($arbiterMin.Major, $arbiterMin.Minor, $arbiterMin.Build - 1) }
+elseif ($arbiterMin.Minor -gt 0) { [version]::new($arbiterMin.Major, $arbiterMin.Minor - 1, 99) }
+else { [version]::new($arbiterMin.Major - 1, 99, 99) }
+Test-ArbiterRuntimeStep "v$below" $false '*below ARBITER minimum*'
+Test-ArbiterRuntimeStep "v$arbiterMin" $true
+Test-ArbiterRuntimeStep "v$([version]::new($arbiterMin.Major + 1, 0, 0))" $true
+Test-ArbiterRuntimeStep "v$arbiterMin-rc.1" $false '*Unable to resolve stable Node version*'
+Write-Output 'PASS: hosted ARBITER workflow enforces its package Node minimum before npm test'
+
 foreach ($supportDocument in @($agentsPolicy, $readme, $developmentGuide, $projectSpec, $kbSpec)) {
     if (
         $supportDocument -notmatch 'Windows 11 x64' -or
