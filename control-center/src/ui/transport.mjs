@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
+import { isIdeModuleRead } from '../core/ide-tool-policy.mjs';
 
 const ToggleAuxPaneSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
@@ -11,7 +12,6 @@ const ToggleAuxPaneSchema = z.object({ isError: z.boolean().optional() }).passth
 export function createAntigravityTransport() {
   const app = new App({ name: 'DF Control Center', version: '1.0.0' }, {});
   let connected = false;
-  let sessionToken = '';
   const listeners = {
     input: [],
     result: [],
@@ -23,8 +23,6 @@ export function createAntigravityTransport() {
   };
 
   app.ontoolresult = (result) => {
-    const token = result?.structuredContent?.sessionToken;
-    if (typeof token === 'string' && token) sessionToken = token;
     for (const cb of listeners.result) cb(result);
   };
 
@@ -65,22 +63,13 @@ export function createAntigravityTransport() {
     },
 
     async callTool(name, args = {}) {
-      if (!sessionToken && name !== 'app_get_dashboard') {
-        const dashRes = await app.callServerTool({ name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
-        const tok = dashRes?.structuredContent?.sessionToken;
-        if (typeof tok === 'string' && tok) sessionToken = tok;
+      if (name !== 'app_get_dashboard' && !isIdeModuleRead(name, args)) {
+        throw new Error('Панель IDE доступна только для чтения. Операции выполняются в локальном терминале.');
       }
-      const payloadArgs = { ...(args && typeof args === 'object' ? args : {}) };
-      if (sessionToken && name !== 'app_get_dashboard' && !Object.prototype.hasOwnProperty.call(payloadArgs, '_appToken')) {
-        payloadArgs._appToken = sessionToken;
-      }
-      const res = await app.callServerTool({ name, arguments: payloadArgs });
+      const res = await app.callServerTool({ name, arguments: args });
       if (res?.isError) {
         const msg = res?.structuredContent?.error || res?.content?.[0]?.text || `Tool ${name} failed`;
         throw new Error(msg);
-      }
-      if (name === 'app_get_dashboard' && typeof res?.structuredContent?.sessionToken === 'string' && res.structuredContent.sessionToken) {
-        sessionToken = res.structuredContent.sessionToken;
       }
       return res?.structuredContent ?? null;
     },

@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +10,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
+import { ideModuleReadTools, isIdeModuleRead } from '../core/ide-tool-policy.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
@@ -63,8 +63,7 @@ export function createControlCenterContext(roots) {
     createTemplateEvolutionModule(),
     createExtensionsSystemModule(),
   ]);
-  const sessionToken = crypto.randomBytes(24).toString('hex');
-  return { roots, store, supervisor, projectViewer, registry, sessionToken };
+  return { roots, store, supervisor, projectViewer, registry };
 }
 
 function buildCompactStatusText(dashboard) {
@@ -98,10 +97,15 @@ export function createControlCenterMcpServer(ctx) {
   let cachedSnapshotAt = 0;
   let cachedIncludeExternalPrs = false;
 
-  const invalidateDashboardCache = () => {
-    cachedSnapshot = null;
-    cachedSnapshotAt = 0;
-    cachedIncludeExternalPrs = false;
+  // Summary consumers need viewer telemetry, but the viewer URL is a local credential.
+  const readContext = {
+    ...ctx,
+    projectViewer: ctx.projectViewer && {
+      async getStatus() {
+        const { url, ...status } = await ctx.projectViewer.getStatus({ fetchLive: false });
+        return status;
+      },
+    },
   };
 
   const getCachedDashboard = async ({ skipExternalPrFetch = true, forceRefresh = false } = {}) => {
@@ -115,7 +119,7 @@ export function createControlCenterMcpServer(ctx) {
     if (cacheValid) {
       return cachedSnapshot;
     }
-    const fresh = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch });
+    const fresh = await ctx.registry.getDashboardSnapshot(readContext, { skipExternalPrFetch });
     cachedSnapshot = fresh;
     cachedSnapshotAt = Date.now();
     cachedIncludeExternalPrs = wantsExternalPrs;
@@ -235,17 +239,21 @@ export function createControlCenterMcpServer(ctx) {
       },
     ];
 
-    const moduleTools = ctx.registry.listTools().map((t) => ({
-      name: t.name,
-      title: t.title,
-      description: t.description,
-      inputSchema: t.inputSchema,
-      _meta: {
-        ui: {
-          visibility: t.visibility || ['app'],
+    const moduleTools = ctx.registry.listTools().filter((tool) => ideModuleReadTools.has(tool.name)).map((tool) => {
+      const { property, values } = ideModuleReadTools.get(tool.name);
+      return {
+        name: tool.name,
+        title: tool.name === 'app_df_task_action' ? 'Read V2 Task Card' : 'Read Ticket Report or Log',
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: {
+            ...tool.inputSchema.properties,
+            [property]: { ...tool.inputSchema.properties[property], enum: values },
+          },
         },
-      },
-    }));
+        _meta: { ui: { visibility: ['app'] } },
+      };
+    });
 
     return { tools: [...modelTools, ...moduleTools] };
   });
@@ -308,16 +316,15 @@ export function createControlCenterMcpServer(ctx) {
         });
         return {
           content: [{ type: 'text', text: 'dashboard_ok' }],
-          structuredContent: {
-            ...dashboard,
-            sessionToken: ctx.sessionToken,
-          },
+          structuredContent: dashboard,
         };
       }
 
       if (ctx.registry.hasTool(name)) {
-        const result = await ctx.registry.invokeTool(name, args, ctx);
-        invalidateDashboardCache();
+        if (!isIdeModuleRead(name, args)) {
+          throw new Error(`WRITE_ACTION_UNAUTHORIZED:${name}`);
+        }
+        const result = await ctx.registry.invokeTool(name, args, readContext);
         return {
           content: [{ type: 'text', text: `${name}: ok` }],
           structuredContent: result,

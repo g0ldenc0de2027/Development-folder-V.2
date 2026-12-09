@@ -10,6 +10,17 @@ import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/ope
 import { getView } from './views/registry.mjs';
 
 const transport = createAntigravityTransport();
+const ideViewActions = new Set([
+  'analytics-granularity', 'analytics-sync', 'analytics-task-filter', 'close-drawer',
+  'close-modal', 'close-signals-drawer', 'copy-batch-summary', 'cycle-theme', 'exec-cmdk',
+  'export-analytics-csv', 'export-analytics-json', 'filter-extended', 'filter-free-radar',
+  'inspect-ticket', 'jump-next-blocker', 'open-cmdk', 'open-ide-file', 'open-link',
+  'open-project-analytics', 'open-signals-drawer', 'refresh-now', 'refresh-pr-digest',
+  'refresh-prs', 'read-ticket-artifact', 'read-v2-card', 'set-channel', 'set-leaderboard-metric',
+  'set-log-filter', 'set-models-sort', 'set-queue-filter', 'set-tasks-mode', 'set-usage-period',
+  'switch-group', 'switch-signals-drawer-tab', 'switch-tab', 'toggle-hidden-codex',
+  'toggle-signal-ribbon', 'toggle-signals-drawer', 'view-job-log',
+]);
 
 function readSavedTheme() {
   try {
@@ -48,7 +59,6 @@ const state = {
   analyticsGranularity: 'day',
   analyticsVelocityWindow: '24h',
   analyticsPeriodDays: 7,
-  analyticsSyncing: false,
   projectPlanModal: null,
   calibrator: { S: 2, M: 2, L: 1, XL: 0, rateRub: null },
   tasksViewMode: 'kanban',
@@ -124,34 +134,6 @@ function isUserEditingInput() {
 
 let refreshInFlight = null;
 let refreshSeq = 0;
-let analyticsSyncInFlight = null;
-let cliFreshnessLastAttemptMs = 0;
-let cliFreshnessInFlight = null;
-let freeScanLastAttemptMs = 0;
-let freeScanInFlight = null;
-
-function maybeAutoCheckCliFreshness() {
-  const cf = state.dashboard?.summaries?.['fleet-models']?.cliFreshness;
-  if (!cf?.autoCheckDue || cliFreshnessInFlight) return;
-  if (Date.now() - cliFreshnessLastAttemptMs < 60_000) return;
-  cliFreshnessLastAttemptMs = Date.now();
-  cliFreshnessInFlight = transport.callTool('app_check_cli_freshness', { force: false })
-    .then(() => refreshDashboard(true, { background: true }))
-    .catch(() => {})
-    .finally(() => { cliFreshnessInFlight = null; });
-}
-
-function maybeAutoScanFreeModels() {
-  const radar = state.dashboard?.summaries?.['fleet-models']?.freeModelsRadar;
-  if (!radar?.autoCheckDue || freeScanInFlight) return;
-  if (Date.now() - freeScanLastAttemptMs < 60_000) return;
-  freeScanLastAttemptMs = Date.now();
-  freeScanInFlight = transport.callTool('app_scan_free_models', { force: false })
-    .then(() => refreshDashboard(true, { background: true }))
-    .catch(() => {})
-    .finally(() => { freeScanInFlight = null; });
-}
-
 function getViewerPort() {
   const raw = Number(state.dashboard?.summaries?.['queue-workbenches']?.projectViewer?.port);
   return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 8765;
@@ -179,37 +161,6 @@ function setActiveGroup(groupId) {
     state.activeTab = target.id;
     state.lastTabByGroup[groupId] = target.id;
   }
-}
-
-async function ensureAnalyticsHydrated({ forceRefresh = false } = {}) {
-  const pa = state.dashboard?.summaries?.['project-analytics'] || {};
-  if (!pa.configured) return;
-  if (!forceRefresh && (pa.projects?.length > 0 || analyticsSyncInFlight)) return;
-
-  if (analyticsSyncInFlight) return analyticsSyncInFlight;
-  state.analyticsSyncing = true;
-  render();
-  analyticsSyncInFlight = (async () => {
-    try {
-      const selProj = getSelectedAnalyticsProject(state);
-      await transport.callTool('app_project_analytics_query', {
-        action: forceRefresh ? 'refresh' : 'sync',
-        projectId: selProj?.id || undefined,
-        window: state.analyticsVelocityWindow || '24h',
-        days: Number(state.analyticsPeriodDays) || 7,
-        autoStart: true,
-        port: getViewerPort(),
-      });
-      await refreshDashboard(true);
-    } catch (err) {
-      addToast(err.message || 'Не удалось загрузить аналитику проекта', 'err');
-    } finally {
-      analyticsSyncInFlight = null;
-      state.analyticsSyncing = false;
-      render();
-    }
-  })();
-  return analyticsSyncInFlight;
 }
 
 async function refreshDashboard(skipPrFetch = true, { background = false } = {}) {
@@ -530,10 +481,7 @@ function render() {
             <span>Авто</span>
           </label>
           <button class="btn btn-sm" data-action="refresh-now">↻ Обновить</button>
-          <button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">
-            ${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}
-          </button>
-          <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
+          <span class="pill" title="Управление очередью доступно из локального терминала">Только чтение</span>
         </div>
       </header>
       ${renderGlobalSignalRibbon(d, state)}
@@ -595,6 +543,13 @@ function render() {
     <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
   `;
 
+  for (const button of root.querySelectorAll('button[data-action]')) {
+    const readsGitDiff = button.dataset.action === 'read-ticket-artifact' && button.dataset.kind === 'git-diff';
+    if (!ideViewActions.has(button.dataset.action) || readsGitDiff) {
+      button.disabled = true;
+      button.title = 'Недоступно в режиме чтения IDE';
+    }
+  }
   renderToasts();
   const nextLogEl = document.getElementById('main-log-viewer');
   if (nextLogEl && prevLogScroll > 0) nextLogEl.scrollTop = prevLogScroll;
@@ -798,30 +753,9 @@ document.addEventListener('click', async (ev) => {
       if (kind === 'switch-tab') {
         setActiveTab(btn.dataset.tab);
         render();
-        if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
-          ensureAnalyticsHydrated();
-        }
         return;
       }
-      if (kind === 'quick-tool') {
-        const toolName = btn.dataset.tool;
-        const toolArgs = toolName === 'app_project_analytics_query'
-          ? { action: 'sync', autoStart: true, window: state.analyticsVelocityWindow, days: state.analyticsPeriodDays }
-          : {};
-        await transport.callTool(toolName, toolArgs);
-        await refreshDashboard(true);
-        return addToast(`Выполнено: ${toolName}`);
-      }
-      if (kind === 'open-add-provider') {
-        setActiveTab('fleet-models');
-        state.addProviderModal = true;
-        return render();
-      }
-      if (kind === 'open-add-extension') {
-        setActiveTab('extensions-system');
-        state.addExtensionModal = true;
-        return render();
-      }
+      if (kind === 'refresh-prs') return await refreshDashboard(false);
       if (kind === 'open-ticket') {
         setActiveTab('queue-workbenches');
         state.selectedTicketId = btn.dataset.ticket;
@@ -836,12 +770,8 @@ document.addEventListener('click', async (ev) => {
     if (action === 'switch-group') {
       setActiveGroup(btn.dataset.group);
       render();
-      if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
-        ensureAnalyticsHydrated();
-      }
       if (state.activeTab === 'pr-release-gate' && (state.dashboard?.summaries?.['pr-release-gate']?.repos || []).length === 0) {
-        await transport.callTool('app_refresh_prs', {});
-        await refreshDashboard(true);
+        await refreshDashboard(false);
       }
       return;
     }
@@ -849,12 +779,8 @@ document.addEventListener('click', async (ev) => {
     if (action === 'switch-tab') {
       setActiveTab(btn.dataset.tab);
       render();
-      if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
-        ensureAnalyticsHydrated();
-      }
       if (state.activeTab === 'pr-release-gate' && (state.dashboard?.summaries?.['pr-release-gate']?.repos || []).length === 0) {
-        await transport.callTool('app_refresh_prs', {});
-        await refreshDashboard(true);
+        await refreshDashboard(false);
       }
       return;
     }
@@ -870,11 +796,10 @@ document.addEventListener('click', async (ev) => {
       state.selectedAnalyticsProjectId = btn.dataset.project || '';
       setActiveTab('project-progress');
       render();
-      ensureAnalyticsHydrated();
       return;
     }
     if (action === 'analytics-sync') {
-      return await ensureAnalyticsHydrated({ forceRefresh: btn.dataset.refresh === '1' });
+      return await refreshDashboard(true);
     }
     if (action === 'analytics-granularity') {
       state.analyticsGranularity = btn.dataset.granularity || 'day';
@@ -1357,9 +1282,7 @@ document.addEventListener('click', async (ev) => {
     }
     if (action === 'set-log-filter') { state.logFilter = btn.dataset.filter; return render(); }
     if (action === 'refresh-prs') {
-      await transport.callTool('app_refresh_prs', {});
-      await refreshDashboard(true);
-      return addToast('Статусы PR обоих репозиториев обновлены');
+      return await refreshDashboard(false);
     }
     if (action === 'open-link') { await transport.openExternalLink(btn.dataset.url); return; }
     if (action === 'viewer-cmd') {
@@ -1537,7 +1460,6 @@ document.addEventListener('change', async (ev) => {
   if (el.id === 'analytics-project-select') {
     state.selectedAnalyticsProjectId = el.value;
     render();
-    ensureAnalyticsHydrated();
     return;
   }
   if (el.dataset?.action === 'toggle-auto-refresh') { state.autoRefresh = Boolean(el.checked); return; }
@@ -1635,17 +1557,9 @@ async function boot() {
   const hostInfo = await transport.init();
   state.hostCaps = hostInfo.capabilities || {};
   await refreshDashboard(true);
-  ensureAnalyticsHydrated();
-  maybeAutoCheckCliFreshness();
-  maybeAutoScanFreeModels();
   state.refreshTimer = setInterval(() => {
-    const activeCount = state.dashboard?.summaries?.['mission-control']?.activeJobs?.length || 0;
-    if (state.autoRefresh && activeCount > 0) {
-      refreshDashboard(true, { background: true });
-    }
-    maybeAutoCheckCliFreshness();
-    maybeAutoScanFreeModels();
-  }, 5000);
+    if (state.autoRefresh) refreshDashboard(true, { background: true });
+  }, 15000);
 }
 
 boot().catch((err) => {

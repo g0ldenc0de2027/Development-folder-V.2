@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { PassThrough } from 'node:stream';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -9,6 +10,7 @@ import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
+import { runQueueOperator } from '../scripts/operator.mjs';
 import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverClaudeCatalog, discoverCodexCatalog, discoverCursorCatalog, discoverDeepSeekHarnessCatalog, discoverGitHubCopilotCatalog, discoverGrokBotCatalog, discoverKimiCatalog, discoverKiroCatalog, discoverMiniMaxCodeCatalog, discoverQoderCatalog, discoverWorkBuddyCatalog, discoverXiaomiMimoCatalog, discoverZCodeCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, NPM_CLI_PACKAGES, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
@@ -510,7 +512,7 @@ test('ProjectViewerBridge extracts 127.0.0.1 token URLs and reports unconfigured
   assert.equal(status.url, '');
 });
 
-test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, and zero-code extension CRUD E2E', async (t) => {
+test('MCP stdio serves the read-only IDE dashboard and enforces its tool allowlist', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
 
@@ -521,6 +523,8 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
     JSON.stringify({ tickets: [{ id: 'T-TEST-1', title: 'Sample ticket', repo: 'V2', priority: 'P1', writeSet: ['scripts/sample.ps1'] }] }),
   );
 
+  const viewerUrl = 'http://127.0.0.1:8765/0123456789abcdef0123456789abcdef/';
+  await fs.writeFile(path.join(sb.dataDir, 'runtime-project-viewer.json'), JSON.stringify({ url: viewerUrl, pid: process.pid }));
   const serverPath = path.join(CC_ROOT, 'src', 'server', 'mcp-server.mjs');
   const child = spawn(process.execPath, [serverPath, '--data-dir', sb.dataDir], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -580,16 +584,96 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
 
   const dashRes = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
   const dash = dashRes.structuredContent;
-  const sessionToken = dash.sessionToken;
-  assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
+  assert.equal(dash.sessionToken, undefined);
+  assert.equal(dash.summaries['mission-control'].projectViewer.running, true);
+  assert.ok(!JSON.stringify(dash).includes(viewerUrl));
   assert.equal(dash.modules.length, 15);
   assert.equal(dash.groups.length, 5);
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
   assert.equal(openRes.structuredContent.dashboard.sessionToken, undefined);
 
+  const { tools } = await rpc('tools/list');
+  assert.deepEqual(tools.map(({ name }) => name).sort(), [
+    'app_df_task_action', 'app_get_dashboard', 'app_read_artifact',
+    'get_control_center_status', 'open_control_center',
+  ]);
+  const taskTool = tools.find(({ name }) => name === 'app_df_task_action');
+  assert.deepEqual(taskTool.inputSchema.properties.action.enum, ['read_task_card']);
+
+  await fs.mkdir(path.join(sb.dir, 'tasks'));
+  await fs.writeFile(path.join(sb.dir, 'tasks', 'T-900-example.md'), 'Synthetic task card');
+  const task = await rpc('tools/call', {
+    name: 'app_df_task_action',
+    arguments: { action: 'read_task_card', fileName: 'T-900-example.md' },
+  });
+  assert.equal(task.structuredContent.content, 'Synthetic task card');
+
+  const config = path.join(sb.hubRoot, 'control-plane-config.json');
+  const before = await fs.readFile(config, 'utf8');
+  for (const [name, action] of [
+    ['app_wave_action', 'pause_queue'],
+    ['app_df_task_action', 'task_new_create'],
+    ['app_project_viewer_action', 'status'],
+    ['app_register_extension', undefined],
+    ['app_cache_engine_action', 'clear_local_cache'],
+  ]) {
+    const denied = await rpc('tools/call', { name, arguments: { action, confirmAction: true } });
+    assert.equal(denied.isError, true, name);
+    assert.equal(denied.structuredContent.error, `WRITE_ACTION_UNAUTHORIZED:${name}`);
+  }
+  assert.equal(await fs.readFile(config, 'utf8'), before);
+  await assert.rejects(fs.stat(path.join(sb.hubRoot, 'logs', 'operator-audit.jsonl')), { code: 'ENOENT' });
+});
+
+test('Local operator requires a terminal and confirmation before updating the queue', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const config = path.join(sb.hubRoot, 'control-plane-config.json');
+  const initial = '{"schemaVersion":3,"queuePaused":false}';
+  await fs.writeFile(config, initial);
+  const resolveRoots = async () => ({ ...sb, pluginRoot: CC_ROOT });
+
+  function run(command, answer, interactive = true) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    input.isTTY = interactive;
+    output.isTTY = true;
+    output.on('data', (chunk) => {
+      if (chunk.toString().includes('to confirm')) setImmediate(() => input.write(answer + '\n'));
+    });
+    return runQueueOperator(['queue', command], { input, output, resolveRoots });
+  }
+
+  await assert.rejects(run('pause', 'pause', false), /INTERACTIVE_TERMINAL_REQUIRED/);
+  assert.equal(await run('pause', 'cancel'), 1);
+  assert.equal(await fs.readFile(config, 'utf8'), initial);
+  assert.equal(await run('pause', 'pause'), 0);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, true);
+  assert.equal(await run('resume', 'resume'), 0);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
+  const audit = await fs.readFile(path.join(sb.hubRoot, 'logs', 'operator-audit.jsonl'), 'utf8');
+  assert.deepEqual(audit.trim().split('\n').map((line) => JSON.parse(line).action), ['pause_queue', 'resume_queue']);
+});
+
+test('Trusted registry preserves extension and ticket validation, confirmation and lifecycle', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const sessionToken = 'synthetic-registry-test';
+  const ctx = {
+    ...createControlCenterContext({ dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir, pluginRoot: CC_ROOT }),
+    sessionToken,
+  };
+  const call = async ({ name, arguments: args }) => {
+    try {
+      return { structuredContent: await ctx.registry.invokeTool(name, args, ctx) };
+    } catch (err) {
+      return { isError: true, structuredContent: { error: err.message } };
+    }
+  };
+
   // Write authorization & confirmation enforcement
-  const unauthRes = await rpc('tools/call', {
+  const unauthRes = await call({
     name: 'app_register_extension',
     arguments: {
       id: 'unauth-ext',
@@ -601,7 +685,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(unauthRes.isError, true);
   assert.match(unauthRes.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
 
-  const unconfirmedRes = await rpc('tools/call', {
+  const unconfirmedRes = await call({
     name: 'app_register_extension',
     arguments: {
       id: 'unconfirmed-ext',
@@ -614,7 +698,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.match(unconfirmedRes.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
   // Zero-code custom extension lifecycle
-  const extReg = await rpc('tools/call', {
+  const extReg = await call({
     name: 'app_register_extension',
     arguments: {
       id: 'custom-version-check',
@@ -628,11 +712,10 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(extReg.structuredContent.ok, true);
 
-  const dashAfter = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
-  assert.ok(dashAfter.structuredContent.summaries['extensions-system'].extensions.some((e) => e.id === 'custom-version-check'));
+  assert.ok((await ctx.store.readControlConfig()).customExtensions.some((e) => e.id === 'custom-version-check'));
 
   // AI Task Ticket CRUD E2E (including CTRL-03 traversal, unsafe testCommand, and bad schema rejection)
-  const blockedRes = await rpc('tools/call', {
+  const blockedRes = await call({
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'BAD-CTRL03',
@@ -644,7 +727,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(blockedRes.isError, true);
   assert.match(blockedRes.structuredContent.error, /CTRL03_PROTECTED_PATH_VIOLATION/);
 
-  const unsafeTestCmdRes = await rpc('tools/call', {
+  const unsafeTestCmdRes = await call({
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'BAD-TESTCMD',
@@ -657,21 +740,21 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(unsafeTestCmdRes.isError, true);
   assert.match(unsafeTestCmdRes.structuredContent.error, /UNSAFE_TEST_COMMAND/);
 
-  const badArgsRes = await rpc('tools/call', {
+  const badArgsRes = await call({
     name: 'app_backup_action',
     arguments: { action: 'invalid_action' },
   });
   assert.equal(badArgsRes.isError, true);
   assert.match(badArgsRes.structuredContent.error, /INVALID_TOOL_ARGS/);
 
-  const unconfirmedBackup = await rpc('tools/call', {
+  const unconfirmedBackup = await call({
     name: 'app_backup_action',
     arguments: { action: 'backup_run', _appToken: sessionToken },
   });
   assert.equal(unconfirmedBackup.isError, true);
   assert.match(unconfirmedBackup.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
-  const createTicketRes = await rpc('tools/call', {
+  const createTicketRes = await call({
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'V2-T900-SAMPLE',
@@ -687,14 +770,14 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(createTicketRes.structuredContent.ok, true);
 
-  const unconfirmedDel = await rpc('tools/call', {
+  const unconfirmedDel = await call({
     name: 'app_delete_ai_ticket',
     arguments: { ticketId: 'V2-T900-SAMPLE', manifestName: 'tickets-custom.json', _appToken: sessionToken },
   });
   assert.equal(unconfirmedDel.isError, true);
   assert.match(unconfirmedDel.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
-  const delTicketRes = await rpc('tools/call', {
+  const delTicketRes = await call({
     name: 'app_delete_ai_ticket',
     arguments: {
       ticketId: 'V2-T900-SAMPLE',
@@ -705,15 +788,11 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(delTicketRes.structuredContent.ok, true);
 
-  const extRem = await rpc('tools/call', {
+  const extRem = await call({
     name: 'app_remove_extension',
     arguments: { extensionId: 'custom-version-check', _appToken: sessionToken, confirmAction: true },
   });
   assert.equal(extRem.structuredContent.ok, true);
-
-  const pvRes = await rpc('tools/call', { name: 'app_project_viewer_action', arguments: { action: 'status' } });
-  assert.equal(pvRes.structuredContent.ok, true);
-  assert.equal(pvRes.structuredContent.projectViewer.configured, false);
 });
 
 test('MCP stdio server launches cleanly when path contains spaces and Cyrillic characters', async (t) => {
@@ -921,12 +1000,7 @@ test('T-258: config CAS conflict detection, default-extensions fallback, Process
   const st1 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
   const st2 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
   assert.equal(st1.structuredContent.generatedAtUtc, st2.structuredContent.generatedAtUtc);
-  const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent.sessionToken;
-  await rpc('tools/call', {
-    name: 'app_register_extension',
-    arguments: { id: 'cache-inv-test', title: 'Cache Inv', subcommand: ['version'], _appToken: dashTok, confirmAction: true },
-  });
-  const st3 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
+  const st3 = await rpc('tools/call', { name: 'get_control_center_status', arguments: { forceRefresh: true } });
   assert.notEqual(st3.structuredContent.generatedAtUtc, st1.structuredContent.generatedAtUtc);
 });
 
@@ -979,7 +1053,7 @@ test('T-267: mission-control validates real KB catalog/policy-lock and exposes t
   assert.ok(summary.alerts.some((a) => a.code === 'TEMPLATE_INBOX_PENDING'));
 });
 
-test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & Template Evolution views, XSS safety, and confirmation gate', async (t) => {
+test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & Template Evolution views, XSS safety, and MCP write denial', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
 
@@ -1112,18 +1186,18 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
 
   const toolsRes = await rpc('tools/list');
   const toolNames = new Set((toolsRes.tools || []).map((x) => x.name));
-  assert.ok(toolNames.has('app_project_analytics_query'));
-  assert.ok(toolNames.has('app_template_action'));
+  assert.ok(toolNames.has('app_get_dashboard'));
+  assert.equal(toolNames.has('app_template_action'), false);
 
   const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent;
   assert.equal(dashTok.summaries['template-evolution'].counts.pending, 1);
 
   const unconfirmedUpgrade = await rpc('tools/call', {
     name: 'app_template_action',
-    arguments: { action: 'upgrade_apply', _appToken: dashTok.sessionToken },
+    arguments: { action: 'upgrade_apply' },
   });
   assert.equal(unconfirmedUpgrade.isError, true);
-  assert.match(unconfirmedUpgrade.structuredContent.error, /CONFIRMATION_REQUIRED/);
+  assert.match(unconfirmedUpgrade.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
 });
 
 test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/week/month/all series, renders SVG charts, and persists project plans', async (t) => {

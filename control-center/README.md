@@ -1,18 +1,18 @@
 # DF Control Center (`v1.0.0`)
 
-Unified MCP App (`df-control-center`) for monitoring and operating `Development folder V.2` and the local Multi-AI Fleet inside Antigravity / MCP-capable IDEs.
+Unified read-only MCP App (`df-control-center`) for monitoring `Development folder V.2` and the local Multi-AI Fleet inside Antigravity / MCP-capable IDEs.
 
 ## Architecture
 
-- `src/server/mcp-server.mjs` — MCP stdio/HTTP server using `fileURLToPath(import.meta.url)` entrypoint resolution (safe for paths with spaces and Cyrillic) and dynamic `status.port`.
-- `src/modules/` — Modular domain panels and tool handlers (`mission-control`, `project-analytics`, `fleet-models`, `usage-economics`, `queue-workbenches`, `logs-scoreboard`, `pr-release-gate`, `projects-factory`, `spec-gate-security`, `knowledge-base`, `backup-handover`, `template-evolution`, `extensions-system`) with schema validation, confirmation gating in `modules/registry.mjs`, `Projects/*` Day-1 auto-discovery (`origin: workspace_auto`), and two-way sync of `plan/project-plan.json` via `app_save_project_plan`.
+- `src/server/mcp-server.mjs` — MCP stdio server using `fileURLToPath(import.meta.url)` entrypoint resolution (safe for paths with spaces and Cyrillic).
+- `src/modules/` — Modular domain panels and tool handlers (`mission-control`, `project-analytics`, `fleet-models`, `usage-economics`, `queue-workbenches`, `logs-scoreboard`, `pr-release-gate`, `projects-factory`, `spec-gate-security`, `knowledge-base`, `backup-handover`, `template-evolution`, `extensions-system`) with schema validation and `Projects/*` Day-1 auto-discovery (`origin: workspace_auto`). MCP exposes the reviewed read operations from `src/core/ide-tool-policy.mjs`.
 - `src/core/` — Config store (CAS persistence + `projectPlans`, explicit `unavailable` status per `FR-009` when `kbRoot` is unreachable without silent fallback), pure Day-1 schedule & cost estimator (`project-lifecycle.mjs`: milestone roadmap, SPI, burndown, daily/weekly/monthly/all aggregation), live `ProjectViewerBridge` (`project-viewer-bridge.mjs`) exposing `ProjectProgress`/`ProjectForecast`/`ProjectCost`/`ProjectVelocity` data without duplicating formulas, streaming incremental telemetry collector (`telemetry-collector.mjs`), bounded `df-runner.mjs` (`processOk`/`payloadValid`/`gateStatus`/`timedOut`), LRU-bounded `process-supervisor.mjs`, loopback/HTTPS CSRF allowlist (`adapters.mjs`), and extended secret redaction (`redaction.mjs`).
 - `src/ui/` — Interactive bundled MCP App with two-level navigation (top horizontal primary menu across 5 groups + contextual left vertical submenu across 15 views, `analytics-views.mjs`, `delivery-views.mjs`, `engineering-views.mjs`, `operations-views.mjs`, `components.mjs`, `app.mjs`, `transport.mjs`) with single-flight + sequence-guarded polling and `esc()` HTML escaping against stored XSS.
 - `package-lock.json` & `default-extensions.json` — Exact dependency pins (`@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `zod`, `esbuild`) and shipped default extension registry.
 
 ## Prerequisites & Commands
 
-- **Runtime:** `Node >= 20.0.0`, `npm >= 10.0.0` (verified against `config/runtime-support.json` by `df doctor -Release`), `PowerShell >= 7.6.10`.
+- **Runtime:** `Node >= 22.5.0`, `npm >= 10.0.0` (verified against `config/runtime-support.json` by `df doctor -Release`), `PowerShell >= 7.6.10`.
 - **Install & Verify:**
 
 ```powershell
@@ -30,10 +30,23 @@ pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-ins
 
 ## Security & Supply-Chain Controls
 
-- **Tool Input & AuthZ:** All MCP tool invocations pass `zod` `inputSchema` validation in `modules/registry.mjs:invokeTool` with server-side read/write permission checks and parameter-bound confirmation on mutating actions (`CallerRole` is treated strictly as local stdio transport metadata).
+- **Tool Input & AuthZ:** The MCP server uses the same allowlist for tool discovery and dispatch, including individual actions on mixed tools. The dashboard contains no write credential or Project Viewer access URL. Client metadata and MCP Apps visibility do not confer write permissions.
 - **CTRL-03 Protected Paths:** Paths are normalized with `path.posix.normalize` before protected-path checks (`ctrl03Safe` computed from explicit `writeSet`, `testCommand` restricted by allowlist).
 - **CSRF & Secret Hygiene:** CSRF tokens are sent only over loopback/HTTPS origins; `redaction.mjs` strips AWS/Google keys, bearer tokens, bare JWTs, lowercase passwords, and connection strings.
 - **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run build && npm test`).
+
+## Локальный терминал оператора
+
+Запустите команды из каталога `control-center` настроенной установки. Команда покажет путь к активному конфигу оркестратора и попросит ввести `pause` или `resume`. Для записи действуют права текущей учётной записи Windows на конфиг и журнал операций.
+
+```powershell
+node scripts/operator.mjs queue pause
+node scripts/operator.mjs queue resume
+```
+
+Пауза запрещает запуск новой волны через штатный обработчик Control Center. Уже запущенные задачи продолжают работу. Операции записываются в `logs/operator-audit.jsonl` каталога оркестратора. При ошибке журнала после подтверждения проверьте фактическое состояние очереди в панели перед повтором. Подтверждение в терминале защищает от случайного запуска. Процессы с правом записи под той же учётной записью входят в доверенную локальную среду.
+
+Для создания задач, синхронизации адаптеров и резервного копирования используйте штатные команды `df task new`, `df agents sync` и `df backup run`. Управление отдельными процессами Control Center, редактирование провайдеров, тарифов и расширений пока не перенесены в этот интерфейс. Аналитика IDE показывает сохранённые данные и локально обнаруженные проекты. Запуск Project Viewer выполняется отдельно.
 
 ## Rule 15 Internationalization Exception (`[OWNER-GATE] A4`)
 
