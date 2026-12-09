@@ -89,6 +89,93 @@ node "%APP_DIR%main.mjs" "%DF_DATA_ROOT%"
 '@
     [IO.File]::WriteAllBytes((Join-Path $stagingDir 'df-studio-desktop.cmd'), $utf8.GetBytes(($cmdLauncher -replace "`r`n", "`n")))
 
+    $desktopPathHelpers = @'
+function Get-SafeDesktopPath {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not [IO.Path]::IsPathFullyQualified($Path) -or $Path.StartsWith('\\')) {
+        throw 'UNSAFE_LOCAL_DESKTOP_PATH'
+    }
+    $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
+    $root = [IO.Path]::GetPathRoot($full)
+    if ($full -ieq $root -or $full.Substring($root.Length).Contains(':') -or [IO.DriveInfo]::new($root).DriveType -eq [IO.DriveType]::Network) {
+        throw 'UNSAFE_LOCAL_DESKTOP_PATH'
+    }
+    for ($cursor = [IO.DirectoryInfo]::new($full); $null -ne $cursor; $cursor = $cursor.Parent) {
+        try {
+            $item = Get-Item -LiteralPath $cursor.FullName -Force
+        } catch [Management.Automation.ItemNotFoundException] {
+            continue
+        }
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'UNSAFE_DESKTOP_PATH_ANCESTRY'
+        }
+    }
+    return $full
+}
+
+function Assert-SeparateDesktopRoots([string]$InstallRoot, [string]$DataDirectory) {
+    if ($InstallRoot -ieq $DataDirectory -or
+        $DataDirectory.StartsWith($InstallRoot + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        $InstallRoot.StartsWith($DataDirectory + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'UNSAFE_NESTED_DATA_ROOT'
+    }
+}
+
+function Read-DesktopJsonFile([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 65536) {
+        throw 'UNSAFE_DESKTOP_METADATA'
+    }
+    $data = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($item.FullName)) -AsHashtable -NoEnumerate
+    if ($data -isnot [Collections.IDictionary]) { throw 'UNSAFE_DESKTOP_METADATA' }
+    return $data
+}
+
+function Read-DesktopInstallation([string]$InstallRoot) {
+    $configPath = Join-Path $InstallRoot 'desktop-config.json'
+    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { throw 'DESKTOP_INSTALLATION_NOT_OWNED' }
+    $config = Read-DesktopJsonFile $configPath
+    if ($config['schemaVersion'] -ne 1 -or $config['dataRoot'] -isnot [string] -or -not $config['dataRoot']) {
+        throw 'DESKTOP_INSTALLATION_NOT_OWNED'
+    }
+    if ($config.Contains('installationId') -or $config.Contains('product') -or $config.Contains('installDir')) {
+        if ($config['product'] -cne 'df-studio-desktop' -or $config['installDir'] -ine $InstallRoot -or
+            $config['installationId'] -cnotmatch '^[a-f0-9]{32}$') {
+            throw 'DESKTOP_INSTALLATION_NOT_OWNED'
+        }
+    } else {
+        # Legacy schema 1 identified the installation by its config and shipped files.
+        $packagePath = Join-Path $InstallRoot 'package.json'
+        if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf) -or
+            (Read-DesktopJsonFile $packagePath)['name'] -cne 'df-studio-desktop') {
+            throw 'DESKTOP_INSTALLATION_NOT_OWNED'
+        }
+        foreach ($name in @('main.mjs','df-studio-desktop.cmd')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot $name) -PathType Leaf)) {
+                throw 'DESKTOP_INSTALLATION_NOT_OWNED'
+            }
+        }
+    }
+    return $config
+}
+
+function Get-SafeDesktopProgramFiles([string]$InstallRoot) {
+    foreach ($name in @('main.mjs','package.json','df-studio-desktop.cmd','desktop-config.json')) {
+        try {
+            $item = Get-Item -LiteralPath (Join-Path $InstallRoot $name) -Force
+        } catch [Management.Automation.ItemNotFoundException] {
+            continue
+        }
+        if ($item) {
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
+            }
+            $item.FullName
+        }
+    }
+}
+'@
+
     $installPs1 = @'
 #Requires -Version 7.6
 [CmdletBinding()]
@@ -98,28 +185,51 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$fullInst = [IO.Path]::GetFullPath($InstallDir)
-$fullData = [IO.Path]::GetFullPath($DataRoot)
-if ($fullInst.StartsWith('\\') -or $fullData.StartsWith('\\')) { throw 'UNSAFE_UNC_PATH' }
+# DESKTOP_PATH_HELPERS
+
+$fullInst = Get-SafeDesktopPath $InstallDir
+$fullData = Get-SafeDesktopPath $DataRoot
 if ($fullData -match '(?i)(?:^|[\\/])(OneDrive|Dropbox|Google Drive|iCloudDrive|YandexDisk)(?:[\\/]|$)') {
     throw 'UNSAFE_CLOUD_SYNC_ROOT'
 }
-$instPrefix = $fullInst.TrimEnd('\', '/') + '\'
-if ($fullData.Equals($fullInst, [StringComparison]::OrdinalIgnoreCase) -or $fullData.StartsWith($instPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'UNSAFE_NESTED_DATA_ROOT'
+Assert-SeparateDesktopRoots $fullInst $fullData
+$installationId = [guid]::NewGuid().ToString('N')
+if ((Test-Path -LiteralPath $fullInst -PathType Container) -and
+    (Get-ChildItem -LiteralPath $fullInst -Force | Select-Object -First 1)) {
+    $previous = Read-DesktopInstallation $fullInst
+    if ($previous['installationId']) { $installationId = $previous['installationId'] }
+}
+$null = @(Get-SafeDesktopProgramFiles $fullInst)
+
+$claimDataRoot = -not (Test-Path -LiteralPath $fullData -PathType Container) -or
+    -not (Get-ChildItem -LiteralPath $fullData -Force | Select-Object -First 1)
+foreach ($directory in @('config','logs')) {
+    $null = Get-SafeDesktopPath (Join-Path $fullData $directory)
 }
 [void][IO.Directory]::CreateDirectory($fullInst)
 [void][IO.Directory]::CreateDirectory($fullData)
+if ($claimDataRoot) {
+    $marker = @{ schemaVersion=1; product='df-studio-desktop'; dataRoot=$fullData; installationId=$installationId }
+    $markerFile = Join-Path $fullData '.df-studio-desktop-data.json'
+    $markerHandle = [IO.File]::Open($markerFile, [IO.FileMode]::CreateNew)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($marker | ConvertTo-Json -Compress) + [char]10)
+        $markerHandle.Write($bytes)
+    } finally { $markerHandle.Dispose() }
+}
 [void][IO.Directory]::CreateDirectory((Join-Path $fullData 'config'))
 [void][IO.Directory]::CreateDirectory((Join-Path $fullData 'logs'))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Destination (Join-Path $fullInst 'package.json') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'main.mjs') -Destination (Join-Path $fullInst 'main.mjs') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'df-studio-desktop.cmd') -Destination (Join-Path $fullInst 'df-studio-desktop.cmd') -Force
-$cfgText = ([ordered]@{ schemaVersion = 1; dataRoot = $fullData } | ConvertTo-Json -Compress) + "`n"
-[IO.File]::WriteAllText((Join-Path $fullInst 'desktop-config.json'), $cfgText, [System.Text.UTF8Encoding]::new($false))
+$config = [ordered]@{
+    schemaVersion=1; product='df-studio-desktop'; installDir=$fullInst
+    dataRoot=$fullData; installationId=$installationId
+}
+[IO.File]::WriteAllText((Join-Path $fullInst 'desktop-config.json'), ($config | ConvertTo-Json -Compress) + [char]10, [Text.UTF8Encoding]::new($false))
 Write-Output ([pscustomobject][ordered]@{ status='installed'; installDir=$fullInst; dataRoot=$fullData } | ConvertTo-Json -Compress)
 '@
-    [IO.File]::WriteAllBytes((Join-Path $stagingDir 'install.ps1'), $utf8.GetBytes(($installPs1 -replace "`r`n", "`n")))
+    [IO.File]::WriteAllBytes((Join-Path $stagingDir 'install.ps1'), $utf8.GetBytes(($installPs1.Replace('# DESKTOP_PATH_HELPERS', $desktopPathHelpers) -replace "`r`n", "`n")))
 
     $uninstallPs1 = @'
 #Requires -Version 7.6
@@ -131,23 +241,48 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$fullInst = [IO.Path]::GetFullPath($InstallDir)
-if (-not [string]::IsNullOrWhiteSpace($DataRoot)) {
-    $fullData = [IO.Path]::GetFullPath($DataRoot)
-    $instPrefix = $fullInst.TrimEnd('\', '/') + '\'
-    if (-not $PurgeData -and ($fullData.Equals($fullInst, [StringComparison]::OrdinalIgnoreCase) -or $fullData.StartsWith($instPrefix, [StringComparison]::OrdinalIgnoreCase))) {
-        throw 'UNINSTALL_REFUSES_TO_DELETE_NESTED_DATA_ROOT'
+# DESKTOP_PATH_HELPERS
+
+$fullInst = Get-SafeDesktopPath $InstallDir
+$config = Read-DesktopInstallation $fullInst
+$fullData = Get-SafeDesktopPath $config['dataRoot']
+Assert-SeparateDesktopRoots $fullInst $fullData
+if ($DataRoot -and (Get-SafeDesktopPath $DataRoot) -ine $fullData) {
+    throw 'DESKTOP_DATA_ROOT_MISMATCH'
+}
+$programFiles = @(Get-SafeDesktopProgramFiles $fullInst)
+if ($PurgeData) {
+    if (-not $DataRoot -or -not $config['installationId']) { throw 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP' }
+    if (Test-Path -LiteralPath $fullData -PathType Container) {
+        $markerPath = Join-Path $fullData '.df-studio-desktop-data.json'
+        if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) { throw 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP' }
+        $marker = Read-DesktopJsonFile $markerPath
+        if ($marker['schemaVersion'] -ne 1 -or $marker['product'] -cne 'df-studio-desktop' -or
+            $marker['installationId'] -cne $config['installationId'] -or $marker['dataRoot'] -ine $fullData) {
+            throw 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP'
+        }
+        if (Get-ChildItem -LiteralPath $fullData -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1) {
+            throw 'DESKTOP_DATA_PURGE_UNSAFE_REPARSE_POINT'
+        }
+        foreach ($entry in Get-ChildItem -LiteralPath $fullData -Force) {
+            if ($entry.FullName -ine $markerPath) { Remove-Item -LiteralPath $entry.FullName -Recurse -Force }
+        }
+        Remove-Item -LiteralPath $markerPath -Force
+        [IO.Directory]::Delete($fullData, $false)
     }
 }
-if (Test-Path -LiteralPath $fullInst) {
-    Remove-Item -LiteralPath $fullInst -Recurse -Force
+foreach ($file in $programFiles) {
+    Remove-Item -LiteralPath $file -Force
 }
-if ($PurgeData -and -not [string]::IsNullOrWhiteSpace($DataRoot) -and (Test-Path -LiteralPath $DataRoot)) {
-    Remove-Item -LiteralPath $DataRoot -Recurse -Force
+if (-not (Get-ChildItem -LiteralPath $fullInst -Force | Select-Object -First 1)) {
+    [IO.Directory]::Delete($fullInst, $false)
 }
-Write-Output ([pscustomobject][ordered]@{ status='uninstalled'; installDir=$fullInst; dataPreserved=(-not $PurgeData) } | ConvertTo-Json -Compress)
+Write-Output ([pscustomobject][ordered]@{
+    status='uninstalled'; installDir=$fullInst; dataPreserved=(-not $PurgeData)
+    installDirPreserved=(Test-Path -LiteralPath $fullInst)
+} | ConvertTo-Json -Compress)
 '@
-    [IO.File]::WriteAllBytes((Join-Path $stagingDir 'uninstall.ps1'), $utf8.GetBytes(($uninstallPs1 -replace "`r`n", "`n")))
+    [IO.File]::WriteAllBytes((Join-Path $stagingDir 'uninstall.ps1'), $utf8.GetBytes(($uninstallPs1.Replace('# DESKTOP_PATH_HELPERS', $desktopPathHelpers) -replace "`r`n", "`n")))
 
     $pkgZip = Join-Path $resolvedOut ("df-studio-desktop-" + $Version + "-win-x64.zip")
     if (Test-Path -LiteralPath $pkgZip) { Remove-Item -LiteralPath $pkgZip -Force }

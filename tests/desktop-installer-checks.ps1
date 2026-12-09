@@ -139,6 +139,50 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     if ($LASTEXITCODE -ne 0) { throw 'Installed desktop main.mjs health smoke failed' }
     $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $unzipDir 'uninstall.ps1') -InstallDir $installDir -DataRoot $userDataDir
     Assert-That (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath (Join-Path $userDataDir 'runtime.sqlite'))) 'Clean-room install -> live health launch -> uninstall removes app while preserving user NTFS runtime.sqlite'
+
+    $installScript = Join-Path $unzipDir 'install.ps1'
+    $uninstallScript = Join-Path $unzipDir 'uninstall.ps1'
+    function Assert-DesktopCommandRejected([string]$Script, [string[]]$Arguments, [string]$Code) {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $out = & pwsh -NoLogo -NoProfile -NonInteractive -File $Script @Arguments 2>&1
+        Assert-That ($LASTEXITCODE -ne 0 -and ($out -join ' ') -match $Code) "Desktop command rejected $Code"
+    }
+
+    $unowned = Join-Path $tmpRoot 'unowned'
+    [void][IO.Directory]::CreateDirectory($unowned)
+    Set-Content -LiteralPath (Join-Path $unowned 'sentinel.txt') -Value 'KEEP'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $unowned) 'DESKTOP_INSTALLATION_NOT_OWNED'
+    Assert-DesktopCommandRejected $installScript @('-InstallDir', $unowned, '-DataRoot', (Join-Path $tmpRoot 'new-data')) 'DESKTOP_INSTALLATION_NOT_OWNED'
+    Assert-That ((Get-Content -LiteralPath (Join-Path $unowned 'sentinel.txt')) -eq 'KEEP') 'An unrelated installation target is preserved'
+
+    $ownedInstall = Join-Path $tmpRoot 'owned-install'
+    $ownedData = Join-Path $tmpRoot 'owned-data'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $installScript -InstallDir $ownedInstall -DataRoot $ownedData
+    if ($LASTEXITCODE -ne 0) { throw 'Owned installation fixture failed' }
+    Set-Content -LiteralPath (Join-Path $ownedInstall 'notes.txt') -Value 'USER_FILE'
+    Set-Content -LiteralPath (Join-Path $ownedData 'runtime.sqlite') -Value 'TEST_DB'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $ownedInstall, '-DataRoot', $unowned, '-PurgeData') 'DESKTOP_DATA_ROOT_MISMATCH'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $ownedInstall, '-PurgeData') 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP'
+    $junction = Join-Path $ownedData 'foreign-link'
+    $null = New-Item -ItemType Junction -Path $junction -Target $unowned
+    try {
+        Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $ownedInstall, '-DataRoot', $ownedData, '-PurgeData') 'DESKTOP_DATA_PURGE_UNSAFE_REPARSE_POINT'
+        Assert-That ((Test-Path -LiteralPath (Join-Path $unowned 'sentinel.txt')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'main.mjs'))) 'Refused purge preserves the installation and junction target'
+    } finally {
+        [IO.Directory]::Delete($junction, $false)
+    }
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $uninstallScript -InstallDir $ownedInstall -DataRoot $ownedData -PurgeData
+    Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $ownedData) -and -not (Test-Path -LiteralPath (Join-Path $ownedInstall 'main.mjs')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'notes.txt'))) 'Explicit purge removes only owned data and retains unrelated install files'
+
+    $legacyInstall = Join-Path $tmpRoot 'legacy-install'
+    $legacyData = Join-Path $tmpRoot 'legacy-data'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $installScript -InstallDir $legacyInstall -DataRoot $legacyData
+    if ($LASTEXITCODE -ne 0) { throw 'Legacy installation fixture failed' }
+    @{schemaVersion=1; dataRoot=$legacyData} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $legacyInstall 'desktop-config.json') -Encoding utf8NoBOM
+    Set-Content -LiteralPath (Join-Path $legacyData 'runtime.sqlite') -Value 'LEGACY_DB'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $legacyInstall, '-DataRoot', $legacyData, '-PurgeData') 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $uninstallScript -InstallDir $legacyInstall
+    Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $legacyInstall) -and (Test-Path -LiteralPath (Join-Path $legacyData 'runtime.sqlite'))) 'Legacy schema-1 uninstall preserves the configured data without a DataRoot override'
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
