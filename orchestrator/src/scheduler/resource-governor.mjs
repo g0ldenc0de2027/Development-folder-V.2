@@ -2,7 +2,7 @@ import os from 'node:os';
 import { ArbiterError } from '../ledger/db.mjs';
 
 /**
- * Host Resource Governor bounding parallel worker concurrency by available RAM, CPU cores, and hard caps.
+ * Estimates a scheduler's capacity from current host RAM and CPU without reserving slots.
  */
 export class ResourceGovernor {
   constructor({

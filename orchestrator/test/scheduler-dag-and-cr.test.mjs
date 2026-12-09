@@ -123,7 +123,7 @@ test('T-279 #2: RepoMap, S2-AUTO Ambiguity Breaker, and T-000 Contracts Lock cat
   );
 });
 
-test('T-279 #3: Parallel write_set DAG launches 12 enabled GREEN agents simultaneously, blocks disabled/RED, serializes overlaps, and enforces ResourceGovernor', async () => {
+test('T-279 #3: One DAG wave assigns 12 eligible GREEN agents, excludes disabled and RED agents, serializes overlaps, and applies the local slot estimate', async () => {
   assert.equal(writeSetsOverlap(['src/api/**'], ['src/api/users.mjs']), true);
   assert.equal(writeSetsOverlap(['src/api/users.mjs'], ['src/ui/app.mjs']), false);
 
