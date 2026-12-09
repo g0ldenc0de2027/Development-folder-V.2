@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ArbiterError } from '../ledger/db.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { ArbiterError, withImmediateTx } from '../ledger/db.mjs';
 import { scanWeakTestsAst, verifyRedFirstCheck } from './red-first-and-mutation.mjs';
 
 export const FIVE_ORACLE_STATES = Object.freeze(['PASS', 'FAIL', 'SKIP', 'NOT_COVERED', 'NOT_APPLICABLE']);
@@ -134,6 +135,7 @@ export function intakeProposedTest({
 }
 
 const VALID_SEVERITIES = new Set(['P0', 'P1', 'P2', 'P3']);
+const bugIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const nextBugStatus = new Map([
   ['NEW', 'TRIAGED'],
   ['TRIAGED', 'ASSIGNED'],
@@ -141,28 +143,86 @@ const nextBugStatus = new Map([
   ['FIXED', 'VERIFIED_CLOSED']
 ]);
 
+function readBugSnapshot(file) {
+  let json;
+  try {
+    json = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return new Map();
+    throw error;
+  }
+
+  const invalid = () => new ArbiterError('ERR_BUG_OUTBOX_INVALID', 500, 'The persisted bug registry is invalid.');
+  let records;
+  try {
+    records = JSON.parse(json);
+  } catch {
+    throw invalid();
+  }
+  if (!Array.isArray(records)) throw invalid();
+  const bugs = new Map();
+  for (const bug of records) {
+    if (typeof bug?.id !== 'string' || !bugIdPattern.test(bug.id) || bugs.has(bug.id)
+      || !VALID_SEVERITIES.has(bug.severity)
+      || (!nextBugStatus.has(bug.status) && bug.status !== 'VERIFIED_CLOSED')) {
+      throw invalid();
+    }
+    bugs.set(bug.id, bug);
+  }
+  return bugs;
+}
+
+function writeBugSnapshot(file, bugs) {
+  const json = JSON.stringify([...bugs.values()], null, 2);
+  const staging = `${file}.${randomUUID()}.tmp`;
+  const descriptor = fs.openSync(staging, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(descriptor, json, 'utf8');
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    fs.renameSync(staging, file);
+  } catch (error) {
+    try {
+      fs.rmSync(staging, { force: true });
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Bug registry publication and staged file cleanup failed.');
+    }
+    throw error;
+  }
+}
+
 export class BugOutbox {
   #bugs = new Map();
   #persistFile = null;
 
   constructor({ persistFile = null } = {}) {
     this.#persistFile = persistFile ? path.resolve(persistFile) : null;
-    if (this.#persistFile && fs.existsSync(this.#persistFile)) {
-      const saved = JSON.parse(fs.readFileSync(this.#persistFile, 'utf8'));
-      for (const b of Array.isArray(saved) ? saved : []) {
-        if (b?.id) this.#bugs.set(b.id, b);
-      }
+    if (this.#persistFile) readBugSnapshot(this.#persistFile);
+  }
+
+  #mutate(change) {
+    if (!this.#persistFile) return change(this.#bugs);
+    fs.mkdirSync(path.dirname(this.#persistFile), { recursive: true });
+    // The adjacent SQLite file carries only the writer lock. The JSON remains the backup and read format.
+    const lock = new DatabaseSync(`${this.#persistFile}.lock.sqlite`);
+    try {
+      lock.exec('PRAGMA busy_timeout = 5000;');
+      return withImmediateTx(lock, () => {
+        const bugs = readBugSnapshot(this.#persistFile);
+        const result = change(bugs);
+        writeBugSnapshot(this.#persistFile, bugs);
+        return result;
+      });
+    } finally {
+      lock.close();
     }
   }
 
-  #save() {
-    if (!this.#persistFile) return;
-    fs.mkdirSync(path.dirname(this.#persistFile), { recursive: true });
-    fs.writeFileSync(this.#persistFile, JSON.stringify([...this.#bugs.values()], null, 2), 'utf8');
-  }
-
   createBug({ id = randomUUID(), severity = 'P2', ...fields } = {}) {
-    if (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+    if (typeof id !== 'string' || !bugIdPattern.test(id)) {
       throw new ArbiterError('ERR_INVALID_BUG_ID', 422, 'Bug ID must be a UUID.');
     }
     const normSeverity = String(severity || '').toUpperCase();
@@ -170,17 +230,19 @@ export class BugOutbox {
       throw new ArbiterError('ERR_INVALID_BUG_SEVERITY', 422, `Invalid bug severity "${severity}".`);
     }
     id = id.toLowerCase();
-    if (this.#bugs.has(id)) {
-      throw new ArbiterError('ERR_BUG_ALREADY_EXISTS', 409, 'Bug ID already exists.', { id });
-    }
-    const bug = { ...fields, id, severity: normSeverity, status: 'NEW', ref: `refs/arbiter/state/ledger/bugs/${id}.json` };
-    this.#bugs.set(id, bug);
-    this.#save();
-    return { ...bug };
+    return this.#mutate((bugs) => {
+      if (bugs.has(id)) {
+        throw new ArbiterError('ERR_BUG_ALREADY_EXISTS', 409, 'Bug ID already exists.', { id });
+      }
+      const bug = { ...fields, id, severity: normSeverity, status: 'NEW', ref: `refs/arbiter/state/ledger/bugs/${id}.json` };
+      bugs.set(id, bug);
+      return { ...bug };
+    });
   }
 
   getBug(id) {
-    const bug = this.#bugs.get(id);
+    const bugs = this.#persistFile ? readBugSnapshot(this.#persistFile) : this.#bugs;
+    const bug = bugs.get(id);
     return bug ? { ...bug } : undefined;
   }
 
@@ -190,18 +252,20 @@ export class BugOutbox {
       || /^0+$/.test(mergeResultSha))) {
       throw new ArbiterError('ERR_BUG_CLOSE_REQUIRES_VERIFIER_AND_MERGE_SHA', 403, 'Closing a bug requires a verifier and a valid merge-result SHA.');
     }
-    const bug = this.#bugs.get(id);
-    if (!bug || nextBugStatus.get(bug.status) !== status || status === undefined) {
-      throw new ArbiterError('ERR_INVALID_BUG_TRANSITION', 409, 'Bug status must advance by one step.', { id, status });
-    }
-    bug.status = status;
-    if (status === 'VERIFIED_CLOSED') bug.mergeResultSha = mergeResultSha;
-    this.#save();
-    return { ...bug };
+    return this.#mutate((bugs) => {
+      const bug = bugs.get(id);
+      if (!bug || nextBugStatus.get(bug.status) !== status || status === undefined) {
+        throw new ArbiterError('ERR_INVALID_BUG_TRANSITION', 409, 'Bug status must advance by one step.', { id, status });
+      }
+      bug.status = status;
+      if (status === 'VERIFIED_CLOSED') bug.mergeResultSha = mergeResultSha;
+      return { ...bug };
+    });
   }
 
   isReleaseBlocked() {
-    for (const bug of this.#bugs.values()) {
+    const bugs = this.#persistFile ? readBugSnapshot(this.#persistFile) : this.#bugs;
+    for (const bug of bugs.values()) {
       if (bug.severity === 'P0' && bug.status !== 'VERIFIED_CLOSED') return true;
     }
     return false;
