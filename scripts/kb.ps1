@@ -923,6 +923,7 @@ try {
             }
         }
     }
+    if ($Command -in @('search','get','context')) { $result['recordTrust'] = 'untrusted' }
     $json = ([ordered]@{schemaVersion=1;command=$Command.ToLowerInvariant();result=$result} | ConvertTo-Json -Depth 20).Replace(([string][char]13+[char]10),[string][char]10)
     $responseByteCount=$utf8.GetByteCount($json)+1
     if ($Command -eq 'context' -and $responseByteCount -gt $MaxBytes) { Fail 'KB_CONTEXT_LIMIT' }

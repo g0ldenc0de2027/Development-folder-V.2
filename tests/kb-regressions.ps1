@@ -155,6 +155,15 @@ try {
     }
     Case 'LKB-002 valid local corpus' { if((Run @('check')).result.records -ne 3){throw 'count'} }
     Case 'LKB-004 Unicode search and withdrawn exclusion' { if((Run @('search','-Query','Привет')).result.records.Count -ne 2){throw 'search count'} }
+    Case 'Knowledge reads label record payloads as untrusted data' {
+        $search = (Run @('search','-Query','Привет','-Compact')).result
+        $get = (Run @('get','-Id','alpha')).result
+        $context = (Run @('context','-Id','alpha')).result
+        if ($search.recordTrust -cne 'untrusted' -or $get.recordTrust -cne 'untrusted' -or
+            $context.recordTrust -cne 'untrusted' -or -not $context.rules.sha256) {
+            throw 'Missing record trust metadata or pinned rules'
+        }
+    }
     Case 'LKB-004 literal metacharacters' { if((Run @('search','-Query','[x]')).result.records.Count -ne 2){throw 'literal'} }
     Case 'LKB-010 compact uses the same matching and preserves order and status' {
         foreach($options in @(@(),@('-Limit','1'),@('-IncludeWithdrawn'))){
@@ -1063,7 +1072,7 @@ try {
     if(($locales -join ',') -cne 'ru,en,zh-Hans,hi,es,ar,fr,bn,pt-BR,de'){throw 'owner contract: locale set'}
     $script:passed++
     Write-Output 'PASS: LKB-001 owner rule and locale contract'
-    if ($passed -ne 101) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 101, got " + $passed) }
+    if ($passed -ne 102) { throw ("KB_REGRESSION_COUNT_MISMATCH: expected 102, got " + $passed) }
     Write-Output ('KB-REGRESSIONS: '+$passed+' passed, 0 failed')
     exit 0
 } catch {
