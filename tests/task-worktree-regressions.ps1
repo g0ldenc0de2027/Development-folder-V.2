@@ -869,6 +869,13 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
         if ($trusted.ExitCode -ne 0 -or $trusted.Output -notlike "*trusted main $mainCommit*") {
             throw ('PORTABLE_CANONICAL_VERIFY_FAILED:' + $trusted.Output + $trusted.Error)
         }
+        $siblingArgs = @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableOldT013,'-VerifyOnly','-TrustedMainSha',$mainCommit,'-CanonicalMainRoot')
+        $sibling = Invoke-NativeProcess $pwsh ($siblingArgs + $portableMain)
+        if ($sibling.ExitCode -ne 0) { throw ('PORTABLE_SIBLING_VERIFY_FAILED:' + $sibling.Error) }
+        $unrelated = Invoke-NativeProcess $pwsh ($siblingArgs + $portableSeed)
+        if ($unrelated.ExitCode -eq 0 -or $unrelated.Error -notlike '*PORTABLE_HOOK_CANONICAL_REPOSITORY_MISMATCH*') {
+            throw 'PORTABLE_VERIFY_ACCEPTED_UNRELATED_CANONICAL_ROOT'
+        }
         $wrongHead = Invoke-NativeProcess $pwsh ($verifyArgs + @('-TrustedMainSha',$legacyCommit))
         if ($wrongHead.ExitCode -eq 0 -or $wrongHead.Error -notlike '*PORTABLE_HOOK_TRUSTED_MAIN_MISMATCH*') {
             throw 'PORTABLE_CANONICAL_VERIFY_ACCEPTED_WRONG_HEAD'
@@ -896,13 +903,13 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
             [IO.File]::WriteAllBytes($canonicalHook,$originalHook)
         }
         try {
-            Invoke-Git $portableMain @('config','--worktree','core.hooksPath','.githooks') | Out-Null
-            $configured = Invoke-NativeProcess $pwsh $verifyArgs
+            Invoke-Git $portableOldT013 @('config','--worktree','core.hooksPath','.githooks') | Out-Null
+            $configured = Invoke-NativeProcess $pwsh ($siblingArgs + $portableMain)
             if ($configured.ExitCode -eq 0 -or $configured.Error -notlike '*PORTABLE_HOOK_CORE_HOOKSPATH_STILL_SET*') {
                 throw 'PORTABLE_VERIFY_MISSED_WORKTREE_HOOKS_PATH'
             }
         } finally {
-            Invoke-Git $portableMain @('config','--worktree','--unset','core.hooksPath') | Out-Null
+            Invoke-Git $portableOldT013 @('config','--worktree','--unset','core.hooksPath') | Out-Null
         }
 
         $git = (Get-Command git -ErrorAction Stop).Source

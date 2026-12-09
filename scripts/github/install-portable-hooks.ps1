@@ -4,13 +4,15 @@ param(
     [string]$RepositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path,
     [switch]$VerifyOnly,
     [ValidatePattern('\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z')]
-    [string]$TrustedMainSha
+    [string]$TrustedMainSha,
+    [string]$CanonicalMainRoot
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($TrustedMainSha -and -not $VerifyOnly) { throw 'PORTABLE_HOOK_TRUSTED_MAIN_REQUIRES_VERIFY_ONLY' }
+if ($CanonicalMainRoot -and -not $TrustedMainSha) { throw 'PORTABLE_HOOK_CANONICAL_ROOT_REQUIRES_TRUSTED_MAIN' }
 
 function Assert-NoReparseChain {
     param(
@@ -152,15 +154,24 @@ if ($VerifyOnly) {
     }
     if ($TrustedMainSha) {
         Import-Module (Join-Path $PSScriptRoot '../lib/GitIdentity.psm1') -Force
-        $branch = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('symbolic-ref','--quiet','HEAD')
-        $head = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('rev-parse','--verify','HEAD^{commit}')
+        $mainRoot = $repoRoot
+        if ($CanonicalMainRoot) {
+            $mainRoot = Assert-NoReparseChain -Path $CanonicalMainRoot -Label 'CanonicalMainRoot' -RequireExists
+            $mainCommon = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('rev-parse','--path-format=absolute','--git-common-dir')
+            if ($mainCommon.ExitCode -ne 0 -or $mainCommon.Lines.Count -ne 1 -or
+                [IO.Path]::GetFullPath($mainCommon.Lines[0]) -ine $commonDir) {
+                throw 'PORTABLE_HOOK_CANONICAL_REPOSITORY_MISMATCH'
+            }
+        }
+        $branch = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('symbolic-ref','--quiet','HEAD')
+        $head = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('rev-parse','--verify','HEAD^{commit}')
         if ($branch.ExitCode -ne 0 -or $branch.StdOut.Trim() -cne 'refs/heads/main' -or
             $head.ExitCode -ne 0 -or $head.StdOut.Trim() -ine $TrustedMainSha) {
             throw 'PORTABLE_HOOK_TRUSTED_MAIN_MISMATCH'
         }
 
         $relativeHooks = @($hookNames | ForEach-Object { ".githooks/$_" })
-        $tree = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments (@('ls-tree',$TrustedMainSha,'--') + $relativeHooks)
+        $tree = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments (@('ls-tree',$TrustedMainSha,'--') + $relativeHooks)
         if ($tree.ExitCode -ne 0) { throw 'PORTABLE_HOOK_TRUSTED_TREE_UNAVAILABLE' }
         $expectedBlobs = @{}
         foreach ($entry in $tree.Lines) {
@@ -174,9 +185,9 @@ if ($VerifyOnly) {
         foreach ($hookName in $hookNames) {
             $relative = ".githooks/$hookName"
             if (-not $expectedBlobs.ContainsKey($relative)) { throw "PORTABLE_HOOK_TRUSTED_BLOB_MISSING:$hookName" }
-            $hookFile = Assert-NoReparseChain -Path (Join-Path $repoRoot $relative) -Label $relative -RequireExists
+            $hookFile = Assert-NoReparseChain -Path (Join-Path $mainRoot $relative) -Label $relative -RequireExists
             if (-not (Test-Path -LiteralPath $hookFile -PathType Leaf)) { throw "PORTABLE_HOOK_INVALID_FILE:$relative" }
-            $actualBlob = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('hash-object','--no-filters','--',$hookFile)
+            $actualBlob = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('hash-object','--no-filters','--',$hookFile)
             if ($actualBlob.ExitCode -ne 0 -or $actualBlob.StdOut.Trim() -cne $expectedBlobs[$relative]) {
                 throw "PORTABLE_HOOK_CANONICAL_DRIFT:$hookName"
             }

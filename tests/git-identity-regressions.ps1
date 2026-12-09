@@ -157,6 +157,17 @@ case "$PWSSHIM_MODE" in
                 ;;
         esac
         ;;
+    integrity-block|integrity-block-final)
+        case "${4:-}" in
+            *install-portable-hooks.ps1)
+                if [ "$PWSSHIM_MODE" = integrity-block ] || [ -f "$PWSSHIM_STATE" ]; then
+                    echo 'PORTABLE_HOOK_CANONICAL_DRIFT:pre-push' >&2
+                    exit 25
+                fi
+                : > "$PWSSHIM_STATE"
+                ;;
+        esac
+        ;;
     precommit-block)
         case "$*" in *verify-git-identity.ps1*) exit 23 ;; esac
         ;;
@@ -536,24 +547,51 @@ try {
         }
         $remoteRefs = Invoke-GitFixture -Directory $hookRemote -Arguments @('for-each-ref','refs/heads/task/')
         if ($remoteRefs) { throw 'REJECTED_PUSH_CHANGED_FIXTURE_REMOTE' }
-        Remove-Item -LiteralPath (Join-Path $scratch 'pwsh-calls.bin')
-        $result = Invoke-GitProcess -Arguments @('-C',$hookRepo,'push','origin','task/T-902-hook-b') -Environment $script:hookTestEnvironment
+        $pushArgs = @('-C',$hookRepo,'push','origin','task/T-902-hook-b')
+        $logPath = Join-Path $scratch 'pwsh-calls.bin'
+        $statePath = Join-Path $scratch 'pwsh-shim/state.txt'
+        try {
+            foreach ($mode in @('integrity-block','integrity-block-final')) {
+                Remove-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
+                $rejectEnvironment = $script:hookTestEnvironment.Clone()
+                $rejectEnvironment.PWSSHIM_MODE = $mode
+                $blocked = Invoke-GitProcess -Arguments $pushArgs -Environment $rejectEnvironment
+                $blockedCalls = @((Read-PwshShimCalls -LogPath $logPath).Calls)
+                $expectedCount = if ($mode -ceq 'integrity-block') { 4 } else { 8 }
+                if ($blocked.ExitCode -eq 0 -or $blocked.StdErr -notmatch 'portable Git hook verification failed' -or
+                    $blockedCalls.Count -ne $expectedCount -or
+                    [string]::Join(' ',$blockedCalls[-1]) -notlike '*install-portable-hooks.ps1*') {
+                    throw ('PUSH_INTEGRITY_REFUSAL_NOT_ENFORCED:' + $mode + ':' + $blocked.StdErr)
+                }
+                if (Invoke-GitFixture -Directory $hookRemote -Arguments @('for-each-ref','refs/heads/task/')) {
+                    throw 'PUSH_INTEGRITY_FAILURE_CHANGED_FIXTURE_REMOTE'
+                }
+            }
+        } finally {
+            Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $logPath
+        $result = Invoke-GitProcess -Arguments $pushArgs -Environment $script:hookTestEnvironment
         if ($result.ExitCode -ne 0) { throw ('SINGLE_TASK_PUSH_FAILED:' + $result.StdErr) }
         $calls = @((Read-PwshShimCalls -LogPath (Join-Path $scratch 'pwsh-calls.bin')).Calls)
-        if ($calls.Count -ne 6 -or
+        if ($calls.Count -ne 8 -or
             [string]::Join(' ',$calls[0]) -notlike '*verify-git-hook-context.ps1*' -or
             [string]::Join(' ',$calls[1]) -notlike '*task-worktree-audit.ps1*-Mode Publish*' -or
             [string]::Join(' ',$calls[2]) -notlike '*verify-git-identity.ps1*-PassThruPublishedMainSha*' -or
-            [string]::Join(' ',$calls[3]) -notlike '*verify-task-scope.ps1*-TaskId T-902*' -or
-            [string]::Join(' ',$calls[4]) -notlike '*verify-push-size.ps1*') {
+            [string]::Join(' ',$calls[3]) -notlike '*install-portable-hooks.ps1*-CanonicalMainRoot*-VerifyOnly*-TrustedMainSha*' -or
+            [string]::Join(' ',$calls[4]) -notlike '*verify-task-scope.ps1*-TaskId T-902*' -or
+            [string]::Join(' ',$calls[5]) -notlike '*verify-push-size.ps1*' -or
+            [string]::Join(' ',$calls[6]) -notlike '*quality-gate.ps1*' -or
+            [string]::Join(' ',$calls[7]) -cne [string]::Join(' ',$calls[3])) {
             throw 'PRE_PUSH_TASK_CHECK_SEQUENCE_INVALID'
         }
         $verifyRange = Get-PwshParameterValue -Arguments $calls[2] -Name '-CommitRange'
-        $scopeBase = Get-PwshParameterValue -Arguments $calls[3] -Name '-BaseRef'
-        $scopeHead = Get-PwshParameterValue -Arguments $calls[3] -Name '-ExpectedHeadSha'
-        $gateBase = Get-PwshParameterValue -Arguments $calls[5] -Name '-BaseRef'
-        $gateRange = Get-PwshParameterValue -Arguments $calls[5] -Name '-PushRange'
-        if ($verifyRange -cne $hookShaB -or $scopeHead -cne $hookShaB -or $gateRange -cne $verifyRange -or
+        $scopeBase = Get-PwshParameterValue -Arguments $calls[4] -Name '-BaseRef'
+        $scopeHead = Get-PwshParameterValue -Arguments $calls[4] -Name '-ExpectedHeadSha'
+        $gateBase = Get-PwshParameterValue -Arguments $calls[6] -Name '-BaseRef'
+        $gateRange = Get-PwshParameterValue -Arguments $calls[6] -Name '-PushRange'
+        $integritySha = Get-PwshParameterValue -Arguments $calls[3] -Name '-TrustedMainSha'
+        if ($integritySha -cne $publishedMain -or $verifyRange -cne $hookShaB -or $scopeHead -cne $hookShaB -or $gateRange -cne $verifyRange -or
             $scopeBase -cne $publishedMain -or $gateBase -cne $publishedMain) {
             throw 'TASK_PUSH_REVISIONS_MISMATCH'
         }

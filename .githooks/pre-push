@@ -175,6 +175,14 @@ if [ "${#published_main}" -ne 40 ] && [ "${#published_main}" -ne 64 ]; then
     echo "pre-push: verified live main SHA is invalid" >&2
     exit 1
 fi
+verify_published_hooks() {
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/github/install-portable-hooks.ps1" \
+        -RepositoryRoot "$repo_root" -CanonicalMainRoot "$gate_root" -VerifyOnly -TrustedMainSha "$published_main"; then
+        echo "pre-push: portable Git hook verification failed; synchronize main and verify the installed dispatchers" >&2
+        exit 1
+    fi
+}
+verify_published_hooks
 pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-task-scope.ps1" -TaskId "$task_id" -BaseRef "$published_main" -ExpectedHeadSha "$outgoing_sha"
 if [ -f "$repo_root/scripts/verify-push-size.ps1" ]; then
     pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-push-size.ps1" -RepositoryRoot "$repo_root" -BaseRef "$published_main" -PushRange "$push_range"
@@ -190,3 +198,4 @@ if [ "$(git symbolic-ref --quiet HEAD)" != "$current_ref" ] || [ "$(git rev-pars
     echo "pre-push: the checked-out task revision changed during checks; retry after reviewing it" >&2
     exit 1
 fi
+verify_published_hooks
