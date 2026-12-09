@@ -106,16 +106,26 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     } catch { $badVerRejected = $true }
     Assert-That $badVerRejected 'build-desktop-installer rejects traversal in Version fail-closed'
 
+    function Invoke-DesktopBuild([string]$Destination, [switch]$BuildExe) {
+        $arguments = @('-OutDir', $Destination, '-Version', '1.0.0-test', '-Json')
+        if ($BuildExe) { $arguments += '-BuildExe' }
+        $output = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript @arguments 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            throw ("Desktop packaging failed with exit code " + $LASTEXITCODE + ": " + ($output -join "`n"))
+        }
+        return ($output -join "`n") | ConvertFrom-Json
+    }
+
     $outA = Join-Path $tmpRoot 'outA'
     $outB = Join-Path $tmpRoot 'outB'
     $iexpressAvail = $null -ne (Get-Command iexpress.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($iexpressAvail) {
-        $manA = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outA -Version '1.0.0-test' -BuildExe -Json) | ConvertFrom-Json
+        $manA = Invoke-DesktopBuild $outA -BuildExe
         Assert-That (@($manA.artifacts | Where-Object { $_.type -ceq 'windows_exe_setup' }).Count -eq 1) 'BuildExe generates self-contained Windows .exe setup with SHA-256 manifest'
     } else {
-        $manA = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outA -Version '1.0.0-test' -Json) | ConvertFrom-Json
+        $manA = Invoke-DesktopBuild $outA
     }
-    $manB = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outB -Version '1.0.0-test' -Json) | ConvertFrom-Json
+    $manB = Invoke-DesktopBuild $outB
     Assert-That ($manA.artifacts[0].sha256 -ceq $manB.artifacts[0].sha256 -and (Test-Path -LiteralPath (Join-Path $outA 'SHA256SUMS.txt'))) 'Desktop build produces deterministic reproducible ZIP SHA-256 across builds'
 
     # 4. Clean-room extract -> nested DataRoot blocked -> install -> verify installed runtime works & config preserved -> uninstall

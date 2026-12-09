@@ -19,7 +19,6 @@ if ($Version -notmatch '\A[A-Za-z0-9._-]+\z' -or $Version.Contains('..')) {
 
 $repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $resolvedOut = [IO.Path]::GetFullPath($OutDir)
-$parentAdminRoot = (Resolve-Path -LiteralPath (Split-Path -Parent (Split-Path -Parent $repoRoot))).Path
 
 if ($resolvedOut.StartsWith('\\') -or $resolvedOut -match '^\\\\\?\\') {
     throw 'INSTALLER_UNC_OUTDIR_FORBIDDEN'
@@ -42,9 +41,33 @@ while (-not [string]::IsNullOrWhiteSpace($walk) -and $walk -ne $driveRoot) {
     }
     $walk = Split-Path -Parent $walk
 }
-if ($resolvedOut.StartsWith($repoRoot, [StringComparison]::OrdinalIgnoreCase) -or
-    $resolvedOut.StartsWith($parentAdminRoot, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'INSTALLER_OUTDIR_INSIDE_REPO_FORBIDDEN'
+$protectedRoots = @($repoRoot)
+$gitMarker = Test-Path -LiteralPath (Join-Path $repoRoot '.git')
+if (Get-Command git -CommandType Application -ErrorAction SilentlyContinue) {
+    Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -ErrorAction Stop
+    $common = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('rev-parse', '--path-format=absolute', '--git-common-dir')
+    if ($common.ExitCode -eq 0) {
+        $protectedRoots += $common.StdOut.TrimEnd("`r", "`n")
+        $trees = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('worktree', 'list', '--porcelain', '-z')
+        if ($trees.ExitCode -ne 0) { throw 'INSTALLER_REPOSITORY_CHECK_FAILED' }
+        $registered = @($trees.StdOut.Split([char]0) | Where-Object { $_.StartsWith('worktree ', [StringComparison]::Ordinal) })
+        if (!$registered.Count) { throw 'INSTALLER_REPOSITORY_CHECK_FAILED' }
+        $protectedRoots += @($registered | ForEach-Object { $_.Substring(9) })
+    } elseif ($gitMarker -or $common.StdErr -notmatch '^fatal: not a git repository') {
+        throw 'INSTALLER_REPOSITORY_CHECK_FAILED'
+    }
+} elseif ($gitMarker) {
+    throw 'INSTALLER_REPOSITORY_CHECK_FAILED'
+}
+
+foreach ($root in $protectedRoots) {
+    if (![IO.Path]::IsPathFullyQualified($root)) { throw 'INSTALLER_REPOSITORY_CHECK_FAILED' }
+    $normalized = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($root))
+    $prefix = if ($normalized.EndsWith([IO.Path]::DirectorySeparatorChar)) { $normalized } else { $normalized + [IO.Path]::DirectorySeparatorChar }
+    if ($resolvedOut.Equals($normalized, [StringComparison]::OrdinalIgnoreCase) -or
+        $resolvedOut.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'INSTALLER_OUTDIR_INSIDE_REPO_FORBIDDEN'
+    }
 }
 
 function Get-FileSha256Lower {
