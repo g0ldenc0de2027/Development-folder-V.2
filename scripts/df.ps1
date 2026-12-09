@@ -985,10 +985,34 @@ switch ($commandKey) {
             }
 
             'audit' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+                $evidenceFlags = @('TaskId','Number','HeadSha','BaseSha','MergeResultSha','RunId')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json','HostedEvidence') -ValueFlags (@('ProjectRoot') + $evidenceFlags)
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $asJson = [bool]$parsed.Switches['Json']
+                if ($parsed.Switches['HostedEvidence']) {
+                    if ($parsed.Values.Contains('ProjectRoot') -or @($evidenceFlags | Where-Object { -not $parsed.Values.Contains($_) }).Count -gt 0) {
+                        Fail 'DF_TASK_AUDIT_EVIDENCE_ARGS'
+                    }
+                    $preflightArgs = @{
+                        MergedTaskId = $parsed.Values['TaskId']
+                        Number = $parsed.Values['Number']
+                        HeadSha = $parsed.Values['HeadSha']
+                        BaseSha = $parsed.Values['BaseSha']
+                        MergeResultSha = $parsed.Values['MergeResultSha']
+                        RunId = $parsed.Values['RunId']
+                    }
+                    $verified = & (Join-Path $PSScriptRoot 'github/check-squash-preflight.ps1') @preflightArgs | ConvertFrom-Json
+                    Write-OutputResult -Data $verified -AsJson $asJson -HumanFormatter {
+                        param($item)
+                        "TASK-HOSTED-EVIDENCE=PASS $($item.taskId) PR #$($item.prNumber) squash=$($item.squashSha)"
+                        $item.jobUrl
+                    }
+                    break
+                }
+                if (@($evidenceFlags | Where-Object { $parsed.Values.Contains($_) }).Count -gt 0) {
+                    Fail 'DF_TASK_AUDIT_EVIDENCE_ARGS'
+                }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $wtAuditRes = Invoke-PwshScript -Stage 'worktreeAudit' -ScriptPath (Join-Path $PSScriptRoot 'task-worktree-audit.ps1') -ScriptArgs @('-Mode', 'Audit', '-RepositoryRoot', $ctx.ProjectRoot) -WorkingDirectory $ctx.ProjectRoot
                 $wtAuditExit = $wtAuditRes.ExitCode
                 if (-not $asJson) {

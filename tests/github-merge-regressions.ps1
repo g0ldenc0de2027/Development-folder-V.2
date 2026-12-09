@@ -80,6 +80,9 @@ function gh {
     if ($args -ccontains '--slurp' -and $args -ccontains "repos/$script:fixtureSlug/rules/branches/main") {
         return ConvertTo-Json -InputObject (, @($statusRule)) -Depth 15 -Compress
     }
+    if ($args -ccontains '--slurp' -and $args -ccontains "repos/$script:fixtureSlug/pulls/42/files?per_page=100") {
+        return ConvertTo-Json -InputObject (, @(@{filename='tasks/T-999-synthetic.md';status='modified'})) -Depth 15 -Compress
+    }
     if ($script:fixtureMock.TransientFailEndpoint -and $args.Count -ge 4 -and $args[3] -ceq $script:fixtureMock.TransientFailEndpoint -and $script:fixtureMock.TransientFailRemaining -gt 0) {
         $script:fixtureMock.TransientFailRemaining--
         $global:LASTEXITCODE = 1
@@ -98,8 +101,19 @@ function gh {
         "repos/$script:fixtureSlug/git/ref/pull/42/merge" { @{ object = @{ sha = $script:fixtureMerge } } }
         "repos/$script:fixtureSlug/git/commits/$script:fixtureMerge" { @{ sha = $script:fixtureMerge; parents = @(@{ sha = $script:fixtureBase }, @{ sha = $script:fixtureHead }); tree = @{ sha = $script:fixtureTree } } }
         "repos/$script:fixtureSlug/git/commits/$script:fixtureSquash" {
-            @{ sha = $script:fixtureSquash; parents = @(@{ sha = $script:fixtureBase }); tree = @{ sha = $script:fixtureTree }
+            $tree = if ($script:fixtureMock['WrongSquashTree']) { 'f' * 40 } else { $script:fixtureTree }
+            @{ sha = $script:fixtureSquash; parents = @(@{ sha = $script:fixtureBase }); tree = @{ sha = $tree }
                 author = @{ email = "$($script:fixtureRepo.commitIdentity.userId)+$($script:fixtureRepo.commitIdentity.login)@users.noreply.github.com" } }
+        }
+        "repos/$script:fixtureSlug/pulls/42" {
+            @{ merged = $true; number=42; changed_files=1; head = @{ref='task/T-999-synthetic'; sha=$script:fixtureHead}
+                base = @{ref='main'; sha=$script:fixtureBase}; merge_commit_sha=$script:fixtureSquash }
+        }
+        "repos/$script:fixtureSlug/contents/tasks/T-999-synthetic.md?ref=$script:fixtureSquash" {
+            $status = if ($script:fixtureMock['OpenCard']) { 'in_progress' } else { 'done' }
+            $body = [Text.Encoding]::UTF8.GetBytes("# Task`n`nСтатус: $status`n")
+            @{ type='file'; path='tasks/T-999-synthetic.md'; encoding='base64'
+                size=$body.Length; content=[Convert]::ToBase64String($body) }
         }
         "repos/$script:fixtureSlug/actions/runs/123" { @{ path = $script:fixtureMock.WorkflowPath } }
         'graphql' {
@@ -181,6 +195,24 @@ function Invoke-SettingsAudit {
 
 $script:fixtureMock.Context = $true
 Assert-That ((Invoke-Preflight) -ceq '') 'GitHub preflight accepts a mixed CheckRun and StatusContext rollup'
+$receipt = & (Join-Path $github 'check-squash-preflight.ps1') @preflight -MergedTaskId T-999 | ConvertFrom-Json
+Assert-That ($receipt.status -ceq 'pass' -and $receipt.taskId -ceq 'T-999' -and
+    $receipt.squashSha -ceq $script:fixtureSquash -and $receipt.testedMergeSha -ceq $script:fixtureMerge) 'Hosted task audit verifies the published card, squash and CI evidence'
+foreach ($scenario in @(
+    @{ key='WrongSquashTree'; taskId='T-999'; reason='Published squash parent or tree differs' },
+    @{ key='OpenCard'; taskId='T-999'; reason='does not contain one closed status' },
+    @{ key='WrongTaskId'; taskId='T-998'; reason='did not confirm the merged task PR' }
+)) {
+    $script:fixtureMock[$scenario.key] = $true
+    try {
+        $null = & (Join-Path $github 'check-squash-preflight.ps1') @preflight -MergedTaskId $scenario.taskId
+        Assert-That $false "Hosted task audit rejects $($scenario.key)"
+    } catch {
+        Assert-That ($_.Exception.Message.Contains($scenario.reason)) "Hosted task audit rejects $($scenario.key)"
+    } finally {
+        $script:fixtureMock.Remove($scenario.key)
+    }
+}
 $script:fixtureMock.Context = $false
 $script:fixtureMock.JobUrl = "$script:fixtureRunUrl/job/789"
 Assert-That ((Invoke-Preflight) -like '*does not match the hosted job*') 'GitHub preflight rejects a different hosted job URL'
