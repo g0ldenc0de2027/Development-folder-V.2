@@ -634,7 +634,7 @@ test('Local operator requires a terminal and confirmation before updating the qu
   await fs.writeFile(config, initial);
   const resolveRoots = async () => ({ ...sb, pluginRoot: CC_ROOT });
 
-  function run(command, answer, interactive = true) {
+  function run(command, answer, { interactive = true, args = [], getRoots = resolveRoots } = {}) {
     const input = new PassThrough();
     const output = new PassThrough();
     input.isTTY = interactive;
@@ -642,10 +642,10 @@ test('Local operator requires a terminal and confirmation before updating the qu
     output.on('data', (chunk) => {
       if (chunk.toString().includes('to confirm')) setImmediate(() => input.write(answer + '\n'));
     });
-    return runQueueOperator(['queue', command], { input, output, resolveRoots });
+    return runQueueOperator(['queue', command, ...args], { input, output, resolveRoots: getRoots });
   }
 
-  await assert.rejects(run('pause', 'pause', false), /INTERACTIVE_TERMINAL_REQUIRED/);
+  await assert.rejects(run('pause', 'pause', { interactive: false }), /INTERACTIVE_TERMINAL_REQUIRED/);
   assert.equal(await run('pause', 'cancel'), 1);
   assert.equal(await fs.readFile(config, 'utf8'), initial);
   assert.equal(await run('pause', 'pause'), 0);
@@ -654,6 +654,16 @@ test('Local operator requires a terminal and confirmation before updating the qu
   assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
   const audit = await fs.readFile(path.join(sb.hubRoot, 'logs', 'operator-audit.jsonl'), 'utf8');
   assert.deepEqual(audit.trim().split('\n').map((line) => JSON.parse(line).action), ['pause_queue', 'resume_queue']);
+
+  const dataConfig = path.join(sb.dataDir, 'control-plane-config.json');
+  await fs.writeFile(dataConfig, initial);
+  const getRoots = async ({ dataDir }) => ({ hubRoot: '', dataDir });
+  await assert.rejects(run('pause', 'pause', { getRoots }), /DATA_DIR_REQUIRED_WITHOUT_HUB/);
+  assert.equal(await run('pause', 'pause', { getRoots, args: ['--data-dir', sb.dataDir] }), 0);
+  assert.equal(JSON.parse(await fs.readFile(dataConfig, 'utf8')).queuePaused, true);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
+  const event = JSON.parse(await fs.readFile(path.join(sb.dataDir, 'operator-audit.jsonl'), 'utf8'));
+  assert.equal(event.action, 'pause_queue');
 });
 
 test('Trusted registry preserves extension and ticket validation, confirmation and lifecycle', async (t) => {
