@@ -471,6 +471,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
     const wToday = provUsage?.windows?.today?.totalTokens || 0;
     const wAll = provUsage?.windows?.allTime?.totalTokens || 0;
     const planTier = q?.planTier || p.copilotMeta?.planTier || 'Copilot';
+    const quotaLabel = rem !== null && rem !== undefined
+      ? `${rem}% свободно`
+      : (p.copilotMeta?.rpcDiagnostic ? 'RPC недоступен' : 'готов');
     const loginTxt = p.copilotMeta?.login ? ` · @${esc(p.copilotMeta.login)}` : '';
     const chatTxt = chatQ ? `Chat ${chatQ.usedRequests ?? 0}/${chatQ.entitlementRequests ?? 0}` : '';
     const complTxt = complQ?.hasQuota ? ` · Compl ${complQ.remainingPercentage}%` : '';
@@ -479,7 +482,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
         ${renderRadialGaugeSvg(rem, 42)}
         <div style="flex:1;min-width:0;">
-          <div><strong>${esc(planTier)}: ${rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов'}</strong>${loginTxt}</div>
+          <div><strong>${esc(planTier)}: ${quotaLabel}</strong>${loginTxt}</div>
           <div class="section-sub">${[chatTxt + complTxt, resetTxt.replace(/^ · /, '')].filter(Boolean).join(' · ') || 'Токен-биллинг'}</div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong> · <code>--auto-tier</code> · <code>--fleet</code></div>
         </div>

@@ -2529,6 +2529,89 @@ test('Qoder adapter, JSONL telemetry, KV caching envelope, and CLI freshness wor
   assert.equal(NPM_CLI_PACKAGES.qoder, '@qoder-ai/qodercli');
 });
 
+test('Windows Copilot RPC uses the npm entrypoint beside a shim and reports shim-only discovery', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot rpc тест '));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'cli prefix');
+  await fs.mkdir(binDir);
+  await fs.writeFile(path.join(binDir, 'copilot.cmd'), '@exit /b 0\r\n');
+  const adapterUrl = new URL('../src/core/adapters.mjs', import.meta.url).href;
+  const script = `
+    import { discoverGitHubCopilotCatalog, computeProviderHealth } from ${JSON.stringify(adapterUrl)};
+    const adapter = await discoverGitHubCopilotCatalog({}, { copilotEnvOverride: {} });
+    const health = computeProviderHealth({ adapter, agentConfig: { enabled: true, channel: 'CLI' } });
+    process.stdout.write(JSON.stringify({
+      installed: adapter.installed,
+      authStatus: adapter.authStatus,
+      diagnostic: adapter.copilotMeta.rpcDiagnostic,
+      healthCode: health.code,
+      source: adapter.source,
+    }));
+  `;
+  const probe = async () => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: dir,
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        PATH: [binDir, path.join(process.env.SystemRoot, 'System32')].join(path.delimiter),
+        PATHEXT: '.COM;.EXE;.BAT;.CMD',
+        USERPROFILE: dir,
+        APPDATA: path.join(dir, 'roaming'),
+        LOCALAPPDATA: path.join(dir, 'local'),
+        TEMP: dir,
+        TMP: dir,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    const code = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('Copilot discovery fixture timed out'));
+      }, 20000);
+      child.once('error', (error) => { clearTimeout(timer); reject(error); });
+      child.once('close', (exitCode) => { clearTimeout(timer); resolve(exitCode); });
+    });
+    assert.equal(code, 0);
+    return JSON.parse(stdout);
+  };
+  const shimOnly = await probe();
+  assert.equal(shimOnly.installed, true);
+  assert.equal(shimOnly.authStatus, 'RPC_UNAVAILABLE');
+  assert.equal(shimOnly.diagnostic, 'COPILOT_RPC_UNSUPPORTED_LAUNCHER');
+  assert.equal(shimOnly.healthCode, 'RPC_UNAVAILABLE');
+
+  const packageDir = path.join(binDir, 'node_modules', '@github', 'copilot');
+  await fs.mkdir(packageDir, { recursive: true });
+  await fs.writeFile(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@github/copilot', version: '1.0.0' }));
+  await fs.writeFile(path.join(packageDir, 'npm-loader.js'), String.raw`
+    let buffer = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buffer += chunk;
+      for (;;) {
+        const end = buffer.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const length = Number(buffer.slice(0, end).split(':')[1]);
+        if (buffer.length < end + 4 + length) return;
+        const request = JSON.parse(buffer.slice(end + 4, end + 4 + length));
+        buffer = buffer.slice(end + 4 + length);
+        const result = request.method === 'auth.getStatus' ? { isAuthenticated: true } : {};
+        const body = JSON.stringify({ jsonrpc: '2.0', id: request.id, result });
+        process.stdout.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+      }
+    });
+  `);
+  const withLoader = await probe();
+  assert.equal(withLoader.installed, true);
+  assert.equal(withLoader.authStatus, 'READY_CLI');
+  assert.equal(withLoader.source, 'copilot_headless_rpc');
+  assert.equal(withLoader.diagnostic, '');
+});
+
 test('T-283: GitHub Copilot adapter, JSON-RPC Free/Pro models, SQLite telemetry, KV envelope, CLI freshness, and UI gauge work accurately', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-copilot-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

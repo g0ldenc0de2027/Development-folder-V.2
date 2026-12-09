@@ -1317,8 +1317,26 @@ export async function discoverQoderCatalog(spec = {}, options = {}) {
 const COPILOT_RPC_CACHE = new Map();
 const COPILOT_RPC_TTL_MS = 60 * 1000;
 
+async function findWindowsCopilotLaunchers() {
+  const candidates = [];
+  // where.exe output may use a legacy code page and lose Unicode PATH characters.
+  const directories = new Set((process.env.PATH || '').split(path.delimiter).map((entry) => entry.trim().replace(/^"(.*)"$/, '$1')));
+  for (const directory of directories) {
+    if (!path.isAbsolute(directory)) continue;
+    for (const extension of ['.exe', '.cmd', '.bat']) {
+      const file = path.join(directory, 'copilot' + extension);
+      if ((await fs.stat(file).catch(() => null))?.isFile()) candidates.push(file);
+    }
+  }
+  return candidates;
+}
+
+function isCopilotDirectExecutable(filePath) {
+  return path.isAbsolute(filePath) && (process.platform !== 'win32' || /\.exe$/i.test(filePath));
+}
+
 async function probeCopilotHeadlessRpc(launchCmd, launchArgsPrefix = [], timeoutMs = 5500) {
-  if (!launchCmd) return { ok: false, reason: 'NO_BINARY' };
+  if (!isCopilotDirectExecutable(launchCmd)) return { ok: false, reason: 'COPILOT_RPC_UNSUPPORTED_LAUNCHER' };
   const cacheKey = `${launchCmd}::${launchArgsPrefix.join('|')}`;
   const cached = COPILOT_RPC_CACHE.get(cacheKey);
   if (cached && (Date.now() - cached.tsMs) < COPILOT_RPC_TTL_MS) {
@@ -1326,9 +1344,6 @@ async function probeCopilotHeadlessRpc(launchCmd, launchArgsPrefix = [], timeout
   }
 
   const rpcArgs = [...launchArgsPrefix, '--headless', '--stdio', '--no-auto-update', '--log-level', 'none'];
-  const useCmdWrapper = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(launchCmd);
-  const spawnCmd = useCmdWrapper ? (process.env.ComSpec || 'cmd.exe') : launchCmd;
-  const spawnArgs = useCmdWrapper ? ['/d', '/s', '/c', launchCmd, ...rpcArgs] : rpcArgs;
 
   const value = await new Promise((resolve) => {
     let settled = false;
@@ -1358,9 +1373,10 @@ async function probeCopilotHeadlessRpc(launchCmd, launchArgsPrefix = [], timeout
     }, timeoutMs);
 
     try {
-      proc = spawn(spawnCmd, spawnArgs, {
+      proc = spawn(launchCmd, rpcArgs, {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        shell: false,
       });
     } catch (err) {
       finish({ ok: false, reason: err?.message || 'SPAWN_ERROR' });
@@ -1531,50 +1547,64 @@ export async function discoverGitHubCopilotCatalog(spec = {}, options = {}) {
   const allowHostProbes = !isolatedSandbox && !copilotHomeOverride && !copilotProgramsOverride && !copilotBinOverride;
 
   const npmPkgDir = path.join(appDataRoot, 'npm', 'node_modules', '@github', 'copilot');
-  const npmLoaderJs = path.join(npmPkgDir, 'npm-loader.js');
+
   const nativeStandaloneExe = path.join(localAppData, 'GitHubCopilotCLI', 'copilot.exe');
 
   let detectedBin = '';
   let detectedPath = '';
   let rpcLaunchCmd = '';
   let rpcLaunchArgsPrefix = [];
-  let npmLoaderExists = false;
+  let npmLoaderJs = '';
 
   if (copilotBinOverride && await fileExists(copilotBinOverride)) {
     detectedBin = path.basename(copilotBinOverride);
     detectedPath = copilotBinOverride;
-    if (/\.js$/i.test(copilotBinOverride)) {
+    if (path.isAbsolute(copilotBinOverride) && /\.js$/i.test(copilotBinOverride)) {
       rpcLaunchCmd = process.execPath;
       rpcLaunchArgsPrefix = [copilotBinOverride];
-    } else {
+    } else if (isCopilotDirectExecutable(copilotBinOverride)) {
       rpcLaunchCmd = copilotBinOverride;
     }
   } else if (allowHostProbes) {
-    npmLoaderExists = await fileExists(npmLoaderJs);
-    const pathProbe = await probeCommandOnPath('copilot');
-    if (npmLoaderExists) {
-      detectedBin = 'copilot';
-      detectedPath = pathProbe.found ? pathProbe.resolved : npmLoaderJs;
+    const pathCandidates = process.platform === 'win32'
+      ? await findWindowsCopilotLaunchers()
+      : [(await probeCommandOnPath('copilot')).resolved];
+    const npmCandidates = [npmPkgDir];
+    for (const launcher of pathCandidates) {
+      if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(launcher)) {
+        npmCandidates.push(path.join(path.dirname(launcher), 'node_modules', '@github', 'copilot'));
+      }
+    }
+    for (const packageDir of new Set(npmCandidates)) {
+      const candidate = path.join(packageDir, 'npm-loader.js');
+      if ((await fs.stat(candidate).catch(() => null))?.isFile()) {
+        npmLoaderJs = candidate;
+        break;
+      }
+    }
+    if (npmLoaderJs) {
+      detectedPath = pathCandidates[0] || npmLoaderJs;
       rpcLaunchCmd = process.execPath;
       rpcLaunchArgsPrefix = [npmLoaderJs];
-    } else if (pathProbe.found) {
-      detectedBin = 'copilot';
-      detectedPath = pathProbe.resolved;
-      rpcLaunchCmd = pathProbe.resolved;
-    } else if (await fileExists(nativeStandaloneExe)) {
-      detectedBin = 'copilot.exe';
-      detectedPath = nativeStandaloneExe;
-      rpcLaunchCmd = nativeStandaloneExe;
+    } else {
+      let nativePath = pathCandidates.find(isCopilotDirectExecutable) || '';
+      if (!isCopilotDirectExecutable(nativePath) && await fileExists(nativeStandaloneExe)) {
+        nativePath = nativeStandaloneExe;
+      }
+      if (isCopilotDirectExecutable(nativePath)) rpcLaunchCmd = nativePath;
+      detectedPath = rpcLaunchCmd || pathCandidates[0] || '';
     }
+    detectedBin = detectedPath === nativeStandaloneExe ? 'copilot.exe' : 'copilot';
   }
+  const rpcDiagnostic = detectedPath && !rpcLaunchCmd ? 'COPILOT_RPC_UNSUPPORTED_LAUNCHER' : '';
 
   let cliSemver = '';
-  if (npmLoaderExists) {
-    const npmPkg = await readJsonSafe(path.join(npmPkgDir, 'package.json'), null);
+  if (npmLoaderJs) {
+    const npmPkg = await readJsonSafe(path.join(path.dirname(npmLoaderJs), 'package.json'), null);
     const vMatch = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(safeText(npmPkg?.version));
     if (vMatch) cliSemver = vMatch[0];
-  } else if (copilotBinOverride && detectedPath) {
-    const probe = await runQuickVersion(rpcLaunchCmd || detectedPath, [...rpcLaunchArgsPrefix, '--version'], 2500);
+  } else if (copilotBinOverride && rpcLaunchCmd) {
+    const probe = await runQuickVersion(rpcLaunchCmd, [...rpcLaunchArgsPrefix, '--version'], 2500);
     const vMatch = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(probe.ok ? probe.versionText : '');
     if (vMatch) cliSemver = vMatch[0];
   }
@@ -1592,10 +1622,8 @@ export async function discoverGitHubCopilotCatalog(spec = {}, options = {}) {
   if (!cliSemver && liveRpc?.status?.version) {
     const vMatch = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(safeText(liveRpc.status.version));
     if (vMatch) cliSemver = vMatch[0];
-  } else if (!cliSemver && detectedPath && allowHostProbes) {
-    const vTarget = process.platform === 'win32' && !/\.exe$/i.test(detectedPath) && npmLoaderExists ? process.execPath : detectedPath;
-    const vArgs = vTarget === process.execPath ? [npmLoaderJs, '--version'] : ['--version'];
-    const probe = await runQuickVersion(vTarget, vArgs, 2500);
+  } else if (!cliSemver && rpcLaunchCmd && allowHostProbes) {
+    const probe = await runQuickVersion(rpcLaunchCmd, [...rpcLaunchArgsPrefix, '--version'], 2500);
     const vMatch = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(probe.ok ? probe.versionText : '');
     if (vMatch) cliSemver = vMatch[0];
   }
@@ -1616,7 +1644,7 @@ export async function discoverGitHubCopilotCatalog(spec = {}, options = {}) {
     : (desktopInstalled && dbAccount?.copilotAccess)
       ? 'READY_IDE_DESKTOP'
       : cliInstalled
-        ? 'AUTH_REQUIRED'
+        ? (rpcDiagnostic ? 'RPC_UNAVAILABLE' : 'AUTH_REQUIRED')
         : 'NOT_INSTALLED';
 
   let cliVersion = 'not_on_path';
@@ -1780,6 +1808,7 @@ export async function discoverGitHubCopilotCatalog(spec = {}, options = {}) {
       login: safeText(liveRpc?.auth?.login || dbAccount?.login),
       authType: safeText(liveRpc?.auth?.authType || (dbAccount ? 'github_oauth' : '')),
       host: safeText(liveRpc?.auth?.host || dbAccount?.host || 'https://github.com'),
+      rpcDiagnostic,
       desktopInstalled,
       planTier,
     },
@@ -4403,6 +4432,16 @@ export function computeProviderHealth({
         code: 'NOT_INSTALLED',
         label: 'CLI не найден',
         reason: 'Исполняемый файл CLI не обнаружен на PATH — выберите IDE/API или установите CLI',
+        dispatchEligible: false,
+        channel,
+      };
+    }
+    if (!adapter?.authReady && adapter?.authStatus === 'RPC_UNAVAILABLE') {
+      return {
+        light: 'RED',
+        code: 'RPC_UNAVAILABLE',
+        label: 'RPC недоступен',
+        reason: 'Для найденной точки входа Copilot недоступна проверка CLI через RPC',
         dispatchEligible: false,
         channel,
       };
