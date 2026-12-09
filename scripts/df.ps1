@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -2183,9 +2183,11 @@ switch ($commandKey) {
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $mcpScript = Join-Path $PSScriptRoot 'df-mcp.ps1'
                 $pwshExe = (Get-Process -Id $PID).Path
-                $smokeRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-mcp-smoke-' + [guid]::NewGuid().ToString('N'))
-                [void][IO.Directory]::CreateDirectory($smokeRoot)
+                Import-Module (Join-Path $PSScriptRoot 'lib/TempGuard.psm1') -ErrorAction Stop
+                $smoke = New-DfOwnedTempDirectory -Prefix 'df-mcp-smoke'
+                $smokeRoot = $smoke.Payload
                 $sw = [Diagnostics.Stopwatch]::StartNew()
+                $operationError = $null
                 try {
                     $idxPath = Join-Path $smokeRoot 'kb.sqlite'
                     $audPath = Join-Path $smokeRoot 'mcp-audit.jsonl'
@@ -2249,10 +2251,13 @@ switch ($commandKey) {
                         tools           = $toolNames
                         latencyMs       = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
                     }
-                    Write-OutputResult -Data $smokePayload -AsJson ([bool]$parsed.Switches['Json'])
+                } catch {
+                    $operationError = $_
+                    throw
                 } finally {
-                    Remove-Item -LiteralPath $smokeRoot -Recurse -Force -ErrorAction SilentlyContinue
+                    Remove-DfOwnedTempDirectory -Directory $smoke -PrimaryError $operationError
                 }
+                Write-OutputResult -Data $smokePayload -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_MCP_SUBCOMMAND:$sub" }

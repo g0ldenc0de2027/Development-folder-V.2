@@ -9,6 +9,74 @@ function Assert-That {
     Write-Output "PASS: $Message"
 }
 
+
+# An open handle models delayed cleanup on Windows without involving existing user data.
+Import-Module (Join-Path $repoRoot 'scripts/lib/TempGuard.psm1') -ErrorAction Stop
+$owned = New-DfOwnedTempDirectory -Prefix 'temp-guard-test'
+$lockFile = Join-Path $owned.Payload 'held.lock'
+$lock = [IO.File]::Open($lockFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    $marker = Join-Path $owned.Root '.df-temp-owner'
+    [IO.File]::WriteAllText($marker, '00000000000000000000000000000000')
+    try {
+        $mismatch = $null
+        try { Remove-DfOwnedTempDirectory -Directory $owned }
+        catch { $mismatch = $_ }
+        Assert-That ($null -ne $mismatch -and $mismatch.Exception.Message.Contains('TEMP_GUARD_OWNER_MISMATCH') -and
+            (Test-Path -LiteralPath $owned.Payload)) 'Mismatched ownership blocks cleanup before touching the payload'
+    } finally {
+        [IO.File]::WriteAllText($marker, $owned.Token)
+    }
+
+    $other = New-DfOwnedTempDirectory -Prefix 'temp-guard-neighbor'
+    try {
+        $sentinel = Join-Path $other.Payload 'keep.txt'
+        [IO.File]::WriteAllText($sentinel, 'KEEP')
+        $junction = Join-Path $owned.Payload 'neighbor'
+        $null = New-Item -ItemType Junction -Path $junction -Target $other.Payload
+        try {
+            $unsafe = $null
+            try { Remove-DfOwnedTempDirectory -Directory $owned }
+            catch { $unsafe = $_ }
+            Assert-That ($null -ne $unsafe -and $unsafe.Exception.Message.Contains('TEMP_GUARD_UNSAFE_ENTRY') -and
+                [IO.File]::ReadAllText($sentinel) -ceq 'KEEP') 'A reparse point stops cleanup before the neighboring payload is touched'
+        } finally {
+            [IO.Directory]::Delete($junction, $false)
+        }
+    } finally {
+        Remove-DfOwnedTempDirectory -Directory $other
+    }
+
+    $cleanupError = $null
+    try { Remove-DfOwnedTempDirectory -Directory $owned }
+    catch { $cleanupError = $_ }
+    Assert-That ($null -ne $cleanupError -and
+        $cleanupError.Exception.Message.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
+        $cleanupError.Exception.Message.Contains($owned.Root) -and
+        (Test-Path -LiteralPath (Join-Path $owned.Root '.df-temp-owner'))) 'Owned temp cleanup reports the blocked path and retains the ownership marker'
+
+    $originalError = $null
+    $diagnostics = [IO.StringWriter]::new()
+    $previousStderr = [Console]::Error
+    [Console]::SetError($diagnostics)
+    try {
+        try {
+            try { throw 'SIMULATED_PRIMARY_FAILURE' }
+            catch { $primaryError = $_; throw }
+            finally { Remove-DfOwnedTempDirectory -Directory $owned -PrimaryError $primaryError }
+        } catch { $originalError = $_ }
+        Assert-That ($originalError.Exception.Message -ceq 'SIMULATED_PRIMARY_FAILURE' -and
+            $diagnostics.ToString().Contains($owned.Root)) 'Primary error survives a second cleanup error with separate diagnostics'
+    } finally {
+        [Console]::SetError($previousStderr)
+        $diagnostics.Dispose()
+    }
+} finally {
+    $lock.Dispose()
+    Remove-DfOwnedTempDirectory -Directory $owned
+}
+Assert-That (-not (Test-Path -LiteralPath $owned.Root)) 'Owned temp cleanup succeeds when the file handle is released'
+
 # 1. Verify zero .exe binaries are committed or left inside the Git working tree outside ignored node_modules (verify-push-size rule)
 $exeInRepo = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:\.git|node_modules)[\\/]' })
 $trackedExe = @(& git -C $repoRoot ls-files '*.exe' 2>$null)
@@ -128,9 +196,53 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     $manB = Invoke-DesktopBuild $outB
     Assert-That ($manA.artifacts[0].sha256 -ceq $manB.artifacts[0].sha256 -and (Test-Path -LiteralPath (Join-Path $outA 'SHA256SUMS.txt'))) 'Desktop build produces deterministic reproducible ZIP SHA-256 across builds'
 
+
+    # Exercise the builder's exit contract with a handle held until the child process exits.
+    $faultSource = Join-Path $tmpRoot 'fault-source'
+    foreach ($subdir in @('scripts/lib', 'desktop/src', 'config')) {
+        [IO.Directory]::CreateDirectory((Join-Path $faultSource $subdir)) | Out-Null
+    }
+    foreach ($relative in @('scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1',
+        'desktop/package.json', 'desktop/src/main.mjs', 'config/git-empty.config')) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot $relative) -Destination (Join-Path $faultSource $relative)
+    }
+
+    $fixtureBuilder = Join-Path $faultSource 'scripts/build-desktop-installer.ps1'
+    $sourceText = [IO.File]::ReadAllText($buildScript)
+    $injectionPoint = '    $manifest = [ordered]@{'
+    if ([regex]::Matches($sourceText, [regex]::Escape($injectionPoint)).Count -ne 1) { throw 'Builder fault injection anchor changed' }
+    $holdHandle = '    $fixtureHold = [IO.File]::Open((Join-Path $stagingDir ''fixture.lock''), [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)'
+    [IO.File]::WriteAllText($fixtureBuilder, $sourceText.Replace($injectionPoint, $holdHandle + "`n" + $injectionPoint))
+
+    $baseTemp = $env:TEMP
+    $baseTmp = $env:TMP
+    try {
+        $env:TEMP = $tmpRoot
+        $env:TMP = $tmpRoot
+        $failure = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $fixtureBuilder -OutDir (Join-Path $tmpRoot 'fault-out') -Json 2>&1)
+        $faultExit = $LASTEXITCODE
+    } finally {
+        $env:TEMP = $baseTemp
+        $env:TMP = $baseTmp
+    }
+    $leftovers = @(Get-ChildItem -LiteralPath $tmpRoot -Directory -Filter 'df-desktop-stage-*')
+    Assert-That ($leftovers.Count -eq 1) 'Desktop cleanup fault retains one owned staging directory'
+    $retained = $leftovers[0]
+    try {
+        $text = $failure -join "`n"
+        Assert-That ($faultExit -ne 0 -and $text.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
+            $text.Contains($retained.Name) -and $text -notmatch '"schemaVersion"') 'Desktop reports cleanup failure without emitting a success manifest'
+    } finally {
+        $fixtureToken = [IO.File]::ReadAllText((Join-Path $retained.FullName '.df-temp-owner'))
+        Remove-DfOwnedTempDirectory -Directory ([pscustomobject]@{
+            Root = $retained.FullName; Parent = $tmpRoot; Name = $retained.Name; Token = $fixtureToken
+        })
+    }
+
     # 4. Clean-room extract -> nested DataRoot blocked -> install -> verify installed runtime works & config preserved -> uninstall
     $unzipDir = Join-Path $tmpRoot 'unpacked'
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $outA $manA.artifacts[0].path), $unzipDir)
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $unzipDir '.df-temp-owner'))) 'Temporary ownership metadata stays out of the Desktop package'
     $installDir = Join-Path $tmpRoot 'installed-app'
     $nestedFailed = $false
     try {

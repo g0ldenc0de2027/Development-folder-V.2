@@ -85,11 +85,12 @@ function Get-FileSha256Lower {
     }
 }
 
-$stagingDir = Join-Path ([IO.Path]::GetTempPath()) ("df-desktop-stage-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
-[void][IO.Directory]::CreateDirectory($stagingDir)
-[void][IO.Directory]::CreateDirectory($resolvedOut)
-
+Import-Module (Join-Path $PSScriptRoot 'lib/TempGuard.psm1') -ErrorAction Stop
+$staging = New-DfOwnedTempDirectory -Prefix 'df-desktop-stage'
+$stagingDir = $staging.Payload
+$operationError = $null
 try {
+    [void][IO.Directory]::CreateDirectory($resolvedOut)
     $desktopSrc = Join-Path $repoRoot 'desktop'
     if (-not (Test-Path -LiteralPath (Join-Path $desktopSrc 'src/main.mjs') -PathType Leaf)) {
         throw 'DESKTOP_MAIN_MISSING'
@@ -403,11 +404,15 @@ Write-Output ([pscustomobject][ordered]@{
     }
     [IO.File]::WriteAllBytes((Join-Path $resolvedOut 'installer-manifest.json'), $utf8.GetBytes((($manifest | ConvertTo-Json -Depth 5) -replace "`r`n", "`n") + "`n"))
 
-    if ($Json) {
-        [pscustomobject]$manifest | ConvertTo-Json -Depth 6
-    } else {
-        Write-Output "Built Desktop Package: $($pkgZip) (sha256=$zipSha)"
-    }
+} catch {
+    $operationError = $_
+    throw
 } finally {
-    Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-DfOwnedTempDirectory -Directory $staging -PrimaryError $operationError
+}
+
+if ($Json) {
+    [pscustomobject]$manifest | ConvertTo-Json -Depth 6
+} else {
+    Write-Output "Built Desktop Package: $($pkgZip) (sha256=$zipSha)"
 }
