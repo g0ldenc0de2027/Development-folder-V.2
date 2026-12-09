@@ -86,6 +86,8 @@ function Invoke-GitProcess([string[]]$Arguments,[hashtable]$Environment=@{},[str
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = $utf8
+    $startInfo.StandardErrorEncoding = $utf8
     foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
     foreach ($entry in $Environment.GetEnumerator()) { $startInfo.Environment[$entry.Key] = [string]$entry.Value }
     $process = [Diagnostics.Process]::new()
@@ -120,6 +122,14 @@ function Find-GitForWindowsShellRoot([string[]]$StartPaths) {
         }
     }
     return $null
+}
+function ConvertTo-FixtureMsysPath([string]$Cygpath, [string]$Path) {
+    $result = Invoke-GitProcess -Executable $Cygpath -Arguments @('-u', '--', $Path)
+    $converted = $result.StdOut.Trim()
+    if ($result.ExitCode -ne 0 -or -not $converted.StartsWith('/')) {
+        throw ('GIT_IDENTITY_SHIM_PATH_CONVERSION_FAILED:' + $result.ExitCode)
+    }
+    return $converted
 }
 function New-PwshShim([string]$Directory,[string]$LogPath) {
     $gitExe = (Get-Command git -ErrorAction Stop).Source
@@ -167,23 +177,15 @@ exit 0
 '@
     & $sh -c 'chmod +x "$1"' sh $shim
     if ($LASTEXITCODE -ne 0) { throw 'GIT_IDENTITY_PWSH_SHIM_NOT_EXECUTABLE' }
-    $previousOutputEncoding = [Console]::OutputEncoding
-    try {
-        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $logPosix = (& $cygpath -u $LogPath).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($logPosix)) { throw 'GIT_IDENTITY_SHIM_LOG_PATH_INVALID' }
-        return [pscustomobject]@{
-            Directory=$Directory
-            ShellPath=$sh
-            DirectoryPosix=(& $cygpath -u $Directory).Trim()
-            LogPath=$logPosix
-            StatePath=(& $cygpath -u (Join-Path $Directory 'state.txt')).Trim()
-            PrePushHookPosix=(& $cygpath -u (Join-Path $repoRoot '.githooks/pre-push')).Trim()
-            PreCommitHookPosix=(& $cygpath -u (Join-Path $repoRoot '.githooks/pre-commit')).Trim()
-            Sh=$sh
-        }
-    } finally {
-        [Console]::OutputEncoding = $previousOutputEncoding
+    return [pscustomobject]@{
+        Directory=$Directory
+        ShellPath=$sh
+        DirectoryPosix=(ConvertTo-FixtureMsysPath $cygpath $Directory)
+        LogPath=(ConvertTo-FixtureMsysPath $cygpath $LogPath)
+        StatePath=(ConvertTo-FixtureMsysPath $cygpath (Join-Path $Directory 'state.txt'))
+        PrePushHookPosix=(ConvertTo-FixtureMsysPath $cygpath (Join-Path $repoRoot '.githooks/pre-push'))
+        PreCommitHookPosix=(ConvertTo-FixtureMsysPath $cygpath (Join-Path $repoRoot '.githooks/pre-commit'))
+        Sh=$sh
     }
 }
 function New-HookProxy([string]$Directory) {
@@ -696,7 +698,11 @@ try {
         if ($calls.Count -ne 3 -or
             [string]::Join(' ',$calls[0]) -notlike '*verify-git-hook-context.ps1*' -or
             [string]::Join(' ',$calls[1]) -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
-            [string]::Join(' ',$calls[2]) -notlike '*verify-git-identity.ps1*') { throw 'PRE_COMMIT_OVERRIDE_HOOK_SEQUENCE_INVALID' }
+            [string]::Join(' ',$calls[2]) -notlike '*verify-git-identity.ps1*' -or
+            $result.StdErr -notmatch 'explicit Git identity/config environment overrides block commit') {
+            $stderr = $result.StdErr.Trim() -replace '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+', '<redacted>'
+            throw ('PRE_COMMIT_OVERRIDE_HOOK_SEQUENCE_INVALID: calls={0}; exit={1}; stderr={2}' -f $calls.Count,$result.ExitCode,$stderr)
+        }
     }
     Case 'GIT-ID-017 pre-commit repairs drift but aborts the commit captured with stale identity' {
         WriteText (Join-Path $hookRepo 'repaired.txt') 'repaired commit'

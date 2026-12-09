@@ -1287,7 +1287,6 @@ function Test-GitCommitHygiene {
     Write-Output 'PASS: commit-msg protects Git history and tracked EOL covers both the index and working tree'
 }
 Test-GitCommitHygiene
-& (Join-Path $repoRoot 'scripts/verify-tracked-eol.ps1') -RepositoryRoot $repoRoot
 
 $textExtensions = @('.md', '.json', '.yml', '.yaml', '.ps1')
 $specialTextNames = @('.gitignore', '.gitattributes', '.editorconfig', 'pre-push')
@@ -1298,6 +1297,9 @@ $textFiles = @(
 if ($textFiles.Count -eq 0) {
     throw 'Text hygiene scan found no repository files'
 }
+
+# Resolve forbidden tracked cache entries before checking tracked line endings.
+& (Join-Path $repoRoot 'scripts/verify-tracked-eol.ps1') -RepositoryRoot $repoRoot
 
 $privacyMarkdownFiles = @($textFiles | Where-Object { $_.Extension -ieq '.md' })
 $privacyTestSource = Get-Item -LiteralPath (Join-Path $repoRoot 'tests/quality-gate-regressions.ps1')
