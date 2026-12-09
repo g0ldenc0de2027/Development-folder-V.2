@@ -863,6 +863,48 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
         $verifyResult = Invoke-NativeProcess $pwsh @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableMain,'-VerifyOnly')
         if ($verifyResult.ExitCode -ne 0) { throw ('PORTABLE_HOOK_VERIFY_FAILED:' + $verifyResult.Output + $verifyResult.Error) }
 
+        $verifyArgs = @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableMain,'-VerifyOnly')
+        $trustedArgs = $verifyArgs + @('-TrustedMainSha',$mainCommit)
+        $trusted = Invoke-NativeProcess $pwsh $trustedArgs
+        if ($trusted.ExitCode -ne 0 -or $trusted.Output -notlike "*trusted main $mainCommit*") {
+            throw ('PORTABLE_CANONICAL_VERIFY_FAILED:' + $trusted.Output + $trusted.Error)
+        }
+        $wrongHead = Invoke-NativeProcess $pwsh ($verifyArgs + @('-TrustedMainSha',$legacyCommit))
+        if ($wrongHead.ExitCode -eq 0 -or $wrongHead.Error -notlike '*PORTABLE_HOOK_TRUSTED_MAIN_MISMATCH*') {
+            throw 'PORTABLE_CANONICAL_VERIFY_ACCEPTED_WRONG_HEAD'
+        }
+        $installedHook = Join-Path $portableAdmin 'hooks/pre-push'
+        $originalShim = [IO.File]::ReadAllBytes($installedHook)
+        try {
+            [IO.File]::WriteAllBytes($installedHook, [byte[]](@(0xef,0xbb,0xbf) + $originalShim))
+            $shimDrift = Invoke-NativeProcess $pwsh $verifyArgs
+            if ($shimDrift.ExitCode -eq 0 -or $shimDrift.Error -notlike '*PORTABLE_HOOK_SHIM_DRIFT:pre-push*') {
+                throw 'PORTABLE_VERIFY_MISSED_BYTE_DRIFT_IN_SHIM'
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($installedHook,$originalShim)
+        }
+        $canonicalHook = Join-Path $portableMain '.githooks/pre-push'
+        $originalHook = [IO.File]::ReadAllBytes($canonicalHook)
+        try {
+            [IO.File]::AppendAllText($canonicalHook, "`n# benign integrity fixture`n", $utf8)
+            $drift = Invoke-NativeProcess $pwsh $trustedArgs
+            if ($drift.ExitCode -eq 0 -or $drift.Error -notlike '*PORTABLE_HOOK_CANONICAL_DRIFT:pre-push*') {
+                throw 'PORTABLE_CANONICAL_VERIFY_MISSED_BYTE_DRIFT'
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($canonicalHook,$originalHook)
+        }
+        try {
+            Invoke-Git $portableMain @('config','--worktree','core.hooksPath','.githooks') | Out-Null
+            $configured = Invoke-NativeProcess $pwsh $verifyArgs
+            if ($configured.ExitCode -eq 0 -or $configured.Error -notlike '*PORTABLE_HOOK_CORE_HOOKSPATH_STILL_SET*') {
+                throw 'PORTABLE_VERIFY_MISSED_WORKTREE_HOOKS_PATH'
+            }
+        } finally {
+            Invoke-Git $portableMain @('config','--worktree','--unset','core.hooksPath') | Out-Null
+        }
+
         $git = (Get-Command git -ErrorAction Stop).Source
         Write-Text (Join-Path $portableOldT013 'README.md') ('mutated legacy t013' + [Environment]::NewLine)
         Invoke-Git $portableOldT013 @('add','README.md') | Out-Null
