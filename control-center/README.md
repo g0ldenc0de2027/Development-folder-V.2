@@ -38,3 +38,9 @@ pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-ins
 ## Rule 15 Internationalization Exception (`[OWNER-GATE] A4`)
 
 Per approved owner decision **`A4`**, DF Control Center (`control-center/`) is a local developer-only IDE MCP App intentionally delivered with Russian UI labels on the owner's workstation and therefore carries an explicit Rule 15 exemption in `spec/ТЗ.md` (`NFR-006`). End-user / portable dashboard UI in `scripts/project-viewer.html` maintains full 10-locale Rule 15 localization (`87` keys × `10` locales = `870` strings).
+
+## Проверка происхождения установки
+
+В установленной папке `.df-control-center-managed` содержит SHA исходной ревизии, статус исходников, SHA-256 lockfile и SHA-256 файла `install-manifest.json`. Пересчитайте хеш манифеста, затем хеш каждого указанного в нём файла. Список включает скопированные исходники и `dist/app.html`. При установке из рабочего дерева Git копируются отслеживаемые и неигнорируемые файлы из каталогов поставки. Локальная конфигурация путей и установленные зависимости верхнего уровня в манифест не входят. При установке из экспорта без собственного рабочего дерева Git ревизия остаётся неизвестной. Если npm создаёт lockfile, его хеш тоже записывается.
+
+`sourceState: clean` означает, что установщик увидел один HEAD и чистое состояние исходников Control Center, конфигурации расширений и скрипта установки до и после сборки. `modified` отмечает обнаруженные локальные изменения, `unavailable` — отсутствие подтверждённой ревизии. Это локальная запись для сверки файлов. Доверенный экземпляр манифеста следует сохранить вместе со свидетельствами выпуска. `dependencyMode` показывает способ подготовки зависимостей, а `testsPassed: null` означает, что тесты при установке пропущены.
