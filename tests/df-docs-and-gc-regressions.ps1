@@ -251,6 +251,14 @@ try {
     # DF-24 & GOV-01: sync checks for spec/ТЗ.md, spec/СОСТОЯНИЕ.md, config/*.json, CHANGELOG.md, CODEOWNERS, CONTRIBUTING.md, and RULES 0.5.1
     $tzTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'spec/ТЗ.md'), $utf8)
     $stateTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'spec/СОСТОЯНИЕ.md'), $utf8)
+    Import-Module (Join-Path $repoRoot 'scripts/lib/DfMcp.psm1') -Force
+    $mcpTools = @(Get-McpToolDefinitions)
+    $orchCount = @($mcpTools | Where-Object name -CLike 'orch_*').Count
+    $mcpTotal = $mcpTools.Count
+    $baseCount = $mcpTotal - $orchCount
+    $mcpCountPattern = '\*\*{0}\*\* MCP-инструмент(?:а|ов)? \({1} базовых и {2} `orch_\*`\)' -f $mcpTotal,$baseCount,$orchCount
+    Assert-That ($tzTxt.Contains("$($helpCmds.Count) команд") -and $tzTxt -cmatch $mcpCountPattern -and
+        $stateTxt -cmatch $mcpCountPattern) 'DF-24: specification and release state match the live CLI and MCP catalogs'
     $chgTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'CHANGELOG.md'), $utf8)
     $capTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8)
     $rtTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/runtime-support.json'), $utf8)
@@ -258,8 +266,8 @@ try {
     $contribTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'CONTRIBUTING.md'), $utf8)
     $policyLock = [IO.File]::ReadAllText((Join-Path $repoRoot 'rules/policy-lock.json'), $utf8) | ConvertFrom-Json
     Assert-That (
-        $tzTxt.Contains('1.0.0-v3.22') -and $tzTxt.Contains('87 × 10 = 870') -and $tzTxt.Contains('**30** MCP-инструментов') -and
-        $stateTxt.Contains('1.0.0-v3.22') -and $stateTxt.Contains('**30** MCP-инструментов') -and
+        $tzTxt.Contains('1.0.0-v3.22') -and $tzTxt.Contains('87 × 10 = 870') -and
+        $stateTxt.Contains('1.0.0-v3.22') -and
         $chgTxt.Contains('## 1.0.0-v3.22') -and
         $capTxt.Contains('1.0.0-v3.22') -and $rtTxt.Contains('2026-12-06') -and
         $ownersTxt.Contains('@g0ldenc0de2027') -and
