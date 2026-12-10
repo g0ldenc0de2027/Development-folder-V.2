@@ -120,6 +120,17 @@ if (
 ) {
     throw 'Hosted CI must use the Windows Server 2025 runner, a SHA-256-verified pinned PowerShell runtime, and pull_request task scope and commit identity checks'
 }
+$npmBootstrap = [regex]::Match($workflow, '(?ms)^      - name: Install and verify pinned npm\r?\n(?<body>.*?)(?=^      - name:)')
+$npmPolicy = $runtimePolicy.ci.npm
+if (!$npmBootstrap.Success -or
+    $npmBootstrap.Index -ge $workflow.IndexOf('name: Run quality gate and record tested revisions', [StringComparison]::Ordinal) -or
+    $npmPolicy.version -cnotmatch '\A\d+\.\d+\.\d+\z' -or
+    [version]$npmPolicy.version -lt [version]$runtimePolicy.node.npmMinimumVersion -or
+    $npmPolicy.sha512 -cnotmatch '\A[0-9a-f]{128}\z' -or
+    $npmBootstrap.Groups['body'].Value -notmatch 'Get-FileHash -LiteralPath \$archive -Algorithm SHA512' -or
+    $npmBootstrap.Groups['body'].Value -notmatch 'Add-Content -LiteralPath \$env:GITHUB_PATH') {
+    throw 'Hosted CI must verify pinned npm before the quality gate'
+}
 # Exercise the exact hosted PowerShell step with synthetic version output.
 $arbiterStep = [regex]::Match($workflow, '(?ms)^      - name: Verify ARBITER orchestrator SQLite WAL ledger and chaos tests\r?\n        shell: pwsh\r?\n        run: \|\r?\n(?<body>(?:^ {10}[^\r\n]*\r?\n|^\r?\n)+)')
 if (!$arbiterStep.Success) { throw 'ARBITER runtime workflow step missing' }

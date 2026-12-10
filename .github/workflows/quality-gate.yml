@@ -156,6 +156,43 @@ jobs:
             Write-Output 'NOT APPLICABLE: current event is not pull_request'
           }
 
+      - name: Install and verify pinned npm
+        shell: pwsh
+        run: |
+          $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+          $pin = $runtimePolicy.ci.npm
+          if ($pin.version -cnotmatch '\A\d+\.\d+\.\d+\z' -or
+              [version]$pin.version -lt [version]$runtimePolicy.node.npmMinimumVersion -or
+              $pin.sha512 -cnotmatch '\A[0-9a-f]{128}\z') {
+            throw 'Pinned CI npm policy is invalid or below the project minimum'
+          }
+
+          $asset = "npm-$($pin.version).tgz"
+          $root = Join-Path $env:RUNNER_TEMP ('df-npm-' + [guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($root)
+          $archive = Join-Path $root $asset
+          Invoke-WebRequest -Uri "https://registry.npmjs.org/npm/-/$asset" -OutFile $archive -TimeoutSec 120
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($hash -cne $pin.sha512) {
+            throw 'Official npm archive SHA-512 did not match the repository pin'
+          }
+          & tar.exe -xzf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned npm archive could not be extracted' }
+
+          $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          $cli = Join-Path $root 'package/bin/npm-cli.js'
+          $installed = ((& $node $cli --version) -join '').Trim()
+          if ($LASTEXITCODE -ne 0 -or $installed -cne $pin.version) {
+            throw "Pinned npm version verification failed: $installed"
+          }
+          Set-Content -LiteralPath (Join-Path $root 'npm.cmd') -Encoding ascii -Value '@node "%~dp0package\bin\npm-cli.js" %*'
+          Set-Content -LiteralPath (Join-Path $root 'npm.ps1') -Encoding utf8 -Value @(
+            '& node (Join-Path $PSScriptRoot ''package/bin/npm-cli.js'') @args',
+            'exit $LASTEXITCODE'
+          )
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $root -Encoding utf8
+          Write-Output "Pinned CI npm=$installed; archive SHA-512 verified"
+
       - name: Check viewer embedded JavaScript syntax
         shell: pwsh
         run: |

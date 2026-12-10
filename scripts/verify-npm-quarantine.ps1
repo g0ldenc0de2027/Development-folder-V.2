@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # A standalone source export does not carry the repository runtime policy.
-$minimum = [version]'11.10.0'
+$minimum = [version]'11.15.0'
 $policyPath = Join-Path $PSScriptRoot '../config/runtime-support.json'
 if ([IO.File]::Exists($policyPath)) {
     $policy = Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json
