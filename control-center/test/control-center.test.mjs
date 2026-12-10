@@ -304,7 +304,7 @@ test('config-store validates custom extensions, resolves explicit missing kbRoot
 });
 
 test('isDirectEntrypoint handles spaces and Cyrillic, validateToolArgs rejects invalid input, and delivery view escapes XSS', () => {
-  const cyrillicPath = 'I:\\!!_РАЗРАБОТКА_2 0 2 7\\1. ПАПКА РАЗРАБОТКИ\\control-center\\src\\server\\mcp-server.mjs';
+  const cyrillicPath = path.join(os.tmpdir(), 'Тестовая папка', 'панель IDE', 'mcp-server.mjs');
   const metaUrl = pathToFileURL(path.resolve(cyrillicPath)).href;
   assert.equal(isDirectEntrypoint(path.resolve(cyrillicPath), metaUrl), true);
   assert.equal(isDirectEntrypoint(path.resolve('other.mjs'), metaUrl), false);
