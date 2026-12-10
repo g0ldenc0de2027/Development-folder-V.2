@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -77,7 +78,7 @@ import {
   reportMimoDesktopEvent,
   talkToMimoDesktopSession,
 } from '../src/core/mimo-gateway-client.mjs';
-import { renderCacheEfficiencyBarsSvg, renderCacheSavingsTrendSvg, renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg } from '../src/ui/components.mjs';
+import { renderCacheEfficiencyBarsSvg, renderCacheSavingsTrendSvg, renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg, resolveClickAction } from '../src/ui/components.mjs';
 import { getView } from '../src/ui/views/registry.mjs';
 import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/command-palette.mjs';
 import '../src/ui/views/analytics-views.mjs';
@@ -4347,10 +4348,28 @@ test('T-293 audit remediation regressions: security boundaries, config lock, eme
   assert.ok(cmdkHtml.includes('role="dialog"') && cmdkHtml.includes('aria-modal="true"'));
 });
 
+test('delegated clicks close a backdrop only when it was clicked directly', () => {
+  const backdrop = { classList: { contains: (name) => name === 'backdrop' }, closest: () => backdrop };
+  const content = { closest: () => backdrop };
+  const closeButton = { classList: { contains: () => false }, closest: () => closeButton };
+  const buttonIcon = { closest: () => closeButton };
+
+  assert.equal(resolveClickAction(backdrop), backdrop);
+  assert.equal(resolveClickAction(content), null);
+  assert.equal(resolveClickAction(closeButton), closeButton);
+  assert.equal(resolveClickAction(buttonIcon), closeButton);
+  assert.equal(resolveClickAction(null), null);
+});
 test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async () => {
   // 1. SEC-08: CSP meta tag verified in dist/app.html
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
-  assert.ok(builtHtml.includes('http-equiv="Content-Security-Policy"'), 'Built UI bundle must emit Content-Security-Policy meta tag');
+  const policy = builtHtml.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+  const scripts = [...builtHtml.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1, 'Built UI bundle must emit one module script');
+  const hash = createHash('sha256').update(scripts[0][1], 'utf8').digest('base64');
+  const scriptDirective = policy?.split(';').map((directive) => directive.trim()).find((directive) => directive.startsWith('script-src '));
+  assert.equal(scriptDirective, `script-src 'sha256-${hash}'`);
+  assert.doesNotMatch(builtHtml, /\son[a-z]+="event\.stopPropagation\(\)"/i);
   assert.ok(builtHtml.includes('aria-live="polite"'), 'UI shell must include polite live region for toasts');
 
   // 2. SEC-09: normalizeCustomProvider blocks shell metacharacters in command and argsTemplate

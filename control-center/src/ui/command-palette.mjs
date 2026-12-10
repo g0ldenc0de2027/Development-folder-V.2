@@ -54,7 +54,7 @@ export function renderCommandPaletteModal(state) {
 
   return `
     <div class="backdrop top" data-action="close-modal">
-      <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Командная палитра" onclick="event.stopPropagation()">
+      <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Командная палитра">
         <input class="cmdk-input" id="cmdk-search-input" aria-label="Поиск команд" placeholder="Быстрый переход по разделам, тикетам, ИИ и командам..." value="${esc(state.cmdQuery || '')}" autofocus />
         <div class="cmdk-list">
           ${filtered.length > 0 ? filtered.map((it, idx) => `

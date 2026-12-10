@@ -1,5 +1,5 @@
 import { renderCommandPaletteModal } from './command-palette.mjs';
-import { esc, getHubNotice } from './components.mjs';
+import { esc, getHubNotice, resolveClickAction } from './components.mjs';
 import { createAntigravityTransport } from './transport.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './views/analytics-views.mjs';
 import { renderTicketDrawer } from './views/delivery-views.mjs';
@@ -202,7 +202,7 @@ function renderModals() {
     const pm = state.pricingModal;
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Тариф модели: ${esc(pm.modelKey)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -228,7 +228,7 @@ function renderModals() {
   if (state.addProviderModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Добавить новый ИИ / IDE провайдер</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -258,7 +258,7 @@ function renderModals() {
     const manifests = state.dashboard?.summaries?.['queue-workbenches']?.manifests || [];
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(620px,100%);" onclick="event.stopPropagation()">
+        <div class="modal" style="width:min(620px,100%);">
           <div class="modal-head"><strong>Поставить новую задачу ИИ-оркестратору</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -293,7 +293,7 @@ function renderModals() {
   if (state.newV2TaskModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Создать канонический Git-ворктри V2 (df task new)</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -312,7 +312,7 @@ function renderModals() {
   if (state.addExtensionModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Добавить команду-расширение Папки разработчика</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -335,7 +335,7 @@ function renderModals() {
     const pp = state.projectPlanModal;
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(560px,100%);" onclick="event.stopPropagation()">
+        <div class="modal" style="width:min(560px,100%);">
           <div class="modal-head"><strong>Параметры сроков и бюджета: ${esc(pp.name || pp.projectId)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -364,7 +364,7 @@ function renderModals() {
   if (state.artifactModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(840px,100%);" onclick="event.stopPropagation()">
+        <div class="modal" style="width:min(840px,100%);">
           <div class="modal-head"><strong>${esc(state.artifactModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body"><div class="log-viewer">${esc(state.artifactModal.content)}</div></div>
         </div>
@@ -373,7 +373,7 @@ function renderModals() {
   if (state.confirmModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>${esc(state.confirmModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body"><div>${esc(state.confirmModal.message)}</div></div>
           <div class="modal-foot">
@@ -675,7 +675,7 @@ document.addEventListener('keydown', (ev) => {
 });
 
 document.addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('[data-action]');
+  const btn = resolveClickAction(ev.target);
   if (!btn) return;
   const action = btn.dataset.action;
 

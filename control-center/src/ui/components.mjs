@@ -1,3 +1,9 @@
+export function resolveClickAction(target) {
+  const action = target?.closest?.('[data-action]');
+  if (!action || (action !== target && action.classList.contains('backdrop'))) return null;
+  return action;
+}
+
 export function esc(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')

@@ -368,7 +368,7 @@ export function renderGlobalSignalsDrawer(d = {}, state = {}) {
 
   return `
     <div class="backdrop" id="global-signals-backdrop" data-action="close-signals-drawer">
-      <div class="drawer" style="width:min(760px, 100vw);" onclick="event.stopPropagation()">
+      <div class="drawer" style="width:min(760px, 100vw);">
         <div class="drawer-head">
           <div>
             <div class="panel-title">📋 Важные сигналы и Бесплатные ИИ</div>
