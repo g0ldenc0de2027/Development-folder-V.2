@@ -965,6 +965,20 @@ try {
             throw "Expected current/compatible/inboxPending=2, got: $($docCurr | ConvertTo-Json -Compress)"
         }
 
+        if ($docCurr.federatedScopeCheck -cne 'valid' -or $docCurr.federatedInvalidScopeCount -ne 0) {
+            throw 'Doctor must report valid scopes in a supported shared catalog'
+        }
+        $sharedCatObj.records = @(@{ scope = 'portfolio/topic' }, @{ scope = 'Portfolio' }, @{ scope = 'portfolio' }, @{})
+        $sharedCatPath = Join-Path $sharedBase 'knowledge/catalog.json'
+        Write-Text $sharedCatPath ($sharedCatObj | ConvertTo-Json -Depth 6)
+        $docScopes = (Run @('doctor')).result
+        if ($docScopes.federatedScopeCheck -cne 'invalid' -or $docScopes.federatedInvalidScopeCount -ne 2 -or
+            $docScopes.sharedStatus -cne 'current' -or $docScopes.compatibility -cne 'compatible') {
+            throw 'Doctor must report invalid federated scopes separately from matching policy locks'
+        }
+        $sharedCatObj.records = @()
+        Write-Text $sharedCatPath ($sharedCatObj | ConvertTo-Json -Depth 6)
+
         $sLockPath = Join-Path $sharedBase 'rules/policy-lock.json'
         $sLock = Get-Content -LiteralPath $sLockPath -Raw | ConvertFrom-Json -AsHashtable
         $sLock.version = '0.9.9'

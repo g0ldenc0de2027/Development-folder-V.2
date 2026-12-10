@@ -713,6 +713,8 @@ try {
         $compatibility = 'not_verified'
         $sharedCollectionId = $null
         $sharedSchemaVersion = $null
+        $sharedScopeCheck = 'not_checked'
+        $sharedInvalidScopeCount = 0
         $policyDrift = $null
         if (-not [string]::IsNullOrWhiteSpace($location)) {
             if ($location -match '^[\\/]{2}' -or $location -notmatch '\A[A-Za-z]:[\\/]' -or -not [IO.Path]::IsPathFullyQualified($location)) { Fail 'KB_SHARED_PATH_INVALID' }
@@ -761,6 +763,19 @@ try {
                                 $scPid -is [string] -and [guid]::TryParseExact($scPid, 'D', [ref]$scGuid) -and $scGuid -ne [guid]::Empty) {
                                 $sharedSchemaVersion = [int]$scSv
                                 $sharedCollectionId = [string]$scPid
+                                if ($sharedCat['records'] -is [array]) {
+                                    $sharedScopeCheck = 'valid'
+                                    foreach ($record in $sharedCat['records']) {
+                                        if ($record -isnot [Collections.IDictionary]) {
+                                            $sharedScopeCheck = 'not_checked'
+                                            break
+                                        }
+                                        if ($null -ne $record['scope'] -and [string]$record['scope'] -cnotin @('project', 'portfolio')) {
+                                            $sharedInvalidScopeCount++
+                                        }
+                                    }
+                                    if ($sharedInvalidScopeCount -gt 0) { $sharedScopeCheck = 'invalid' }
+                                }
                                 $localLockRel = 'rules/policy-lock.json'
                                 $localLockFull = Join-Path $root 'rules/policy-lock.json'
                                 if ([IO.File]::Exists($localLockFull)) {
@@ -824,6 +839,8 @@ try {
             sharedStatus    = $status
             federatedSearch = 'available_via_df_kb_recall'
             compatibility   = $compatibility
+            federatedScopeCheck = $sharedScopeCheck
+            federatedInvalidScopeCount = $sharedInvalidScopeCount
             inboxPending    = $inboxPending
         }
         if ($null -ne $sharedCollectionId) { $result['sharedCollectionId'] = $sharedCollectionId }
