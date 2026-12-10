@@ -974,7 +974,7 @@ registerView({
         <div>
           <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:8px;">
             <span class="status-lamp ${(fs.greenReadyCount || 0) > 0 ? 'lamp-green' : 'lamp-red'}"></span>
-            <span>Готовность роя ARBITER: 🟢 ${fs.greenReadyCount ?? 0} из ${fs.totalCount ?? (primary.length + extended.length)} ИИ готовы (${fs.parallelSlotsReady ?? 0} паралл. слотов)</span>
+            <span>Готовность роя ARBITER: 🟢 ${esc(fs.greenReadyCount ?? 0)} из ${esc(fs.totalCount ?? (primary.length + extended.length))} ИИ готовы (${esc(fs.parallelSlotsReady ?? 0)} паралл. слотов)</span>
           </div>
           <div class="section-sub">Запускаются ТОЛЬКО включённые 🟢 ИИ; выключенные и 🔴 красные (без CLI/API-ключа/квоты) никогда не стартуют. Lead с LEAD_HYBRID может писать код с независимым ревью.</div>
         </div>
@@ -982,7 +982,7 @@ registerView({
           <span class="pill ${arb.available ? 'pill-ok' : ''}">WAL Ledger: ${arb.available ? `${esc(arb.tasksTotal || 0)} задач · ${esc(arb.activeRunsCount || 0)} актив.` : 'Не инициализирован'}</span>
           <span class="pill ${((cliFresh.failedCount || 0) > 0 || (cliFresh.updateAvailableCount || 0) > 0) ? 'pill-warn' : 'pill-ok'}">CLI обн.: ${esc(cliFresh.updateAvailableCount || 0)}${cliFresh.failedCount ? ` · ош.: ${esc(cliFresh.failedCount)}` : ''}${cliFresh.checkedAtUtc ? ` · ${esc(formatCheckTimestamp(cliFresh.checkedAtUtc))}` : ''}</span>
           <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
-          <span class="pill pill-danger">🔴 Выкл / Проблема: ${fs.redCount ?? 0}</span>
+          <span class="pill pill-danger">🔴 Выкл / Проблема: ${esc(fs.redCount ?? 0)}</span>
         </div>
       </div>
 

@@ -1532,7 +1532,11 @@ test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/we
           [proj.id]: { ...lc, schedule: { ...lc.schedule, spi: special, timeProgressPct: special, workProgressPct: 125 } },
         },
         velocityByKey: {
-          [proj.id + ':24h']: { kpi: { prsPerActiveHour: special } },
+          [proj.id + ':24h']: {
+            kpi: { prsPerActiveHour: special },
+            heatmap: { hours: [special], rows: [{ day: 'Mon', cells: [{ hour: special, count: 1 }] }] },
+            bySize: [{ size: 'S', p50Minutes: special, p80Minutes: 20 }],
+          },
         },
       },
     },
@@ -1543,6 +1547,9 @@ test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/we
   assert.ok(progress.includes('fill-ok" style="width:100%"'));
   const velocity = getView('project-velocity').render({ dashboard, selectedAnalyticsProjectId: proj.id });
   assert.ok(velocity.includes(encoded + ' PR/ч'));
+  assert.ok(velocity.includes('title="Mon ' + encoded + ':00 — 1"'));
+  assert.ok(velocity.includes('class="section-sub mono">' + encoded + '</div>'));
+  assert.ok(velocity.includes('class="mono">' + encoded + '</td>'));
 
   const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: '', kbRoot: '', configured: false } });
   const mod = createModuleRegistry([createProjectAnalyticsModule()]);

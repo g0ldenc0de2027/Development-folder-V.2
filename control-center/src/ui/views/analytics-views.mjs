@@ -728,13 +728,13 @@ registerView({
                 <div class="heatmap-wrap">
                   <div class="heatmap-grid">
                     <div></div>
-                    ${(vel.heatmap.hours || []).map((h) => `<div style="text-align:center;" class="section-sub mono">${h}</div>`).join('')}
+                    ${(vel.heatmap.hours || []).map((h) => `<div style="text-align:center;" class="section-sub mono">${esc(h)}</div>`).join('')}
                     ${(vel.heatmap.rows || []).map((r) => `
                       <div class="section-sub mono">${esc(r.day || r.dayLabel || '')}</div>
                       ${(r.cells || []).map((c) => {
                         const cnt = Number(c.count || c || 0);
                         const lvl = cnt <= 0 ? 0 : cnt === 1 ? 1 : cnt <= 3 ? 2 : cnt <= 6 ? 3 : 4;
-                        return `<div class="heatmap-cell heat-${lvl}" title="${esc(r.day || r.dayLabel || '')} ${c.hour ?? ''}:00 — ${cnt}">${cnt > 0 ? cnt : ''}</div>`;
+                        return `<div class="heatmap-cell heat-${lvl}" title="${esc(r.day || r.dayLabel || '')} ${esc(c.hour ?? '')}:00 — ${cnt}">${cnt > 0 ? cnt : ''}</div>`;
                       }).join('')}
                     `).join('')}
                   </div>
@@ -755,8 +755,8 @@ registerView({
                       <tr>
                         <td><strong>${esc(s.size || s.bucket)}</strong></td>
                         <td class="mono">${fmtNum(s.count)}</td>
-                        <td class="mono">${s.p50Minutes ?? s.medianMinutes ?? '—'}</td>
-                        <td class="mono">${s.p80Minutes ?? '—'}</td>
+                        <td class="mono">${esc(s.p50Minutes ?? s.medianMinutes ?? '—')}</td>
+                        <td class="mono">${esc(s.p80Minutes ?? '—')}</td>
                         <td class="mono">${fmtNum(s.avgLoc ?? s.medianLoc ?? 0)}</td>
                       </tr>`).join('') || '<tr><td colspan="5" class="section-sub">Пока нет истории завершённых PR — используется базовый эталон калибратора</td></tr>'}
                   </tbody>

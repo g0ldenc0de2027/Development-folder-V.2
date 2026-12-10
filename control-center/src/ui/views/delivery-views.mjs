@@ -140,8 +140,8 @@ function renderCanonicalV2TasksView(queue, state) {
   return `
     <div class="kpi-grid">
       <div class="kpi-card"><div class="kpi-label">Всего карточек V2</div><div class="kpi-value">${esc(cv2.total || 0)}</div><div class="kpi-sub">tasks/T-*.md</div></div>
-      <div class="kpi-card"><div class="kpi-label">В работе (in_progress)</div><div class="kpi-value">${cv2.counts?.in_progress || 0}</div><div class="kpi-sub">Активные задачи</div></div>
-      <div class="kpi-card"><div class="kpi-label">Завершено (done)</div><div class="kpi-value">${cv2.counts?.done || 0}</div><div class="kpi-sub">В истории репо</div></div>
+      <div class="kpi-card"><div class="kpi-label">В работе (in_progress)</div><div class="kpi-value">${esc(cv2.counts?.in_progress || 0)}</div><div class="kpi-sub">Активные задачи</div></div>
+      <div class="kpi-card"><div class="kpi-label">Завершено (done)</div><div class="kpi-value">${esc(cv2.counts?.done || 0)}</div><div class="kpi-sub">В истории репо</div></div>
       <div class="kpi-card"><div class="kpi-label">Связанных Git Worktrees</div><div class="kpi-value">${(cv2.worktrees || []).length}</div><div class="kpi-sub">.worktrees/*</div></div>
     </div>
 
@@ -244,7 +244,7 @@ registerView({
           <div class="inline-actions">
             <button class="btn btn-sm ${viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="kanban"${hubNotice ? ' disabled' : ''}>▤ Канбан ИИ</button>
             <button class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="table"${hubNotice ? ' disabled' : ''}>☰ Таблица ИИ (${byManifest.length})</button>
-            <button class="btn btn-sm ${viewMode === 'v2' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="v2">⑂ Задачи V2 & Ворктри (${queue.canonicalV2?.total || 0})</button>
+            <button class="btn btn-sm ${viewMode === 'v2' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="v2">⑂ Задачи V2 & Ворктри (${esc(queue.canonicalV2?.total || 0)})</button>
             <button class="btn btn-sm ${viewMode === 'viewer' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="viewer">📊 Project Viewer V2</button>
             ${viewMode !== 'v2' && viewMode !== 'viewer' ? `
               <select class="select" style="width:auto;" id="manifest-select">
