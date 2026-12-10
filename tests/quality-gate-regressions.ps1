@@ -1767,4 +1767,44 @@ if ($missingFinalNewline.Count -gt 0) {
     throw ('Missing final newline: ' + ($missingFinalNewline -join ', '))
 }
 
+# Verify actual Git ignore and binary filter behavior without ambient repository config.
+$privacyFixture = Join-Path $TempRoot ('ignore-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-GitFixtureTempDirectory $privacyFixture
+try {
+    $privacyRepo = Join-Path $privacyFixture 'r'
+    [IO.Directory]::CreateDirectory($privacyRepo) | Out-Null
+    Import-Module (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -ErrorAction Stop
+    $init = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('init', '--initial-branch=main')
+    if ($init.ExitCode -ne 0) { throw 'Cannot initialize Git privacy fixture' }
+    foreach ($name in @('.gitignore', '.gitattributes')) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot $name) -Destination (Join-Path $privacyRepo $name)
+    }
+    $ignored = @(
+        'fixture/id_rsa', 'fixture/id_ed25519', 'fixture/.ssh/config', 'fixture/.aws/credentials', 'fixture/.netrc',
+        'fixture/local.jks', 'fixture/local.keystore', 'fixture/local.ppk', 'fixture/tunnel.ovpn', 'fixture/pass.kdbx',
+        'fixture/local.sqlite-journal', 'fixture/local.db', 'fixture/secrets.yaml', 'fixture/app.secret',
+        'fixture/local.envrc', 'fixture/.envrc', 'fixture/.npmrc', 'fixture/.env'
+    )
+    foreach ($name in $ignored) {
+        $match = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('check-ignore', '--quiet', '--no-index', '--', $name)
+        if ($match.ExitCode -ne 0) { throw "Expected local file to be ignored: $name" }
+    }
+    foreach ($name in @('fixture/.env.example', 'control-center/.npmrc', 'desktop/.npmrc', 'orchestrator/.npmrc', 'fixture/README.md')) {
+        $match = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('check-ignore', '--quiet', '--no-index', '--', $name)
+        if ($match.ExitCode -ne 1) { throw "Expected versionable file: $name" }
+    }
+    foreach ($extension in @('zip', 'exe', 'png')) {
+        $name = "sample.$extension"
+        [IO.File]::WriteAllBytes((Join-Path $privacyRepo $name), [byte[]]@(65, 13, 10, 66, 13, 10))
+        $raw = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('hash-object', '--no-filters', '--', $name)
+        $filtered = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('hash-object', "--path=$name", '--', $name)
+        if ($raw.ExitCode -ne 0 -or $filtered.ExitCode -ne 0 -or $raw.StdOut -cne $filtered.StdOut) {
+            throw "Git changed bytes for $extension"
+        }
+    }
+    Write-Output 'PASS: Git ignores private local files, keeps shared package settings visible and preserves artifact bytes'
+} finally {
+    Remove-GitFixtureTempDirectory $privacyFixture
+}
+
 Write-Output ('PASS: GitHub gate invariants; privacy checks covered {0} Markdown documents and the regression source; hygiene checked {1} text files' -f $privacyMarkdownFiles.Count, $textFiles.Count)
