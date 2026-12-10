@@ -259,6 +259,12 @@ try {
     $mcpCountPattern = '\*\*{0}\*\* MCP-инструмент(?:а|ов)? \({1} базовых и {2} `orch_\*`\)' -f $mcpTotal,$baseCount,$orchCount
     Assert-That ($tzTxt.Contains("$($helpCmds.Count) команд") -and $tzTxt -cmatch $mcpCountPattern -and
         $stateTxt -cmatch $mcpCountPattern) 'DF-24: specification and release state match the live CLI and MCP catalogs'
+    $expectedTools = ($mcpTools | ForEach-Object { '`{0}`' -f $_.name }) -join ', '
+    foreach ($language in @('ru','en')) {
+        $guidePath = Join-Path $repoRoot "docs/studio-v3-guide.$language.md"
+        $mcpLine = (Select-String -LiteralPath $guidePath -Pattern '^- `df mcp` ').Line
+        Assert-That ($mcpLine.Contains(('`{0}`' -f $mcpTotal)) -and $mcpLine.Contains($expectedTools)) "REQ-11: Studio guide lists the live MCP catalog ($language)"
+    }
     $chgTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'CHANGELOG.md'), $utf8)
     $capTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8)
     $rtTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/runtime-support.json'), $utf8)

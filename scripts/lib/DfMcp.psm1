@@ -948,10 +948,18 @@ function Invoke-McpToolCall {
                 if ($scopeMatch.Success) {
                     $scopePaths = @([regex]::Matches($scopeMatch.Groups['body'].Value, '(?m)^\s*-\s+`(?<p>[^`]+)`\s*$') | ForEach-Object { $_.Groups['p'].Value })
                 }
-                $accMatch = [regex]::Match($raw, '(?ms)^## Приёмка\s*\r?\n(?<body>.*?)(?=^## |\z)')
+                $acceptanceSection = '(?ms)^##[ \t]+{0}[ \t]*\r?\n(?<body>.*?)(?=^##[ \t]+|\z)'
+                $accMatch = [regex]::Match($raw, ($acceptanceSection -f 'При[её]мка'))
+                if (!$accMatch.Success) {
+                    $accMatch = [regex]::Match($raw, ($acceptanceSection -f 'Критерии[ \t]+при[её]мки'))
+                }
                 $acceptance = @()
                 if ($accMatch.Success) {
-                    $acceptance = @([regex]::Matches($accMatch.Groups['body'].Value, '(?m)^\s*-\s+(?<a>.+)$') | ForEach-Object { $_.Groups['a'].Value.Trim() })
+                    $listMarker = '(?:-|\d{1,9}[.)])[ \t]+'
+                    $criteriaPattern = "(?m)^[ \t]*$listMarker(?<a>[^\r\n]+(?:\r?\n[ \t]+(?!$listMarker)\S[^\r\n]*)*)"
+                    $acceptance = @([regex]::Matches($accMatch.Groups['body'].Value, $criteriaPattern) | ForEach-Object {
+                        ($_.Groups['a'].Value -replace '\r?\n[ \t]+', ' ').Trim()
+                    })
                 }
                 [ordered]@{
                     taskId     = $taskId
