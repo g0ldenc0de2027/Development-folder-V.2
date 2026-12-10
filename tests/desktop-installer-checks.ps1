@@ -167,6 +167,9 @@ try {
         [void][IO.Directory]::CreateDirectory((Join-Path $source $subdir))
     }
     Copy-Item -LiteralPath $installerScriptPath -Destination (Join-Path $source 'scripts/install-control-center.ps1')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-npm-quarantine.ps1') -Destination (Join-Path $source 'scripts')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config/runtime-support.json') -Destination (Join-Path $source 'config')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'control-center/.npmrc') -Destination (Join-Path $source 'control-center')
     Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Destination (Join-Path $source 'scripts/lib/GitIdentity.psm1')
     Copy-Item -LiteralPath (Join-Path $repoRoot 'config/git-empty.config') -Destination (Join-Path $source 'config/git-empty.config')
     [IO.File]::WriteAllLines((Join-Path $source 'control-center/.gitignore'), [string[]]@('.env'))
@@ -200,6 +203,9 @@ try {
         $manifestPath = Join-Path $destination 'install-manifest.json'
         $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
         Assert-That ($marker.sourceCommit -ceq $case.Commit -and $marker.sourceState -ceq $case.State) "T-296 $($case.Label) reports only its own Git provenance"
+        $installedNpmrc = Join-Path $destination '.npmrc'
+        Assert-That ($manifest.files['.npmrc'] -ieq (Get-FileHash -LiteralPath $installedNpmrc).Hash -and
+            (Get-Content -LiteralPath $installedNpmrc -TotalCount 1) -ceq 'min-release-age=7') "REPO-SEC-19 $($case.Label) retains the verified npm policy"
         Assert-That ($manifest.dependencyMode -ceq 'npm-install' -and $null -eq $manifest.testsPassed) "T-296 $($case.Label) marks fallback npm install and skipped tests"
         Assert-That ($marker.lockfileSha256 -ieq (Get-FileHash -LiteralPath (Join-Path $destination 'package-lock.json')).Hash -and
             $marker.lockfileSha256 -ceq $manifest.files['package-lock.json'] -and

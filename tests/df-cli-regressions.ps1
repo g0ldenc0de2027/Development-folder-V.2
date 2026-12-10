@@ -410,6 +410,7 @@ try {
         'T-006-historical.md' = "# T-006`nСтатус: done`n`n## Критерии приемки`n`nПроверка пройдена.`n"
         'T-007-empty.md' = "# T-007`nСтатус: merged`n`n## Приёмка`n`n## Доказательства`n`nСм. журнал.`n"
         'T-008-open.md' = "# T-008`nСтатус: draft`n"
+        'T-009-qualified.md' = "# T-009`nСтатус: merged`n`n## Приёмка на синтетических данных`n`n- Сценарий принят.`n"
     }
     foreach ($name in $closedCards.Keys) {
         [IO.File]::WriteAllText((Join-Path $auditSeed "tasks/$name"), $closedCards[$name], $utf8)
@@ -433,7 +434,7 @@ try {
     $cleanAudObj = $cleanAud.StdOut | ConvertFrom-Json
     Assert-That ($cleanAud.ExitCode -eq 0 -and $cleanAudObj.status -ceq 'pass' -and $cleanAudObj.worktreeAuditOk -eq $true -and $cleanAudObj.staleCount -eq 0) 'df task audit passes once merged cards are closed'
     Assert-That ($cleanAudObj.missingAcceptanceCount -eq 2 -and
-        ($cleanAudObj.missingAcceptanceCards -join ',') -ceq 'T-004,T-007') 'REQ-12 audit reports missing and empty acceptance on closed tracked cards'
+        ($cleanAudObj.missingAcceptanceCards -join ',') -ceq 'T-004,T-007') 'REQ-12 audit reports missing and empty acceptance and accepts qualified headings'
     $textAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain)
     Assert-That ($textAud.ExitCode -eq 0 -and $textAud.StdOut.Contains('MISSING-TASK-ACCEPTANCE: T-004') -and
         $textAud.StdOut.Contains('MISSING-TASK-ACCEPTANCE: T-007') -and !$textAud.StdOut.Contains('MISSING-TASK-ACCEPTANCE: T-006')) 'REQ-12 text audit lists advisory findings and accepts historical criteria'

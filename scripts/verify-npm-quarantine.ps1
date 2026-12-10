@@ -5,8 +5,14 @@ param([Parameter(Mandatory)][string[]]$PackageRoot)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$policy = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../config/runtime-support.json') -Raw | ConvertFrom-Json
-$minimum = [version]$policy.node.npmMinimumVersion
+# A standalone source export does not carry the repository runtime policy.
+$minimum = [version]'11.10.0'
+$policyPath = Join-Path $PSScriptRoot '../config/runtime-support.json'
+if ([IO.File]::Exists($policyPath)) {
+    $policy = Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json
+    $policyMinimum = [version]$policy.node.npmMinimumVersion
+    if ($policyMinimum -gt $minimum) { $minimum = $policyMinimum }
+}
 $npm = (Get-Command npm -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $version = ((& $npm --version) -join '').Trim()
 if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '\A\d+\.\d+\.\d+\z' -or [version]$version -lt $minimum) {
