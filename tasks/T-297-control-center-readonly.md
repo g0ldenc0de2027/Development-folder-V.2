@@ -8,6 +8,7 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 
 ## Зона файлов
 
+- `control-center/src/core/token-craft-telemetry.mjs`
 - `scripts/install-control-center.ps1`
 - `tests/desktop-installer-checks.ps1`
 - `control-center/src/core/http-egress.mjs`
@@ -79,6 +80,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - `spec/СОСТОЯНИЕ.md`
 
 ## Приёмка
+
+- В сводке Token Craft `recentRuns.command` содержит имя известного инструмента или `other`. Аргументы, полные пути команд и исходный вывод CCR не передаются в IDE и MCP.
 
 - MiMo A3-05. Все прямые HTTP-запросы Control Center проверяют адрес по правилам своего сервиса и отклоняют перенаправления. Установщик запрашивает каталог Antigravity напрямую через loopback и отклоняет перенаправления. Проверка сохраняет штатное поведение локальных сервисов и разрешённых внешних API. Сетевая политика дочерних CLI проверяется отдельно.
 

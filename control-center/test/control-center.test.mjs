@@ -4561,7 +4561,7 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   assert.equal(missingSummary.savedTokens, 0);
   assert.equal(missingSummary.savedPercent, 0);
 
-  // 2. Populated WAL SQLite DB with recent + 20-day-old entries & XSS-like command
+  // 2. Populated WAL SQLite DB with synthetic private command arguments.
   const dbFile = path.join(sb.dir, 'ccr.sqlite');
   const db = new DatabaseSync(dbFile);
   db.exec('PRAGMA journal_mode = WAL;');
@@ -4586,8 +4586,10 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
       id, command, content_type, exit_code, raw_bytes, raw_tokens, compact_bytes, compact_tokens, raw_text, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  ins.run('tc_recent', 'git diff <img src=x onerror=1>', 'diff', 0, 35000, 10000, 5250, 1500, 'raw1', nowIso);
-  ins.run('tc_old', 'npm test', 'test', 0, 17500, 5000, 1750, 500, 'raw2', oldIso);
+  const privateArgument = 'synthetic-private-argument';
+  const privatePath = 'C:\\synthetic\\private.txt';
+  ins.run('tc_recent', `git diff --label ${privateArgument} ${privatePath}`, 'diff', 0, 35000, 10000, 5250, 1500, 'raw1', nowIso);
+  ins.run('tc_old', 'TOKEN=synthetic-value npm test', 'test', 0, 17500, 5000, 1750, 500, 'raw2', oldIso);
   db.close();
 
   const liveSummary = readTokenCraftSummary({ dbPath: dbFile });
@@ -4602,7 +4604,7 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   assert.equal(liveSummary.periods.today.compactTokens, 1500);
   assert.equal(liveSummary.periods.today.savedPercent, 85);
   assert.equal(liveSummary.recentRuns.length, 2);
-  assert.ok(!JSON.stringify(liveSummary).includes(sb.dir), 'Read-only summary must not leak local filesystem paths');
+  assert.deepEqual(liveSummary.recentRuns.map((run) => run.command), ['git', 'other']);
 
   // 3. UI views & XSS escaping
   const mockDash = {
@@ -4630,8 +4632,13 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   assert.ok(tcPanelHtml.includes('Должно было быть'));
   assert.ok(tcPanelHtml.includes('Стало'));
   assert.ok(tcPanelHtml.includes('86.7%'));
-  assert.ok(!tcPanelHtml.includes('<img src=x'), 'Command output must escape HTML tags');
-  assert.ok(tcPanelHtml.includes('&lt;img src=x onerror=1&gt;'));
+  assert.ok(!tcPanelHtml.includes(privateArgument));
+  const escapedPanel = renderTokenCraftSummaryPanel({ tokenCraft: {
+    ...liveSummary,
+    recentRuns: [{ ...liveSummary.recentRuns[0], command: 'git <sample> & "quote"' }],
+  } }, { usagePeriod: 'allTime' });
+  assert.ok(escapedPanel.includes('git &lt;sample&gt; &amp; &quot;quote&quot;'));
+  assert.ok(!escapedPanel.includes('<sample>'));
 
   const missionHtml = getView('mission-control').render({ dashboard: mockDash });
   assert.ok(missionHtml.includes('Token Craft (Сжатие)'));
@@ -4696,6 +4703,8 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   const statusRes = await rpc('tools/call', { name: 'get_control_center_status', arguments: { forceRefresh: true } });
   assert.ok(statusRes.content?.[0]?.text?.includes('Token Craft: 15,000 -> 2,000 tok (-86.7%'));
   assert.equal(statusRes.structuredContent?.tokenCraft?.savedTokens, 13000);
+  assert.deepEqual(statusRes.structuredContent?.tokenCraft?.recentRuns.map((run) => run.command), ['git', 'other']);
+  assert.ok(!JSON.stringify(statusRes).includes(privateArgument));
 
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
   assert.ok(builtHtml.includes('token-craft-summary-panel'));
