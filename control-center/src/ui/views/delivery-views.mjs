@@ -347,7 +347,7 @@ registerView({
                   ${agents.map((a) => {
                     const runs = a.stats?.runs || 0;
                     const fp = runs > 0 ? `${Math.round(((a.stats?.firstPass || 0) / runs) * 100)}%` : 'n/a';
-                    return `<tr><td><strong>${esc(a.id)}</strong></td><td class="mono"><strong>${esc(a.compositeScore)}</strong></td><td>${renderStatusPill(a.calibrationStatus)}</td><td class="mono">${runs}</td><td class="mono">${fp}</td><td class="mono">${esc(a.stats?.avgMinutes ?? 0)}</td></tr>`;
+                    return `<tr><td><strong>${esc(a.id)}</strong></td><td class="mono"><strong>${esc(a.compositeScore)}</strong></td><td>${renderStatusPill(a.calibrationStatus)}</td><td class="mono">${esc(runs)}</td><td class="mono">${fp}</td><td class="mono">${esc(a.stats?.avgMinutes ?? 0)}</td></tr>`;
                   }).join('')}
                 </tbody>
               </table>

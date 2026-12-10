@@ -4452,7 +4452,7 @@ test('host links accept HTTPS for pull requests and HTTP loopback for Project Vi
   }
 });
 
-test('queue, pull request, and factory views escape values rendered in text', () => {
+test('queue, pull request, factory, and scoreboard views escape values rendered in text', () => {
   const value = 'custom <sample> & "quoted"';
   const escaped = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';
   const render = (id, summary, options = {}) => getView(id).render({
@@ -4470,6 +4470,13 @@ test('queue, pull request, and factory views escape values rendered in text', ()
 
   const factory = render('projects-factory', { tiers: { C2: { label: 'C2', minCoveragePct: value } } });
   assert.ok(factory.includes(`(${escaped}%)`));
+
+  const scoreboard = render('logs-scoreboard', { scoreboard: { agents: [
+    { id: 'numeric-runs', stats: { runs: 8, firstPass: 5 } },
+    { id: 'text-runs', stats: { runs: value } },
+  ] } });
+  assert.ok(scoreboard.includes('<td class="mono">8</td><td class="mono">63%</td>'));
+  assert.ok(scoreboard.includes(`<td class="mono">${escaped}</td><td class="mono">n/a</td>`));
 });
 
 test('usage economy view escapes catalogue values in labels and editor attributes', () => {
