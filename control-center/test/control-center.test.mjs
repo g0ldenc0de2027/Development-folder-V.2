@@ -2937,6 +2937,14 @@ test('T-283: GitHub Copilot adapter, JSON-RPC Free/Pro models, SQLite telemetry,
 });
 
 test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV envelope, Multi-Slot 2x, and UI gauge work accurately', async (t) => {
+  const { providers } = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'providers-catalog.json'), 'utf8'));
+  const nonPortable = providers.filter(({ defaultCommand, defaultArgs }) =>
+    [defaultCommand, ...(defaultArgs ?? [])].some((value) =>
+      typeof value === 'string' && (path.win32.isAbsolute(value) || path.posix.isAbsolute(value))));
+  assert.deepEqual(nonPortable.map(({ id }) => id), [], 'shipped provider launcher defaults have no absolute paths');
+  const zcodeSpec = providers.find(({ id }) => id === 'zcode');
+  assert.equal(zcodeSpec.defaultCommand, 'zcode');
+  assert.deepEqual(zcodeSpec.defaultArgs, ['-p', '--json']);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-zcode-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
@@ -2953,7 +2961,7 @@ test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV env
   await fs.writeFile(path.join(zcodePrograms, 'ZCode.exe'), 'exe');
 
   // 1. Unauthenticated sandbox => AUTH_REQUIRED
-  const unauth = await discoverZCodeCatalog({ id: 'zcode', defaultMaxConcurrent: 2 }, {
+  const unauth = await discoverZCodeCatalog(zcodeSpec, {
     zcodeHomeOverride: zcodeHome,
     zcodeProgramsOverride: zcodePrograms,
     zcodeBinOverride: zcodeBin,
@@ -2963,6 +2971,8 @@ test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV env
   assert.equal(unauth.authReady, false);
   assert.equal(unauth.authStatus, 'AUTH_REQUIRED');
   assert.equal(unauth.defaultMaxConcurrent, 2);
+  assert.equal(unauth.defaultCommand, 'node');
+  assert.equal(unauth.defaultArgs[0], path.join(CC_ROOT, 'scripts', 'zcode-cli.mjs'));
 
   // 2. OAuth credentials + synthetic db.sqlite with active future rate limit [1310]
   await fs.writeFile(path.join(zcodeHome, 'v2', 'credentials.json'), JSON.stringify({
