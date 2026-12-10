@@ -267,7 +267,7 @@ jobs:
           if ($nodeVer -lt $minNode) {
             throw "Node below ARBITER minimum: node=$nodeVer (<$minNode)"
           }
-          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'orchestrator')
+          Push-Location -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'orchestrator')
           try {
             & npm test
             if ($LASTEXITCODE -ne 0) { throw "orchestrator npm test failed with exit code $LASTEXITCODE" }
