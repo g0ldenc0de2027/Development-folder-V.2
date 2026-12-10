@@ -583,6 +583,9 @@ try {
 
     & (Join-Path $repoRoot 'scripts/verify-npm-lockfiles.ps1') -ProjectRoot $repoRoot
     $gateChecks.Add(@{ name = 'npm-lockfiles'; status = 'PASS'; required = $true })
+    $managedNpmPackages = @('desktop', 'orchestrator', 'control-center') | ForEach-Object { Join-Path $repoRoot $_ }
+    & (Join-Path $repoRoot 'scripts/verify-npm-quarantine.ps1') -PackageRoot $managedNpmPackages
+    $gateChecks.Add(@{ name = 'npm-quarantine'; status = 'PASS'; required = $true })
 
     Write-Output 'QUALITY-GATE: running regression checks'
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source

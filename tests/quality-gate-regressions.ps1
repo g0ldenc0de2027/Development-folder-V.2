@@ -178,6 +178,9 @@ Write-Output 'PASS: ARBITER verifies Node and both hosted package steps require 
 if ($qualityGateSource -notmatch '(?m)^    & .*verify-npm-lockfiles\.ps1.*-ProjectRoot \$repoRoot') {
     throw 'Full gate must verify npm lockfiles'
 }
+if ($qualityGateSource -notmatch '(?m)^    & .*verify-npm-quarantine\.ps1.*-PackageRoot \$managedNpmPackages') {
+    throw 'Full gate must verify the effective npm release quarantine'
+}
 $lockVerifier = Join-Path $repoRoot 'scripts/verify-npm-lockfiles.ps1'
 $lockFixture = Join-Path $TempRoot ('npm-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-GitFixtureTempDirectory $lockFixture
@@ -697,7 +700,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '6FA44E3D161D178EEA00177C688E89E0C087991A60868FCB641AC578C4638E7D'
+    $expectedGateScriptSha256 = 'A52748B0A4444C9A6235E3802886C0933C61D1578E28CD25374E2979E9CFB2F9'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

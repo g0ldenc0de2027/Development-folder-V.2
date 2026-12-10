@@ -627,7 +627,7 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $snapRepo 'spec'))
     [void][IO.Directory]::CreateDirectory((Join-Path $snapRepo 'src'))
     [IO.File]::WriteAllText((Join-Path $snapRepo '.etalon.json'), '{"schemaVersion":1,"name":"snap-clean","projectId":"22222222-2222-4222-8222-222222222222","tier":"C2","ndaLevel":"public","profiles":["ts-web"]}' + "`n", $utf8)
-    [IO.File]::WriteAllText((Join-Path $snapRepo '.npmrc'), "minimum-release-age=10080`nsave-exact=true`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $snapRepo '.npmrc'), "min-release-age=7`nsave-exact=true`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $snapRepo 'package-lock.json'), '{"name":"snap-clean","lockfileVersion":3,"packages":{"":{"dependencies":{"clean-pkg":"1.0.0"}},"node_modules/clean-pkg":{"version":"1.0.0","license":"MIT"}}}' + "`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $snapRepo 'package.json'), '{"name":"snap-clean","version":"1.0.0","dependencies":{"clean-pkg":"1.0.0"}}' + "`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $snapRepo 'spec/spec.md'), "- FR-001 Clean committed requirement.`n", $utf8)

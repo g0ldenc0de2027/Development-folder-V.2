@@ -79,7 +79,7 @@
       "title": "TypeScript Web SPA (Vite + pnpm + Biome + Vitest)",
       "miseTools": {
         "node": "22",
-        "pnpm": "9"
+        "pnpm": "11.20.0"
       },
       "devcontainerExtensions": [
         "biomejs.biome",

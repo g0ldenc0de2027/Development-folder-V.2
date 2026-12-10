@@ -26,9 +26,9 @@
     "minimumVersion": "7.6.10"
   },
   "node": {
-    "minimumVersion": "22.5.0",
+    "minimumVersion": "22.9.0",
     "recommendedMajor": 24,
-    "npmMinimumVersion": "10.0.0"
+    "npmMinimumVersion": "11.10.0"
   },
   "ci": {
     "provider": "GitHub Actions",

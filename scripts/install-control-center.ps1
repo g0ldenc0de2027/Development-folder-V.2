@@ -162,6 +162,7 @@ $itemsToCopy = @(
     'mcp_config.json',
     'package.json',
     'package-lock.json',
+    '.npmrc',
     'capabilities.json',
     'providers-catalog.json',
     'pricing-catalog.json',
@@ -293,6 +294,7 @@ try {
     Push-Location -LiteralPath $stagingDir
     try {
         if (-not $SkipNpmInstall) {
+            & (Join-Path $PSScriptRoot 'verify-npm-quarantine.ps1') -PackageRoot $stagingDir
             if (Test-Path -LiteralPath (Join-Path $stagingDir 'package-lock.json') -PathType Leaf) {
                 # Install lockfile-pinned devDependencies (esbuild) for UI build and tests, then prune after
                 $dependencyMode = 'npm-ci'

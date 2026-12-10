@@ -12,7 +12,7 @@ Unified MCP App (`df-control-center`) for monitoring and operating `Development 
 
 ## Prerequisites & Commands
 
-- **Runtime:** `Node >= 20.0.0`, `npm >= 10.0.0` (verified against `config/runtime-support.json` by `df doctor -Release`), `PowerShell >= 7.6.10`.
+- **Runtime:** `Node >= 22.9.0`, `npm >= 11.10.0` (verified against `config/runtime-support.json` by `df doctor -Release`), `PowerShell >= 7.6.10`.
 - **Install & Verify:**
 
 ```powershell

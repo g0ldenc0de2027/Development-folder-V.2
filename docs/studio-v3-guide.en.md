@@ -142,7 +142,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 
 - **Strict Local Perimeter (`strict-local-only`):** `df-mcp` denies any tool call requesting `cloudEgress: true`; `df kb recall` and `df kb graph` isolate knowledge by `projectId` and `audience`.
 - **Sanitized Client Handover (`df handover`):** automatically strips `.git`, `.worktrees`, `.index`, `.env*`, keys (`*.pem`, `*.key`), local databases (`*.sqlite*`), internal agent prompt shims (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`), and studio internals (`project-viewer.*`, `ProjectCbrFx.psm1`).
-- **Dependency Quarantine (`df deps audit` & `df deps sbom`):** enforces `.npmrc` 7-day release quarantine (`minimum-release-age >= 10080`, `save-exact=true`), lockfile presence, pinned versions and container tags across all 9 stacks (`ts-web`, `py-api`, `py-data`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`, `db-stack`), non-root / non-`:latest` `Dockerfile` rules, and offline CycloneDX 1.5 SBOM export with PURL/OCI identifiers.
+- **Dependency Quarantine (`df deps audit` & `df deps sbom`):** checks the 7-day release quarantine for npm (`.npmrc` with `min-release-age=7` and `save-exact=true`) and pnpm (`pnpm-workspace.yaml` with `minimumReleaseAge: 10080` and `saveExact: true`), lockfile presence, pinned versions and container tags across all 9 stacks (`ts-web`, `py-api`, `py-data`, `go-service`, `flutter-app`, `docker-infra`, `rust-service`, `dotnet-api`, `db-stack`), non-root / non-`:latest` `Dockerfile` rules, and offline CycloneDX 1.5 SBOM export with PURL/OCI identifiers.
 
 ## 7. Support and Verification
 

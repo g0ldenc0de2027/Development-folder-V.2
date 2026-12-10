@@ -31,7 +31,7 @@ try {
         if ($_.Exception.Message -cne 'DEPS_TS_INVALID_PACKAGE_JSON') { throw }
     }
     [IO.File]::WriteAllText($manifest, '{"name":"ticket","dependencies":{"direct":"^1.0.0"}}', $utf8)
-    [IO.File]::WriteAllText((Join-Path $ticketDir '.npmrc'), ("minimum-release-age=10080" + [char]10 + 'save-exact=true'), $utf8)
+    [IO.File]::WriteAllText((Join-Path $ticketDir '.npmrc'), ("min-release-age=7" + [char]10 + 'save-exact=true'), $utf8)
     [IO.File]::WriteAllText((Join-Path $ticketDir 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"name":"ticket","dependencies":{"direct":"^1.0.0"}},"node_modules/direct":{"version":"1.1.0","license":"MIT","dependencies":{"transitive":"2.0.0"}},"node_modules/transitive":{"version":"2.0.0","license":"MIT OR AGPL-3.0-only"}}}', $utf8)
     $guardAudit = Invoke-DfDepsAudit -ProjectRoot $ticketDir -Tier C2
     if ('DEPS_SPDX_COPYLEFT' -cnotin @($guardAudit.findings | ForEach-Object { $_['code'] })) {
@@ -111,7 +111,7 @@ try {
     $badDir = Join-Path $fixtureRoot 'violated'
     [void][IO.Directory]::CreateDirectory($badDir)
     [IO.File]::WriteAllText((Join-Path $badDir 'package.json'), '{"name":"bad","dependencies":{"left-pad":"*","chalk":"^5.3.0"}}' + "`n", $utf8)
-    [IO.File]::WriteAllText((Join-Path $badDir '.npmrc'), "minimum-release-age=60`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $badDir '.npmrc'), "minimum-release-age=10080`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir 'pyproject.toml'), '[project]' + "`n" + 'dependencies = ["requests==*"]' + "`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir 'go.mod'), "module example.invalid/bad`n`ngo 1.20`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $badDir 'pubspec.yaml'), "name: bad`ndependencies:`n  http: any`n", $utf8)
@@ -152,8 +152,8 @@ try {
     $edgeDir = Join-Path $fixtureRoot 'edge-cases'
     [void][IO.Directory]::CreateDirectory($edgeDir)
     [IO.File]::WriteAllText((Join-Path $edgeDir 'package.json'), '{"name":"edge","dependencies":{"zod":"3.24.0"}}' + "`n", $utf8)
-    [IO.File]::WriteAllText((Join-Path $edgeDir 'pnpm-lock.yaml'), "lock`n", $utf8)
-    [IO.File]::WriteAllText((Join-Path $edgeDir '.npmrc'), "minimum-release-age=10080`nsave-exact=true`nminimum-release-age=0`nsave-exact=false`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir 'package-lock.json'), "lock`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $edgeDir '.npmrc'), "min-release-age=7`nsave-exact=true`nmin-release-age=0`nsave-exact=false`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $edgeDir 'pyproject.toml'), "[project]`nname=`"edge`"`ndependencies=[`"fastapi>=0.115.0`"]`n`n[tool.setuptools.packages.find]`ninclude=[`"app*`"]`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $edgeDir 'uv.lock'), "lock`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $edgeDir 'go.mod'), "module example.invalid/edge`n`ngo 1.23`n`nrequire (`n`texample.invalid/dep v1.0.0`n)`n", $utf8)
@@ -164,7 +164,7 @@ try {
 
     $edgeAudit = Invoke-DfDepsAudit -ProjectRoot $edgeDir -Tier 'C2'
     $edgeCodes = @($edgeAudit.findings | ForEach-Object { $_['code'] })
-    Assert-That ($edgeCodes -ccontains 'DEPS_NPMRC_QUARANTINE_MISSING') '.npmrc last-wins overrides earlier minimum-release-age=10080'
+    Assert-That ($edgeCodes -ccontains 'DEPS_NPMRC_QUARANTINE_MISSING') '.npmrc last-wins overrides earlier min-release-age=7'
     Assert-That ($edgeCodes -ccontains 'DEPS_NPMRC_SAVE_EXACT_MISSING') '.npmrc last-wins overrides earlier save-exact=true'
     Assert-That (-not ($edgeCodes -ccontains 'DEPS_PY_UNPINNED_VERSION')) 'pyproject [tool.setuptools.packages.find] app* glob does not false-positive'
     Assert-That ($edgeCodes -ccontains 'DEPS_GO_SUM_MISSING') 'go.mod multiline require(...) without go.sum triggers DEPS_GO_SUM_MISSING'
@@ -276,7 +276,7 @@ try {
     # 8. T-260 V319-FACTORY-01: pnpm-lock.yaml and uv.lock parsers produce resolved-lock SBOMs
     $pnpmDir = Join-Path $fixtureRoot 'pnpm-resolved'
     [void][IO.Directory]::CreateDirectory($pnpmDir)
-    [IO.File]::WriteAllText((Join-Path $pnpmDir '.npmrc'), "minimum-release-age=10080`nsave-exact=true`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $pnpmDir 'pnpm-workspace.yaml'), "minimumReleaseAge: 10080`nminimumReleaseAgeStrict: true`nsaveExact: true`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $pnpmDir 'package.json'), '{"name":"pnpm-app","dependencies":{"zod":"3.24.0"},"devDependencies":{"typescript":"5.7.3"}}' + "`n", $utf8)
     $pnpmLockSample = @(
         "lockfileVersion: '9.0'",
@@ -299,6 +299,8 @@ try {
     $pnpmSbom = New-DfSbom -ProjectRoot $pnpmDir -TimestampUtc $fixedTime
     $pnpmPurls = @($pnpmSbom.sbom.components | ForEach-Object { $_.purl })
     Assert-That (
+        'DEPS_NPMRC_QUARANTINE_MISSING' -cnotin @($pnpmAudit.findings | ForEach-Object code) -and
+        'DEPS_NPMRC_SAVE_EXACT_MISSING' -cnotin @($pnpmAudit.findings | ForEach-Object code) -and
         $pnpmAudit.resolution.complete -and
         $pnpmAudit.resolution.status -ceq 'PASS' -and
         ($pnpmAudit.resolution.source -ccontains 'pnpm-lock.yaml') -and

@@ -839,11 +839,13 @@ function New-DfProject {
     $files['.github/workflows/ci.yml'] = ($ciLines -join "`n")
 
     if ($seenProf.Contains('ts-web')) {
-        $files['.npmrc'] = "minimum-release-age=10080`nsave-exact=true"
+        $files['pnpm-workspace.yaml'] = "minimumReleaseAge: 10080`nminimumReleaseAgeStrict: true`nsaveExact: true"
         $pkg = [ordered]@{
             name            = $Name
             version         = '0.1.0'
             private         = $true
+            packageManager  = "pnpm@$($miseTools['pnpm'])"
+            engines         = [ordered]@{ node = '>=22.13.0'; pnpm = ">=$($miseTools['pnpm'])" }
             scripts         = [ordered]@{ test = 'vitest run'; typecheck = 'tsc --noEmit' }
             devDependencies = [ordered]@{
                 typescript = '5.7.3'
@@ -1232,7 +1234,7 @@ public static class HealthServiceTests
 
     $managedScaffoldMap = [ordered]@{}
     foreach ($rel in ($files.Keys | Sort-Object)) {
-        if ($rel -match '^(?:\.github/|scripts/|config/|contracts/|docs/|spec/|AGENTS\.md$|CONTRIBUTING\.md$|SECURITY\.md$|mise\.toml$|\.devcontainer/|\.npmrc$)') {
+        if ($rel -match '^(?:\.github/|scripts/|config/|contracts/|docs/|spec/|AGENTS\.md$|CONTRIBUTING\.md$|SECURITY\.md$|mise\.toml$|\.devcontainer/|\.npmrc$|pnpm-workspace\.yaml$)') {
             $normTxt = ($files[$rel] -replace "`r`n", "`n").TrimEnd() + "`n"
             $normBytes = $script:FactoryUtf8.GetBytes($normTxt)
             $managedScaffoldMap[$rel] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($normBytes)).ToLowerInvariant()

@@ -381,35 +381,61 @@ function Get-DepsAudit {
                 Add-DepsFinding -Findings $findings -Severity $lockSeverity -Code 'DEPS_TS_LOCKFILE_MISSING' -Stack 'ts-web' -File $relPkg -Message "Missing Node/pnpm/npm/yarn lockfile alongside $relPkg."
             }
 
-            $localNpmrc = Join-Path $pkgDir '.npmrc'
-            $rootNpmrc = Join-Path $root '.npmrc'
-            $npmrcPath = if ([IO.File]::Exists($localNpmrc)) { $localNpmrc } elseif ([IO.File]::Exists($rootNpmrc)) { $rootNpmrc } else { $null }
-            $npmrcRel = if ([string]::IsNullOrWhiteSpace($m.RelDir)) { '.npmrc' } else { "$($m.RelDir)/.npmrc" }
-            if ($null -eq $npmrcPath) {
-                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRel -Message 'Missing .npmrc with 7-day release quarantine (minimum-release-age=10080).'
-                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File $npmrcRel -Message 'Missing .npmrc with save-exact=true.'
+            $usesPnpm = $hasLock -ceq 'pnpm-lock.yaml' -or [IO.File]::Exists((Join-Path $pkgDir 'pnpm-workspace.yaml')) -or
+                (!$hasLock -and [IO.File]::Exists((Join-Path $root 'pnpm-workspace.yaml')))
+            if ($usesPnpm) {
+                $policyName = 'pnpm-workspace.yaml'
+                $localPolicy = Join-Path $pkgDir $policyName
+                $rootPolicy = Join-Path $root $policyName
+                $quarantinePattern = '(?m)^minimumReleaseAge[ \t]*:[ \t]*(?<value>[0-9]+)[ \t]*(?:#.*)?\r?$'
+                $saveExactPattern = '(?m)^saveExact[ \t]*:[ \t]*true[ \t]*(?:#.*)?\r?$'
+                $minimumReleaseAge = 10080
+                $quarantineSetting = 'minimumReleaseAge: 10080'
+                $saveExactSetting = 'saveExact: true'
             } else {
-                $npmrcRelReport = [IO.Path]::GetRelativePath($root, $npmrcPath).Replace('\', '/')
-                $npmrcLines = ([IO.File]::ReadAllText($npmrcPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-                $lastReleaseAgeRaw = $null
-                $lastSaveExactRaw = $null
-                foreach ($rawLine in $npmrcLines) {
-                    $trimmedLine = $rawLine.Trim()
-                    if ([string]::IsNullOrEmpty($trimmedLine) -or $trimmedLine.StartsWith('#') -or $trimmedLine.StartsWith(';')) { continue }
-                    if ($trimmedLine -match '^(?i)minimum-release-age\s*=\s*(.+?)\s*(?:[#;].*)?$') {
-                        $lastReleaseAgeRaw = $Matches[1].Trim()
-                    } elseif ($trimmedLine -match '^(?i)save-exact\s*=\s*(.+?)\s*(?:[#;].*)?$') {
-                        $lastSaveExactRaw = $Matches[1].Trim()
+                $policyName = '.npmrc'
+                $localPolicy = Join-Path $pkgDir $policyName
+                $rootPolicy = Join-Path $root $policyName
+                $minimumReleaseAge = 7
+                $quarantineSetting = 'min-release-age=7'
+                $saveExactSetting = 'save-exact=true'
+            }
+            $policyPath = if ([IO.File]::Exists($localPolicy)) { $localPolicy } elseif ([IO.File]::Exists($rootPolicy)) { $rootPolicy } else { $null }
+            $policyRel = if ($policyPath) {
+                [IO.Path]::GetRelativePath($root, $policyPath).Replace('\', '/')
+            } elseif ([string]::IsNullOrWhiteSpace($m.RelDir)) { $policyName } else { "$($m.RelDir)/$policyName" }
+            $ageIsValid = $false
+            $saveExact = $false
+            if ($policyPath) {
+                $text = [IO.File]::ReadAllText($policyPath, $script:DepsUtf8)
+                [int]$age = 0
+                if ($usesPnpm) {
+                    $ageMatches = [regex]::Matches($text, $quarantinePattern)
+                    # Reject duplicate keys rather than guessing which value a YAML implementation will use.
+                    $ageIsValid = [regex]::Matches($text, '(?m)^minimumReleaseAge[ \t]*:').Count -eq 1 -and
+                        $ageMatches.Count -eq 1 -and [int]::TryParse($ageMatches[0].Groups['value'].Value, [ref]$age) -and
+                        $age -ge $minimumReleaseAge -and $text -cnotmatch '(?m)^minimumReleaseAgeStrict[ \t]*:[ \t]*(?i:false)\b' -and
+                        $text -cnotmatch '(?m)^minimumReleaseAgeExclude[ \t]*:'
+                    $saveExact = [regex]::Matches($text, '(?m)^saveExact[ \t]*:').Count -eq 1 -and $text -cmatch $saveExactPattern
+                } else {
+                    $lastAge = $null
+                    $lastSaveExact = $null
+                    foreach ($line in ($text -split '\r?\n')) {
+                        if ($line -match '^[ \t]*min-release-age[ \t]*=[ \t]*(.*?)[ \t]*(?:[#;].*)?$') {
+                            $lastAge = $Matches[1]
+                        } elseif ($line -match '^[ \t]*save-exact[ \t]*=[ \t]*(.*?)[ \t]*(?:[#;].*)?$') {
+                            $lastSaveExact = $Matches[1]
+                        }
                     }
+                    $ageIsValid = [int]::TryParse($lastAge, [ref]$age) -and $age -ge $minimumReleaseAge
+                    $saveExact = $lastSaveExact -eq 'true'
                 }
-                [int]$parsedReleaseAge = 0
-                $hasValidReleaseAge = ($null -ne $lastReleaseAgeRaw) -and [int]::TryParse($lastReleaseAgeRaw, [ref]$parsedReleaseAge) -and ($parsedReleaseAge -ge 10080)
-                if (-not $hasValidReleaseAge) {
-                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRelReport -Message '.npmrc must set minimum-release-age>=10080 (7 days).'
-                }
-                if ($null -eq $lastSaveExactRaw -or -not $lastSaveExactRaw.Equals('true', [StringComparison]::OrdinalIgnoreCase)) {
-                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File $npmrcRelReport -Message '.npmrc must enable save-exact=true.'
-                }
+            }
+            if (-not $ageIsValid) {
+                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $policyRel -Message "Set $quarantineSetting in $policyName for a 7-day release quarantine."
+            }
+            if (-not $saveExact) {
+                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File $policyRel -Message "Set $saveExactSetting in $policyName."
             }
 
             try {

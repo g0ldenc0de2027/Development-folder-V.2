@@ -4,6 +4,26 @@
 
 ## Зона файлов
 
+- `config/project-profiles.json`
+- `config/runtime-support.json`
+- `control-center/.npmrc`
+- `control-center/README.md`
+- `control-center/package.json`
+- `control-center/package-lock.json`
+- `desktop/.npmrc`
+- `desktop/package.json`
+- `desktop/package-lock.json`
+- `orchestrator/.npmrc`
+- `orchestrator/package.json`
+- `orchestrator/package-lock.json`
+- `scripts/install-control-center.ps1`
+- `scripts/lib/DepsAudit.psm1`
+- `scripts/lib/ProjectFactory.psm1`
+- `scripts/verify-npm-quarantine.ps1`
+- `tests/df-deps-regressions.ps1`
+- `tests/df-factory-regressions.ps1`
+- `tests/df-handover-regressions.ps1`
+
 - `scripts/quality-gate.ps1`
 - `scripts/verify-npm-lockfiles.ps1`
 - `docs/development.md`
@@ -30,6 +50,8 @@
 
 ## Приёмка
 
+- Карантин новых npm-релизов. Управляемые npm-пакеты используют `min-release-age=7` и npm 11.10.0 или новее. Гейт и установщик сверяют действующую настройку. Новые проекты `ts-web` закрепляют pnpm и используют строгое окно в `pnpm-workspace.yaml`. Офлайн-аудит распознаёт настройки обоих менеджеров, а старый ключ npm считается неподтверждённым.
+
 - REPO-SEC-19. Гейт сверяет manifest и v3 lockfile для Desktop и ARBITER. Допускаются пакеты без зависимостей. При добавлении зависимости требуется запись с проверяемым SHA-дайджестом. Hosted CI вызывает `npm ci` перед `npm test` для обоих пакетов.
 
 - REQ-12. `task_get_context` читает списки из исторического и текущего разделов приёмки и отдаёт текущий раздел при наличии обоих. Русское и английское руководства сверяют полный список MCP-инструментов с реестром.
@@ -55,3 +77,5 @@
 REQ-11 и REQ-12. На Windows 11 26H2 и PowerShell 7.6.11 исходный MCP-тест отклонил синтетическую старую карточку: критерии исчезали при чтении. После правки прошли оба варианта заголовка, нумерованные критерии с переносом, граница раздела и приоритет текущего заголовка. `tests/df-mcp-regressions.ps1` и `tests/df-docs-and-gc-regressions.ps1` завершились кодом 0. Оба справочника сверены с действующим каталогом из 34 инструментов.
 
 REPO-SEC-19. Прежние шаги ARBITER и Desktop выполняли npm test на фикстуре с объявленной зависимостью и отсутствующей записью в lockfile. Штатная регрессия после правки подтверждает сверку v3 lockfile, отказ для отсутствующих и некорректных дайджестов, а также остановку до тестов при ненулевом коде npm ci. Проверены оба реальных lockfile без зависимостей, 27 регрессий защищённой загрузки и actionlint 1.7.12.
+
+Карантин. В локальном синтетическом реестре прежний ключ npm выбрал релиз суточной давности. npm 12.2.1 и pnpm 11.20.0 с новой конфигурацией выбрали достаточно старую версию и отказали точному запросу свежей. npm ci --dry-run с заранее созданным lockfile оставил зафиксированную версию. Проверяющий скрипт принял эффективное окно 7 дней в трёх npm-пакетах и отклонил пониженный порог, before и исключение через переменные среды. Регрессии DepsAudit, фабрики, Handover и quality gate прошли.
