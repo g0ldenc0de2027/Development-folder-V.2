@@ -617,6 +617,8 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
         Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $testGithub 'repository.json')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'config/git-empty.config') -Destination (Join-Path $testConfig 'git-empty.config')
         Copy-Item -LiteralPath $configPath -Destination (Join-Path $testConfig 'worktree-quarantine.json')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-runtime.ps1') -Destination $testScripts
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'config/runtime-support.json') -Destination $testConfig
 
         $policy = Get-Content -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Raw | ConvertFrom-Json
         $policyLogin = [string]$policy.commitIdentity.login
@@ -638,6 +640,8 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
             'scripts/github/configure-local.ps1',
             'scripts/lib/GitIdentity.psm1',
             'config/github/repository.json',
+            'scripts/verify-runtime.ps1',
+            'config/runtime-support.json',
             'config/git-empty.config',
             '.githooks/pre-commit',
             '.githooks/pre-push',
@@ -703,6 +707,35 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
                 } finally {
                     Invoke-Git $admin ($setOrigin + @($originUrl)) | Out-Null
                 }
+            }
+
+
+            $runtimePolicyPath = Join-Path $testConfig 'runtime-support.json'
+            $originalRuntimePolicy = [IO.File]::ReadAllBytes($runtimePolicyPath)
+            $runtimePolicy = Get-Content -LiteralPath $runtimePolicyPath -Raw | ConvertFrom-Json
+            # Exclude the current fixture host through a copy of the policy. The OS and registry stay untouched.
+            $runtimePolicy.developerHost.supportedWindowsReleases = @(
+                @{ displayVersion = 'fixture-only'; build = 1 }
+            )
+            $runtimePolicy.ci.build = 1
+            $beforeRuntimeHead = Invoke-Git $testTree @('rev-parse','HEAD')
+            $previousHookPath = Invoke-Git $admin @('config','--get','core.hooksPath')
+            try {
+                Invoke-Git $admin @('config','core.hooksPath',$testHooks) | Out-Null
+                [IO.File]::WriteAllText($runtimePolicyPath, ($runtimePolicy | ConvertTo-Json -Depth 32) + [char]10, $utf8)
+                Invoke-Git $testTree @('add','--','config/runtime-support.json') | Out-Null
+                $blocked = Invoke-NativeProcess $git @('-C',$testTree,'commit','-m','test: reject unsupported runtime') -HookProcess
+                $blockedText = $blocked.Output + $blocked.Error
+                if ($blocked.ExitCode -eq 0) { throw 'REPO_SEC_18_UNSUPPORTED_HOST_CREATED_COMMIT' }
+                if ($blockedText -notmatch 'pre-commit: runtime policy blocked commit' -or
+                    $blockedText -notmatch 'Developer host must match|CI runtime must be' -or
+                    (Invoke-Git $testTree @('rev-parse','HEAD')) -cne $beforeRuntimeHead) {
+                    throw ('REPO_SEC_18_UNEXPECTED_RUNTIME_REFUSAL:' + $blockedText)
+                }
+            } finally {
+                [IO.File]::WriteAllBytes($runtimePolicyPath,$originalRuntimePolicy)
+                Invoke-Git $testTree @('restore','--staged','--','config/runtime-support.json') | Out-Null
+                Invoke-Git $admin @('config','core.hooksPath',$previousHookPath) | Out-Null
             }
 
             Write-Text (Join-Path $testTree 'README.md') ('real commit -a content' + [Environment]::NewLine)
@@ -825,6 +858,8 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
             'scripts/verify-git-identity.ps1',
             'scripts/github/configure-local.ps1',
             'scripts/github/install-portable-hooks.ps1',
+            'scripts/verify-runtime.ps1',
+            'config/runtime-support.json',
             'scripts/lib/GitIdentity.psm1',
             'config/git-empty.config',
             'config/worktree-quarantine.json'

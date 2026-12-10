@@ -734,10 +734,11 @@ try {
         if ($result.ExitCode -eq 0) { throw 'PRE_COMMIT_OVERRIDE_WAS_NOT_BLOCKED' }
         if ((Invoke-GitFixture -Directory $hookRepo -Arguments @('rev-parse','HEAD')) -cne $before) { throw 'PRE_COMMIT_BLOCK_CREATED_COMMIT' }
         $calls = @((Read-PwshShimCalls -LogPath $logPath).Calls)
-        if ($calls.Count -ne 3 -or
+        if ($calls.Count -ne 4 -or
             [string]::Join(' ',$calls[0]) -notlike '*verify-git-hook-context.ps1*' -or
-            [string]::Join(' ',$calls[1]) -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
-            [string]::Join(' ',$calls[2]) -notlike '*verify-git-identity.ps1*' -or
+            [string]::Join(' ',$calls[1]) -notlike '*verify-runtime.ps1* -Quiet' -or
+            [string]::Join(' ',$calls[2]) -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
+            [string]::Join(' ',$calls[3]) -notlike '*verify-git-identity.ps1*' -or
             $result.StdErr -notmatch 'explicit Git identity/config environment overrides block commit') {
             $stderr = $result.StdErr.Trim() -replace '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+', '<redacted>'
             throw ('PRE_COMMIT_OVERRIDE_HOOK_SEQUENCE_INVALID: calls={0}; exit={1}; stderr={2}' -f $calls.Count,$result.ExitCode,$stderr)
@@ -764,13 +765,14 @@ try {
             throw ('PRE_COMMIT_REPAIR_DID_NOT_REQUIRE_SAFE_RETRY:' + $result.StdErr)
         }
         $calls = @((Read-PwshShimCalls -LogPath $logPath).Calls)
-        if ($calls.Count -ne 5) { throw ('PRE_COMMIT_REPAIR_CALL_COUNT_INVALID:' + $calls.Count) }
+        if ($calls.Count -ne 6) { throw ('PRE_COMMIT_REPAIR_CALL_COUNT_INVALID:' + $calls.Count) }
         $sequence = @($calls | ForEach-Object { [string]::Join(' ',$_) })
         if ($sequence[0] -notlike '*verify-git-hook-context.ps1*' -or
-            $sequence[1] -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
-            $sequence[2] -notlike '*verify-git-identity.ps1*' -or
-            $sequence[3] -notlike '*configure-local.ps1*' -or
-            $sequence[4] -notlike '*verify-git-identity.ps1*') {
+            $sequence[1] -notlike '*verify-runtime.ps1* -Quiet' -or
+            $sequence[2] -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
+            $sequence[3] -notlike '*verify-git-identity.ps1*' -or
+            $sequence[4] -notlike '*configure-local.ps1*' -or
+            $sequence[5] -notlike '*verify-git-identity.ps1*') {
             throw 'PRE_COMMIT_REPAIR_HOOK_SEQUENCE_INVALID'
         }
         if ((Invoke-GitFixture -Directory $hookRepo -Arguments @('rev-parse','HEAD')) -cne $before) { throw 'STALE_IDENTITY_COMMIT_WAS_CREATED' }

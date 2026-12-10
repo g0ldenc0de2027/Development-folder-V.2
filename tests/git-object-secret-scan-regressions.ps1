@@ -323,6 +323,8 @@ function Enable-StagedScanFixture([string]$Root) {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-git-hook-context.ps1') -Destination $fixtureScripts
     Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Destination $fixtureLib
     Copy-Item -LiteralPath (Join-Path $repoRoot 'config/git-empty.config') -Destination (Join-Path $Root 'config')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-runtime.ps1') -Destination $fixtureScripts
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'config/runtime-support.json') -Destination (Join-Path $Root 'config')
     Copy-Item -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Destination $fixtureSecurity
     Copy-Item -LiteralPath (Join-Path $repoRoot '.githooks/pre-commit') -Destination (Join-Path $Root '.git/hooks/pre-commit')
     Copy-Item -LiteralPath (Join-Path $repoRoot '.githooks/commit-msg') -Destination (Join-Path $Root '.git/hooks/commit-msg')
