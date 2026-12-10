@@ -654,7 +654,19 @@ try {
     [IO.File]::WriteAllText((Join-Path $snapRepo 'spec/spec.md'), "- FR-001 Clean committed requirement.`n- FR-999 Dirty uncommitted requirement.`n", $utf8)
 
     $snapOut = Join-Path $fixtureRoot 'handover-snap-consistency'
-    $snapRes = Export-DfHandoverPack -ProjectRoot $snapRepo -OutDir $snapOut -CommitSha $snapSha1 -IncludeUat -IncludeReleaseNotes -CleanRoomVerify
+    $snapshotTemp = Join-Path $fixtureRoot 'snapshot-temp'
+    [IO.Directory]::CreateDirectory($snapshotTemp) | Out-Null
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    try {
+        $env:TEMP = $snapshotTemp
+        $env:TMP = $snapshotTemp
+        $snapRes = Export-DfHandoverPack -ProjectRoot $snapRepo -OutDir $snapOut -CommitSha $snapSha1 -IncludeUat -IncludeReleaseNotes -CleanRoomVerify
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+    Assert-That (@(Get-ChildItem -LiteralPath $snapshotTemp -Force).Count -eq 0) 'Handover removes both the Git snapshot and verification extraction from its temporary root'
     $snapSbomText = [IO.File]::ReadAllText((Join-Path $snapOut 'sbom.cdx.json'), $utf8)
     $snapUatText = [IO.File]::ReadAllText((Join-Path $snapOut 'UAT-SCRIPT.md'), $utf8)
     $snapRelText = [IO.File]::ReadAllText((Join-Path $snapOut 'RELEASE-NOTES.md'), $utf8)
@@ -948,6 +960,36 @@ try {
         Assert-That ($smokeOk.status -ceq 'pass' -and $smokeOk.deployed -eq $true -and $smokeOk.cleanRoomDeploy -ceq 'PASS') 'A3-08: Test-DfCleanRoomHandover executes -SmokeCommand inside extractDir and records PASS'
         $smokeFail = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey -SmokeCommand { param($dir) throw 'SYNTHETIC_SMOKE_FAILURE' }
         Assert-That ($smokeFail.status -ceq 'fail' -and $smokeFail.deployed -eq $false -and $smokeFail.cleanRoomDeploy -ceq 'FAIL' -and ($smokeFail.findings.code -ccontains 'CLEANROOM_SMOKE_FAILED')) 'A3-08: Test-DfCleanRoomHandover fails closed when -SmokeCommand throws'
+
+        Import-Module (Join-Path $repoRoot 'scripts/lib/TempGuard.psm1') -ErrorAction Stop
+        $state = [pscustomobject]@{ Handle = $null; Root = $null }
+        $lockSmoke = {
+            param($dir)
+            $state.Root = [IO.Path]::GetDirectoryName($dir)
+            $state.Handle = [IO.File]::Open((Join-Path $dir 'HANDOVER-DOSSIER.md'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        }.GetNewClosure()
+        $beforeTemp = $env:TEMP
+        $beforeTmp = $env:TMP
+        $cleanRoomError = $null
+        try {
+            $env:TEMP = $fixtureRoot
+            $env:TMP = $fixtureRoot
+            try { $null = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -SmokeCommand $lockSmoke }
+            catch { $cleanRoomError = $_ }
+            Assert-That ($null -ne $state.Handle -and $null -ne $cleanRoomError -and
+                $cleanRoomError.Exception.Message.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
+                $cleanRoomError.Exception.Message.Contains($state.Root)) 'Clean-room verification refuses a success result when extraction cleanup is blocked'
+        } finally {
+            $env:TEMP = $beforeTemp
+            $env:TMP = $beforeTmp
+            if ($null -ne $state.Handle) {
+                $state.Handle.Dispose()
+                $token = [IO.File]::ReadAllText((Join-Path $state.Root '.df-temp-owner'))
+                Remove-DfOwnedTempDirectory -Directory ([pscustomobject]@{
+                    Root = $state.Root; Parent = $fixtureRoot; Name = (Split-Path -Leaf $state.Root); Token = $token
+                })
+            }
+        }
     } finally {
         $g9SignerKey.Dispose()
         $g10SignerKey.Dispose()
