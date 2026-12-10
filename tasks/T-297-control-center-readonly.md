@@ -43,6 +43,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - `control-center/src/core/adapters/grok-bot.mjs`
 - `control-center/src/core/adapters/deepseek-harness.mjs`
 - `control-center/src/core/adapters/cursor.mjs`
+- `control-center/src/core/adapters/declarative.mjs`
+- `control-center/src/core/adapters/zed.mjs`
 
 - `control-center/src/core/adapters/antigravity.mjs`
 - `control-center/src/core/adapters/codex.mjs`
@@ -118,6 +120,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - MiniMax F-06. Выделить адаптеры Antigravity и Codex и общие локальные пробы. Сохранить порядок обнаружения, резервные результаты и существующие импорты.
 
 - MiniMax F-06. Выделить реализации оставшихся встроенных адаптеров и их кэши в модули провайдеров. Сохранить общий реестр, публичный API и путь установленного загрузчика ZCode.
+
+- MiniMax F-06. Не менее 15 отдельных модулей провайдеров. Адаптер Zed обнаруживает стандартную пользовательскую установку Windows без записи в PATH. Статус сохраняет режим IDE Relay и не раскрывает путь установки.
 
 - MiniMax F-06. Разделить сборщики телеметрии, сохранив один файловый кэш, отложенную загрузку SQLite, агрегацию и прежние экспорты.
 

@@ -3,6 +3,7 @@ import { discoverClaudeCatalog } from './adapters/claude.mjs';
 import { discoverCodexCatalog } from './adapters/codex.mjs';
 import { discoverCursorCatalog } from './adapters/cursor.mjs';
 import { discoverDeepSeekHarnessCatalog } from './adapters/deepseek-harness.mjs';
+import { discoverDeclarativeProvider } from './adapters/declarative.mjs';
 import { discoverGitHubCopilotCatalog } from './adapters/github-copilot.mjs';
 import { discoverGrokBotCatalog } from './adapters/grok-bot.mjs';
 import { discoverKimiCatalog } from './adapters/kimi.mjs';
@@ -12,7 +13,7 @@ import { discoverQoderCatalog } from './adapters/qoder.mjs';
 import { discoverWorkBuddyCatalog } from './adapters/workbuddy.mjs';
 import { discoverXiaomiMimoCatalog } from './adapters/xiaomi-mimo.mjs';
 import { discoverZCodeCatalog } from './adapters/zcode.mjs';
-import { probeCommandOnPath } from './adapters/probes.mjs';
+import { discoverZedCatalog } from './adapters/zed.mjs';
 
 export { discoverAntigravityCatalog, isLoopbackAddress } from './adapters/antigravity.mjs';
 export { discoverClaudeCatalog } from './adapters/claude.mjs';
@@ -81,63 +82,10 @@ async function probeDeclarativeProvider(spec, options = {}) {
   if (spec?.id === 'kiro' && spec.group !== 'custom') {
     return discoverKiroCatalog(spec, options);
   }
-  const hints = Array.isArray(spec.binaryHints) ? spec.binaryHints : [];
-  let detectedBin = '';
-  let detectedPath = '';
-  for (const hint of hints) {
-    const res = await probeCommandOnPath(hint);
-    if (res.found) {
-      detectedBin = hint;
-      detectedPath = res.resolved;
-      break;
-    }
+  if (spec?.id === 'zed' && spec.group !== 'custom') {
+    return discoverZedCatalog(spec, options);
   }
-  const installed = Boolean(detectedBin);
-  const mode = spec.executionMode || 'relay_workbench';
-  const supportedChannels = Array.isArray(spec.supportedChannels) && spec.supportedChannels.length > 0
-    ? spec.supportedChannels
-    : ['IDE', 'API', 'CLI'];
-  const defaultChannel = spec.defaultChannel || (mode === 'cli_headless' ? 'CLI' : 'IDE');
-  const apiEnvHints = Array.isArray(spec.apiEnvHints) ? spec.apiEnvHints : [];
-  const apiKeyDetected = apiEnvHints.some((envName) => Boolean(process.env[envName]));
-  const authStatus = installed
-    ? 'READY_CLI'
-    : mode === 'relay_workbench'
-      ? 'RELAY_WORKBENCH'
-      : 'NOT_INSTALLED';
-
-  return {
-    providerId: spec.id,
-    group: spec.group || 'extended',
-    builtIn: spec.group !== 'custom',
-    category: spec.category || 'hybrid',
-    executionMode: mode,
-    supportedChannels,
-    defaultChannel,
-    leadWriteCapable: Boolean(spec.leadWriteCapable),
-    defaultMaxConcurrent: Number(spec.defaultMaxConcurrent) || 1,
-    apiEnvHints,
-    apiKeyDetected,
-    displayName: spec.displayName || spec.id,
-    vendor: spec.vendor || 'custom',
-    installed,
-    liveOnline: installed,
-    authReady: installed || mode === 'relay_workbench',
-    authStatus,
-    cliVersion: installed ? `${detectedBin} on PATH` : (mode === 'relay_workbench' ? 'IDE Relay' : 'not_on_path'),
-    detectedBinary: detectedPath ? detectedBin : '',
-    source: spec.group === 'custom' ? 'user_registered' : 'providers_catalog',
-    defaultCommand: spec.defaultCommand || '',
-    defaultArgs: Array.isArray(spec.defaultArgs) ? spec.defaultArgs : [],
-    modelFlag: spec.modelFlag || '',
-    effortFlag: spec.effortFlag || '',
-    supportsEffort: Boolean(spec.supportsEffort),
-    supportedEfforts: Array.isArray(spec.supportedEfforts) ? spec.supportedEfforts : [],
-    supportsFallbackModel: false,
-    supportsProfile: false,
-    freeOffer: spec?.freeOffer || null,
-    models: Array.isArray(spec.models) ? spec.models : [],
-  };
+  return discoverDeclarativeProvider(spec);
 }
 
 export async function discoverExtendedAndCustomProviders({
@@ -203,6 +151,7 @@ export async function discoverExtendedAndCustomProviders({
   cursorBinOverride = '',
   cursorEnvOverride = null,
   cursorAuthOverride = null,
+  zedProgramsOverride,
 } = {}) {
   const catalog = store ? await store.readProvidersCatalog() : { providers: [] };
   const primarySet = new Set(['antigravity', 'codex', 'claude']);
@@ -280,6 +229,7 @@ export async function discoverExtendedAndCustomProviders({
     cursorBinOverride,
     cursorEnvOverride,
     cursorAuthOverride,
+    zedProgramsOverride,
   })));
   const byId = {};
   for (const item of probed) {

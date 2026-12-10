@@ -17,6 +17,7 @@ import { runOperator } from '../scripts/operator.mjs';
 import { renderTicketDrawer } from '../src/ui/views/delivery-views.mjs';
 import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverClaudeCatalog, discoverCodexCatalog, discoverCursorCatalog, discoverDeepSeekHarnessCatalog, discoverGitHubCopilotCatalog, discoverGrokBotCatalog, discoverKimiCatalog, discoverKiroCatalog, discoverMiniMaxCodeCatalog, discoverQoderCatalog, discoverWorkBuddyCatalog, discoverXiaomiMimoCatalog, discoverZCodeCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
+import { discoverExtendedAndCustomProviders } from '../src/core/adapters.mjs';
 import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, NPM_CLI_PACKAGES, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
 import { buildFreeModelsSnapshot, classifyFreeModel, readCachedFreeModelsRadar, scanAllFreeModels } from '../src/core/free-models-radar.mjs';
 import {
@@ -4237,6 +4238,35 @@ test('T-292: Cursor adapter, IDE state.vscdb auth & live models, agent CLI, bubb
   assert.ok(uiHtml.includes('IDE 3.29.15'), 'UI should render Cursor IDE version');
   assert.ok(uiHtml.includes('AI Hashes: <strong>421</strong>'), 'UI should render tracked AI code hashes');
   assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
+});
+
+test('built-in Zed detects a Windows installation outside PATH without claiming live CLI access', async (t) => {
+  const programs = await fs.mkdtemp(path.join(os.tmpdir(), 'df-zed-programs-'));
+  t.after(() => fs.rm(programs, { recursive: true, force: true }));
+  const bin = path.join(programs, 'Zed', 'bin', 'zed.exe');
+  await fs.mkdir(bin, { recursive: true });
+  const spec = { id: 'zed', group: 'extended', binaryHints: ['df-zed-fixture-missing'] };
+  const store = { readProvidersCatalog: async () => ({ providers: [spec] }) };
+  const options = { store, zedProgramsOverride: programs };
+
+  const { zed: directory } = await discoverExtendedAndCustomProviders(options);
+  assert.equal(directory.installed, false);
+  await fs.rmdir(bin);
+  await fs.writeFile(bin, '');
+
+  const { zed } = await discoverExtendedAndCustomProviders(options);
+  assert.equal(zed.installed, true);
+  assert.equal(zed.detectedBinary, 'zed.exe');
+  assert.equal(zed.liveOnline, false);
+  assert.equal(zed.authStatus, 'RELAY_WORKBENCH');
+  assert.equal(JSON.stringify(zed).includes(JSON.stringify(programs).slice(1, -1)), false);
+
+  const { zed: custom } = await discoverExtendedAndCustomProviders({
+    zedProgramsOverride: programs,
+    controlConfig: { customProviders: [spec] },
+  });
+  assert.equal(custom.installed, false);
+  assert.equal(custom.source, 'user_registered');
 });
 
 test('T-293 audit remediation regressions: security boundaries, config lock, emergency stop, telemetry & UI a11y', async (t) => {
