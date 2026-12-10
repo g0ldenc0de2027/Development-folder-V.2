@@ -8,6 +8,20 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 
 ## Зона файлов
 
+- `control-center/src/core/adapters/claude.mjs`
+- `control-center/src/core/adapters/provider-utils.mjs`
+- `control-center/src/core/adapters/workbuddy.mjs`
+- `control-center/src/core/adapters/xiaomi-mimo.mjs`
+- `control-center/src/core/adapters/qoder.mjs`
+- `control-center/src/core/adapters/github-copilot.mjs`
+- `control-center/src/core/adapters/zcode.mjs`
+- `control-center/src/core/adapters/kiro.mjs`
+- `control-center/src/core/adapters/minimax-code.mjs`
+- `control-center/src/core/adapters/kimi.mjs`
+- `control-center/src/core/adapters/grok-bot.mjs`
+- `control-center/src/core/adapters/deepseek-harness.mjs`
+- `control-center/src/core/adapters/cursor.mjs`
+
 - `control-center/src/core/adapters/antigravity.mjs`
 - `control-center/src/core/adapters/codex.mjs`
 - `control-center/src/core/adapters/probes.mjs`
@@ -74,6 +88,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - MiniMax F-06. Вынести расчёт готовности провайдера и тарификацию. Существующие пути импорта и имена экспортов сохраняются.
 
 - MiniMax F-06. Выделить адаптеры Antigravity и Codex и общие локальные пробы. Сохранить порядок обнаружения, резервные результаты и существующие импорты.
+
+- MiniMax F-06. Выделить реализации оставшихся встроенных адаптеров и их кэши в модули провайдеров. Сохранить общий реестр, публичный API и путь установленного загрузчика ZCode.
 
 ## Проверка и выпуск
 
