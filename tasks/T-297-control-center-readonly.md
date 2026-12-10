@@ -8,6 +8,10 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 
 ## Зона файлов
 
+- `control-center/src/core/provider-health.mjs`
+- `control-center/src/core/telemetry-collector.mjs`
+- `control-center/src/core/telemetry-pricing.mjs`
+
 - `control-center/scripts/build-ui.mjs`
 - `control-center/src/ui/template.html`
 
@@ -62,6 +66,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - MiniMax F-07. Экранировать заголовки и подсказки теплокарты темпа, процентили калибратора, сводные счётчики флота и карточек V2.
 
 - MiniMax F-07. Проверять адрес до передачи в API хоста. Для PR разрешён HTTPS, для Project Viewer разрешён локальный HTTP, без учётных данных в URL.
+
+- MiniMax F-06. Вынести расчёт готовности провайдера и тарификацию. Существующие пути импорта и имена экспортов сохраняются.
 
 ## Проверка и выпуск
 
