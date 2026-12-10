@@ -123,10 +123,10 @@ function renderLifecyclePassport(lc, project) {
       <div class="panel-head">
         <div class="inline-actions">
           <span class="panel-title">🗓 Паспорт сроков и стоимости от приёмки до сдачи</span>
-          <span class="pill ${spiTone}">${esc(sch.statusLabel)} · SPI ${sch.spi}</span>
+          <span class="pill ${spiTone}">${esc(sch.statusLabel)} · SPI ${esc(sch.spi)}</span>
         </div>
         <div class="inline-actions">
-          <span class="section-sub">Модель: ${lc.plan.plannedTasks} зад. · ${lc.plan.plannedHours} ч · ${lc.plan.rateRub} ₽/ч · буфер ${lc.plan.riskBufferPct}%</span>
+          <span class="section-sub">Модель: ${esc(lc.plan.plannedTasks)} зад. · ${esc(lc.plan.plannedHours)} ч · ${esc(lc.plan.rateRub)} ₽/ч · буфер ${esc(lc.plan.riskBufferPct)}%</span>
         </div>
       </div>
       <div class="panel-body">
@@ -134,17 +134,17 @@ function renderLifecyclePassport(lc, project) {
           <div class="kpi-card">
             <div class="kpi-label"><span>Начало разработки</span><span class="pill">${esc(startHint)}</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(lc.startDate || '—')}</div>
-            <div class="kpi-sub">Прошло: ${sch.elapsedDays} дн. · В плане: ${sch.totalPlannedDays} дн.</div>
+            <div class="kpi-sub">Прошло: ${esc(sch.elapsedDays)} дн. · В плане: ${esc(sch.totalPlannedDays)} дн.</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>План сдачи</span><span class="pill">${sch.baseWorkDays} раб. дн.</span></div>
+            <div class="kpi-label"><span>План сдачи</span><span class="pill">${esc(sch.baseWorkDays)} раб. дн.</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.plannedEndDate || '—')}</div>
-            <div class="kpi-sub">Буфер (+${lc.plan.riskBufferPct}%): ${sch.bufferedWorkDays} раб. дн.</div>
+            <div class="kpi-sub">Буфер (+${esc(lc.plan.riskBufferPct)}%): ${esc(sch.bufferedWorkDays)} раб. дн.</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>${sch.completedAt ? 'Факт завершения' : 'Предполагаемый конец'}</span><span class="pill ${spiTone}">${esc(sch.statusLabel)}</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.forecastEndDate || '—')}</div>
-            <div class="kpi-sub">${sch.pessimisticEndDate ? `Пессимист. (P85): ${esc(sch.pessimisticEndDate)}` : `Остаток: ${sch.remainingDays} дн.`}</div>
+            <div class="kpi-sub">${sch.pessimisticEndDate ? `Пессимист. (P85): ${esc(sch.pessimisticEndDate)}` : `Остаток: ${esc(sch.remainingDays)} дн.`}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>Начальная цена проекта</span><span class="pill">От приёмки</span></div>
@@ -162,13 +162,13 @@ function renderLifecyclePassport(lc, project) {
           <div class="dual-bar-wrap">
             <div class="dual-bar-row">
               <span><strong>Время от старта до сдачи</strong></span>
-              <div class="progress-track"><div class="progress-fill fill-warn" style="width:${sch.timeProgressPct}%"></div></div>
-              <span class="mono" style="text-align:right;">${sch.timeProgressPct}%</span>
+              <div class="progress-track"><div class="progress-fill fill-warn" style="width:${Math.max(0, Math.min(100, Number(sch.timeProgressPct) || 0))}%"></div></div>
+              <span class="mono" style="text-align:right;">${esc(sch.timeProgressPct)}%</span>
             </div>
             <div class="dual-bar-row">
               <span><strong>Выполнение объёма работ</strong></span>
-              <div class="progress-track"><div class="progress-fill fill-ok" style="width:${sch.workProgressPct}%"></div></div>
-              <span class="mono" style="text-align:right;">${sch.workProgressPct}%</span>
+              <div class="progress-track"><div class="progress-fill fill-ok" style="width:${Math.max(0, Math.min(100, Number(sch.workProgressPct) || 0))}%"></div></div>
+              <span class="mono" style="text-align:right;">${esc(sch.workProgressPct)}%</span>
             </div>
           </div>
         </div>
@@ -237,10 +237,10 @@ function renderProgressComboSvg(buckets = []) {
     return `
       <g>
         <rect x="${xBar}" y="${padT + plotH - commitsH}" width="${barW}" height="${commitsH}" rx="3" fill="#6366f1" opacity="0.45">
-          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours}</title>
+          <title>${lbl}: коммитов ${esc(b.commits)}, PR ${esc(b.prs)}, часов ${esc(b.activeHours)}</title>
         </rect>
         ${prsH > 0 ? `<rect x="${xBar}" y="${padT + plotH - prsH}" width="${barW}" height="${prsH}" rx="3" fill="#38bdf8" opacity="0.9">
-          <title>${lbl}: PR ${b.prs} (накоп. ${b.cumPrs})</title>
+          <title>${lbl}: PR ${esc(b.prs)} (накоп. ${esc(b.cumPrs)})</title>
         </rect>` : ''}
         ${i % labelStride === 0 ? `<text x="${cx}" y="${h - 10}" text-anchor="middle" fill="#94a3b8" font-size="9">${lbl}</text>` : ''}
       </g>`;
@@ -481,8 +481,8 @@ registerView({
                     <td class="mono">${fmtNum(b.prs)}</td>
                     <td class="mono">${fmtNum(b.commits)}</td>
                     <td class="mono section-sub">+${fmtNum(b.added)} / -${fmtNum(b.deleted)}</td>
-                    <td class="mono">${b.activeHours} ч</td>
-                    <td class="mono">${b.prsPerHour}</td>
+                    <td class="mono">${esc(b.activeHours)} ч</td>
+                    <td class="mono">${esc(b.prsPerHour)}</td>
                     <td class="mono"><strong>${fmtNum(b.cumPrs)}</strong></td>
                     <td class="mono">${fmtRub(b.estLaborRub)}</td>
                     <td>${b.paceStatus === 'high' ? '<span class="pill pill-ok">Высокий</span>' : (b.paceStatus === 'normal' ? '<span class="pill pill-info">Рабочий</span>' : '<span class="pill">Пауза</span>')}</td>
@@ -599,9 +599,9 @@ registerView({
             <div class="table-wrap">
               <table class="cc-table">
                 <tbody>
-                  <tr><td><strong>Стартовая оценка труда</strong> (${lc.plan.plannedHours} ч × ${lc.plan.rateRub} ₽)</td><td class="mono">${fmtRub(c.initialLaborRub)}</td></tr>
-                  <tr><td><strong>Стартовый бюджет ИИ</strong> ($${lc.plan.plannedAiUsd} × ${Number(c.rubPerUsd).toFixed(2)} ₽)</td><td class="mono">${fmtRub(c.initialAiRub)} / ${fmtUsdOrDash(lc.plan.plannedAiUsd)}</td></tr>
-                  <tr><td><strong>Резерв риска (${lc.plan.riskBufferPct}%)</strong></td><td class="mono">${fmtRub(c.riskReserveRub)}</td></tr>
+                  <tr><td><strong>Стартовая оценка труда</strong> (${esc(lc.plan.plannedHours)} ч × ${esc(lc.plan.rateRub)} ₽)</td><td class="mono">${fmtRub(c.initialLaborRub)}</td></tr>
+                  <tr><td><strong>Стартовый бюджет ИИ</strong> ($${esc(lc.plan.plannedAiUsd)} × ${Number(c.rubPerUsd).toFixed(2)} ₽)</td><td class="mono">${fmtRub(c.initialAiRub)} / ${fmtUsdOrDash(lc.plan.plannedAiUsd)}</td></tr>
+                  <tr><td><strong>Резерв риска (${esc(lc.plan.riskBufferPct)}%)</strong></td><td class="mono">${fmtRub(c.riskReserveRub)}</td></tr>
                   <tr><td><strong>Итого начальная цена проекта</strong></td><td class="mono"><strong>${fmtRub(c.initialTotalRub)} / ${fmtUsdOrDash(c.initialTotalUsd)}</strong></td></tr>
                   <tr><td>Подтверждённый труд (факт)</td><td class="mono">${fmtRub(v.confirmedLaborRub ?? c.confirmedLaborRub)}</td></tr>
                   <tr><td>Подтверждённые расходы на ИИ</td><td class="mono">${fmtRub(v.confirmedAiRub ?? c.confirmedAiRub)} / ${fmtUsdOrDash(v.confirmedAiUsd ?? c.confirmedAiUsd)}</td></tr>
@@ -694,8 +694,8 @@ registerView({
               </div>
               <div class="kpi-card">
                 <div class="kpi-label"><span>Активный темп</span><span class="pill pill-info">${esc(kpi.calibrationBadge || '—')}</span></div>
-                <div class="kpi-value">${kpi.prsPerActiveHour ?? '—'} PR/ч</div>
-                <div class="kpi-sub">Активное время: ~${kpi.activeHours ?? '—'} ч · ${fmtNum(kpi.locPerActiveHour)} LOC/ч</div>
+                <div class="kpi-value">${esc(kpi.prsPerActiveHour ?? '—')} PR/ч</div>
+                <div class="kpi-sub">Активное время: ~${esc(kpi.activeHours ?? '—')} ч · ${fmtNum(kpi.locPerActiveHour)} LOC/ч</div>
               </div>
               <div class="kpi-card">
                 <div class="kpi-label"><span>Стоимость 1 PR</span></div>
@@ -704,8 +704,8 @@ registerView({
               </div>
               <div class="kpi-card">
                 <div class="kpi-label"><span>CI и Owner OAR</span>${renderStatusPill(kpi.oarStatus || 'OK')}</div>
-                <div class="kpi-value" style="font-size:15.5px;">CI ${kpi.ciPassRatePct ?? '—'}% · OAR ${kpi.oarMedianMinutes ?? '—'}м</div>
-                <div class="kpi-sub">Цикл P50: ${kpi.cycleTimeP50Minutes ?? '—'} м · Прогонов CI: ${fmtNum(kpi.ciRunsCount)}</div>
+                <div class="kpi-value" style="font-size:15.5px;">CI ${esc(kpi.ciPassRatePct ?? '—')}% · OAR ${esc(kpi.oarMedianMinutes ?? '—')}м</div>
+                <div class="kpi-sub">Цикл P50: ${esc(kpi.cycleTimeP50Minutes ?? '—')} м · Прогонов CI: ${fmtNum(kpi.ciRunsCount)}</div>
               </div>
             </div>
           ` : `<div class="section-sub">${project.origin === 'workspace_auto'

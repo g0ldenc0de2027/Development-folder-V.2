@@ -23,6 +23,7 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - `control-center/src/ui/components.mjs`
 - `control-center/src/ui/views/delivery-views.mjs`
 - `control-center/src/ui/views/engineering-views.mjs`
+- `control-center/src/ui/views/analytics-views.mjs`
 - `control-center/src/ui/command-palette.mjs`
 - `control-center/src/ui/transport.mjs`
 - `control-center/scripts/operator.mjs`
@@ -53,6 +54,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - MiniMax F-07. Значения тарифов и текстовые показатели представления экономики экранируются при выводе. Числовые тарифы сохраняют прежнее отображение, специальные символы остаются данными в таблице и атрибутах.
 
 - MiniMax F-07. Экранировать динамические поля таблицы очереди, номер PR и порог покрытия в списке уровней.
+
+- MiniMax F-07. Экранировать значения плана и метрики Project Viewer в аналитике. Ширина полос ограничена числом от 0 до 100.
 
 ## Проверка и выпуск
 

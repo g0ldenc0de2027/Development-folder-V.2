@@ -1522,6 +1522,28 @@ test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/we
   assert.ok(htmlDay.includes('Как идёт разработка'));
   assert.ok(htmlDay.includes('<polyline'));
 
+  const special = 'custom <sample> & "quoted"';
+  const encoded = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';
+  const dashboard = {
+    summaries: {
+      'project-analytics': {
+        projects: [proj],
+        lifecycleByProject: {
+          [proj.id]: { ...lc, schedule: { ...lc.schedule, spi: special, timeProgressPct: special, workProgressPct: 125 } },
+        },
+        velocityByKey: {
+          [proj.id + ':24h']: { kpi: { prsPerActiveHour: special } },
+        },
+      },
+    },
+  };
+  const progress = getView('project-progress').render({ dashboard, selectedAnalyticsProjectId: proj.id });
+  assert.ok(progress.includes('SPI ' + encoded));
+  assert.ok(progress.includes('fill-warn" style="width:0%"'));
+  assert.ok(progress.includes('fill-ok" style="width:100%"'));
+  const velocity = getView('project-velocity').render({ dashboard, selectedAnalyticsProjectId: proj.id });
+  assert.ok(velocity.includes(encoded + ' PR/ч'));
+
   const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: '', kbRoot: '', configured: false } });
   const mod = createModuleRegistry([createProjectAnalyticsModule()]);
   const saveRes = await mod.invokeTool(
