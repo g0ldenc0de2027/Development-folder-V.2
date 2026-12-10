@@ -156,6 +156,13 @@ Assert-That (
     $idxNpmTest -gt $idxNpmBuild -and $idxNpmPrune -gt $idxNpmTest
 ) 'T-293: install-control-center.ps1 runs npm ci (with devDeps/esbuild) before build/test and npm prune --omit=dev after'
 
+$probePattern = '(?m)^\s*\$\w+\s*=\s*Invoke-RestMethod[^\n]+/(?:GetCascadeModelConfigData|GetUserStatus)[^\n]*\r?\n[^\n]+'
+$lsProbes = [regex]::Matches($installerText, $probePattern)
+$insecureLsProbes = @($lsProbes | Where-Object {
+    $_.Value -cnotmatch '-MaximumRedirection\s+0(?:\s|$)' -or $_.Value -cnotmatch '-NoProxy(?:\s|$)'
+})
+Assert-That ($lsProbes.Count -eq 2 -and $insecureLsProbes.Count -eq 0) 'T-297: installer Antigravity probes use direct loopback HTTP and reject redirects'
+
 # T-296: Exercise provenance using a dependency-free synthetic plugin.
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
 Import-Module (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Force

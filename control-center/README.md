@@ -33,7 +33,7 @@ pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-ins
 - **Tool Input & AuthZ:** The MCP server uses the same allowlist for tool discovery and dispatch, including individual actions on mixed tools. The dashboard contains no write credential or Project Viewer access URL. Client metadata and MCP Apps visibility do not confer write permissions.
 - **CTRL-03 Protected Paths:** Paths are normalized with `path.posix.normalize` before protected-path checks (`ctrl03Safe` computed from explicit `writeSet`, `testCommand` restricted by allowlist).
 - **CSRF & Secret Hygiene:** CSRF tokens are sent only over loopback/HTTPS origins; `redaction.mjs` strips AWS/Google keys, bearer tokens, bare JWTs, lowercase passwords, and connection strings.
-- **HTTP destinations:** Antigravity Language Server and Project Viewer use loopback. DeepSeek model discovery and npm freshness checks use their configured public HTTPS origins. These requests reject redirects. Networking by external CLIs is governed by the host.
+- **HTTP destinations:** Antigravity Language Server and Project Viewer use loopback. DeepSeek model discovery and npm freshness checks use their configured public HTTPS origins. These requests reject redirects. The installer connects directly to Antigravity Language Server and also rejects redirects. Networking by external CLIs is governed by the host.
 - **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run build && npm test`).
 
 ## Проверка GitHub Copilot CLI на Windows
