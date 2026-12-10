@@ -4495,6 +4495,19 @@ test('usage economy view escapes catalogue values in labels and editor attribute
   assert.ok(encoded.includes(`data-in="${escaped}" data-cached="${escaped}" data-out="${escaped}"`));
 });
 
+test('UI confines direct HTML insertion to the dashboard shell', async () => {
+  const uiRoot = path.join(CC_ROOT, 'src', 'ui');
+  const htmlInsertions = [];
+  for (const file of await fs.readdir(uiRoot, { recursive: true })) {
+    if (!file.endsWith('.mjs')) continue;
+    const source = await fs.readFile(path.join(uiRoot, file), 'utf8');
+    for (const match of source.matchAll(/\b\w+\.(?:(?:innerHTML|outerHTML|srcdoc)\s*\+?=|insertAdjacentHTML\s*\()/g)) {
+      htmlInsertions.push(`${file}:${match[0]}`);
+    }
+  }
+  assert.deepEqual(htmlInsertions, ['app.mjs:root.innerHTML =']);
+});
+
 test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async () => {
   // 1. SEC-08: CSP meta tag verified in dist/app.html
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');

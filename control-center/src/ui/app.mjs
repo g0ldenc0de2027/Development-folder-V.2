@@ -116,9 +116,13 @@ function addToast(message, kind = 'ok') {
 function renderToasts() {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
-  stack.innerHTML = state.toasts
-    .map((t) => `<div class="toast ${t.kind === 'err' ? 'toast-err' : 'toast-ok'}">${esc(t.message)}</div>`)
-    .join('');
+  const toasts = state.toasts.map(({ kind, message }) => {
+    const toast = document.createElement('div');
+    toast.className = kind === 'err' ? 'toast toast-err' : 'toast toast-ok';
+    toast.textContent = String(message ?? '');
+    return toast;
+  });
+  stack.replaceChildren(...toasts);
 }
 
 function isUserEditingInput() {
@@ -386,11 +390,28 @@ function renderModals() {
   return '';
 }
 
+function renderBootStatus(root, errorMessage) {
+  const loader = document.createElement('div');
+  loader.className = 'boot-loader';
+  const message = document.createElement('div');
+  if (errorMessage === undefined) {
+    const spinner = document.createElement('div');
+    spinner.className = 'boot-spinner';
+    loader.append(spinner);
+    message.textContent = 'Подключение к DF Control Center...';
+  } else {
+    message.className = 'pill pill-danger';
+    message.textContent = `Ошибка инициализации: ${errorMessage}`;
+  }
+  loader.append(message);
+  root.replaceChildren(loader);
+}
+
 function render() {
   const root = document.getElementById('app-root');
   if (!root) return;
   if (!state.dashboard) {
-    root.innerHTML = `<div class="boot-loader"><div class="boot-spinner"></div><div>Подключение к DF Control Center...</div></div>`;
+    renderBootStatus(root);
     return;
   }
 
@@ -1562,6 +1583,6 @@ async function boot() {
 boot().catch((err) => {
   const root = document.getElementById('app-root');
   if (root) {
-    root.innerHTML = `<div class="boot-loader"><div class="pill pill-danger">Ошибка инициализации: ${esc(err.message)}</div></div>`;
+    renderBootStatus(root, String(err?.message ?? ''));
   }
 });
