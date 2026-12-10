@@ -4360,6 +4360,26 @@ test('delegated clicks close a backdrop only when it was clicked directly', () =
   assert.equal(resolveClickAction(buttonIcon), closeButton);
   assert.equal(resolveClickAction(null), null);
 });
+test('queue, pull request, and factory views escape values rendered in text', () => {
+  const value = 'custom <sample> & "quoted"';
+  const escaped = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';
+  const render = (id, summary, options = {}) => getView(id).render({
+    dashboard: { summaries: { [id]: summary } },
+    ...options,
+  });
+
+  const queue = render('queue-workbenches', {
+    tickets: [{ id: 'T-TEST', attemptsUsed: value, durationMinutes: value }],
+  }, { tasksViewMode: 'table' });
+  assert.ok(queue.includes(`${escaped} · ${escaped}м`));
+
+  const prs = render('pr-release-gate', { repos: [{ prs: [{ number: value }] }] });
+  assert.ok(prs.includes(`#${escaped}</strong>`));
+
+  const factory = render('projects-factory', { tiers: { C2: { label: 'C2', minCoveragePct: value } } });
+  assert.ok(factory.includes(`(${escaped}%)`));
+});
+
 test('usage economy view escapes catalogue values in labels and editor attributes', () => {
   const view = getView('usage-economics');
   const special = 'rate "A&B" / <note>';

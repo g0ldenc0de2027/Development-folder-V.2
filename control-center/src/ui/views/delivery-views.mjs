@@ -139,7 +139,7 @@ function renderCanonicalV2TasksView(queue, state) {
 
   return `
     <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-label">Всего карточек V2</div><div class="kpi-value">${cv2.total || 0}</div><div class="kpi-sub">tasks/T-*.md</div></div>
+      <div class="kpi-card"><div class="kpi-label">Всего карточек V2</div><div class="kpi-value">${esc(cv2.total || 0)}</div><div class="kpi-sub">tasks/T-*.md</div></div>
       <div class="kpi-card"><div class="kpi-label">В работе (in_progress)</div><div class="kpi-value">${cv2.counts?.in_progress || 0}</div><div class="kpi-sub">Активные задачи</div></div>
       <div class="kpi-card"><div class="kpi-label">Завершено (done)</div><div class="kpi-value">${cv2.counts?.done || 0}</div><div class="kpi-sub">В истории репо</div></div>
       <div class="kpi-card"><div class="kpi-label">Связанных Git Worktrees</div><div class="kpi-value">${(cv2.worktrees || []).length}</div><div class="kpi-sub">.worktrees/*</div></div>
@@ -279,7 +279,7 @@ registerView({
                       <td><span class="pill">${esc(t.priority)}</span> <span class="pill">${esc(t.repo || '—')}</span></td>
                       <td>${renderStatusPill(t.status)}</td>
                       <td class="section-sub">${esc(t.assignedAgent)}<div class="mono">${esc(t.model || 'default')}</div></td>
-                      <td class="mono section-sub">${t.attemptsUsed || 0} · ${t.durationMinutes ? `${t.durationMinutes}м` : '—'}</td>
+                      <td class="mono section-sub">${esc(t.attemptsUsed || 0)} · ${t.durationMinutes ? `${esc(t.durationMinutes)}м` : '—'}</td>
                       <td class="section-sub">${(t.writeSet || []).length} ф.</td>
                       <td><button class="btn btn-sm btn-primary" data-action="inspect-ticket" data-ticket="${esc(t.id)}">Инспектор</button></td>
                     </tr>`).join('')}
@@ -408,7 +408,7 @@ registerView({
                       <tbody>
                         ${r.prs.map((p) => `
                           <tr>
-                            <td class="mono"><strong>#${p.number}</strong></td>
+                            <td class="mono"><strong>#${esc(p.number)}</strong></td>
                             <td><strong>${esc(p.title)}</strong><div class="section-sub mono">${esc(p.headRefName)}</div></td>
                             <td>${renderStatusPill(p.ciStatus)}</td>
                             <td>${renderStatusPill(p.mergeStateStatus)}</td>
