@@ -822,7 +822,8 @@ function Test-PinnedDownloadDeadline {
                     $reader.Dispose()
                 }
                 $headers = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 1048576`r`nConnection: close`r`n`r`n")
-                $body = [byte[]]::new(65536)
+                # Exceed the downloader FileStream buffer even when HTTP reads split this body.
+                $body = [byte[]]::new(131072)
                 for ($index = 0; $index -lt $body.Length; $index++) { $body[$index] = 120 }
                 $stream.Write($headers, 0, $headers.Length)
                 $stream.Write($body, 0, $body.Length)
