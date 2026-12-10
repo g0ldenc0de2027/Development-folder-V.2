@@ -62,7 +62,7 @@
 
 ## Правила, справка и знания
 
-- Рабочие нормы: [rules/RULES.md](rules/RULES.md) (`rules/policy-lock.json`).
+- Рабочие нормы: [rules/RULES.md](rules/RULES.md) (`RULES 0.6.0`, `rules/policy-lock.json`).
 - Пользовательская справка Studio OS V3: [RU](docs/studio-v3-guide.ru.md) | [EN](docs/studio-v3-guide.en.md).
-- База знаний Dual-KB 2.0: [knowledge/README.md](knowledge/README.md) и [docs/local-knowledge.md](docs/local-knowledge.md) (27 принятых локальных записей в `knowledge/catalog.json` и 10 канонических записей общей БЗ; локальный индекс `.index/` перестраивается через `df kb index`).
+- База знаний Dual-KB 2.0: [knowledge/README.md](knowledge/README.md) и [docs/local-knowledge.md](docs/local-knowledge.md) (27 принятых локальных записей в `knowledge/catalog.json` и 11 канонических записей общей БЗ; локальный индекс `.index/` перестраивается через `df kb index`).
 - История изменений: [CHANGELOG.md](CHANGELOG.md). Передача контекста: [docs/handoff.md](docs/handoff.md). Исходный аудит-реестр: [T-008](tasks/T-008-audit-remediation.md).
