@@ -269,6 +269,8 @@ jobs:
           }
           Push-Location -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'orchestrator')
           try {
+            & npm ci
+            if ($LASTEXITCODE -ne 0) { throw "orchestrator npm ci failed with exit code $LASTEXITCODE" }
             & npm test
             if ($LASTEXITCODE -ne 0) { throw "orchestrator npm test failed with exit code $LASTEXITCODE" }
           } finally {
@@ -278,8 +280,10 @@ jobs:
       - name: Verify Desktop shell HTTP, bridge, and UI route tests
         shell: pwsh
         run: |
-          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'desktop')
+          Push-Location -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'desktop')
           try {
+            & npm ci
+            if ($LASTEXITCODE -ne 0) { throw "desktop npm ci failed with exit code $LASTEXITCODE" }
             & npm test
             if ($LASTEXITCODE -ne 0) { throw "desktop npm test failed with exit code $LASTEXITCODE" }
           } finally {

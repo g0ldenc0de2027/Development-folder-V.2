@@ -20,6 +20,8 @@
 Git for Windows и GitHub CLI нужны для GitHub workflow. Интернет нужен для загрузки SHA-256-проверенного PowerShell в CI и pinned actionlint/Gitleaks при отсутствии валидного постоянного кеша. Локальный gate хранит проверенные архивы actionlint/Gitleaks в `%LOCALAPPDATA%\DevelopmentFolderV2\tools`; параметр `-ToolCacheRoot` задаёт другой каталог вне Git-репозиториев и без reparse points. Кеш и `-TemporaryRoot` должны находиться на одном томе: только тогда публикация через `File.Move(..., $false)` является атомарным rename, а не cross-volume copy/delete.
 
 ## Проверки
+
+Полный локальный гейт сверяет `package.json` и `package-lock.json` Desktop и ARBITER через `scripts/verify-npm-lockfiles.ps1`. Если в пакет добавлена зависимость, обновите lockfile вместе с манифестом. Для каждой записи установленного пакета требуется дайджест `integrity` с SHA-256, SHA-384 или SHA-512. CI устанавливает зависимости из lockfile командой `npm ci` перед тестами обоих пакетов.
 После clone настройте репозиторий и каждую новую linked worktree отдельной командой. Команда сверяет origin и текущий GitHub account, включает безопасную worktree-конфигурацию и записывает identity только в выбранную worktree:
 
     pwsh -NoProfile -File scripts/github/configure-local.ps1
