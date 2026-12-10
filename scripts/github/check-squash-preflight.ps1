@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$BaseSha,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$MergeResultSha,
     [Parameter(Mandatory)][ValidatePattern('^[1-9][0-9]*$')][string]$RunId,
-    [ValidatePattern('^T-[0-9]{3,}$')][string]$MergedTaskId
+    [ValidatePattern('^T-[0-9]{3,}$')][string]$MergedTaskId,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$ClosureSha
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -74,6 +75,18 @@ function Read-GitHubJson {
         throw 'GitHub returned incomplete data'
     }
     return $result
+}
+
+function Test-GitHubAncestor {
+    param([string]$Ancestor, [string]$Descendant)
+    if ($Ancestor -ceq $Descendant) { return $true }
+    $comparison = Read-GitHubJson @('api','--hostname','github.com',"repos/$slug/compare/${Ancestor}...${Descendant}?per_page=1")
+    return ($comparison.status -ceq 'ahead' -and $comparison.base_commit.sha -ceq $Ancestor -and
+        $comparison.merge_base_commit.sha -ceq $Ancestor)
+}
+
+if ($PSBoundParameters.ContainsKey('ClosureSha') -and -not $MergedTaskId) {
+    throw 'ClosureSha requires merged task evidence'
 }
 
 $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../config/github/repository.json') -Raw | ConvertFrom-Json
@@ -230,7 +243,18 @@ if ($MergedTaskId) {
     if ($filesRead -ne $closedPr.changed_files) { throw 'GitHub returned an incomplete PR file inventory' }
     if ($cards.Count -ne 1) { throw 'The merged PR did not change exactly one canonical task card' }
     $cardPath = $cards[0]
-    $card = Read-GitHubJson @('api','--hostname','github.com',"repos/$slug/contents/${cardPath}?ref=$squashSha")
+    $cardSha = $squashSha
+    if ($ClosureSha) {
+        $main = Read-GitHubJson @('api','--hostname','github.com',"repos/$slug/git/ref/heads/main")
+        $mainSha = [string]$main.object.sha
+        if ($mainSha -cnotmatch '^[0-9a-f]{40}$' -or
+            -not (Test-GitHubAncestor -Ancestor $squashSha -Descendant $ClosureSha) -or
+            -not (Test-GitHubAncestor -Ancestor $ClosureSha -Descendant $mainSha)) {
+            throw 'Closure revision must connect the published squash to main'
+        }
+        $cardSha = $ClosureSha
+    }
+    $card = Read-GitHubJson @('api','--hostname','github.com',"repos/$slug/contents/${cardPath}?ref=$cardSha")
     if ($card.type -cne 'file' -or $card.path -cne $cardPath -or $card.encoding -cne 'base64' -or
         $card.size -lt 1 -or $card.size -gt 262144) { throw 'The published task card could not be read' }
     try {
@@ -242,11 +266,16 @@ if ($MergedTaskId) {
     if ($statuses.Count -ne 1 -or $statuses[0].Groups[1].Value -notin @('done','merged')) {
         throw 'The published task card does not contain one closed status'
     }
-    [ordered]@{
+    $receipt = [ordered]@{
         status='pass'; taskId=$MergedTaskId; repository=$slug; cardPath=$cardPath
         prNumber=$Number; headSha=$HeadSha; baseSha=$BaseSha; testedMergeSha=$MergeResultSha
         squashSha=$squashSha; runId=$RunId; jobUrl="$($run.url)/job/$jobId"
-    } | ConvertTo-Json -Compress
+    }
+    if ($ClosureSha) {
+        $receipt['closureSha'] = $cardSha
+        $receipt['mainSha'] = $mainSha
+    }
+    $receipt | ConvertTo-Json -Compress
     return
 }
 Write-Output "PR #$Number passed GitHub preflight for run $RunId. Verify independent review and owner acceptance before merge."

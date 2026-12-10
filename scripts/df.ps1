@@ -986,7 +986,7 @@ switch ($commandKey) {
 
             'audit' {
                 $evidenceFlags = @('TaskId','Number','HeadSha','BaseSha','MergeResultSha','RunId')
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json','HostedEvidence') -ValueFlags (@('ProjectRoot') + $evidenceFlags)
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json','HostedEvidence') -ValueFlags (@('ProjectRoot','ClosureSha') + $evidenceFlags)
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $asJson = [bool]$parsed.Switches['Json']
                 if ($parsed.Switches['HostedEvidence']) {
@@ -1001,6 +1001,9 @@ switch ($commandKey) {
                         MergeResultSha = $parsed.Values['MergeResultSha']
                         RunId = $parsed.Values['RunId']
                     }
+                    if ($parsed.Values.Contains('ClosureSha')) {
+                        $preflightArgs['ClosureSha'] = $parsed.Values['ClosureSha']
+                    }
                     $verified = & (Join-Path $PSScriptRoot 'github/check-squash-preflight.ps1') @preflightArgs | ConvertFrom-Json
                     Write-OutputResult -Data $verified -AsJson $asJson -HumanFormatter {
                         param($item)
@@ -1009,7 +1012,7 @@ switch ($commandKey) {
                     }
                     break
                 }
-                if (@($evidenceFlags | Where-Object { $parsed.Values.Contains($_) }).Count -gt 0) {
+                if ($parsed.Values.Contains('ClosureSha') -or @($evidenceFlags | Where-Object { $parsed.Values.Contains($_) }).Count -gt 0) {
                     Fail 'DF_TASK_AUDIT_EVIDENCE_ARGS'
                 }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
