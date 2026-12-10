@@ -8,6 +8,10 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 
 ## Зона файлов
 
+- `control-center/src/core/http-egress.mjs`
+- `control-center/src/core/cli-freshness.mjs`
+- `control-center/src/core/project-viewer-bridge.mjs`
+
 - `control-center/src/core/telemetry/sources.mjs`
 - `control-center/src/core/telemetry/codex.mjs`
 - `control-center/src/core/telemetry/claude.mjs`
@@ -73,6 +77,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - `spec/СОСТОЯНИЕ.md`
 
 ## Приёмка
+
+- MiMo A3-05. Все прямые HTTP-запросы Control Center проверяют адрес по правилам своего сервиса и отклоняют перенаправления. Проверка сохраняет штатное поведение локальных сервисов и разрешённых внешних API. Сетевая политика дочерних CLI проверяется отдельно.
 
 - MiMo A3-06. CSP разрешает JavaScript панели по хешу итогового скрипта. Клики по фону закрывают модалки и панели. Клики внутри контента и отдельные кнопки обрабатываются по назначению. Сборка не содержит встроенных обработчиков событий.
 

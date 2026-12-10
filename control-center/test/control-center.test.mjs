@@ -29,6 +29,7 @@ import {
 } from '../src/core/config-store.mjs';
 import { runDfCli, stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
+import { fetchChecked } from '../src/core/http-egress.mjs';
 import { addWorkDays, aggregateDailySeries, computeProjectLifecycleModel } from '../src/core/project-lifecycle.mjs';
 import { ProcessSupervisor, MAX_RETAINED_JOBS, resolvePwshExecutable } from '../src/core/process-supervisor.mjs';
 import { assertPathWithinRoots, normalizeRepoPath, redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
@@ -323,6 +324,24 @@ test('Antigravity catalog probes keep their configured HTTP origin', async (t) =
     assert.equal(options.redirect, 'error');
   }
 });
+test('HTTP egress rejects disallowed service destinations before dispatch', async (t) => {
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  await assert.rejects(fetchChecked('npm', 'https://example.invalid/package/latest'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  await assert.rejects(fetchChecked('deepseek', 'http://api.deepseek.com/models'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  await assert.rejects(fetchChecked('project-viewer', 'https://example.invalid/summary'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  await assert.rejects(fetchChecked('antigravity', 'http://example.invalid:4242/status'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  assert.equal(request.mock.callCount(), 0);
+
+  await fetchChecked('antigravity', 'http://[::1]:4242/status', { redirect: 'follow' });
+  await fetchChecked('project-viewer', 'http://127.0.0.1:4242/summary');
+  await fetchChecked('deepseek', 'https://api.deepseek.com/models');
+  await fetchChecked('npm', 'https://registry.npmjs.org/example/latest');
+  assert.equal(request.mock.callCount(), 4);
+  for (const { arguments: [, options] } of request.mock.calls) {
+    assert.equal(options.redirect, 'error');
+  }
+});
+
 test('isDirectEntrypoint handles spaces and Cyrillic, validateToolArgs rejects invalid input, and delivery view escapes XSS', () => {
   const cyrillicPath = path.join(os.tmpdir(), 'Тестовая папка', 'панель IDE', 'mcp-server.mjs');
   const metaUrl = pathToFileURL(path.resolve(cyrillicPath)).href;

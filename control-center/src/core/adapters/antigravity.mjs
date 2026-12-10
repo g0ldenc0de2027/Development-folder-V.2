@@ -1,4 +1,5 @@
 import { readJsonSafe } from '../config-store.mjs';
+import { fetchChecked } from '../http-egress.mjs';
 
 const ANTIGRAVITY_FALLBACK_MODELS = [
   { id: '', label: 'Active IDE Model (Inherit Session)', tier: 'inherit', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
@@ -42,18 +43,16 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 2500);
       const [mcRes, usRes] = await Promise.all([
-        fetch(`http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`, {
+        fetchChecked('antigravity', `http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrfToken },
           body: '{}',
-          redirect: 'error',
           signal: controller.signal,
         }),
-        fetch(`http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
+        fetchChecked('antigravity', `http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrfToken },
           body: '{}',
-          redirect: 'error',
           signal: controller.signal,
         }).catch(() => null),
       ]);

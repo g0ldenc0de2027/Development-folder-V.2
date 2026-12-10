@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileExists, probeCommandOnPath } from './probes.mjs';
 import { hasNonEmptyCredentialValue } from './provider-utils.mjs';
+import { fetchChecked } from '../http-egress.mjs';
 
 const dshApiKeyProbeCache = new Map();
 
@@ -176,9 +177,8 @@ export async function discoverDeepSeekHarnessCatalog(spec = {}, options = {}) {
       apiKeyError = cached.apiKeyError;
     } else {
       try {
-        const res = await fetch('https://api.deepseek.com/models', {
+        const res = await fetchChecked('deepseek', 'https://api.deepseek.com/models', {
           headers: { Authorization: `Bearer ${rawApiKey}` },
-          redirect: 'error',
           signal: AbortSignal.timeout(1500),
         });
         if (res.ok) {
