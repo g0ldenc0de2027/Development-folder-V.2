@@ -4360,6 +4360,29 @@ test('delegated clicks close a backdrop only when it was clicked directly', () =
   assert.equal(resolveClickAction(buttonIcon), closeButton);
   assert.equal(resolveClickAction(null), null);
 });
+test('usage economy view escapes catalogue values in labels and editor attributes', () => {
+  const view = getView('usage-economics');
+  const special = 'rate "A&B" / <note>';
+  const render = (rate) => view.render({
+    dashboard: {
+      summaries: {
+        'usage-economics': {
+          modelsBreakdown: [{ providerId: 'synthetic', modelId: 'default', displayName: 'Synthetic', rate }],
+        },
+      },
+    },
+  });
+
+  const normal = render({ inputPer1M: 1.5, cachedInputPer1M: 0, outputPer1M: 3 });
+  assert.match(normal, /1\.5 \/ 0 \/ 3/);
+  assert.match(normal, /data-in="1\.5" data-cached="0" data-out="3"/);
+
+  const encoded = render({ inputPer1M: special, cachedInputPer1M: special, outputPer1M: special });
+  const escaped = 'rate &quot;A&amp;B&quot; / &lt;note&gt;';
+  assert.ok(encoded.includes(`${escaped} / ${escaped} / ${escaped}`));
+  assert.ok(encoded.includes(`data-in="${escaped}" data-cached="${escaped}" data-out="${escaped}"`));
+});
+
 test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async () => {
   // 1. SEC-08: CSP meta tag verified in dist/app.html
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');

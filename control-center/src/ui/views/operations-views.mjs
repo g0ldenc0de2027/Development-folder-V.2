@@ -1265,9 +1265,9 @@ registerView({
               const b = tot[p.key] || {};
               return `
                 <div class="kpi-card interactive ${curPeriod === p.key ? 'selected' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">
-                  <div class="kpi-label"><span>${esc(p.label)}</span><span>${b.sessions || 0} сесс.</span></div>
+                  <div class="kpi-label"><span>${esc(p.label)}</span><span>${esc(b.sessions || 0)} сесс.</span></div>
                   <div class="kpi-value">${fmtCompact(b.totalTokens)} <span class="section-sub">ток.</span></div>
-                  <div class="kpi-sub">API эквив.: <strong>${fmtUsd(b.estimatedApiCostUsd)}</strong> · Сберёг кэш (${b.cacheHitPercent || 0}%): <strong style="color:var(--ok);">${fmtUsd(b.cacheSavingsUsd)}</strong></div>
+                  <div class="kpi-sub">API эквив.: <strong>${fmtUsd(b.estimatedApiCostUsd)}</strong> · Сберёг кэш (${esc(b.cacheHitPercent || 0)}%): <strong style="color:var(--ok);">${fmtUsd(b.cacheSavingsUsd)}</strong></div>
                 </div>`;
             }).join('')}
           </div>
@@ -1302,7 +1302,7 @@ registerView({
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">Каналы IDE / API / CLI и ARBITER WAL Телеметрия</div>
-            <span class="pill ${arb.available ? 'pill-ok' : ''}">${arb.available ? `SQLite WAL · ${arb.telemetrySummary?.totalRuns || 0} запусков` : 'Ожидание запусков ARBITER'}</span>
+            <span class="pill ${arb.available ? 'pill-ok' : ''}">${arb.available ? `SQLite WAL · ${esc(arb.telemetrySummary?.totalRuns || 0)} запусков` : 'Ожидание запусков ARBITER'}</span>
           </div>
           <div class="panel-body">
             ${renderChannelDonutSvg(fa.byChannel || {})}
@@ -1310,12 +1310,12 @@ registerView({
               <div class="kpi-card">
                 <div class="kpi-label"><span>First-Pass % (ARBITER)</span></div>
                 <div class="kpi-value">${arb.telemetrySummary?.totalRuns ? `${Math.round((arb.telemetrySummary.firstPassRate || 0) * 100)}%` : '—'}</div>
-                <div class="kpi-sub">Успешных: ${arb.telemetrySummary?.totalSucceeded || 0} из ${arb.telemetrySummary?.totalRuns || 0}</div>
+                <div class="kpi-sub">Успешных: ${esc(arb.telemetrySummary?.totalSucceeded || 0)} из ${esc(arb.telemetrySummary?.totalRuns || 0)}</div>
               </div>
               <div class="kpi-card">
                 <div class="kpi-label"><span>🟢 / 🔴 Моделей в БД</span></div>
-                <div class="kpi-value">${arb.telemetrySummary?.greenCount || 0} <span class="section-sub">/ ${arb.telemetrySummary?.redCount || 0} 🔴</span></div>
-                <div class="kpi-sub">Событий hash-chain: ${arb.eventsCount || 0}</div>
+                <div class="kpi-value">${esc(arb.telemetrySummary?.greenCount || 0)} <span class="section-sub">/ ${esc(arb.telemetrySummary?.redCount || 0)} 🔴</span></div>
+                <div class="kpi-sub">Событий hash-chain: ${esc(arb.eventsCount || 0)}</div>
               </div>
             </div>
           </div>
@@ -1352,7 +1352,7 @@ registerView({
                     <tr>
                       <td>${esc(m.label)}</td>
                       <td style="min-width:135px;">
-                        <div class="mono" style="font-size:11px;">${m.remainingPercent}%</div>
+                        <div class="mono" style="font-size:11px;">${esc(m.remainingPercent)}%</div>
                         <div class="progress-track"><div class="progress-fill ${quotaFillClass(m.remainingPercent)}" style="width:${Math.max(0, Math.min(100, m.remainingPercent))}%"></div></div>
                       </td>
                       <td class="section-sub">${fmtResetCountdown(m.resetTime)}</td>
@@ -1373,8 +1373,8 @@ registerView({
               <div class="sub-box" style="flex-direction:row;align-items:center;gap:12px;">
                 ${renderRadialGaugeSvg(codexQ.primary.remainingPercent, 48)}
                 <div style="flex:1;">
-                  <div><strong>Codex Rate Limit (${esc(Math.round((codexQ.primary.windowMinutes || 0) / 60))}ч окно): ${codexQ.primary.remainingPercent}% свободно</strong></div>
-                  <div class="section-sub">Использовано ${codexQ.primary.usedPercent}% · Сброс ${fmtResetCountdown(codexQ.primary.resetsAtIso)} · Кредиты: ${codexQ.credits?.unlimited ? 'безлимит' : esc(codexQ.credits?.balance ?? '0')}</div>
+                  <div><strong>Codex Rate Limit (${esc(Math.round((codexQ.primary.windowMinutes || 0) / 60))}ч окно): ${esc(codexQ.primary.remainingPercent)}% свободно</strong></div>
+                  <div class="section-sub">Использовано ${esc(codexQ.primary.usedPercent)}% · Сброс ${fmtResetCountdown(codexQ.primary.resetsAtIso)} · Кредиты: ${codexQ.credits?.unlimited ? 'безлимит' : esc(codexQ.credits?.balance ?? '0')}</div>
                 </div>
               </div>` : '<div class="section-sub">Codex rate-limit ещё не зафиксирован в локальных сессиях.</div>'}
 
@@ -1391,7 +1391,7 @@ registerView({
                       <tr>
                         <td><strong>${esc(pv.displayName)}</strong><div class="section-sub">${esc(pv.source)}</div></td>
                         <td class="mono">${fmtCompact(w.inputTokens)}</td>
-                        <td class="mono">${fmtCompact(w.cachedInputTokens)} (${w.cacheHitPercent || 0}%)</td>
+                        <td class="mono">${fmtCompact(w.cachedInputTokens)} (${esc(w.cacheHitPercent || 0)}%)</td>
                         <td class="mono">${fmtCompact(w.outputTokens)}</td>
                         <td class="mono"><strong>${fmtCompact(w.totalTokens)}</strong></td>
                         <td class="mono">${fmtUsd(w.estimatedApiCostUsd)}</td>
@@ -1408,7 +1408,7 @@ registerView({
         <div class="panel-head">
           <div class="panel-title">Рейтинг агентов и свежесть CLI (ИИ · Модель · Усилие · CLI · Проверка)</div>
           <div class="inline-actions">
-            <span class="pill ${((cliFresh.failedCount || 0) > 0 || cliFresh.updateAvailableCount > 0) ? 'pill-warn' : 'pill-ok'}">CLI провер.: ${cliFresh.checkedAtUtc ? esc(formatCheckTimestamp(cliFresh.checkedAtUtc)) : 'ожидание автопроверки'}${cliFresh.failedCount ? ` · ош.: ${cliFresh.failedCount}` : ''}</span>
+            <span class="pill ${((cliFresh.failedCount || 0) > 0 || cliFresh.updateAvailableCount > 0) ? 'pill-warn' : 'pill-ok'}">CLI провер.: ${cliFresh.checkedAtUtc ? esc(formatCheckTimestamp(cliFresh.checkedAtUtc)) : 'ожидание автопроверки'}${cliFresh.failedCount ? ` · ош.: ${esc(cliFresh.failedCount)}` : ''}</span>
             <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
           </div>
         </div>
@@ -1427,7 +1427,7 @@ registerView({
                     <td><span class="pill ${r.healthLight === 'GREEN' ? 'pill-ok' : 'pill-danger'}">${esc(r.channel)} · ${r.healthLight === 'GREEN' ? '🟢' : '🔴'}</span></td>
                     <td class="mono section-sub">${esc(r.cliVersion || '—')} ${renderCliFreshnessPill(r)}</td>
                     <td class="section-sub mono">${esc(formatCheckTimestamp(r.cliLastCheckedUtc))}</td>
-                    <td class="mono"><strong>${r.runsTotal || 0}</strong> / <strong>${Math.round(r.compositeScore || 0)}</strong></td>
+                    <td class="mono"><strong>${esc(r.runsTotal || 0)}</strong> / <strong>${Math.round(r.compositeScore || 0)}</strong></td>
                   </tr>`).join('') || '<tr><td colspan="7" class="section-sub">Нет данных по агентам</td></tr>'}
               </tbody>
             </table>
@@ -1458,6 +1458,9 @@ registerView({
                 ${enrichedModels.map((m) => {
                   const w = m.w || {};
                   const rateKey = `${m.providerId}:${m.modelId}`;
+                  const rateInput = esc(m.rate.inputPer1M);
+                  const rateCached = esc(m.rate.cachedInputPer1M);
+                  const rateOutput = esc(m.rate.outputPer1M);
                   const lbEntry = lbRows.find((r) => r.providerId === m.providerId && r.modelId === m.modelId)
                     || lbRows.find((r) => r.providerId === m.providerId)
                     || {};
@@ -1479,19 +1482,19 @@ registerView({
                       <td><strong>${esc(m.displayName)}</strong><div class="section-sub mono">${esc(m.modelId)}</div></td>
                       <td><span class="pill">${esc(effort)}</span></td>
                       <td class="mono section-sub">${esc(cliInfo.cliVersion || '—')} ${renderCliFreshnessPill(cliInfo)}<div class="section-sub">${esc(formatCheckTimestamp(cliInfo.cliLastCheckedUtc))}</div></td>
-                      <td class="mono section-sub">${m.arb ? `${m.arb.runsTotal} зап. · Score ${Math.round(m.arb.compositeScore)}` : '—'}</td>
+                      <td class="mono section-sub">${m.arb ? `${esc(m.arb.runsTotal)} зап. · Score ${Math.round(m.arb.compositeScore)}` : '—'}</td>
                       <td class="section-sub">
                         ${m.contextWindow ? `ctx ${fmtCompact(m.contextWindow)}` : '—'}
-                        ${m.quotaInfo ? `<div>квота ${m.quotaInfo.remainingPercent}%</div>` : ''}
+                        ${m.quotaInfo ? `<div>квота ${esc(m.quotaInfo.remainingPercent)}%</div>` : ''}
                       </td>
                       <td class="mono section-sub">${fmtCompact(w.inputTokens)} / ${fmtCompact(w.cachedInputTokens)} / ${fmtCompact(w.outputTokens)} / ${fmtCompact(w.reasoningOutputTokens)}</td>
                       <td class="mono"><strong>${fmtCompact(m.sortTokens)}</strong></td>
                       <td class="mono section-sub">
-                        ${m.rate.inputPer1M} / ${m.rate.cachedInputPer1M} / ${m.rate.outputPer1M}
+                        ${rateInput} / ${rateCached} / ${rateOutput}
                         <div><span class="pill">${m.rate.billingMode === 'api_payg' ? 'API' : 'Подписка'}</span></div>
                       </td>
                       <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub" style="color:var(--ok);">(${fmtUsd(w.cacheSavingsUsd)})</span>${m.rate?.rateSource === 'unconfigured' ? '<div><span class="pill pill-warn">Тариф не задан</span></div>' : ''}</td>
-                      <td><button class="btn btn-sm" data-action="edit-price" data-ratekey="${esc(rateKey)}" data-in="${m.rate.inputPer1M}" data-cached="${m.rate.cachedInputPer1M}" data-out="${m.rate.outputPer1M}" data-mode="${esc(m.rate.billingMode)}">Тариф</button></td>
+                      <td><button class="btn btn-sm" data-action="edit-price" data-ratekey="${esc(rateKey)}" data-in="${rateInput}" data-cached="${rateCached}" data-out="${rateOutput}" data-mode="${esc(m.rate.billingMode)}">Тариф</button></td>
                     </tr>`;
                 }).join('')}
               </tbody>
