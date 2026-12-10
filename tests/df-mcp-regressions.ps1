@@ -243,7 +243,13 @@ try {
     Assert-That (-not $briefCall.result.isError -and $briefPayload.passport.tier -ceq 'C3' -and $briefPayload.passport.ndaLevel -ceq 'strict-local-only' -and $briefPayload.mentalModel.byteSize -le 2048 -and ($briefPayload.PSObject.Properties.Name -contains 'branch') -and ($briefPayload.PSObject.Properties.Name -contains 'head')) 'MCP project_brief returns passport, git metadata keys, and bounded mental model'
 
     $recallOk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
-    $recallMissingShared = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":501,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker","includeShared":true}}}' -Context $ctx) | ConvertFrom-Json
+    $configuredSharedRoot = $env:ETALON_KNOWLEDGE_BASE
+    try {
+        $env:ETALON_KNOWLEDGE_BASE = $null
+        $recallMissingShared = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":501,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker","includeShared":true}}}' -Context $ctx) | ConvertFrom-Json
+    } finally {
+        $env:ETALON_KNOWLEDGE_BASE = $configuredSharedRoot
+    }
     Assert-That ($recallMissingShared.result.isError -and ($recallMissingShared.result.content[0].text | ConvertFrom-Json).error -ceq 'KB_SHARED_UNAVAILABLE') 'MCP kb_recall includeShared=true fails closed when shared KB is not configured'
     $otherCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $otherProj; DefaultCallerRole = 'role:lead-ai' }
     $recallLeak = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"ZeroCloudMarker"}}}' -Context $otherCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
