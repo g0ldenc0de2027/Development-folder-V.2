@@ -78,7 +78,7 @@ import {
   reportMimoDesktopEvent,
   talkToMimoDesktopSession,
 } from '../src/core/mimo-gateway-client.mjs';
-import { renderCacheEfficiencyBarsSvg, renderCacheSavingsTrendSvg, renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg, resolveClickAction } from '../src/ui/components.mjs';
+import { renderCacheEfficiencyBarsSvg, renderCacheSavingsTrendSvg, renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg, renderProjectViewerBridgePanel, resolveClickAction } from '../src/ui/components.mjs';
 import { getView } from '../src/ui/views/registry.mjs';
 import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/command-palette.mjs';
 import '../src/ui/views/analytics-views.mjs';
@@ -4382,6 +4382,33 @@ test('delegated clicks close a backdrop only when it was clicked directly', () =
   assert.equal(resolveClickAction(buttonIcon), closeButton);
   assert.equal(resolveClickAction(null), null);
 });
+test('fleet provider cards and Project Viewer summary encode displayed metadata', () => {
+  const value = 'custom <sample> & "quoted"';
+  const escaped = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';
+  const dashboard = {
+    summaries: {
+      'fleet-models': {
+        primary: [{ providerId: 'codex', displayName: 'Codex' }],
+        extended: [{ providerId: 'cursor', displayName: 'Cursor', cursorMeta: {
+          agentCliInstalled: true, cliLoggedIn: true, agentCliVersion: value,
+        } }],
+      },
+      'usage-economics': {
+        byProvider: { codex: { quota: { primary: { remainingPercent: value, usedPercent: 12 } } } },
+      },
+    },
+  };
+  const fleet = getView('fleet-models').render({ dashboard, extendedFilter: 'all' });
+  assert.ok(fleet.includes(`Окно Codex: ${escaped}% свободно (12% исп.)`));
+  assert.ok(fleet.includes(`· CLI ${escaped}</div>`));
+
+  const viewer = renderProjectViewerBridgePanel({
+    lastSummary: { projects: [{ id: 'sample', remainingWeight: value, actionsCount: value }] },
+  });
+  assert.ok(viewer.includes(`Остаток: ${escaped} · ETA:`));
+  assert.ok(viewer.includes(`К решению: ${escaped}</div>`));
+});
+
 test('queue, pull request, and factory views escape values rendered in text', () => {
   const value = 'custom <sample> & "quoted"';
   const escaped = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';

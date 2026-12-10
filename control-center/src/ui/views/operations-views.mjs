@@ -430,7 +430,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
         ${renderRadialGaugeSvg(selQuota, 42)}
         <div style="flex:1;min-width:0;">
-          <div><strong>Остаток квоты модели: ${selQuota !== null && selQuota !== undefined ? `${selQuota}%` : '—'}</strong></div>
+          <div><strong>Остаток квоты модели: ${selQuota !== null && selQuota !== undefined ? `${esc(selQuota)}%` : '—'}</strong></div>
           <div class="section-sub">${credits ? `План ${esc(credits.planName)} · Prompt ${fmtNum(credits.availablePromptCredits)} / Flow ${fmtNum(credits.availableFlowCredits)}` : esc(p.source)}</div>
           ${selectedModelObj?.quotaInfo?.resetTime ? `<div class="section-sub">Сброс: ${fmtResetCountdown(selectedModelObj.quotaInfo.resetTime)}</div>` : ''}
         </div>
@@ -444,7 +444,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
         ${renderRadialGaugeSvg(rem, 42)}
         <div style="flex:1;min-width:0;">
-          <div><strong>Окно Codex: ${rl ? `${rem}% свободно (${rl.usedPercent}% исп.)` : 'нет данных'}</strong></div>
+          <div><strong>Окно Codex: ${rl ? `${esc(rem)}% свободно (${esc(rl.usedPercent)}% исп.)` : 'нет данных'}</strong></div>
           <div class="section-sub">${rl?.resetsAtIso ? `Сброс ${fmtResetCountdown(rl.resetsAtIso)} · ` : ''}Контекст ${selectedModelObj?.contextWindow ? fmtCompact(selectedModelObj.contextWindow) : 'до 500K'}</div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong></div>
         </div>
@@ -461,7 +461,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box">
         <div><strong>${esc(planTier)}</strong> · ${authHint}</div>
         <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · <code>--exclude-dynamic-system-prompt-sections</code> · <code>--fallback-model</code> · <code>--worktree</code> · <code>ultrareview</code></div>
-        <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}</div>
+        <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${esc(sessCount)}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}</div>
       </div>`;
   } else if (p.providerId === 'github-copilot') {
     const q = provUsage?.quota || p.quota || null;
@@ -475,14 +475,14 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       ? `${rem}% свободно`
       : (p.copilotMeta?.rpcDiagnostic ? 'RPC недоступен' : 'готов');
     const loginTxt = p.copilotMeta?.login ? ` · @${esc(p.copilotMeta.login)}` : '';
-    const chatTxt = chatQ ? `Chat ${chatQ.usedRequests ?? 0}/${chatQ.entitlementRequests ?? 0}` : '';
-    const complTxt = complQ?.hasQuota ? ` · Compl ${complQ.remainingPercentage}%` : '';
+    const chatTxt = chatQ ? `Chat ${esc(chatQ.usedRequests ?? 0)}/${esc(chatQ.entitlementRequests ?? 0)}` : '';
+    const complTxt = complQ?.hasQuota ? ` · Compl ${esc(complQ.remainingPercentage)}%` : '';
     const resetTxt = q?.resetTime ? ` · Сброс ${fmtResetCountdown(q.resetTime)}` : '';
     telemetryStrip = `
       <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
         ${renderRadialGaugeSvg(rem, 42)}
         <div style="flex:1;min-width:0;">
-          <div><strong>${esc(planTier)}: ${quotaLabel}</strong>${loginTxt}</div>
+          <div><strong>${esc(planTier)}: ${esc(quotaLabel)}</strong>${loginTxt}</div>
           <div class="section-sub">${[chatTxt + complTxt, resetTxt.replace(/^ · /, '')].filter(Boolean).join(' · ') || 'Токен-биллинг'}</div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong> · <code>--auto-tier</code> · <code>--fleet</code></div>
         </div>
@@ -521,9 +521,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
         ${renderRadialGaugeSvg(rem, 42)}
         <div style="flex:1;min-width:0;">
-          <div><strong>${esc(planTier)}: ${rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов'}</strong> · ${esc(usedCr)}/${esc(limCr)} cr (${esc(remCr)} ост.)</div>
+          <div><strong>${esc(planTier)}: ${rem !== null && rem !== undefined ? `${esc(rem)}% свободно` : 'готов'}</strong> · ${esc(usedCr)}/${esc(limCr)} cr (${esc(remCr)} ост.)</div>
           <div class="section-sub">${resetTxt}${esc(authProv)} · <code>--mode spec</code> · <code>acp</code> · Autopilot</div>
-          <div class="section-sub">Сессий: <strong>${sessCount}</strong>${recCr > 0 ? ` · учт. ${esc(recCr)} cr (${fmtUsd(recUsd)})` : ''}</div>
+          <div class="section-sub">Сессий: <strong>${esc(sessCount)}</strong>${recCr > 0 ? ` · учт. ${esc(recCr)} cr (${fmtUsd(recUsd)})` : ''}</div>
         </div>
       </div>`;
   } else if (p.providerId === 'minimax-code') {
@@ -541,7 +541,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
         <div style="flex:1;min-width:0;">
           <div><strong>${esc(planTier)}</strong> · Free M3.1-Flash &amp; M3</div>
           <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 512K–1M ctx · <code>${esc(ptcTxt)}</code> · <code>acp</code> · <code>exec review</code></div>
-          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}</div>
+          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${esc(sessCount)}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}</div>
         </div>
       </div>`;
   } else if (p.providerId === 'kimi') {
@@ -561,7 +561,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
         <div style="flex:1;min-width:0;">
           <div><strong>${esc(planTier)}</strong> · ${esc(statusTxt)}</div>
           <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · <code>--auto</code> · <code>acp</code> · <code>web / rc</code> · K3.1 Pro</div>
-          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${(convs + sess) > 0 ? ` · Сессий/диалогов: <strong>${sess}/${convs}</strong>` : ''}</div>
+          <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${(convs + sess) > 0 ? ` · Сессий/диалогов: <strong>${esc(sess)}/${esc(convs)}</strong>` : ''}</div>
         </div>
       </div>`;
   } else if (p.providerId === 'grok-bot') {
@@ -582,7 +582,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box">
         <div><strong>${esc(q?.planTier || `Grok Bot ${desktopVer}`)}</strong> · ${esc(desktopTxt)} · ${cliHtml}</div>
         <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 256K–500K ctx · <code>--reasoning-effort</code> · <code>--worktree</code> · <code>responses</code></div>
-        <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}${recUsd > 0 ? ` · <strong>${fmtUsd(recUsd)}</strong>` : ''}</div>
+        <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${esc(sessCount)}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}${recUsd > 0 ? ` · <strong>${fmtUsd(recUsd)}</strong>` : ''}</div>
       </div>`;
   } else if (p.providerId === 'deepseek-harness') {
     const wToday = provUsage?.windows?.today?.totalTokens || 0;
@@ -601,7 +601,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box">
         <div><strong>DeepSeek Harness ${esc(desktopVer)}</strong> · ${esc(desktopTxt)} · ${esc(cliTxt)}</div>
         <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · 256K out · Disk KV <strong>90%</strong> · <code>--profile headless</code></div>
-        <div class="section-sub">Токены (.zstd): сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}${estUsd > 0 ? ` · API экв. <strong>${fmtUsd(estUsd)}</strong>` : ''}</div>
+        <div class="section-sub">Токены (.zstd): сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${esc(sessCount)}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}${estUsd > 0 ? ` · API экв. <strong>${fmtUsd(estUsd)}</strong>` : ''}</div>
       </div>`;
   } else if (p.providerId === 'cursor') {
     const q = provUsage?.quota || p.quota || null;
@@ -618,15 +618,15 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       : 'CLI не установлен';
     telemetryStrip = `
       <div class="sub-box">
-        <div><strong>${esc(q?.planTier || 'Cursor Hobby')}</strong> · ${esc(ideTxt)} · ${cliTxt}</div>
+        <div><strong>${esc(q?.planTier || 'Cursor Hobby')}</strong> · ${esc(ideTxt)} · ${esc(cliTxt)}</div>
         <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 200K–1M Max · <strong>${esc(p.cursorMeta?.totalCatalogModels || models.length)}</strong> мод. · MCP <strong>${esc(p.cursorMeta?.mcpServerCount || 0)}</strong></div>
-        <div class="section-sub">Токены (state.vscdb): сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Диалогов: <strong>${sessCount}</strong>` : ''}${hashesCount > 0 ? ` · AI Hashes: <strong>${hashesCount}</strong>` : ''}</div>
+        <div class="section-sub">Токены (state.vscdb): сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Диалогов: <strong>${esc(sessCount)}</strong>` : ''}${hashesCount > 0 ? ` · AI Hashes: <strong>${esc(hashesCount)}</strong>` : ''}</div>
       </div>`;
   } else if (arb) {
     const fpPct = arb.runsTotal > 0 ? Math.round((arb.firstPassCount / arb.runsTotal) * 100) : 0;
     telemetryStrip = `
       <div class="sub-box">
-        <div class="section-sub">ARBITER: <strong>${arb.runsTotal}</strong> зап. · First-Pass <strong>${fpPct}%</strong> · Score <strong>${Math.round(arb.compositeScore)}</strong></div>
+        <div class="section-sub">ARBITER: <strong>${esc(arb.runsTotal)}</strong> зап. · First-Pass <strong>${fpPct}%</strong> · Score <strong>${Math.round(arb.compositeScore)}</strong></div>
         <div class="section-sub">Токены: <strong>${fmtCompact(arb.totalTokens)}</strong> · Эффект.: <strong>${fmtUsd(arb.costUsdTotal)}</strong></div>
       </div>`;
   }
@@ -899,7 +899,7 @@ registerView({
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="pr-release-gate">
           <div class="kpi-label"><span>GitHub PR Gate</span></div>
-          <div class="kpi-value">${prs.totalReady || 0} <span class="section-sub">готовы из ${prs.totalOpen || 0}</span></div>
+          <div class="kpi-value">${esc(prs.totalReady || 0)} <span class="section-sub">готовы из ${esc(prs.totalOpen || 0)}</span></div>
           <div class="kpi-sub">V2 + Knowledge_Base (CI Green & CLEAN)</div>
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="backup-handover">
@@ -979,8 +979,8 @@ registerView({
           <div class="section-sub">Запускаются ТОЛЬКО включённые 🟢 ИИ; выключенные и 🔴 красные (без CLI/API-ключа/квоты) никогда не стартуют. Lead с LEAD_HYBRID может писать код с независимым ревью.</div>
         </div>
         <div class="inline-actions">
-          <span class="pill ${arb.available ? 'pill-ok' : ''}">WAL Ledger: ${arb.available ? `${arb.tasksTotal || 0} задач · ${arb.activeRunsCount || 0} актив.` : 'Не инициализирован'}</span>
-          <span class="pill ${((cliFresh.failedCount || 0) > 0 || (cliFresh.updateAvailableCount || 0) > 0) ? 'pill-warn' : 'pill-ok'}">CLI обн.: ${cliFresh.updateAvailableCount || 0}${cliFresh.failedCount ? ` · ош.: ${cliFresh.failedCount}` : ''}${cliFresh.checkedAtUtc ? ` · ${esc(formatCheckTimestamp(cliFresh.checkedAtUtc))}` : ''}</span>
+          <span class="pill ${arb.available ? 'pill-ok' : ''}">WAL Ledger: ${arb.available ? `${esc(arb.tasksTotal || 0)} задач · ${esc(arb.activeRunsCount || 0)} актив.` : 'Не инициализирован'}</span>
+          <span class="pill ${((cliFresh.failedCount || 0) > 0 || (cliFresh.updateAvailableCount || 0) > 0) ? 'pill-warn' : 'pill-ok'}">CLI обн.: ${esc(cliFresh.updateAvailableCount || 0)}${cliFresh.failedCount ? ` · ош.: ${esc(cliFresh.failedCount)}` : ''}${cliFresh.checkedAtUtc ? ` · ${esc(formatCheckTimestamp(cliFresh.checkedAtUtc))}` : ''}</span>
           <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
           <span class="pill pill-danger">🔴 Выкл / Проблема: ${fs.redCount ?? 0}</span>
         </div>
