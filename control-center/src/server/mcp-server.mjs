@@ -94,6 +94,10 @@ function buildCompactStatusText(dashboard) {
   const tToday = tot.today?.totalTokens || 0;
   const tWeek = tot.week?.totalTokens || 0;
   const tMonth = tot.month?.totalTokens || 0;
+  const tc = usage.tokenCraft || {};
+  const tcLine = tc.available && tc.runs > 0
+    ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (-${tc.savedPercent}%, saved ${tc.savedTokens.toLocaleString('en-US')}, ${tc.runs} runs)`
+    : null;
 
   const queueStatus = dashboard.roots.hubStatus === 'available'
     ? (mission.queuePaused ? 'PAUSED' : 'ACTIVE')
@@ -102,6 +106,7 @@ function buildCompactStatusText(dashboard) {
     `DF Control Center | Queue: ${queueStatus} | Active jobs: ${(mission.activeJobs || []).length}`,
     `Primary fleet: ${primary.join(', ')}`,
     `Tokens — today: ${tToday.toLocaleString('en-US')}, 7d: ${tWeek.toLocaleString('en-US')}, 30d: ${tMonth.toLocaleString('en-US')}`,
+    ...(tcLine ? [tcLine] : []),
     `Tickets: ${(queue.tickets || []).length} (collisions: ${(queue.collisions || []).length}) | Open PRs: ${prs.totalOpen || 0} (ready: ${prs.totalReady || 0})`,
   ].join('\n');
 }
@@ -366,6 +371,7 @@ export function createControlCenterMcpServer(ctx) {
             alerts: dashboard.alerts,
             missionControl: dashboard.summaries['mission-control'],
             usageTotals: dashboard.summaries['usage-economics']?.totals,
+            tokenCraft: dashboard.summaries['usage-economics']?.tokenCraft || null,
             prGate: dashboard.summaries['pr-release-gate'],
           },
         };

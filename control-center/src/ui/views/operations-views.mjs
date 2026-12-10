@@ -283,6 +283,10 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
   const cacheHitPct = caAll.cacheHitPercent ?? usage.totals?.allTime?.cacheHitPercent ?? 0;
   const totalCachedTok = caAll.totalTokensSaved ?? usage.totals?.allTime?.cachedInputTokens ?? 0;
   const totalCacheUsd = caAll.totalSavingsUsd ?? usage.totals?.allTime?.cacheSavingsUsd ?? 0;
+  const tc = usage.tokenCraft || {};
+  const tcPillHtml = tc.available && tc.runs > 0
+    ? `<button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics" title="Token Craft CCR: должно было быть ${esc(fmtNum(tc.rawTokens))}, стало ${esc(fmtNum(tc.compactTokens))} ток. (экономия ${esc(fmtNum(tc.savedTokens))})">✂ Token Craft: ${esc(fmtCompact(tc.rawTokens))} → ${esc(fmtCompact(tc.compactTokens))} (−${esc(tc.savedPercent)}%)</button>`
+    : '';
 
   if (state.signalRibbonCollapsed) {
     return `
@@ -290,6 +294,7 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
         <div class="signal-strip">
           <button type="button" class="signal-pill signal-free" data-action="open-signals-drawer" data-tab="free">★ FREE ИИ: 🟢 ${esc(connectedCount)} / 🔴 ${esc(disconnectedCount)} · ★ ${esc(radar.freeCount)} мод.</button>
           <button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics">⚡ Кэш: ${esc(cacheHitPct)}% · ${esc(fmtCompact(totalCachedTok))} · ${esc(fmtUsd(totalCacheUsd))}</button>
+          ${tcPillHtml}
           ${alertsCount > 0 ? `<button type="button" class="signal-pill ${hasDanger ? 'signal-danger' : 'signal-warn'}" data-action="open-signals-drawer" data-tab="alerts">⚠ Алерты: ${esc(alertsCount)}</button>` : ''}
         </div>
         <div class="inline-actions">
@@ -317,6 +322,7 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
         <button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics" title="Сводка по кэшированию токенов и экономии $ (перейти на вкладку Quotas & Cost)">
           ⚡ Кэш: ${esc(cacheHitPct)}% · ${esc(fmtCompact(totalCachedTok))} ток. · ${esc(fmtUsd(totalCacheUsd))}
         </button>
+        ${tcPillHtml}
 
         <button type="button" class="signal-pill ${alertsCount > 0 ? (hasDanger ? 'signal-danger' : 'signal-warn') : 'signal-ok'}" data-action="open-signals-drawer" data-tab="alerts" title="Открыть системные предупреждения и блокеры">
           ${alertsCount > 0 ? `⚠ Алерты: ${esc(alertsCount)}` : '✓ 0 алертов'}
@@ -829,6 +835,7 @@ registerView({
     const codexRem = usage.byProvider?.codex?.quota?.primary?.remainingPercent;
     const totToday = usage.totals?.today || {};
     const totMonth = usage.totals?.month || {};
+    const tc = usage.tokenCraft || {};
     const tickets = queue.tickets || [];
     const reviewCount = tickets.filter((t) => t.status === 'READY_FOR_CROSS_VENDOR_REVIEW').length;
     const latestZip = backups.archives?.[0];
@@ -883,6 +890,11 @@ registerView({
           <div class="kpi-label"><span>Токены сегодня / 30д</span></div>
           <div class="kpi-value">${fmtCompact(totToday.totalTokens)} <span class="section-sub">/ ${fmtCompact(totMonth.totalTokens)}</span></div>
           <div class="kpi-sub">Оценка: ${fmtUsd(totToday.estimatedApiCostUsd)} / ${fmtUsd(totMonth.estimatedApiCostUsd)} · Кэш сберёг ${fmtUsd(totMonth.cacheSavingsUsd)}</div>
+        </div>
+        <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
+          <div class="kpi-label"><span>Token Craft (Сжатие)</span><span class="pill ${tc.savedPercent > 0 ? 'pill-ok' : ''}">${tc.runs > 0 ? `−${esc(tc.savedPercent)}%` : (tc.available ? '0%' : 'OFF')}</span></div>
+          <div class="kpi-value">${tc.runs > 0 ? `${fmtCompact(tc.rawTokens)} → ${fmtCompact(tc.compactTokens)}` : '—'}</div>
+          <div class="kpi-sub">${tc.runs > 0 ? `Экономия: ${fmtCompact(tc.savedTokens)} ток. (${esc(tc.runs)} зап. · ${fmtUsd(tc.estimatedUsdSaved)})` : 'Запустите tc run -- &lt;cmd&gt; для учёта экономии'}</div>
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
           <div class="kpi-label"><span>Квоты (Antigravity / Codex)</span></div>
@@ -1057,6 +1069,95 @@ registerView({
     `;
   },
 });
+
+export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
+  const tc = usage?.tokenCraft || {};
+  const periodLabels = {
+    today: 'Сегодня',
+    week: 'Неделя (7 дн.)',
+    month: 'Месяц (30 дн.)',
+    allTime: 'Всё время',
+  };
+  const requested = state.usagePeriod || 'allTime';
+  const activeKey = tc.periods?.[requested]?.runs > 0 ? requested : 'allTime';
+  const p = tc.periods?.[activeKey] || {
+    runs: tc.runs || 0,
+    rawTokens: tc.rawTokens || 0,
+    compactTokens: tc.compactTokens || 0,
+    savedTokens: tc.savedTokens || 0,
+    savedPercent: tc.savedPercent || 0,
+    rawBytes: tc.rawBytes || 0,
+    compactBytes: tc.compactBytes || 0,
+    estimatedUsdSaved: tc.estimatedUsdSaved || 0,
+  };
+  const pctClamped = Math.max(0, Math.min(100, Number(p.savedPercent) || 0));
+  const recent = Array.isArray(tc.recentRuns) ? tc.recentRuns.slice(0, 5) : [];
+
+  return `
+    <div class="panel" id="token-craft-summary-panel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>✂ Token Craft — Экономия контекста (Должно было быть → Стало)</span>
+            <span class="pill ${p.savedPercent > 0 ? 'pill-ok' : ''}">−${esc(p.savedPercent || 0)}%</span>
+            <span class="pill pill-info">${esc(periodLabels[activeKey] || activeKey)}</span>
+            <span class="pill">${esc(p.runs || 0)} зап.</span>
+          </div>
+          <div class="section-sub">Сжатие выводов команд (тесты, diff, логи) через <code>tc run -- &lt;cmd&gt;</code> с 100% возвратом оригинала в SQLite FTS5 CCR</div>
+        </div>
+        <div class="inline-actions">
+          ${tc.lastRunAtUtc ? `<span class="section-sub">Последний запуск: ${esc(formatCheckTimestamp(tc.lastRunAtUtc))}</span>` : '<span class="pill">Ожидание запусков tc run</span>'}
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Должно было быть (Raw)</span><span class="pill">Без сжатия</span></div>
+            <div class="kpi-value">${fmtNum(p.rawTokens)} <span class="section-sub">ток.</span></div>
+            <div class="kpi-sub">${fmtCompact(p.rawBytes)} B исходного вывода</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Стало после сжатия</span><span class="pill pill-info">В контекст</span></div>
+            <div class="kpi-value">${fmtNum(p.compactTokens)} <span class="section-sub">ток.</span></div>
+            <div class="kpi-sub">${fmtCompact(p.compactBytes)} B · передано ИИ</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Экономия</span><span class="pill ${p.savedPercent > 0 ? 'pill-ok' : ''}">${p.savedTokens > 0 ? 'SAVED' : 'IDLE'}</span></div>
+            <div class="kpi-value" style="color:var(--ok);">−${esc(p.savedPercent || 0)}%</div>
+            <div class="kpi-sub"><strong>${fmtNum(p.savedTokens)}</strong> ток. сэкономлено</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Оценка экономии ($)</span><span class="pill">CCR SQLite</span></div>
+            <div class="kpi-value" style="color:var(--ok);">${fmtUsd(p.estimatedUsdSaved)}</div>
+            <div class="kpi-sub">API экв. $2/1M · ${esc(p.runs || 0)} запуск(ов)</div>
+          </div>
+        </div>
+        <div class="sub-box" style="margin-top:8px;">
+          <div class="inline-actions" style="justify-content:space-between;margin-bottom:4px;">
+            <span><strong>Сокращение объёма контекста</strong></span>
+            <span class="mono">${fmtCompact(p.rawTokens)} → ${fmtCompact(p.compactTokens)} ток. (−${esc(p.savedPercent || 0)}%)</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill fill-ok" style="width:${pctClamped}%"></div></div>
+        </div>
+        ${recent.length > 0 ? `
+          <div class="table-wrap" style="margin-top:8px;">
+            <table class="cc-table">
+              <thead><tr><th>Команда (последние)</th><th>Тип</th><th>Было</th><th>Стало</th><th>Экономия</th></tr></thead>
+              <tbody>
+                ${recent.map((r) => `
+                  <tr>
+                    <td class="mono">${esc(r.command)}</td>
+                    <td><span class="pill">${esc(r.contentType)}</span></td>
+                    <td class="mono">${fmtNum(r.rawTokens)}</td>
+                    <td class="mono">${fmtNum(r.compactTokens)}</td>
+                    <td class="mono" style="color:var(--ok);font-weight:700;">−${esc(r.savedPercent)}% (${fmtNum(r.savedTokens)})</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>` : ''}
+      </div>
+    </div>`;
+}
 
 export function renderCacheIntelligencePanel(usage = {}, state = {}) {
   const curPeriod = state.usagePeriod || 'allTime';
@@ -1243,6 +1344,8 @@ registerView({
       });
 
     return `
+      ${renderTokenCraftSummaryPanel(usage, state)}
+
       ${renderCacheIntelligencePanel(usage, state)}
 
       <div class="panel">
