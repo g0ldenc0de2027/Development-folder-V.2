@@ -8,6 +8,10 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 
 ## Зона файлов
 
+- `control-center/src/core/adapters/antigravity.mjs`
+- `control-center/src/core/adapters/codex.mjs`
+- `control-center/src/core/adapters/probes.mjs`
+
 - `control-center/src/core/provider-health.mjs`
 - `control-center/src/core/telemetry-collector.mjs`
 - `control-center/src/core/telemetry-pricing.mjs`
@@ -68,6 +72,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - MiniMax F-07. Проверять адрес до передачи в API хоста. Для PR разрешён HTTPS, для Project Viewer разрешён локальный HTTP, без учётных данных в URL.
 
 - MiniMax F-06. Вынести расчёт готовности провайдера и тарификацию. Существующие пути импорта и имена экспортов сохраняются.
+
+- MiniMax F-06. Выделить адаптеры Antigravity и Codex и общие локальные пробы. Сохранить порядок обнаружения, резервные результаты и существующие импорты.
 
 ## Проверка и выпуск
 

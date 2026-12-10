@@ -1,13 +1,16 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { readJsonSafe } from './config-store.mjs';
+import { discoverAntigravityCatalog } from './adapters/antigravity.mjs';
+import { discoverCodexCatalog } from './adapters/codex.mjs';
+import { execFileAsync, fileExists, probeCommandOnPath, runQuickVersion } from './adapters/probes.mjs';
 
-const execFileAsync = promisify(execFile);
+export { discoverAntigravityCatalog, isLoopbackAddress } from './adapters/antigravity.mjs';
+export { discoverCodexCatalog } from './adapters/codex.mjs';
 
 const CLAUDE_AUTH_CACHE = new Map();
 const CLAUDE_AUTH_CACHE_TTL_MS = 30_000;
@@ -26,67 +29,10 @@ const DEFAULT_CLAUDE_MODELS = [
   { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', tier: 'haiku', contextWindow: 200000, maxContextWindow: 200000, supportedEfforts: ['low', 'medium', 'high'], visible: true },
 ];
 
-const ANTIGRAVITY_FALLBACK_MODELS = [
-  { id: '', label: 'Active IDE Model (Inherit Session)', tier: 'inherit', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
-  { id: 'pro', label: 'pro (High-Capability Subagent Tier)', tier: 'pro', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
-  { id: 'flash', label: 'flash (Balanced Fast Subagent Tier)', tier: 'flash', supportedEfforts: ['low', 'medium', 'high'], visible: true },
-  { id: 'flash_lite', label: 'flash_lite (Lightweight Tier)', tier: 'flash_lite', supportedEfforts: ['low', 'medium'], visible: true },
-];
-
-async function fileExists(targetPath) {
-  try {
-    await fs.access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function runQuickVersion(filePath, args, timeoutMs = 3500) {
-  try {
-    const { stdout, stderr } = await execFileAsync(filePath, args, {
-      timeout: timeoutMs,
-      windowsHide: true,
-    });
-    const line = `${stdout || ''}\n${stderr || ''}`
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .find((s) => s.length > 0);
-    return { ok: true, versionText: line || 'installed' };
-  } catch (err) {
-    return { ok: false, versionText: err?.code === 'ENOENT' ? 'not_found' : (err?.message || 'probe_error') };
-  }
-}
-
-async function probeCommandOnPath(cmdName) {
-  const clean = String(cmdName || '').trim();
-  if (!clean || /[&|;><`$()\\/]/.test(clean)) return { found: false, resolved: '' };
-  const locator = process.platform === 'win32' ? 'where.exe' : 'which';
-  try {
-    const { stdout } = await execFileAsync(locator, [clean], { timeout: 2500, windowsHide: true });
-    const first = String(stdout || '').split(/\r?\n/).map((s) => s.trim()).find(Boolean) || '';
-    return { found: Boolean(first), resolved: first };
-  } catch {
-    return { found: false, resolved: '' };
-  }
-}
-
-function resolveCodexBinaryPaths() {
-  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-  const codexJs = path.join(appData, 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-  const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-  return { codexJs, codexHome };
-}
-
 function resolveClaudeBinaryPaths() {
   const claudeHome = path.join(os.homedir(), '.claude');
   const localBin = path.join(os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude');
   return { claudeHome, localBin };
-}
-
-function parseEffortFromLabel(label) {
-  const m = /\((Low|Medium|High|XHigh|Max)\)\s*$/i.exec(String(label || ''));
-  return m ? m[1].toLowerCase() : 'high';
 }
 
 function appendCustomModels(providerModels, customSlugs = [], defaultEfforts = []) {
@@ -105,258 +51,6 @@ function appendCustomModels(providerModels, customSlugs = [], defaultEfforts = [
     });
   }
   return result;
-}
-
-export function isLoopbackAddress(addr) {
-  if (typeof addr !== 'string') return false;
-  const trimmed = addr.trim();
-  const match = /^(?:127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/i.exec(trimmed);
-  if (!match) return false;
-  const port = Number(match[1]);
-  return Number.isInteger(port) && port >= 1 && port <= 65535;
-}
-
-export async function discoverAntigravityCatalog({ store, lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS, csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN } = {}) {
-  const models = [];
-  const seen = new Set();
-  const pushModel = (item) => {
-    const key = `${item.id}::${item.label}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    models.push(item);
-  };
-
-  let source = 'fallback_aliases';
-  let liveOnline = false;
-  let planStatus = null;
-
-  if (lsAddress && !isLoopbackAddress(lsAddress)) {
-    source = 'fallback_aliases_unsafe_ls_address';
-  } else if (lsAddress && csrfToken) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2500);
-      const [mcRes, usRes] = await Promise.all([
-        fetch(`http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrfToken },
-          body: '{}',
-          redirect: 'error',
-          signal: controller.signal,
-        }),
-        fetch(`http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrfToken },
-          body: '{}',
-          redirect: 'error',
-          signal: controller.signal,
-        }).catch(() => null),
-      ]);
-      clearTimeout(timer);
-
-      if (usRes?.ok) {
-        const usData = await usRes.json().catch(() => null);
-        const ps = usData?.userStatus?.planStatus;
-        if (ps && typeof ps === 'object') {
-          planStatus = {
-            planName: String(ps.planInfo?.planName || ''),
-            teamsTier: String(ps.planInfo?.teamsTier || ''),
-            monthlyPromptCredits: Number(ps.planInfo?.monthlyPromptCredits || 0),
-            availablePromptCredits: Number(ps.availablePromptCredits || 0),
-            monthlyFlowCredits: Number(ps.planInfo?.monthlyFlowCredits || 0),
-            availableFlowCredits: Number(ps.availableFlowCredits || 0),
-            maxNumChatInputTokens: Number(ps.planInfo?.maxNumChatInputTokens || 0),
-          };
-        }
-      }
-
-      if (mcRes.ok) {
-        const data = await mcRes.json();
-        const configs = Array.isArray(data?.clientModelConfigs) ? data.clientModelConfigs : [];
-        if (configs.length > 0) {
-          source = 'antigravity_ls_live';
-          liveOnline = true;
-          pushModel(ANTIGRAVITY_FALLBACK_MODELS[0]);
-          for (const cfg of configs) {
-            const label = String(cfg?.label || '').trim();
-            const modelId = String(cfg?.modelOrAlias?.alias || cfg?.modelOrAlias?.model || label).trim();
-            if (!label && !modelId) continue;
-            const remFrac = cfg?.quotaInfo?.remainingFraction;
-            const remainingPercent = Number.isFinite(Number(remFrac))
-              ? Math.round(Number(remFrac) * 1000) / 10
-              : null;
-            pushModel({
-              id: modelId,
-              label: label || modelId,
-              tier: parseEffortFromLabel(label),
-              supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
-              supportsImages: Boolean(cfg?.supportsImages),
-              quotaInfo: remainingPercent !== null
-                ? {
-                    remainingFraction: Number(remFrac),
-                    remainingPercent,
-                    resetTime: String(cfg?.quotaInfo?.resetTime || ''),
-                  }
-                : null,
-              visible: true,
-            });
-          }
-        }
-      }
-    } catch {
-      // Fallback cleanly to runtime snapshot captured at install time
-    }
-  }
-
-  if (models.length === 0 && store?.antigravityModelsCachePath) {
-    const cached = await readJsonSafe(store.antigravityModelsCachePath, null);
-    if (!planStatus && cached?.planStatus && typeof cached.planStatus === 'object') {
-      planStatus = cached.planStatus;
-    }
-    if (Array.isArray(cached?.models) && cached.models.length > 0) {
-      source = 'antigravity_cached_catalog';
-      pushModel(ANTIGRAVITY_FALLBACK_MODELS[0]);
-      for (const item of cached.models) {
-        if (!item || typeof item !== 'object') continue;
-        const id = String(item.id || item.label || '').trim();
-        const label = String(item.label || item.id || '').trim();
-        if (!id && !label) continue;
-        const remFrac = item?.quotaInfo?.remainingFraction;
-        const remainingPercent = Number.isFinite(Number(remFrac))
-          ? Math.round(Number(remFrac) * 1000) / 10
-          : null;
-        pushModel({
-          id,
-          label,
-          tier: parseEffortFromLabel(label),
-          supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
-          supportsImages: Boolean(item?.supportsImages),
-          quotaInfo: remainingPercent !== null
-            ? {
-                remainingFraction: Number(remFrac),
-                remainingPercent,
-                resetTime: String(item?.quotaInfo?.resetTime || ''),
-              }
-            : null,
-          visible: true,
-        });
-      }
-    }
-  }
-
-  for (const fb of ANTIGRAVITY_FALLBACK_MODELS) {
-    pushModel(fb);
-  }
-
-  return {
-    providerId: 'antigravity',
-    group: 'primary',
-    builtIn: true,
-    category: 'ide',
-    executionMode: 'coordinator_native',
-    supportedChannels: ['IDE', 'API', 'CLI'],
-    defaultChannel: 'IDE',
-    leadWriteCapable: true,
-    defaultMaxConcurrent: 2,
-    apiEnvHints: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
-    apiKeyDetected: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
-    displayName: 'Antigravity / Gemini',
-    vendor: 'google',
-    installed: true,
-    liveOnline,
-    authReady: true,
-    authStatus: liveOnline ? 'READY_LIVE_LS' : 'READY_NATIVE',
-    cliVersion: liveOnline ? 'LS Live' : 'native',
-    source,
-    planStatus,
-    supportsEffort: true,
-    supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
-    supportsFallbackModel: false,
-    supportsProfile: false,
-    models,
-  };
-}
-
-export async function discoverCodexCatalog({ codexHomeOverride = '', codexJsOverride = '' } = {}) {
-  const resolved = resolveCodexBinaryPaths();
-  const codexHome = codexHomeOverride || resolved.codexHome;
-  const codexJs = codexJsOverride || resolved.codexJs;
-  const hasJs = await fileExists(codexJs);
-  const authExists = await fileExists(path.join(codexHome, 'auth.json'));
-  const cachePath = path.join(codexHome, 'models_cache.json');
-  const cache = await readJsonSafe(cachePath, null);
-
-  let versionText = 'not_found';
-  if (hasJs) {
-    const probe = await runQuickVersion(process.execPath, [codexJs, '--version'], 3500);
-    versionText = probe.ok ? probe.versionText : 'installed';
-  }
-
-  const models = [
-    {
-      id: '',
-      label: 'Account Default Model (Codex CLI Default)',
-      visibility: 'list',
-      supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-      visible: true,
-    },
-  ];
-  const seen = new Set(['']);
-  let source = 'default_only';
-
-  if (Array.isArray(cache?.models) && cache.models.length > 0) {
-    source = 'codex_models_cache';
-    for (const m of cache.models) {
-      const slug = String(m?.slug || m?.id || '').trim();
-      if (!slug || seen.has(slug)) continue;
-      seen.add(slug);
-      const vis = String(m?.visibility || 'list');
-      const efforts = Array.isArray(m?.supported_reasoning_levels)
-        ? m.supported_reasoning_levels.map((r) => String(r?.effort || '').trim()).filter(Boolean)
-        : ['low', 'medium', 'high', 'xhigh'];
-      models.push({
-        id: slug,
-        label: String(m?.display_name || slug),
-        description: String(m?.description || ''),
-        visibility: vis,
-        defaultReasoningLevel: String(m?.default_reasoning_level || ''),
-        supportedEfforts: efforts.length > 0 ? efforts : ['low', 'medium', 'high', 'xhigh'],
-        contextWindow: Number(m?.context_window || 0) || null,
-        maxContextWindow: Number(m?.max_context_window || 0) || null,
-        effectiveContextPercent: Number(m?.effective_context_window_percent || 0) || null,
-        serviceTiers: Array.isArray(m?.service_tiers) ? m.service_tiers : [],
-        inputModalities: Array.isArray(m?.input_modalities) ? m.input_modalities : [],
-        visible: vis !== 'hide',
-      });
-    }
-  }
-
-  return {
-    providerId: 'codex',
-    group: 'primary',
-    builtIn: true,
-    category: 'cli',
-    executionMode: 'cli_headless',
-    supportedChannels: ['CLI', 'API', 'IDE'],
-    defaultChannel: 'CLI',
-    leadWriteCapable: true,
-    defaultMaxConcurrent: 1,
-    apiEnvHints: ['OPENAI_API_KEY'],
-    apiKeyDetected: Boolean(process.env.OPENAI_API_KEY),
-    displayName: 'ChatGPT / OpenAI Codex',
-    vendor: 'openai',
-    installed: hasJs,
-    liveOnline: hasJs && authExists,
-    authReady: hasJs && authExists,
-    authStatus: !hasJs ? 'NOT_INSTALLED' : authExists ? 'READY' : 'AUTH_REQUIRED',
-    cliVersion: versionText,
-    source,
-    supportsEffort: true,
-    supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-    supportsFallbackModel: false,
-    supportsProfile: true,
-    models,
-  };
 }
 
 function formatClaudePlanTier(rateLimitTier = '', subscriptionType = '') {
