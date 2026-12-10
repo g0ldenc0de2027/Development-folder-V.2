@@ -1,0 +1,203 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export function emptyAutoCalibrateSummary() {
+  return {
+    available: false,
+    source: 'auto-calibrate',
+    storageMode: 'uninitialized',
+    totalInstincts: 0,
+    stages: {
+      QUARANTINE: 0,
+      CANDIDATE: 0,
+      ACTIVE: 0,
+      DEPRECATED: 0,
+    },
+    blockedCount: 0,
+    totalHits: 0,
+    totalPrevented: 0,
+    totalFalsePositives: 0,
+    preventionRatePct: 0,
+    falsePositiveRatePct: 0,
+    trippedBreakersCount: 0,
+    avgTokenCost: 0,
+    topInstincts: [],
+  };
+}
+
+export function resolveAutoCalibrateDbPath(explicitPath = '') {
+  const cleanExplicit = String(explicitPath || '').trim();
+  if (cleanExplicit) return path.resolve(cleanExplicit);
+  const envPath = String(process.env.AUTO_CALIBRATE_DB || process.env.TOKEN_CRAFT_AC_DB || '').trim();
+  if (envPath) return path.resolve(envPath);
+  const base = process.env.LOCALAPPDATA || process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  return path.join(base, 'auto-calibrate', 'memory.sqlite');
+}
+
+function resolveFallbackAutoCalibrateDbPath() {
+  return path.join(os.tmpdir(), 'auto-calibrate', 'memory.sqlite');
+}
+
+function toImmutableSqliteUri(filePath) {
+  const normalized = path.resolve(filePath).replace(/\\/g, '/').replace(/^\/+/, '');
+  const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F');
+  return `file:///${encoded}?immutable=1`;
+}
+
+function openReadOnlySqliteWithFallback(dbPath) {
+  if (!dbPath || !fs.existsSync(dbPath)) return null;
+  let plainDb = null;
+  try {
+    plainDb = new DatabaseSync(dbPath, { readOnly: true });
+    plainDb.prepare('SELECT name FROM sqlite_master LIMIT 1').get();
+    return { db: plainDb, mode: 'readonly' };
+  } catch {
+    try {
+      plainDb?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      const uri = toImmutableSqliteUri(dbPath);
+      const immDb = new DatabaseSync(uri, { readOnly: true });
+      immDb.prepare('SELECT name FROM sqlite_master LIMIT 1').get();
+      return { db: immDb, mode: 'immutable' };
+    } catch {
+      return null;
+    }
+  }
+}
+
+function tableExists(db, name) {
+  const row = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?").get(name);
+  return Boolean(row?.ok);
+}
+
+function sanitizeSnippet(text, maxLen = 110) {
+  let out = String(text || '').replace(/\s+/g, ' ').trim();
+  const home = os.homedir();
+  if (home && home.length > 3) {
+    out = out.split(home).join('~').split(home.replace(/\\/g, '/')).join('~');
+  }
+  return out.slice(0, maxLen);
+}
+
+/**
+ * Read-only, fail-open telemetry summary from Auto-Calibrate's SQLite FTS5 memory store.
+ */
+export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
+  const explicitProvided = Boolean(String(dbPath || '').trim());
+  const targetPath = resolveAutoCalibrateDbPath(dbPath);
+  const candidates = [{ path: targetPath, tag: 'primary' }];
+
+  if (!explicitProvided) {
+    const fbPath = resolveFallbackAutoCalibrateDbPath();
+    if (path.resolve(fbPath).toLowerCase() !== path.resolve(targetPath).toLowerCase()) {
+      candidates.push({ path: fbPath, tag: 'fallback' });
+    }
+  }
+
+  const byId = new Map();
+  const breakersMap = new Map();
+  const storageModes = [];
+  let anyDbOpened = false;
+
+  for (const cand of candidates) {
+    const opened = openReadOnlySqliteWithFallback(cand.path);
+    if (!opened) continue;
+    anyDbOpened = true;
+    storageModes.push(`${cand.tag}:${opened.mode}`);
+
+    try {
+      const { db } = opened;
+      if (tableExists(db, 'instincts')) {
+        for (const r of db.prepare('SELECT * FROM instincts').all()) {
+          const id = String(r.id || '');
+          if (id && !byId.has(id)) byId.set(id, r);
+        }
+      }
+      if (tableExists(db, 'attempt_breakers')) {
+        for (const b of db.prepare('SELECT scope, fingerprint, status FROM attempt_breakers').all()) {
+          const k = `${b.scope}|${b.fingerprint}`;
+          if (!breakersMap.has(k)) breakersMap.set(k, b);
+        }
+      }
+    } catch {
+      // fail-open
+    } finally {
+      try {
+        opened.db.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (!anyDbOpened) {
+    return emptyAutoCalibrateSummary();
+  }
+
+  const rows = [...byId.values()];
+  const stages = { QUARANTINE: 0, CANDIDATE: 0, ACTIVE: 0, DEPRECATED: 0 };
+  let blockedCount = 0;
+  let totalHits = 0;
+  let totalPrevented = 0;
+  let totalFalsePositives = 0;
+  let tokenSum = 0;
+
+  for (const r of rows) {
+    const st = String(r.stage || 'QUARANTINE');
+    if (Object.hasOwn(stages, st)) stages[st] += 1;
+    if (Number(r.blocked || 0) === 1) blockedCount += 1;
+    totalHits += Math.max(0, Number(r.hits || 0));
+    totalPrevented += Math.max(0, Number(r.prevented_count || 0));
+    totalFalsePositives += Math.max(0, Number(r.false_positive_count || 0));
+    tokenSum += Math.max(0, Number(r.token_cost || 0));
+  }
+
+  const totalInstincts = rows.length;
+  const denom = totalHits + totalPrevented;
+  const preventionRatePct = denom > 0 ? Number(((totalPrevented / denom) * 100).toFixed(1)) : 0;
+  const fpDenom = totalPrevented + totalFalsePositives;
+  const falsePositiveRatePct = fpDenom > 0 ? Number(((totalFalsePositives / fpDenom) * 100).toFixed(1)) : 0;
+  const avgTokenCost = totalInstincts > 0 ? Number((tokenSum / totalInstincts).toFixed(1)) : 0;
+  const trippedBreakersCount = [...breakersMap.values()].filter((b) => b.status === 'TRIPPED').length;
+
+  const limit = Math.max(0, Math.min(20, Number(topLimit) || 6));
+  const topInstincts = rows
+    .filter((r) => Number(r.blocked || 0) === 0 && r.stage !== 'DEPRECATED')
+    .sort((a, b) => (Number(b.prevented_count || 0) - Number(a.prevented_count || 0)) || (Number(b.confidence || 0) - Number(a.confidence || 0)) || (Number(b.hits || 0) - Number(a.hits || 0)))
+    .slice(0, limit)
+    .map((r) => ({
+      id: String(r.id || ''),
+      fingerprint: String(r.fingerprint || ''),
+      scope: String(r.scope || 'global'),
+      category: String(r.category || 'tool'),
+      stage: String(r.stage || 'QUARANTINE'),
+      confidence: Number(r.confidence || 0),
+      hits: Number(r.hits || 0),
+      preventedCount: Number(r.prevented_count || 0),
+      tokenCost: Number(r.token_cost || 0),
+      trigger: sanitizeSnippet(r.trigger_text || '', 80),
+      guard: sanitizeSnippet(r.guard_text || '', 110),
+    }));
+
+  return {
+    available: true,
+    source: 'auto-calibrate',
+    storageMode: storageModes.join('+') || 'readonly',
+    totalInstincts,
+    stages,
+    blockedCount,
+    totalHits,
+    totalPrevented,
+    totalFalsePositives,
+    preventionRatePct,
+    falsePositiveRatePct,
+    trippedBreakersCount,
+    avgTokenCost,
+    topInstincts,
+  };
+}
