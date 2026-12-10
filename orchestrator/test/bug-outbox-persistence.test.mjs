@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { BugOutbox } from '../src/verify/sealed-vault.mjs';
 
@@ -36,6 +39,36 @@ test('independent BugOutbox processes retain all 1000 writes and existing reader
   assert.equal(entries.length, 1000);
   assert.equal(new Set(entries.map(({ id }) => id)).size, 1000);
   assert.equal(reader.isReleaseBlocked(), true);
+});
+
+test('a competing BugOutbox writer waits through an extended SQLite lock', async (t) => {
+  const persistFile = fixture(t);
+  const lock = new DatabaseSync(persistFile + '.lock.sqlite');
+  lock.exec('BEGIN IMMEDIATE;');
+  const writer = [
+    'const { BugOutbox } = await import(process.env.OUTBOX_MODULE);',
+    'process.stdout.write("ready");',
+    'new BugOutbox({ persistFile: process.argv[1] }).createBug();',
+  ].join('\n');
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', writer, persistFile], {
+    env: { ...process.env, OUTBOX_MODULE: vaultUrl },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 20000,
+  });
+  const closed = once(child, 'close');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  try {
+    const [ready] = await Promise.race([once(child.stdout, 'data'), closed]);
+    assert.equal(ready?.toString(), 'ready', stderr);
+    await delay(6500);
+  } finally {
+    lock.close();
+  }
+  const [code, signal] = await closed;
+  assert.equal(signal, null, stderr);
+  assert.equal(code, 0, stderr);
+  assert.equal(JSON.parse(fs.readFileSync(persistFile, 'utf8')).length, 1);
 });
 
 test('failed publication preserves legacy JSON and another instance can retry', (t) => {

@@ -134,6 +134,7 @@ export function intakeProposedTest({
   return { accepted: true, status: 'ADMITTED_TO_VAULT', sourceSha256 };
 }
 
+const BUG_OUTBOX_LOCK_TIMEOUT_MS = 30_000;
 const VALID_SEVERITIES = new Set(['P0', 'P1', 'P2', 'P3']);
 const bugIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const nextBugStatus = new Map([
@@ -209,7 +210,8 @@ export class BugOutbox {
     // The adjacent SQLite file carries only the writer lock. The JSON remains the backup and read format.
     const lock = new DatabaseSync(`${this.#persistFile}.lock.sqlite`);
     try {
-      lock.exec('PRAGMA busy_timeout = 5000;');
+      // Persistent snapshots are flushed before publication, so sustained writers can wait several seconds.
+      lock.exec(`PRAGMA busy_timeout = ${BUG_OUTBOX_LOCK_TIMEOUT_MS};`);
       return withImmediateTx(lock, () => {
         const bugs = readBugSnapshot(this.#persistFile);
         const result = change(bugs);
