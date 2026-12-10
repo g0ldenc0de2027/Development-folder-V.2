@@ -141,12 +141,14 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrfToken },
           body: '{}',
+          redirect: 'error',
           signal: controller.signal,
         }),
         fetch(`http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrfToken },
           body: '{}',
+          redirect: 'error',
           signal: controller.signal,
         }).catch(() => null),
       ]);
@@ -3657,6 +3659,7 @@ export async function discoverDeepSeekHarnessCatalog(spec = {}, options = {}) {
       try {
         const res = await fetch('https://api.deepseek.com/models', {
           headers: { Authorization: `Bearer ${rawApiKey}` },
+          redirect: 'error',
           signal: AbortSignal.timeout(1500),
         });
         if (res.ok) {

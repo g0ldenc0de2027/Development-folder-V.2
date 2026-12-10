@@ -303,6 +303,24 @@ test('config-store validates custom extensions, resolves explicit missing kbRoot
   assert.equal(unsafeDiscovery.source, 'fallback_aliases_unsafe_ls_address');
 });
 
+test('Antigravity catalog probes keep their configured HTTP origin', async (t) => {
+  const request = t.mock.method(globalThis, 'fetch', async (url) => {
+    const body = url.endsWith('GetUserStatus')
+      ? { userStatus: {} }
+      : { clientModelConfigs: [{ label: 'Synthetic model', modelOrAlias: { alias: 'synthetic-model' } }] };
+    return Response.json(body);
+  });
+
+  const catalog = await discoverAntigravityCatalog({ lsAddress: '127.0.0.1:4242', csrfToken: 'synthetic-token' });
+
+  assert.equal(catalog.source, 'antigravity_ls_live');
+  assert.ok(catalog.models.some(({ id }) => id === 'synthetic-model'));
+  assert.equal(request.mock.callCount(), 2);
+  for (const { arguments: [url, options] } of request.mock.calls) {
+    assert.equal(new URL(url).origin, 'http://127.0.0.1:4242');
+    assert.equal(options.redirect, 'error');
+  }
+});
 test('isDirectEntrypoint handles spaces and Cyrillic, validateToolArgs rejects invalid input, and delivery view escapes XSS', () => {
   const cyrillicPath = path.join(os.tmpdir(), 'Тестовая папка', 'панель IDE', 'mcp-server.mjs');
   const metaUrl = pathToFileURL(path.resolve(cyrillicPath)).href;
