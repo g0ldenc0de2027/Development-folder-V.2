@@ -1,6 +1,23 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { isIdeModuleRead } from '../core/ide-tool-policy.mjs';
 
+export function normalizeExternalLink(value, { localViewer = false } = {}) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /[\p{Cc}\\]/u.test(value)) {
+    throw new Error('Недопустимый адрес ссылки.');
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('Недопустимый адрес ссылки.');
+  }
+  const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (url.username || url.password || (localViewer ? !local : url.protocol !== 'https:')) {
+    throw new Error('Недопустимый адрес ссылки.');
+  }
+  return url.href;
+}
+
 /**
  * Transport abstraction decoupling UI views from the host runtime.
  * Default transport uses @modelcontextprotocol/ext-apps; future Project Viewer V2
@@ -71,10 +88,11 @@ export function createAntigravityTransport() {
       return res?.structuredContent ?? null;
     },
 
-    async openExternalLink(url) {
+    async openExternalLink(url, options) {
+      const safeUrl = normalizeExternalLink(url, options);
       const caps = app.getHostCapabilities() || {};
       if (!caps.openLinks) return false;
-      await app.openLink({ url });
+      await app.openLink({ url: safeUrl });
       return true;
     },
 

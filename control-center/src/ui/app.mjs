@@ -1298,7 +1298,7 @@ document.addEventListener('click', async (ev) => {
     }
     if (action === 'open-viewer-url') {
       const url = btn.dataset.url || '';
-      const opened = await transport.openExternalLink(url);
+      const opened = await transport.openExternalLink(url, { localViewer: true });
       if (!opened && url) {
         await navigator.clipboard.writeText(url).catch(() => {});
         return addToast('Ссылка скопирована (откройте в браузере)');

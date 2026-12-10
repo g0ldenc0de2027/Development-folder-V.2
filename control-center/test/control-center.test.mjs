@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { normalizeExternalLink } from '../src/ui/transport.mjs';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
@@ -4414,6 +4415,21 @@ test('fleet provider cards and Project Viewer summary encode displayed metadata'
   });
   assert.ok(viewer.includes(`Остаток: ${escaped} · ETA:`));
   assert.ok(viewer.includes(`К решению: ${escaped}</div>`));
+});
+
+test('host links accept HTTPS for pull requests and HTTP loopback for Project Viewer', () => {
+  const localViewer = { localViewer: true };
+  const pull = 'https://github.example.test/example/project/pull/15';
+  const viewer = 'http://127.0.0.1:8765/?token=synthetic';
+  assert.equal(normalizeExternalLink(pull), pull);
+  assert.equal(normalizeExternalLink(viewer, localViewer), viewer);
+  assert.equal(normalizeExternalLink('http://[::1]:8765/', localViewer), 'http://[::1]:8765/');
+  for (const invalid of [viewer, '//example.test/', 'file:///a.txt', 'http://example.test/', 'https://name@example.test/', 'https://']) {
+    assert.throws(() => normalizeExternalLink(invalid), /Недопустимый адрес/);
+  }
+  for (const invalid of [pull, 'http://example.test/', 'http://localhost.example.test/']) {
+    assert.throws(() => normalizeExternalLink(invalid, localViewer), /Недопустимый адрес/);
+  }
 });
 
 test('queue, pull request, and factory views escape values rendered in text', () => {
