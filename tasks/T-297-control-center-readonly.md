@@ -8,6 +8,21 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 
 ## Зона файлов
 
+- `control-center/src/core/telemetry/sources.mjs`
+- `control-center/src/core/telemetry/codex.mjs`
+- `control-center/src/core/telemetry/claude.mjs`
+- `control-center/src/core/telemetry/workbuddy.mjs`
+- `control-center/src/core/telemetry/xiaomi-mimo.mjs`
+- `control-center/src/core/telemetry/qoder.mjs`
+- `control-center/src/core/telemetry/github-copilot.mjs`
+- `control-center/src/core/telemetry/zcode.mjs`
+- `control-center/src/core/telemetry/kiro.mjs`
+- `control-center/src/core/telemetry/minimax-code.mjs`
+- `control-center/src/core/telemetry/kimi.mjs`
+- `control-center/src/core/telemetry/grok-bot.mjs`
+- `control-center/src/core/telemetry/deepseek-harness.mjs`
+- `control-center/src/core/telemetry/cursor.mjs`
+
 - `control-center/src/core/adapters/claude.mjs`
 - `control-center/src/core/adapters/provider-utils.mjs`
 - `control-center/src/core/adapters/workbuddy.mjs`
@@ -90,6 +105,8 @@ CC-SEC-01 / REM-P1-08. Оставить наблюдение в IDE. Опера�
 - MiniMax F-06. Выделить адаптеры Antigravity и Codex и общие локальные пробы. Сохранить порядок обнаружения, резервные результаты и существующие импорты.
 
 - MiniMax F-06. Выделить реализации оставшихся встроенных адаптеров и их кэши в модули провайдеров. Сохранить общий реестр, публичный API и путь установленного загрузчика ZCode.
+
+- MiniMax F-06. Разделить сборщики телеметрии, сохранив один файловый кэш, отложенную загрузку SQLite, агрегацию и прежние экспорты.
 
 ## Проверка и выпуск
 
