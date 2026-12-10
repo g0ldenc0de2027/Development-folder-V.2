@@ -47,7 +47,10 @@ function Get-Utf8Sha([string]$Path) {
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('kb2-reg-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
+$configuredSharedRoot = $env:ETALON_KNOWLEDGE_BASE
 try {
+    # Keep synthetic federation and proposal writes isolated from the operator's shared root.
+    $env:ETALON_KNOWLEDGE_BASE = $null
     # Setup minimal isolated KB fixture with policy-lock.json + rules/
     $projA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     $projB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -639,12 +642,14 @@ try {
     Assert-That ($listJson.count -eq 1 -and $listJson.incompletePartCount -eq 1 -and $showJson.proposal.title -ceq 'Inbox CLI Draft' -and $valStrictErr -and $valOkJson.status -ceq 'pass' -and $rejJson.status -ceq 'rejected' -and $afterListJson.count -eq 0 -and $afterListJson.rejectedCount -eq 1) 'df kb inbox list|show|validate|reject and .part diagnostics work end-to-end'
 
     # Verify live shared KB federation if configured on developer host
+    $env:ETALON_KNOWLEDGE_BASE = $configuredSharedRoot
     $liveShared = Resolve-KbSharedRoot -ProjectRoot $repoRoot
     if ($liveShared) {
-        $liveFed = Search-KbFederated -ProjectRoot $repoRoot -Query 'Studio' -IncludeShared -Limit 10
+        $liveFed = Search-KbFederated -ProjectRoot $repoRoot -Query 'Studio' -IncludeShared -Limit 10 -IndexPath $v2Index
         Assert-That ($liveFed.federated -and $liveFed.sharedProjectId -and @($liveFed.hits | Where-Object { $_.origin -ceq 'shared' }).Count -ge 1) 'KB2 federated recall queries live shared portfolio KB cleanly'
     }
 } finally {
+    $env:ETALON_KNOWLEDGE_BASE = $configuredSharedRoot
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
 & (Join-Path $PSScriptRoot 'df-ingest-checks.ps1') -V2Root $repoRoot
