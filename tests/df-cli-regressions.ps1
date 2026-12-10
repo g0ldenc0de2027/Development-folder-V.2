@@ -405,9 +405,18 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $auditSeed 'tasks'))
     [IO.File]::Copy((Join-Path $repoRoot 'config/worktree-quarantine.json'), (Join-Path $auditSeed 'config/worktree-quarantine.json'), $true)
     [IO.File]::WriteAllText((Join-Path $auditSeed 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n**Статус:** ``in_progress```n", $utf8)
+    $closedCards = [ordered]@{
+        'T-005-canonical.md' = "# T-005`nСтатус: merged`n`n## Приёмка`n`n- Проверка пройдена.`n"
+        'T-006-historical.md' = "# T-006`nСтатус: done`n`n## Критерии приемки`n`nПроверка пройдена.`n"
+        'T-007-empty.md' = "# T-007`nСтатус: merged`n`n## Приёмка`n`n## Доказательства`n`nСм. журнал.`n"
+        'T-008-open.md' = "# T-008`nСтатус: draft`n"
+    }
+    foreach ($name in $closedCards.Keys) {
+        [IO.File]::WriteAllText((Join-Path $auditSeed "tasks/$name"), $closedCards[$name], $utf8)
+    }
     $null = Invoke-TestGit -Dir $auditSeed -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditSeed -Args @('config', 'core.autocrlf', 'false') -EmptyCfg $emptyCfg
-    $null = Invoke-TestGit -Dir $auditSeed -Args @('add', 'config/worktree-quarantine.json', 'tasks/T-004-code.md') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $auditSeed -Args @('add', 'config/worktree-quarantine.json', 'tasks') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditSeed -Args @('-c', 'user.name=g0ldenc0de2027', '-c', 'user.email=351911852+g0ldenc0de2027@users.noreply.github.com', 'commit', '-m', 'add merged in_progress card') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditSeed -Args @('push', $auditAdmin, 'main:main') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditAdmin -Args @('worktree', 'add', $auditMain, 'main') -EmptyCfg $emptyCfg
@@ -423,6 +432,12 @@ try {
     $cleanAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')
     $cleanAudObj = $cleanAud.StdOut | ConvertFrom-Json
     Assert-That ($cleanAud.ExitCode -eq 0 -and $cleanAudObj.status -ceq 'pass' -and $cleanAudObj.worktreeAuditOk -eq $true -and $cleanAudObj.staleCount -eq 0) 'df task audit passes once merged cards are closed'
+    Assert-That ($cleanAudObj.missingAcceptanceCount -eq 2 -and
+        ($cleanAudObj.missingAcceptanceCards -join ',') -ceq 'T-004,T-007') 'REQ-12 audit reports missing and empty acceptance on closed tracked cards'
+    $textAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain)
+    Assert-That ($textAud.ExitCode -eq 0 -and $textAud.StdOut.Contains('MISSING-TASK-ACCEPTANCE: T-004') -and
+        $textAud.StdOut.Contains('MISSING-TASK-ACCEPTANCE: T-007') -and !$textAud.StdOut.Contains('MISSING-TASK-ACCEPTANCE: T-006')) 'REQ-12 text audit lists advisory findings and accepts historical criteria'
+
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

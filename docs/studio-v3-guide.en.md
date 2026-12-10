@@ -68,7 +68,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df task list [-Json]`
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
   - `df task sync [-BaseRef origin/main] [-Json]` — checks drift against the target `base` branch before PR publication.
-  - `df task audit`
+  - `df task audit` lists closed cards with no recorded acceptance section. The JSON report includes `missingAcceptanceCards`. These findings preserve the audit exit code.
   - `df task packet -TaskId T-NNN [-RiskProfile Lite|Standard|Full] [-NdaLevel <lvl>] [-ProviderClass local|private-cloud|public-cloud] [-IncludeManualRelay] [-Json]` — validates path boundaries, trust-handoff `deny_set`, A3 envelope context, `max_rework <= 2`, Review Independence, and OWASP Agentic `ASI01–ASI10` controls across `P1–P12` (`specification workflows`).
   - `df task index [-Write] [-DryRun] [-Json]` — generates and verifies the `tasks/INDEX.md` registry.
   - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — safely deletes merged `task/*` branches (`git branch -d`, or `-D` when patch-equivalent via `git cherry`) while protecting active/dirty worktrees, unmerged branches, and quarantine (`config/worktree-quarantine.json`); `-IncludeMergedWorktrees` also removes clean merged linked worktrees.

@@ -68,7 +68,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
   - `df task list [-Json]`
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
   - `df task sync [-BaseRef origin/main] [-Json]` — сверка отставания от целевого `base` до публикации PR.
-  - `df task audit`
+  - `df task audit` сообщает о закрытых карточках без заполненного раздела приёмки. В JSON список находится в `missingAcceptanceCards`. Это замечание сохраняет прежний код выхода проверки.
   - `df task packet -TaskId T-NNN [-RiskProfile Lite|Standard|Full] [-NdaLevel <lvl>] [-ProviderClass local|private-cloud|public-cloud] [-IncludeManualRelay] [-Json]` — проверка границ доступа, `deny_set` защиты trust-handoff, A3 envelope, `max_rework <= 2`, Review Independence и OWASP `ASI01–ASI10` для агентного TaskPacket (`P1–P12` = `specification workflows`).
   - `df task index [-Write] [-DryRun] [-Json]` — генерация и проверка синхронности реестра задач `tasks/INDEX.md`.
   - `df task gc [-BaseRef origin/main] [-DryRun] [-IncludeMergedWorktrees] [-Json]` — безопасная уборка влитых веток `task/*` (`git branch -d` и `-D` при подтверждённом patch-эквиваленте `git cherry`) с защитой активных и нечистых worktrees, неслитых веток и карантина (`config/worktree-quarantine.json`); с `-IncludeMergedWorktrees` также удаляет чистые влитые linked worktrees.
