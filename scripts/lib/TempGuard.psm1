@@ -24,6 +24,22 @@ function New-DfOwnedTempDirectory {
     if ($git.ExitCode -ne 128 -or $git.StdErr -notmatch '^fatal: not a git repository(?:\s|$)') {
         throw "TEMP_GUARD_OUTSIDE_REPOSITORY_REQUIRED:$parentPath"
     }
+    return New-DfOwnedDirectoryCore -Prefix $Prefix -ParentPath $parentPath
+}
+
+function New-DfOwnedPublicationDirectory {
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\A[a-z][a-z0-9-]{0,28}\z')][string]$Prefix,
+        [Parameter(Mandatory)][string]$Destination
+    )
+    # Publishing uses a same-volume rename of the payload into the destination.
+    $parentPath = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Destination))
+    if (!$parentPath) { throw "TEMP_GUARD_PUBLICATION_PARENT_REQUIRED:$Destination" }
+    Assert-PlainTempDirectory $parentPath
+    return New-DfOwnedDirectoryCore -Prefix $Prefix -ParentPath $parentPath
+}
+
+function New-DfOwnedDirectoryCore([string]$Prefix, [string]$ParentPath) {
 
     $token = [guid]::NewGuid().ToString('N')
     $name = $Prefix + '-' + $token.Substring(0, 12)
@@ -112,4 +128,4 @@ function Remove-DfOwnedTempDirectory {
     }
 }
 
-Export-ModuleMember -Function New-DfOwnedTempDirectory, Remove-DfOwnedTempDirectory
+Export-ModuleMember -Function New-DfOwnedTempDirectory, New-DfOwnedPublicationDirectory, Remove-DfOwnedTempDirectory

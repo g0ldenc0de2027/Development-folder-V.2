@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
 
 $script:TfUtf8NoBom = [Text.UTF8Encoding]::new($false, $true)
 $script:TfUtf8Zip = [Text.UTF8Encoding]::new($false)
@@ -700,10 +701,11 @@ function Copy-DfTemplateClone {
     if (-not $DryRun) {
         $parentDir = Split-Path -Parent $destFull
         if (-not [IO.Directory]::Exists($parentDir)) { [void][IO.Directory]::CreateDirectory($parentDir) }
-        $staging = Join-Path $parentDir ('.df-clone-' + [guid]::NewGuid().ToString('N'))
+        $publication = New-DfOwnedPublicationDirectory -Prefix 'df-clone' -Destination $destFull
+        $staging = $publication.Payload
         $destExistedEmpty = [IO.Directory]::Exists($destFull)
+        $operationError = $null
         try {
-            [void][IO.Directory]::CreateDirectory($staging)
             foreach ($rel in $managed.Keys) {
                 $targetFile = Assert-TfLocalPath -Path (Join-Path $staging ($rel.Replace('/', '\'))) -MustExist $false
                 $pDir = Split-Path -Parent $targetFile
@@ -747,10 +749,10 @@ function Copy-DfTemplateClone {
             }
             [IO.Directory]::Move($staging, $destFull)
         } catch {
-            if (Test-Path -LiteralPath $staging) {
-                Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            $operationError = $_
             throw
+        } finally {
+            Remove-DfOwnedTempDirectory -Directory $publication -PrimaryError $operationError
         }
     }
 
