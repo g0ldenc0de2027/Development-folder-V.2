@@ -228,9 +228,11 @@ try {
     foreach ($scenario in $scenarios.GetEnumerator()) {
         $outcome = Invoke-DfProcess -DfScript $fixtureDf -Arguments $scenario.Value
         $remaining = @(Get-ChildItem -LiteralPath $tempBase -Directory -Filter ($scenario.Key + '*'))
+        # PowerShell can fold a long diagnostic path across stderr lines.
+        $stderr = $outcome.StdErr -replace '\r?\n[ \t]*', ''
         Assert-That ($remaining.Count -eq 1 -and $outcome.ExitCode -ne 0 -and !$outcome.StdOut.Trim() -and
-            $outcome.StdErr.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
-            $outcome.StdErr.Contains($remaining[0].FullName)) "CLI returns failure and the exact retained path for $($scenario.Key)"
+            $stderr.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
+            $stderr.Contains($remaining[0].FullName)) "CLI returns failure and the exact retained path for $($scenario.Key)"
         $root = $remaining[0].FullName
         $token = [IO.File]::ReadAllText((Join-Path $root '.df-temp-owner'))
         Remove-DfOwnedTempDirectory -Directory ([pscustomobject]@{
