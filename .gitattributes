@@ -10,3 +10,6 @@
 *.mjs text eol=lf
 *.css text eol=lf
 .githooks/* text eol=lf
+*.zip binary -eol
+*.exe binary -eol
+*.png binary -eol
