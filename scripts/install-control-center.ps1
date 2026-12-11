@@ -49,6 +49,52 @@ function Test-LoopbackAddress {
     return ($port -ge 1 -and $port -le 65535)
 }
 
+function Assert-InstallerDirectoryChain([string]$Path) {
+    for ($directory = [IO.DirectoryInfo]::new($Path); $null -ne $directory; $directory = $directory.Parent) {
+        try {
+            $item = Get-Item -LiteralPath $directory.FullName -Force
+        } catch [Management.Automation.ItemNotFoundException] {
+            continue
+        }
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "INSTALL_UNSAFE_DIRECTORY:$($directory.FullName)"
+        }
+    }
+}
+
+function Test-InstallerManagedPlugin([string]$Path) {
+    $marker = Get-Item -LiteralPath (Join-Path $Path $ownershipMarkerName) -Force -ErrorAction SilentlyContinue
+    if (-not $marker -or $marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $marker.Length -gt 8192) {
+        return $false
+    }
+    try {
+        $metadata = Get-Content -LiteralPath $marker.FullName -Raw | ConvertFrom-Json -AsHashtable
+        return ($metadata -is [Collections.IDictionary] -and $metadata['managedBy'] -ceq 'df-control-center-installer')
+    } catch {
+        return $false
+    }
+}
+
+function Assert-OwnedInstallerRun {
+    Assert-InstallerDirectoryChain $runDir
+    $resolved = [IO.Path]::GetFullPath($runDir)
+    if ([IO.Path]::GetDirectoryName($resolved) -ine $pluginParentDir -or
+        [IO.Path]::GetFileName($resolved) -cne $runName) {
+        throw "INSTALL_UNEXPECTED_RUN_PATH:$resolved"
+    }
+    $marker = Get-Item -LiteralPath $runMarker -Force
+    if ($marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $marker.Length -ne $runId.Length -or [IO.File]::ReadAllText($marker.FullName) -cne $runId) {
+        throw "INSTALL_RUN_OWNERSHIP_LOST:$resolved"
+    }
+}
+
+function Assert-InstallerNoReparseEntries([string]$Path) {
+    if (Get-ChildItem -LiteralPath $Path -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1) {
+        throw "INSTALL_REPARSE_ENTRY:$Path"
+    }
+}
+
 if (-not [IO.Directory]::Exists($sourceDir)) {
     throw "CONTROL_CENTER_SOURCE_NOT_FOUND:$sourceDir"
 }
@@ -57,14 +103,15 @@ if ([string]::IsNullOrWhiteSpace($PluginDir)) {
     $homeRoot = if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
     $PluginDir = Join-Path (Join-Path (Join-Path (Join-Path $homeRoot '.gemini') 'config') 'plugins') 'df-control-center'
 }
-$pluginDirFull = [IO.Path]::GetFullPath($PluginDir)
-$pluginParentDir = Split-Path -Parent $pluginDirFull
+$pluginDirFull = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($PluginDir))
+$pluginParentDir = [IO.Path]::GetDirectoryName($pluginDirFull)
+if ([string]::IsNullOrWhiteSpace($pluginParentDir)) { throw 'INSTALL_PLUGIN_DIRECTORY_ROOT_FORBIDDEN' }
+Assert-InstallerDirectoryChain $pluginDirFull
 [void][IO.Directory]::CreateDirectory($pluginParentDir)
 
 if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
-    $markerPath = Join-Path $pluginDirFull $ownershipMarkerName
-    if (-not [IO.File]::Exists($markerPath)) {
-        throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull (missing $ownershipMarkerName; pass -Force to adopt)"
+    if (-not (Test-InstallerManagedPlugin $pluginDirFull)) {
+        throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull (pass -Force to adopt and preserve the previous copy)"
     }
     $srcFiles = @{}
     foreach ($rf in (Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Include '*.mjs', '*.json' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })) {
@@ -151,11 +198,12 @@ if ([string]::IsNullOrWhiteSpace($HubRoot)) {
     }
 }
 
-$stagingDir = "$pluginDirFull.staging.$PID"
-$backupDir = "$pluginDirFull.prev.$PID"
-if ([IO.Directory]::Exists($stagingDir)) { Remove-Item -LiteralPath $stagingDir -Recurse -Force }
-if ([IO.Directory]::Exists($backupDir)) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
-[void][IO.Directory]::CreateDirectory($stagingDir)
+$runId = [guid]::NewGuid().ToString('N')
+$runName = ([IO.Path]::GetFileName($pluginDirFull)) + '.install-' + $runId
+$runDir = Join-Path $pluginParentDir $runName
+$runMarker = Join-Path $runDir '.df-control-center-operation'
+$stagingDir = Join-Path $runDir 'staged'
+$backupDir = Join-Path $runDir 'previous'
 
 $itemsToCopy = @(
     'plugin.json',
@@ -171,8 +219,17 @@ $itemsToCopy = @(
     'test'
 )
 
+$ownsRun = $false
 $movedBackup = $false
+$preserveBackup = $false
+$published = $false
 try {
+    Assert-InstallerDirectoryChain $pluginParentDir
+    $null = New-Item -Path ([WildcardPattern]::Escape($pluginParentDir)) -Name $runName -ItemType Directory
+    [IO.File]::WriteAllText($runMarker, $runId, $utf8NoBom)
+    $ownsRun = $true
+    Assert-OwnedInstallerRun
+    [void][IO.Directory]::CreateDirectory($stagingDir)
     $sourceBefore = Get-ControlCenterSourceRevision
     $extManifestIsIncluded = $true
     if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
@@ -362,26 +419,44 @@ try {
     } | ConvertTo-Json -Depth 2
     [IO.File]::WriteAllText((Join-Path $stagingDir $ownershipMarkerName), ($markerPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
 
+    Assert-OwnedInstallerRun
+    Assert-InstallerDirectoryChain $pluginDirFull
+    Assert-InstallerNoReparseEntries $stagingDir
     if ([IO.Directory]::Exists($pluginDirFull)) {
-        Move-Item -LiteralPath $pluginDirFull -Destination $backupDir -Force
+        $preserveBackup = -not (Test-InstallerManagedPlugin $pluginDirFull)
+        if ($preserveBackup -and -not $Force) { throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull" }
+        [IO.Directory]::Move($pluginDirFull, $backupDir)
         $movedBackup = $true
     }
-    Move-Item -LiteralPath $stagingDir -Destination $pluginDirFull -Force
-    if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
-        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    [IO.Directory]::Move($stagingDir, $pluginDirFull)
+    $published = $true
 } catch {
-    if ($movedBackup -and -not [IO.Directory]::Exists($pluginDirFull) -and [IO.Directory]::Exists($backupDir)) {
+    if ($movedBackup) {
         try {
-            Move-Item -LiteralPath $backupDir -Destination $pluginDirFull -Force
+            Assert-OwnedInstallerRun
+            Assert-InstallerDirectoryChain $backupDir
+            [IO.Directory]::Move($backupDir, $pluginDirFull)
+            $movedBackup = $false
         } catch {
-            Write-Warning ("Rollback restore failed: " + $_.Exception.Message)
+            Write-Warning "Rollback could not restore the previous installation. Preserved recovery path: $backupDir"
         }
     }
-    if ([IO.Directory]::Exists($stagingDir)) {
-        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
     throw
+} finally {
+    if ($ownsRun) {
+        if ($movedBackup -and (-not $published -or $preserveBackup)) {
+            Write-Warning "Previous installation retained at: $backupDir"
+        } else {
+            try {
+                Assert-OwnedInstallerRun
+                Assert-InstallerNoReparseEntries $runDir
+                Remove-Item -LiteralPath $runDir -Recurse -Force
+            } catch {
+                if ($published) { throw "INSTALL_PUBLISHED_CLEANUP_FAILED:$runDir ($($_.Exception.Message))" }
+                Write-Warning "Installer cleanup could not remove the operation directory: $runDir ($($_.Exception.Message))"
+            }
+        }
+    }
 }
 
 Write-Output ("DF_CONTROL_CENTER_DEPLOYED: {0}" -f $pluginDirFull)

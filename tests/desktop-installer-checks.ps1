@@ -208,12 +208,61 @@ try {
             Assert-That (!(Test-Path -LiteralPath (Join-Path $destination 'src/.env')) -and !$manifest.files.Contains('src/.env')) 'T-296 excludes ignored files from repository installations'
         }
     }
+    # T-300: reserved legacy sibling paths are ordinary foreign test data.
+    $testInstaller = Join-Path $source 'scripts/install-control-center.ps1'
+    $updateArgs = @{ V2Root=$fixture; DevFolderRoot=$fixture; KbRoot=$fixture; HubRoot=$fixture; SkipTests=$true }
+    $testTarget = Join-Path $fixture 'tracked'
+    foreach ($legacySibling in @("$testTarget.staging.$PID", "$testTarget.prev.$PID")) {
+        [void][IO.Directory]::CreateDirectory($legacySibling)
+        [IO.File]::WriteAllText((Join-Path $legacySibling 'sentinel.txt'), 'KEEP')
+    }
+    $null = & $testInstaller -PluginDir $testTarget @updateArgs
+    foreach ($legacySibling in @("$testTarget.staging.$PID", "$testTarget.prev.$PID")) {
+        Assert-That (([IO.File]::ReadAllText((Join-Path $legacySibling 'sentinel.txt'))) -ceq 'KEEP') 'T-300 preserves pre-existing installer sibling directories'
+    }
+    Assert-That (@(Get-ChildItem -LiteralPath $fixture -Filter 'tracked.install-*' -Force).Count -eq 0) 'T-300 cleans the owned run after managed replacement'
+
+    $oldManifest = (Get-FileHash -LiteralPath (Join-Path $testTarget 'install-manifest.json')).Hash
+    $faultInstaller = Join-Path $source 'scripts/install-control-center-fault.ps1'
+    $originalInstaller = [IO.File]::ReadAllText($testInstaller)
+    $moveStatement = '[IO.Directory]::Move($stagingDir, $pluginDirFull)'
+    if (-not $originalInstaller.Contains($moveStatement)) { throw 'T-300 needs a publication failure injection point' }
+    [IO.File]::WriteAllText($faultInstaller, $originalInstaller.Replace($moveStatement, "throw 'SIMULATED_PUBLICATION_FAILURE'"))
+    $failedAsExpected = $false
+    try { $null = & $faultInstaller -PluginDir $testTarget @updateArgs }
+    catch { $failedAsExpected = $_.Exception.Message -ceq 'SIMULATED_PUBLICATION_FAILURE' }
+    Assert-That ($failedAsExpected -and (Get-FileHash -LiteralPath (Join-Path $testTarget 'install-manifest.json')).Hash -ceq $oldManifest -and
+        @(Get-ChildItem -LiteralPath $fixture -Filter 'tracked.install-*' -Force).Count -eq 0) 'T-300 failed publication restores the former installation and clears its own run'
+
+    $unmanaged = Join-Path $fixture 'unmanaged'
+    [void][IO.Directory]::CreateDirectory($unmanaged)
+    [IO.File]::WriteAllText((Join-Path $unmanaged 'notes.txt'), 'USER_COPY')
+    $null = & $testInstaller -PluginDir $unmanaged @updateArgs -Force -WarningVariable adoptionNotes
+    $retained = @(Get-ChildItem -LiteralPath $fixture -Filter 'unmanaged.install-*' -Directory)
+    Assert-That ($retained.Count -eq 1 -and
+        (Test-Path -LiteralPath (Join-Path $unmanaged '.df-control-center-managed') -PathType Leaf) -and
+        ([IO.File]::ReadAllText((Join-Path $retained[0].FullName 'previous/notes.txt'))) -ceq 'USER_COPY') 'T-300 adoption retains the entire unmanaged predecessor'
+
+    $resolvedParent = Join-Path $fixture 'junction-target'
+    [void][IO.Directory]::CreateDirectory($resolvedParent)
+    $junctionParent = Join-Path $fixture 'junction-parent'
+    $null = New-Item -Path $junctionParent -ItemType Junction -Target $resolvedParent
+    $refusedUnsafe = $false
+    try {
+        $null = & $testInstaller -PluginDir (Join-Path $junctionParent 'plugin') @updateArgs -Force
+    } catch {
+        $refusedUnsafe = $_.Exception.Message -match 'INSTALL_UNSAFE_DIRECTORY'
+    } finally {
+        [IO.Directory]::Delete($junctionParent, $false)
+    }
+    Assert-That ($refusedUnsafe -and @(Get-ChildItem -LiteralPath $resolvedParent -Force).Count -eq 0) 'T-300 refuses publishing through a reparse-point parent even with Force'
+
     Rename-Item -LiteralPath (Join-Path $source 'config/git-empty.config') -NewName 'git-empty.disabled'
     $failedDestination = Join-Path $fixture 'broken-inventory'
     $failure = @(& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $source 'scripts/install-control-center.ps1') -PluginDir $failedDestination -V2Root $fixture -DevFolderRoot $fixture -KbRoot $fixture -HubRoot $fixture -SkipTests 2>&1)
     Assert-That ($LASTEXITCODE -ne 0 -and ($failure -join ' ') -match 'GIT_CLEAN_EMPTY_CONFIG_MISSING') 'T-296 repository installation refuses unverifiable source inventory'
     Assert-That (!(Test-Path -LiteralPath $failedDestination) -and
-        @(Get-ChildItem -LiteralPath $fixture -Filter 'broken-inventory.staging.*' -Force).Count -eq 0) 'T-296 source inventory failure leaves no installed or staged files'
+        @(Get-ChildItem -LiteralPath $fixture -Filter 'broken-inventory.install-*' -Force).Count -eq 0) 'T-296 source inventory failure leaves no installed or staged files'
 } finally {
     Remove-GitFixtureTempDirectory $fixture
 }

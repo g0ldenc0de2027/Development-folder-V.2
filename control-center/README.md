@@ -28,6 +28,8 @@ npm test
 pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-install-dir>"
 ```
 
+Each install builds under a unique sibling directory with an operation marker. An update only cleans files owned by that operation. A destination that crosses a Windows reparse point is refused. If `-Force` adopts an unmanaged directory, its previous contents are retained and the installer prints the recovery path. A failed rollback also preserves the previous copy.
+
 ## Security & Supply-Chain Controls
 
 - **Tool Input & AuthZ:** All MCP tool invocations pass `zod` `inputSchema` validation in `modules/registry.mjs:invokeTool` with server-side read/write permission checks and parameter-bound confirmation on mutating actions (`CallerRole` is treated strictly as local stdio transport metadata).
