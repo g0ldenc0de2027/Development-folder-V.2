@@ -50,17 +50,19 @@ if [ -n "$worktree_status" ]; then
     echo "pre-push: current worktree is not clean; preserve and commit all task changes before publishing" >&2
     exit 1
 fi
-if [ -f "$repo_root/config/worktree-quarantine.json" ]; then
-    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Publish -RepositoryRoot "$repo_root"; then
+audit_publish_worktrees() {
+    if [ "$#" -eq 2 ]; then
+        set -- -PublishLocalRef "$1" -PublishRemoteRef "$2"
+    fi
+    config_path="$repo_root/config/worktree-quarantine.json"
+    if [ ! -e "$config_path" ] && [ ! -L "$config_path" ]; then
+        set -- -QuarantineConfigPath "$gate_root/config/worktree-quarantine.json" "$@"
+    fi
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Publish -RepositoryRoot "$repo_root" "$@"; then
         echo "pre-push: task worktree audit blocked publish" >&2
         exit 1
     fi
-else
-    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Publish -RepositoryRoot "$repo_root" -QuarantineConfigPath "$gate_root/config/worktree-quarantine.json"; then
-        echo "pre-push: task worktree audit blocked publish" >&2
-        exit 1
-    fi
-fi
+}
 parse_task_ref() {
     task_ref_error=
     task_ref=$1
@@ -100,68 +102,12 @@ case "$current_ref" in
         ;;
 esac
 
-extract_recovery_rules() {
-    [ -f "$1" ] || return 0
-    awk '
-    { s = s " " $0 }
-    END {
-        gsub(/\r/, "", s)
-        idx = index(s, "\"readOnlyRecoveryBranches\"")
-        if (idx == 0) exit 0
-        s = substr(s, idx)
-        b1 = index(s, "[")
-        if (b1 == 0) exit 0
-        s = substr(s, b1 + 1)
-        b2 = index(s, "]")
-        if (b2 == 0) exit 0
-        s = substr(s, 1, b2 - 1)
-        while (match(s, /\{[^}]*\}/)) {
-            obj = substr(s, RSTART, RLENGTH)
-            s = substr(s, RSTART + RLENGTH)
-            bp = ""
-            rsn = ""
-            if (match(obj, /"branchPrefix"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-                t = substr(obj, RSTART, RLENGTH)
-                sub(/^"branchPrefix"[[:space:]]*:[[:space:]]*"/, "", t)
-                sub(/"$/, "", t)
-                bp = t
-            }
-            if (match(obj, /"reason"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-                t = substr(obj, RSTART, RLENGTH)
-                sub(/^"reason"[[:space:]]*:[[:space:]]*"/, "", t)
-                sub(/"$/, "", t)
-                rsn = t
-            }
-            if (bp != "" && rsn != "") print bp "|" rsn
-        }
-    }
-    ' "$1"
-}
-readonly_recovery_rules=$(extract_recovery_rules "$repo_root/config/worktree-quarantine.json")
-if [ -z "$readonly_recovery_rules" ]; then
-    readonly_recovery_rules=$(extract_recovery_rules "$gate_root/config/worktree-quarantine.json")
-fi
-
-check_readonly_recovery_ref() {
-    ref_to_check=$1
-    [ -n "$readonly_recovery_rules" ] || return 0
-    printf '%s\n' "$readonly_recovery_rules" | while IFS='|' read -r rec_prefix rec_reason; do
-        [ -n "$rec_prefix" ] || continue
-        full_prefix="refs/heads/$rec_prefix"
-        case "$ref_to_check" in
-            "$full_prefix"|"$full_prefix"-*)
-                echo "pre-push: $rec_reason and cannot be published" >&2
-                return 1
-                ;;
-        esac
-    done
-}
-
 push_range=
 outgoing_sha=
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
     if [ -z "$local_ref" ] && [ -z "$local_sha" ]; then continue; fi
-    if ! check_readonly_recovery_ref "$local_ref" || ! check_readonly_recovery_ref "$remote_ref"; then
+    if [ -n "$outgoing_sha" ]; then
+        echo "pre-push: only one task ref may be updated" >&2
         exit 1
     fi
     case "$local_sha" in
@@ -171,12 +117,11 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
         *[!0]*) ;;
         *) echo "pre-push: ref deletion or missing local object is forbidden" >&2; exit 1 ;;
     esac
+    case "$local_ref" in refs/*) ;; *) echo "pre-push: invalid local ref" >&2; exit 1 ;; esac
+    case "$remote_ref" in refs/*) ;; *) echo "pre-push: invalid remote ref" >&2; exit 1 ;; esac
+    audit_publish_worktrees "$local_ref" "$remote_ref"
     if [ "$local_ref" != "$current_ref" ] || [ "$remote_ref" != "$local_ref" ]; then
         echo "pre-push: only the current same-named task branch may be updated" >&2
-        exit 1
-    fi
-    if [ -n "$outgoing_sha" ]; then
-        echo "pre-push: only one task ref may be updated" >&2
         exit 1
     fi
     case "$remote_sha" in
@@ -195,6 +140,8 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
     outgoing_sha=$local_sha
     previous_remote_sha=$remote_sha
 done
+
+if [ -z "$outgoing_sha" ]; then audit_publish_worktrees; fi
 
 if [ "$bootstrap" = true ]; then
     if [ -z "$outgoing_sha" ] || [ "$push_range" != "$outgoing_sha" ] ||
@@ -228,6 +175,14 @@ if [ "${#published_main}" -ne 40 ] && [ "${#published_main}" -ne 64 ]; then
     echo "pre-push: verified live main SHA is invalid" >&2
     exit 1
 fi
+verify_published_hooks() {
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/github/install-portable-hooks.ps1" \
+        -RepositoryRoot "$repo_root" -CanonicalMainRoot "$gate_root" -VerifyOnly -TrustedMainSha "$published_main"; then
+        echo "pre-push: portable Git hook verification failed; synchronize main and verify the installed dispatchers" >&2
+        exit 1
+    fi
+}
+verify_published_hooks
 pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-task-scope.ps1" -TaskId "$task_id" -BaseRef "$published_main" -ExpectedHeadSha "$outgoing_sha"
 if [ -f "$repo_root/scripts/verify-push-size.ps1" ]; then
     pwsh -NoLogo -NoProfile -File "$repo_root/scripts/verify-push-size.ps1" -RepositoryRoot "$repo_root" -BaseRef "$published_main" -PushRange "$push_range"
@@ -243,3 +198,4 @@ if [ "$(git symbolic-ref --quiet HEAD)" != "$current_ref" ] || [ "$(git rev-pars
     echo "pre-push: the checked-out task revision changed during checks; retry after reviewing it" >&2
     exit 1
 fi
+verify_published_hooks
