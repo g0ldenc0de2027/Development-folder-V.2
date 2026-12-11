@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Development Folder V2 / DF Control Center + ARBITER Desktop Shell Runtime",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.9.0",
+    "npm": ">=11.15.0"
   },
   "scripts": {
     "start": "node src/main.mjs",

@@ -5,7 +5,8 @@
   "type": "module",
   "description": "ARBITER Multi-Agent Orchestrator Core Ledger, State Machine, and Telemetry Store",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.13.0",
+    "npm": ">=11.15.0"
   },
   "scripts": {
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs"

@@ -12,6 +12,7 @@ Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'KbIngest.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'TaskCard.psm1')
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.22'
@@ -948,10 +949,14 @@ function Invoke-McpToolCall {
                 if ($scopeMatch.Success) {
                     $scopePaths = @([regex]::Matches($scopeMatch.Groups['body'].Value, '(?m)^\s*-\s+`(?<p>[^`]+)`\s*$') | ForEach-Object { $_.Groups['p'].Value })
                 }
-                $accMatch = [regex]::Match($raw, '(?ms)^## Приёмка\s*\r?\n(?<body>.*?)(?=^## |\z)')
+                $acceptanceText = Get-DfTaskCardAcceptanceText -RawText $raw
                 $acceptance = @()
-                if ($accMatch.Success) {
-                    $acceptance = @([regex]::Matches($accMatch.Groups['body'].Value, '(?m)^\s*-\s+(?<a>.+)$') | ForEach-Object { $_.Groups['a'].Value.Trim() })
+                if (-not [string]::IsNullOrWhiteSpace($acceptanceText)) {
+                    $listMarker = '(?:-|\d{1,9}[.)])[ \t]+'
+                    $criteriaPattern = "(?m)^[ \t]*$listMarker(?<a>[^\r\n]+(?:\r?\n[ \t]+(?!$listMarker)\S[^\r\n]*)*)"
+                    $acceptance = @([regex]::Matches($acceptanceText, $criteriaPattern) | ForEach-Object {
+                        ($_.Groups['a'].Value -replace '\r?\n[ \t]+', ' ').Trim()
+                    })
                 }
                 [ordered]@{
                     taskId     = $taskId

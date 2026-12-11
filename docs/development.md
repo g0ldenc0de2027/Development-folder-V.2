@@ -20,6 +20,8 @@
 Git for Windows и GitHub CLI нужны для GitHub workflow. Интернет нужен для загрузки SHA-256-проверенного PowerShell в CI и pinned actionlint/Gitleaks при отсутствии валидного постоянного кеша. Локальный gate хранит проверенные архивы actionlint/Gitleaks в `%LOCALAPPDATA%\DevelopmentFolderV2\tools`; параметр `-ToolCacheRoot` задаёт другой каталог вне Git-репозиториев и без reparse points. Кеш и `-TemporaryRoot` должны находиться на одном томе: только тогда публикация через `File.Move(..., $false)` является атомарным rename, а не cross-volume copy/delete.
 
 ## Проверки
+
+Полный локальный гейт сверяет `package.json` и `package-lock.json` Desktop и ARBITER через `scripts/verify-npm-lockfiles.ps1`. Если в пакет добавлена зависимость, обновите lockfile вместе с манифестом. Для каждой записи установленного пакета требуется дайджест `integrity` с SHA-256, SHA-384 или SHA-512. CI устанавливает зависимости из lockfile командой `npm ci` перед тестами обоих пакетов. Для npm требуется версия не ниже 11.15.0. `scripts/verify-npm-quarantine.ps1` проверяет действующее окно `min-release-age` перед запусками CI и установкой Control Center. Окно ограничивает разрешение новых версий, а повторная установка готового lockfile сохраняет зафиксированные версии. Для новых проектов `ts-web` фабрика закрепляет pnpm и включает карантин в `pnpm-workspace.yaml`.
 После clone настройте репозиторий и каждую новую linked worktree отдельной командой. Команда сверяет origin и текущий GitHub account, включает безопасную worktree-конфигурацию и записывает identity только в выбранную worktree:
 
     pwsh -NoProfile -File scripts/github/configure-local.ps1
@@ -63,7 +65,7 @@ Read-only сверка live GitHub settings с versioned config (repository, rul
 ## RULES и файловая база знаний
 
 Для ядра PowerShell CLI (`scripts/df.ps1`, `scripts/kb.ps1`) внешние пакеты не устанавливаются: используется PowerShell 7.6 LTS (`>= 7.6.10`) и встроенная Windows DLL `winsqlite3.dll`; матрица ОС и CI описана выше.
-Опциональный локальный IDE MCP App (`control-center/`) использует `Node >= 20.0.0` / `npm >= 10.0.0` с точно закреплёнными версиями в `control-center/package-lock.json` (`@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `zod`, `esbuild`), проверяемыми в `df deps audit` и CI.
+Опциональный локальный IDE MCP App (`control-center/`) использует `Node >= 22.9.0` / `npm >= 11.15.0` с точно закреплёнными версиями в `control-center/package-lock.json` (`@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `zod`, `esbuild`), проверяемыми в `df deps audit` и CI.
 В базовой проверке T-008 использованы PowerShell 7.6.10 и Git 2.56.0.windows.4; актуальный Python-рантайм описан в `config/runtime-support.json`.
 
     pwsh -NoProfile -File scripts/kb.ps1 check

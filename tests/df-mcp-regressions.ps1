@@ -268,6 +268,26 @@ try {
     $taskOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"T-050"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     Assert-That ($taskOut.status -ceq 'in_progress' -and $taskOut.scopePaths[0] -ceq 'src/main.ts' -and $taskOut.acceptance.Count -eq 1 -and $taskOut.acceptance[0] -ceq 'Проверить шаг А') 'MCP task_get_context parses bounded task card scope and acceptance'
 
+
+    $historicalCards = @(
+        @{ Header = 'Критерии приёмки'; Items = "1. Проверить первый шаг`n   с продолжением строки.`n2. Проверить второй шаг."; Expected = @('Проверить первый шаг с продолжением строки.', 'Проверить второй шаг.') },
+        @{ Header = 'Критерии приемки'; Items = '- Проверить прежний заголовок.'; Expected = @('Проверить прежний заголовок.') },
+        @{ Header = 'Приёмка на синтетических данных'; Items = '- Проверить уточнённый заголовок.'; Expected = @('Проверить уточнённый заголовок.') }
+    )
+    foreach ($card in $historicalCards) {
+        [IO.File]::WriteAllText((Join-Path $projRoot 'tasks/T-051-historical.md'), "# T-051 — Historical Task`n`n## $($card.Header)`n`n$($card.Items)`n`n## Доказательства`n`n- Вне критериев.`n", $utf8)
+        $call = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":908,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"T-051"}}}' -Context $ctx) | ConvertFrom-Json
+        $historical = $call.result.content[0].text | ConvertFrom-Json
+        Assert-That (-not $call.result.isError -and $historical.acceptance.Count -eq $card.Expected.Count -and
+            ($historical.acceptance -join "`n") -ceq ($card.Expected -join "`n")) "REQ-12 MCP reads historical acceptance under $($card.Header)"
+    }
+
+    [IO.File]::WriteAllText((Join-Path $projRoot 'tasks/T-052-precedence.md'), "# T-052 — Preferred Acceptance`n`n## Критерии приёмки`n`n- Исторический критерий.`n`n## Приёмка`n`n- Действующий критерий.`n", $utf8)
+    $preferredCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":909,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"T-052"}}}' -Context $ctx) | ConvertFrom-Json
+    $preferred = $preferredCall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $preferredCall.result.isError -and $preferred.acceptance.Count -eq 1 -and
+        $preferred.acceptance[0] -ceq 'Действующий критерий.') 'REQ-12 MCP prefers canonical acceptance when both sections exist'
+
     $travTask = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"task_get_context","arguments":{"taskId":"../secret"}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($travTask.result.isError -and $travTask.result.content[0].text.Contains('MCP_INVALID_TASK_ID')) 'MCP task_get_context rejects invalid TaskId'
 

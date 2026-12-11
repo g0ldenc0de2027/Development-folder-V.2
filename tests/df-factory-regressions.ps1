@@ -36,7 +36,7 @@ try {
     }
 
     # Verify key generated files exist with LF + UTF-8 no BOM (stack + Full SDD suite + T-230 GitHub/Intake/C4 + T-270 plan/project-plan.json)
-    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', 'plan/project-plan.json', '.github/workflows/ci.yml', '.github/PULL_REQUEST_TEMPLATE.md', '.github/ISSUE_TEMPLATE/feature.md', '.github/ISSUE_TEMPLATE/bug.md', '.github/ISSUE_TEMPLATE/change-request.md', 'CONTRIBUTING.md', 'SECURITY.md', 'spec/delivery-brief.md', 'spec/spec.md', 'spec/glossary.md', 'spec/acceptance/fr-001.feature', 'spec/cr/README.md', 'plan/lifecycle-state.json', 'plan/traceability.csv', 'plan/risks.md', 'intake/protocol.md', 'intake/questions.md', 'intake/assumptions.md', 'docs/constitution.md', 'docs/adr/0001-stack-selection.md', 'docs/arch/c4.md', 'contracts/openapi.yaml', 'design/ux-states.md', 'runbooks/deploy.md', 'runbooks/incidents.md', 'runbooks/backup-restore.md', 'tasks/T-001-bootstrap.md', '.npmrc', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
+    foreach ($rel in @('mise.toml', '.devcontainer/devcontainer.json', '.etalon.json', 'plan/project-plan.json', '.github/workflows/ci.yml', '.github/PULL_REQUEST_TEMPLATE.md', '.github/ISSUE_TEMPLATE/feature.md', '.github/ISSUE_TEMPLATE/bug.md', '.github/ISSUE_TEMPLATE/change-request.md', 'CONTRIBUTING.md', 'SECURITY.md', 'spec/delivery-brief.md', 'spec/spec.md', 'spec/glossary.md', 'spec/acceptance/fr-001.feature', 'spec/cr/README.md', 'plan/lifecycle-state.json', 'plan/traceability.csv', 'plan/risks.md', 'intake/protocol.md', 'intake/questions.md', 'intake/assumptions.md', 'docs/constitution.md', 'docs/adr/0001-stack-selection.md', 'docs/arch/c4.md', 'contracts/openapi.yaml', 'design/ux-states.md', 'runbooks/deploy.md', 'runbooks/incidents.md', 'runbooks/backup-restore.md', 'tasks/T-001-bootstrap.md', 'pnpm-workspace.yaml', 'tsconfig.json', 'tests/index.test.ts', 'pyproject.toml', 'tests/test_app.py', 'src/pipeline.py', 'tests/test_pipeline.py', 'go.mod', 'cmd/server/main_test.go', 'pubspec.yaml', 'test/main_test.dart', 'Dockerfile', '.dockerignore', 'compose.dev.yaml', 'Cargo.toml', 'src/main.rs', 'client-aurora.csproj', 'Directory.Packages.props', 'Program.cs', 'src/HealthService.cs', 'tests/HealthServiceTests.cs', 'compose.data.yaml', 'migrations/001_init.sql')) {
         $fp = Join-Path $projDir $rel
         Assert-That (Test-Path -LiteralPath $fp -PathType Leaf) "Generated file exists: $rel"
         $bytes = [IO.File]::ReadAllBytes($fp)
@@ -95,8 +95,9 @@ try {
     $pubText = [IO.File]::ReadAllText((Join-Path $projDir 'pubspec.yaml'), $utf8)
     Assert-That ($pubText.Contains('dev_dependencies:') -and $pubText.Contains('flutter_test:')) 'flutter-app pubspec.yaml includes Flutter widget test dependency'
 
-    $npmrcText = [IO.File]::ReadAllText((Join-Path $projDir '.npmrc'), $utf8)
-    Assert-That ($npmrcText.Contains('minimum-release-age=10080')) 'ts-web profile sets 7-day dependency quarantine in .npmrc'
+    $pnpmPolicy = [IO.File]::ReadAllText((Join-Path $projDir 'pnpm-workspace.yaml'), $utf8)
+    Assert-That ($pkgJson['packageManager'] -ceq 'pnpm@11.20.0' -and $pnpmPolicy.Contains('minimumReleaseAge: 10080') -and
+        $pnpmPolicy.Contains('minimumReleaseAgeStrict: true') -and $pnpmPolicy.Contains('saveExact: true')) 'ts-web pins pnpm and enables a strict 7-day quarantine'
 
     $briefText = [IO.File]::ReadAllText((Join-Path $projDir 'spec/delivery-brief.md'), $utf8)
     Assert-That ($briefText.Contains('Minimum Coverage:** 90%') -and $briefText.Contains('Mutation Tests Required:** True') -and $briefText.Contains('## Initial Schedule & Budget Baseline')) 'C3 delivery brief encodes 90% coverage, mutation testing, and Day-1 baseline'

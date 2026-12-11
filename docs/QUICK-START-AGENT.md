@@ -44,3 +44,5 @@ pwsh -NoProfile -File scripts/df.ps1 task scope -TaskId T-NNN -BaseRef origin/ma
 - **GitHub & SQA Workflow:** [docs/github-workflow.md](github-workflow.md)
 - **Project Viewer Dashboard:** [docs/project-viewer.md](project-viewer.md)
 - **DF Control Center MCP App:** [control-center/README.md](../control-center/README.md)
+- **ARBITER (`orchestrator/`):** для уже инициализированного локального SQLite-леджера используйте `pwsh -NoProfile -File scripts/df.ps1 orch status -Json`. Команды диагностики и восстановления описаны в [справочнике Studio V3](studio-v3-guide.ru.md#3-функции-и-команды-cli).
+- **Локальный Desktop bridge (`desktop/`):** `npm --prefix desktop test` проверяет настольную оболочку и мост. Сведения о сборке и поставке находятся в [handoff](handoff.md).

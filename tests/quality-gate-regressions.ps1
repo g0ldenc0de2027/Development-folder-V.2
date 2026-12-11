@@ -120,6 +120,124 @@ if (
 ) {
     throw 'Hosted CI must use the Windows Server 2025 runner, a SHA-256-verified pinned PowerShell runtime, and pull_request task scope and commit identity checks'
 }
+$npmBootstrap = [regex]::Match($workflow, '(?ms)^      - name: Install and verify pinned npm\r?\n(?<body>.*?)(?=^      - name:)')
+$npmPolicy = $runtimePolicy.ci.npm
+if (!$npmBootstrap.Success -or
+    $npmBootstrap.Index -ge $workflow.IndexOf('name: Run quality gate and record tested revisions', [StringComparison]::Ordinal) -or
+    $npmPolicy.version -cnotmatch '\A\d+\.\d+\.\d+\z' -or
+    [version]$npmPolicy.version -lt [version]$runtimePolicy.node.npmMinimumVersion -or
+    $npmPolicy.sha512 -cnotmatch '\A[0-9a-f]{128}\z' -or
+    $npmBootstrap.Groups['body'].Value -notmatch 'Get-FileHash -LiteralPath \$archive -Algorithm SHA512' -or
+    $npmBootstrap.Groups['body'].Value -notmatch 'Add-Content -LiteralPath \$env:GITHUB_PATH') {
+    throw 'Hosted CI must verify pinned npm before the quality gate'
+}
+# Exercise the exact hosted PowerShell step with synthetic version output.
+$arbiterStep = [regex]::Match($workflow, '(?ms)^      - name: Verify ARBITER orchestrator SQLite WAL ledger and chaos tests\r?\n        shell: pwsh\r?\n        run: \|\r?\n(?<body>(?:^ {10}[^\r\n]*\r?\n|^\r?\n)+)')
+if (!$arbiterStep.Success) { throw 'ARBITER runtime workflow step missing' }
+$runtimeBody = [ScriptBlock]::Create($arbiterStep.Groups['body'].Value)
+function Test-NpmWorkflowStep([scriptblock]$Step, [string]$Probe, [string]$ExpectedActions,
+    [string]$ExpectedError = '', [int]$InstallExitCode = 0) {
+    $previousWorkspace = $env:GITHUB_WORKSPACE
+    $previousExitCode = $global:LASTEXITCODE
+    $env:GITHUB_WORKSPACE = $repoRoot
+    $calls = [Collections.Generic.List[string]]::new()
+    function node {
+        if (($args -join ' ') -cne '--version') { throw 'Unexpected Node invocation in ARBITER step' }
+        $global:LASTEXITCODE = 0
+        return $probe
+    }
+    function npm {
+        $command = $args -join ' '
+        $calls.Add($command)
+        $global:LASTEXITCODE = if ($command -ceq 'ci') { $InstallExitCode } else { 0 }
+    }
+    Push-Location -LiteralPath $repoRoot
+    try {
+        $problem = ''
+        try { $null = & $Step } catch { $problem = $_.Exception.Message }
+        if (($calls -join ',') -cne $ExpectedActions -or $problem -notlike $ExpectedError) {
+            throw "Unexpected npm workflow actions for Node ${Probe}: $($calls -join ','). Error: $problem"
+        }
+    } finally {
+        Pop-Location
+        $env:GITHUB_WORKSPACE = $previousWorkspace
+        $global:LASTEXITCODE = $previousExitCode
+    }
+}
+$arbiterManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'orchestrator/package.json') -Raw | ConvertFrom-Json
+if ($arbiterManifest.engines.node -cnotmatch '\A>=\s*(?<minimum>\d+\.\d+\.\d+)\z') {
+    throw 'ARBITER Node engine must declare a single lower bound'
+}
+$arbiterPackageMin = [version]$Matches.minimum
+$policyNodeMin = [version]$runtimePolicy.node.minimumVersion
+$arbiterMin = if ($arbiterPackageMin -gt $policyNodeMin) { $arbiterPackageMin } else { $policyNodeMin }
+$below = if ($arbiterMin.Build -gt 0) { [version]::new($arbiterMin.Major, $arbiterMin.Minor, $arbiterMin.Build - 1) }
+elseif ($arbiterMin.Minor -gt 0) { [version]::new($arbiterMin.Major, $arbiterMin.Minor - 1, 99) }
+else { [version]::new($arbiterMin.Major - 1, 99, 99) }
+Test-NpmWorkflowStep $runtimeBody "v$below" '' '*below ARBITER minimum*'
+Test-NpmWorkflowStep $runtimeBody "v$arbiterMin" 'ci,test'
+Test-NpmWorkflowStep $runtimeBody "v$([version]::new($arbiterMin.Major + 1, 0, 0))" 'ci,test'
+Test-NpmWorkflowStep $runtimeBody "v$arbiterMin-rc.1" '' '*Unable to resolve stable Node version*'
+Test-NpmWorkflowStep $runtimeBody "v$arbiterMin" 'ci' '*orchestrator npm ci failed*' 1
+$desktopStep = [regex]::Match($workflow, '(?ms)^      - name: Verify Desktop shell HTTP, bridge, and UI route tests\r?\n        shell: pwsh\r?\n        run: \|\r?\n(?<body>(?:^ {10}[^\r\n]*(?:\r?\n|\z)|^\r?\n)+)')
+if (!$desktopStep.Success) { throw 'Desktop workflow step missing' }
+$desktopBody = [scriptblock]::Create($desktopStep.Groups['body'].Value)
+Test-NpmWorkflowStep $desktopBody "v$arbiterMin" 'ci,test'
+Test-NpmWorkflowStep $desktopBody "v$arbiterMin" 'ci' '*desktop npm ci failed*' 1
+Write-Output 'PASS: ARBITER verifies Node and both hosted package steps require npm ci before npm test'
+
+if ($qualityGateSource -notmatch '(?m)^    & .*verify-npm-lockfiles\.ps1.*-ProjectRoot \$repoRoot') {
+    throw 'Full gate must verify npm lockfiles'
+}
+if ($qualityGateSource -notmatch '(?m)^    & .*verify-npm-quarantine\.ps1.*-PackageRoot \$managedNpmPackages') {
+    throw 'Full gate must verify the effective npm release quarantine'
+}
+$lockVerifier = Join-Path $repoRoot 'scripts/verify-npm-lockfiles.ps1'
+$lockFixture = Join-Path $TempRoot ('npm-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-GitFixtureTempDirectory $lockFixture
+try {
+    foreach ($name in @('desktop', 'orchestrator')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $lockFixture $name))
+        [IO.File]::WriteAllText((Join-Path $lockFixture "$name/package.json"), '{}')
+        [IO.File]::WriteAllText((Join-Path $lockFixture "$name/package-lock.json"), '{"lockfileVersion":3,"packages":{"":{}}}')
+    }
+    $desktopManifestPath = Join-Path $lockFixture 'desktop/package.json'
+    $desktopLockPath = Join-Path $lockFixture 'desktop/package-lock.json'
+    $dependencies = @{ 'fixture-local-package' = '1.0.0' }
+    $digest = 'sha512-' + [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([byte[]]@(4, 2)))
+    $lockWithDependency = @{
+        lockfileVersion = 3
+        packages = @{
+            '' = @{ dependencies = $dependencies }
+            'node_modules/fixture-local-package' = @{ version = '1.0.0'; integrity = $digest }
+        }
+    }
+    $validLock = $lockWithDependency | ConvertTo-Json -Depth 10
+    $lockWithDependency.packages['node_modules/fixture-transitive-package'] = @{ version = '1.0.0' }
+    $missingTransitiveIntegrity = $lockWithDependency | ConvertTo-Json -Depth 10
+    $fixtureManifest = @{ dependencies = $dependencies } | ConvertTo-Json -Depth 10
+    $fixtures = @(
+        @{ Manifest = '{}'; Lock = '{"lockfileVersion":3,"packages":{"":{}}}'; Expected = '' }
+        @{ Manifest = $fixtureManifest; Lock = '{"lockfileVersion":3,"packages":{"":{}}}'; Expected = 'NPM_LOCK_MANIFEST_MISMATCH' }
+        @{ Manifest = $fixtureManifest; Lock = $validLock; Expected = '' }
+        @{ Manifest = $fixtureManifest; Lock = $missingTransitiveIntegrity; Expected = 'NPM_LOCK_INTEGRITY_INVALID' }
+        @{ Manifest = $fixtureManifest; Lock = $validLock.Replace($digest,''); Expected = 'NPM_LOCK_INTEGRITY_INVALID' }
+        @{ Manifest = $fixtureManifest; Lock = $validLock.Replace($digest,'sha512-AA=='); Expected = 'NPM_LOCK_INTEGRITY_INVALID' }
+    )
+    foreach ($case in $fixtures) {
+        [IO.File]::WriteAllText($desktopManifestPath,$case.Manifest)
+        [IO.File]::WriteAllText($desktopLockPath,$case.Lock)
+        $problem = ''
+        try { $null = & $lockVerifier -ProjectRoot $lockFixture } catch { $problem = $_.Exception.Message }
+        if ((!$case.Expected -and $problem) -or ($case.Expected -and $problem -notlike "$($case.Expected):*")) {
+            throw "Unexpected npm lockfile result. Expected: $($case.Expected). Actual: $problem"
+        }
+    }
+    Write-Output 'PASS: npm lock checks allow dependency-free packages and reject missing or invalid integrity'
+} finally {
+    Remove-GitFixtureTempDirectory $lockFixture
+}
+
 foreach ($supportDocument in @($agentsPolicy, $readme, $developmentGuide, $projectSpec, $kbSpec)) {
     if (
         $supportDocument -notmatch 'Windows 11 x64' -or
@@ -593,7 +711,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '5CF92FD54CECB2AC415C721FE26C2ECDBA7EEBEA10C5C4B3CC5C14E7F6487116'
+    $expectedGateScriptSha256 = 'A52748B0A4444C9A6235E3802886C0933C61D1578E28CD25374E2979E9CFB2F9'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

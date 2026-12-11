@@ -1061,20 +1061,45 @@ switch ($commandKey) {
                     }
                 }
 
+                Import-Module (Join-Path $PSScriptRoot 'lib/TaskCard.psm1')
+                $missingAcceptance = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+                $tasksDir = Join-Path $ctx.ProjectRoot 'tasks'
+                if ([IO.Directory]::Exists($tasksDir)) {
+                    $cards = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('-c','core.quotePath=false','ls-files','--','tasks/')
+                    if ($cards.ExitCode -ne 0 -and $wtAuditExit -eq 0) { Fail 'DF_TASK_AUDIT_CARD_LIST_FAILED' }
+                    foreach ($cardPath in @($cards.StdOut -split '\r?\n')) {
+                        if ($cardPath -cnotmatch '\Atasks/(?<id>T-[0-9]{3,})(?:-[^/\\]+)?\.md\z') { continue }
+                        $id = $Matches.id
+                        $card = Get-Item -LiteralPath (Join-Path $ctx.ProjectRoot $cardPath) -Force -ErrorAction SilentlyContinue
+                        if (!$card -or $card.PSIsContainer -or ($card.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                            ($card.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                        $text = [IO.File]::ReadAllText($card.FullName, $utf8)
+                        if ((Get-DfTaskCardStatus -RawText $text) -cin @('done', 'merged') -and
+                            [string]::IsNullOrWhiteSpace((Get-DfTaskCardAcceptanceText -RawText $text))) {
+                            [void]$missingAcceptance.Add($id)
+                        }
+                    }
+                }
+
                 $auditOk = ($wtAuditExit -eq 0 -and $staleCards.Count -eq 0)
                 if ($asJson) {
                     $auditPayload = [ordered]@{
-                        status          = if ($auditOk) { 'pass' } else { 'fail' }
-                        worktreeAuditOk = ($wtAuditExit -eq 0)
-                        baseRef         = $baseRef
-                        activeTaskId    = $activeTaskId
-                        staleCount      = $staleCards.Count
-                        staleCards      = @($staleCards)
+                        status                 = if ($auditOk) { 'pass' } else { 'fail' }
+                        worktreeAuditOk        = ($wtAuditExit -eq 0)
+                        baseRef                = $baseRef
+                        activeTaskId           = $activeTaskId
+                        staleCount             = $staleCards.Count
+                        staleCards             = @($staleCards)
+                        missingAcceptanceCount = $missingAcceptance.Count
+                        missingAcceptanceCards = @($missingAcceptance)
                     }
                     Write-OutputResult -Data $auditPayload -AsJson $true
                 } else {
                     foreach ($tid in $staleCards) {
                         Write-Output "STALE-TASK-CARD: $tid (merged in $baseRef but status is in_progress)"
+                    }
+                    foreach ($tid in $missingAcceptance) {
+                        Write-Output "MISSING-TASK-ACCEPTANCE: $tid"
                     }
                     if ($staleCards.Count -eq 0) {
                         Write-Output 'TASK-CARD-AUDIT=PASS (0 stale merged in_progress cards)'

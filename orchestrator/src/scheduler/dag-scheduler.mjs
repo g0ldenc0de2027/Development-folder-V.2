@@ -121,8 +121,8 @@ export function evaluateScalingHeuristic({ taskClass, singleWorkerFirstPassRate,
 }
 
 /**
- * Parallel write_set DAG scheduler: launches ALL eligible enabled + GREEN agents simultaneously
- * on disjoint write_sets, serializing overlapping paths and unmet DAG dependencies with no arbitrary 2-6 cap.
+ * Plans eligible GREEN agents for a wave of disjoint write sets.
+ * Assignments do not reserve execution slots or start workers.
  */
 export function scheduleParallelDagWave({
   tasks = [],
