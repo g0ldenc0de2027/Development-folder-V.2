@@ -258,6 +258,11 @@ try {
     Assert-That ($recallOk.recordTrust -ceq 'untrusted' -and $recallOk.records[0].flagged -eq $true -and
         $recallLeak.recordTrust -ceq 'untrusted') 'MCP recall labels authorized excerpts and keeps the label on empty results'
 
+    $punctuationRecall = Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":602,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"!!!"}}}' -Context $ctx | ConvertFrom-Json
+    $punctuationPayload = $punctuationRecall.result.content[0].text | ConvertFrom-Json
+    Assert-That (-not $punctuationRecall.result.isError -and $punctuationPayload.PSObject.Properties['recordTrust'] -and
+        $punctuationPayload.recordTrust -ceq 'untrusted' -and $punctuationPayload.records.Count -eq 0) 'MCP recall labels the empty result when punctuation yields no search tokens'
+
     $graphOk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kb_graph","arguments":{"entityId":"project:local"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     Assert-That ($graphOk.count -eq 1 -and $graphOk.edges[0].entityId -ceq 'stack:sqlite') 'MCP kb_graph resolves entity edges'
 

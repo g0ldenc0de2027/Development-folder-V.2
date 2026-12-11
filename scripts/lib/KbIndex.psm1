@@ -1369,6 +1369,7 @@ function Search-KbIndex {
             collectionId  = $ensured.corpus.collectionId
             catalogSha256 = $ensured.corpus.catalogSha256
             indexState    = $ensured.indexState
+            recordTrust   = 'untrusted'
             asOf          = $params['as_of']
             totalMatches  = 0
             returned      = 0

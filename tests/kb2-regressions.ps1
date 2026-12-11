@@ -96,6 +96,12 @@ try {
     Assert-That ($rec1Obj.PSObject.Properties['recordTrust'] -and $rec1Obj.recordTrust -ceq 'untrusted' -and
         $rec1Obj.records[0].flagged -eq $true) 'KB2 recall marks quoted instruction-like content as untrusted data'
 
+    $punctuationOnly = Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $corpusDir, '-Query', '!!!', '-Json')
+    $punctuationResult = $punctuationOnly.StdOut | ConvertFrom-Json
+    Assert-That ($punctuationOnly.ExitCode -eq 0 -and $punctuationResult.PSObject.Properties['recordTrust'] -and
+        $punctuationResult.recordTrust -ceq 'untrusted' -and $punctuationResult.totalMatches -eq 0 -and
+        $punctuationResult.records.Count -eq 0 -and -not $punctuationResult.truncated) 'KB2 recall keeps trust metadata when punctuation yields no search tokens'
+
     $display = (Invoke-DfCli -Arguments @('kb','recall','-ProjectRoot',$corpusDir,'-Query','ignore','-AsOf','2026-10-05T00:00:00Z','-Json')).StdOut | ConvertFrom-Json
     Assert-That ($display.records[0].flagged -eq $true -and $display.records[0].snippet.Contains('[ignore]')) 'KB2 recall flags the phrase even when FTS highlights a word'
 
