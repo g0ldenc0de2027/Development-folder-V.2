@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -822,7 +822,8 @@ function Test-PinnedDownloadDeadline {
                     $reader.Dispose()
                 }
                 $headers = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 1048576`r`nConnection: close`r`n`r`n")
-                $body = [byte[]]::new(65536)
+                # Exceed the downloader FileStream buffer even when HTTP reads split this body.
+                $body = [byte[]]::new(131072)
                 for ($index = 0; $index -lt $body.Length; $index++) { $body[$index] = 120 }
                 $stream.Write($headers, 0, $headers.Length)
                 $stream.Write($body, 0, $body.Length)
@@ -1204,6 +1205,90 @@ function Test-PinnedArchiveCleanupPreservesPrimary {
 }
 Test-PinnedArchiveCleanupPreservesPrimary
 
+function Test-GitCommitHygiene {
+    Import-Module (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Force
+    $fixture = Join-Path $TempRoot ('commit-hygiene-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-GitFixtureTempDirectory $fixture
+    try {
+        $repository = Join-Path $fixture 'repo'
+        $hooks = Join-Path $fixture 'hooks'
+        [void][IO.Directory]::CreateDirectory($repository)
+        [void][IO.Directory]::CreateDirectory($hooks)
+        Copy-Item -LiteralPath (Join-Path $repoRoot '.githooks/commit-msg') -Destination $hooks
+        function Invoke-HygieneGit([string[]]$Arguments) {
+            return Invoke-CleanGit -RepositoryRoot $repository -Arguments $Arguments -AllowLocks
+        }
+        foreach ($argsList in @(
+            @('init', '--quiet'),
+            @('config', 'user.name', 'Fixture'),
+            @('config', 'user.email', ('fixture' + [char]64 + 'example.invalid')),
+            @('config', 'core.autocrlf', 'false'),
+            @('config', 'core.hooksPath', $hooks.Replace('\','/'))
+        )) {
+            $result = Invoke-HygieneGit $argsList
+            if ($result.ExitCode -ne 0) { throw 'Could not configure Git hygiene fixture' }
+        }
+        [IO.File]::WriteAllLines((Join-Path $repository '.gitattributes'), [string[]]@('*.txt text eol=lf', 'windows.cfg text eol=crlf', 'payload.bin -text'))
+        $lfPath = Join-Path $repository 'lf.txt'
+        $unicodePath = Join-Path $repository 'Юникод [файл].txt'
+        $lf = [string][char]10
+        $crlf = [string][char]13 + [char]10
+        [IO.File]::WriteAllText($lfPath, "one$lf")
+        [IO.File]::WriteAllText($unicodePath, "два$lf")
+        [IO.File]::WriteAllText((Join-Path $repository 'windows.cfg'), "Windows$crlf")
+        [IO.File]::WriteAllBytes((Join-Path $repository 'payload.bin'), [byte[]]@(0,13,10,255))
+        if ((Invoke-HygieneGit @('add','--','.')).ExitCode -ne 0) { throw 'Could not stage Git hygiene fixture' }
+        $good = Invoke-HygieneGit @('commit','--quiet','-m','fix(core): valid fixture')
+        if ($good.ExitCode -ne 0) { throw "Conventional commit was refused: $($good.StdErr)" }
+        $head = (Invoke-HygieneGit @('rev-parse','HEAD')).StdOut.Trim()
+        $bad = Invoke-HygieneGit @('commit','--allow-empty','-m','invalid subject')
+        if ($bad.ExitCode -eq 0 -or $bad.StdErr -notmatch 'commit-msg: use a Conventional Commit subject' -or
+            (Invoke-HygieneGit @('rev-parse','HEAD')).StdOut.Trim() -cne $head) {
+            throw 'Git accepted a non-Conventional commit subject'
+        }
+        $fixup = Invoke-HygieneGit @('commit','--quiet','--allow-empty',"--fixup=$head")
+        if ($fixup.ExitCode -ne 0) { throw "Git autosquash commit was refused: $($fixup.StdErr)" }
+
+        $baseBranch = (Invoke-HygieneGit @('branch','--show-current')).StdOut.Trim()
+        if ((Invoke-HygieneGit @('switch','--quiet','-c','fixture-topic')).ExitCode -ne 0) { throw 'Could not create a merge fixture branch' }
+        [IO.File]::WriteAllText((Join-Path $repository 'merge.txt'), "merge fixture$lf")
+        if ((Invoke-HygieneGit @('add','--','merge.txt')).ExitCode -ne 0 -or
+            (Invoke-HygieneGit @('commit','--quiet','-m','test: merge fixture')).ExitCode -ne 0 -or
+            (Invoke-HygieneGit @('switch','--quiet',$baseBranch)).ExitCode -ne 0) {
+            throw 'Could not prepare a merge fixture'
+        }
+        $merge = Invoke-HygieneGit @('merge','--no-ff','--no-edit','fixture-topic')
+        if ($merge.ExitCode -ne 0) { throw "Generated merge subject was refused: $($merge.StdErr)" }
+        $revert = Invoke-HygieneGit @('revert','--no-edit','-m','1','HEAD')
+        if ($revert.ExitCode -ne 0) { throw "Generated revert subject was refused: $($revert.StdErr)" }
+
+        $verify = Join-Path $repoRoot 'scripts/verify-tracked-eol.ps1'
+        & $verify -RepositoryRoot $repository
+        [IO.File]::WriteAllText($unicodePath, "one$crlf" + "two$lf")
+        $mixedRejected = $false
+        try { & $verify -RepositoryRoot $repository | Out-Null }
+        catch { $mixedRejected = $_.Exception.Message -match 'Юникод \[файл\]\.txt": i/lf w/mixed' }
+        if (-not $mixedRejected) { throw 'Git EOL verifier accepted working-tree mixed line endings' }
+        [IO.File]::WriteAllText($unicodePath, "два$lf")
+
+        [IO.File]::WriteAllText($lfPath, "one$crlf")
+        $blob = Invoke-HygieneGit @('hash-object','-w','--no-filters','--','lf.txt')
+        if ($blob.ExitCode -ne 0) { throw 'Could not create CRLF fixture blob' }
+        if ((Invoke-HygieneGit @('update-index','--cacheinfo',("100644,{0},lf.txt" -f $blob.StdOut.Trim()))).ExitCode -ne 0) {
+            throw 'Could not stage CRLF fixture blob'
+        }
+        [IO.File]::WriteAllText($lfPath, "one$lf")
+        $indexRejected = $false
+        try { & $verify -RepositoryRoot $repository | Out-Null }
+        catch { $indexRejected = $_.Exception.Message -match 'lf\.txt": i/crlf w/lf' }
+        if (-not $indexRejected) { throw 'Git EOL verifier accepted CRLF in the index under eol=lf' }
+    } finally {
+        Remove-GitFixtureTempDirectory $fixture
+    }
+    Write-Output 'PASS: commit-msg protects Git history and tracked EOL covers both the index and working tree'
+}
+Test-GitCommitHygiene
+
 $textExtensions = @('.md', '.json', '.yml', '.yaml', '.ps1')
 $specialTextNames = @('.gitignore', '.gitattributes', '.editorconfig', 'pre-push')
 $textFiles = @(
@@ -1213,6 +1298,9 @@ $textFiles = @(
 if ($textFiles.Count -eq 0) {
     throw 'Text hygiene scan found no repository files'
 }
+
+# Resolve forbidden tracked cache entries before checking tracked line endings.
+& (Join-Path $repoRoot 'scripts/verify-tracked-eol.ps1') -RepositoryRoot $repoRoot
 
 $privacyMarkdownFiles = @($textFiles | Where-Object { $_.Extension -ieq '.md' })
 $privacyTestSource = Get-Item -LiteralPath (Join-Path $repoRoot 'tests/quality-gate-regressions.ps1')
@@ -1678,6 +1766,46 @@ if ($trailing.Count -gt 0) {
 }
 if ($missingFinalNewline.Count -gt 0) {
     throw ('Missing final newline: ' + ($missingFinalNewline -join ', '))
+}
+
+# Verify actual Git ignore and binary filter behavior without ambient repository config.
+$privacyFixture = Join-Path $TempRoot ('ignore-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-GitFixtureTempDirectory $privacyFixture
+try {
+    $privacyRepo = Join-Path $privacyFixture 'r'
+    [IO.Directory]::CreateDirectory($privacyRepo) | Out-Null
+    Import-Module (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -ErrorAction Stop
+    $init = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('init', '--initial-branch=main')
+    if ($init.ExitCode -ne 0) { throw 'Cannot initialize Git privacy fixture' }
+    foreach ($name in @('.gitignore', '.gitattributes')) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot $name) -Destination (Join-Path $privacyRepo $name)
+    }
+    $ignored = @(
+        'fixture/id_rsa', 'fixture/id_ed25519', 'fixture/.ssh/config', 'fixture/.aws/credentials', 'fixture/.netrc',
+        'fixture/local.jks', 'fixture/local.keystore', 'fixture/local.ppk', 'fixture/tunnel.ovpn', 'fixture/pass.kdbx',
+        'fixture/local.sqlite-journal', 'fixture/local.db', 'fixture/secrets.yaml', 'fixture/app.secret',
+        'fixture/local.envrc', 'fixture/.envrc', 'fixture/.npmrc', 'fixture/.env'
+    )
+    foreach ($name in $ignored) {
+        $match = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('check-ignore', '--quiet', '--no-index', '--', $name)
+        if ($match.ExitCode -ne 0) { throw "Expected local file to be ignored: $name" }
+    }
+    foreach ($name in @('fixture/.env.example', 'control-center/.npmrc', 'desktop/.npmrc', 'orchestrator/.npmrc', 'fixture/README.md')) {
+        $match = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('check-ignore', '--quiet', '--no-index', '--', $name)
+        if ($match.ExitCode -ne 1) { throw "Expected versionable file: $name" }
+    }
+    foreach ($extension in @('zip', 'exe', 'png')) {
+        $name = "sample.$extension"
+        [IO.File]::WriteAllBytes((Join-Path $privacyRepo $name), [byte[]]@(65, 13, 10, 66, 13, 10))
+        $raw = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('hash-object', '--no-filters', '--', $name)
+        $filtered = Invoke-CleanGit -RepositoryRoot $privacyRepo -Arguments @('hash-object', "--path=$name", '--', $name)
+        if ($raw.ExitCode -ne 0 -or $filtered.ExitCode -ne 0 -or $raw.StdOut -cne $filtered.StdOut) {
+            throw "Git changed bytes for $extension"
+        }
+    }
+    Write-Output 'PASS: Git ignores private local files, keeps shared package settings visible and preserves artifact bytes'
+} finally {
+    Remove-GitFixtureTempDirectory $privacyFixture
 }
 
 Write-Output ('PASS: GitHub gate invariants; privacy checks covered {0} Markdown documents and the regression source; hygiene checked {1} text files' -f $privacyMarkdownFiles.Count, $textFiles.Count)

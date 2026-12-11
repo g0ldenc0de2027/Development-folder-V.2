@@ -2,11 +2,17 @@
 [CmdletBinding()]
 param(
     [string]$RepositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [ValidatePattern('\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z')]
+    [string]$TrustedMainSha,
+    [string]$CanonicalMainRoot
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($TrustedMainSha -and -not $VerifyOnly) { throw 'PORTABLE_HOOK_TRUSTED_MAIN_REQUIRES_VERIFY_ONLY' }
+if ($CanonicalMainRoot -and -not $TrustedMainSha) { throw 'PORTABLE_HOOK_CANONICAL_ROOT_REQUIRES_TRUSTED_MAIN' }
 
 function Assert-NoReparseChain {
     param(
@@ -33,7 +39,7 @@ function Assert-NoReparseChain {
 }
 
 function Get-PortableHookShimContent {
-    param([Parameter(Mandatory)][ValidateSet('pre-commit','pre-push','pre-auto-gc')][string]$HookName)
+    param([Parameter(Mandatory)][ValidateSet('pre-commit','commit-msg','pre-push','pre-auto-gc')][string]$HookName)
     $template = @'
 #!/bin/sh
 set -eu
@@ -121,13 +127,13 @@ if ($LASTEXITCODE -ne 0 -or $commonDirRaw.Count -ne 1 -or [string]::IsNullOrWhit
 }
 $commonDir = Assert-NoReparseChain -Path $commonDirRaw[0].Trim() -Label 'GitCommonDir' -RequireExists
 $hooksDir = Assert-NoReparseChain -Path (Join-Path $commonDir 'hooks') -Label 'GitCommonHooksDir'
-$hookNames = @('pre-commit','pre-push','pre-auto-gc')
+$hookNames = @('pre-commit','commit-msg','pre-push','pre-auto-gc')
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 
 if ($VerifyOnly) {
-    $configuredHooksPath = @(& git -C $repoRoot config --local --get-all core.hooksPath 2>$null)
+    $null = & git -C $repoRoot config --get-all core.hooksPath 2>$null
     $hooksPathExit = $LASTEXITCODE
-    if ($hooksPathExit -eq 0 -and $configuredHooksPath.Count -gt 0) {
+    if ($hooksPathExit -eq 0) {
         throw 'PORTABLE_HOOK_CORE_HOOKSPATH_STILL_SET'
     }
     if ($hooksPathExit -notin @(0, 1)) {
@@ -140,11 +146,53 @@ if ($VerifyOnly) {
         if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "PORTABLE_HOOK_INVALID_FILE:$hookName"
         }
-        $actual = [IO.File]::ReadAllText($hookPath, $utf8NoBom)
-        $expected = Get-PortableHookShimContent -HookName $hookName
-        if ($actual -cne $expected) {
+        $expected = $utf8NoBom.GetBytes((Get-PortableHookShimContent -HookName $hookName))
+        if ($item.Length -ne $expected.Length -or
+            [Convert]::ToHexString([IO.File]::ReadAllBytes($hookPath)) -cne [Convert]::ToHexString($expected)) {
             throw "PORTABLE_HOOK_SHIM_DRIFT:$hookName"
         }
+    }
+    if ($TrustedMainSha) {
+        Import-Module (Join-Path $PSScriptRoot '../lib/GitIdentity.psm1') -Force
+        $mainRoot = $repoRoot
+        if ($CanonicalMainRoot) {
+            $mainRoot = Assert-NoReparseChain -Path $CanonicalMainRoot -Label 'CanonicalMainRoot' -RequireExists
+            $mainCommon = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('rev-parse','--path-format=absolute','--git-common-dir')
+            if ($mainCommon.ExitCode -ne 0 -or $mainCommon.Lines.Count -ne 1 -or
+                [IO.Path]::GetFullPath($mainCommon.Lines[0]) -ine $commonDir) {
+                throw 'PORTABLE_HOOK_CANONICAL_REPOSITORY_MISMATCH'
+            }
+        }
+        $branch = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('symbolic-ref','--quiet','HEAD')
+        $head = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('rev-parse','--verify','HEAD^{commit}')
+        if ($branch.ExitCode -ne 0 -or $branch.StdOut.Trim() -cne 'refs/heads/main' -or
+            $head.ExitCode -ne 0 -or $head.StdOut.Trim() -ine $TrustedMainSha) {
+            throw 'PORTABLE_HOOK_TRUSTED_MAIN_MISMATCH'
+        }
+
+        $relativeHooks = @($hookNames | ForEach-Object { ".githooks/$_" })
+        $tree = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments (@('ls-tree',$TrustedMainSha,'--') + $relativeHooks)
+        if ($tree.ExitCode -ne 0) { throw 'PORTABLE_HOOK_TRUSTED_TREE_UNAVAILABLE' }
+        $expectedBlobs = @{}
+        foreach ($entry in $tree.Lines) {
+            if ($entry -cnotmatch '^100(?:644|755) blob ([0-9a-f]+)\t(\.githooks/[a-z-]+)$' -or
+                $Matches[1].Length -ne $TrustedMainSha.Length) {
+                throw 'PORTABLE_HOOK_TRUSTED_TREE_ENTRY_INVALID'
+            }
+            $expectedBlobs[$Matches[2]] = $Matches[1]
+        }
+
+        foreach ($hookName in $hookNames) {
+            $relative = ".githooks/$hookName"
+            if (-not $expectedBlobs.ContainsKey($relative)) { throw "PORTABLE_HOOK_TRUSTED_BLOB_MISSING:$hookName" }
+            $hookFile = Assert-NoReparseChain -Path (Join-Path $mainRoot $relative) -Label $relative -RequireExists
+            if (-not (Test-Path -LiteralPath $hookFile -PathType Leaf)) { throw "PORTABLE_HOOK_INVALID_FILE:$relative" }
+            $actualBlob = Invoke-CleanGit -RepositoryRoot $mainRoot -Arguments @('hash-object','--no-filters','--',$hookFile)
+            if ($actualBlob.ExitCode -ne 0 -or $actualBlob.StdOut.Trim() -cne $expectedBlobs[$relative]) {
+                throw "PORTABLE_HOOK_CANONICAL_DRIFT:$hookName"
+            }
+        }
+        Write-Output "PASS: canonical .githooks files match trusted main $TrustedMainSha"
     }
     Write-Output 'PASS: portable canonical Git hook shims verified (core.hooksPath unset)'
     exit 0

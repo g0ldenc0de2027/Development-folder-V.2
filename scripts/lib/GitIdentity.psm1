@@ -54,7 +54,8 @@ function Get-GitIdentityWorktreeContext {
     foreach ($metadataPath in @((Join-Path $commonDir 'config'),(Join-Path $commonDir 'config.worktree'),(Join-Path $gitDir 'config.worktree'),(Join-Path $gitDir 'index'))) {
         if (Test-Path -LiteralPath $metadataPath) { Assert-GitIdentityNoReparsePath -Path $metadataPath -RequireExists }
     }
-    return [pscustomobject]@{ Root=$root; GitDir=$gitDir; CommonDir=$commonDir; Index=(Join-Path $gitDir 'index') }
+    $index = Join-Path $gitDir 'index'
+    return [pscustomobject]@{ Root=$root; GitDir=$gitDir; CommonDir=$commonDir; Index=$index; EffectiveIndex=$index }
 }
 
 function Convert-GitIdentityEnvironmentPath {
@@ -122,6 +123,7 @@ function Assert-GitWorktreeEnvironment {
             if (-not $isCanonicalIndex -and -not $isGitCommitIndex) { throw 'GIT_IDENTITY_HOOK_GIT_INDEX_FILE_MISMATCH' }
             Assert-GitIdentityNoReparsePath -Path $indexDirectory -RequireExists
             if (Test-Path -LiteralPath $actualIndex) { Assert-GitIdentityNoReparsePath -Path $actualIndex -RequireExists }
+            $context.EffectiveIndex = $actualIndex
         }
         $prefix = [Environment]::GetEnvironmentVariable('GIT_PREFIX','Process')
         if (-not [string]::IsNullOrEmpty($prefix) -and $prefix -notin @('.','./','.\')) {

@@ -8,6 +8,7 @@ param(
     [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
     [string]$AttestationPath,
     [ValidateRange(1,3600)][int]$GitTimeoutSeconds = 600,
+    [switch]$StagedOnly,
     [switch]$Quiet
 )
 
@@ -110,6 +111,31 @@ function Invoke-GitText {
         throw ('GIT_OBJECT_SCAN_GIT_FAILED: ' + ($Arguments -join ' '))
     }
     return $result.Output
+}
+
+function Get-StagedBlobInventory {
+    param([string]$RepositoryRoot,[string]$IndexFile,[int]$OidLength)
+    $arguments = @('diff','--cached','--raw','--no-abbrev','--no-renames','--no-ext-diff','--no-textconv',
+        '--ignore-submodules=none','--ita-invisible-in-index','-z','--')
+    $diff = Invoke-CleanGit -RepositoryRoot $RepositoryRoot -IndexFile $IndexFile -ErrorPrefix 'GIT_STAGED_SCAN' -Arguments $arguments
+    if ($diff.ExitCode -ne 0) { throw 'GIT_STAGED_SCAN_DIFF_FAILED' }
+    $raw = $diff.StdOut
+    if ($raw.Length -eq 0) { return }
+    $entries = $raw.Split([char]0)
+    if ($entries.Count % 2 -ne 1 -or $entries[-1] -cne '') { throw 'GIT_STAGED_SCAN_DIFF_MALFORMED' }
+    $pattern = '^:[0-7]{6} (?<mode>[0-7]{6}) [0-9a-f]{' + $OidLength + '} (?<oid>[0-9a-f]{' +
+        $OidLength + '}) (?<status>[ADMTU])$'
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    for ($i = 0; $i -lt $entries.Count - 1; $i += 2) {
+        if ($entries[$i] -cnotmatch $pattern -or $entries[$i + 1].Length -eq 0) { throw 'GIT_STAGED_SCAN_DIFF_MALFORMED' }
+        if ($Matches.status -ceq 'U') { throw 'GIT_STAGED_SCAN_UNMERGED_INDEX' }
+        if ($Matches.status -ceq 'D' -or $Matches.mode -ceq '160000') { continue }
+        $oid = $Matches.oid
+        if ($Matches.mode -cnotmatch '^(?:100644|100755|120000)$' -or $oid -cmatch '^0+$') {
+            throw 'GIT_STAGED_SCAN_BLOB_INVALID'
+        }
+        if ($seen.Add($oid)) { [pscustomobject]@{Oid=$oid;Type='blob';Size=$null} }
+    }
 }
 
 function Read-BatchBuffer {
@@ -231,6 +257,17 @@ function Assert-VerifiedGitleaksExecutable {
 
 function Get-GitleaksExecutable {
     param([Parameter(Mandatory)][string]$ScanDirectory,[Parameter(Mandatory)]$Tool)
+    if ($StagedOnly) {
+        $cacheRoot = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'DevelopmentFolderV2', 'tools', 'gitleaks')
+        $cachedArchive = Join-Path $cacheRoot (([string]$Tool.sha256).ToLowerInvariant() + '.zip')
+        $archive = if ($GitleaksArchivePath) { $GitleaksArchivePath } else { $cachedArchive }
+        if (-not [IO.File]::Exists($archive)) {
+            throw 'GIT_STAGED_SCAN_PINNED_TOOL_MISSING: run the full quality gate to populate the local Gitleaks cache'
+        }
+        $privateArchive = Join-Path $ScanDirectory 'pinned-gitleaks.zip'
+        [IO.File]::Copy($archive,$privateArchive)
+        return Expand-VerifiedGitleaksArchive -Archive $privateArchive -Tool $Tool -Destination (Join-Path $ScanDirectory 'gitleaks')
+    }
     $candidate = $null
     if (-not [string]::IsNullOrWhiteSpace($GitleaksPath)) { $candidate = $GitleaksPath }
     elseif (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable('GITLEAKS_PATH','Process'))) {
@@ -252,6 +289,16 @@ function Get-GitleaksExecutable {
 $repositoryFull = Get-NormalizedDirectory $RepositoryRoot
 $gitExecutable = [IO.Path]::GetFullPath($GitPath)
 if (-not [IO.File]::Exists($gitExecutable)) { throw 'GIT_OBJECT_SCAN_GIT_MISSING' }
+$stagedIndexPath = $null
+if ($StagedOnly) {
+    if ($AttestationPath -or $GitleaksPath) { throw 'GIT_STAGED_SCAN_UNSUPPORTED_PARAMETER' }
+    Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
+    $context = Assert-GitWorktreeEnvironment -RepositoryRoot $repositoryFull -HookContext
+    $stagedIndexPath = $context.EffectiveIndex
+    if ($stagedIndexPath -ine $context.Index -and -not [IO.File]::Exists($stagedIndexPath)) {
+        throw 'GIT_STAGED_SCAN_COMMIT_INDEX_MISSING'
+    }
+}
 
 $savedGitEnvironment = @{}
 $gitEnvironmentNames = @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { ([string]$_).StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase) })
@@ -282,7 +329,6 @@ try {
             throw ('GIT_OBJECT_SCAN_ENVIRONMENT_SANITIZATION_FAILED:' + [string]$name)
         }
     }
-
     $insideWorkTree = Invoke-GitProcess -Arguments @('rev-parse','--is-inside-work-tree')
     if ($insideWorkTree.ExitCode -ne 0 -or ($insideWorkTree.Output -join '').Trim() -ne 'true') {
         throw 'GIT_OBJECT_SCAN_WORKTREE_REQUIRED'
@@ -305,6 +351,11 @@ try {
         $hashAlgorithm = [Security.Cryptography.HashAlgorithmName]::SHA256
     } else { throw 'GIT_OBJECT_SCAN_OBJECT_FORMAT_UNSUPPORTED' }
     $oidPattern = '^[0-9a-f]{' + $oidLength + '}$'
+    $stagedInventory = @()
+    if ($StagedOnly) {
+        $stagedInventory = @(Get-StagedBlobInventory -RepositoryRoot $repositoryFull -IndexFile $stagedIndexPath -OidLength $oidLength)
+        if ($stagedInventory.Count -eq 0) { return }
+    }
 
     $commonDirectoryOutput = Invoke-GitProcess -Arguments @('rev-parse','--git-common-dir')
     if ($commonDirectoryOutput.ExitCode -ne 0 -or $commonDirectoryOutput.Output.Count -ne 1) { throw 'GIT_OBJECT_SCAN_COMMON_DIR_UNVERIFIABLE' }
@@ -336,45 +387,50 @@ try {
     $ignorePath = Join-Path $scanDirectory 'gitleaks-ignore'
     [IO.File]::WriteAllText($ignorePath,[string]::Empty,[Text.UTF8Encoding]::new($false))
 
-    $inventoryLines = @(Invoke-GitText -Arguments @('cat-file','--batch-all-objects','--batch-check=%(objectname) %(objecttype) %(objectsize)','--unordered'))
     $inventory = [Collections.Generic.List[object]]::new()
     $counts = [ordered]@{blob=0;tree=0;commit=0;tag=0}
-    foreach ($line in $inventoryLines) {
-        $text = [string]$line
-        if ($text -notmatch ('^(?<oid>[0-9a-f]{' + $oidLength + '}) (?<type>blob|tree|commit|tag) (?<size>[0-9]+)$')) {
-            throw 'GIT_OBJECT_SCAN_INVENTORY_MALFORMED'
-        }
-        $oid = $Matches.oid
-        $type = $Matches.type
-        $size = [long]$Matches.size
-        if ($size -lt 0) { throw 'GIT_OBJECT_SCAN_INVENTORY_SIZE_INVALID' }
-        $inventory.Add([pscustomobject]@{Oid=$oid;Type=$type;Size=$size})
-        $counts[$type]++
-    }
-
-    $reachable = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $headOutput = Invoke-GitProcess -Arguments @('rev-parse','--verify','HEAD^{commit}')
-    $headExit = $headOutput.ExitCode
-    $reachabilityArguments = @('rev-list','--objects','--all','--reflog')
-    if ($headExit -eq 0 -and $headOutput.Output.Count -eq 1) { $reachabilityArguments += 'HEAD' }
-    elseif ($headExit -ne 0 -and $headExit -ne 1 -and $headExit -ne 128) {
-        throw 'GIT_OBJECT_SCAN_HEAD_UNVERIFIABLE'
-    }
-    $reachableLines = @(Invoke-GitText -Arguments $reachabilityArguments)
-    foreach ($line in $reachableLines) {
-        $oid = (([string]$line) -split ' ',2)[0]
-        if ($oid -match $oidPattern) { $null = $reachable.Add($oid) }
-    }
-    $indexLines = @(Invoke-GitText -Arguments @('ls-files','--stage','-z'))
-    $indexText = ($indexLines -join "`n")
-    foreach ($entry in ($indexText -split "`0")) {
-        if ($entry -match ('^[0-7]+ (?<oid>[0-9a-f]{' + $oidLength + '}) [0-9]+')) {
-            $null = $reachable.Add($Matches.oid)
-        }
-    }
     $unreachableCount = 0
-    foreach ($object in $inventory) {
-        if (-not $reachable.Contains($object.Oid)) { $unreachableCount++ }
+    if ($StagedOnly) {
+        $inventory.AddRange([object[]]$stagedInventory)
+        $counts.blob = $inventory.Count
+    } else {
+        $inventoryLines = @(Invoke-GitText -Arguments @('cat-file','--batch-all-objects','--batch-check=%(objectname) %(objecttype) %(objectsize)','--unordered'))
+        foreach ($line in $inventoryLines) {
+            $text = [string]$line
+            if ($text -notmatch ('^(?<oid>[0-9a-f]{' + $oidLength + '}) (?<type>blob|tree|commit|tag) (?<size>[0-9]+)$')) {
+                throw 'GIT_OBJECT_SCAN_INVENTORY_MALFORMED'
+            }
+            $oid = $Matches.oid
+            $type = $Matches.type
+            $size = [long]$Matches.size
+            if ($size -lt 0) { throw 'GIT_OBJECT_SCAN_INVENTORY_SIZE_INVALID' }
+            $inventory.Add([pscustomobject]@{Oid=$oid;Type=$type;Size=$size})
+            $counts[$type]++
+        }
+
+        $reachable = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $headOutput = Invoke-GitProcess -Arguments @('rev-parse','--verify','HEAD^{commit}')
+        $headExit = $headOutput.ExitCode
+        $reachabilityArguments = @('rev-list','--objects','--all','--reflog')
+        if ($headExit -eq 0 -and $headOutput.Output.Count -eq 1) { $reachabilityArguments += 'HEAD' }
+        elseif ($headExit -ne 0 -and $headExit -ne 1 -and $headExit -ne 128) {
+            throw 'GIT_OBJECT_SCAN_HEAD_UNVERIFIABLE'
+        }
+        $reachableLines = @(Invoke-GitText -Arguments $reachabilityArguments)
+        foreach ($line in $reachableLines) {
+            $oid = (([string]$line) -split ' ',2)[0]
+            if ($oid -match $oidPattern) { $null = $reachable.Add($oid) }
+        }
+        $indexLines = @(Invoke-GitText -Arguments @('ls-files','--stage','-z'))
+        $indexText = ($indexLines -join "`n")
+        foreach ($entry in ($indexText -split "`0")) {
+            if ($entry -match ('^[0-7]+ (?<oid>[0-9a-f]{' + $oidLength + '}) [0-9]+')) {
+                $null = $reachable.Add($Matches.oid)
+            }
+        }
+        foreach ($object in $inventory) {
+            if (-not $reachable.Contains($object.Oid)) { $unreachableCount++ }
+        }
     }
 
     $startInfo = [Diagnostics.ProcessStartInfo]::new()
@@ -409,17 +465,19 @@ try {
             if ($header -notmatch ('^(?<oid>[0-9a-f]{' + $oidLength + '}) (?<type>blob|tree|commit|tag) (?<size>[0-9]+)$')) {
                 throw 'GIT_OBJECT_SCAN_BATCH_HEADER_MALFORMED'
             }
-            if ($Matches.oid -cne $object.Oid -or $Matches.type -cne $object.Type -or [long]$Matches.size -ne $object.Size) {
+            $size = [long]$Matches.size
+            if ($Matches.oid -cne $object.Oid -or $Matches.type -cne $object.Type -or
+                ($null -ne $object.Size -and $size -ne $object.Size)) {
                 throw 'GIT_OBJECT_SCAN_BATCH_HEADER_MISMATCH'
             }
-            $scanHeaderBytes = [Text.Encoding]::ASCII.GetBytes(("`n---DFV2-OBJECT:" + $object.Oid + ':' + $object.Type + ':' + $object.Size + "---`n"))
+            $scanHeaderBytes = [Text.Encoding]::ASCII.GetBytes(("`n---DFV2-OBJECT:" + $object.Oid + ':' + $object.Type + ':' + $size + "---`n"))
             $scanStream.Write($scanHeaderBytes,0,$scanHeaderBytes.Length)
             $scanStreamExpectedLength += $scanHeaderBytes.Length
             $hasher = [Security.Cryptography.IncrementalHash]::CreateHash($hashAlgorithm)
             try {
-                $headerBytes = [Text.Encoding]::ASCII.GetBytes(($object.Type + ' ' + $object.Size + [char]0))
+                $headerBytes = [Text.Encoding]::ASCII.GetBytes(($object.Type + ' ' + $size + [char]0))
                 $hasher.AppendData($headerBytes)
-                $remaining = $object.Size
+                $remaining = $size
                 while ($remaining -gt 0) {
                     $requested = [int][Math]::Min([long]$buffer.Length,$remaining)
                     $read = Read-StreamBlock -Stream $outputStream -Buffer $buffer -Offset 0 -Count $requested
@@ -469,9 +527,13 @@ try {
     $maximumTargetMegabytes = [long][Math]::Ceiling($scanStreamExpectedLength / 1000000.0)
     if ($maximumTargetMegabytes -gt [int]::MaxValue) { throw 'GIT_OBJECT_SCAN_PROJECTION_TOO_LARGE' }
     if (($maximumTargetMegabytes * 1000000L) -lt $scanStreamExpectedLength) { throw 'GIT_OBJECT_SCAN_PROJECTION_LIMIT_INVALID' }
-    $gitleaksOutput = @(& $gitleaksExecutable dir --redact=100 --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path $ignorePath --max-archive-depth 100 --max-target-megabytes $maximumTargetMegabytes --timeout 600 --report-format json --report-path $reportPath $scanStreamPath 2>&1)
-    $gitleaksExit = $LASTEXITCODE
+    Push-Location -LiteralPath $scanDirectory
+    try {
+        $gitleaksOutput = @(& $gitleaksExecutable dir --redact=100 --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path $ignorePath --max-archive-depth 100 --max-target-megabytes $maximumTargetMegabytes --timeout 600 --report-format json --report-path $reportPath $scanStreamPath 2>&1)
+        $gitleaksExit = $LASTEXITCODE
+    } finally { Pop-Location }
     if ($gitleaksExit -notin @(0,1)) {
+        if ($StagedOnly) { throw 'GIT_STAGED_SCAN_GITLEAKS_FAILED' }
         throw ('GIT_OBJECT_SCAN_GITLEAKS_FAILED: ' + (($gitleaksOutput | ForEach-Object { [string]$_ }) -join ' '))
     }
     if (-not [IO.File]::Exists($reportPath)) { throw 'GIT_OBJECT_SCAN_GITLEAKS_REPORT_MISSING' }
@@ -493,6 +555,10 @@ try {
     $findingCount = $findings.Count
     if (($gitleaksExit -eq 1 -and $findingCount -eq 0) -or ($gitleaksExit -eq 0 -and $findingCount -gt 0)) {
         throw 'GIT_OBJECT_SCAN_GITLEAKS_RESULT_INCONSISTENT'
+    }
+    if ($StagedOnly) {
+        if ($findingCount -gt 0) { throw "GIT_STAGED_SECRETS_FOUND: $findingCount" }
+        return
     }
     if ($findingCount -gt 0) { throw "GIT_OBJECT_SECRETS_FOUND: $findingCount" }
 
