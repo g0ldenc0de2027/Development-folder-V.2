@@ -40,11 +40,19 @@ pre-commit и pre-push запускают тот же глобальный audit
 
 ## Переносимые канонические Git hooks (`<git-common-dir>/hooks/`)
 
-Чтобы любой worktree (включая старые ветки без актуального `.githooks/`) всегда исполнял канонические правила `main` и не ломался при переносе каталога на другой диск или ПК, `scripts/github/configure-local.ps1` через `scripts/github/install-portable-hooks.ps1` снимает `core.hooksPath` и устанавливает переносимые POSIX `sh`-shims (`pre-commit`, `pre-push`, `pre-auto-gc`) в общий `<git-common-dir>/hooks/`.
+Чтобы любой worktree (включая старые ветки без актуального `.githooks/`) всегда исполнял канонические правила `main` и не ломался при переносе каталога на другой диск или ПК, `scripts/github/configure-local.ps1` через `scripts/github/install-portable-hooks.ps1` снимает `core.hooksPath` и устанавливает переносимые POSIX `sh`-shims (`pre-commit`, `commit-msg`, `pre-push`, `pre-auto-gc`) в общий `<git-common-dir>/hooks/`.
 
 - Shims не содержат абсолютных путей: при каждом вызове они через `git worktree list --porcelain` находят канонический worktree ветки `refs/heads/main` (либо primary non-bare worktree при отсутствии bare-admin), отклоняют `reparse point` / symlink и делегируют исполнение в `<main>/.githooks/<hook>`.
 - Канонические `.githooks/pre-commit` и `.githooks/pre-push` запускают `verify-git-hook-context.ps1`, `task-worktree-audit.ps1`, `verify-git-identity.ps1` и `configure-local.ps1` из своего канонического корня относительно вызываемого worktree `-RepositoryRoot` (а при отсутствии `config/worktree-quarantine.json` в старом worktree используют канонический файл из `main`).
-- Проверка состояния без изменений выполняется через `pwsh -NoLogo -NoProfile -File scripts/github/install-portable-hooks.ps1 -VerifyOnly`. При переносе всего каталога достаточно выполнить `git worktree repair` без перенастройки hooks.
+- После проверки контекста Git `pre-commit` запускает канонический `verify-runtime.ps1 -Quiet`. При несоответствии действующей матрице коммит прерывается до аудита worktree, проверки идентичности и сканирования индекса.
+- После проверки контекста, worktree и идентичности `pre-commit` запускает `scan-git-objects.ps1 -StagedOnly`. Он проверяет байты изменённых blobs в индексе, выбранном Git для этой попытки, включая временный индекс `git commit -a` и коммитов с путями. Изменения, оставшиеся только в рабочем дереве, по-прежнему проверяет собственное правило чистоты worktree.
+- Сканер коммита работает офлайн по закреплённому архиву Gitleaks в стандартном локальном кэше quality gate. При отсутствии архива запустите полный `pwsh -NoProfile -File scripts/df.ps1 gate -Full` со стандартным кэшем, чтобы загрузить и проверить инструмент. Находка или ошибка сканирования останавливает создание коммита. Вывод содержит код ошибки или число находок. Если в индекс попал реальный секрет, удалите его из staged-изменений и отзовите в системе-источнике. `git add` уже мог записать blob в базу объектов.
+- Проверка индекса дополняет сканирование файлов и полной базы объектов в quality gate. Сканер индекса проверяет проекцию байтов изменённых blobs по встроенным правилам Gitleaks.
+- При публикации `task-worktree-audit.ps1` проверяет исходную и целевую ветку по структурированному JSON. Правила восстановления из текущего worktree дополняют канонические правила. Повреждённая конфигурация блокирует публикацию. Описание причины хранится как текст JSON и может содержать разделители.
+- Запускайте `pwsh -NoLogo -NoProfile -File scripts/github/install-portable-hooks.ps1 -VerifyOnly` из нужного worktree. Команда проверяет итоговую конфигурацию `core.hooksPath` для этого вызова и побайтовое соответствие общих диспетчеров шаблонам.
+- Чтобы дополнительно проверить четыре канонических файла `.githooks`, запустите ту же команду из worktree ветки `main` с `-TrustedMainSha <полный_SHA>`. Возьмите SHA из независимо проверенного результата слияния на GitHub. Команда требует совпадения HEAD и читает Git-объекты без подмены через replace refs. Результат относится к проверенным файлам и конфигурации на момент запуска.
+- Перед обновлением task ref `pre-push` проверяет действующий `core.hooksPath` текущего worktree, общие диспетчеры и канонические хуки `main`. База сверки — SHA, полученный от GitHub при проверке идентичности. Контроль выполняется до проверок задачи и перед завершением хука. После обновления `main` сначала установите актуальные диспетчеры штатной командой.
+- При переносе всего каталога достаточно выполнить `git worktree repair` без перенастройки hooks.
 
 ## Git maintenance и all-object secret scan
 
@@ -89,7 +97,8 @@ Bootstrap этап выполнил первый hosted run: `quality-gate` те
 - Ошибка review: исправьте в той же задаче, review запускается заново на новом SHA.
 - Неясное авторство/посторонние файлы: остановитесь; не коммитьте и не отправляйте смешанный diff.
 - Ошибка GitHub auth: проверьте gh auth status; не запрашивайте и не печатайте token.
-- Settings drift: сравните live API с config/github; намеренное отклонение оформите решением.
+- Workflow `github-rules-drift` ежедневно в 04:27 UTC и при ручном запуске на `main` проверяет фактические правила ветки. `verify-settings.ps1 -ActiveMainRulesOnly -RequireStatusCheck` сверяет требования к PR, защиту от удаления и force push, линейную историю и обязательный `quality-gate` с источником статуса. Задание использует стандартный токен Actions с правом чтения. Недоступный API и расхождения приводят к ошибке задания.
+- Для полной сверки настроек репозитория, списка исключений ruleset и прав Actions запустите `pwsh -NoProfile -File scripts/github/verify-settings.ps1 -RequireStatusCheck` под учётной записью владельца. Намеренное отклонение оформите решением.
 
 ## Squash через GraphQL с явным noreply
 
@@ -99,3 +108,19 @@ Bootstrap этап выполнил первый hosted run: `quality-gate` те
 4. Обновите чистую локальную main через fetch и merge --ff-only. Зафиксируйте результат CI на main отдельно от проверки PR.
 
 Процедура подтверждена на PR #5: squash a6ef3d83094b59167e83b3766e6e8a4e7cca000e, домен автора users.noreply.github.com, CI main #44510196124 SUCCESS. Справка: https://docs.github.com/en/graphql/reference/pulls#mergepullrequestinput
+## Проверка закрытия задачи
+
+После squash-слияния проверьте закрытие той же связкой SHA и run ID, которая прошла preflight. Приложите результат к протоколу приёмки задачи после слияния.
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 task audit -HostedEvidence -TaskId $taskId `
+    -Number $prNumber -HeadSha $headSha -BaseSha $baseSha -MergeResultSha $mergeResultSha -RunId $runId -Json
+```
+
+Команда сверяет успешный job и SHA из его журнала, PR и ветку задачи, состав файлов PR, закрытый статус опубликованной карточки, родителя squash и совпадение его дерева с тестовым слиянием. Источники данных — GitHub API и журнал Actions. Недоступные или противоречивые доказательства дают ненулевой код. Прежний локальный `df task audit` проверяет рабочие деревья и состояние карточек без обращения к GitHub.
+
+Если карточка закрыта позже отдельным PR, добавьте `-ClosureSha $closureSha` с SHA опубликованной ревизии, содержащей закрытую карточку. Команда сохраняет проверку исходного PR и его CI. Она отдельно сверяет цепочку предков от исходного squash через ревизию закрытия до зафиксированной вершины GitHub `main` и читает ту же карточку по SHA закрытия. JSON содержит `closureSha` и `mainSha`. Без этого параметра карточка читается из squash исходной задачи.
+
+### Формат коммитов и текстовых файлов
+
+После обновления канонического worktree запустите `scripts/github/install-portable-hooks.ps1`, чтобы установить диспетчер commit-msg. Хук проверяет заголовок Conventional Commits и пропускает стандартные merge, revert и autosquash-сообщения Git. Автор коммита с участием ИИ добавляет `Assisted-by` с именем и моделью. Полный quality gate проверяет окончания строк в индексе и рабочей копии с учётом Git-атрибутов.
