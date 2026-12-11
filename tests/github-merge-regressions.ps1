@@ -14,6 +14,8 @@ $script:fixtureBase = 'b' * 40
 $script:fixtureMerge = 'c' * 40
 $script:fixtureSquash = 'd' * 40
 $script:fixtureTree = 'e' * 40
+$script:fixtureClosure = '1' * 40
+$script:fixtureMain = '2' * 40
 $script:fixtureRunUrl = "https://github.com/$script:fixtureSlug/actions/runs/123"
 $preflight = @{ Number = 42; HeadSha = $script:fixtureHead; BaseSha = $script:fixtureBase; MergeResultSha = $script:fixtureMerge; RunId = '123' }
 $script:fixtureMock = @{ Context = $false; JobUrl = "$script:fixtureRunUrl/job/456"; WorkflowPath = '.github/workflows/quality-gate.yml'
@@ -88,6 +90,9 @@ function gh {
         }
         return ConvertTo-Json -InputObject (, @($statusRule)) -Depth 15 -Compress
     }
+    if ($args -ccontains '--slurp' -and $args -ccontains "repos/$script:fixtureSlug/pulls/42/files?per_page=100") {
+        return ConvertTo-Json -InputObject (, @(@{filename='tasks/T-999-synthetic.md';status='modified'})) -Depth 15 -Compress
+    }
     if ($script:fixtureMock.TransientFailEndpoint -and $args.Count -ge 4 -and $args[3] -ceq $script:fixtureMock.TransientFailEndpoint -and $script:fixtureMock.TransientFailRemaining -gt 0) {
         $script:fixtureMock.TransientFailRemaining--
         $global:LASTEXITCODE = 1
@@ -101,13 +106,39 @@ function gh {
         }
         "repos/$script:fixtureSlug/git/ref/heads/main" {
             if ($args -ccontains '--jq') { return $script:fixtureBase }
-            @{ object = @{ sha = $script:fixtureBase } }
+            $sha = if ($script:fixtureMock['ClosureAudit']) { $script:fixtureMain } else { $script:fixtureBase }
+            @{ object = @{ sha = $sha } }
         }
         "repos/$script:fixtureSlug/git/ref/pull/42/merge" { @{ object = @{ sha = $script:fixtureMerge } } }
         "repos/$script:fixtureSlug/git/commits/$script:fixtureMerge" { @{ sha = $script:fixtureMerge; parents = @(@{ sha = $script:fixtureBase }, @{ sha = $script:fixtureHead }); tree = @{ sha = $script:fixtureTree } } }
         "repos/$script:fixtureSlug/git/commits/$script:fixtureSquash" {
-            @{ sha = $script:fixtureSquash; parents = @(@{ sha = $script:fixtureBase }); tree = @{ sha = $script:fixtureTree }
+            $tree = if ($script:fixtureMock['WrongSquashTree']) { 'f' * 40 } else { $script:fixtureTree }
+            @{ sha = $script:fixtureSquash; parents = @(@{ sha = $script:fixtureBase }); tree = @{ sha = $tree }
                 author = @{ email = "$($script:fixtureRepo.commitIdentity.userId)+$($script:fixtureRepo.commitIdentity.login)@users.noreply.github.com" } }
+        }
+        "repos/$script:fixtureSlug/pulls/42" {
+            @{ merged = $true; number=42; changed_files=1; head = @{ref='task/T-999-synthetic'; sha=$script:fixtureHead}
+                base = @{ref='main'; sha=$script:fixtureBase}; merge_commit_sha=$script:fixtureSquash }
+        }
+        "repos/$script:fixtureSlug/contents/tasks/T-999-synthetic.md?ref=$script:fixtureSquash" {
+            $status = if ($script:fixtureMock['OpenCard']) { 'in_progress' } else { 'done' }
+            $body = [Text.Encoding]::UTF8.GetBytes("# Task`n`nСтатус: $status`n")
+            @{ type='file'; path='tasks/T-999-synthetic.md'; encoding='base64'
+                size=$body.Length; content=[Convert]::ToBase64String($body) }
+        }
+        "repos/$script:fixtureSlug/compare/$script:fixtureSquash...${script:fixtureClosure}?per_page=1" {
+            $mergeBase = if ($script:fixtureMock['UnrelatedClosure']) { $script:fixtureBase } else { $script:fixtureSquash }
+            @{ status='ahead'; base_commit=@{sha=$script:fixtureSquash}; merge_base_commit=@{sha=$mergeBase} }
+        }
+        "repos/$script:fixtureSlug/compare/$script:fixtureClosure...${script:fixtureMain}?per_page=1" {
+            $status = if ($script:fixtureMock['UnpublishedClosure']) { 'behind' } else { 'ahead' }
+            @{ status=$status; base_commit=@{sha=$script:fixtureClosure}; merge_base_commit=@{sha=$script:fixtureClosure} }
+        }
+        "repos/$script:fixtureSlug/contents/tasks/T-999-synthetic.md?ref=$script:fixtureClosure" {
+            $status = if ($script:fixtureMock['StillOpen']) { 'in_progress' } else { 'merged' }
+            $body = [Text.Encoding]::UTF8.GetBytes("# Task`n`nСтатус: $status`n")
+            @{ type='file'; path='tasks/T-999-synthetic.md'; encoding='base64'
+                size=$body.Length; content=[Convert]::ToBase64String($body) }
         }
         "repos/$script:fixtureSlug/actions/runs/123" { @{ path = $script:fixtureMock.WorkflowPath } }
         'graphql' {
@@ -191,6 +222,47 @@ function Invoke-SettingsAudit([switch]$ActiveMainRulesOnly) {
 
 $script:fixtureMock.Context = $true
 Assert-That ((Invoke-Preflight) -ceq '') 'GitHub preflight accepts a mixed CheckRun and StatusContext rollup'
+$receipt = & (Join-Path $github 'check-squash-preflight.ps1') @preflight -MergedTaskId T-999 | ConvertFrom-Json
+Assert-That ($receipt.status -ceq 'pass' -and $receipt.taskId -ceq 'T-999' -and
+    $receipt.squashSha -ceq $script:fixtureSquash -and $receipt.testedMergeSha -ceq $script:fixtureMerge) 'Hosted task audit verifies the published card, squash and CI evidence'
+foreach ($scenario in @(
+    @{ key='WrongSquashTree'; taskId='T-999'; reason='Published squash parent or tree differs' },
+    @{ key='OpenCard'; taskId='T-999'; reason='does not contain one closed status' },
+    @{ key='WrongTaskId'; taskId='T-998'; reason='did not confirm the merged task PR' }
+)) {
+    $script:fixtureMock[$scenario.key] = $true
+    try {
+        $null = & (Join-Path $github 'check-squash-preflight.ps1') @preflight -MergedTaskId $scenario.taskId
+        Assert-That $false "Hosted task audit rejects $($scenario.key)"
+    } catch {
+        Assert-That ($_.Exception.Message.Contains($scenario.reason)) "Hosted task audit rejects $($scenario.key)"
+    } finally {
+        $script:fixtureMock.Remove($scenario.key)
+    }
+}
+$script:fixtureMock['ClosureAudit'] = $true
+$script:fixtureMock['OpenCard'] = $true
+$receipt = & (Join-Path $github 'check-squash-preflight.ps1') @preflight -MergedTaskId T-999 -ClosureSha $script:fixtureClosure | ConvertFrom-Json
+Assert-That ($receipt.status -ceq 'pass' -and $receipt.squashSha -ceq $script:fixtureSquash -and
+    $receipt.closureSha -ceq $script:fixtureClosure -and $receipt.mainSha -ceq $script:fixtureMain) 'Hosted task audit verifies a later published closure'
+foreach ($scenario in @(
+    @{ key='UnrelatedClosure'; reason='Closure revision must connect the published squash to main' },
+    @{ key='UnpublishedClosure'; reason='Closure revision must connect the published squash to main' },
+    @{ key='StillOpen'; reason='does not contain one closed status' },
+    @{ key='WrongSquashTree'; reason='Published squash parent or tree differs' }
+)) {
+    $script:fixtureMock[$scenario.key] = $true
+    try {
+        $null = & (Join-Path $github 'check-squash-preflight.ps1') @preflight -MergedTaskId T-999 -ClosureSha $script:fixtureClosure
+        Assert-That $false "Hosted task audit rejects $($scenario.key) with a closure revision"
+    } catch {
+        Assert-That ($_.Exception.Message.Contains($scenario.reason)) "Hosted task audit rejects $($scenario.key) with a closure revision"
+    } finally {
+        $script:fixtureMock.Remove($scenario.key)
+    }
+}
+$script:fixtureMock.Remove('ClosureAudit')
+$script:fixtureMock.Remove('OpenCard')
 $script:fixtureMock.Context = $false
 $script:fixtureMock.JobUrl = "$script:fixtureRunUrl/job/789"
 Assert-That ((Invoke-Preflight) -like '*does not match the hosted job*') 'GitHub preflight rejects a different hosted job URL'

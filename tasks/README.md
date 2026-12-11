@@ -9,7 +9,8 @@
 5. Не размещать параллельные задачи в одном worktree.
 6. Перед публикацией убедиться, что нет незакоммиченных файлов и SHA соответствует проверенному diff.
 7. Открыть PR. Merge разрешен только при live-enforced `quality-gate` для точных текущих head/base SHA, отсутствии unresolved threads, принятом scope и независимом review на текущем head SHA.
-8. После завершения убрать только свой чистый worktree (через `git worktree remove` или `df task gc -IncludeMergedWorktrees`).
+8. После слияния проверьте закрытие через `df task audit -HostedEvidence` и приложите его JSON к протоколу приёмки. [Параметры и проверяемые данные](../docs/github-workflow.md#проверка-закрытия-задачи).
+9. После завершения убрать только свой чистый worktree (через `git worktree remove` или `df task gc -IncludeMergedWorktrees`).
 
 Проверка PR, ревью и подтверждение merge владельцем остаются явным контрольным ручным шагом согласно `docs/github-workflow.md`.
 
@@ -19,7 +20,7 @@
 
 Аудит использует один снимок Git status на рабочее дерево. Для каждого дочернего Git предусмотрено до 30 секунд ожидания и ещё до одной секунды на завершение чтения stdout и stderr. Таймаут блокирует операцию.
 
-pre-commit повторно проверяет все зарегистрированные worktree и допускает только staged изменения текущей задачи. pre-push требует чистое текущее дерево и повторяет глобальную проверку. Любой dirty соседний worktree, untracked путь, missing/prunable worktree, task ID mismatch или ignored .vs блокирует операцию. Автоматических reset, clean, stash и удаления нет.
+pre-commit повторно проверяет все зарегистрированные worktree и для изменённых файлов допускает staged-only состояние текущего рабочего дерева. pre-push требует чистое текущее дерево, повторяет глобальную проверку и сверяет закоммиченные пути с зоной карточки. Любой dirty соседний worktree, untracked путь, missing/prunable worktree, task ID mismatch или ignored .vs блокирует операцию. Автоматических reset, clean, stash и удаления нет.
 
 T-013 был сохранён как read-only source snapshot; его raw-байты архивированы отдельно, а исходная ветка и commits не переписаны. Новую работу в T-013 не вести.
 
