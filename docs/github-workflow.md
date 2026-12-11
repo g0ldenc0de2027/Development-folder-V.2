@@ -89,7 +89,8 @@ Bootstrap этап выполнил первый hosted run: `quality-gate` те
 - Ошибка review: исправьте в той же задаче, review запускается заново на новом SHA.
 - Неясное авторство/посторонние файлы: остановитесь; не коммитьте и не отправляйте смешанный diff.
 - Ошибка GitHub auth: проверьте gh auth status; не запрашивайте и не печатайте token.
-- Settings drift: сравните live API с config/github; намеренное отклонение оформите решением.
+- Workflow `github-rules-drift` ежедневно в 04:27 UTC и при ручном запуске на `main` проверяет фактические правила ветки. `verify-settings.ps1 -ActiveMainRulesOnly -RequireStatusCheck` сверяет требования к PR, защиту от удаления и force push, линейную историю и обязательный `quality-gate` с источником статуса. Задание использует стандартный токен Actions с правом чтения. Недоступный API и расхождения приводят к ошибке задания.
+- Для полной сверки настроек репозитория, списка исключений ruleset и прав Actions запустите `pwsh -NoProfile -File scripts/github/verify-settings.ps1 -RequireStatusCheck` под учётной записью владельца. Намеренное отклонение оформите решением.
 
 ## Squash через GraphQL с явным noreply
 
