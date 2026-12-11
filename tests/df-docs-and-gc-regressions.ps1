@@ -243,12 +243,12 @@ try {
     Assert-That ($adminGuardRes.ExitCode -ne 0 -and $adminGuardRes.StdErr.Contains('DF_ADMIN_ROOT_NOT_WORKTREE')) 'F6: df doctor fails closed on bare admin root with DF_ADMIN_ROOT_NOT_WORKTREE guidance'
 
     $readmeTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'README.md'), $utf8)
-    Assert-That ($readmeTxt.Contains('1.0.0-v3.22') -and $readmeTxt.Contains('27 принятых локальных записей') -and $readmeTxt.Contains('10 канонических записей общей БЗ') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.22 and Dual-KB 27/10 counts consistently'
+    Assert-That ($readmeTxt.Contains('1.0.0-v3.22') -and $readmeTxt.Contains('27 принятых локальных записей') -and $readmeTxt.Contains('17 канонических записей общей БЗ') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.22 and Dual-KB 27/17 counts consistently'
 
     $capMap = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8) | ConvertFrom-Json
     Assert-That ($capMap.productVersion -ceq '1.0.0-v3.22' -and $capMap.layerA.workflows.kind -ceq 'specification workflows' -and $capMap.layerBC_v2.status -ceq 'DRAFT / NOT READY') 'F2/F3: config/capability-map.json documents v3.22 Layer A vs v2.0 DRAFT and P1-P12 specification workflows'
 
-    # DF-24 & GOV-01: sync checks for spec/ТЗ.md, spec/СОСТОЯНИЕ.md, config/*.json, CHANGELOG.md, CODEOWNERS, CONTRIBUTING.md, and RULES 0.5.1
+    # DF-24 & GOV-01: sync checks for spec/ТЗ.md, spec/СОСТОЯНИЕ.md, config/*.json, CHANGELOG.md, CODEOWNERS, CONTRIBUTING.md, and RULES 0.6.0
     $tzTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'spec/ТЗ.md'), $utf8)
     $stateTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'spec/СОСТОЯНИЕ.md'), $utf8)
     Import-Module (Join-Path $repoRoot 'scripts/lib/DfMcp.psm1') -Force
@@ -279,10 +279,10 @@ try {
         $ownersTxt.Contains('@g0ldenc0de2027') -and
         $contribTxt.Contains('scripts/quality-gate.ps1') -and
         $contribTxt -notmatch '(?i)(?:[a-z]:\\|@[a-z0-9.-]+\.[a-z]{2,})' -and
-        $policyLock.version -ceq '0.5.1' -and @($policyLock.files).Count -eq 8 -and
+        $policyLock.version -ceq '0.6.0' -and @($policyLock.files).Count -eq 8 -and
         (Test-Path -LiteralPath (Join-Path $repoRoot 'docs/rules-coverage.md') -PathType Leaf) -and
         -not (Test-Path -LiteralPath (Join-Path $repoRoot 'rules/COVERAGE.md'))
-    ) 'DF-24/GOV-01/GOV-COVERAGE: v3.22 metadata parity and RULES 0.5.1 (8 pinned files + docs/rules-coverage.md) pass cleanly'
+    ) 'DF-24/GOV-01/GOV-COVERAGE: v3.22 metadata parity and RULES 0.6.0 (8 pinned files + docs/rules-coverage.md) pass cleanly'
 
     $idxRes = Invoke-FixtureDf -Arguments @('task', 'index', '-DryRun', '-Json')
     $idxObj = $idxRes.StdOut | ConvertFrom-Json
