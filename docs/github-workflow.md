@@ -97,7 +97,8 @@ Bootstrap этап выполнил первый hosted run: `quality-gate` те
 - Ошибка review: исправьте в той же задаче, review запускается заново на новом SHA.
 - Неясное авторство/посторонние файлы: остановитесь; не коммитьте и не отправляйте смешанный diff.
 - Ошибка GitHub auth: проверьте gh auth status; не запрашивайте и не печатайте token.
-- Settings drift: сравните live API с config/github; намеренное отклонение оформите решением.
+- Workflow `github-rules-drift` ежедневно в 04:27 UTC и при ручном запуске на `main` проверяет фактические правила ветки. `verify-settings.ps1 -ActiveMainRulesOnly -RequireStatusCheck` сверяет требования к PR, защиту от удаления и force push, линейную историю и обязательный `quality-gate` с источником статуса. Задание использует стандартный токен Actions с правом чтения. Недоступный API и расхождения приводят к ошибке задания.
+- Для полной сверки настроек репозитория, списка исключений ruleset и прав Actions запустите `pwsh -NoProfile -File scripts/github/verify-settings.ps1 -RequireStatusCheck` под учётной записью владельца. Намеренное отклонение оформите решением.
 
 ## Squash через GraphQL с явным noreply
 
@@ -107,6 +108,18 @@ Bootstrap этап выполнил первый hosted run: `quality-gate` те
 4. Обновите чистую локальную main через fetch и merge --ff-only. Зафиксируйте результат CI на main отдельно от проверки PR.
 
 Процедура подтверждена на PR #5: squash a6ef3d83094b59167e83b3766e6e8a4e7cca000e, домен автора users.noreply.github.com, CI main #44510196124 SUCCESS. Справка: https://docs.github.com/en/graphql/reference/pulls#mergepullrequestinput
+## Проверка закрытия задачи
+
+После squash-слияния проверьте закрытие той же связкой SHA и run ID, которая прошла preflight. Приложите результат к протоколу приёмки задачи после слияния.
+
+```powershell
+pwsh -NoProfile -File scripts/df.ps1 task audit -HostedEvidence -TaskId $taskId `
+    -Number $prNumber -HeadSha $headSha -BaseSha $baseSha -MergeResultSha $mergeResultSha -RunId $runId -Json
+```
+
+Команда сверяет успешный job и SHA из его журнала, PR и ветку задачи, состав файлов PR, закрытый статус опубликованной карточки, родителя squash и совпадение его дерева с тестовым слиянием. Источники данных — GitHub API и журнал Actions. Недоступные или противоречивые доказательства дают ненулевой код. Прежний локальный `df task audit` проверяет рабочие деревья и состояние карточек без обращения к GitHub.
+
+Если карточка закрыта позже отдельным PR, добавьте `-ClosureSha $closureSha` с SHA опубликованной ревизии, содержащей закрытую карточку. Команда сохраняет проверку исходного PR и его CI. Она отдельно сверяет цепочку предков от исходного squash через ревизию закрытия до зафиксированной вершины GitHub `main` и читает ту же карточку по SHA закрытия. JSON содержит `closureSha` и `mainSha`. Без этого параметра карточка читается из squash исходной задачи.
 
 ### Формат коммитов и текстовых файлов
 
