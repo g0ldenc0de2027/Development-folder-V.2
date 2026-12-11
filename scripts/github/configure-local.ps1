@@ -20,7 +20,7 @@ Import-Module (Join-Path $scriptRepoRoot 'scripts/lib/GitIdentity.psm1') -Force
 $null = Assert-GitWorktreeEnvironment -RepositoryRoot $repoRoot -HookContext:$HookContext
 $null = Clear-GitEnvironment
 $requiredHooks = @('.githooks/pre-commit','.githooks/pre-push','scripts/verify-git-hook-context.ps1')
-if (-not $IdentityOnly) { $requiredHooks += @('.githooks/pre-auto-gc','scripts/github/install-portable-hooks.ps1') }
+if (-not $IdentityOnly) { $requiredHooks += @('.githooks/pre-auto-gc','.githooks/commit-msg','scripts/github/install-portable-hooks.ps1') }
 foreach ($hookPath in $requiredHooks) {
     $fullHookPath = Join-Path $scriptRepoRoot $hookPath
     if (-not (Test-Path -LiteralPath $fullHookPath -PathType Leaf)) { throw ('Required Git gate is missing: ' + $hookPath) }
