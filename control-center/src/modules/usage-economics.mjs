@@ -10,6 +10,7 @@ import {
 } from '../core/cache-engine.mjs';
 import { readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-collector.mjs';
+import { readTokenCraftSummary } from '../core/token-craft-telemetry.mjs';
 
 const STANDARD_DOMAINS = ['architecture', 'backend', 'ui', 'tests', 'security', 'review'];
 
@@ -390,6 +391,7 @@ export function createUsageEconomicsModule() {
       localEngineStats,
       pricingCatalog,
     });
+    const tokenCraft = readTokenCraftSummary();
     cachedSnapshot = {
       ...baseSnap,
       pricingMeta: {
@@ -400,6 +402,7 @@ export function createUsageEconomicsModule() {
       arbiterLedger,
       fleetAnalytics,
       cacheAnalytics,
+      tokenCraft,
       cliFreshness: {
         checkedAtUtc: cachedFreshness?.checkedAtUtc || arbiterLedger.telemetrySummary?.lastCheckedUtc || null,
         autoCheckDue: Boolean(cachedFreshness?.autoCheckDue),

@@ -79,7 +79,8 @@ import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/c
 import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
-import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from '../src/ui/views/operations-views.mjs';
+import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
+import { readTokenCraftSummary } from '../src/core/token-craft-telemetry.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
 import { renderSwarmBoardPanel } from '../src/ui/views/swarm-board.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv, renderFleetAnalyticsSummaryBar } from '../src/ui/views/fleet-analytics.mjs';
@@ -4065,4 +4066,157 @@ test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async 
   });
   assert.ok(usageHtml.includes('Расчётные справочные оценки стоимости'));
   assert.ok(usageHtml.includes('Тариф не задан'));
+});
+
+test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI rendering', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  // 1. Fail-open on missing DB
+  const missingSummary = readTokenCraftSummary({ dbPath: path.join(sb.dir, 'does-not-exist.sqlite') });
+  assert.equal(missingSummary.available, false);
+  assert.equal(missingSummary.runs, 0);
+  assert.equal(missingSummary.rawTokens, 0);
+  assert.equal(missingSummary.compactTokens, 0);
+  assert.equal(missingSummary.savedTokens, 0);
+  assert.equal(missingSummary.savedPercent, 0);
+
+  // 2. Populated WAL SQLite DB with recent + 20-day-old entries & XSS-like command
+  const dbFile = path.join(sb.dir, 'ccr.sqlite');
+  const db = new DatabaseSync(dbFile);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(`
+    CREATE TABLE ccr_entries (
+      id TEXT PRIMARY KEY,
+      command TEXT NOT NULL,
+      content_type TEXT NOT NULL,
+      exit_code INTEGER NOT NULL DEFAULT 0,
+      raw_bytes INTEGER NOT NULL,
+      raw_tokens INTEGER NOT NULL,
+      compact_bytes INTEGER NOT NULL,
+      compact_tokens INTEGER NOT NULL,
+      raw_text TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+  const nowIso = new Date().toISOString();
+  const oldIso = new Date(Date.now() - 20 * 86400 * 1000).toISOString();
+  const ins = db.prepare(`
+    INSERT INTO ccr_entries (
+      id, command, content_type, exit_code, raw_bytes, raw_tokens, compact_bytes, compact_tokens, raw_text, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  ins.run('tc_recent', 'git diff <img src=x onerror=1>', 'diff', 0, 35000, 10000, 5250, 1500, 'raw1', nowIso);
+  ins.run('tc_old', 'npm test', 'test', 0, 17500, 5000, 1750, 500, 'raw2', oldIso);
+  db.close();
+
+  const liveSummary = readTokenCraftSummary({ dbPath: dbFile });
+  assert.equal(liveSummary.available, true);
+  assert.equal(liveSummary.runs, 2);
+  assert.equal(liveSummary.rawTokens, 15000);
+  assert.equal(liveSummary.compactTokens, 2000);
+  assert.equal(liveSummary.savedTokens, 13000);
+  assert.equal(liveSummary.savedPercent, 86.7);
+  assert.equal(liveSummary.periods.today.runs, 1);
+  assert.equal(liveSummary.periods.today.rawTokens, 10000);
+  assert.equal(liveSummary.periods.today.compactTokens, 1500);
+  assert.equal(liveSummary.periods.today.savedPercent, 85);
+  assert.equal(liveSummary.recentRuns.length, 2);
+  assert.ok(!JSON.stringify(liveSummary).includes(sb.dir), 'Read-only summary must not leak local filesystem paths');
+
+  // 3. UI views & XSS escaping
+  const mockDash = {
+    alerts: [],
+    summaries: {
+      'mission-control': { activeJobs: [], externalProcesses: [], queuePaused: false },
+      'fleet-models': { primary: [], extended: [], cliFreshness: {} },
+      'queue-workbenches': { tickets: [], collisions: [] },
+      'pr-release-gate': { totalOpen: 0, totalReady: 0 },
+      'backup-handover': { archives: [] },
+      'usage-economics': {
+        totals: { today: { totalTokens: 0 }, week: { totalTokens: 0 }, month: { totalTokens: 0 }, allTime: { totalTokens: 0 } },
+        dailySeries: [],
+        cacheAnalytics: { totals: { allTime: { totalPromptTokens: 0, cachedInputTokens: 0, uncachedInputTokens: 0, cacheWriteTokens: 0, cacheHitPercent: 0, totalTokensSaved: 0, totalSavingsUsd: 0 } }, byAgent: [], localEngine: {} },
+        byProvider: {},
+        modelsBreakdown: [],
+        fleetAnalytics: { leaderboard: [], byChannel: {} },
+        tokenCraft: liveSummary,
+      },
+    },
+  };
+
+  const tcPanelHtml = renderTokenCraftSummaryPanel(mockDash.summaries['usage-economics'], { usagePeriod: 'allTime' });
+  assert.ok(tcPanelHtml.includes('id="token-craft-summary-panel"'));
+  assert.ok(tcPanelHtml.includes('Должно было быть'));
+  assert.ok(tcPanelHtml.includes('Стало'));
+  assert.ok(tcPanelHtml.includes('86.7%'));
+  assert.ok(!tcPanelHtml.includes('<img src=x'), 'Command output must escape HTML tags');
+  assert.ok(tcPanelHtml.includes('&lt;img src=x onerror=1&gt;'));
+
+  const missionHtml = getView('mission-control').render({ dashboard: mockDash });
+  assert.ok(missionHtml.includes('Token Craft (Сжатие)'));
+  assert.ok(missionHtml.includes('86.7%'));
+
+  const ribbonHtml = renderGlobalSignalRibbon(mockDash, { signalRibbonCollapsed: false });
+  assert.ok(ribbonHtml.includes('Token Craft:'));
+  assert.ok(ribbonHtml.includes('86.7%'));
+
+  // 4. Module integration & MCP get_control_center_status
+  await fs.writeFile(path.join(sb.hubRoot, 'control-plane-config.json'), JSON.stringify({ schemaVersion: 3, queuePaused: false }));
+  await fs.writeFile(path.join(sb.hubRoot, 'agent-scoreboard.json'), JSON.stringify({ schemaVersion: 1, calibrationMinRuns: 3, agents: [] }));
+  await fs.writeFile(path.join(sb.hubRoot, 'tickets-manifest.json'), JSON.stringify({ tickets: [] }));
+
+  const serverPath = path.join(CC_ROOT, 'src', 'server', 'mcp-server.mjs');
+  const child = spawn(process.execPath, [serverPath, '--data-dir', sb.dataDir], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      TOKEN_CRAFT_DB: dbFile,
+      DF_CONTROL_HUB_ROOT: sb.hubRoot,
+      DF_CONTROL_V2_ROOT: sb.dir,
+      DF_CONTROL_KB_ROOT: sb.dir,
+      DF_CONTROL_DEV_ROOT: sb.dir,
+    },
+  });
+  t.after(() => {
+    try { child.kill('SIGKILL'); } catch {}
+  });
+
+  const pending = new Map();
+  let buf = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+
+  let nextId = 1;
+  const rpc = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 20000);
+    pending.set(id, (msg) => {
+      clearTimeout(timer);
+      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+
+  await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't-314', version: '1.0' } });
+  const statusRes = await rpc('tools/call', { name: 'get_control_center_status', arguments: { forceRefresh: true } });
+  assert.ok(statusRes.content?.[0]?.text?.includes('Token Craft: 15,000 -> 2,000 tok (-86.7%'));
+  assert.equal(statusRes.structuredContent?.tokenCraft?.savedTokens, 13000);
+
+  const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
+  assert.ok(builtHtml.includes('token-craft-summary-panel'));
 });
