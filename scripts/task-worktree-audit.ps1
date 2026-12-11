@@ -4,7 +4,9 @@ param(
     [ValidateSet('Audit','Commit','Publish')]
     [string]$Mode = 'Audit',
     [string]$RepositoryRoot,
-    [string]$QuarantineConfigPath
+    [string]$QuarantineConfigPath,
+    [string]$PublishLocalRef,
+    [string]$PublishRemoteRef
 )
 
 Set-StrictMode -Version Latest
@@ -13,6 +15,49 @@ if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
     $RepositoryRoot = Split-Path -Parent $PSScriptRoot
 }
 Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
+
+function Read-QuarantineConfig([string]$Path) {
+    $pathFull = Assert-NoReparseAncestors -Path $Path -RequireFile
+    try {
+        $raw = Get-Content -LiteralPath $pathFull -Raw
+        $options = [System.Text.Json.JsonDocumentOptions]::new()
+        $options.AllowDuplicateProperties = $false
+        $document = [System.Text.Json.JsonDocument]::Parse($raw, $options)
+        $document.Dispose()
+        $config = $raw | ConvertFrom-Json -NoEnumerate
+    } catch { throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID' }
+    if ($config -isnot [pscustomobject] -or -not $config.PSObject.Properties['schemaVersion'] -or
+        $config.schemaVersion -ne 1 -or -not $config.PSObject.Properties['quarantines'] -or $config.quarantines -isnot [array]) {
+        throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID'
+    }
+    return $config
+}
+
+function Get-ReadOnlyRecoveryBranches($Config) {
+    $rules = $Config.PSObject.Properties['readOnlyRecoveryBranches']
+    if (-not $rules) { return }
+    if ($rules.Value -isnot [array]) { throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID' }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($rule in $rules.Value) {
+        if ($rule -isnot [pscustomobject] -or
+            @('taskId','branchPrefix','reason').Where({
+                $property = $rule.PSObject.Properties[$_]
+                -not $property -or $property.Value -isnot [string]
+            }).Count -gt 0 -or
+            $rule.taskId -cnotmatch '\AT-[0-9]{3,}\z' -or $rule.branchPrefix -cne "task/$($rule.taskId)" -or
+            -not $seen.Add($rule.taskId) -or [string]::IsNullOrWhiteSpace($rule.reason) -or $rule.reason -match '[\x00-\x1f\x7f]') {
+            throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID'
+        }
+        $rule
+    }
+}
+
+function Find-ReadOnlyRecoveryBranch([string]$Branch, [object[]]$Rules) {
+    foreach ($rule in $Rules) {
+        $prefix = $rule.branchPrefix
+        if ($Branch -ceq $prefix -or $Branch.StartsWith("$prefix-", [StringComparison]::Ordinal)) { return $rule }
+    }
+}
 
 function Invoke-GitText {
     param(
@@ -198,9 +243,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($QuarantineConfigPath)) { $QuarantineConfigPath = Join-Path $currentRoot 'config/worktree-quarantine.json' }
     try { $QuarantineConfigPath = [IO.Path]::GetFullPath($QuarantineConfigPath) }
     catch { throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_PATH_INVALID' }
-    $QuarantineConfigPath = Assert-NoReparseAncestors -Path $QuarantineConfigPath -RequireFile
-    $config = Get-Content -LiteralPath $QuarantineConfigPath -Raw | ConvertFrom-Json
-    if ($config.schemaVersion -ne 1 -or $null -eq $config.quarantines) { throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID' }
+    $config = Read-QuarantineConfig $QuarantineConfigPath
     foreach ($entry in @($config.quarantines)) {
         if (-not (Test-SafeRelativeManifestPath -Path ([string]$entry.relativeWorktree)) -or
             @($entry.paths).Count -eq 0 -or
@@ -216,51 +259,25 @@ try {
             }
         }
     }
-    $readOnlyRecoveryBranches = @(
-        if ($config.PSObject.Properties['readOnlyRecoveryBranches']) {
-            if ($null -eq $config.readOnlyRecoveryBranches) { throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID' }
-            foreach ($recEntry in @($config.readOnlyRecoveryBranches)) {
-                $tId = [string]$recEntry.taskId
-                $bPrefix = [string]$recEntry.branchPrefix
-                $recReason = [string]$recEntry.reason
-                if ($tId -cnotmatch '^T-[0-9]{3,}$' -or
-                    $bPrefix -cne ("task/$tId") -or
-                    [string]::IsNullOrWhiteSpace($recReason)) {
-                    throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID'
-                }
-                [pscustomobject]@{
-                    taskId       = $tId
-                    branchPrefix = $bPrefix
-                    reason       = $recReason
-                }
-            }
-        } else {
-            $canonicalQuarantinePath = Join-Path $PSScriptRoot '../config/worktree-quarantine.json'
-            if (Test-Path -LiteralPath $canonicalQuarantinePath -PathType Leaf) {
-                $canonicalConfig = Get-Content -LiteralPath $canonicalQuarantinePath -Raw | ConvertFrom-Json -ErrorAction Stop
-                if ($canonicalConfig.PSObject.Properties['readOnlyRecoveryBranches']) {
-                    if ($null -eq $canonicalConfig.readOnlyRecoveryBranches) {
-                        throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID'
-                    }
-                    foreach ($recEntry in @($canonicalConfig.readOnlyRecoveryBranches)) {
-                        $tId = [string]$recEntry.taskId
-                        $bPrefix = [string]$recEntry.branchPrefix
-                        $recReason = [string]$recEntry.reason
-                        if ($tId -cnotmatch '^T-[0-9]{3,}$' -or
-                            $bPrefix -cne ("task/$tId") -or
-                            [string]::IsNullOrWhiteSpace($recReason)) {
-                            throw 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID'
-                        }
-                        [pscustomobject]@{
-                            taskId       = $tId
-                            branchPrefix = $bPrefix
-                            reason       = $recReason
-                        }
-                    }
-                }
+    $canonicalPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../config/worktree-quarantine.json'))
+    $canonical = if ($QuarantineConfigPath -ieq $canonicalPath) { $config } else { Read-QuarantineConfig $canonicalPath }
+    $readOnlyRecoveryBranches = @(Get-ReadOnlyRecoveryBranches $canonical)
+    if ($QuarantineConfigPath -ine $canonicalPath) {
+        $readOnlyRecoveryBranches += @(Get-ReadOnlyRecoveryBranches $config)
+    }
+    if ($PSBoundParameters.ContainsKey('PublishLocalRef') -or $PSBoundParameters.ContainsKey('PublishRemoteRef')) {
+        if ($Mode -cne 'Publish' -or $PublishLocalRef -cnotmatch '\Arefs/\S+\z' -or $PublishRemoteRef -cnotmatch '\Arefs/\S+\z') {
+            throw 'WORKTREE_AUDIT_PUBLISH_REFS_INVALID'
+        }
+        foreach ($ref in @($PublishLocalRef, $PublishRemoteRef)) {
+            if (-not $ref.StartsWith('refs/heads/', [StringComparison]::Ordinal)) { continue }
+            $rule = Find-ReadOnlyRecoveryBranch -Branch $ref.Substring('refs/heads/'.Length) -Rules $readOnlyRecoveryBranches
+            if ($rule) {
+                Write-Output ('BLOCKED: ' + $rule.reason + ' and cannot be published: ' + $ref)
+                exit 1
             }
         }
-    )
+    }
 
     $failed = $false
     $registeredTaskPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -339,21 +356,16 @@ try {
                 throw 'WORKTREE_AUDIT_PUBLISH_BRANCH_UNVERIFIED'
             }
             if ($branchOutput.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($branchOutput[0])) {
-                $blockedRecovery = $false
-                foreach ($recEntry in $readOnlyRecoveryBranches) {
-                    $recPattern = '^' + [regex]::Escape($recEntry.branchPrefix) + '(?:-|$)'
-                    if ($branchOutput[0] -cmatch $recPattern) {
-                        if ($Mode -ceq 'Commit') {
-                            Write-Output ('BLOCKED: ' + $recEntry.reason + '; commit through its recovery task: ' + $relativeWorktree)
-                        } else {
-                            Write-Output ('BLOCKED: ' + $recEntry.reason + ' and cannot be published: ' + $relativeWorktree)
-                        }
-                        $failed = $true
-                        $blockedRecovery = $true
-                        break
+                $rule = Find-ReadOnlyRecoveryBranch -Branch $branchOutput[0] -Rules $readOnlyRecoveryBranches
+                if ($rule) {
+                    if ($Mode -ceq 'Commit') {
+                        Write-Output ('BLOCKED: ' + $rule.reason + '; commit through its recovery task: ' + $relativeWorktree)
+                    } else {
+                        Write-Output ('BLOCKED: ' + $rule.reason + ' and cannot be published: ' + $relativeWorktree)
                     }
+                    $failed = $true
+                    continue
                 }
-                if ($blockedRecovery) { continue }
             }
         }
         $taskBranch = [regex]::Match([string]$record.Branch, '^task/(?<id>T-[0-9]{3,})(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$')

@@ -86,6 +86,8 @@ function Invoke-GitProcess([string[]]$Arguments,[hashtable]$Environment=@{},[str
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = $utf8
+    $startInfo.StandardErrorEncoding = $utf8
     foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
     foreach ($entry in $Environment.GetEnumerator()) { $startInfo.Environment[$entry.Key] = [string]$entry.Value }
     $process = [Diagnostics.Process]::new()
@@ -121,6 +123,14 @@ function Find-GitForWindowsShellRoot([string[]]$StartPaths) {
     }
     return $null
 }
+function ConvertTo-FixtureMsysPath([string]$Cygpath, [string]$Path) {
+    # cygpath -u can emit /tmp, whose target depends on the child process environment.
+    $result = Invoke-GitProcess -Executable $Cygpath -Arguments @('-m', '--', $Path)
+    if ($result.ExitCode -ne 0 -or $result.StdOut.Trim() -notmatch '^(?<drive>[A-Z]):(?<suffix>/.*)$') {
+        throw ('GIT_IDENTITY_SHIM_PATH_CONVERSION_FAILED:' + $result.ExitCode)
+    }
+    return '/' + $Matches.drive.ToLowerInvariant() + $Matches.suffix
+}
 function New-PwshShim([string]$Directory,[string]$LogPath) {
     $gitExe = (Get-Command git -ErrorAction Stop).Source
     $execPathOutput = @(& git --exec-path 2>$null)
@@ -139,6 +149,25 @@ printf '%s\000' "$#" >> "$PWSSHIM_LOG"
 for argument in "$@"; do printf '%s\000' "$argument" >> "$PWSSHIM_LOG"; done
 printf '\000' >> "$PWSSHIM_LOG"
 case "$PWSSHIM_MODE" in
+    recovery-policy)
+        case "${4:-}" in
+            *task-worktree-audit.ps1)
+                shift 4
+                exec "$(cygpath -u "$PWSSHIM_REAL_PWSH")" -NoLogo -NoProfile -File "$PWSSHIM_REAL_AUDIT" "$@"
+                ;;
+        esac
+        ;;
+    integrity-block|integrity-block-final)
+        case "${4:-}" in
+            *install-portable-hooks.ps1)
+                if [ "$PWSSHIM_MODE" = integrity-block ] || [ -f "$PWSSHIM_STATE" ]; then
+                    echo 'PORTABLE_HOOK_CANONICAL_DRIFT:pre-push' >&2
+                    exit 25
+                fi
+                : > "$PWSSHIM_STATE"
+                ;;
+        esac
+        ;;
     precommit-block)
         case "$*" in *verify-git-identity.ps1*) exit 23 ;; esac
         ;;
@@ -159,23 +188,16 @@ exit 0
 '@
     & $sh -c 'chmod +x "$1"' sh $shim
     if ($LASTEXITCODE -ne 0) { throw 'GIT_IDENTITY_PWSH_SHIM_NOT_EXECUTABLE' }
-    $previousOutputEncoding = [Console]::OutputEncoding
-    try {
-        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $logPosix = (& $cygpath -u $LogPath).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($logPosix)) { throw 'GIT_IDENTITY_SHIM_LOG_PATH_INVALID' }
-        return [pscustomobject]@{
-            Directory=$Directory
-            ShellPath=$sh
-            DirectoryPosix=(& $cygpath -u $Directory).Trim()
-            LogPath=$logPosix
-            StatePath=(& $cygpath -u (Join-Path $Directory 'state.txt')).Trim()
-            PrePushHookPosix=(& $cygpath -u (Join-Path $repoRoot '.githooks/pre-push')).Trim()
-            PreCommitHookPosix=(& $cygpath -u (Join-Path $repoRoot '.githooks/pre-commit')).Trim()
-            Sh=$sh
-        }
-    } finally {
-        [Console]::OutputEncoding = $previousOutputEncoding
+    return [pscustomobject]@{
+        Directory=$Directory
+        ShellPath=$sh
+        Cygpath=$cygpath
+        DirectoryPosix=(ConvertTo-FixtureMsysPath $cygpath $Directory)
+        LogPath=(ConvertTo-FixtureMsysPath $cygpath $LogPath)
+        StatePath=(ConvertTo-FixtureMsysPath $cygpath (Join-Path $Directory 'state.txt'))
+        PrePushHookPosix=(ConvertTo-FixtureMsysPath $cygpath (Join-Path $repoRoot '.githooks/pre-push'))
+        PreCommitHookPosix=(ConvertTo-FixtureMsysPath $cygpath (Join-Path $repoRoot '.githooks/pre-commit'))
+        Sh=$sh
     }
 }
 function New-HookProxy([string]$Directory) {
@@ -526,24 +548,51 @@ try {
         }
         $remoteRefs = Invoke-GitFixture -Directory $hookRemote -Arguments @('for-each-ref','refs/heads/task/')
         if ($remoteRefs) { throw 'REJECTED_PUSH_CHANGED_FIXTURE_REMOTE' }
-        Remove-Item -LiteralPath (Join-Path $scratch 'pwsh-calls.bin')
-        $result = Invoke-GitProcess -Arguments @('-C',$hookRepo,'push','origin','task/T-902-hook-b') -Environment $script:hookTestEnvironment
+        $pushArgs = @('-C',$hookRepo,'push','origin','task/T-902-hook-b')
+        $logPath = Join-Path $scratch 'pwsh-calls.bin'
+        $statePath = Join-Path $scratch 'pwsh-shim/state.txt'
+        try {
+            foreach ($mode in @('integrity-block','integrity-block-final')) {
+                Remove-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
+                $rejectEnvironment = $script:hookTestEnvironment.Clone()
+                $rejectEnvironment.PWSSHIM_MODE = $mode
+                $blocked = Invoke-GitProcess -Arguments $pushArgs -Environment $rejectEnvironment
+                $blockedCalls = @((Read-PwshShimCalls -LogPath $logPath).Calls)
+                $expectedCount = if ($mode -ceq 'integrity-block') { 4 } else { 8 }
+                if ($blocked.ExitCode -eq 0 -or $blocked.StdErr -notmatch 'portable Git hook verification failed' -or
+                    $blockedCalls.Count -ne $expectedCount -or
+                    [string]::Join(' ',$blockedCalls[-1]) -notlike '*install-portable-hooks.ps1*') {
+                    throw ('PUSH_INTEGRITY_REFUSAL_NOT_ENFORCED:' + $mode + ':' + $blocked.StdErr)
+                }
+                if (Invoke-GitFixture -Directory $hookRemote -Arguments @('for-each-ref','refs/heads/task/')) {
+                    throw 'PUSH_INTEGRITY_FAILURE_CHANGED_FIXTURE_REMOTE'
+                }
+            }
+        } finally {
+            Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $logPath
+        $result = Invoke-GitProcess -Arguments $pushArgs -Environment $script:hookTestEnvironment
         if ($result.ExitCode -ne 0) { throw ('SINGLE_TASK_PUSH_FAILED:' + $result.StdErr) }
         $calls = @((Read-PwshShimCalls -LogPath (Join-Path $scratch 'pwsh-calls.bin')).Calls)
-        if ($calls.Count -ne 6 -or
+        if ($calls.Count -ne 8 -or
             [string]::Join(' ',$calls[0]) -notlike '*verify-git-hook-context.ps1*' -or
             [string]::Join(' ',$calls[1]) -notlike '*task-worktree-audit.ps1*-Mode Publish*' -or
             [string]::Join(' ',$calls[2]) -notlike '*verify-git-identity.ps1*-PassThruPublishedMainSha*' -or
-            [string]::Join(' ',$calls[3]) -notlike '*verify-task-scope.ps1*-TaskId T-902*' -or
-            [string]::Join(' ',$calls[4]) -notlike '*verify-push-size.ps1*') {
+            [string]::Join(' ',$calls[3]) -notlike '*install-portable-hooks.ps1*-CanonicalMainRoot*-VerifyOnly*-TrustedMainSha*' -or
+            [string]::Join(' ',$calls[4]) -notlike '*verify-task-scope.ps1*-TaskId T-902*' -or
+            [string]::Join(' ',$calls[5]) -notlike '*verify-push-size.ps1*' -or
+            [string]::Join(' ',$calls[6]) -notlike '*quality-gate.ps1*' -or
+            [string]::Join(' ',$calls[7]) -cne [string]::Join(' ',$calls[3])) {
             throw 'PRE_PUSH_TASK_CHECK_SEQUENCE_INVALID'
         }
         $verifyRange = Get-PwshParameterValue -Arguments $calls[2] -Name '-CommitRange'
-        $scopeBase = Get-PwshParameterValue -Arguments $calls[3] -Name '-BaseRef'
-        $scopeHead = Get-PwshParameterValue -Arguments $calls[3] -Name '-ExpectedHeadSha'
-        $gateBase = Get-PwshParameterValue -Arguments $calls[5] -Name '-BaseRef'
-        $gateRange = Get-PwshParameterValue -Arguments $calls[5] -Name '-PushRange'
-        if ($verifyRange -cne $hookShaB -or $scopeHead -cne $hookShaB -or $gateRange -cne $verifyRange -or
+        $scopeBase = Get-PwshParameterValue -Arguments $calls[4] -Name '-BaseRef'
+        $scopeHead = Get-PwshParameterValue -Arguments $calls[4] -Name '-ExpectedHeadSha'
+        $gateBase = Get-PwshParameterValue -Arguments $calls[6] -Name '-BaseRef'
+        $gateRange = Get-PwshParameterValue -Arguments $calls[6] -Name '-PushRange'
+        $integritySha = Get-PwshParameterValue -Arguments $calls[3] -Name '-TrustedMainSha'
+        if ($integritySha -cne $publishedMain -or $verifyRange -cne $hookShaB -or $scopeHead -cne $hookShaB -or $gateRange -cne $verifyRange -or
             $scopeBase -cne $publishedMain -or $gateBase -cne $publishedMain) {
             throw 'TASK_PUSH_REVISIONS_MISMATCH'
         }
@@ -584,7 +633,9 @@ try {
             PATH=($script:hookShim.Directory + [IO.Path]::PathSeparator + $env:PATH)
             PWSSHIM_LOG=$script:hookShim.LogPath
             PWSSHIM_STATE=$script:hookShim.StatePath
-            PWSSHIM_MODE='pass'
+            PWSSHIM_MODE='recovery-policy'
+            PWSSHIM_REAL_PWSH=(Get-Process -Id $PID).Path
+            PWSSHIM_REAL_AUDIT=(Join-Path $repoRoot 'scripts/task-worktree-audit.ps1')
             PWSSHIM_DIR=$script:hookShim.DirectoryPosix
             REAL_PRE_PUSH_HOOK=$script:hookShim.PrePushHookPosix
             REAL_PRE_COMMIT_HOOK=$script:hookShim.PreCommitHookPosix
@@ -683,10 +734,15 @@ try {
         if ($result.ExitCode -eq 0) { throw 'PRE_COMMIT_OVERRIDE_WAS_NOT_BLOCKED' }
         if ((Invoke-GitFixture -Directory $hookRepo -Arguments @('rev-parse','HEAD')) -cne $before) { throw 'PRE_COMMIT_BLOCK_CREATED_COMMIT' }
         $calls = @((Read-PwshShimCalls -LogPath $logPath).Calls)
-        if ($calls.Count -ne 3 -or
+        if ($calls.Count -ne 4 -or
             [string]::Join(' ',$calls[0]) -notlike '*verify-git-hook-context.ps1*' -or
-            [string]::Join(' ',$calls[1]) -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
-            [string]::Join(' ',$calls[2]) -notlike '*verify-git-identity.ps1*') { throw 'PRE_COMMIT_OVERRIDE_HOOK_SEQUENCE_INVALID' }
+            [string]::Join(' ',$calls[1]) -notlike '*verify-runtime.ps1* -Quiet' -or
+            [string]::Join(' ',$calls[2]) -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
+            [string]::Join(' ',$calls[3]) -notlike '*verify-git-identity.ps1*' -or
+            $result.StdErr -notmatch 'explicit Git identity/config environment overrides block commit') {
+            $stderr = $result.StdErr.Trim() -replace '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+', '<redacted>'
+            throw ('PRE_COMMIT_OVERRIDE_HOOK_SEQUENCE_INVALID: calls={0}; exit={1}; stderr={2}' -f $calls.Count,$result.ExitCode,$stderr)
+        }
     }
     Case 'GIT-ID-017 pre-commit repairs drift but aborts the commit captured with stale identity' {
         WriteText (Join-Path $hookRepo 'repaired.txt') 'repaired commit'
@@ -709,13 +765,14 @@ try {
             throw ('PRE_COMMIT_REPAIR_DID_NOT_REQUIRE_SAFE_RETRY:' + $result.StdErr)
         }
         $calls = @((Read-PwshShimCalls -LogPath $logPath).Calls)
-        if ($calls.Count -ne 5) { throw ('PRE_COMMIT_REPAIR_CALL_COUNT_INVALID:' + $calls.Count) }
+        if ($calls.Count -ne 6) { throw ('PRE_COMMIT_REPAIR_CALL_COUNT_INVALID:' + $calls.Count) }
         $sequence = @($calls | ForEach-Object { [string]::Join(' ',$_) })
         if ($sequence[0] -notlike '*verify-git-hook-context.ps1*' -or
-            $sequence[1] -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
-            $sequence[2] -notlike '*verify-git-identity.ps1*' -or
-            $sequence[3] -notlike '*configure-local.ps1*' -or
-            $sequence[4] -notlike '*verify-git-identity.ps1*') {
+            $sequence[1] -notlike '*verify-runtime.ps1* -Quiet' -or
+            $sequence[2] -notlike '*task-worktree-audit.ps1*-Mode Commit*' -or
+            $sequence[3] -notlike '*verify-git-identity.ps1*' -or
+            $sequence[4] -notlike '*configure-local.ps1*' -or
+            $sequence[5] -notlike '*verify-git-identity.ps1*') {
             throw 'PRE_COMMIT_REPAIR_HOOK_SEQUENCE_INVALID'
         }
         if ((Invoke-GitFixture -Directory $hookRepo -Arguments @('rev-parse','HEAD')) -cne $before) { throw 'STALE_IDENTITY_COMMIT_WAS_CREATED' }
@@ -1126,7 +1183,29 @@ function Assert-GitWorktreeEnvironment {
             }
         }
     }
-    if ($passed -ne 44) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 44, got ' + $passed) }
+    Case 'GIT-ID-045 shim file paths are independent of the child process temporary directory' {
+        $conversionTemp = Join-Path $scratch 'convert-temp'
+        $executionTemp = Join-Path $scratch 'execute-temp'
+        [void][IO.Directory]::CreateDirectory($executionTemp)
+        $probe = Join-Path $conversionTemp 'probe.txt'
+        WriteText $probe 'temporary path fixture'
+        $savedTemp = $env:TEMP
+        $savedTmp = $env:TMP
+        try {
+            $env:TEMP = $conversionTemp
+            $env:TMP = $conversionTemp
+            $pathInShell = ConvertTo-FixtureMsysPath $hookShim.Cygpath $probe
+        } finally {
+            $env:TEMP = $savedTemp
+            $env:TMP = $savedTmp
+        }
+        $found = Invoke-GitProcess -Executable $hookShim.ShellPath -Arguments @('-c','test -f "$1"','sh',$pathInShell) -Environment @{
+            TEMP=$executionTemp
+            TMP=$executionTemp
+        }
+        if ($found.ExitCode -ne 0) { throw 'GIT_IDENTITY_SHIM_FILE_NOT_FOUND_WITH_DIFFERENT_TEMP' }
+    }
+    if ($passed -ne 45) { throw ('GIT_IDENTITY_REGRESSION_COUNT_MISMATCH: expected 45, got ' + $passed) }
     Write-Output ('GIT-IDENTITY-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

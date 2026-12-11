@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ -L "$1" ]; then
+    echo "commit-msg: commit message file is missing or unsafe" >&2
+    exit 1
+fi
+if ! message=$(git stripspace --strip-comments < "$1"); then
+    echo "commit-msg: could not read the commit message" >&2
+    exit 1
+fi
+subject=$(printf '%s\n' "$message" | sed -n '1p')
+
+# Keep Git's generated merge and revert subjects and its autosquash commands usable.
+case "$subject" in
+    "Merge "*) exit 0 ;;
+    'Revert "'*) exit 0 ;;
+    "fixup! "*) subject=${subject#fixup! } ;;
+    "squash! "*) subject=${subject#squash! } ;;
+    "amend! "*) subject=${subject#amend! } ;;
+esac
+
+if ! printf '%s\n' "$subject" | grep -Eq '^[a-z][a-z0-9-]*(\([^()]+\))?!?: [^[:space:]]'; then
+    echo "commit-msg: use a Conventional Commit subject, for example fix(scope): describe the change" >&2
+    exit 1
+fi
