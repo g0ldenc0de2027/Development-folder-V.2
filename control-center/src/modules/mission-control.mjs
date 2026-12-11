@@ -29,6 +29,35 @@ async function readTemplateInboxSummary(v2Root) {
   return { configured: true, pendingCount, acceptedCount, rejectedCount };
 }
 
+export const WAVE_MANIFEST_NAME = /^tickets[a-zA-Z0-9._-]*\.json$/;
+
+export async function resolveWaveLaunch(args, { roots, store }) {
+  if (!roots.hubRoot) throw new Error('HUB_ROOT_NOT_CONFIGURED');
+  const cfg = await store.readControlConfig();
+  if (cfg.queuePaused) {
+    throw new Error('QUEUE_PAUSED_RESUME_BEFORE_RUN');
+  }
+  const manifestName = String(args?.manifestName || 'tickets-manifest.json');
+  if (!WAVE_MANIFEST_NAME.test(manifestName)) {
+    throw new Error('INVALID_MANIFEST_NAME');
+  }
+  const manifestPath = path.join(roots.hubRoot, manifestName);
+  const scriptPath = path.join(roots.hubRoot, 'Invoke-AutoOrchestrator.ps1');
+  const maxParallel = Number(args?.maxParallel) || cfg.maxParallelWave || 3;
+  const jobArgs = [
+    '-Action', 'RunWave',
+    '-ManifestPath', manifestPath,
+    '-MaxParallel', String(maxParallel),
+    '-TimeoutMinutes', String(cfg.defaultTimeoutMinutes || 25),
+    '-MaxAttempts', String(cfg.defaultMaxAttempts || 2),
+    '-ControlConfigPath', store.controlConfigPath,
+  ];
+  if (args?.enableFailover ?? cfg.enableFailover) {
+    jobArgs.push('-EnableFailover');
+  }
+  return { manifestName, manifestPath, scriptPath, maxParallel, jobArgs };
+}
+
 export function createMissionControlModule() {
   let cachedDoctor = null;
 
@@ -86,29 +115,7 @@ export function createMissionControlModule() {
           }
 
           if (action === 'run_wave') {
-            if (!roots.hubRoot) throw new Error('HUB_ROOT_NOT_CONFIGURED');
-            const cfg = await store.readControlConfig();
-            if (cfg.queuePaused) {
-              throw new Error('QUEUE_PAUSED_RESUME_BEFORE_RUN');
-            }
-            const manifestName = String(args?.manifestName || 'tickets-manifest.json');
-            if (!/^tickets[a-zA-Z0-9._-]*\.json$/.test(manifestName)) {
-              throw new Error('INVALID_MANIFEST_NAME');
-            }
-            const manifestPath = path.join(roots.hubRoot, manifestName);
-            const scriptPath = path.join(roots.hubRoot, 'Invoke-AutoOrchestrator.ps1');
-            const maxParallel = Number(args?.maxParallel) || cfg.maxParallelWave || 3;
-            const jobArgs = [
-              '-Action', 'RunWave',
-              '-ManifestPath', manifestPath,
-              '-MaxParallel', String(maxParallel),
-              '-TimeoutMinutes', String(cfg.defaultTimeoutMinutes || 25),
-              '-MaxAttempts', String(cfg.defaultMaxAttempts || 2),
-              '-ControlConfigPath', store.controlConfigPath,
-            ];
-            if (args?.enableFailover ?? cfg.enableFailover) {
-              jobArgs.push('-EnableFailover');
-            }
+            const { manifestName, scriptPath, maxParallel, jobArgs } = await resolveWaveLaunch(args, ctx);
             const job = supervisor.launchPowershellJob({
               kind: 'run_wave',
               ticketId: manifestName,

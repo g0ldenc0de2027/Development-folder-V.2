@@ -1,5 +1,5 @@
 import { renderCommandPaletteModal } from './command-palette.mjs';
-import { esc } from './components.mjs';
+import { esc, getHubNotice, resolveClickAction } from './components.mjs';
 import { createAntigravityTransport } from './transport.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './views/analytics-views.mjs';
 import { renderTicketDrawer } from './views/delivery-views.mjs';
@@ -10,6 +10,17 @@ import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/ope
 import { getView } from './views/registry.mjs';
 
 const transport = createAntigravityTransport();
+const ideViewActions = new Set([
+  'analytics-granularity', 'analytics-sync', 'analytics-task-filter', 'close-drawer',
+  'close-modal', 'close-signals-drawer', 'copy-batch-summary', 'cycle-theme', 'exec-cmdk',
+  'export-analytics-csv', 'export-analytics-json', 'filter-extended', 'filter-free-radar',
+  'inspect-ticket', 'jump-next-blocker', 'open-cmdk', 'open-link',
+  'open-project-analytics', 'open-signals-drawer', 'refresh-now', 'refresh-pr-digest',
+  'refresh-prs', 'read-ticket-artifact', 'read-v2-card', 'set-channel', 'set-leaderboard-metric',
+  'set-log-filter', 'set-models-sort', 'set-queue-filter', 'set-tasks-mode', 'set-usage-period',
+  'switch-group', 'switch-signals-drawer-tab', 'switch-tab', 'toggle-hidden-codex',
+  'toggle-signal-ribbon', 'toggle-signals-drawer', 'view-job-log',
+]);
 
 function readSavedTheme() {
   try {
@@ -48,7 +59,6 @@ const state = {
   analyticsGranularity: 'day',
   analyticsVelocityWindow: '24h',
   analyticsPeriodDays: 7,
-  analyticsSyncing: false,
   projectPlanModal: null,
   calibrator: { S: 2, M: 2, L: 1, XL: 0, rateRub: null },
   tasksViewMode: 'kanban',
@@ -106,9 +116,13 @@ function addToast(message, kind = 'ok') {
 function renderToasts() {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
-  stack.innerHTML = state.toasts
-    .map((t) => `<div class="toast ${t.kind === 'err' ? 'toast-err' : 'toast-ok'}">${esc(t.message)}</div>`)
-    .join('');
+  const toasts = state.toasts.map(({ kind, message }) => {
+    const toast = document.createElement('div');
+    toast.className = kind === 'err' ? 'toast toast-err' : 'toast toast-ok';
+    toast.textContent = String(message ?? '');
+    return toast;
+  });
+  stack.replaceChildren(...toasts);
 }
 
 function isUserEditingInput() {
@@ -124,34 +138,6 @@ function isUserEditingInput() {
 
 let refreshInFlight = null;
 let refreshSeq = 0;
-let analyticsSyncInFlight = null;
-let cliFreshnessLastAttemptMs = 0;
-let cliFreshnessInFlight = null;
-let freeScanLastAttemptMs = 0;
-let freeScanInFlight = null;
-
-function maybeAutoCheckCliFreshness() {
-  const cf = state.dashboard?.summaries?.['fleet-models']?.cliFreshness;
-  if (!cf?.autoCheckDue || cliFreshnessInFlight) return;
-  if (Date.now() - cliFreshnessLastAttemptMs < 60_000) return;
-  cliFreshnessLastAttemptMs = Date.now();
-  cliFreshnessInFlight = transport.callTool('app_check_cli_freshness', { force: false })
-    .then(() => refreshDashboard(true, { background: true }))
-    .catch(() => {})
-    .finally(() => { cliFreshnessInFlight = null; });
-}
-
-function maybeAutoScanFreeModels() {
-  const radar = state.dashboard?.summaries?.['fleet-models']?.freeModelsRadar;
-  if (!radar?.autoCheckDue || freeScanInFlight) return;
-  if (Date.now() - freeScanLastAttemptMs < 60_000) return;
-  freeScanLastAttemptMs = Date.now();
-  freeScanInFlight = transport.callTool('app_scan_free_models', { force: false })
-    .then(() => refreshDashboard(true, { background: true }))
-    .catch(() => {})
-    .finally(() => { freeScanInFlight = null; });
-}
-
 function getViewerPort() {
   const raw = Number(state.dashboard?.summaries?.['queue-workbenches']?.projectViewer?.port);
   return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 8765;
@@ -179,37 +165,6 @@ function setActiveGroup(groupId) {
     state.activeTab = target.id;
     state.lastTabByGroup[groupId] = target.id;
   }
-}
-
-async function ensureAnalyticsHydrated({ forceRefresh = false } = {}) {
-  const pa = state.dashboard?.summaries?.['project-analytics'] || {};
-  if (!pa.configured) return;
-  if (!forceRefresh && (pa.projects?.length > 0 || analyticsSyncInFlight)) return;
-
-  if (analyticsSyncInFlight) return analyticsSyncInFlight;
-  state.analyticsSyncing = true;
-  render();
-  analyticsSyncInFlight = (async () => {
-    try {
-      const selProj = getSelectedAnalyticsProject(state);
-      await transport.callTool('app_project_analytics_query', {
-        action: forceRefresh ? 'refresh' : 'sync',
-        projectId: selProj?.id || undefined,
-        window: state.analyticsVelocityWindow || '24h',
-        days: Number(state.analyticsPeriodDays) || 7,
-        autoStart: true,
-        port: getViewerPort(),
-      });
-      await refreshDashboard(true);
-    } catch (err) {
-      addToast(err.message || 'Не удалось загрузить аналитику проекта', 'err');
-    } finally {
-      analyticsSyncInFlight = null;
-      state.analyticsSyncing = false;
-      render();
-    }
-  })();
-  return analyticsSyncInFlight;
 }
 
 async function refreshDashboard(skipPrFetch = true, { background = false } = {}) {
@@ -251,7 +206,7 @@ function renderModals() {
     const pm = state.pricingModal;
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Тариф модели: ${esc(pm.modelKey)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -277,7 +232,7 @@ function renderModals() {
   if (state.addProviderModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Добавить новый ИИ / IDE провайдер</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -307,7 +262,7 @@ function renderModals() {
     const manifests = state.dashboard?.summaries?.['queue-workbenches']?.manifests || [];
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(620px,100%);" onclick="event.stopPropagation()">
+        <div class="modal" style="width:min(620px,100%);">
           <div class="modal-head"><strong>Поставить новую задачу ИИ-оркестратору</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -342,7 +297,7 @@ function renderModals() {
   if (state.newV2TaskModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Создать канонический Git-ворктри V2 (df task new)</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -361,7 +316,7 @@ function renderModals() {
   if (state.addExtensionModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>Добавить команду-расширение Папки разработчика</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -384,7 +339,7 @@ function renderModals() {
     const pp = state.projectPlanModal;
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(560px,100%);" onclick="event.stopPropagation()">
+        <div class="modal" style="width:min(560px,100%);">
           <div class="modal-head"><strong>Параметры сроков и бюджета: ${esc(pp.name || pp.projectId)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
@@ -413,7 +368,7 @@ function renderModals() {
   if (state.artifactModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(840px,100%);" onclick="event.stopPropagation()">
+        <div class="modal" style="width:min(840px,100%);">
           <div class="modal-head"><strong>${esc(state.artifactModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body"><div class="log-viewer">${esc(state.artifactModal.content)}</div></div>
         </div>
@@ -422,7 +377,7 @@ function renderModals() {
   if (state.confirmModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal">
           <div class="modal-head"><strong>${esc(state.confirmModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body"><div>${esc(state.confirmModal.message)}</div></div>
           <div class="modal-foot">
@@ -435,11 +390,28 @@ function renderModals() {
   return '';
 }
 
+function renderBootStatus(root, errorMessage) {
+  const loader = document.createElement('div');
+  loader.className = 'boot-loader';
+  const message = document.createElement('div');
+  if (errorMessage === undefined) {
+    const spinner = document.createElement('div');
+    spinner.className = 'boot-spinner';
+    loader.append(spinner);
+    message.textContent = 'Подключение к DF Control Center...';
+  } else {
+    message.className = 'pill pill-danger';
+    message.textContent = `Ошибка инициализации: ${errorMessage}`;
+  }
+  loader.append(message);
+  root.replaceChildren(loader);
+}
+
 function render() {
   const root = document.getElementById('app-root');
   if (!root) return;
   if (!state.dashboard) {
-    root.innerHTML = `<div class="boot-loader"><div class="boot-spinner"></div><div>Подключение к DF Control Center...</div></div>`;
+    renderBootStatus(root);
     return;
   }
 
@@ -448,6 +420,7 @@ function render() {
   const winScrollY = window.scrollY;
 
   const d = state.dashboard;
+  const hubNotice = getHubNotice(d.roots);
   const mc = d.summaries['mission-control'] || {};
   const pa = d.summaries['project-analytics'] || {};
   const te = d.summaries['template-evolution'] || {};
@@ -530,10 +503,7 @@ function render() {
             <span>Авто</span>
           </label>
           <button class="btn btn-sm" data-action="refresh-now">↻ Обновить</button>
-          <button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">
-            ${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}
-          </button>
-          <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
+          <span class="pill" title="Управление очередью доступно из локального терминала">Только чтение</span>
         </div>
       </header>
       ${renderGlobalSignalRibbon(d, state)}
@@ -561,7 +531,7 @@ function render() {
           </div>
 
           <div class="sidebar-foot">
-            <div>Очередь ИИ: <strong>${mc.queuePaused ? 'НА ПАУЗЕ' : 'АКТИВНА'}</strong></div>
+            <div title="${esc(hubNotice)}">Очередь ИИ: <strong>${hubNotice ? 'НЕДОСТУПНА' : (mc.queuePaused ? 'НА ПАУЗЕ' : 'АКТИВНА')}</strong></div>
             <div>Аналитика: <strong>${pa.running ? `LIVE :${esc(pa.port || 8765)}` : (pa.configured ? 'Готова' : 'Не задана')}</strong></div>
             <div>Обновлено: ${esc(new Date(d.generatedAtUtc).toLocaleTimeString('ru-RU'))}</div>
           </div>
@@ -595,6 +565,13 @@ function render() {
     <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
   `;
 
+  for (const button of root.querySelectorAll('button[data-action]')) {
+    const readsGitDiff = button.dataset.action === 'read-ticket-artifact' && button.dataset.kind === 'git-diff';
+    if (!ideViewActions.has(button.dataset.action) || readsGitDiff) {
+      button.disabled = true;
+      button.title = 'Недоступно в режиме чтения IDE';
+    }
+  }
   renderToasts();
   const nextLogEl = document.getElementById('main-log-viewer');
   if (nextLogEl && prevLogScroll > 0) nextLogEl.scrollTop = prevLogScroll;
@@ -719,7 +696,7 @@ document.addEventListener('keydown', (ev) => {
 });
 
 document.addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('[data-action]');
+  const btn = resolveClickAction(ev.target);
   if (!btn) return;
   const action = btn.dataset.action;
 
@@ -798,30 +775,9 @@ document.addEventListener('click', async (ev) => {
       if (kind === 'switch-tab') {
         setActiveTab(btn.dataset.tab);
         render();
-        if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
-          ensureAnalyticsHydrated();
-        }
         return;
       }
-      if (kind === 'quick-tool') {
-        const toolName = btn.dataset.tool;
-        const toolArgs = toolName === 'app_project_analytics_query'
-          ? { action: 'sync', autoStart: true, window: state.analyticsVelocityWindow, days: state.analyticsPeriodDays }
-          : {};
-        await transport.callTool(toolName, toolArgs);
-        await refreshDashboard(true);
-        return addToast(`Выполнено: ${toolName}`);
-      }
-      if (kind === 'open-add-provider') {
-        setActiveTab('fleet-models');
-        state.addProviderModal = true;
-        return render();
-      }
-      if (kind === 'open-add-extension') {
-        setActiveTab('extensions-system');
-        state.addExtensionModal = true;
-        return render();
-      }
+      if (kind === 'refresh-prs') return await refreshDashboard(false);
       if (kind === 'open-ticket') {
         setActiveTab('queue-workbenches');
         state.selectedTicketId = btn.dataset.ticket;
@@ -836,12 +792,8 @@ document.addEventListener('click', async (ev) => {
     if (action === 'switch-group') {
       setActiveGroup(btn.dataset.group);
       render();
-      if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
-        ensureAnalyticsHydrated();
-      }
       if (state.activeTab === 'pr-release-gate' && (state.dashboard?.summaries?.['pr-release-gate']?.repos || []).length === 0) {
-        await transport.callTool('app_refresh_prs', {});
-        await refreshDashboard(true);
+        await refreshDashboard(false);
       }
       return;
     }
@@ -849,12 +801,8 @@ document.addEventListener('click', async (ev) => {
     if (action === 'switch-tab') {
       setActiveTab(btn.dataset.tab);
       render();
-      if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
-        ensureAnalyticsHydrated();
-      }
       if (state.activeTab === 'pr-release-gate' && (state.dashboard?.summaries?.['pr-release-gate']?.repos || []).length === 0) {
-        await transport.callTool('app_refresh_prs', {});
-        await refreshDashboard(true);
+        await refreshDashboard(false);
       }
       return;
     }
@@ -870,11 +818,10 @@ document.addEventListener('click', async (ev) => {
       state.selectedAnalyticsProjectId = btn.dataset.project || '';
       setActiveTab('project-progress');
       render();
-      ensureAnalyticsHydrated();
       return;
     }
     if (action === 'analytics-sync') {
-      return await ensureAnalyticsHydrated({ forceRefresh: btn.dataset.refresh === '1' });
+      return await refreshDashboard(true);
     }
     if (action === 'analytics-granularity') {
       state.analyticsGranularity = btn.dataset.granularity || 'day';
@@ -1347,19 +1294,13 @@ document.addEventListener('click', async (ev) => {
       setActiveTab('logs-scoreboard');
       return render();
     }
-    if (action === 'open-ide-file') {
-      const ok = await transport.openWorkspaceFile(btn.dataset.path);
-      return addToast(ok ? 'Открыто во вкладке IDE' : 'В текущем окне вкладка файла недоступна', ok ? 'ok' : 'err');
-    }
     if (action === 'ask-coordinator-ticket') {
       await transport.sendCoordinatorMessage(`Проверь тикет ${btn.dataset.ticket} через DF Control Center.`);
       return addToast('Отправлено Координатору');
     }
     if (action === 'set-log-filter') { state.logFilter = btn.dataset.filter; return render(); }
     if (action === 'refresh-prs') {
-      await transport.callTool('app_refresh_prs', {});
-      await refreshDashboard(true);
-      return addToast('Статусы PR обоих репозиториев обновлены');
+      return await refreshDashboard(false);
     }
     if (action === 'open-link') { await transport.openExternalLink(btn.dataset.url); return; }
     if (action === 'viewer-cmd') {
@@ -1378,7 +1319,7 @@ document.addEventListener('click', async (ev) => {
     }
     if (action === 'open-viewer-url') {
       const url = btn.dataset.url || '';
-      const opened = await transport.openExternalLink(url);
+      const opened = await transport.openExternalLink(url, { localViewer: true });
       if (!opened && url) {
         await navigator.clipboard.writeText(url).catch(() => {});
         return addToast('Ссылка скопирована (откройте в браузере)');
@@ -1537,7 +1478,6 @@ document.addEventListener('change', async (ev) => {
   if (el.id === 'analytics-project-select') {
     state.selectedAnalyticsProjectId = el.value;
     render();
-    ensureAnalyticsHydrated();
     return;
   }
   if (el.dataset?.action === 'toggle-auto-refresh') { state.autoRefresh = Boolean(el.checked); return; }
@@ -1635,22 +1575,14 @@ async function boot() {
   const hostInfo = await transport.init();
   state.hostCaps = hostInfo.capabilities || {};
   await refreshDashboard(true);
-  ensureAnalyticsHydrated();
-  maybeAutoCheckCliFreshness();
-  maybeAutoScanFreeModels();
   state.refreshTimer = setInterval(() => {
-    const activeCount = state.dashboard?.summaries?.['mission-control']?.activeJobs?.length || 0;
-    if (state.autoRefresh && activeCount > 0) {
-      refreshDashboard(true, { background: true });
-    }
-    maybeAutoCheckCliFreshness();
-    maybeAutoScanFreeModels();
-  }, 5000);
+    if (state.autoRefresh) refreshDashboard(true, { background: true });
+  }, 15000);
 }
 
 boot().catch((err) => {
   const root = document.getElementById('app-root');
   if (root) {
-    root.innerHTML = `<div class="boot-loader"><div class="pill pill-danger">Ошибка инициализации: ${esc(err.message)}</div></div>`;
+    renderBootStatus(root, String(err?.message ?? ''));
   }
 });

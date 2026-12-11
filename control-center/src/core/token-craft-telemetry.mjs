@@ -3,6 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+const visibleCommandNames = new Set([
+  'cargo', 'dotnet', 'git', 'go', 'node', 'npm', 'npx', 'pnpm',
+  'powershell', 'pwsh', 'py', 'python', 'python3', 'rg', 'uv', 'yarn',
+]);
+
+function summarizeCommand(command) {
+  const executable = String(command || '').trimStart().match(/^([a-z][a-z0-9-]*)(?:\.(?:exe|cmd))?(?=\s|$)/i)?.[1]?.toLowerCase();
+  return visibleCommandNames.has(executable) ? executable : 'other';
+}
+
 function emptyPeriod() {
   return {
     runs: 0,
@@ -62,7 +72,7 @@ function finalizePeriod({ runs = 0, rawTokens = 0, compactTokens = 0, rawBytes =
 
 /**
  * Read-only, fail-open telemetry summary from Token Craft's SQLite CCR store.
- * Never returns raw local filesystem paths or uncompressed command outputs.
+ * Returns fixed executable labels instead of raw command lines or output.
  */
 export function readTokenCraftSummary({
   dbPath = '',
@@ -164,7 +174,7 @@ export function readTokenCraftSummary({
       const savedPercent = rawTokens > 0 ? Math.round((savedTokens / rawTokens) * 1000) / 10 : 0;
       return {
         id: String(row.id || ''),
-        command: String(row.command || '').slice(0, 80),
+        command: summarizeCommand(row.command),
         contentType: String(row.content_type || 'text'),
         exitCode: Number(row.exit_code || 0),
         rawTokens,

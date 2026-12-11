@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
 import { writeCliFreshnessToArbiter } from './arbiter-bridge.mjs';
+import { fetchChecked } from './http-egress.mjs';
 
 export const NPM_CLI_PACKAGES = Object.freeze({
   codex: '@openai/codex',
@@ -101,7 +102,7 @@ export async function checkSingleCliFreshness({
       const latest = await fetchRegistry(npmPackage);
       rawLatest = typeof latest === 'string' ? latest : latest?.version;
     } else {
-      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(npmPackage)}/latest`, {
+      const response = await fetchChecked('npm', `https://registry.npmjs.org/${encodeURIComponent(npmPackage)}/latest`, {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(timeoutMs),
       });

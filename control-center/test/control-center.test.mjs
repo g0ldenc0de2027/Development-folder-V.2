@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { PassThrough } from 'node:stream';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { normalizeExternalLink } from '../src/ui/transport.mjs';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 
+import { runOperator } from '../scripts/operator.mjs';
+import { renderTicketDrawer } from '../src/ui/views/delivery-views.mjs';
 import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverClaudeCatalog, discoverCodexCatalog, discoverCursorCatalog, discoverDeepSeekHarnessCatalog, discoverGitHubCopilotCatalog, discoverGrokBotCatalog, discoverKimiCatalog, discoverKiroCatalog, discoverMiniMaxCodeCatalog, discoverQoderCatalog, discoverWorkBuddyCatalog, discoverXiaomiMimoCatalog, discoverZCodeCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
+import { discoverExtendedAndCustomProviders } from '../src/core/adapters.mjs';
 import { checkAllCliFreshness, checkSingleCliFreshness, compareSemver, NPM_CLI_PACKAGES, parseSemverFromText, readCachedCliFreshness } from '../src/core/cli-freshness.mjs';
 import { buildFreeModelsSnapshot, classifyFreeModel, readCachedFreeModelsRadar, scanAllFreeModels } from '../src/core/free-models-radar.mjs';
 import {
@@ -23,6 +30,7 @@ import {
 } from '../src/core/config-store.mjs';
 import { runDfCli, stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
+import { fetchChecked } from '../src/core/http-egress.mjs';
 import { addWorkDays, aggregateDailySeries, computeProjectLifecycleModel } from '../src/core/project-lifecycle.mjs';
 import { ProcessSupervisor, MAX_RETAINED_JOBS, resolvePwshExecutable } from '../src/core/process-supervisor.mjs';
 import { assertPathWithinRoots, normalizeRepoPath, redactSecrets, resolveScopedPath } from '../src/core/redaction.mjs';
@@ -73,7 +81,7 @@ import {
   reportMimoDesktopEvent,
   talkToMimoDesktopSession,
 } from '../src/core/mimo-gateway-client.mjs';
-import { renderCacheEfficiencyBarsSvg, renderCacheSavingsTrendSvg, renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg } from '../src/ui/components.mjs';
+import { renderCacheEfficiencyBarsSvg, renderCacheSavingsTrendSvg, renderChannelDonutSvg, renderDomainHeatmapSvg, renderModelLeaderboardSvg, renderProjectViewerBridgePanel, resolveClickAction } from '../src/ui/components.mjs';
 import { getView } from '../src/ui/views/registry.mjs';
 import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/command-palette.mjs';
 import '../src/ui/views/analytics-views.mjs';
@@ -300,8 +308,44 @@ test('config-store validates custom extensions, resolves explicit missing kbRoot
   assert.equal(unsafeDiscovery.source, 'fallback_aliases_unsafe_ls_address');
 });
 
+test('Antigravity catalog probes keep their configured HTTP origin', async (t) => {
+  const request = t.mock.method(globalThis, 'fetch', async (url) => {
+    const body = url.endsWith('GetUserStatus')
+      ? { userStatus: {} }
+      : { clientModelConfigs: [{ label: 'Synthetic model', modelOrAlias: { alias: 'synthetic-model' } }] };
+    return Response.json(body);
+  });
+
+  const catalog = await discoverAntigravityCatalog({ lsAddress: '127.0.0.1:4242', csrfToken: 'synthetic-token' });
+
+  assert.equal(catalog.source, 'antigravity_ls_live');
+  assert.ok(catalog.models.some(({ id }) => id === 'synthetic-model'));
+  assert.equal(request.mock.callCount(), 2);
+  for (const { arguments: [url, options] } of request.mock.calls) {
+    assert.equal(new URL(url).origin, 'http://127.0.0.1:4242');
+    assert.equal(options.redirect, 'error');
+  }
+});
+test('HTTP egress rejects disallowed service destinations before dispatch', async (t) => {
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  await assert.rejects(fetchChecked('npm', 'https://example.invalid/package/latest'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  await assert.rejects(fetchChecked('deepseek', 'http://api.deepseek.com/models'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  await assert.rejects(fetchChecked('project-viewer', 'https://example.invalid/summary'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  await assert.rejects(fetchChecked('antigravity', 'http://example.invalid:4242/status'), /HTTP_EGRESS_DESTINATION_DENIED/);
+  assert.equal(request.mock.callCount(), 0);
+
+  await fetchChecked('antigravity', 'http://[::1]:4242/status', { redirect: 'follow' });
+  await fetchChecked('project-viewer', 'http://127.0.0.1:4242/summary');
+  await fetchChecked('deepseek', 'https://api.deepseek.com/models');
+  await fetchChecked('npm', 'https://registry.npmjs.org/example/latest');
+  assert.equal(request.mock.callCount(), 4);
+  for (const { arguments: [, options] } of request.mock.calls) {
+    assert.equal(options.redirect, 'error');
+  }
+});
+
 test('isDirectEntrypoint handles spaces and Cyrillic, validateToolArgs rejects invalid input, and delivery view escapes XSS', () => {
-  const cyrillicPath = 'I:\\!!_РАЗРАБОТКА_2 0 2 7\\1. ПАПКА РАЗРАБОТКИ\\control-center\\src\\server\\mcp-server.mjs';
+  const cyrillicPath = path.join(os.tmpdir(), 'Тестовая папка', 'панель IDE', 'mcp-server.mjs');
   const metaUrl = pathToFileURL(path.resolve(cyrillicPath)).href;
   assert.equal(isDirectEntrypoint(path.resolve(cyrillicPath), metaUrl), true);
   assert.equal(isDirectEntrypoint(path.resolve('other.mjs'), metaUrl), false);
@@ -511,7 +555,7 @@ test('ProjectViewerBridge extracts 127.0.0.1 token URLs and reports unconfigured
   assert.equal(status.url, '');
 });
 
-test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, and zero-code extension CRUD E2E', async (t) => {
+test('MCP stdio serves the read-only IDE dashboard and enforces its tool allowlist', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
 
@@ -519,9 +563,18 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   await fs.writeFile(path.join(sb.hubRoot, 'agent-scoreboard.json'), JSON.stringify({ schemaVersion: 1, calibrationMinRuns: 3, agents: [] }));
   await fs.writeFile(
     path.join(sb.hubRoot, 'tickets-manifest.json'),
-    JSON.stringify({ tickets: [{ id: 'T-TEST-1', title: 'Sample ticket', repo: 'V2', priority: 'P1', writeSet: ['scripts/sample.ps1'] }] }),
+    JSON.stringify({ tickets: [{ id: 'T-TEST-1', title: 'Sample ticket', repo: '\\\\synthetic-host.test\\private\\local-worktree', priority: 'P1', writeSet: ['scripts/sample.ps1'] }] }),
   );
 
+  const ticketDir = path.join(sb.hubRoot, 'workbenches', 'T-TEST-1');
+  await fs.mkdir(ticketDir, { recursive: true });
+  await fs.writeFile(path.join(ticketDir, 'HAND-IN-REPORT.md'), 'Synthetic report');
+  await fs.mkdir(path.join(sb.hubRoot, 'logs'), { recursive: true });
+  const logPath = path.join(sb.hubRoot, 'logs', 'operator-output.log');
+  const artifact = path.join(sb.hubRoot, 'output', 'result.json');
+  await fs.writeFile(logPath, 'Built "' + artifact + '"\nFile: ' + pathToFileURL(artifact).href + '\nSee https://example.com/readme');
+  const viewerUrl = 'http://127.0.0.1:8765/0123456789abcdef0123456789abcdef/';
+  await fs.writeFile(path.join(sb.dataDir, 'runtime-project-viewer.json'), JSON.stringify({ url: viewerUrl, pid: process.pid }));
   const serverPath = path.join(CC_ROOT, 'src', 'server', 'mcp-server.mjs');
   const child = spawn(process.execPath, [serverPath, '--data-dir', sb.dataDir], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -581,16 +634,314 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
 
   const dashRes = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
   const dash = dashRes.structuredContent;
-  const sessionToken = dash.sessionToken;
-  assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
+  assert.equal(dash.sessionToken, undefined);
+  assert.equal(dash.summaries['mission-control'].projectViewer.running, true);
+  assert.ok(!JSON.stringify(dash).includes(viewerUrl));
   assert.equal(dash.modules.length, 15);
   assert.equal(dash.groups.length, 5);
+  const ticket = dash.summaries['queue-workbenches'].tickets.find(({ id }) => id === 'T-TEST-1');
+  assert.equal(ticket.handInReportReady, true);
+  assert.equal(ticket.reportPath, undefined);
+  assert.equal(ticket.repo, '[local path]');
+  assert.deepEqual(ticket.writeSet, ['scripts/sample.ps1']);
+  const drawer = renderTicketDrawer({ selectedTicketId: ticket.id, dashboard: dash, ticketOverrides: {} });
+  assert.match(drawer, /data-kind="hand-in-report" data-ticket="T-TEST-1"\s*>/);
+  assert.doesNotMatch(drawer, /file:\/\/|open-ide-file/);
+  assert.ok(!JSON.stringify(dash).includes(JSON.stringify(sb.dir).slice(1, -1)));
+
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
   assert.equal(openRes.structuredContent.dashboard.sessionToken, undefined);
 
+  const { tools } = await rpc('tools/list');
+  assert.deepEqual(tools.map(({ name }) => name).sort(), [
+    'app_df_task_action', 'app_get_dashboard', 'app_read_artifact',
+    'get_control_center_status', 'open_control_center',
+  ]);
+  const taskTool = tools.find(({ name }) => name === 'app_df_task_action');
+  assert.deepEqual(taskTool.inputSchema.properties.action.enum, ['read_task_card']);
+
+  await fs.mkdir(path.join(sb.dir, 'tasks'));
+  await fs.writeFile(path.join(sb.dir, 'tasks', 'T-900-example.md'), 'Synthetic task card');
+  const task = await rpc('tools/call', {
+    name: 'app_df_task_action',
+    arguments: { action: 'read_task_card', fileName: 'T-900-example.md' },
+  });
+  assert.equal(task.structuredContent.content, 'Synthetic task card');
+  assert.equal(task.structuredContent.filePath, 'tasks/T-900-example.md');
+
+  const report = await rpc('tools/call', {
+    name: 'app_read_artifact', arguments: { kind: 'hand-in-report', ticketId: 'T-TEST-1' },
+  });
+  assert.equal(report.structuredContent.content, 'Synthetic report');
+  assert.equal(report.structuredContent.filePath, 'workbenches/T-TEST-1/HAND-IN-REPORT.md');
+  const log = await rpc('tools/call', {
+    name: 'app_read_artifact', arguments: { kind: 'ticket-log', logFile: 'operator-output.log' },
+  });
+  assert.equal(log.structuredContent.content, 'Built "[Hub]' + path.sep + path.join('output', 'result.json') + '"\nFile: [Hub]/output/result.json\nSee https://example.com/readme');
+  const missing = await rpc('tools/call', {
+    name: 'app_df_task_action', arguments: { action: 'read_task_card', fileName: 'T-901-missing.md' },
+  });
+  assert.equal(missing.isError, true);
+  assert.ok(!missing.structuredContent.error.includes(sb.dir));
+  assert.ok(!missing.content[0].text.includes(sb.dir));
+
+
+  const config = path.join(sb.hubRoot, 'control-plane-config.json');
+  const before = await fs.readFile(config, 'utf8');
+  for (const [name, action] of [
+    ['app_wave_action', 'pause_queue'],
+    ['app_df_task_action', 'task_new_create'],
+    ['app_project_viewer_action', 'status'],
+    ['app_register_extension', undefined],
+    ['app_rebuild_panel', undefined],
+    ['app_cache_engine_action', 'clear_local_cache'],
+  ]) {
+    const denied = await rpc('tools/call', { name, arguments: { action, confirmAction: true } });
+    assert.equal(denied.isError, true, name);
+    assert.equal(denied.structuredContent.error, `WRITE_ACTION_UNAUTHORIZED:${name}`);
+  }
+  assert.equal(await fs.readFile(config, 'utf8'), before);
+  await assert.rejects(fs.stat(path.join(sb.hubRoot, 'logs', 'operator-audit.jsonl')), { code: 'ENOENT' });
+
+  assert.equal(dash.roots.hubStatus, 'available');
+  assert.deepEqual(tools.find(({ name }) => name === 'app_read_artifact').inputSchema.properties.kind.enum, [
+    'hand-in-report', 'ticket-log', 'job-log',
+  ]);
+
+  const savedHub = path.join(sb.dir, 'unmounted-hub');
+  await fs.rename(sb.hubRoot, savedHub);
+  const status = await rpc('tools/call', { name: 'get_control_center_status', arguments: { forceRefresh: true } });
+  assert.equal(status.structuredContent.roots.hubStatus, 'unavailable');
+  assert.match(status.content[0].text, /Queue: UNAVAILABLE/);
+  assert.ok(!JSON.stringify(status).includes(JSON.stringify(sb.hubRoot).slice(1, -1)));
+  const unavailable = (await rpc('tools/call', {
+    name: 'app_get_dashboard', arguments: { skipPrFetch: true, useCache: true },
+  })).structuredContent;
+  assert.deepEqual(unavailable.roots, {
+    hubConfigured: true, hubStatus: 'unavailable', v2Configured: true, kbConfigured: true,
+  });
+  const withoutHub = (await rpc('tools/list')).tools.find(({ name }) => name === 'app_read_artifact');
+  assert.deepEqual(withoutHub.inputSchema.properties.kind.enum, ['job-log']);
+  const deniedRead = await rpc('tools/call', {
+    name: 'app_read_artifact', arguments: { kind: 'hand-in-report', ticketId: 'T-TEST-1' },
+  });
+  assert.equal(deniedRead.structuredContent.error, 'HUB_ROOT_UNAVAILABLE');
+  const cardWithoutHub = await rpc('tools/call', {
+    name: 'app_df_task_action', arguments: { action: 'read_task_card', fileName: 'T-900-example.md' },
+  });
+  assert.equal(cardWithoutHub.structuredContent.content, 'Synthetic task card');
+  const queueView = getView('queue-workbenches');
+  const offlineHtml = queueView.render({ dashboard: unavailable, tasksViewMode: 'kanban' });
+  assert.match(offlineHtml, /Каталог Hub недоступен/);
+  assert.match(offlineHtml, /Задачи V2 & Ворктри/);
+  assert.match(offlineHtml, /data-mode="kanban" disabled/);
+  assert.doesNotMatch(offlineHtml, /kanban-board/);
+  const unconfiguredHtml = queueView.render({
+    dashboard: { ...unavailable, roots: { hubConfigured: false, hubStatus: 'not_configured' } },
+    tasksViewMode: 'table',
+  });
+  assert.match(unconfiguredHtml, /Каталог Hub не настроен/);
+  assert.match(unconfiguredHtml, /data-mode="table" disabled/);
+  await assert.rejects(fs.stat(sb.hubRoot), { code: 'ENOENT' });
+
+  await fs.rename(savedHub, sb.hubRoot);
+  const recovered = (await rpc('tools/call', {
+    name: 'app_get_dashboard', arguments: { skipPrFetch: true, useCache: true },
+  })).structuredContent;
+  assert.equal(recovered.roots.hubStatus, 'available');
+});
+
+test('Local operator requires a terminal and confirmation before updating the queue', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const config = path.join(sb.hubRoot, 'control-plane-config.json');
+  const initial = '{"schemaVersion":3,"queuePaused":false}';
+  await fs.writeFile(config, initial);
+  const resolveRoots = async () => ({ ...sb, pluginRoot: CC_ROOT });
+
+  function run(command, answer, { interactive = true, args = [], getRoots = resolveRoots } = {}) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    input.isTTY = interactive;
+    output.isTTY = true;
+    output.on('data', (chunk) => {
+      if (chunk.toString().includes('to confirm')) setImmediate(() => input.write(answer + '\n'));
+    });
+    return runOperator(['queue', command, ...args], { input, output, resolveRoots: getRoots });
+  }
+
+  await assert.rejects(run('pause', 'pause', { interactive: false }), /INTERACTIVE_TERMINAL_REQUIRED/);
+  assert.equal(await run('pause', 'cancel'), 1);
+  assert.equal(await fs.readFile(config, 'utf8'), initial);
+  assert.equal(await run('pause', 'pause'), 0);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, true);
+  assert.equal(await run('resume', 'resume'), 0);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
+  const audit = await fs.readFile(path.join(sb.hubRoot, 'logs', 'operator-audit.jsonl'), 'utf8');
+  assert.deepEqual(audit.trim().split('\n').map((line) => JSON.parse(line).action), ['pause_queue', 'resume_queue']);
+
+  const dataConfig = path.join(sb.dataDir, 'control-plane-config.json');
+  await fs.writeFile(dataConfig, initial);
+  const getRoots = async ({ dataDir }) => ({ hubRoot: '', dataDir });
+  await assert.rejects(run('pause', 'pause', { getRoots }), /DATA_DIR_REQUIRED_WITHOUT_HUB/);
+  assert.equal(await run('pause', 'pause', { getRoots, args: ['--data-dir', sb.dataDir] }), 0);
+  assert.equal(JSON.parse(await fs.readFile(dataConfig, 'utf8')).queuePaused, true);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
+  const event = JSON.parse(await fs.readFile(path.join(sb.dataDir, 'operator-audit.jsonl'), 'utf8'));
+  assert.equal(event.action, 'pause_queue');
+});
+
+test('Local operator launches only a confirmed wave and stops its owned Windows process tree', {
+  skip: process.platform !== 'win32', timeout: 45_000,
+}, async (t) => {
+  const sb = await makeTempSandbox();
+  // Windows can release a terminated process's working directory just after its PID disappears.
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }));
+  const hubRoot = path.join(sb.hubRoot, 'Тест Hub & локальный');
+  await fs.mkdir(hubRoot);
+  const config = path.join(hubRoot, 'control-plane-config.json');
+  const manifestName = 'tickets-proof.json';
+  const manifest = path.join(hubRoot, manifestName);
+  const target = path.join(hubRoot, 'Invoke-AutoOrchestrator.ps1');
+  const store = new ControlConfigStore({ roots: { ...sb, hubRoot } });
+  await store.writeControlConfig({ maxParallelWave: 2, queuePaused: false });
+  await fs.writeFile(manifest, '[]');
+  await fs.writeFile(target, [
+    'param($Action,$ManifestPath,$MaxParallel,$TimeoutMinutes,$MaxAttempts,$ControlConfigPath,[switch]$EnableFailover)',
+    'if ($Action -ne "RunWave" -or $MaxParallel -ne "2" -or !(Test-Path -LiteralPath $ManifestPath) -or !(Test-Path -LiteralPath $ControlConfigPath)) { exit 81 }',
+    '[Console]::WriteLine("SYNTHETIC_READY")',
+    'if ((Get-Content -LiteralPath $ManifestPath -Raw) -eq "[]") { exit 7 }',
+    '$child = Start-Process -FilePath (Join-Path $PSHOME "pwsh.exe") -ArgumentList "-NoProfile", "-Command", "Start-Sleep -Seconds 14" -PassThru -WindowStyle Hidden',
+    '[Console]::WriteLine("SYNTHETIC_TREE:$PID,$($child.Id)")',
+    'Start-Sleep -Seconds 15',
+    'exit 82',
+  ].join('\n'));
+
+  function run(answer, { stop = false, name = manifestName } = {}) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const signals = new EventEmitter();
+    let text = '';
+    let managedIds = [];
+    let requested = false;
+    input.isTTY = true;
+    output.isTTY = true;
+    output.on('data', (chunk) => {
+      const seen = chunk.toString();
+      text += seen;
+      if (seen.includes('to confirm')) {
+        setImmediate(() => answer === null ? input.end() : input.write(answer + '\n'));
+      }
+      const tree = /SYNTHETIC_TREE:(\d+),(\d+)\r?\n/.exec(text);
+      if (stop && tree && !requested) {
+        managedIds = tree.slice(1).map(Number);
+        requested = true;
+        signals.emit('SIGINT');
+      }
+    });
+    return runOperator(['wave', 'run', name], {
+      input, output, signals, resolveRoots: async () => ({ ...sb, hubRoot }),
+    }).then((code) => ({ code, text, managedIds }));
+  }
+
+  await assert.rejects(run('run ../tickets.json', { name: '../tickets.json' }), /INVALID_MANIFEST_NAME/);
+  assert.equal((await run('cancel')).code, 1);
+  assert.equal((await run(null)).code, 1);
+  await store.writeControlConfig({ maxParallelWave: 2, queuePaused: true });
+  await assert.rejects(run('run ' + manifestName), /QUEUE_PAUSED_RESUME_BEFORE_RUN/);
+  await store.writeControlConfig({ maxParallelWave: 2, queuePaused: false });
+  const completed = await run('run ' + manifestName);
+  assert.equal(completed.code, 7, completed.text);
+  assert.match(completed.text, /SYNTHETIC_READY/);
+
+  await fs.writeFile(manifest, '[1]');
+  const spectator = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { windowsHide: true, stdio: 'ignore' });
+  t.after(() => new Promise((resolve) => {
+    if (spectator.exitCode !== null || spectator.signalCode !== null) return resolve();
+    spectator.once('exit', resolve);
+    spectator.kill();
+  }));
+  const stopped = await run('run ' + manifestName, { stop: true });
+  assert.equal(stopped.code, 130, stopped.text);
+  assert.equal(stopped.managedIds.length, 2);
+  for (const id of stopped.managedIds) assert.throws(() => process.kill(id, 0), { code: 'ESRCH' });
+  assert.equal(process.kill(spectator.pid, 0), true);
+
+  const audit = (await fs.readFile(path.join(hubRoot, 'logs', 'operator-audit.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(audit.map((event) => event.action), [
+    'run_wave_requested', 'run_wave_finished', 'run_wave_requested', 'run_wave_finished',
+  ]);
+  assert.equal(JSON.parse(await fs.readFile(config, 'utf8')).queuePaused, false);
+
+  // An abrupt Node exit must release the helper's control pipe and clean the whole job.
+  const runnerUrl = pathToFileURL(path.join(CC_ROOT, 'scripts', 'operator.mjs')).href;
+  const ownerProgram = [
+    'import { PassThrough } from "node:stream";',
+    'import { runOperator } from ' + JSON.stringify(runnerUrl) + ';',
+    'const input = new PassThrough();',
+    'input.isTTY = true; process.stdout.isTTY = true;',
+    'const config = JSON.parse(process.argv[1]);',
+    'setImmediate(() => input.write(config.confirm + "\\n"));',
+    'process.exitCode = await runOperator(config.args, { input, output: process.stdout, errorOutput: process.stderr, resolveRoots: async () => config.roots });',
+  ].join('\n');
+  const owner = spawn(process.execPath, ['--input-type=module', '-e', ownerProgram, JSON.stringify({
+    confirm: 'run ' + manifestName, args: ['wave', 'run', manifestName], roots: { ...sb, hubRoot },
+  })], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let diagnostic = '';
+  owner.stderr.on('data', (chunk) => { diagnostic += chunk.toString(); });
+  const ownerClosed = new Promise((resolve, reject) => {
+    owner.once('close', resolve);
+    owner.once('error', reject);
+  });
+  const { promise: treeReady, resolve: foundTree } = Promise.withResolvers();
+  let ownerOutput = '';
+  owner.stdout.on('data', (chunk) => {
+    ownerOutput += chunk.toString();
+    const match = /SYNTHETIC_TREE:(\d+),(\d+)\r?\n/.exec(ownerOutput);
+    if (match) foundTree(match.slice(1).map(Number));
+  });
+  let tree;
+  try {
+    tree = await Promise.race([treeReady, ownerClosed.then(() => {
+      throw new Error('Synthetic operator exited before launching a tree: ' + diagnostic + ownerOutput);
+    })]);
+    for (const id of tree) assert.equal(process.kill(id, 0), true);
+  } finally {
+    if (owner.exitCode === null && owner.signalCode === null) owner.kill();
+    await ownerClosed;
+  }
+  function isAlive(id) {
+    try { return process.kill(id, 0); }
+    catch (err) { if (err.code === 'ESRCH') return false; throw err; }
+  }
+  const deadline = Date.now() + 5000;
+  while (tree.some(isAlive) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(tree.map(isAlive), [false, false]);
+  assert.equal(process.kill(spectator.pid, 0), true);
+  const afterOwnerLoss = (await fs.readFile(path.join(hubRoot, 'logs', 'operator-audit.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(afterOwnerLoss.length, 5);
+  assert.equal(afterOwnerLoss.at(-1).action, 'run_wave_requested');
+});
+
+test('Trusted registry preserves extension and ticket validation, confirmation and lifecycle', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const sessionToken = 'synthetic-registry-test';
+  const ctx = {
+    ...createControlCenterContext({ dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: sb.dir, pluginRoot: CC_ROOT }),
+    sessionToken,
+  };
+  const call = async ({ name, arguments: args }) => {
+    try {
+      return { structuredContent: await ctx.registry.invokeTool(name, args, ctx) };
+    } catch (err) {
+      return { isError: true, structuredContent: { error: err.message } };
+    }
+  };
+
   // Write authorization & confirmation enforcement
-  const unauthRes = await rpc('tools/call', {
+  const unauthRes = await call({
     name: 'app_register_extension',
     arguments: {
       id: 'unauth-ext',
@@ -602,7 +953,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(unauthRes.isError, true);
   assert.match(unauthRes.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
 
-  const unconfirmedRes = await rpc('tools/call', {
+  const unconfirmedRes = await call({
     name: 'app_register_extension',
     arguments: {
       id: 'unconfirmed-ext',
@@ -615,7 +966,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.match(unconfirmedRes.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
   // Zero-code custom extension lifecycle
-  const extReg = await rpc('tools/call', {
+  const extReg = await call({
     name: 'app_register_extension',
     arguments: {
       id: 'custom-version-check',
@@ -629,11 +980,10 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(extReg.structuredContent.ok, true);
 
-  const dashAfter = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
-  assert.ok(dashAfter.structuredContent.summaries['extensions-system'].extensions.some((e) => e.id === 'custom-version-check'));
+  assert.ok((await ctx.store.readControlConfig()).customExtensions.some((e) => e.id === 'custom-version-check'));
 
   // AI Task Ticket CRUD E2E (including CTRL-03 traversal, unsafe testCommand, and bad schema rejection)
-  const blockedRes = await rpc('tools/call', {
+  const blockedRes = await call({
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'BAD-CTRL03',
@@ -645,7 +995,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(blockedRes.isError, true);
   assert.match(blockedRes.structuredContent.error, /CTRL03_PROTECTED_PATH_VIOLATION/);
 
-  const unsafeTestCmdRes = await rpc('tools/call', {
+  const unsafeTestCmdRes = await call({
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'BAD-TESTCMD',
@@ -658,21 +1008,21 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(unsafeTestCmdRes.isError, true);
   assert.match(unsafeTestCmdRes.structuredContent.error, /UNSAFE_TEST_COMMAND/);
 
-  const badArgsRes = await rpc('tools/call', {
+  const badArgsRes = await call({
     name: 'app_backup_action',
     arguments: { action: 'invalid_action' },
   });
   assert.equal(badArgsRes.isError, true);
   assert.match(badArgsRes.structuredContent.error, /INVALID_TOOL_ARGS/);
 
-  const unconfirmedBackup = await rpc('tools/call', {
+  const unconfirmedBackup = await call({
     name: 'app_backup_action',
     arguments: { action: 'backup_run', _appToken: sessionToken },
   });
   assert.equal(unconfirmedBackup.isError, true);
   assert.match(unconfirmedBackup.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
-  const createTicketRes = await rpc('tools/call', {
+  const createTicketRes = await call({
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'V2-T900-SAMPLE',
@@ -688,14 +1038,14 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(createTicketRes.structuredContent.ok, true);
 
-  const unconfirmedDel = await rpc('tools/call', {
+  const unconfirmedDel = await call({
     name: 'app_delete_ai_ticket',
     arguments: { ticketId: 'V2-T900-SAMPLE', manifestName: 'tickets-custom.json', _appToken: sessionToken },
   });
   assert.equal(unconfirmedDel.isError, true);
   assert.match(unconfirmedDel.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
-  const delTicketRes = await rpc('tools/call', {
+  const delTicketRes = await call({
     name: 'app_delete_ai_ticket',
     arguments: {
       ticketId: 'V2-T900-SAMPLE',
@@ -706,15 +1056,11 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(delTicketRes.structuredContent.ok, true);
 
-  const extRem = await rpc('tools/call', {
+  const extRem = await call({
     name: 'app_remove_extension',
     arguments: { extensionId: 'custom-version-check', _appToken: sessionToken, confirmAction: true },
   });
   assert.equal(extRem.structuredContent.ok, true);
-
-  const pvRes = await rpc('tools/call', { name: 'app_project_viewer_action', arguments: { action: 'status' } });
-  assert.equal(pvRes.structuredContent.ok, true);
-  assert.equal(pvRes.structuredContent.projectViewer.configured, false);
 });
 
 test('MCP stdio server launches cleanly when path contains spaces and Cyrillic characters', async (t) => {
@@ -922,12 +1268,7 @@ test('T-258: config CAS conflict detection, default-extensions fallback, Process
   const st1 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
   const st2 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
   assert.equal(st1.structuredContent.generatedAtUtc, st2.structuredContent.generatedAtUtc);
-  const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent.sessionToken;
-  await rpc('tools/call', {
-    name: 'app_register_extension',
-    arguments: { id: 'cache-inv-test', title: 'Cache Inv', subcommand: ['version'], _appToken: dashTok, confirmAction: true },
-  });
-  const st3 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
+  const st3 = await rpc('tools/call', { name: 'get_control_center_status', arguments: { forceRefresh: true } });
   assert.notEqual(st3.structuredContent.generatedAtUtc, st1.structuredContent.generatedAtUtc);
 });
 
@@ -980,7 +1321,7 @@ test('T-267: mission-control validates real KB catalog/policy-lock and exposes t
   assert.ok(summary.alerts.some((a) => a.code === 'TEMPLATE_INBOX_PENDING'));
 });
 
-test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & Template Evolution views, XSS safety, and confirmation gate', async (t) => {
+test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & Template Evolution views, XSS safety, and MCP write denial', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
 
@@ -1113,18 +1454,18 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
 
   const toolsRes = await rpc('tools/list');
   const toolNames = new Set((toolsRes.tools || []).map((x) => x.name));
-  assert.ok(toolNames.has('app_project_analytics_query'));
-  assert.ok(toolNames.has('app_template_action'));
+  assert.ok(toolNames.has('app_get_dashboard'));
+  assert.equal(toolNames.has('app_template_action'), false);
 
   const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent;
   assert.equal(dashTok.summaries['template-evolution'].counts.pending, 1);
 
   const unconfirmedUpgrade = await rpc('tools/call', {
     name: 'app_template_action',
-    arguments: { action: 'upgrade_apply', _appToken: dashTok.sessionToken },
+    arguments: { action: 'upgrade_apply' },
   });
   assert.equal(unconfirmedUpgrade.isError, true);
-  assert.match(unconfirmedUpgrade.structuredContent.error, /CONFIRMATION_REQUIRED/);
+  assert.match(unconfirmedUpgrade.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
 });
 
 test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/week/month/all series, renders SVG charts, and persists project plans', async (t) => {
@@ -1202,6 +1543,35 @@ test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/we
   assert.ok(htmlDay.includes('Диаграмма сгорания остатка'));
   assert.ok(htmlDay.includes('Как идёт разработка'));
   assert.ok(htmlDay.includes('<polyline'));
+
+  const special = 'custom <sample> & "quoted"';
+  const encoded = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';
+  const dashboard = {
+    summaries: {
+      'project-analytics': {
+        projects: [proj],
+        lifecycleByProject: {
+          [proj.id]: { ...lc, schedule: { ...lc.schedule, spi: special, timeProgressPct: special, workProgressPct: 125 } },
+        },
+        velocityByKey: {
+          [proj.id + ':24h']: {
+            kpi: { prsPerActiveHour: special },
+            heatmap: { hours: [special], rows: [{ day: 'Mon', cells: [{ hour: special, count: 1 }] }] },
+            bySize: [{ size: 'S', p50Minutes: special, p80Minutes: 20 }],
+          },
+        },
+      },
+    },
+  };
+  const progress = getView('project-progress').render({ dashboard, selectedAnalyticsProjectId: proj.id });
+  assert.ok(progress.includes('SPI ' + encoded));
+  assert.ok(progress.includes('fill-warn" style="width:0%"'));
+  assert.ok(progress.includes('fill-ok" style="width:100%"'));
+  const velocity = getView('project-velocity').render({ dashboard, selectedAnalyticsProjectId: proj.id });
+  assert.ok(velocity.includes(encoded + ' PR/ч'));
+  assert.ok(velocity.includes('title="Mon ' + encoded + ':00 — 1"'));
+  assert.ok(velocity.includes('class="section-sub mono">' + encoded + '</div>'));
+  assert.ok(velocity.includes('class="mono">' + encoded + '</td>'));
 
   const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: '', kbRoot: '', configured: false } });
   const mod = createModuleRegistry([createProjectAnalyticsModule()]);
@@ -2399,6 +2769,89 @@ test('Qoder adapter, JSONL telemetry, KV caching envelope, and CLI freshness wor
   assert.equal(NPM_CLI_PACKAGES.qoder, '@qoder-ai/qodercli');
 });
 
+test('Windows Copilot RPC uses the npm entrypoint beside a shim and reports shim-only discovery', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot rpc тест '));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'cli prefix');
+  await fs.mkdir(binDir);
+  await fs.writeFile(path.join(binDir, 'copilot.cmd'), '@exit /b 0\r\n');
+  const adapterUrl = new URL('../src/core/adapters.mjs', import.meta.url).href;
+  const script = `
+    import { discoverGitHubCopilotCatalog, computeProviderHealth } from ${JSON.stringify(adapterUrl)};
+    const adapter = await discoverGitHubCopilotCatalog({}, { copilotEnvOverride: {} });
+    const health = computeProviderHealth({ adapter, agentConfig: { enabled: true, channel: 'CLI' } });
+    process.stdout.write(JSON.stringify({
+      installed: adapter.installed,
+      authStatus: adapter.authStatus,
+      diagnostic: adapter.copilotMeta.rpcDiagnostic,
+      healthCode: health.code,
+      source: adapter.source,
+    }));
+  `;
+  const probe = async () => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: dir,
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        PATH: [binDir, path.join(process.env.SystemRoot, 'System32')].join(path.delimiter),
+        PATHEXT: '.COM;.EXE;.BAT;.CMD',
+        USERPROFILE: dir,
+        APPDATA: path.join(dir, 'roaming'),
+        LOCALAPPDATA: path.join(dir, 'local'),
+        TEMP: dir,
+        TMP: dir,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    const code = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('Copilot discovery fixture timed out'));
+      }, 20000);
+      child.once('error', (error) => { clearTimeout(timer); reject(error); });
+      child.once('close', (exitCode) => { clearTimeout(timer); resolve(exitCode); });
+    });
+    assert.equal(code, 0);
+    return JSON.parse(stdout);
+  };
+  const shimOnly = await probe();
+  assert.equal(shimOnly.installed, true);
+  assert.equal(shimOnly.authStatus, 'RPC_UNAVAILABLE');
+  assert.equal(shimOnly.diagnostic, 'COPILOT_RPC_UNSUPPORTED_LAUNCHER');
+  assert.equal(shimOnly.healthCode, 'RPC_UNAVAILABLE');
+
+  const packageDir = path.join(binDir, 'node_modules', '@github', 'copilot');
+  await fs.mkdir(packageDir, { recursive: true });
+  await fs.writeFile(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@github/copilot', version: '1.0.0' }));
+  await fs.writeFile(path.join(packageDir, 'npm-loader.js'), String.raw`
+    let buffer = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buffer += chunk;
+      for (;;) {
+        const end = buffer.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const length = Number(buffer.slice(0, end).split(':')[1]);
+        if (buffer.length < end + 4 + length) return;
+        const request = JSON.parse(buffer.slice(end + 4, end + 4 + length));
+        buffer = buffer.slice(end + 4 + length);
+        const result = request.method === 'auth.getStatus' ? { isAuthenticated: true } : {};
+        const body = JSON.stringify({ jsonrpc: '2.0', id: request.id, result });
+        process.stdout.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+      }
+    });
+  `);
+  const withLoader = await probe();
+  assert.equal(withLoader.installed, true);
+  assert.equal(withLoader.authStatus, 'READY_CLI');
+  assert.equal(withLoader.source, 'copilot_headless_rpc');
+  assert.equal(withLoader.diagnostic, '');
+});
+
 test('T-283: GitHub Copilot adapter, JSON-RPC Free/Pro models, SQLite telemetry, KV envelope, CLI freshness, and UI gauge work accurately', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-copilot-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -2554,6 +3007,14 @@ test('T-283: GitHub Copilot adapter, JSON-RPC Free/Pro models, SQLite telemetry,
 });
 
 test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV envelope, Multi-Slot 2x, and UI gauge work accurately', async (t) => {
+  const { providers } = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'providers-catalog.json'), 'utf8'));
+  const nonPortable = providers.filter(({ defaultCommand, defaultArgs }) =>
+    [defaultCommand, ...(defaultArgs ?? [])].some((value) =>
+      typeof value === 'string' && (path.win32.isAbsolute(value) || path.posix.isAbsolute(value))));
+  assert.deepEqual(nonPortable.map(({ id }) => id), [], 'shipped provider launcher defaults have no absolute paths');
+  const zcodeSpec = providers.find(({ id }) => id === 'zcode');
+  assert.equal(zcodeSpec.defaultCommand, 'zcode');
+  assert.deepEqual(zcodeSpec.defaultArgs, ['-p', '--json']);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-zcode-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
@@ -2570,7 +3031,7 @@ test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV env
   await fs.writeFile(path.join(zcodePrograms, 'ZCode.exe'), 'exe');
 
   // 1. Unauthenticated sandbox => AUTH_REQUIRED
-  const unauth = await discoverZCodeCatalog({ id: 'zcode', defaultMaxConcurrent: 2 }, {
+  const unauth = await discoverZCodeCatalog(zcodeSpec, {
     zcodeHomeOverride: zcodeHome,
     zcodeProgramsOverride: zcodePrograms,
     zcodeBinOverride: zcodeBin,
@@ -2580,6 +3041,8 @@ test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV env
   assert.equal(unauth.authReady, false);
   assert.equal(unauth.authStatus, 'AUTH_REQUIRED');
   assert.equal(unauth.defaultMaxConcurrent, 2);
+  assert.equal(unauth.defaultCommand, 'node');
+  assert.equal(unauth.defaultArgs[0], path.join(CC_ROOT, 'scripts', 'zcode-cli.mjs'));
 
   // 2. OAuth credentials + synthetic db.sqlite with active future rate limit [1310]
   await fs.writeFile(path.join(zcodeHome, 'v2', 'credentials.json'), JSON.stringify({
@@ -3777,6 +4240,35 @@ test('T-292: Cursor adapter, IDE state.vscdb auth & live models, agent CLI, bubb
   assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
 });
 
+test('built-in Zed detects a Windows installation outside PATH without claiming live CLI access', async (t) => {
+  const programs = await fs.mkdtemp(path.join(os.tmpdir(), 'df-zed-programs-'));
+  t.after(() => fs.rm(programs, { recursive: true, force: true }));
+  const bin = path.join(programs, 'Zed', 'bin', 'zed.exe');
+  await fs.mkdir(bin, { recursive: true });
+  const spec = { id: 'zed', group: 'extended', binaryHints: ['df-zed-fixture-missing'] };
+  const store = { readProvidersCatalog: async () => ({ providers: [spec] }) };
+  const options = { store, zedProgramsOverride: programs };
+
+  const { zed: directory } = await discoverExtendedAndCustomProviders(options);
+  assert.equal(directory.installed, false);
+  await fs.rmdir(bin);
+  await fs.writeFile(bin, '');
+
+  const { zed } = await discoverExtendedAndCustomProviders(options);
+  assert.equal(zed.installed, true);
+  assert.equal(zed.detectedBinary, 'zed.exe');
+  assert.equal(zed.liveOnline, false);
+  assert.equal(zed.authStatus, 'RELAY_WORKBENCH');
+  assert.equal(JSON.stringify(zed).includes(JSON.stringify(programs).slice(1, -1)), false);
+
+  const { zed: custom } = await discoverExtendedAndCustomProviders({
+    zedProgramsOverride: programs,
+    controlConfig: { customProviders: [spec] },
+  });
+  assert.equal(custom.installed, false);
+  assert.equal(custom.source, 'user_registered');
+});
+
 test('T-293 audit remediation regressions: security boundaries, config lock, emergency stop, telemetry & UI a11y', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t293-remediation-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -3936,10 +4428,133 @@ test('T-293 audit remediation regressions: security boundaries, config lock, eme
   assert.ok(cmdkHtml.includes('role="dialog"') && cmdkHtml.includes('aria-modal="true"'));
 });
 
+test('delegated clicks close a backdrop only when it was clicked directly', () => {
+  const backdrop = { classList: { contains: (name) => name === 'backdrop' }, closest: () => backdrop };
+  const content = { closest: () => backdrop };
+  const closeButton = { classList: { contains: () => false }, closest: () => closeButton };
+  const buttonIcon = { closest: () => closeButton };
+
+  assert.equal(resolveClickAction(backdrop), backdrop);
+  assert.equal(resolveClickAction(content), null);
+  assert.equal(resolveClickAction(closeButton), closeButton);
+  assert.equal(resolveClickAction(buttonIcon), closeButton);
+  assert.equal(resolveClickAction(null), null);
+});
+test('fleet provider cards and Project Viewer summary encode displayed metadata', () => {
+  const value = 'custom <sample> & "quoted"';
+  const escaped = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';
+  const dashboard = {
+    summaries: {
+      'fleet-models': {
+        primary: [{ providerId: 'codex', displayName: 'Codex' }],
+        extended: [{ providerId: 'cursor', displayName: 'Cursor', cursorMeta: {
+          agentCliInstalled: true, cliLoggedIn: true, agentCliVersion: value,
+        } }],
+      },
+      'usage-economics': {
+        byProvider: { codex: { quota: { primary: { remainingPercent: value, usedPercent: 12 } } } },
+      },
+    },
+  };
+  const fleet = getView('fleet-models').render({ dashboard, extendedFilter: 'all' });
+  assert.ok(fleet.includes(`Окно Codex: ${escaped}% свободно (12% исп.)`));
+  assert.ok(fleet.includes(`· CLI ${escaped}</div>`));
+
+  const viewer = renderProjectViewerBridgePanel({
+    lastSummary: { projects: [{ id: 'sample', remainingWeight: value, actionsCount: value }] },
+  });
+  assert.ok(viewer.includes(`Остаток: ${escaped} · ETA:`));
+  assert.ok(viewer.includes(`К решению: ${escaped}</div>`));
+});
+
+test('host links accept HTTPS for pull requests and HTTP loopback for Project Viewer', () => {
+  const localViewer = { localViewer: true };
+  const pull = 'https://github.example.test/example/project/pull/15';
+  const viewer = 'http://127.0.0.1:8765/?token=synthetic';
+  assert.equal(normalizeExternalLink(pull), pull);
+  assert.equal(normalizeExternalLink(viewer, localViewer), viewer);
+  assert.equal(normalizeExternalLink('http://[::1]:8765/', localViewer), 'http://[::1]:8765/');
+  for (const invalid of [viewer, '//example.test/', 'file:///a.txt', 'http://example.test/', 'https://name@example.test/', 'https://']) {
+    assert.throws(() => normalizeExternalLink(invalid), /Недопустимый адрес/);
+  }
+  for (const invalid of [pull, 'http://example.test/', 'http://localhost.example.test/']) {
+    assert.throws(() => normalizeExternalLink(invalid, localViewer), /Недопустимый адрес/);
+  }
+});
+
+test('queue, pull request, factory, and scoreboard views escape values rendered in text', () => {
+  const value = 'custom <sample> & "quoted"';
+  const escaped = 'custom &lt;sample&gt; &amp; &quot;quoted&quot;';
+  const render = (id, summary, options = {}) => getView(id).render({
+    dashboard: { summaries: { [id]: summary } },
+    ...options,
+  });
+
+  const queue = render('queue-workbenches', {
+    tickets: [{ id: 'T-TEST', attemptsUsed: value, durationMinutes: value }],
+  }, { tasksViewMode: 'table' });
+  assert.ok(queue.includes(`${escaped} · ${escaped}м`));
+
+  const prs = render('pr-release-gate', { repos: [{ prs: [{ number: value }] }] });
+  assert.ok(prs.includes(`#${escaped}</strong>`));
+
+  const factory = render('projects-factory', { tiers: { C2: { label: 'C2', minCoveragePct: value } } });
+  assert.ok(factory.includes(`(${escaped}%)`));
+
+  const scoreboard = render('logs-scoreboard', { scoreboard: { agents: [
+    { id: 'numeric-runs', stats: { runs: 8, firstPass: 5 } },
+    { id: 'text-runs', stats: { runs: value } },
+  ] } });
+  assert.ok(scoreboard.includes('<td class="mono">8</td><td class="mono">63%</td>'));
+  assert.ok(scoreboard.includes(`<td class="mono">${escaped}</td><td class="mono">n/a</td>`));
+});
+
+test('usage economy view escapes catalogue values in labels and editor attributes', () => {
+  const view = getView('usage-economics');
+  const special = 'rate "A&B" / <note>';
+  const render = (rate) => view.render({
+    dashboard: {
+      summaries: {
+        'usage-economics': {
+          modelsBreakdown: [{ providerId: 'synthetic', modelId: 'default', displayName: 'Synthetic', rate }],
+        },
+      },
+    },
+  });
+
+  const normal = render({ inputPer1M: 1.5, cachedInputPer1M: 0, outputPer1M: 3 });
+  assert.match(normal, /1\.5 \/ 0 \/ 3/);
+  assert.match(normal, /data-in="1\.5" data-cached="0" data-out="3"/);
+
+  const encoded = render({ inputPer1M: special, cachedInputPer1M: special, outputPer1M: special });
+  const escaped = 'rate &quot;A&amp;B&quot; / &lt;note&gt;';
+  assert.ok(encoded.includes(`${escaped} / ${escaped} / ${escaped}`));
+  assert.ok(encoded.includes(`data-in="${escaped}" data-cached="${escaped}" data-out="${escaped}"`));
+});
+
+test('UI confines direct HTML insertion to the dashboard shell', async () => {
+  const uiRoot = path.join(CC_ROOT, 'src', 'ui');
+  const htmlInsertions = [];
+  for (const file of await fs.readdir(uiRoot, { recursive: true })) {
+    if (!file.endsWith('.mjs')) continue;
+    const source = await fs.readFile(path.join(uiRoot, file), 'utf8');
+    for (const match of source.matchAll(/\b\w+\.(?:(?:innerHTML|outerHTML|srcdoc)\s*\+?=|insertAdjacentHTML\s*\()/g)) {
+      htmlInsertions.push(`${file}:${match[0]}`);
+    }
+  }
+  assert.deepEqual(htmlInsertions, ['app.mjs:root.innerHTML =']);
+});
+
 test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async () => {
   // 1. SEC-08: CSP meta tag verified in dist/app.html
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
-  assert.ok(builtHtml.includes('http-equiv="Content-Security-Policy"'), 'Built UI bundle must emit Content-Security-Policy meta tag');
+  const policy = builtHtml.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+  const scripts = [...builtHtml.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1, 'Built UI bundle must emit one module script');
+  const hash = createHash('sha256').update(scripts[0][1], 'utf8').digest('base64');
+  const scriptDirective = policy?.split(';').map((directive) => directive.trim()).find((directive) => directive.startsWith('script-src '));
+  assert.equal(scriptDirective, `script-src 'sha256-${hash}'`);
+  assert.doesNotMatch(builtHtml, /\son[a-z]+="event\.stopPropagation\(\)"/i);
   assert.ok(builtHtml.includes('aria-live="polite"'), 'UI shell must include polite live region for toasts');
 
   // 2. SEC-09: normalizeCustomProvider blocks shell metacharacters in command and argsTemplate
@@ -3996,7 +4611,7 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   assert.equal(missingSummary.savedTokens, 0);
   assert.equal(missingSummary.savedPercent, 0);
 
-  // 2. Populated WAL SQLite DB with recent + 20-day-old entries & XSS-like command
+  // 2. Populated WAL SQLite DB with synthetic private command arguments.
   const dbFile = path.join(sb.dir, 'ccr.sqlite');
   const db = new DatabaseSync(dbFile);
   db.exec('PRAGMA journal_mode = WAL;');
@@ -4021,8 +4636,10 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
       id, command, content_type, exit_code, raw_bytes, raw_tokens, compact_bytes, compact_tokens, raw_text, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  ins.run('tc_recent', 'git diff <img src=x onerror=1>', 'diff', 0, 35000, 10000, 5250, 1500, 'raw1', nowIso);
-  ins.run('tc_old', 'npm test', 'test', 0, 17500, 5000, 1750, 500, 'raw2', oldIso);
+  const privateArgument = 'synthetic-private-argument';
+  const privatePath = 'C:\\synthetic\\private.txt';
+  ins.run('tc_recent', `git diff --label ${privateArgument} ${privatePath}`, 'diff', 0, 35000, 10000, 5250, 1500, 'raw1', nowIso);
+  ins.run('tc_old', 'TOKEN=synthetic-value npm test', 'test', 0, 17500, 5000, 1750, 500, 'raw2', oldIso);
   db.close();
 
   const liveSummary = readTokenCraftSummary({ dbPath: dbFile });
@@ -4037,7 +4654,7 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   assert.equal(liveSummary.periods.today.compactTokens, 1500);
   assert.equal(liveSummary.periods.today.savedPercent, 85);
   assert.equal(liveSummary.recentRuns.length, 2);
-  assert.ok(!JSON.stringify(liveSummary).includes(sb.dir), 'Read-only summary must not leak local filesystem paths');
+  assert.deepEqual(liveSummary.recentRuns.map((run) => run.command), ['git', 'other']);
 
   // 3. UI views & XSS escaping
   const mockDash = {
@@ -4065,8 +4682,13 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   assert.ok(tcPanelHtml.includes('Должно было быть'));
   assert.ok(tcPanelHtml.includes('Стало'));
   assert.ok(tcPanelHtml.includes('86.7%'));
-  assert.ok(!tcPanelHtml.includes('<img src=x'), 'Command output must escape HTML tags');
-  assert.ok(tcPanelHtml.includes('&lt;img src=x onerror=1&gt;'));
+  assert.ok(!tcPanelHtml.includes(privateArgument));
+  const escapedPanel = renderTokenCraftSummaryPanel({ tokenCraft: {
+    ...liveSummary,
+    recentRuns: [{ ...liveSummary.recentRuns[0], command: 'git <sample> & "quote"' }],
+  } }, { usagePeriod: 'allTime' });
+  assert.ok(escapedPanel.includes('git &lt;sample&gt; &amp; &quot;quote&quot;'));
+  assert.ok(!escapedPanel.includes('<sample>'));
 
   const missionHtml = getView('mission-control').render({ dashboard: mockDash });
   assert.ok(missionHtml.includes('Token Craft (Сжатие)'));
@@ -4131,6 +4753,8 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   const statusRes = await rpc('tools/call', { name: 'get_control_center_status', arguments: { forceRefresh: true } });
   assert.ok(statusRes.content?.[0]?.text?.includes('Token Craft: 15,000 -> 2,000 tok (-86.7%'));
   assert.equal(statusRes.structuredContent?.tokenCraft?.savedTokens, 13000);
+  assert.deepEqual(statusRes.structuredContent?.tokenCraft?.recentRuns.map((run) => run.command), ['git', 'other']);
+  assert.ok(!JSON.stringify(statusRes).includes(privateArgument));
 
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
   assert.ok(builtHtml.includes('token-craft-summary-panel'));

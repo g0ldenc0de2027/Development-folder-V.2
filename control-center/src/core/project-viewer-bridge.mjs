@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
 import { resolvePwshExecutable } from './process-supervisor.mjs';
 import { redactSecrets } from './redaction.mjs';
+import { fetchChecked } from './http-egress.mjs';
 
 const execFileAsync = promisify(execFile);
 const VIEWER_URL_RE = /https?:\/\/127\.0\.0\.1:\d+\/[A-Fa-f0-9]{16,}\/?/;
@@ -303,7 +304,7 @@ export class ProjectViewerBridge {
     }
     const fetchJson = async (suffix) => {
       try {
-        const res = await fetch(`${targetUrl}${suffix}`, { signal: AbortSignal.timeout(2500) });
+        const res = await fetchChecked('project-viewer', `${targetUrl}${suffix}`, { signal: AbortSignal.timeout(2500) });
         if (!res.ok) return null;
         return await res.json();
       } catch {
@@ -382,7 +383,7 @@ export class ProjectViewerBridge {
       return await this.ensureRunning({ port: this.port || 8765 });
     }
     const origin = this.url.replace(/\/$/, '');
-    const res = await fetch(`${this.url}refresh`, {
+    const res = await fetchChecked('project-viewer', `${this.url}refresh`, {
       method: 'POST',
       headers: { Origin: origin },
       signal: AbortSignal.timeout(8000),
@@ -407,7 +408,7 @@ export class ProjectViewerBridge {
       : '24h';
     if (!pid) return null;
     const url = `${this.url}velocity?project=${encodeURIComponent(pid)}&window=${encodeURIComponent(win)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const res = await fetchChecked('project-viewer', url, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) throw new Error(`PROJECT_VIEWER_VELOCITY_HTTP_${res.status}`);
     const payload = await res.json();
     this.lastVelocityByKey[`${pid}:${win}`] = payload;
@@ -420,7 +421,7 @@ export class ProjectViewerBridge {
     const d = [1, 3, 7, 30].includes(Number(days)) ? Number(days) : 7;
     if (!pid) return null;
     const url = `${this.url}period?project=${encodeURIComponent(pid)}&days=${d}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    const res = await fetchChecked('project-viewer', url, { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error(`PROJECT_VIEWER_PERIOD_HTTP_${res.status}`);
     const payload = await res.json();
     this.lastPeriodByKey[`${pid}:${d}`] = payload;
@@ -432,7 +433,7 @@ export class ProjectViewerBridge {
     const pid = String(projectId || '').trim();
     if (!pid) return null;
     const url = `${this.url}project-sdd?project=${encodeURIComponent(pid)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    const res = await fetchChecked('project-viewer', url, { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error(`PROJECT_VIEWER_SDD_HTTP_${res.status}`);
     const payload = await res.json();
     this.lastSddByProject[pid] = payload;
@@ -446,7 +447,7 @@ export class ProjectViewerBridge {
     const ver = String(version || '').trim();
     if (!pid || !tid || !ver) throw new Error('MISSING_CARD_PARAMS');
     const url = `${this.url}card?project=${encodeURIComponent(pid)}&task=${encodeURIComponent(tid)}&version=${encodeURIComponent(ver)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    const res = await fetchChecked('project-viewer', url, { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error(`PROJECT_VIEWER_CARD_HTTP_${res.status}`);
     return await res.json();
   }

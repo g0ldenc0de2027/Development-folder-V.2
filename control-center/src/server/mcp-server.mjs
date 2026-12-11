@@ -1,7 +1,7 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -11,6 +11,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
+import { ideModuleReadTools, isIdeModuleRead } from '../core/ide-tool-policy.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
@@ -63,8 +64,18 @@ export function createControlCenterContext(roots) {
     createTemplateEvolutionModule(),
     createExtensionsSystemModule(),
   ]);
-  const sessionToken = crypto.randomBytes(24).toString('hex');
-  return { roots, store, supervisor, projectViewer, registry, sessionToken };
+  return { roots, store, supervisor, projectViewer, registry };
+}
+
+async function getHubStatus(hubRoot) {
+  if (!hubRoot) return 'not_configured';
+  try {
+    const directory = await fs.opendir(hubRoot);
+    await directory.close();
+    return 'available';
+  } catch {
+    return 'unavailable';
+  }
 }
 
 function buildCompactStatusText(dashboard) {
@@ -88,8 +99,11 @@ function buildCompactStatusText(dashboard) {
     ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (-${tc.savedPercent}%, saved ${tc.savedTokens.toLocaleString('en-US')}, ${tc.runs} runs)`
     : null;
 
+  const queueStatus = dashboard.roots.hubStatus === 'available'
+    ? (mission.queuePaused ? 'PAUSED' : 'ACTIVE')
+    : 'UNAVAILABLE';
   return [
-    `DF Control Center | Queue: ${mission.queuePaused ? 'PAUSED' : 'ACTIVE'} | Active jobs: ${(mission.activeJobs || []).length}`,
+    `DF Control Center | Queue: ${queueStatus} | Active jobs: ${(mission.activeJobs || []).length}`,
     `Primary fleet: ${primary.join(', ')}`,
     `Tokens — today: ${tToday.toLocaleString('en-US')}, 7d: ${tWeek.toLocaleString('en-US')}, 30d: ${tMonth.toLocaleString('en-US')}`,
     ...(tcLine ? [tcLine] : []),
@@ -97,34 +111,88 @@ function buildCompactStatusText(dashboard) {
   ].join('\n');
 }
 
+function createLocalPathRedactor(roots) {
+  const locations = [
+    [roots.hubRoot, '[Hub]'],
+    [roots.v2Root, '[V2]'],
+    [roots.kbRoot, '[KB]'],
+    [roots.devFolderRoot, '[Projects]'],
+    [roots.pluginRoot, '[Plugin]'],
+    [roots.dataDir, '[Data]'],
+    [homedir(), '[Home]'],
+  ].filter(([location]) => location && path.isAbsolute(location))
+    .map(([location, label]) => [path.resolve(location), label])
+    .filter(([location]) => location !== path.parse(location).root)
+    .sort(([a], [b]) => b.length - a.length);
+  const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matcher = (pattern) => new RegExp(
+    String.raw`(?<![\p{L}\p{N}_:\\/])(?:${pattern})(?=$|[\\/\s'"\x60<>()[\],;:])`,
+    process.platform === 'win32' ? 'giu' : 'gu',
+  );
+  const replacements = locations.map(([location, label]) => {
+    const nativePath = location.split(/[\\/]/).map(escapePattern).join(String.raw`[\\/]`);
+    const uri = pathToFileURL(location).href;
+    return [matcher(nativePath + '|' + escapePattern(uri)), label];
+  });
+
+  return function redactLocalPaths(value) {
+    if (Array.isArray(value)) return value.map(redactLocalPaths);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactLocalPaths(item)]));
+    }
+    if (typeof value !== 'string') return value;
+
+    const localized = replacements.reduce((text, [pattern, label]) => text.replace(pattern, label), value);
+    // Standalone unscoped paths can include external worktrees, custom CLI binaries, and UNC shares.
+    if (!/[\r\n]/.test(localized) && /^(?:[a-z]:[\\/]|[\\/]|file:[\\/])/i.test(localized.trim())) {
+      return '[local path]';
+    }
+    return localized;
+  };
+}
+
 export function createControlCenterMcpServer(ctx) {
+  const redactLocalPaths = createLocalPathRedactor(ctx.roots);
   const STATUS_CACHE_TTL_MS = 10_000;
   let cachedSnapshot = null;
   let cachedSnapshotAt = 0;
   let cachedIncludeExternalPrs = false;
 
-  const invalidateDashboardCache = () => {
-    cachedSnapshot = null;
-    cachedSnapshotAt = 0;
-    cachedIncludeExternalPrs = false;
+  // Summary consumers need viewer telemetry, but the viewer URL is a local credential.
+  const readContext = {
+    ...ctx,
+    projectViewer: ctx.projectViewer && {
+      async getStatus() {
+        const { url, ...status } = await ctx.projectViewer.getStatus({ fetchLive: false });
+        return status;
+      },
+    },
   };
 
   const getCachedDashboard = async ({ skipExternalPrFetch = true, forceRefresh = false } = {}) => {
     const now = Date.now();
     const wantsExternalPrs = !skipExternalPrFetch;
+    const hubStatus = await getHubStatus(ctx.roots.hubRoot);
     const cacheValid =
       !forceRefresh &&
       cachedSnapshot !== null &&
+      cachedSnapshot.roots.hubStatus === hubStatus &&
       (now - cachedSnapshotAt) < STATUS_CACHE_TTL_MS &&
       (!wantsExternalPrs || cachedIncludeExternalPrs);
     if (cacheValid) {
       return cachedSnapshot;
     }
-    const fresh = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch });
-    cachedSnapshot = fresh;
+    let snapshotContext = readContext;
+    if (hubStatus === 'unavailable') {
+      const roots = { ...ctx.roots, hubRoot: '', configured: false };
+      snapshotContext = { ...readContext, roots, store: new ControlConfigStore({ roots }) };
+    }
+    const fresh = await ctx.registry.getDashboardSnapshot(snapshotContext, { skipExternalPrFetch });
+    fresh.roots = { ...fresh.roots, hubConfigured: Boolean(ctx.roots.hubRoot), hubStatus };
+    cachedSnapshot = redactLocalPaths(fresh);
     cachedSnapshotAt = Date.now();
     cachedIncludeExternalPrs = wantsExternalPrs;
-    return fresh;
+    return cachedSnapshot;
   };
 
   const server = new Server(
@@ -240,17 +308,25 @@ export function createControlCenterMcpServer(ctx) {
       },
     ];
 
-    const moduleTools = ctx.registry.listTools().map((t) => ({
-      name: t.name,
-      title: t.title,
-      description: t.description,
-      inputSchema: t.inputSchema,
-      _meta: {
-        ui: {
-          visibility: t.visibility || ['app'],
+    const hubStatus = await getHubStatus(ctx.roots.hubRoot);
+    const moduleTools = ctx.registry.listTools().filter((tool) => ideModuleReadTools.has(tool.name)).map((tool) => {
+      const { property, values } = ideModuleReadTools.get(tool.name);
+      const availableValues = tool.name === 'app_read_artifact' && hubStatus !== 'available'
+        ? values.filter((value) => value === 'job-log')
+        : values;
+      return {
+        name: tool.name,
+        title: tool.name === 'app_df_task_action' ? 'Read V2 Task Card' : 'Read Ticket Report or Log',
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: {
+            ...tool.inputSchema.properties,
+            [property]: { ...tool.inputSchema.properties[property], enum: availableValues },
+          },
         },
-      },
-    }));
+        _meta: { ui: { visibility: ['app'] } },
+      };
+    });
 
     return { tools: [...modelTools, ...moduleTools] };
   });
@@ -291,6 +367,7 @@ export function createControlCenterMcpServer(ctx) {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
             generatedAtUtc: dashboard.generatedAtUtc,
+            roots: dashboard.roots,
             alerts: dashboard.alerts,
             missionControl: dashboard.summaries['mission-control'],
             usageTotals: dashboard.summaries['usage-economics']?.totals,
@@ -314,25 +391,29 @@ export function createControlCenterMcpServer(ctx) {
         });
         return {
           content: [{ type: 'text', text: 'dashboard_ok' }],
-          structuredContent: {
-            ...dashboard,
-            sessionToken: ctx.sessionToken,
-          },
+          structuredContent: dashboard,
         };
       }
 
       if (ctx.registry.hasTool(name)) {
-        const result = await ctx.registry.invokeTool(name, args, ctx);
-        invalidateDashboardCache();
+        if (!isIdeModuleRead(name, args)) {
+          throw new Error(`WRITE_ACTION_UNAUTHORIZED:${name}`);
+        }
+        if (name === 'app_read_artifact' && args.kind !== 'job-log') {
+          const hubStatus = await getHubStatus(ctx.roots.hubRoot);
+          if (hubStatus === 'not_configured') throw new Error('HUB_ROOT_NOT_CONFIGURED');
+          if (hubStatus === 'unavailable') throw new Error('HUB_ROOT_UNAVAILABLE');
+        }
+        const result = await ctx.registry.invokeTool(name, args, readContext);
         return {
           content: [{ type: 'text', text: `${name}: ok` }],
-          structuredContent: result,
+          structuredContent: redactLocalPaths(result),
         };
       }
 
       throw new Error(`UNKNOWN_TOOL:${name}`);
     } catch (err) {
-      const msg = redactSecrets(err?.message || String(err));
+      const msg = redactLocalPaths(redactSecrets(err?.message || String(err)));
       return {
         isError: true,
         content: [{ type: 'text', text: msg }],

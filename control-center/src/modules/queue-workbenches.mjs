@@ -517,7 +517,7 @@ export function createQueueWorkbenchesModule() {
             if (!/^T-\d+-[A-Za-z0-9._-]+\.md$/.test(fileName)) throw new Error('INVALID_TASK_CARD_NAME');
             const fullPath = resolveScopedPath(path.join(roots.v2Root, 'tasks'), fileName);
             const raw = await fs.readFile(fullPath, 'utf8');
-            return { ok: true, title: fileName, filePath: fullPath, content: redactSecrets(raw.slice(0, MAX_ARTIFACT_BYTES)) };
+            return { ok: true, title: fileName, filePath: `tasks/${fileName}`, content: redactSecrets(raw.slice(0, MAX_ARTIFACT_BYTES)) };
           }
 
           let cliArgs = [];
@@ -595,7 +595,7 @@ export function createQueueWorkbenchesModule() {
             return {
               kind,
               title: `${ticketId} / HAND-IN-REPORT.md`,
-              filePath: reportPath,
+              filePath: `workbenches/${ticketId}/HAND-IN-REPORT.md`,
               content: redactSecrets(raw.slice(0, MAX_ARTIFACT_BYTES)),
             };
           }
@@ -662,7 +662,6 @@ export function createQueueWorkbenchesModule() {
             lastDiagnostics: redactSecrets(stateObj?.lastDiagnostics || ''),
             workbenchProvisioned,
             handInReportReady,
-            reportPath: handInReportReady ? path.join(wbDir, 'HAND-IN-REPORT.md') : '',
             runningJobId: runningJob?.jobId || null,
           });
         }

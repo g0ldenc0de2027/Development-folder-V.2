@@ -237,9 +237,9 @@ try {
                     'x-codeium-csrf-token' = $env:ANTIGRAVITY_CSRF_TOKEN
                 }
                 $mcResp = Invoke-RestMethod -Uri ("http://{0}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData" -f $env:ANTIGRAVITY_LS_ADDRESS) `
-                    -Method Post -Headers $headers -Body '{}' -TimeoutSec 3
+                    -Method Post -Headers $headers -Body '{}' -TimeoutSec 3 -MaximumRedirection 0 -NoProxy
                 $usResp = Invoke-RestMethod -Uri ("http://{0}/exa.language_server_pb.LanguageServerService/GetUserStatus" -f $env:ANTIGRAVITY_LS_ADDRESS) `
-                    -Method Post -Headers $headers -Body '{}' -TimeoutSec 3
+                    -Method Post -Headers $headers -Body '{}' -TimeoutSec 3 -MaximumRedirection 0 -NoProxy
 
                 $models = @()
                 foreach ($m in @($mcResp.clientModelConfigs)) {

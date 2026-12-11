@@ -33,7 +33,7 @@ registerView({
               <div class="field">
                 <label>Tier надёжности</label>
                 <select class="select" id="fac-tier">
-                  ${Object.entries(tiers).map(([tid, tObj]) => `<option value="${esc(tid)}" ${tid === 'C2' ? 'selected' : ''}>${esc(tid)} — ${esc(tObj.label)} (${tObj.minCoveragePct}%)</option>`).join('')}
+                  ${Object.entries(tiers).map(([tid, tObj]) => `<option value="${esc(tid)}" ${tid === 'C2' ? 'selected' : ''}>${esc(tid)} — ${esc(tObj.label)} (${esc(tObj.minCoveragePct)}%)</option>`).join('')}
                 </select>
               </div>
             </div>

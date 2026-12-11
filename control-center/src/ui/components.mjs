@@ -1,3 +1,9 @@
+export function resolveClickAction(target) {
+  const action = target?.closest?.('[data-action]');
+  if (!action || (action !== target && action.classList.contains('backdrop'))) return null;
+  return action;
+}
+
 export function esc(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -5,6 +11,12 @@ export function esc(val) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+export function getHubNotice(roots) {
+  if (roots?.hubStatus === 'unavailable') return 'Каталог Hub недоступен.';
+  if (roots?.hubStatus === 'not_configured' || roots?.hubConfigured === false) return 'Каталог Hub не настроен.';
+  return '';
 }
 
 export function fmtNum(n) {
@@ -206,8 +218,8 @@ export function renderProjectViewerBridgePanel(pv, { compact = false } = {}) {
               <div class="kpi-label"><span>${esc(p.name)}</span><span class="pill">${esc(p.id)}</span></div>
               <div class="kpi-value">${esc(pct)}</div>
               <div class="progress-track"><div class="progress-fill fill-ok" style="width:${barW}%"></div></div>
-              <div class="kpi-sub">Остаток: ${p.remainingWeight ?? '—'} · ETA: ${esc(p.medianDate || p.forecastState || '—')}</div>
-              <div class="kpi-sub">Факт / Прогноз: ${esc(spentTxt)} / ${esc(forecastTxt)} · К решению: ${p.actionsCount || 0}</div>
+              <div class="kpi-sub">Остаток: ${esc(p.remainingWeight ?? '—')} · ETA: ${esc(p.medianDate || p.forecastState || '—')}</div>
+              <div class="kpi-sub">Факт / Прогноз: ${esc(spentTxt)} / ${esc(forecastTxt)} · К решению: ${esc(p.actionsCount || 0)}</div>
             </div>`;
         }).join('')}
       </div>`

@@ -1,4 +1,5 @@
 import esbuild from 'esbuild';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,13 +22,19 @@ async function build() {
     minify: true,
   });
 
-  const jsCode = bundled.outputFiles[0].text;
+  const jsCode = bundled.outputFiles[0].text.replace(/<\/script/gi, '<\\/script').replace(/\r\n?/g, '\n');
+  const scriptPolicy = "script-src 'sha256-/*__INLINE_JS_SHA256__*/'";
+  const scriptHash = createHash('sha256').update(jsCode, 'utf8').digest('base64');
   const cssCode = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'styles.css'), 'utf8');
   const template = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
 
+  if (!template.includes(scriptPolicy)) {
+    throw new Error('MISSING_CSP_SCRIPT_HASH_PLACEHOLDER');
+  }
   const html = template
+    .replace(scriptPolicy, () => `script-src 'sha256-${scriptHash}'`)
     .replace('/*__INLINE_CSS__*/', () => cssCode)
-    .replace('/*__INLINE_JS__*/', () => jsCode.replace(/<\/script/gi, '<\\/script'));
+    .replace('/*__INLINE_JS__*/', () => jsCode);
 
   if (Buffer.byteLength(html, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('BUNDLE_TOO_LARGE_EXCEEDS_2MIB');

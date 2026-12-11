@@ -1,4 +1,4 @@
-import { esc, renderProjectViewerBridgePanel, renderStatusPill, renderStructuredResult } from '../components.mjs';
+import { esc, getHubNotice, renderProjectViewerBridgePanel, renderStatusPill, renderStructuredResult } from '../components.mjs';
 import { registerView } from './registry.mjs';
 
 export function renderTicketDrawer(state) {
@@ -16,7 +16,7 @@ export function renderTicketDrawer(state) {
 
   return `
     <div class="backdrop" data-action="close-drawer-backdrop">
-      <div class="drawer" onclick="event.stopPropagation()">
+      <div class="drawer">
         <div class="drawer-head">
           <div>
             <strong>${esc(t.id)}</strong> · ${renderStatusPill(t.status)}
@@ -78,7 +78,6 @@ export function renderTicketDrawer(state) {
             <div class="inline-actions">
               <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="hand-in-report" data-ticket="${esc(t.id)}" ${t.handInReportReady ? '' : 'disabled'}>📄 HAND-IN-REPORT</button>
               <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="git-diff" data-ticket="${esc(t.id)}" ${t.workbenchProvisioned ? '' : 'disabled'}>± git diff</button>
-              ${t.reportPath ? `<button class="btn btn-sm" data-action="open-ide-file" data-path="${esc(t.reportPath)}">📂 Вкладка IDE</button>` : ''}
               ${caps.message ? `<button class="btn btn-sm" data-action="ask-coordinator-ticket" data-ticket="${esc(t.id)}">💬 Координатору</button>` : ''}
             </div>
             ${t.status !== 'RUNNING' ? `<button class="btn btn-sm btn-danger" data-action="delete-ai-ticket" data-ticket="${esc(t.id)}" data-manifest="${esc(t.manifestName)}">🗑 Удалить</button>` : ''}
@@ -140,9 +139,9 @@ function renderCanonicalV2TasksView(queue, state) {
 
   return `
     <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-label">Всего карточек V2</div><div class="kpi-value">${cv2.total || 0}</div><div class="kpi-sub">tasks/T-*.md</div></div>
-      <div class="kpi-card"><div class="kpi-label">В работе (in_progress)</div><div class="kpi-value">${cv2.counts?.in_progress || 0}</div><div class="kpi-sub">Активные задачи</div></div>
-      <div class="kpi-card"><div class="kpi-label">Завершено (done)</div><div class="kpi-value">${cv2.counts?.done || 0}</div><div class="kpi-sub">В истории репо</div></div>
+      <div class="kpi-card"><div class="kpi-label">Всего карточек V2</div><div class="kpi-value">${esc(cv2.total || 0)}</div><div class="kpi-sub">tasks/T-*.md</div></div>
+      <div class="kpi-card"><div class="kpi-label">В работе (in_progress)</div><div class="kpi-value">${esc(cv2.counts?.in_progress || 0)}</div><div class="kpi-sub">Активные задачи</div></div>
+      <div class="kpi-card"><div class="kpi-label">Завершено (done)</div><div class="kpi-value">${esc(cv2.counts?.done || 0)}</div><div class="kpi-sub">В истории репо</div></div>
       <div class="kpi-card"><div class="kpi-label">Связанных Git Worktrees</div><div class="kpi-value">${(cv2.worktrees || []).length}</div><div class="kpi-sub">.worktrees/*</div></div>
     </div>
 
@@ -216,7 +215,9 @@ registerView({
     const queue = state.dashboard.summaries['queue-workbenches'] || {};
     const manifests = queue.manifests || [];
     const allTickets = queue.tickets || [];
-    const viewMode = state.tasksViewMode || 'kanban';
+    const hubNotice = getHubNotice(state.dashboard.roots);
+    const requestedMode = state.tasksViewMode || 'kanban';
+    const viewMode = hubNotice && ['kanban', 'table'].includes(requestedMode) ? 'v2' : requestedMode;
 
     const byManifest = allTickets.filter((t) => !state.selectedManifest || t.manifestName === state.selectedManifest);
     const filteredTable = byManifest.filter((t) => {
@@ -229,6 +230,7 @@ registerView({
     const collisions = queue.collisions || [];
 
     return `
+      ${hubNotice ? `<div class="alert-item alert-warn" role="status">${esc(hubNotice)} Очередь ИИ и отчёты Hub недоступны.</div>` : ''}
       ${collisions.length > 0 ? `
         <div class="alert-item alert-warn">
           <div>
@@ -240,9 +242,9 @@ registerView({
       <div class="panel">
         <div class="panel-head">
           <div class="inline-actions">
-            <button class="btn btn-sm ${viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="kanban">▤ Канбан ИИ</button>
-            <button class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="table">☰ Таблица ИИ (${byManifest.length})</button>
-            <button class="btn btn-sm ${viewMode === 'v2' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="v2">⑂ Задачи V2 & Ворктри (${queue.canonicalV2?.total || 0})</button>
+            <button class="btn btn-sm ${viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="kanban"${hubNotice ? ' disabled' : ''}>▤ Канбан ИИ</button>
+            <button class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="table"${hubNotice ? ' disabled' : ''}>☰ Таблица ИИ (${byManifest.length})</button>
+            <button class="btn btn-sm ${viewMode === 'v2' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="v2">⑂ Задачи V2 & Ворктри (${esc(queue.canonicalV2?.total || 0)})</button>
             <button class="btn btn-sm ${viewMode === 'viewer' ? 'btn-primary' : ''}" data-action="set-tasks-mode" data-mode="viewer">📊 Project Viewer V2</button>
             ${viewMode !== 'v2' && viewMode !== 'viewer' ? `
               <select class="select" style="width:auto;" id="manifest-select">
@@ -277,7 +279,7 @@ registerView({
                       <td><span class="pill">${esc(t.priority)}</span> <span class="pill">${esc(t.repo || '—')}</span></td>
                       <td>${renderStatusPill(t.status)}</td>
                       <td class="section-sub">${esc(t.assignedAgent)}<div class="mono">${esc(t.model || 'default')}</div></td>
-                      <td class="mono section-sub">${t.attemptsUsed || 0} · ${t.durationMinutes ? `${t.durationMinutes}м` : '—'}</td>
+                      <td class="mono section-sub">${esc(t.attemptsUsed || 0)} · ${t.durationMinutes ? `${esc(t.durationMinutes)}м` : '—'}</td>
                       <td class="section-sub">${(t.writeSet || []).length} ф.</td>
                       <td><button class="btn btn-sm btn-primary" data-action="inspect-ticket" data-ticket="${esc(t.id)}">Инспектор</button></td>
                     </tr>`).join('')}
@@ -295,7 +297,7 @@ registerView({
   render(state) {
     const ls = state.dashboard.summaries['logs-scoreboard'] || {};
     const jobs = ls.jobs || [];
-    const files = ls.logFiles || [];
+    const files = getHubNotice(state.dashboard.roots) ? [] : (ls.logFiles || []);
     const agents = ls.scoreboard?.agents || [];
     const audit = ls.operatorAudit || [];
 
@@ -345,7 +347,7 @@ registerView({
                   ${agents.map((a) => {
                     const runs = a.stats?.runs || 0;
                     const fp = runs > 0 ? `${Math.round(((a.stats?.firstPass || 0) / runs) * 100)}%` : 'n/a';
-                    return `<tr><td><strong>${esc(a.id)}</strong></td><td class="mono"><strong>${esc(a.compositeScore)}</strong></td><td>${renderStatusPill(a.calibrationStatus)}</td><td class="mono">${runs}</td><td class="mono">${fp}</td><td class="mono">${esc(a.stats?.avgMinutes ?? 0)}</td></tr>`;
+                    return `<tr><td><strong>${esc(a.id)}</strong></td><td class="mono"><strong>${esc(a.compositeScore)}</strong></td><td>${renderStatusPill(a.calibrationStatus)}</td><td class="mono">${esc(runs)}</td><td class="mono">${fp}</td><td class="mono">${esc(a.stats?.avgMinutes ?? 0)}</td></tr>`;
                   }).join('')}
                 </tbody>
               </table>
@@ -406,7 +408,7 @@ registerView({
                       <tbody>
                         ${r.prs.map((p) => `
                           <tr>
-                            <td class="mono"><strong>#${p.number}</strong></td>
+                            <td class="mono"><strong>#${esc(p.number)}</strong></td>
                             <td><strong>${esc(p.title)}</strong><div class="section-sub mono">${esc(p.headRefName)}</div></td>
                             <td>${renderStatusPill(p.ciStatus)}</td>
                             <td>${renderStatusPill(p.mergeStateStatus)}</td>

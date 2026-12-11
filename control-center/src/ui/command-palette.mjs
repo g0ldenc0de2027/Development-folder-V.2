@@ -16,15 +16,7 @@ export function buildCommandPaletteItems(dashboard) {
     });
   }
 
-  items.push(
-    { id: 'act:analytics-sync', label: 'Проекты: Загрузить/обновить сроки, стоимость ₽/$ и Velocity', meta: 'Проекты', kind: 'quick-tool', tool: 'app_project_analytics_query', args: { action: 'sync', autoStart: true } },
-    { id: 'act:probe', label: 'Команда: Опросить живые каталоги ИИ и квоты', meta: 'ИИ-Флот', kind: 'quick-tool', tool: 'app_probe_fleet' },
-    { id: 'act:usage', label: 'Команда: Пересчитать токены и стоимость (Сегодня/7д/30д)', meta: 'ИИ-Флот', kind: 'quick-tool', tool: 'app_refresh_usage' },
-    { id: 'act:doctor', label: 'Команда: Запустить диагностику среды (df doctor)', meta: 'Проекты', kind: 'quick-tool', tool: 'app_run_doctor' },
-    { id: 'act:prs', label: 'Команда: Обновить открытые PR и Hosted CI', meta: 'Конвейер', kind: 'quick-tool', tool: 'app_refresh_prs' },
-    { id: 'act:add-ai', label: 'Добавить новый ИИ / IDE провайдер...', meta: 'ИИ-Флот', kind: 'open-add-provider' },
-    { id: 'act:add-ext', label: 'Добавить новую команду-расширение Папки разработчика...', meta: 'Эталон', kind: 'open-add-extension' },
-  );
+  items.push({ id: 'act:prs', label: 'Обновить открытые PR и Hosted CI', meta: 'Конвейер', kind: 'refresh-prs' });
 
   const tickets = dashboard.summaries?.['queue-workbenches']?.tickets || [];
   for (const t of tickets) {
@@ -62,12 +54,12 @@ export function renderCommandPaletteModal(state) {
 
   return `
     <div class="backdrop top" data-action="close-modal">
-      <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Командная палитра" onclick="event.stopPropagation()">
+      <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Командная палитра">
         <input class="cmdk-input" id="cmdk-search-input" aria-label="Поиск команд" placeholder="Быстрый переход по разделам, тикетам, ИИ и командам..." value="${esc(state.cmdQuery || '')}" autofocus />
         <div class="cmdk-list">
           ${filtered.length > 0 ? filtered.map((it, idx) => `
             <button class="cmdk-item ${idx === 0 ? 'selected' : ''}" data-action="exec-cmdk"
-              data-kind="${esc(it.kind)}" data-tab="${esc(it.tab || '')}" data-tool="${esc(it.tool || '')}"
+              data-kind="${esc(it.kind)}" data-tab="${esc(it.tab || '')}"
               data-ticket="${esc(it.ticketId || '')}" data-ext="${esc(it.extensionId || '')}">
               <span>${esc(it.label)}</span>
               <span class="pill">${esc(it.meta || '')}</span>
