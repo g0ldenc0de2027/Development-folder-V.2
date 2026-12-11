@@ -33,6 +33,11 @@ if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-hook-context.p
     exit 1
 fi
 
+if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-runtime.ps1" -Quiet; then
+    echo "pre-commit: runtime policy blocked commit" >&2
+    exit 1
+fi
+
 if [ -f "$repo_root/config/worktree-quarantine.json" ]; then
     if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/task-worktree-audit.ps1" -Mode Commit -RepositoryRoot "$repo_root"; then
         echo "pre-commit: task worktree audit blocked commit" >&2
@@ -45,6 +50,10 @@ else
     fi
 fi
 if pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext; then
+    if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/scan-git-objects.ps1" -RepositoryRoot "$repo_root" -StagedOnly -Quiet; then
+        echo "PRE-COMMIT-SECRET-SCAN=BLOCKED" >&2
+        exit 1
+    fi
     exit 0
 else
     verify_status=$?

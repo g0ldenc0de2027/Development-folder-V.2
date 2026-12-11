@@ -231,7 +231,9 @@ try {
             '$currentRoot = Assert-NoReparseAncestors',
             '$commonDir = Assert-NoReparseAncestors',
             '$adminRoot = Assert-NoReparseAncestors',
-            '$QuarantineConfigPath = Assert-NoReparseAncestors',
+            '$pathFull = Assert-NoReparseAncestors -Path $Path -RequireFile',
+            '$config = Read-QuarantineConfig $QuarantineConfigPath',
+            'else { Read-QuarantineConfig $canonicalPath }',
             '$treePath = Assert-NoReparseAncestors'
         )) {
             if (-not $auditSource.Contains($required)) { throw ('AUDIT_REPARSE_GUARD_MISSING:' + $required) }
@@ -604,11 +606,19 @@ printf '%s\n' "$task_id"
         Copy-Item -LiteralPath $scriptPath -Destination (Join-Path $testScripts 'task-worktree-audit.ps1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-git-hook-context.ps1') -Destination (Join-Path $testScripts 'verify-git-hook-context.ps1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-git-identity.ps1') -Destination (Join-Path $testScripts 'verify-git-identity.ps1')
+        Write-Text (Join-Path $testScripts 'scan-git-objects.ps1') @'
+param([string]$RepositoryRoot,[switch]$StagedOnly,[switch]$Quiet)
+if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path) {
+    throw 'UNEXPECTED_STAGED_SCAN_INVOCATION'
+}
+'@
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/github/configure-local.ps1') -Destination (Join-Path $testGithubScripts 'configure-local.ps1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Destination (Join-Path $testLib 'GitIdentity.psm1')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $testGithub 'repository.json')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'config/git-empty.config') -Destination (Join-Path $testConfig 'git-empty.config')
         Copy-Item -LiteralPath $configPath -Destination (Join-Path $testConfig 'worktree-quarantine.json')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/verify-runtime.ps1') -Destination $testScripts
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'config/runtime-support.json') -Destination $testConfig
 
         $policy = Get-Content -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Raw | ConvertFrom-Json
         $policyLogin = [string]$policy.commitIdentity.login
@@ -626,9 +636,12 @@ printf '%s\n' "$task_id"
             'scripts/task-worktree-audit.ps1',
             'scripts/verify-git-hook-context.ps1',
             'scripts/verify-git-identity.ps1',
+            'scripts/scan-git-objects.ps1',
             'scripts/github/configure-local.ps1',
             'scripts/lib/GitIdentity.psm1',
             'config/github/repository.json',
+            'scripts/verify-runtime.ps1',
+            'config/runtime-support.json',
             'config/git-empty.config',
             '.githooks/pre-commit',
             '.githooks/pre-push',
@@ -694,6 +707,35 @@ printf '%s\n' "$task_id"
                 } finally {
                     Invoke-Git $admin ($setOrigin + @($originUrl)) | Out-Null
                 }
+            }
+
+
+            $runtimePolicyPath = Join-Path $testConfig 'runtime-support.json'
+            $originalRuntimePolicy = [IO.File]::ReadAllBytes($runtimePolicyPath)
+            $runtimePolicy = Get-Content -LiteralPath $runtimePolicyPath -Raw | ConvertFrom-Json
+            # Exclude the current fixture host through a copy of the policy. The OS and registry stay untouched.
+            $runtimePolicy.developerHost.supportedWindowsReleases = @(
+                @{ displayVersion = 'fixture-only'; build = 1 }
+            )
+            $runtimePolicy.ci.build = 1
+            $beforeRuntimeHead = Invoke-Git $testTree @('rev-parse','HEAD')
+            $previousHookPath = Invoke-Git $admin @('config','--get','core.hooksPath')
+            try {
+                Invoke-Git $admin @('config','core.hooksPath',$testHooks) | Out-Null
+                [IO.File]::WriteAllText($runtimePolicyPath, ($runtimePolicy | ConvertTo-Json -Depth 32) + [char]10, $utf8)
+                Invoke-Git $testTree @('add','--','config/runtime-support.json') | Out-Null
+                $blocked = Invoke-NativeProcess $git @('-C',$testTree,'commit','-m','test: reject unsupported runtime') -HookProcess
+                $blockedText = $blocked.Output + $blocked.Error
+                if ($blocked.ExitCode -eq 0) { throw 'REPO_SEC_18_UNSUPPORTED_HOST_CREATED_COMMIT' }
+                if ($blockedText -notmatch 'pre-commit: runtime policy blocked commit' -or
+                    $blockedText -notmatch 'Developer host must match|CI runtime must be' -or
+                    (Invoke-Git $testTree @('rev-parse','HEAD')) -cne $beforeRuntimeHead) {
+                    throw ('REPO_SEC_18_UNEXPECTED_RUNTIME_REFUSAL:' + $blockedText)
+                }
+            } finally {
+                [IO.File]::WriteAllBytes($runtimePolicyPath,$originalRuntimePolicy)
+                Invoke-Git $testTree @('restore','--staged','--','config/runtime-support.json') | Out-Null
+                Invoke-Git $admin @('config','core.hooksPath',$previousHookPath) | Out-Null
             }
 
             Write-Text (Join-Path $testTree 'README.md') ('real commit -a content' + [Environment]::NewLine)
@@ -810,11 +852,14 @@ printf '%s\n' "$task_id"
             '.githooks/pre-commit',
             '.githooks/pre-push',
             '.githooks/pre-auto-gc',
+            '.githooks/commit-msg',
             'scripts/task-worktree-audit.ps1',
             'scripts/verify-git-hook-context.ps1',
             'scripts/verify-git-identity.ps1',
             'scripts/github/configure-local.ps1',
             'scripts/github/install-portable-hooks.ps1',
+            'scripts/verify-runtime.ps1',
+            'config/runtime-support.json',
             'scripts/lib/GitIdentity.psm1',
             'config/git-empty.config',
             'config/worktree-quarantine.json'
@@ -852,6 +897,55 @@ printf '%s\n' "$task_id"
         if ($installResult.ExitCode -ne 0) { throw ('PORTABLE_HOOK_INSTALL_FAILED:' + $installResult.Output + $installResult.Error) }
         $verifyResult = Invoke-NativeProcess $pwsh @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableMain,'-VerifyOnly')
         if ($verifyResult.ExitCode -ne 0) { throw ('PORTABLE_HOOK_VERIFY_FAILED:' + $verifyResult.Output + $verifyResult.Error) }
+
+        $verifyArgs = @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableMain,'-VerifyOnly')
+        $trustedArgs = $verifyArgs + @('-TrustedMainSha',$mainCommit)
+        $trusted = Invoke-NativeProcess $pwsh $trustedArgs
+        if ($trusted.ExitCode -ne 0 -or $trusted.Output -notlike "*trusted main $mainCommit*") {
+            throw ('PORTABLE_CANONICAL_VERIFY_FAILED:' + $trusted.Output + $trusted.Error)
+        }
+        $siblingArgs = @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$portableOldT013,'-VerifyOnly','-TrustedMainSha',$mainCommit,'-CanonicalMainRoot')
+        $sibling = Invoke-NativeProcess $pwsh ($siblingArgs + $portableMain)
+        if ($sibling.ExitCode -ne 0) { throw ('PORTABLE_SIBLING_VERIFY_FAILED:' + $sibling.Error) }
+        $unrelated = Invoke-NativeProcess $pwsh ($siblingArgs + $portableSeed)
+        if ($unrelated.ExitCode -eq 0 -or $unrelated.Error -notlike '*PORTABLE_HOOK_CANONICAL_REPOSITORY_MISMATCH*') {
+            throw 'PORTABLE_VERIFY_ACCEPTED_UNRELATED_CANONICAL_ROOT'
+        }
+        $wrongHead = Invoke-NativeProcess $pwsh ($verifyArgs + @('-TrustedMainSha',$legacyCommit))
+        if ($wrongHead.ExitCode -eq 0 -or $wrongHead.Error -notlike '*PORTABLE_HOOK_TRUSTED_MAIN_MISMATCH*') {
+            throw 'PORTABLE_CANONICAL_VERIFY_ACCEPTED_WRONG_HEAD'
+        }
+        $installedHook = Join-Path $portableAdmin 'hooks/pre-push'
+        $originalShim = [IO.File]::ReadAllBytes($installedHook)
+        try {
+            [IO.File]::WriteAllBytes($installedHook, [byte[]](@(0xef,0xbb,0xbf) + $originalShim))
+            $shimDrift = Invoke-NativeProcess $pwsh $verifyArgs
+            if ($shimDrift.ExitCode -eq 0 -or $shimDrift.Error -notlike '*PORTABLE_HOOK_SHIM_DRIFT:pre-push*') {
+                throw 'PORTABLE_VERIFY_MISSED_BYTE_DRIFT_IN_SHIM'
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($installedHook,$originalShim)
+        }
+        $canonicalHook = Join-Path $portableMain '.githooks/pre-push'
+        $originalHook = [IO.File]::ReadAllBytes($canonicalHook)
+        try {
+            [IO.File]::AppendAllText($canonicalHook, "`n# benign integrity fixture`n", $utf8)
+            $drift = Invoke-NativeProcess $pwsh $trustedArgs
+            if ($drift.ExitCode -eq 0 -or $drift.Error -notlike '*PORTABLE_HOOK_CANONICAL_DRIFT:pre-push*') {
+                throw 'PORTABLE_CANONICAL_VERIFY_MISSED_BYTE_DRIFT'
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($canonicalHook,$originalHook)
+        }
+        try {
+            Invoke-Git $portableOldT013 @('config','--worktree','core.hooksPath','.githooks') | Out-Null
+            $configured = Invoke-NativeProcess $pwsh ($siblingArgs + $portableMain)
+            if ($configured.ExitCode -eq 0 -or $configured.Error -notlike '*PORTABLE_HOOK_CORE_HOOKSPATH_STILL_SET*') {
+                throw 'PORTABLE_VERIFY_MISSED_WORKTREE_HOOKS_PATH'
+            }
+        } finally {
+            Invoke-Git $portableOldT013 @('config','--worktree','--unset','core.hooksPath') | Out-Null
+        }
 
         $git = (Get-Command git -ErrorAction Stop).Source
         Write-Text (Join-Path $portableOldT013 'README.md') ('mutated legacy t013' + [Environment]::NewLine)
@@ -910,19 +1004,19 @@ printf '%s\n' "$task_id"
                 @{
                     taskId = 'T-018'
                     branchPrefix = 'task/T-018'
-                    reason = 'T-018 custom recovery branch'
+                    reason = 'T-018 custom recovery branch with } | and "quoted text"'
                 }
             )
         } | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText($customRecoveryConfig, $customCfgJson, $utf8)
         $pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
         $customBlock = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig) -PreserveGitContext
-        if ($customBlock.ExitCode -eq 0 -or $customBlock.Output -notmatch 'BLOCKED: T-018 custom recovery branch and cannot be published:') {
+        if ($customBlock.ExitCode -eq 0 -or -not $customBlock.Output.Contains('BLOCKED: T-018 custom recovery branch with } | and "quoted text" and cannot be published:')) {
             throw ('CUSTOM_READONLY_RECOVERY_BRANCH_NOT_BLOCKED:' + $customBlock.Output + $customBlock.Error)
         }
 
         $commitBlock = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Commit','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig) -PreserveGitContext
-        if ($commitBlock.ExitCode -eq 0 -or $commitBlock.Output -notmatch 'BLOCKED: T-018 custom recovery branch; commit through its recovery task:') {
+        if ($commitBlock.ExitCode -eq 0 -or -not $commitBlock.Output.Contains('BLOCKED: T-018 custom recovery branch with } | and "quoted text"; commit through its recovery task:')) {
             throw ('CUSTOM_READONLY_RECOVERY_COMMIT_NOT_BLOCKED:' + $commitBlock.Output + $commitBlock.Error)
         }
 
@@ -942,6 +1036,23 @@ printf '%s\n' "$task_id"
         $mismatchErr = Invoke-NativeProcess $pwshExe @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$mismatchConfig) -PreserveGitContext
         if ($mismatchErr.ExitCode -eq 0 -or ($mismatchErr.Output + $mismatchErr.Error) -notmatch 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID') {
             throw ('MISMATCHED_RECOVERY_PREFIX_NOT_REJECTED:' + $mismatchErr.Output + $mismatchErr.Error)
+        }
+        $refs = @('-PublishLocalRef','refs/heads/task/T-019','-PublishRemoteRef','refs/heads/task/T-018-recovery')
+        $baseArgs = @('-NoLogo','-NoProfile','-File',$scriptPath,'-Mode','Publish','-RepositoryRoot',$mainTree,'-QuarantineConfigPath',$customRecoveryConfig)
+        $target = Invoke-NativeProcess $pwshExe ($baseArgs + $refs) -PreserveGitContext
+        if ($target.ExitCode -eq 0 -or -not $target.Output.Contains('and cannot be published: refs/heads/task/T-018-recovery')) {
+            throw 'PUBLISH_TARGET_RECOVERY_RULE_NOT_ENFORCED'
+        }
+        [IO.File]::WriteAllText($customRecoveryConfig, '{"schemaVersion":1,"quarantines":[],"readOnlyRecoveryBranches":[]}', $utf8)
+        $refs[3] = 'refs/heads/task/T-013-recovery'
+        $canonical = Invoke-NativeProcess $pwshExe ($baseArgs + $refs) -PreserveGitContext
+        if ($canonical.ExitCode -eq 0 -or -not $canonical.Output.Contains('and cannot be published: refs/heads/task/T-013-recovery')) {
+            throw 'CANONICAL_PUBLISH_RECOVERY_RULE_NOT_ENFORCED'
+        }
+        [IO.File]::WriteAllText($customRecoveryConfig, '{"schemaVersion":1,"quarantines":[],"readOnlyRecoveryBranches":{} }', $utf8)
+        $malformed = Invoke-NativeProcess $pwshExe ($baseArgs + $refs) -PreserveGitContext
+        if ($malformed.ExitCode -eq 0 -or $malformed.Error -notmatch 'WORKTREE_AUDIT_QUARANTINE_CONFIG_INVALID') {
+            throw 'MALFORMED_RECOVERY_CONFIG_NOT_REJECTED'
         }
     }
     Case 'non-bare linked worktree reporting core.bare=true is blocked' {
