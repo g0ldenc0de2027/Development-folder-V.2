@@ -238,6 +238,58 @@ try {
     $retried = New-DfProject -ControlPlaneRoot $repoRoot -Name 'atomic-retry-app' -Destination $atomicDest -Profiles @('go-service')
     Assert-That ($retried.status -ceq 'created' -and (Test-Path -LiteralPath (Join-Path $atomicDest 'atomic-retry-app/.git') -PathType Container)) 'New-DfProject succeeds cleanly on retry with the same name without FACTORY_TARGET_NOT_EMPTY'
 
+
+    # Keep the ownership marker open during cleanup after the real atomic rename.
+    Import-Module (Join-Path $repoRoot 'scripts/lib/TemplateFeedback.psm1') -Force
+    foreach ($kind in @('factory', 'template')) {
+        $moduleName = if ($kind -eq 'factory') { 'ProjectFactory' } else { 'TemplateFeedback' }
+        & (Get-Module $moduleName) {
+            param($kind, $source, $destination)
+            $script:publicationCleanupOriginal = (Get-Command Remove-DfOwnedTempDirectory).ScriptBlock
+            $script:publicationHeldDirectory = $null
+            $script:publicationHeldMarker = $null
+            Set-Item -Path Function:script:Remove-DfOwnedTempDirectory -Value {
+                param($Directory, $PrimaryError)
+                $script:publicationHeldDirectory = $Directory
+                $marker = Join-Path $Directory.Root '.df-temp-owner'
+                $script:publicationHeldMarker = [IO.File]::Open($marker, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                & $script:publicationCleanupOriginal -Directory $Directory -PrimaryError $PrimaryError
+            }
+            $result = [Collections.Generic.List[object]]::new()
+            $failure = $null
+            $blockedRoot = $null
+            $target = Join-Path $destination "$kind-cleanup-test"
+            try {
+                try {
+                    if ($kind -eq 'factory') {
+                        New-DfProject -ControlPlaneRoot $source -Name 'factory-cleanup-test' -Destination $destination -Profiles @('go-service') |
+                            ForEach-Object { $result.Add($_) }
+                    } else {
+                        Copy-DfTemplateClone -SourceRoot $source -Destination $target -InitGit | ForEach-Object { $result.Add($_) }
+                    }
+                } catch {
+                    $failure = $_
+                }
+                if ($null -ne $script:publicationHeldDirectory) { $blockedRoot = $script:publicationHeldDirectory.Root }
+                if ($null -eq $failure -or $null -eq $blockedRoot -or $result.Count -or
+                    !$failure.Exception.Message.Contains('TEMP_GUARD_CLEANUP_FAILED') -or
+                    !$failure.Exception.Message.Contains($blockedRoot) -or
+                    !(Test-Path -LiteralPath (Join-Path $target '.git') -PathType Container) -or
+                    (Test-Path -LiteralPath (Join-Path $target '.df-temp-owner'))) {
+                    throw "Project publication cleanup contract failed for $kind. Error: $failure"
+                }
+                Write-Host "PASS: $kind preserves the published Git project and reports cleanup failure without a success result"
+            } finally {
+                if ($null -ne $script:publicationHeldMarker) { $script:publicationHeldMarker.Dispose() }
+                if ($null -ne $script:publicationHeldDirectory) {
+                    & $script:publicationCleanupOriginal -Directory $script:publicationHeldDirectory
+                }
+                Set-Item -Path Function:script:Remove-DfOwnedTempDirectory -Value $script:publicationCleanupOriginal
+                Remove-Variable -Scope Script -Name publicationCleanupOriginal, publicationHeldDirectory, publicationHeldMarker
+            }
+        } $kind $repoRoot $atomicDest
+    }
+
     $relCi = New-DfProject -ControlPlaneRoot $repoRoot -Name 'release-ci-app' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'dotnet-api') -CiMode 'release'
     $relCiText = [IO.File]::ReadAllText((Join-Path $relCi.targetDir '.github/workflows/ci.yml'), $utf8)
     Assert-That (

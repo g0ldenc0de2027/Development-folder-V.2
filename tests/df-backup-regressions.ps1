@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -301,6 +301,57 @@ try {
     $drillErrMsg = ''
     try { $null = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot -ArchivePath (Join-Path $fixtureRoot 'nonexistent-archive.zip') } catch { $drillErrMsg = $_.Exception.Message }
     Assert-That ($drillErrMsg -cne '' -and $drillErrMsg -cne 'BACKUP_DRILL_CLEANUP_UNSAFE') 'REQ-09: Test-DfBackupRestoreDrill preserves primary exception when staging fails before completion'
+
+    # Lock a synthetic file during the real cleanup and capture the public API output.
+    $backupModule = Get-Module StudioBackup
+    & $backupModule {
+        param($archive, $project, $fixture)
+        $script:backupCleanupOriginal = (Get-Command Remove-DfOwnedTempDirectory).ScriptBlock
+        $script:backupHeldDirectory = $null
+        $script:backupHeldFile = $null
+        Set-Item -Path Function:script:Remove-DfOwnedTempDirectory -Value {
+            param($Directory, $PrimaryError)
+            $script:backupHeldDirectory = $Directory
+            $file = Join-Path $Directory.Payload 'fixture-cleanup.lock'
+            $script:backupHeldFile = [IO.File]::Open($file, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            & $script:backupCleanupOriginal -Directory $Directory -PrimaryError $PrimaryError
+        }
+        try {
+            foreach ($operation in @('verify', 'restore', 'drill')) {
+                $result = [Collections.Generic.List[object]]::new()
+                $failure = $null
+                $blockedRoot = $null
+                try {
+                    switch ($operation) {
+                        'verify' { Test-DfBackupArchive -ArchivePath $archive | ForEach-Object { $result.Add($_) } }
+                        'restore' { Restore-DfBackupArchive -ArchivePath $archive -OutDir (Join-Path $fixture 'locked-restore') -DryRun | ForEach-Object { $result.Add($_) } }
+                        'drill' { Test-DfBackupRestoreDrill -ProjectRoot $project -TempRoot $fixture | ForEach-Object { $result.Add($_) } }
+                    }
+                } catch {
+                    $failure = $_
+                } finally {
+                    if ($null -ne $script:backupHeldFile) {
+                        $script:backupHeldFile.Dispose()
+                        $script:backupHeldFile = $null
+                    }
+                    if ($null -ne $script:backupHeldDirectory) {
+                        $blockedRoot = $script:backupHeldDirectory.Root
+                        & $script:backupCleanupOriginal -Directory $script:backupHeldDirectory
+                        $script:backupHeldDirectory = $null
+                    }
+                }
+                if ($null -eq $failure -or $result.Count -ne 0 -or
+                    !$failure.Exception.Message.Contains('TEMP_GUARD_CLEANUP_FAILED') -or
+                    !$failure.Exception.Message.Contains($blockedRoot)) {
+                    throw "Backup $operation did not report its locked path before emitting a result: $failure"
+                }
+                Write-Host "PASS: Backup $operation emits no success result when owned cleanup fails"
+            }
+        } finally {
+            Set-Item -Path Function:script:Remove-DfOwnedTempDirectory -Value $script:backupCleanupOriginal
+            Remove-Variable -Scope Script -Name backupCleanupOriginal, backupHeldDirectory, backupHeldFile
+        }
+    } $cyrBak.archivePath $drillSource $fixtureRoot
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

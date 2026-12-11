@@ -1,8 +1,9 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
 
 $script:FactoryUtf8 = [Text.UTF8Encoding]::new($false, $true)
 
@@ -1251,9 +1252,10 @@ public static class HealthServiceTests
     if (-not $DryRun) {
         [void][IO.Directory]::CreateDirectory($destFull)
         $targetExistedEmpty = (Test-Path -LiteralPath $targetDir -PathType Container)
-        $stagingDir = Join-Path $destFull (".df-staging-$Name-" + [guid]::NewGuid().ToString('N'))
+        $staging = New-DfOwnedPublicationDirectory -Prefix 'df-scaffold' -Destination $targetDir
+        $stagingDir = $staging.Payload
+        $operationError = $null
         try {
-            [void][IO.Directory]::CreateDirectory($stagingDir)
             foreach ($rel in $files.Keys) {
                 $outPath = Assert-KbLocalPath -Path (Join-Path $stagingDir $rel) -MustExist $false
                 $pDir = Split-Path -Parent $outPath
@@ -1278,10 +1280,10 @@ public static class HealthServiceTests
             }
             [IO.Directory]::Move($stagingDir, $targetDir)
         } catch {
-            if (Test-Path -LiteralPath $stagingDir) {
-                Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            $operationError = $_
             throw
+        } finally {
+            Remove-DfOwnedTempDirectory -Directory $staging -PrimaryError $operationError
         }
     }
 

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -190,6 +190,63 @@ Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcp
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
 $smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
 Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.22' -and $smokeObj.toolCount -eq 34) 'df mcp smoke -Json verifies live stdio MCP server'
+
+# Run the real CLI in a disposable copy with only a synthetic cleanup lock added.
+$cleanupFixture = Join-Path ([IO.Path]::GetTempPath()) ('df-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-GitFixtureTempDirectory $cleanupFixture
+$previousTemp = $env:TEMP
+$previousTmp = $env:TMP
+try {
+    foreach ($folder in @('scripts', 'config')) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot $folder) -Destination (Join-Path $cleanupFixture $folder) -Recurse
+    }
+    $tempBase = Join-Path $cleanupFixture 'staging'
+    $snapshotProject = Join-Path $cleanupFixture 'project'
+    [void][IO.Directory]::CreateDirectory($tempBase)
+    [void][IO.Directory]::CreateDirectory($snapshotProject)
+    [IO.File]::WriteAllText((Join-Path $snapshotProject 'README.md'), "Synthetic handover project")
+    $null = Invoke-TestGit -Dir $snapshotProject -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $snapshotProject -Args @('add', 'README.md') -EmptyCfg $emptyCfg
+    $null = Invoke-TestGit -Dir $snapshotProject -Args @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@studio.invalid',
+        '-c', 'commit.gpgsign=false', 'commit', '-m', 'test: synthetic snapshot') -EmptyCfg $emptyCfg
+
+    $guardPath = Join-Path $cleanupFixture 'scripts/lib/TempGuard.psm1'
+    $guard = [IO.File]::ReadAllText($guardPath, $utf8)
+    $anchor = '        [IO.File]::Delete($marker)'
+    if ([regex]::Matches($guard, [regex]::Escape($anchor)).Count -ne 1) { throw 'Cleanup test anchor changed' }
+    $hold = '        $script:fixtureMarkerHandle = [IO.File]::Open($marker, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)'
+    [IO.File]::WriteAllText($guardPath, $guard.Replace($anchor, $hold + "`n" + $anchor), $utf8)
+    $env:TEMP = $tempBase
+    $env:TMP = $tempBase
+    $fixtureDf = Join-Path $cleanupFixture 'scripts/df.ps1'
+    $handoverOutput = Join-Path $cleanupFixture 'published'
+    $scenarios = [ordered]@{
+        'df-mcp-smoke-' = @('mcp', 'smoke', '-ProjectRoot', $repoRoot, '-Json')
+        'df-handover-snap-' = @('handover', '-ProjectRoot', $snapshotProject, '-OutDir', $handoverOutput, '-TrackedOnly', '-SkipSbom', '-Json')
+    }
+    Import-Module (Join-Path $repoRoot 'scripts/lib/TempGuard.psm1') -ErrorAction Stop
+    foreach ($scenario in $scenarios.GetEnumerator()) {
+        $outcome = Invoke-DfProcess -DfScript $fixtureDf -Arguments $scenario.Value
+        $remaining = @(Get-ChildItem -LiteralPath $tempBase -Directory -Filter ($scenario.Key + '*'))
+        # PowerShell can fold a long diagnostic path across stderr lines.
+        $stderr = $outcome.StdErr -replace '\r?\n[ \t]*', ''
+        Assert-That ($remaining.Count -eq 1 -and $outcome.ExitCode -ne 0 -and !$outcome.StdOut.Trim() -and
+            $stderr.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
+            $stderr.Contains($remaining[0].FullName)) "CLI returns failure and the exact retained path for $($scenario.Key)"
+        $root = $remaining[0].FullName
+        $token = [IO.File]::ReadAllText((Join-Path $root '.df-temp-owner'))
+        Remove-DfOwnedTempDirectory -Directory ([pscustomobject]@{
+            Root = $root; Parent = $tempBase; Name = $remaining[0].Name; Token = $token
+        })
+    }
+    Assert-That (!(Test-Path -LiteralPath $handoverOutput) -and
+        @(Get-ChildItem -LiteralPath $tempBase -Force).Count -eq 0) 'Snapshot cleanup refusal publishes no handover artifacts and leaves no test staging after handle release'
+} finally {
+    $env:TEMP = $previousTemp
+    $env:TMP = $previousTmp
+    Remove-GitFixtureTempDirectory $cleanupFixture
+}
+
 $quickRes = Invoke-DfProcess -Arguments @('gate', '-Quick', '-Json')
 $quickObj = $quickRes.StdOut | ConvertFrom-Json
 Assert-That ($quickRes.ExitCode -eq 0 -and $quickObj.mode -ceq 'quick' -and $quickObj.status -ceq 'pass' -and $quickObj.parsedFiles -ge 70 -and $quickObj.parsedJson -ge 5 -and $quickObj.kbCheck -ceq 'pass' -and $quickObj.mcpSmoke -ceq 'pass' -and $quickObj.mcpTools -eq 34 -and $quickObj.elapsedMs -lt 30000) 'df gate -Quick -Json verifies AST, JSON, KB, and MCP smoke rapidly'

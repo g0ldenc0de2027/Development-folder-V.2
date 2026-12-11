@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -8,6 +8,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
+Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
 
 $script:HandoverUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:HandoverUtf8Lossy = [Text.UTF8Encoding]::new($false, $false)
@@ -1032,10 +1033,10 @@ function Test-DfCleanRoomHandover {
     $cleanRoomDeploy = 'NOT_RUN'
     $uatScenarios = 'NOT_RUN'
 
-    $extractDir = Join-Path ([IO.Path]::GetTempPath()) ('df-cleanroom-' + [guid]::NewGuid().ToString('N'))
-    $extractNorm = [IO.Path]::GetFullPath($extractDir).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-    [void][IO.Directory]::CreateDirectory($extractDir)
-
+    $extraction = New-DfOwnedTempDirectory -Prefix 'df-cleanroom'
+    $extractDir = $extraction.Payload
+    $extractNorm = $extractDir + [IO.Path]::DirectorySeparatorChar
+    $operationError = $null
     try {
         $extractedPayloads = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         [long]$totalUncompressedBytes = 0
@@ -1292,10 +1293,11 @@ function Test-DfCleanRoomHandover {
                 }
             }
         }
+    } catch {
+        $operationError = $_
+        throw
     } finally {
-        if ([IO.Directory]::Exists($extractDir)) {
-            Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Remove-DfOwnedTempDirectory -Directory $extraction -PrimaryError $operationError
     }
 
     $errorCount = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' }).Count
@@ -1963,13 +1965,14 @@ function Export-DfHandoverPack {
         }
     }
 
-    $snapshotDir = $null
+    $snapshot = $null
     $metaRoot = $srcRoot
+    $operationError = $null
     try {
         if ($useGitTree) {
-            $snapshotDir = Join-Path ([IO.Path]::GetTempPath()) ('df-handover-snap-' + [guid]::NewGuid().ToString('N'))
-            Export-HandoverGitSnapshotMetadata -WorkingDirectory $srcRoot -SnapshotItems $inv.snapshotItems -SnapshotDir $snapshotDir
-            $metaRoot = $snapshotDir
+            $snapshot = New-DfOwnedTempDirectory -Prefix 'df-handover-snap'
+            Export-HandoverGitSnapshotMetadata -WorkingDirectory $srcRoot -SnapshotItems $inv.snapshotItems -SnapshotDir $snapshot.Payload
+            $metaRoot = $snapshot.Payload
         }
 
         $etalonData = $null
@@ -2034,9 +2037,12 @@ function Export-DfHandoverPack {
             $sbomComponentCount = $sbomRes.componentCount
             $sbomFile = 'sbom.cdx.json'
         }
+    } catch {
+        $operationError = $_
+        throw
     } finally {
-        if ($null -ne $snapshotDir -and [IO.Directory]::Exists($snapshotDir)) {
-            Remove-Item -LiteralPath $snapshotDir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($null -ne $snapshot) {
+            Remove-DfOwnedTempDirectory -Directory $snapshot -PrimaryError $operationError
         }
     }
 
