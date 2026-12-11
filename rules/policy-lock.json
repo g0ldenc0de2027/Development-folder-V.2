@@ -1,12 +1,12 @@
 {
   "schemaVersion": 2,
   "packageId": "development-folder-rules",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "sourceCollectionId": "7c85d01f-3de1-4fe6-b090-960e41c20cf1",
   "files": [
     {
       "path": "rules/RULES.md",
-      "sha256": "e2381571b9f4834ba3c81a9d3331f8840d0b6db42196f1aa33856c7663c49459"
+      "sha256": "d2854733e12e01251a23a4a6641e1f4de1efaca57944c17c16771c9f7408d80d"
     },
     {
       "path": "rules/modules/01-knowledge-and-calibration.md",
@@ -30,7 +30,7 @@
     },
     {
       "path": "rules/modules/06-ui-i18n-help.md",
-      "sha256": "1d00cec1294e68e3492ef5e310d99b5428e87f62ee577cca578e33b486774f46"
+      "sha256": "a21334c421066accf8ef6ed392c93707e197b3a8c69bc67cfbbb7bd0d9c623e5"
     },
     {
       "path": "rules/modules/07-research-and-decisions.md",
