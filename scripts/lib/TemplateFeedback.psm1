@@ -211,7 +211,8 @@ function Test-TfManagedPath {
 function Get-TfManagedDiskFiles {
     param(
         [Parameter(Mandatory)][string]$RootDir,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$Config
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
+        [switch]$WithGitBlob
     )
 
     $rootFull = Assert-TfLocalPath -Path $RootDir -MustExist $true
@@ -242,6 +243,21 @@ function Get-TfManagedDiskFiles {
                     sha256   = Get-TfSha256Hex -Bytes $bytes
                     bytes    = $bytes.LongLength
                 }
+                if ($WithGitBlob) {
+                    # Compute Git's object ID from the same bytes as the SHA-256
+                    # manifest, without invoking worktree filters or writing objects.
+                    $hash = $null
+                    try {
+                        $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA1)
+                        $hash.AppendData([Text.Encoding]::ASCII.GetBytes("blob $($bytes.LongLength)`0"))
+                        $hash.AppendData($bytes)
+                        $result[$rel]['gitBlob'] = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
+                    } catch {
+                        $result[$rel]['gitBlob'] = $null
+                    } finally {
+                        if ($null -ne $hash) { $hash.Dispose() }
+                    }
+                }
             }
         }
     }
@@ -251,6 +267,42 @@ function Get-TfManagedDiskFiles {
         $sorted[$k] = $result[$k]
     }
     return $sorted
+}
+
+function Get-TfManagedRevision {
+    param(
+        [Parameter(Mandatory)][string]$RootDir,
+        [Parameter(Mandatory)][string]$CommitSha,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Managed,
+        [System.Collections.IDictionary]$OriginManifest
+    )
+
+    $unknown = '0' * 40
+    if ($CommitSha -ceq $unknown) { return $unknown }
+    $scaffold = $null -ne $OriginManifest -and $OriginManifest['copyMode'] -ceq 'scaffold'
+    try {
+        # Compare only the selected inputs, including the CLI version source.
+        # A scaffold follows its own base map; clones also take newly added paths.
+        $disk = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        foreach ($rel in $Managed.Keys) {
+            if ($scaffold -and $rel -ine 'scripts/df.ps1' -and -not $OriginManifest['managedFiles'].Contains($rel)) { continue }
+            $disk.Add($rel, $Managed[$rel]['gitBlob'])
+        }
+        $tree = Invoke-TfGit -WorkingDirectory $RootDir -Arguments @('ls-tree', '-r', '-z', $CommitSha)
+        foreach ($entry in $tree.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+            if ($entry -cnotmatch '(?s)^(\d+) (?:blob|commit) ([a-f0-9]{40})\t(.+)$') { return $unknown }
+            $mode, $oid, $rel = $Matches[1], $Matches[2], $Matches[3]
+            if ($scaffold -and $rel -ine 'scripts/df.ps1' -and -not $OriginManifest['managedFiles'].Contains($rel)) { continue }
+            if (-not (Test-TfManagedPath -RelPath $rel -Config $Config)) { continue }
+            if ($mode -notin '100644','100755' -or -not $disk.ContainsKey($rel) -or $disk[$rel] -cne $oid) { return $unknown }
+            $null = $disk.Remove($rel)
+        }
+        if ($disk.Count -eq 0) { return $CommitSha }
+    } catch {
+        Write-Verbose 'Managed template content could not be verified; revision marked unavailable.'
+    }
+    return $unknown
 }
 
 function Resolve-TfOriginMetadata {
@@ -268,10 +320,19 @@ function Resolve-TfOriginMetadata {
     }
     if ([IO.File]::Exists((Join-Path $rootFull '.git')) -or [IO.Directory]::Exists((Join-Path $rootFull '.git'))) {
         try {
-            $rev = Invoke-TfGit -WorkingDirectory $rootFull -Arguments @('rev-parse', 'HEAD')
-            $sha = $rev.StdOut.Trim().ToLowerInvariant()
-            if ($sha -match '^[0-9a-f]{40}$') { $commitSha = $sha }
-        } catch {}
+            # Only the selected template can supply its revision. An incomplete
+            # backup may have a .git directory while Git discovers a parent.
+            $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+            $top = Invoke-TfGit -WorkingDirectory $rootFull -Arguments @('rev-parse', '--show-toplevel')
+            $root = [IO.Path]::TrimEndingDirectorySeparator($rootFull)
+            if ($root.Equals([IO.Path]::GetFullPath($top.StdOut.Trim()), $comparison)) {
+                $rev = Invoke-TfGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
+                $sha = $rev.StdOut.Trim().ToLowerInvariant()
+                if ($sha -cmatch '^[0-9a-f]{40}$') { $commitSha = $sha }
+            }
+        } catch {
+            Write-Verbose 'Template HEAD could not be resolved; origin marked unavailable.'
+        }
     }
     return [ordered]@{
         version   = $version
@@ -657,6 +718,25 @@ function Read-TfOriginManifest {
     return ([IO.File]::ReadAllText($checked, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
 }
 
+function Assert-TfSnapshotFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory, ParameterSetName = 'Content')][string]$ExpectedSha256,
+        [Parameter(Mandatory, ParameterSetName = 'Missing')][switch]$ExpectAbsent
+    )
+
+    if ($ExpectAbsent) {
+        if (Test-Path -LiteralPath $Path -ErrorAction Stop) { throw 'TEMPLATE_SOURCE_CHANGED' }
+        return
+    }
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+        if ($actual -ine $ExpectedSha256) { throw 'TEMPLATE_SOURCE_CHANGED' }
+    } finally { $stream.Dispose() }
+}
+
 function Copy-DfTemplateClone {
     <#
     .SYNOPSIS
@@ -680,7 +760,8 @@ function Copy-DfTemplateClone {
 
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $srcFull
     $originMeta = Resolve-TfOriginMetadata -RootDir $srcFull
-    $managed = Get-TfManagedDiskFiles -RootDir $srcFull -Config $cfg
+    $managed = Get-TfManagedDiskFiles -RootDir $srcFull -Config $cfg -WithGitBlob
+    $originMeta.commitSha = Get-TfManagedRevision -RootDir $srcFull -CommitSha $originMeta.commitSha -Config $cfg -Managed $managed
 
     $originFilesMap = [ordered]@{}
     foreach ($rel in $managed.Keys) {
@@ -709,6 +790,7 @@ function Copy-DfTemplateClone {
                 $pDir = Split-Path -Parent $targetFile
                 if (-not [IO.Directory]::Exists($pDir)) { [void][IO.Directory]::CreateDirectory($pDir) }
                 [IO.File]::Copy($managed[$rel]['fullPath'], $targetFile, $true)
+                Assert-TfSnapshotFile -Path $targetFile -ExpectedSha256 $managed[$rel]['sha256']
             }
 
             Write-TfAtomicUtf8Lf -Path (Join-Path $staging '.df-template-origin.json') -Content ($originObj | ConvertTo-Json -Depth 6)
@@ -784,7 +866,8 @@ function Set-DfTemplateOriginStamp {
 
     $baselineRoot = if (-not $FromCurrent -and $resolvedTpl.available) { $resolvedTpl.path } else { $projFull }
     $originMeta = Resolve-TfOriginMetadata -RootDir $baselineRoot
-    $managed = Get-TfManagedDiskFiles -RootDir $baselineRoot -Config $cfg
+    $managed = Get-TfManagedDiskFiles -RootDir $baselineRoot -Config $cfg -WithGitBlob
+    $originMeta.commitSha = Get-TfManagedRevision -RootDir $baselineRoot -CommitSha $originMeta.commitSha -Config $cfg -Managed $managed
 
     $originFilesMap = [ordered]@{}
     foreach ($rel in $managed.Keys) {
@@ -1723,6 +1806,15 @@ function Get-DfTemplateUpdates {
         [string]$TemplateRoot
     )
 
+    return (Get-TfUpdatePlan -ProjectRoot $ProjectRoot -TemplateRoot $TemplateRoot).summary
+}
+
+function Get-TfUpdatePlan {
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$TemplateRoot
+    )
+
     $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
     $origin = Read-TfOriginManifest -ProjectRoot $projFull
     if ($null -eq $origin) {
@@ -1736,7 +1828,8 @@ function Get-DfTemplateUpdates {
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
     $latestMeta = Resolve-TfOriginMetadata -RootDir $resolvedTpl.path
     $localCurrent = Get-TfManagedDiskFiles -RootDir $projFull -Config $cfg
-    $latestManaged = Get-TfManagedDiskFiles -RootDir $resolvedTpl.path -Config $cfg
+    $latestManaged = Get-TfManagedDiskFiles -RootDir $resolvedTpl.path -Config $cfg -WithGitBlob
+    $latestMeta.commitSha = Get-TfManagedRevision -RootDir $resolvedTpl.path -CommitSha $latestMeta.commitSha -Config $cfg -Managed $latestManaged -OriginManifest $origin
     $baseMap = $origin['managedFiles']
 
     $allPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1811,7 +1904,7 @@ function Get-DfTemplateUpdates {
     $hasUpdates = ($fastForward.Count -gt 0 -or $newInTemplate.Count -gt 0 -or $safeRemovals.Count -gt 0)
     $status = if ($hasConflicts) { 'conflicts_detected' } elseif ($hasUpdates) { 'updates_available' } else { 'up_to_date' }
 
-    return [pscustomobject][ordered]@{
+    $summary = [pscustomobject][ordered]@{
         status              = $status
         projectRoot         = $projFull
         templateRoot        = $resolvedTpl.path
@@ -1829,6 +1922,9 @@ function Get-DfTemplateUpdates {
         safeRemovals        = @($safeRemovals)
         removeConflicts     = @($removeConflicts)
     }
+    # Internal only: bind decisions to the measured files, without publishing
+    # the manifest or file paths in the preview.
+    return @{ summary = $summary; sourceFiles = $latestManaged; origin = $origin }
 }
 
 function Invoke-DfTemplateUpgrade {
@@ -1844,12 +1940,13 @@ function Invoke-DfTemplateUpgrade {
         [switch]$DryRun
     )
 
-    $check = Get-DfTemplateUpdates -ProjectRoot $ProjectRoot -TemplateRoot $TemplateRoot
+    $plan = Get-TfUpdatePlan -ProjectRoot $ProjectRoot -TemplateRoot $TemplateRoot
+    $check = $plan.summary
     if (@($check.conflicts).Count -gt 0 -or ($PruneRemoved -and @($check.removeConflicts).Count -gt 0)) {
         throw ("TEMPLATE_UPGRADE_CONFLICTS:" + ((@($check.conflicts) + @($check.removeConflicts)) -join ','))
     }
 
-    $applyPrune = if ($PruneRemoved) { @($check.safeRemovals) } else { @() }
+    $applyPrune = @(if ($PruneRemoved) { $check.safeRemovals })
     if (@($check.fastForward).Count -eq 0 -and @($check.newInTemplate).Count -eq 0 -and $applyPrune.Count -eq 0) {
         return [pscustomobject][ordered]@{
             status            = 'up_to_date'
@@ -1864,15 +1961,60 @@ function Invoke-DfTemplateUpgrade {
     }
 
     $projFull = $check.projectRoot
-    $tplFull = $check.templateRoot
     $backupId = 'UPG-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 4))
     $backupDir = Join-Path $projFull ("data/template-feedback/upgrade-backups/$backupId")
 
     if (-not $DryRun) {
-        $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
-        $latestManaged = Get-TfManagedDiskFiles -RootDir $tplFull -Config $cfg
-        $originPath = Join-Path $projFull '.df-template-origin.json'
-        $originObj = Read-TfOriginManifest -ProjectRoot $projFull
+        Install-TfUpdatePlan -Plan $plan -ApplyPrune $applyPrune -BackupId $backupId -BackupDir $backupDir
+    }
+
+    return [pscustomobject][ordered]@{
+        status          = if ($DryRun) { 'dry_run' } else { 'upgraded' }
+        projectRoot     = $projFull
+        fromVersion     = $check.baseVersion
+        toVersion       = $check.latestVersion
+        backupId        = if ($DryRun) { $null } else { $backupId }
+        updatedFiles    = @($check.fastForward)
+        addedFiles      = @($check.newInTemplate)
+        removedFiles    = @($applyPrune)
+        preservedLocal  = @($check.localOnlyModified)
+    }
+}
+
+function Install-TfUpdatePlan {
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Plan,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$ApplyPrune,
+        [Parameter(Mandatory)][string]$BackupId,
+        [Parameter(Mandatory)][string]$BackupDir
+    )
+
+    $check = $Plan.summary
+    $projFull = $check.projectRoot
+    $originPath = Join-Path $projFull '.df-template-origin.json'
+    $originObj = $Plan.origin
+    $latestManaged = $Plan.sourceFiles
+    $revision = $check.latestCommitSha
+    $staged = [ordered]@{}
+    try {
+        # Prepare every payload on the destination volume before touching any
+        # target. Use the original decision and hashes, never a second tree scan.
+        foreach ($rel in (@($check.fastForward) + @($check.newInTemplate))) {
+            $tmp = Join-Path $projFull ('.tf-upg-' + [guid]::NewGuid().ToString('N'))
+            $inputStream = [IO.File]::OpenRead($latestManaged[$rel]['fullPath'])
+            try {
+                $output = [IO.File]::Open($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                try {
+                    $staged[$rel] = $tmp
+                    $inputStream.CopyTo($output)
+                } finally { $output.Dispose() }
+            } finally { $inputStream.Dispose() }
+            Assert-TfSnapshotFile -Path $tmp -ExpectedSha256 $latestManaged[$rel]['sha256']
+        }
+        foreach ($rel in $ApplyPrune) {
+            $inputPath = Join-Path $check.templateRoot $rel
+            Assert-TfSnapshotFile -Path $inputPath -ExpectAbsent
+        }
 
         [void][IO.Directory]::CreateDirectory($backupDir)
         $originRaw = [IO.File]::ReadAllText($originPath, $script:TfUtf8NoBom)
@@ -1903,17 +2045,11 @@ function Invoke-DfTemplateUpgrade {
         Write-TfAtomicUtf8Lf -Path (Join-Path $backupDir 'backup-manifest.json') -Content ($manifestObj | ConvertTo-Json -Depth 6)
 
         foreach ($rel in (@($check.fastForward) + @($check.newInTemplate))) {
-            $srcFile = [string]$latestManaged[$rel]['fullPath']
             $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
             $dstParent = Split-Path -Parent $dstFile
             if (-not [IO.Directory]::Exists($dstParent)) { [void][IO.Directory]::CreateDirectory($dstParent) }
-            $tmp = Join-Path $dstParent ('.tf-upg-' + [guid]::NewGuid().ToString('N'))
-            try {
-                [IO.File]::Copy($srcFile, $tmp, $true)
-                [IO.File]::Move($tmp, $dstFile, $true)
-            } finally {
-                if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-            }
+            [IO.File]::Move($staged[$rel], $dstFile, $true)
+            $staged.Remove($rel)
             $originObj['managedFiles'][$rel] = [string]$latestManaged[$rel]['sha256']
         }
 
@@ -1927,21 +2063,16 @@ function Invoke-DfTemplateUpgrade {
 
         # Preserve prior base SHA-256 on localOnlyModified so df template diff continues tracking them.
         $originObj['templateVersion'] = $check.latestVersion
-        $originObj['templateCommitSha'] = $check.latestCommitSha
+        $originObj['templateCommitSha'] = $revision
+        if ($originObj.Contains('templateCommitState')) {
+            $originObj['templateCommitState'] = if ($revision -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
+        }
         $originObj['stampedAtUtc'] = [DateTime]::UtcNow.ToString('o')
         Write-TfAtomicUtf8Lf -Path $originPath -Content ($originObj | ConvertTo-Json -Depth 6)
-    }
-
-    return [pscustomobject][ordered]@{
-        status          = if ($DryRun) { 'dry_run' } else { 'upgraded' }
-        projectRoot     = $projFull
-        fromVersion     = $check.baseVersion
-        toVersion       = $check.latestVersion
-        backupId        = if ($DryRun) { $null } else { $backupId }
-        updatedFiles    = @($check.fastForward)
-        addedFiles      = @($check.newInTemplate)
-        removedFiles    = @($applyPrune)
-        preservedLocal  = @($check.localOnlyModified)
+    } finally {
+        foreach ($tmp in $staged.Values) {
+            if ([IO.File]::Exists($tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
 

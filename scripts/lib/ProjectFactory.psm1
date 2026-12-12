@@ -7,10 +7,29 @@ Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 $script:FactoryUtf8 = [Text.UTF8Encoding]::new($false, $true)
 
 function Read-ProjectProfilesCatalog {
-    param([Parameter(Mandatory)][string]$ControlPlaneRoot)
+    param([Parameter(Mandatory)][string]$ControlPlaneRoot, [switch]$WithSnapshot)
     $path = Join-Path $ControlPlaneRoot 'config/project-profiles.json'
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'FACTORY_PROFILES_MISSING' }
-    return ([IO.File]::ReadAllText($path, $script:FactoryUtf8) | ConvertFrom-Json -AsHashtable)
+    # Decode and identify one read, preserving ReadAllText's BOM detection.
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $reader = [IO.StreamReader]::new([IO.MemoryStream]::new($bytes, $false), $script:FactoryUtf8, $true)
+    try { $catalog = $reader.ReadToEnd() | ConvertFrom-Json -AsHashtable }
+    finally { $reader.Dispose() }
+    if (-not $WithSnapshot) { return $catalog }
+
+    $blob = ''
+    $hash = $null
+    try {
+        $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA1)
+        $hash.AppendData([Text.Encoding]::ASCII.GetBytes("blob $($bytes.LongLength)`0"))
+        $hash.AppendData($bytes)
+        $blob = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
+    } catch {
+        Write-Verbose 'The parsed profile catalog revision could not be verified.'
+    } finally {
+        if ($null -ne $hash) { $hash.Dispose() }
+    }
+    return @{ catalog = $catalog; gitBlob = $blob }
 }
 
 function Invoke-FactoryGit {
@@ -51,6 +70,43 @@ function Invoke-FactoryGit {
         $cancel.Dispose()
         $p.Dispose()
     }
+}
+
+function Get-FactoryTemplateSha {
+    param([Parameter(Mandatory)][string]$ControlPlaneRoot, [string]$ProfileBlob)
+
+    $unknown = '0' * 40
+    try {
+        # -ProjectRoot selects data, not executable code. A mixed source has
+        # no single proven commit; never load a second generator to check it.
+        $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+        $root = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $ControlPlaneRoot -ErrorAction Stop).ProviderPath)
+        $factory = [IO.Path]::GetFullPath((Join-Path $root 'scripts/lib/ProjectFactory.psm1'))
+        if (-not $factory.Equals($PSCommandPath, $comparison)) { return $unknown }
+
+        # A linked worktree has a .git file. An incomplete export can have
+        # a .git directory while Git itself opens a different parent root.
+        $gitEntry = Join-Path $root '.git'
+        if (-not ([IO.File]::Exists($gitEntry) -or [IO.Directory]::Exists($gitEntry))) { return $unknown }
+        $top = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--show-toplevel')
+        if (-not $root.Equals([IO.Path]::GetFullPath($top), $comparison)) { return $unknown }
+        $sha = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
+        if ($sha -cnotmatch '^[0-9a-f]{40}$') { return $unknown }
+
+        # Compare only generation inputs with the captured revision, without
+        # filters or writes. Unrelated working files do not change provenance.
+        if ($ProfileBlob -cnotmatch '^[0-9a-f]{40}$') { return $unknown }
+        $profileAtHead = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', ($sha + ':config/project-profiles.json'))
+        if ($ProfileBlob -cne $profileAtHead) { return $unknown }
+        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1')
+        $objects = foreach ($file in $inputs) { $sha + ':' + $file }
+        $expected = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('rev-parse') + $objects)
+        $actual = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('hash-object', '--no-filters', '--') + $inputs)
+        if ($actual -ceq $expected) { return $sha }
+    } catch {
+        Write-Verbose 'Template HEAD could not be resolved; origin marked unavailable.'
+    }
+    return $unknown
 }
 
 function Add-FactoryWorkDays {
@@ -128,7 +184,8 @@ function New-DfProject {
     if ($Name -cnotmatch '\A[a-z][a-z0-9-]{1,48}\z') { throw 'FACTORY_INVALID_PROJECT_NAME' }
     if ($Profiles.Count -eq 0) { throw 'FACTORY_PROFILES_REQUIRED' }
 
-    $catalog = Read-ProjectProfilesCatalog -ControlPlaneRoot $ControlPlaneRoot
+    $profileSource = Read-ProjectProfilesCatalog -ControlPlaneRoot $ControlPlaneRoot -WithSnapshot
+    $catalog = $profileSource.catalog
     $validNda = @($catalog['ndaLevels'] | ForEach-Object { [string]$_ })
     if ($NdaLevel -cnotin $validNda) { throw 'FACTORY_INVALID_NDA_LEVEL' }
 
@@ -1220,19 +1277,13 @@ public static class HealthServiceTests
 
     # Stamp upstream template lineage (.df-template-origin.json) for governance/workflow/config files only.
     $tplVer = '0.0.0'
-    $tplSha = '0' * 40
+    $tplSha = Get-FactoryTemplateSha -ControlPlaneRoot $ControlPlaneRoot -ProfileBlob $profileSource.gitBlob
     $dfEntry = Join-Path $ControlPlaneRoot 'scripts/df.ps1'
     if ([IO.File]::Exists($dfEntry)) {
         $dfRaw = [IO.File]::ReadAllText($dfEntry, $script:FactoryUtf8)
         $mv = [regex]::Match($dfRaw, "\`$cliVersion\s*=\s*'([^']+)'")
         if ($mv.Success) { $tplVer = $mv.Groups[1].Value.Trim() }
     }
-    try {
-        $revRes = Invoke-FactoryGit -WorkingDirectory $ControlPlaneRoot -Arguments @('rev-parse', 'HEAD')
-        $candSha = $revRes.StdOut.Trim().ToLowerInvariant()
-        if ($candSha -match '^[0-9a-f]{40}$') { $tplSha = $candSha }
-    } catch {}
-
     $managedScaffoldMap = [ordered]@{}
     foreach ($rel in ($files.Keys | Sort-Object)) {
         if ($rel -match '^(?:\.github/|scripts/|config/|contracts/|docs/|spec/|AGENTS\.md$|CONTRIBUTING\.md$|SECURITY\.md$|mise\.toml$|\.devcontainer/|\.npmrc$)') {
@@ -1247,6 +1298,7 @@ public static class HealthServiceTests
         templateName      = 'Development-folder-V.2'
         templateVersion   = $tplVer
         templateCommitSha = $tplSha
+        templateCommitState = if ($tplSha -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
         stampedAtUtc      = [DateTime]::UtcNow.ToString('o')
         managedFiles      = $managedScaffoldMap
     } | ConvertTo-Json -Depth 6)
