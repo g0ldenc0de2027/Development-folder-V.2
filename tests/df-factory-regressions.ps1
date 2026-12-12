@@ -115,6 +115,216 @@ try {
     $pSt = [Diagnostics.Process]::Start($psi); $st = $pSt.StandardOutput.ReadToEnd().Trim(); $null = $pSt.WaitForExit(10000); $sExit = $pSt.ExitCode; $pSt.Dispose()
     Assert-That ($bExit -eq 0 -and $sExit -eq 0 -and $branch -ceq 'main' -and [string]::IsNullOrWhiteSpace($st)) 'Generated repository has clean initial commit on main'
 
+    # R-023. Read the source commit independently of the generated project's HEAD.
+    Import-Module (Join-Path $repoRoot 'scripts/lib/TemplateFeedback.psm1') -Force
+    $originManifest = [IO.File]::ReadAllText((Join-Path $projDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    $templateDrift = Get-DfTemplateDrift -ProjectRoot $projDir
+    function Invoke-OriginTestGit([string]$Dir, [string[]]$Arguments) {
+        $psi.ArgumentList.Clear()
+        foreach ($arg in (@('-C', $Dir) + $Arguments)) { $psi.ArgumentList.Add($arg) }
+        $child = [Diagnostics.Process]::Start($psi)
+        try {
+            if (-not $child.WaitForExit(10000)) {
+                if (-not $child.HasExited) { $child.Kill($true) }
+                throw 'Template fixture Git timed out'
+            }
+            if ($child.ExitCode -ne 0) { throw 'Template fixture Git failed' }
+            return $child.StandardOutput.ReadToEnd().Trim()
+        } finally { $child.Dispose() }
+    }
+    $sourceInputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'config/project-profiles.json')
+    if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
+        $templateSha = Invoke-OriginTestGit $repoRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+        $pending = Invoke-OriginTestGit $repoRoot (@('diff', '--no-ext-diff', '--name-only', 'HEAD', '--') + $sourceInputs)
+        $expectedSha = if ($pending) { '0' * 40 } else { $templateSha }
+        $expectedState = if ($pending) { 'unavailable' } else { 'available' }
+        Assert-That ($templateSha -cmatch '^[a-f0-9]{40}$' -and $templateSha -cne ('0' * 40) -and
+            $originManifest['templateCommitSha'] -ceq $expectedSha -and $originManifest['templateCommitState'] -ceq $expectedState -and
+            $templateDrift.baseTemplateSha -ceq $expectedSha
+        ) 'R-023: generated passport and template feedback agree with the generator revision'
+    }
+
+    $exportRoot = Join-Path $fixtureRoot 'exported-template'
+    [void][IO.Directory]::CreateDirectory((Join-Path $exportRoot 'config'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/project-profiles.json'), (Join-Path $exportRoot 'config/project-profiles.json'))
+    $noGit = New-DfProject -ControlPlaneRoot $exportRoot -Name 'export-demo' -Destination $fixtureRoot -Profiles @('ts-web') -RiskProfile Lite
+    $exportManifest = [IO.File]::ReadAllText((Join-Path $noGit.targetDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ($exportManifest['templateCommitState'] -ceq 'unavailable' -and
+        $exportManifest['templateCommitSha'] -ceq ('0' * 40) -and $exportManifest['managedFiles'].Count -gt 0
+    ) 'R-023: exported template explicitly marks the missing Git origin'
+
+    # A supported template upgrade replaces the current baseline. Its state
+    # must travel with the SHA; the exported template is no longer the base.
+    $updates = Get-DfTemplateUpdates -ProjectRoot $noGit.targetDir -TemplateRoot $projDir
+    $upgrade = Invoke-DfTemplateUpgrade -ProjectRoot $noGit.targetDir -TemplateRoot $projDir
+    $afterUpgrade = [IO.File]::ReadAllText((Join-Path $noGit.targetDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ($upgrade.status -ceq 'upgraded' -and $updates.latestCommitSha -cne ('0' * 40) -and
+        $afterUpgrade['templateCommitSha'] -ceq $updates.latestCommitSha -and $afterUpgrade['templateCommitState'] -ceq 'available'
+    ) 'R-023: ordinary upgrade keeps availability consistent with the updated template commit'
+
+    # The copied, repository-owned CLI is the caller in both cases. Selecting
+    # another template must not make that template's HEAD the generator.
+    $copyRoot = Join-Path $projDir 'template-backup'
+    foreach ($rel in $sourceInputs) {
+        $copyFile = Join-Path $copyRoot $rel
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copyFile))
+        [IO.File]::Copy((Join-Path $repoRoot $rel), $copyFile)
+    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $copyRoot '.git'))
+    $copiedCli = Join-Path $copyRoot 'scripts/df.ps1'
+    function Assert-GeneratedOrigin([string]$Id, [string]$Selected, [string]$Sha) {
+        $raw = & pwsh -NoLogo -NoProfile -NonInteractive -File $copiedCli new -ProjectRoot $Selected -Name $Id -Destination $fixtureRoot -Profiles ts-web -RiskProfile Lite -Json
+        $generated = ($raw -join "`n") | ConvertFrom-Json
+        $path = Join-Path $generated.targetDir '.df-template-origin.json'
+        $stamp = [IO.File]::ReadAllText($path, $utf8) | ConvertFrom-Json -AsHashtable
+        $state = if ($Sha -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
+        Assert-That ($LASTEXITCODE -eq 0 -and $generated.status -ceq 'created' -and
+            $stamp['templateCommitState'] -ceq $state -and $stamp['templateCommitSha'] -ceq $Sha -and
+            (Get-DfTemplateDrift -ProjectRoot $generated.targetDir).baseTemplateSha -ceq $Sha
+        ) "R-023: $Id reports the expected generator revision ($state)"
+    }
+    Assert-GeneratedOrigin 'mixed-source' $repoRoot ('0' * 40)
+    Assert-GeneratedOrigin 'partial-source' $copyRoot ('0' * 40)
+
+    # A supported update reads the files of this incomplete backup. Their
+    # parent repository is not an authoritative template version.
+    $partialProject = Join-Path $fixtureRoot 'partial-source'
+    [void][IO.Directory]::CreateDirectory((Join-Path $copyRoot 'contracts'))
+    [IO.File]::WriteAllText((Join-Path $copyRoot 'contracts/ts-web.md'), "# Updated application contract`n", $utf8)
+    $preview = Get-DfTemplateUpdates -ProjectRoot $partialProject -TemplateRoot $copyRoot
+    $applied = Invoke-DfTemplateUpgrade -ProjectRoot $partialProject -TemplateRoot $copyRoot
+    $partialStamp = [IO.File]::ReadAllText((Join-Path $partialProject '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ($applied.status -ceq 'upgraded' -and $applied.updatedFiles -ccontains 'contracts/ts-web.md' -and
+        $preview.latestCommitSha -ceq ('0' * 40) -and $partialStamp['templateCommitSha'] -ceq ('0' * 40) -and
+        $partialStamp['templateCommitState'] -ceq 'unavailable'
+    ) 'R-023: preview and applied update do not inherit an outer repository revision'
+
+    # A real commit makes this source authoritative, but not for uncommitted
+    # generator inputs. Unrelated notes must not affect the result.
+    $null = Invoke-OriginTestGit $copyRoot @('init', '--quiet', '--initial-branch=main')
+    $null = Invoke-OriginTestGit $copyRoot (@('add', '--') + $sourceInputs)
+    $null = Invoke-OriginTestGit $copyRoot @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'test: synthetic source')
+    $copySha = Invoke-OriginTestGit $copyRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+    [IO.File]::WriteAllText((Join-Path $copyRoot 'notes.txt'), 'Unrelated', $utf8)
+    Assert-GeneratedOrigin 'versioned-source' $copyRoot $copySha
+    [IO.File]::AppendAllText((Join-Path $copyRoot 'config/project-profiles.json'), "`n", $utf8)
+    Assert-GeneratedOrigin 'pending-source' $copyRoot ('0' * 40)
+
+    # Confirm the revision of the bytes selected for upgrade, not just the
+    # repository that surrounds them. Preview must not mutate the target.
+    function Assert-OriginUpgrade([string]$Case, [string]$Target, [string]$Relative, [string]$Expected) {
+        $marker = Join-Path $Target '.df-template-origin.json'
+        $before = (Get-FileHash -LiteralPath $marker).Hash
+        $preview = Get-DfTemplateUpdates -ProjectRoot $Target -TemplateRoot $copyRoot
+        $dryRun = Invoke-DfTemplateUpgrade -ProjectRoot $Target -TemplateRoot $copyRoot -DryRun
+        $unchanged = $before -ceq (Get-FileHash -LiteralPath $marker).Hash
+        $actual = Invoke-DfTemplateUpgrade -ProjectRoot $Target -TemplateRoot $copyRoot
+        $stamp = [IO.File]::ReadAllText($marker, $utf8) | ConvertFrom-Json -AsHashtable
+        $expectedState = if ($Expected -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
+        $stateMatches = if ($stamp.copyMode -ceq 'scaffold') {
+            $stamp['templateCommitState'] -ceq $expectedState
+        } else { -not $stamp.Contains('templateCommitState') }
+        $sha = (Get-FileHash -LiteralPath (Join-Path $copyRoot $Relative)).Hash
+        Assert-That ($unchanged -and $dryRun.status -ceq 'dry_run' -and $actual.status -ceq 'upgraded' -and
+            $preview.latestCommitSha -ceq $Expected -and $stamp.templateCommitSha -ceq $Expected -and $stateMatches -and
+            $stamp.managedFiles[$Relative] -ceq $sha.ToLowerInvariant() -and
+            (Get-FileHash -LiteralPath (Join-Path $Target $Relative)).Hash -ceq $sha
+        ) "R-023: $Case upgrade records $expectedState and installs the selected bytes"
+    }
+    $relContract = 'contracts/ts-web.md'
+    $contract = Join-Path $copyRoot $relContract
+    $commitInputs = @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'test: contract revision')
+    [IO.File]::WriteAllText($contract, "# Released contract`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract, 'config/project-profiles.json')
+    $null = Invoke-OriginTestGit $copyRoot $commitInputs
+    $released = Invoke-OriginTestGit $copyRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+    Assert-OriginUpgrade 'committed with unrelated notes' $partialProject $relContract $released
+
+    [IO.File]::WriteAllText($contract, "# Edited contract`n", $utf8)
+    Assert-OriginUpgrade 'unstaged' $partialProject $relContract ('0' * 40)
+    [IO.File]::WriteAllText($contract, "# Revised contract`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract)
+    Assert-OriginUpgrade 'staged' $partialProject $relContract ('0' * 40)
+
+    [IO.File]::WriteAllText($contract, "# Published contract`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract)
+    $null = Invoke-OriginTestGit $copyRoot $commitInputs
+    $published = Invoke-OriginTestGit $copyRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+    $clone = Join-Path $fixtureRoot 'upgrade-clone'
+    $null = Copy-DfTemplateClone -SourceRoot $copyRoot -Destination $clone
+    $cleanStamp = Set-DfTemplateOriginStamp -ProjectRoot $clone -TemplateRoot $copyRoot -DryRun
+    $checkClone = Copy-DfTemplateClone -SourceRoot $copyRoot -Destination (Join-Path $fixtureRoot 'preview-clone') -DryRun
+    Assert-That ($cleanStamp.templateCommitSha -ceq $published -and $checkClone.templateCommitSha -ceq $published
+    ) 'R-023: clone and stamp preview confirm an exact managed tree'
+    $additional = 'contracts/extra.md'
+    [IO.File]::WriteAllText((Join-Path $copyRoot $additional), "# Additional contract`n", $utf8)
+    Assert-OriginUpgrade 'recommitted scaffold excluding unrelated addition' $partialProject $relContract $published
+    Assert-OriginUpgrade 'new uncommitted clone file' $clone $additional ('0' * 40)
+    $dirtyStamp = Set-DfTemplateOriginStamp -ProjectRoot $clone -TemplateRoot $copyRoot -DryRun
+    $dirtyClone = Copy-DfTemplateClone -SourceRoot $copyRoot -Destination (Join-Path $fixtureRoot 'preview-clone') -DryRun
+    Assert-That ($dirtyStamp.templateCommitSha -ceq ('0' * 40) -and $dirtyClone.templateCommitSha -ceq ('0' * 40)
+    ) 'R-023: clone and stamp preview do not certify an uncommitted addition'
+
+    # Model a missing managed file in this disposable source only. No prune:
+    # the copy already installed in the target must remain untouched.
+    [IO.File]::WriteAllText($contract, "# Next release`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract, $additional)
+    $null = Invoke-OriginTestGit $copyRoot $commitInputs
+    [IO.File]::Move((Join-Path $copyRoot $additional), (Join-Path $copyRoot 'aside.txt'))
+    $missing = Get-DfTemplateUpdates -ProjectRoot $clone -TemplateRoot $copyRoot
+    Assert-OriginUpgrade 'missing committed input' $clone $relContract ('0' * 40)
+    Assert-That ($missing.safeRemovals -ccontains $additional -and
+        [IO.File]::Exists((Join-Path $clone $additional))
+    ) 'R-023: missing source entry keeps the prior local file without prune'
+
+    # A no-prune preview must keep a missing source entry outside its write set.
+    $inactivePreview = try {
+        $idle = Invoke-DfTemplateUpgrade -ProjectRoot $clone -TemplateRoot $copyRoot -DryRun
+        $idle.status -ceq 'up_to_date' -and $idle.removedFiles.Count -eq 0
+    } catch { $false }
+    Assert-That $inactivePreview 'R-023: no-prune preview has an empty write set'
+    Assert-That ($null -eq $missing.PSObject.Properties['sourceFiles'] -and
+        $null -eq $missing.PSObject.Properties['origin'] -and
+        @(Get-ChildItem -LiteralPath $clone -Force -Filter '.tf-upg-*').Count -eq 0
+    ) 'R-023: preview does not publish private inputs or leave staging files'
+
+    # Fixed, independent inputs exercise the same content check as publication.
+    # No concurrent writer or change to the selected source is required.
+    $inputFile = Join-Path $clone $relContract
+    $present = (Get-FileHash -LiteralPath $inputFile).Hash.ToLowerInvariant()
+    $different = (Get-FileHash -LiteralPath (Join-Path $clone $additional)).Hash.ToLowerInvariant()
+    $absent = Join-Path $copyRoot $additional
+    $tf = Get-Module -Name TemplateFeedback
+    $stable = try {
+        & $tf { param($File, $Hash, $Missing)
+            Assert-TfSnapshotFile -Path $File -ExpectedSha256 $Hash
+            Assert-TfSnapshotFile -Path $Missing -ExpectAbsent
+        } $inputFile $present $absent
+        $true
+    } catch { $false }
+    Assert-That $stable 'R-023: stable bytes and a confirmed absence match the plan'
+    $differentContent = try {
+        & $tf { param($File, $Hash) Assert-TfSnapshotFile -Path $File -ExpectedSha256 $Hash } $inputFile $different
+        $false
+    } catch { $_.Exception.Message -ceq 'TEMPLATE_SOURCE_CHANGED' }
+    Assert-That ($present -cne $different -and $differentContent) 'R-023: different input hashes do not confirm the same bytes'
+    $presentInput = try {
+        & $tf { param($File) Assert-TfSnapshotFile -Path $File -ExpectAbsent } $inputFile
+        $false
+    } catch { $_.Exception.Message -ceq 'TEMPLATE_SOURCE_CHANGED' }
+    Assert-That $presentInput 'R-023: an existing input does not match an absence decision'
+
+    # The catalog parser retains the exact input of this read. Its Git object
+    # refers to those bytes, not a later read of the source path.
+    $boundCatalog = try {
+        $snapshot = & (Get-Module ProjectFactory) { param($Root)
+            Read-ProjectProfilesCatalog -ControlPlaneRoot $Root -WithSnapshot
+        } $copyRoot
+        $profileObject = Invoke-OriginTestGit $copyRoot @('rev-parse', 'HEAD:config/project-profiles.json')
+        $snapshot.catalog['profiles'].Count -eq 9 -and $snapshot.gitBlob -ceq $profileObject
+    } catch { $false }
+    Assert-That $boundCatalog 'R-023: parsed profiles and recorded Git object come from the same bytes'
+
     # 4. Fail-closed validations: duplicate non-empty dir, bad name, unknown profile, invalid NDA, UNC destination
     $dupFailed = $false
     try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web') } catch { $dupFailed = ($_.Exception.Message -ceq 'FACTORY_TARGET_NOT_EMPTY') }
