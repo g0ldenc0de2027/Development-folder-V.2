@@ -53,6 +53,40 @@ function Invoke-FactoryGit {
     }
 }
 
+function Get-FactoryTemplateSha {
+    param([Parameter(Mandatory)][string]$ControlPlaneRoot)
+
+    $unknown = '0' * 40
+    try {
+        # -ProjectRoot selects data, not executable code. A mixed source has
+        # no single proven commit; never load a second generator to check it.
+        $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+        $root = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $ControlPlaneRoot -ErrorAction Stop).ProviderPath)
+        $factory = [IO.Path]::GetFullPath((Join-Path $root 'scripts/lib/ProjectFactory.psm1'))
+        if (-not $factory.Equals($PSCommandPath, $comparison)) { return $unknown }
+
+        # A linked worktree has a .git file. An incomplete export can have
+        # a .git directory while Git itself opens a different parent root.
+        $gitEntry = Join-Path $root '.git'
+        if (-not ([IO.File]::Exists($gitEntry) -or [IO.Directory]::Exists($gitEntry))) { return $unknown }
+        $top = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--show-toplevel')
+        if (-not $root.Equals([IO.Path]::GetFullPath($top), $comparison)) { return $unknown }
+        $sha = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
+        if ($sha -cnotmatch '^[0-9a-f]{40}$') { return $unknown }
+
+        # Compare only generation inputs with the captured revision, without
+        # filters or writes. Unrelated working files do not change provenance.
+        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'config/project-profiles.json')
+        $objects = foreach ($file in $inputs) { $sha + ':' + $file }
+        $expected = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('rev-parse') + $objects)
+        $actual = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('hash-object', '--no-filters', '--') + $inputs)
+        if ($actual -ceq $expected) { return $sha }
+    } catch {
+        Write-Verbose 'Template HEAD could not be resolved; origin marked unavailable.'
+    }
+    return $unknown
+}
+
 function Add-FactoryWorkDays {
     param(
         [Parameter(Mandatory)][string]$StartDate,
@@ -1217,26 +1251,13 @@ public static class HealthServiceTests
 
     # Stamp upstream template lineage (.df-template-origin.json) for governance/workflow/config files only.
     $tplVer = '0.0.0'
-    $tplSha = '0' * 40
+    $tplSha = Get-FactoryTemplateSha -ControlPlaneRoot $ControlPlaneRoot
     $dfEntry = Join-Path $ControlPlaneRoot 'scripts/df.ps1'
     if ([IO.File]::Exists($dfEntry)) {
         $dfRaw = [IO.File]::ReadAllText($dfEntry, $script:FactoryUtf8)
         $mv = [regex]::Match($dfRaw, "\`$cliVersion\s*=\s*'([^']+)'")
         if ($mv.Success) { $tplVer = $mv.Groups[1].Value.Trim() }
     }
-    # A linked worktree has a .git file; an exported template has neither
-    # that file nor its own .git directory. Do not inherit a parent repo's HEAD.
-    $gitEntry = Join-Path $ControlPlaneRoot '.git'
-    if ([IO.File]::Exists($gitEntry) -or [IO.Directory]::Exists($gitEntry)) {
-        try {
-            $sha = Invoke-FactoryGit -WorkingDirectory $ControlPlaneRoot -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
-            if ($sha -cmatch '^[0-9a-f]{40}$') { $tplSha = $sha }
-        } catch {
-            # Retain the v1 sentinel; unversioned sources remain usable.
-            Write-Verbose 'Template HEAD could not be resolved; origin marked unavailable.'
-        }
-    }
-
     $managedScaffoldMap = [ordered]@{}
     foreach ($rel in ($files.Keys | Sort-Object)) {
         if ($rel -match '^(?:\.github/|scripts/|config/|contracts/|docs/|spec/|AGENTS\.md$|CONTRIBUTING\.md$|SECURITY\.md$|mise\.toml$|\.devcontainer/|\.npmrc$)') {

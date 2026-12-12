@@ -268,10 +268,19 @@ function Resolve-TfOriginMetadata {
     }
     if ([IO.File]::Exists((Join-Path $rootFull '.git')) -or [IO.Directory]::Exists((Join-Path $rootFull '.git'))) {
         try {
-            $rev = Invoke-TfGit -WorkingDirectory $rootFull -Arguments @('rev-parse', 'HEAD')
-            $sha = $rev.StdOut.Trim().ToLowerInvariant()
-            if ($sha -match '^[0-9a-f]{40}$') { $commitSha = $sha }
-        } catch {}
+            # Only the selected template can supply its revision. An incomplete
+            # backup may have a .git directory while Git discovers a parent.
+            $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+            $top = Invoke-TfGit -WorkingDirectory $rootFull -Arguments @('rev-parse', '--show-toplevel')
+            $root = [IO.Path]::TrimEndingDirectorySeparator($rootFull)
+            if ($root.Equals([IO.Path]::GetFullPath($top.StdOut.Trim()), $comparison)) {
+                $rev = Invoke-TfGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
+                $sha = $rev.StdOut.Trim().ToLowerInvariant()
+                if ($sha -cmatch '^[0-9a-f]{40}$') { $commitSha = $sha }
+            }
+        } catch {
+            Write-Verbose 'Template HEAD could not be resolved; origin marked unavailable.'
+        }
     }
     return [ordered]@{
         version   = $version

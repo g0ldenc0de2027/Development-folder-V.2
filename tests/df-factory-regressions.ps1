@@ -119,21 +119,29 @@ try {
     Import-Module (Join-Path $repoRoot 'scripts/lib/TemplateFeedback.psm1') -Force
     $originManifest = [IO.File]::ReadAllText((Join-Path $projDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
     $templateDrift = Get-DfTemplateDrift -ProjectRoot $projDir
-    if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
+    function Invoke-OriginTestGit([string]$Dir, [string[]]$Arguments) {
         $psi.ArgumentList.Clear()
-        foreach ($arg in @('-C', $repoRoot, 'rev-parse', '--verify', 'HEAD^{commit}')) { $psi.ArgumentList.Add($arg) }
-        $sourceGit = [Diagnostics.Process]::Start($psi)
+        foreach ($arg in (@('-C', $Dir) + $Arguments)) { $psi.ArgumentList.Add($arg) }
+        $child = [Diagnostics.Process]::Start($psi)
         try {
-            if (-not $sourceGit.WaitForExit(10000)) {
-                if (-not $sourceGit.HasExited) { $sourceGit.Kill($true) }
-                throw 'Template revision lookup timed out'
+            if (-not $child.WaitForExit(10000)) {
+                if (-not $child.HasExited) { $child.Kill($true) }
+                throw 'Template fixture Git timed out'
             }
-            $templateSha = $sourceGit.StandardOutput.ReadToEnd().Trim()
-            Assert-That ($sourceGit.ExitCode -eq 0 -and $templateSha -cmatch '^[a-f0-9]{40}$' -and
-                $templateSha -cne ('0' * 40) -and $originManifest['templateCommitSha'] -ceq $templateSha -and
-                $originManifest['templateCommitState'] -ceq 'available' -and $templateDrift.baseTemplateSha -ceq $templateSha
-            ) 'R-023: generated passport and template feedback preserve the source HEAD'
-        } finally { $sourceGit.Dispose() }
+            if ($child.ExitCode -ne 0) { throw 'Template fixture Git failed' }
+            return $child.StandardOutput.ReadToEnd().Trim()
+        } finally { $child.Dispose() }
+    }
+    $sourceInputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'config/project-profiles.json')
+    if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
+        $templateSha = Invoke-OriginTestGit $repoRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+        $pending = Invoke-OriginTestGit $repoRoot (@('diff', '--no-ext-diff', '--name-only', 'HEAD', '--') + $sourceInputs)
+        $expectedSha = if ($pending) { '0' * 40 } else { $templateSha }
+        $expectedState = if ($pending) { 'unavailable' } else { 'available' }
+        Assert-That ($templateSha -cmatch '^[a-f0-9]{40}$' -and $templateSha -cne ('0' * 40) -and
+            $originManifest['templateCommitSha'] -ceq $expectedSha -and $originManifest['templateCommitState'] -ceq $expectedState -and
+            $templateDrift.baseTemplateSha -ceq $expectedSha
+        ) 'R-023: generated passport and template feedback agree with the generator revision'
     }
 
     $exportRoot = Join-Path $fixtureRoot 'exported-template'
@@ -153,6 +161,54 @@ try {
     Assert-That ($upgrade.status -ceq 'upgraded' -and $updates.latestCommitSha -cne ('0' * 40) -and
         $afterUpgrade['templateCommitSha'] -ceq $updates.latestCommitSha -and $afterUpgrade['templateCommitState'] -ceq 'available'
     ) 'R-023: ordinary upgrade keeps availability consistent with the updated template commit'
+
+    # The copied, repository-owned CLI is the caller in both cases. Selecting
+    # another template must not make that template's HEAD the generator.
+    $copyRoot = Join-Path $projDir 'template-backup'
+    foreach ($rel in $sourceInputs) {
+        $copyFile = Join-Path $copyRoot $rel
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copyFile))
+        [IO.File]::Copy((Join-Path $repoRoot $rel), $copyFile)
+    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $copyRoot '.git'))
+    $copiedCli = Join-Path $copyRoot 'scripts/df.ps1'
+    function Assert-GeneratedOrigin([string]$Id, [string]$Selected, [string]$Sha) {
+        $raw = & pwsh -NoLogo -NoProfile -NonInteractive -File $copiedCli new -ProjectRoot $Selected -Name $Id -Destination $fixtureRoot -Profiles ts-web -RiskProfile Lite -Json
+        $generated = ($raw -join "`n") | ConvertFrom-Json
+        $path = Join-Path $generated.targetDir '.df-template-origin.json'
+        $stamp = [IO.File]::ReadAllText($path, $utf8) | ConvertFrom-Json -AsHashtable
+        $state = if ($Sha -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
+        Assert-That ($LASTEXITCODE -eq 0 -and $generated.status -ceq 'created' -and
+            $stamp['templateCommitState'] -ceq $state -and $stamp['templateCommitSha'] -ceq $Sha -and
+            (Get-DfTemplateDrift -ProjectRoot $generated.targetDir).baseTemplateSha -ceq $Sha
+        ) "R-023: $Id reports the expected generator revision ($state)"
+    }
+    Assert-GeneratedOrigin 'mixed-source' $repoRoot ('0' * 40)
+    Assert-GeneratedOrigin 'partial-source' $copyRoot ('0' * 40)
+
+    # A supported update reads the files of this incomplete backup. Their
+    # parent repository is not an authoritative template version.
+    $partialProject = Join-Path $fixtureRoot 'partial-source'
+    [void][IO.Directory]::CreateDirectory((Join-Path $copyRoot 'contracts'))
+    [IO.File]::WriteAllText((Join-Path $copyRoot 'contracts/ts-web.md'), "# Updated application contract`n", $utf8)
+    $preview = Get-DfTemplateUpdates -ProjectRoot $partialProject -TemplateRoot $copyRoot
+    $applied = Invoke-DfTemplateUpgrade -ProjectRoot $partialProject -TemplateRoot $copyRoot
+    $partialStamp = [IO.File]::ReadAllText((Join-Path $partialProject '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ($applied.status -ceq 'upgraded' -and $applied.updatedFiles -ccontains 'contracts/ts-web.md' -and
+        $preview.latestCommitSha -ceq ('0' * 40) -and $partialStamp['templateCommitSha'] -ceq ('0' * 40) -and
+        $partialStamp['templateCommitState'] -ceq 'unavailable'
+    ) 'R-023: preview and applied update do not inherit an outer repository revision'
+
+    # A real commit makes this source authoritative, but not for uncommitted
+    # generator inputs. Unrelated notes must not affect the result.
+    $null = Invoke-OriginTestGit $copyRoot @('init', '--quiet', '--initial-branch=main')
+    $null = Invoke-OriginTestGit $copyRoot (@('add', '--') + $sourceInputs)
+    $null = Invoke-OriginTestGit $copyRoot @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'test: synthetic source')
+    $copySha = Invoke-OriginTestGit $copyRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+    [IO.File]::WriteAllText((Join-Path $copyRoot 'notes.txt'), 'Unrelated', $utf8)
+    Assert-GeneratedOrigin 'versioned-source' $copyRoot $copySha
+    [IO.File]::AppendAllText((Join-Path $copyRoot 'config/project-profiles.json'), "`n", $utf8)
+    Assert-GeneratedOrigin 'pending-source' $copyRoot ('0' * 40)
 
     # 4. Fail-closed validations: duplicate non-empty dir, bad name, unknown profile, invalid NDA, UNC destination
     $dupFailed = $false
