@@ -4693,6 +4693,201 @@ test('R-027: valid leap-day UTC seconds and milliseconds stay dated', (t) => {
   assert.equal(snapshot.periods.allTime.runs, 4);
 });
 
+async function readCraftChanges(t, pairs, { source = 'ready', ...options } = {}) {
+  const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'df-cc-volume-'));
+  const dbPath = path.join(dir, 'samples.sqlite');
+  t.after(async () => {
+    assert.equal(await fs.realpath(dir), dir);
+    await fs.rm(dbPath, { force: true });
+    await fs.rmdir(dir);
+  });
+  if (source !== 'missing' && source !== 'unreadable') {
+    const db = new DatabaseSync(dbPath);
+    try {
+      if (source === 'unsupported') db.exec('CREATE TABLE other (label TEXT)');
+      else {
+        db.exec(`CREATE TABLE ccr_entries (
+          id INTEGER PRIMARY KEY, command TEXT, content_type TEXT, exit_code INTEGER,
+          raw_tokens INTEGER, compact_tokens INTEGER, raw_bytes INTEGER, compact_bytes INTEGER, created_at TEXT
+        )`);
+        const put = db.prepare('INSERT INTO ccr_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        for (const [i, [raw, compact, ageDays = 0]] of pairs.entries()) {
+          const time = new Date(Date.now() - ageDays * 86400000 - (pairs.length - i) * 1000).toISOString();
+          put.run(i + 1, 'sample-' + i, 'text', 0, raw, compact, 100, 90, time);
+        }
+      }
+    } finally { db.close(); }
+  }
+  const summary = readTokenCraftSummary({ dbPath: source === 'unreadable' ? dir : dbPath, ...options });
+  assert.ok(!JSON.stringify(summary).includes(dir));
+  return summary;
+}
+
+function craftDashboard(tokenCraft) {
+  return {
+    alerts: [],
+    summaries: {
+      'mission-control': { activeJobs: [], externalProcesses: [], queuePaused: false },
+      'fleet-models': { primary: [], extended: [], cliFreshness: {} },
+      'queue-workbenches': { tickets: [], collisions: [] },
+      'pr-release-gate': { totalOpen: 0, totalReady: 0 },
+      'backup-handover': { archives: [] },
+      'usage-economics': { tokenCraft, totals: { today: {}, week: {}, month: {}, allTime: {} } },
+    },
+  };
+}
+
+test('R-028: signed changes use the actual totals and the selected assumption, not a billing claim', async (t) => {
+  const tc = await readCraftChanges(t, [[1000, 3500], [1000, 500]], { usdPer1MTokens: 4.5 });
+  assert.equal(tc.available, true);
+  for (const p of [tc, tc.periods.allTime]) {
+    assert.deepEqual([p.deltaTokens, p.deltaPercent, p.estimatedUsdDelta], [2000, 100, 0.009]);
+    assert.equal(p.usdPer1MTokens, 4.5);
+  }
+  assert.deepEqual(tc.recentRuns.map(r => [r.deltaTokens, r.deltaPercent]), [[-500, -50], [2500, 250]]);
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(html, /\+100%/);
+  assert.match(html, /\+250%/);
+  assert.match(html, /−50%/);
+  assert.match(html, /\$4[.,]5/);
+  assert.match(html, /0[.,]009/);
+  assert.match(html, /не (?:счёт|списание|биллинг)/i);
+  assert.doesNotMatch(html, /передано ИИ|В контекст|API экв.|SAVED|IDLE/);
+});
+
+test('R-028: a zero denominator has no percentage and a zero price is not an unknown price', async (t) => {
+  const tc = await readCraftChanges(t, [[0, 80]], { usdPer1MTokens: 0 });
+  assert.deepEqual([tc.deltaTokens, tc.deltaPercent, tc.estimatedUsdDelta], [80, null, 0]);
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(html, /\+80/);
+  assert.doesNotMatch(html, /(?:−|\+)0%|Infinity|NaN|null/);
+  const unknown = await readCraftChanges(t, [[100, 100]], { usdPer1MTokens: -1 });
+  assert.deepEqual([unknown.deltaTokens, unknown.deltaPercent, unknown.estimatedUsdDelta], [0, 0, null]);
+  assert.doesNotMatch(renderTokenCraftSummaryPanel({ tokenCraft: unknown }), /\$2|\$0|−0%|\+0%/);
+});
+
+test('R-028: distinguish an absent, incompatible or unreadable source from a current empty one', async (t) => {
+  const labels = { missing: 'не найден', unsupported: 'формат', unreadable: 'прочитать', ready: 'не было' };
+  for (const [source, label] of Object.entries(labels)) {
+    const tc = await readCraftChanges(t, [], { source });
+    assert.equal(tc.sourceState, source);
+    assert.equal(tc.available, source === 'ready');
+    assert.ok(Number.isFinite(Date.parse(tc.checkedAtUtc)));
+    const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+    assert.ok(html.toLowerCase().includes(label));
+    assert.match(html, /Проверено:.*UTC/);
+    if (!tc.available) assert.doesNotMatch(html, /0 зап\./);
+  }
+});
+
+test('R-028: growth remains visible in the usage view, home card, ribbon and MCP status', async (t) => {
+  const tc = await readCraftChanges(t, [[100, 350]]);
+  const dashboard = craftDashboard(tc);
+  const views = [
+    getView('usage-economics').render({ dashboard, usagePeriod: 'allTime' }),
+    getView('mission-control').render({ dashboard }),
+    renderGlobalSignalRibbon(dashboard, { signalRibbonCollapsed: false }),
+  ];
+  for (const html of views) assert.match(html, /\+250%/);
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const server = createControlCenterMcpServer({ registry: { getDashboardSnapshot: async () => dashboard } });
+  const client = new Client({ name: 'volume-check', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(a);
+    await client.connect(b);
+    const response = await client.callTool({ name: 'get_control_center_status', arguments: {} });
+    assert.match(response.content[0].text, /Token Craft: 100 -> 350 tok \(\+250%/);
+    assert.equal(response.structuredContent.tokenCraft.deltaTokens, 250);
+    dashboard.summaries['usage-economics'].tokenCraft = await readCraftChanges(t, [[15000, 2000]]);
+    const refreshed = await client.callTool({ name: 'get_control_center_status', arguments: { forceRefresh: true } });
+    assert.match(refreshed.content[0].text, /Token Craft: 15,000 -> 2,000 tok \(-86\.7%/);
+    assert.equal(refreshed.structuredContent.tokenCraft.savedTokens, 13000);
+    dashboard.summaries['usage-economics'].tokenCraft = await readCraftChanges(t, [[100, null, 50], [1000, 600]]);
+    const partial = await client.callTool({ name: 'get_control_center_status', arguments: { forceRefresh: true } });
+    const snapshot = partial.structuredContent.tokenCraft;
+    assert.deepEqual([snapshot.available, snapshot.runs, snapshot.rawTokens, snapshot.deltaTokens], [false, 2, null, null]);
+    assert.deepEqual([snapshot.periods.week.available, snapshot.periods.week.deltaTokens], [true, -400]);
+    assert.doesNotMatch(partial.content[0].text, /Token Craft: 0 runs/);
+  } finally { await client.close(); await server.close(); }
+});
+
+test('R-028: the CCR estimate is based on counts rather than a stale percentage', async (t) => {
+  const tc = await readCraftChanges(t, [[15000, 2000]]);
+  assert.deepEqual([tc.savedTokens, tc.savedPercent], [13000, 86.7]);
+  assert.deepEqual([tc.deltaTokens, tc.deltaPercent, tc.estimatedUsdDelta], [-13000, -86.7, -0.026]);
+  const legacy = { available: true, runs: 1, rawTokens: 15000, compactTokens: 2000, savedPercent: 500 };
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: legacy });
+  assert.match(html, /−86\.7%/);
+  assert.match(html, /width:86\.7%/);
+  assert.doesNotMatch(html, /500%|\$2|передано ИИ/);
+});
+
+test('R-028: a missing token count is neither a confirmed zero nor a reduction', async (t) => {
+  const tc = await readCraftChanges(t, [[100, 80], [100, null]]);
+  assert.equal(tc.available, false);
+  assert.equal(tc.sourceState, 'incomplete');
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(html, /неполны/i);
+  assert.doesNotMatch(html, /−60%|0 зап\./);
+});
+
+test('R-028: rounding around zero preserves direction rather than manufacturing zero savings', async (t) => {
+  for (const [compact, expected] of [[100001, '+&lt;0.1%'], [99999, '−&lt;0.1%']]) {
+    const tc = await readCraftChanges(t, [[100000, compact]]);
+    const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+    assert.ok(html.includes(expected));
+    assert.doesNotMatch(html, /[+−]0%/);
+  }
+});
+
+test('R-028: partial historical counters remain unknown, not a zero-size result', () => {
+  const tc = { available: true, runs: 1, rawTokens: 101, compactTokens: null, savedPercent: 100 };
+  const panel = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(panel, /101/);
+  assert.doesNotMatch(panel, /→ 0 ток|>0 <span|−100%|0 B /);
+  const dashboard = craftDashboard(tc);
+  assert.doesNotMatch(getView('mission-control').render({ dashboard }), /101 → 0/);
+  assert.doesNotMatch(renderGlobalSignalRibbon(dashboard, { signalRibbonCollapsed: false }), /101 → 0/);
+});
+
+test('R-028: incomplete rows affect only windows that include their timestamps', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-12T12:00:00Z'));
+  for (const [age, valid] of [[50, 3], [10, 2], [3, 1], [0, 0]]) {
+    const tc = await readCraftChanges(t, [[100, null, age], [1000, 600, 0]]);
+    assert.deepEqual([tc.runs, tc.sourceState, tc.rawTokens, tc.compactTokens, tc.deltaTokens],
+      [2, 'incomplete', null, null, null]);
+    const windows = ['today', 'week', 'month', 'allTime'];
+    for (const [i, usagePeriod] of windows.entries()) {
+      const p = tc.periods[usagePeriod];
+      const html = renderTokenCraftSummaryPanel({ tokenCraft: tc }, { usagePeriod });
+      if (i < valid) {
+        assert.deepEqual([p.runs, p.rawTokens, p.compactTokens, p.deltaPercent], [1, 1000, 600, -40]);
+        assert.ok(p.available);
+        assert.match(html, /−40%/);
+        assert.doesNotMatch(html, /неполны|sample-0/);
+      } else {
+        assert.deepEqual([p.runs, p.available, p.savedTokens, p.deltaTokens, p.estimatedUsdDelta], [2, false, null, null, null]);
+        assert.match(html, /неполны/i);
+        assert.doesNotMatch(html, /0 зап\.|−40%/);
+      }
+    }
+  }
+});
+
+test('R-028: an undated entry cannot certify signed totals for dated windows', (t) => {
+  const tc = readPeriodFixture(t, ['2026-12-31T11:59:59Z', null]);
+  assert.deepEqual([tc.available, tc.runs, tc.deltaTokens, tc.deltaPercent, tc.estimatedUsdDelta],
+    [true, 2, -180, -90, -0.00036]);
+  assert.equal(tc.periods.allTime.deltaTokens, -180);
+  for (const key of ['today', 'week', 'month']) {
+    const p = tc.periods[key];
+    assert.deepEqual([p.available, p.runs, p.rawTokens, p.compactTokens, p.savedTokens], [false, 1, 100, 10, 90]);
+    assert.deepEqual([p.deltaTokens, p.deltaPercent, p.estimatedUsdDelta], [null, null, null]);
+  }
+});
+
 test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI rendering', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
