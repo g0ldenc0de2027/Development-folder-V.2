@@ -32,6 +32,39 @@ import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
 
+const INITIAL_TABS = [
+  'mission-control', 'project-progress', 'project-cost', 'project-velocity', 'fleet-models',
+  'usage-economics', 'queue-workbenches', 'pr-release-gate', 'logs-scoreboard', 'projects-factory',
+  'spec-gate-security', 'knowledge-base', 'backup-handover', 'template-evolution', 'extensions-system',
+];
+
+const OPEN_CONTROL_CENTER_INPUT = {
+  type: 'object',
+  properties: {
+    initialTab: {
+      type: 'string',
+      maxLength: 64,
+      enum: INITIAL_TABS,
+      description: 'Optional section to open. An explicit choice must be available in the current dashboard.',
+    },
+  },
+};
+
+function selectInitialTab(requested, modules) {
+  // Older summaries did not include descriptors. Preserve the default only:
+  // they cannot confirm that a specifically requested section exists.
+  if (modules === undefined && requested === undefined) return 'mission-control';
+  const available = Array.isArray(modules)
+    ? modules.map(item => item?.id).filter(id => INITIAL_TABS.includes(id))
+    : [];
+  if (requested !== undefined) {
+    if (!available.includes(requested)) throw new Error(`CONTROL_CENTER_TAB_UNAVAILABLE:${requested}`);
+    return requested;
+  }
+  if (!available.length) throw new Error('CONTROL_CENTER_TABS_UNAVAILABLE');
+  return available.includes('mission-control') ? 'mission-control' : available[0];
+}
+
 function parseCliArgs(argv) {
   let dataDir = '';
   for (let i = 0; i < argv.length; i++) {
@@ -200,15 +233,7 @@ export function createControlCenterMcpServer(ctx) {
         name: 'open_control_center',
         title: 'DF Control Center',
         description: 'Opens the unified Development Folder V.2 & Multi-AI Fleet Control Center UI.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            initialTab: {
-              type: 'string',
-              description: 'Optional initial section ID (mission-control, project-progress, project-cost, project-velocity, fleet-models, usage-economics, queue-workbenches, pr-release-gate, logs-scoreboard, projects-factory, spec-gate-security, knowledge-base, backup-handover, template-evolution, extensions-system).',
-            },
-          },
-        },
+        inputSchema: OPEN_CONTROL_CENTER_INPUT,
         _meta: {
           ui: {
             resourceUri: UI_RESOURCE_URI,
@@ -279,15 +304,13 @@ export function createControlCenterMcpServer(ctx) {
 
     try {
       if (name === 'open_control_center') {
-        const cleanArgs = validateToolArgs(name, {
-          type: 'object',
-          properties: { initialTab: { type: 'string', maxLength: 64 } },
-        }, args);
+        const cleanArgs = validateToolArgs(name, OPEN_CONTROL_CENTER_INPUT, args);
         const dashboard = await getCachedDashboard({ skipExternalPrFetch: true });
+        const initialTab = selectInitialTab(cleanArgs.initialTab, dashboard.modules);
         return {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
-            initialTab: typeof cleanArgs?.initialTab === 'string' ? cleanArgs.initialTab : 'mission-control',
+            initialTab,
             dashboard,
           },
         };
