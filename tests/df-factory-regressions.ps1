@@ -277,6 +277,54 @@ try {
         [IO.File]::Exists((Join-Path $clone $additional))
     ) 'R-023: missing source entry keeps the prior local file without prune'
 
+    # A no-prune preview must keep a missing source entry outside its write set.
+    $inactivePreview = try {
+        $idle = Invoke-DfTemplateUpgrade -ProjectRoot $clone -TemplateRoot $copyRoot -DryRun
+        $idle.status -ceq 'up_to_date' -and $idle.removedFiles.Count -eq 0
+    } catch { $false }
+    Assert-That $inactivePreview 'R-023: no-prune preview has an empty write set'
+    Assert-That ($null -eq $missing.PSObject.Properties['sourceFiles'] -and
+        $null -eq $missing.PSObject.Properties['origin'] -and
+        @(Get-ChildItem -LiteralPath $clone -Force -Filter '.tf-upg-*').Count -eq 0
+    ) 'R-023: preview does not publish private inputs or leave staging files'
+
+    # Fixed, independent inputs exercise the same content check as publication.
+    # No concurrent writer or change to the selected source is required.
+    $inputFile = Join-Path $clone $relContract
+    $present = (Get-FileHash -LiteralPath $inputFile).Hash.ToLowerInvariant()
+    $different = (Get-FileHash -LiteralPath (Join-Path $clone $additional)).Hash.ToLowerInvariant()
+    $absent = Join-Path $copyRoot $additional
+    $tf = Get-Module -Name TemplateFeedback
+    $stable = try {
+        & $tf { param($File, $Hash, $Missing)
+            Assert-TfSnapshotFile -Path $File -ExpectedSha256 $Hash
+            Assert-TfSnapshotFile -Path $Missing -ExpectAbsent
+        } $inputFile $present $absent
+        $true
+    } catch { $false }
+    Assert-That $stable 'R-023: stable bytes and a confirmed absence match the plan'
+    $differentContent = try {
+        & $tf { param($File, $Hash) Assert-TfSnapshotFile -Path $File -ExpectedSha256 $Hash } $inputFile $different
+        $false
+    } catch { $_.Exception.Message -ceq 'TEMPLATE_SOURCE_CHANGED' }
+    Assert-That ($present -cne $different -and $differentContent) 'R-023: different input hashes do not confirm the same bytes'
+    $presentInput = try {
+        & $tf { param($File) Assert-TfSnapshotFile -Path $File -ExpectAbsent } $inputFile
+        $false
+    } catch { $_.Exception.Message -ceq 'TEMPLATE_SOURCE_CHANGED' }
+    Assert-That $presentInput 'R-023: an existing input does not match an absence decision'
+
+    # The catalog parser retains the exact input of this read. Its Git object
+    # refers to those bytes, not a later read of the source path.
+    $boundCatalog = try {
+        $snapshot = & (Get-Module ProjectFactory) { param($Root)
+            Read-ProjectProfilesCatalog -ControlPlaneRoot $Root -WithSnapshot
+        } $copyRoot
+        $profileObject = Invoke-OriginTestGit $copyRoot @('rev-parse', 'HEAD:config/project-profiles.json')
+        $snapshot.catalog['profiles'].Count -eq 9 -and $snapshot.gitBlob -ceq $profileObject
+    } catch { $false }
+    Assert-That $boundCatalog 'R-023: parsed profiles and recorded Git object come from the same bytes'
+
     # 4. Fail-closed validations: duplicate non-empty dir, bad name, unknown profile, invalid NDA, UNC destination
     $dupFailed = $false
     try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web') } catch { $dupFailed = ($_.Exception.Message -ceq 'FACTORY_TARGET_NOT_EMPTY') }

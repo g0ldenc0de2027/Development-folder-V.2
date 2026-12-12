@@ -718,6 +718,25 @@ function Read-TfOriginManifest {
     return ([IO.File]::ReadAllText($checked, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
 }
 
+function Assert-TfSnapshotFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory, ParameterSetName = 'Content')][string]$ExpectedSha256,
+        [Parameter(Mandatory, ParameterSetName = 'Missing')][switch]$ExpectAbsent
+    )
+
+    if ($ExpectAbsent) {
+        if (Test-Path -LiteralPath $Path -ErrorAction Stop) { throw 'TEMPLATE_SOURCE_CHANGED' }
+        return
+    }
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+        if ($actual -ine $ExpectedSha256) { throw 'TEMPLATE_SOURCE_CHANGED' }
+    } finally { $stream.Dispose() }
+}
+
 function Copy-DfTemplateClone {
     <#
     .SYNOPSIS
@@ -771,6 +790,7 @@ function Copy-DfTemplateClone {
                 $pDir = Split-Path -Parent $targetFile
                 if (-not [IO.Directory]::Exists($pDir)) { [void][IO.Directory]::CreateDirectory($pDir) }
                 [IO.File]::Copy($managed[$rel]['fullPath'], $targetFile, $true)
+                Assert-TfSnapshotFile -Path $targetFile -ExpectedSha256 $managed[$rel]['sha256']
             }
 
             Write-TfAtomicUtf8Lf -Path (Join-Path $staging '.df-template-origin.json') -Content ($originObj | ConvertTo-Json -Depth 6)
@@ -1786,6 +1806,15 @@ function Get-DfTemplateUpdates {
         [string]$TemplateRoot
     )
 
+    return (Get-TfUpdatePlan -ProjectRoot $ProjectRoot -TemplateRoot $TemplateRoot).summary
+}
+
+function Get-TfUpdatePlan {
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$TemplateRoot
+    )
+
     $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
     $origin = Read-TfOriginManifest -ProjectRoot $projFull
     if ($null -eq $origin) {
@@ -1875,7 +1904,7 @@ function Get-DfTemplateUpdates {
     $hasUpdates = ($fastForward.Count -gt 0 -or $newInTemplate.Count -gt 0 -or $safeRemovals.Count -gt 0)
     $status = if ($hasConflicts) { 'conflicts_detected' } elseif ($hasUpdates) { 'updates_available' } else { 'up_to_date' }
 
-    return [pscustomobject][ordered]@{
+    $summary = [pscustomobject][ordered]@{
         status              = $status
         projectRoot         = $projFull
         templateRoot        = $resolvedTpl.path
@@ -1893,6 +1922,9 @@ function Get-DfTemplateUpdates {
         safeRemovals        = @($safeRemovals)
         removeConflicts     = @($removeConflicts)
     }
+    # Internal only: bind decisions to the measured files, without publishing
+    # the manifest or file paths in the preview.
+    return @{ summary = $summary; sourceFiles = $latestManaged; origin = $origin }
 }
 
 function Invoke-DfTemplateUpgrade {
@@ -1908,12 +1940,13 @@ function Invoke-DfTemplateUpgrade {
         [switch]$DryRun
     )
 
-    $check = Get-DfTemplateUpdates -ProjectRoot $ProjectRoot -TemplateRoot $TemplateRoot
+    $plan = Get-TfUpdatePlan -ProjectRoot $ProjectRoot -TemplateRoot $TemplateRoot
+    $check = $plan.summary
     if (@($check.conflicts).Count -gt 0 -or ($PruneRemoved -and @($check.removeConflicts).Count -gt 0)) {
         throw ("TEMPLATE_UPGRADE_CONFLICTS:" + ((@($check.conflicts) + @($check.removeConflicts)) -join ','))
     }
 
-    $applyPrune = if ($PruneRemoved) { @($check.safeRemovals) } else { @() }
+    $applyPrune = @(if ($PruneRemoved) { $check.safeRemovals })
     if (@($check.fastForward).Count -eq 0 -and @($check.newInTemplate).Count -eq 0 -and $applyPrune.Count -eq 0) {
         return [pscustomobject][ordered]@{
             status            = 'up_to_date'
@@ -1928,16 +1961,60 @@ function Invoke-DfTemplateUpgrade {
     }
 
     $projFull = $check.projectRoot
-    $tplFull = $check.templateRoot
     $backupId = 'UPG-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 4))
     $backupDir = Join-Path $projFull ("data/template-feedback/upgrade-backups/$backupId")
 
     if (-not $DryRun) {
-        $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
-        $latestManaged = Get-TfManagedDiskFiles -RootDir $tplFull -Config $cfg -WithGitBlob
-        $originPath = Join-Path $projFull '.df-template-origin.json'
-        $originObj = Read-TfOriginManifest -ProjectRoot $projFull
-        $revision = Get-TfManagedRevision -RootDir $tplFull -CommitSha $check.latestCommitSha -Config $cfg -Managed $latestManaged -OriginManifest $originObj
+        Install-TfUpdatePlan -Plan $plan -ApplyPrune $applyPrune -BackupId $backupId -BackupDir $backupDir
+    }
+
+    return [pscustomobject][ordered]@{
+        status          = if ($DryRun) { 'dry_run' } else { 'upgraded' }
+        projectRoot     = $projFull
+        fromVersion     = $check.baseVersion
+        toVersion       = $check.latestVersion
+        backupId        = if ($DryRun) { $null } else { $backupId }
+        updatedFiles    = @($check.fastForward)
+        addedFiles      = @($check.newInTemplate)
+        removedFiles    = @($applyPrune)
+        preservedLocal  = @($check.localOnlyModified)
+    }
+}
+
+function Install-TfUpdatePlan {
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Plan,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$ApplyPrune,
+        [Parameter(Mandatory)][string]$BackupId,
+        [Parameter(Mandatory)][string]$BackupDir
+    )
+
+    $check = $Plan.summary
+    $projFull = $check.projectRoot
+    $originPath = Join-Path $projFull '.df-template-origin.json'
+    $originObj = $Plan.origin
+    $latestManaged = $Plan.sourceFiles
+    $revision = $check.latestCommitSha
+    $staged = [ordered]@{}
+    try {
+        # Prepare every payload on the destination volume before touching any
+        # target. Use the original decision and hashes, never a second tree scan.
+        foreach ($rel in (@($check.fastForward) + @($check.newInTemplate))) {
+            $tmp = Join-Path $projFull ('.tf-upg-' + [guid]::NewGuid().ToString('N'))
+            $inputStream = [IO.File]::OpenRead($latestManaged[$rel]['fullPath'])
+            try {
+                $output = [IO.File]::Open($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                try {
+                    $staged[$rel] = $tmp
+                    $inputStream.CopyTo($output)
+                } finally { $output.Dispose() }
+            } finally { $inputStream.Dispose() }
+            Assert-TfSnapshotFile -Path $tmp -ExpectedSha256 $latestManaged[$rel]['sha256']
+        }
+        foreach ($rel in $ApplyPrune) {
+            $inputPath = Join-Path $check.templateRoot $rel
+            Assert-TfSnapshotFile -Path $inputPath -ExpectAbsent
+        }
 
         [void][IO.Directory]::CreateDirectory($backupDir)
         $originRaw = [IO.File]::ReadAllText($originPath, $script:TfUtf8NoBom)
@@ -1968,17 +2045,11 @@ function Invoke-DfTemplateUpgrade {
         Write-TfAtomicUtf8Lf -Path (Join-Path $backupDir 'backup-manifest.json') -Content ($manifestObj | ConvertTo-Json -Depth 6)
 
         foreach ($rel in (@($check.fastForward) + @($check.newInTemplate))) {
-            $srcFile = [string]$latestManaged[$rel]['fullPath']
             $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
             $dstParent = Split-Path -Parent $dstFile
             if (-not [IO.Directory]::Exists($dstParent)) { [void][IO.Directory]::CreateDirectory($dstParent) }
-            $tmp = Join-Path $dstParent ('.tf-upg-' + [guid]::NewGuid().ToString('N'))
-            try {
-                [IO.File]::Copy($srcFile, $tmp, $true)
-                [IO.File]::Move($tmp, $dstFile, $true)
-            } finally {
-                if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-            }
+            [IO.File]::Move($staged[$rel], $dstFile, $true)
+            $staged.Remove($rel)
             $originObj['managedFiles'][$rel] = [string]$latestManaged[$rel]['sha256']
         }
 
@@ -1998,18 +2069,10 @@ function Invoke-DfTemplateUpgrade {
         }
         $originObj['stampedAtUtc'] = [DateTime]::UtcNow.ToString('o')
         Write-TfAtomicUtf8Lf -Path $originPath -Content ($originObj | ConvertTo-Json -Depth 6)
-    }
-
-    return [pscustomobject][ordered]@{
-        status          = if ($DryRun) { 'dry_run' } else { 'upgraded' }
-        projectRoot     = $projFull
-        fromVersion     = $check.baseVersion
-        toVersion       = $check.latestVersion
-        backupId        = if ($DryRun) { $null } else { $backupId }
-        updatedFiles    = @($check.fastForward)
-        addedFiles      = @($check.newInTemplate)
-        removedFiles    = @($applyPrune)
-        preservedLocal  = @($check.localOnlyModified)
+    } finally {
+        foreach ($tmp in $staged.Values) {
+            if ([IO.File]::Exists($tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
 
