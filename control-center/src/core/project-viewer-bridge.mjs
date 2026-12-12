@@ -153,6 +153,10 @@ function summarizeFullProject(p) {
     },
     dateForecast: {
       state: String(df.state || 'unknown'),
+      method: typeof df.method === 'string' ? df.method : null,
+      asOf: df.asOf ?? null,
+      earliest: df.earliest ?? null,
+      latest: df.latest ?? null,
       expectedDate: df.expectedDate || df.medianDate || null,
       medianDate: df.medianDate || df.expectedDate || null,
       optimisticDate: df.optimisticDate || null,

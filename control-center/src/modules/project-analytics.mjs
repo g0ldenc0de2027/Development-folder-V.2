@@ -67,7 +67,7 @@ async function scanProjectTasks(projDir) {
   return { counts, compactTasks };
 }
 
-function selectStoredPlan(disk, cached) {
+function selectStoredEstimate(disk, cached) {
   if (!disk) return cached;
   // A verified edit supersedes snapshots held in other windows.
   if (!cached || disk.source === 'control-center' || cached.source === 'df-new-baseline') return disk;
@@ -76,6 +76,18 @@ function selectStoredPlan(disk, cached) {
   // A genuinely different local estimate must not be replaced by the original.
   const projection = normalizeProjectPlan(disk);
   return Object.entries(projection).every(([key, value]) => cached[key] === value) ? disk : cached;
+}
+
+function selectStoredPlan(disk, cached) {
+  const plan = selectStoredEstimate(disk, cached);
+  if (!disk?.pessimisticEndDate || !plan || plan === disk) return plan;
+  // The editable cache omits the saved buffer. A changed schedule must
+  // be recalculated, not paired with a date from another plan.
+  const input = normalizeProjectPlan(plan);
+  const fields = ['startDate', 'plannedHours', 'hoursPerDay', 'workDaysPerWeek', 'riskBufferPct'];
+  return input && fields.every(key => input[key] === disk[key])
+    ? { ...plan, pessimisticEndDate: disk.pessimisticEndDate }
+    : plan;
 }
 
 async function discoverLocalWorkspaceProjects(roots) {
@@ -87,6 +99,8 @@ async function discoverLocalWorkspaceProjects(roots) {
     const etalon = await readJsonSafe(path.join(t.path, '.etalon.json'), null);
     const rawPlan = await readJsonSafe(path.join(t.path, 'plan', 'project-plan.json'), null);
     const diskPlan = normalizeStoredProjectPlan(rawPlan);
+    // Keep the recorded buffer with its own plan, never on the Viewer forecast.
+    if (diskPlan) diskPlan.pessimisticEndDate = rawPlan.pessimisticEndDate || null;
     const { counts, compactTasks } = await scanProjectTasks(t.path);
     const pct = counts.total > 0 ? Math.round((counts.completed / counts.total) * 1000) / 10 : 0;
     const rubPerUsd = Number(rawPlan?.rubPerUsdBaseline) > 0 ? Number(rawPlan.rubPerUsdBaseline) : 85;
@@ -127,7 +141,7 @@ async function discoverLocalWorkspaceProjects(roots) {
           expectedDate: diskPlan?.targetEndDate || null,
           medianDate: diskPlan?.targetEndDate || null,
           optimisticDate: null,
-          pessimisticDate: rawPlan?.pessimisticEndDate || null,
+          pessimisticDate: null,
           completedAt: null,
           remainingWorkDays: rawPlan?.baseWorkDays ?? null,
         },
