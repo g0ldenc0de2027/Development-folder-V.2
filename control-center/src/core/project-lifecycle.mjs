@@ -80,6 +80,29 @@ function getIsoWeekKey(isoDate) {
   return `${target.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
+// A decimal FX rate such as 83.20 must not move an exact half-cent below the tie.
+// Build the two rational unit prices once per series, not once per row.
+function decimalRatio(value) {
+  const [digits, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = digits.split('.');
+  const shift = Number(exponent) - fraction.length;
+  const numerator = BigInt(whole + fraction) * 10n ** BigInt(Math.max(0, shift));
+  const denominator = 10n ** BigInt(Math.max(0, -shift));
+  return { numerator, denominator };
+}
+
+function roundedPricePerSecond(numerator, denominator) {
+  return (seconds) => {
+    if (!Number.isSafeInteger(seconds) || seconds < 0) return null;
+    return Number((BigInt(seconds) * numerator + denominator / 2n) / denominator);
+  };
+}
+
+function nonnegativeInput(raw) {
+  const n = typeof raw === 'string' && raw.trim() ? Number(raw) : raw;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 export function aggregateDailySeries(dailyList = [], granularity = 'day', { rateRub = 1500, rubPerUsd = 85 } = {}) {
   const items = Array.isArray(dailyList)
     ? [...dailyList].filter((d) => d && typeof d.date === 'string').sort((a, b) => a.date.localeCompare(b.date))
@@ -114,7 +137,8 @@ export function aggregateDailySeries(dailyList = [], granularity = 'day', { rate
         commits: 0,
         added: 0,
         deleted: 0,
-        activeMinutes: 0,
+        activeSeconds: 0,
+        complete: true,
       });
     }
     const b = bucketsMap.get(key);
@@ -125,24 +149,47 @@ export function aggregateDailySeries(dailyList = [], granularity = 'day', { rate
     b.commits += Number(d.commits || 0);
     b.added += Number(d.added || 0);
     b.deleted += Number(d.deleted || 0);
-    b.activeMinutes += Number(d.activeMinutes ?? (Number(d.activeHours || 0) * 60));
+    // Both Viewer tenths of a minute and legacy hundredths of an hour are whole seconds.
+    const legacy = d.activeMinutes === undefined;
+    const time = nonnegativeInput(legacy ? d.activeHours : d.activeMinutes);
+    const seconds = time === null ? null : Math.round(time * (legacy ? 3600 : 60));
+    if (Number.isSafeInteger(seconds)) b.activeSeconds += seconds;
+    else b.complete = false;
   }
 
-  const cleanRate = Number(rateRub) > 0 ? Number(rateRub) : 1500;
-  const cleanFx = Number(rubPerUsd) > 0 ? Number(rubPerUsd) : 85;
+  const rate = nonnegativeInput(rateRub);
+  const exchange = nonnegativeInput(rubPerUsd);
+  const rub = rate === null ? null : decimalRatio(rate);
+  const fx = exchange > 0 ? decimalRatio(exchange) : null;
+  const priceRub = rub && roundedPricePerSecond(rub.numerator, 3600n * rub.denominator);
+  const priceCents = rub && fx && roundedPricePerSecond(
+    100n * rub.numerator * fx.denominator, 3600n * rub.denominator * fx.numerator,
+  );
   const buckets = [...bucketsMap.values()];
   let cumPrs = 0;
   let cumCommits = 0;
-  let cumHours = 0;
+  let complete = true;
+  let cumSeconds = 0;
+  let cumRub = 0;
+  let cumCents = 0;
 
   return buckets.map((b) => {
-    const activeHours = Math.round((b.activeMinutes / 60) * 10) / 10;
-    const prsPerHour = activeHours > 0 ? Math.round((b.prs / activeHours) * 100) / 100 : 0;
-    const estLaborRub = Math.round(activeHours * cleanRate);
-    const estTotalUsd = Math.round((estLaborRub / cleanFx) * 100) / 100;
     cumPrs += b.prs;
     cumCommits += b.commits;
-    cumHours = Math.round((cumHours + activeHours) * 10) / 10;
+    cumSeconds += b.activeSeconds;
+    if (!b.complete) complete = false;
+    const activeHours = b.complete ? Math.round(b.activeSeconds / 36) / 100 : null;
+    const cumHours = complete ? Math.round(cumSeconds / 36) / 100 : null;
+    const prsPerHour = !b.complete ? null : b.activeSeconds > 0 ? Math.round((b.prs * 3600 / b.activeSeconds) * 100) / 100 : 0;
+
+    // Differences of rounded running totals preserve the same whole RUB and USD cents
+    // across day/week/month/all. Never price displayed hours or convert rounded RUB.
+    const nextRub = priceRub?.(cumSeconds) ?? null;
+    const nextCents = priceCents?.(cumSeconds) ?? null;
+    const estLaborRub = b.complete && nextRub !== null ? nextRub - cumRub : null;
+    const estTotalUsd = b.complete && nextCents !== null ? (nextCents - cumCents) / 100 : null;
+    cumRub = nextRub;
+    cumCents = nextCents;
 
     let label = b.label;
     if (g === 'week') {
@@ -169,6 +216,7 @@ export function aggregateDailySeries(dailyList = [], granularity = 'day', { rate
       prsPerHour,
       estLaborRub,
       estTotalUsd,
+      cumLaborRub: complete ? cumRub : null,
       cumPrs,
       cumCommits,
       cumHours,
