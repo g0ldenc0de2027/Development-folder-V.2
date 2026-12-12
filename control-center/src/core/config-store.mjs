@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizeProjectPlan } from './project-lifecycle.mjs';
+import { normalizeStoredProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -351,7 +351,7 @@ export function normalizeControlConfig(raw) {
       if (raw.projectPlans && typeof raw.projectPlans === 'object') {
         for (const [pid, planRaw] of Object.entries(raw.projectPlans)) {
           const cleanId = String(pid || '').trim();
-          const norm = normalizeProjectPlan(planRaw);
+          const norm = normalizeStoredProjectPlan(planRaw);
           if (cleanId && norm) out[cleanId] = norm;
         }
       }
