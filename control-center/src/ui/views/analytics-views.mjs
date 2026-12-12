@@ -237,7 +237,7 @@ function renderProgressComboSvg(buckets = []) {
     return `
       <g>
         <rect x="${xBar}" y="${padT + plotH - commitsH}" width="${barW}" height="${commitsH}" rx="3" fill="#6366f1" opacity="0.45">
-          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours}</title>
+          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours ?? '—'}</title>
         </rect>
         ${prsH > 0 ? `<rect x="${xBar}" y="${padT + plotH - prsH}" width="${barW}" height="${prsH}" rx="3" fill="#38bdf8" opacity="0.9">
           <title>${lbl}: PR ${b.prs} (накоп. ${b.cumPrs})</title>

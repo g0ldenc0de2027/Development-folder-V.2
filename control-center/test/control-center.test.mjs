@@ -4328,4 +4328,7 @@ test('R-022: missing duration, rate or FX is not a free day or an invented conve
   const html = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': pa } } });
   assert.match(html.replace(/<[^>]+>/g, ''), /Оценка труда по всему срезу: —/);
   assert.doesNotMatch(html, />null ч<|>NaN ч</);
+  const rendered = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': pa } }, analyticsGranularity: 'day' });
+  const hours = [...rendered.matchAll(/<title>[^<]*, часов ([^<]+)<\/title>/g)].map((m) => m[1]);
+  assert.deepEqual(hours, ['0.25', '—', '0', '0.25']);
 });
