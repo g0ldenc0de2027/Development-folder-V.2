@@ -1928,6 +1928,9 @@ function Invoke-DfTemplateUpgrade {
         # Preserve prior base SHA-256 on localOnlyModified so df template diff continues tracking them.
         $originObj['templateVersion'] = $check.latestVersion
         $originObj['templateCommitSha'] = $check.latestCommitSha
+        if ($originObj.Contains('templateCommitState')) {
+            $originObj['templateCommitState'] = if ($check.latestCommitSha -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
+        }
         $originObj['stampedAtUtc'] = [DateTime]::UtcNow.ToString('o')
         Write-TfAtomicUtf8Lf -Path $originPath -Content ($originObj | ConvertTo-Json -Depth 6)
     }

@@ -115,6 +115,45 @@ try {
     $pSt = [Diagnostics.Process]::Start($psi); $st = $pSt.StandardOutput.ReadToEnd().Trim(); $null = $pSt.WaitForExit(10000); $sExit = $pSt.ExitCode; $pSt.Dispose()
     Assert-That ($bExit -eq 0 -and $sExit -eq 0 -and $branch -ceq 'main' -and [string]::IsNullOrWhiteSpace($st)) 'Generated repository has clean initial commit on main'
 
+    # R-023. Read the source commit independently of the generated project's HEAD.
+    Import-Module (Join-Path $repoRoot 'scripts/lib/TemplateFeedback.psm1') -Force
+    $originManifest = [IO.File]::ReadAllText((Join-Path $projDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    $templateDrift = Get-DfTemplateDrift -ProjectRoot $projDir
+    if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
+        $psi.ArgumentList.Clear()
+        foreach ($arg in @('-C', $repoRoot, 'rev-parse', '--verify', 'HEAD^{commit}')) { $psi.ArgumentList.Add($arg) }
+        $sourceGit = [Diagnostics.Process]::Start($psi)
+        try {
+            if (-not $sourceGit.WaitForExit(10000)) {
+                if (-not $sourceGit.HasExited) { $sourceGit.Kill($true) }
+                throw 'Template revision lookup timed out'
+            }
+            $templateSha = $sourceGit.StandardOutput.ReadToEnd().Trim()
+            Assert-That ($sourceGit.ExitCode -eq 0 -and $templateSha -cmatch '^[a-f0-9]{40}$' -and
+                $templateSha -cne ('0' * 40) -and $originManifest['templateCommitSha'] -ceq $templateSha -and
+                $originManifest['templateCommitState'] -ceq 'available' -and $templateDrift.baseTemplateSha -ceq $templateSha
+            ) 'R-023: generated passport and template feedback preserve the source HEAD'
+        } finally { $sourceGit.Dispose() }
+    }
+
+    $exportRoot = Join-Path $fixtureRoot 'exported-template'
+    [void][IO.Directory]::CreateDirectory((Join-Path $exportRoot 'config'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/project-profiles.json'), (Join-Path $exportRoot 'config/project-profiles.json'))
+    $noGit = New-DfProject -ControlPlaneRoot $exportRoot -Name 'export-demo' -Destination $fixtureRoot -Profiles @('ts-web') -RiskProfile Lite
+    $exportManifest = [IO.File]::ReadAllText((Join-Path $noGit.targetDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ($exportManifest['templateCommitState'] -ceq 'unavailable' -and
+        $exportManifest['templateCommitSha'] -ceq ('0' * 40) -and $exportManifest['managedFiles'].Count -gt 0
+    ) 'R-023: exported template explicitly marks the missing Git origin'
+
+    # A supported template upgrade replaces the current baseline. Its state
+    # must travel with the SHA; the exported template is no longer the base.
+    $updates = Get-DfTemplateUpdates -ProjectRoot $noGit.targetDir -TemplateRoot $projDir
+    $upgrade = Invoke-DfTemplateUpgrade -ProjectRoot $noGit.targetDir -TemplateRoot $projDir
+    $afterUpgrade = [IO.File]::ReadAllText((Join-Path $noGit.targetDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-That ($upgrade.status -ceq 'upgraded' -and $updates.latestCommitSha -cne ('0' * 40) -and
+        $afterUpgrade['templateCommitSha'] -ceq $updates.latestCommitSha -and $afterUpgrade['templateCommitState'] -ceq 'available'
+    ) 'R-023: ordinary upgrade keeps availability consistent with the updated template commit'
+
     # 4. Fail-closed validations: duplicate non-empty dir, bad name, unknown profile, invalid NDA, UNC destination
     $dupFailed = $false
     try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web') } catch { $dupFailed = ($_.Exception.Message -ceq 'FACTORY_TARGET_NOT_EMPTY') }

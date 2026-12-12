@@ -1224,11 +1224,18 @@ public static class HealthServiceTests
         $mv = [regex]::Match($dfRaw, "\`$cliVersion\s*=\s*'([^']+)'")
         if ($mv.Success) { $tplVer = $mv.Groups[1].Value.Trim() }
     }
-    try {
-        $revRes = Invoke-FactoryGit -WorkingDirectory $ControlPlaneRoot -Arguments @('rev-parse', 'HEAD')
-        $candSha = $revRes.StdOut.Trim().ToLowerInvariant()
-        if ($candSha -match '^[0-9a-f]{40}$') { $tplSha = $candSha }
-    } catch {}
+    # A linked worktree has a .git file; an exported template has neither
+    # that file nor its own .git directory. Do not inherit a parent repo's HEAD.
+    $gitEntry = Join-Path $ControlPlaneRoot '.git'
+    if ([IO.File]::Exists($gitEntry) -or [IO.Directory]::Exists($gitEntry)) {
+        try {
+            $sha = Invoke-FactoryGit -WorkingDirectory $ControlPlaneRoot -Arguments @('rev-parse', '--verify', 'HEAD^{commit}')
+            if ($sha -cmatch '^[0-9a-f]{40}$') { $tplSha = $sha }
+        } catch {
+            # Retain the v1 sentinel; unversioned sources remain usable.
+            Write-Verbose 'Template HEAD could not be resolved; origin marked unavailable.'
+        }
+    }
 
     $managedScaffoldMap = [ordered]@{}
     foreach ($rel in ($files.Keys | Sort-Object)) {
@@ -1244,6 +1251,7 @@ public static class HealthServiceTests
         templateName      = 'Development-folder-V.2'
         templateVersion   = $tplVer
         templateCommitSha = $tplSha
+        templateCommitState = if ($tplSha -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
         stampedAtUtc      = [DateTime]::UtcNow.ToString('o')
         managedFiles      = $managedScaffoldMap
     } | ConvertTo-Json -Depth 6)
