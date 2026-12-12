@@ -278,4 +278,4 @@ if ($MergedTaskId) {
     $receipt | ConvertTo-Json -Compress
     return
 }
-Write-Output "PR #$Number passed GitHub preflight for run $RunId. Verify independent review and owner acceptance before merge."
+Write-Output "PR #$Number passed GitHub preflight for run $RunId. Verify exact independent review and scope acceptance under docs/github-workflow.md before merge."
