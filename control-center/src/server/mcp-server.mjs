@@ -102,32 +102,47 @@ function buildCompactStatusText(dashboard) {
 
 export function createControlCenterMcpServer(ctx) {
   const STATUS_CACHE_TTL_MS = 10_000;
-  let cachedSnapshot = null;
-  let cachedSnapshotAt = 0;
-  let cachedIncludeExternalPrs = false;
+  // A local-only request and one that includes external PRs are distinct
+  // snapshots. Both maps have at most two entries per server.
+  const snapshots = new Map();
+  const pending = new Map();
 
   const invalidateDashboardCache = () => {
-    cachedSnapshot = null;
-    cachedSnapshotAt = 0;
-    cachedIncludeExternalPrs = false;
+    snapshots.clear();
+    pending.clear();
   };
 
   const getCachedDashboard = async ({ skipExternalPrFetch = true, forceRefresh = false } = {}) => {
-    const now = Date.now();
-    const wantsExternalPrs = !skipExternalPrFetch;
-    const cacheValid =
-      !forceRefresh &&
-      cachedSnapshot !== null &&
-      (now - cachedSnapshotAt) < STATUS_CACHE_TTL_MS &&
-      (!wantsExternalPrs || cachedIncludeExternalPrs);
-    if (cacheValid) {
-      return cachedSnapshot;
+    const current = pending.get(skipExternalPrFetch);
+    // Explicit refresh can supersede an ordinary read. All readers join an
+    // already-running refresh instead of returning an older snapshot.
+    if (current && (!forceRefresh || current.forceRefresh)) return current.promise;
+    const cached = snapshots.get(skipExternalPrFetch);
+    if (!forceRefresh && cached) {
+      // A partial clock rollback can leave a positive wall age. Neither
+      // clock may extend the completed snapshot beyond its original TTL.
+      const age = Date.now() - cached.completedAt;
+      const elapsed = performance.now() - cached.completedTick;
+      if (age >= 0 && age < STATUS_CACHE_TTL_MS && elapsed >= 0 && elapsed < STATUS_CACHE_TTL_MS) {
+        return cached.value;
+      }
     }
-    const fresh = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch });
-    cachedSnapshot = fresh;
-    cachedSnapshotAt = Date.now();
-    cachedIncludeExternalPrs = wantsExternalPrs;
-    return fresh;
+
+    const request = {
+      forceRefresh,
+      promise: Promise.resolve().then(() => ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch })),
+    };
+    pending.set(skipExternalPrFetch, request);
+    try {
+      const value = await request.promise;
+      // A newer read or a successful registry update may have detached us.
+      if (pending.get(skipExternalPrFetch) === request) {
+        snapshots.set(skipExternalPrFetch, { value, completedAt: Date.now(), completedTick: performance.now() });
+      }
+      return value;
+    } finally {
+      if (pending.get(skipExternalPrFetch) === request) pending.delete(skipExternalPrFetch);
+    }
   };
 
   const server = new Server(
@@ -215,11 +230,11 @@ export function createControlCenterMcpServer(ctx) {
           properties: {
             includeExternalPrs: {
               type: 'boolean',
-              description: 'Optional flag to force live external PR fetch via gh instead of lightweight cached summary.',
+              description: 'Include external PRs in this snapshot. Use forceRefresh to skip the cached result.',
             },
             forceRefresh: {
               type: 'boolean',
-              description: 'Optional flag to bypass the 10-second status snapshot cache.',
+              description: 'Skip the 10-second status cache. Concurrent refreshes of the same kind share one request.',
             },
           },
         },
@@ -232,7 +247,7 @@ export function createControlCenterMcpServer(ctx) {
           type: 'object',
           properties: {
             skipPrFetch: { type: 'boolean' },
-            useCache: { type: 'boolean' },
+            useCache: { type: 'boolean', description: 'Reuse a matching snapshot for up to 10 seconds. Defaults to a fresh request.' },
           },
         },
         _meta: {
