@@ -479,6 +479,54 @@ try {
     }
     Assert-That ($catalog.profiles.Count -eq 9 -and $matrixOk) 'All 9 stack profiles define bootstrap/release CI commands, scaffold cleanly, and pass Lite SpecLint with SHA-pinned CI actions'
 
+    # R-025. Keep whole rubles through arithmetic and JSON, including reserve
+    # immediately below, at, and above Int32.MaxValue.
+    $budgetArgs = @{
+        ControlPlaneRoot = $repoRoot; Name = 'large-budget'; Destination = $fixtureRoot
+        Profiles = @('ts-web'); StartDate = '2026-12-07'; HoursPerDay = 16; WorkDaysPerWeek = 7
+    }
+    foreach ($case in @(
+        # Hours, rate, AI USD, buffer %, labor, AI RUB, reserve, total RUB, total USD
+        @(2147, 1000000, 0, 0, 2147000000, 0, 0, 2147000000, 25258823.53),
+        @(2148, 1000000, 0, 0, 2148000000, 0, 0, 2148000000, 25270588.24),
+        @(2147, 1000000, 1000000, 100, 2147000000, 85000000, 2232000000, 4464000000, 52517647.06),
+        @(50000, 1000000, 1000000, 100, 50000000000, 85000000, 50085000000, 100170000000, 1178470588.24),
+        @(2147, 1000000, 5689.95, 100, 2147000000, 483646, 2147483646, 4294967292, 50529026.96),
+        @(2147, 1000000, 5689.96, 100, 2147000000, 483647, 2147483647, 4294967294, 50529026.99),
+        @(2147, 1000000, 5689.98, 100, 2147000000, 483648, 2147483648, 4294967296, 50529027.01),
+        @(1, 0, 0, 0, 0, 0, 0, 0, 0)
+    )) {
+        $hours, $rate, $aiUsd, $pct, $labor, $aiRub, $reserve, $rub, $usd = $case
+        $budget = (New-DfProject @budgetArgs -DryRun -PlannedHours $hours -RateRub $rate -PlannedAiUsd $aiUsd -RiskBufferPct $pct).projectPlan
+        Assert-That (
+            $budget.initialLaborRub -eq $labor -and $budget.initialAiRub -eq $aiRub -and
+            $budget.riskReserveRub -eq $reserve -and $budget.initialTotalRub -eq $rub -and
+            $budget.initialTotalUsd -eq $usd -and $budget.rubPerUsdBaseline -eq 85 -and
+            ($budget.initialTotalRub -is [long] -or $budget.initialTotalRub -is [int])
+        ) "R-025: $rub RUB with $reserve RUB reserve"
+    }
+    # Explicit edits and saved automatic estimates have different hour bounds.
+    $auto = (New-DfProject @budgetArgs -DryRun -Tier C3 -PlannedTasks 10000 -RateRub 1000000 -PlannedAiUsd 1000000 -RiskBufferPct 100).projectPlan
+    Assert-That (
+        $auto.source -ceq 'df-new-baseline' -and $auto.tier -ceq 'C3' -and $auto.plannedHours -eq 60000 -and
+        $auto.initialLaborRub -eq 60000000000 -and $auto.initialAiRub -eq 85000000 -and
+        $auto.riskReserveRub -eq 60085000000 -and $auto.initialTotalRub -eq 120170000000 -and
+        $auto.initialTotalUsd -eq 1413764705.88
+    ) 'R-025: C3 with 10000 tasks records the full 60000-hour estimate'
+    $overLimit = $false
+    try { $null = New-DfProject @budgetArgs -DryRun -Tier C3 -PlannedHours 50001 }
+    catch { $overLimit = $_.Exception.Message -ceq 'FACTORY_INVALID_PLAN_PARAM' }
+    Assert-That $overLimit 'R-025: explicit 50001-hour input remains invalid'
+    $large = New-DfProject @budgetArgs -PlannedHours 50000 -RateRub 1000000 -PlannedAiUsd 1000000 -RiskBufferPct 100
+    $persisted = [IO.File]::ReadAllText((Join-Path $large.targetDir 'plan/project-plan.json'), $utf8) | ConvertFrom-Json
+    $largeBrief = [IO.File]::ReadAllText((Join-Path $large.targetDir 'spec/delivery-brief.md'), $utf8)
+    Assert-That (
+        $persisted.initialLaborRub -eq 50000000000 -and $persisted.initialAiRub -eq 85000000 -and
+        $persisted.riskReserveRub -eq 50085000000 -and $persisted.initialTotalRub -is [long] -and
+        $persisted.initialTotalRub -eq 100170000000 -and $persisted.initialTotalUsd -eq 1178470588.24 -and
+        $largeBrief.Contains('100170000000 RUB')
+    ) 'R-025: explicit 50000-hour estimate persists as a number and matches the generated brief'
+
     # 7. T-270: Day-1 schedule/cost baseline parameters & fail-closed validation
     $plannedProj = New-DfProject -ControlPlaneRoot $repoRoot -Name 'planned-api' -Destination $fixtureRoot -Profiles @('py-api') -Tier 'C2' -StartDate '2026-12-07' -PlannedTasks 10 -PlannedHours 60 -HoursPerDay 6 -WorkDaysPerWeek 5 -RateRub 2000 -PlannedAiUsd 100 -RiskBufferPct 20
     $planJson = [IO.File]::ReadAllText((Join-Path $plannedProj.targetDir 'plan/project-plan.json'), $utf8) | ConvertFrom-Json -AsHashtable
