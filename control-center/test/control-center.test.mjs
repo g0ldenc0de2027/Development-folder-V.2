@@ -693,6 +693,92 @@ test('all 13 active modules register cleanly with unique IDs and tool names', as
   }
 });
 
+async function initialTabProbe(t, modules) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  let reads = 0;
+  const server = createControlCenterMcpServer({
+    registry: {
+      listTools: () => [],
+      async getDashboardSnapshot(_ctx, options) {
+        assert.equal(options.skipExternalPrFetch, true);
+        reads += 1;
+        return { modules, summaries: {}, alerts: [] };
+      },
+    },
+  });
+  const client = new Client({ name: 'tab-selection', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(a);
+  await client.connect(b);
+  return {
+    schema: async () => (await client.listTools()).tools.find(tool => tool.name === 'open_control_center').inputSchema,
+    open: (args = {}) => client.callTool({ name: 'open_control_center', arguments: args }),
+    reads: () => reads,
+  };
+}
+
+test('R-059: MCP advertises precisely the sections with capabilities and registered views', async (t) => {
+  const { getAllViews } = await import('../src/ui/views/registry.mjs');
+  const declared = JSON.parse(await fs.readFile(new URL('../capabilities.json', import.meta.url), 'utf8'));
+  const api = await initialTabProbe(t, declared.modules);
+  const field = (await api.schema()).properties.initialTab;
+  assert.deepEqual(field.enum, declared.modules.map(m => m.id));
+  assert.deepEqual([...field.enum].sort(), getAllViews().map(v => v.id).sort());
+  assert.equal(field.maxLength, 64);
+  assert.equal(api.reads(), 0);
+});
+
+test('R-059: all declared tab names are selectable and explicit choice wins over order', async (t) => {
+  const { modules } = JSON.parse(await fs.readFile(new URL('../capabilities.json', import.meta.url), 'utf8'));
+  const api = await initialTabProbe(t, [...modules].reverse());
+  for (const { id } of modules) {
+    const result = await api.open({ initialTab: id });
+    assert.equal(result.structuredContent.initialTab, id);
+    assert.ok(getView(id));
+  }
+  assert.equal((await api.open()).structuredContent.initialTab, 'mission-control');
+  assert.equal(api.reads(), 1);
+});
+
+test('R-059: a typo is rejected before loading the dashboard', async (t) => {
+  const api = await initialTabProbe(t, [{ id: 'mission-control' }]);
+  const result = await api.open({ initialTab: 'project-cots' });
+  assert.equal(result.isError, true);
+  assert.match(result.structuredContent.error, /^INVALID_TOOL_ARGS:open_control_center:initialTab /);
+  assert.equal(api.reads(), 0);
+});
+
+test('R-059: a known but currently unavailable tab is not reported as opened', async (t) => {
+  const api = await initialTabProbe(t, [{ id: 'usage-economics' }]);
+  const result = await api.open({ initialTab: 'project-cost' });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.error, 'CONTROL_CENTER_TAB_UNAVAILABLE:project-cost');
+  assert.equal(result.structuredContent.dashboard, undefined);
+  assert.equal((await api.open({ initialTab: 'usage-economics' })).structuredContent.initialTab, 'usage-economics');
+});
+
+test('R-059: no explicit tab selects the first rendered section if home is absent', async (t) => {
+  const api = await initialTabProbe(t, [{ id: 'future-panel' }, { id: 'project-cost' }, { id: 'project-progress' }]);
+  assert.equal((await api.open()).structuredContent.initialTab, 'project-cost');
+});
+
+test('R-059: an explicitly empty descriptor list cannot claim a working section', async (t) => {
+  const api = await initialTabProbe(t, []);
+  const result = await api.open();
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.error, 'CONTROL_CENTER_TABS_UNAVAILABLE');
+});
+
+test('R-059: legacy summaries without descriptors keep home but cannot prove an explicit tab', async (t) => {
+  const api = await initialTabProbe(t, undefined);
+  assert.equal((await api.open()).structuredContent.initialTab, 'mission-control');
+  const result = await api.open({ initialTab: 'project-cost' });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.error, 'CONTROL_CENTER_TAB_UNAVAILABLE:project-cost');
+});
+
 test('ProjectViewerBridge extracts 127.0.0.1 token URLs and reports unconfigured sandbox cleanly', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
