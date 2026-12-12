@@ -76,6 +76,8 @@ async function discoverLocalWorkspaceProjects(roots) {
     const etalon = await readJsonSafe(path.join(t.path, '.etalon.json'), null);
     const rawPlan = await readJsonSafe(path.join(t.path, 'plan', 'project-plan.json'), null);
     const diskPlan = normalizeProjectPlan(rawPlan);
+    // Keep the recorded buffer with its own plan, never on the Viewer forecast.
+    if (diskPlan) diskPlan.pessimisticEndDate = rawPlan.pessimisticEndDate || null;
     const { counts, compactTasks } = await scanProjectTasks(t.path);
     const pct = counts.total > 0 ? Math.round((counts.completed / counts.total) * 1000) / 10 : 0;
     const rubPerUsd = Number(rawPlan?.rubPerUsdBaseline) > 0 ? Number(rawPlan.rubPerUsdBaseline) : 85;
@@ -116,7 +118,7 @@ async function discoverLocalWorkspaceProjects(roots) {
           expectedDate: diskPlan?.targetEndDate || null,
           medianDate: diskPlan?.targetEndDate || null,
           optimisticDate: null,
-          pessimisticDate: rawPlan?.pessimisticEndDate || null,
+          pessimisticDate: null,
           completedAt: null,
           remainingWorkDays: rawPlan?.baseWorkDays ?? null,
         },
@@ -374,6 +376,17 @@ export function createProjectAnalyticsModule() {
 
       const firstProj = fullProjects[0] || null;
       const projectPlans = { ...diskPlanById, ...(ctx?.controlConfig?.projectPlans || {}) };
+      // The editable cache omits the saved buffer. A changed schedule must
+      // be recalculated, not paired with a date from another plan.
+      for (const [id, disk] of Object.entries(diskPlanById)) {
+        const current = projectPlans[id];
+        if (!disk.pessimisticEndDate || !current || current === disk) continue;
+        const input = normalizeProjectPlan(current);
+        const fields = ['startDate', 'plannedHours', 'hoursPerDay', 'workDaysPerWeek', 'riskBufferPct'];
+        if (input && fields.every(key => input[key] === disk[key])) {
+          projectPlans[id] = { ...current, pessimisticEndDate: disk.pessimisticEndDate };
+        }
+      }
       const lifecycleByProject = {};
       for (const proj of fullProjects) {
         const velAll = status.lastVelocityByKey?.[`${proj.id}:all`]

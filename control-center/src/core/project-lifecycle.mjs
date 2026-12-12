@@ -177,6 +177,14 @@ export function aggregateDailySeries(dailyList = [], granularity = 'day', { rate
   });
 }
 
+function forecastDate(value) {
+  const date = typeof value === 'string' ? value.trim() : '';
+  if (!ISO_DATE_RE.test(date) || date.startsWith('0000-')) return null;
+  // The ISO constructor preserves years 0001–0099, unlike Date.UTC(year, ...).
+  const parsed = new Date(date + 'T00:00:00Z');
+  return Number.isFinite(parsed.getTime()) && formatUtcDate(parsed) === date ? date : null;
+}
+
 export function computeProjectLifecycleModel(
   project,
   { savedPlan = null, velocityAll = null, periodData = null, todayIso = new Date().toISOString().slice(0, 10) } = {},
@@ -250,7 +258,32 @@ export function computeProjectLifecycleModel(
 
   const completedAt = df.completedAt || (workProgressPct >= 100 && lastGitDate ? lastGitDate : '');
   const forecastEndDate = completedAt || df.medianDate || df.expectedDate || computedPlannedEnd;
-  const pessimisticEndDate = df.pessimisticDate || (completedAt ? '' : computedPessimisticEnd);
+  const forecastEndSource = completedAt ? 'completed'
+    : !(df.medianDate || df.expectedDate) ? 'calculated_plan'
+      : project.origin === 'workspace_auto' ? 'project_plan' : 'viewer';
+  // The plan's historical pessimisticEndDate is a deterministic risk buffer.
+  // Viewer scenario bounds are a separate estimate, not a statistical date.
+  const bufferDate = forecastDate(savedPlan?.pessimisticEndDate);
+  // A fallback date is useful for the schedule, but cannot invalidate recorded dates.
+  const knownStart = startSource === 'plan' || startSource === 'registry'
+    || (startSource === 'git' && Boolean(nonEmptyDaily[0]?.date));
+  const effectiveStart = knownStart ? forecastDate(startDate) : null;
+  const recordedBuffer = bufferDate && (!effectiveStart || bufferDate >= effectiveStart) ? bufferDate : null;
+  const planWithBufferEndDate = recordedBuffer || forecastDate(computedPessimisticEnd);
+  const bufferDateSource = !planWithBufferEndDate ? null : recordedBuffer ? 'project_plan'
+    : savedPlan ? 'calculated_plan' : 'calculated_default';
+  const earliest = forecastDate(df.earliest);
+  const latest = forecastDate(df.latest);
+  const asOf = forecastDate(df.asOf);
+  const currentForecast = !completedAt && !project.stale && (df.asOf == null || Boolean(asOf));
+  const scenarioLatestDate = currentForecast && df.state === 'available' && df.method === 'scenario'
+    && earliest && latest && (!effectiveStart || effectiveStart <= earliest) && earliest <= latest
+    && (!asOf || asOf < earliest) ? latest : null;
+  const legacy = forecastDate(df.pessimisticDate);
+  const viewerEstimateDate = currentForecast && !df.method && legacy && (!effectiveStart || legacy >= effectiveStart)
+    && (!asOf || asOf <= legacy) && ['unknown', 'available', 'forecast'].includes(df.state || 'unknown')
+    ? legacy : null;
+  const pessimisticEndDate = viewerEstimateDate || (completedAt ? '' : planWithBufferEndDate || '');
 
   const totalPlannedDays = Math.max(1, calendarDaysBetween(startDate, plannedEndDate) ?? 1);
   const elapsedRef = completedAt || todayIso;
@@ -391,7 +424,15 @@ export function computeProjectLifecycleModel(
     schedule: {
       plannedEndDate,
       forecastEndDate,
+      forecastEndSource,
+      startIsPlaceholder: !effectiveStart,
       pessimisticEndDate,
+      planWithBufferEndDate,
+      bufferDateSource,
+      scenarioLatestDate,
+      viewerEstimateDate,
+      // The statistical source exposes p85Hours only. No date distribution is supplied.
+      p85EndDate: null,
       completedAt,
       elapsedDays,
       totalPlannedDays,
