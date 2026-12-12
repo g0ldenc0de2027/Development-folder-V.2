@@ -1216,6 +1216,53 @@ test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/we
   assert.equal(reloaded.projectPlans['demo-proj']?.rateRub, 1800);
 });
 
+test('R-025: large baseline budgets round-trip through workspace JSON, summary and both cost views', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const pid = 'large-budget';
+  const dir = path.join(sb.dir, 'Projects', pid);
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ schemaVersion: 1, name: pid }));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot, configured: true };
+  const store = new ControlConfigStore({ roots });
+  const analytics = createProjectAnalyticsModule();
+  const modules = createModuleRegistry([analytics]);
+  const cases = [
+    // hours, rate, AI USD, buffer %, labor, AI RUB, reserve, total RUB, total USD
+    [2147, 1000000, 0, 0, 2147000000, 0, 0, 2147000000, 25258823.53],
+    [2148, 1000000, 0, 0, 2148000000, 0, 0, 2148000000, 25270588.24],
+    [2147, 1000000, 1000000, 100, 2147000000, 85000000, 2232000000, 4464000000, 52517647.06],
+    [50000, 1000000, 1000000, 100, 50000000000, 85000000, 50085000000, 100170000000, 1178470588.24],
+    [2147, 1000000, 5689.95, 100, 2147000000, 483646, 2147483646, 4294967292, 50529026.96],
+    [2147, 1000000, 5689.96, 100, 2147000000, 483647, 2147483647, 4294967294, 50529026.99],
+    [2147, 1000000, 5689.98, 100, 2147000000, 483648, 2147483648, 4294967296, 50529027.01],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0],
+  ];
+  for (const [plannedHours, rateRub, plannedAiUsd, riskBufferPct, labor, ai, reserve, rub, usd] of cases) {
+    const saved = await modules.invokeTool('app_save_project_plan', {
+      projectId: pid, startDate: '2026-12-07', hoursPerDay: 16, workDaysPerWeek: 7,
+      plannedHours, rateRub, plannedAiUsd, riskBufferPct, _appToken: 'local-budget',
+    }, { roots, store, sessionToken: 'local-budget' });
+    assert.equal(saved.syncedDiskPath, 'plan/project-plan.json');
+    const plan = JSON.parse(await fs.readFile(path.join(dir, 'plan', 'project-plan.json'), 'utf8'));
+    const summary = await analytics.getSummary({ roots, store, controlConfig: await store.readControlConfig() });
+    const model = summary.data.lifecycleByProject[pid];
+    assert.equal(plan.rubPerUsdBaseline, 85);
+    for (const value of [plan, model.cost]) {
+      const components = [value.initialLaborRub, value.initialAiRub, value.riskReserveRub, value.initialTotalRub];
+      assert.ok(components.every(Number.isSafeInteger));
+      assert.deepEqual(components, [labor, ai, reserve, rub]);
+      assert.equal(value.initialTotalUsd, usd);
+    }
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({
+        dashboard: { summaries: { 'project-analytics': summary.data } }, selectedAnalyticsProjectId: pid,
+      });
+      assert.ok(html.replace(/\s/g, '').includes(rub + '₽'), view + ': ' + rub);
+    }
+  }
+});
+
 test('T-270: project-analytics auto-discovers Projects/*, syncs plan/project-plan.json, avoids blocker double-count, and renders Day-1 Calibrator', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));

@@ -210,10 +210,13 @@ function New-DfProject {
     $targetEndDate = Add-FactoryWorkDays -StartDate $resolvedStartDate -WorkDays $baseWorkDays -WorkDaysPerWeek $WorkDaysPerWeek
     $pessimisticEndDate = Add-FactoryWorkDays -StartDate $resolvedStartDate -WorkDays $bufferedWorkDays -WorkDaysPerWeek $WorkDaysPerWeek
     $rubPerUsdBaseline = 85
-    $initialLaborRub = [int][Math]::Round($resolvedHours * $resolvedRateRub)
-    $initialAiRub = [int][Math]::Round($resolvedAiUsd * $rubPerUsdBaseline)
-    $riskReserveRub = [int][Math]::Round(($initialLaborRub + $initialAiRub) * ($resolvedRiskBuffer / 100.0))
-    $initialTotalRub = $initialLaborRub + $initialAiRub + $riskReserveRub
+    # A valid explicit plan can cost 100,170,000,000 RUB. Keep whole-ruble
+    # amounts in Int64 through addition; keep the existing rounding rules.
+    $initialLaborRub = [long][Math]::Round($resolvedHours * $resolvedRateRub)
+    $initialAiRub = [long][Math]::Round($resolvedAiUsd * $rubPerUsdBaseline)
+    [long]$subtotalRub = $initialLaborRub + $initialAiRub
+    $riskReserveRub = [long][Math]::Round($subtotalRub * ($resolvedRiskBuffer / 100.0))
+    [long]$initialTotalRub = $subtotalRub + $riskReserveRub
     $initialTotalUsd = [Math]::Round($initialTotalRub / [double]$rubPerUsdBaseline, 2)
 
     $projectPlanObj = [ordered]@{
