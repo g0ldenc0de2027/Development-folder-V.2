@@ -80,7 +80,7 @@ import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
 import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
-import { readTokenCraftSummary } from '../src/core/token-craft-telemetry.mjs';
+import { readTokenCraftSummary, summarizeTokenCraftDb } from '../src/core/token-craft-telemetry.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
 import { renderSwarmBoardPanel } from '../src/ui/views/swarm-board.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv, renderFleetAnalyticsSummaryBar } from '../src/ui/views/fleet-analytics.mjs';
@@ -4240,6 +4240,175 @@ test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async 
   });
   assert.ok(usageHtml.includes('Расчётные справочные оценки стоимости'));
   assert.ok(usageHtml.includes('Тариф не задан'));
+});
+
+function tokenCraftUsagePanel(tokenCraft, usagePeriod) {
+  const page = getView('usage-economics').render({
+    usagePeriod, dashboard: { summaries: { 'usage-economics': { tokenCraft } } },
+  });
+  assert.ok(page.includes('data-period="' + usagePeriod + '"'));
+  const start = page.indexOf('id="token-craft-summary-panel"');
+  const end = page.indexOf('id="cache-intelligence-panel"');
+  assert.ok(start >= 0 && end > start);
+  return page.slice(start, end);
+}
+
+function readPeriodFixture(t, dates, asOf = '2026-12-31T12:00:00.000Z') {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE ccr_entries (
+      id TEXT PRIMARY KEY, command TEXT, content_type TEXT, exit_code INTEGER,
+      raw_tokens INTEGER, compact_tokens INTEGER, raw_bytes INTEGER, compact_bytes INTEGER, created_at TEXT
+    )`);
+    const put = db.prepare('INSERT INTO ccr_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const [i, at] of dates.entries()) put.run(String(i), 'fixture-' + i, 'text', 0, 100, 10, 400, 40, at);
+    t.mock.method(Date, 'now', () => Date.parse(asOf));
+    return summarizeTokenCraftDb(db);
+  } finally { db.close(); }
+}
+
+test('R-027: an empty source reports a known zero for each period', (t) => {
+  const empty = readPeriodFixture(t, []);
+  assert.equal(empty.available, true);
+  for (const key of ['today', 'week', 'month', 'allTime']) {
+    const html = tokenCraftUsagePanel(empty, key);
+    assert.ok(html.includes('0 зап.') && html.includes('За этот период запусков не было.'), key);
+    assert.doesNotMatch(html, /недоступны|Последний запуск/);
+  }
+});
+
+test('R-027: a selected zero stays zero even when older runs exist', (t) => {
+  const snapshot = readPeriodFixture(t, ['2024-01-04T12:00:00.000Z']);
+  assert.equal(snapshot.available, true);
+  assert.equal(snapshot.periods.allTime.runs, 1);
+  for (const [key, label] of [['today', 'Сегодня (UTC)'], ['week', 'Неделя (7 дн.)'], ['month', 'Месяц (30 дн.)']]) {
+    assert.equal(snapshot.periods[key].runs, 0);
+    const html = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(!html.includes('Всё время'), key);
+    assert.ok(html.includes(label) && html.includes('0 зап.'), key);
+    assert.ok(html.includes('За этот период запусков не было.'));
+    assert.doesNotMatch(html, /100 ток|fixture-|Последний запуск|недоступны/);
+  }
+  const history = tokenCraftUsagePanel(snapshot, 'allTime');
+  assert.ok(history.includes('Всё время') && history.includes('1 зап.') && history.includes('100'));
+});
+
+test('R-027: missing periods are not zeros and a legacy total belongs to all time only', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const missing = readTokenCraftSummary({ dbPath: path.join(sb.dir, 'absent.sqlite') });
+  assert.equal(missing.available, false);
+  const legacy = { runs: 2, rawTokens: 930, compactTokens: 112, savedTokens: 818, savedPercent: 88 };
+  for (const input of [missing, {}, legacy, { ...legacy, periods: { today: {} } },
+    { available: true, periods: { today: { runs: null } } }]) {
+    const html = tokenCraftUsagePanel(input, 'today');
+    assert.ok(html.includes('Сегодня (UTC)') && html.includes('Данные за этот период недоступны.'));
+    assert.doesNotMatch(html, /0 зап\.|930|Всё время|За этот период запусков не было/);
+  }
+  assert.ok(tokenCraftUsagePanel(legacy, 'allTime').includes('930'));
+  assert.ok(tokenCraftUsagePanel(missing, 'allTime').includes('Данные за этот период недоступны.'));
+});
+
+test('R-027: UTC day and rolling 7/30-day windows keep their own counts and recent rows', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2026-12-31T00:00:00.000Z', '2026-12-30T23:59:59.999Z',
+    '2026-12-24T12:00:00.000Z', '2026-12-24T11:59:59.999Z',
+    '2026-12-01T12:00:00.000Z', '2026-12-01T11:59:59.999Z',
+  ]);
+  for (const [key, count] of [['today', 1], ['week', 3], ['month', 5], ['allTime', 6]]) {
+    assert.equal(snapshot.periods[key].runs, count);
+    const panel = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(panel.includes(count + ' зап.') && panel.includes(String(100 * count)), key);
+    assert.equal((panel.match(/<tr>/g) || []).length - 1, Math.min(count, 5));
+  }
+});
+
+test('R-027: details require timestamps inside the source snapshot, not merely a run count', (t) => {
+  const snapshot = readPeriodFixture(t, ['2026-12-31T00:00:00.000Z', '2026-12-31T12:00:00.000Z']);
+  const recent = (createdAtUtc, tokens) => ({ ...snapshot.recentRuns[0], createdAtUtc, rawTokens: tokens });
+  const stale = '2026-12-30T23:59:59.999Z';
+  const future = '2026-12-31T12:00:00.001Z';
+  const merged = {
+    ...snapshot, lastRunAtUtc: stale,
+    recentRuns: [recent(stale, 821), recent(future, 822), recent(null, 823),
+      recent('2026-12-31T12:00:00.000Z', 511), recent('2026-12-31T00:00:00.000Z', 512)],
+  };
+  const panel = tokenCraftUsagePanel(merged, 'today');
+  assert.ok(panel.includes('2 зап.') && panel.includes('511') && panel.includes('512'));
+  assert.doesNotMatch(panel, /821|822|823|Последний запуск:/);
+  const real = tokenCraftUsagePanel(snapshot, 'today');
+  assert.ok(real.includes('Последний запуск:'));
+  assert.equal(snapshot.asOfUtc, '2026-12-31T12:00:00.000Z');
+  assert.deepEqual(snapshot.periodStartsUtc, {
+    today: '2026-12-31T00:00:00.000Z', week: '2026-12-24T12:00:00.000Z', month: '2026-12-01T12:00:00.000Z',
+  });
+});
+
+test('R-027: missing or inconsistent detail timestamps do not erase a known aggregate', (t) => {
+  const snapshot = readPeriodFixture(t, ['2026-12-31T01:00:00.000Z']);
+  const unavailable = [
+    { asOfUtc: null }, { periodStartsUtc: {} }, { asOfUtc: '2026-12-30T12:00:00.000Z' },
+    { lastRunAtUtc: null, recentRuns: [{ ...snapshot.recentRuns[0], createdAtUtc: null }] },
+  ];
+  for (const fields of unavailable) {
+    const panel = tokenCraftUsagePanel({ ...snapshot, ...fields }, 'today');
+    assert.ok(panel.includes('1 зап.') && panel.includes('100'));
+    assert.ok(panel.includes('Подробности запусков за этот период недоступны.'));
+    assert.doesNotMatch(panel, /<tbody>|Последний запуск:|Ожидание запусков|Всё время/);
+  }
+});
+
+test('R-027: second and millisecond timestamps share the same inclusive UTC cutoffs', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2026-12-31T12:00:00.002Z', '2026-12-31T12:00:00.001Z', '2026-12-31T12:00:00Z',
+    '2026-12-24T12:00:00Z', '2026-12-01T12:00:00Z',
+  ], '2026-12-31T12:00:00.001Z');
+  for (const [key, count] of [['today', 2], ['week', 2], ['month', 3], ['allTime', 4]]) {
+    const period = snapshot.periods[key];
+    assert.deepEqual([period.runs, period.rawTokens, period.compactTokens], [count, 100 * count, 10 * count], key);
+    const html = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(html.includes(count + ' зап.'), key);
+    assert.equal((html.match(/<tr>/g) || []).length - 1, count);
+  }
+  assert.equal(snapshot.lastRunAtUtc, snapshot.asOfUtc);
+  assert.equal(snapshot.recentRuns[0].createdAtUtc, snapshot.asOfUtc);
+});
+
+test('R-027: undated runs count toward history but do not prove an empty dated window', (t) => {
+  const snapshot = readPeriodFixture(t, [null, '']);
+  assert.equal(snapshot.available, true);
+  assert.equal(snapshot.periods.allTime.runs, 2);
+  assert.equal(snapshot.rawTokens, 200);
+  const history = tokenCraftUsagePanel(snapshot, 'allTime');
+  assert.ok(history.includes('2 зап.') && history.includes('200'));
+  assert.ok(history.includes('Подробности запусков за этот период недоступны.'));
+  for (const key of ['today', 'week', 'month']) {
+    const html = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(html.includes('Данные за этот период недоступны.'));
+    assert.doesNotMatch(html, /0 зап\.|За этот период запусков не было|Всё время/);
+  }
+});
+
+test('R-027: a date without a UTC time or a calendar rollover cannot certify a window', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2025-02-28', '2025-02-29T00:00:00Z', '2025-02-30T12:00:00.000Z', '2025-02-28T12:00:00',
+  ]);
+  assert.equal(snapshot.periods.allTime.runs, 4);
+  assert.equal(snapshot.periods.allTime.rawTokens, 400);
+  assert.equal(snapshot.lastRunAtUtc, null);
+  assert.deepEqual(snapshot.recentRuns, []);
+  for (const key of ['today', 'week', 'month']) {
+    assert.ok(tokenCraftUsagePanel(snapshot, key).includes('Данные за этот период недоступны.'));
+  }
+});
+
+test('R-027: valid leap-day UTC seconds and milliseconds stay dated', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2024-02-29T00:00:00Z', '2024-02-29T01:00:00.123Z', '2024-02-29T02:00:00+00:00', '2024-02-29T03:00:00.999+00:00',
+  ]);
+  assert.equal(snapshot.lastRunAtUtc, '2024-02-29T03:00:00.999Z');
+  assert.equal(snapshot.recentRuns.length, 4);
+  assert.equal(snapshot.periods.allTime.runs, 4);
 });
 
 test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI rendering', async (t) => {
