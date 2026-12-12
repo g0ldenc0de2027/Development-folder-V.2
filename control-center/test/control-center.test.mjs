@@ -466,6 +466,188 @@ test('telemetry collector aggregates 4 windows + 14-day dailySeries + cacheSavin
   assert.ok(estimateCacheSavingsUsd({ cachedInputTokens: 1_000_000 }, rate) > 2.5);
 });
 
+// R-056 uses the in-memory SDK transport and a synthetic registry only. The
+// snapshot number is visible through all three normal dashboard responses.
+async function createDashboardProbe(t, prepare = async () => {}) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const calls = [];
+  const registry = {
+    async getDashboardSnapshot(_ctx, { skipExternalPrFetch }) {
+      const id = calls.push(skipExternalPrFetch ? 'local' : 'external');
+      await prepare(id);
+      return {
+        generatedAtUtc: new Date(Date.UTC(2026, 11, 10, 12, 0, id)).toISOString(),
+        alerts: [],
+        summaries: { 'pr-release-gate': { totalOpen: id } },
+      };
+    },
+    hasTool: name => name === 'app_test_update_label',
+    invokeTool: async () => ({ updated: true }),
+  };
+  const server = createControlCenterMcpServer({ registry });
+  const client = new Client({ name: 'snapshot-probe', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(a);
+  await client.connect(b);
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  async function read(name, args) {
+    const result = await call(name, args);
+    assert.ok(!result.isError, result.content[0].text);
+    const data = result.structuredContent;
+    return (data.prGate || (data.dashboard ?? data).summaries['pr-release-gate']).totalOpen;
+  }
+  return {
+    calls, call, ping: () => client.ping(),
+    status: args => read('get_control_center_status', args),
+    open: () => read('open_control_center'),
+    full: args => read('app_get_dashboard', args),
+  };
+}
+
+test('R-056: external and local MCP snapshots stay in their own cache slots', async (t) => {
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.status(), 1);
+  assert.equal(await api.status({ includeExternalPrs: true }), 2);
+  assert.equal(await api.open(), 1);
+  assert.equal(await api.full({ skipPrFetch: true, useCache: true }), 1);
+  assert.equal(await api.full({ useCache: true }), 2);
+  assert.deepEqual(api.calls, ['local', 'external']);
+});
+
+test('R-056: an app dashboard without useCache stays fresh, including a local-only refresh', async (t) => {
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.full(), 1);
+  assert.equal(await api.full(), 2);
+  assert.equal(await api.full({ useCache: true }), 2);
+  assert.equal(await api.full({ skipPrFetch: true }), 3);
+  assert.equal(await api.full({ skipPrFetch: true, useCache: false }), 4);
+  assert.equal(await api.status(), 4);
+  assert.deepEqual(api.calls, ['external', 'external', 'local', 'local']);
+});
+
+test('R-056: concurrent local reads share one request, not the external request', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 1 ? gate.promise : undefined);
+  const reads = [api.status(), api.open(), api.full({ skipPrFetch: true, useCache: true })];
+  const other = api.status({ includeExternalPrs: true });
+  await api.ping();
+  gate.resolve();
+  assert.deepEqual(await Promise.all([...reads, other]), [1, 1, 1, 2]);
+  assert.deepEqual(api.calls, ['local', 'external']);
+});
+
+test('R-056: a late ordinary completion cannot replace a newer explicit refresh', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 1 ? gate.promise : undefined);
+  const original = api.status();
+  await api.ping();
+  const latest = api.status({ forceRefresh: true });
+  await api.ping();
+  if (api.calls.length === 1) gate.resolve();
+  const fresh = await latest;
+  gate.resolve();
+  assert.equal(await original, 1);
+  assert.equal(fresh, 2);
+  assert.equal(await api.open(), 2);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: repeated force and a normal read join an existing explicit refresh', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 2 ? gate.promise : undefined);
+  assert.equal(await api.status(), 1);
+  const refresh = api.status({ forceRefresh: true });
+  await api.ping();
+  const reads = [api.full({ skipPrFetch: true }), api.open()];
+  await api.ping();
+  gate.resolve();
+  assert.deepEqual(await Promise.all([refresh, ...reads]), [2, 2, 2]);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: successful registry updates detach old work and invalidate both modes', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 3 ? gate.promise : undefined);
+  await api.status();
+  await api.full();
+  const old = api.status({ forceRefresh: true });
+  await api.ping();
+  const changed = await api.call('app_test_update_label');
+  gate.resolve();
+  assert.equal(await old, 3);
+  assert.equal(changed.structuredContent.updated, true);
+  assert.equal(await api.status(), 4);
+  assert.equal(await api.status({ includeExternalPrs: true }), 5);
+});
+
+test('R-056: a shared failed load clears its slot and does not turn failure into data', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, async id => {
+    if (id === 1) { await gate.promise; throw new Error('snapshot temporarily unavailable'); }
+  });
+  const reads = [api.call('get_control_center_status'), api.call('open_control_center')];
+  await api.ping();
+  gate.resolve();
+  const results = await Promise.all(reads);
+  assert.deepEqual(results.map(r => r.isError), [true, true]);
+  assert.equal(await api.status(), 2);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: the ten-second window starts when the snapshot is available', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const api = await createDashboardProbe(t, () => { now += 4000; });
+  assert.equal(await api.status(), 1);
+  now += 9999;
+  assert.equal(await api.open(), 1);
+  now += 1;
+  assert.equal(await api.status(), 2);
+});
+
+test('R-056: an older completion cannot remove a refresh still in flight', async (t) => {
+  const old = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => [old, fresh][id - 1]?.promise);
+  const original = api.open();
+  await api.ping();
+  const refresh = api.status({ forceRefresh: true });
+  await api.ping();
+  old.resolve();
+  assert.equal(await original, 1);
+  const follower = api.open();
+  await api.ping();
+  fresh.resolve();
+  assert.deepEqual(await Promise.all([refresh, follower]), [2, 2]);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: a failed refresh keeps the last good value only for its original TTL', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const api = await createDashboardProbe(t, id => {
+    if (id === 2) throw new Error('no new data');
+  });
+  assert.equal(await api.open(), 1);
+  now += 8000;
+  const attempt = await api.call('get_control_center_status', { forceRefresh: true });
+  assert.equal(attempt.isError, true);
+  assert.equal(await api.open(), 1);
+  now += 2000;
+  assert.equal(await api.open(), 3);
+});
+
+test('R-056: the cached snapshot cannot remain fresh across a backward clock step', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.open(), 1);
+  now -= 1000;
+  assert.equal(await api.open(), 2);
+});
+
 test('all 13 active modules register cleanly with unique IDs and tool names', async () => {
   const reg = createModuleRegistry([
     createMissionControlModule(),
