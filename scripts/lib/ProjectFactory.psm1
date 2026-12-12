@@ -69,22 +69,15 @@ function Add-FactoryWorkDays {
     )
     if (-not $ok) { throw 'FACTORY_INVALID_START_DATE' }
     $total = [Math]::Max(0, $WorkDays)
-    if ($total -eq 0) { return $parsed.ToString('yyyy-MM-dd') }
+    if ($total -eq 0) { return $parsed.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture) }
     $perWeek = if ($WorkDaysPerWeek -in @(5, 6, 7)) { $WorkDaysPerWeek } else { 5 }
-    $cur = [DateTime]::SpecifyKind($parsed.Date, [DateTimeKind]::Utc)
-    $counted = 0
-    $guard = 0
-    while ($counted -lt $total -and $guard -lt 15000) {
-        $guard += 1
-        $dow = [int]$cur.DayOfWeek # 0=Sun..6=Sat
-        $isWork = ($perWeek -eq 7) -or ($perWeek -eq 6 -and $dow -ne 0) -or ($perWeek -eq 5 -and $dow -ne 0 -and $dow -ne 6)
-        if ($isWork) {
-            $counted += 1
-            if ($counted -ge $total) { break }
-        }
-        $cur = $cur.AddDays(1)
-    }
-    return $cur.ToString('yyyy-MM-dd')
+    # Monday = 0. Include a working start date; weekend starts advance to
+    # the first workday of next week (index perWeek).
+    $weekday = ([int]$parsed.DayOfWeek + 6) % 7
+    $lastIndex = [Math]::Min($weekday, $perWeek) + [long]$total - 1
+    $offset = [Math]::Floor($lastIndex / $perWeek) * 7 + ($lastIndex % $perWeek) - $weekday
+    if ($offset -gt ([DateTime]::MaxValue.Date - $parsed.Date).Days) { throw 'FACTORY_PLAN_DATE_OUT_OF_RANGE' }
+    return $parsed.AddDays($offset).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)
 }
 
 function Get-DfProjectProfiles {
@@ -205,8 +198,8 @@ function New-DfProject {
         switch ($Tier) { 'C1' { 15 } 'C2' { 20 } 'C3' { 30 } }
     }
 
-    $baseWorkDays = [Math]::Max(1, [int][Math]::Ceiling($resolvedHours / $resolvedHoursPerDay))
-    $bufferedWorkDays = [Math]::Max(1, [int][Math]::Ceiling($baseWorkDays * (1.0 + ($resolvedRiskBuffer / 100.0))))
+    $baseWorkDays = [Math]::Max(1, [int][Math]::Ceiling([decimal]$resolvedHours / [decimal]$resolvedHoursPerDay))
+    $bufferedWorkDays = [int][Math]::Ceiling($baseWorkDays * (100 + $resolvedRiskBuffer) / 100)
     $targetEndDate = Add-FactoryWorkDays -StartDate $resolvedStartDate -WorkDays $baseWorkDays -WorkDaysPerWeek $WorkDaysPerWeek
     $pessimisticEndDate = Add-FactoryWorkDays -StartDate $resolvedStartDate -WorkDays $bufferedWorkDays -WorkDaysPerWeek $WorkDaysPerWeek
     $rubPerUsdBaseline = 85

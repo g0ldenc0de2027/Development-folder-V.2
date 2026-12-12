@@ -297,6 +297,10 @@ export function createProjectAnalyticsModule() {
           const pid = String(args?.projectId || '').trim();
           const plan = normalizeProjectPlan(args);
           if (!pid || !plan) throw new Error('INVALID_PROJECT_PLAN');
+          const computed = computeProjectLifecycleModel({ id: pid, name: pid }, { savedPlan: plan });
+          if (!computed.schedule.forecastEndDate || !computed.schedule.pessimisticEndDate) {
+            throw new Error('PLAN_DATE_OUT_OF_RANGE');
+          }
           const cfg = await store.readControlConfig();
           cfg.projectPlans = { ...(cfg.projectPlans || {}), [pid]: plan };
           await store.writeControlConfig(cfg);
@@ -307,7 +311,6 @@ export function createProjectAnalyticsModule() {
           if (hit?.path) {
             const diskFile = path.join(hit.path, 'plan', 'project-plan.json');
             const existing = await readJsonSafe(diskFile, {});
-            const computed = computeProjectLifecycleModel({ id: pid, name: existing?.name || pid }, { savedPlan: plan });
             const nextDisk = {
               ...(existing && typeof existing === 'object' ? existing : {}),
               schemaVersion: 1,

@@ -10,7 +10,8 @@ function clampNum(val, min, max, fallback) {
 function parseUtcDate(iso) {
   if (!ISO_DATE_RE.test(String(iso || '').trim())) return null;
   const [y, m, d] = String(iso).split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (y === 0) return null;
+  const dt = new Date(String(iso).trim() + 'T00:00:00Z');
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
     return null;
   }
@@ -35,20 +36,13 @@ export function addWorkDays(startIso, workDaysNeeded, workDaysPerWeek = 5) {
   if (total === 0) return formatUtcDate(start);
 
   const perWeek = [5, 6, 7].includes(Number(workDaysPerWeek)) ? Number(workDaysPerWeek) : 5;
-  const cur = new Date(start.getTime());
-  let counted = 0;
-  let guard = 0;
-  while (counted < total && guard < 15000) {
-    guard += 1;
-    const dow = cur.getUTCDay(); // 0=Sun..6=Sat
-    const isWorkDay = perWeek === 7 || (perWeek === 6 ? dow !== 0 : dow !== 0 && dow !== 6);
-    if (isWorkDay) {
-      counted += 1;
-      if (counted >= total) break;
-    }
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return formatUtcDate(cur);
+  // Workdays are numbered from Monday (0). Count the start if it is a
+  // workday; otherwise its first workday is next Monday (index perWeek).
+  const weekday = (start.getUTCDay() + 6) % 7;
+  const lastIndex = Math.min(weekday, perWeek) + total - 1;
+  const offset = Math.floor(lastIndex / perWeek) * 7 + lastIndex % perWeek - weekday;
+  start.setUTCDate(start.getUTCDate() + offset);
+  return start.getUTCFullYear() <= 9999 ? formatUtcDate(start) : '';
 }
 
 export function normalizeProjectPlan(raw) {
@@ -242,8 +236,9 @@ export function computeProjectLifecycleModel(
     },
   );
 
-  const baseWorkDays = Math.max(1, Math.ceil(plan.plannedHours / Math.max(1, plan.hoursPerDay)));
-  const bufferedWorkDays = Math.max(1, Math.ceil(baseWorkDays * (1 + plan.riskBufferPct / 100)));
+  // Normalized hours have one decimal place; keep integer units until division.
+  const baseWorkDays = Math.max(1, Math.ceil(Math.round(plan.plannedHours * 10) / Math.round(plan.hoursPerDay * 10)));
+  const bufferedWorkDays = Math.ceil(baseWorkDays * (100 + plan.riskBufferPct) / 100);
   const computedPlannedEnd = addWorkDays(startDate, baseWorkDays, plan.workDaysPerWeek);
   const plannedEndDate = plan.targetEndDate || df.expectedDate || df.medianDate || computedPlannedEnd;
   const computedPessimisticEnd = addWorkDays(startDate, bufferedWorkDays, plan.workDaysPerWeek);

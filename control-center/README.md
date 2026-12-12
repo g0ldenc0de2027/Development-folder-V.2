@@ -28,6 +28,12 @@ npm test
 pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-install-dir>"
 ```
 
+## Рабочий календарь / Working calendar
+
+**RU.** `df new` и `app_save_project_plan` считают день старта первым, если он рабочий. При 5 днях неделя идёт с понедельника по пятницу, при 6 включает субботу, при 7 — воскресенье. Праздники отдельно не вычитаются. Рабочие дни округляются вверх сначала из часов, затем повторно после применения процентного буфера. При старте 07.12.2026, семи рабочих днях и одном часе в день планы на 15 001 и 15 002 ч заканчиваются 01.01.2068 и 02.01.2068. Если расчёт выходит за пределы четырёхзначного года, сохранение отклоняется (`FACTORY_PLAN_DATE_OUT_OF_RANGE` или `PLAN_DATE_OUT_OF_RANGE`); ранее записанные сроки не пересчитываются автоматически.
+
+**EN.** Both tools count a working start date as day one. Weeks start on Monday and include the first 5, 6 or 7 days with no holiday calendar. Round up the hour-based day count first, then the buffered day count. Both the base and buffered dates must fit years 0001–9999 before saving. Existing dates are not automatically rewritten.
+
 ## Security & Supply-Chain Controls
 
 - **Tool Input & AuthZ:** All MCP tool invocations pass `zod` `inputSchema` validation in `modules/registry.mjs:invokeTool` with server-side read/write permission checks and parameter-bound confirmation on mutating actions (`CallerRole` is treated strictly as local stdio transport metadata).

@@ -25,6 +25,38 @@ try {
     $dry = New-DfProject -ControlPlaneRoot $repoRoot -Name 'demo-dry' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api') -Tier 'C2' -NdaLevel 'strict-local-only' -DryRun
     Assert-That ($dry.status -ceq 'dry_run' -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot 'demo-dry')) -and $dry.fileCount -ge 14) 'df new -DryRun leaves disk clean'
 
+    # R-024. Independent dates counted one calendar day at a time from Monday 2026-12-07.
+    $calendarInput = @{
+        ControlPlaneRoot = $repoRoot; Name = 'demo-calendar'; Destination = $fixtureRoot
+        Profiles = @('ts-web'); StartDate = '2026-12-07'; HoursPerDay = 1; DryRun = $true
+    }
+    foreach ($row in @(
+        @(5, 10715, '2067-12-30', '2068-01-02', '2068-01-03', '2218-07-31', '2410-03-26'),
+        @(6, 12858, '2067-12-31', '2068-01-02', '2068-01-03', '2186-08-22', '2346-05-09'),
+        @(7, 15000, '2067-12-31', '2068-01-01', '2068-01-02', '2163-10-29', '2300-09-21')
+    )) {
+        $week, $boundary, $onLimit, $next, $after, $baseEnd, $bufferEnd = $row
+        foreach ($delta in 0..2) {
+            $days = $boundary + $delta
+            $calendar = (New-DfProject @calendarInput -WorkDaysPerWeek $week -PlannedHours $days -RiskBufferPct 0).projectPlan
+            $expectedEnd = @($onLimit, $next, $after)[$delta]
+            Assert-That ($calendar.targetEndDate -ceq $expectedEnd -and $calendar.pessimisticEndDate -ceq $expectedEnd) "R-024: $days working days, $week per week"
+        }
+        $planMax = (New-DfProject @calendarInput -WorkDaysPerWeek $week -PlannedHours 50000 -RiskBufferPct 100).projectPlan
+        Assert-That ($planMax.targetEndDate -ceq $baseEnd -and $planMax.pessimisticEndDate -ceq $bufferEnd) "R-024: 50,000 hours and 100% buffer, $week per week"
+    }
+    $tenPct = (New-DfProject @calendarInput -PlannedHours 100 -RiskBufferPct 10).projectPlan
+    Assert-That ($tenPct.bufferedWorkDays -eq 110) 'R-024: an exact 10% reserve does not add a day'
+    $calendarInput.HoursPerDay = 1.4
+    $threeDays = (New-DfProject @calendarInput -PlannedHours 4.2).projectPlan
+    Assert-That ($threeDays.baseWorkDays -eq 3) 'R-024: 4.2 hours at 1.4 hours per day is exactly three days'
+    $calendarInput.StartDate = '9999-12-31'
+    $outside = $false
+    try {
+        $null = New-DfProject @calendarInput -WorkDaysPerWeek 7 -PlannedHours 1 -RiskBufferPct 100
+    } catch { $outside = $_.Exception.Message -ceq 'FACTORY_PLAN_DATE_OUT_OF_RANGE' }
+    Assert-That ($outside -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot 'demo-calendar'))) 'R-024: buffer beyond ISO range fails before output'
+
     # 3. Multi-stack C3 project creation (all 9 profiles, Full risk profile SDD)
     $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack') -Tier 'C3' -RiskProfile 'Full' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
     $projDir = $created.targetDir
