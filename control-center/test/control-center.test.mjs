@@ -1263,6 +1263,241 @@ test('R-025: large baseline budgets round-trip through workspace JSON, summary a
   }
 });
 
+test('R-025: a recorded C3 scope survives reload; explicit hours stay capped and a manual change wins', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const projectId = 'recorded-c3';
+  const dir = path.join(sb.dir, 'Projects', projectId);
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: projectId }));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const store = new ControlConfigStore({ roots });
+  const analytics = createProjectAnalyticsModule();
+  const registry = createModuleRegistry([analytics]);
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  const record = {
+    source: 'df-new-baseline', schemaVersion: 1, tier: 'C3', startDate: '2026-12-07', targetEndDate: '2037-03-13',
+    plannedTasks: 10000, plannedHours: 60000, hoursPerDay: 16, workDaysPerWeek: 7,
+    rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100, rubPerUsdBaseline: 85,
+    initialLaborRub: 60000000000, initialAiRub: 85000000, riskReserveRub: 60085000000,
+    initialTotalRub: 120170000000, initialTotalUsd: 1413764705.88,
+  };
+  const original = JSON.stringify(record);
+  await fs.writeFile(file, original);
+  const oldCache = {
+    startDate: record.startDate, targetEndDate: record.targetEndDate, plannedTasks: 10000, plannedHours: 50000,
+    hoursPerDay: 16, workDaysPerWeek: 7, rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100,
+  };
+  const config = await store.readControlConfig();
+  config.projectPlans = { [projectId]: record };
+  await store.writeControlConfig(config);
+  const reopened = await new ControlConfigStore({ roots }).readControlConfig();
+  assert.equal(reopened.projectPlans[projectId].plannedHours, 60000);
+  for (const controlConfig of [{}, { projectPlans: { [projectId]: oldCache } }, reopened]) {
+    const { data } = await analytics.getSummary({ roots, store, controlConfig });
+    const model = data.lifecycleByProject[projectId];
+    const c = model.cost;
+    assert.equal(data.projectPlans[projectId].plannedHours, 60000);
+    assert.deepEqual([model.plan.plannedHours, model.schedule.baseWorkDays, model.schedule.bufferedWorkDays], [60000, 3750, 7500]);
+    assert.deepEqual([c.initialLaborRub, c.initialAiRub, c.riskReserveRub, c.initialTotalRub, c.initialTotalUsd],
+      [60000000000, 85000000, 60085000000, 120170000000, 1413764705.88]);
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: projectId });
+      assert.ok(html.replace(/\s/g, '').includes('60000ч'));
+      assert.ok(html.replace(/\s/g, '').includes('120170000000₽'));
+    }
+  }
+  // A genuine local edit is not an old 50,000 h projection of this disk plan.
+  const edited = { ...oldCache, plannedHours: 42000 };
+  const local = await analytics.getSummary({ roots, store, controlConfig: { projectPlans: { [projectId]: edited } } });
+  const manual = local.data.lifecycleByProject[projectId];
+  assert.deepEqual([manual.plan.plannedHours, manual.cost.initialLaborRub, manual.cost.initialTotalRub],
+    [42000, 42000000000, 84170000000]);
+  const save = hours => registry.invokeTool('app_save_project_plan', {
+    ...oldCache, plannedHours: hours, projectId, _appToken: 'recorded',
+  }, { roots, store, sessionToken: 'recorded' });
+  await assert.rejects(save(50001), /plannedHours exceeds maximum/);
+  assert.equal(await fs.readFile(file, 'utf8'), original);
+  await save(50000);
+  const after = await analytics.getSummary({ roots, store, controlConfig: await store.readControlConfig() });
+  const current = after.data.lifecycleByProject[projectId];
+  assert.equal(current.plan.plannedHours, 50000);
+  assert.equal(current.cost.initialTotalRub, 100170000000);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).source, 'control-center');
+  // Another open window may still carry the original cache after that save.
+  const stale = await analytics.getSummary({ roots, store, controlConfig: reopened });
+  assert.equal(stale.data.lifecycleByProject[projectId].plan.plannedHours, 50000);
+  assert.equal(stale.data.lifecycleByProject[projectId].cost.initialTotalRub, 100170000000);
+});
+
+test('R-025: one baseline owns the components and total after an edit, including linked Viewer rows', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const local = 'auto-plan';
+  const dir = path.join(sb.dir, 'Projects', local);
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: local }));
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  const cache = {
+    startDate: '2026-12-07', targetEndDate: '2037-03-13', plannedTasks: 10000, plannedHours: 50000,
+    hoursPerDay: 16, workDaysPerWeek: 7, rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100,
+  };
+  const baseline = {
+    ...cache, source: 'df-new-baseline', schemaVersion: 1, tier: 'C3', plannedHours: 60000, rubPerUsdBaseline: 85,
+    initialLaborRub: 60000000000, initialAiRub: 85000000, riskReserveRub: 60085000000,
+    initialTotalRub: 120170000000, initialTotalUsd: 1413764705.88,
+  };
+  await fs.writeFile(file, JSON.stringify(baseline));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const store = new ControlConfigStore({ roots });
+  const analytics = createProjectAnalyticsModule();
+  const registry = createModuleRegistry([analytics]);
+  const manual = { ...cache, plannedHours: 42000 };
+  const rows = [];
+  const read = async (id, cacheId, saved) => {
+    const viewer = { id, sources: [{ label: local }], cost: {
+      values: { planHours: 60000, planTotalRub: 120170000000, confirmedTotalRub: 2100, forecastTotalRub: 4200 },
+      exchange: { forecast: { rubPerUsd: 102 } },
+    } };
+    const projectViewer = id ? { getStatus: async () => ({ lastFullProjects: [viewer] }) } : undefined;
+    const { data } = await analytics.getSummary({ roots, store, projectViewer, controlConfig: { projectPlans: { [cacheId]: saved } } });
+    const { plan, cost } = data.lifecycleByProject[id || local];
+    rows.push([plan.plannedHours, cost.initialLaborRub, cost.initialAiRub, cost.riskReserveRub, cost.initialTotalRub, cost.initialTotalUsd]);
+    if (id) assert.deepEqual([cost.confirmedTotalRub, cost.forecastTotalRub, cost.rubPerUsd], [2100, 4200, 102]);
+  };
+  await read('viewer', local, manual);
+  await read('viewer', 'viewer', manual);
+  await registry.invokeTool('app_save_project_plan', { ...manual, projectId: local, _appToken: 'edit' },
+    { roots, store, sessionToken: 'edit' });
+  const updated = await fs.readFile(file, 'utf8');
+  assert.equal(JSON.parse(updated).initialTotalRub, 84170000000);
+  const origin = { plannedTasks: 10000, plannedHours: 60000 };
+  assert.deepEqual(JSON.parse(updated).factoryEstimate, origin);
+  await read(null, local, cache);
+  await read('viewer', local, cache);
+  await read('viewer', 'viewer', cache);
+  assert.equal(await fs.readFile(file, 'utf8'), updated);
+  // Changing the task count must not revive a 50,000 h cache either.
+  await registry.invokeTool('app_save_project_plan', { ...manual, plannedTasks: 6000, projectId: local, _appToken: 'edit' },
+    { roots, store, sessionToken: 'edit' });
+  await read(null, local, cache);
+  await read('viewer', local, cache);
+  await read('viewer', 'viewer', cache);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).factoryEstimate, origin);
+  assert.deepEqual(rows, Array(8).fill([42000, 42000000000, 85000000, 42085000000, 84170000000, 990235294.12]));
+});
+
+test('R-025: an edited estimate cannot reuse a different linked C3 total or forecast FX', () => {
+  const viewer = { id: 'v', sources: [{ label: 'a' }], cost: {
+    values: { planHours: 60000, planTotalRub: 120170000000 }, exchange: { forecast: { rubPerUsd: 102 } },
+  } };
+  const edited = { plannedHours: 42000, rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100 };
+  const { cost } = computeProjectLifecycleModel(viewer, { savedPlan: edited });
+  assert.equal(cost.initialTotalRub, cost.initialLaborRub + cost.initialAiRub + cost.riskReserveRub);
+  assert.deepEqual([cost.initialTotalRub, cost.initialTotalUsd, cost.planRubPerUsd, cost.rubPerUsd],
+    [84170000000, 990235294.12, 85, 102]);
+});
+
+test('R-025: ordinary manual C3 history keeps the prior Viewer total and exchange rate', () => {
+  const savedPlan = { schemaVersion: 1, tier: 'C3', source: 'control-center', plannedTasks: 10, plannedHours: 40,
+    rateRub: 1500, plannedAiUsd: 100, riskBufferPct: 0, rubPerUsdBaseline: 85,
+    initialLaborRub: 60000, initialAiRub: 8500, riskReserveRub: 0, initialTotalRub: 68500, initialTotalUsd: 805.88 };
+  const viewer = { id: 'legacy', cost: { values: { planHours: 40, planTotalRub: 90000 }, exchange: { forecast: { rubPerUsd: 102 } } } };
+  const { cost } = computeProjectLifecycleModel(viewer, { savedPlan });
+  assert.deepEqual([cost.initialLaborRub, cost.initialAiRub, cost.riskReserveRub,
+    cost.initialTotalRub, cost.initialTotalUsd, cost.rubPerUsd], [60000, 10200, 0, 90000, 882.35, 102]);
+});
+
+test('R-025: a Viewer ID matching another folder does not identify a canonical save target', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  for (const name of ['owner', 'other']) {
+    const dir = path.join(sb.dir, 'Projects', name);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name }));
+  }
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const registry = createModuleRegistry([createProjectAnalyticsModule()]);
+  const projectViewer = { getStatus: async ({ fetchLive }) => {
+    assert.equal(fetchLive, false);
+    return { lastFullProjects: [{ id: 'owner', sources: [{ label: 'other' }] }] };
+  } };
+  let reads = 0;
+  const store = { readControlConfig: async () => { reads++; throw new Error('Unexpected profile access'); } };
+  await assert.rejects(registry.invokeTool('app_save_project_plan',
+    { projectId: 'owner', plannedHours: 40, _appToken: 'edit' },
+    { roots, store, projectViewer, sessionToken: 'edit' }), /исходн.*проект/i);
+  assert.equal(reads, 0);
+});
+
+test('R-025: a linked Viewer alias must not report a save that cannot own the disk plan', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const dir = path.join(sb.dir, 'Projects', 'owner');
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: 'Owner' }));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const store = new ControlConfigStore({ roots });
+  const projectViewer = { getStatus: async ({ fetchLive }) => {
+    assert.equal(fetchLive, false);
+    return { lastFullProjects: [{ id: 'viewer', sources: [{ label: 'owner' }] }] };
+  } };
+  const ctx = { roots, store, projectViewer, sessionToken: 'edit' };
+  const registry = createModuleRegistry([createProjectAnalyticsModule()]);
+  const save = (projectId, plannedHours) => registry.invokeTool('app_save_project_plan', {
+    projectId, plannedHours, plannedTasks: 10000, hoursPerDay: 16, startDate: '2026-12-07', _appToken: 'edit',
+  }, ctx);
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  // A legacy record can carry an estimate without a verified baseline.
+  // Preserve other fields, not an unconfirmed origin.
+  await fs.writeFile(file, JSON.stringify({
+    name: 'Owner', tier: 'C3', note: 'keep this field',
+    factoryEstimate: { plannedTasks: 10000, plannedHours: 60000 },
+  }));
+  const first = await save('owner', 42000);
+  assert.equal(first.syncedDiskPath, 'plan/project-plan.json');
+  const prior = await fs.readFile(file, 'utf8');
+  assert.equal(Object.hasOwn(JSON.parse(prior), 'factoryEstimate'), false);
+  assert.equal(JSON.parse(prior).note, 'keep this field');
+  const profile = await store.readControlConfig();
+  await assert.rejects(save('viewer', 41000), /исходн.*проект/i);
+  assert.equal(await fs.readFile(file, 'utf8'), prior);
+  assert.deepEqual((await store.readControlConfig()).projectPlans, profile.projectPlans);
+  await save('owner', 41000);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).plannedHours, 41000);
+  const standalone = await save('unlinked', 40);
+  assert.equal(standalone.syncedDiskPath, '');
+  assert.equal((await store.readControlConfig()).projectPlans.unlinked.plannedHours, 40);
+});
+
+test('R-025: recorded components keep Factory rounding, but a total alone cannot expand the hour limit', () => {
+  const record = {
+    source: 'df-new-baseline', schemaVersion: 1, tier: 'C3', plannedTasks: 8334, plannedHours: 50004,
+    startDate: '2026-12-07', hoursPerDay: 16, workDaysPerWeek: 7, rateRub: 1,
+    plannedAiUsd: 0.1, riskBufferPct: 0, rubPerUsdBaseline: 85, initialLaborRub: 50004, initialAiRub: 8,
+    riskReserveRub: 0, initialTotalRub: 50012, initialTotalUsd: 588.38,
+  };
+  const model = changes => computeProjectLifecycleModel({ id: 'long-plan' }, { savedPlan: { ...record, ...changes } });
+  const confirmed = model({});
+  assert.equal(confirmed.plan.plannedHours, 50004);
+  assert.equal(confirmed.cost.initialAiRub, 8);
+  assert.equal(confirmed.cost.initialTotalRub, 50012);
+  const project = { id: 'long-plan', name: 'Recorded', cost: { exchange: { forecast: { rubPerUsd: 102 } } } };
+  const withForecast = computeProjectLifecycleModel(project, { savedPlan: record });
+  const data = { projects: [project], lifecycleByProject: { 'long-plan': withForecast } };
+  const html = getView('project-cost').render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: project.id });
+  assert.ok(html.includes('Стартовый бюджет ИИ'));
+  assert.ok(html.includes('$0.1 × 85.00 ₽'), html.match(/Стартовый бюджет ИИ[^\n]+/)?.[0]);
+  assert.equal(withForecast.cost.rubPerUsd, 102);
+  const free = model({ rateRub: 0, plannedAiUsd: 0, initialLaborRub: 0, initialAiRub: 0, initialTotalRub: 0, initialTotalUsd: 0 });
+  assert.deepEqual([free.plan.plannedHours, free.cost.initialTotalRub], [50004, 0]);
+  for (const other of [
+    { source: 'control-center' }, { tier: 'C2' }, { plannedTasks: 8333 }, { initialTotalRub: 50013 },
+    { initialAiRub: null }, { plannedHours: 60001 }, { rateRub: 2 }, { riskReserveRub: '0' },
+    { initialLaborRub: {} }, { initialTotalUsd: null }, { initialLaborRub: 9007199254740991 },
+  ]) assert.equal(model(other).plan.plannedHours, 50000);
+});
+
 test('T-270: project-analytics auto-discovers Projects/*, syncs plan/project-plan.json, avoids blocker double-count, and renders Day-1 Calibrator', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));

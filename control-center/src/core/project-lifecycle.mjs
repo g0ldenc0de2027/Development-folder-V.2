@@ -69,6 +69,46 @@ export function normalizeProjectPlan(raw) {
   };
 }
 
+// An explicit edit is still limited to 50,000 hours. A saved v1 C3 plan can
+// record six hours per task for up to 10,000 tasks. Carry only the checked
+// fields needed for this read path, not an inferred auto/explicit flag.
+export function normalizeStoredProjectPlan(raw) {
+  const plan = normalizeProjectPlan(raw);
+  if (!plan || raw.schemaVersion !== 1 || raw.tier !== 'C3') return plan;
+  // Only the automatic estimate has a six-hours-per-task constraint. An
+  // explicit save may revise both quantities independently.
+  const generated = raw.source === 'df-new-baseline' && raw.plannedHours > 50000
+    && raw.plannedHours === plan.plannedTasks * 6;
+  const origin = raw.factoryEstimate;
+  const edited = raw.source === 'control-center' && raw.plannedHours === plan.plannedHours
+    && Number.isSafeInteger(origin?.plannedTasks) && origin.plannedTasks <= 10000
+    && origin.plannedHours > 50000 && origin.plannedHours === origin.plannedTasks * 6;
+  if ((!generated && !edited) || raw.plannedTasks !== plan.plannedTasks || raw.rubPerUsdBaseline !== 85
+      || raw.rateRub !== plan.rateRub || raw.plannedAiUsd !== plan.plannedAiUsd
+      || raw.riskBufferPct !== plan.riskBufferPct) return plan;
+
+  const { initialLaborRub, initialAiRub, riskReserveRub, initialTotalRub, initialTotalUsd } = raw;
+  if (![initialLaborRub, initialAiRub, riskReserveRub, initialTotalRub].every(n => Number.isSafeInteger(n) && n >= 0)
+      || !Number.isFinite(initialTotalUsd) || initialTotalUsd < 0) return plan;
+  const subtotal = initialLaborRub + initialAiRub;
+  const cents = Math.round(initialTotalUsd * 100);
+  // Check whole-ruble consistency in minor units. Do not reprice a stored
+  // midpoint using the other runtime's rounding policy.
+  if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(subtotal)
+      || initialLaborRub !== Math.round(raw.plannedHours * plan.rateRub)
+      || Math.abs(initialAiRub * 100 - Math.round(plan.plannedAiUsd * 100) * 85) > 50
+      || Math.abs(riskReserveRub * 100 - subtotal * plan.riskBufferPct) > 50
+      || initialTotalRub !== subtotal + riskReserveRub || cents / 100 !== initialTotalUsd
+      || Math.abs(cents * 85 - initialTotalRub * 100) > 42) return plan;
+
+  return {
+    ...plan, schemaVersion: 1, source: raw.source, tier: 'C3',
+    plannedHours: raw.plannedHours, rubPerUsdBaseline: 85,
+    ...(edited ? { factoryEstimate: { plannedTasks: origin.plannedTasks, plannedHours: origin.plannedHours } } : {}),
+    initialLaborRub, initialAiRub, riskReserveRub, initialTotalRub, initialTotalUsd,
+  };
+}
+
 function getIsoWeekKey(isoDate) {
   const dt = parseUtcDate(isoDate);
   if (!dt) return isoDate;
@@ -228,7 +268,7 @@ export function computeProjectLifecycleModel(
     ? Number(fx.rubPerUsd)
     : (Number(velocityAll?.plannerBaseline?.rubPerUsd) > 0 ? Number(velocityAll.plannerBaseline.rubPerUsd) : 85);
 
-  const plan = normalizeProjectPlan(
+  const plan = normalizeStoredProjectPlan(
     savedPlan || {
       startDate,
       targetEndDate: tl.stages?.[tl.stages.length - 1]?.plannedDate || df.completedAt || '',
@@ -282,13 +322,19 @@ export function computeProjectLifecycleModel(
   }
 
   // Day-1 initial budget vs confirmed & forecast cost
-  const initialLaborRub = Math.round(plan.plannedHours * plan.rateRub);
-  const initialAiRub = Math.round(plan.plannedAiUsd * rubPerUsd);
-  const riskReserveRub = Math.round((initialLaborRub + initialAiRub) * (plan.riskBufferPct / 100));
-  const initialTotalRub = Number(costVals.planTotalRub) > 0
+  // An edit replaces the old C3 estimate as a unit, whether local or linked.
+  // A new manual plan uses the same baseline FX as the save path, not a
+  // later forecast's exchange rate. Viewer actuals keep their own rate.
+  const overridesLongPlan = savedPlan && Number(costVals.planHours) > 50000
+    && plan.plannedHours !== Number(costVals.planHours);
+  const planRubPerUsd = plan.rubPerUsdBaseline ?? (overridesLongPlan ? 85 : rubPerUsd);
+  const initialLaborRub = plan.initialLaborRub ?? Math.round(plan.plannedHours * plan.rateRub);
+  const initialAiRub = plan.initialAiRub ?? Math.round(plan.plannedAiUsd * planRubPerUsd);
+  const riskReserveRub = plan.riskReserveRub ?? Math.round((initialLaborRub + initialAiRub) * (plan.riskBufferPct / 100));
+  const initialTotalRub = plan.initialTotalRub ?? (!overridesLongPlan && Number(costVals.planTotalRub) > 0
     ? Number(costVals.planTotalRub)
-    : initialLaborRub + initialAiRub + riskReserveRub;
-  const initialTotalUsd = Math.round((initialTotalRub / rubPerUsd) * 100) / 100;
+    : initialLaborRub + initialAiRub + riskReserveRub);
+  const initialTotalUsd = plan.initialTotalUsd ?? Math.round((initialTotalRub / planRubPerUsd) * 100) / 100;
 
   const confirmedLaborRub = Number(costVals.confirmedLaborRub) || 0;
   const confirmedAiRub = Number(costVals.confirmedAiRub) || 0;
@@ -420,6 +466,7 @@ export function computeProjectLifecycleModel(
       forecastTotalRub,
       forecastTotalUsd,
       budgetDeltaRub,
+      planRubPerUsd,
       rubPerUsd,
       fxSource: fx.source || 'baseline',
       fxDate: fx.effectiveDate || cost.asOf || '',

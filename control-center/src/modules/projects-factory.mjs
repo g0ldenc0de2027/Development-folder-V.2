@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { readJsonSafe } from '../core/config-store.mjs';
-import { normalizeProjectPlan } from '../core/project-lifecycle.mjs';
+import { normalizeStoredProjectPlan } from '../core/project-lifecycle.mjs';
 import { discoverWorkspaceTargets, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
 import { resolveScopedPath } from '../core/redaction.mjs';
 
@@ -79,7 +79,7 @@ export function createProjectsFactoryModule() {
 
             const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000 });
             if (action === 'scaffold_create' && res.ok && res.data?.projectPlan) {
-              const normPlan = normalizeProjectPlan(res.data.projectPlan);
+              const normPlan = normalizeStoredProjectPlan(res.data.projectPlan);
               if (normPlan) {
                 const cfg = await store.readControlConfig();
                 cfg.projectPlans = { ...(cfg.projectPlans || {}), [name]: normPlan };

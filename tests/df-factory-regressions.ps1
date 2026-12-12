@@ -505,6 +505,18 @@ try {
             ($budget.initialTotalRub -is [long] -or $budget.initialTotalRub -is [int])
         ) "R-025: $rub RUB with $reserve RUB reserve"
     }
+    # Explicit edits and saved automatic estimates have different hour bounds.
+    $auto = (New-DfProject @budgetArgs -DryRun -Tier C3 -PlannedTasks 10000 -RateRub 1000000 -PlannedAiUsd 1000000 -RiskBufferPct 100).projectPlan
+    Assert-That (
+        $auto.source -ceq 'df-new-baseline' -and $auto.tier -ceq 'C3' -and $auto.plannedHours -eq 60000 -and
+        $auto.initialLaborRub -eq 60000000000 -and $auto.initialAiRub -eq 85000000 -and
+        $auto.riskReserveRub -eq 60085000000 -and $auto.initialTotalRub -eq 120170000000 -and
+        $auto.initialTotalUsd -eq 1413764705.88
+    ) 'R-025: C3 with 10000 tasks records the full 60000-hour estimate'
+    $overLimit = $false
+    try { $null = New-DfProject @budgetArgs -DryRun -Tier C3 -PlannedHours 50001 }
+    catch { $overLimit = $_.Exception.Message -ceq 'FACTORY_INVALID_PLAN_PARAM' }
+    Assert-That $overLimit 'R-025: explicit 50001-hour input remains invalid'
     $large = New-DfProject @budgetArgs -PlannedHours 50000 -RateRub 1000000 -PlannedAiUsd 1000000 -RiskBufferPct 100
     $persisted = [IO.File]::ReadAllText((Join-Path $large.targetDir 'plan/project-plan.json'), $utf8) | ConvertFrom-Json
     $largeBrief = [IO.File]::ReadAllText((Join-Path $large.targetDir 'spec/delivery-brief.md'), $utf8)
@@ -513,7 +525,7 @@ try {
         $persisted.riskReserveRub -eq 50085000000 -and $persisted.initialTotalRub -is [long] -and
         $persisted.initialTotalRub -eq 100170000000 -and $persisted.initialTotalUsd -eq 1178470588.24 -and
         $largeBrief.Contains('100170000000 RUB')
-    ) 'R-025: full-range estimate persists as a number and matches the generated brief'
+    ) 'R-025: explicit 50000-hour estimate persists as a number and matches the generated brief'
 
     # 7. T-270: Day-1 schedule/cost baseline parameters & fail-closed validation
     $plannedProj = New-DfProject -ControlPlaneRoot $repoRoot -Name 'planned-api' -Destination $fixtureRoot -Profiles @('py-api') -Tier 'C2' -StartDate '2026-12-07' -PlannedTasks 10 -PlannedHours 60 -HoursPerDay 6 -WorkDaysPerWeek 5 -RateRub 2000 -PlannedAiUsd 100 -RiskBufferPct 20
