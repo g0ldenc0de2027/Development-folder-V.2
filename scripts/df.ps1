@@ -980,7 +980,8 @@ switch ($commandKey) {
                 }
                 if ($parsed.Values.Contains('BaseRef')) { $scopeArgs['BaseRef'] = [string]$parsed.Values['BaseRef'] }
                 & (Join-Path $PSScriptRoot 'verify-task-scope.ps1') @scopeArgs
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                # An in-process .ps1 may complete without setting a native exit code.
+                if (-not $?) { Fail 'DF_TASK_SCOPE_FAILED' }
                 break
             }
 

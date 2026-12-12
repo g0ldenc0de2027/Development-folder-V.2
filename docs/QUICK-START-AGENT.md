@@ -25,7 +25,8 @@ pwsh -NoProfile -File scripts/df.ps1 task audit
 # 2. Создать изолированный worktree и карточку задачи
 pwsh -NoProfile -File scripts/df.ps1 task new -TaskId T-NNN -Slug short-slug -Title "Описание задачи" -BaseRef origin/main
 
-# 3. Заполнить ## Зона файлов в tasks/T-NNN-short-slug.md и проверить границы перед push
+# 3. До разработки заполнить ## Зона файлов в tasks/T-NNN-short-slug.md.
+# После локального коммита из чистого дерева задачи проверить HEAD: нужны TASK-SCOPE=PASS и код 0.
 pwsh -NoProfile -File scripts/df.ps1 task scope -TaskId T-NNN -BaseRef origin/main
 ```
 
