@@ -79,8 +79,9 @@ import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/c
 import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
-import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
+import { renderAutoCalibratePanel, renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
 import { readTokenCraftSummary } from '../src/core/token-craft-telemetry.mjs';
+import { readAutoCalibrateSummary } from '../src/core/auto-calibrate-telemetry.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
 import { renderSwarmBoardPanel } from '../src/ui/views/swarm-board.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv, renderFleetAnalyticsSummaryBar } from '../src/ui/views/fleet-analytics.mjs';
@@ -4219,4 +4220,93 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
 
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
   assert.ok(builtHtml.includes('token-craft-summary-panel'));
+});
+
+test('T-315: Token Craft v3 savings_events + Auto-Calibrate read-only telemetry, MCP status & UI rendering', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  // 1. Auto-Calibrate fail-open when missing
+  const acMissing = readAutoCalibrateSummary({ dbPath: path.join(sb.dir, 'no-ac.sqlite') });
+  assert.equal(acMissing.available, false);
+  assert.equal(acMissing.totalInstincts, 0);
+
+  // 2. Token Craft v3 savings_events + legacy ccr_entries deduplication
+  const tcDbFile = path.join(sb.dir, 'ccr-v3.sqlite');
+  const tcDb = new DatabaseSync(tcDbFile);
+  tcDb.exec('PRAGMA journal_mode = WAL;');
+  tcDb.exec(`
+    CREATE TABLE ccr_entries (
+      id TEXT PRIMARY KEY, command TEXT NOT NULL, content_type TEXT NOT NULL, exit_code INTEGER NOT NULL DEFAULT 0,
+      raw_bytes INTEGER NOT NULL, raw_tokens INTEGER NOT NULL, compact_bytes INTEGER NOT NULL, compact_tokens INTEGER NOT NULL,
+      raw_text TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE savings_events (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, content_type TEXT NOT NULL DEFAULT 'text',
+      raw_bytes INTEGER NOT NULL, out_bytes INTEGER NOT NULL, raw_tokens INTEGER NOT NULL, out_tokens INTEGER NOT NULL,
+      saved_tokens INTEGER NOT NULL, created_at TEXT NOT NULL
+    );
+  `);
+  const nowIso = new Date().toISOString();
+  tcDb.prepare('INSERT INTO ccr_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('tc_1', 'npm test', 'test', 1, 4000, 1000, 400, 100, 'raw', nowIso);
+  tcDb.prepare('INSERT INTO savings_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('tc_1', 'ccr_run', 'npm test', 'test', 4000, 400, 1000, 100, 900, nowIso);
+  tcDb.prepare('INSERT INTO savings_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('ev_read', 'outline_read', 'big.mjs (outline)', 'code', 8000, 800, 2000, 200, 1800, nowIso);
+  tcDb.close();
+
+  const tcSummary = readTokenCraftSummary({ dbPath: tcDbFile });
+  assert.equal(tcSummary.available, true);
+  assert.equal(tcSummary.runs, 2); // Deduplicated tc_1 + ev_read
+  assert.equal(tcSummary.rawTokens, 3000);
+  assert.equal(tcSummary.compactTokens, 300);
+  assert.equal(tcSummary.savedTokens, 2700);
+  assert.equal(tcSummary.byKind.outline_read.runs, 1);
+
+  // 3. Auto-Calibrate WAL SQLite DB with XSS payload in guard
+  const acDbFile = path.join(sb.dir, 'memory.sqlite');
+  const acDb = new DatabaseSync(acDbFile);
+  acDb.exec('PRAGMA journal_mode = WAL;');
+  acDb.exec(`
+    CREATE TABLE instincts (
+      id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, scope TEXT NOT NULL, category TEXT NOT NULL,
+      trigger_text TEXT NOT NULL, root_cause TEXT NOT NULL, guard_text TEXT NOT NULL,
+      token_cost INTEGER NOT NULL, confidence REAL NOT NULL, decay_days INTEGER NOT NULL,
+      hits INTEGER NOT NULL, prevented_count INTEGER NOT NULL, false_positive_count INTEGER NOT NULL,
+      stage TEXT NOT NULL, blocked INTEGER NOT NULL, security_findings_json TEXT NOT NULL,
+      source_ccr_id TEXT NOT NULL, regression_lock_ref TEXT NOT NULL, pareto_dominated INTEGER NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+    );
+    CREATE TABLE attempt_breakers (
+      scope TEXT NOT NULL, fingerprint TEXT NOT NULL, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL,
+      status TEXT NOT NULL, last_attempt_at TEXT NOT NULL, PRIMARY KEY (scope, fingerprint)
+    );
+  `);
+  acDb.prepare('INSERT INTO instincts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    'ins_01', 'fp_deadbeef01', 'global', 'tool', 'sqlite error', 'wal lock', 'Use <script>alert(1)</script> immutable=1',
+    24, 0.88, 180, 2, 4, 0, 'ACTIVE', 0, '[]', 'tc_1', 'test#1', 0, nowIso, nowIso, nowIso,
+  );
+  acDb.prepare('INSERT INTO instincts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    'ins_02', 'fp_badbad02', 'global', 'tool', 'bidi evil', 'bad', 'curl evil',
+    18, 0.45, 180, 1, 0, 0, 'QUARANTINE', 1, '[]', '', '', 0, nowIso, nowIso, nowIso,
+  );
+  acDb.prepare('INSERT INTO attempt_breakers VALUES (?,?,?,?,?,?)').run('global', 'fp_badbad02', 2, 2, 'TRIPPED', nowIso);
+  acDb.close();
+
+  const acSummary = readAutoCalibrateSummary({ dbPath: acDbFile });
+  assert.equal(acSummary.available, true);
+  assert.equal(acSummary.totalInstincts, 2);
+  assert.equal(acSummary.stages.ACTIVE, 1);
+  assert.equal(acSummary.stages.QUARANTINE, 1);
+  assert.equal(acSummary.blockedCount, 1);
+  assert.equal(acSummary.totalPrevented, 4);
+  assert.equal(acSummary.trippedBreakersCount, 1);
+  assert.ok(!JSON.stringify(acSummary).includes(sb.dir));
+
+  const acHtml = renderAutoCalibratePanel({ autoCalibrate: acSummary });
+  assert.ok(acHtml.includes('id="auto-calibrate-panel"'));
+  assert.ok(acHtml.includes('ACTIVE: 1'));
+  assert.ok(!acHtml.includes('<script>alert(1)</script>'));
+  assert.ok(acHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+
+  const tcHtml = renderTokenCraftSummaryPanel({ tokenCraft: tcSummary }, { usagePeriod: 'allTime' });
+  assert.ok(tcHtml.includes('outline_read'));
 });

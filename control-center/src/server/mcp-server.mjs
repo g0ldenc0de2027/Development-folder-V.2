@@ -87,12 +87,17 @@ function buildCompactStatusText(dashboard) {
   const tcLine = tc.available && tc.runs > 0
     ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (-${tc.savedPercent}%, saved ${tc.savedTokens.toLocaleString('en-US')}, ${tc.runs} runs)`
     : null;
+  const ac = usage.autoCalibrate || {};
+  const acLine = ac.available && ac.totalInstincts > 0
+    ? `Auto-Calibrate: ${ac.totalInstincts} instincts (ACTIVE=${ac.stages?.ACTIVE || 0}, prevented=${ac.totalPrevented}, rate=${ac.preventionRatePct}%, tripped=${ac.trippedBreakersCount})`
+    : null;
 
   return [
     `DF Control Center | Queue: ${mission.queuePaused ? 'PAUSED' : 'ACTIVE'} | Active jobs: ${(mission.activeJobs || []).length}`,
     `Primary fleet: ${primary.join(', ')}`,
     `Tokens — today: ${tToday.toLocaleString('en-US')}, 7d: ${tWeek.toLocaleString('en-US')}, 30d: ${tMonth.toLocaleString('en-US')}`,
     ...(tcLine ? [tcLine] : []),
+    ...(acLine ? [acLine] : []),
     `Tickets: ${(queue.tickets || []).length} (collisions: ${(queue.collisions || []).length}) | Open PRs: ${prs.totalOpen || 0} (ready: ${prs.totalReady || 0})`,
   ].join('\n');
 }
@@ -295,6 +300,7 @@ export function createControlCenterMcpServer(ctx) {
             missionControl: dashboard.summaries['mission-control'],
             usageTotals: dashboard.summaries['usage-economics']?.totals,
             tokenCraft: dashboard.summaries['usage-economics']?.tokenCraft || null,
+            autoCalibrate: dashboard.summaries['usage-economics']?.autoCalibrate || null,
             prGate: dashboard.summaries['pr-release-gate'],
           },
         };

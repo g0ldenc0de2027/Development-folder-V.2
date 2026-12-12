@@ -833,6 +833,7 @@ registerView({
     const totToday = usage.totals?.today || {};
     const totMonth = usage.totals?.month || {};
     const tc = usage.tokenCraft || {};
+    const ac = usage.autoCalibrate || {};
     const tickets = queue.tickets || [];
     const reviewCount = tickets.filter((t) => t.status === 'READY_FOR_CROSS_VENDOR_REVIEW').length;
     const latestZip = backups.archives?.[0];
@@ -892,6 +893,11 @@ registerView({
           <div class="kpi-label"><span>Token Craft (Сжатие)</span><span class="pill ${tc.savedPercent > 0 ? 'pill-ok' : ''}">${tc.runs > 0 ? `−${esc(tc.savedPercent)}%` : (tc.available ? '0%' : 'OFF')}</span></div>
           <div class="kpi-value">${tc.runs > 0 ? `${fmtCompact(tc.rawTokens)} → ${fmtCompact(tc.compactTokens)}` : '—'}</div>
           <div class="kpi-sub">${tc.runs > 0 ? `Экономия: ${fmtCompact(tc.savedTokens)} ток. (${esc(tc.runs)} зап. · ${fmtUsd(tc.estimatedUsdSaved)})` : 'Запустите tc run -- &lt;cmd&gt; для учёта экономии'}</div>
+        </div>
+        <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
+          <div class="kpi-label"><span>Auto-Calibrate (Иммунитет)</span><span class="pill ${ac.trippedBreakersCount > 0 ? 'pill-warn' : (ac.stages?.ACTIVE > 0 ? 'pill-ok' : '')}">${ac.available ? `${esc(ac.preventionRatePct || 0)}%` : 'OFF'}</span></div>
+          <div class="kpi-value">${ac.available ? `${esc(ac.stages?.ACTIVE || 0)} <span class="section-sub">актив. / ${esc(ac.totalInstincts || 0)}</span>` : '—'}</div>
+          <div class="kpi-sub">${ac.available ? `Предотвращено: ${esc(ac.totalPrevented || 0)} · Предохр.: ${esc(ac.trippedBreakersCount || 0)}` : 'Ожидание ac capture / ac sync-ccr'}</div>
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
           <div class="kpi-label"><span>Квоты (Antigravity / Codex)</span></div>
@@ -1089,6 +1095,7 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
   };
   const pctClamped = Math.max(0, Math.min(100, Number(p.savedPercent) || 0));
   const recent = Array.isArray(tc.recentRuns) ? tc.recentRuns.slice(0, 5) : [];
+  const kindEntries = Object.entries(tc.byKind || {});
 
   return `
     <div class="panel" id="token-craft-summary-panel">
@@ -1099,8 +1106,9 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
             <span class="pill ${p.savedPercent > 0 ? 'pill-ok' : ''}">−${esc(p.savedPercent || 0)}%</span>
             <span class="pill pill-info">${esc(periodLabels[activeKey] || activeKey)}</span>
             <span class="pill">${esc(p.runs || 0)} зап.</span>
+            ${tc.storageMode && tc.storageMode !== 'uninitialized' ? `<span class="pill">${esc(tc.storageMode)}</span>` : ''}
           </div>
-          <div class="section-sub">Сжатие выводов команд (тесты, diff, логи) через <code>tc run -- &lt;cmd&gt;</code> с 100% возвратом оригинала в SQLite FTS5 CCR</div>
+          <div class="section-sub">Сжатие выводов команд, чтений (<code>tc read --outline</code>) и правил (<code>tc compress-md</code>) с 100% возвратом оригинала в SQLite FTS5 CCR</div>
         </div>
         <div class="inline-actions">
           ${tc.lastRunAtUtc ? `<span class="section-sub">Последний запуск: ${esc(formatCheckTimestamp(tc.lastRunAtUtc))}</span>` : '<span class="pill">Ожидание запусков tc run</span>'}
@@ -1129,6 +1137,10 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
             <div class="kpi-sub">API экв. $2/1M · ${esc(p.runs || 0)} запуск(ов)</div>
           </div>
         </div>
+        ${kindEntries.length > 0 ? `
+          <div class="chips-row" style="margin-top:8px;">
+            ${kindEntries.map(([k, v]) => `<span class="pill pill-info">${esc(k)}: ${esc(v.runs)} зап. · −${esc(v.savedPercent || 0)}% (${fmtCompact(v.savedTokens)})</span>`).join('')}
+          </div>` : ''}
         <div class="sub-box" style="margin-top:8px;">
           <div class="inline-actions" style="justify-content:space-between;margin-bottom:4px;">
             <span><strong>Сокращение объёма контекста</strong></span>
@@ -1148,6 +1160,72 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
                     <td class="mono">${fmtNum(r.rawTokens)}</td>
                     <td class="mono">${fmtNum(r.compactTokens)}</td>
                     <td class="mono" style="color:var(--ok);font-weight:700;">−${esc(r.savedPercent)}% (${fmtNum(r.savedTokens)})</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>` : ''}
+      </div>
+    </div>`;
+}
+
+export function renderAutoCalibratePanel(usage = {}) {
+  const ac = usage?.autoCalibrate || {};
+  const stages = ac.stages || { ACTIVE: 0, CANDIDATE: 0, QUARANTINE: 0, DEPRECATED: 0 };
+  const top = Array.isArray(ac.topInstincts) ? ac.topInstincts.slice(0, 6) : [];
+
+  return `
+    <div class="panel" id="auto-calibrate-panel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>🛡 Auto-Calibrate — Иммунитет и самосовершенствование</span>
+            <span class="pill ${stages.ACTIVE > 0 ? 'pill-ok' : ''}">ACTIVE: ${esc(stages.ACTIVE || 0)}</span>
+            <span class="pill pill-info">CANDIDATE: ${esc(stages.CANDIDATE || 0)}</span>
+            <span class="pill">QUARANTINE: ${esc(stages.QUARANTINE || 0)}</span>
+            ${ac.blockedCount > 0 ? `<span class="pill pill-danger">BLOCKED: ${esc(ac.blockedCount)}</span>` : ''}
+            ${ac.trippedBreakersCount > 0 ? `<span class="pill pill-warn">⚠ Breakers: ${esc(ac.trippedBreakersCount)}</span>` : ''}
+          </div>
+          <div class="section-sub">Замкнутый цикл иммунитета (<code>ac capture → recall → lock → quarantine → Pareto eval</code>) без лишнего MCP-налога</div>
+        </div>
+        <div class="inline-actions">
+          ${ac.storageMode && ac.storageMode !== 'uninitialized' ? `<span class="pill">${esc(ac.storageMode)}</span>` : '<span class="pill">Ожидание ac capture</span>'}
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Инстинкты (всего)</span><span class="pill">${esc(ac.avgTokenCost || 0)} ток. ср.</span></div>
+            <div class="kpi-value">${fmtNum(ac.totalInstincts || 0)}</div>
+            <div class="kpi-sub">ACTIVE ${esc(stages.ACTIVE || 0)} · DEPRECATED ${esc(stages.DEPRECATED || 0)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Предотвращено повторов</span><span class="pill ${ac.preventionRatePct > 0 ? 'pill-ok' : ''}">${esc(ac.preventionRatePct || 0)}%</span></div>
+            <div class="kpi-value" style="color:var(--ok);">${fmtNum(ac.totalPrevented || 0)}</div>
+            <div class="kpi-sub">Повторы (hits): ${fmtNum(ac.totalHits || 0)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Ложные срабатывания</span><span class="pill ${ac.falsePositiveRatePct > 10 ? 'pill-warn' : ''}">${esc(ac.falsePositiveRatePct || 0)}%</span></div>
+            <div class="kpi-value">${fmtNum(ac.totalFalsePositives || 0)}</div>
+            <div class="kpi-sub">Порог отката (ratchet): авто-демоут</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>2-Attempt Breakers</span><span class="pill ${ac.trippedBreakersCount > 0 ? 'pill-warn' : 'pill-ok'}">${ac.trippedBreakersCount > 0 ? 'TRIPPED' : 'OPEN'}</span></div>
+            <div class="kpi-value">${fmtNum(ac.trippedBreakersCount || 0)}</div>
+            <div class="kpi-sub">Эскалация после 2 неудачных попыток</div>
+          </div>
+        </div>
+        ${top.length > 0 ? `
+          <div class="table-wrap" style="margin-top:8px;">
+            <table class="cc-table">
+              <thead><tr><th>ID / Fingerprint</th><th>Стадия</th><th>Conf</th><th>Prev / Hits</th><th>Защитный guard</th></tr></thead>
+              <tbody>
+                ${top.map((t) => `
+                  <tr>
+                    <td class="mono">${esc(t.id)} <span class="section-sub">${esc(t.fingerprint)}</span></td>
+                    <td><span class="pill ${t.stage === 'ACTIVE' ? 'pill-ok' : 'pill-info'}">${esc(t.stage)}</span></td>
+                    <td class="mono">${esc(t.confidence)}</td>
+                    <td class="mono">${esc(t.preventedCount)} / ${esc(t.hits)}</td>
+                    <td>${esc(t.guard)}</td>
                   </tr>`).join('')}
               </tbody>
             </table>
@@ -1342,6 +1420,8 @@ registerView({
 
     return `
       ${renderTokenCraftSummaryPanel(usage, state)}
+
+      ${renderAutoCalibratePanel(usage, state)}
 
       ${renderCacheIntelligencePanel(usage, state)}
 
