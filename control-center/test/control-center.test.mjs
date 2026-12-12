@@ -1322,6 +1322,110 @@ test('T-270: project-analytics auto-discovers Projects/*, syncs plan/project-pla
   assert.ok(velHtml.includes('Калибратор планирования (Факт → План)'));
 });
 
+test('R-026: plan buffers, scenario bounds and PERT hours keep their own meaning in both views', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const roots = { pluginRoot: CC_ROOT, devFolderRoot: sb.dir, dataDir: sb.dataDir };
+  const dir = path.join(sb.dir, 'Projects', 'calendar');
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: 'Calendar' }));
+  const plan = {
+    startDate: '2026-12-07', targetEndDate: '2026-12-26', pessimisticEndDate: '2026-12-31',
+    plannedHours: 20, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 20,
+  };
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  await fs.writeFile(file, JSON.stringify(plan));
+  const analytics = createProjectAnalyticsModule();
+  const bridge = new ProjectViewerBridge({ roots });
+  const projectViewer = { getStatus: async () => ({ lastFullProjects: bridge.lastFullProjects }) };
+  const fetch0 = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch0; });
+  let snapshot;
+  globalThis.fetch = async url => ({
+    ok: true, json: async () => url.endsWith('summary') ? [snapshot] : {},
+  });
+  const scenario = { state: 'available', method: 'scenario', earliest: '2026-12-12', latest: '2026-12-17' };
+  const cache = { ...plan };
+  delete cache.pessimisticEndDate;
+  const read = projectPlan => analytics.getSummary({ roots, controlConfig: { projectPlans: { calendar: projectPlan } } });
+  const reopened = await read(cache);
+  const reopenedSchedule = reopened.data.lifecycleByProject.calendar.schedule;
+  assert.equal(reopenedSchedule.planWithBufferEndDate, '2026-12-31');
+  assert.equal(reopenedSchedule.bufferDateSource, 'project_plan');
+  const edited = await read({ ...cache, riskBufferPct: 10 });
+  const editedSchedule = edited.data.lifecycleByProject.calendar.schedule;
+  assert.equal(editedSchedule.bufferDateSource, 'calculated_plan');
+  assert.equal(editedSchedule.planWithBufferEndDate, '2026-12-28');
+  for (const [source, bound, historical] of [
+    [null, null, null],
+    [scenario, '2026-12-17', null],
+    [{ ...scenario, asOf: '2026-12-11' }, '2026-12-17', null],
+    [{ ...scenario, asOf: '2026-12-12' }, null, null],
+    [{ ...scenario, asOf: '2026-02-30' }, null, null],
+    [{ ...scenario, earliest: null }, null, null],
+    [{ ...scenario, state: 'not_assessed' }, null, null],
+    [{ ...scenario, latest: '2026-02-30' }, null, null],
+    [{ ...scenario, latest: '2026-12-11' }, null, null],
+    [{ state: 'available', method: 'pert', pert: { p85Hours: 23.47 } }, null, null],
+    [{ state: 'forecast', pessimisticDate: '2027-01-02' }, null, '2027-01-02'],
+  ]) {
+    const id = source ? 'viewer-id' : 'calendar';
+    if (source) {
+      snapshot = { id, sources: [{ path: 'calendar' }], dateForecast: source };
+      await bridge.fetchLiveSnapshots('http://127.0.0.1:8777/');
+    }
+    const { data } = await analytics.getSummary({ roots, projectViewer, controlConfig: {} });
+    const sch = data.lifecycleByProject[id].schedule;
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({
+        dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: id,
+      });
+      assert.ok(!/P85/i.test(html), view + ' must not label a date as statistical without a distribution');
+      assert.ok(html.includes('План с резервом: 2026-12-31'));
+      assert.ok(!html.includes('2026-12-31 · 24 раб. дн.'));
+      assert.equal(html.includes('Поздняя дата сценария: 2026-12-17'), Boolean(bound));
+      assert.equal(html.includes('Оценка Viewer: 2027-01-02'), Boolean(historical));
+    }
+    assert.equal(sch.planWithBufferEndDate, plan.pessimisticEndDate);
+    assert.equal(sch.bufferDateSource, 'project_plan');
+    assert.equal(sch.scenarioLatestDate, bound);
+    assert.equal(sch.p85EndDate, null);
+    assert.equal(sch.pessimisticEndDate, historical || plan.pessimisticEndDate);
+    if (!source) assert.equal(data.projects[0].dateForecast.pessimisticDate, null);
+  }
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), plan);
+});
+
+test('R-026: a computed buffer differs from a recorded date and an unsaved default', () => {
+  const plan = { startDate: '2026-12-07', plannedHours: 20, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 20 };
+  for (const [input, source] of [[plan, 'calculated_plan'], [null, 'calculated_default']]) {
+    const { schedule } = computeProjectLifecycleModel({ id: 'draft' }, { savedPlan: input, todayIso: '2026-12-07' });
+    assert.equal(schedule.bufferDateSource, source);
+    assert.equal(schedule.p85EndDate, null);
+    assert.equal(schedule.scenarioLatestDate, null);
+    assert.equal(schedule.pessimisticEndDate, schedule.planWithBufferEndDate);
+    if (input) assert.equal(schedule.planWithBufferEndDate, '2026-12-30');
+  }
+});
+
+test('R-026: reject stale or impossible forecast dates without changing a recorded plan', () => {
+  const plan = { startDate: '2026-12-07', pessimisticEndDate: '2026-12-29', plannedHours: 20, hoursPerDay: 1,
+    workDaysPerWeek: 7, riskBufferPct: 15 };
+  const forecast = { state: 'available', method: 'scenario', earliest: '2026-12-12', latest: '2026-12-17' };
+  const schedule = (dateForecast, savedPlan = plan, stale = false) =>
+    computeProjectLifecycleModel({ id: 'calendar', dateForecast, stale }, { savedPlan }).schedule;
+  assert.equal(schedule(forecast, plan, true).scenarioLatestDate, null);
+  assert.equal(schedule({ state: 'forecast', pessimisticDate: '2027-01-02' }, plan, true).viewerEstimateDate, null);
+  for (const pessimisticEndDate of ['2026-12-06', '2027-02-29', '0000-12-01', 20261207]) {
+    const checked = schedule({}, { ...plan, pessimisticEndDate });
+    assert.equal(checked.bufferDateSource, 'calculated_plan');
+    assert.equal(checked.planWithBufferEndDate, '2026-12-29');
+  }
+  const historical = schedule({}, { ...plan, startDate: '0099-12-07', pessimisticEndDate: '0099-12-29' });
+  assert.equal(historical.planWithBufferEndDate, '0099-12-29');
+  assert.equal(historical.bufferDateSource, 'project_plan');
+});
+
 test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead hybrid write, ARBITER SQLite bridge, and SVG visualizations', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));

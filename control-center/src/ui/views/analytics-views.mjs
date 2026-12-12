@@ -116,6 +116,12 @@ function renderLifecyclePassport(lc, project) {
   const sch = lc.schedule;
   const c = lc.cost;
   const startHint = SOURCE_LABELS[lc.startSource] || lc.startSource;
+  const bufferLabel = sch.bufferDateSource === 'project_plan' ? 'План с резервом'
+    : sch.bufferDateSource === 'calculated_plan' ? 'Расчёт с резервом' : 'Ориентир с резервом по умолчанию';
+  const bufferDays = sch.bufferDateSource === 'project_plan' ? '' : ` · ${sch.bufferedWorkDays} раб. дн.`;
+  const forecastNote = sch.scenarioLatestDate ? `Поздняя дата сценария: ${sch.scenarioLatestDate}`
+    : sch.viewerEstimateDate ? `Оценка Viewer: ${sch.viewerEstimateDate} · метод не указан`
+      : `Остаток: ${sch.remainingDays} дн.`;
   const spiTone = sch.status === 'DELAYED' ? 'pill-danger' : (sch.status === 'AT_RISK' ? 'pill-warn' : 'pill-ok');
 
   return `
@@ -139,12 +145,12 @@ function renderLifecyclePassport(lc, project) {
           <div class="kpi-card">
             <div class="kpi-label"><span>План сдачи</span><span class="pill">${sch.baseWorkDays} раб. дн.</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.plannedEndDate || '—')}</div>
-            <div class="kpi-sub">Буфер (+${lc.plan.riskBufferPct}%): ${sch.bufferedWorkDays} раб. дн.</div>
+            <div class="kpi-sub">${esc(bufferLabel)}: ${esc(sch.planWithBufferEndDate || '—')}${esc(bufferDays)}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>${sch.completedAt ? 'Факт завершения' : 'Предполагаемый конец'}</span><span class="pill ${spiTone}">${esc(sch.statusLabel)}</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.forecastEndDate || '—')}</div>
-            <div class="kpi-sub">${sch.pessimisticEndDate ? `Пессимист. (P85): ${esc(sch.pessimisticEndDate)}` : `Остаток: ${sch.remainingDays} дн.`}</div>
+            <div class="kpi-sub">${esc(forecastNote)}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>Начальная цена проекта</span><span class="pill">От приёмки</span></div>
