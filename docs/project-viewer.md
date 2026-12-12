@@ -222,6 +222,6 @@ pwsh -NoProfile -File ./scripts/sync-project-merge-history.ps1 -HistoryPath 'П�
 
 ## Темы, локализация, Velocity и защита маршрута (V3)
 
-- UI Command Center (`scripts/project-viewer.html`) поддерживает 18 комбинаций темы/акцента (`system|light|dark` × 9 акцентов) по WCAG 2.2 AA (`>= 4.5:1`, включая `--vel-heat-ink` для `.heat-3`/`.heat-4`), все 10 активных локалей Правила 15 (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` RTL с `<bdi>` и LTR-полосой графиков, `fr`, `bn`, `pt-BR`, `de`; 87 ключей i18n = 870 строк) и единую точку запуска `df viewer start|sync`.
+- В UI Command Center (`scripts/project-viewer.html`) три режима темы (`system|light|dark`) и девять акцентов: 27 вариантов настройки (3 × 9). Режим `system` использует светлую или тёмную тему ОС. Получается 18 цветовых сочетаний (2 × 9). Контраст по WCAG 2.2 AA: `>= 4.5:1`, включая `--vel-heat-ink` для `.heat-3`/`.heat-4`. Поддерживаются все 10 активных локалей Правила 15 (`ru`, `en`, `zh-Hans`, `hi`, `es`, `ar` RTL с `<bdi>` и LTR-полосой графиков, `fr`, `bn`, `pt-BR`, `de`; 87 ключей i18n = 870 строк) и единая точка запуска `df viewer start|sync`.
 - Слой аналитики Worklog & Velocity (`scripts/lib/ProjectVelocity.psm1`, маршрут `GET /velocity`) работает полностью локально по UTC/DST-безопасной сетке.
 - HTTP-маршрутизатор `scripts/project-viewer.ps1` проверяет session route token постоянным по времени сравнением (`CryptographicOperations::FixedTimeEquals`) и отклоняет UNC/`not local drive` в `entry.roots`.
