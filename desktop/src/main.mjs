@@ -159,6 +159,10 @@ function resolveDesktopUiHtml(uiBundlePath = '') {
   ].join('');
 }
 
+const SEARCH_UNAVAILABLE = Object.freeze({
+  ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED',
+});
+
 export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataRoot = '', arbiterDbPath = '' } = {}) {
   if (role !== 'renderer' || !BRIDGE_CHANNELS.includes(channel)) {
     throw new Error('FORBIDDEN_BRIDGE_CHANNEL');
@@ -170,7 +174,7 @@ export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataR
         !payload.query.trim() || payload.query.length > 4096) {
       throw new Error('INVALID_BRIDGE_PAYLOAD');
     }
-    return { ok: true, channel, payload: { query: payload.query, results: [] } };
+    return SEARCH_UNAVAILABLE;
   }
 
   if (payload !== undefined && (!isRecord(payload) || Reflect.ownKeys(payload).length)) {
@@ -311,7 +315,10 @@ export function createDesktopServer({
     }
 
     if (request.method === 'GET' && pathname === '/api/health') {
-      sendJson(response, 200, { ok: true, bridgeChannels: BRIDGE_CHANNELS, dataRootConfigured: true, dataRootName: path.basename(dataRoot), allowLan });
+      sendJson(response, 200, {
+        ok: true, bridgeChannels: BRIDGE_CHANNELS, unavailableBridgeChannels: [SEARCH_UNAVAILABLE.channel],
+        dataRootConfigured: true, dataRootName: path.basename(dataRoot), allowLan,
+      });
       return;
     }
 
@@ -320,7 +327,8 @@ export function createDesktopServer({
         const body = await readBridgeRequest(request);
         if (!isRecord(body)) throw new Error('INVALID_BRIDGE_PAYLOAD');
         const { channel, payload } = body;
-        sendJson(response, 200, invokeBridgeChannel({ channel, payload, dataRoot, arbiterDbPath }));
+        const result = invokeBridgeChannel({ channel, payload, dataRoot, arbiterDbPath });
+        sendJson(response, result.error === SEARCH_UNAVAILABLE.error ? 501 : 200, result);
       } catch (error) {
         if (response.destroyed) return;
         const statuses = new Map([
