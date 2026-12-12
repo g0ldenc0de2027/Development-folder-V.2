@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { tokenCraftChange } from './token-craft-change.mjs';
 
 function emptyPeriod() {
   return {
@@ -16,9 +17,11 @@ function emptyPeriod() {
   };
 }
 
-export function emptyTokenCraftSummary() {
+export function emptyTokenCraftSummary(sourceState = 'missing') {
   return {
     available: false,
+    sourceState,
+    checkedAtUtc: new Date(Date.now()).toISOString(),
     source: 'token-craft-ccr',
     ...emptyPeriod(),
     lastRunAtUtc: null,
@@ -41,22 +44,34 @@ export function resolveTokenCraftDbPath(explicitPath = '') {
   return path.join(base, 'token-craft', 'ccr.sqlite');
 }
 
-function finalizePeriod({ runs = 0, rawTokens = 0, compactTokens = 0, rawBytes = 0, compactBytes = 0, usdPer1MTokens = 2.0 }) {
-  const cleanRuns = Math.max(0, Number(runs) || 0);
-  const cleanRaw = Math.max(0, Number(rawTokens) || 0);
-  const cleanCompact = Math.max(0, Number(compactTokens) || 0);
-  const savedTokens = Math.max(0, cleanRaw - cleanCompact);
-  const savedPercent = cleanRaw > 0 ? Math.round((savedTokens / cleanRaw) * 1000) / 10 : 0;
-  const estimatedUsdSaved = Math.round(((savedTokens * usdPer1MTokens) / 1_000_000) * 10000) / 10000;
+function changeWithLegacySavings(rawTokens, compactTokens, usdPer1MTokens) {
+  const change = tokenCraftChange({ rawTokens, compactTokens, usdPer1MTokens });
+  if (change.deltaTokens === null) {
+    return { ...change, savedTokens: null, savedPercent: null, estimatedUsdSaved: null };
+  }
+  // Existing readers ask for savings only. The signed fields above also
+  // describe growth; the compatibility counters cannot represent it.
   return {
-    runs: cleanRuns,
-    rawTokens: cleanRaw,
-    compactTokens: cleanCompact,
-    savedTokens,
-    savedPercent,
-    rawBytes: Math.max(0, Number(rawBytes) || 0),
-    compactBytes: Math.max(0, Number(compactBytes) || 0),
-    estimatedUsdSaved,
+    ...change,
+    savedTokens: change.deltaTokens < 0 ? -change.deltaTokens : 0,
+    savedPercent: change.deltaPercent < 0 ? -change.deltaPercent : 0,
+    estimatedUsdSaved: change.estimatedUsdDelta === null ? null
+      : Math.round(Math.max(0, -change.estimatedUsdDelta) * 10000) / 10000,
+  };
+}
+
+function finalizePeriod(agg, prefix, usdPer1MTokens) {
+  // SUM skips NULL. Preserve the known run count but do not report a partial
+  // comparison or let it erase a complete, narrower window.
+  const runs = agg[prefix + '_runs'] ?? 0;
+  const available = !agg[prefix + '_incomplete'];
+  const rawTokens = available ? agg[prefix + '_raw_tok'] ?? 0 : null;
+  const compactTokens = available ? agg[prefix + '_cmp_tok'] ?? 0 : null;
+  return {
+    available, runs, rawTokens, compactTokens,
+    ...changeWithLegacySavings(rawTokens, compactTokens, usdPer1MTokens),
+    rawBytes: agg[prefix + '_raw_bytes'] ?? 0,
+    compactBytes: agg[prefix + '_cmp_bytes'] ?? 0,
   };
 }
 
@@ -70,16 +85,17 @@ export function readTokenCraftSummary({
   recentLimit = 5,
 } = {}) {
   const targetPath = resolveTokenCraftDbPath(dbPath);
-  if (!targetPath || !fs.existsSync(targetPath)) {
-    return emptyTokenCraftSummary();
-  }
-
   let db;
   try {
+    if (!fs.statSync(targetPath).isFile()) return emptyTokenCraftSummary('unreadable');
     db = new DatabaseSync(targetPath, { readOnly: true });
+    const columns = new Set(db.prepare('PRAGMA table_info(ccr_entries)').all().map(c => c.name));
+    const required = ['id', 'command', 'content_type', 'exit_code', 'raw_bytes', 'compact_bytes',
+      'raw_tokens', 'compact_tokens', 'created_at'];
+    if (!required.every(name => columns.has(name))) return emptyTokenCraftSummary('unsupported');
     return summarizeTokenCraftDb(db, { usdPer1MTokens, recentLimit });
-  } catch {
-    return emptyTokenCraftSummary();
+  } catch (error) {
+    return emptyTokenCraftSummary(error?.code === 'ENOENT' ? 'missing' : 'unreadable');
   } finally {
     if (db) {
       try {
@@ -117,11 +133,17 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
   // consistent across the three rolling counters and their components.
   const agg = db.prepare(`
     WITH timed AS MATERIALIZED (
-      SELECT ${instantSql} AS at_utc, raw_tokens, compact_tokens, raw_bytes, compact_bytes
+      SELECT ${instantSql} AS at_utc, raw_tokens, compact_tokens, raw_bytes, compact_bytes,
+        (typeof(raw_tokens) <> 'integer' OR raw_tokens < 0
+          OR typeof(compact_tokens) <> 'integer' OR compact_tokens < 0) AS incomplete
       FROM ccr_entries
     )
     SELECT
       COUNT(*) AS all_runs,
+      COUNT(*) FILTER (WHERE incomplete) AS all_incomplete,
+      COUNT(*) FILTER (WHERE incomplete AND at_utc >= julianday($today)) AS today_incomplete,
+      COUNT(*) FILTER (WHERE incomplete AND at_utc >= julianday($week)) AS week_incomplete,
+      COUNT(*) FILTER (WHERE incomplete AND at_utc >= julianday($month)) AS month_incomplete,
       COUNT(*) - COUNT(at_utc) AS undated_runs,
       SUM(raw_tokens) AS all_raw_tok,
       SUM(compact_tokens) AS all_cmp_tok,
@@ -148,44 +170,20 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
   `).get({ $today: todayIso, $week: weekIso, $month: monthIso, $cutoff: asOfUtc }) || {};
 
   const periods = {
-    today: finalizePeriod({
-      runs: agg.today_runs,
-      rawTokens: agg.today_raw_tok,
-      compactTokens: agg.today_cmp_tok,
-      rawBytes: agg.today_raw_bytes,
-      compactBytes: agg.today_cmp_bytes,
-      usdPer1MTokens,
-    }),
-    week: finalizePeriod({
-      runs: agg.week_runs,
-      rawTokens: agg.week_raw_tok,
-      compactTokens: agg.week_cmp_tok,
-      rawBytes: agg.week_raw_bytes,
-      compactBytes: agg.week_cmp_bytes,
-      usdPer1MTokens,
-    }),
-    month: finalizePeriod({
-      runs: agg.month_runs,
-      rawTokens: agg.month_raw_tok,
-      compactTokens: agg.month_cmp_tok,
-      rawBytes: agg.month_raw_bytes,
-      compactBytes: agg.month_cmp_bytes,
-      usdPer1MTokens,
-    }),
-    allTime: finalizePeriod({
-      runs: agg.all_runs,
-      rawTokens: agg.all_raw_tok,
-      compactTokens: agg.all_cmp_tok,
-      rawBytes: agg.all_raw_bytes,
-      compactBytes: agg.all_cmp_bytes,
-      usdPer1MTokens,
-    }),
+    today: finalizePeriod(agg, 'today', usdPer1MTokens),
+    week: finalizePeriod(agg, 'week', usdPer1MTokens),
+    month: finalizePeriod(agg, 'month', usdPer1MTokens),
+    allTime: finalizePeriod(agg, 'all', usdPer1MTokens),
   };
 
   // Undated entries still contribute to history, but a dated total would
   // be incomplete. Keep the typed counters for legacy readers.
   if (agg.undated_runs > 0) {
-    for (const key of ['today', 'week', 'month']) periods[key].available = false;
+    for (const key of ['today', 'week', 'month']) {
+      Object.assign(periods[key], {
+        available: false, deltaTokens: null, deltaPercent: null, estimatedUsdDelta: null,
+      });
+    }
   }
 
   const limit = Math.max(0, Math.min(25, Number(recentLimit) || 5));
@@ -201,10 +199,8 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
     : [];
 
   const recentRuns = recentRows.map((row) => {
-    const rawTokens = Math.max(0, Number(row.raw_tokens) || 0);
-    const compactTokens = Math.max(0, Number(row.compact_tokens) || 0);
-    const savedTokens = Math.max(0, rawTokens - compactTokens);
-    const savedPercent = rawTokens > 0 ? Math.round((savedTokens / rawTokens) * 1000) / 10 : 0;
+    const rawTokens = row.raw_tokens;
+    const compactTokens = row.compact_tokens;
     return {
       id: String(row.id || ''),
       command: String(row.command || '').slice(0, 80),
@@ -212,14 +208,14 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
       exitCode: Number(row.exit_code || 0),
       rawTokens,
       compactTokens,
-      savedTokens,
-      savedPercent,
+      ...changeWithLegacySavings(rawTokens, compactTokens, usdPer1MTokens),
       createdAtUtc: row.created_at ? String(row.created_at) : null,
     };
   });
 
   return {
-    available: true,
+    sourceState: periods.allTime.available ? 'ready' : 'incomplete',
+    checkedAtUtc: asOfUtc,
     source: 'token-craft-ccr',
     ...periods.allTime,
     asOfUtc,

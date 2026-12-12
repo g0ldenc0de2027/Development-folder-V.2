@@ -11,6 +11,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
+import { tokenCraftChange, tokenCraftPercent } from '../core/token-craft-change.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
@@ -84,9 +85,11 @@ function buildCompactStatusText(dashboard) {
   const tWeek = tot.week?.totalTokens || 0;
   const tMonth = tot.month?.totalTokens || 0;
   const tc = usage.tokenCraft || {};
-  const tcLine = tc.available && tc.runs > 0
-    ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (-${tc.savedPercent}%, saved ${tc.savedTokens.toLocaleString('en-US')}, ${tc.runs} runs)`
-    : null;
+  const change = tokenCraftChange(tc);
+  const tcLine = tc.available && tc.runs > 0 && change.deltaTokens !== null
+    ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (${tokenCraftPercent(change, '-')}, delta ${change.deltaTokens.toLocaleString('en-US', { signDisplay: 'exceptZero' })}, ${tc.runs} runs; local estimate)`
+    : tc.available && tc.runs === 0 ? 'Token Craft: 0 runs'
+      : tc.sourceState ? 'Token Craft: data unavailable' : null;
 
   return [
     `DF Control Center | Queue: ${mission.queuePaused ? 'PAUSED' : 'ACTIVE'} | Active jobs: ${(mission.activeJobs || []).length}`,
