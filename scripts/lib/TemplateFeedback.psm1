@@ -211,7 +211,8 @@ function Test-TfManagedPath {
 function Get-TfManagedDiskFiles {
     param(
         [Parameter(Mandatory)][string]$RootDir,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$Config
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
+        [switch]$WithGitBlob
     )
 
     $rootFull = Assert-TfLocalPath -Path $RootDir -MustExist $true
@@ -242,6 +243,21 @@ function Get-TfManagedDiskFiles {
                     sha256   = Get-TfSha256Hex -Bytes $bytes
                     bytes    = $bytes.LongLength
                 }
+                if ($WithGitBlob) {
+                    # Compute Git's object ID from the same bytes as the SHA-256
+                    # manifest, without invoking worktree filters or writing objects.
+                    $hash = $null
+                    try {
+                        $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA1)
+                        $hash.AppendData([Text.Encoding]::ASCII.GetBytes("blob $($bytes.LongLength)`0"))
+                        $hash.AppendData($bytes)
+                        $result[$rel]['gitBlob'] = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
+                    } catch {
+                        $result[$rel]['gitBlob'] = $null
+                    } finally {
+                        if ($null -ne $hash) { $hash.Dispose() }
+                    }
+                }
             }
         }
     }
@@ -251,6 +267,42 @@ function Get-TfManagedDiskFiles {
         $sorted[$k] = $result[$k]
     }
     return $sorted
+}
+
+function Get-TfManagedRevision {
+    param(
+        [Parameter(Mandatory)][string]$RootDir,
+        [Parameter(Mandatory)][string]$CommitSha,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Managed,
+        [System.Collections.IDictionary]$OriginManifest
+    )
+
+    $unknown = '0' * 40
+    if ($CommitSha -ceq $unknown) { return $unknown }
+    $scaffold = $null -ne $OriginManifest -and $OriginManifest['copyMode'] -ceq 'scaffold'
+    try {
+        # Compare only the selected inputs, including the CLI version source.
+        # A scaffold follows its own base map; clones also take newly added paths.
+        $disk = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        foreach ($rel in $Managed.Keys) {
+            if ($scaffold -and $rel -ine 'scripts/df.ps1' -and -not $OriginManifest['managedFiles'].Contains($rel)) { continue }
+            $disk.Add($rel, $Managed[$rel]['gitBlob'])
+        }
+        $tree = Invoke-TfGit -WorkingDirectory $RootDir -Arguments @('ls-tree', '-r', '-z', $CommitSha)
+        foreach ($entry in $tree.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+            if ($entry -cnotmatch '(?s)^(\d+) (?:blob|commit) ([a-f0-9]{40})\t(.+)$') { return $unknown }
+            $mode, $oid, $rel = $Matches[1], $Matches[2], $Matches[3]
+            if ($scaffold -and $rel -ine 'scripts/df.ps1' -and -not $OriginManifest['managedFiles'].Contains($rel)) { continue }
+            if (-not (Test-TfManagedPath -RelPath $rel -Config $Config)) { continue }
+            if ($mode -notin '100644','100755' -or -not $disk.ContainsKey($rel) -or $disk[$rel] -cne $oid) { return $unknown }
+            $null = $disk.Remove($rel)
+        }
+        if ($disk.Count -eq 0) { return $CommitSha }
+    } catch {
+        Write-Verbose 'Managed template content could not be verified; revision marked unavailable.'
+    }
+    return $unknown
 }
 
 function Resolve-TfOriginMetadata {
@@ -689,7 +741,8 @@ function Copy-DfTemplateClone {
 
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $srcFull
     $originMeta = Resolve-TfOriginMetadata -RootDir $srcFull
-    $managed = Get-TfManagedDiskFiles -RootDir $srcFull -Config $cfg
+    $managed = Get-TfManagedDiskFiles -RootDir $srcFull -Config $cfg -WithGitBlob
+    $originMeta.commitSha = Get-TfManagedRevision -RootDir $srcFull -CommitSha $originMeta.commitSha -Config $cfg -Managed $managed
 
     $originFilesMap = [ordered]@{}
     foreach ($rel in $managed.Keys) {
@@ -793,7 +846,8 @@ function Set-DfTemplateOriginStamp {
 
     $baselineRoot = if (-not $FromCurrent -and $resolvedTpl.available) { $resolvedTpl.path } else { $projFull }
     $originMeta = Resolve-TfOriginMetadata -RootDir $baselineRoot
-    $managed = Get-TfManagedDiskFiles -RootDir $baselineRoot -Config $cfg
+    $managed = Get-TfManagedDiskFiles -RootDir $baselineRoot -Config $cfg -WithGitBlob
+    $originMeta.commitSha = Get-TfManagedRevision -RootDir $baselineRoot -CommitSha $originMeta.commitSha -Config $cfg -Managed $managed
 
     $originFilesMap = [ordered]@{}
     foreach ($rel in $managed.Keys) {
@@ -1745,7 +1799,8 @@ function Get-DfTemplateUpdates {
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
     $latestMeta = Resolve-TfOriginMetadata -RootDir $resolvedTpl.path
     $localCurrent = Get-TfManagedDiskFiles -RootDir $projFull -Config $cfg
-    $latestManaged = Get-TfManagedDiskFiles -RootDir $resolvedTpl.path -Config $cfg
+    $latestManaged = Get-TfManagedDiskFiles -RootDir $resolvedTpl.path -Config $cfg -WithGitBlob
+    $latestMeta.commitSha = Get-TfManagedRevision -RootDir $resolvedTpl.path -CommitSha $latestMeta.commitSha -Config $cfg -Managed $latestManaged -OriginManifest $origin
     $baseMap = $origin['managedFiles']
 
     $allPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1879,9 +1934,10 @@ function Invoke-DfTemplateUpgrade {
 
     if (-not $DryRun) {
         $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
-        $latestManaged = Get-TfManagedDiskFiles -RootDir $tplFull -Config $cfg
+        $latestManaged = Get-TfManagedDiskFiles -RootDir $tplFull -Config $cfg -WithGitBlob
         $originPath = Join-Path $projFull '.df-template-origin.json'
         $originObj = Read-TfOriginManifest -ProjectRoot $projFull
+        $revision = Get-TfManagedRevision -RootDir $tplFull -CommitSha $check.latestCommitSha -Config $cfg -Managed $latestManaged -OriginManifest $originObj
 
         [void][IO.Directory]::CreateDirectory($backupDir)
         $originRaw = [IO.File]::ReadAllText($originPath, $script:TfUtf8NoBom)
@@ -1936,9 +1992,9 @@ function Invoke-DfTemplateUpgrade {
 
         # Preserve prior base SHA-256 on localOnlyModified so df template diff continues tracking them.
         $originObj['templateVersion'] = $check.latestVersion
-        $originObj['templateCommitSha'] = $check.latestCommitSha
+        $originObj['templateCommitSha'] = $revision
         if ($originObj.Contains('templateCommitState')) {
-            $originObj['templateCommitState'] = if ($check.latestCommitSha -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
+            $originObj['templateCommitState'] = if ($revision -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
         }
         $originObj['stampedAtUtc'] = [DateTime]::UtcNow.ToString('o')
         Write-TfAtomicUtf8Lf -Path $originPath -Content ($originObj | ConvertTo-Json -Depth 6)

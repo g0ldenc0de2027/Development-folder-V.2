@@ -210,6 +210,73 @@ try {
     [IO.File]::AppendAllText((Join-Path $copyRoot 'config/project-profiles.json'), "`n", $utf8)
     Assert-GeneratedOrigin 'pending-source' $copyRoot ('0' * 40)
 
+    # Confirm the revision of the bytes selected for upgrade, not just the
+    # repository that surrounds them. Preview must not mutate the target.
+    function Assert-OriginUpgrade([string]$Case, [string]$Target, [string]$Relative, [string]$Expected) {
+        $marker = Join-Path $Target '.df-template-origin.json'
+        $before = (Get-FileHash -LiteralPath $marker).Hash
+        $preview = Get-DfTemplateUpdates -ProjectRoot $Target -TemplateRoot $copyRoot
+        $dryRun = Invoke-DfTemplateUpgrade -ProjectRoot $Target -TemplateRoot $copyRoot -DryRun
+        $unchanged = $before -ceq (Get-FileHash -LiteralPath $marker).Hash
+        $actual = Invoke-DfTemplateUpgrade -ProjectRoot $Target -TemplateRoot $copyRoot
+        $stamp = [IO.File]::ReadAllText($marker, $utf8) | ConvertFrom-Json -AsHashtable
+        $expectedState = if ($Expected -ceq ('0' * 40)) { 'unavailable' } else { 'available' }
+        $stateMatches = if ($stamp.copyMode -ceq 'scaffold') {
+            $stamp['templateCommitState'] -ceq $expectedState
+        } else { -not $stamp.Contains('templateCommitState') }
+        $sha = (Get-FileHash -LiteralPath (Join-Path $copyRoot $Relative)).Hash
+        Assert-That ($unchanged -and $dryRun.status -ceq 'dry_run' -and $actual.status -ceq 'upgraded' -and
+            $preview.latestCommitSha -ceq $Expected -and $stamp.templateCommitSha -ceq $Expected -and $stateMatches -and
+            $stamp.managedFiles[$Relative] -ceq $sha.ToLowerInvariant() -and
+            (Get-FileHash -LiteralPath (Join-Path $Target $Relative)).Hash -ceq $sha
+        ) "R-023: $Case upgrade records $expectedState and installs the selected bytes"
+    }
+    $relContract = 'contracts/ts-web.md'
+    $contract = Join-Path $copyRoot $relContract
+    $commitInputs = @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'test: contract revision')
+    [IO.File]::WriteAllText($contract, "# Released contract`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract, 'config/project-profiles.json')
+    $null = Invoke-OriginTestGit $copyRoot $commitInputs
+    $released = Invoke-OriginTestGit $copyRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+    Assert-OriginUpgrade 'committed with unrelated notes' $partialProject $relContract $released
+
+    [IO.File]::WriteAllText($contract, "# Edited contract`n", $utf8)
+    Assert-OriginUpgrade 'unstaged' $partialProject $relContract ('0' * 40)
+    [IO.File]::WriteAllText($contract, "# Revised contract`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract)
+    Assert-OriginUpgrade 'staged' $partialProject $relContract ('0' * 40)
+
+    [IO.File]::WriteAllText($contract, "# Published contract`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract)
+    $null = Invoke-OriginTestGit $copyRoot $commitInputs
+    $published = Invoke-OriginTestGit $copyRoot @('rev-parse', '--verify', 'HEAD^{commit}')
+    $clone = Join-Path $fixtureRoot 'upgrade-clone'
+    $null = Copy-DfTemplateClone -SourceRoot $copyRoot -Destination $clone
+    $cleanStamp = Set-DfTemplateOriginStamp -ProjectRoot $clone -TemplateRoot $copyRoot -DryRun
+    $checkClone = Copy-DfTemplateClone -SourceRoot $copyRoot -Destination (Join-Path $fixtureRoot 'preview-clone') -DryRun
+    Assert-That ($cleanStamp.templateCommitSha -ceq $published -and $checkClone.templateCommitSha -ceq $published
+    ) 'R-023: clone and stamp preview confirm an exact managed tree'
+    $additional = 'contracts/extra.md'
+    [IO.File]::WriteAllText((Join-Path $copyRoot $additional), "# Additional contract`n", $utf8)
+    Assert-OriginUpgrade 'recommitted scaffold excluding unrelated addition' $partialProject $relContract $published
+    Assert-OriginUpgrade 'new uncommitted clone file' $clone $additional ('0' * 40)
+    $dirtyStamp = Set-DfTemplateOriginStamp -ProjectRoot $clone -TemplateRoot $copyRoot -DryRun
+    $dirtyClone = Copy-DfTemplateClone -SourceRoot $copyRoot -Destination (Join-Path $fixtureRoot 'preview-clone') -DryRun
+    Assert-That ($dirtyStamp.templateCommitSha -ceq ('0' * 40) -and $dirtyClone.templateCommitSha -ceq ('0' * 40)
+    ) 'R-023: clone and stamp preview do not certify an uncommitted addition'
+
+    # Model a missing managed file in this disposable source only. No prune:
+    # the copy already installed in the target must remain untouched.
+    [IO.File]::WriteAllText($contract, "# Next release`n", $utf8)
+    $null = Invoke-OriginTestGit $copyRoot @('add', '--', $relContract, $additional)
+    $null = Invoke-OriginTestGit $copyRoot $commitInputs
+    [IO.File]::Move((Join-Path $copyRoot $additional), (Join-Path $copyRoot 'aside.txt'))
+    $missing = Get-DfTemplateUpdates -ProjectRoot $clone -TemplateRoot $copyRoot
+    Assert-OriginUpgrade 'missing committed input' $clone $relContract ('0' * 40)
+    Assert-That ($missing.safeRemovals -ccontains $additional -and
+        [IO.File]::Exists((Join-Path $clone $additional))
+    ) 'R-023: missing source entry keeps the prior local file without prune'
+
     # 4. Fail-closed validations: duplicate non-empty dir, bad name, unknown profile, invalid NDA, UNC destination
     $dupFailed = $false
     try { $null = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web') } catch { $dupFailed = ($_.Exception.Message -ceq 'FACTORY_TARGET_NOT_EMPTY') }
