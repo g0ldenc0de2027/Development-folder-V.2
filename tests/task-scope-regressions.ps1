@@ -161,6 +161,24 @@ function Assert-Scope([int]$ExpectedExit, [string]$ExpectedMessage, [string]$Exp
     }
 }
 
+function Assert-CliScope([int]$ExpectedExit, [string]$ExpectedMessage, [string]$BaseRef) {
+    # Use the public CLI in a fresh PowerShell process: no inherited native exit code.
+    $savedEnvironment = Clear-GitHookEnvironment
+    try {
+        $cli = Join-Path $repoRoot 'scripts/df.ps1'
+        $output = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $cli task scope -TaskId T-008 -BaseRef $BaseRef -ProjectRoot $taskWorktree 2>&1)
+        $code = $LASTEXITCODE
+    } finally {
+        Restore-GitHookEnvironment $savedEnvironment
+    }
+    $message = $output -join [Environment]::NewLine
+    if ($code -ne $ExpectedExit -or -not $message.Contains($ExpectedMessage) -or
+        ($ExpectedExit -ne 0 -and $message.Contains('TASK-SCOPE=PASS'))) {
+        throw "df task scope returned exit $code instead of $ExpectedExit or an unexpected message: $message"
+    }
+    Write-Output "PASS: df task scope returns exit $ExpectedExit with the verifier diagnostic"
+}
+
 function Assert-TempRootOutsideGitRepositories {
     $probe = $tempRootFull
     while (-not [IO.Directory]::Exists($probe)) {
@@ -458,6 +476,7 @@ try {
     $expectedHead = ((Invoke-Git $taskWorktree @('rev-parse','HEAD')) -join '').Trim()
     $expectedBase = ((Invoke-Git $taskWorktree @('rev-parse','main')) -join '').Trim()
     Assert-Scope 0 'TASK-SCOPE=PASS' -BaseRef $expectedBase -ExpectedHeadSha $expectedHead
+    Assert-CliScope 0 'TASK-SCOPE=PASS (2 changed paths; 3 allowed paths)' $expectedBase
     Assert-Scope 1 'Current HEAD does not match the outgoing push SHA' -BaseRef $expectedBase -ExpectedHeadSha $expectedBase
     Assert-Scope 1 'No local commit for the requested base' -BaseRef ('a' * 40) -ExpectedHeadSha $expectedHead
     $passed++
@@ -503,6 +522,7 @@ try {
     $null = Invoke-Git $taskWorktree @('commit', '-m', 'test(scope): add out of scope file')
     Assert-Scope 1 'Out-of-scope paths:'
     $passed++
+    Assert-CliScope 1 'Out-of-scope paths:' 'main'
     Write-Output 'PASS: scope rejects a committed out-of-scope path'
 
     # Poisoned GIT_DIR/GIT_WORK_TREE must NOT mask out-of-scope commit in $taskWorktree
