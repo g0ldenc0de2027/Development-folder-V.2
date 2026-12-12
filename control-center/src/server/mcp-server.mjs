@@ -116,8 +116,13 @@ export function createControlCenterMcpServer(ctx) {
     if (current && (!forceRefresh || current.forceRefresh)) return current.promise;
     const cached = snapshots.get(skipExternalPrFetch);
     if (!forceRefresh && cached) {
+      // A partial clock rollback can leave a positive wall age. Neither
+      // clock may extend the completed snapshot beyond its original TTL.
       const age = Date.now() - cached.completedAt;
-      if (age >= 0 && age < STATUS_CACHE_TTL_MS) return cached.value;
+      const elapsed = performance.now() - cached.completedTick;
+      if (age >= 0 && age < STATUS_CACHE_TTL_MS && elapsed >= 0 && elapsed < STATUS_CACHE_TTL_MS) {
+        return cached.value;
+      }
     }
 
     const request = {
@@ -129,7 +134,7 @@ export function createControlCenterMcpServer(ctx) {
       const value = await request.promise;
       // A newer read or a successful registry update may have detached us.
       if (pending.get(skipExternalPrFetch) === request) {
-        snapshots.set(skipExternalPrFetch, { value, completedAt: Date.now() });
+        snapshots.set(skipExternalPrFetch, { value, completedAt: Date.now(), completedTick: performance.now() });
       }
       return value;
     } finally {

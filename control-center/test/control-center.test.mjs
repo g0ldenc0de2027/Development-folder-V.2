@@ -639,6 +639,26 @@ test('R-056: a failed refresh keeps the last good value only for its original TT
   assert.equal(await api.open(), 3);
 });
 
+test('R-056: a partial wall-clock rollback cannot extend ten elapsed seconds', async (t) => {
+  let wall = 200_000;
+  let tick = 30_000;
+  t.mock.method(Date, 'now', () => wall);
+  t.mock.method(performance, 'now', () => tick);
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.status(), 1);
+  wall += 8000;
+  tick += 8000;
+  assert.equal(await api.status(), 1);
+  wall -= 4000;
+  tick += 1999;
+  wall += 1999;
+  assert.equal(await api.status(), 1);
+  tick += 1;
+  wall += 1;
+  assert.equal(await api.status(), 2);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
 test('R-056: the cached snapshot cannot remain fresh across a backward clock step', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
