@@ -1396,6 +1396,76 @@ test('R-026: plan buffers, scenario bounds and PERT hours keep their own meaning
   assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), plan);
 });
 
+test('R-026: recorded and Viewer dates respect the displayed start and their own as-of date', () => {
+  const plan = { plannedHours: 3, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 0, pessimisticEndDate: '2026-12-31' };
+  const viewer = { state: 'forecast', asOf: '2027-01-04', pessimisticDate: '2027-01-03' };
+  const scenarios = [
+    [{ timeline: { startDate: '2027-01-01', stages: [] } }, viewer, '2027-01-01', null],
+    [{ cost: { asOf: '2027-01-01' } }, { ...viewer, asOf: null, pessimisticDate: '2026-12-31' }, '2027-01-01', null],
+    [{}, { ...viewer, asOf: '2027-02-29' }, '2027-01-01', null],
+    [{}, { ...viewer, pessimisticDate: '2027-01-04' }, '2027-01-01', '2027-01-04'],
+    [{}, { ...viewer, pessimisticDate: '2027-01-06' }, '2027-01-01', '2027-01-06'],
+  ];
+  for (const [fields, dateForecast, start, estimate] of scenarios) {
+    const project = { id: 'window', name: 'Window', timeline: { startDate: start, stages: [] }, ...fields, dateForecast };
+    const model = computeProjectLifecycleModel(project, { savedPlan: plan, todayIso: '2027-01-01' });
+    assert.equal(model.startDate, start);
+    assert.equal(model.schedule.bufferDateSource, 'calculated_plan');
+    assert.equal(model.schedule.planWithBufferEndDate, '2027-01-03');
+    assert.equal(model.schedule.viewerEstimateDate, estimate);
+    const data = { projects: [project], lifecycleByProject: { window: model } };
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: 'window' });
+      assert.ok(html.includes('Расчёт с резервом: 2027-01-03'));
+      assert.ok(!html.includes('План с резервом: 2026-12-31'));
+      assert.equal(html.includes('Оценка Viewer:'), Boolean(estimate));
+      if (estimate) assert.ok(html.includes('Оценка Viewer: ' + estimate));
+    }
+  }
+});
+
+test('R-026: a scenario must not start before the project or label the calendar calculation as statistical', () => {
+  const savedPlan = { plannedHours: 3, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 0 };
+  const dateForecast = { state: 'available', method: 'scenario', asOf: '2026-12-28', earliest: '2026-12-30', latest: '2027-01-08' };
+  const project = { id: 'window', name: 'Window', dateForecast, timeline: { startDate: '2027-01-01', stages: [] } };
+  const model = computeProjectLifecycleModel(project, { savedPlan, todayIso: '2026-12-28' });
+  assert.equal(model.schedule.scenarioLatestDate, null);
+  assert.equal(model.schedule.p85EndDate, null);
+  for (const view of ['project-progress', 'project-cost']) {
+    const data = { projects: [project], lifecycleByProject: { window: model } };
+    const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: 'window' });
+    assert.ok(!html.includes('Поздняя дата сценария'));
+    assert.ok(html.includes('Расчёт по плану'));
+  }
+});
+
+test('R-026: today, a cost snapshot or an empty history row is not a recorded start', () => {
+  const savedPlan = { plannedHours: 3, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 0, pessimisticEndDate: '2026-12-31' };
+  const dateForecast = { state: 'available', method: 'scenario', asOf: '2026-12-28', earliest: '2026-12-30', latest: '2027-01-08' };
+  for (const [fields, velocityAll, source] of [
+    [{}, null, 'default'],
+    [{ cost: { asOf: '2027-01-01' } }, null, 'asOf'],
+    [{}, { series: { daily: [{ date: '2027-01-01', commits: 0, prs: 0 }] } }, 'git'],
+  ]) {
+    const project = { id: 'window', name: 'Window', dateForecast, ...fields };
+    const options = { todayIso: '2027-01-01', savedPlan, velocityAll };
+    const model = computeProjectLifecycleModel(project, options);
+    assert.equal(model.startSource, source);
+    assert.equal(model.schedule.scenarioLatestDate, '2027-01-08');
+    assert.equal(model.schedule.planWithBufferEndDate, '2026-12-31');
+    assert.equal(model.schedule.bufferDateSource, 'project_plan');
+    const expired = { state: 'forecast', asOf: '2026-12-31', pessimisticDate: '2026-12-30' };
+    assert.equal(computeProjectLifecycleModel({ ...project, dateForecast: expired }, options).schedule.viewerEstimateDate, null);
+    for (const view of ['project-progress', 'project-cost']) {
+      const data = { projects: [project], lifecycleByProject: { window: model } };
+      const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: 'window' });
+      assert.ok(html.includes('Поздняя дата сценария: 2027-01-08'));
+      assert.ok(html.includes('План с резервом: 2026-12-31'));
+      assert.ok(html.includes('Дата отсчёта'));
+    }
+  }
+});
+
 test('R-026: a computed buffer differs from a recorded date and an unsaved default', () => {
   const plan = { startDate: '2026-12-07', plannedHours: 20, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 20 };
   for (const [input, source] of [[plan, 'calculated_plan'], [null, 'calculated_default']]) {
