@@ -64,14 +64,16 @@ export function normalizeProjectPlan(raw) {
 }
 
 function getIsoWeekKey(isoDate) {
-  const dt = parseUtcDate(isoDate);
-  if (!dt) return isoDate;
-  const target = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
-  const dayNum = (target.getUTCDay() + 6) % 7; // Mon=0..Sun=6
-  target.setUTCDate(target.getUTCDate() - dayNum + 3);
-  const firstThu = new Date(Date.UTC(target.getUTCFullYear(), 0, 4));
-  const weekNo = 1 + Math.round((target.getTime() - firstThu.getTime()) / 86_400_000 / 7);
-  return `${target.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  const thursday = parseUtcDate(isoDate);
+  if (!thursday) return isoDate;
+  // The week's Thursday determines the ISO year. Keep that year intact:
+  // Date.UTC(year, ...) would silently shift years 0001–0099 into the 1900s.
+  const dayNum = (thursday.getUTCDay() + 6) % 7;
+  thursday.setUTCDate(thursday.getUTCDate() - dayNum + 3);
+  const jan4 = new Date(thursday);
+  jan4.setUTCMonth(0, 4); // The Thursday nearest 4 January belongs to week 1.
+  const weekNo = 1 + Math.round((thursday.getTime() - jan4.getTime()) / 86_400_000 / 7);
+  return `${String(thursday.getUTCFullYear()).padStart(4, '0')}-W${String(weekNo).padStart(2, '0')}`;
 }
 
 export function aggregateDailySeries(dailyList = [], granularity = 'day', { rateRub = 1500, rubPerUsd = 85 } = {}) {

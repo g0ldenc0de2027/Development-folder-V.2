@@ -177,13 +177,15 @@ function New-DfProject {
             'C3' { 28 + ($extraProfiles * 6) + $scopeAddon }
         }
     }
+    # Non-negative schedule inputs match Control Center: hours to tenths,
+    # buffer to whole percent, halfway rounds upward before counting days.
     $resolvedHours = if ($PlannedHours -gt 0) {
-        [Math]::Round($PlannedHours, 1)
+        [Math]::Round($PlannedHours, 1, [MidpointRounding]::AwayFromZero)
     } else {
         $hrsPerTask = switch ($Tier) { 'C1' { 3.0 } 'C2' { 4.5 } 'C3' { 6.0 } }
         [Math]::Round($resolvedTasks * $hrsPerTask, 1)
     }
-    $resolvedHoursPerDay = [Math]::Round($HoursPerDay, 1)
+    $resolvedHoursPerDay = [Math]::Round($HoursPerDay, 1, [MidpointRounding]::AwayFromZero)
     $resolvedRateRub = [int][Math]::Round($RateRub)
     $resolvedAiUsd = if ($PlannedAiUsd -ge 0) {
         if ($PlannedAiUsd -gt 1000000) { throw 'FACTORY_INVALID_PLAN_PARAM' }
@@ -193,7 +195,7 @@ function New-DfProject {
     }
     $resolvedRiskBuffer = if ($RiskBufferPct -ge 0) {
         if ($RiskBufferPct -gt 100) { throw 'FACTORY_INVALID_PLAN_PARAM' }
-        [int][Math]::Round($RiskBufferPct)
+        [int][Math]::Round($RiskBufferPct, [MidpointRounding]::AwayFromZero)
     } else {
         switch ($Tier) { 'C1' { 15 } 'C2' { 20 } 'C3' { 30 } }
     }

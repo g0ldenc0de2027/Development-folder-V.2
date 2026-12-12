@@ -1127,6 +1127,28 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
   assert.match(unconfirmedUpgrade.structuredContent.error, /CONFIRMATION_REQUIRED/);
 });
 
+test('R-024: ISO weeks preserve the year and do not merge early dates with 1901', () => {
+  const rows = ['0001-01-01', '0001-01-02', '1901-01-01'].map((date) => ({ date, prs: 1, activeMinutes: 15 }));
+  assert.deepEqual(aggregateDailySeries(rows, 'week').map((b) => [b.key, b.daysCount, b.prs]), [
+    ['0001-W01', 2, 2], ['1901-W01', 1, 1],
+  ]);
+  const boundary = ['0099-12-31', '0100-01-01', '0100-01-03', '0100-01-04'];
+  const days = boundary.map((date, i) => ({ date, prs: 2 ** i, activeMinutes: 30 }));
+  assert.deepEqual(aggregateDailySeries(days, 'week').map((b) => [b.key, b.fromDate, b.toDate, b.daysCount, b.prs]), [
+    ['0099-W53', '0099-12-31', '0100-01-03', 3, 7],
+    ['0100-W01', '0100-01-04', '0100-01-04', 1, 8],
+  ]);
+  for (const [date, key] of [
+    ['0001-12-31', '0002-W01'], ['0005-01-01', '0004-W53'], ['0099-12-31', '0099-W53'],
+    ['0100-01-01', '0099-W53'], ['0100-01-04', '0100-W01'], ['0400-01-01', '0399-W52'],
+    ['1700-01-01', '1699-W53'], ['1900-01-01', '1900-W01'], ['2000-01-01', '1999-W52'],
+    ['2021-01-01', '2020-W53'], ['2024-12-30', '2025-W01'], ['2026-12-07', '2026-W50'],
+    ['2100-01-01', '2099-W53'], ['9999-12-31', '9999-W52'],
+  ]) {
+    assert.equal(aggregateDailySeries([{ date }], 'week')[0].key, key, date);
+  }
+});
+
 test('R-024: inclusive work calendars cross the old 15,000-calendar-day boundary', () => {
   // Independent, deliberately slow oracle: walk each calendar date, including the start.
   function expected(start, wanted, perWeek) {
@@ -1177,9 +1199,33 @@ test('R-024: maximum plan and buffer persist distinct dates through the plan too
     assert.equal(lc.schedule.forecastEndDate, base);
     assert.ok(html.includes(base) && html.includes(end));
   }
+  // Factory and Control Center round non-negative schedule inputs half up.
+  for (const [value, normalized, days, daysAtCapacity] of [
+    [2.049, 2, 2, 3], [2.05, 2.1, 3, 2], [2.051, 2.1, 3, 2], [2.15, 2.2, 3, 2],
+  ]) {
+    const input = { startDate: '2026-12-07', workDaysPerWeek: 7, riskBufferPct: 0 };
+    await save({ ...input, plannedHours: value, hoursPerDay: 1 });
+    const work = JSON.parse(await fs.readFile(saved, 'utf8'));
+    assert.deepEqual([work.plannedHours, work.baseWorkDays, work.targetEndDate],
+      [normalized, days, days === 2 ? '2026-12-08' : '2026-12-09']);
+    await save({ ...input, plannedHours: 4.1, hoursPerDay: value });
+    const capacity = JSON.parse(await fs.readFile(saved, 'utf8'));
+    assert.deepEqual([capacity.hoursPerDay, capacity.baseWorkDays], [normalized, daysAtCapacity]);
+  }
+  for (const [pct, expected] of [[0.499, 0], [0.5, 1], [0.501, 1], [2.5, 3], [3.5, 4]]) {
+    const input = { startDate: '2026-12-07', plannedHours: 100, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: pct };
+    await save(input);
+    const plan = JSON.parse(await fs.readFile(saved, 'utf8'));
+    assert.deepEqual([plan.riskBufferPct, plan.bufferedWorkDays], [expected, 100 + expected]);
+  }
+  const last = { startDate: '9999-12-31', plannedHours: 1, hoursPerDay: 1, workDaysPerWeek: 7 };
+  await save({ ...last, riskBufferPct: 0.499 });
+  assert.equal(JSON.parse(await fs.readFile(saved, 'utf8')).pessimisticEndDate, '9999-12-31');
   const before = await fs.readFile(saved, 'utf8');
   const plans = (await store.readControlConfig()).projectPlans;
-  await assert.rejects(save({ startDate: '9999-12-31', plannedHours: 1, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 100 }), /PLAN_DATE_OUT_OF_RANGE/);
+  for (const riskBufferPct of [0.5, 0.501, 100]) {
+    await assert.rejects(save({ ...last, riskBufferPct }), /PLAN_DATE_OUT_OF_RANGE/);
+  }
   assert.equal(await fs.readFile(saved, 'utf8'), before);
   assert.deepEqual((await store.readControlConfig()).projectPlans, plans);
 });

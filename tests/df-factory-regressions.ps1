@@ -50,13 +50,33 @@ try {
     $calendarInput.HoursPerDay = 1.4
     $threeDays = (New-DfProject @calendarInput -PlannedHours 4.2).projectPlan
     Assert-That ($threeDays.baseWorkDays -eq 3) 'R-024: 4.2 hours at 1.4 hours per day is exactly three days'
+    # Same calendar rounding as the Control Center plan tool, including both sides of a tie.
+    foreach ($case in @(@(2.049, 2, 2, 3), @(2.05, 2.1, 3, 2), @(2.051, 2.1, 3, 2), @(2.15, 2.2, 3, 2))) {
+        $value, $normalized, $days, $daysAtCapacity = $case
+        $calendarInput.HoursPerDay = 1
+        $work = (New-DfProject @calendarInput -WorkDaysPerWeek 7 -PlannedHours $value -RiskBufferPct 0).projectPlan
+        $end = if ($days -eq 2) { '2026-12-08' } else { '2026-12-09' }
+        Assert-That ($work.plannedHours -eq $normalized -and $work.baseWorkDays -eq $days -and $work.targetEndDate -ceq $end) "R-024: $value planned hours"
+        $calendarInput.HoursPerDay = $value
+        $capacity = (New-DfProject @calendarInput -WorkDaysPerWeek 7 -PlannedHours 4.1 -RiskBufferPct 0).projectPlan
+        Assert-That ($capacity.hoursPerDay -eq $normalized -and $capacity.baseWorkDays -eq $daysAtCapacity) "R-024: $value hours per day"
+    }
+    $calendarInput.HoursPerDay = 1
+    foreach ($case in @(@(0.499, 0), @(0.5, 1), @(0.501, 1), @(2.5, 3), @(3.5, 4))) {
+        $pct, $expected = $case
+        $buffer = (New-DfProject @calendarInput -WorkDaysPerWeek 7 -PlannedHours 100 -RiskBufferPct $pct).projectPlan
+        Assert-That ($buffer.riskBufferPct -eq $expected -and $buffer.bufferedWorkDays -eq (100 + $expected)) "R-024: $pct percent buffer"
+    }
     $calendarInput.StartDate = '9999-12-31'
-    $outside = $false
-    try {
-        $null = New-DfProject @calendarInput -WorkDaysPerWeek 7 -PlannedHours 1 -RiskBufferPct 100
-    } catch { $outside = $_.Exception.Message -ceq 'FACTORY_PLAN_DATE_OUT_OF_RANGE' }
-    Assert-That ($outside -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot 'demo-calendar'))) 'R-024: buffer beyond ISO range fails before output'
-
+    $last = (New-DfProject @calendarInput -WorkDaysPerWeek 7 -PlannedHours 1 -RiskBufferPct 0.499).projectPlan
+    Assert-That ($last.pessimisticEndDate -ceq '9999-12-31') 'R-024: below the buffer midpoint stays in range'
+    foreach ($pct in @(0.5, 0.501, 100)) {
+        $outside = $false
+        try {
+            $null = New-DfProject @calendarInput -WorkDaysPerWeek 7 -PlannedHours 1 -RiskBufferPct $pct
+        } catch { $outside = $_.Exception.Message -ceq 'FACTORY_PLAN_DATE_OUT_OF_RANGE' }
+        Assert-That ($outside -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot 'demo-calendar'))) "R-024: $pct percent beyond ISO range fails before output"
+    }
     # 3. Multi-stack C3 project creation (all 9 profiles, Full risk profile SDD)
     $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack') -Tier 'C3' -RiskProfile 'Full' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
     $projDir = $created.targetDir
