@@ -1067,28 +1067,49 @@ registerView({
   },
 });
 
+function tokenCraftInstant(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(value)) return NaN;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === value.slice(0, 19) ? time : NaN;
+}
+
 export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
   const tc = usage?.tokenCraft || {};
   const periodLabels = {
-    today: 'Сегодня',
+    today: 'Сегодня (UTC)',
     week: 'Неделя (7 дн.)',
     month: 'Месяц (30 дн.)',
     allTime: 'Всё время',
   };
   const requested = state.usagePeriod || 'allTime';
-  const activeKey = tc.periods?.[requested]?.runs > 0 ? requested : 'allTime';
-  const p = tc.periods?.[activeKey] || {
-    runs: tc.runs || 0,
-    rawTokens: tc.rawTokens || 0,
-    compactTokens: tc.compactTokens || 0,
-    savedTokens: tc.savedTokens || 0,
-    savedPercent: tc.savedPercent || 0,
-    rawBytes: tc.rawBytes || 0,
-    compactBytes: tc.compactBytes || 0,
-    estimatedUsdSaved: tc.estimatedUsdSaved || 0,
-  };
+  const known = Object.hasOwn(periodLabels, requested);
+  const periodLabel = known ? periodLabels[requested] : 'Неизвестный период';
+  // Only a legacy all-time snapshot has counters outside the periods map.
+  const p = tc.periods ? tc.periods[requested] : requested === 'allTime' ? tc : null;
+  const available = known && tc.available !== false && p?.available !== false
+    && Number.isSafeInteger(p?.runs) && p.runs >= 0;
+  if (!available || p.runs === 0) {
+    return `
+      <div class="panel" id="token-craft-summary-panel">
+        <div class="panel-head">
+          <div class="panel-title">✂ Token Craft <span class="pill pill-info">${esc(periodLabel)}</span></div>
+          ${available ? '<span class="pill">0 зап.</span>' : ''}
+        </div>
+        <div class="panel-body">${available ? 'За этот период запусков не было.' : 'Данные за этот период недоступны.'}</div>
+      </div>`;
+  }
   const pctClamped = Math.max(0, Math.min(100, Number(p.savedPercent) || 0));
-  const recent = Array.isArray(tc.recentRuns) ? tc.recentRuns.slice(0, 5) : [];
+  // Aggregate and recent rows may come from different reads. A count alone
+  // cannot prove that a particular run belongs to the selected window.
+  const from = requested === 'allTime' ? -Infinity : tokenCraftInstant(tc.periodStartsUtc?.[requested]);
+  const until = tokenCraftInstant(tc.asOfUtc);
+  const inPeriod = value => {
+    const time = tokenCraftInstant(value);
+    return time >= from && time <= until;
+  };
+  const recent = Array.isArray(tc.recentRuns)
+    ? tc.recentRuns.filter(row => inPeriod(row?.createdAtUtc)).slice(0, Math.min(5, p.runs))
+    : [];
 
   return `
     <div class="panel" id="token-craft-summary-panel">
@@ -1097,13 +1118,13 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
           <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>✂ Token Craft — Экономия контекста (Должно было быть → Стало)</span>
             <span class="pill ${p.savedPercent > 0 ? 'pill-ok' : ''}">−${esc(p.savedPercent || 0)}%</span>
-            <span class="pill pill-info">${esc(periodLabels[activeKey] || activeKey)}</span>
+            <span class="pill pill-info">${esc(periodLabel)}</span>
             <span class="pill">${esc(p.runs || 0)} зап.</span>
           </div>
           <div class="section-sub">Сжатие выводов команд (тесты, diff, логи) через <code>tc run -- &lt;cmd&gt;</code> с 100% возвратом оригинала в SQLite FTS5 CCR</div>
         </div>
         <div class="inline-actions">
-          ${tc.lastRunAtUtc ? `<span class="section-sub">Последний запуск: ${esc(formatCheckTimestamp(tc.lastRunAtUtc))}</span>` : '<span class="pill">Ожидание запусков tc run</span>'}
+          ${inPeriod(tc.lastRunAtUtc) ? `<span class="section-sub">Последний запуск: ${esc(formatCheckTimestamp(tc.lastRunAtUtc))}</span>` : ''}
         </div>
       </div>
       <div class="panel-body">
@@ -1151,7 +1172,7 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
                   </tr>`).join('')}
               </tbody>
             </table>
-          </div>` : ''}
+          </div>` : '<div class="section-sub">Подробности запусков за этот период недоступны.</div>'}
       </div>
     </div>`;
 }
