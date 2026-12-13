@@ -24,6 +24,10 @@ npm test
 
 - **Install Plugin Update (staging + build/test + atomic swap with rollback):**
 
+  Run this step from the repository root. If you are still in `control-center` after the previous block, run `cd ..` first.
+
+  Выполняйте этот шаг из корня репозитория. Если после предыдущего блока вы остались в `control-center`, сначала выполните `cd ..`.
+
 ```powershell
 pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-install-dir>"
 ```
