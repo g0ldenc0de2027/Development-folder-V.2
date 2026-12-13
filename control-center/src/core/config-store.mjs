@@ -403,7 +403,21 @@ export async function writeJsonAtomic(filePath, data) {
   const tmpPath = `${filePath}.tmp.${crypto.randomBytes(6).toString('hex')}`;
   const serialized = `${JSON.stringify(data, null, 2)}\n`;
   try {
-    await fs.writeFile(tmpPath, serialized, 'utf8');
+    const tempFile = await fs.open(tmpPath, 'w');
+    let writeError;
+    try {
+      await tempFile.writeFile(serialized, 'utf8');
+      // Flush file data before replacement; this does not sync the directory entry.
+      await tempFile.sync();
+    } catch (error) {
+      writeError = error;
+      throw error;
+    } finally {
+      await tempFile.close().catch((closeError) => {
+        if (!writeError) throw closeError;
+        throw new AggregateError([writeError, closeError], writeError.message, { cause: writeError });
+      });
+    }
     await fs.rename(tmpPath, filePath);
   } finally {
     if (fsSync.existsSync(tmpPath)) {
