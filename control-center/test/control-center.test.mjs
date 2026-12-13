@@ -5328,3 +5328,115 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
   assert.ok(builtHtml.includes('token-craft-summary-panel'));
 });
+
+test('R-022: progress table keeps the labor estimate across all four period selectors', () => {
+  const daily = ['2026-12-07', '2026-12-08'].map((date) => ({
+    date, activeMinutes: 15, activeHours: 0.25, commits: 1, prs: 1,
+  }));
+  const project = { id: 'demo', name: 'Demo', tasks: [], sources: [], cost: { exchange: { forecast: { rubPerUsd: 80 } } } };
+  const velocityAll = { series: { daily } };
+  const lc = computeProjectLifecycleModel(project, {
+    savedPlan: { rateRub: 1500, startDate: daily[0].date }, velocityAll, todayIso: '2026-12-09',
+  });
+  const pa = { configured: true, projects: [project], lifecycleByProject: { demo: lc }, velocityByKey: { 'demo:all': velocityAll } };
+  const dashboard = { summaries: { 'project-analytics': pa } };
+  const prices = ['day', 'week', 'month', 'all'].map((analyticsGranularity) => {
+    const html = getView('project-progress').render({ dashboard, analyticsGranularity });
+    const table = html.match(/<th>Оценка труда<\/th>[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/);
+    assert.ok(table);
+    return [...table[1].matchAll(/<td class="mono">([\d\s]+) ₽<\/td>/g)]
+      .map((match) => Number(match[1].replace(/\s/g, '')));
+  });
+  assert.deepEqual(prices, [[375, 375], [750], [750], [750]]);
+});
+
+test('R-022: sums use raw minutes, not displayed hours or rounded rubles, across week and month boundaries', () => {
+  const daily = [
+    { date: '2026-02-02', activeMinutes: 0, activeHours: 7 },
+    { date: '2026-02-01', activeHours: 0.25 },
+    { date: '2026-01-31', activeMinutes: 14.9 },
+    { date: '2026-01-29', activeMinutes: 0.1 },
+  ];
+  // The same 30 minutes cost 750.5 RUB, or 9.65025... USD. Round cumulative amounts once.
+  for (const unit of ['day', 'week', 'month', 'all']) {
+    const rows = aggregateDailySeries(daily, unit, { rateRub: 1501, rubPerUsd: 77.77 });
+    assert.equal(rows.reduce((n, row) => n + row.estLaborRub, 0), 751, unit);
+    assert.equal(rows.reduce((n, row) => n + Math.round(row.estTotalUsd * 100), 0), 965, unit);
+    assert.equal(rows.at(-1).cumHours, 0.5, unit);
+    assert.ok(rows.every((row) => row.estLaborRub >= 0 && row.estTotalUsd >= 0));
+  }
+});
+
+test('R-022: explicit zero rate and legacy hours are not replaced by default labor estimates', () => {
+  const daily = [{ date: '2026-12-07', activeHours: 0.25, prs: 1 }];
+  const [free] = aggregateDailySeries(daily, 'day', { rateRub: 0, rubPerUsd: 80 });
+  assert.equal(free.estLaborRub, 0);
+  assert.equal(free.estTotalUsd, 0);
+  const [paid] = aggregateDailySeries(daily, 'week', { rateRub: 1500, rubPerUsd: 80 });
+  assert.equal(paid.estLaborRub, 375);
+  assert.equal(paid.estTotalUsd, 4.69);
+  assert.equal(paid.activeHours, 0.25);
+  assert.equal(paid.prsPerHour, 4);
+});
+
+test('R-022: labor total covers the full snapshot when only the last 60 rows are visible', () => {
+  const daily = Array.from({ length: 61 }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10), activeMinutes: 15,
+  }));
+  const project = { id: 'demo', name: 'Demo', tasks: [], sources: [] };
+  const pa = {
+    configured: true, projects: [project], projectPlans: { demo: { rateRub: 1500 } },
+    velocityByKey: { 'demo:all': { series: { daily } } },
+  };
+  const dashboard = { summaries: { 'project-analytics': pa } };
+  for (const analyticsGranularity of ['day', 'week', 'month', 'all']) {
+    const html = getView('project-progress').render({ dashboard, analyticsGranularity });
+    const text = html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+    assert.match(text, /Оценка труда по всему срезу: 22 875 ₽/);
+    assert.equal(text.includes('Показано периодов: 60 из 61'), analyticsGranularity === 'day');
+    if (analyticsGranularity === 'day') {
+      const body = html.match(/<th>Оценка труда<\/th>[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/)[1];
+      assert.equal((body.match(/<tr>/g) || []).length, 60);
+    }
+  }
+  pa.velocityByKey['demo:all'].series.daily = [];
+  assert.doesNotMatch(getView('project-progress').render({ dashboard }), /Оценка труда по всему срезу/);
+});
+
+test('R-022: exact decimal half-cent ties round up at the supplied FX rate', () => {
+  for (const [activeMinutes, rateRub, rubPerUsd, expected] of [
+    [60, 1300, 83.20, 15.63],
+    [9.9, 1500, 79.20, 3.13],
+    [60, 1300, 83.2001, 15.62],
+    [60, 1300, 83.1999, 15.63],
+  ]) {
+    const [row] = aggregateDailySeries([{ date: '2026-12-08', activeMinutes }], 'all', { rateRub, rubPerUsd });
+    assert.equal(row.estTotalUsd, expected);
+  }
+});
+
+test('R-022: missing duration, rate or FX is not a free day or an invented conversion', () => {
+  const daily = [
+    { date: '2026-12-07', activeMinutes: 15 },
+    { date: '2026-12-08' },
+    { date: '2026-12-09', activeMinutes: 0 },
+    { date: '2026-12-10', activeMinutes: 15 },
+  ];
+  const rows = aggregateDailySeries(daily, 'day', { rateRub: 1500, rubPerUsd: null });
+  assert.deepEqual(rows.map((row) => row.estLaborRub), [375, null, 0, 375]);
+  assert.ok(rows.every((row) => row.estTotalUsd === null));
+  assert.equal(rows.at(-1).cumLaborRub, null);
+  assert.equal(rows[1].activeHours, null);
+  assert.equal(aggregateDailySeries(daily, 'all')[0].estLaborRub, null);
+  assert.equal(aggregateDailySeries(daily.slice(0, 1), 'week', { rateRub: null })[0].estLaborRub, null);
+  const pa = {
+    configured: true, projects: [{ id: 'demo', name: 'Demo', tasks: [], sources: [] }],
+    velocityByKey: { 'demo:all': { series: { daily } } },
+  };
+  const html = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': pa } } });
+  assert.match(html.replace(/<[^>]+>/g, ''), /Оценка труда по всему срезу: —/);
+  assert.doesNotMatch(html, />null ч<|>NaN ч</);
+  const rendered = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': pa } }, analyticsGranularity: 'day' });
+  const hours = [...rendered.matchAll(/<title>[^<]*, часов ([^<]+)<\/title>/g)].map((m) => m[1]);
+  assert.deepEqual(hours, ['0.25', '—', '0', '0.25']);
+});

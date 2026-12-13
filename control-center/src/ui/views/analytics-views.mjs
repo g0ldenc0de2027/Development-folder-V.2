@@ -247,7 +247,7 @@ function renderProgressComboSvg(buckets = []) {
     return `
       <g>
         <rect x="${xBar}" y="${padT + plotH - commitsH}" width="${barW}" height="${commitsH}" rx="3" fill="#6366f1" opacity="0.45">
-          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours}</title>
+          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours ?? '—'}</title>
         </rect>
         ${prsH > 0 ? `<rect x="${xBar}" y="${padT + plotH - prsH}" width="${barW}" height="${prsH}" rx="3" fill="#38bdf8" opacity="0.9">
           <title>${lbl}: PR ${b.prs} (накоп. ${b.cumPrs})</title>
@@ -398,6 +398,7 @@ registerView({
       || Object.entries(pa.velocityByKey || {}).find(([k]) => k.startsWith(`${project.id}:`))?.[1]
       || null;
     const gran = String(state.analyticsGranularity || 'day');
+    const laborLabel = (value) => value == null ? '—' : fmtRub(value);
     const seriesBuckets = aggregateDailySeries(velAll?.series?.daily || [], gran, {
       rateRub: lc?.plan?.rateRub,
       rubPerUsd: lc?.cost?.rubPerUsd,
@@ -469,6 +470,11 @@ registerView({
             </div>
           </div>
 
+          ${seriesBuckets.length ? `<div class="section-sub">
+            Оценка труда по всему срезу: <strong>${laborLabel(seriesBuckets.at(-1).cumLaborRub)}</strong>.
+            Расчёт по исходному времени, округление накопительным итогом.
+            ${seriesBuckets.length > 60 ? `Показано периодов: 60 из ${fmtNum(seriesBuckets.length)}.` : ''}
+          </div>` : ''}
           <div class="table-wrap" style="max-height:290px;overflow:auto;">
             <table class="cc-table">
               <thead>
@@ -491,10 +497,10 @@ registerView({
                     <td class="mono">${fmtNum(b.prs)}</td>
                     <td class="mono">${fmtNum(b.commits)}</td>
                     <td class="mono section-sub">+${fmtNum(b.added)} / -${fmtNum(b.deleted)}</td>
-                    <td class="mono">${b.activeHours} ч</td>
-                    <td class="mono">${b.prsPerHour}</td>
+                    <td class="mono">${b.activeHours == null ? '—' : `${b.activeHours} ч`}</td>
+                    <td class="mono">${b.prsPerHour ?? '—'}</td>
                     <td class="mono"><strong>${fmtNum(b.cumPrs)}</strong></td>
-                    <td class="mono">${fmtRub(b.estLaborRub)}</td>
+                    <td class="mono">${laborLabel(b.estLaborRub)}</td>
                     <td>${b.paceStatus === 'high' ? '<span class="pill pill-ok">Высокий</span>' : (b.paceStatus === 'normal' ? '<span class="pill pill-info">Рабочий</span>' : '<span class="pill">Пауза</span>')}</td>
                   </tr>`).join('') || '<tr><td colspan="9" class="section-sub">Нажмите «Пересчитать данные проекта» для загрузки истории периодов.</td></tr>'}
               </tbody>
