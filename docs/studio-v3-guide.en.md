@@ -65,7 +65,7 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
 - `df doctor` — runs 5 baseline health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), `-Deep` Studio diagnostics (adding `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`), or `df doctor -Release` 14-check release readiness verification (adding `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — manages isolated linked task worktrees and orchestration packets:
   - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
-  - `df task list [-Json]`
+  - `df task list [-Json]` — `count` includes all Git records. The table shows `registered = bare + workingDirs + missing`; `workingDirs` includes directories with `unknown` state when `git status` fails. In JSON, only `state=clean` or `dirty` means `statusChecked=true`. For compatibility, `bare` keeps `clean=true` without a status check; `missing` and `unknown` return `clean=false`.
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
   - `df task sync [-BaseRef origin/main] [-Json]` — checks drift against the target `base` branch before PR publication.
   - `df task audit`

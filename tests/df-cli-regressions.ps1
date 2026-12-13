@@ -86,6 +86,18 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $emptyCfg = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'config/git-empty.config')).Path
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
+# Exercise unavailable rows without removing a directory or forcing a Git error.
+$cliAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts/df.ps1'), [ref]$null, [ref]$null)
+$itemBody = $cliAst.Find({
+    param($n)
+    $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-DfTaskListItem'
+}, $true).Body.GetScriptBlock()
+$row = [ordered]@{ path = 'example'; branch = 'main'; head = 'abc'; bare = $false }
+$missing = & $itemBody -Entry $row -GitStatus $null
+$unknown = & $itemBody -Entry $row -GitStatus ([pscustomobject]@{ ExitCode = 1; StdOut = '' })
+Assert-That ($missing.state -ceq 'missing' -and $missing.clean -is [bool] -and -not $missing.clean -and -not $missing.statusChecked) 'df task list does not report a missing worktree as clean'
+Assert-That ($unknown.state -ceq 'unknown' -and -not $unknown.clean -and -not $unknown.statusChecked) 'df task list does not report a failed status as dirty'
+
 # Ticket scenarios run before broader CLI smoke tests so their failures are reported independently.
 $ticketRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-t248-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 New-GitFixtureTempDirectory $ticketRoot
@@ -137,6 +149,8 @@ try {
     Assert-That ($listRes.ExitCode -eq 0) 'df task list -Json exits 0'
     $listData = $listRes.StdOut | ConvertFrom-Json
     Assert-That ($listData.count -ge 1) 'df task list enumerates worktrees'
+    Assert-That ($listData.count -eq 1 -and -not $listData.worktrees[0].bare -and
+        $listData.worktrees[0].statusChecked) 'df task list keeps the ordinary non-bare primary worktree'
 
     $verRes = Invoke-DfProcess -Arguments @('version', '-ProjectRoot', $projectRoot, '-Json')
     Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
@@ -361,6 +375,19 @@ try {
     Assert-That ($fxListRes.ExitCode -eq 0 -and $fxList.count -ge 2 -and
         (@($fxList.worktrees | Where-Object { $_.branch -ceq 'main' }).Count -ge 1) -and
         (@($fxList.worktrees | Where-Object { $_.branch -ceq 'task/T-999-demo-cli' }).Count -eq 1)) 'df task list enumerates main and linked worktrees on bare+worktree fixture'
+
+    $fxLinked = Invoke-DfProcess -Arguments @('task', 'list', '-ProjectRoot', $newWt, '-Json')
+    Assert-That ($fxLinked.ExitCode -eq 0 -and $fxLinked.StdOut -ceq $fxListRes.StdOut) 'df task list returns the same inventory from both linked worktrees'
+    $fxBare = @($fxList.worktrees | Where-Object bare)
+    $fxMain = $fxList.worktrees | Where-Object branch -CEQ 'main'
+    $fxTask = $fxList.worktrees | Where-Object branch -CEQ 'task/T-999-demo-cli'
+    Assert-That ($fxList.count -eq 3 -and $fxBare.Count -eq 1 -and $fxBare[0].state -ceq 'bare' -and
+        $fxBare[0].clean -and -not $fxBare[0].statusChecked) 'df task list counts bare but does not claim to have checked its status'
+    Assert-That ($fxMain.state -ceq 'clean' -and $fxMain.statusChecked -and $fxMain.clean -and
+        $fxTask.state -ceq 'dirty' -and $fxTask.statusChecked -and -not $fxTask.clean) 'df task list distinguishes clean main from a task with a new card'
+    $fxText = Invoke-DfProcess -Arguments @('task', 'list', '-ProjectRoot', $mainWt)
+    Assert-That ($fxText.ExitCode -eq 0 -and $fxText.StdOut.Contains('registered=3 bare=1 workingDirs=2 missing=0') -and
+        $fxText.StdOut -match '(?m)^\s*bare\s+' -and $fxText.StdOut -match '(?m)^\s*dirty\s+task/T-999-demo-cli\s+') 'df task list labels the bare record and reconciles registered and working counts'
 
     $cardPath = Join-Path $newWt 'tasks/T-999-demo-cli.md'
     $cardBytes = [IO.File]::ReadAllBytes($cardPath)
