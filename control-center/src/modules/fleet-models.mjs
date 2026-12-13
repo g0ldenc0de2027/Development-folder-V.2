@@ -150,7 +150,7 @@ export function createFleetModelsModule() {
             maxAttempts: { type: 'integer', minimum: 1, maximum: 5 },
             clearCooldown: { type: 'boolean' },
             addCustomModel: { type: 'string' },
-            domainWeights: { type: 'object' },
+            domainWeights: { type: 'object', additionalProperties: true },
           },
           required: ['agentId'],
         },
