@@ -246,6 +246,20 @@ function Parse-CliTokens {
     }
 }
 
+function Get-DepsProjectRoot([Collections.IDictionary]$Values) {
+    if (-not $Values.Contains('ProjectRoot')) {
+        return (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    }
+    $value = [string]$Values['ProjectRoot']
+    # PowerShell location can differ from the process directory. Anchor the
+    # argument without reading it; DepsAudit still validates the local path.
+    if ($PWD.Provider.Name -ceq 'FileSystem' -and -not [string]::IsNullOrWhiteSpace($value) -and
+        -not [IO.Path]::IsPathRooted($value) -and -not $value.Contains(':')) {
+        return [IO.Path]::Combine($PWD.ProviderPath, $value)
+    }
+    return $value
+}
+
 function Resolve-ProjectContext([string]$ExplicitRoot) {
     $candidate = if ([string]::IsNullOrWhiteSpace($ExplicitRoot)) {
         (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -2562,8 +2576,7 @@ switch ($commandKey) {
             'audit' {
                 $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Tier', 'SarifOutPath', 'ControlPlanePolicyPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-                $targetRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
-                $auditArgs = @{ ProjectRoot = $targetRoot }
+                $auditArgs = @{ ProjectRoot = (Get-DepsProjectRoot $parsed.Values) }
                 if ($parsed.Values.Contains('Tier')) { $auditArgs['Tier'] = [string]$parsed.Values['Tier'] }
                 if ($parsed.Values.Contains('ControlPlanePolicyPath')) { $auditArgs['ControlPlanePolicyPath'] = [string]$parsed.Values['ControlPlanePolicyPath'] }
                 $res = Invoke-DfDepsAudit @auditArgs
@@ -2579,8 +2592,7 @@ switch ($commandKey) {
             'sbom' {
                 $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'OutPath', 'ControlPlanePolicyPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-                $targetRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
-                $sbomArgs = @{ ProjectRoot = $targetRoot }
+                $sbomArgs = @{ ProjectRoot = (Get-DepsProjectRoot $parsed.Values) }
                 if ($parsed.Values.Contains('OutPath')) { $sbomArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
                 if ($parsed.Values.Contains('ControlPlanePolicyPath')) { $sbomArgs['ControlPlanePolicyPath'] = [string]$parsed.Values['ControlPlanePolicyPath'] }
                 $res = New-DfSbom @sbomArgs

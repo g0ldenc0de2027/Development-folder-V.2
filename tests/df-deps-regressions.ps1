@@ -16,6 +16,29 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-deps-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
 try {
+    # R-089: a relative -ProjectRoot is relative to the current PowerShell location.
+    $depsProjects = Join-Path $fixtureRoot 'projects'
+    $depsName = 'demo service'
+    $depsProject = Join-Path $depsProjects $depsName
+    [void][IO.Directory]::CreateDirectory($depsProject)
+    [IO.File]::WriteAllText((Join-Path $depsProject 'go.mod'), "module example.invalid/demo`n`ngo 1.23`n", $utf8)
+    $runDeps = 'param($cli,$dir,$verb,$project) Set-Location -LiteralPath $dir; & $cli deps $verb -ProjectRoot $project -Json'
+    $cli = Join-Path $repoRoot 'scripts/df.ps1'
+    Push-Location -LiteralPath $fixtureRoot
+    try {
+        foreach ($verb in @('audit', 'sbom')) {
+            foreach ($project in @($depsProject, $depsName)) {
+                $json = & pwsh -NoLogo -NoProfile -NonInteractive -CommandWithArgs $runDeps $cli $depsProjects $verb $project
+                $ok = $LASTEXITCODE -eq 0
+                $result = if ($ok) { $json | ConvertFrom-Json } else { $null }
+                $kind = if ($project -eq $depsName) { 'relative' } else { 'absolute' }
+                Assert-That ($ok -and $result.projectRoot -ceq $depsProject -and $result.detectedStacks -contains 'go-service') "R-089: deps $verb uses the selected $kind project after Set-Location"
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+
     $ticketDir = Join-Path $fixtureRoot 't243'
     [void][IO.Directory]::CreateDirectory($ticketDir)
     $failures = [Collections.Generic.List[string]]::new()
