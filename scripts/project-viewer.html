@@ -403,10 +403,32 @@ function renderOwnerQueue() {
   list.replaceChildren(...(entries.length ? entries : [node('li', 'Нет задач с указанным ожиданием решения')]));
 }
 
-const taskCountForms = {one: 'задача', few: 'задачи', many: 'задач', other: 'задачи'};
+const taskCountForms = {
+  ru: {one: 'задача', few: 'задачи', many: 'задач', other: 'задачи'},
+  en: {one: 'task', other: 'tasks'},
+  'zh-Hans': {other: '项任务'},
+  hi: {other: 'कार्य'},
+  es: {one: 'tarea', other: 'tareas'},
+  ar: {one: 'مهمة', two: 'مهمتان', few: 'مهام', other: 'مهمة'},
+  fr: {one: 'tâche', other: 'tâches'},
+  bn: {other: 'কাজ'},
+  'pt-BR': {one: 'tarefa', other: 'tarefas'},
+  de: {one: 'Aufgabe', other: 'Aufgaben'}
+};
+const taskCountFormatters = new Map();
 function formatTaskCount(count) {
-  const form = new Intl.PluralRules(uiLocale()).select(count);
-  return count + ' ' + (taskCountForms[form] ?? taskCountForms.other);
+  const requested = uiLocale();
+  const locale = Object.hasOwn(taskCountForms, requested) ? requested : 'ru';
+  if (!taskCountFormatters.has(locale)) {
+    taskCountFormatters.set(locale, {
+      plural: new Intl.PluralRules(locale),
+      number: new Intl.NumberFormat(locale)
+    });
+  }
+  const {plural, number} = taskCountFormatters.get(locale);
+  const forms = taskCountForms[locale];
+  const label = forms[plural.select(count)] ?? forms.other;
+  return number.format(count) + (locale === 'zh-Hans' ? '' : ' ') + label;
 }
 
 function render() {

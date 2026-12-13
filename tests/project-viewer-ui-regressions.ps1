@@ -146,3 +146,9 @@ Assert-That ($html.Contains('id="studio-section"') -and $html.Contains('data-i18
 Assert-That ($html.Contains('id="studio-kb-form"') -and $html.Contains('studio-kb?') -and $html.Contains('studio.backup') -and $html.Contains('studio.workflows') -and $html.Contains('studio.humanGates') -and (([regex]::Matches($html, 'function renderStudioPanel\(')).Count -eq 1) -and (-not $html.Contains('.innerHTML'))) 'Viewer HTML adds /studio-kb search form, automation/DORA metrics, single renderStudioPanel, and uses zero innerHTML'
 Assert-That ($html.Contains('id="project-sdd-section"') -and $html.Contains('data-i18n="section.projectSdd"') -and $html.Contains('function renderProjectSdd(') -and $html.Contains('project-sdd?')) 'Viewer HTML renders Portfolio Project SDD & Quality Gates section and queries /project-sdd'
 Assert-That ($html.Contains('html[dir="rtl"] code, html[dir="rtl"] pre, html[dir="rtl"] .ltr-isolate { direction: ltr; unicode-bidi: isolate; }') -and $html.Contains("c.setAttribute('dir', 'ltr')") -and $html.Contains("t('queue.why')") -and $html.Contains("t('studio.governance')") -and $html.Contains("t('studio.dryRunSafe')")) 'T-236 Viewer HTML adds explicit RTL bidi isolation dir="ltr", queue priority/why, OAR corridor, and Dry-Run clarity'
+
+# Exercise the actual browser script with the active locale and integer count.
+$node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+Assert-That ($html.Contains('formatTaskCount(item.tasks.length)')) 'Task list uses the localized task count formatter'
+& $node (Join-Path $PSScriptRoot 'fixtures/project-viewer-task-count.cjs') $htmlPath
+Assert-That ($LASTEXITCODE -eq 0) 'Task count localizes language, plural forms and digits when switching locale'
