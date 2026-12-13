@@ -1436,6 +1436,126 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
   assert.match(unconfirmedUpgrade.structuredContent.error, /CONFIRMATION_REQUIRED/);
 });
 
+test('R-024: ISO weeks preserve the year and do not merge early dates with 1901', () => {
+  const rows = ['0001-01-01', '0001-01-02', '1901-01-01'].map((date) => ({ date, prs: 1, activeMinutes: 15 }));
+  assert.deepEqual(aggregateDailySeries(rows, 'week').map((b) => [b.key, b.daysCount, b.prs]), [
+    ['0001-W01', 2, 2], ['1901-W01', 1, 1],
+  ]);
+  const boundary = ['0099-12-31', '0100-01-01', '0100-01-03', '0100-01-04'];
+  const days = boundary.map((date, i) => ({ date, prs: 2 ** i, activeMinutes: 30 }));
+  assert.deepEqual(aggregateDailySeries(days, 'week').map((b) => [b.key, b.fromDate, b.toDate, b.daysCount, b.prs]), [
+    ['0099-W53', '0099-12-31', '0100-01-03', 3, 7],
+    ['0100-W01', '0100-01-04', '0100-01-04', 1, 8],
+  ]);
+  for (const [date, key] of [
+    ['0001-12-31', '0002-W01'], ['0005-01-01', '0004-W53'], ['0099-12-31', '0099-W53'],
+    ['0100-01-01', '0099-W53'], ['0100-01-04', '0100-W01'], ['0400-01-01', '0399-W52'],
+    ['1700-01-01', '1699-W53'], ['1900-01-01', '1900-W01'], ['2000-01-01', '1999-W52'],
+    ['2021-01-01', '2020-W53'], ['2024-12-30', '2025-W01'], ['2026-12-07', '2026-W50'],
+    ['2100-01-01', '2099-W53'], ['9999-12-31', '9999-W52'],
+  ]) {
+    assert.equal(aggregateDailySeries([{ date }], 'week')[0].key, key, date);
+  }
+});
+
+test('R-024: inclusive work calendars cross the old 15,000-calendar-day boundary', () => {
+  // Independent, deliberately slow oracle: walk each calendar date, including the start.
+  function expected(start, wanted, perWeek) {
+    const day = new Date(start + 'T00:00:00Z');
+    let left = wanted;
+    while (left > 0) {
+      const weekday = day.getUTCDay() || 7;
+      if (weekday <= perWeek) left -= 1;
+      if (left > 0) day.setUTCDate(day.getUTCDate() + 1);
+    }
+    return day.toISOString().slice(0, 10);
+  }
+  for (const [perWeek, boundary] of [[5, 10715], [6, 12858], [7, 15000]]) {
+    for (const n of [boundary - 1, boundary, boundary + 1, boundary + 2, 50000, 100000]) {
+      assert.equal(addWorkDays('2026-12-07', n, perWeek), expected('2026-12-07', n, perWeek), perWeek + '/' + n);
+    }
+    for (const start of ['2028-02-28', '2028-02-29', '2026-12-12', '2026-12-13', '2026-12-31']) {
+      for (const n of [0, 1, 2, perWeek, perWeek + 1]) {
+        assert.equal(addWorkDays(start, n, perWeek), expected(start, n, perWeek));
+      }
+    }
+  }
+  assert.equal(addWorkDays('2026-12-07', 15001, 7), '2068-01-01');
+  assert.equal(addWorkDays('2026-12-07', 15002, 7), '2068-01-02');
+});
+
+test('R-024: maximum plan and buffer persist distinct dates through the plan tool and dashboard', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const pid = 'demo-calendar';
+  const dir = path.join(sb.dir, 'Projects', pid);
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ schemaVersion: 1, name: pid }));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot, configured: true };
+  const store = new ControlConfigStore({ roots });
+  const mod = createModuleRegistry([createProjectAnalyticsModule()]);
+  const save = (args) => mod.invokeTool('app_save_project_plan', { ...args, projectId: pid, _appToken: 'tok-day' }, { roots, store, sessionToken: 'tok-day' });
+  const saved = path.join(dir, 'plan', 'project-plan.json');
+  for (const [workDaysPerWeek, base, end] of [[5, '2218-07-31', '2410-03-26'], [6, '2186-08-22', '2346-05-09'], [7, '2163-10-29', '2300-09-21']]) {
+    const input = { startDate: '2026-12-07', plannedHours: 50000, hoursPerDay: 1, workDaysPerWeek, riskBufferPct: 100 };
+    assert.equal((await save(input)).syncedDiskPath, 'plan/project-plan.json');
+    const plan = JSON.parse(await fs.readFile(saved, 'utf8'));
+    assert.deepEqual([plan.baseWorkDays, plan.targetEndDate, plan.bufferedWorkDays, plan.pessimisticEndDate], [50000, base, 100000, end]);
+    const project = { id: pid, name: pid, tasks: [], sources: [], taskCounts: {} };
+    const lc = computeProjectLifecycleModel(project, { savedPlan: input, todayIso: input.startDate });
+    const summary = { projects: [project], lifecycleByProject: { [pid]: lc }, velocityByKey: {}, periodByKey: {}, sddByProject: {} };
+    const html = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': summary } }, selectedAnalyticsProjectId: pid });
+    assert.equal(lc.schedule.forecastEndDate, base);
+    assert.ok(html.includes(base) && html.includes(end));
+  }
+  // Factory and Control Center round non-negative schedule inputs half up.
+  for (const [value, normalized, days, daysAtCapacity] of [
+    [2.049, 2, 2, 3], [2.05, 2.1, 3, 2], [2.051, 2.1, 3, 2], [2.15, 2.2, 3, 2],
+  ]) {
+    const input = { startDate: '2026-12-07', workDaysPerWeek: 7, riskBufferPct: 0 };
+    await save({ ...input, plannedHours: value, hoursPerDay: 1 });
+    const work = JSON.parse(await fs.readFile(saved, 'utf8'));
+    assert.deepEqual([work.plannedHours, work.baseWorkDays, work.targetEndDate],
+      [normalized, days, days === 2 ? '2026-12-08' : '2026-12-09']);
+    await save({ ...input, plannedHours: 4.1, hoursPerDay: value });
+    const capacity = JSON.parse(await fs.readFile(saved, 'utf8'));
+    assert.deepEqual([capacity.hoursPerDay, capacity.baseWorkDays], [normalized, daysAtCapacity]);
+  }
+  for (const [pct, expected] of [[0.499, 0], [0.5, 1], [0.501, 1], [2.5, 3], [3.5, 4]]) {
+    const input = { startDate: '2026-12-07', plannedHours: 100, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: pct };
+    await save(input);
+    const plan = JSON.parse(await fs.readFile(saved, 'utf8'));
+    assert.deepEqual([plan.riskBufferPct, plan.bufferedWorkDays], [expected, 100 + expected]);
+  }
+  const last = { startDate: '9999-12-31', plannedHours: 1, hoursPerDay: 1, workDaysPerWeek: 7 };
+  await save({ ...last, riskBufferPct: 0.499 });
+  assert.equal(JSON.parse(await fs.readFile(saved, 'utf8')).pessimisticEndDate, '9999-12-31');
+  const before = await fs.readFile(saved, 'utf8');
+  const plans = (await store.readControlConfig()).projectPlans;
+  for (const riskBufferPct of [0.5, 0.501, 100]) {
+    await assert.rejects(save({ ...last, riskBufferPct }), /PLAN_DATE_OUT_OF_RANGE/);
+  }
+  assert.equal(await fs.readFile(saved, 'utf8'), before);
+  assert.deepEqual((await store.readControlConfig()).projectPlans, plans);
+});
+
+test('R-024: exact hours and percentage boundaries do not add a phantom work day', () => {
+  const schedule = (args) => computeProjectLifecycleModel({ id: 'hours' }, {
+    savedPlan: { startDate: '2026-12-07', workDaysPerWeek: 7, ...args },
+  }).schedule;
+  assert.equal(schedule({ plannedHours: 4.2, hoursPerDay: 1.4 }).baseWorkDays, 3);
+  assert.equal(schedule({ plannedHours: 100, hoursPerDay: 1, riskBufferPct: 10 }).bufferedWorkDays, 110);
+});
+
+test('R-024: unrepresentable ends have no truncated or five-digit ISO date', () => {
+  assert.equal(addWorkDays('9999-12-31', 1, 7), '9999-12-31');
+  assert.equal(addWorkDays('9999-12-31', 2, 7), '');
+  assert.equal(addWorkDays('2026-12-07', Number.MAX_SAFE_INTEGER, 5), '');
+  assert.equal(addWorkDays('2026-02-29', 1, 7), '');
+  assert.equal(addWorkDays('0001-01-01', 1, 5), '0001-01-01');
+  assert.equal(addWorkDays('0000-01-01', 1, 5), '');
+});
+
 test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/week/month/all series, renders SVG charts, and persists project plans', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));

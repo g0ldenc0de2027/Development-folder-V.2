@@ -334,6 +334,10 @@ export function createProjectAnalyticsModule() {
                 && (hit || projects.some(t => t.name === label))));
             if (conflict) throw new Error('План не сохранён: откройте исходный проект, а не его представление в Viewer.');
           }
+          const computed = computeProjectLifecycleModel({ id: pid, name: pid }, { savedPlan: plan });
+          if (!computed.schedule.forecastEndDate || !computed.schedule.pessimisticEndDate) {
+            throw new Error('PLAN_DATE_OUT_OF_RANGE');
+          }
           const cfg = await store.readControlConfig();
           cfg.projectPlans = { ...(cfg.projectPlans || {}), [pid]: plan };
           await store.writeControlConfig(cfg);
@@ -348,7 +352,6 @@ export function createProjectAnalyticsModule() {
             const factoryEstimate = prior?.source === 'df-new-baseline'
               ? { plannedTasks: prior.plannedTasks, plannedHours: prior.plannedHours }
               : prior?.factoryEstimate;
-            const computed = computeProjectLifecycleModel({ id: pid, name: existing?.name || pid }, { savedPlan: plan });
             const { factoryEstimate: _unchecked, ...preserved } = existing && typeof existing === 'object' ? existing : {};
             const nextDisk = {
               ...preserved,
