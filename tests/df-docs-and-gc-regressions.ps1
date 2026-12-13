@@ -9,6 +9,55 @@ function Assert-That([bool]$Condition, [string]$Name) {
     Write-Host "PASS: $Name"
 }
 
+function Invoke-FixtureProcess {
+    param(
+        [Parameter(Mandatory)][Diagnostics.ProcessStartInfo]$StartInfo,
+        [Parameter(Mandatory)][ValidateRange(1,120000)][int]$TimeoutMilliseconds
+    )
+    $readers = [Collections.Generic.List[IO.StreamReader]]::new()
+    $reads = [Collections.Generic.List[Threading.Tasks.Task]]::new()
+    $cancel = [Threading.CancellationTokenSource]::new()
+    $p = $null
+    try {
+        $p = [Diagnostics.Process]::Start($StartInfo)
+        $readers.Add($p.StandardOutput)
+        $readers.Add($p.StandardError)
+        foreach ($reader in $readers) { $reads.Add($reader.ReadToEndAsync($cancel.Token)) }
+        if (-not $p.WaitForExit($TimeoutMilliseconds)) { throw 'DF_FIXTURE_TIMEOUT' }
+        if (-not [Threading.Tasks.Task]::WaitAll($reads.ToArray(), 5000)) { throw 'DF_FIXTURE_OUTPUT_TIMEOUT' }
+        return [pscustomobject]@{
+            ExitCode = $p.ExitCode
+            StdOut = $reads[0].GetAwaiter().GetResult()
+            StdErr = $reads[1].GetAwaiter().GetResult()
+        }
+    } finally {
+        # The caller owns both redirected readers even after the process exits.
+        $cleanupFailed = $false
+        try {
+            try { $reads.Add($cancel.CancelAsync()) } catch { $cleanupFailed = $true }
+            if ($null -ne $p) {
+                try {
+                    if (-not $p.HasExited) {
+                        try { $p.Kill($true) }
+                        catch [InvalidOperationException] { if (-not $p.HasExited) { throw } }
+                        if (-not $p.WaitForExit(5000)) { $cleanupFailed = $true }
+                    }
+                } catch { $cleanupFailed = $true }
+            }
+            foreach ($reader in $readers) {
+                try { $reader.Dispose() } catch { $cleanupFailed = $true }
+            }
+            $settled = [Threading.Tasks.Task]::WhenAll($reads.ToArray())
+            if ([Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($settled), 5000) -lt 0) {
+                $cleanupFailed = $true
+            } elseif ($settled.IsFaulted) { $null = $settled.Exception }
+        } finally {
+            try { if ($null -ne $p) { $p.Dispose() } } finally { $cancel.Dispose() }
+        }
+        if ($cleanupFailed) { throw 'DF_FIXTURE_TIMEOUT_CLEANUP_FAILED' }
+    }
+}
+
 function Invoke-FixtureDf {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $pwshExe = (Get-Process -Id $PID).Path
@@ -25,11 +74,7 @@ function Invoke-FixtureDf {
     }
     $psi.Environment['GCM_INTERACTIVE'] = 'never'
     foreach ($arg in (@('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfScript) + $Arguments)) { $psi.ArgumentList.Add($arg) }
-    $p = [Diagnostics.Process]::Start($psi)
-    $out = $p.StandardOutput.ReadToEnd()
-    $err = $p.StandardError.ReadToEnd()
-    if (-not $p.WaitForExit(120000)) { try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}; throw 'DF_FIXTURE_TIMEOUT' }
-    return [pscustomobject]@{ ExitCode = $p.ExitCode; StdOut = $out; StdErr = $err }
+    return Invoke-FixtureProcess $psi -TimeoutMilliseconds 120000
 }
 
 function Invoke-FixtureGit {
@@ -50,12 +95,28 @@ function Invoke-FixtureGit {
     $psi.Environment['GCM_INTERACTIVE'] = 'never'
     $psi.Environment['LC_ALL'] = 'C'
     foreach ($a in (@('-C', $Dir) + $Args)) { $psi.ArgumentList.Add($a) }
-    $p = [Diagnostics.Process]::Start($psi)
-    $out = $p.StandardOutput.ReadToEnd()
-    $err = $p.StandardError.ReadToEnd()
-    $null = $p.WaitForExit(30000)
-    if ($p.ExitCode -ne 0) { throw "GIT_FAILED ($($Args -join ' ')): $err" }
-    return $out.Trim()
+    $result = Invoke-FixtureProcess $psi -TimeoutMilliseconds 30000
+    if ($result.ExitCode -ne 0) { throw "GIT_FAILED ($($Args -join ' ')): $($result.StdErr)" }
+    return $result.StdOut.Trim()
+}
+
+# Only the synthetic probe uses 300 ms; the fixture commands retain 120 s and 30 s.
+& {
+    $probe = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $probe.UseShellExecute = $false
+    $probe.RedirectStandardOutput = $true
+    $probe.RedirectStandardError = $true
+    $probe.StandardOutputEncoding = $probe.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command')) { $probe.ArgumentList.Add($arg) }
+    $probe.ArgumentList.Add('[Threading.Thread]::Sleep(1600)')
+    $timedOut = $false
+    try { $null = Invoke-FixtureProcess $probe -TimeoutMilliseconds 300 }
+    catch { if ($_.Exception.Message -cne 'DF_FIXTURE_TIMEOUT') { throw }; $timedOut = $true }
+    Assert-That $timedOut 'Fixture deadline applies before stream reads finish'
+
+    $probe.ArgumentList[4] = '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Out.Write("Привет"); [Console]::Error.Write("Проверка"); exit 7'
+    $result = Invoke-FixtureProcess $probe -TimeoutMilliseconds 30000
+    Assert-That ($result.ExitCode -eq 7 -and $result.StdOut -ceq 'Привет' -and $result.StdErr -ceq 'Проверка') 'Fixture retains UTF-8 stdout, stderr and exit code'
 }
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
