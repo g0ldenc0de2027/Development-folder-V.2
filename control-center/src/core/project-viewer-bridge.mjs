@@ -69,7 +69,8 @@ function summarizeFullProject(p) {
     other: 0,
   };
 
-  const compactTasks = rawTasks.slice(0, 350).map((t) => {
+  const compactTasks = [];
+  for (const t of rawTasks) {
     const versions = Array.isArray(t?.versions) ? t.versions : [];
     const latest = versions[0] || {};
     const status = String(latest.status || '').trim();
@@ -96,7 +97,8 @@ function summarizeFullProject(p) {
       counts.other += 1;
     }
 
-    return {
+    if (compactTasks.length >= 350) continue;
+    compactTasks.push({
       id: String(t?.id || ''),
       title: String(latest.title || t?.id || ''),
       status: status || 'unknown',
@@ -108,18 +110,7 @@ function summarizeFullProject(p) {
       actionText: String(t?.action?.text || ''),
       assignmentsCount: Array.isArray(t?.assignments) ? t.assignments.length : 0,
       unreadableCount: Array.isArray(t?.unreadable) ? t.unreadable.length : 0,
-    };
-  });
-
-  // Account for any tasks beyond compact cap in counts
-  for (let i = 350; i < rawTasks.length; i++) {
-    const t = rawTasks[i];
-    const latest = Array.isArray(t?.versions) ? (t.versions[0] || {}) : {};
-    const sLow = String(latest.status || '').trim().toLowerCase();
-    if (t?.action?.required) counts.actionsRequired += 1;
-    if (['done', 'merged', 'completed', 'завершено'].includes(sLow)) counts.completed += 1;
-    else if (!sLow || sLow === 'unknown') counts.unknown += 1;
-    else counts.other += 1;
+    });
   }
 
   return {
