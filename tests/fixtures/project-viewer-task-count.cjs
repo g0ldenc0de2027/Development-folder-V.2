@@ -22,5 +22,5 @@ const test = html => {
   ]) assert.equal(count(locale,n), expected, locale+':'+n);
   console.log('PASS: script parses; 26 localized count cases including en/ru locale switches');
 };
-if (!process.argv[2]) throw new Error('Usage: node test-project-viewer-task-count.cjs scripts/project-viewer.html');
+if (!process.argv[2]) throw new Error('Usage: node tests/fixtures/project-viewer-task-count.cjs scripts/project-viewer.html');
 test(fs.readFileSync(process.argv[2], 'utf8'));
