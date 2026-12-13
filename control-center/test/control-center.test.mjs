@@ -800,6 +800,52 @@ test('R-059: legacy summaries without descriptors keep home but cannot prove an 
   assert.equal(result.structuredContent.error, 'CONTROL_CENTER_TAB_UNAVAILABLE:project-cost');
 });
 
+test('Viewer counts every task but builds details only for the first 350', async (t) => {
+  const bridge = new ProjectViewerBridge({});
+  let tasks;
+  t.mock.method(globalThis, 'fetch', async (url) => ({
+    ok: true,
+    json: async () => url.endsWith('/summary') ? [{ tasks }] : {},
+  }));
+  const read = async (size, index, status) => {
+    let detailReads = 0;
+    tasks = Array.from({ length: size }, (_, i) => ({
+      id: String(i),
+      action: { required: i === index },
+      versions: [{
+        status: i === index ? status : 'done',
+        get title() { detailReads++; return 'Task ' + i; },
+      }],
+    }));
+    await bridge.fetchLiveSnapshots('http://127.0.0.1:8765/');
+    const project = bridge.lastFullProjects[0];
+    const preview = tasks.slice(0, 350).map((row) => row.id);
+    assert.deepEqual(project.tasks.map((row) => row.id), preview);
+    assert.equal(detailReads, preview.length);
+    assert.equal(project.taskCounts.actionsRequired, 1);
+    return project.taskCounts;
+  };
+  for (const size of [349, 350, 351]) {
+    const first = await read(size, 0, 'blocked');
+    const last = await read(size, size - 1, 'blocked');
+    assert.deepEqual(last, first);
+    assert.equal(last.total, size);
+    assert.equal(last.completed, size - 1);
+    assert.equal(last.remaining, 1);
+    assert.equal(last.blockers, 1);
+    assert.equal(last.other, 0);
+  }
+  for (const [status, field] of [
+    ['блокер', 'blockers'], ['in_progress', 'inWork'], ['review', 'reviewAcceptance'],
+    ['queued', 'remaining'], ['unknown', 'unknown'], ['custom', 'other'],
+  ]) {
+    const first = await read(351, 0, status);
+    const last = await read(351, 350, status);
+    assert.deepEqual(last, first, status);
+    assert.equal(last[field], 1, status);
+  }
+});
+
 test('ProjectViewerBridge extracts 127.0.0.1 token URLs and reports unconfigured sandbox cleanly', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));

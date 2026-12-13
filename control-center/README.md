@@ -18,6 +18,12 @@ Unified MCP App (`df-control-center`) for monitoring and operating `Development 
 
 **EN.** The labor estimate uses source minutes (legacy hours only when the minutes field is absent), not displayed hours. The last 60 periods are shown; the total covers the received snapshot. Rows use differences between rounded running totals, in whole rubles and, separately, USD cents. Zero is valid. Missing time leaves the snapshot estimate unknown, not free. This estimate does not confirm an expense.
 
+## Сводка задач Viewer / Viewer task summary
+
+Сводка учитывает все задачи проекта, полученные от Viewer. Подробности доступны для первых 350 задач в исходном порядке. Поэтому заблокированная задача за пределами списка видна в счётчике, но не в самом списке.
+
+The summary counts every task received for the project. Details cover the first 350 tasks in their original order. A blocked task beyond that preview still counts toward the total number of blockers.
+
 ## Prerequisites & Commands
 
 - **Runtime:** `Node >= 20.0.0`, `npm >= 10.0.0` (verified against `config/runtime-support.json` by `df doctor -Release`), `PowerShell >= 7.6.10`.
