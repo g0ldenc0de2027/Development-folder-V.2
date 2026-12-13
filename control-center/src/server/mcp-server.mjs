@@ -11,6 +11,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
+import { tokenCraftChange, tokenCraftPercent } from '../core/token-craft-change.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
@@ -30,6 +31,39 @@ import { createTemplateEvolutionModule } from '../modules/template-evolution.mjs
 import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
+
+const INITIAL_TABS = [
+  'mission-control', 'project-progress', 'project-cost', 'project-velocity', 'fleet-models',
+  'usage-economics', 'queue-workbenches', 'pr-release-gate', 'logs-scoreboard', 'projects-factory',
+  'spec-gate-security', 'knowledge-base', 'backup-handover', 'template-evolution', 'extensions-system',
+];
+
+const OPEN_CONTROL_CENTER_INPUT = {
+  type: 'object',
+  properties: {
+    initialTab: {
+      type: 'string',
+      maxLength: 64,
+      enum: INITIAL_TABS,
+      description: 'Optional section to open. An explicit choice must be available in the current dashboard.',
+    },
+  },
+};
+
+function selectInitialTab(requested, modules) {
+  // Older summaries did not include descriptors. Preserve the default only:
+  // they cannot confirm that a specifically requested section exists.
+  if (modules === undefined && requested === undefined) return 'mission-control';
+  const available = Array.isArray(modules)
+    ? modules.map(item => item?.id).filter(id => INITIAL_TABS.includes(id))
+    : [];
+  if (requested !== undefined) {
+    if (!available.includes(requested)) throw new Error(`CONTROL_CENTER_TAB_UNAVAILABLE:${requested}`);
+    return requested;
+  }
+  if (!available.length) throw new Error('CONTROL_CENTER_TABS_UNAVAILABLE');
+  return available.includes('mission-control') ? 'mission-control' : available[0];
+}
 
 function parseCliArgs(argv) {
   let dataDir = '';
@@ -84,9 +118,11 @@ function buildCompactStatusText(dashboard) {
   const tWeek = tot.week?.totalTokens || 0;
   const tMonth = tot.month?.totalTokens || 0;
   const tc = usage.tokenCraft || {};
-  const tcLine = tc.available && tc.runs > 0
-    ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (-${tc.savedPercent}%, saved ${tc.savedTokens.toLocaleString('en-US')}, ${tc.runs} runs)`
-    : null;
+  const change = tokenCraftChange(tc);
+  const tcLine = tc.available && tc.runs > 0 && change.deltaTokens !== null
+    ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (${tokenCraftPercent(change, '-')}, delta ${change.deltaTokens.toLocaleString('en-US', { signDisplay: 'exceptZero' })}, ${tc.runs} runs; local estimate)`
+    : tc.available && tc.runs === 0 ? 'Token Craft: 0 runs'
+      : tc.sourceState ? 'Token Craft: data unavailable' : null;
 
   return [
     `DF Control Center | Queue: ${mission.queuePaused ? 'PAUSED' : 'ACTIVE'} | Active jobs: ${(mission.activeJobs || []).length}`,
@@ -99,32 +135,47 @@ function buildCompactStatusText(dashboard) {
 
 export function createControlCenterMcpServer(ctx) {
   const STATUS_CACHE_TTL_MS = 10_000;
-  let cachedSnapshot = null;
-  let cachedSnapshotAt = 0;
-  let cachedIncludeExternalPrs = false;
+  // A local-only request and one that includes external PRs are distinct
+  // snapshots. Both maps have at most two entries per server.
+  const snapshots = new Map();
+  const pending = new Map();
 
   const invalidateDashboardCache = () => {
-    cachedSnapshot = null;
-    cachedSnapshotAt = 0;
-    cachedIncludeExternalPrs = false;
+    snapshots.clear();
+    pending.clear();
   };
 
   const getCachedDashboard = async ({ skipExternalPrFetch = true, forceRefresh = false } = {}) => {
-    const now = Date.now();
-    const wantsExternalPrs = !skipExternalPrFetch;
-    const cacheValid =
-      !forceRefresh &&
-      cachedSnapshot !== null &&
-      (now - cachedSnapshotAt) < STATUS_CACHE_TTL_MS &&
-      (!wantsExternalPrs || cachedIncludeExternalPrs);
-    if (cacheValid) {
-      return cachedSnapshot;
+    const current = pending.get(skipExternalPrFetch);
+    // Explicit refresh can supersede an ordinary read. All readers join an
+    // already-running refresh instead of returning an older snapshot.
+    if (current && (!forceRefresh || current.forceRefresh)) return current.promise;
+    const cached = snapshots.get(skipExternalPrFetch);
+    if (!forceRefresh && cached) {
+      // A partial clock rollback can leave a positive wall age. Neither
+      // clock may extend the completed snapshot beyond its original TTL.
+      const age = Date.now() - cached.completedAt;
+      const elapsed = performance.now() - cached.completedTick;
+      if (age >= 0 && age < STATUS_CACHE_TTL_MS && elapsed >= 0 && elapsed < STATUS_CACHE_TTL_MS) {
+        return cached.value;
+      }
     }
-    const fresh = await ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch });
-    cachedSnapshot = fresh;
-    cachedSnapshotAt = Date.now();
-    cachedIncludeExternalPrs = wantsExternalPrs;
-    return fresh;
+
+    const request = {
+      forceRefresh,
+      promise: Promise.resolve().then(() => ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch })),
+    };
+    pending.set(skipExternalPrFetch, request);
+    try {
+      const value = await request.promise;
+      // A newer read or a successful registry update may have detached us.
+      if (pending.get(skipExternalPrFetch) === request) {
+        snapshots.set(skipExternalPrFetch, { value, completedAt: Date.now(), completedTick: performance.now() });
+      }
+      return value;
+    } finally {
+      if (pending.get(skipExternalPrFetch) === request) pending.delete(skipExternalPrFetch);
+    }
   };
 
   const server = new Server(
@@ -182,15 +233,7 @@ export function createControlCenterMcpServer(ctx) {
         name: 'open_control_center',
         title: 'DF Control Center',
         description: 'Opens the unified Development Folder V.2 & Multi-AI Fleet Control Center UI.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            initialTab: {
-              type: 'string',
-              description: 'Optional initial section ID (mission-control, project-progress, project-cost, project-velocity, fleet-models, usage-economics, queue-workbenches, pr-release-gate, logs-scoreboard, projects-factory, spec-gate-security, knowledge-base, backup-handover, template-evolution, extensions-system).',
-            },
-          },
-        },
+        inputSchema: OPEN_CONTROL_CENTER_INPUT,
         _meta: {
           ui: {
             resourceUri: UI_RESOURCE_URI,
@@ -212,11 +255,11 @@ export function createControlCenterMcpServer(ctx) {
           properties: {
             includeExternalPrs: {
               type: 'boolean',
-              description: 'Optional flag to force live external PR fetch via gh instead of lightweight cached summary.',
+              description: 'Include external PRs in this snapshot. Use forceRefresh to skip the cached result.',
             },
             forceRefresh: {
               type: 'boolean',
-              description: 'Optional flag to bypass the 10-second status snapshot cache.',
+              description: 'Skip the 10-second status cache. Concurrent refreshes of the same kind share one request.',
             },
           },
         },
@@ -229,7 +272,7 @@ export function createControlCenterMcpServer(ctx) {
           type: 'object',
           properties: {
             skipPrFetch: { type: 'boolean' },
-            useCache: { type: 'boolean' },
+            useCache: { type: 'boolean', description: 'Reuse a matching snapshot for up to 10 seconds. Defaults to a fresh request.' },
           },
         },
         _meta: {
@@ -261,15 +304,13 @@ export function createControlCenterMcpServer(ctx) {
 
     try {
       if (name === 'open_control_center') {
-        const cleanArgs = validateToolArgs(name, {
-          type: 'object',
-          properties: { initialTab: { type: 'string', maxLength: 64 } },
-        }, args);
+        const cleanArgs = validateToolArgs(name, OPEN_CONTROL_CENTER_INPUT, args);
         const dashboard = await getCachedDashboard({ skipExternalPrFetch: true });
+        const initialTab = selectInitialTab(cleanArgs.initialTab, dashboard.modules);
         return {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
-            initialTab: typeof cleanArgs?.initialTab === 'string' ? cleanArgs.initialTab : 'mission-control',
+            initialTab,
             dashboard,
           },
         };

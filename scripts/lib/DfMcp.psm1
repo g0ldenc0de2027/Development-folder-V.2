@@ -1666,7 +1666,7 @@ function Invoke-DfAgentsSync {
             '1. Read `AGENTS.md`, `README.md`, `docs/handoff.md`, and the active task card in `tasks/T-*.md` before edits.',
             '2. Use `scripts/df.ps1` (`df doctor`, `df kb recall`, `df task new|scope|audit`) or MCP server `df-mcp` (`scripts/df-mcp.ps1`).',
             '3. Never edit outside `## Зона файлов`, never commit secrets or personal paths, and preserve UTF-8 without BOM + LF.',
-            '4. Before merge, verify `scripts/github/check-squash-preflight.ps1` and wait for explicit owner acceptance.'
+            '4. Before merge, verify `scripts/github/check-squash-preflight.ps1` and follow exact independent review and scope acceptance in `docs/github-workflow.md`.'
         ) -join "`n"
     } else {
         $etalonPath = Join-Path $fullRoot '.etalon.json'

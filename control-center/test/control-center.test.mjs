@@ -80,7 +80,7 @@ import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
 import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
-import { readTokenCraftSummary } from '../src/core/token-craft-telemetry.mjs';
+import { readTokenCraftSummary, summarizeTokenCraftDb } from '../src/core/token-craft-telemetry.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
 import { renderSwarmBoardPanel } from '../src/ui/views/swarm-board.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv, renderFleetAnalyticsSummaryBar } from '../src/ui/views/fleet-analytics.mjs';
@@ -466,6 +466,208 @@ test('telemetry collector aggregates 4 windows + 14-day dailySeries + cacheSavin
   assert.ok(estimateCacheSavingsUsd({ cachedInputTokens: 1_000_000 }, rate) > 2.5);
 });
 
+// R-056 uses the in-memory SDK transport and a synthetic registry only. The
+// snapshot number is visible through all three normal dashboard responses.
+async function createDashboardProbe(t, prepare = async () => {}) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const calls = [];
+  const registry = {
+    async getDashboardSnapshot(_ctx, { skipExternalPrFetch }) {
+      const id = calls.push(skipExternalPrFetch ? 'local' : 'external');
+      await prepare(id);
+      return {
+        generatedAtUtc: new Date(Date.UTC(2026, 11, 10, 12, 0, id)).toISOString(),
+        alerts: [],
+        summaries: { 'pr-release-gate': { totalOpen: id } },
+      };
+    },
+    hasTool: name => name === 'app_test_update_label',
+    invokeTool: async () => ({ updated: true }),
+  };
+  const server = createControlCenterMcpServer({ registry });
+  const client = new Client({ name: 'snapshot-probe', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(a);
+  await client.connect(b);
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  async function read(name, args) {
+    const result = await call(name, args);
+    assert.ok(!result.isError, result.content[0].text);
+    const data = result.structuredContent;
+    return (data.prGate || (data.dashboard ?? data).summaries['pr-release-gate']).totalOpen;
+  }
+  return {
+    calls, call, ping: () => client.ping(),
+    status: args => read('get_control_center_status', args),
+    open: () => read('open_control_center'),
+    full: args => read('app_get_dashboard', args),
+  };
+}
+
+test('R-056: external and local MCP snapshots stay in their own cache slots', async (t) => {
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.status(), 1);
+  assert.equal(await api.status({ includeExternalPrs: true }), 2);
+  assert.equal(await api.open(), 1);
+  assert.equal(await api.full({ skipPrFetch: true, useCache: true }), 1);
+  assert.equal(await api.full({ useCache: true }), 2);
+  assert.deepEqual(api.calls, ['local', 'external']);
+});
+
+test('R-056: an app dashboard without useCache stays fresh, including a local-only refresh', async (t) => {
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.full(), 1);
+  assert.equal(await api.full(), 2);
+  assert.equal(await api.full({ useCache: true }), 2);
+  assert.equal(await api.full({ skipPrFetch: true }), 3);
+  assert.equal(await api.full({ skipPrFetch: true, useCache: false }), 4);
+  assert.equal(await api.status(), 4);
+  assert.deepEqual(api.calls, ['external', 'external', 'local', 'local']);
+});
+
+test('R-056: concurrent local reads share one request, not the external request', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 1 ? gate.promise : undefined);
+  const reads = [api.status(), api.open(), api.full({ skipPrFetch: true, useCache: true })];
+  const other = api.status({ includeExternalPrs: true });
+  await api.ping();
+  gate.resolve();
+  assert.deepEqual(await Promise.all([...reads, other]), [1, 1, 1, 2]);
+  assert.deepEqual(api.calls, ['local', 'external']);
+});
+
+test('R-056: a late ordinary completion cannot replace a newer explicit refresh', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 1 ? gate.promise : undefined);
+  const original = api.status();
+  await api.ping();
+  const latest = api.status({ forceRefresh: true });
+  await api.ping();
+  if (api.calls.length === 1) gate.resolve();
+  const fresh = await latest;
+  gate.resolve();
+  assert.equal(await original, 1);
+  assert.equal(fresh, 2);
+  assert.equal(await api.open(), 2);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: repeated force and a normal read join an existing explicit refresh', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 2 ? gate.promise : undefined);
+  assert.equal(await api.status(), 1);
+  const refresh = api.status({ forceRefresh: true });
+  await api.ping();
+  const reads = [api.full({ skipPrFetch: true }), api.open()];
+  await api.ping();
+  gate.resolve();
+  assert.deepEqual(await Promise.all([refresh, ...reads]), [2, 2, 2]);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: successful registry updates detach old work and invalidate both modes', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => id === 3 ? gate.promise : undefined);
+  await api.status();
+  await api.full();
+  const old = api.status({ forceRefresh: true });
+  await api.ping();
+  const changed = await api.call('app_test_update_label');
+  gate.resolve();
+  assert.equal(await old, 3);
+  assert.equal(changed.structuredContent.updated, true);
+  assert.equal(await api.status(), 4);
+  assert.equal(await api.status({ includeExternalPrs: true }), 5);
+});
+
+test('R-056: a shared failed load clears its slot and does not turn failure into data', async (t) => {
+  const gate = Promise.withResolvers();
+  const api = await createDashboardProbe(t, async id => {
+    if (id === 1) { await gate.promise; throw new Error('snapshot temporarily unavailable'); }
+  });
+  const reads = [api.call('get_control_center_status'), api.call('open_control_center')];
+  await api.ping();
+  gate.resolve();
+  const results = await Promise.all(reads);
+  assert.deepEqual(results.map(r => r.isError), [true, true]);
+  assert.equal(await api.status(), 2);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: the ten-second window starts when the snapshot is available', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const api = await createDashboardProbe(t, () => { now += 4000; });
+  assert.equal(await api.status(), 1);
+  now += 9999;
+  assert.equal(await api.open(), 1);
+  now += 1;
+  assert.equal(await api.status(), 2);
+});
+
+test('R-056: an older completion cannot remove a refresh still in flight', async (t) => {
+  const old = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  const api = await createDashboardProbe(t, id => [old, fresh][id - 1]?.promise);
+  const original = api.open();
+  await api.ping();
+  const refresh = api.status({ forceRefresh: true });
+  await api.ping();
+  old.resolve();
+  assert.equal(await original, 1);
+  const follower = api.open();
+  await api.ping();
+  fresh.resolve();
+  assert.deepEqual(await Promise.all([refresh, follower]), [2, 2]);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: a failed refresh keeps the last good value only for its original TTL', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const api = await createDashboardProbe(t, id => {
+    if (id === 2) throw new Error('no new data');
+  });
+  assert.equal(await api.open(), 1);
+  now += 8000;
+  const attempt = await api.call('get_control_center_status', { forceRefresh: true });
+  assert.equal(attempt.isError, true);
+  assert.equal(await api.open(), 1);
+  now += 2000;
+  assert.equal(await api.open(), 3);
+});
+
+test('R-056: a partial wall-clock rollback cannot extend ten elapsed seconds', async (t) => {
+  let wall = 200_000;
+  let tick = 30_000;
+  t.mock.method(Date, 'now', () => wall);
+  t.mock.method(performance, 'now', () => tick);
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.status(), 1);
+  wall += 8000;
+  tick += 8000;
+  assert.equal(await api.status(), 1);
+  wall -= 4000;
+  tick += 1999;
+  wall += 1999;
+  assert.equal(await api.status(), 1);
+  tick += 1;
+  wall += 1;
+  assert.equal(await api.status(), 2);
+  assert.deepEqual(api.calls, ['local', 'local']);
+});
+
+test('R-056: the cached snapshot cannot remain fresh across a backward clock step', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const api = await createDashboardProbe(t);
+  assert.equal(await api.open(), 1);
+  now -= 1000;
+  assert.equal(await api.open(), 2);
+});
+
 test('all 13 active modules register cleanly with unique IDs and tool names', async () => {
   const reg = createModuleRegistry([
     createMissionControlModule(),
@@ -489,6 +691,92 @@ test('all 13 active modules register cleanly with unique IDs and tool names', as
   for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension', 'app_project_viewer_action', 'app_template_action', 'app_project_analytics_query']) {
     assert.ok(names.has(expected), `missing tool ${expected}`);
   }
+});
+
+async function initialTabProbe(t, modules) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  let reads = 0;
+  const server = createControlCenterMcpServer({
+    registry: {
+      listTools: () => [],
+      async getDashboardSnapshot(_ctx, options) {
+        assert.equal(options.skipExternalPrFetch, true);
+        reads += 1;
+        return { modules, summaries: {}, alerts: [] };
+      },
+    },
+  });
+  const client = new Client({ name: 'tab-selection', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(a);
+  await client.connect(b);
+  return {
+    schema: async () => (await client.listTools()).tools.find(tool => tool.name === 'open_control_center').inputSchema,
+    open: (args = {}) => client.callTool({ name: 'open_control_center', arguments: args }),
+    reads: () => reads,
+  };
+}
+
+test('R-059: MCP advertises precisely the sections with capabilities and registered views', async (t) => {
+  const { getAllViews } = await import('../src/ui/views/registry.mjs');
+  const declared = JSON.parse(await fs.readFile(new URL('../capabilities.json', import.meta.url), 'utf8'));
+  const api = await initialTabProbe(t, declared.modules);
+  const field = (await api.schema()).properties.initialTab;
+  assert.deepEqual(field.enum, declared.modules.map(m => m.id));
+  assert.deepEqual([...field.enum].sort(), getAllViews().map(v => v.id).sort());
+  assert.equal(field.maxLength, 64);
+  assert.equal(api.reads(), 0);
+});
+
+test('R-059: all declared tab names are selectable and explicit choice wins over order', async (t) => {
+  const { modules } = JSON.parse(await fs.readFile(new URL('../capabilities.json', import.meta.url), 'utf8'));
+  const api = await initialTabProbe(t, [...modules].reverse());
+  for (const { id } of modules) {
+    const result = await api.open({ initialTab: id });
+    assert.equal(result.structuredContent.initialTab, id);
+    assert.ok(getView(id));
+  }
+  assert.equal((await api.open()).structuredContent.initialTab, 'mission-control');
+  assert.equal(api.reads(), 1);
+});
+
+test('R-059: a typo is rejected before loading the dashboard', async (t) => {
+  const api = await initialTabProbe(t, [{ id: 'mission-control' }]);
+  const result = await api.open({ initialTab: 'project-cots' });
+  assert.equal(result.isError, true);
+  assert.match(result.structuredContent.error, /^INVALID_TOOL_ARGS:open_control_center:initialTab /);
+  assert.equal(api.reads(), 0);
+});
+
+test('R-059: a known but currently unavailable tab is not reported as opened', async (t) => {
+  const api = await initialTabProbe(t, [{ id: 'usage-economics' }]);
+  const result = await api.open({ initialTab: 'project-cost' });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.error, 'CONTROL_CENTER_TAB_UNAVAILABLE:project-cost');
+  assert.equal(result.structuredContent.dashboard, undefined);
+  assert.equal((await api.open({ initialTab: 'usage-economics' })).structuredContent.initialTab, 'usage-economics');
+});
+
+test('R-059: no explicit tab selects the first rendered section if home is absent', async (t) => {
+  const api = await initialTabProbe(t, [{ id: 'future-panel' }, { id: 'project-cost' }, { id: 'project-progress' }]);
+  assert.equal((await api.open()).structuredContent.initialTab, 'project-cost');
+});
+
+test('R-059: an explicitly empty descriptor list cannot claim a working section', async (t) => {
+  const api = await initialTabProbe(t, []);
+  const result = await api.open();
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.error, 'CONTROL_CENTER_TABS_UNAVAILABLE');
+});
+
+test('R-059: legacy summaries without descriptors keep home but cannot prove an explicit tab', async (t) => {
+  const api = await initialTabProbe(t, undefined);
+  assert.equal((await api.open()).structuredContent.initialTab, 'mission-control');
+  const result = await api.open({ initialTab: 'project-cost' });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.error, 'CONTROL_CENTER_TAB_UNAVAILABLE:project-cost');
 });
 
 test('ProjectViewerBridge extracts 127.0.0.1 token URLs and reports unconfigured sandbox cleanly', async (t) => {
@@ -1336,6 +1624,288 @@ test('T-269: lifecycle estimator computes Day-1 schedule/cost, aggregates day/we
   assert.equal(reloaded.projectPlans['demo-proj']?.rateRub, 1800);
 });
 
+test('R-025: large baseline budgets round-trip through workspace JSON, summary and both cost views', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const pid = 'large-budget';
+  const dir = path.join(sb.dir, 'Projects', pid);
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ schemaVersion: 1, name: pid }));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot, configured: true };
+  const store = new ControlConfigStore({ roots });
+  const analytics = createProjectAnalyticsModule();
+  const modules = createModuleRegistry([analytics]);
+  const cases = [
+    // hours, rate, AI USD, buffer %, labor, AI RUB, reserve, total RUB, total USD
+    [2147, 1000000, 0, 0, 2147000000, 0, 0, 2147000000, 25258823.53],
+    [2148, 1000000, 0, 0, 2148000000, 0, 0, 2148000000, 25270588.24],
+    [2147, 1000000, 1000000, 100, 2147000000, 85000000, 2232000000, 4464000000, 52517647.06],
+    [50000, 1000000, 1000000, 100, 50000000000, 85000000, 50085000000, 100170000000, 1178470588.24],
+    [2147, 1000000, 5689.95, 100, 2147000000, 483646, 2147483646, 4294967292, 50529026.96],
+    [2147, 1000000, 5689.96, 100, 2147000000, 483647, 2147483647, 4294967294, 50529026.99],
+    [2147, 1000000, 5689.98, 100, 2147000000, 483648, 2147483648, 4294967296, 50529027.01],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0],
+  ];
+  for (const [plannedHours, rateRub, plannedAiUsd, riskBufferPct, labor, ai, reserve, rub, usd] of cases) {
+    const saved = await modules.invokeTool('app_save_project_plan', {
+      projectId: pid, startDate: '2026-12-07', hoursPerDay: 16, workDaysPerWeek: 7,
+      plannedHours, rateRub, plannedAiUsd, riskBufferPct, _appToken: 'local-budget',
+    }, { roots, store, sessionToken: 'local-budget' });
+    assert.equal(saved.syncedDiskPath, 'plan/project-plan.json');
+    const plan = JSON.parse(await fs.readFile(path.join(dir, 'plan', 'project-plan.json'), 'utf8'));
+    const summary = await analytics.getSummary({ roots, store, controlConfig: await store.readControlConfig() });
+    const model = summary.data.lifecycleByProject[pid];
+    assert.equal(plan.rubPerUsdBaseline, 85);
+    for (const value of [plan, model.cost]) {
+      const components = [value.initialLaborRub, value.initialAiRub, value.riskReserveRub, value.initialTotalRub];
+      assert.ok(components.every(Number.isSafeInteger));
+      assert.deepEqual(components, [labor, ai, reserve, rub]);
+      assert.equal(value.initialTotalUsd, usd);
+    }
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({
+        dashboard: { summaries: { 'project-analytics': summary.data } }, selectedAnalyticsProjectId: pid,
+      });
+      assert.ok(html.replace(/\s/g, '').includes(rub + '₽'), view + ': ' + rub);
+    }
+  }
+});
+
+test('R-025: a recorded C3 scope survives reload; explicit hours stay capped and a manual change wins', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const projectId = 'recorded-c3';
+  const dir = path.join(sb.dir, 'Projects', projectId);
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: projectId }));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const store = new ControlConfigStore({ roots });
+  const analytics = createProjectAnalyticsModule();
+  const registry = createModuleRegistry([analytics]);
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  const record = {
+    source: 'df-new-baseline', schemaVersion: 1, tier: 'C3', startDate: '2026-12-07', targetEndDate: '2037-03-13',
+    plannedTasks: 10000, plannedHours: 60000, hoursPerDay: 16, workDaysPerWeek: 7,
+    rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100, rubPerUsdBaseline: 85,
+    initialLaborRub: 60000000000, initialAiRub: 85000000, riskReserveRub: 60085000000,
+    initialTotalRub: 120170000000, initialTotalUsd: 1413764705.88,
+  };
+  const original = JSON.stringify(record);
+  await fs.writeFile(file, original);
+  const oldCache = {
+    startDate: record.startDate, targetEndDate: record.targetEndDate, plannedTasks: 10000, plannedHours: 50000,
+    hoursPerDay: 16, workDaysPerWeek: 7, rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100,
+  };
+  const config = await store.readControlConfig();
+  config.projectPlans = { [projectId]: record };
+  await store.writeControlConfig(config);
+  const reopened = await new ControlConfigStore({ roots }).readControlConfig();
+  assert.equal(reopened.projectPlans[projectId].plannedHours, 60000);
+  for (const controlConfig of [{}, { projectPlans: { [projectId]: oldCache } }, reopened]) {
+    const { data } = await analytics.getSummary({ roots, store, controlConfig });
+    const model = data.lifecycleByProject[projectId];
+    const c = model.cost;
+    assert.equal(data.projectPlans[projectId].plannedHours, 60000);
+    assert.deepEqual([model.plan.plannedHours, model.schedule.baseWorkDays, model.schedule.bufferedWorkDays], [60000, 3750, 7500]);
+    assert.deepEqual([c.initialLaborRub, c.initialAiRub, c.riskReserveRub, c.initialTotalRub, c.initialTotalUsd],
+      [60000000000, 85000000, 60085000000, 120170000000, 1413764705.88]);
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: projectId });
+      assert.ok(html.replace(/\s/g, '').includes('60000ч'));
+      assert.ok(html.replace(/\s/g, '').includes('120170000000₽'));
+    }
+  }
+  // A genuine local edit is not an old 50,000 h projection of this disk plan.
+  const edited = { ...oldCache, plannedHours: 42000 };
+  const local = await analytics.getSummary({ roots, store, controlConfig: { projectPlans: { [projectId]: edited } } });
+  const manual = local.data.lifecycleByProject[projectId];
+  assert.deepEqual([manual.plan.plannedHours, manual.cost.initialLaborRub, manual.cost.initialTotalRub],
+    [42000, 42000000000, 84170000000]);
+  const save = hours => registry.invokeTool('app_save_project_plan', {
+    ...oldCache, plannedHours: hours, projectId, _appToken: 'recorded',
+  }, { roots, store, sessionToken: 'recorded' });
+  await assert.rejects(save(50001), /plannedHours exceeds maximum/);
+  assert.equal(await fs.readFile(file, 'utf8'), original);
+  await save(50000);
+  const after = await analytics.getSummary({ roots, store, controlConfig: await store.readControlConfig() });
+  const current = after.data.lifecycleByProject[projectId];
+  assert.equal(current.plan.plannedHours, 50000);
+  assert.equal(current.cost.initialTotalRub, 100170000000);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).source, 'control-center');
+  // Another open window may still carry the original cache after that save.
+  const stale = await analytics.getSummary({ roots, store, controlConfig: reopened });
+  assert.equal(stale.data.lifecycleByProject[projectId].plan.plannedHours, 50000);
+  assert.equal(stale.data.lifecycleByProject[projectId].cost.initialTotalRub, 100170000000);
+});
+
+test('R-025: one baseline owns the components and total after an edit, including linked Viewer rows', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const local = 'auto-plan';
+  const dir = path.join(sb.dir, 'Projects', local);
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: local }));
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  const cache = {
+    startDate: '2026-12-07', targetEndDate: '2037-03-13', plannedTasks: 10000, plannedHours: 50000,
+    hoursPerDay: 16, workDaysPerWeek: 7, rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100,
+  };
+  const baseline = {
+    ...cache, source: 'df-new-baseline', schemaVersion: 1, tier: 'C3', plannedHours: 60000, rubPerUsdBaseline: 85,
+    initialLaborRub: 60000000000, initialAiRub: 85000000, riskReserveRub: 60085000000,
+    initialTotalRub: 120170000000, initialTotalUsd: 1413764705.88,
+  };
+  await fs.writeFile(file, JSON.stringify(baseline));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const store = new ControlConfigStore({ roots });
+  const analytics = createProjectAnalyticsModule();
+  const registry = createModuleRegistry([analytics]);
+  const manual = { ...cache, plannedHours: 42000 };
+  const rows = [];
+  const read = async (id, cacheId, saved) => {
+    const viewer = { id, sources: [{ label: local }], cost: {
+      values: { planHours: 60000, planTotalRub: 120170000000, confirmedTotalRub: 2100, forecastTotalRub: 4200 },
+      exchange: { forecast: { rubPerUsd: 102 } },
+    } };
+    const projectViewer = id ? { getStatus: async () => ({ lastFullProjects: [viewer] }) } : undefined;
+    const { data } = await analytics.getSummary({ roots, store, projectViewer, controlConfig: { projectPlans: { [cacheId]: saved } } });
+    const { plan, cost } = data.lifecycleByProject[id || local];
+    rows.push([plan.plannedHours, cost.initialLaborRub, cost.initialAiRub, cost.riskReserveRub, cost.initialTotalRub, cost.initialTotalUsd]);
+    if (id) assert.deepEqual([cost.confirmedTotalRub, cost.forecastTotalRub, cost.rubPerUsd], [2100, 4200, 102]);
+  };
+  await read('viewer', local, manual);
+  await read('viewer', 'viewer', manual);
+  await registry.invokeTool('app_save_project_plan', { ...manual, projectId: local, _appToken: 'edit' },
+    { roots, store, sessionToken: 'edit' });
+  const updated = await fs.readFile(file, 'utf8');
+  assert.equal(JSON.parse(updated).initialTotalRub, 84170000000);
+  const origin = { plannedTasks: 10000, plannedHours: 60000 };
+  assert.deepEqual(JSON.parse(updated).factoryEstimate, origin);
+  await read(null, local, cache);
+  await read('viewer', local, cache);
+  await read('viewer', 'viewer', cache);
+  assert.equal(await fs.readFile(file, 'utf8'), updated);
+  // Changing the task count must not revive a 50,000 h cache either.
+  await registry.invokeTool('app_save_project_plan', { ...manual, plannedTasks: 6000, projectId: local, _appToken: 'edit' },
+    { roots, store, sessionToken: 'edit' });
+  await read(null, local, cache);
+  await read('viewer', local, cache);
+  await read('viewer', 'viewer', cache);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).factoryEstimate, origin);
+  assert.deepEqual(rows, Array(8).fill([42000, 42000000000, 85000000, 42085000000, 84170000000, 990235294.12]));
+});
+
+test('R-025: an edited estimate cannot reuse a different linked C3 total or forecast FX', () => {
+  const viewer = { id: 'v', sources: [{ label: 'a' }], cost: {
+    values: { planHours: 60000, planTotalRub: 120170000000 }, exchange: { forecast: { rubPerUsd: 102 } },
+  } };
+  const edited = { plannedHours: 42000, rateRub: 1000000, plannedAiUsd: 1000000, riskBufferPct: 100 };
+  const { cost } = computeProjectLifecycleModel(viewer, { savedPlan: edited });
+  assert.equal(cost.initialTotalRub, cost.initialLaborRub + cost.initialAiRub + cost.riskReserveRub);
+  assert.deepEqual([cost.initialTotalRub, cost.initialTotalUsd, cost.planRubPerUsd, cost.rubPerUsd],
+    [84170000000, 990235294.12, 85, 102]);
+});
+
+test('R-025: ordinary manual C3 history keeps the prior Viewer total and exchange rate', () => {
+  const savedPlan = { schemaVersion: 1, tier: 'C3', source: 'control-center', plannedTasks: 10, plannedHours: 40,
+    rateRub: 1500, plannedAiUsd: 100, riskBufferPct: 0, rubPerUsdBaseline: 85,
+    initialLaborRub: 60000, initialAiRub: 8500, riskReserveRub: 0, initialTotalRub: 68500, initialTotalUsd: 805.88 };
+  const viewer = { id: 'legacy', cost: { values: { planHours: 40, planTotalRub: 90000 }, exchange: { forecast: { rubPerUsd: 102 } } } };
+  const { cost } = computeProjectLifecycleModel(viewer, { savedPlan });
+  assert.deepEqual([cost.initialLaborRub, cost.initialAiRub, cost.riskReserveRub,
+    cost.initialTotalRub, cost.initialTotalUsd, cost.rubPerUsd], [60000, 10200, 0, 90000, 882.35, 102]);
+});
+
+test('R-025: a Viewer ID matching another folder does not identify a canonical save target', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  for (const name of ['owner', 'other']) {
+    const dir = path.join(sb.dir, 'Projects', name);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name }));
+  }
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const registry = createModuleRegistry([createProjectAnalyticsModule()]);
+  const projectViewer = { getStatus: async ({ fetchLive }) => {
+    assert.equal(fetchLive, false);
+    return { lastFullProjects: [{ id: 'owner', sources: [{ label: 'other' }] }] };
+  } };
+  let reads = 0;
+  const store = { readControlConfig: async () => { reads++; throw new Error('Unexpected profile access'); } };
+  await assert.rejects(registry.invokeTool('app_save_project_plan',
+    { projectId: 'owner', plannedHours: 40, _appToken: 'edit' },
+    { roots, store, projectViewer, sessionToken: 'edit' }), /исходн.*проект/i);
+  assert.equal(reads, 0);
+});
+
+test('R-025: a linked Viewer alias must not report a save that cannot own the disk plan', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const dir = path.join(sb.dir, 'Projects', 'owner');
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: 'Owner' }));
+  const roots = { pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir, hubRoot: sb.hubRoot };
+  const store = new ControlConfigStore({ roots });
+  const projectViewer = { getStatus: async ({ fetchLive }) => {
+    assert.equal(fetchLive, false);
+    return { lastFullProjects: [{ id: 'viewer', sources: [{ label: 'owner' }] }] };
+  } };
+  const ctx = { roots, store, projectViewer, sessionToken: 'edit' };
+  const registry = createModuleRegistry([createProjectAnalyticsModule()]);
+  const save = (projectId, plannedHours) => registry.invokeTool('app_save_project_plan', {
+    projectId, plannedHours, plannedTasks: 10000, hoursPerDay: 16, startDate: '2026-12-07', _appToken: 'edit',
+  }, ctx);
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  // A legacy record can carry an estimate without a verified baseline.
+  // Preserve other fields, not an unconfirmed origin.
+  await fs.writeFile(file, JSON.stringify({
+    name: 'Owner', tier: 'C3', note: 'keep this field',
+    factoryEstimate: { plannedTasks: 10000, plannedHours: 60000 },
+  }));
+  const first = await save('owner', 42000);
+  assert.equal(first.syncedDiskPath, 'plan/project-plan.json');
+  const prior = await fs.readFile(file, 'utf8');
+  assert.equal(Object.hasOwn(JSON.parse(prior), 'factoryEstimate'), false);
+  assert.equal(JSON.parse(prior).note, 'keep this field');
+  const profile = await store.readControlConfig();
+  await assert.rejects(save('viewer', 41000), /исходн.*проект/i);
+  assert.equal(await fs.readFile(file, 'utf8'), prior);
+  assert.deepEqual((await store.readControlConfig()).projectPlans, profile.projectPlans);
+  await save('owner', 41000);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).plannedHours, 41000);
+  const standalone = await save('unlinked', 40);
+  assert.equal(standalone.syncedDiskPath, '');
+  assert.equal((await store.readControlConfig()).projectPlans.unlinked.plannedHours, 40);
+});
+
+test('R-025: recorded components keep Factory rounding, but a total alone cannot expand the hour limit', () => {
+  const record = {
+    source: 'df-new-baseline', schemaVersion: 1, tier: 'C3', plannedTasks: 8334, plannedHours: 50004,
+    startDate: '2026-12-07', hoursPerDay: 16, workDaysPerWeek: 7, rateRub: 1,
+    plannedAiUsd: 0.1, riskBufferPct: 0, rubPerUsdBaseline: 85, initialLaborRub: 50004, initialAiRub: 8,
+    riskReserveRub: 0, initialTotalRub: 50012, initialTotalUsd: 588.38,
+  };
+  const model = changes => computeProjectLifecycleModel({ id: 'long-plan' }, { savedPlan: { ...record, ...changes } });
+  const confirmed = model({});
+  assert.equal(confirmed.plan.plannedHours, 50004);
+  assert.equal(confirmed.cost.initialAiRub, 8);
+  assert.equal(confirmed.cost.initialTotalRub, 50012);
+  const project = { id: 'long-plan', name: 'Recorded', cost: { exchange: { forecast: { rubPerUsd: 102 } } } };
+  const withForecast = computeProjectLifecycleModel(project, { savedPlan: record });
+  const data = { projects: [project], lifecycleByProject: { 'long-plan': withForecast } };
+  const html = getView('project-cost').render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: project.id });
+  assert.ok(html.includes('Стартовый бюджет ИИ'));
+  assert.ok(html.includes('$0.1 × 85.00 ₽'), html.match(/Стартовый бюджет ИИ[^\n]+/)?.[0]);
+  assert.equal(withForecast.cost.rubPerUsd, 102);
+  const free = model({ rateRub: 0, plannedAiUsd: 0, initialLaborRub: 0, initialAiRub: 0, initialTotalRub: 0, initialTotalUsd: 0 });
+  assert.deepEqual([free.plan.plannedHours, free.cost.initialTotalRub], [50004, 0]);
+  for (const other of [
+    { source: 'control-center' }, { tier: 'C2' }, { plannedTasks: 8333 }, { initialTotalRub: 50013 },
+    { initialAiRub: null }, { plannedHours: 60001 }, { rateRub: 2 }, { riskReserveRub: '0' },
+    { initialLaborRub: {} }, { initialTotalUsd: null }, { initialLaborRub: 9007199254740991 },
+  ]) assert.equal(model(other).plan.plannedHours, 50000);
+});
+
 test('T-270: project-analytics auto-discovers Projects/*, syncs plan/project-plan.json, avoids blocker double-count, and renders Day-1 Calibrator', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
@@ -1440,6 +2010,180 @@ test('T-270: project-analytics auto-discovers Projects/*, syncs plan/project-pla
     selectedAnalyticsProjectId: 'alpha-saas',
   });
   assert.ok(velHtml.includes('Калибратор планирования (Факт → План)'));
+});
+
+test('R-026: plan buffers, scenario bounds and PERT hours keep their own meaning in both views', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const roots = { pluginRoot: CC_ROOT, devFolderRoot: sb.dir, dataDir: sb.dataDir };
+  const dir = path.join(sb.dir, 'Projects', 'calendar');
+  await fs.mkdir(path.join(dir, 'plan'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.etalon.json'), JSON.stringify({ name: 'Calendar' }));
+  const plan = {
+    startDate: '2026-12-07', targetEndDate: '2026-12-26', pessimisticEndDate: '2026-12-31',
+    plannedHours: 20, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 20,
+  };
+  const file = path.join(dir, 'plan', 'project-plan.json');
+  await fs.writeFile(file, JSON.stringify(plan));
+  const analytics = createProjectAnalyticsModule();
+  const bridge = new ProjectViewerBridge({ roots });
+  const projectViewer = { getStatus: async () => ({ lastFullProjects: bridge.lastFullProjects }) };
+  const fetch0 = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch0; });
+  let snapshot;
+  globalThis.fetch = async url => ({
+    ok: true, json: async () => url.endsWith('summary') ? [snapshot] : {},
+  });
+  const scenario = { state: 'available', method: 'scenario', earliest: '2026-12-12', latest: '2026-12-17' };
+  const cache = { ...plan };
+  delete cache.pessimisticEndDate;
+  const read = projectPlan => analytics.getSummary({ roots, controlConfig: { projectPlans: { calendar: projectPlan } } });
+  const reopened = await read(cache);
+  const reopenedSchedule = reopened.data.lifecycleByProject.calendar.schedule;
+  assert.equal(reopenedSchedule.planWithBufferEndDate, '2026-12-31');
+  assert.equal(reopenedSchedule.bufferDateSource, 'project_plan');
+  const edited = await read({ ...cache, riskBufferPct: 10 });
+  const editedSchedule = edited.data.lifecycleByProject.calendar.schedule;
+  assert.equal(editedSchedule.bufferDateSource, 'calculated_plan');
+  assert.equal(editedSchedule.planWithBufferEndDate, '2026-12-28');
+  for (const [source, bound, historical] of [
+    [null, null, null],
+    [scenario, '2026-12-17', null],
+    [{ ...scenario, asOf: '2026-12-11' }, '2026-12-17', null],
+    [{ ...scenario, asOf: '2026-12-12' }, null, null],
+    [{ ...scenario, asOf: '2026-02-30' }, null, null],
+    [{ ...scenario, earliest: null }, null, null],
+    [{ ...scenario, state: 'not_assessed' }, null, null],
+    [{ ...scenario, latest: '2026-02-30' }, null, null],
+    [{ ...scenario, latest: '2026-12-11' }, null, null],
+    [{ state: 'available', method: 'pert', pert: { p85Hours: 23.47 } }, null, null],
+    [{ state: 'forecast', pessimisticDate: '2027-01-02' }, null, '2027-01-02'],
+  ]) {
+    const id = source ? 'viewer-id' : 'calendar';
+    if (source) {
+      snapshot = { id, sources: [{ path: 'calendar' }], dateForecast: source };
+      await bridge.fetchLiveSnapshots('http://127.0.0.1:8777/');
+    }
+    const { data } = await analytics.getSummary({ roots, projectViewer, controlConfig: {} });
+    const sch = data.lifecycleByProject[id].schedule;
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({
+        dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: id,
+      });
+      assert.ok(!/P85/i.test(html), view + ' must not label a date as statistical without a distribution');
+      assert.ok(html.includes('План с резервом: 2026-12-31'));
+      assert.ok(!html.includes('2026-12-31 · 24 раб. дн.'));
+      assert.equal(html.includes('Поздняя дата сценария: 2026-12-17'), Boolean(bound));
+      assert.equal(html.includes('Оценка Viewer: 2027-01-02'), Boolean(historical));
+    }
+    assert.equal(sch.planWithBufferEndDate, plan.pessimisticEndDate);
+    assert.equal(sch.bufferDateSource, 'project_plan');
+    assert.equal(sch.scenarioLatestDate, bound);
+    assert.equal(sch.p85EndDate, null);
+    assert.equal(sch.pessimisticEndDate, historical || plan.pessimisticEndDate);
+    if (!source) assert.equal(data.projects[0].dateForecast.pessimisticDate, null);
+  }
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), plan);
+});
+
+test('R-026: recorded and Viewer dates respect the displayed start and their own as-of date', () => {
+  const plan = { plannedHours: 3, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 0, pessimisticEndDate: '2026-12-31' };
+  const viewer = { state: 'forecast', asOf: '2027-01-04', pessimisticDate: '2027-01-03' };
+  const scenarios = [
+    [{ timeline: { startDate: '2027-01-01', stages: [] } }, viewer, '2027-01-01', null],
+    [{ cost: { asOf: '2027-01-01' } }, { ...viewer, asOf: null, pessimisticDate: '2026-12-31' }, '2027-01-01', null],
+    [{}, { ...viewer, asOf: '2027-02-29' }, '2027-01-01', null],
+    [{}, { ...viewer, pessimisticDate: '2027-01-04' }, '2027-01-01', '2027-01-04'],
+    [{}, { ...viewer, pessimisticDate: '2027-01-06' }, '2027-01-01', '2027-01-06'],
+  ];
+  for (const [fields, dateForecast, start, estimate] of scenarios) {
+    const project = { id: 'window', name: 'Window', timeline: { startDate: start, stages: [] }, ...fields, dateForecast };
+    const model = computeProjectLifecycleModel(project, { savedPlan: plan, todayIso: '2027-01-01' });
+    assert.equal(model.startDate, start);
+    assert.equal(model.schedule.bufferDateSource, 'calculated_plan');
+    assert.equal(model.schedule.planWithBufferEndDate, '2027-01-03');
+    assert.equal(model.schedule.viewerEstimateDate, estimate);
+    const data = { projects: [project], lifecycleByProject: { window: model } };
+    for (const view of ['project-progress', 'project-cost']) {
+      const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: 'window' });
+      assert.ok(html.includes('Расчёт с резервом: 2027-01-03'));
+      assert.ok(!html.includes('План с резервом: 2026-12-31'));
+      assert.equal(html.includes('Оценка Viewer:'), Boolean(estimate));
+      if (estimate) assert.ok(html.includes('Оценка Viewer: ' + estimate));
+    }
+  }
+});
+
+test('R-026: a scenario must not start before the project or label the calendar calculation as statistical', () => {
+  const savedPlan = { plannedHours: 3, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 0 };
+  const dateForecast = { state: 'available', method: 'scenario', asOf: '2026-12-28', earliest: '2026-12-30', latest: '2027-01-08' };
+  const project = { id: 'window', name: 'Window', dateForecast, timeline: { startDate: '2027-01-01', stages: [] } };
+  const model = computeProjectLifecycleModel(project, { savedPlan, todayIso: '2026-12-28' });
+  assert.equal(model.schedule.scenarioLatestDate, null);
+  assert.equal(model.schedule.p85EndDate, null);
+  for (const view of ['project-progress', 'project-cost']) {
+    const data = { projects: [project], lifecycleByProject: { window: model } };
+    const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: 'window' });
+    assert.ok(!html.includes('Поздняя дата сценария'));
+    assert.ok(html.includes('Расчёт по плану'));
+  }
+});
+
+test('R-026: today, a cost snapshot or an empty history row is not a recorded start', () => {
+  const savedPlan = { plannedHours: 3, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 0, pessimisticEndDate: '2026-12-31' };
+  const dateForecast = { state: 'available', method: 'scenario', asOf: '2026-12-28', earliest: '2026-12-30', latest: '2027-01-08' };
+  for (const [fields, velocityAll, source] of [
+    [{}, null, 'default'],
+    [{ cost: { asOf: '2027-01-01' } }, null, 'asOf'],
+    [{}, { series: { daily: [{ date: '2027-01-01', commits: 0, prs: 0 }] } }, 'git'],
+  ]) {
+    const project = { id: 'window', name: 'Window', dateForecast, ...fields };
+    const options = { todayIso: '2027-01-01', savedPlan, velocityAll };
+    const model = computeProjectLifecycleModel(project, options);
+    assert.equal(model.startSource, source);
+    assert.equal(model.schedule.scenarioLatestDate, '2027-01-08');
+    assert.equal(model.schedule.planWithBufferEndDate, '2026-12-31');
+    assert.equal(model.schedule.bufferDateSource, 'project_plan');
+    const expired = { state: 'forecast', asOf: '2026-12-31', pessimisticDate: '2026-12-30' };
+    assert.equal(computeProjectLifecycleModel({ ...project, dateForecast: expired }, options).schedule.viewerEstimateDate, null);
+    for (const view of ['project-progress', 'project-cost']) {
+      const data = { projects: [project], lifecycleByProject: { window: model } };
+      const html = getView(view).render({ dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: 'window' });
+      assert.ok(html.includes('Поздняя дата сценария: 2027-01-08'));
+      assert.ok(html.includes('План с резервом: 2026-12-31'));
+      assert.ok(html.includes('Дата отсчёта'));
+    }
+  }
+});
+
+test('R-026: a computed buffer differs from a recorded date and an unsaved default', () => {
+  const plan = { startDate: '2026-12-07', plannedHours: 20, hoursPerDay: 1, workDaysPerWeek: 7, riskBufferPct: 20 };
+  for (const [input, source] of [[plan, 'calculated_plan'], [null, 'calculated_default']]) {
+    const { schedule } = computeProjectLifecycleModel({ id: 'draft' }, { savedPlan: input, todayIso: '2026-12-07' });
+    assert.equal(schedule.bufferDateSource, source);
+    assert.equal(schedule.p85EndDate, null);
+    assert.equal(schedule.scenarioLatestDate, null);
+    assert.equal(schedule.pessimisticEndDate, schedule.planWithBufferEndDate);
+    if (input) assert.equal(schedule.planWithBufferEndDate, '2026-12-30');
+  }
+});
+
+test('R-026: reject stale or impossible forecast dates without changing a recorded plan', () => {
+  const plan = { startDate: '2026-12-07', pessimisticEndDate: '2026-12-29', plannedHours: 20, hoursPerDay: 1,
+    workDaysPerWeek: 7, riskBufferPct: 15 };
+  const forecast = { state: 'available', method: 'scenario', earliest: '2026-12-12', latest: '2026-12-17' };
+  const schedule = (dateForecast, savedPlan = plan, stale = false) =>
+    computeProjectLifecycleModel({ id: 'calendar', dateForecast, stale }, { savedPlan }).schedule;
+  assert.equal(schedule(forecast, plan, true).scenarioLatestDate, null);
+  assert.equal(schedule({ state: 'forecast', pessimisticDate: '2027-01-02' }, plan, true).viewerEstimateDate, null);
+  for (const pessimisticEndDate of ['2026-12-06', '2027-02-29', '0000-12-01', 20261207]) {
+    const checked = schedule({}, { ...plan, pessimisticEndDate });
+    assert.equal(checked.bufferDateSource, 'calculated_plan');
+    assert.equal(checked.planWithBufferEndDate, '2026-12-29');
+  }
+  const historical = schedule({}, { ...plan, startDate: '0099-12-07', pessimisticEndDate: '0099-12-29' });
+  assert.equal(historical.planWithBufferEndDate, '0099-12-29');
+  assert.equal(historical.bufferDateSource, 'project_plan');
 });
 
 test('T-272: 19-AI catalog, Green/Red health lights, IDE/API/CLI channels, Lead hybrid write, ARBITER SQLite bridge, and SVG visualizations', async (t) => {
@@ -4188,6 +4932,370 @@ test('T-294 Wave 4 security, CSP, redaction, DATA-02 & a11y regressions', async 
   assert.ok(usageHtml.includes('Тариф не задан'));
 });
 
+function tokenCraftUsagePanel(tokenCraft, usagePeriod) {
+  const page = getView('usage-economics').render({
+    usagePeriod, dashboard: { summaries: { 'usage-economics': { tokenCraft } } },
+  });
+  assert.ok(page.includes('data-period="' + usagePeriod + '"'));
+  const start = page.indexOf('id="token-craft-summary-panel"');
+  const end = page.indexOf('id="cache-intelligence-panel"');
+  assert.ok(start >= 0 && end > start);
+  return page.slice(start, end);
+}
+
+function readPeriodFixture(t, dates, asOf = '2026-12-31T12:00:00.000Z') {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE ccr_entries (
+      id TEXT PRIMARY KEY, command TEXT, content_type TEXT, exit_code INTEGER,
+      raw_tokens INTEGER, compact_tokens INTEGER, raw_bytes INTEGER, compact_bytes INTEGER, created_at TEXT
+    )`);
+    const put = db.prepare('INSERT INTO ccr_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const [i, at] of dates.entries()) put.run(String(i), 'fixture-' + i, 'text', 0, 100, 10, 400, 40, at);
+    t.mock.method(Date, 'now', () => Date.parse(asOf));
+    return summarizeTokenCraftDb(db);
+  } finally { db.close(); }
+}
+
+test('R-027: an empty source reports a known zero for each period', (t) => {
+  const empty = readPeriodFixture(t, []);
+  assert.equal(empty.available, true);
+  for (const key of ['today', 'week', 'month', 'allTime']) {
+    const html = tokenCraftUsagePanel(empty, key);
+    assert.ok(html.includes('0 зап.') && html.includes('За этот период запусков не было.'), key);
+    assert.doesNotMatch(html, /недоступны|Последний запуск/);
+  }
+});
+
+test('R-027: a selected zero stays zero even when older runs exist', (t) => {
+  const snapshot = readPeriodFixture(t, ['2024-01-04T12:00:00.000Z']);
+  assert.equal(snapshot.available, true);
+  assert.equal(snapshot.periods.allTime.runs, 1);
+  for (const [key, label] of [['today', 'Сегодня (UTC)'], ['week', 'Неделя (7 дн.)'], ['month', 'Месяц (30 дн.)']]) {
+    assert.equal(snapshot.periods[key].runs, 0);
+    const html = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(!html.includes('Всё время'), key);
+    assert.ok(html.includes(label) && html.includes('0 зап.'), key);
+    assert.ok(html.includes('За этот период запусков не было.'));
+    assert.doesNotMatch(html, /100 ток|fixture-|Последний запуск|недоступны/);
+  }
+  const history = tokenCraftUsagePanel(snapshot, 'allTime');
+  assert.ok(history.includes('Всё время') && history.includes('1 зап.') && history.includes('100'));
+});
+
+test('R-027: missing periods are not zeros and a legacy total belongs to all time only', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const missing = readTokenCraftSummary({ dbPath: path.join(sb.dir, 'absent.sqlite') });
+  assert.equal(missing.available, false);
+  const legacy = { runs: 2, rawTokens: 930, compactTokens: 112, savedTokens: 818, savedPercent: 88 };
+  for (const input of [missing, {}, legacy, { ...legacy, periods: { today: {} } },
+    { available: true, periods: { today: { runs: null } } }]) {
+    const html = tokenCraftUsagePanel(input, 'today');
+    assert.ok(html.includes('Сегодня (UTC)') && html.includes('Данные за этот период недоступны.'));
+    assert.doesNotMatch(html, /0 зап\.|930|Всё время|За этот период запусков не было/);
+  }
+  assert.ok(tokenCraftUsagePanel(legacy, 'allTime').includes('930'));
+  assert.ok(tokenCraftUsagePanel(missing, 'allTime').includes('Данные за этот период недоступны.'));
+});
+
+test('R-027: UTC day and rolling 7/30-day windows keep their own counts and recent rows', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2026-12-31T00:00:00.000Z', '2026-12-30T23:59:59.999Z',
+    '2026-12-24T12:00:00.000Z', '2026-12-24T11:59:59.999Z',
+    '2026-12-01T12:00:00.000Z', '2026-12-01T11:59:59.999Z',
+  ]);
+  for (const [key, count] of [['today', 1], ['week', 3], ['month', 5], ['allTime', 6]]) {
+    assert.equal(snapshot.periods[key].runs, count);
+    const panel = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(panel.includes(count + ' зап.') && panel.includes(String(100 * count)), key);
+    assert.equal((panel.match(/<tr>/g) || []).length - 1, Math.min(count, 5));
+  }
+});
+
+test('R-027: details require timestamps inside the source snapshot, not merely a run count', (t) => {
+  const snapshot = readPeriodFixture(t, ['2026-12-31T00:00:00.000Z', '2026-12-31T12:00:00.000Z']);
+  const recent = (createdAtUtc, tokens) => ({ ...snapshot.recentRuns[0], createdAtUtc, rawTokens: tokens });
+  const stale = '2026-12-30T23:59:59.999Z';
+  const future = '2026-12-31T12:00:00.001Z';
+  const merged = {
+    ...snapshot, lastRunAtUtc: stale,
+    recentRuns: [recent(stale, 821), recent(future, 822), recent(null, 823),
+      recent('2026-12-31T12:00:00.000Z', 511), recent('2026-12-31T00:00:00.000Z', 512)],
+  };
+  const panel = tokenCraftUsagePanel(merged, 'today');
+  assert.ok(panel.includes('2 зап.') && panel.includes('511') && panel.includes('512'));
+  assert.doesNotMatch(panel, /821|822|823|Последний запуск:/);
+  const real = tokenCraftUsagePanel(snapshot, 'today');
+  assert.ok(real.includes('Последний запуск:'));
+  assert.equal(snapshot.asOfUtc, '2026-12-31T12:00:00.000Z');
+  assert.deepEqual(snapshot.periodStartsUtc, {
+    today: '2026-12-31T00:00:00.000Z', week: '2026-12-24T12:00:00.000Z', month: '2026-12-01T12:00:00.000Z',
+  });
+});
+
+test('R-027: missing or inconsistent detail timestamps do not erase a known aggregate', (t) => {
+  const snapshot = readPeriodFixture(t, ['2026-12-31T01:00:00.000Z']);
+  const unavailable = [
+    { asOfUtc: null }, { periodStartsUtc: {} }, { asOfUtc: '2026-12-30T12:00:00.000Z' },
+    { lastRunAtUtc: null, recentRuns: [{ ...snapshot.recentRuns[0], createdAtUtc: null }] },
+  ];
+  for (const fields of unavailable) {
+    const panel = tokenCraftUsagePanel({ ...snapshot, ...fields }, 'today');
+    assert.ok(panel.includes('1 зап.') && panel.includes('100'));
+    assert.ok(panel.includes('Подробности запусков за этот период недоступны.'));
+    assert.doesNotMatch(panel, /<tbody>|Последний запуск:|Ожидание запусков|Всё время/);
+  }
+});
+
+test('R-027: second and millisecond timestamps share the same inclusive UTC cutoffs', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2026-12-31T12:00:00.002Z', '2026-12-31T12:00:00.001Z', '2026-12-31T12:00:00Z',
+    '2026-12-24T12:00:00Z', '2026-12-01T12:00:00Z',
+  ], '2026-12-31T12:00:00.001Z');
+  for (const [key, count] of [['today', 2], ['week', 2], ['month', 3], ['allTime', 4]]) {
+    const period = snapshot.periods[key];
+    assert.deepEqual([period.runs, period.rawTokens, period.compactTokens], [count, 100 * count, 10 * count], key);
+    const html = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(html.includes(count + ' зап.'), key);
+    assert.equal((html.match(/<tr>/g) || []).length - 1, count);
+  }
+  assert.equal(snapshot.lastRunAtUtc, snapshot.asOfUtc);
+  assert.equal(snapshot.recentRuns[0].createdAtUtc, snapshot.asOfUtc);
+});
+
+test('R-027: undated runs count toward history but do not prove an empty dated window', (t) => {
+  const snapshot = readPeriodFixture(t, [null, '']);
+  assert.equal(snapshot.available, true);
+  assert.equal(snapshot.periods.allTime.runs, 2);
+  assert.equal(snapshot.rawTokens, 200);
+  const history = tokenCraftUsagePanel(snapshot, 'allTime');
+  assert.ok(history.includes('2 зап.') && history.includes('200'));
+  assert.ok(history.includes('Подробности запусков за этот период недоступны.'));
+  for (const key of ['today', 'week', 'month']) {
+    const html = tokenCraftUsagePanel(snapshot, key);
+    assert.ok(html.includes('Данные за этот период недоступны.'));
+    assert.doesNotMatch(html, /0 зап\.|За этот период запусков не было|Всё время/);
+  }
+});
+
+test('R-027: a date without a UTC time or a calendar rollover cannot certify a window', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2025-02-28', '2025-02-29T00:00:00Z', '2025-02-30T12:00:00.000Z', '2025-02-28T12:00:00',
+  ]);
+  assert.equal(snapshot.periods.allTime.runs, 4);
+  assert.equal(snapshot.periods.allTime.rawTokens, 400);
+  assert.equal(snapshot.lastRunAtUtc, null);
+  assert.deepEqual(snapshot.recentRuns, []);
+  for (const key of ['today', 'week', 'month']) {
+    assert.ok(tokenCraftUsagePanel(snapshot, key).includes('Данные за этот период недоступны.'));
+  }
+});
+
+test('R-027: valid leap-day UTC seconds and milliseconds stay dated', (t) => {
+  const snapshot = readPeriodFixture(t, [
+    '2024-02-29T00:00:00Z', '2024-02-29T01:00:00.123Z', '2024-02-29T02:00:00+00:00', '2024-02-29T03:00:00.999+00:00',
+  ]);
+  assert.equal(snapshot.lastRunAtUtc, '2024-02-29T03:00:00.999Z');
+  assert.equal(snapshot.recentRuns.length, 4);
+  assert.equal(snapshot.periods.allTime.runs, 4);
+});
+
+async function readCraftChanges(t, pairs, { source = 'ready', ...options } = {}) {
+  const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'df-cc-volume-'));
+  const dbPath = path.join(dir, 'samples.sqlite');
+  t.after(async () => {
+    assert.equal(await fs.realpath(dir), dir);
+    await fs.rm(dbPath, { force: true });
+    await fs.rmdir(dir);
+  });
+  if (source !== 'missing' && source !== 'unreadable') {
+    const db = new DatabaseSync(dbPath);
+    try {
+      if (source === 'unsupported') db.exec('CREATE TABLE other (label TEXT)');
+      else {
+        db.exec(`CREATE TABLE ccr_entries (
+          id INTEGER PRIMARY KEY, command TEXT, content_type TEXT, exit_code INTEGER,
+          raw_tokens INTEGER, compact_tokens INTEGER, raw_bytes INTEGER, compact_bytes INTEGER, created_at TEXT
+        )`);
+        const put = db.prepare('INSERT INTO ccr_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        for (const [i, [raw, compact, ageDays = 0]] of pairs.entries()) {
+          const time = new Date(Date.now() - ageDays * 86400000 - (pairs.length - i) * 1000).toISOString();
+          put.run(i + 1, 'sample-' + i, 'text', 0, raw, compact, 100, 90, time);
+        }
+      }
+    } finally { db.close(); }
+  }
+  const summary = readTokenCraftSummary({ dbPath: source === 'unreadable' ? dir : dbPath, ...options });
+  assert.ok(!JSON.stringify(summary).includes(dir));
+  return summary;
+}
+
+function craftDashboard(tokenCraft) {
+  return {
+    alerts: [],
+    summaries: {
+      'mission-control': { activeJobs: [], externalProcesses: [], queuePaused: false },
+      'fleet-models': { primary: [], extended: [], cliFreshness: {} },
+      'queue-workbenches': { tickets: [], collisions: [] },
+      'pr-release-gate': { totalOpen: 0, totalReady: 0 },
+      'backup-handover': { archives: [] },
+      'usage-economics': { tokenCraft, totals: { today: {}, week: {}, month: {}, allTime: {} } },
+    },
+  };
+}
+
+test('R-028: signed changes use the actual totals and the selected assumption, not a billing claim', async (t) => {
+  const tc = await readCraftChanges(t, [[1000, 3500], [1000, 500]], { usdPer1MTokens: 4.5 });
+  assert.equal(tc.available, true);
+  for (const p of [tc, tc.periods.allTime]) {
+    assert.deepEqual([p.deltaTokens, p.deltaPercent, p.estimatedUsdDelta], [2000, 100, 0.009]);
+    assert.equal(p.usdPer1MTokens, 4.5);
+  }
+  assert.deepEqual(tc.recentRuns.map(r => [r.deltaTokens, r.deltaPercent]), [[-500, -50], [2500, 250]]);
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(html, /\+100%/);
+  assert.match(html, /\+250%/);
+  assert.match(html, /−50%/);
+  assert.match(html, /\$4[.,]5/);
+  assert.match(html, /0[.,]009/);
+  assert.match(html, /не (?:счёт|списание|биллинг)/i);
+  assert.doesNotMatch(html, /передано ИИ|В контекст|API экв.|SAVED|IDLE/);
+});
+
+test('R-028: a zero denominator has no percentage and a zero price is not an unknown price', async (t) => {
+  const tc = await readCraftChanges(t, [[0, 80]], { usdPer1MTokens: 0 });
+  assert.deepEqual([tc.deltaTokens, tc.deltaPercent, tc.estimatedUsdDelta], [80, null, 0]);
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(html, /\+80/);
+  assert.doesNotMatch(html, /(?:−|\+)0%|Infinity|NaN|null/);
+  const unknown = await readCraftChanges(t, [[100, 100]], { usdPer1MTokens: -1 });
+  assert.deepEqual([unknown.deltaTokens, unknown.deltaPercent, unknown.estimatedUsdDelta], [0, 0, null]);
+  assert.doesNotMatch(renderTokenCraftSummaryPanel({ tokenCraft: unknown }), /\$2|\$0|−0%|\+0%/);
+});
+
+test('R-028: distinguish an absent, incompatible or unreadable source from a current empty one', async (t) => {
+  const labels = { missing: 'не найден', unsupported: 'формат', unreadable: 'прочитать', ready: 'не было' };
+  for (const [source, label] of Object.entries(labels)) {
+    const tc = await readCraftChanges(t, [], { source });
+    assert.equal(tc.sourceState, source);
+    assert.equal(tc.available, source === 'ready');
+    assert.ok(Number.isFinite(Date.parse(tc.checkedAtUtc)));
+    const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+    assert.ok(html.toLowerCase().includes(label));
+    assert.match(html, /Проверено:.*UTC/);
+    if (!tc.available) assert.doesNotMatch(html, /0 зап\./);
+  }
+});
+
+test('R-028: growth remains visible in the usage view, home card, ribbon and MCP status', async (t) => {
+  const tc = await readCraftChanges(t, [[100, 350]]);
+  const dashboard = craftDashboard(tc);
+  const views = [
+    getView('usage-economics').render({ dashboard, usagePeriod: 'allTime' }),
+    getView('mission-control').render({ dashboard }),
+    renderGlobalSignalRibbon(dashboard, { signalRibbonCollapsed: false }),
+  ];
+  for (const html of views) assert.match(html, /\+250%/);
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const server = createControlCenterMcpServer({ registry: { getDashboardSnapshot: async () => dashboard } });
+  const client = new Client({ name: 'volume-check', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(a);
+    await client.connect(b);
+    const response = await client.callTool({ name: 'get_control_center_status', arguments: {} });
+    assert.match(response.content[0].text, /Token Craft: 100 -> 350 tok \(\+250%/);
+    assert.equal(response.structuredContent.tokenCraft.deltaTokens, 250);
+    dashboard.summaries['usage-economics'].tokenCraft = await readCraftChanges(t, [[15000, 2000]]);
+    const refreshed = await client.callTool({ name: 'get_control_center_status', arguments: { forceRefresh: true } });
+    assert.match(refreshed.content[0].text, /Token Craft: 15,000 -> 2,000 tok \(-86\.7%/);
+    assert.equal(refreshed.structuredContent.tokenCraft.savedTokens, 13000);
+    dashboard.summaries['usage-economics'].tokenCraft = await readCraftChanges(t, [[100, null, 50], [1000, 600]]);
+    const partial = await client.callTool({ name: 'get_control_center_status', arguments: { forceRefresh: true } });
+    const snapshot = partial.structuredContent.tokenCraft;
+    assert.deepEqual([snapshot.available, snapshot.runs, snapshot.rawTokens, snapshot.deltaTokens], [false, 2, null, null]);
+    assert.deepEqual([snapshot.periods.week.available, snapshot.periods.week.deltaTokens], [true, -400]);
+    assert.doesNotMatch(partial.content[0].text, /Token Craft: 0 runs/);
+  } finally { await client.close(); await server.close(); }
+});
+
+test('R-028: the CCR estimate is based on counts rather than a stale percentage', async (t) => {
+  const tc = await readCraftChanges(t, [[15000, 2000]]);
+  assert.deepEqual([tc.savedTokens, tc.savedPercent], [13000, 86.7]);
+  assert.deepEqual([tc.deltaTokens, tc.deltaPercent, tc.estimatedUsdDelta], [-13000, -86.7, -0.026]);
+  const legacy = { available: true, runs: 1, rawTokens: 15000, compactTokens: 2000, savedPercent: 500 };
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: legacy });
+  assert.match(html, /−86\.7%/);
+  assert.match(html, /width:86\.7%/);
+  assert.doesNotMatch(html, /500%|\$2|передано ИИ/);
+});
+
+test('R-028: a missing token count is neither a confirmed zero nor a reduction', async (t) => {
+  const tc = await readCraftChanges(t, [[100, 80], [100, null]]);
+  assert.equal(tc.available, false);
+  assert.equal(tc.sourceState, 'incomplete');
+  const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(html, /неполны/i);
+  assert.doesNotMatch(html, /−60%|0 зап\./);
+});
+
+test('R-028: rounding around zero preserves direction rather than manufacturing zero savings', async (t) => {
+  for (const [compact, expected] of [[100001, '+&lt;0.1%'], [99999, '−&lt;0.1%']]) {
+    const tc = await readCraftChanges(t, [[100000, compact]]);
+    const html = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+    assert.ok(html.includes(expected));
+    assert.doesNotMatch(html, /[+−]0%/);
+  }
+});
+
+test('R-028: partial historical counters remain unknown, not a zero-size result', () => {
+  const tc = { available: true, runs: 1, rawTokens: 101, compactTokens: null, savedPercent: 100 };
+  const panel = renderTokenCraftSummaryPanel({ tokenCraft: tc });
+  assert.match(panel, /101/);
+  assert.doesNotMatch(panel, /→ 0 ток|>0 <span|−100%|0 B /);
+  const dashboard = craftDashboard(tc);
+  assert.doesNotMatch(getView('mission-control').render({ dashboard }), /101 → 0/);
+  assert.doesNotMatch(renderGlobalSignalRibbon(dashboard, { signalRibbonCollapsed: false }), /101 → 0/);
+});
+
+test('R-028: incomplete rows affect only windows that include their timestamps', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-12T12:00:00Z'));
+  for (const [age, valid] of [[50, 3], [10, 2], [3, 1], [0, 0]]) {
+    const tc = await readCraftChanges(t, [[100, null, age], [1000, 600, 0]]);
+    assert.deepEqual([tc.runs, tc.sourceState, tc.rawTokens, tc.compactTokens, tc.deltaTokens],
+      [2, 'incomplete', null, null, null]);
+    const windows = ['today', 'week', 'month', 'allTime'];
+    for (const [i, usagePeriod] of windows.entries()) {
+      const p = tc.periods[usagePeriod];
+      const html = renderTokenCraftSummaryPanel({ tokenCraft: tc }, { usagePeriod });
+      if (i < valid) {
+        assert.deepEqual([p.runs, p.rawTokens, p.compactTokens, p.deltaPercent], [1, 1000, 600, -40]);
+        assert.ok(p.available);
+        assert.match(html, /−40%/);
+        assert.doesNotMatch(html, /неполны|sample-0/);
+      } else {
+        assert.deepEqual([p.runs, p.available, p.savedTokens, p.deltaTokens, p.estimatedUsdDelta], [2, false, null, null, null]);
+        assert.match(html, /неполны/i);
+        assert.doesNotMatch(html, /0 зап\.|−40%/);
+      }
+    }
+  }
+});
+
+test('R-028: an undated entry cannot certify signed totals for dated windows', (t) => {
+  const tc = readPeriodFixture(t, ['2026-12-31T11:59:59Z', null]);
+  assert.deepEqual([tc.available, tc.runs, tc.deltaTokens, tc.deltaPercent, tc.estimatedUsdDelta],
+    [true, 2, -180, -90, -0.00036]);
+  assert.equal(tc.periods.allTime.deltaTokens, -180);
+  for (const key of ['today', 'week', 'month']) {
+    const p = tc.periods[key];
+    assert.deepEqual([p.available, p.runs, p.rawTokens, p.compactTokens, p.savedTokens], [false, 1, 100, 10, 90]);
+    assert.deepEqual([p.deltaTokens, p.deltaPercent, p.estimatedUsdDelta], [null, null, null]);
+  }
+});
+
 test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI rendering', async (t) => {
   const sb = await makeTempSandbox();
   t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
@@ -4339,4 +5447,116 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
 
   const builtHtml = await fs.readFile(path.join(CC_ROOT, 'dist', 'app.html'), 'utf8');
   assert.ok(builtHtml.includes('token-craft-summary-panel'));
+});
+
+test('R-022: progress table keeps the labor estimate across all four period selectors', () => {
+  const daily = ['2026-12-07', '2026-12-08'].map((date) => ({
+    date, activeMinutes: 15, activeHours: 0.25, commits: 1, prs: 1,
+  }));
+  const project = { id: 'demo', name: 'Demo', tasks: [], sources: [], cost: { exchange: { forecast: { rubPerUsd: 80 } } } };
+  const velocityAll = { series: { daily } };
+  const lc = computeProjectLifecycleModel(project, {
+    savedPlan: { rateRub: 1500, startDate: daily[0].date }, velocityAll, todayIso: '2026-12-09',
+  });
+  const pa = { configured: true, projects: [project], lifecycleByProject: { demo: lc }, velocityByKey: { 'demo:all': velocityAll } };
+  const dashboard = { summaries: { 'project-analytics': pa } };
+  const prices = ['day', 'week', 'month', 'all'].map((analyticsGranularity) => {
+    const html = getView('project-progress').render({ dashboard, analyticsGranularity });
+    const table = html.match(/<th>Оценка труда<\/th>[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/);
+    assert.ok(table);
+    return [...table[1].matchAll(/<td class="mono">([\d\s]+) ₽<\/td>/g)]
+      .map((match) => Number(match[1].replace(/\s/g, '')));
+  });
+  assert.deepEqual(prices, [[375, 375], [750], [750], [750]]);
+});
+
+test('R-022: sums use raw minutes, not displayed hours or rounded rubles, across week and month boundaries', () => {
+  const daily = [
+    { date: '2026-02-02', activeMinutes: 0, activeHours: 7 },
+    { date: '2026-02-01', activeHours: 0.25 },
+    { date: '2026-01-31', activeMinutes: 14.9 },
+    { date: '2026-01-29', activeMinutes: 0.1 },
+  ];
+  // The same 30 minutes cost 750.5 RUB, or 9.65025... USD. Round cumulative amounts once.
+  for (const unit of ['day', 'week', 'month', 'all']) {
+    const rows = aggregateDailySeries(daily, unit, { rateRub: 1501, rubPerUsd: 77.77 });
+    assert.equal(rows.reduce((n, row) => n + row.estLaborRub, 0), 751, unit);
+    assert.equal(rows.reduce((n, row) => n + Math.round(row.estTotalUsd * 100), 0), 965, unit);
+    assert.equal(rows.at(-1).cumHours, 0.5, unit);
+    assert.ok(rows.every((row) => row.estLaborRub >= 0 && row.estTotalUsd >= 0));
+  }
+});
+
+test('R-022: explicit zero rate and legacy hours are not replaced by default labor estimates', () => {
+  const daily = [{ date: '2026-12-07', activeHours: 0.25, prs: 1 }];
+  const [free] = aggregateDailySeries(daily, 'day', { rateRub: 0, rubPerUsd: 80 });
+  assert.equal(free.estLaborRub, 0);
+  assert.equal(free.estTotalUsd, 0);
+  const [paid] = aggregateDailySeries(daily, 'week', { rateRub: 1500, rubPerUsd: 80 });
+  assert.equal(paid.estLaborRub, 375);
+  assert.equal(paid.estTotalUsd, 4.69);
+  assert.equal(paid.activeHours, 0.25);
+  assert.equal(paid.prsPerHour, 4);
+});
+
+test('R-022: labor total covers the full snapshot when only the last 60 rows are visible', () => {
+  const daily = Array.from({ length: 61 }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10), activeMinutes: 15,
+  }));
+  const project = { id: 'demo', name: 'Demo', tasks: [], sources: [] };
+  const pa = {
+    configured: true, projects: [project], projectPlans: { demo: { rateRub: 1500 } },
+    velocityByKey: { 'demo:all': { series: { daily } } },
+  };
+  const dashboard = { summaries: { 'project-analytics': pa } };
+  for (const analyticsGranularity of ['day', 'week', 'month', 'all']) {
+    const html = getView('project-progress').render({ dashboard, analyticsGranularity });
+    const text = html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+    assert.match(text, /Оценка труда по всему срезу: 22 875 ₽/);
+    assert.equal(text.includes('Показано периодов: 60 из 61'), analyticsGranularity === 'day');
+    if (analyticsGranularity === 'day') {
+      const body = html.match(/<th>Оценка труда<\/th>[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/)[1];
+      assert.equal((body.match(/<tr>/g) || []).length, 60);
+    }
+  }
+  pa.velocityByKey['demo:all'].series.daily = [];
+  assert.doesNotMatch(getView('project-progress').render({ dashboard }), /Оценка труда по всему срезу/);
+});
+
+test('R-022: exact decimal half-cent ties round up at the supplied FX rate', () => {
+  for (const [activeMinutes, rateRub, rubPerUsd, expected] of [
+    [60, 1300, 83.20, 15.63],
+    [9.9, 1500, 79.20, 3.13],
+    [60, 1300, 83.2001, 15.62],
+    [60, 1300, 83.1999, 15.63],
+  ]) {
+    const [row] = aggregateDailySeries([{ date: '2026-12-08', activeMinutes }], 'all', { rateRub, rubPerUsd });
+    assert.equal(row.estTotalUsd, expected);
+  }
+});
+
+test('R-022: missing duration, rate or FX is not a free day or an invented conversion', () => {
+  const daily = [
+    { date: '2026-12-07', activeMinutes: 15 },
+    { date: '2026-12-08' },
+    { date: '2026-12-09', activeMinutes: 0 },
+    { date: '2026-12-10', activeMinutes: 15 },
+  ];
+  const rows = aggregateDailySeries(daily, 'day', { rateRub: 1500, rubPerUsd: null });
+  assert.deepEqual(rows.map((row) => row.estLaborRub), [375, null, 0, 375]);
+  assert.ok(rows.every((row) => row.estTotalUsd === null));
+  assert.equal(rows.at(-1).cumLaborRub, null);
+  assert.equal(rows[1].activeHours, null);
+  assert.equal(aggregateDailySeries(daily, 'all')[0].estLaborRub, null);
+  assert.equal(aggregateDailySeries(daily.slice(0, 1), 'week', { rateRub: null })[0].estLaborRub, null);
+  const pa = {
+    configured: true, projects: [{ id: 'demo', name: 'Demo', tasks: [], sources: [] }],
+    velocityByKey: { 'demo:all': { series: { daily } } },
+  };
+  const html = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': pa } } });
+  assert.match(html.replace(/<[^>]+>/g, ''), /Оценка труда по всему срезу: —/);
+  assert.doesNotMatch(html, />null ч<|>NaN ч</);
+  const rendered = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': pa } }, analyticsGranularity: 'day' });
+  const hours = [...rendered.matchAll(/<title>[^<]*, часов ([^<]+)<\/title>/g)].map((m) => m[1]);
+  assert.deepEqual(hours, ['0.25', '—', '0', '0.25']);
 });

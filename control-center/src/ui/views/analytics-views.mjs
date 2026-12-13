@@ -115,7 +115,17 @@ function renderLifecyclePassport(lc, project) {
   if (!lc) return '';
   const sch = lc.schedule;
   const c = lc.cost;
-  const startHint = SOURCE_LABELS[lc.startSource] || lc.startSource;
+  const startHint = sch.startIsPlaceholder && lc.startSource === 'git' ? 'начало ряда'
+    : SOURCE_LABELS[lc.startSource] || lc.startSource;
+  const bufferLabel = sch.bufferDateSource === 'project_plan' ? 'План с резервом'
+    : sch.bufferDateSource === 'calculated_plan' ? 'Расчёт с резервом' : 'Ориентир с резервом по умолчанию';
+  const bufferDays = sch.bufferDateSource === 'project_plan' ? '' : ` · ${sch.bufferedWorkDays} раб. дн.`;
+  const endLabel = sch.completedAt ? 'Факт завершения'
+    : sch.forecastEndSource === 'calculated_plan' ? 'Расчёт по плану'
+      : sch.forecastEndSource === 'project_plan' ? 'Срок из плана' : 'Предполагаемый конец';
+  const forecastNote = sch.scenarioLatestDate ? `Поздняя дата сценария: ${sch.scenarioLatestDate}`
+    : sch.viewerEstimateDate ? `Оценка Viewer: ${sch.viewerEstimateDate} · метод не указан`
+      : `Остаток: ${sch.remainingDays} дн.`;
   const spiTone = sch.status === 'DELAYED' ? 'pill-danger' : (sch.status === 'AT_RISK' ? 'pill-warn' : 'pill-ok');
 
   return `
@@ -132,19 +142,19 @@ function renderLifecyclePassport(lc, project) {
       <div class="panel-body">
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label"><span>Начало разработки</span><span class="pill">${esc(startHint)}</span></div>
+            <div class="kpi-label"><span>${sch.startIsPlaceholder ? 'Дата отсчёта' : 'Начало разработки'}</span><span class="pill">${esc(startHint)}</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(lc.startDate || '—')}</div>
             <div class="kpi-sub">Прошло: ${sch.elapsedDays} дн. · В плане: ${sch.totalPlannedDays} дн.</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>План сдачи</span><span class="pill">${sch.baseWorkDays} раб. дн.</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.plannedEndDate || '—')}</div>
-            <div class="kpi-sub">Буфер (+${lc.plan.riskBufferPct}%): ${sch.bufferedWorkDays} раб. дн.</div>
+            <div class="kpi-sub">${esc(bufferLabel)}: ${esc(sch.planWithBufferEndDate || '—')}${esc(bufferDays)}</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>${sch.completedAt ? 'Факт завершения' : 'Предполагаемый конец'}</span><span class="pill ${spiTone}">${esc(sch.statusLabel)}</span></div>
+            <div class="kpi-label"><span>${esc(endLabel)}</span><span class="pill ${spiTone}">${esc(sch.statusLabel)}</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.forecastEndDate || '—')}</div>
-            <div class="kpi-sub">${sch.pessimisticEndDate ? `Пессимист. (P85): ${esc(sch.pessimisticEndDate)}` : `Остаток: ${sch.remainingDays} дн.`}</div>
+            <div class="kpi-sub">${esc(forecastNote)}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>Начальная цена проекта</span><span class="pill">От приёмки</span></div>
@@ -237,7 +247,7 @@ function renderProgressComboSvg(buckets = []) {
     return `
       <g>
         <rect x="${xBar}" y="${padT + plotH - commitsH}" width="${barW}" height="${commitsH}" rx="3" fill="#6366f1" opacity="0.45">
-          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours}</title>
+          <title>${lbl}: коммитов ${b.commits}, PR ${b.prs}, часов ${b.activeHours ?? '—'}</title>
         </rect>
         ${prsH > 0 ? `<rect x="${xBar}" y="${padT + plotH - prsH}" width="${barW}" height="${prsH}" rx="3" fill="#38bdf8" opacity="0.9">
           <title>${lbl}: PR ${b.prs} (накоп. ${b.cumPrs})</title>
@@ -388,6 +398,7 @@ registerView({
       || Object.entries(pa.velocityByKey || {}).find(([k]) => k.startsWith(`${project.id}:`))?.[1]
       || null;
     const gran = String(state.analyticsGranularity || 'day');
+    const laborLabel = (value) => value == null ? '—' : fmtRub(value);
     const seriesBuckets = aggregateDailySeries(velAll?.series?.daily || [], gran, {
       rateRub: lc?.plan?.rateRub,
       rubPerUsd: lc?.cost?.rubPerUsd,
@@ -459,6 +470,11 @@ registerView({
             </div>
           </div>
 
+          ${seriesBuckets.length ? `<div class="section-sub">
+            Оценка труда по всему срезу: <strong>${laborLabel(seriesBuckets.at(-1).cumLaborRub)}</strong>.
+            Расчёт по исходному времени, округление накопительным итогом.
+            ${seriesBuckets.length > 60 ? `Показано периодов: 60 из ${fmtNum(seriesBuckets.length)}.` : ''}
+          </div>` : ''}
           <div class="table-wrap" style="max-height:290px;overflow:auto;">
             <table class="cc-table">
               <thead>
@@ -481,10 +497,10 @@ registerView({
                     <td class="mono">${fmtNum(b.prs)}</td>
                     <td class="mono">${fmtNum(b.commits)}</td>
                     <td class="mono section-sub">+${fmtNum(b.added)} / -${fmtNum(b.deleted)}</td>
-                    <td class="mono">${b.activeHours} ч</td>
-                    <td class="mono">${b.prsPerHour}</td>
+                    <td class="mono">${b.activeHours == null ? '—' : `${b.activeHours} ч`}</td>
+                    <td class="mono">${b.prsPerHour ?? '—'}</td>
                     <td class="mono"><strong>${fmtNum(b.cumPrs)}</strong></td>
-                    <td class="mono">${fmtRub(b.estLaborRub)}</td>
+                    <td class="mono">${laborLabel(b.estLaborRub)}</td>
                     <td>${b.paceStatus === 'high' ? '<span class="pill pill-ok">Высокий</span>' : (b.paceStatus === 'normal' ? '<span class="pill pill-info">Рабочий</span>' : '<span class="pill">Пауза</span>')}</td>
                   </tr>`).join('') || '<tr><td colspan="9" class="section-sub">Нажмите «Пересчитать данные проекта» для загрузки истории периодов.</td></tr>'}
               </tbody>
@@ -600,7 +616,7 @@ registerView({
               <table class="cc-table">
                 <tbody>
                   <tr><td><strong>Стартовая оценка труда</strong> (${lc.plan.plannedHours} ч × ${lc.plan.rateRub} ₽)</td><td class="mono">${fmtRub(c.initialLaborRub)}</td></tr>
-                  <tr><td><strong>Стартовый бюджет ИИ</strong> ($${lc.plan.plannedAiUsd} × ${Number(c.rubPerUsd).toFixed(2)} ₽)</td><td class="mono">${fmtRub(c.initialAiRub)} / ${fmtUsdOrDash(lc.plan.plannedAiUsd)}</td></tr>
+                  <tr><td><strong>Стартовый бюджет ИИ</strong> ($${lc.plan.plannedAiUsd} × ${Number(c.planRubPerUsd ?? c.rubPerUsd).toFixed(2)} ₽)</td><td class="mono">${fmtRub(c.initialAiRub)} / ${fmtUsdOrDash(lc.plan.plannedAiUsd)}</td></tr>
                   <tr><td><strong>Резерв риска (${lc.plan.riskBufferPct}%)</strong></td><td class="mono">${fmtRub(c.riskReserveRub)}</td></tr>
                   <tr><td><strong>Итого начальная цена проекта</strong></td><td class="mono"><strong>${fmtRub(c.initialTotalRub)} / ${fmtUsdOrDash(c.initialTotalUsd)}</strong></td></tr>
                   <tr><td>Подтверждённый труд (факт)</td><td class="mono">${fmtRub(v.confirmedLaborRub ?? c.confirmedLaborRub)}</td></tr>

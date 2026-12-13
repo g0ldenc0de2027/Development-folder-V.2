@@ -10,6 +10,14 @@ Unified MCP App (`df-control-center`) for monitoring and operating `Development 
 - `src/ui/` — Interactive bundled MCP App with two-level navigation (top horizontal primary menu across 5 groups + contextual left vertical submenu across 15 views, `analytics-views.mjs`, `delivery-views.mjs`, `engineering-views.mjs`, `operations-views.mjs`, `components.mjs`, `app.mjs`, `transport.mjs`) with single-flight + sequence-guarded polling and `esc()` HTML escaping against stored XSS.
 - `package-lock.json` & `default-extensions.json` — Exact dependency pins (`@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `zod`, `esbuild`) and shipped default extension registry.
 
+## Оценка труда по периодам / Labor estimates by period
+
+**RU.** На вкладке хода разработки смена масштаба не меняет оценку труда по всему полученному срезу. Два дня по 15 минут при ставке 1 500 ₽/ч дают 375 + 375 = 750 ₽. Это оценка активности, не подтверждённая затрата. В таблице видны последние 60 периодов; итог включает все полученные дни.
+
+Считаются исходные минуты, а в старых записях без этого поля — часы. Цена не вычисляется из отображаемых округлённых часов. Для каждой строки берётся разница округлённых накопленных сумм: до целого рубля, для долларовой оценки отдельно до цента. Остаток округления может изменить одну строку на рубль или цент. Нулевая ставка и нулевая длительность допустимы. Пробел в длительности оставляет итог неизвестным, но не отменяет оценку других дней. Пометка «—» не означает ноль.
+
+**EN.** The labor estimate uses source minutes (legacy hours only when the minutes field is absent), not displayed hours. The last 60 periods are shown; the total covers the received snapshot. Rows use differences between rounded running totals, in whole rubles and, separately, USD cents. Zero is valid. Missing time leaves the snapshot estimate unknown, not free. This estimate does not confirm an expense.
+
 ## Prerequisites & Commands
 
 - **Runtime:** `Node >= 20.0.0`, `npm >= 10.0.0` (verified against `config/runtime-support.json` by `df doctor -Release`), `PowerShell >= 7.6.10`.
@@ -24,6 +32,10 @@ npm test
 
 - **Install Plugin Update (staging + build/test + atomic swap with rollback):**
 
+  Run this step from the repository root. If you are still in `control-center` after the previous block, run `cd ..` first.
+
+  Выполняйте этот шаг из корня репозитория. Если после предыдущего блока вы остались в `control-center`, сначала выполните `cd ..`.
+
 ```powershell
 pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-install-dir>"
 ```
@@ -36,7 +48,7 @@ pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-ins
 
 ## Security & Supply-Chain Controls
 
-- **Tool Input & AuthZ:** All MCP tool invocations pass `zod` `inputSchema` validation in `modules/registry.mjs:invokeTool` with server-side read/write permission checks and parameter-bound confirmation on mutating actions (`CallerRole` is treated strictly as local stdio transport metadata).
+- **Tool Input & AuthZ:** Control Center checks arguments with its own `validateToolArgs` helper. For module tools, [`invokeTool`](src/modules/registry.mjs) checks the supported subset of each tool’s `inputSchema`. The [built-in dashboard tools](src/server/mcp-server.mjs) call the same helper directly. Write authorization and any required confirmation are separate server-side checks.
 - **CTRL-03 Protected Paths:** Paths are normalized with `path.posix.normalize` before protected-path checks (`ctrl03Safe` computed from explicit `writeSet`, `testCommand` restricted by allowlist).
 - **CSRF & Secret Hygiene:** CSRF tokens are sent only over loopback/HTTPS origins; `redaction.mjs` strips AWS/Google keys, bearer tokens, bare JWTs, lowercase passwords, and connection strings.
 - **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run build && npm test`).

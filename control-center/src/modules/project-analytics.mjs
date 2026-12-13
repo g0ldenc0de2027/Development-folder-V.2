@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { computeProjectLifecycleModel, normalizeProjectPlan } from '../core/project-lifecycle.mjs';
+import { computeProjectLifecycleModel, normalizeProjectPlan, normalizeStoredProjectPlan } from '../core/project-lifecycle.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
 import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
 
@@ -67,6 +67,29 @@ async function scanProjectTasks(projDir) {
   return { counts, compactTasks };
 }
 
+function selectStoredEstimate(disk, cached) {
+  if (!disk) return cached;
+  // A verified edit supersedes snapshots held in other windows.
+  if (!cached || disk.source === 'control-center' || cached.source === 'df-new-baseline') return disk;
+  if (disk.source !== 'df-new-baseline') return cached;
+  // Before this fix, the cache only held the editable projection (50,000 h).
+  // A genuinely different local estimate must not be replaced by the original.
+  const projection = normalizeProjectPlan(disk);
+  return Object.entries(projection).every(([key, value]) => cached[key] === value) ? disk : cached;
+}
+
+function selectStoredPlan(disk, cached) {
+  const plan = selectStoredEstimate(disk, cached);
+  if (!disk?.pessimisticEndDate || !plan || plan === disk) return plan;
+  // The editable cache omits the saved buffer. A changed schedule must
+  // be recalculated, not paired with a date from another plan.
+  const input = normalizeProjectPlan(plan);
+  const fields = ['startDate', 'plannedHours', 'hoursPerDay', 'workDaysPerWeek', 'riskBufferPct'];
+  return input && fields.every(key => input[key] === disk[key])
+    ? { ...plan, pessimisticEndDate: disk.pessimisticEndDate }
+    : plan;
+}
+
 async function discoverLocalWorkspaceProjects(roots) {
   if (!roots?.devFolderRoot) return [];
   const targets = await discoverWorkspaceTargets(roots).catch(() => []);
@@ -75,7 +98,9 @@ async function discoverLocalWorkspaceProjects(roots) {
   for (const t of projTargets) {
     const etalon = await readJsonSafe(path.join(t.path, '.etalon.json'), null);
     const rawPlan = await readJsonSafe(path.join(t.path, 'plan', 'project-plan.json'), null);
-    const diskPlan = normalizeProjectPlan(rawPlan);
+    const diskPlan = normalizeStoredProjectPlan(rawPlan);
+    // Keep the recorded buffer with its own plan, never on the Viewer forecast.
+    if (diskPlan) diskPlan.pessimisticEndDate = rawPlan.pessimisticEndDate || null;
     const { counts, compactTasks } = await scanProjectTasks(t.path);
     const pct = counts.total > 0 ? Math.round((counts.completed / counts.total) * 1000) / 10 : 0;
     const rubPerUsd = Number(rawPlan?.rubPerUsdBaseline) > 0 ? Number(rawPlan.rubPerUsdBaseline) : 85;
@@ -116,7 +141,7 @@ async function discoverLocalWorkspaceProjects(roots) {
           expectedDate: diskPlan?.targetEndDate || null,
           medianDate: diskPlan?.targetEndDate || null,
           optimisticDate: null,
-          pessimisticDate: rawPlan?.pessimisticEndDate || null,
+          pessimisticDate: null,
           completedAt: null,
           remainingWorkDays: rawPlan?.baseWorkDays ?? null,
         },
@@ -297,6 +322,18 @@ export function createProjectAnalyticsModule() {
           const pid = String(args?.projectId || '').trim();
           const plan = normalizeProjectPlan(args);
           if (!pid || !plan) throw new Error('INVALID_PROJECT_PLAN');
+          const targets = await discoverWorkspaceTargets(roots);
+          const projects = targets.filter(t => t.kind === 'project');
+          const hit = projects.find(t => t.name === pid);
+          if (ctx.projectViewer) {
+            // A Viewer label can indicate a conflict, never a destination for writes.
+            // Even a matching folder name is ambiguous when the source differs.
+            const status = await ctx.projectViewer.getStatus({ fetchLive: false });
+            const conflict = status?.lastFullProjects?.some(row => row.id === pid
+              && row.sources?.some(({ label }) => label && label !== pid
+                && (hit || projects.some(t => t.name === label))));
+            if (conflict) throw new Error('План не сохранён: откройте исходный проект, а не его представление в Viewer.');
+          }
           const computed = computeProjectLifecycleModel({ id: pid, name: pid }, { savedPlan: plan });
           if (!computed.schedule.forecastEndDate || !computed.schedule.pessimisticEndDate) {
             throw new Error('PLAN_DATE_OUT_OF_RANGE');
@@ -306,16 +343,22 @@ export function createProjectAnalyticsModule() {
           await store.writeControlConfig(cfg);
 
           let syncedDiskPath = '';
-          const targets = await discoverWorkspaceTargets(roots).catch(() => []);
-          const hit = targets.find((t) => t.kind === 'project' && t.name === pid);
           if (hit?.path) {
             const diskFile = path.join(hit.path, 'plan', 'project-plan.json');
             const existing = await readJsonSafe(diskFile, {});
+            // Retain the original over-limit estimate only on edits of that
+            // verified plan. Older ordinary C3 records keep their prior policy.
+            const prior = normalizeStoredProjectPlan(existing);
+            const factoryEstimate = prior?.source === 'df-new-baseline'
+              ? { plannedTasks: prior.plannedTasks, plannedHours: prior.plannedHours }
+              : prior?.factoryEstimate;
+            const { factoryEstimate: _unchecked, ...preserved } = existing && typeof existing === 'object' ? existing : {};
             const nextDisk = {
-              ...(existing && typeof existing === 'object' ? existing : {}),
+              ...preserved,
               schemaVersion: 1,
               name: existing?.name || pid,
               ...plan,
+              ...(factoryEstimate ? { factoryEstimate } : {}),
               targetEndDate: plan.targetEndDate || computed?.schedule?.plannedEndDate || '',
               pessimisticEndDate: computed?.schedule?.pessimisticEndDate || '',
               baseWorkDays: computed?.schedule?.baseWorkDays ?? 0,
@@ -377,6 +420,9 @@ export function createProjectAnalyticsModule() {
 
       const firstProj = fullProjects[0] || null;
       const projectPlans = { ...diskPlanById, ...(ctx?.controlConfig?.projectPlans || {}) };
+      for (const [id, disk] of Object.entries(diskPlanById)) {
+        projectPlans[id] = selectStoredPlan(disk, projectPlans[id]);
+      }
       const lifecycleByProject = {};
       for (const proj of fullProjects) {
         const velAll = status.lastVelocityByKey?.[`${proj.id}:all`]
@@ -384,7 +430,10 @@ export function createProjectAnalyticsModule() {
           || null;
         const periodMatch = Object.entries(status.lastPeriodByKey || {}).find(([k]) => k.startsWith(`${proj.id}:`))?.[1] || null;
         const matchedSourceId = proj.sources?.[0]?.label || '';
-        const resolvedSavedPlan = projectPlans[proj.id] || (matchedSourceId ? projectPlans[matchedSourceId] : null) || null;
+        const cached = projectPlans[proj.id] || (matchedSourceId ? projectPlans[matchedSourceId] : null);
+        const disk = diskPlanById[proj.id] || diskPlanById[matchedSourceId];
+        const resolvedSavedPlan = selectStoredPlan(disk, cached) || null;
+        if (resolvedSavedPlan && disk?.source) projectPlans[proj.id] = resolvedSavedPlan;
         lifecycleByProject[proj.id] = computeProjectLifecycleModel(proj, {
           savedPlan: resolvedSavedPlan,
           velocityAll: velAll,
