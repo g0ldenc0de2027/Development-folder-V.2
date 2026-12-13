@@ -97,6 +97,24 @@ try {
         [IO.File]::WriteAllText($p, "internal-fixture-content`n", $utf8)
     }
 
+    # R-030: a plain folder can be archived without claiming a Git release.
+    $snapshotRoot = Join-Path $fixtureRoot 'plain-docs'
+    $snapshotOut = Join-Path $fixtureRoot 'plain-export'
+    [void][IO.Directory]::CreateDirectory($snapshotRoot)
+    [IO.File]::WriteAllText((Join-Path $snapshotRoot 'README.md'), '# Sample documentation', $utf8)
+    $snapshotDry = Export-DfHandoverPack -ProjectRoot $snapshotRoot -OutDir $snapshotOut -DryRun
+    $snapshot = Export-DfHandoverPack -ProjectRoot $snapshotRoot -OutDir $snapshotOut
+    $snapshotManifest = [IO.File]::ReadAllText((Join-Path $snapshotOut 'HANDOVER-MANIFEST.json'), $utf8) | ConvertFrom-Json
+    $snapshotDossier = [IO.File]::ReadAllText((Join-Path $snapshotOut 'HANDOVER-DOSSIER.md'), $utf8)
+    $expectedNotice = 'File snapshot only: no verified Git commit. Not a release.'
+    foreach ($report in @($snapshotDry, $snapshot, $snapshotManifest)) {
+        Assert-That (
+            $report.sourceMode -ceq 'filesystem' -and $null -eq $report.commitSha -and -not $report.trackedOnly -and
+            $report.sourceNotice -ceq $expectedNotice -and $report.fileCount -eq 1 -and $report.files[0].path -ceq 'README.md'
+        ) 'R-030: local archive discloses its unversioned source and preserves the file selection'
+    }
+    Assert-That ($snapshotDossier.Contains($expectedNotice)) 'R-030: handover dossier distinguishes a snapshot from a release'
+
     # 1. DryRun must leave disk untouched
     $dryOut = Join-Path $fixtureRoot 'handover-dry'
     $dryRes = Export-DfHandoverPack -ProjectRoot $prodDir -OutDir $dryOut -DryRun
