@@ -80,13 +80,13 @@ function Save-Catalog {
     Write-Text (Join-Path $fixture 'knowledge/catalog.json') ($script:catalog|ConvertTo-Json -Depth 12)
 }
 function Run([string[]]$Arguments,[int]$Expected=0,[string]$ErrorCode='') {
-    $errorFile=Join-Path $scratch ([guid]::NewGuid().ToString('N')+'.stderr')
-    $output=@(& $pwsh -NoLogo -NoProfile -File $cli -ProjectRoot $fixture @Arguments 2>$errorFile)
-    $exit=$LASTEXITCODE
-    $err=[IO.File]::ReadAllText($errorFile)
+    # The KB CLI writes UTF-8 bytes; native PowerShell pipes may decode them using the host console code page.
+    $result=Run-Captured $Arguments
+    $exit=$result.exitCode
+    $err=$result.stderr
     if($exit -ne $Expected){throw "Unexpected exit $exit; expected $Expected; error=$err"}
     if($ErrorCode -and -not $err.Contains($ErrorCode)){throw "Expected error code $ErrorCode; got $err"}
-    if($exit -eq 0){return (($output -join [Environment]::NewLine)|ConvertFrom-Json -Depth 30)}
+    if($exit -eq 0){return ($utf8.GetString($result.stdoutBytes)|ConvertFrom-Json -Depth 30)}
 }
 function Run-Captured([string[]]$Arguments,[string]$Root=$fixture,[System.Collections.IDictionary]$Environment=@{},[string]$CliPath=$cli) {
     $start=[Diagnostics.ProcessStartInfo]::new()
