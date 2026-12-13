@@ -492,6 +492,37 @@ try {
     try { $null = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'secret-note' } catch { $secErr = ($_.Exception.Message -ceq 'KB2_POSSIBLE_SECRET') }
     Assert-That $secErr 'KB2 promote rejects records matching secret patterns fail-closed'
 
+    # P1-01: KbSanitizer host-path leak & restricted classification blocked on promotion
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/records/host-leak.md'), "# Host Leak`nLoaded from C:\Users\alice\secret.txt locally.`n", $utf8)
+    $hostLeakSha = Get-Utf8Sha (Join-Path $fedLocalDir 'knowledge/records/host-leak.md')
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/records/rest-local.md'), "# Restricted Local`nPrivate local note.`n", $utf8)
+    $restLocalSha = Get-Utf8Sha (Join-Path $fedLocalDir 'knowledge/records/rest-local.md')
+    $fedLocalCat.schemaVersion = 2
+    $fedLocalCat.collectionId = $fedLocalUuid
+    $fedLocalCat.records += @(
+        [ordered]@{
+            id = 'host-leak'; kind = 'reference'; title = 'Host Leak'; status = 'accepted'
+            path = 'knowledge/records/host-leak.md'; contentSha256 = $hostLeakSha
+            originProjectId = $fedLocalUuid; scope = 'project'; classification = 'internal'
+            audience = @("project:$fedLocalUuid", 'role:owner'); sources = @('owner:2026-12-01')
+            review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $hostLeakSha; evidence = @('T-385') }
+        },
+        [ordered]@{
+            id = 'rest-local'; kind = 'reference'; title = 'Restricted Local'; status = 'accepted'
+            path = 'knowledge/records/rest-local.md'; contentSha256 = $restLocalSha
+            originProjectId = $fedLocalUuid; scope = 'project'; classification = 'restricted'
+            audience = @('role:owner'); sources = @('owner:2026-12-01')
+            review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $restLocalSha; evidence = @('T-385') }
+        }
+    )
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/catalog.json'), (($fedLocalCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
+    $hostLeakErr = $false
+    try { $null = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'host-leak' } catch { $hostLeakErr = ($_.Exception.Message -like 'KB_PROMOTE_SANITIZER_BLOCKED:*HOST_PATH_LEAK*') }
+    Assert-That $hostLeakErr 'P1-01: KB2 promote wires KbSanitizer and rejects host paths (HOST_PATH_LEAK)'
+    $restPromErr = $false
+    try { $null = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'rest-local' } catch { $restPromErr = ($_.Exception.Message -ceq 'KB_PROMOTE_CLASSIFICATION_FORBIDDEN') }
+    Assert-That $restPromErr 'P1-01: KB2 promote rejects restricted classification fail-closed'
+
     # Schema-2 shared catalog without per-record ACL metadata acts as collection-level shared KB; explicit ACL fields enforce project isolation
     $s2ColSharedDir = Join-Path $fixtureRoot 'fed-s2-collection-shared'
     [void][IO.Directory]::CreateDirectory((Join-Path $s2ColSharedDir 'knowledge/records'))

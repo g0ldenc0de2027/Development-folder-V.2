@@ -2180,7 +2180,8 @@ function Invoke-KbPromoteProposal {
         [string]$Audience = 'portfolio-general',
         [switch]$DryRun,
         [Alias('retain_cron')][switch]$RetainCron,
-        [string]$CallerRole = ''
+        [string]$CallerRole = '',
+        [string]$CallerProjectId = ''
     )
 
     if (Test-KbCronContext -RetainCron ([bool]$RetainCron) -CallerRole $CallerRole) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
@@ -2191,7 +2192,37 @@ function Invoke-KbPromoteProposal {
     if ($null -eq $record -or $record.status -cne 'accepted') {
         throw 'KB_PROMOTE_NOT_ACCEPTED'
     }
+    if ($record.classification -cin @('restricted', 'project-confidential')) {
+        throw 'KB_PROMOTE_CLASSIFICATION_FORBIDDEN'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($CallerProjectId)) {
+        if ($CallerProjectId -cne $localCorpus.projectId -and $CallerRole -cne 'role:owner') {
+            throw 'KB_PROMOTE_ACL_DENIED'
+        }
+        if ($CallerRole -cne 'role:owner' -and -not ($record.classification -ceq 'portfolio-general' -and $record.scope -ceq 'portfolio')) {
+            $callerPrincipals = @("project:$CallerProjectId", 'portfolio:all')
+            if (-not [string]::IsNullOrWhiteSpace($CallerRole)) { $callerPrincipals += $CallerRole }
+            $audMatch = @($record.audience | Where-Object { $_ -cin $callerPrincipals }).Count -gt 0
+            if (-not $audMatch) {
+                throw 'KB_PROMOTE_ACL_DENIED'
+            }
+        }
+    }
     Assert-KbNoSecret ($record.title + "`n" + $record.bodyMarkdown)
+
+    if (-not (Get-Command -Name 'Test-KbSanitizedRecord' -ErrorAction SilentlyContinue)) {
+        $sanitizerPath = Join-Path $PSScriptRoot 'KbSanitizer.psm1'
+        if ([IO.File]::Exists($sanitizerPath)) {
+            Import-Module $sanitizerPath -Force
+        }
+    }
+    if (Get-Command -Name 'Test-KbSanitizedRecord' -ErrorAction SilentlyContinue) {
+        $sanCheck = Test-KbSanitizedRecord -Content ($record.title + "`n" + $record.bodyMarkdown) -OriginCommitSha ''
+        $sanBlocking = @($sanCheck.findings | Where-Object { $_ -cne 'MISSING_OR_INVALID_ORIGIN_COMMIT_SHA' })
+        if ($sanBlocking.Count -gt 0) {
+            throw ('KB_PROMOTE_SANITIZER_BLOCKED:' + ($sanBlocking -join ','))
+        }
+    }
 
     $resolvedShared = $null
     if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
