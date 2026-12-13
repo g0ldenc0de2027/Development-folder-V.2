@@ -430,7 +430,15 @@ function Write-DoctorReport {
         param($data)
         Write-Output ("df doctor ({0}) — {1}" -f $data.mode, $data.status.ToUpperInvariant())
         foreach ($key in $data.checks.Keys) {
-            $mark = if ($data.checks[$key].pass) { 'PASS' } else { 'FAIL' }
+            $check = $data.checks[$key]
+            $mark = if ($key -ceq 'templateFeedback' -and $check['mode'] -ceq 'error') { 'ERROR' }
+                elseif (-not $check.pass) { 'FAIL' }
+                elseif ($key -ceq 'longPaths' -and $check['status'] -ceq 'warn') { 'WARN' }
+                elseif ([object]::Equals($key, 'baseSync') -and [object]::Equals($data.mode, 'deep') -and
+                    $check -is [Collections.IDictionary] -and [object]::Equals($check.pass, $true) -and
+                    [object]::Equals($check['checked'], $false) -and
+                    [object]::Equals($check['status'], 'no_remote_main')) { 'SKIP' }
+                else { 'PASS' }
             Write-Output ("  [{0}] {1}" -f $mark, $key)
         }
         if ($data.status -ceq 'timeout') {
@@ -837,7 +845,7 @@ switch ($commandKey) {
             $checks.templateFeedback = Get-DfTemplateDoctorSummary -ProjectRoot $ctx.ProjectRoot
         } catch {
             $checks.templateFeedback = [ordered]@{
-                pass  = $true
+                pass  = $false
                 mode  = 'error'
                 error = $_.Exception.Message
             }
