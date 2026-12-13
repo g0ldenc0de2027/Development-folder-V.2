@@ -32,13 +32,17 @@ npm test
 
 - **Install Plugin Update (staging + build/test + atomic swap with rollback):**
 
+  Run this step from the repository root. If you are still in `control-center` after the previous block, run `cd ..` first.
+
+  Выполняйте этот шаг из корня репозитория. Если после предыдущего блока вы остались в `control-center`, сначала выполните `cd ..`.
+
 ```powershell
 pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-install-dir>"
 ```
 
 ## Security & Supply-Chain Controls
 
-- **Tool Input & AuthZ:** All MCP tool invocations pass `zod` `inputSchema` validation in `modules/registry.mjs:invokeTool` with server-side read/write permission checks and parameter-bound confirmation on mutating actions (`CallerRole` is treated strictly as local stdio transport metadata).
+- **Tool Input & AuthZ:** Control Center checks arguments with its own `validateToolArgs` helper. For module tools, [`invokeTool`](src/modules/registry.mjs) checks the supported subset of each tool’s `inputSchema`. The [built-in dashboard tools](src/server/mcp-server.mjs) call the same helper directly. Write authorization and any required confirmation are separate server-side checks.
 - **CTRL-03 Protected Paths:** Paths are normalized with `path.posix.normalize` before protected-path checks (`ctrl03Safe` computed from explicit `writeSet`, `testCommand` restricted by allowlist).
 - **CSRF & Secret Hygiene:** CSRF tokens are sent only over loopback/HTTPS origins; `redaction.mjs` strips AWS/Google keys, bearer tokens, bare JWTs, lowercase passwords, and connection strings.
 - **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run build && npm test`).

@@ -17,6 +17,7 @@ import {
   renderStatusPill,
 } from '../components.mjs';
 import { registerView } from './registry.mjs';
+import { tokenCraftChange, tokenCraftPercent } from '../../core/token-craft-change.mjs';
 import { renderExceptionCockpitPanel } from './exception-queue.mjs';
 import { renderSwarmBoardPanel } from './swarm-board.mjs';
 import { renderFleetAnalyticsSummaryBar } from './fleet-analytics.mjs';
@@ -284,8 +285,9 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
   const totalCachedTok = caAll.totalTokensSaved ?? usage.totals?.allTime?.cachedInputTokens ?? 0;
   const totalCacheUsd = caAll.totalSavingsUsd ?? usage.totals?.allTime?.cacheSavingsUsd ?? 0;
   const tc = usage.tokenCraft || {};
+  const volume = craftVolume(tc);
   const tcPillHtml = tc.available && tc.runs > 0
-    ? `<button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics" title="Token Craft CCR: должно было быть ${esc(fmtNum(tc.rawTokens))}, стало ${esc(fmtNum(tc.compactTokens))} ток. (экономия ${esc(fmtNum(tc.savedTokens))})">✂ Token Craft: ${esc(fmtCompact(tc.rawTokens))} → ${esc(fmtCompact(tc.compactTokens))} (−${esc(tc.savedPercent)}%)</button>`
+    ? `<button type="button" class="signal-pill ${volume.reduction ? 'signal-ok' : ''}" data-action="switch-tab" data-tab="usage-economics" title="Локальный объём: ${esc(volume.kind)} · ${esc(volume.count)} ток.">✂ Token Craft: ${esc(craftCount(tc.rawTokens, fmtCompact))} → ${esc(craftCount(tc.compactTokens, fmtCompact))} (${esc(volume.percent)})</button>`
     : '';
 
   if (state.signalRibbonCollapsed) {
@@ -833,6 +835,7 @@ registerView({
     const totToday = usage.totals?.today || {};
     const totMonth = usage.totals?.month || {};
     const tc = usage.tokenCraft || {};
+    const volume = craftVolume(tc);
     const tickets = queue.tickets || [];
     const reviewCount = tickets.filter((t) => t.status === 'READY_FOR_CROSS_VENDOR_REVIEW').length;
     const latestZip = backups.archives?.[0];
@@ -889,9 +892,9 @@ registerView({
           <div class="kpi-sub">Оценка: ${fmtUsd(totToday.estimatedApiCostUsd)} / ${fmtUsd(totMonth.estimatedApiCostUsd)} · Кэш сберёг ${fmtUsd(totMonth.cacheSavingsUsd)}</div>
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
-          <div class="kpi-label"><span>Token Craft (Сжатие)</span><span class="pill ${tc.savedPercent > 0 ? 'pill-ok' : ''}">${tc.runs > 0 ? `−${esc(tc.savedPercent)}%` : (tc.available ? '0%' : 'OFF')}</span></div>
-          <div class="kpi-value">${tc.runs > 0 ? `${fmtCompact(tc.rawTokens)} → ${fmtCompact(tc.compactTokens)}` : '—'}</div>
-          <div class="kpi-sub">${tc.runs > 0 ? `Экономия: ${fmtCompact(tc.savedTokens)} ток. (${esc(tc.runs)} зап. · ${fmtUsd(tc.estimatedUsdSaved)})` : 'Запустите tc run -- &lt;cmd&gt; для учёта экономии'}</div>
+          <div class="kpi-label"><span>Token Craft (Сжатие)</span><span class="pill ${volume.reduction ? 'pill-ok' : ''}">${tc.available && tc.runs > 0 ? esc(volume.percent) : '—'}</span></div>
+          <div class="kpi-value">${tc.available && tc.runs > 0 ? `${craftCount(tc.rawTokens, fmtCompact)} → ${craftCount(tc.compactTokens, fmtCompact)}` : '—'}</div>
+          <div class="kpi-sub">${tc.available && tc.runs > 0 ? `Локальный объём: ${esc(volume.count)} ток. · ${esc(tc.runs)} зап. · ${esc(volume.cost)} (${esc(volume.assumption)}, не списание)` : esc(craftIssue(tc) || (tc.available ? 'Запусков не было.' : 'Нет данных.'))}</div>
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
           <div class="kpi-label"><span>Квоты (Antigravity / Codex)</span></div>
@@ -1067,91 +1070,156 @@ registerView({
   },
 });
 
+function tokenCraftInstant(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(value)) return NaN;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === value.slice(0, 19) ? time : NaN;
+}
+
+function craftIssue(tc) {
+  switch (tc?.sourceState) {
+    case 'missing': return 'Локальный источник не найден.';
+    case 'unsupported': return 'Формат источника не поддерживается.';
+    case 'unreadable': return 'Не удалось прочитать источник.';
+    case 'incomplete': return 'Данные о числе токенов неполны.';
+    default: return '';
+  }
+}
+
+function craftCount(value, format) {
+  return Number.isSafeInteger(value) && value >= 0 ? format(value) : '—';
+}
+
+function craftVolume(p) {
+  const change = tokenCraftChange(p);
+  const delta = change.deltaTokens;
+  const sign = value => value < 0 ? '−' : value > 0 ? '+' : '';
+  const usd = value => '$' + Math.abs(value).toLocaleString('en-US', { maximumSignificantDigits: 8 });
+  const price = change.usdPer1MTokens;
+  const amount = change.estimatedUsdDelta;
+  return {
+    count: delta === null ? '—' : sign(delta) + fmtNum(Math.abs(delta)),
+    percent: tokenCraftPercent(change),
+    kind: delta === null ? 'Нет данных' : delta < 0 ? 'Сокращение' : delta > 0 ? 'Рост' : 'Без изменений',
+    reduction: change.deltaPercent < 0 ? -change.deltaPercent : 0,
+    cost: amount === null ? '—' : sign(amount) + usd(amount),
+    assumption: price === null ? 'Тариф не указан' : 'Допущение: ' + usd(price) + ' за 1 млн токенов',
+  };
+}
+
+function craftRowChange(row) {
+  const change = craftVolume(row);
+  return esc(change.percent + ' (' + change.count + ')');
+}
+
 export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
   const tc = usage?.tokenCraft || {};
+  const checked = tc.checkedAtUtc ? 'Проверено: ' + formatCheckTimestamp(tc.checkedAtUtc) : 'Время проверки неизвестно';
   const periodLabels = {
-    today: 'Сегодня',
+    today: 'Сегодня (UTC)',
     week: 'Неделя (7 дн.)',
     month: 'Месяц (30 дн.)',
     allTime: 'Всё время',
   };
   const requested = state.usagePeriod || 'allTime';
-  const activeKey = tc.periods?.[requested]?.runs > 0 ? requested : 'allTime';
-  const p = tc.periods?.[activeKey] || {
-    runs: tc.runs || 0,
-    rawTokens: tc.rawTokens || 0,
-    compactTokens: tc.compactTokens || 0,
-    savedTokens: tc.savedTokens || 0,
-    savedPercent: tc.savedPercent || 0,
-    rawBytes: tc.rawBytes || 0,
-    compactBytes: tc.compactBytes || 0,
-    estimatedUsdSaved: tc.estimatedUsdSaved || 0,
+  const known = Object.hasOwn(periodLabels, requested);
+  const periodLabel = known ? periodLabels[requested] : 'Неизвестный период';
+  // Only a legacy all-time snapshot has counters outside the periods map.
+  const p = tc.periods ? tc.periods[requested] : requested === 'allTime' ? tc : null;
+  // Availability at the top level describes all time. A complete recent
+  // window can still be used when an older pair lacks a measurement.
+  const usableSource = tc.available !== false || (tc.sourceState === 'incomplete' && p?.available === true);
+  const available = known && usableSource && p?.available !== false
+    && Number.isSafeInteger(p?.runs) && p.runs >= 0;
+  if (!available || p.runs === 0) {
+    return `
+      <div class="panel" id="token-craft-summary-panel">
+        <div class="panel-head">
+          <div class="panel-title">✂ Token Craft <span class="pill pill-info">${esc(periodLabel)}</span></div>
+          ${available ? '<span class="pill">0 зап.</span>' : ''}
+        </div>
+        <div class="panel-body">${available ? 'За этот период запусков не было.' : 'Данные за этот период недоступны.'}
+          ${!available ? esc(craftIssue(tc)) : ''}
+          <div class="section-sub">${esc(checked)}</div>
+        </div>
+      </div>`;
+  }
+  const volume = craftVolume(p);
+  // Aggregate and recent rows may come from different reads. A count alone
+  // cannot prove that a particular run belongs to the selected window.
+  const from = requested === 'allTime' ? -Infinity : tokenCraftInstant(tc.periodStartsUtc?.[requested]);
+  const until = tokenCraftInstant(tc.asOfUtc);
+  const inPeriod = value => {
+    const time = tokenCraftInstant(value);
+    return time >= from && time <= until;
   };
-  const pctClamped = Math.max(0, Math.min(100, Number(p.savedPercent) || 0));
-  const recent = Array.isArray(tc.recentRuns) ? tc.recentRuns.slice(0, 5) : [];
+  const recent = Array.isArray(tc.recentRuns)
+    ? tc.recentRuns.filter(row => inPeriod(row?.createdAtUtc)).slice(0, Math.min(5, p.runs))
+    : [];
 
   return `
     <div class="panel" id="token-craft-summary-panel">
       <div class="panel-head">
         <div>
           <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span>✂ Token Craft — Экономия контекста (Должно было быть → Стало)</span>
-            <span class="pill ${p.savedPercent > 0 ? 'pill-ok' : ''}">−${esc(p.savedPercent || 0)}%</span>
-            <span class="pill pill-info">${esc(periodLabels[activeKey] || activeKey)}</span>
+            <span>✂ Token Craft · объём локального вывода</span>
+            <span class="pill ${volume.reduction ? 'pill-ok' : ''}">${esc(volume.percent)}</span>
+            <span class="pill pill-info">${esc(periodLabel)}</span>
             <span class="pill">${esc(p.runs || 0)} зап.</span>
           </div>
-          <div class="section-sub">Сжатие выводов команд (тесты, diff, логи) через <code>tc run -- &lt;cmd&gt;</code> с 100% возвратом оригинала в SQLite FTS5 CCR</div>
+          <div class="section-sub">Оценка числа токенов до и после обработки. Отправка провайдеру не подтверждена.</div>
+          <div class="section-sub">${esc(checked)}</div>
         </div>
         <div class="inline-actions">
-          ${tc.lastRunAtUtc ? `<span class="section-sub">Последний запуск: ${esc(formatCheckTimestamp(tc.lastRunAtUtc))}</span>` : '<span class="pill">Ожидание запусков tc run</span>'}
+          ${inPeriod(tc.lastRunAtUtc) ? `<span class="section-sub">Последний запуск: ${esc(formatCheckTimestamp(tc.lastRunAtUtc))}</span>` : ''}
         </div>
       </div>
       <div class="panel-body">
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label"><span>Должно было быть (Raw)</span><span class="pill">Без сжатия</span></div>
-            <div class="kpi-value">${fmtNum(p.rawTokens)} <span class="section-sub">ток.</span></div>
-            <div class="kpi-sub">${fmtCompact(p.rawBytes)} B исходного вывода</div>
+            <div class="kpi-label"><span>Должно было быть без сжатия</span><span class="pill">Оценка</span></div>
+            <div class="kpi-value">${craftCount(p.rawTokens, fmtNum)} <span class="section-sub">ток.</span></div>
+            <div class="kpi-sub">${craftCount(p.rawBytes, fmtCompact)} B исходного вывода</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Стало после сжатия</span><span class="pill pill-info">В контекст</span></div>
-            <div class="kpi-value">${fmtNum(p.compactTokens)} <span class="section-sub">ток.</span></div>
-            <div class="kpi-sub">${fmtCompact(p.compactBytes)} B · передано ИИ</div>
+            <div class="kpi-label"><span>Стало после обработки</span><span class="pill pill-info">Локально</span></div>
+            <div class="kpi-value">${craftCount(p.compactTokens, fmtNum)} <span class="section-sub">ток.</span></div>
+            <div class="kpi-sub">${craftCount(p.compactBytes, fmtCompact)} B обработанного вывода</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Экономия</span><span class="pill ${p.savedPercent > 0 ? 'pill-ok' : ''}">${p.savedTokens > 0 ? 'SAVED' : 'IDLE'}</span></div>
-            <div class="kpi-value" style="color:var(--ok);">−${esc(p.savedPercent || 0)}%</div>
-            <div class="kpi-sub"><strong>${fmtNum(p.savedTokens)}</strong> ток. сэкономлено</div>
+            <div class="kpi-label"><span>Изменение объёма</span><span class="pill">${esc(volume.kind)}</span></div>
+            <div class="kpi-value">${esc(volume.percent)}</div>
+            <div class="kpi-sub"><strong>${esc(volume.count)}</strong> ток.</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Оценка экономии ($)</span><span class="pill">CCR SQLite</span></div>
-            <div class="kpi-value" style="color:var(--ok);">${fmtUsd(p.estimatedUsdSaved)}</div>
-            <div class="kpi-sub">API экв. $2/1M · ${esc(p.runs || 0)} запуск(ов)</div>
+            <div class="kpi-label"><span>Оценка разницы в цене</span></div>
+            <div class="kpi-value">${esc(volume.cost)}</div>
+            <div class="kpi-sub">${esc(volume.assumption)} · не списание</div>
           </div>
         </div>
         <div class="sub-box" style="margin-top:8px;">
           <div class="inline-actions" style="justify-content:space-between;margin-bottom:4px;">
-            <span><strong>Сокращение объёма контекста</strong></span>
-            <span class="mono">${fmtCompact(p.rawTokens)} → ${fmtCompact(p.compactTokens)} ток. (−${esc(p.savedPercent || 0)}%)</span>
+            <span><strong>${esc(volume.kind)}</strong></span>
+            <span class="mono">${craftCount(p.rawTokens, fmtCompact)} → ${craftCount(p.compactTokens, fmtCompact)} ток. (${esc(volume.percent)})</span>
           </div>
-          <div class="progress-track"><div class="progress-fill fill-ok" style="width:${pctClamped}%"></div></div>
+          ${volume.reduction ? `<div class="progress-track"><div class="progress-fill fill-ok" style="width:${volume.reduction}%"></div></div>` : ''}
         </div>
         ${recent.length > 0 ? `
           <div class="table-wrap" style="margin-top:8px;">
             <table class="cc-table">
-              <thead><tr><th>Команда (последние)</th><th>Тип</th><th>Было</th><th>Стало</th><th>Экономия</th></tr></thead>
+              <thead><tr><th>Команда (последние)</th><th>Тип</th><th>Было</th><th>Стало</th><th>Изменение</th></tr></thead>
               <tbody>
                 ${recent.map((r) => `
                   <tr>
                     <td class="mono">${esc(r.command)}</td>
                     <td><span class="pill">${esc(r.contentType)}</span></td>
-                    <td class="mono">${fmtNum(r.rawTokens)}</td>
-                    <td class="mono">${fmtNum(r.compactTokens)}</td>
-                    <td class="mono" style="color:var(--ok);font-weight:700;">−${esc(r.savedPercent)}% (${fmtNum(r.savedTokens)})</td>
+                    <td class="mono">${craftCount(r.rawTokens, fmtNum)}</td>
+                    <td class="mono">${craftCount(r.compactTokens, fmtNum)}</td>
+                    <td class="mono">${craftRowChange(r)}</td>
                   </tr>`).join('')}
               </tbody>
             </table>
-          </div>` : ''}
+          </div>` : '<div class="section-sub">Подробности запусков за этот период недоступны.</div>'}
       </div>
     </div>`;
 }

@@ -115,7 +115,17 @@ function renderLifecyclePassport(lc, project) {
   if (!lc) return '';
   const sch = lc.schedule;
   const c = lc.cost;
-  const startHint = SOURCE_LABELS[lc.startSource] || lc.startSource;
+  const startHint = sch.startIsPlaceholder && lc.startSource === 'git' ? 'начало ряда'
+    : SOURCE_LABELS[lc.startSource] || lc.startSource;
+  const bufferLabel = sch.bufferDateSource === 'project_plan' ? 'План с резервом'
+    : sch.bufferDateSource === 'calculated_plan' ? 'Расчёт с резервом' : 'Ориентир с резервом по умолчанию';
+  const bufferDays = sch.bufferDateSource === 'project_plan' ? '' : ` · ${sch.bufferedWorkDays} раб. дн.`;
+  const endLabel = sch.completedAt ? 'Факт завершения'
+    : sch.forecastEndSource === 'calculated_plan' ? 'Расчёт по плану'
+      : sch.forecastEndSource === 'project_plan' ? 'Срок из плана' : 'Предполагаемый конец';
+  const forecastNote = sch.scenarioLatestDate ? `Поздняя дата сценария: ${sch.scenarioLatestDate}`
+    : sch.viewerEstimateDate ? `Оценка Viewer: ${sch.viewerEstimateDate} · метод не указан`
+      : `Остаток: ${sch.remainingDays} дн.`;
   const spiTone = sch.status === 'DELAYED' ? 'pill-danger' : (sch.status === 'AT_RISK' ? 'pill-warn' : 'pill-ok');
 
   return `
@@ -132,19 +142,19 @@ function renderLifecyclePassport(lc, project) {
       <div class="panel-body">
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label"><span>Начало разработки</span><span class="pill">${esc(startHint)}</span></div>
+            <div class="kpi-label"><span>${sch.startIsPlaceholder ? 'Дата отсчёта' : 'Начало разработки'}</span><span class="pill">${esc(startHint)}</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(lc.startDate || '—')}</div>
             <div class="kpi-sub">Прошло: ${sch.elapsedDays} дн. · В плане: ${sch.totalPlannedDays} дн.</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>План сдачи</span><span class="pill">${sch.baseWorkDays} раб. дн.</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.plannedEndDate || '—')}</div>
-            <div class="kpi-sub">Буфер (+${lc.plan.riskBufferPct}%): ${sch.bufferedWorkDays} раб. дн.</div>
+            <div class="kpi-sub">${esc(bufferLabel)}: ${esc(sch.planWithBufferEndDate || '—')}${esc(bufferDays)}</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>${sch.completedAt ? 'Факт завершения' : 'Предполагаемый конец'}</span><span class="pill ${spiTone}">${esc(sch.statusLabel)}</span></div>
+            <div class="kpi-label"><span>${esc(endLabel)}</span><span class="pill ${spiTone}">${esc(sch.statusLabel)}</span></div>
             <div class="kpi-value" style="font-size:17px;">${esc(sch.forecastEndDate || '—')}</div>
-            <div class="kpi-sub">${sch.pessimisticEndDate ? `Пессимист. (P85): ${esc(sch.pessimisticEndDate)}` : `Остаток: ${sch.remainingDays} дн.`}</div>
+            <div class="kpi-sub">${esc(forecastNote)}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>Начальная цена проекта</span><span class="pill">От приёмки</span></div>
@@ -606,7 +616,7 @@ registerView({
               <table class="cc-table">
                 <tbody>
                   <tr><td><strong>Стартовая оценка труда</strong> (${lc.plan.plannedHours} ч × ${lc.plan.rateRub} ₽)</td><td class="mono">${fmtRub(c.initialLaborRub)}</td></tr>
-                  <tr><td><strong>Стартовый бюджет ИИ</strong> ($${lc.plan.plannedAiUsd} × ${Number(c.rubPerUsd).toFixed(2)} ₽)</td><td class="mono">${fmtRub(c.initialAiRub)} / ${fmtUsdOrDash(lc.plan.plannedAiUsd)}</td></tr>
+                  <tr><td><strong>Стартовый бюджет ИИ</strong> ($${lc.plan.plannedAiUsd} × ${Number(c.planRubPerUsd ?? c.rubPerUsd).toFixed(2)} ₽)</td><td class="mono">${fmtRub(c.initialAiRub)} / ${fmtUsdOrDash(lc.plan.plannedAiUsd)}</td></tr>
                   <tr><td><strong>Резерв риска (${lc.plan.riskBufferPct}%)</strong></td><td class="mono">${fmtRub(c.riskReserveRub)}</td></tr>
                   <tr><td><strong>Итого начальная цена проекта</strong></td><td class="mono"><strong>${fmtRub(c.initialTotalRub)} / ${fmtUsdOrDash(c.initialTotalUsd)}</strong></td></tr>
                   <tr><td>Подтверждённый труд (факт)</td><td class="mono">${fmtRub(v.confirmedLaborRub ?? c.confirmedLaborRub)}</td></tr>

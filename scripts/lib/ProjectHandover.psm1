@@ -1376,7 +1376,8 @@ function New-HandoverDossierMarkdown {
         [bool]$IncludeReleaseNotes = $false,
         [bool]$IncludeRetiredChecklist = $false,
         [string]$CommitSha,
-        [string]$SourceMode = 'filesystem'
+        [string]$SourceMode = 'filesystem',
+        [string]$SourceNotice = ''
     )
 
     $DeliveryMode = if ($DeliveryMode -ieq 'SaaS') { 'SaaS' } else { 'CodeTransfer' }
@@ -1398,6 +1399,7 @@ function New-HandoverDossierMarkdown {
     $lines.Add("- **NDA Class:** $ndaLabel")
     $lines.Add("- **Delivery Mode:** $($bt)$DeliveryMode$($bt)")
     $lines.Add("- **Source Mode / Commit SHA:** $($bt)$SourceMode$($bt) / $commitLabel")
+    if ($SourceNotice) { $lines.Add("- **Source note:** $SourceNotice") }
     $lines.Add("- **Stack Profiles:** $profLabel")
     $lines.Add("- **Exported Files:** $FileCount ($TotalBytes bytes)")
     $lines.Add("- **mise.toml Present:** $HasMise")
@@ -1932,6 +1934,9 @@ function Export-DfHandoverPack {
 
     $useGitTree = $inGitRepo -and (-not $AllowUntracked)
     $sourceMode = if ($useGitTree) { 'git-tree' } elseif ($null -ne $allowSet) { 'allowlist' } else { 'filesystem' }
+    $sourceNotice = if ($sourceMode -ceq 'filesystem' -and $null -eq $resolvedCommitSha) {
+        'File snapshot only: no verified Git commit. Not a release.'
+    } else { $null }
 
     $inv = if ($useGitTree) {
         Get-HandoverGitTreeCandidates `
@@ -2169,7 +2174,8 @@ function Export-DfHandoverPack {
                         -IncludeReleaseNotes ([bool]$IncludeReleaseNotes) `
                         -IncludeRetiredChecklist ([bool]$IncludeRetiredChecklist) `
                         -CommitSha $resolvedCommitSha `
-                        -SourceMode $sourceMode
+                        -SourceMode $sourceMode `
+                        -SourceNotice $sourceNotice
 
                     $manifestLines = [Collections.Generic.List[string]]::new()
                     foreach ($rec in $exportedRecordsList) {
@@ -2338,6 +2344,7 @@ function Export-DfHandoverPack {
                 archiveSha256        = $archiveSha256
                 files                = $exportedRecords
             }
+            if ($sourceNotice) { $manifestObj.Insert(1, 'sourceNotice', $sourceNotice) }
             $manifestJson = (($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
             [IO.File]::WriteAllBytes($stagedJsonPath, $script:HandoverUtf8.GetBytes($manifestJson))
 
@@ -2368,7 +2375,7 @@ function Export-DfHandoverPack {
 
     $exportedRecords = @($exportedRecordsList)
     $finalSigned = (-not $DryRun) -and ($null -ne $signatureFile)
-    return [pscustomobject][ordered]@{
+    $result = [ordered]@{
         status               = if ($DryRun) { 'dry_run' } else { 'exported' }
         projectRoot          = $srcRoot
         outDir               = $destDir
@@ -2399,6 +2406,9 @@ function Export-DfHandoverPack {
         archiveSha256        = $archiveSha256
         files                = $exportedRecords
     }
+    # Keep the qualification next to status in the CLI and the dashboard preview.
+    if ($sourceNotice) { $result.Insert(1, 'sourceNotice', $sourceNotice) }
+    return [pscustomobject]$result
 }
 
 function Get-HandoverClaimField {

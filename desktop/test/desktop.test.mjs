@@ -6,6 +6,71 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createDesktopServer, invokeBridgeChannel } from '../src/main.mjs';
 
+const unavailableSearch = { ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED' };
+
+async function desktopSearchProbe(t) {
+  const parent = await fs.realpath(os.tmpdir());
+  const dir = await fs.mkdtemp(path.join(parent, 'df-kb-status-'));
+  const root = await fs.realpath(dir);
+  assert.equal(path.dirname(root), parent);
+  assert.equal(root, dir);
+  assert.match(path.basename(root), /^df-kb-status-[A-Za-z0-9]{6}$/);
+  const srv = createDesktopServer({ dataRoot: root });
+  t.after(async () => {
+    await srv.close();
+    assert.equal(await fs.realpath(dir), root);
+    assert.equal((await fs.lstat(dir)).isSymbolicLink(), false);
+    // Only remove the known empty directories of this test server.
+    const children = (await fs.readdir(root)).sort();
+    assert.deepEqual(children, ['config', 'logs']);
+    for (const name of children) {
+      const child = path.join(root, name);
+      assert.equal((await fs.lstat(child)).isSymbolicLink(), false);
+      assert.equal(await fs.realpath(child), child);
+      assert.deepEqual(await fs.readdir(child), []);
+    }
+    for (const name of children) await fs.rmdir(path.join(root, name));
+    await fs.rmdir(root);
+  });
+  await srv.listen();
+  assert.equal(srv.host, '127.0.0.1');
+  const base = `http://${srv.host}:${srv.port}`;
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  return {
+    health: () => fetch(base + '/api/health', { headers }),
+    bridge: (channel, payload) => fetch(base + '/api/bridge', {
+      method: 'POST', headers, body: JSON.stringify({ channel, payload }),
+    }),
+  };
+}
+
+test('R-060: a valid Desktop search is not an empty successful lookup and does not echo the query', () => {
+  const result = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'Project calendar' } });
+  assert.deepEqual(result, unavailableSearch);
+});
+
+test('R-060: the Desktop HTTP bridge reports an unimplemented search, but ordinary ping still succeeds', async (t) => {
+  const api = await desktopSearchProbe(t);
+  const result = await api.bridge('kb:search', { query: 'Календарь проекта' });
+  assert.equal(result.status, 501);
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await result.json(), unavailableSearch);
+  const ping = await api.bridge('control:ping');
+  assert.equal(ping.status, 200);
+  assert.deepEqual(await ping.json(), { ok: true, channel: 'control:ping', payload: { pong: true } });
+});
+
+test('R-060: Desktop health separates known channel names from unavailable services', async (t) => {
+  const api = await desktopSearchProbe(t);
+  const response = await api.health();
+  assert.equal(response.status, 200);
+  const status = await response.json();
+  assert.equal(status.ok, true);
+  assert.ok(status.bridgeChannels.includes('kb:search'));
+  assert.ok(status.bridgeChannels.includes('control:ping'));
+  assert.deepEqual(status.unavailableBridgeChannels, ['kb:search']);
+});
+
 test('desktop server serves UI route /, health, and live arbiter:summary / telemetry:read bridge channels', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

@@ -69,6 +69,46 @@ export function normalizeProjectPlan(raw) {
   };
 }
 
+// An explicit edit is still limited to 50,000 hours. A saved v1 C3 plan can
+// record six hours per task for up to 10,000 tasks. Carry only the checked
+// fields needed for this read path, not an inferred auto/explicit flag.
+export function normalizeStoredProjectPlan(raw) {
+  const plan = normalizeProjectPlan(raw);
+  if (!plan || raw.schemaVersion !== 1 || raw.tier !== 'C3') return plan;
+  // Only the automatic estimate has a six-hours-per-task constraint. An
+  // explicit save may revise both quantities independently.
+  const generated = raw.source === 'df-new-baseline' && raw.plannedHours > 50000
+    && raw.plannedHours === plan.plannedTasks * 6;
+  const origin = raw.factoryEstimate;
+  const edited = raw.source === 'control-center' && raw.plannedHours === plan.plannedHours
+    && Number.isSafeInteger(origin?.plannedTasks) && origin.plannedTasks <= 10000
+    && origin.plannedHours > 50000 && origin.plannedHours === origin.plannedTasks * 6;
+  if ((!generated && !edited) || raw.plannedTasks !== plan.plannedTasks || raw.rubPerUsdBaseline !== 85
+      || raw.rateRub !== plan.rateRub || raw.plannedAiUsd !== plan.plannedAiUsd
+      || raw.riskBufferPct !== plan.riskBufferPct) return plan;
+
+  const { initialLaborRub, initialAiRub, riskReserveRub, initialTotalRub, initialTotalUsd } = raw;
+  if (![initialLaborRub, initialAiRub, riskReserveRub, initialTotalRub].every(n => Number.isSafeInteger(n) && n >= 0)
+      || !Number.isFinite(initialTotalUsd) || initialTotalUsd < 0) return plan;
+  const subtotal = initialLaborRub + initialAiRub;
+  const cents = Math.round(initialTotalUsd * 100);
+  // Check whole-ruble consistency in minor units. Do not reprice a stored
+  // midpoint using the other runtime's rounding policy.
+  if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(subtotal)
+      || initialLaborRub !== Math.round(raw.plannedHours * plan.rateRub)
+      || Math.abs(initialAiRub * 100 - Math.round(plan.plannedAiUsd * 100) * 85) > 50
+      || Math.abs(riskReserveRub * 100 - subtotal * plan.riskBufferPct) > 50
+      || initialTotalRub !== subtotal + riskReserveRub || cents / 100 !== initialTotalUsd
+      || Math.abs(cents * 85 - initialTotalRub * 100) > 42) return plan;
+
+  return {
+    ...plan, schemaVersion: 1, source: raw.source, tier: 'C3',
+    plannedHours: raw.plannedHours, rubPerUsdBaseline: 85,
+    ...(edited ? { factoryEstimate: { plannedTasks: origin.plannedTasks, plannedHours: origin.plannedHours } } : {}),
+    initialLaborRub, initialAiRub, riskReserveRub, initialTotalRub, initialTotalUsd,
+  };
+}
+
 function getIsoWeekKey(isoDate) {
   const dt = parseUtcDate(isoDate);
   if (!dt) return isoDate;
@@ -225,6 +265,14 @@ export function aggregateDailySeries(dailyList = [], granularity = 'day', { rate
   });
 }
 
+function forecastDate(value) {
+  const date = typeof value === 'string' ? value.trim() : '';
+  if (!ISO_DATE_RE.test(date) || date.startsWith('0000-')) return null;
+  // The ISO constructor preserves years 0001–0099, unlike Date.UTC(year, ...).
+  const parsed = new Date(date + 'T00:00:00Z');
+  return Number.isFinite(parsed.getTime()) && formatUtcDate(parsed) === date ? date : null;
+}
+
 export function computeProjectLifecycleModel(
   project,
   { savedPlan = null, velocityAll = null, periodData = null, todayIso = new Date().toISOString().slice(0, 10) } = {},
@@ -276,7 +324,7 @@ export function computeProjectLifecycleModel(
     ? Number(fx.rubPerUsd)
     : (Number(velocityAll?.plannerBaseline?.rubPerUsd) > 0 ? Number(velocityAll.plannerBaseline.rubPerUsd) : 85);
 
-  const plan = normalizeProjectPlan(
+  const plan = normalizeStoredProjectPlan(
     savedPlan || {
       startDate,
       targetEndDate: tl.stages?.[tl.stages.length - 1]?.plannedDate || df.completedAt || '',
@@ -298,7 +346,32 @@ export function computeProjectLifecycleModel(
 
   const completedAt = df.completedAt || (workProgressPct >= 100 && lastGitDate ? lastGitDate : '');
   const forecastEndDate = completedAt || df.medianDate || df.expectedDate || computedPlannedEnd;
-  const pessimisticEndDate = df.pessimisticDate || (completedAt ? '' : computedPessimisticEnd);
+  const forecastEndSource = completedAt ? 'completed'
+    : !(df.medianDate || df.expectedDate) ? 'calculated_plan'
+      : project.origin === 'workspace_auto' ? 'project_plan' : 'viewer';
+  // The plan's historical pessimisticEndDate is a deterministic risk buffer.
+  // Viewer scenario bounds are a separate estimate, not a statistical date.
+  const bufferDate = forecastDate(savedPlan?.pessimisticEndDate);
+  // A fallback date is useful for the schedule, but cannot invalidate recorded dates.
+  const knownStart = startSource === 'plan' || startSource === 'registry'
+    || (startSource === 'git' && Boolean(nonEmptyDaily[0]?.date));
+  const effectiveStart = knownStart ? forecastDate(startDate) : null;
+  const recordedBuffer = bufferDate && (!effectiveStart || bufferDate >= effectiveStart) ? bufferDate : null;
+  const planWithBufferEndDate = recordedBuffer || forecastDate(computedPessimisticEnd);
+  const bufferDateSource = !planWithBufferEndDate ? null : recordedBuffer ? 'project_plan'
+    : savedPlan ? 'calculated_plan' : 'calculated_default';
+  const earliest = forecastDate(df.earliest);
+  const latest = forecastDate(df.latest);
+  const asOf = forecastDate(df.asOf);
+  const currentForecast = !completedAt && !project.stale && (df.asOf == null || Boolean(asOf));
+  const scenarioLatestDate = currentForecast && df.state === 'available' && df.method === 'scenario'
+    && earliest && latest && (!effectiveStart || effectiveStart <= earliest) && earliest <= latest
+    && (!asOf || asOf < earliest) ? latest : null;
+  const legacy = forecastDate(df.pessimisticDate);
+  const viewerEstimateDate = currentForecast && !df.method && legacy && (!effectiveStart || legacy >= effectiveStart)
+    && (!asOf || asOf <= legacy) && ['unknown', 'available', 'forecast'].includes(df.state || 'unknown')
+    ? legacy : null;
+  const pessimisticEndDate = viewerEstimateDate || (completedAt ? '' : planWithBufferEndDate || '');
 
   const totalPlannedDays = Math.max(1, calendarDaysBetween(startDate, plannedEndDate) ?? 1);
   const elapsedRef = completedAt || todayIso;
@@ -330,13 +403,19 @@ export function computeProjectLifecycleModel(
   }
 
   // Day-1 initial budget vs confirmed & forecast cost
-  const initialLaborRub = Math.round(plan.plannedHours * plan.rateRub);
-  const initialAiRub = Math.round(plan.plannedAiUsd * rubPerUsd);
-  const riskReserveRub = Math.round((initialLaborRub + initialAiRub) * (plan.riskBufferPct / 100));
-  const initialTotalRub = Number(costVals.planTotalRub) > 0
+  // An edit replaces the old C3 estimate as a unit, whether local or linked.
+  // A new manual plan uses the same baseline FX as the save path, not a
+  // later forecast's exchange rate. Viewer actuals keep their own rate.
+  const overridesLongPlan = savedPlan && Number(costVals.planHours) > 50000
+    && plan.plannedHours !== Number(costVals.planHours);
+  const planRubPerUsd = plan.rubPerUsdBaseline ?? (overridesLongPlan ? 85 : rubPerUsd);
+  const initialLaborRub = plan.initialLaborRub ?? Math.round(plan.plannedHours * plan.rateRub);
+  const initialAiRub = plan.initialAiRub ?? Math.round(plan.plannedAiUsd * planRubPerUsd);
+  const riskReserveRub = plan.riskReserveRub ?? Math.round((initialLaborRub + initialAiRub) * (plan.riskBufferPct / 100));
+  const initialTotalRub = plan.initialTotalRub ?? (!overridesLongPlan && Number(costVals.planTotalRub) > 0
     ? Number(costVals.planTotalRub)
-    : initialLaborRub + initialAiRub + riskReserveRub;
-  const initialTotalUsd = Math.round((initialTotalRub / rubPerUsd) * 100) / 100;
+    : initialLaborRub + initialAiRub + riskReserveRub);
+  const initialTotalUsd = plan.initialTotalUsd ?? Math.round((initialTotalRub / planRubPerUsd) * 100) / 100;
 
   const confirmedLaborRub = Number(costVals.confirmedLaborRub) || 0;
   const confirmedAiRub = Number(costVals.confirmedAiRub) || 0;
@@ -439,7 +518,15 @@ export function computeProjectLifecycleModel(
     schedule: {
       plannedEndDate,
       forecastEndDate,
+      forecastEndSource,
+      startIsPlaceholder: !effectiveStart,
       pessimisticEndDate,
+      planWithBufferEndDate,
+      bufferDateSource,
+      scenarioLatestDate,
+      viewerEstimateDate,
+      // The statistical source exposes p85Hours only. No date distribution is supplied.
+      p85EndDate: null,
       completedAt,
       elapsedDays,
       totalPlannedDays,
@@ -468,6 +555,7 @@ export function computeProjectLifecycleModel(
       forecastTotalRub,
       forecastTotalUsd,
       budgetDeltaRub,
+      planRubPerUsd,
       rubPerUsd,
       fxSource: fx.source || 'baseline',
       fxDate: fx.effectiveDate || cost.asOf || '',
