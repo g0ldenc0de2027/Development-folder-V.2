@@ -20,6 +20,7 @@ import {
   normalizeCustomProvider,
   PLUGIN_ROOT,
   resolveWorkspaceRoots,
+  writeJsonAtomic,
 } from '../src/core/config-store.mjs';
 import { runDfCli, stripAnsi } from '../src/core/df-runner.mjs';
 import { extractViewerUrl, ProjectViewerBridge } from '../src/core/project-viewer-bridge.mjs';
@@ -117,6 +118,26 @@ async function makeTempSandbox() {
   ]);
   return { dir, hubRoot, codexHome, claudeHome, dataDir };
 }
+
+test('R-055: JSON creation and replacement publish complete UTF-8 documents', async () => {
+  const parent = await fs.realpath(os.tmpdir());
+  const dir = await fs.mkdtemp(path.join(parent, 'df-cc-json-'));
+  const file = path.join(dir, 'draft.json');
+  for (const data of [
+    { title: 'План', count: 0, details: null },
+    { title: 'Отчёт', tasks: ['one', 'two'], done: true },
+    { count: 1 },
+  ]) {
+    await writeJsonAtomic(file, data);
+    assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(data, null, 2) + '\n');
+    assert.deepEqual(await fs.readdir(dir), ['draft.json']);
+  }
+  assert.equal(path.dirname(dir), parent);
+  assert.equal(await fs.realpath(dir), dir);
+  assert.equal(await fs.realpath(file), file);
+  await fs.unlink(file);
+  await fs.rmdir(dir);
+});
 
 test('CC-CLI-01 requires a valid payload in JSON mode', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-json-'));
