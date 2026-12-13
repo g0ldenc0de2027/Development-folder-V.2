@@ -98,6 +98,57 @@ $unknown = & $itemBody -Entry $row -GitStatus ([pscustomobject]@{ ExitCode = 1; 
 Assert-That ($missing.state -ceq 'missing' -and $missing.clean -is [bool] -and -not $missing.clean -and -not $missing.statusChecked) 'df task list does not report a missing worktree as clean'
 Assert-That ($unknown.state -ceq 'unknown' -and -not $unknown.clean -and -not $unknown.statusChecked) 'df task list does not report a failed status as dirty'
 
+# R-046: inspect the actual catch constants and render synthetic reports, without probing the host.
+& {
+    $feedbackCatch = $cliAst.Find({
+        param($n)
+        $n -is [Management.Automation.Language.CatchClauseAst] -and $n.Extent.Text.Contains('$checks.templateFeedback')
+    }, $true)
+    $entry = $feedbackCatch.Find({ param($n) $n -is [Management.Automation.Language.HashtableAst] }, $true)
+    $feedback = [ordered]@{}
+    foreach ($pair in $entry.KeyValuePairs) {
+        if ($pair.Item1.Value -cin 'pass', 'mode') {
+            $feedback[$pair.Item1.Value] = $pair.Item2.PipelineElements[0].Expression.SafeGetValue()
+        }
+    }
+    Assert-That ($feedback.mode -ceq 'error' -and $feedback.pass -is [bool] -and -not $feedback.pass) 'R-046 feedback errors are not successful checks'
+
+    $formatter = $cliAst.Find({
+        param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Write-DoctorReport'
+    }, $true).Body.Find({ param($n) $n -is [Management.Automation.Language.ScriptBlockExpressionAst] }, $true).ScriptBlock.GetScriptBlock()
+    $checks = [ordered]@{ longPaths = @{ pass = $true; status = 'warn' }; templateFeedback = $feedback }
+    $report = [ordered]@{ mode = 'standard'; status = 'pass'; checks = $checks }
+    $lines = @(& $formatter $report)
+    Assert-That ($lines[0] -clike 'df doctor (standard) * PASS' -and $lines -ccontains '  [WARN] longPaths' -and
+        $lines -ccontains '  [ERROR] templateFeedback') 'R-046 advisory labels preserve the overall verdict'
+    $report.status = 'fail'
+    $checks.runtime = @{ pass = $false }
+    $checks.longPaths.status = 'enabled'
+    $checks.templateFeedback = @{ pass = $true; mode = 'copy' }
+    $lines = @(& $formatter $report)
+    Assert-That ($lines[0] -clike 'df doctor (standard) * FAIL' -and $lines -ccontains '  [FAIL] runtime' -and
+        $lines -ccontains '  [PASS] longPaths' -and $lines -ccontains '  [PASS] templateFeedback') 'R-046 required failures and healthy diagnostics keep their labels'
+
+    foreach ($case in @(
+        @{ mode = 'deep';    sync = @{ pass = $true;  checked = $false; status = 'no_remote_main' }; mark = 'SKIP' }
+        @{ mode = 'release'; sync = @{ pass = $false; checked = $false; status = 'no_remote_main' }; mark = 'FAIL' }
+        @{ mode = 'deep';    sync = @{ pass = $false; checked = $false; status = 'fetch_failed' }; mark = 'FAIL' }
+        @{ mode = 'deep';    sync = @{ pass = $true;  checked = $true;  status = 'synced' }; mark = 'PASS' }
+        @{ mode = 'deep';    sync = @{ pass = $false; checked = $true;  status = 'behind_origin_main' }; mark = 'FAIL' }
+    )) {
+        $status = if ($case.sync.pass) { 'pass' } else { 'fail' }
+        $report = @{ mode = $case.mode; status = $status; checks = @{ baseSync = $case.sync } }
+        $lines = @(& $formatter $report)
+        Assert-That ($lines -ccontains "  [$($case.mark)] baseSync") "R-046 baseSync $($case.mode) $($case.sync.status)"
+    }
+    foreach ($incomplete in @(@{ pass = $true; status = 'no_remote_main' }, @{ pass = $true; checked = 0; status = 'no_remote_main' })) {
+        $report = @{ mode = 'deep'; status = 'pass'; checks = @{ baseSync = $incomplete } }
+        $lines = @(& $formatter $report)
+        Assert-That ($lines -cnotcontains '  [SKIP] baseSync') 'R-046 only explicit Boolean checked=false can be skipped'
+    }
+}
+
 # Ticket scenarios run before broader CLI smoke tests so their failures are reported independently.
 $ticketRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-t248-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 New-GitFixtureTempDirectory $ticketRoot
