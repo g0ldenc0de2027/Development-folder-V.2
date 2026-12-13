@@ -65,7 +65,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
 - `df doctor` — диагностика по 5 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), расширенная проверка `-Deep` (плюс `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`) и релизный контроль `df doctor -Release` по 14 проверкам (включая `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — полный жизненный цикл изолированных задач и оркестрация:
   - `df task new -TaskId T-NNN -Slug <slug> [-Title <text>] [-DryRun] [-Json]`
-  - `df task list [-Json]`
+  - `df task list [-Json]` — `count` учитывает все записи Git. В таблице `registered = bare + workingDirs + missing`; `workingDirs` включает каталоги с неизвестным состоянием (`unknown`), если `git status` вернул ошибку. В JSON только `state=clean` или `dirty` означает `statusChecked=true`. Для `bare` сохранено прежнее `clean=true` без проверки; для `missing` и `unknown` возвращается `clean=false`.
   - `df task scope -TaskId T-NNN [-BaseRef origin/main]`
   - `df task sync [-BaseRef origin/main] [-Json]` — сверка отставания от целевого `base` до публикации PR.
   - `df task audit`

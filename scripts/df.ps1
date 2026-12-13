@@ -20,6 +20,26 @@ function Get-DfTaskCardStatus {
     return 'unknown'
 }
 
+function Get-DfTaskListItem {
+    param([Collections.IDictionary]$Entry, $GitStatus)
+
+    $state = if ($Entry.bare) { 'bare' }
+        elseif ($null -eq $GitStatus) { 'missing' }
+        elseif ($GitStatus.ExitCode -ne 0) { 'unknown' }
+        elseif ([string]::IsNullOrWhiteSpace($GitStatus.StdOut)) { 'clean' }
+        else { 'dirty' }
+    return [pscustomobject][ordered]@{
+        path          = $Entry.path
+        branch        = $Entry.branch
+        head          = $Entry.head
+        bare          = $Entry.bare
+        # Keep the historical Boolean for bare; it is not a successful status check.
+        clean         = $state -in @('clean', 'bare')
+        state         = $state
+        statusChecked = $state -in @('clean', 'dirty')
+    }
+}
+
 function Get-DfLongPathDiagnostics {
     param([Parameter(Mandatory)][string]$ProjectRoot)
     $osEnabled = $true
@@ -945,7 +965,16 @@ switch ($commandKey) {
                 $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
-                $wtRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('worktree', 'list', '--porcelain')
+                # A linked worktree's core.bare=false can hide the bare record in Git's list.
+                $listRoot = $ctx.ProjectRoot
+                if ($ctx.AdminRoot -and $ctx.AdminRoot -ine $ctx.ProjectRoot -and
+                    [IO.File]::Exists((Join-Path $ctx.ProjectRoot '.git'))) {
+                    $adminBare = Invoke-CleanGit -WorkingDirectory $ctx.AdminRoot -Arguments @('rev-parse', '--is-bare-repository')
+                    if ($adminBare.ExitCode -eq 0 -and $adminBare.StdOut.Trim() -ceq 'true') {
+                        $listRoot = $ctx.AdminRoot
+                    }
+                }
+                $wtRes = Invoke-CleanGit -WorkingDirectory $listRoot -Arguments @('worktree', 'list', '--porcelain')
                 if ($wtRes.ExitCode -ne 0) { Fail 'DF_WORKTREE_LIST_FAILED' }
 
                 $items = [Collections.Generic.List[object]]::new()
@@ -953,18 +982,11 @@ switch ($commandKey) {
                 foreach ($line in (@($wtRes.StdOut -split "`r?`n") + '')) {
                     if ([string]::IsNullOrEmpty($line)) {
                         if ($cur.path) {
-                            $clean = $true
+                            $stRes = $null
                             if (-not $cur.bare -and (Test-Path -LiteralPath $cur.path -PathType Container)) {
                                 $stRes = Invoke-CleanGit -WorkingDirectory $cur.path -Arguments @('status', '--porcelain')
-                                $clean = ($stRes.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($stRes.StdOut))
                             }
-                            $items.Add([pscustomobject][ordered]@{
-                                path   = $cur.path
-                                branch = $cur.branch
-                                head   = $cur.head
-                                bare   = $cur.bare
-                                clean  = $clean
-                            })
+                            $items.Add((Get-DfTaskListItem -Entry $cur -GitStatus $stRes))
                         }
                         $cur = [ordered]@{ path = $null; head = $null; branch = $null; bare = $false }
                         continue
@@ -977,7 +999,11 @@ switch ($commandKey) {
                 $data = [ordered]@{ count = $items.Count; worktrees = @($items) }
                 Write-OutputResult -Data $data -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
                     param($d)
-                    $d.worktrees | Format-Table branch, clean, head, path -AutoSize
+                    $bare = @($d.worktrees | Where-Object bare).Count
+                    $missing = @($d.worktrees | Where-Object state -CEQ 'missing').Count
+                    $workingDirs = $d.count - $bare - $missing
+                    "registered=$($d.count) bare=$bare workingDirs=$workingDirs missing=$missing"
+                    $d.worktrees | Format-Table state, branch, head, path -AutoSize
                 }
                 break
             }
