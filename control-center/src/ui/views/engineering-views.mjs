@@ -271,9 +271,90 @@ registerView({
           ${renderStructuredResult(bh.lastBackupResult)}
         </div>
       </div>
+
+      ${renderCrossIdeM1Panel(state.crossIdeM1 || {})}
     `;
   },
 });
+
+function renderCrossIdeM1Panel(cem) {
+  const enabled = Boolean(cem.enabled);
+  const items = Array.isArray(cem.items) ? cem.items : [];
+  const preview = cem.preview || null;
+  const revealed = cem.revealed || null;
+  const maxBytes = cem.allowExtendedBudget ? 16384 : 8192;
+
+  return `
+    <div class="panel" data-cem-panel="m1">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">Cross-IDE Manual Handoff (M1 · Codex ↔ AntiGravity)</div>
+          <div class="section-sub">ТОЛЬКО в памяти сеанса: без записи на диск, сети, буфера обмена, моделей и новых сервисов (CEM-001/003/007/008).</div>
+        </div>
+        <div class="inline-actions">
+          <span class="pill ${enabled ? 'pill-ok' : ''}">${enabled ? 'Включено в сеансе (RAM only)' : 'Выключено по умолчанию'}</span>
+          <button class="btn btn-sm ${enabled ? 'btn-danger' : 'btn-primary'}" data-action="cem-toggle">${enabled ? 'Выключить и очистить память' : 'Включить в текущем сеансе'}</button>
+        </div>
+      </div>
+      ${enabled ? `
+        <div class="panel-body">
+          ${cem.lastErrorCode ? `<div class="alert-item alert-warn"><div><strong>Блокировка M1:</strong> <span class="mono">${esc(cem.lastErrorCode)}</span></div></div>` : ''}
+          <div class="split-2">
+            <div class="field"><label>project_id</label><input class="input mono" id="cem-project-id" value="${esc(cem.projectId || '')}" placeholder="proj-alpha" /></div>
+            <div class="field"><label>repo_id</label><input class="input mono" id="cem-repo-id" value="${esc(cem.repoId || '')}" placeholder="repo-alpha" /></div>
+            <div class="field"><label>worktree_id (без пути)</label><input class="input mono" id="cem-worktree-id" value="${esc(cem.worktreeId || '')}" placeholder="wt-main" /></div>
+            <div class="field"><label>task_id</label><input class="input mono" id="cem-task-id" value="${esc(cem.taskId || '')}" placeholder="T-396" /></div>
+            <div class="field"><label>branch</label><input class="input mono" id="cem-branch" value="${esc(cem.branch || '')}" placeholder="main" /></div>
+            <div class="field"><label>head_sha (40 hex)</label><input class="input mono" id="cem-head-sha" value="${esc(cem.headSha || '')}" /></div>
+            <div class="field"><label>source_ide</label><select class="select" id="cem-source-ide"><option value="codex" ${cem.sourceIde === 'codex' ? 'selected' : ''}>codex</option><option value="antigravity" ${cem.sourceIde === 'antigravity' ? 'selected' : ''}>antigravity</option></select></div>
+            <div class="field"><label>target_ide</label><select class="select" id="cem-target-ide"><option value="antigravity" ${cem.targetIde !== 'codex' ? 'selected' : ''}>antigravity</option><option value="codex" ${cem.targetIde === 'codex' ? 'selected' : ''}>codex</option></select></div>
+            <div class="field"><label>Режим получателя</label><select class="select" id="cem-provider-mode"><option value="local" ${cem.targetProviderMode === 'local' ? 'selected' : ''}>local</option><option value="external" ${cem.targetProviderMode === 'external' ? 'selected' : ''}>external</option><option value="unknown" ${!cem.targetProviderMode || cem.targetProviderMode === 'unknown' ? 'selected' : ''}>unknown (блокируется)</option></select></div>
+            <div class="field"><label>Язык брифа</label><select class="select" id="cem-lang"><option value="ru" ${cem.lang !== 'en' ? 'selected' : ''}>RU</option><option value="en" ${cem.lang === 'en' ? 'selected' : ''}>EN</option></select></div>
+          </div>
+          <div class="inline-actions" style="margin-top:8px;">
+            <label><input type="checkbox" id="cem-strict-local" ${cem.strictLocalOnly ? 'checked' : ''} /> strict-local-only</label>
+            <label><input type="checkbox" id="cem-ext-budget" ${cem.allowExtendedBudget ? 'checked' : ''} /> Расширенный лимит 16 КиБ (по умолчанию 8 КиБ)</label>
+            <button class="btn btn-sm" data-action="cem-register-binding">Зафиксировать привязку (RAM)</button>
+          </div>
+          <div class="split-2" style="margin-top:12px;">
+            <div class="field"><label>Секция</label><select class="select" id="cem-item-kind"><option value="goal_constraint">goal_constraint</option><option value="owner_decision">owner_decision</option><option value="observed_fact">observed_fact</option><option value="verification">verification</option><option value="hypothesis">hypothesis</option><option value="open_question_next_step">open_question_next_step</option></select></div>
+            <div class="field"><label>Действие</label><select class="select" id="cem-item-action"><option value="keep">keep</option><option value="summarize">summarize</option><option value="exclude">exclude</option></select></div>
+            <div class="field"><label>Источник (fragment:id@rev или file:rel#L1-L5)</label><input class="input mono" id="cem-item-source" placeholder="fragment:note-1@r1" /></div>
+            <div class="field"><label>Статус проверки (для verification)</label><select class="select" id="cem-item-vstatus"><option value="UNKNOWN">UNKNOWN</option><option value="PASS">PASS</option><option value="FAIL">FAIL</option><option value="NOT_RUN">NOT_RUN</option></select></div>
+          </div>
+          <div class="field"><label>Содержимое фрагмента (только данные)</label><textarea class="input" id="cem-item-content" rows="2"></textarea></div>
+          <div class="field"><label>Ручное изложение (для action=summarize)</label><input class="input" id="cem-item-summary" /></div>
+          <div class="inline-actions" style="margin-top:8px;">
+            <button class="btn btn-sm" data-action="cem-add-item">+ Добавить пункт (${items.length})</button>
+            <button class="btn btn-sm btn-primary" data-action="cem-preview">Собрать предпросмотр (≤ ${maxBytes} Б)</button>
+            <button class="btn btn-sm" data-action="cem-reset">Сбросить и очистить память</button>
+          </div>
+          ${items.length > 0 ? `<div class="table-wrap" style="margin-top:8px;"><table class="cc-table"><thead><tr><th>ID</th><th>Секция</th><th>Действие</th><th>Источник</th><th></th></tr></thead><tbody>${items.map((it) => `<tr><td class="mono">${esc(it.id)}</td><td>${esc(it.kind)}</td><td>${esc(it.action)}</td><td class="mono">${esc(it.sourceLabel)}</td><td><button class="btn btn-sm btn-danger" data-action="cem-remove-item" data-cem-id="${esc(it.id)}">✕</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+          ${preview ? `
+            <div style="margin-top:12px;">
+              <div class="chips-row">
+                <span class="pill pill-info">Предпросмотр: ${esc(preview.byteLength)} / ${esc(preview.maxBytes)} байт UTF-8</span>
+                <span class="mono section-sub">SHA-256: ${esc(preview.briefSha256.slice(0, 16))}…</span>
+              </div>
+              <pre class="code-block" style="margin-top:6px;white-space:pre-wrap;">${esc(preview.briefText)}</pre>
+              <div style="margin-top:8px;display:flex;flex-direction:column;gap:4px;">
+                <label><input type="checkbox" id="cem-conf-wt" ${cem.confirmWt ? 'checked' : ''} /> Подтверждаю рабочее дерево <span class="mono">${esc(cem.worktreeId || '')}</span> в целевой IDE</label>
+                <label><input type="checkbox" id="cem-conf-mode" ${cem.confirmMode ? 'checked' : ''} /> Подтверждаю режим провайдера (<span class="mono">${esc(cem.targetProviderMode || 'unknown')}</span>) и целевую IDE (<span class="mono">${esc(cem.targetIde || 'antigravity')}</span>)</label>
+                <label><input type="checkbox" id="cem-conf-right" ${cem.confirmRight ? 'checked' : ''} /> Подтверждаю право передать выбранные данные вручную</label>
+              </div>
+              <div class="inline-actions" style="margin-top:8px;">
+                <button class="btn btn-sm btn-primary" data-action="cem-confirm">Показать бриф для ручного копирования</button>
+              </div>
+            </div>` : ''}
+          ${revealed ? `
+            <div style="margin-top:12px;">
+              <div class="pill pill-ok">Готово для ручного копирования человеком (${esc(revealed.byteLength)} байт UTF-8 · SHA-256 ${esc(revealed.briefSha256.slice(0, 16))}…)</div>
+              <textarea class="input mono" readonly rows="10" style="margin-top:6px;">${esc(revealed.briefText)}</textarea>
+            </div>` : ''}
+        </div>` : ''}
+    </div>
+  `;
+}
 
 registerView({
   id: 'extensions-system',
