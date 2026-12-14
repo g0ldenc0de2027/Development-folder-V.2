@@ -302,6 +302,33 @@ try {
     try { $null = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot -ArchivePath (Join-Path $fixtureRoot 'nonexistent-archive.zip') } catch { $drillErrMsg = $_.Exception.Message }
     Assert-That ($drillErrMsg -cne '' -and $drillErrMsg -cne 'BACKUP_DRILL_CLEANUP_UNSAFE') 'REQ-09: Test-DfBackupRestoreDrill preserves primary exception when staging fails before completion'
 
+    # 12. P2-02: Backup CLI/module fingerprint pinning & junction guard on Restore-DfBackupArchive -Force
+    Import-Module (Join-Path $repoRoot 'scripts/lib/StudioSigning.psm1') -Force
+    $pinKeys = New-DfSigningKeyPair -OutDir (Join-Path $fixtureRoot 'pin-keys') -KeyId 'pin-k1'
+    $otherKeys = New-DfSigningKeyPair -OutDir (Join-Path $fixtureRoot 'pin-keys-2') -KeyId 'pin-k2'
+    $signedBak = Invoke-DfBackupRun -ProjectRoot $cyrStudio -OutDir (Join-Path $fixtureRoot 'signed-pin-out') -SigningKeyPath $pinKeys.privateKeyPath -Signer 'p2-02-bot'
+    $pinCliVer = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli backup verify -ArchivePath $signedBak.archivePath -ExpectedKeyFingerprint $pinKeys.keyFingerprintSha256 -RequirePinnedKey -Json | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $pinCliVer.signatureVerified -and $pinCliVer.keyFingerprintSha256 -ceq $pinKeys.keyFingerprintSha256) 'P2-02: df backup verify supports ExpectedKeyFingerprint and RequirePinnedKey'
+
+    $pinMismatch = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $signedBak.archivePath -ExpectedKeyFingerprint $otherKeys.keyFingerprintSha256 -RequirePinnedKey } catch { $pinMismatch = ($_.Exception.Message -ceq 'SIGNING_FINGERPRINT_MISMATCH') }
+    Assert-That $pinMismatch 'P2-02: Test-DfBackupArchive rejects mismatched ExpectedKeyFingerprint fail-closed'
+
+    $unsignedPinErr = $false
+    try { $null = Test-DfBackupArchive -ArchivePath $cyrBak.archivePath -RequirePinnedKey } catch { $unsignedPinErr = ($_.Exception.Message -ceq 'BACKUP_SIGNATURE_MISSING') }
+    Assert-That $unsignedPinErr 'P2-02: Test-DfBackupArchive RequirePinnedKey fails closed on unsigned backup'
+
+    if ($IsWindows) {
+        $juncRestoreDir = Join-Path $fixtureRoot 'junc-restore-target'
+        $juncOutsideDir = Join-Path $fixtureRoot 'junc-outside-victim'
+        [void][IO.Directory]::CreateDirectory((Join-Path $juncRestoreDir 'studio'))
+        [void][IO.Directory]::CreateDirectory($juncOutsideDir)
+        $null = New-Item -ItemType Junction -Path (Join-Path $juncRestoreDir 'studio/rules') -Target $juncOutsideDir
+        $juncRestoreErr = $false
+        try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $juncRestoreDir -Force } catch { $juncRestoreErr = ($_.Exception.Message -cmatch 'KB2_REPARSE_POINT|BACKUP_RESTORE_PATH_ESCAPE') }
+        Assert-That $juncRestoreErr 'P2-02: Restore-DfBackupArchive -Force blocks junction escape inside OutDir'
+    }
+
     # P1-03: Detached signature is verified BEFORE ZIP extraction in Test-DfBackupArchive
     $badZipWithBadSig = Join-Path $fixtureRoot 'pre-extract-sig-check.zip'
     [IO.File]::WriteAllText($badZipWithBadSig, 'NOT-EVEN-A-ZIP-PAYLOAD', $utf8)

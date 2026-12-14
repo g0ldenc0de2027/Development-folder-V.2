@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -692,7 +692,7 @@ function Invoke-DfTestOracleAudit {
     $dartSkipPattern = '\bskip\s*:\s*(?:true\b|["''][^"'']+["''])'
     $tautologyPattern = '(?i)\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(\s*\$true\s*\)(?:\s*$|\s*#)|\bAssert-(?:That|SpecThat|WorkflowThat)\s+\(?\s*(?:1\s*-eq\s*1|\$true\s*-eq\s*\$true)\b|\bassert\s+True\b|expect\(\s*(?:true|1)\s*\)\.toBe\(\s*(?:true|1)\s*\)'
     $weakPattern = '(?i)\bexpect\([^)]+\)\.to(?:BeDefined|BeTruthy|BeFalsy|BeNull)\(\s*\)|\.Should\(\)\.Not\.BeNull\(\s*\)|\bAssert\.(?:Is)?NotNull\([^)]+\)|\bassert\s+[A-Za-z_][A-Za-z0-9_.]*\s+is\s+not\s+None\s*(?:#.*)?$'
-    $assertionPattern = '(?i)\bAssert(?:-[A-Za-z]+)?\b|\bthrow\s+["'']FAIL:|PASS:|\bassert\b|expect\(|Should\s|t\.Error|t\.Fatal|#\[test\]|def\s+test_|pytest\.|@Test\b|\[Fact\]|\[Theory\]|\b(?:test|it)\s*\('
+    $assertionPattern = '(?i)\bAssert(?:-[A-Za-z]+)?\b|\bthrow\s+["'']FAIL:|PASS:|\bassert(?:_eq|_ne)?!?\b|expect\(|Should\s|t\.Error|t\.Fatal|pytest\.(?:raises|fail)\('
 
     foreach ($item in $filesToScan) {
         $raw = [IO.File]::ReadAllText($item.FullPath, $script:WorkflowUtf8)

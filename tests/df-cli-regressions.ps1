@@ -567,6 +567,22 @@ try {
         $ccDepsObj.spdxLicenseGuard.status -ceq 'PASS' -and
         ($ccDepsObj.resolution.source -ccontains 'package-lock.json')
     ) 'control-center package-lock.json feeds df deps audit resolution.source and passes SPDX license guard'
+
+    # P2-07: Empty option value fails closed and df gate -Full executes against -ProjectRoot
+    $emptyValRes = Invoke-DfProcess -Arguments @('doctor', '-ProjectRoot', '   ')
+    Assert-That ($emptyValRes.ExitCode -ne 0 -and $emptyValRes.StdErr.Contains('DF_EMPTY_OPTION_VALUE')) 'P2-07: Parse-CliTokens rejects whitespace-only option values with DF_EMPTY_OPTION_VALUE'
+
+    $gateProjRoot = Join-Path $cliHardRoot 'gate-full-target'
+    [void][IO.Directory]::CreateDirectory((Join-Path $gateProjRoot 'scripts'))
+    $null = & git -C $gateProjRoot init --initial-branch=main 2>&1
+    [IO.File]::WriteAllText((Join-Path $gateProjRoot 'scripts/quality-gate.ps1'), "Set-Content -LiteralPath 'gate-full-ran.txt' -Value (Get-Location).Path -NoNewline`n", [Text.UTF8Encoding]::new($false))
+    $gateFullRes = Invoke-DfProcess -Arguments @('gate', '-Full', '-ProjectRoot', $gateProjRoot)
+    $ranMarkerPath = Join-Path $gateProjRoot 'gate-full-ran.txt'
+    Assert-That (
+        $gateFullRes.ExitCode -eq 0 -and
+        [IO.File]::Exists($ranMarkerPath) -and
+        ([IO.File]::ReadAllText($ranMarkerPath).Trim() -ieq (Resolve-Path -LiteralPath $gateProjRoot).Path)
+    ) 'P2-07: df gate -Full executes quality-gate.ps1 in resolved ProjectRoot'
 } finally {
     Remove-GitFixtureTempDirectory $cliHardRoot
 }

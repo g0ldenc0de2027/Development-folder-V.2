@@ -2243,7 +2243,15 @@ function Invoke-KbPromoteProposal {
     $inboxDir = Assert-KbLocalPath -Path (Join-Path $resolvedShared 'data/knowledge/inbox') -MustExist $false
     $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture)
     $nonce = ([guid]::NewGuid().ToString('N')).Substring(0, 8)
-    $proposalId = "promote-$($record.id)-$stamp-$nonce"
+    $rawRecSlug = ($record.id -replace '[^a-zA-Z0-9_-]', '-')
+    if ([string]::IsNullOrWhiteSpace($rawRecSlug)) { $rawRecSlug = 'rec' }
+    $suffix = "-$stamp-$nonce"
+    $maxSlugLen = 64 - 'promote-'.Length - $suffix.Length
+    if ($rawRecSlug.Length -gt $maxSlugLen) {
+        $rawRecSlug = $rawRecSlug.Substring(0, $maxSlugLen).TrimEnd('-', '_')
+        if ([string]::IsNullOrWhiteSpace($rawRecSlug)) { $rawRecSlug = 'rec' }
+    }
+    $proposalId = "promote-$rawRecSlug$suffix"
     $relFile = "data/knowledge/inbox/$proposalId.json"
     $ready = Assert-KbLocalPath -Path (Join-Path $inboxDir "$proposalId.json") -MustExist $false
 
@@ -2442,16 +2450,37 @@ function Test-KbInboxItem {
 
     if ($null -ne $item) {
         $doc = $item.proposal
-        foreach ($req in @('id', 'projectId', 'createdAt', 'status', 'title', 'text', 'source', 'scope', 'author', 'runtime')) {
-            if (-not $doc.Contains($req) -or $doc[$req] -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$doc[$req])) {
-                $errors.Add("MISSING_OR_INVALID_FIELD:$req")
+        $isPromotion = $doc.Contains('kind') -and ([string]$doc['kind'] -ceq 'promotion-proposal')
+        if ($isPromotion) {
+            foreach ($req in @('id', 'kind', 'status', 'sourceProjectId', 'sourceRecordId', 'sourceContentSha256', 'title', 'text', 'author', 'createdAt')) {
+                if (-not $doc.Contains($req) -or $doc[$req] -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$doc[$req])) {
+                    $errors.Add("MISSING_OR_INVALID_FIELD:$req")
+                }
             }
-        }
-        if ($doc.Contains('status') -and [string]$doc['status'] -cne 'draft') {
-            $errors.Add('INVALID_STATUS')
-        }
-        if ($doc.Contains('projectId') -and [string]$doc['projectId'] -cne $corpus.projectId) {
-            $errors.Add('PROJECT_ID_MISMATCH')
+            if ($doc.Contains('status') -and [string]$doc['status'] -cne 'draft') {
+                $errors.Add('INVALID_STATUS')
+            }
+            if ($doc.Contains('sourceContentSha256') -and ([string]$doc['sourceContentSha256'] -cnotmatch '\A[0-9a-f]{64}\z')) {
+                $errors.Add('INVALID_SOURCE_SHA256')
+            }
+            if (-not $doc.Contains('audience') -or $null -eq $doc['audience'] -or @($doc['audience']).Count -eq 0) {
+                $errors.Add('MISSING_OR_INVALID_FIELD:audience')
+            }
+            if (-not $doc.Contains('provenance') -or $doc['provenance'] -isnot [Collections.IDictionary]) {
+                $errors.Add('MISSING_OR_INVALID_FIELD:provenance')
+            }
+        } else {
+            foreach ($req in @('id', 'projectId', 'createdAt', 'status', 'title', 'text', 'source', 'scope', 'author', 'runtime')) {
+                if (-not $doc.Contains($req) -or $doc[$req] -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$doc[$req])) {
+                    $errors.Add("MISSING_OR_INVALID_FIELD:$req")
+                }
+            }
+            if ($doc.Contains('status') -and [string]$doc['status'] -cne 'draft') {
+                $errors.Add('INVALID_STATUS')
+            }
+            if ($doc.Contains('projectId') -and [string]$doc['projectId'] -cne $corpus.projectId) {
+                $errors.Add('PROJECT_ID_MISMATCH')
+            }
         }
         $secretParts = [Collections.Generic.List[string]]::new()
         foreach ($key in $doc.Keys) {

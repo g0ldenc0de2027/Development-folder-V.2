@@ -251,6 +251,7 @@ function Parse-CliTokens {
             $matchedValue = $ValueFlags | Where-Object { $_ -ieq $norm } | Select-Object -First 1
             if ($matchedValue) {
                 if (($i + 1) -ge $Tokens.Count) { Fail "DF_MISSING_OPTION_VALUE:$matchedValue" }
+                if ([string]::IsNullOrWhiteSpace([string]$Tokens[$i + 1])) { Fail "DF_EMPTY_OPTION_VALUE:$matchedValue" }
                 $values[$matchedValue] = $Tokens[$i + 1]
                 $i++
                 continue
@@ -1788,9 +1789,15 @@ switch ($commandKey) {
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if (-not $parsed.Switches['Capabilities']) { Assert-NotBareAdminRoot $ctx }
         if ($parsed.Switches['Full']) {
-            $qgPath = Join-Path $PSScriptRoot 'quality-gate.ps1'
-            & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $candidateQg = Join-Path $ctx.ProjectRoot 'scripts/quality-gate.ps1'
+            $qgPath = if ([IO.File]::Exists($candidateQg)) { $candidateQg } else { Join-Path $PSScriptRoot 'quality-gate.ps1' }
+            Push-Location -LiteralPath $ctx.ProjectRoot
+            try {
+                & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+                Pop-Location
+            }
         } elseif ($parsed.Switches['PushSize']) {
             $psArgs = @{ RepositoryRoot = $ctx.ProjectRoot }
             if ($parsed.Values.Contains('BaseRef')) { $psArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
@@ -2515,29 +2522,33 @@ switch ($commandKey) {
                 break
             }
             'drill' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'ArchivePath', 'PublicKeyPath', 'TempRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('RequirePinnedKey', 'Json') -ValueFlags @('ProjectRoot', 'ArchivePath', 'PublicKeyPath', 'ExpectedKeyFingerprint', 'TempRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path }
                 $drillArgs = @{ ProjectRoot = $srcRoot }
                 if ($parsed.Values.Contains('ArchivePath')) { $drillArgs['ArchivePath'] = [string]$parsed.Values['ArchivePath'] }
                 if ($parsed.Values.Contains('PublicKeyPath')) { $drillArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $drillArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
+                if ($parsed.Switches['RequirePinnedKey']) { $drillArgs['RequirePinnedKey'] = $true }
                 if ($parsed.Values.Contains('TempRoot')) { $drillArgs['TempRoot'] = [string]$parsed.Values['TempRoot'] }
                 $res = Test-DfBackupRestoreDrill @drillArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             'verify' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ArchivePath', 'PublicKeyPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('RequirePinnedKey', 'Json') -ValueFlags @('ArchivePath', 'PublicKeyPath', 'ExpectedKeyFingerprint')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('ArchivePath')) { Fail 'DF_BACKUP_MISSING:ArchivePath' }
                 $verArgs = @{ ArchivePath = [string]$parsed.Values['ArchivePath'] }
                 if ($parsed.Values.Contains('PublicKeyPath')) { $verArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $verArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
+                if ($parsed.Switches['RequirePinnedKey']) { $verArgs['RequirePinnedKey'] = $true }
                 $res = Test-DfBackupArchive @verArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             'restore' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('AllowMissingSidecar', 'Force', 'DryRun', 'Json') -ValueFlags @('ArchivePath', 'OutDir', 'PublicKeyPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('AllowMissingSidecar', 'Force', 'DryRun', 'RequirePinnedKey', 'Json') -ValueFlags @('ArchivePath', 'OutDir', 'PublicKeyPath', 'ExpectedKeyFingerprint')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 foreach ($req in @('ArchivePath', 'OutDir')) {
                     if (-not $parsed.Values.Contains($req)) { Fail "DF_BACKUP_MISSING:$req" }
@@ -2547,6 +2558,8 @@ switch ($commandKey) {
                     OutDir      = [string]$parsed.Values['OutDir']
                 }
                 if ($parsed.Values.Contains('PublicKeyPath')) { $restArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $restArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
+                if ($parsed.Switches['RequirePinnedKey']) { $restArgs['RequirePinnedKey'] = $true }
                 if ($parsed.Switches['AllowMissingSidecar']) { $restArgs['AllowMissingSidecar'] = $true }
                 if ($parsed.Switches['Force']) { $restArgs['Force'] = $true }
                 if ($parsed.Switches['DryRun']) { $restArgs['DryRun'] = $true }
@@ -2582,7 +2595,7 @@ switch ($commandKey) {
                 break
             }
             'verify-sig' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ArtifactPath', 'SignaturePath', 'PublicKeyPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('RequirePinnedKey', 'Json') -ValueFlags @('ArtifactPath', 'SignaturePath', 'PublicKeyPath', 'ExpectedKeyFingerprint')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('ArtifactPath')) { Fail 'DF_SIGNING_MISSING:ArtifactPath' }
                 $artPath = [string]$parsed.Values['ArtifactPath']
@@ -2592,6 +2605,8 @@ switch ($commandKey) {
                     SignaturePath = $sigPath
                 }
                 if ($parsed.Values.Contains('PublicKeyPath')) { $vsArgs['ExpectedPublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
+                if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $vsArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
+                if ($parsed.Switches['RequirePinnedKey']) { $vsArgs['RequirePinnedKey'] = $true }
                 $res = Test-DfArtifactSignature @vsArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break

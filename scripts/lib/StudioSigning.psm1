@@ -195,7 +195,7 @@ function New-DfArtifactSignature {
         $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
         $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
 
-        $payloadStr = "studio-os-v3-sig-v1`n$fileName`n$sha256`n$bytesLen`n$signedAtUtc`n$fingerprint"
+        $payloadStr = "studio-os-v3-sig-v2`n$fileName`n$sha256`n$bytesLen`n$signedAtUtc`n$Signer`n$fingerprint"
         $sigBytes = $ec.SignData(
             $script:SigningUtf8.GetBytes($payloadStr),
             [Security.Cryptography.HashAlgorithmName]::SHA256
@@ -204,6 +204,7 @@ function New-DfArtifactSignature {
 
         $envObj = [ordered]@{
             schemaVersion        = 1
+            payloadVersion       = 2
             algorithm            = 'ECDSA-P256-SHA256'
             artifactFile         = $fileName
             artifactSha256       = $sha256
@@ -357,12 +358,23 @@ function Test-DfArtifactSignature {
             throw 'SIGNING_SIGNATURE_INVALID'
         }
 
-        $payloadStr = "studio-os-v3-sig-v1`n$([string]$sigObj['artifactFile'])`n$([string]$sigObj['artifactSha256'])`n$([long]$sigObj['artifactBytes'])`n$([string]$sigObj['signedAtUtc'])`n$([string]$sigObj['keyFingerprintSha256'])"
-        $ok = $ec.VerifyData(
-            $script:SigningUtf8.GetBytes($payloadStr),
-            $sigBytes,
-            [Security.Cryptography.HashAlgorithmName]::SHA256
-        )
+        $payloadVer = if ($sigObj.Contains('payloadVersion')) { [int]$sigObj['payloadVersion'] } else { 1 }
+        $signerStr = [string]$sigObj['signer']
+        $payloadV2 = "studio-os-v3-sig-v2`n$([string]$sigObj['artifactFile'])`n$([string]$sigObj['artifactSha256'])`n$([long]$sigObj['artifactBytes'])`n$([string]$sigObj['signedAtUtc'])`n$signerStr`n$([string]$sigObj['keyFingerprintSha256'])"
+        $payloadV1 = "studio-os-v3-sig-v1`n$([string]$sigObj['artifactFile'])`n$([string]$sigObj['artifactSha256'])`n$([long]$sigObj['artifactBytes'])`n$([string]$sigObj['signedAtUtc'])`n$([string]$sigObj['keyFingerprintSha256'])"
+        $ok = if ($payloadVer -ge 2) {
+            $ec.VerifyData(
+                $script:SigningUtf8.GetBytes($payloadV2),
+                $sigBytes,
+                [Security.Cryptography.HashAlgorithmName]::SHA256
+            )
+        } else {
+            $ec.VerifyData(
+                $script:SigningUtf8.GetBytes($payloadV1),
+                $sigBytes,
+                [Security.Cryptography.HashAlgorithmName]::SHA256
+            )
+        }
         if (-not $ok) {
             throw 'SIGNING_SIGNATURE_INVALID'
         }

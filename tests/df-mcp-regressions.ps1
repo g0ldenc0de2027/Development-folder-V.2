@@ -671,6 +671,20 @@ db.close();
             $oBg.cpao.costPerAcceptedOutcomeUsd -eq 2.5
         ) 'A3-14: orch_status returns activeRuns, orch_tasks returns latestAssignmentStatus, and orch_budget returns cpao'
 
+        # P2-08: gate_run validates catalog.json record paths & contentSha256 fail-closed
+        $badKbProj = Join-Path $fixtureRoot 'gate-bad-kb'
+        [void][IO.Directory]::CreateDirectory((Join-Path $badKbProj 'knowledge/records'))
+        [IO.File]::WriteAllText((Join-Path $badKbProj 'knowledge/records/r1.md'), "# R1`nok", $utf8)
+        $badCat = @{
+            schemaVersion = 2; projectId = $projId
+            records = @(@{ id = 'r1'; status = 'accepted'; path = 'knowledge/records/r1.md'; contentSha256 = ('0' * 64) })
+        }
+        [IO.File]::WriteAllText((Join-Path $badKbProj 'knowledge/catalog.json'), ($badCat | ConvertTo-Json -Depth 5), $utf8)
+        $badKbCtx = @{ ProjectRoot = $badKbProj; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai' }
+        $badGateCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":709,"method":"tools/call","params":{"name":"gate_run","arguments":{"level":"quick"}}}' -Context $badKbCtx) | ConvertFrom-Json
+        $badGatePayload = $badGateCall.result.content[0].text | ConvertFrom-Json
+        Assert-That ($badGatePayload.status -ceq 'fail' -and $badGatePayload.kbIndexReady -eq $false) 'P2-08: MCP gate_run fails closed on KB contentSha256 mismatch'
+
         # P1-01 & P1-02: MCP ACL / restricted kb_promote_preview & host path confinement regressions
         $secKbProj = Join-Path $fixtureRoot 'mcp-sec-kb'
         [void][IO.Directory]::CreateDirectory((Join-Path $secKbProj 'knowledge/records'))

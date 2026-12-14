@@ -337,6 +337,8 @@ function Test-DfBackupArchive {
     param(
         [Parameter(Mandatory)][string]$ArchivePath,
         [string]$PublicKeyPath,
+        [string]$ExpectedKeyFingerprint,
+        [switch]$RequirePinnedKey,
         [switch]$AllowMissingSidecar
     )
 
@@ -349,6 +351,8 @@ function Invoke-BackupArchiveVerification {
         [Parameter(Mandatory)][string]$ArchivePath,
         [Parameter(Mandatory)][string]$ExtractionRoot,
         [string]$PublicKeyPath,
+        [string]$ExpectedKeyFingerprint,
+        [switch]$RequirePinnedKey,
         [switch]$AllowMissingSidecar,
         [switch]$KeepExtraction
     )
@@ -370,15 +374,24 @@ function Invoke-BackupArchiveVerification {
     $sigVerified = $false
     $sigFingerprint = $null
     $sigPath = "$zipPath.sig.json"
+    $hasKeyPin = (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) -or
+                 (-not [string]::IsNullOrWhiteSpace($ExpectedKeyFingerprint)) -or
+                 [bool]$RequirePinnedKey
     if ([IO.File]::Exists($sigPath)) {
         $vArgs = @{ ArtifactPath = $zipPath; SignaturePath = $sigPath }
         if (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
             $vArgs['ExpectedPublicKeyPath'] = $PublicKeyPath
         }
+        if ($PSBoundParameters.ContainsKey('ExpectedKeyFingerprint')) {
+            $vArgs['ExpectedKeyFingerprint'] = $ExpectedKeyFingerprint
+        }
+        if ($RequirePinnedKey) {
+            $vArgs['RequirePinnedKey'] = $true
+        }
         $sigCheck = Test-DfArtifactSignature @vArgs
         $sigVerified = $true
         $sigFingerprint = $sigCheck.keyFingerprintSha256
-    } elseif (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
+    } elseif ($hasKeyPin) {
         throw 'BACKUP_SIGNATURE_MISSING'
     }
 
@@ -543,6 +556,8 @@ function Restore-DfBackupArchive {
         [Parameter(Mandatory)][string]$ArchivePath,
         [Parameter(Mandatory)][string]$OutDir,
         [string]$PublicKeyPath,
+        [string]$ExpectedKeyFingerprint,
+        [switch]$RequirePinnedKey,
         [switch]$AllowMissingSidecar,
         [switch]$Force,
         [switch]$DryRun
@@ -568,26 +583,45 @@ function Restore-DfBackupArchive {
         $restored = Join-Path $stage 'extracted'
         $archiveHandle = [IO.File]::OpenRead($zip)
         try {
-            $verified = Invoke-BackupArchiveVerification `
-                -ArchivePath $zip `
-                -PublicKeyPath $PublicKeyPath `
-                -AllowMissingSidecar:$AllowMissingSidecar `
-                -ExtractionRoot $restored `
-                -KeepExtraction
+            $verCall = @{
+                ArchivePath         = $zip
+                PublicKeyPath       = $PublicKeyPath
+                AllowMissingSidecar = [bool]$AllowMissingSidecar
+                ExtractionRoot      = $restored
+                KeepExtraction      = $true
+            }
+            if ($PSBoundParameters.ContainsKey('ExpectedKeyFingerprint')) {
+                $verCall['ExpectedKeyFingerprint'] = $ExpectedKeyFingerprint
+            }
+            if ($RequirePinnedKey) {
+                $verCall['RequirePinnedKey'] = $true
+            }
+            $verified = Invoke-BackupArchiveVerification @verCall
         } finally {
             $archiveHandle.Dispose()
         }
 
         if (-not $DryRun) {
             [void][IO.Directory]::CreateDirectory($destDir)
+            $destDirChecked = Assert-KbLocalPath -Path $destDir -MustExist $true
+            $destNorm = $destDirChecked.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
             foreach ($entry in @(Get-ChildItem -LiteralPath $restored -Recurse -File -Force)) {
                 $rel = [IO.Path]::GetRelativePath($restored, $entry.FullName)
-                $targetPath = [IO.Path]::Combine($destDir, $rel)
+                $targetPath = [IO.Path]::Combine($destDirChecked, $rel)
                 $parentDir = [IO.Path]::GetDirectoryName($targetPath)
                 if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
-                    [void][IO.Directory]::CreateDirectory($parentDir)
+                    $safeParent = Assert-KbLocalPath -Path $parentDir -MustExist $false
+                    if (-not ($safeParent.Equals($destDirChecked, [StringComparison]::OrdinalIgnoreCase) -or
+                              $safeParent.StartsWith($destNorm, [StringComparison]::OrdinalIgnoreCase))) {
+                        throw 'BACKUP_RESTORE_PATH_ESCAPE'
+                    }
+                    [void][IO.Directory]::CreateDirectory($safeParent)
                 }
-                [IO.File]::Copy($entry.FullName, $targetPath, [bool]$Force)
+                $safeTarget = Assert-KbLocalPath -Path $targetPath -MustExist $false
+                if (-not $safeTarget.StartsWith($destNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'BACKUP_RESTORE_PATH_ESCAPE'
+                }
+                [IO.File]::Copy($entry.FullName, $safeTarget, [bool]$Force)
             }
         }
 
@@ -631,7 +665,9 @@ function Test-DfBackupRestoreDrill {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$TempRoot = [IO.Path]::GetTempPath(),
         [string]$ArchivePath,
-        [string]$PublicKeyPath
+        [string]$PublicKeyPath,
+        [string]$ExpectedKeyFingerprint,
+        [switch]$RequirePinnedKey
     )
 
     $source = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
@@ -659,7 +695,19 @@ function Test-DfBackupRestoreDrill {
         # Deny concurrent mutation or replacement of the ZIP between hash and extraction.
         $archiveHandle = [IO.File]::OpenRead($archive)
         try {
-            $verified = Invoke-BackupArchiveVerification -ArchivePath $archive -PublicKeyPath $PublicKeyPath -ExtractionRoot $restored -KeepExtraction
+            $drillVerCall = @{
+                ArchivePath    = $archive
+                PublicKeyPath  = $PublicKeyPath
+                ExtractionRoot = $restored
+                KeepExtraction = $true
+            }
+            if ($PSBoundParameters.ContainsKey('ExpectedKeyFingerprint')) {
+                $drillVerCall['ExpectedKeyFingerprint'] = $ExpectedKeyFingerprint
+            }
+            if ($RequirePinnedKey) {
+                $drillVerCall['RequirePinnedKey'] = $true
+            }
+            $verified = Invoke-BackupArchiveVerification @drillVerCall
         } finally {
             $archiveHandle.Dispose()
         }
