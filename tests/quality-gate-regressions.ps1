@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -593,7 +593,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '5CF92FD54CECB2AC415C721FE26C2ECDBA7EEBEA10C5C4B3CC5C14E7F6487116'
+    $expectedGateScriptSha256 = 'DAB3A03187C2A920DAD19D3F7558C0E9C3D174B7615D3F66B71FB9CD1A6E8FF7'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
@@ -1809,3 +1809,22 @@ try {
 }
 
 Write-Output ('PASS: GitHub gate invariants; privacy checks covered {0} Markdown documents and the regression source; hygiene checked {1} text files' -f $privacyMarkdownFiles.Count, $textFiles.Count)
+
+$qualityGateSource = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/quality-gate.ps1'))
+if ($qualityGateSource -notmatch 'uncovered checks script\(s\)') {
+    throw 'quality-gate.ps1 must fail closed on uncovered *-checks.ps1 scripts'
+}
+if ($qualityGateSource -notmatch 'orchestrator/package\.json' -or $qualityGateSource -notmatch 'desktop/package\.json') {
+    throw 'quality-gate.ps1 must execute orchestrator and desktop Node test suites when present'
+}
+$runtimePolicyJson = Get-Content -LiteralPath (Join-Path $repoRoot 'config/runtime-support.json') -Raw | ConvertFrom-Json
+if ([string]$runtimePolicyJson.node.minimumVersion -cne '22.13.0') {
+    throw "config/runtime-support.json node.minimumVersion expected 22.13.0, got $($runtimePolicyJson.node.minimumVersion)"
+}
+foreach ($pkgRel in @('control-center/package.json', 'orchestrator/package.json', 'desktop/package.json')) {
+    $pkgJson = Get-Content -LiteralPath (Join-Path $repoRoot $pkgRel) -Raw | ConvertFrom-Json
+    if ([string]$pkgJson.engines.node -cne '>=22.13.0') {
+        throw "$pkgRel engines.node must require >=22.13.0 (found $($pkgJson.engines.node))"
+    }
+}
+Write-Output 'PASS: T-390 quality-gate checks-script coverage, Node >=22.13.0 engine parity, and zero-dep Node runtime gates verified'

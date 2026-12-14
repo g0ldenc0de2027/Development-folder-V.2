@@ -658,9 +658,61 @@ try {
     if ($unregisteredSuites.Count -gt 0) {
         throw ('QUALITY-GATE: unregistered regression suite(s): ' + ($unregisteredSuites -join ', '))
     }
+    $discoveredChecks = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*-checks.ps1' -File |
+        Select-Object -ExpandProperty Name)
+    if ($discoveredChecks.Count -gt 0) {
+        $suiteSources = @($parallelSuites | ForEach-Object { [System.IO.File]::ReadAllText($_.Path) })
+        $uncoveredChecks = @($discoveredChecks | Where-Object {
+            $checkName = $_
+            if ($checkName -cin $registeredNames) { return $false }
+            $pattern = '(?i)(?:^|[^A-Za-z0-9_.-])' + [regex]::Escape($checkName) + '(?:$|[^A-Za-z0-9_.-])'
+            foreach ($src in $suiteSources) {
+                if ([regex]::IsMatch($src, $pattern)) { return $false }
+            }
+            return $true
+        })
+        if ($uncoveredChecks.Count -gt 0) {
+            throw ('QUALITY-GATE: uncovered checks script(s): ' + ($uncoveredChecks -join ', '))
+        }
+    }
     Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $parallelSuites.Count, $MaxParallel)
     Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel -SuiteTempRoot $temporaryRoot -ReplaceTempRoot $temporaryRoot
     $gateChecks.Add(@{ name = 'regression-suites'; status = 'PASS'; required = $true })
+
+    $orchPkg = Join-Path $repoRoot 'orchestrator/package.json'
+    $desktopPkg = Join-Path $repoRoot 'desktop/package.json'
+    if ((Test-Path -LiteralPath $orchPkg -PathType Leaf) -or (Test-Path -LiteralPath $desktopPkg -PathType Leaf)) {
+        $rtPolicy = Get-Content -LiteralPath (Join-Path $repoRoot 'config/runtime-support.json') -Raw | ConvertFrom-Json
+        $minNode = [version]$rtPolicy.node.minimumVersion
+        $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $rawNode = if ($nodeCmd) { ((& $nodeCmd.Source --version) -join '').Trim() } else { '' }
+        if (-not $nodeCmd -or $LASTEXITCODE -ne 0 -or $rawNode -notmatch 'v?(?<ver>\d+\.\d+\.\d+)' -or ([version]$Matches.ver -lt $minNode)) {
+            throw "QUALITY-GATE: Node.js >= $minNode is required for orchestrator/desktop suites"
+        }
+        if (Test-Path -LiteralPath $orchPkg -PathType Leaf) {
+            $orchTests = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'orchestrator/test') -Filter '*.test.mjs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+            if ($orchTests.Count -eq 0) { throw 'QUALITY-GATE: orchestrator/test/*.test.mjs missing' }
+            Write-Output ("QUALITY-GATE: running ARBITER orchestrator node tests ({0} files)" -f $orchTests.Count)
+            Push-Location (Join-Path $repoRoot 'orchestrator')
+            try {
+                Invoke-NativeChecked -Executable $nodeCmd.Source -Arguments (@('--disable-warning=ExperimentalWarning', '--test') + $orchTests) -Label 'ARBITER orchestrator node tests'
+            } finally {
+                Pop-Location
+            }
+        }
+        if (Test-Path -LiteralPath $desktopPkg -PathType Leaf) {
+            $desktopTests = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'desktop/test') -Filter '*.test.mjs' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+            if ($desktopTests.Count -eq 0) { throw 'QUALITY-GATE: desktop/test/*.test.mjs missing' }
+            Write-Output ("QUALITY-GATE: running Desktop shell node tests ({0} files)" -f $desktopTests.Count)
+            Push-Location (Join-Path $repoRoot 'desktop')
+            try {
+                Invoke-NativeChecked -Executable $nodeCmd.Source -Arguments (@('--test') + $desktopTests) -Label 'Desktop shell node tests'
+            } finally {
+                Pop-Location
+            }
+        }
+        $gateChecks.Add(@{ name = 'node-runtime-suites'; status = 'PASS'; required = $true })
+    }
 
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'

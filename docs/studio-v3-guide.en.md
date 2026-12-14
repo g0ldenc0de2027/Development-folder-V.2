@@ -5,7 +5,7 @@ Complete English reference guide per Rule 16 covering the unified `df` CLI, `df-
 ## 1. Installation
 
 - **Supported Host:** Windows 11 x64 (`26H2` build `26300`, `ge_release`) as defined in `config/runtime-support.json`.
-- **Required Toolchain:** `PowerShell 7.6 LTS` (`>= 7.6.10`), `Git for Windows`, and `GitHub CLI (gh)`. Audit binaries (`actionlint`, `gitleaks`) are pinned by SHA-256 in `config/security/tools.json`.
+- **Required Toolchain:** `PowerShell 7.6 LTS` (`>= 7.6.10`), `Git for Windows`, and `GitHub CLI (gh)`. Audit binaries (`actionlint`, `gitleaks`) are pinned by SHA-256 in `config/security/tools.json`. For `control-center/`, `orchestrator/`, and `desktop/`, `Node.js >= 22.13.0` (recommended `24.x`) and `npm >= 10.0.0` are required.
 - **Embedded Database:** Windows built-in `winsqlite3.dll` with FTS5 enabled (ships natively with Windows 11, no extra runtime needed).
 - **Initialize Local Worktree Policy:** Inside any fresh clone or linked task worktree run:
 

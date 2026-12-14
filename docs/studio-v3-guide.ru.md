@@ -5,7 +5,7 @@
 ## 1. Установка
 
 - **Поддерживаемый хост:** Windows 11 x64 (`26H2` build `26300`, `ge_release`) согласно `config/runtime-support.json`.
-- **Обязательное ПО:** `PowerShell 7.6 LTS` (`>= 7.6.10`), `Git for Windows`, `GitHub CLI (gh)`. Внешние аудит-утилиты (`actionlint`, `gitleaks`) проверяются по SHA-256 через `config/security/tools.json`.
+- **Обязательное ПО:** `PowerShell 7.6 LTS` (`>= 7.6.10`), `Git for Windows`, `GitHub CLI (gh)`. Внешние аудит-утилиты (`actionlint`, `gitleaks`) проверяются по SHA-256 через `config/security/tools.json`. Для `control-center/`, `orchestrator/` и `desktop/` требуется `Node.js >= 22.13.0` (рекомендован `24.x`) и `npm >= 10.0.0`.
 - **Системная БД для БЗ 2.0:** встроенная Windows DLL `winsqlite3.dll` с модулем FTS5 (входит в состав Windows 11, дополнительных установок не требует).
 - **Инициализация worktree-политики:** в новом клоне или linked worktree выполните:
 
