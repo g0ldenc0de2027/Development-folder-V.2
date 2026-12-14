@@ -8,6 +8,9 @@ import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-anal
 import './views/engineering-views.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { getView } from './views/registry.mjs';
+import { createCrossIdeHandoffSession } from '../core/cross-ide-handoff.mjs';
+
+const crossIdeSession = createCrossIdeHandoffSession();
 
 const transport = createAntigravityTransport();
 
@@ -88,6 +91,29 @@ const state = {
   logSearch: '',
   prDigests: {},
   prReviewedHeads: {},
+  crossIdeM1: {
+    enabled: false,
+    projectId: '',
+    repoId: '',
+    worktreeId: '',
+    taskId: '',
+    branch: '',
+    headSha: '',
+    sourceIde: 'codex',
+    targetIde: 'antigravity',
+    targetProviderMode: 'unknown',
+    strictLocalOnly: true,
+    lang: 'ru',
+    allowExtendedBudget: false,
+    items: [],
+    nextItemSeq: 1,
+    preview: null,
+    revealed: null,
+    lastErrorCode: '',
+    confirmWt: false,
+    confirmMode: false,
+    confirmRight: false,
+  },
   toasts: [],
 };
 
@@ -1542,6 +1568,153 @@ document.addEventListener('click', async (ev) => {
     if (action === 'rebuild-panel') {
       const res = await transport.callTool('app_rebuild_panel', { confirmAction: true });
       return addToast(res?.message || 'UI бандл пересобран');
+    }
+    if (action === 'cem-toggle') {
+      const cem = state.crossIdeM1;
+      if (cem.enabled) {
+        crossIdeSession.disable();
+        Object.assign(cem, { enabled: false, items: [], preview: null, revealed: null, lastErrorCode: '', confirmWt: false, confirmMode: false, confirmRight: false });
+        render();
+        return addToast('Cross-IDE M1 выключен, память сеанса очищена');
+      }
+      crossIdeSession.enable();
+      cem.enabled = true;
+      cem.lastErrorCode = '';
+      render();
+      return addToast('Cross-IDE M1 включён только в памяти сеанса');
+    }
+    if (action === 'cem-register-binding' || action === 'cem-add-item' || action === 'cem-remove-item' || action === 'cem-preview' || action === 'cem-confirm' || action === 'cem-reset') {
+      const cem = state.crossIdeM1;
+      if (!cem.enabled) return addToast('FEATURE_DISABLED', 'err');
+      const val = (id) => document.getElementById(id)?.value ?? '';
+      const chk = (id) => Boolean(document.getElementById(id)?.checked);
+      cem.projectId = val('cem-project-id').trim();
+      cem.repoId = val('cem-repo-id').trim();
+      cem.worktreeId = val('cem-worktree-id').trim();
+      cem.taskId = val('cem-task-id').trim();
+      cem.branch = val('cem-branch').trim();
+      cem.headSha = val('cem-head-sha').trim();
+      cem.sourceIde = val('cem-source-ide') || 'codex';
+      cem.targetIde = val('cem-target-ide') || 'antigravity';
+      cem.targetProviderMode = val('cem-provider-mode') || 'unknown';
+      cem.lang = val('cem-lang') || 'ru';
+      cem.strictLocalOnly = chk('cem-strict-local');
+      cem.allowExtendedBudget = chk('cem-ext-budget');
+      if (document.getElementById('cem-conf-wt')) cem.confirmWt = chk('cem-conf-wt');
+      if (document.getElementById('cem-conf-mode')) cem.confirmMode = chk('cem-conf-mode');
+      if (document.getElementById('cem-conf-right')) cem.confirmRight = chk('cem-conf-right');
+
+      if (action === 'cem-reset') {
+        crossIdeSession.reset();
+        Object.assign(cem, { items: [], preview: null, revealed: null, lastErrorCode: '', confirmWt: false, confirmMode: false, confirmRight: false });
+        render();
+        return addToast('Память сеанса M1 очищена');
+      }
+      if (action === 'cem-register-binding') {
+        const regRes = crossIdeSession.registerBinding({
+          projectId: cem.projectId,
+          repoId: cem.repoId,
+          worktreeId: cem.worktreeId,
+          taskId: cem.taskId,
+          branch: cem.branch,
+          headSha: cem.headSha,
+          allowedIdes: ['codex', 'antigravity'],
+          strictLocalOnly: cem.strictLocalOnly,
+        });
+        cem.lastErrorCode = regRes.ok ? '' : regRes.errorCode;
+        cem.preview = null;
+        cem.revealed = null;
+        render();
+        return regRes.ok ? addToast('Привязка M1 зафиксирована в памяти') : addToast(regRes.errorCode, 'err');
+      }
+      if (action === 'cem-add-item') {
+        const rawRef = val('cem-item-source').trim();
+        let source = null;
+        if (rawRef.startsWith('fragment:')) {
+          const rest = rawRef.slice('fragment:'.length);
+          const atIdx = rest.indexOf('@');
+          if (atIdx > 0 && atIdx < rest.length - 1) {
+            source = { type: 'fragment', fragmentId: rest.slice(0, atIdx), revision: rest.slice(atIdx + 1), content: val('cem-item-content') };
+          }
+        } else if (rawRef.startsWith('file:')) {
+          const rest = rawRef.slice('file:'.length);
+          const m = /^(.*?)(?:#L(\d+)-L(\d+))?$/.exec(rest);
+          if (m && m[1]) {
+            source = {
+              type: 'repo_file',
+              relPath: m[1],
+              ...(m[2] && m[3] ? { startLine: Number(m[2]), endLine: Number(m[3]) } : {}),
+              sha: cem.headSha,
+              content: val('cem-item-content'),
+            };
+          }
+        }
+        if (!source) {
+          cem.lastErrorCode = 'INVALID_SOURCE';
+          render();
+          return addToast('INVALID_SOURCE', 'err');
+        }
+        cem.items.push({
+          id: `item-${cem.nextItemSeq++}`,
+          kind: val('cem-item-kind') || 'observed_fact',
+          action: val('cem-item-action') || 'keep',
+          source,
+          sourceLabel: rawRef,
+          manualSummary: val('cem-item-summary'),
+          verificationStatus: val('cem-item-vstatus') || 'UNKNOWN',
+          checkedSha: cem.headSha,
+        });
+        cem.lastErrorCode = '';
+        cem.preview = null;
+        cem.revealed = null;
+        render();
+        return addToast('Пункт добавлен в выборку M1');
+      }
+      if (action === 'cem-remove-item') {
+        const rmId = btn.dataset.cemId;
+        cem.items = cem.items.filter((it) => it.id !== rmId);
+        cem.preview = null;
+        cem.revealed = null;
+        cem.lastErrorCode = '';
+        render();
+        return addToast('Пункт удалён из выборки');
+      }
+      if (action === 'cem-preview') {
+        const prevRes = await crossIdeSession.preparePreview({
+          projectId: cem.projectId,
+          worktreeId: cem.worktreeId,
+          taskId: cem.taskId,
+          branch: cem.branch,
+          headSha: cem.headSha,
+          sourceIde: cem.sourceIde,
+          targetIde: cem.targetIde,
+          targetProviderMode: cem.targetProviderMode,
+          lang: cem.lang,
+          allowExtendedBudget: cem.allowExtendedBudget,
+          items: cem.items,
+        });
+        cem.preview = prevRes.ok ? prevRes.preview : null;
+        cem.revealed = null;
+        cem.confirmWt = false;
+        cem.confirmMode = false;
+        cem.confirmRight = false;
+        cem.lastErrorCode = prevRes.ok ? '' : prevRes.errorCode;
+        render();
+        return prevRes.ok ? addToast('Предпросмотр брифа собран') : addToast(prevRes.errorCode, 'err');
+      }
+      if (action === 'cem-confirm') {
+        const confRes = await crossIdeSession.confirmAndReveal({
+          previewDigest: cem.preview?.briefSha256 || '',
+          confirmedWorktreeId: cem.confirmWt ? cem.worktreeId : '',
+          confirmedTargetIde: cem.confirmMode ? cem.targetIde : '',
+          confirmedProviderMode: cem.confirmMode ? cem.targetProviderMode : '',
+          confirmedRightToTransfer: cem.confirmRight,
+        });
+        cem.revealed = confRes.ok ? confRes : null;
+        cem.lastErrorCode = confRes.ok ? '' : confRes.errorCode;
+        render();
+        return confRes.ok ? addToast('Бриф открыт только для ручного копирования') : addToast(confRes.errorCode, 'err');
+      }
     }
   } catch (err) {
     addToast(err.message || 'Ошибка выполнения', 'err');
