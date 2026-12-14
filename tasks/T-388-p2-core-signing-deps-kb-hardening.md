@@ -1,7 +1,6 @@
 # T-388 — Harden DepsAudit SPDX coverage, signing v2, backup pinning/restore, KB inbox/sanitizer, CLI gate, and Oracle/MCP
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-388-p2-core-signing-deps-kb-hardening.md`

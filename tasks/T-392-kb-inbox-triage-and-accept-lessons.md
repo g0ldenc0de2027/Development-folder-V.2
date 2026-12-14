@@ -1,7 +1,6 @@
 # T-392 — Accept 4 vetted KB inbox drafts and sync catalog counts
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-392-kb-inbox-triage-and-accept-lessons.md`

@@ -1,7 +1,6 @@
 # T-391 — Close 36 merged in_progress task cards and refresh tasks/INDEX.md
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-391-p2-close-merged-cards-and-sync-index.md`

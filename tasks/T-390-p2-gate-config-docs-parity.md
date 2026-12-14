@@ -1,7 +1,6 @@
 # T-390 — Enforce checks-script coverage in quality-gate, align runtime/template configs, and reconcile docs
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-390-p2-gate-config-docs-parity.md`

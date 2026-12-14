@@ -1,7 +1,6 @@
 # T-384 — P0 security hardening (TemplateFeedback ID traversal, Control Center XSS, Desktop auth lockout)
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-384-p0-security-hardening.md`

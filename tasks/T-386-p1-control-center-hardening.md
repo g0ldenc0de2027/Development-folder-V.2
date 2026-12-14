@@ -1,7 +1,6 @@
 # T-386 — P1 Control Center fixes (template action, schema validation, viewer Origin, esbuild guard, tool auth, config lock, redaction, PID lifecycle)
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-386-p1-control-center-hardening.md`
