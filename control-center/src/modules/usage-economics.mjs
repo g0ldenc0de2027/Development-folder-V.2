@@ -464,21 +464,21 @@ export function createUsageEconomicsModule() {
           }
           const billingMode = args.billingMode === 'api_payg' ? 'api_payg' : 'subscription_included';
 
-          const cfg = await ctx.store.readControlConfig();
-          cfg.customPricing[modelKey] = {
-            inputPer1M: Math.round(inp * 10000) / 10000,
-            cachedInputPer1M: Math.round(cached * 10000) / 10000,
-            outputPer1M: Math.round(out * 10000) / 10000,
-            billingMode,
-          };
-          await ctx.store.writeControlConfig(cfg);
+          const savedCfg = await ctx.store.mutateControlConfig((cfg) => {
+            cfg.customPricing[modelKey] = {
+              inputPer1M: Math.round(inp * 10000) / 10000,
+              cachedInputPer1M: Math.round(cached * 10000) / 10000,
+              outputPer1M: Math.round(out * 10000) / 10000,
+              billingMode,
+            };
+          });
           cachedSnapshot = null;
           await ctx.store.appendOperatorAudit(
             'update_model_pricing',
             modelKey,
             `in=${inp}, cached=${cached}, out=${out}, mode=${billingMode}`,
           );
-          return { ok: true, modelKey, rate: cfg.customPricing[modelKey] };
+          return { ok: true, modelKey, rate: savedCfg.customPricing[modelKey] };
         },
       },
       {

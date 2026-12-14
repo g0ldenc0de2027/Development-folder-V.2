@@ -640,10 +640,10 @@ registerView({
               <table class="cc-table">
                 <thead><tr><th>Период (ИИ-флот)</th><th>Токены</th><th>API экв.</th><th>Экономия кэша</th></tr></thead>
                 <tbody>
-                  <tr><td>Сегодня</td><td class="mono">${fmtCompact(usageTotals.today?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.today?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.today?.cacheSavingsUsd)}</td></tr>
-                  <tr><td>7 дней</td><td class="mono">${fmtCompact(usageTotals.week?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.week?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.week?.cacheSavingsUsd)}</td></tr>
-                  <tr><td>30 дней</td><td class="mono">${fmtCompact(usageTotals.month?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.month?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.month?.cacheSavingsUsd)}</td></tr>
-                  <tr><td>Всё время</td><td class="mono">${fmtCompact(usageTotals.all?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.all?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.all?.cacheSavingsUsd)}</td></tr>
+                  <tr><td>Сегодня</td><td class="mono">${fmtCompact(usageTotals.today?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.today?.estimatedApiCostUsd ?? usageTotals.today?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.today?.cacheSavingsUsd)}</td></tr>
+                  <tr><td>7 дней</td><td class="mono">${fmtCompact(usageTotals.week?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.week?.estimatedApiCostUsd ?? usageTotals.week?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.week?.cacheSavingsUsd)}</td></tr>
+                  <tr><td>30 дней</td><td class="mono">${fmtCompact(usageTotals.month?.totalTokens)}</td><td class="mono">${fmtUsd(usageTotals.month?.estimatedApiCostUsd ?? usageTotals.month?.costUsd)}</td><td class="mono">${fmtUsd(usageTotals.month?.cacheSavingsUsd)}</td></tr>
+                  <tr><td>Всё время</td><td class="mono">${fmtCompact((usageTotals.allTime || usageTotals.all)?.totalTokens)}</td><td class="mono">${fmtUsd((usageTotals.allTime || usageTotals.all)?.estimatedApiCostUsd ?? (usageTotals.allTime || usageTotals.all)?.costUsd)}</td><td class="mono">${fmtUsd((usageTotals.allTime || usageTotals.all)?.cacheSavingsUsd)}</td></tr>
                 </tbody>
               </table>
             </div>

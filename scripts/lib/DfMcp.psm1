@@ -602,6 +602,7 @@ if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(r
 }
 const limit = Math.min(100, Math.max(1, Number.parseInt(limitRaw || '25', 10) || 25));
 const db = new DatabaseSync(realDb, { readOnly: true });
+db.exec('PRAGMA busy_timeout = 5000;');
 const tbl = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
 if (mode === 'status') {
   const counts = {};
@@ -638,9 +639,16 @@ if (mode === 'status') {
   };
   console.log(JSON.stringify({ initialized: true, mode, budgets, reservations: resv, cpao }));
 } else {
-  const rows = tbl('model_telemetry_stats')
-    ? db.prepare('SELECT provider_id, model_id, channel, effort_level, enabled, health_light, cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, runs_total, composite_score FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC LIMIT ?').all(limit)
-    : [];
+  let rows = [];
+  if (tbl('model_telemetry_stats')) {
+    const cols = new Set(db.prepare('PRAGMA table_info(model_telemetry_stats)').all().map((c) => c.name));
+    const selEffort = cols.has('effort_level') ? 'effort_level' : "'default' AS effort_level";
+    const selCliVer = cols.has('cli_version') ? 'cli_version' : 'NULL AS cli_version';
+    const selCliLatest = cols.has('cli_latest_version') ? 'cli_latest_version' : 'NULL AS cli_latest_version';
+    const selCliFresh = cols.has('cli_freshness_status') ? 'cli_freshness_status' : "'NOT_CHECKED' AS cli_freshness_status";
+    const selCliChecked = cols.has('cli_last_checked_utc') ? 'cli_last_checked_utc' : 'NULL AS cli_last_checked_utc';
+    rows = db.prepare(`SELECT provider_id, model_id, channel, ${selEffort}, enabled, health_light, ${selCliVer}, ${selCliLatest}, ${selCliFresh}, ${selCliChecked}, runs_total, composite_score FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC LIMIT ?`).all(limit);
+  }
   console.log(JSON.stringify({ initialized: true, mode, items: rows }));
 }
 '@

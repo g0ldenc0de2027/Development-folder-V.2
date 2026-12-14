@@ -2110,7 +2110,7 @@ export class ArbiterLedger {
       .prepare('SELECT * FROM reviews WHERE task_id = ? ORDER BY created_at_utc DESC LIMIT 1')
       .get(taskId) ?? null;
     const latestTrain = this.db
-      .prepare('SELECT * FROM merge_train WHERE task_id = ? ORDER BY position DESC LIMIT 1')
+      .prepare("SELECT * FROM merge_train WHERE task_id = ? AND status != 'SUPERSEDED' ORDER BY position DESC LIMIT 1")
       .get(taskId) ?? null;
 
     let derivedState = task.lifecycle_state;

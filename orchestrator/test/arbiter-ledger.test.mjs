@@ -612,3 +612,25 @@ test('Chaos Test #5: Hash-chain tamper detection, Derived status drift, GREEN/RE
     (err) => err.status === 2
   );
 });
+
+test('T-389 #1: P2-09 computeDerivedTaskStatus ignores SUPERSEDED merge_train rows', () => {
+  const dir = makeTempDir('arbiter-t389-train-');
+  const ledger = new ArbiterLedger(path.join(dir, 'runtime.sqlite'));
+  try {
+    ledger.createWave({ waveId: 'W-389', projectId: 'P-389', repoRoot: 'D:/repo', specEpoch: 'v1' });
+    ledger.enqueueTask({
+      taskId: 'T-389-MT', projectId: 'P-389', waveId: 'W-389', title: 'Train supersede check',
+      writeSet: ['src/mt.mjs'], baseSha: 'eeee'.repeat(10)
+    });
+    ledger.db.prepare(`
+      INSERT INTO merge_train (train_id, task_id, head_sha, base_sha, spec_epoch, high_trust_change, status, position, created_at_utc, updated_at_utc)
+      VALUES ('tr-1', 'T-389-MT', '1111', '0000', 'v1', 0, 'MERGED', 1, '2026-12-14T00:00:00Z', '2026-12-14T00:00:00Z'),
+             ('tr-2', 'T-389-MT', '2222', '0000', 'v1', 0, 'SUPERSEDED', 2, '2026-12-14T00:01:00Z', '2026-12-14T00:01:00Z')
+    `).run();
+    const derived = ledger.computeDerivedTaskStatus('T-389-MT');
+    assert.equal(derived.latestTrainStatus, 'MERGED');
+    assert.equal(derived.derivedState, 'MERGED');
+  } finally {
+    ledger.close();
+  }
+});

@@ -644,3 +644,14 @@ table.cc-table tr:hover td { background: rgba(148,163,184,0.04); }
 .cache-badge-low {
   background: var(--warn-bg); color: var(--warn); border-color: rgba(245, 158, 11, 0.45);
 }
+
+/* Accessible keyboard focus rings (P2-05) */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

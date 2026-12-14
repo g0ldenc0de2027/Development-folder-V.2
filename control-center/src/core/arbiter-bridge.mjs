@@ -54,10 +54,14 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
       return { ...empty, error: 'NODE_SQLITE_UNAVAILABLE' };
     }
     db = new sqliteMod.DatabaseSync(dbPath, { readOnly: true });
+    db.exec('PRAGMA busy_timeout = 5000;');
 
-    const stateRows = db
-      .prepare('SELECT lifecycle_state AS state, COUNT(*) AS cnt FROM tasks GROUP BY lifecycle_state')
-      .all();
+    const tblExists = (name) => Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name),
+    );
+    const stateRows = tblExists('tasks')
+      ? db.prepare('SELECT lifecycle_state AS state, COUNT(*) AS cnt FROM tasks GROUP BY lifecycle_state').all()
+      : [];
     const tasksByState = {};
     let tasksTotal = 0;
     for (const r of stateRows) {
@@ -65,13 +69,15 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
       tasksTotal += tasksByState[r.state];
     }
 
-    const activeRunsRow = db
-      .prepare("SELECT COUNT(*) AS cnt FROM runs WHERE state IN ('STARTING', 'RUNNING')")
-      .get();
-    const eventsRow = db.prepare('SELECT COUNT(*) AS cnt FROM events').get();
-    const statsRows = db
-      .prepare('SELECT * FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC')
-      .all();
+    const activeRunsRow = tblExists('runs')
+      ? db.prepare("SELECT COUNT(*) AS cnt FROM runs WHERE state IN ('STARTING', 'RUNNING')").get()
+      : { cnt: 0 };
+    const eventsRow = tblExists('events')
+      ? db.prepare('SELECT COUNT(*) AS cnt FROM events').get()
+      : { cnt: 0 };
+    const statsRows = tblExists('model_telemetry_stats')
+      ? db.prepare('SELECT * FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC').all()
+      : [];
 
     let totalRuns = 0;
     let totalSucceeded = 0;

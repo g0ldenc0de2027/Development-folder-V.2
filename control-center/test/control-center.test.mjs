@@ -5627,3 +5627,94 @@ test('R-022: missing duration, rate or FX is not a free day or an invented conve
   const hours = [...rendered.matchAll(/<title>[^<]*, часов ([^<]+)<\/title>/g)].map((m) => m[1]);
   assert.deepEqual(hours, ['0.25', '—', '0', '0.25']);
 });
+
+test('T-389: P2-04/P2-05/P2-09 project-cost usageTotals.allTime, shell-safe normalizeAgentEntry, runImmediately guards, v1 arbiter-bridge, and :focus-visible', async (t) => {
+  // 1. project-cost view renders usageTotals.allTime.estimatedApiCostUsd (not hardcoded usageTotals.all)
+  const costHtml = getView('project-cost').render({
+    dashboard: {
+      summaries: {
+        'project-analytics': {
+          configured: true,
+          projects: [{ id: 'demo', name: 'Demo', tasks: [], sources: [], cost: { forecastTotalRub: 1000, forecastTotalUsd: 12 } }],
+        },
+        'usage-economics': {
+          totals: {
+            today: { totalTokens: 1000, estimatedApiCostUsd: 1.25, cacheSavingsUsd: 0.1 },
+            week: { totalTokens: 2000, estimatedApiCostUsd: 2.5, cacheSavingsUsd: 0.2 },
+            month: { totalTokens: 3000, estimatedApiCostUsd: 3.75, cacheSavingsUsd: 0.3 },
+            allTime: { totalTokens: 9500, estimatedApiCostUsd: 42.5, cacheSavingsUsd: 4.5 },
+          },
+        },
+      },
+    },
+  });
+  assert.ok(costHtml.includes('$42.50'), 'project-cost renders allTime estimatedApiCostUsd');
+  assert.ok(costHtml.includes('$1.25'), 'project-cost renders today estimatedApiCostUsd');
+
+  // 2. normalizeAgentEntry strips unsafe shell metacharacters in command/argsTemplate
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-t389-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const dataDir = path.join(tmpDir, 'data');
+  const hubDir = path.join(tmpDir, 'hub');
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.mkdir(hubDir, { recursive: true });
+  const store = new ControlConfigStore({
+    roots: { pluginRoot: PLUGIN_ROOT, dataDir, hubRoot: hubDir, v2Root: '', kbRoot: '', configured: false },
+  });
+  await store.writeControlConfig({
+    agents: {
+      codex: { command: 'codex; whoami', argsTemplate: ['--safe', '$(calc)', '-q'] },
+      claude: { command: 'claude-cli', argsTemplate: ['--print'] },
+    },
+  });
+  const reloadedCfg = await store.readControlConfig();
+  assert.equal(reloadedCfg.agents.codex.command, '');
+  assert.deepEqual(reloadedCfg.agents.codex.argsTemplate, ['--safe', '-q']);
+  assert.equal(reloadedCfg.agents.claude.command, 'claude-cli');
+
+  // 3. app_create_ai_ticket(runImmediately) validates agent ID & write-set collision before creating ticket
+  await writeJsonAtomic(path.join(hubDir, 'tickets-custom.json'), {
+    schemaVersion: 1,
+    tickets: [{ id: 'T-RUN', writeSet: ['scripts/shared.ps1'], status: 'in_progress' }],
+  });
+  const qwMod = createQueueWorkbenchesModule();
+  const createTicketTool = qwMod.tools.find((tl) => tl.name === 'app_create_ai_ticket');
+  const mockCtx = {
+    roots: { hubRoot: hubDir, v2Root: tmpDir, kbRoot: '' },
+    store,
+    supervisor: {
+      listJobs: () => [{ status: 'running', ticketId: 'T-RUN' }],
+      launchPowershellJob: () => { throw new Error('SHOULD_NOT_LAUNCH'); },
+    },
+  };
+  await assert.rejects(
+    () => createTicketTool.handler({
+      id: 'T-BAD-AGT', title: 'Bad agent', writeSet: ['scripts/other.ps1'],
+      runImmediately: true, agent: 'codex;evil',
+    }, mockCtx),
+    /INVALID_AGENT_ID/,
+  );
+  await assert.rejects(
+    () => createTicketTool.handler({
+      id: 'T-COLLIDE', title: 'Collide', writeSet: ['scripts/shared.ps1'],
+      runImmediately: true, agent: 'codex',
+    }, mockCtx),
+    /WRITESET_COLLISION_WITH_RUNNING:T-RUN/,
+  );
+
+  // 4. readArbiterLedgerSnapshot tolerates minimal v1 DB without tasks/runs/events crash
+  const v1DbDir = path.join(tmpDir, 'v1-proj', '.work', 'arbiter');
+  await fs.mkdir(v1DbDir, { recursive: true });
+  const v1DbPath = path.join(v1DbDir, 'runtime.sqlite');
+  const v1Db = new DatabaseSync(v1DbPath);
+  v1Db.exec('CREATE TABLE model_telemetry_stats (provider_id TEXT, model_id TEXT, channel TEXT, enabled INTEGER, health_light TEXT, runs_total INTEGER, composite_score REAL); INSERT INTO model_telemetry_stats VALUES (\'codex\', \'gpt-5.3\', \'CLI\', 1, \'GREEN\', 4, 88);');
+  v1Db.close();
+  const snapV1 = await readArbiterLedgerSnapshot(path.join(tmpDir, 'v1-proj'));
+  assert.equal(snapV1.available, true);
+  assert.equal(snapV1.telemetryRows.length, 1);
+  assert.equal(snapV1.telemetryRows[0].cliFreshnessStatus, 'NOT_CHECKED');
+
+  // 5. styles.css preserves :focus-visible outline for keyboard accessibility
+  const cssText = await fs.readFile(path.join(PLUGIN_ROOT, 'src', 'ui', 'styles.css'), 'utf8');
+  assert.ok(cssText.includes(':focus-visible'));
+});

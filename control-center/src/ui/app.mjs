@@ -153,8 +153,23 @@ function maybeAutoScanFreeModels() {
 }
 
 function getViewerPort() {
-  const raw = Number(state.dashboard?.summaries?.['queue-workbenches']?.projectViewer?.port);
-  return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 8765;
+  const summaries = state.dashboard?.summaries || {};
+  const candidates = [
+    summaries['queue-workbenches']?.projectViewer,
+    summaries['project-analytics']?.projectViewer,
+    state.dashboard?.projectViewer,
+  ];
+  for (const pv of candidates) {
+    const raw = Number(pv?.port);
+    if (Number.isInteger(raw) && raw >= 1024 && raw <= 65535) return raw;
+    if (typeof pv?.url === 'string' && pv.url) {
+      try {
+        const parsedPort = Number(new URL(pv.url).port);
+        if (Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535) return parsedPort;
+      } catch {}
+    }
+  }
+  return 8765;
 }
 
 function setActiveTab(tabId) {
