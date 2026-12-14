@@ -60,6 +60,7 @@ try {
         AuditLogPath           = $auditFile
         DefaultCallerProjectId = $projId
         DefaultCallerRole      = 'role:lead-ai'
+        AllowedExternalRoots   = @($fixtureRoot)
     }
 
     $passportPath = Join-Path $projRoot '.etalon.json'
@@ -302,9 +303,12 @@ try {
     $bvMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"backup_verify","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($bvMiss.result.isError -and ($bvMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_ARCHIVE_PATH_REQUIRED') 'MCP backup_verify rejects missing archivePath fail-closed'
 
+    $repoCatObj = [IO.File]::ReadAllText((Join-Path $repoRoot 'knowledge/catalog.json'), $utf8) | ConvertFrom-Json
+    $repoProjId = [string]$repoCatObj.projectId
     $repoCtx = @{
         ProjectRoot = $repoRoot; IndexPath = $indexFile; AuditLogPath = $auditFile
-        DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai'
+        DefaultCallerProjectId = $repoProjId; DefaultCallerRole = 'role:lead-ai'
+        AllowedExternalRoots   = @($fixtureRoot)
     }
     $drCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"doctor_report","arguments":{"mode":"standard"}}}' -Context $repoCtx) | ConvertFrom-Json
     $drOut = $drCall.result.content[0].text | ConvertFrom-Json
@@ -623,7 +627,7 @@ try {
         }
         $ovPayload.signatureBase64 = [Convert]::ToBase64String($lcKey.SignData($utf8.GetBytes(($ovPayload | ConvertTo-Json -Compress)), [Security.Cryptography.HashAlgorithmName]::SHA256))
         [IO.File]::WriteAllText((Join-Path $lcMcpProj 'plan/lifecycle-state.json'), (@{ currentState = 'SCOPE_BASELINE'; riskProfile = 'Full'; humanOverrides = @($ovPayload) } | ConvertTo-Json -Depth 5), $utf8)
-        $lcCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId }
+        $lcCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:owner'; AllowedExternalRoots = @($fixtureRoot) }
         $lcReq = (@{ jsonrpc = '2.0'; id = 704; method = 'tools/call'; params = @{ name = 'lifecycle_status'; arguments = @{ targetState = 'SPEC_READY'; trustedApprovalKeysPath = $lcKeysPath } } } | ConvertTo-Json -Depth 6 -Compress)
         $lcCall = (Invoke-McpRequest -RequestJson $lcReq -Context $lcCtx) | ConvertFrom-Json
         $lcPayload = $lcCall.result.content[0].text | ConvertFrom-Json
@@ -666,6 +670,94 @@ db.close();
             $oBg.cpao.acceptedOutcomes -eq 5 -and
             $oBg.cpao.costPerAcceptedOutcomeUsd -eq 2.5
         ) 'A3-14: orch_status returns activeRuns, orch_tasks returns latestAssignmentStatus, and orch_budget returns cpao'
+
+        # P2-09: orch_telemetry degrades cleanly on v1 model_telemetry_stats without v2 effort/cli columns
+        $v1ArbDir = Join-Path $fixtureRoot 'arb-v1-proj/.work/arbiter'
+        [void][IO.Directory]::CreateDirectory($v1ArbDir)
+        [IO.File]::WriteAllText((Join-Path $fixtureRoot 'arb-v1-proj/.etalon.json'), $etalon, $utf8)
+        $v1ArbDb = (Join-Path $v1ArbDir 'runtime.sqlite').Replace('\', '/')
+        $v1Sql = @(
+            'CREATE TABLE model_telemetry_stats (provider_id TEXT NOT NULL, model_id TEXT NOT NULL, channel TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, health_light TEXT NOT NULL DEFAULT ''GREEN'', runs_total INTEGER NOT NULL DEFAULT 0, composite_score REAL NOT NULL DEFAULT 0, PRIMARY KEY (provider_id, model_id, channel));',
+            "INSERT INTO model_telemetry_stats VALUES ('codex', 'gpt-5.3-codex', 'CLI', 1, 'GREEN', 7, 94.5);"
+        ) -join ' '
+        "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('$v1ArbDb'); db.exec($(ConvertTo-Json $v1Sql -Compress)); db.close();" | & $nodeExe --input-type=module -
+        $v1Ctx = @{ ProjectRoot = (Join-Path $fixtureRoot 'arb-v1-proj'); DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai' }
+        $v1Tel = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":710,"method":"tools/call","params":{"name":"orch_telemetry","arguments":{"limit":5}}}' -Context $v1Ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+        Assert-That ($v1Tel.initialized -and $v1Tel.items.Count -eq 1 -and $v1Tel.items[0].effort_level -ceq 'default' -and $v1Tel.items[0].cli_freshness_status -ceq 'NOT_CHECKED') 'P2-09: orch_telemetry supports v1 telemetry schema missing effort/cli columns'
+
+        # P2-08: gate_run validates catalog.json record paths & contentSha256 fail-closed
+        $badKbProj = Join-Path $fixtureRoot 'gate-bad-kb'
+        [void][IO.Directory]::CreateDirectory((Join-Path $badKbProj 'knowledge/records'))
+        [IO.File]::WriteAllText((Join-Path $badKbProj 'knowledge/records/r1.md'), "# R1`nok", $utf8)
+        $badCat = @{
+            schemaVersion = 2; projectId = $projId
+            records = @(@{ id = 'r1'; status = 'accepted'; path = 'knowledge/records/r1.md'; contentSha256 = ('0' * 64) })
+        }
+        [IO.File]::WriteAllText((Join-Path $badKbProj 'knowledge/catalog.json'), ($badCat | ConvertTo-Json -Depth 5), $utf8)
+        $badKbCtx = @{ ProjectRoot = $badKbProj; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai' }
+        $badGateCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":709,"method":"tools/call","params":{"name":"gate_run","arguments":{"level":"quick"}}}' -Context $badKbCtx) | ConvertFrom-Json
+        $badGatePayload = $badGateCall.result.content[0].text | ConvertFrom-Json
+        Assert-That ($badGatePayload.status -ceq 'fail' -and $badGatePayload.kbIndexReady -eq $false) 'P2-08: MCP gate_run fails closed on KB contentSha256 mismatch'
+
+        # P1-01 & P1-02: MCP ACL / restricted kb_promote_preview & host path confinement regressions
+        $secKbProj = Join-Path $fixtureRoot 'mcp-sec-kb'
+        [void][IO.Directory]::CreateDirectory((Join-Path $secKbProj 'knowledge/records'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $secKbProj 'plan'))
+        [IO.File]::WriteAllText((Join-Path $secKbProj '.etalon.json'), (@{ schemaVersion = 1; projectId = $projId; tier = 'C3'; ndaLevel = 'strict-local-only' } | ConvertTo-Json -Depth 4) + "`n", $utf8)
+        $restMd = Join-Path $secKbProj 'knowledge/records/top-secret.md'
+        [IO.File]::WriteAllText($restMd, "# Restricted Note`nPrivate architecture rationale.`n", $utf8)
+        $restSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($restMd))).ToLowerInvariant()
+        $secCat = [ordered]@{
+            schemaVersion = 2; collectionId = $projId; projectId = $projId
+            records       = @(
+                [ordered]@{
+                    id = 'top-secret'; kind = 'decision'; title = 'Restricted Note'; status = 'accepted'
+                    path = 'knowledge/records/top-secret.md'; contentSha256 = $restSha
+                    originProjectId = $projId; scope = 'project'; classification = 'restricted'
+                    audience = @('role:owner'); recordedAt = '2026-12-01T00:00:00Z'
+                    sources = @('owner:2026-12-01'); review = @{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $restSha; evidence = @('T-385') }
+                },
+                [ordered]@{
+                    id = 'internal-note'; kind = 'decision'; title = 'Internal Note'; status = 'accepted'
+                    path = 'knowledge/records/top-secret.md'; contentSha256 = $restSha
+                    originProjectId = $projId; scope = 'project'; classification = 'internal'
+                    audience = @("project:$projId", 'role:owner'); recordedAt = '2026-12-01T00:00:00Z'
+                    sources = @('owner:2026-12-01'); review = @{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $restSha; evidence = @('T-385') }
+                }
+            )
+        }
+        [IO.File]::WriteAllText((Join-Path $secKbProj 'knowledge/catalog.json'), ($secCat | ConvertTo-Json -Depth 10) + "`n", $utf8)
+        $ownerSecCtx = @{ ProjectRoot = $secKbProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:owner'; AllowedExternalRoots = @($promSharedFixture) }
+        $otherSecCtx = @{ ProjectRoot = $secKbProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $otherProj; DefaultCallerRole = 'role:worker'; AllowedExternalRoots = @($promSharedFixture) }
+
+        $promRestReq = (@{ jsonrpc = '2.0'; id = 8001; method = 'tools/call'; params = @{ name = 'kb_promote_preview'; arguments = @{ recordId = 'top-secret'; sharedRoot = $promSharedFixture } } } | ConvertTo-Json -Depth 6 -Compress)
+        $promRestRes = (Invoke-McpRequest -RequestJson $promRestReq -Context $ownerSecCtx) | ConvertFrom-Json
+        Assert-That ($promRestRes.result.isError -and ($promRestRes.result.content[0].text | ConvertFrom-Json).error -ceq 'KB_PROMOTE_CLASSIFICATION_FORBIDDEN') 'P1-01: kb_promote_preview blocks restricted records'
+
+        $promAclReq = (@{ jsonrpc = '2.0'; id = 8002; method = 'tools/call'; params = @{ name = 'kb_promote_preview'; arguments = @{ recordId = 'internal-note'; sharedRoot = $promSharedFixture } } } | ConvertTo-Json -Depth 6 -Compress)
+        $promAclRes = (Invoke-McpRequest -RequestJson $promAclReq -Context $otherSecCtx) | ConvertFrom-Json
+        Assert-That ($promAclRes.result.isError -and ($promAclRes.result.content[0].text | ConvertFrom-Json).error -ceq 'KB_PROMOTE_ACL_DENIED') 'P1-01: kb_promote_preview blocks cross-project worker callers'
+
+        $promSelfSharedReq = (@{ jsonrpc = '2.0'; id = 8003; method = 'tools/call'; params = @{ name = 'kb_promote_preview'; arguments = @{ recordId = 'internal-note'; sharedRoot = $secKbProj } } } | ConvertTo-Json -Depth 6 -Compress)
+        $promSelfSharedRes = (Invoke-McpRequest -RequestJson $promSelfSharedReq -Context $ownerSecCtx) | ConvertFrom-Json
+        Assert-That ($promSelfSharedRes.result.isError -and ($promSelfSharedRes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_PATH_OUTSIDE_ALLOWED_ROOTS') 'P1-01: kb_promote_preview rejects sharedRoot equal to ProjectRoot'
+
+        $lcUnboundRes = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":8004,"method":"tools/call","params":{"name":"lifecycle_status","arguments":{}}}' -Context @{ ProjectRoot = $lcMcpProj }) | ConvertFrom-Json
+        Assert-That ($lcUnboundRes.result.isError -and ($lcUnboundRes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_SESSION_UNBOUND') 'P1-02: lifecycle_status requires bound session'
+
+        $lcWorkerKeysCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:worker'; AllowedExternalRoots = @($fixtureRoot) }
+        $lcWorkerRes = (Invoke-McpRequest -RequestJson $lcReq -Context $lcWorkerKeysCtx) | ConvertFrom-Json
+        Assert-That ($lcWorkerRes.result.isError -and ($lcWorkerRes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TRUSTED_KEYS_OWNER_REQUIRED') 'P1-02: lifecycle_status restricts trustedApprovalKeysPath to role:owner'
+
+        $strictCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai' }
+        $extPlRes = (Invoke-McpRequest -RequestJson $plReq -Context $strictCtx) | ConvertFrom-Json
+        $extBvRes = (Invoke-McpRequest -RequestJson $bvReq -Context $strictCtx) | ConvertFrom-Json
+        $extCrRes = (Invoke-McpRequest -RequestJson $mcpCrReq -Context $strictCtx) | ConvertFrom-Json
+        Assert-That (
+            $extPlRes.result.isError -and ($extPlRes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_PATH_OUTSIDE_ALLOWED_ROOTS' -and
+            $extBvRes.result.isError -and ($extBvRes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_PATH_OUTSIDE_ALLOWED_ROOTS' -and
+            $extCrRes.result.isError -and ($extCrRes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_PATH_OUTSIDE_ALLOWED_ROOTS'
+        ) 'P1-02: profile_list, backup_verify, and handover_cleanroom_verify reject paths outside AllowedExternalRoots'
     } finally {
         $lcKey.Dispose()
     }

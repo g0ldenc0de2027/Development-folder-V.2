@@ -35,7 +35,7 @@ async function queryRepoPrs(repoLabel, repoDir) {
         '--limit',
         '30',
         '--json',
-        'number,title,headRefName,url,mergeStateStatus,statusCheckRollup,updatedAt,isDraft',
+        'number,title,headRefName,headRefOid,baseRefOid,url,mergeStateStatus,statusCheckRollup,updatedAt,isDraft',
       ],
       { cwd: repoDir, timeout: 10000, windowsHide: true },
     );
@@ -48,6 +48,8 @@ async function queryRepoPrs(repoLabel, repoDir) {
         number: pr.number,
         title: pr.title,
         headRefName: pr.headRefName,
+        headRefOid: pr.headRefOid || '',
+        baseRefOid: pr.baseRefOid || '',
         url: pr.url,
         isDraft: Boolean(pr.isDraft),
         mergeStateStatus: mergeState,

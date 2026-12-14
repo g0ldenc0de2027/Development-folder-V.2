@@ -153,8 +153,23 @@ function maybeAutoScanFreeModels() {
 }
 
 function getViewerPort() {
-  const raw = Number(state.dashboard?.summaries?.['queue-workbenches']?.projectViewer?.port);
-  return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 8765;
+  const summaries = state.dashboard?.summaries || {};
+  const candidates = [
+    summaries['queue-workbenches']?.projectViewer,
+    summaries['project-analytics']?.projectViewer,
+    state.dashboard?.projectViewer,
+  ];
+  for (const pv of candidates) {
+    const raw = Number(pv?.port);
+    if (Number.isInteger(raw) && raw >= 1024 && raw <= 65535) return raw;
+    if (typeof pv?.url === 'string' && pv.url) {
+      try {
+        const parsedPort = Number(new URL(pv.url).port);
+        if (Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535) return parsedPort;
+      } catch {}
+    }
+  }
+  return 8765;
 }
 
 function setActiveTab(tabId) {
@@ -1013,7 +1028,7 @@ document.addEventListener('click', async (ev) => {
       return addToast(`4-Tier Cache Test: Prefix Score ${score}/100 · Сжатие тестов -${pct}%`);
     }
     if (action === 'clear-local-cas') {
-      await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache' });
+      await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache', confirmAction: true });
       await refreshDashboard(true);
       return addToast('Локальный CAS-кэш и счётчики сжатия очищены');
     }
@@ -1458,6 +1473,7 @@ document.addEventListener('click', async (ev) => {
         targetId,
         tier: document.getElementById('spec-tier-select')?.value || 'C2',
         strict: Boolean(document.getElementById('spec-strict-chk')?.checked),
+        confirmAction: btn.dataset.check === 'run_quality_gate',
       });
       await refreshDashboard(true);
       return addToast(res?.backgroundJob ? `Quality Gate запущен в фоне (${res.backgroundJob.jobId})` : `Проверка ${btn.dataset.check} завершена`);

@@ -25,7 +25,7 @@ export function computeFiveAxisIndependenceScore({
 
   return {
     score: Number(score.toFixed(4)),
-    axes: { providerFamily, principal, binary, contextIsolation: ctx, lineage },
+    axes: { providerFamily, provider: providerFamily, principal, binary, contextIsolation: ctx, context: ctx, lineage },
   };
 }
 

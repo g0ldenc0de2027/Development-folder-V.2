@@ -404,6 +404,23 @@ export function createQueueWorkbenchesModule() {
             ? `& '${pwsh}' -NoLogo -NoProfile -File scripts/kb.ps1 check`
             : `& '${pwsh}' -NoLogo -NoProfile -File tests/df-cli-regressions.ps1`;
 
+          const shouldRunImmediately = Boolean(args?.runImmediately && !cfg.queuePaused);
+          const launchAgent = String(args?.agent || 'auto').trim().toLowerCase();
+          if (shouldRunImmediately) {
+            if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(launchAgent)) {
+              throw new Error('INVALID_AGENT_ID');
+            }
+            const runningIds = supervisor.listJobs().filter((j) => j.status === 'running' && j.ticketId).map((j) => j.ticketId);
+            const candidateSet = new Set(writeSet.map((p) => p.toLowerCase()));
+            for (const otherId of runningIds) {
+              const other = manifest.tickets.find((t) => t.id === otherId);
+              const overlap = (other?.writeSet || []).some((p) => candidateSet.has(normalizeRepoPath(p).toLowerCase()));
+              if (overlap) {
+                throw new Error(`WRITESET_COLLISION_WITH_RUNNING:${otherId}`);
+              }
+            }
+          }
+
           const newTicket = {
             id,
             repo: args?.repo === 'KB' ? 'KB' : 'V2',
@@ -426,14 +443,13 @@ export function createQueueWorkbenchesModule() {
           await store.appendOperatorAudit('create_ai_ticket', id, `manifest=${manifestName}, files=${writeSet.length}`);
 
           let launchedJob = null;
-          if (args?.runImmediately && !cfg.queuePaused) {
+          if (shouldRunImmediately) {
             const orchScript = path.join(roots.hubRoot, 'Invoke-AutoOrchestrator.ps1');
-            const agent = String(args?.agent || 'auto').trim().toLowerCase();
             const jobArgs = [
               '-Action', 'RunTicket',
               '-TicketId', id,
               '-ManifestPath', manifestPath,
-              '-Agent', agent,
+              '-Agent', launchAgent,
               '-ControlConfigPath', store.controlConfigPath,
             ];
             if (args?.model) jobArgs.push('-Model', String(args.model).trim());
@@ -441,7 +457,7 @@ export function createQueueWorkbenchesModule() {
             launchedJob = supervisor.launchPowershellJob({
               kind: 'run_ticket',
               ticketId: id,
-              agent,
+              agent: launchAgent,
               model: String(args?.model || 'default'),
               reasoningEffort: String(args?.reasoningEffort || 'default'),
               cwd: roots.hubRoot,

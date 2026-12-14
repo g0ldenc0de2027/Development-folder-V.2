@@ -282,6 +282,80 @@ try {
         (@($tplFeedbackCfg.managedPrefixes) -ccontains 'desktop/')
     ) 'config/template-feedback.json managedPrefixes includes orchestrator/ and desktop/'
 
+    # 12. P0-01: Malicious proposal ID traversal in bundle JSON, Approve, and Deny fail closed without writing outside inbox
+    $travZip = Join-Path $scratchRoot 'evil-id-traversal.zip'
+    $travProp = [ordered]@{
+        schemaVersion       = 1
+        id                  = '../../../escaped-p0'
+        createdAtUtc        = [DateTime]::UtcNow.ToString('o')
+        status              = 'exported'
+        originAlias         = 'copy-a'
+        baseTemplateVersion = '1.0.0-v3.21'
+        baseTemplateSha     = ('a' * 40)
+        category            = 'bugfix'
+        severity            = 'p1'
+        title               = 'Traversal ID probe'
+        problem             = 'Untrusted bundle ID must not escape inbox directory'
+        solution            = 'Enforce strict proposal ID format and directory containment'
+        verificationSteps   = @('Run regression test')
+        touchedFiles        = @('scripts/helper.ps1')
+        patchMode           = 'metadata_only'
+        sanitizedPatch      = $null
+        contentSha256       = ''
+    }
+    $travCanon = [ordered]@{
+        schemaVersion       = [int]$travProp['schemaVersion']
+        baseTemplateVersion = [string]$travProp['baseTemplateVersion']
+        baseTemplateSha     = [string]$travProp['baseTemplateSha']
+        category            = [string]$travProp['category']
+        severity            = [string]$travProp['severity']
+        title               = [string]$travProp['title']
+        problem             = [string]$travProp['problem']
+        solution            = [string]$travProp['solution']
+        verificationSteps   = @($travProp['verificationSteps'] | ForEach-Object { [string]$_ })
+        touchedFiles        = @($travProp['touchedFiles'] | ForEach-Object { [string]$_ } | Sort-Object)
+        sanitizedPatch      = $null
+    }
+    $travCanonJson = $travCanon | ConvertTo-Json -Depth 6 -Compress
+    $travProp['contentSha256'] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($travCanonJson))).ToLowerInvariant()
+    $travBytes = $utf8.GetBytes((($travProp | ConvertTo-Json -Depth 6) -replace "`r`n", "`n") + "`n")
+    $travSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($travBytes)).ToLowerInvariant()
+    $travManifest = [ordered]@{
+        schemaVersion = 1
+        bundleKind    = 'df-template-feedback-v1'
+        createdAtUtc  = [DateTime]::UtcNow.ToString('o')
+        itemCount     = 1
+        entries       = @(
+            [ordered]@{
+                id            = $travProp['id']
+                path          = 'proposals/safe.json'
+                sha256        = $travSha
+                bytes         = $travBytes.LongLength
+                contentSha256 = $travProp['contentSha256']
+            }
+        )
+    }
+    $travManBytes = $utf8.GetBytes((($travManifest | ConvertTo-Json -Depth 6) -replace "`r`n", "`n") + "`n")
+    $tz = [IO.Compression.ZipFile]::Open($travZip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($item in @(@{ n = 'proposals/safe.json'; b = $travBytes }, @{ n = 'bundle-manifest.json'; b = $travManBytes })) {
+            $e = $tz.CreateEntry($item.n)
+            $s = $e.Open()
+            try { $s.Write($item.b, 0, $item.b.Length) } finally { $s.Dispose() }
+        }
+    } finally {
+        $tz.Dispose()
+    }
+    $travZipHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($travZip))).ToLowerInvariant()
+    [IO.File]::WriteAllText("$travZip.sha256.json", (@{ sha256 = $travZipHash } | ConvertTo-Json), $utf8)
+    Assert-ThrowsCode { Import-DfTemplateFeedbackBundle -TemplateRoot $tplRoot -BundlePath $travZip } 'TEMPLATE_FEEDBACK_INVALID_ID' 'Import rejects proposal JSON id traversal fail-closed'
+    Assert-That (
+        (-not (Test-Path -LiteralPath (Join-Path $tplRoot 'escaped-p0.json'))) -and
+        (-not (Test-Path -LiteralPath (Join-Path $scratchRoot 'escaped-p0.json')))
+    ) 'Malicious proposal id does not write outside inbox directory'
+    Assert-ThrowsCode { Approve-DfTemplateInboxItem -TemplateRoot $tplRoot -Id '../evil' } 'TEMPLATE_FEEDBACK_INVALID_ID' 'Approve rejects traversal id fail-closed'
+    Assert-ThrowsCode { Deny-DfTemplateInboxItem -TemplateRoot $tplRoot -Id '../evil' -Reason 'bad' } 'TEMPLATE_FEEDBACK_INVALID_ID' 'Deny rejects traversal id fail-closed'
+
     Write-Output "DF-TEMPLATE-FEEDBACK-REGRESSIONS: $passed passed, 0 failed"
 } finally {
     if (Test-Path -LiteralPath $scratchRoot) {

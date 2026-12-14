@@ -143,7 +143,7 @@ export function consumePermitInTx(db, {
     throw new ArbiterError('ERR_INVALID_PERMIT_CONSUME', 400, 'permitId and reservationId are required.');
   }
 
-  return withImmediateTx(db, () => {
+  const txResult = withImmediateTx(db, () => {
     const permit = getPermit(db, permitId);
     if (!permit) {
       throw new ArbiterError('ERR_PERMIT_NOT_FOUND', 404, `Permit "${permitId}" not found.`);
@@ -168,10 +168,12 @@ export function consumePermitInTx(db, {
     const expMs = Date.parse(permit.expires_utc);
     if (Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs > expMs) {
       db.prepare("UPDATE permits SET state = 'EXPIRED' WHERE permit_id = ? AND state = 'ISSUED'").run(permitId);
-      throw new ArbiterError('ERR_PERMIT_EXPIRED', 410, `Permit "${permitId}" expired at ${permit.expires_utc}.`, {
-        permitId,
-        expiresUtc: permit.expires_utc
-      });
+      return {
+        __expiredError: new ArbiterError('ERR_PERMIT_EXPIRED', 410, `Permit "${permitId}" expired at ${permit.expires_utc}.`, {
+          permitId,
+          expiresUtc: permit.expires_utc
+        })
+      };
     }
 
     if (target && permit.target !== target) {
@@ -282,6 +284,11 @@ export function consumePermitInTx(db, {
 
     return getPermit(db, permitId);
   });
+
+  if (txResult?.__expiredError) {
+    throw txResult.__expiredError;
+  }
+  return txResult;
 }
 
 /**

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { redactSecrets } from './redaction.mjs';
 import { tokenCraftChange } from './token-craft-change.mjs';
 
 function emptyPeriod() {
@@ -203,7 +204,7 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
     const compactTokens = row.compact_tokens;
     return {
       id: String(row.id || ''),
-      command: String(row.command || '').slice(0, 80),
+      command: redactSecrets(String(row.command || '')).slice(0, 80),
       contentType: String(row.content_type || 'text'),
       exitCode: Number(row.exit_code || 0),
       rawTokens,

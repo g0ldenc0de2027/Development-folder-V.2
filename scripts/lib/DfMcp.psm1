@@ -92,6 +92,45 @@ function Test-McpCronContext {
     return $false
 }
 
+function Assert-McpAllowedPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][hashtable]$Context,
+        [bool]$MustExist = $true,
+        [bool]$AllowProjectRoot = $true,
+        [string[]]$ExtraAllowedRoots = @()
+    )
+
+    $full = Assert-KbLocalPath -Path $Path -MustExist $MustExist
+    $allowedRoots = [Collections.Generic.List[string]]::new()
+    if ($AllowProjectRoot) {
+        $allowedRoots.Add((Assert-KbLocalPath -Path $ProjectRoot -MustExist $false))
+    }
+    if ($Context.ContainsKey('AllowedExternalRoots') -and $null -ne $Context['AllowedExternalRoots']) {
+        foreach ($r in @($Context['AllowedExternalRoots'])) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$r)) {
+                $allowedRoots.Add((Assert-KbLocalPath -Path ([string]$r) -MustExist $false))
+            }
+        }
+    }
+    foreach ($r in @($ExtraAllowedRoots)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$r)) {
+            $allowedRoots.Add((Assert-KbLocalPath -Path ([string]$r) -MustExist $false))
+        }
+    }
+
+    foreach ($root in $allowedRoots) {
+        $normRoot = $root.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+        $prefix = $normRoot + [IO.Path]::DirectorySeparatorChar
+        if ($full.Equals($normRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            $full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            return $full
+        }
+    }
+    throw 'MCP_PATH_OUTSIDE_ALLOWED_ROOTS'
+}
+
 function Invoke-McpCleanGit {
     param(
         [Parameter(Mandatory)][string]$WorkingDirectory,
@@ -602,6 +641,7 @@ if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(r
 }
 const limit = Math.min(100, Math.max(1, Number.parseInt(limitRaw || '25', 10) || 25));
 const db = new DatabaseSync(realDb, { readOnly: true });
+db.exec('PRAGMA busy_timeout = 5000;');
 const tbl = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
 if (mode === 'status') {
   const counts = {};
@@ -638,9 +678,16 @@ if (mode === 'status') {
   };
   console.log(JSON.stringify({ initialized: true, mode, budgets, reservations: resv, cpao }));
 } else {
-  const rows = tbl('model_telemetry_stats')
-    ? db.prepare('SELECT provider_id, model_id, channel, effort_level, enabled, health_light, cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, runs_total, composite_score FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC LIMIT ?').all(limit)
-    : [];
+  let rows = [];
+  if (tbl('model_telemetry_stats')) {
+    const cols = new Set(db.prepare('PRAGMA table_info(model_telemetry_stats)').all().map((c) => c.name));
+    const selEffort = cols.has('effort_level') ? 'effort_level' : "'default' AS effort_level";
+    const selCliVer = cols.has('cli_version') ? 'cli_version' : 'NULL AS cli_version';
+    const selCliLatest = cols.has('cli_latest_version') ? 'cli_latest_version' : 'NULL AS cli_latest_version';
+    const selCliFresh = cols.has('cli_freshness_status') ? 'cli_freshness_status' : "'NOT_CHECKED' AS cli_freshness_status";
+    const selCliChecked = cols.has('cli_last_checked_utc') ? 'cli_last_checked_utc' : 'NULL AS cli_last_checked_utc';
+    rows = db.prepare(`SELECT provider_id, model_id, channel, ${selEffort}, enabled, health_light, ${selCliVer}, ${selCliLatest}, ${selCliFresh}, ${selCliChecked}, runs_total, composite_score FROM model_telemetry_stats ORDER BY composite_score DESC, runs_total DESC LIMIT ?`).all(limit);
+  }
   console.log(JSON.stringify({ initialized: true, mode, items: rows }));
 }
 '@
@@ -808,6 +855,7 @@ function Invoke-McpToolCall {
         $requiresFullBinding = $cloudEgress -or $Name -cin @(
             'kb_recall', 'kb_graph', 'kb_capture_draft', 'profile_list',
             'task_get_context', 'gate_run', 'handover_preview', 'backup_verify', 'kb_promote_preview',
+            'artifact_verify_signature', 'lifecycle_status',
             'task_packet_preview', 'handover_cleanroom_verify', 'spec_scaffold_tests_preview'
         )
         if ($requiresFullBinding -and ([string]::IsNullOrWhiteSpace($callerProject) -or [string]::IsNullOrWhiteSpace($callerRole))) {
@@ -991,8 +1039,38 @@ function Invoke-McpToolCall {
                 $kbPass = $true
                 $catPath = Join-Path $projectRoot 'knowledge/catalog.json'
                 if (Test-Path -LiteralPath $catPath -PathType Leaf) {
-                    try { $null = [IO.File]::ReadAllText($catPath, $script:McpUtf8) | ConvertFrom-Json -Depth 32 }
-                    catch { $kbPass = $false }
+                    try {
+                        $catObj = [IO.File]::ReadAllText($catPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -Depth 32
+                        if ($catObj -isnot [Collections.IDictionary] -or
+                            -not $catObj.Contains('schemaVersion') -or
+                            [string]::IsNullOrWhiteSpace([string]$catObj['projectId']) -or
+                            -not $catObj.Contains('records') -or
+                            $null -eq $catObj['records']) {
+                            $kbPass = $false
+                        } else {
+                            foreach ($rec in @($catObj['records'])) {
+                                if ($rec -isnot [Collections.IDictionary] -or [string]::IsNullOrWhiteSpace([string]$rec['id'])) {
+                                    $kbPass = $false
+                                    break
+                                }
+                                if ([string]$rec['status'] -ceq 'withdrawn') { continue }
+                                if ([string]::IsNullOrWhiteSpace([string]$rec['path'])) {
+                                    $kbPass = $false
+                                    break
+                                }
+                                $recFull = Assert-KbLocalPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -MustExist $true
+                                if (-not [string]::IsNullOrWhiteSpace([string]$rec['contentSha256'])) {
+                                    $recSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($recFull))).ToLowerInvariant()
+                                    if ($recSha -cne ([string]$rec['contentSha256']).ToLowerInvariant()) {
+                                        $kbPass = $false
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    } catch {
+                        $kbPass = $false
+                    }
                 }
                 $rulesDir = Join-Path $projectRoot 'rules'
                 $policyLockPath = Join-Path $rulesDir 'policy-lock.json'
@@ -1110,7 +1188,7 @@ function Invoke-McpToolCall {
                 if (-not $argsDict.Contains('vaultPath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['vaultPath'])) {
                     throw 'MCP_VAULT_PATH_REQUIRED'
                 }
-                $vaultPath = Assert-KbLocalPath -Path ([string]$argsDict['vaultPath']) -MustExist $false
+                $vaultPath = Assert-McpAllowedPath -Path ([string]$argsDict['vaultPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $false
                 Get-DfStudioProfiles -VaultPath $vaultPath
                 break
             }
@@ -1177,7 +1255,7 @@ function Invoke-McpToolCall {
                 if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
                     throw 'MCP_ARCHIVE_PATH_REQUIRED'
                 }
-                $archivePath = Assert-KbLocalPath -Path ([string]$argsDict['archivePath']) -MustExist $true
+                $archivePath = Assert-McpAllowedPath -Path ([string]$argsDict['archivePath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
                 $bv = Test-DfBackupArchive -ArchivePath $archivePath
                 [ordered]@{
                     status        = [string]$bv.status
@@ -1263,12 +1341,16 @@ function Invoke-McpToolCall {
                 $recId = if ($argsDict.Contains('recordId')) { [string]$argsDict['recordId'] } else { '' }
                 if ([string]::IsNullOrWhiteSpace($recId)) { throw 'MCP_MISSING_RECORD_ID' }
                 $promArgs = @{
-                    ProjectRoot = $projectRoot
-                    RecordId    = $recId.Trim()
-                    DryRun      = $true
+                    ProjectRoot     = $projectRoot
+                    RecordId        = $recId.Trim()
+                    DryRun          = $true
+                    CallerRole      = $callerRole
+                    CallerProjectId = $callerProject
                 }
                 if ($argsDict.Contains('sharedRoot') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['sharedRoot'])) {
-                    $promArgs['SharedRoot'] = [string]$argsDict['sharedRoot']
+                    $configuredShared = Resolve-KbSharedRoot -ProjectRoot $projectRoot
+                    $extraShared = if ([string]::IsNullOrWhiteSpace($configuredShared)) { @() } else { @($configuredShared) }
+                    $promArgs['SharedRoot'] = Assert-McpAllowedPath -Path ([string]$argsDict['sharedRoot']) -ProjectRoot $projectRoot -Context $Context -MustExist $true -AllowProjectRoot $false -ExtraAllowedRoots $extraShared
                 }
                 if ($argsDict.Contains('targetAudience') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['targetAudience'])) {
                     $aud = ([string]$argsDict['targetAudience']).Trim().ToLowerInvariant()
@@ -1280,15 +1362,17 @@ function Invoke-McpToolCall {
             }
 
             'artifact_verify_signature' {
-                $artPath = if ($argsDict.Contains('artifactPath')) { [string]$argsDict['artifactPath'] } else { '' }
-                if ([string]::IsNullOrWhiteSpace($artPath)) { throw 'MCP_MISSING_ARTIFACT_PATH' }
-                $sigPath = if ($argsDict.Contains('signaturePath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['signaturePath'])) { [string]$argsDict['signaturePath'] } else { "$artPath.sig.json" }
+                $artRaw = if ($argsDict.Contains('artifactPath')) { [string]$argsDict['artifactPath'] } else { '' }
+                if ([string]::IsNullOrWhiteSpace($artRaw)) { throw 'MCP_MISSING_ARTIFACT_PATH' }
+                $artPath = Assert-McpAllowedPath -Path $artRaw -ProjectRoot $projectRoot -Context $Context -MustExist $true
+                $sigRaw = if ($argsDict.Contains('signaturePath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['signaturePath'])) { [string]$argsDict['signaturePath'] } else { "$artPath.sig.json" }
+                $sigPath = Assert-McpAllowedPath -Path $sigRaw -ProjectRoot $projectRoot -Context $Context -MustExist $false
                 $vsArgs = @{
                     ArtifactPath  = $artPath
                     SignaturePath = $sigPath
                 }
                 if ($argsDict.Contains('publicKeyPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['publicKeyPath'])) {
-                    $vsArgs['ExpectedPublicKeyPath'] = [string]$argsDict['publicKeyPath']
+                    $vsArgs['ExpectedPublicKeyPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['publicKeyPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
                 }
                 Test-DfArtifactSignature @vsArgs
                 break
@@ -1352,7 +1436,8 @@ function Invoke-McpToolCall {
                     $lcArgs['TargetState'] = [string]$argsDict['targetState']
                 }
                 if ($argsDict.Contains('trustedApprovalKeysPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['trustedApprovalKeysPath'])) {
-                    $lcArgs['TrustedApprovalKeysPath'] = Assert-KbLocalPath -Path ([string]$argsDict['trustedApprovalKeysPath']) -MustExist $true
+                    if ($callerRole -cne 'role:owner') { throw 'MCP_TRUSTED_KEYS_OWNER_REQUIRED' }
+                    $lcArgs['TrustedApprovalKeysPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['trustedApprovalKeysPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
                 }
                 Get-DfLifecycleStatus @lcArgs
                 break
@@ -1400,10 +1485,10 @@ function Invoke-McpToolCall {
                 if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
                     throw 'MCP_ARCHIVE_PATH_REQUIRED'
                 }
-                $archivePath = Assert-KbLocalPath -Path ([string]$argsDict['archivePath']) -MustExist $true
+                $archivePath = Assert-McpAllowedPath -Path ([string]$argsDict['archivePath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
                 $crArgs = @{ ArchivePath = $archivePath }
                 if ($argsDict.Contains('publicKeyPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['publicKeyPath'])) {
-                    $crArgs['PublicKeyPath'] = Assert-KbLocalPath -Path ([string]$argsDict['publicKeyPath']) -MustExist $true
+                    $crArgs['PublicKeyPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['publicKeyPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
                 }
                 if ($argsDict.Contains('deliveryMode') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['deliveryMode'])) {
                     $dm = [string]$argsDict['deliveryMode']

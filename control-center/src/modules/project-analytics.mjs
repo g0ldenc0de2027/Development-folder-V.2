@@ -338,9 +338,9 @@ export function createProjectAnalyticsModule() {
           if (!computed.schedule.forecastEndDate || !computed.schedule.pessimisticEndDate) {
             throw new Error('PLAN_DATE_OUT_OF_RANGE');
           }
-          const cfg = await store.readControlConfig();
-          cfg.projectPlans = { ...(cfg.projectPlans || {}), [pid]: plan };
-          await store.writeControlConfig(cfg);
+          await store.mutateControlConfig((cfg) => {
+            cfg.projectPlans = { ...(cfg.projectPlans || {}), [pid]: plan };
+          });
 
           let syncedDiskPath = '';
           if (hit?.path) {

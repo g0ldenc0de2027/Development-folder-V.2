@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -77,6 +77,35 @@ function Assert-TfLocalPath {
         throw "TEMPLATE_PATH_MISSING:$full"
     }
     return $full
+}
+
+function Assert-TfProposalId {
+    param(
+        [AllowNull()][string]$Id
+    )
+    if ([string]::IsNullOrWhiteSpace($Id)) {
+        throw 'TEMPLATE_FEEDBACK_INVALID_ID:empty'
+    }
+    $trimmed = $Id.Trim()
+    if ($trimmed -cne $Id -or $Id -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_-]{2,63}\z') {
+        throw "TEMPLATE_FEEDBACK_INVALID_ID:$Id"
+    }
+    return $Id
+}
+
+function Resolve-TfContainedPath {
+    param(
+        [Parameter(Mandatory)][string]$BaseDir,
+        [Parameter(Mandatory)][string]$FileName
+    )
+    $baseFull = Assert-TfLocalPath -Path $BaseDir -MustExist $false
+    $basePrefix = $baseFull.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    $candidate = Join-Path $baseFull $FileName
+    $destFull = Assert-TfLocalPath -Path $candidate -MustExist $false
+    if (-not $destFull.StartsWith($basePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "TEMPLATE_FEEDBACK_PATH_ESCAPE:$FileName"
+    }
+    return $destFull
 }
 
 function Invoke-TfGit {
@@ -436,6 +465,10 @@ function Test-DfTemplateFeedbackSanitized {
     if (-not $Proposal.Contains('severity') -or ([string]$Proposal['severity']) -cnotin $allowedSeverities) {
         throw "TEMPLATE_FEEDBACK_INVALID_SEVERITY:$($Proposal['severity'])"
     }
+    if (-not $Proposal.Contains('id')) {
+        throw 'TEMPLATE_FEEDBACK_INVALID_ID:missing'
+    }
+    $null = Assert-TfProposalId -Id ([string]$Proposal['id'])
 
     $touched = @($Proposal['touchedFiles'] | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
     foreach ($rel in $touched) {
@@ -1083,9 +1116,9 @@ function New-DfTemplateImprovement {
     $null = Test-DfTemplateFeedbackSanitized -Proposal $proposal -Config $cfg -OriginManifest $origin
     $contentHash = Get-TfProposalContentHash -Proposal $proposal
     $proposal['contentSha256'] = $contentHash
-    $proposal['id'] = "IMP-$dateStamp-" + $contentHash.Substring(0, 8)
+    $proposal['id'] = Assert-TfProposalId -Id ("IMP-$dateStamp-" + $contentHash.Substring(0, 8))
 
-    $outboxPath = Join-Path $projFull ("data/template-feedback/outbox/$($proposal['id']).json")
+    $outboxPath = Resolve-TfContainedPath -BaseDir (Join-Path $projFull 'data/template-feedback/outbox') -FileName "$($proposal['id']).json"
     $journalPath = Join-Path $projFull 'TEMPLATE-IMPROVEMENTS.md'
     if (-not $DryRun) {
         Write-TfAtomicUtf8Lf -Path $outboxPath -Content ($proposal | ConvertTo-Json -Depth 6)
@@ -1178,7 +1211,7 @@ function Publish-DfTemplateFeedback {
     $pendingDir = Join-Path $inbox.inboxRoot 'pending'
 
     foreach ($item in $candidates) {
-        $itemId = [string]$item['id']
+        $itemId = Assert-TfProposalId -Id ([string]$item['id'])
         $expectedHash = Get-TfProposalContentHash -Proposal $item
         if ($expectedHash -cne [string]$item['contentSha256']) {
             throw "TEMPLATE_FEEDBACK_HASH_MISMATCH:$itemId"
@@ -1209,7 +1242,8 @@ function Publish-DfTemplateFeedback {
             }
             $inboxPayload['status'] = 'pending'
             $inboxPayload['receivedAtUtc'] = [DateTime]::UtcNow.ToString('o')
-            Write-TfAtomicUtf8Lf -Path (Join-Path $pendingDir "$itemId.json") -Content ($inboxPayload | ConvertTo-Json -Depth 6)
+            $pendingDest = Resolve-TfContainedPath -BaseDir $pendingDir -FileName "$itemId.json"
+            Write-TfAtomicUtf8Lf -Path $pendingDest -Content ($inboxPayload | ConvertTo-Json -Depth 6)
 
             $localCopy = [ordered]@{}
             foreach ($k in $item.Keys) {
@@ -1266,7 +1300,7 @@ function Export-DfTemplateFeedbackBundle {
     $manifestEntries = [Collections.Generic.List[object]]::new()
     $cleanPayloads = [ordered]@{}
     foreach ($item in $selected) {
-        $itemId = [string]$item['id']
+        $itemId = Assert-TfProposalId -Id ([string]$item['id'])
         $expectedHash = Get-TfProposalContentHash -Proposal $item
         if ($expectedHash -cne [string]$item['contentSha256']) {
             throw "TEMPLATE_FEEDBACK_HASH_MISMATCH:$itemId"
@@ -1496,7 +1530,7 @@ function Import-DfTemplateFeedbackBundle {
             throw "TEMPLATE_BUNDLE_ENTRY_SHA_MISMATCH:$ep"
         }
         $prop = ($script:TfUtf8NoBom.GetString($bytes)) | ConvertFrom-Json -AsHashtable
-        $pidStr = [string]$prop['id']
+        $pidStr = Assert-TfProposalId -Id ([string]$prop['id'])
         $expectedHash = Get-TfProposalContentHash -Proposal $prop
         if ($expectedHash -cne [string]$prop['contentSha256']) {
             throw "TEMPLATE_FEEDBACK_HASH_MISMATCH:$pidStr"
@@ -1511,7 +1545,8 @@ function Import-DfTemplateFeedbackBundle {
         if (-not $DryRun) {
             $prop['status'] = 'pending'
             $prop['receivedAtUtc'] = [DateTime]::UtcNow.ToString('o')
-            Write-TfAtomicUtf8Lf -Path (Join-Path $pendingDir "$pidStr.json") -Content ($prop | ConvertTo-Json -Depth 6)
+            $pendingDest = Resolve-TfContainedPath -BaseDir $pendingDir -FileName "$pidStr.json"
+            Write-TfAtomicUtf8Lf -Path $pendingDest -Content ($prop | ConvertTo-Json -Depth 6)
         }
         [void]$inbox.allIds.Add($pidStr)
         [void]$inbox.allHashes.Add($expectedHash)
@@ -1624,6 +1659,7 @@ function Approve-DfTemplateInboxItem {
         [switch]$DryRun
     )
 
+    $Id = Assert-TfProposalId -Id $Id
     $snap = Get-TfInboxSnapshot -TemplateRoot $TemplateRoot
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $snap.templateRoot
     $found = $null
@@ -1639,8 +1675,8 @@ function Approve-DfTemplateInboxItem {
     $null = Test-DfTemplateFeedbackSanitized -Proposal $found -Config $cfg
 
     $acceptedDir = Join-Path $snap.inboxRoot 'accepted'
-    $destJson = Join-Path $acceptedDir "$Id.json"
-    $briefPath = Join-Path $acceptedDir "$Id.task-brief.md"
+    $destJson = Resolve-TfContainedPath -BaseDir $acceptedDir -FileName "$Id.json"
+    $briefPath = Resolve-TfContainedPath -BaseDir $acceptedDir -FileName "$Id.task-brief.md"
 
     if (-not $DryRun) {
         $acceptedObj = [ordered]@{}
@@ -1728,6 +1764,7 @@ function Deny-DfTemplateInboxItem {
     if ([string]::IsNullOrWhiteSpace($Reason)) {
         throw 'TEMPLATE_INBOX_REJECT_REASON_REQUIRED'
     }
+    $Id = Assert-TfProposalId -Id $Id
     $snap = Get-TfInboxSnapshot -TemplateRoot $TemplateRoot
     $found = $null
     foreach ($item in $snap.buckets['pending']) {
@@ -1736,7 +1773,7 @@ function Deny-DfTemplateInboxItem {
     if ($null -eq $found) { throw "TEMPLATE_INBOX_PENDING_NOT_FOUND:$Id" }
 
     $rejectedDir = Join-Path $snap.inboxRoot 'rejected'
-    $destJson = Join-Path $rejectedDir "$Id.json"
+    $destJson = Resolve-TfContainedPath -BaseDir $rejectedDir -FileName "$Id.json"
     if (-not $DryRun) {
         $rejObj = [ordered]@{}
         foreach ($k in $found.Keys) {

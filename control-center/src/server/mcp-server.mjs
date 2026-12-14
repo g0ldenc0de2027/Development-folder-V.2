@@ -307,11 +307,28 @@ export function createControlCenterMcpServer(ctx) {
         const cleanArgs = validateToolArgs(name, OPEN_CONTROL_CENTER_INPUT, args);
         const dashboard = await getCachedDashboard({ skipExternalPrFetch: true });
         const initialTab = selectInitialTab(cleanArgs.initialTab, dashboard.modules);
+        const mc = dashboard.summaries?.['mission-control'];
+        const safeDashboard = mc?.projectViewer?.url
+          ? {
+              ...dashboard,
+              summaries: {
+                ...dashboard.summaries,
+                'mission-control': {
+                  ...mc,
+                  projectViewer: {
+                    ...mc.projectViewer,
+                    url: undefined,
+                    urlAvailable: true,
+                  },
+                },
+              },
+            }
+          : dashboard;
         return {
-          content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
+          content: [{ type: 'text', text: buildCompactStatusText(safeDashboard) }],
           structuredContent: {
             initialTab,
-            dashboard,
+            dashboard: safeDashboard,
           },
         };
       }
@@ -328,12 +345,23 @@ export function createControlCenterMcpServer(ctx) {
           skipExternalPrFetch: cleanArgs?.includeExternalPrs !== true,
           forceRefresh: cleanArgs?.forceRefresh === true,
         });
+        const mc = dashboard.summaries?.['mission-control'];
+        const safeMc = mc?.projectViewer?.url
+          ? {
+              ...mc,
+              projectViewer: {
+                ...mc.projectViewer,
+                url: undefined,
+                urlAvailable: true,
+              },
+            }
+          : mc;
         return {
           content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
           structuredContent: {
             generatedAtUtc: dashboard.generatedAtUtc,
             alerts: dashboard.alerts,
-            missionControl: dashboard.summaries['mission-control'],
+            missionControl: safeMc,
             usageTotals: dashboard.summaries['usage-economics']?.totals,
             tokenCraft: dashboard.summaries['usage-economics']?.tokenCraft || null,
             prGate: dashboard.summaries['pr-release-gate'],
@@ -405,6 +433,15 @@ if (isEntrypoint) {
   const roots = await resolveWorkspaceRoots({ pluginRoot: PLUGIN_ROOT, dataDir });
   const ctx = createControlCenterContext(roots);
   const server = createControlCenterMcpServer(ctx);
+  let cleaningUp = false;
+  const cleanupOnExit = () => {
+    if (cleaningUp) return;
+    cleaningUp = true;
+    ctx.supervisor.emergencyStopAll().catch(() => {});
+  };
+  process.on('SIGINT', cleanupOnExit);
+  process.on('SIGTERM', cleanupOnExit);
+  process.stdin.on('close', cleanupOnExit);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

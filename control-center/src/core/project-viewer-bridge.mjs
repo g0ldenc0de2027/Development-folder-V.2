@@ -376,7 +376,7 @@ export class ProjectViewerBridge {
     if (!this.url || !isPidAlive(this.pid)) {
       return await this.ensureRunning({ port: this.port || 8765 });
     }
-    const origin = this.url.replace(/\/$/, '');
+    const origin = new URL(this.url).origin;
     const res = await fetch(`${this.url}refresh`, {
       method: 'POST',
       headers: { Origin: origin },
@@ -452,6 +452,9 @@ export class ProjectViewerBridge {
       throw new Error('PROJECT_VIEWER_INVALID_PORT');
     }
     await this.hydrateSavedState();
+    if (this.child && isPidAlive(this.pid) && this.port !== cleanPort) {
+      await this.stop({ includeExternal: false });
+    }
     if (isPidAlive(this.pid) && this.url && this.port === cleanPort) {
       return await this.getStatus({ fetchLive: true });
     }
@@ -477,9 +480,18 @@ export class ProjectViewerBridge {
     let errBuf = '';
     const startedUrl = await new Promise((resolve, reject) => {
       let settled = false;
+      let onStdout;
+      let onStderr;
+      function detachStreams() {
+        if (onStdout) child.stdout?.off('data', onStdout);
+        if (onStderr) child.stderr?.off('data', onStderr);
+        child.stdout?.resume();
+        child.stderr?.resume();
+      }
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
+        detachStreams();
         reject(new Error(`PROJECT_VIEWER_START_TIMEOUT:${redactSecrets(errBuf || outBuf).slice(0, 240)}`));
       }, 10000);
 
@@ -491,16 +503,20 @@ export class ProjectViewerBridge {
         if (found && !settled) {
           settled = true;
           clearTimeout(timer);
+          detachStreams();
           resolve(found);
         }
       };
 
-      child.stdout?.on('data', (c) => onData(c, false));
-      child.stderr?.on('data', (c) => onData(c, true));
+      onStdout = (c) => onData(c, false);
+      onStderr = (c) => onData(c, true);
+      child.stdout?.on('data', onStdout);
+      child.stderr?.on('data', onStderr);
       child.on('error', (err) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        detachStreams();
         reject(err);
       });
       child.on('exit', (code) => {
@@ -512,6 +528,7 @@ export class ProjectViewerBridge {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        detachStreams();
         reject(new Error(`PROJECT_VIEWER_EXITED_${code}:${redactSecrets(errBuf || outBuf).slice(0, 240)}`));
       });
     }).catch(async (err) => {
@@ -533,10 +550,16 @@ export class ProjectViewerBridge {
   async stop({ includeExternal = false } = {}) {
     await this.hydrateSavedState();
     const pidsToStop = [];
-    if (isPidAlive(this.pid)) pidsToStop.push(this.pid);
+    const extViewerPids = (process.platform === 'win32' && (includeExternal || (!this.child && isPidAlive(this.pid))))
+      ? await this.findExternalViewerPids()
+      : [];
+    if (isPidAlive(this.pid)) {
+      if ((this.child && this.child.pid === this.pid) || extViewerPids.includes(this.pid)) {
+        pidsToStop.push(this.pid);
+      }
+    }
     if (includeExternal) {
-      const ext = await this.findExternalViewerPids();
-      for (const p of ext) {
+      for (const p of extViewerPids) {
         if (!pidsToStop.includes(p)) pidsToStop.push(p);
       }
     }

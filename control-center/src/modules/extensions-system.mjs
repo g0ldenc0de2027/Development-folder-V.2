@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { normalizeCustomExtension } from '../core/config-store.mjs';
@@ -36,7 +37,7 @@ export function createExtensionsSystemModule() {
           properties: {
             extensionId: { type: 'string' },
             targetId: { type: 'string' },
-            values: { type: 'object' },
+            values: { type: 'object', additionalProperties: true },
           },
           required: ['extensionId'],
         },
@@ -91,7 +92,7 @@ export function createExtensionsSystemModule() {
             description: { type: 'string' },
             subcommand: { type: 'array', items: { type: 'string' } },
             acceptsTargetProject: { type: 'boolean' },
-            parameters: { type: 'array', items: { type: 'object' } },
+            parameters: { type: 'array', items: { type: 'object', additionalProperties: true } },
           },
           required: ['id', 'title', 'subcommand'],
         },
@@ -105,10 +106,10 @@ export function createExtensionsSystemModule() {
             throw new Error(`EXTENSION_ID_RESERVED:${norm.id}`);
           }
 
-          const cfg = await ctx.store.readControlConfig();
-          cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== norm.id);
-          cfg.customExtensions.push(norm);
-          await ctx.store.writeControlConfig(cfg);
+          await ctx.store.mutateControlConfig((cfg) => {
+            cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== norm.id);
+            cfg.customExtensions.push(norm);
+          });
           await ctx.store.appendOperatorAudit('register_extension', norm.id, norm.title);
           return { ok: true, extension: norm };
         },
@@ -127,13 +128,13 @@ export function createExtensionsSystemModule() {
         visibility: ['app'],
         async handler(args, ctx) {
           const extId = String(args?.extensionId || '').trim().toLowerCase();
-          const cfg = await ctx.store.readControlConfig();
-          const before = (cfg.customExtensions || []).length;
-          cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== extId);
-          if (cfg.customExtensions.length === before) {
-            throw new Error(`CUSTOM_EXTENSION_NOT_FOUND:${extId}`);
-          }
-          await ctx.store.writeControlConfig(cfg);
+          await ctx.store.mutateControlConfig((cfg) => {
+            const before = (cfg.customExtensions || []).length;
+            cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== extId);
+            if (cfg.customExtensions.length === before) {
+              throw new Error(`CUSTOM_EXTENSION_NOT_FOUND:${extId}`);
+            }
+          });
           await ctx.store.appendOperatorAudit('remove_extension', extId, 'Removed custom extension');
           return { ok: true, extensionId: extId };
         },
@@ -148,6 +149,10 @@ export function createExtensionsSystemModule() {
         },
         visibility: ['app'],
         async handler(_args, ctx) {
+          const esbuildDir = path.join(ctx.roots.pluginRoot, 'node_modules', 'esbuild');
+          if (!fsSync.existsSync(esbuildDir)) {
+            throw new Error('REBUILD_PANEL_ESBUILD_PRUNED: Re-run scripts/install-control-center.ps1 without -SkipNpmInstall to rebuild dist/app.html');
+          }
           const buildScript = path.join(ctx.roots.pluginRoot, 'scripts', 'build-ui.mjs');
           const { stdout } = await execFileAsync(process.execPath, [buildScript], {
             cwd: ctx.roots.pluginRoot,

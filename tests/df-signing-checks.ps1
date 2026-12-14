@@ -112,7 +112,12 @@ try {
     $vsJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfScript backup verify-sig -ArtifactPath $artifactFile -SignaturePath $sgJson.signaturePath -PublicKeyPath $kgJson.publicKeyPath -Json) | ConvertFrom-Json
     Assert-That ($LASTEXITCODE -eq 0 -and $vsJson.status -ceq 'pass') 'df backup keygen / sign / verify-sig CLI commands pass'
 
-    $mcpCtx = @{ ProjectRoot = $repoRoot }
+    $mcpCtx = @{
+        ProjectRoot            = $repoRoot
+        DefaultCallerProjectId = '00000000-0000-4000-8000-000000000001'
+        DefaultCallerRole      = 'role:lead-ai'
+        AllowedExternalRoots   = @($fixtureRoot)
+    }
     $mcpReq = @{
         jsonrpc = '2.0'; id = 99; method = 'tools/call'
         params  = @{ name = 'artifact_verify_signature'; arguments = @{ artifactPath = $artifactFile; signaturePath = $sgJson.signaturePath; publicKeyPath = $kgJson.publicKeyPath } }
@@ -120,6 +125,9 @@ try {
     $mcpRes = (Invoke-McpRequest -RequestJson $mcpReq -Context $mcpCtx) | ConvertFrom-Json
     $mcpPayload = $mcpRes.result.content[0].text | ConvertFrom-Json
     Assert-That ((-not $mcpRes.result.isError) -and $mcpPayload.status -ceq 'pass') 'MCP tool artifact_verify_signature (#19) verifies signature cleanly'
+
+    $unboundVerify = (Invoke-McpRequest -RequestJson $mcpReq -Context @{ ProjectRoot = $repoRoot }) | ConvertFrom-Json
+    Assert-That ($unboundVerify.result.isError -and ($unboundVerify.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_SESSION_UNBOUND') 'P1-02: MCP artifact_verify_signature rejects unbound session fail-closed'
 
     # 6. T-246 / DF-12: Key fingerprint pinning, RequirePinnedKey fail-closed, and streaming SHA-256
     $verFp = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey
@@ -211,6 +219,37 @@ try {
         Assert-That $p384EnvErr 'Test-DfArtifactSignature rejects non-P256 embedded public key with SIGNING_UNSUPPORTED_CURVE'
     } finally {
         $p384Ec.Dispose()
+    }
+
+    # 9. P2-02: v2 signature binds signer (tampered signer rejected) and preserves v1 backwards compat
+    $signerTamperObj = [IO.File]::ReadAllText($sig.signaturePath, $utf8) | ConvertFrom-Json -AsHashtable
+    $signerTamperObj['signer'] = 'evil-spoofed-signer'
+    $signerTamperPath = Join-Path $fixtureRoot 'tampered-signer.sig.json'
+    [IO.File]::WriteAllText($signerTamperPath, ($signerTamperObj | ConvertTo-Json -Depth 6), $utf8)
+    $signerTamperErr = $false
+    try { $null = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $signerTamperPath -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey } catch { $signerTamperErr = ($_.Exception.Message -ceq 'SIGNING_SIGNATURE_INVALID') }
+    Assert-That ($signerTamperObj['payloadVersion'] -eq 2 -and $signerTamperErr) 'P2-02: Signing v2 binds signer and rejects tampered signer'
+
+    $v1Ec = [Security.Cryptography.ECDsa]::Create()
+    try {
+        $v1Ec.ImportFromPem([IO.File]::ReadAllText($kp.privateKeyPath, $utf8))
+        $v1ArtBytes = [IO.File]::ReadAllBytes($artifactFile)
+        $v1ArtSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($v1ArtBytes)).ToLowerInvariant()
+        $v1Ts = [DateTimeOffset]::UtcNow.ToString('o')
+        $v1Payload = "studio-os-v3-sig-v1`n$([IO.Path]::GetFileName($artifactFile))`n$v1ArtSha`n$($v1ArtBytes.LongLength)`n$v1Ts`n$($kp.keyFingerprintSha256)"
+        $v1SigB64 = [Convert]::ToBase64String($v1Ec.SignData($utf8.GetBytes($v1Payload), [Security.Cryptography.HashAlgorithmName]::SHA256))
+        $v1Env = [ordered]@{
+            schemaVersion = 1; algorithm = 'ECDSA-P256-SHA256'; artifactFile = [IO.Path]::GetFileName($artifactFile)
+            artifactSha256 = $v1ArtSha; artifactBytes = $v1ArtBytes.LongLength; signedAtUtc = $v1Ts
+            signer = 'legacy-operator'; keyFingerprintSha256 = $kp.keyFingerprintSha256
+            publicKeyPem = ($v1Ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n"); signatureBase64 = $v1SigB64
+        }
+        $v1SigPath = Join-Path $fixtureRoot 'legacy-v1.sig.json'
+        [IO.File]::WriteAllText($v1SigPath, ($v1Env | ConvertTo-Json -Depth 6), $utf8)
+        $v1Ver = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfScript backup verify-sig -ArtifactPath $artifactFile -SignaturePath $v1SigPath -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey -Json | ConvertFrom-Json
+        Assert-That ($LASTEXITCODE -eq 0 -and $v1Ver.signatureTrust -ceq 'PINNED_TRUSTED') 'P2-02: CLI verify-sig forwards ExpectedKeyFingerprint/RequirePinnedKey and supports v1 fallback'
+    } finally {
+        $v1Ec.Dispose()
     }
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue }

@@ -147,12 +147,17 @@ test('T-280 #2: Cross-Vendor Review blocks self_review/same vendorFamily/low ind
     lineageShared: false,
   });
   assert.equal(ok.eligibleForTrainQueued, true);
-  assert.equal(computeFiveAxisIndependenceScore({
+  const scoreRes = computeFiveAxisIndependenceScore({
     author: { providerId: 'a', vendorFamily: 'g', binaryId: 'b1' },
     reviewer: { providerId: 'b', vendorFamily: 'o', binaryId: 'b2' },
     contextIsolated: true,
     lineageShared: false,
-  }).score, 1);
+  });
+  assert.equal(scoreRes.score, 1);
+  assert.equal(scoreRes.axes.provider, 1);
+  assert.equal(scoreRes.axes.context, 1);
+  assert.equal(scoreRes.axes.providerFamily, 1);
+  assert.equal(scoreRes.axes.contextIsolation, 1);
 
   const bundle = buildAnonymizedReviewBundle({ taskId: 'T-52', specText: 'Spec', diff: '+x' });
   assert.equal(bundle.authorChatTranscript, undefined);
@@ -255,6 +260,7 @@ test('T-280 #3: Refinery bisects 1 bad PR out of 4, checks H/B/M/S + Anti-TOCTOU
 
   // Weak-test scanner catches computed skip, empty function(){}, tautology 1===1, and malformed oracle counts
   assert.equal(scanWeakTestsAst('test["skip"]("x", () => {})').clean, false);
+  assert.equal(scanWeakTestsAst('test("x", () => { const a = obj["foo"](); expect(a).toBe(1); })').clean, true);
   assert.equal(scanWeakTestsAst('test("x", function () {})').clean, false);
   assert.equal(scanWeakTestsAst('assert.equal(1, 1)').clean, false);
   assert.equal(evaluateFiveStateOracleResult({ passedCount: 5, skippedCount: -1 }).status, 'NOT_COVERED');

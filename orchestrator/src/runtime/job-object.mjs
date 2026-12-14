@@ -113,7 +113,7 @@ export async function diagnosePathLockHolders(targetPath) {
   }
 
   const psScript = `
-$target = $args[0]
+$target = $env:DF_LOCK_TARGET
 try {
   $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
     $_.CommandLine -and $_.CommandLine.IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0
@@ -124,9 +124,10 @@ try {
 }
 `;
   try {
-    const { stdout } = await execFileAsync('pwsh', ['-NoProfile', '-Command', psScript, cleanTarget], {
+    const { stdout } = await execFileAsync('pwsh', ['-NoProfile', '-Command', psScript], {
       timeout: 5000,
       windowsHide: true,
+      env: { ...process.env, DF_LOCK_TARGET: cleanTarget },
     });
     const raw = String(stdout || '').trim();
     const parsed = raw ? JSON.parse(raw) : [];

@@ -18,11 +18,15 @@ export function scanWeakTestsAst(sourceCode = '', { throwOnViolation = false } =
 
   const checks = [
     ['LITERAL_TAUTOLOGY', /\b(?:assert\s*(?:\.\s*(?:ok|equal|strictEqual)\s*)?\(\s*(?:true|(\d+)\s*,\s*\1)\s*\)|assert[^\S\r\n]+True\b|expect\s*\(\s*(?:true|1)\s*\)\s*\.\s*toBe\s*\(\s*(?:true|1)\s*\))/],
-    ['SKIPPED_TEST', /\.\s*skip\s*\(|\[\s*""\s*\]\s*\(|\b(?:it|test)\s*\.\s*skip\b|\bxit\s*\(|@pytest\s*\.\s*mark\s*\.\s*skip\b/],
+    ['SKIPPED_TEST', /\.\s*skip\s*\(|\b(?:it|test|describe)\s*\.\s*skip\b|\bxit\s*\(|@pytest\s*\.\s*mark\s*\.\s*skip\b/],
     ['EMPTY_TEST_BODY', /\b(?:test|it)\s*\(\s*""\s*,\s*(?:async\s+)?(?:function\s*\([^()]*\)\s*|\([^()]*\)\s*=>)\s*\{\s*\}/]
   ];
-  // Re-check raw bracket string skip e.g. test['skip'] before string masking
-  if (/(?:\b(?:it|test)\s*\[\s*['"]skip['"]\s*\])/.test(sourceCode)) {
+  const commentFreeSource = sourceCode.replace(SOURCE_TOKEN, (token) => (
+    token.startsWith('//') || token.startsWith('/*') || token.startsWith('#')
+      ? token.replace(/[^\r\n]/g, ' ')
+      : token
+  ));
+  if (/(?:\b(?:it|test|describe)\s*\[\s*['"`]skip['"`]\s*\])/.test(commentFreeSource)) {
     findings.push({ rule: 'SKIPPED_TEST', detail: 'computed bracket skip' });
   }
   for (const [rule, pattern] of checks) {

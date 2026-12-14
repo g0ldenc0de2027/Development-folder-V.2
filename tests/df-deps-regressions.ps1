@@ -325,11 +325,14 @@ try {
         $pnpmAudit.resolution.complete -and
         $pnpmAudit.resolution.status -ceq 'PASS' -and
         ($pnpmAudit.resolution.source -ccontains 'pnpm-lock.yaml') -and
+        $pnpmAudit.spdxLicenseGuard.status -ceq 'NOT_COVERED' -and
+        $pnpmAudit.spdxLicenseGuard.dependencyLicenseCoverage.total -eq 3 -and
+        $pnpmAudit.spdxLicenseGuard.dependencyLicenseCoverage.withLicense -eq 0 -and
         $pnpmSbom.mode -ceq 'resolved-lock' -and
         $pnpmSbom.complete -and
         ($pnpmPurls -ccontains 'pkg:npm/zod@3.24.2') -and
         ($pnpmPurls -ccontains 'pkg:npm/%40types/node@22.10.2')
-    ) 'DepsAudit/New-DfSbom parses pnpm-lock.yaml into resolved-lock CycloneDX SBOM'
+    ) 'DepsAudit/New-DfSbom parses pnpm-lock.yaml into resolved-lock CycloneDX SBOM and reports un-licensed deps as NOT_COVERED'
 
     $uvDir = Join-Path $fixtureRoot 'uv-resolved'
     [void][IO.Directory]::CreateDirectory($uvDir)
