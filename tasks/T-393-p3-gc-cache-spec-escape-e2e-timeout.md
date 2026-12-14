@@ -1,7 +1,6 @@
 # T-393 — Cache df task gc patch-ids, harden SpecEngine Gherkin scaffold escaping/collisions, and raise E2E native tool timeout
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-393-p3-gc-cache-spec-escape-e2e-timeout.md`

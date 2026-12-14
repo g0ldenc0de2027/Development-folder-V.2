@@ -1,7 +1,6 @@
 # T-394 — Split control-center/src/core/adapters.mjs monolith into cohesive provider modules
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `control-center/src/core/adapters.mjs`

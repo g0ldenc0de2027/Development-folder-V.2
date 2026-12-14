@@ -1,7 +1,6 @@
 # T-387 — Harden ARBITER CLI bootId/read-only DB, ledger TX invariants, and job/review guards
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-387-p1-arbiter-ledger-hardening.md`

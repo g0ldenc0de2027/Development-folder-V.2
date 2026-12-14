@@ -1,7 +1,6 @@
 # T-389 — Fix Control Center telemetry/locks/validation/a11y and ARBITER train/bridge/AST scanner
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-389-p2-cc-arbiter-reliability-ux.md`

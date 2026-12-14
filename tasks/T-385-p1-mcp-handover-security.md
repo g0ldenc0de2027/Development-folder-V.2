@@ -1,7 +1,6 @@
 # T-385 — P1 security hardening (MCP ACL/path confinement, KB promotion sanitizer, ZIP shadowing and pre-extract sig check)
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `tasks/T-385-p1-mcp-handover-security.md`
