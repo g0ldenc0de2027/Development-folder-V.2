@@ -121,11 +121,12 @@ exec /bin/sh "$target_hook" "$@"
 }
 
 $repoRoot = Assert-NoReparseChain -Path $RepositoryRoot -Label 'RepositoryRoot' -RequireExists
-$commonDirRaw = @(& git -C $repoRoot rev-parse --path-format=absolute --git-common-dir 2>$null)
-if ($LASTEXITCODE -ne 0 -or $commonDirRaw.Count -ne 1 -or [string]::IsNullOrWhiteSpace($commonDirRaw[0])) {
+Import-Module (Join-Path $PSScriptRoot '../lib/GitIdentity.psm1') -Force
+$commonDirResult = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('rev-parse','--path-format=absolute','--git-common-dir')
+if ($commonDirResult.ExitCode -ne 0 -or $commonDirResult.Lines.Count -ne 1 -or [string]::IsNullOrWhiteSpace($commonDirResult.Lines[0])) {
     throw 'PORTABLE_HOOK_COMMON_DIR_UNVERIFIABLE'
 }
-$commonDir = Assert-NoReparseChain -Path $commonDirRaw[0].Trim() -Label 'GitCommonDir' -RequireExists
+$commonDir = Assert-NoReparseChain -Path $commonDirResult.Lines[0].Trim() -Label 'GitCommonDir' -RequireExists
 $hooksDir = Assert-NoReparseChain -Path (Join-Path $commonDir 'hooks') -Label 'GitCommonHooksDir'
 $hookNames = @('pre-commit','commit-msg','pre-push','pre-auto-gc')
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
@@ -153,7 +154,6 @@ if ($VerifyOnly) {
         }
     }
     if ($TrustedMainSha) {
-        Import-Module (Join-Path $PSScriptRoot '../lib/GitIdentity.psm1') -Force
         $mainRoot = $repoRoot
         if ($CanonicalMainRoot) {
             $mainRoot = Assert-NoReparseChain -Path $CanonicalMainRoot -Label 'CanonicalMainRoot' -RequireExists

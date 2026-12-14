@@ -110,8 +110,7 @@ if ($qualityGateSource -notmatch 'verify-runtime\.ps1' -or $kbCliSource -notmatc
 if (
     $workflow -notmatch 'runs-on: windows-2025' -or
     $workflow -notmatch 'verify-runtime\.ps1 -Mode ci' -or
-    $workflow -notmatch 'Invoke-WebRequest.+TimeoutSec 180' -or
-    $workflow -notmatch 'Get-FileHash.+SHA256' -or
+    $workflow -notmatch 'download-ci-powershell\.ps1[^\r\n]+-Sha256 \$ciPowerShell\.sha256' -or
     $workflow -notmatch '\$env:PATH = \(Split-Path -Parent \$pwshExecutable\)' -or
     $workflow -notmatch '(?m)^\s*-\s*name:\s*Verify pull request task scope and commit identity\s*$' -or
     $workflow -notmatch 'verify-task-scope\.ps1[^\r\n]*-AllowDetachedCi' -or
@@ -120,6 +119,13 @@ if (
 ) {
     throw 'Hosted CI must use the Windows Server 2025 runner, a SHA-256-verified pinned PowerShell runtime, and pull_request task scope and commit identity checks'
 }
+$downloadIndex = $workflow.IndexOf('& ./scripts/github/download-ci-powershell.ps1', [StringComparison]::Ordinal)
+$expandIndex = $workflow.IndexOf('Expand-Archive -LiteralPath $archivePath', [StringComparison]::Ordinal)
+if ($downloadIndex -lt 0 -or $expandIndex -le $downloadIndex) {
+    throw 'Hosted CI archive must be downloaded and verified before extraction'
+}
+& (Join-Path $PSScriptRoot 'ci-powershell-download-fixture.ps1') -TempRoot $TempRoot
+
 foreach ($supportDocument in @($agentsPolicy, $readme, $developmentGuide, $projectSpec, $kbSpec)) {
     if (
         $supportDocument -notmatch 'Windows 11 x64' -or
@@ -593,7 +599,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = 'DAB3A03187C2A920DAD19D3F7558C0E9C3D174B7615D3F66B71FB9CD1A6E8FF7'
+    $expectedGateScriptSha256 = '5F7925318C2C727706186F83FC1CCA218DB8AC75E7A0B8D78EEAB16A9053182F'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

@@ -1,4 +1,5 @@
 #Requires -Version 7.6
+param([switch]$ObserveFirstGoTest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -177,8 +178,26 @@ try {
         $oraclePre.ExitCode -eq 0 -and $oraclePreObj.status -ceq 'pass' -and $oraclePreObj.scannedFiles -eq 3
     ) 'DF-32: df spec scaffold-tests creates Go acceptance skeleton passing strict Test-Oracle'
 
+    # Approximate time until return before the RED check, or until an exception reaches finally; not just the native wait.
+    if ($ObserveFirstGoTest) {
+        $firstGoOutcome = 'call_exception'
+        try { $firstGoTimer = [Diagnostics.Stopwatch]::StartNew() } catch { $firstGoTimer = $null }
+    }
+    try {
     $redGo = Invoke-NativeTool -Executable $goCmd.Source -Arguments @('test', './...') -WorkingDirectory $appDir -ExtraEnv @{ GOWORK = 'off' }
+        if ($ObserveFirstGoTest) {
+            $firstGoOutcome = 'returned_red_unconfirmed'
+            try { if ($null -ne $firstGoTimer) { $firstGoTimer.Stop() } } catch { $firstGoTimer = $null }
+        }
     Assert-That ($redGo.ExitCode -ne 0 -and $redGo.StdOut.Contains('TODO(FR-001,NFR-001)')) 'DF-32: generated TDD acceptance skeleton fails red before implementation'
+        if ($ObserveFirstGoTest) { $firstGoOutcome = 'returned_red_confirmed' }
+    } finally {
+        if ($ObserveFirstGoTest -and $null -ne $firstGoTimer) {
+            try {
+                Write-Host ('E2E_FIRST_GO outcome={0} observed_ms={1}' -f $firstGoOutcome, $firstGoTimer.ElapsedMilliseconds) -ErrorAction Stop
+            } catch {}
+        }
+    }
 
     $greenGoRoutes = @'
 package main

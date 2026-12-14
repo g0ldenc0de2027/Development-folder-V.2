@@ -2,6 +2,8 @@
 
 ## Текущее состояние репозитория
 
+- **T-324 / BUG-002 (CI PowerShell download):** у загрузки PowerShell в CI через `scripts/github/download-ci-powershell.ps1` единый бюджет 180 секунд, максимум три попытки с пределом 60 секунд на попытку; архив распаковывается только после проверки SHA-256.
+
 - **Сводка Viewer в Control Center.** Статусы и запросы решений считаются по всем полученным задачам проекта. Ограничение в 350 карточек применяется только к подробностям, а не к счётчикам.
 
 - **Диагностика `df doctor`.** `longPaths.status=warn` отображается как `WARN`, а `templateFeedback.mode=error` как `ERROR` с `pass=false`. Обе диагностики не меняют общий `status` и код выхода. Если `baseSync` вернул `checked=false` и `status=no_remote_main`, в `-Deep` выводится `SKIP`, а в `-Release` остаётся `FAIL`. [Как читать отчёт](local-knowledge.md#диагностика-df-doctor-и-типовые-отказы).
@@ -72,6 +74,7 @@
 - **Актуальные ревизии, проверки и интеграция:**
   - Текущие PR, ревизии и ревью отслеживайте в [списке PR V2](https://github.com/g0ldenc0de2027/Development-folder-V.2/pulls).
   - Прогоны CI сверяйте в [GitHub Actions V2](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions) по точному SHA коммита.
+  - При ручном запуске `quality-gate` параметр `observe_first_go_test=true` (по умолчанию `false`) включает вывод метки `E2E_FIRST_GO` с примерной длительностью и исходом первого вызова `go test` только на первой попытке; лимит ожидания по умолчанию — 240 секунд, а ручной запуск не заменяет проверки PR и `main`.
   - Перед любым merge соблюдайте [штатный GitHub workflow](github-workflow.md) и проверяйте кортеж через `scripts/github/check-squash-preflight.ps1`.
 
 ## Исторический Handoff (архив ключевых этапов)

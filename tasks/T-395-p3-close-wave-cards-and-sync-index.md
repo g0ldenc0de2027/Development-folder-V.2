@@ -1,6 +1,6 @@
 # T-395 — Close 11 merged Wave 0-3 task cards and refresh tasks/INDEX.md
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 
