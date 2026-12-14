@@ -138,6 +138,9 @@ function isMutatingInvocation(name, args) {
   if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
   if (name === 'app_template_action') return args.action === 'upgrade_apply';
   if (name === 'app_project_analytics_query') return Boolean(args.autoStart) || args.action === 'refresh' || args.action === 'sync';
+  if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
+  if (name === 'app_mimo_desktop_gateway') return ['talk', 'report_event'].includes(args.action);
+  if (name === 'app_cache_engine_action') return ['cas_put', 'cas_prune', 'clear_local_cache', 'lint_prefix', 'compress_output'].includes(args.action);
   return false;
 }
 
@@ -157,6 +160,9 @@ async function requiresExplicitConfirmation(name, args, ctx) {
   if (name === 'app_wave_action') return ['run_wave', 'stop_process', 'emergency_stop_all'].includes(args.action);
   if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
   if (name === 'app_template_action') return args.action === 'upgrade_apply';
+  if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
+  if (name === 'app_mimo_desktop_gateway') return args.action === 'talk';
+  if (name === 'app_cache_engine_action') return args.action === 'clear_local_cache';
   if (name === 'app_run_extension') {
     const extId = String(args.extensionId || '').trim();
     if (!ctx?.store) return true;
