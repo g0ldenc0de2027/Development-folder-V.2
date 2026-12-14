@@ -245,15 +245,51 @@ function migrateLegacyLedgerIfNeeded(db) {
 
 /**
  * Opens or initializes an ARBITER SQLite WAL database with strict pragmas and full DDL.
+ * When `readOnly` is true, opens an existing database without creating directories or running DDL/migrations.
  * @param {string} dbPath
- * @param {{ allowMemory?: boolean }} [options]
+ * @param {{ allowMemory?: boolean, readOnly?: boolean }} [options]
  * @returns {{ db: DatabaseSync, dbPath: string, pragmas: Record<string, unknown> }}
  */
-export function openLedgerDb(dbPath, { allowMemory = false } = {}) {
+export function openLedgerDb(dbPath, { allowMemory = false, readOnly = false } = {}) {
   const safePath = assertSafeLedgerPath(dbPath);
   if (safePath === ':memory:' && !allowMemory) {
     throw new ArbiterError('ERR_MEMORY_DB_DISALLOWED', 400, 'In-memory DB requires allowMemory=true.');
   }
+
+  if (readOnly) {
+    if (safePath !== ':memory:' && !fs.existsSync(safePath)) {
+      throw new ArbiterError('ERR_LEDGER_NOT_INITIALIZED', 404, `Ledger database does not exist at "${safePath}".`, {
+        dbPath: safePath
+      });
+    }
+    const db = new DatabaseSync(safePath, { readOnly: true });
+    try {
+      db.exec('PRAGMA busy_timeout = 5000;');
+      const journalRow = db.prepare('PRAGMA journal_mode;').get();
+      const syncRow = db.prepare('PRAGMA synchronous;').get();
+      const fkRow = db.prepare('PRAGMA foreign_keys;').get();
+      const busyRow = db.prepare('PRAGMA busy_timeout;').get();
+      const userVersionRow = db.prepare('PRAGMA user_version;').get();
+
+      const pragmas = {
+        journalMode: journalRow?.journal_mode ?? null,
+        synchronous: syncRow?.synchronous ?? null,
+        foreignKeys: fkRow?.foreign_keys ?? null,
+        busyTimeout: busyRow?.timeout ?? busyRow?.busy_timeout ?? null,
+        schemaVersion: userVersionRow?.user_version ?? SCHEMA_VERSION
+      };
+
+      return { db, dbPath: safePath, pragmas };
+    } catch (err) {
+      try {
+        db.close();
+      } catch {
+        // ignore close failure on read-only open error
+      }
+      throw err;
+    }
+  }
+
   if (safePath !== ':memory:') {
     fs.mkdirSync(path.dirname(safePath), { recursive: true });
   }
@@ -365,7 +401,7 @@ export function appendEvent(db, {
       .get();
     const prevHash = last ? last.event_hash : 'GENESIS';
     const payloadJson = canonicalJson(payload);
-    const eventHash = sha256Hex(`${prevHash}|${eventId}|${eventType}|${payloadJson}`);
+    const eventHash = sha256Hex(`${prevHash}|${eventId}|${correlationId ?? ''}|${taskId ?? ''}|${runId ?? ''}|${eventType}|${payloadJson}`);
 
     const info = db
       .prepare(`
@@ -390,7 +426,7 @@ export function appendEvent(db, {
  */
 export function verifyHashChain(db) {
   const rows = db
-    .prepare('SELECT seq, event_id, event_type, payload_json, prev_hash, event_hash FROM events ORDER BY seq ASC')
+    .prepare('SELECT seq, event_id, correlation_id, task_id, run_id, event_type, payload_json, prev_hash, event_hash FROM events ORDER BY seq ASC')
     .all();
 
   let expectedPrev = 'GENESIS';
@@ -406,14 +442,17 @@ export function verifyHashChain(db) {
         headHash: rows.at(-1)?.event_hash ?? 'GENESIS'
       };
     }
-    const recomputed = sha256Hex(`${row.prev_hash}|${row.event_id}|${row.event_type}|${row.payload_json}`);
-    if (recomputed !== row.event_hash) {
+    const recomputedV2 = sha256Hex(
+      `${row.prev_hash}|${row.event_id}|${row.correlation_id ?? ''}|${row.task_id ?? ''}|${row.run_id ?? ''}|${row.event_type}|${row.payload_json}`
+    );
+    const recomputedV1 = sha256Hex(`${row.prev_hash}|${row.event_id}|${row.event_type}|${row.payload_json}`);
+    if (row.event_hash !== recomputedV2 && row.event_hash !== recomputedV1) {
       return {
         valid: false,
         checkedCount: rows.length,
         brokenSeq: row.seq,
         reason: 'EVENT_HASH_MISMATCH',
-        expectedHash: recomputed,
+        expectedHash: recomputedV2,
         actualHash: row.event_hash,
         headHash: rows.at(-1)?.event_hash ?? 'GENESIS'
       };

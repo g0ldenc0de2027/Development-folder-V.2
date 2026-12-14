@@ -166,7 +166,7 @@ export function recordPilotSubmission(db, {
   const bodySha256 = sha256Hex(normalizedBody);
   const firstLine = normalizedBody.split('\n').map((l) => l.trim()).find(Boolean) || '';
 
-  return withImmediateTx(db, () => {
+  const txResult = withImmediateTx(db, () => {
     const task = db.prepare('SELECT * FROM tasks WHERE task_id = ?').get(expectedTaskId);
     if (!task) {
       throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${expectedTaskId}" not found.`);
@@ -336,7 +336,7 @@ export function recordPilotSubmission(db, {
         payload: { submissionId, code: err.code || 'ERR_REJECTED', message: err.message }
       });
 
-      throw err;
+      return { __rejectedError: err };
     }
 
     db.prepare(`
@@ -381,4 +381,9 @@ export function recordPilotSubmission(db, {
       bodySha256: validated.bodySha256
     };
   });
+
+  if (txResult?.__rejectedError) {
+    throw txResult.__rejectedError;
+  }
+  return txResult;
 }

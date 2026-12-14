@@ -276,13 +276,15 @@ export function settleReservationInTx(db, {
         WHERE reservation_id = ?
       `).run(nextUnresolved, nowUtc, reservationId);
 
-      if (addedUnresolved > 0) {
+      const acceptedDelta = (acceptedOutcome && res.state !== 'UNRESOLVED') ? 1 : 0;
+      if (addedUnresolved > 0 || acceptedDelta > 0) {
         db.prepare(`
           UPDATE project_budgets
           SET unresolved_liability_usd = ROUND(unresolved_liability_usd + ?, 6),
+              accepted_outcomes = accepted_outcomes + ?,
               updated_at_utc = ?
           WHERE project_id = ? AND spec_epoch = ?
-        `).run(addedUnresolved, nowUtc, res.project_id, res.spec_epoch);
+        `).run(addedUnresolved, acceptedDelta, nowUtc, res.project_id, res.spec_epoch);
       }
 
       return {
@@ -343,6 +345,14 @@ export function releaseReservationNoEffectInTx(db, {
     const res = db.prepare('SELECT * FROM reservations WHERE reservation_id = ?').get(reservationId);
     if (!res) {
       throw new ArbiterError('ERR_RESERVATION_NOT_FOUND', 404, `Reservation "${reservationId}" not found.`);
+    }
+    if (res.state === 'SETTLED') {
+      throw new ArbiterError(
+        'ERR_RESERVATION_ALREADY_SETTLED',
+        409,
+        `Reservation "${reservationId}" is already SETTLED and cannot be released as no-effect.`,
+        { reservationId, settledUsd: res.settled_usd }
+      );
     }
     if (res.state === 'RELEASED') {
       return { duplicate: true, released: false, reservation: res };
