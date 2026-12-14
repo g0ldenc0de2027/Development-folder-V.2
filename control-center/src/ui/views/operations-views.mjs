@@ -623,7 +623,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       : 'CLI не установлен';
     telemetryStrip = `
       <div class="sub-box">
-        <div><strong>${esc(q?.planTier || 'Cursor Hobby')}</strong> · ${esc(ideTxt)} · ${cliTxt}</div>
+        <div><strong>${esc(q?.planTier || 'Cursor Hobby')}</strong> · ${esc(ideTxt)} · ${esc(cliTxt)}</div>
         <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 200K–1M Max · <strong>${esc(p.cursorMeta?.totalCatalogModels || models.length)}</strong> мод. · MCP <strong>${esc(p.cursorMeta?.mcpServerCount || 0)}</strong></div>
         <div class="section-sub">Токены (state.vscdb): сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Диалогов: <strong>${sessCount}</strong>` : ''}${hashesCount > 0 ? ` · AI Hashes: <strong>${hashesCount}</strong>` : ''}</div>
       </div>`;

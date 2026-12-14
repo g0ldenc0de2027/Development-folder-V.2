@@ -301,6 +301,29 @@ try {
     $drillErrMsg = ''
     try { $null = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -TempRoot $fixtureRoot -ArchivePath (Join-Path $fixtureRoot 'nonexistent-archive.zip') } catch { $drillErrMsg = $_.Exception.Message }
     Assert-That ($drillErrMsg -cne '' -and $drillErrMsg -cne 'BACKUP_DRILL_CLEANUP_UNSAFE') 'REQ-09: Test-DfBackupRestoreDrill preserves primary exception when staging fails before completion'
+
+    # P1-03: Detached signature is verified BEFORE ZIP extraction in Test-DfBackupArchive
+    $badZipWithBadSig = Join-Path $fixtureRoot 'pre-extract-sig-check.zip'
+    [IO.File]::WriteAllText($badZipWithBadSig, 'NOT-EVEN-A-ZIP-PAYLOAD', $utf8)
+    $badZipSha = ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($badZipWithBadSig)))).ToLowerInvariant()
+    [IO.File]::WriteAllText("$badZipWithBadSig.sha256.json", (@{ archiveSha256 = $badZipSha } | ConvertTo-Json), $utf8)
+    $fakeSigKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    try {
+        $fakeSigObj = [ordered]@{
+            schemaVersion = 1; algorithm = 'ECDSA-P256-SHA256'
+            artifactFile = 'pre-extract-sig-check.zip'; artifactSha256 = $badZipSha
+            artifactBytes = 22; signedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+            signer = 'attacker'; keyFingerprintSha256 = ('0' * 64)
+            publicKeyPem = ($fakeSigKey.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n")
+            signatureBase64 = [Convert]::ToBase64String([byte[]]::new(64))
+        }
+        [IO.File]::WriteAllText("$badZipWithBadSig.sig.json", ($fakeSigObj | ConvertTo-Json), $utf8)
+        $preSigCode = ''
+        try { $null = Test-DfBackupArchive -ArchivePath $badZipWithBadSig } catch { $preSigCode = $_.Exception.Message }
+        Assert-That ($preSigCode.StartsWith('SIGNING_', [StringComparison]::Ordinal)) "P1-03: Test-DfBackupArchive verifies signature before opening ZIP ($preSigCode)"
+    } finally {
+        $fakeSigKey.Dispose()
+    }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

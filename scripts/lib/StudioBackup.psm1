@@ -367,6 +367,21 @@ function Invoke-BackupArchiveVerification {
         throw 'BACKUP_SIDECAR_MISSING'
     }
 
+    $sigVerified = $false
+    $sigFingerprint = $null
+    $sigPath = "$zipPath.sig.json"
+    if ([IO.File]::Exists($sigPath)) {
+        $vArgs = @{ ArtifactPath = $zipPath; SignaturePath = $sigPath }
+        if (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
+            $vArgs['ExpectedPublicKeyPath'] = $PublicKeyPath
+        }
+        $sigCheck = Test-DfArtifactSignature @vArgs
+        $sigVerified = $true
+        $sigFingerprint = $sigCheck.keyFingerprintSha256
+    } elseif (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
+        throw 'BACKUP_SIGNATURE_MISSING'
+    }
+
     $maxEntries = 20000
     [long]$maxUncompressedBytes = 536870912
     $maxCompressionRatio = 100
@@ -483,21 +498,6 @@ function Invoke-BackupArchiveVerification {
             if (-not $expectedSet.Contains($rel)) {
                 throw "BACKUP_UNLISTED_FILE:$rel"
             }
-        }
-
-        $sigVerified = $false
-        $sigFingerprint = $null
-        $sigPath = "$zipPath.sig.json"
-        if ([IO.File]::Exists($sigPath)) {
-            $vArgs = @{ ArtifactPath = $zipPath; SignaturePath = $sigPath }
-            if (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
-                $vArgs['ExpectedPublicKeyPath'] = $PublicKeyPath
-            }
-            $sigCheck = Test-DfArtifactSignature @vArgs
-            $sigVerified = $true
-            $sigFingerprint = $sigCheck.keyFingerprintSha256
-        } elseif (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
-            throw 'BACKUP_SIGNATURE_MISSING'
         }
 
         return [pscustomobject][ordered]@{

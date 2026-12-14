@@ -143,3 +143,74 @@ test('desktop server serves UI route /, health, and live arbiter:summary / telem
   assert.equal(telJson.payload.events.length, 2);
   assert.equal(telJson.payload.events[1].taskId, 'T-2');
 });
+
+test('P0-04: createDesktopServer enforces launchToken minimum length >= 32', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-tok-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  for (const shortToken of ['', 'a', 'a'.repeat(31)]) {
+    assert.throws(
+      () => createDesktopServer({ dataRoot: dir, launchToken: shortToken }),
+      /INVALID_LAUNCH_TOKEN/,
+    );
+  }
+  const okSrv = createDesktopServer({ dataRoot: dir, launchToken: 'a'.repeat(32) });
+  assert.equal(okSrv.token.length, 32);
+  await okSrv.close();
+});
+
+test('P0-04: non-loopback LAN auth lockout blocks even valid token during lockout while preserving loopback anti-DoS', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-lock-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const srv = createDesktopServer({
+    dataRoot: dir,
+    host: '127.0.0.1',
+    allowLan: true,
+    maxAuthFailures: 3,
+    lockoutMs: 60000,
+  });
+  t.after(() => srv.close());
+
+  function dispatchSynthetic(remoteAddress, authHeader) {
+    return new Promise((resolve) => {
+      let statusCode = 0;
+      let body = '';
+      const req = {
+        method: 'GET',
+        url: '/api/health',
+        headers: authHeader ? { authorization: authHeader } : {},
+        socket: { remoteAddress },
+      };
+      const res = {
+        destroyed: false,
+        writeHead(code) {
+          statusCode = code;
+        },
+        end(chunk = '') {
+          body += String(chunk);
+          resolve({ status: statusCode, json: JSON.parse(body || '{}') });
+        },
+      };
+      srv.server.emit('request', req, res);
+    });
+  }
+
+  // Non-loopback peer locks out on 3rd failure and CANNOT bypass with valid token while locked out
+  const b1 = await dispatchSynthetic('192.168.1.50', 'Bearer wrong1');
+  const b2 = await dispatchSynthetic('192.168.1.50', 'Bearer wrong2');
+  const b3 = await dispatchSynthetic('192.168.1.50', 'Bearer wrong3');
+  assert.deepEqual([b1.status, b2.status, b3.status], [401, 401, 429]);
+
+  const lockedValid = await dispatchSynthetic('192.168.1.50', `Bearer ${srv.token}`);
+  assert.equal(lockedValid.status, 429);
+  assert.equal(lockedValid.json.error, 'SOURCE_LOCKED_OUT');
+
+  // Loopback anti-DoS invariant: 3 failures lock bad attempts (429), yet valid token recovers (200)
+  const l1 = await dispatchSynthetic('127.0.0.1', 'Bearer wrong1');
+  const l2 = await dispatchSynthetic('127.0.0.1', 'Bearer wrong2');
+  const l3 = await dispatchSynthetic('127.0.0.1', 'Bearer wrong3');
+  assert.deepEqual([l1.status, l2.status, l3.status], [401, 401, 429]);
+  const loopbackRecover = await dispatchSynthetic('127.0.0.1', `Bearer ${srv.token}`);
+  assert.equal(loopbackRecover.status, 200);
+});
