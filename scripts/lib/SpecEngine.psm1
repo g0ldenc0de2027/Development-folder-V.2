@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -1856,14 +1856,25 @@ function New-DfGherkinTestScaffold {
         [void][IO.Directory]::CreateDirectory($outLoc.FullPath)
     }
 
+    $usedTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($feat in $parsedFeatures) {
         $stemClean = ($feat.stem -replace '[^A-Za-z0-9]+', '_').Trim('_').ToLowerInvariant()
         if ([string]::IsNullOrWhiteSpace($stemClean)) { $stemClean = 'spec' }
 
-        $targetName = switch ($Stack) {
-            'ts-web'     { "$stemClean.acceptance.test.ts" }
-            'go-service' { "${stemClean}_acceptance_test.go" }
-            'py-api'     { "test_${stemClean}_acceptance.py" }
+        $baseStem = $stemClean
+        $stemSuffix = 2
+        while ($true) {
+            $candidateName = switch ($Stack) {
+                'ts-web'     { "$stemClean.acceptance.test.ts" }
+                'go-service' { "${stemClean}_acceptance_test.go" }
+                'py-api'     { "test_${stemClean}_acceptance.py" }
+            }
+            if ($usedTargets.Add($candidateName)) {
+                $targetName = $candidateName
+                break
+            }
+            $stemClean = "${baseStem}_${stemSuffix}"
+            $stemSuffix++
         }
         $targetFull = Join-Path $outLoc.FullPath $targetName
         $targetRel = "$($outLoc.RelPath)/$targetName"
@@ -1877,7 +1888,7 @@ function New-DfGherkinTestScaffold {
                 $codeLines.Add("// Feature: $($feat.featureTitle)")
                 foreach ($sc in $feat.scenarios) {
                     $reqLabel = ($sc.reqIds -join ',')
-                    $safeTitle = ($sc.title -replace "['``\r\n]", ' ').Trim()
+                    $safeTitle = (($sc.title -replace '\\', '\\') -replace "['``\r\n]", ' ').Trim()
                     $codeLines.Add("test('[$reqLabel] $safeTitle', () => {")
                     foreach ($st in $sc.steps) {
                         $codeLines.Add("  // $st")
@@ -1897,14 +1908,15 @@ function New-DfGherkinTestScaffold {
                 $idx = 1
                 foreach ($sc in $feat.scenarios) {
                     $reqLabel = ($sc.reqIds -join ',')
-                    $safeTitle = ($sc.title -replace '["\r\n]', ' ').Trim()
+                    $safeComment = ($sc.title -replace '[\r\n]+', ' ').Trim()
+                    $safeGoTitle = (($safeComment -replace '\\', '\\') -replace '"', '\"') -replace '%', '%%'
                     $fnName = "Test${pascalStem}Scenario${idx}"
                     $codeLines.Add("func ${fnName}(t *testing.T) {")
-                    $codeLines.Add("`t// [$reqLabel] $safeTitle")
+                    $codeLines.Add("`t// [$reqLabel] $safeComment")
                     foreach ($st in $sc.steps) {
                         $codeLines.Add("`t// $st")
                     }
-                    $codeLines.Add("`tt.Fatalf(`"TODO($reqLabel): implement acceptance scenario: $safeTitle`")")
+                    $codeLines.Add("`tt.Fatalf(`"TODO($reqLabel): implement acceptance scenario: $safeGoTitle`")")
                     $codeLines.Add('}')
                     $codeLines.Add('')
                     $idx++
@@ -1917,7 +1929,8 @@ function New-DfGherkinTestScaffold {
                 $idx = 1
                 foreach ($sc in $feat.scenarios) {
                     $reqLabel = ($sc.reqIds -join ',')
-                    $safeTitle = ($sc.title -replace '["\r\n]', ' ').Trim()
+                    $safeComment = ($sc.title -replace '[\r\n]+', ' ').Trim()
+                    $safeTitle = ($safeComment -replace '\\', '\\') -replace '"', '\"'
                     $codeLines.Add("def test_${stemClean}_scenario_${idx}() -> None:")
                     foreach ($st in $sc.steps) {
                         $codeLines.Add("    # $st")

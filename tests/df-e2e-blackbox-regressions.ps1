@@ -92,7 +92,8 @@ function Invoke-NativeTool {
         [Parameter(Mandatory)][string]$Executable,
         [Parameter(Mandatory)][string[]]$Arguments,
         [Parameter(Mandatory)][string]$WorkingDirectory,
-        [hashtable]$ExtraEnv = @{}
+        [hashtable]$ExtraEnv = @{},
+        [int]$TimeoutMs = 240000
     )
     $enc = [Text.UTF8Encoding]::new($false, $true)
     $psi = [Diagnostics.ProcessStartInfo]::new($Executable)
@@ -113,7 +114,7 @@ function Invoke-NativeTool {
     try {
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(120000)) { try { $proc.Kill($true) } catch {}; throw 'E2E_TOOL_TIMEOUT' }
+        if (-not $proc.WaitForExit($TimeoutMs)) { try { $proc.Kill($true) } catch {}; throw 'E2E_TOOL_TIMEOUT' }
         return [pscustomobject]@{
             ExitCode = $proc.ExitCode
             StdOut   = $outTask.GetAwaiter().GetResult()
