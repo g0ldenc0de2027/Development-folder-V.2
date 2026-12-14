@@ -991,8 +991,38 @@ function Invoke-McpToolCall {
                 $kbPass = $true
                 $catPath = Join-Path $projectRoot 'knowledge/catalog.json'
                 if (Test-Path -LiteralPath $catPath -PathType Leaf) {
-                    try { $null = [IO.File]::ReadAllText($catPath, $script:McpUtf8) | ConvertFrom-Json -Depth 32 }
-                    catch { $kbPass = $false }
+                    try {
+                        $catObj = [IO.File]::ReadAllText($catPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -Depth 32
+                        if ($catObj -isnot [Collections.IDictionary] -or
+                            -not $catObj.Contains('schemaVersion') -or
+                            [string]::IsNullOrWhiteSpace([string]$catObj['projectId']) -or
+                            -not $catObj.Contains('records') -or
+                            $null -eq $catObj['records']) {
+                            $kbPass = $false
+                        } else {
+                            foreach ($rec in @($catObj['records'])) {
+                                if ($rec -isnot [Collections.IDictionary] -or [string]::IsNullOrWhiteSpace([string]$rec['id'])) {
+                                    $kbPass = $false
+                                    break
+                                }
+                                if ([string]$rec['status'] -ceq 'withdrawn') { continue }
+                                if ([string]::IsNullOrWhiteSpace([string]$rec['path'])) {
+                                    $kbPass = $false
+                                    break
+                                }
+                                $recFull = Assert-KbLocalPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -MustExist $true
+                                if (-not [string]::IsNullOrWhiteSpace([string]$rec['contentSha256'])) {
+                                    $recSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($recFull))).ToLowerInvariant()
+                                    if ($recSha -cne ([string]$rec['contentSha256']).ToLowerInvariant()) {
+                                        $kbPass = $false
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    } catch {
+                        $kbPass = $false
+                    }
                 }
                 $rulesDir = Join-Path $projectRoot 'rules'
                 $policyLockPath = Join-Path $rulesDir 'policy-lock.json'

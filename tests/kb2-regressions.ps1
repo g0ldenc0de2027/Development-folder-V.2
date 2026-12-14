@@ -631,6 +631,29 @@ try {
     $afterListJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli kb inbox list -ProjectRoot $inboxProjDir -Json) -join "`n" | ConvertFrom-Json
     Assert-That ($listJson.count -eq 1 -and $listJson.incompletePartCount -eq 1 -and $showJson.proposal.title -ceq 'Inbox CLI Draft' -and $valStrictErr -and $valOkJson.status -ceq 'pass' -and $rejJson.status -ceq 'rejected' -and $afterListJson.count -eq 0 -and $afterListJson.rejectedCount -eq 1) 'df kb inbox list|show|validate|reject and .part diagnostics work end-to-end'
 
+    # P2-03: Case-insensitive ProjectDomain sanitizer, <=64-char promotion proposalId, and Test-KbInboxItem promotion support
+    Import-Module (Join-Path $repoRoot 'scripts/lib/KbSanitizer.psm1') -Force
+    $sanRes = Invoke-KbSanitizeForPromotion -Content 'Deploy ACME.CORP.LOCAL endpoints carefully.' -OriginCommitSha ('a' * 40) -ProjectDomain 'acme.corp.local' -StripDomainLocks
+    Assert-That ($sanRes.content.Contains('[PROJECT_DOMAIN]') -and -not $sanRes.content.Contains('ACME.CORP.LOCAL')) 'P2-03: KbSanitizer strips ProjectDomain case-insensitively'
+
+    $longRecId = 'very-long-architecture-decision-record-ident-01'
+    $longRecMd = Join-Path $fedLocalDir 'knowledge/records/long-rec.md'
+    [IO.File]::WriteAllText($longRecMd, "# Long Record`nPortable note without domains.`n", $utf8)
+    $longRecSha = Get-Utf8Sha $longRecMd
+    $fedLocalCat = [IO.File]::ReadAllText((Join-Path $fedLocalDir 'knowledge/catalog.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    $fedLocalCat['records'] += [ordered]@{
+        id = $longRecId; kind = 'decision'; title = 'Long ID Record'; status = 'accepted'
+        path = 'knowledge/records/long-rec.md'; contentSha256 = $longRecSha; sources = @('owner:2026-12-01')
+        originProjectId = $fedLocalUuid; scope = 'portfolio'; classification = 'portfolio-general'
+        audience = @('portfolio:all')
+        review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $longRecSha; evidence = @('P2-03') }
+    }
+    [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/catalog.json'), (($fedLocalCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
+    $longProp = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId $longRecId -Author 'antigravity'
+    $longDraftId = $longProp.proposal.id
+    $promTest = Test-KbInboxItem -ProjectRoot $fedSharedDir -DraftId $longDraftId
+    Assert-That ($longDraftId.Length -le 64 -and $promTest.valid) 'P2-03: Invoke-KbPromoteProposal caps ID <= 64 chars and Test-KbInboxItem validates promotion-proposal'
+
     # Verify live shared KB federation if configured on developer host
     $liveShared = Resolve-KbSharedRoot -ProjectRoot $repoRoot
     if ($liveShared) {

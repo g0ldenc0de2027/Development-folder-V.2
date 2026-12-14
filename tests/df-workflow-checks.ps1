@@ -371,6 +371,14 @@ try {
         $rfBadBase.status -ceq 'fail' -and ($rfBadBase.findings[0].code -ceq 'RED_FIRST_BASE_NOT_RED') -and
         $rfMissing.status -ceq 'fail' -and ($rfMissingCodes -ccontains 'RED_FIRST_MISSING_STAGE') -and ($rfMissingCodes -ccontains 'RED_FIRST_ORDER_INVALID')
     ) 'Test-DfRedFirstEvidence enforces base_red -> fix_green -> merge_result_green chain'
+
+    # P2-08: Empty test('empty', () => {}) without real assertions is flagged
+    $emptyAssertProj = Join-Path $fixtureRoot 'empty-assert-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $emptyAssertProj 'tests'))
+    [IO.File]::WriteAllText((Join-Path $emptyAssertProj 'tests/noassert.test.js'), "test('empty without assertions', () => { const a = 1 + 1; });`n", $utf8)
+    $noAssertRes = Invoke-DfTestOracleAudit -ProjectRoot $emptyAssertProj -TargetPaths @('tests') -Strict
+    $noAssertCodes = @($noAssertRes.findings | ForEach-Object { $_['code'] })
+    Assert-WorkflowThat ($noAssertRes.status -ceq 'fail' -and ($noAssertCodes -ccontains 'ORACLE_EMPTY_TEST_FILE')) 'P2-08: TestOracleAudit flags test() shell with zero real assertions'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
