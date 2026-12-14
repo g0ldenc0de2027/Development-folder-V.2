@@ -2,9 +2,45 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { ArbiterError } from './ledger/db.mjs';
+import { ArbiterError, assertSafeLedgerPath } from './ledger/db.mjs';
 import { ArbiterLedger } from './ledger/state-machine.mjs';
 import { importLegacyScoreboard } from './ledger/telemetry-store.mjs';
+
+const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info']);
+const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info']);
+
+function uninitializedPayload(command, safeDbPath) {
+  switch (command) {
+    case 'status':
+      return {
+        command: 'status',
+        initialized: false,
+        dbPath: safeDbPath,
+        hashChain: { valid: true, checkedCount: 0, headHash: 'GENESIS' },
+        tasks: [],
+        activeRuns: []
+      };
+    case 'events':
+      return { command: 'events', initialized: false, dbPath: safeDbPath, count: 0, events: [] };
+    case 'verify-chain':
+      return {
+        command: 'verify-chain',
+        initialized: false,
+        dbPath: safeDbPath,
+        valid: true,
+        checkedCount: 0,
+        brokenSeq: null,
+        reason: null,
+        headHash: 'GENESIS'
+      };
+    case 'stats':
+      return { command: 'stats', initialized: false, dbPath: safeDbPath, rows: [] };
+    case 'lease-info':
+      return { command: 'lease-info', initialized: false, dbPath: safeDbPath, lease: null };
+    default:
+      throw new ArbiterError('ERR_UNKNOWN_CLI_COMMAND', 400, `Unknown df orch command "${command}".`);
+  }
+}
 
 function parseArgs(argv) {
   const positionals = [];
@@ -40,9 +76,23 @@ function resolveDbPath(flags) {
 
 export function runCli(argv = process.argv.slice(2)) {
   const { command, flags } = parseArgs(argv);
+  if (!KNOWN_COMMANDS.has(command)) {
+    throw new ArbiterError('ERR_UNKNOWN_CLI_COMMAND', 400, `Unknown df orch command "${command}".`);
+  }
   const dbPath = resolveDbPath(flags);
+  const isReadOnly = READ_ONLY_COMMANDS.has(command);
 
-  const ledger = new ArbiterLedger(dbPath);
+  if (isReadOnly) {
+    const safeDbPath = assertSafeLedgerPath(dbPath);
+    if (safeDbPath !== ':memory:' && !fs.existsSync(safeDbPath)) {
+      return {
+        exitCode: 0,
+        data: uninitializedPayload(command, safeDbPath)
+      };
+    }
+  }
+
+  const ledger = new ArbiterLedger(dbPath, { readOnly: isReadOnly });
   try {
     switch (command) {
       case 'init': {
@@ -116,7 +166,8 @@ export function runCli(argv = process.argv.slice(2)) {
         };
       }
       case 'reconcile': {
-        const bootId = flags['boot-id'] || `${os.hostname()}:${Math.floor(Date.now() - os.uptime() * 1000)}`;
+        const bootEpochBucket = Math.floor((Date.now() - os.uptime() * 1000) / 60_000) * 60_000;
+        const bootId = flags['boot-id'] || `${os.hostname()}:${bootEpochBucket}`;
         const result = ledger.reconcileOnBoot({ currentBootId: bootId });
         return {
           exitCode: 0,
