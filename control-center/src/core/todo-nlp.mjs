@@ -76,10 +76,14 @@ function normalizeDdMmDate(dayStr, monthStr, yearStr, now) {
     const todayIso = toLocalIsoDate(now);
     const probeIso = toLocalIsoDate(probe);
     if (probeIso < todayIso) {
-      const nextYearProbe = new Date(year + 1, month - 1, day);
-      if (nextYearProbe.getMonth() === month - 1 && nextYearProbe.getDate() === day) {
-        return toLocalIsoDate(nextYearProbe);
+      // Advance up to 4 years to handle leap-day 29.02 properly instead of returning a past date.
+      for (let offset = 1; offset <= 4; offset++) {
+        const nextProbe = new Date(year + offset, month - 1, day);
+        if (nextProbe.getFullYear() === year + offset && nextProbe.getMonth() === month - 1 && nextProbe.getDate() === day) {
+          return toLocalIsoDate(nextProbe);
+        }
       }
+      return null;
     }
   }
   return toLocalIsoDate(probe);
@@ -87,17 +91,7 @@ function normalizeDdMmDate(dayStr, monthStr, yearStr, now) {
 
 /**
  * Parses quick-capture task/idea input in Russian or English.
- * Supports:
- * - Due dates: сегодня/today, завтра/tomorrow, послезавтра/dayafter, weekdays (пн..вс/mon..sun),
- *   YYYY-MM-DD, DD.MM(.YYYY), +Nd, через N дн/дня/дней
- * - Due time: в HH:MM, @HH:MM, or standalone HH:MM
- * - Priority: !1..4, !p1..p4, !срочно/!urgent, !высокий/!high, !средний/!med, !низкий/!low
- * - Important: *, ★, !важно, !star
- * - My Day: @мойдень, @myday, @день
- * - Recurrence: ежедневно/каждый день/daily, по будням/weekdays, еженедельно/каждую неделю/weekly,
- *   ежемесячно/каждый месяц/monthly
- * - Estimate: ~25m / ~25м / ~1h / ~1ч / ~1.5ч
- * - Tags: #tag
+ * Preserves any unconsumed tokens (e.g. a second time "до 15:30" or version "Python 3.12") inside the title.
  */
 export function parseTodoQuickInput(rawInput, now = new Date()) {
   const original = String(rawInput || '').trim();
@@ -131,152 +125,143 @@ export function parseTodoQuickInput(rawInput, now = new Date()) {
   const seenTags = new Set();
   const tokens = [];
 
+  // Helper strips only when callback returns true, preserving trailing punctuation cleanly.
   const stripMatch = (regex, onMatch) => {
     text = text.replace(regex, (...args) => {
-      const consumed = onMatch(...args);
-      return consumed ? ' ' : args[0];
+      const result = onMatch(...args);
+      if (result === true) return ' ';
+      if (typeof result === 'string') return result;
+      return args[0];
     });
   };
 
-  // Multi-word recurrence phrases first
-  stripMatch(/(^|\s)(каждый\s+день|ежедневно|daily)(?=\s|$)/giu, (full, pre, word) => {
-    if (recurrence === 'none') {
-      recurrence = 'daily';
-      tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.daily}` });
-    }
-    return true;
+  // Multi-word recurrence phrases (avoid bare "будни")
+  stripMatch(/(^|\s)(каждый\s+день|ежедневно|daily)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
+    if (recurrence !== 'none') return false;
+    recurrence = 'daily';
+    tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.daily}` });
+    return punct ? `${pre}${punct}` : true;
   });
 
-  stripMatch(/(^|\s)(по\s+будням|будни|weekdays)(?=\s|$)/giu, (full, pre, word) => {
-    if (recurrence === 'none') {
-      recurrence = 'weekdays';
-      tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.weekdays}` });
-    }
-    return true;
+  stripMatch(/(^|\s)(по\s+будням|weekdays)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
+    if (recurrence !== 'none') return false;
+    recurrence = 'weekdays';
+    tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.weekdays}` });
+    return punct ? `${pre}${punct}` : true;
   });
 
-  stripMatch(/(^|\s)(каждую\s+неделю|еженедельно|weekly)(?=\s|$)/giu, (full, pre, word) => {
-    if (recurrence === 'none') {
-      recurrence = 'weekly';
-      tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.weekly}` });
-    }
-    return true;
+  stripMatch(/(^|\s)(каждую\s+неделю|еженедельно|weekly)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
+    if (recurrence !== 'none') return false;
+    recurrence = 'weekly';
+    tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.weekly}` });
+    return punct ? `${pre}${punct}` : true;
   });
 
-  stripMatch(/(^|\s)(каждый\s+месяц|ежемесячно|monthly)(?=\s|$)/giu, (full, pre, word) => {
-    if (recurrence === 'none') {
-      recurrence = 'monthly';
-      tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.monthly}` });
-    }
-    return true;
+  stripMatch(/(^|\s)(каждый\s+месяц|ежемесячно|monthly)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
+    if (recurrence !== 'none') return false;
+    recurrence = 'monthly';
+    tokens.push({ raw: word, kind: 'recurrence', label: `🔁 ${RECURRENCE_LABELS.monthly}` });
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Relative offset phrases: "через N дн/дня/дней" or "+Nd"
-  stripMatch(/(^|\s)через\s+(\d{1,3})\s*(?:д|дн|дня|дней)(?=\s|$)/giu, (full, pre, numStr) => {
+  stripMatch(/(^|\s)через\s+(\d{1,3})\s*(?:д|дн|дня|дней)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, numStr, punct) => {
     const n = Number(numStr);
-    if (!dueDate && Number.isInteger(n) && n >= 0 && n <= 365) {
-      dueDate = addDaysToIsoDate(todayIso, n);
-      tokens.push({ raw: full.trim(), kind: 'due', label: `📅 +${n}д` });
-    }
-    return true;
+    if (dueDate || !Number.isInteger(n) || n < 0 || n > 365) return false;
+    dueDate = addDaysToIsoDate(todayIso, n);
+    tokens.push({ raw: full.trim(), kind: 'due', label: `📅 +${n}д` });
+    return punct ? `${pre}${punct}` : true;
   });
 
-  stripMatch(/(^|\s)\+(\d{1,3})[dд](?=\s|$)/giu, (full, pre, numStr) => {
+  stripMatch(/(^|\s)\+(\d{1,3})[dд]([,.;:!?)]*)(?=\s|$)/giu, (full, pre, numStr, punct) => {
     const n = Number(numStr);
-    if (!dueDate && Number.isInteger(n) && n >= 0 && n <= 365) {
-      dueDate = addDaysToIsoDate(todayIso, n);
-      tokens.push({ raw: `+${numStr}`, kind: 'due', label: `📅 +${n}д` });
-    }
-    return true;
+    if (dueDate || !Number.isInteger(n) || n < 0 || n > 365) return false;
+    dueDate = addDaysToIsoDate(todayIso, n);
+    tokens.push({ raw: `+${numStr}`, kind: 'due', label: `📅 +${n}д` });
+    return punct ? `${pre}${punct}` : true;
   });
 
   // My Day markers
-  stripMatch(/(^|\s)@(мойдень|мой_день|myday|день)(?=\s|$)/giu, (full, pre, word) => {
+  stripMatch(/(^|\s)@(мойдень|мой_день|myday|день)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
     inMyDay = true;
     tokens.push({ raw: `@${word}`, kind: 'myday', label: '☀ Мой день' });
-    return true;
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Tags (#tag)
-  stripMatch(/(^|\s)#([\p{L}\p{N}_-]{1,32})/gu, (full, pre, rawTag) => {
+  stripMatch(/(^|\s)#([\p{L}\p{N}_-]{1,32})([,.;:!?)]*)(?=\s|$)/gu, (full, pre, rawTag, punct) => {
     const clean = rawTag.toLowerCase();
-    if (clean && !seenTags.has(clean) && tags.length < 10) {
-      seenTags.add(clean);
-      tags.push(clean);
-      tokens.push({ raw: `#${rawTag}`, kind: 'tag', label: `#${clean}` });
-    }
-    return true;
+    if (!clean || seenTags.has(clean) || tags.length >= 10) return false;
+    seenTags.add(clean);
+    tags.push(clean);
+    tokens.push({ raw: `#${rawTag}`, kind: 'tag', label: `#${clean}` });
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Important markers: * / ★ / !важно / !star
-  stripMatch(/(^|\s)(?:!(важно|star|important)|([*★]))(?=\s|$)/giu, (full) => {
+  stripMatch(/(^|\s)(?:!(важно|star|important)|([*★]))([,.;:!?)]*)(?=\s|$)/giu, (full, pre, w1, w2, punct) => {
     important = true;
     tokens.push({ raw: full.trim(), kind: 'important', label: '★ Важно' });
-    return true;
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Priority markers: !1..4, !p1..p4, !срочно, !высокий, !средний, !низкий
-  stripMatch(/(^|\s)!(p?[1-4]|срочно|urgent|высокий|high|средний|medium|med|низкий|low)(?=\s|$)/giu, (full, pre, val) => {
+  stripMatch(/(^|\s)!(p?[1-4]|срочно|urgent|высокий|high|средний|medium|med|низкий|low)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, val, punct) => {
+    if (priority !== null) return false;
     const norm = val.toLowerCase();
     let p = null;
     if (norm === '1' || norm === 'p1' || norm === 'срочно' || norm === 'urgent') p = 1;
     else if (norm === '2' || norm === 'p2' || norm === 'высокий' || norm === 'high') p = 2;
     else if (norm === '3' || norm === 'p3' || norm === 'средний' || norm === 'medium' || norm === 'med') p = 3;
     else if (norm === '4' || norm === 'p4' || norm === 'низкий' || norm === 'low') p = 4;
-    if (p !== null && priority === null) {
-      priority = p;
-      tokens.push({ raw: `!${val}`, kind: 'priority', label: PRIORITY_LABELS[p] });
-      return true;
-    }
-    return false;
+    if (p === null) return false;
+    priority = p;
+    tokens.push({ raw: `!${val}`, kind: 'priority', label: PRIORITY_LABELS[p] });
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Estimate: ~25m / ~25м / ~1h / ~1ч / ~1.5h
-  stripMatch(/(^|\s)~(\d{1,3}(?:[.,]\d)?)\s*(h|ч|m|м|min|мин)?(?=\s|$)/giu, (full, pre, numStr, unitRaw) => {
+  stripMatch(/(^|\s)~(\d{1,3}(?:[.,]\d)?)\s*(h|ч|m|м|min|мин)?([,.;:!?)]*)(?=\s|$)/giu, (full, pre, numStr, unitRaw, punct) => {
+    if (estimatedMinutes > 0) return false;
     const val = Number(numStr.replace(',', '.'));
     if (!Number.isFinite(val) || val <= 0) return false;
     const unit = (unitRaw || 'm').toLowerCase();
     const mins = (unit === 'h' || unit === 'ч') ? Math.round(val * 60) : Math.round(val);
     const clamped = Math.max(1, Math.min(1440, mins));
-    if (estimatedMinutes === 0) {
-      estimatedMinutes = clamped;
-      tokens.push({ raw: full.trim(), kind: 'estimate', label: `⏱ ${clamped}м` });
-    }
-    return true;
+    estimatedMinutes = clamped;
+    tokens.push({ raw: full.trim(), kind: 'estimate', label: `⏱ ${clamped}м` });
+    return punct ? `${pre}${punct}` : true;
   });
 
-  // Time: "в HH:MM", "@HH:MM", or standalone "HH:MM"
-  stripMatch(/(^|\s)(?:в\s+|@)?([01]?\d|2[0-3]):([0-5]\d)(?=\s|$)/giu, (full, pre, hh, mm) => {
+  // Time: "в HH:MM", "@HH:MM", or standalone "HH:MM" (keep unconsumed times untouched)
+  stripMatch(/(^|\s)(?:в\s+|@)?([01]?\d|2[0-3]):([0-5]\d)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, hh, mm, punct) => {
+    if (dueTime) return false;
     const formatted = `${hh.padStart(2, '0')}:${mm}`;
-    if (!dueTime) {
-      dueTime = formatted;
-      tokens.push({ raw: full.trim(), kind: 'time', label: `⏰ ${formatted}` });
-    }
-    return true;
+    dueTime = formatted;
+    tokens.push({ raw: full.trim(), kind: 'time', label: `⏰ ${formatted}` });
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Explicit ISO date: YYYY-MM-DD
-  stripMatch(/(^|\s)(\d{4}-\d{2}-\d{2})(?=\s|$)/g, (full, pre, iso) => {
-    if (!dueDate && parseIsoDateParts(iso)) {
-      dueDate = iso;
-      tokens.push({ raw: iso, kind: 'due', label: `📅 ${iso}` });
-      return true;
-    }
-    return false;
+  stripMatch(/(^|\s)(\d{4}-\d{2}-\d{2})([,.;:!?)]*)(?=\s|$)/g, (full, pre, iso, punct) => {
+    if (dueDate || !parseIsoDateParts(iso)) return false;
+    dueDate = iso;
+    tokens.push({ raw: iso, kind: 'due', label: `📅 ${iso}` });
+    return punct ? `${pre}${punct}` : true;
   });
 
-  // Explicit DD.MM or DD.MM.YYYY
-  stripMatch(/(^|\s)(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?(?=\s|$)/g, (full, pre, d, m, y) => {
+  // Explicit DD.MM or DD.MM.YYYY (require 2-digit day & month so version strings like "Python 3.12" aren't matched)
+  stripMatch(/(^|\s)(?:(?:до|на|от|on)\s+)?(\d{2})\.(\d{2})(?:\.(\d{2,4}))?([,.;:!?)]*)(?=\s|$)/giu, (full, pre, d, m, y, punct) => {
     if (dueDate) return false;
     const iso = normalizeDdMmDate(d, m, y, baseDate);
     if (!iso) return false;
     dueDate = iso;
     tokens.push({ raw: full.trim(), kind: 'due', label: `📅 ${iso}` });
-    return true;
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Natural keywords: сегодня / завтра / послезавтра / today / tomorrow / dayafter
-  stripMatch(/(^|\s)(сегодня|today|завтра|tomorrow|послезавтра|dayafter)(?=\s|$)/giu, (full, pre, word) => {
+  stripMatch(/(^|\s)(сегодня|today|завтра|tomorrow|послезавтра|dayafter)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
     if (dueDate) return false;
     const norm = word.toLowerCase();
     if (norm === 'сегодня' || norm === 'today') {
@@ -289,20 +274,25 @@ export function parseTodoQuickInput(rawInput, now = new Date()) {
       dueDate = addDaysToIsoDate(todayIso, 2);
       tokens.push({ raw: word, kind: 'due', label: '📅 Послезавтра' });
     }
-    return true;
+    return punct ? `${pre}${punct}` : true;
   });
 
   // Weekdays (with optional "в "/"на "/"on ")
-  stripMatch(/(^|\s)(?:(?:в|на|on)\s+)?([\p{L}]{2,12})(?=\s|$)/giu, (full, pre, word) => {
+  stripMatch(/(^|\s)(?:(?:в|на|on)\s+)?([\p{L}]{2,12})([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
     if (dueDate) return false;
     const dow = WEEKDAY_MAP.get(word.toLowerCase());
     if (dow === undefined) return false;
     dueDate = nextWeekdayIso(baseDate, dow);
     tokens.push({ raw: full.trim(), kind: 'due', label: `📅 ${dueDate}` });
-    return true;
+    return punct ? `${pre}${punct}` : true;
   });
 
-  const cleanTitle = text.replace(/\s+/g, ' ').trim() || original;
+  // Default dueDate to today when user specifies explicit time without a date
+  if (dueTime && !dueDate) {
+    dueDate = todayIso;
+  }
+
+  const cleanTitle = text.replace(/\s+/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim() || original;
 
   return {
     title: cleanTitle,
@@ -338,7 +328,12 @@ export function formatDueLabel(dueDate, now = new Date()) {
 
 export function computeNextRecurrenceDate(currentDueDate, recurrence, now = new Date()) {
   if (!recurrence || recurrence === 'none') return null;
-  const anchorIso = parseIsoDateParts(currentDueDate) ? currentDueDate : toLocalIsoDate(now);
+  const todayIso = toLocalIsoDate(now);
+  const rawValid = parseIsoDateParts(currentDueDate) ? currentDueDate : todayIso;
+  // For daily & weekdays, advance from max(dueDate, today) so completing an overdue task doesn't spawn another overdue task.
+  const anchorIso = (recurrence === 'daily' || recurrence === 'weekdays') && rawValid < todayIso
+    ? todayIso
+    : rawValid;
   const anchor = parseIsoDateParts(anchorIso);
   if (!anchor) return null;
 
@@ -356,7 +351,7 @@ export function computeNextRecurrenceDate(currentDueDate, recurrence, now = new 
     return addDaysToIsoDate(anchorIso, 7);
   }
   if (recurrence === 'monthly') {
-    const targetMonthZeroBased = anchor.month; // +1 month -> 0-based equals current 1-based month
+    const targetMonthZeroBased = anchor.month;
     const targetYear = anchor.year + Math.floor(targetMonthZeroBased / 12);
     const normMonth = targetMonthZeroBased % 12;
     const daysInTargetMonth = new Date(targetYear, normMonth + 1, 0).getDate();
