@@ -990,6 +990,7 @@ function Test-DfCleanRoomHandover {
     $hasRetired = $false
     $hasReadme = $false
     $zipLimitExceeded = $false
+    $sigCheckFailed = $false
     $hasCustomRatio = $PSBoundParameters.ContainsKey('MaxCompressionRatio')
 
     $sigSidecar = "$resolvedArchive.sig.json"
@@ -1000,6 +1001,7 @@ function Test-DfCleanRoomHandover {
     if ($requiresSigCheck) {
         if (-not [IO.File]::Exists($sigSidecar)) {
             $signatureTrust = if ($RequirePinnedKey) { 'FAIL' } else { 'UNSIGNED' }
+            $sigCheckFailed = $true
             Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SIGNATURE_INVALID' -Target ([IO.Path]::GetFileName($sigSidecar)) -Message 'Detached signature sidecar (.sig.json) is missing.'
         } else {
             try {
@@ -1022,6 +1024,7 @@ function Test-DfCleanRoomHandover {
             } catch {
                 $sigVerified = $false
                 $signatureTrust = 'FAIL'
+                $sigCheckFailed = $true
                 Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_SIGNATURE_INVALID' -Target ([IO.Path]::GetFileName($sigSidecar)) -Message ([string]$_.Exception.Message)
             }
         }
@@ -1032,6 +1035,7 @@ function Test-DfCleanRoomHandover {
     $cleanRoomDeploy = 'NOT_RUN'
     $uatScenarios = 'NOT_RUN'
 
+    if (-not $sigCheckFailed) {
     $extractDir = Join-Path ([IO.Path]::GetTempPath()) ('df-cleanroom-' + [guid]::NewGuid().ToString('N'))
     $extractNorm = [IO.Path]::GetFullPath($extractDir).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     [void][IO.Directory]::CreateDirectory($extractDir)
@@ -1052,6 +1056,7 @@ function Test-DfCleanRoomHandover {
                 $zip = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Read, $false, $script:HandoverZipUtf8)
                 try {
             $copyBuf = [byte[]]::new(65536)
+            $seenEntries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($entry in $zip.Entries) {
                 $entryCount++
                 if ($entryCount -gt $MaxEntries) {
@@ -1066,7 +1071,7 @@ function Test-DfCleanRoomHandover {
                 $isTraversal = ($rawName -match '(^|[\\/])\.\.([\\/]|$)') -or
                                $rawName.StartsWith('/') -or
                                $rawName.StartsWith('\') -or
-                               ($rawName -match '^[A-Za-z]:')
+                               $rawName.Contains(':')
                 $norm = ($rawName.Replace('\', '/')).TrimStart('/')
 
                 if ($isTraversal) {
@@ -1075,6 +1080,11 @@ function Test-DfCleanRoomHandover {
                 }
 
                 if ($rawName.EndsWith('/') -or $rawName.EndsWith('\')) { continue }
+
+                if (-not $seenEntries.Add($norm)) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_DUPLICATE_ENTRY' -Target $norm -Message 'Archive contains duplicate entry path.'
+                    continue
+                }
 
                 $destPath = [IO.Path]::GetFullPath((Join-Path $extractDir ($norm.Replace('/', [IO.Path]::DirectorySeparatorChar))))
                 if (-not $destPath.StartsWith($extractNorm, [StringComparison]::OrdinalIgnoreCase)) {
@@ -1116,7 +1126,7 @@ function Test-DfCleanRoomHandover {
                     [void][IO.Directory]::CreateDirectory($parent)
                 }
                 $es = $entry.Open()
-                $fsOut = [IO.File]::Create($destPath)
+                $fsOut = [IO.File]::Open($destPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
                 [long]$entryReadTotal = 0
                 $abortedEntry = $false
                 try {
@@ -1187,7 +1197,7 @@ function Test-DfCleanRoomHandover {
                     }
                     $expHash = $Matches[1]
                     $relPath = $Matches[2].Replace('\', '/')
-                    if ($relPath -match '(^|/)\.\.(/|$)' -or $relPath.StartsWith('/') -or $relPath -match '^[A-Za-z]:') {
+                    if ($relPath -match '(^|/)\.\.(/|$)' -or $relPath.StartsWith('/') -or $relPath.Contains(':')) {
                         Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_ZIP_SLIP' -Target $relPath -Message 'Manifest lists unsafe relative path.'
                         continue
                     }
@@ -1297,13 +1307,14 @@ function Test-DfCleanRoomHandover {
             Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    }
 
     $errorCount = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' }).Count
     $warningCount = @($findings | Where-Object { $_['severity'] -ceq 'WARN' }).Count
     $status = if ($errorCount -eq 0) { 'pass' } else { 'fail' }
     $integrityErrors = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' -and $_['code'] -cne 'CLEANROOM_SIGNATURE_INVALID' -and $_['code'] -cne 'CLEANROOM_SMOKE_FAILED' }).Count
-    $archiveIntact = (-not $zipLimitExceeded) -and ($integrityErrors -eq 0)
-    $archiveIntegrity = if ($archiveIntact) { 'VERIFIED' } else { 'FAIL' }
+    $archiveIntact = (-not $sigCheckFailed) -and (-not $zipLimitExceeded) -and ($integrityErrors -eq 0)
+    $archiveIntegrity = if ($sigCheckFailed) { 'NOT_RUN' } elseif ($archiveIntact) { 'VERIFIED' } else { 'FAIL' }
 
     $verificationStates = [ordered]@{
         archiveIntact     = $archiveIntact

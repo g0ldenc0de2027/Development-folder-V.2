@@ -18,7 +18,7 @@ const REDACTION_PATTERNS = [
   { re: /((?:Set-)?Cookie\s*:\s*)[^\r\n]+/gi, repl: '$1[REDACTED_COOKIE]' },
   { re: /((?:x-codeium-csrf-token|x-antigravity-csrf-token|ANTIGRAVITY_CSRF_TOKEN)\s*[:=]\s*["']?)[^\s"';,}]+/gi, repl: '$1[REDACTED_CSRF]' },
   { re: /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql):\/\/)[^\s"'`<>]+/gi, repl: '$1[REDACTED_CONNECTION_URI]' },
-  { re: /(\b[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN)\s*[:=]\s*["']?)[^\s"';\r\n]+/gi, repl: '$1[REDACTED]' },
+  { re: /(\b[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN)["']?\s*[:=]\s*["']?)[^\s"';\r\n,}]+/gi, repl: '$1[REDACTED]' },
 ];
 
 /**

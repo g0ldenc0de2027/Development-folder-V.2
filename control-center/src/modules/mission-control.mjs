@@ -204,6 +204,7 @@ export function createMissionControlModule() {
           properties: {
             action: { type: 'string', enum: ['status', 'start', 'restart', 'stop', 'refresh_summary'] },
             port: { type: 'integer', minimum: 1024, maximum: 65535 },
+            includeExternal: { type: 'boolean' },
           },
           required: ['action'],
         },

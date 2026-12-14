@@ -92,7 +92,7 @@ function Invoke-KbSanitizeForPromotion {
             $working = [regex]::Replace($working, $pat, '[DOMAIN_REDACTED]')
         }
         if (-not [string]::IsNullOrWhiteSpace($ProjectDomain)) {
-            $working = [regex]::Replace($working, [regex]::Escape($ProjectDomain), '[PROJECT_DOMAIN]')
+            $working = [regex]::Replace($working, [regex]::Escape($ProjectDomain), '[PROJECT_DOMAIN]', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
         }
     }
 

@@ -6,7 +6,8 @@ param(
     [string]$AuditLogPath,
     [string]$CallerProjectId,
     [string]$CallerRole = 'role:lead-ai',
-    [string]$ExpectedCatalogSha256 = ''
+    [string]$ExpectedCatalogSha256 = '',
+    [string[]]$AllowedExternalRoots = @()
 )
 
 Set-StrictMode -Version Latest
@@ -41,6 +42,7 @@ $context = @{
     DefaultCallerProjectId = $CallerProjectId
     DefaultCallerRole      = $CallerRole
     ExpectedCatalogSha256  = $ExpectedCatalogSha256
+    AllowedExternalRoots   = $AllowedExternalRoots
 }
 
 $stdin = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8NoBom)

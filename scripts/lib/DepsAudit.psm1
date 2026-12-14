@@ -672,12 +672,17 @@ function Get-DepsAudit {
     $lockInventory = Get-DepsLockInventory -Root $root -Stacks @($detectedStacks)
     if ($null -ne $LockInventoryResult) { $LockInventoryResult.Value = $lockInventory }
     $blockedLicenses = [Collections.Generic.List[object]]::new()
-    $hasLicenseMetadata = $false
+    $hasRootLicenseMetadata = $false
+    $depEntryCount = @($lockInventory.entries).Count
+    $depWithLicenseCount = 0
     if ($effectiveTier -in @('C2', 'C3')) {
+        $hasRootLicenseMetadata = @($licenseInputs | Where-Object {
+            $_.license -is [string] -and -not [string]::IsNullOrWhiteSpace($_.license)
+        }).Count -gt 0
+        $depWithLicenseCount = @($lockInventory.entries | Where-Object {
+            $_.license -is [string] -and -not [string]::IsNullOrWhiteSpace($_.license)
+        }).Count
         foreach ($item in (@($licenseInputs) + $lockInventory.entries)) {
-            if ($item.license -is [string] -and -not [string]::IsNullOrWhiteSpace($item.license)) {
-                $hasLicenseMetadata = $true
-            }
             foreach ($license in @(Get-DepsCopyleftLicenses $item.license | Sort-Object -Unique)) {
                 if ($license -in $licenseAllowlist) { continue }
                 $blockedLicenses.Add([ordered]@{ name = $item.name; license = $license; file = $item.file })
@@ -685,9 +690,25 @@ function Get-DepsAudit {
             }
         }
     }
+    $guardStatus = if ($blockedLicenses.Count -gt 0) {
+        'FAIL'
+    } elseif ($effectiveTier -notin @('C2', 'C3')) {
+        'NOT_COVERED'
+    } elseif ($depEntryCount -gt 0 -and $depWithLicenseCount -eq 0) {
+        'NOT_COVERED'
+    } elseif (-not ($hasRootLicenseMetadata -or $depWithLicenseCount -gt 0)) {
+        'NOT_COVERED'
+    } else {
+        'PASS'
+    }
     $guard = [ordered]@{
-        status   = if ($blockedLicenses.Count -gt 0) { 'FAIL' } elseif (-not $hasLicenseMetadata) { 'NOT_COVERED' } else { 'PASS' }
-        findings = @($blockedLicenses)
+        status                    = $guardStatus
+        findings                  = @($blockedLicenses)
+        dependencyLicenseCoverage = [ordered]@{
+            total              = $depEntryCount
+            withLicense        = $depWithLicenseCount
+            rootLicensePresent = $hasRootLicenseMetadata
+        }
     }
     $policyErrors = @($findings | Where-Object { $_['severity'] -ceq 'error' }).Count
     $resolutionComplete = $detectedStacks.Count -gt 0 -and $lockInventory.covered.Count -eq $detectedStacks.Count -and $lockInventory.errors.Count -eq 0

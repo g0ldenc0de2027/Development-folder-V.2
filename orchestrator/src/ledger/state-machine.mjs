@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import {
   ACTIVE_TASK_STATES,
   ALLOWED_TRANSITIONS,
@@ -42,22 +43,46 @@ const LEASE_EXTEND_DRIFT_MS = 30_000;
  */
 export function normalizeRelPath(rawPath) {
   if (typeof rawPath !== 'string') return '';
-  let norm = rawPath.trim().replaceAll('\\', '/');
-  while (norm.startsWith('./')) {
+  let norm = rawPath.trim().replaceAll('\\', '/').replace(/\/+/g, '/');
+  if (!norm) return '';
+  norm = path.posix.normalize(norm).replace(/^\/+/, '');
+  if (norm.startsWith('./')) {
     norm = norm.slice(2);
   }
-  norm = norm.replace(/\/+/g, '/').replace(/^\/+/, '');
   if (norm.length > 1 && norm.endsWith('/')) {
     norm = norm.slice(0, -1);
   }
   return norm.toLowerCase();
 }
 
+function globBasePrefix(normPath) {
+  const wildcardMatch = /[*?\[]/.exec(normPath);
+  if (!wildcardMatch) {
+    return { rawPrefix: normPath, base: normPath, hasWildcard: false, endsAtDirBoundary: true };
+  }
+  const rawPrefix = normPath.slice(0, wildcardMatch.index);
+  const endsAtDirBoundary = rawPrefix.length === 0 || rawPrefix.endsWith('/');
+  let base = rawPrefix;
+  while (base.endsWith('/') && base.length > 1) {
+    base = base.slice(0, -1);
+  }
+  if (base === '/') base = '';
+  return { rawPrefix, base, hasWildcard: true, endsAtDirBoundary };
+}
+
 function pathsOverlap(normA, normB) {
   if (!normA || !normB) return false;
   if (normA === normB) return true;
-  if (normA === '.' || normB === '.' || normA === '*' || normB === '*') return true;
-  return normA.startsWith(`${normB}/`) || normB.startsWith(`${normA}/`);
+  const ga = globBasePrefix(normA);
+  const gb = globBasePrefix(normB);
+  if (normA === '.' || normB === '.' || normA === '*' || normB === '*' || ga.base === '' || gb.base === '' || ga.base === '.' || gb.base === '.') {
+    return true;
+  }
+  if (ga.base === gb.base) return true;
+  if (gb.base.startsWith(`${ga.base}/`) || ga.base.startsWith(`${gb.base}/`)) return true;
+  if (ga.hasWildcard && !ga.endsAtDirBoundary && gb.base.startsWith(ga.base)) return true;
+  if (gb.hasWildcard && !gb.endsAtDirBoundary && ga.base.startsWith(gb.base)) return true;
+  return false;
 }
 
 /**
@@ -521,8 +546,9 @@ export class ArbiterLedger {
       );
     }
 
-    return withImmediateTx(this.db, () => {
-      const task = this.getTask(taskId);
+    try {
+      return withImmediateTx(this.db, () => {
+        const task = this.getTask(taskId);
       if (!task) {
         throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${taskId}" not found.`);
       }
@@ -785,7 +811,15 @@ export class ArbiterLedger {
         outbox: this.getDispatchOutbox(outboxId),
         fencingToken
       };
-    });
+      });
+    } catch (err) {
+      if (err instanceof ArbiterError && err.code === 'ERR_PERMIT_EXPIRED') {
+        withImmediateTx(this.db, () => {
+          this.db.prepare("UPDATE permits SET state = 'EXPIRED' WHERE permit_id = ? AND state = 'ISSUED'").run(permitId);
+        });
+      }
+      throw err;
+    }
   }
 
   /**
@@ -1659,7 +1693,12 @@ export class ArbiterLedger {
           UPDATE dispatch_outbox
           SET effect_axis = ?, status = ?, updated_at_utc = ?
           WHERE outbox_id = ?
-        `).run(succeeded ? 'APPLIED' : 'NONE', `RUN_${outcome}`, nowUtc, outbox.outbox_id);
+        `).run(
+          succeeded ? 'APPLIED' : (nextEffectState === 'UNKNOWN_PENDING' ? 'INDETERMINATE' : 'NONE'),
+          `RUN_${outcome}`,
+          nowUtc,
+          outbox.outbox_id
+        );
       }
 
       if (task.wave_id && effectiveCost > 0) {

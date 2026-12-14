@@ -1028,7 +1028,7 @@ document.addEventListener('click', async (ev) => {
       return addToast(`4-Tier Cache Test: Prefix Score ${score}/100 · Сжатие тестов -${pct}%`);
     }
     if (action === 'clear-local-cas') {
-      await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache' });
+      await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache', confirmAction: true });
       await refreshDashboard(true);
       return addToast('Локальный CAS-кэш и счётчики сжатия очищены');
     }
@@ -1473,6 +1473,7 @@ document.addEventListener('click', async (ev) => {
         targetId,
         tier: document.getElementById('spec-tier-select')?.value || 'C2',
         strict: Boolean(document.getElementById('spec-strict-chk')?.checked),
+        confirmAction: btn.dataset.check === 'run_quality_gate',
       });
       await refreshDashboard(true);
       return addToast(res?.backgroundJob ? `Quality Gate запущен в фоне (${res.backgroundJob.jobId})` : `Проверка ${btn.dataset.check} завершена`);

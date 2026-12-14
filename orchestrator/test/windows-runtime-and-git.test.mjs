@@ -336,3 +336,12 @@ test('RT-08: stale Lease-Epoch fencing, double settlement block, fail-closed P0 
     (err) => err.code === 'ERR_DOUBLE_SETTLEMENT_BLOCKED',
   );
 });
+
+test('T-387 #4: P1-14 diagnosePathLockHolders safely isolates PowerShell metacharacters via DF_LOCK_TARGET env', async () => {
+  const markerFile = path.join(os.tmpdir(), `df-t387-inject-${Date.now()}.txt`);
+  const payloadPath = `${os.tmpdir()}; Set-Content -LiteralPath '${markerFile}' -Value 'PWNED'; $(1+1)`;
+  const diag = await diagnosePathLockHolders(payloadPath);
+  assert.equal(typeof diag.supported, 'boolean');
+  assert.ok(Array.isArray(diag.holders));
+  await assert.rejects(() => fs.access(markerFile));
+});

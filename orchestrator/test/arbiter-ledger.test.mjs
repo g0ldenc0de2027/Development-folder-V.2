@@ -12,7 +12,7 @@ import {
   assertSafeLedgerPath,
   verifyHashChain
 } from '../src/ledger/db.mjs';
-import { ArbiterLedger } from '../src/ledger/state-machine.mjs';
+import { ArbiterLedger, writeSetsOverlap } from '../src/ledger/state-machine.mjs';
 import { importLegacyScoreboard } from '../src/ledger/telemetry-store.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -633,4 +633,89 @@ test('T-389 #1: P2-09 computeDerivedTaskStatus ignores SUPERSEDED merge_train ro
   } finally {
     ledger.close();
   }
+});
+
+test('T-387 #1: P1-12 read-only CLI commands avoid creating missing DB/dirs, keep existing DB untouched, and bucket reconcile bootId', () => {
+  const dir = makeTempDir('arbiter-ro-');
+  const nestedMissingDir = path.join(dir, 'never-created-dir');
+  const missingDb = path.join(nestedMissingDir, 'runtime.sqlite');
+
+  for (const cmd of ['status', 'events', 'verify-chain', 'stats', 'lease-info']) {
+    const out = JSON.parse(execFileSync(
+      process.execPath,
+      ['--disable-warning=ExperimentalWarning', CLI_PATH, cmd, '--db', missingDb, '--json'],
+      { encoding: 'utf8' }
+    ));
+    assert.equal(out.command, cmd);
+    assert.equal(out.initialized, false);
+  }
+  assert.equal(fs.existsSync(missingDb), false);
+  assert.equal(fs.existsSync(nestedMissingDir), false);
+
+  const realDb = path.join(dir, 'live.sqlite');
+  const ledger = new ArbiterLedger(realDb);
+  ledger.appendCustomEvent = appendEvent(ledger.db, {
+    eventId: 'evt-t387-1',
+    correlationId: 'corr-orig',
+    taskId: 'T-387-A',
+    runId: 'run-orig',
+    eventType: 'CUSTOM_CHECK',
+    payload: { ok: true }
+  });
+  ledger.close();
+
+  const beforeStat = fs.statSync(realDb);
+  const roStatus = JSON.parse(execFileSync(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', CLI_PATH, 'status', '--db', realDb, '--json'],
+    { encoding: 'utf8' }
+  ));
+  assert.equal(roStatus.command, 'status');
+  assert.equal(roStatus.hashChain.valid, true);
+  const afterStat = fs.statSync(realDb);
+  assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs);
+
+  // Deterministic 60s-bucketed bootId in reconcile
+  const rec1 = JSON.parse(execFileSync(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', CLI_PATH, 'reconcile', '--db', realDb, '--json'],
+    { encoding: 'utf8' }
+  ));
+  const rec2 = JSON.parse(execFileSync(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', CLI_PATH, 'reconcile', '--db', realDb, '--json'],
+    { encoding: 'utf8' }
+  ));
+  assert.match(rec1.bootId, /^.+:\d+$/);
+  const bucketMs = Number(rec1.bootId.split(':').at(-1));
+  assert.equal(bucketMs % 60_000, 0);
+  assert.equal(rec1.bootId, rec2.bootId);
+});
+
+test('T-387 #2: P1-13 verifyHashChain detects tampered task_id/correlation_id/run_id and writeSetsOverlap normalizes dots/globs accurately', () => {
+  const dir = makeTempDir('arbiter-hash-');
+  const dbPath = path.join(dir, 'runtime.sqlite');
+  const ledger = new ArbiterLedger(dbPath);
+  try {
+    appendEvent(ledger.db, {
+      eventId: 'evt-bind-1',
+      correlationId: 'corr-1',
+      taskId: 'T-100',
+      runId: 'run-1',
+      eventType: 'BOUND_EVENT',
+      payload: { step: 1 }
+    });
+    assert.equal(verifyHashChain(ledger.db).valid, true);
+
+    ledger.db.prepare("UPDATE events SET task_id = 'T-999' WHERE event_id = 'evt-bind-1'").run();
+    const tampered = verifyHashChain(ledger.db);
+    assert.equal(tampered.valid, false);
+    assert.equal(tampered.reason, 'EVENT_HASH_MISMATCH');
+  } finally {
+    ledger.close();
+  }
+
+  assert.deepEqual(writeSetsOverlap(['src/**'], ['src/cli.mjs']).length > 0, true);
+  assert.deepEqual(writeSetsOverlap(['src/a/../b.mjs'], ['src/b.mjs']).length > 0, true);
+  assert.deepEqual(writeSetsOverlap(['src/foo.mjs'], ['src/foobar.mjs']), []);
 });

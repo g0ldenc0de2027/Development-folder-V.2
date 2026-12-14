@@ -179,6 +179,9 @@ export class ProcessSupervisor {
     if (!rec) {
       return { stopped: false, reason: 'JOB_NOT_FOUND' };
     }
+    if (rec.status !== 'running') {
+      return { stopped: true, method: 'already_exited', job: this.serializeJob(rec) };
+    }
     let killResult = { killed: true, method: 'no_pid' };
     if (rec.pid) {
       killResult = await this.killPidTree(rec.pid);

@@ -306,6 +306,14 @@ try {
         } elseif ([IO.Directory]::Exists($existingNodeModules)) {
             $dependencyMode = 'reused'
             Copy-Item -LiteralPath $existingNodeModules -Destination (Join-Path $stagingDir 'node_modules') -Recurse -Force
+            if ((Test-Path -LiteralPath (Join-Path $stagingDir 'package-lock.json') -PathType Leaf) -and
+                -not (Test-Path -LiteralPath (Join-Path $stagingDir 'node_modules/esbuild'))) {
+                & npm ci --offline --no-fund --no-audit
+                if ($LASTEXITCODE -ne 0) {
+                    throw 'SKIP_NPM_INSTALL_ESBUILD_PRUNED: Re-run install-control-center.ps1 without -SkipNpmInstall'
+                }
+                $dependencyMode = 'npm-ci-offline'
+            }
         }
         & npm run build
         if ($LASTEXITCODE -ne 0) { throw "UI_BUILD_FAILED:$LASTEXITCODE" }
