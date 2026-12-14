@@ -1,6 +1,6 @@
 # T-399 — Harden To-Do planner audit P0/P1 findings and deliver premium DnD, bulk ops, Markdown, Ctrl+K, and live overlay NLP
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 
