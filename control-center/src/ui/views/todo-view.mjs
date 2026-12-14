@@ -1,0 +1,521 @@
+import { parseTodoQuickInput } from '../../core/todo-nlp.mjs';
+import { esc } from '../components.mjs';
+import { registerView } from './registry.mjs';
+
+const SAFE_HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+const SMART_LIST_META = [
+  { id: 'my_day', title: 'Мой день', icon: '☀', accent: '#38bdf8', subtitle: 'Фокус на сегодня' },
+  { id: 'inbox', title: 'Входящие / Идеи', icon: '📥', accent: '#a78bfa', subtitle: 'Быстрые мысли и входящие задачи' },
+  { id: 'important', title: 'Важно', icon: '★', accent: '#f59e0b', subtitle: 'Ключевые приоритеты' },
+  { id: 'planned', title: 'Запланировано', icon: '📅', accent: '#10b981', subtitle: 'Сроки по датам и повторения' },
+  { id: 'all', title: 'Все задачи', icon: '📋', accent: '#60a5fa', subtitle: 'Единый реестр всех списков' },
+  { id: 'completed', title: 'Выполнено', icon: '✅', accent: '#34d399', subtitle: 'Архив завершённых задач' },
+];
+
+const LIST_ICON_PRESETS = ['💡', '⚡', '📋', '🚀', '🧠', '🎯', '🛠', '📚'];
+const LIST_COLOR_PRESETS = ['#38bdf8', '#f59e0b', '#10b981', '#a78bfa', '#f43f5e', '#60a5fa'];
+
+const RECURRENCE_TEXT = {
+  none: 'Без повтора',
+  daily: 'Ежедневно',
+  weekdays: 'По будням',
+  weekly: 'Еженедельно',
+  monthly: 'Ежемесячно',
+};
+
+const STATUS_TEXT = {
+  todo: '📥 К работе',
+  in_progress: '⚡ В работе',
+  done: '✅ Готово',
+};
+
+function safeColor(color, fallback = '#38bdf8') {
+  return SAFE_HEX_RE.test(String(color || '')) ? String(color).toLowerCase() : fallback;
+}
+
+export function formatPomodoroClock(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+export function renderNlpPreviewHtml(rawInput) {
+  const clean = String(rawInput || '').trim();
+  if (!clean) return '';
+  const parsed = parseTodoQuickInput(clean);
+  if (!parsed.tokens || parsed.tokens.length === 0) return '';
+  return parsed.tokens
+    .map((tk) => `<span class="todo-nlp-chip todo-nlp-${esc(tk.kind)}">${esc(tk.label)}</span>`)
+    .join('');
+}
+
+function renderTaskCard(task, selectedId, listsById) {
+  const isDone = task.status === 'done';
+  const isSelected = task.id === selectedId;
+  const doneSteps = task.steps.filter((s) => s.completed).length;
+  const totalSteps = task.steps.length;
+  const listObj = task.listId ? listsById.get(task.listId) : null;
+  const dueMeta = task.dueMeta || { label: '', kind: 'none' };
+
+  return `
+    <div class="todo-card prio-${esc(task.priority)} ${isDone ? 'is-done' : ''} ${isSelected ? 'is-selected' : ''}" data-action="todo-select-task" data-task-id="${esc(task.id)}">
+      <button type="button" class="todo-check ${isDone ? 'checked' : ''}" data-action="todo-toggle-complete" data-task-id="${esc(task.id)}" aria-label="${isDone ? 'Вернуть в работу' : 'Отметить выполненной'}" title="${isDone ? 'Вернуть в работу' : 'Выполнено'}">
+        ${isDone ? '✓' : ''}
+      </button>
+
+      <div class="todo-card-body">
+        <div class="todo-card-title-row">
+          <span class="todo-card-title">${esc(task.title)}</span>
+          ${task.status === 'in_progress' ? '<span class="todo-pill todo-pill-progress">В работе</span>' : ''}
+          ${task.priority <= 2 ? `<span class="todo-pill todo-pill-p${esc(task.priority)}">P${esc(task.priority)}</span>` : ''}
+        </div>
+
+        <div class="todo-card-meta">
+          ${listObj ? `<span class="todo-meta-chip"><span class="todo-dot" style="background:${safeColor(listObj.color)}"></span>${esc(listObj.icon)} ${esc(listObj.name)}</span>` : ''}
+          ${task.inMyDay ? '<span class="todo-meta-chip todo-meta-myday">☀ Мой день</span>' : ''}
+          ${dueMeta.label ? `<span class="todo-meta-chip todo-meta-${esc(dueMeta.kind)}">📅 ${esc(dueMeta.label)}${task.dueTime ? ` · ${esc(task.dueTime)}` : ''}</span>` : ''}
+          ${totalSteps > 0 ? `<span class="todo-meta-chip">✓ ${doneSteps}/${totalSteps}</span>` : ''}
+          ${task.recurrence && task.recurrence !== 'none' ? `<span class="todo-meta-chip">🔁 ${esc(RECURRENCE_TEXT[task.recurrence] || task.recurrence)}</span>` : ''}
+          ${task.notes ? '<span class="todo-meta-chip" title="Есть заметка">📝 Заметка</span>' : ''}
+          ${task.focusMinutes > 0 ? `<span class="todo-meta-chip">🍅 ${esc(task.focusMinutes)}м</span>` : (task.estimatedMinutes > 0 ? `<span class="todo-meta-chip">⏱ ~${esc(task.estimatedMinutes)}м</span>` : '')}
+          ${task.tags.map((tg) => `<button type="button" class="todo-tag-chip" data-action="todo-filter-tag" data-tag="${esc(tg)}">#${esc(tg)}</button>`).join('')}
+        </div>
+      </div>
+
+      <button type="button" class="todo-star ${task.important ? 'active' : ''}" data-action="todo-toggle-important" data-task-id="${esc(task.id)}" data-important="${task.important ? '1' : '0'}" aria-label="Важно" title="${task.important ? 'Снять важность' : 'Отметить важным'}">
+        ${task.important ? '★' : '☆'}
+      </button>
+    </div>
+  `;
+}
+
+function renderTaskGroups(tasks, smartList, selectedId, listsById, completedCollapsed) {
+  if (tasks.length === 0) {
+    return `
+      <div class="todo-empty">
+        <div class="todo-empty-icon">✨</div>
+        <div class="todo-empty-title">Здесь пока чисто</div>
+        <div class="section-sub">Нажмите <span class="kbd">Q</span> или введите мысль выше. Можно писать естественно: <code>Рефакторинг хука завтра в 11:00 !2 #tech @мойдень</code></div>
+      </div>
+    `;
+  }
+
+  if (smartList === 'completed') {
+    return `<div class="todo-list">${tasks.map((t) => renderTaskCard(t, selectedId, listsById)).join('')}</div>`;
+  }
+
+  const openTasks = tasks.filter((t) => t.status !== 'done');
+  const doneTasks = tasks.filter((t) => t.status === 'done');
+
+  let openHtml = '';
+  if (smartList === 'planned' && openTasks.length > 0) {
+    const groups = [
+      { key: 'overdue', title: '⚠ Просрочено', items: openTasks.filter((t) => t.dueMeta?.kind === 'overdue') },
+      { key: 'today', title: '☀ Сегодня', items: openTasks.filter((t) => t.dueMeta?.kind === 'today') },
+      { key: 'tomorrow', title: '🌤 Завтра', items: openTasks.filter((t) => t.dueMeta?.kind === 'tomorrow') },
+      { key: 'upcoming', title: '📅 Позже', items: openTasks.filter((t) => !['overdue', 'today', 'tomorrow'].includes(t.dueMeta?.kind)) },
+    ].filter((g) => g.items.length > 0);
+
+    openHtml = groups.map((g) => `
+      <div class="todo-group">
+        <div class="todo-group-head">${esc(g.title)} <span class="pill">${g.items.length}</span></div>
+        <div class="todo-list">${g.items.map((t) => renderTaskCard(t, selectedId, listsById)).join('')}</div>
+      </div>
+    `).join('');
+  } else {
+    openHtml = `<div class="todo-list">${openTasks.map((t) => renderTaskCard(t, selectedId, listsById)).join('')}</div>`;
+  }
+
+  const doneHtml = doneTasks.length > 0 ? `
+    <div class="todo-completed-section">
+      <button type="button" class="todo-completed-toggle" data-action="todo-toggle-completed-group">
+        <span>${completedCollapsed ? '▸' : '▾'} Выполнено (${doneTasks.length})</span>
+      </button>
+      ${completedCollapsed ? '' : `<div class="todo-list">${doneTasks.map((t) => renderTaskCard(t, selectedId, listsById)).join('')}</div>`}
+    </div>
+  ` : '';
+
+  return `${openHtml}${doneHtml}`;
+}
+
+function renderKanbanView(tasks, selectedId, listsById) {
+  const columns = [
+    { status: 'todo', title: '📥 К работе', items: tasks.filter((t) => t.status === 'todo') },
+    { status: 'in_progress', title: '⚡ В работе', items: tasks.filter((t) => t.status === 'in_progress') },
+    { status: 'done', title: '✅ Готово', items: tasks.filter((t) => t.status === 'done') },
+  ];
+
+  return `
+    <div class="todo-kanban">
+      ${columns.map((col) => `
+        <div class="todo-kanban-col">
+          <div class="todo-kanban-head">
+            <span>${esc(col.title)}</span>
+            <span class="pill">${col.items.length}</span>
+          </div>
+          <div class="todo-kanban-list">
+            ${col.items.length > 0 ? col.items.map((t) => {
+              const listObj = t.listId ? listsById.get(t.listId) : null;
+              const isSelected = t.id === selectedId;
+              return `
+                <div class="todo-kanban-card prio-${esc(t.priority)} ${isSelected ? 'is-selected' : ''}" data-action="todo-select-task" data-task-id="${esc(t.id)}">
+                  <div class="todo-kanban-card-top">
+                    <span class="todo-pill todo-pill-p${esc(t.priority)}">P${esc(t.priority)}</span>
+                    <button type="button" class="todo-star ${t.important ? 'active' : ''}" data-action="todo-toggle-important" data-task-id="${esc(t.id)}" data-important="${t.important ? '1' : '0'}">${t.important ? '★' : '☆'}</button>
+                  </div>
+                  <div class="todo-kanban-card-title">${esc(t.title)}</div>
+                  <div class="todo-card-meta">
+                    ${listObj ? `<span class="todo-meta-chip">${esc(listObj.icon)} ${esc(listObj.name)}</span>` : ''}
+                    ${t.dueMeta?.label ? `<span class="todo-meta-chip todo-meta-${esc(t.dueMeta.kind)}">${esc(t.dueMeta.label)}</span>` : ''}
+                    ${t.steps.length ? `<span class="todo-meta-chip">✓ ${t.steps.filter((s) => s.completed).length}/${t.steps.length}</span>` : ''}
+                  </div>
+                  <div class="todo-kanban-actions">
+                    ${col.status !== 'todo' ? `<button type="button" class="btn btn-sm" data-action="todo-set-status" data-task-id="${esc(t.id)}" data-status="todo">← В план</button>` : ''}
+                    ${col.status !== 'in_progress' ? `<button type="button" class="btn btn-sm" data-action="todo-set-status" data-task-id="${esc(t.id)}" data-status="in_progress">⚡ В работу</button>` : ''}
+                    ${col.status !== 'done' ? `<button type="button" class="btn btn-sm btn-ok" data-action="todo-set-status" data-task-id="${esc(t.id)}" data-status="done">✓ Готово</button>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('') : '<div class="section-sub" style="padding:12px;">Пусто</div>'}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderDetailsDrawer(task, lists, todoUi) {
+  if (!task) return '';
+  const isDone = task.status === 'done';
+  const doneSteps = task.steps.filter((s) => s.completed).length;
+  const totalSteps = task.steps.length;
+  const stepPct = totalSteps > 0 ? Math.round((doneSteps / totalSteps) * 100) : 0;
+  const pomo = todoUi.pomodoro || { mode: 'pomodoro', secondsLeft: 1500, running: false, taskId: null };
+  const pomoAttached = !pomo.taskId || pomo.taskId === task.id;
+  const pomoMins = Math.max(1, Math.round((pomo.durationSeconds || 1500) / 60));
+
+  return `
+    <aside class="todo-detail" aria-label="Детали задачи">
+      <div class="todo-detail-head">
+        <button type="button" class="todo-check ${isDone ? 'checked' : ''}" data-action="todo-toggle-complete" data-task-id="${esc(task.id)}">${isDone ? '✓' : ''}</button>
+        <input class="todo-detail-title-input" id="todo-detail-title" value="${esc(task.title)}" data-task-id="${esc(task.id)}" aria-label="Название задачи" />
+        <button type="button" class="todo-star ${task.important ? 'active' : ''}" data-action="todo-toggle-important" data-task-id="${esc(task.id)}" data-important="${task.important ? '1' : '0'}">${task.important ? '★' : '☆'}</button>
+        <button type="button" class="btn btn-sm" data-action="todo-close-detail" title="Закрыть (Esc)">✕</button>
+      </div>
+
+      <div class="todo-detail-scroll">
+        <div class="todo-detail-quickrow">
+          <button type="button" class="btn btn-sm ${task.inMyDay ? 'btn-primary' : ''}" data-action="todo-toggle-myday" data-task-id="${esc(task.id)}" data-myday="${task.inMyDay ? '1' : '0'}">
+            ${task.inMyDay ? '☀ В Моём дне ✓' : '☀ Добавить в Мой день'}
+          </button>
+          <select class="select todo-compact-select" id="todo-detail-status" data-task-id="${esc(task.id)}">
+            ${Object.entries(STATUS_TEXT).map(([k, lbl]) => `<option value="${esc(k)}" ${task.status === k ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+          </select>
+          <select class="select todo-compact-select" id="todo-detail-list" data-task-id="${esc(task.id)}">
+            <option value="" ${!task.listId ? 'selected' : ''}>📥 Входящие / Идеи</option>
+            ${lists.map((l) => `<option value="${esc(l.id)}" ${task.listId === l.id ? 'selected' : ''}>${esc(l.icon)} ${esc(l.name)}</option>`).join('')}
+          </select>
+        </div>
+
+        <section class="todo-detail-block">
+          <div class="todo-detail-block-head">
+            <span>Шаги (${doneSteps}/${totalSteps})</span>
+            ${totalSteps > 0 ? `<span class="section-sub">${stepPct}%</span>` : ''}
+          </div>
+          ${totalSteps > 0 ? `<div class="todo-progress"><div class="todo-progress-fill" style="width:${stepPct}%"></div></div>` : ''}
+          <div class="todo-steps">
+            ${task.steps.map((s) => `
+              <div class="todo-step-row ${s.completed ? 'is-done' : ''}">
+                <button type="button" class="todo-step-check ${s.completed ? 'checked' : ''}" data-action="todo-toggle-step" data-step-id="${esc(s.id)}">${s.completed ? '✓' : ''}</button>
+                <span class="todo-step-title">${esc(s.title)}</span>
+                <button type="button" class="todo-icon-del" data-action="todo-delete-step" data-step-id="${esc(s.id)}" title="Удалить шаг">×</button>
+              </div>
+            `).join('')}
+          </div>
+          <div class="todo-step-add">
+            <input class="input" id="todo-new-step-input" data-task-id="${esc(task.id)}" placeholder="+ Следующий шаг (Enter)..." />
+            <button type="button" class="btn btn-sm" data-action="todo-add-step" data-task-id="${esc(task.id)}">+</button>
+          </div>
+        </section>
+
+        <section class="todo-detail-block">
+          <div class="todo-detail-block-head"><span>Срок, Повтор и Приоритет</span></div>
+          <div class="todo-due-quick">
+            <button type="button" class="btn btn-sm" data-action="todo-set-due-quick" data-task-id="${esc(task.id)}" data-offset="0">Сегодня</button>
+            <button type="button" class="btn btn-sm" data-action="todo-set-due-quick" data-task-id="${esc(task.id)}" data-offset="1">Завтра</button>
+            <button type="button" class="btn btn-sm" data-action="todo-set-due-quick" data-task-id="${esc(task.id)}" data-offset="7">+7 дней</button>
+            ${task.dueDate ? `<button type="button" class="btn btn-sm" data-action="todo-set-due-quick" data-task-id="${esc(task.id)}" data-offset="clear">Сброс</button>` : ''}
+          </div>
+          <div class="field-row">
+            <div class="field"><label>Дата</label><input class="input" type="date" id="todo-detail-due" data-task-id="${esc(task.id)}" value="${esc(task.dueDate || '')}" /></div>
+            <div class="field"><label>Время</label><input class="input" type="time" id="todo-detail-time" data-task-id="${esc(task.id)}" value="${esc(task.dueTime || '')}" /></div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>Повтор</label>
+              <select class="select" id="todo-detail-recurrence" data-task-id="${esc(task.id)}">
+                ${Object.entries(RECURRENCE_TEXT).map(([k, lbl]) => `<option value="${esc(k)}" ${task.recurrence === k ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Оценка (мин)</label>
+              <input class="input" type="number" min="0" max="1440" id="todo-detail-est" data-task-id="${esc(task.id)}" value="${esc(task.estimatedMinutes || 0)}" />
+            </div>
+          </div>
+          <div class="todo-prio-row">
+            <span class="section-sub">Приоритет:</span>
+            ${[1, 2, 3, 4].map((p) => `
+              <button type="button" class="btn btn-sm ${task.priority === p ? 'btn-primary' : ''}" data-action="todo-set-priority" data-task-id="${esc(task.id)}" data-priority="${p}">P${p}</button>
+            `).join('')}
+          </div>
+          <div class="field" style="margin-top:6px;">
+            <label>Теги (через пробел или запятую)</label>
+            <input class="input" id="todo-detail-tags" data-task-id="${esc(task.id)}" value="${esc(task.tags.map((t) => `#${t}`).join(' '))}" placeholder="#идея #df #срочно" />
+          </div>
+        </section>
+
+        <section class="todo-detail-block">
+          <div class="todo-detail-block-head">
+            <span>Заметка (Markdown)</span>
+            <button type="button" class="btn btn-sm" data-action="todo-save-notes" data-task-id="${esc(task.id)}">Сохранить</button>
+          </div>
+          <textarea class="input todo-notes-area" rows="4" id="todo-detail-notes" data-task-id="${esc(task.id)}" placeholder="Детали, ссылки, контекст идеи...">${esc(task.notes || '')}</textarea>
+        </section>
+
+        <section class="todo-detail-block todo-pomo">
+          <div class="todo-detail-block-head">
+            <span>🍅 Фокус-таймер</span>
+            <span class="section-sub">Накоплено: ${esc(task.focusMinutes || 0)} мин</span>
+          </div>
+          <div class="todo-pomo-modes">
+            <button type="button" class="btn btn-sm ${pomo.mode === 'pomodoro' ? 'btn-primary' : ''}" data-action="todo-pomo-mode" data-mode="pomodoro" data-minutes="25" data-task-id="${esc(task.id)}">25м Фокус</button>
+            <button type="button" class="btn btn-sm ${pomo.mode === 'short_break' ? 'btn-primary' : ''}" data-action="todo-pomo-mode" data-mode="short_break" data-minutes="5" data-task-id="${esc(task.id)}">5м Пауза</button>
+            <button type="button" class="btn btn-sm ${pomo.mode === 'deep_work' ? 'btn-primary' : ''}" data-action="todo-pomo-mode" data-mode="deep_work" data-minutes="45" data-task-id="${esc(task.id)}">45м Deep</button>
+          </div>
+          <div class="todo-pomo-clock-row">
+            <div class="todo-pomo-clock mono" id="todo-pomo-clock">${formatPomodoroClock(pomo.secondsLeft)}</div>
+            <div class="inline-actions">
+              <button type="button" class="btn btn-sm btn-primary" data-action="todo-pomo-toggle" data-task-id="${esc(task.id)}">${pomo.running && pomoAttached ? '⏸ Пауза' : '▶ Старт'}</button>
+              <button type="button" class="btn btn-sm" data-action="todo-pomo-reset" data-task-id="${esc(task.id)}">↺</button>
+              <button type="button" class="btn btn-sm btn-ok" data-action="todo-pomo-log" data-task-id="${esc(task.id)}" title="Засчитать текущую длительность">+${pomoMins}м</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="todo-detail-block">
+          <div class="todo-detail-block-head"><span>🔗 Отправить идею в DF V.2</span></div>
+          <div class="inline-actions">
+            <button type="button" class="btn btn-sm" data-action="todo-df-card" data-task-id="${esc(task.id)}">📋 Шаблон карточки T-XXX</button>
+            <button type="button" class="btn btn-sm btn-primary" data-action="todo-df-kb" data-task-id="${esc(task.id)}">📥 В DF KB inbox</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="todo-detail-foot">
+        <span class="section-sub">Создано: ${esc(task.createdAt.slice(0, 10))}</span>
+        <button type="button" class="btn btn-sm btn-danger" data-action="todo-delete-task" data-task-id="${esc(task.id)}">🗑 Удалить</button>
+      </div>
+    </aside>
+  `;
+}
+
+export function renderTodoViewHtml(state) {
+  const todoUi = state.todo || {};
+  const snap = todoUi.data || state.dashboard?.summaries?.['todo-planner'] || {
+    today: '',
+    lists: [],
+    counts: { my_day: 0, inbox: 0, important: 0, planned: 0, overdue: 0, all: 0, completed: 0, byList: {} },
+    tags: [],
+    tasks: [],
+    suggestions: [],
+    focusStats: { todayMinutes: 0, todaySessions: 0, totalMinutes: 0 },
+    undoCount: 0,
+  };
+
+  const lists = snap.lists || [];
+  const listsById = new Map(lists.map((l) => [l.id, l]));
+  const activeSmartList = todoUi.listId ? '' : (todoUi.smartList || 'my_day');
+  const activeCustomList = todoUi.listId ? listsById.get(todoUi.listId) : null;
+  const smartMeta = SMART_LIST_META.find((m) => m.id === activeSmartList) || SMART_LIST_META[0];
+
+  const headerTitle = activeCustomList ? `${activeCustomList.icon} ${activeCustomList.name}` : `${smartMeta.icon} ${smartMeta.title}`;
+  const headerAccent = activeCustomList ? safeColor(activeCustomList.color) : smartMeta.accent;
+  const headerSub = activeCustomList
+    ? `Пользовательский список · задач: ${snap.tasks.length}`
+    : (activeSmartList === 'my_day' && snap.today
+      ? `${smartMeta.subtitle} · ${snap.today}`
+      : smartMeta.subtitle);
+
+  const selectedTask = (snap.tasks || []).find((t) => t.id === todoUi.selectedTaskId) || null;
+  const previewHtml = renderNlpPreviewHtml(todoUi.captureText || '');
+
+  return `
+    <div class="todo-layout ${selectedTask ? 'has-detail' : ''}">
+      <aside class="todo-sidebar" aria-label="Списки задач">
+        <div class="todo-sidebar-section">
+          ${SMART_LIST_META.map((m) => {
+            const cnt = snap.counts?.[m.id] || 0;
+            const isAct = !todoUi.listId && activeSmartList === m.id;
+            return `
+              <button type="button" class="todo-nav-item ${isAct ? 'active' : ''}" data-action="todo-switch-smart" data-smart="${esc(m.id)}">
+                <span class="todo-nav-left"><span style="color:${esc(m.accent)}">${esc(m.icon)}</span><span>${esc(m.title)}</span></span>
+                ${cnt > 0 ? `<span class="todo-nav-badge ${m.id === 'planned' && snap.counts?.overdue > 0 ? 'warn' : ''}">${cnt}</span>` : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="todo-sidebar-divider"></div>
+
+        <div class="todo-sidebar-section">
+          <div class="todo-sidebar-heading">
+            <span>Списки (${lists.length})</span>
+            <button type="button" class="btn btn-sm" data-action="todo-toggle-new-list" title="Создать список">+ Список</button>
+          </div>
+          ${todoUi.newListOpen ? `
+            <div class="todo-new-list-box">
+              <input class="input" id="todo-new-list-name" value="${esc(todoUi.newListName || '')}" placeholder="Название списка..." />
+              <div class="todo-picker-row">
+                ${LIST_ICON_PRESETS.map((ic) => `<button type="button" class="todo-icon-opt ${(todoUi.newListIcon || '📋') === ic ? 'active' : ''}" data-action="todo-pick-list-icon" data-icon="${esc(ic)}">${esc(ic)}</button>`).join('')}
+              </div>
+              <div class="todo-picker-row">
+                ${LIST_COLOR_PRESETS.map((cl) => `<button type="button" class="todo-color-opt ${(todoUi.newListColor || '#38bdf8') === cl ? 'active' : ''}" style="background:${cl}" data-action="todo-pick-list-color" data-color="${cl}" aria-label="${cl}"></button>`).join('')}
+              </div>
+              <div class="inline-actions">
+                <button type="button" class="btn btn-sm btn-primary" data-action="todo-create-list">Создать</button>
+                <button type="button" class="btn btn-sm" data-action="todo-toggle-new-list">Отмена</button>
+              </div>
+            </div>
+          ` : ''}
+
+          ${lists.map((l) => {
+            const cnt = snap.counts?.byList?.[l.id] || 0;
+            const isAct = todoUi.listId === l.id;
+            return `
+              <div class="todo-custom-list-row ${isAct ? 'active' : ''}">
+                <button type="button" class="todo-nav-item ${isAct ? 'active' : ''}" data-action="todo-switch-list" data-list-id="${esc(l.id)}">
+                  <span class="todo-nav-left"><span class="todo-dot" style="background:${safeColor(l.color)}"></span><span>${esc(l.icon)} ${esc(l.name)}</span></span>
+                  ${cnt > 0 ? `<span class="todo-nav-badge">${cnt}</span>` : ''}
+                </button>
+                <button type="button" class="todo-icon-del" data-action="todo-delete-list" data-list-id="${esc(l.id)}" title="Удалить список">×</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        ${(snap.tags || []).length > 0 ? `
+          <div class="todo-sidebar-divider"></div>
+          <div class="todo-sidebar-section">
+            <div class="todo-sidebar-heading"><span>Теги</span></div>
+            <div class="todo-tag-cloud">
+              ${snap.tags.map((tg) => `
+                <button type="button" class="todo-tag-chip ${todoUi.tag === tg.tag ? 'active' : ''}" data-action="todo-filter-tag" data-tag="${esc(tg.tag)}">
+                  #${esc(tg.tag)} <span>${tg.count}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="todo-focus-summary">
+          <div>🍅 Фокус сегодня: <strong>${snap.focusStats?.todayMinutes || 0} мин</strong></div>
+          <div class="section-sub">Сессий: ${snap.focusStats?.todaySessions || 0} · Всего: ${snap.focusStats?.totalMinutes || 0} мин</div>
+        </div>
+
+        <div class="todo-hotkey-card">
+          <div class="todo-detail-block-head">
+            <span>⌨ Вброс поверх окон</span>
+            <span class="pill ${snap.hotkeyStatus?.running ? 'pill-ok' : ''}">${snap.hotkeyStatus?.running ? '🟢 Активен' : '⚪ Выкл'}</span>
+          </div>
+          ${(() => {
+            const hkOpts = ['Ctrl+Alt+Space', 'Ctrl+Alt+T', 'Alt+Shift+Space'];
+            const activeHk = todoUi.selectedHotkey || snap.hotkeyStatus?.hotkey || 'Ctrl+Alt+Space';
+            return `
+              <select class="select" id="todo-hotkey-select" style="font-size:11.5px;padding:4px 7px;" ${snap.hotkeyStatus?.running ? 'disabled' : ''}>
+                ${hkOpts.map((opt) => `<option value="${esc(opt)}" ${activeHk === opt ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+              </select>
+              <div class="inline-actions" style="flex-wrap:wrap;">
+                ${snap.hotkeyStatus?.running
+                  ? `<button type="button" class="btn btn-sm btn-danger" data-action="todo-hotkey-stop">⏹ Стоп</button>`
+                  : `<button type="button" class="btn btn-sm btn-primary" data-action="todo-hotkey-start">▶ Запустить</button>`}
+                <button type="button" class="btn btn-sm" data-action="todo-hotkey-cmd" title="Команда запуска и автозапуск Windows">📋 Команда</button>
+              </div>
+            `;
+          })()}
+        </div>
+      </aside>
+
+      <section class="todo-main">
+        <header class="todo-main-head" style="--todo-accent:${headerAccent}">
+          <div>
+            <h2 class="todo-main-title">${esc(headerTitle)}</h2>
+            <div class="section-sub">${esc(headerSub)}</div>
+          </div>
+          <div class="inline-actions" style="flex-wrap:wrap;">
+            ${activeSmartList === 'my_day' && (snap.suggestions || []).length > 0 ? `
+              <button type="button" class="btn btn-sm ${todoUi.showSuggestions ? 'btn-primary' : ''}" data-action="todo-toggle-suggestions">✨ Предложения (${snap.suggestions.length})</button>
+            ` : ''}
+            <button type="button" class="btn btn-sm ${todoUi.viewMode !== 'kanban' ? 'btn-primary' : ''}" data-action="todo-set-viewmode" data-mode="list">☰ Список</button>
+            <button type="button" class="btn btn-sm ${todoUi.viewMode === 'kanban' ? 'btn-primary' : ''}" data-action="todo-set-viewmode" data-mode="kanban">▦ Канбан</button>
+            <button type="button" class="btn btn-sm" data-action="todo-undo" ${snap.undoCount > 0 ? '' : 'disabled'} title="Отменить последнее действие (Ctrl+Z)">↶ Отменить (${snap.undoCount || 0})</button>
+            <button type="button" class="btn btn-sm" data-action="todo-export" data-format="json">⬇ JSON</button>
+            <button type="button" class="btn btn-sm" data-action="todo-export" data-format="markdown">⬇ MD</button>
+          </div>
+        </header>
+
+        <div class="todo-capture">
+          <div class="todo-capture-row">
+            <input class="input todo-capture-input" id="todo-capture-input" value="${esc(todoUi.captureText || '')}" placeholder="+ Добавить мысль или задачу (Q)... Например: Проверить релиз завтра в 10:00 !1 #работа @мойдень" />
+            <button type="button" class="btn btn-primary" data-action="todo-quick-add">+ Добавить</button>
+          </div>
+          <div class="todo-nlp-preview" id="todo-nlp-preview">${previewHtml}</div>
+        </div>
+
+        <div class="todo-toolbar">
+          <input class="input todo-search-input" id="todo-search-input" value="${esc(todoUi.search || '')}" placeholder="🔎 FTS5 поиск по заголовкам, заметкам, шагам, #тегам..." />
+          <div class="inline-actions">
+            ${[0, 1, 2, 3, 4].map((p) => `
+              <button type="button" class="btn btn-sm ${(todoUi.priority || 0) === p ? 'btn-primary' : ''}" data-action="todo-filter-priority" data-priority="${p}">${p === 0 ? 'Все' : `P${p}`}</button>
+            `).join('')}
+            ${todoUi.tag ? `<button type="button" class="btn btn-sm btn-warn" data-action="todo-clear-tag">#${esc(todoUi.tag)} ×</button>` : ''}
+          </div>
+        </div>
+
+        ${activeSmartList === 'my_day' && todoUi.showSuggestions && (snap.suggestions || []).length > 0 ? `
+          <div class="todo-suggestions">
+            <div class="todo-detail-block-head">
+              <span>✨ Предложения для «Моего дня»</span>
+              <button type="button" class="btn btn-sm" data-action="todo-toggle-suggestions">Скрыть</button>
+            </div>
+            <div class="todo-suggestions-grid">
+              ${snap.suggestions.map((sg) => `
+                <div class="todo-suggestion-item">
+                  <div>
+                    <strong>${esc(sg.title)}</strong>
+                    <div class="section-sub">P${esc(sg.priority)}${sg.dueMeta?.label ? ` · ${esc(sg.dueMeta.label)}` : ''}</div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-primary" data-action="todo-add-suggestion" data-task-id="${esc(sg.id)}">+ В Мой день</button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="todo-content-scroll">
+          ${todoUi.viewMode === 'kanban'
+            ? renderKanbanView(snap.tasks || [], todoUi.selectedTaskId, listsById)
+            : renderTaskGroups(snap.tasks || [], activeSmartList, todoUi.selectedTaskId, listsById, Boolean(todoUi.completedCollapsed))}
+        </div>
+      </section>
+
+      ${renderDetailsDrawer(selectedTask, lists, todoUi)}
+    </div>
+  `;
+}
+
+registerView({
+  id: 'todo-planner',
+  render: renderTodoViewHtml,
+});

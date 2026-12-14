@@ -8,6 +8,7 @@ import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-anal
 import './views/engineering-views.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { getView } from './views/registry.mjs';
+import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
 import { createCrossIdeHandoffSession } from '../core/cross-ide-handoff.mjs';
 
 const crossIdeSession = createCrossIdeHandoffSession();
@@ -113,6 +114,31 @@ const state = {
     confirmWt: false,
     confirmMode: false,
     confirmRight: false,
+  },
+  todo: {
+    smartList: 'my_day',
+    listId: null,
+    search: '',
+    tag: '',
+    priority: 0,
+    viewMode: 'list',
+    selectedTaskId: null,
+    captureText: '',
+    showSuggestions: false,
+    completedCollapsed: true,
+    newListOpen: false,
+    newListName: '',
+    newListIcon: '💡',
+    newListColor: '#38bdf8',
+    selectedHotkey: '',
+    data: null,
+    pomodoro: {
+      mode: 'pomodoro',
+      durationSeconds: 1500,
+      secondsLeft: 1500,
+      running: false,
+      taskId: null,
+    },
   },
   toasts: [],
 };
@@ -263,6 +289,11 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
       const data = await transport.callTool('app_get_dashboard', { skipPrFetch });
       if (data && seq === refreshSeq) {
         state.dashboard = data;
+        const todoSummary = data.summaries?.['todo-planner'];
+        const hasCustomFilter = Boolean(state.todo.listId || state.todo.search || state.todo.tag || state.todo.priority || (state.todo.smartList && state.todo.smartList !== 'my_day'));
+        if (todoSummary && (!state.todo.data || !hasCustomFilter)) {
+          state.todo.data = todoSummary;
+        }
         const manifests = data.summaries?.['queue-workbenches']?.manifests || [];
         if (!state.selectedManifest && manifests.length > 0) {
           state.selectedManifest = manifests[0];
@@ -703,6 +734,82 @@ function openCmdPalette() {
   render();
 }
 
+let todoSearchTimer = null;
+let todoPomoInterval = null;
+
+function buildTodoFilterArgs() {
+  return {
+    smartList: state.todo.listId ? 'all' : (state.todo.smartList || 'my_day'),
+    listId: state.todo.listId || '',
+    search: state.todo.search || '',
+    tag: state.todo.tag || '',
+    priority: Number(state.todo.priority) || 0,
+    includeCompleted: true,
+  };
+}
+
+async function callTodo(action, payload = {}, { renderAfter = true } = {}) {
+  const res = await transport.callTool('app_todo_action', {
+    action,
+    ...buildTodoFilterArgs(),
+    ...payload,
+  });
+  if (res?.snapshot) {
+    state.todo.data = res.snapshot;
+    if (state.dashboard?.summaries) {
+      state.dashboard.summaries['todo-planner'] = res.snapshot;
+    }
+  } else if (res?.hotkeyStatus && state.todo.data) {
+    state.todo.data = { ...state.todo.data, hotkeyStatus: res.hotkeyStatus };
+  }
+  if (renderAfter) render();
+  return res;
+}
+
+function stopPomodoroInterval() {
+  if (todoPomoInterval) {
+    clearInterval(todoPomoInterval);
+    todoPomoInterval = null;
+  }
+  state.todo.pomodoro.running = false;
+}
+
+function startPomodoroInterval() {
+  stopPomodoroInterval();
+  state.todo.pomodoro.running = true;
+  todoPomoInterval = setInterval(async () => {
+    const p = state.todo.pomodoro;
+    if (!p.running) return stopPomodoroInterval();
+    if (p.secondsLeft > 1) {
+      p.secondsLeft -= 1;
+      const clockEl = document.getElementById('todo-pomo-clock');
+      if (clockEl) clockEl.textContent = formatPomodoroClock(p.secondsLeft);
+      return;
+    }
+    p.secondsLeft = 0;
+    stopPomodoroInterval();
+    const mins = Math.max(1, Math.round((p.durationSeconds || 1500) / 60));
+    try {
+      await callTodo('log_focus', { taskId: p.taskId || '', mode: p.mode || 'pomodoro', minutes: mins });
+      p.secondsLeft = p.durationSeconds || 1500;
+      addToast(`🍅 Фокус-сессия завершена (+${mins} мин)`);
+      render();
+    } catch (err) {
+      addToast(err.message || 'Ошибка записи фокус-сессии', 'err');
+      render();
+    }
+  }, 1000);
+}
+
+function addLocalIsoOffsetDays(offsetDays) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function closeCmdPalette({ restoreFocus = true } = {}) {
   if (state.cmdPaletteOpen) {
     restoreFocusAfterCmdk = Boolean(restoreFocus);
@@ -743,20 +850,68 @@ document.addEventListener('keydown', (ev) => {
     const el = document.getElementById('t282-exception-cockpit');
     if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     addToast('Переход к ближайшему блокеру (Exception Queue)', 'ok');
-  } else if (ev.key === 'Escape') {
-    if (state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.addExtensionModal || state.projectPlanModal || state.artifactModal || state.confirmModal || state.selectedTicketId || state.signalsDrawerOpen) {
-      closeCmdPalette({ restoreFocus: true });
-      state.pricingModal = null;
-      state.addProviderModal = false;
-      state.addExtensionModal = false;
-      state.projectPlanModal = null;
-      state.artifactModal = null;
-      state.confirmModal = null;
-      state.selectedTicketId = null;
-      state.signalsDrawerOpen = false;
-      render();
+    } else if (!isUserEditingInput() && state.activeTab === 'todo-planner' && ev.key.toLowerCase() === 'q' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      document.getElementById('todo-capture-input')?.focus();
+    } else if (!isUserEditingInput() && state.activeTab === 'todo-planner' && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+      ev.preventDefault();
+      callTodo('undo').then((res) => {
+        if (res?.result?.undone) addToast(`Отменено: ${res.result.label || 'действие'}`);
+      }).catch((err) => addToast(err.message || 'Ошибка отмены', 'err'));
+    } else if (ev.key === 'Enter' && ev.target?.id === 'todo-capture-input') {
+      ev.preventDefault();
+      const raw = ev.target.value.trim();
+      if (!raw) return;
+      const presetListId = state.todo.listId || '';
+      const presetMyDay = !state.todo.listId && (state.todo.smartList === 'my_day');
+      const presetImportant = !state.todo.listId && (state.todo.smartList === 'important');
+      callTodo('create_task', {
+        rawInput: raw,
+        ...(presetListId ? { listId: presetListId } : {}),
+        ...(presetMyDay ? { inMyDay: true } : {}),
+        ...(presetImportant ? { important: true } : {}),
+      }).then((res) => {
+        state.todo.captureText = '';
+        if (res?.result?.id) state.todo.selectedTaskId = res.result.id;
+        render();
+        document.getElementById('todo-capture-input')?.focus();
+      }).catch((err) => addToast(err.message || 'Ошибка добавления задачи', 'err'));
+    } else if (ev.key === 'Enter' && ev.target?.id === 'todo-new-step-input') {
+      ev.preventDefault();
+      const taskId = ev.target.dataset.taskId;
+      const stepTitle = ev.target.value.trim();
+      if (!taskId || !stepTitle) return;
+      callTodo('add_step', { taskId, title: stepTitle }).then(() => {
+        const inp = document.getElementById('todo-new-step-input');
+        if (inp) inp.focus();
+      }).catch((err) => addToast(err.message || 'Ошибка добавления шага', 'err'));
+    } else if (ev.key === 'Enter' && ev.target?.id === 'todo-new-list-name') {
+      ev.preventDefault();
+      const name = ev.target.value.trim();
+      if (!name) return;
+      callTodo('create_list', { name, icon: state.todo.newListIcon || '📋', color: state.todo.newListColor || '#38bdf8' }).then((res) => {
+        state.todo.newListOpen = false;
+        state.todo.newListName = '';
+        if (res?.result?.id) {
+          state.todo.listId = res.result.id;
+          callTodo('query', {});
+        }
+      }).catch((err) => addToast(err.message || 'Ошибка создания списка', 'err'));
+    } else if (ev.key === 'Escape') {
+      if (state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.addExtensionModal || state.projectPlanModal || state.artifactModal || state.confirmModal || state.selectedTicketId || state.signalsDrawerOpen || (state.activeTab === 'todo-planner' && state.todo.selectedTaskId)) {
+        closeCmdPalette({ restoreFocus: true });
+        state.pricingModal = null;
+        state.addProviderModal = false;
+        state.addExtensionModal = false;
+        state.projectPlanModal = null;
+        state.artifactModal = null;
+        state.confirmModal = null;
+        state.selectedTicketId = null;
+        state.signalsDrawerOpen = false;
+        if (state.activeTab === 'todo-planner') state.todo.selectedTaskId = null;
+        render();
+      }
     }
-  }
 });
 
 document.addEventListener('click', async (ev) => {
@@ -765,6 +920,294 @@ document.addEventListener('click', async (ev) => {
   const action = btn.dataset.action;
 
   try {
+    // To-Do Planner actions
+    if (action.startsWith('todo-')) {
+      if (action === 'todo-switch-smart') {
+        state.todo.listId = null;
+        state.todo.smartList = btn.dataset.smart || 'my_day';
+        state.todo.selectedTaskId = null;
+        await callTodo('query', {});
+        return;
+      }
+      if (action === 'todo-switch-list') {
+        state.todo.listId = btn.dataset.listId || null;
+        state.todo.selectedTaskId = null;
+        await callTodo('query', {});
+        return;
+      }
+      if (action === 'todo-toggle-new-list') {
+        state.todo.newListOpen = !state.todo.newListOpen;
+        return render();
+      }
+      if (action === 'todo-pick-list-icon') {
+        state.todo.newListIcon = btn.dataset.icon || '📋';
+        return render();
+      }
+      if (action === 'todo-pick-list-color') {
+        state.todo.newListColor = btn.dataset.color || '#38bdf8';
+        return render();
+      }
+      if (action === 'todo-create-list') {
+        const name = (document.getElementById('todo-new-list-name')?.value || state.todo.newListName || '').trim();
+        if (!name) return addToast('Введите название списка', 'err');
+        const res = await callTodo('create_list', {
+          name,
+          icon: state.todo.newListIcon || '📋',
+          color: state.todo.newListColor || '#38bdf8',
+        });
+        state.todo.newListOpen = false;
+        state.todo.newListName = '';
+        if (res?.result?.id) {
+          state.todo.listId = res.result.id;
+          await callTodo('query', {});
+        }
+        return addToast(`Список «${name}» создан`);
+      }
+      if (action === 'todo-delete-list') {
+        ev.stopPropagation();
+        const lid = btn.dataset.listId;
+        if (!lid) return;
+        await callTodo('delete_list', { listId: lid });
+        if (state.todo.listId === lid) {
+          state.todo.listId = null;
+          await callTodo('query', {});
+        }
+        return addToast('Список удалён (задачи перенесены во Входящие)');
+      }
+      if (action === 'todo-filter-tag') {
+        ev.stopPropagation();
+        const tg = btn.dataset.tag || '';
+        state.todo.tag = state.todo.tag === tg ? '' : tg;
+        await callTodo('query', {});
+        return;
+      }
+      if (action === 'todo-clear-tag') {
+        state.todo.tag = '';
+        await callTodo('query', {});
+        return;
+      }
+      if (action === 'todo-filter-priority') {
+        state.todo.priority = Number(btn.dataset.priority) || 0;
+        await callTodo('query', {});
+        return;
+      }
+      if (action === 'todo-set-viewmode') {
+        state.todo.viewMode = btn.dataset.mode === 'kanban' ? 'kanban' : 'list';
+        return render();
+      }
+      if (action === 'todo-toggle-suggestions') {
+        state.todo.showSuggestions = !state.todo.showSuggestions;
+        return render();
+      }
+      if (action === 'todo-toggle-completed-group') {
+        state.todo.completedCollapsed = !state.todo.completedCollapsed;
+        return render();
+      }
+      if (action === 'todo-quick-add') {
+        const inp = document.getElementById('todo-capture-input');
+        const raw = (inp?.value ?? state.todo.captureText ?? '').trim();
+        if (!raw) return addToast('Введите текст задачи или идеи', 'err');
+        const presetListId = state.todo.listId || '';
+        const presetMyDay = !state.todo.listId && (state.todo.smartList === 'my_day');
+        const presetImportant = !state.todo.listId && (state.todo.smartList === 'important');
+        const res = await callTodo('create_task', {
+          rawInput: raw,
+          ...(presetListId ? { listId: presetListId } : {}),
+          ...(presetMyDay ? { inMyDay: true } : {}),
+          ...(presetImportant ? { important: true } : {}),
+        });
+        state.todo.captureText = '';
+        if (res?.result?.id) state.todo.selectedTaskId = res.result.id;
+        render();
+        return;
+      }
+      if (action === 'todo-select-task') {
+        state.todo.selectedTaskId = btn.dataset.taskId || null;
+        return render();
+      }
+      if (action === 'todo-close-detail') {
+        state.todo.selectedTaskId = null;
+        return render();
+      }
+      if (action === 'todo-toggle-complete') {
+        ev.stopPropagation();
+        const res = await callTodo('toggle_complete', { taskId: btn.dataset.taskId });
+        if (res?.result?.nextRecurringTask) {
+          addToast(`Создан следующий повтор: ${res.result.nextRecurringTask.dueDate || 'по расписанию'}`);
+        }
+        return;
+      }
+      if (action === 'todo-toggle-important') {
+        ev.stopPropagation();
+        const curr = btn.dataset.important === '1';
+        await callTodo('update_task', { taskId: btn.dataset.taskId, important: !curr });
+        return;
+      }
+      if (action === 'todo-toggle-myday') {
+        const curr = btn.dataset.myday === '1';
+        await callTodo('update_task', { taskId: btn.dataset.taskId, inMyDay: !curr });
+        return;
+      }
+      if (action === 'todo-add-suggestion') {
+        await callTodo('update_task', { taskId: btn.dataset.taskId, inMyDay: true });
+        return addToast('Добавлено в «Мой день»');
+      }
+      if (action === 'todo-set-status') {
+        ev.stopPropagation();
+        await callTodo('update_task', { taskId: btn.dataset.taskId, status: btn.dataset.status });
+        return;
+      }
+      if (action === 'todo-set-priority') {
+        await callTodo('update_task', { taskId: btn.dataset.taskId, priority: Number(btn.dataset.priority) || 3 });
+        return;
+      }
+      if (action === 'todo-set-due-quick') {
+        const off = btn.dataset.offset;
+        const dueDate = off === 'clear' ? '' : addLocalIsoOffsetDays(Number(off) || 0);
+        await callTodo('update_task', { taskId: btn.dataset.taskId, dueDate });
+        return;
+      }
+      if (action === 'todo-add-step') {
+        const inp = document.getElementById('todo-new-step-input');
+        const stepTitle = inp?.value?.trim();
+        if (!stepTitle) return addToast('Введите текст шага', 'err');
+        await callTodo('add_step', { taskId: btn.dataset.taskId, title: stepTitle });
+        document.getElementById('todo-new-step-input')?.focus();
+        return;
+      }
+      if (action === 'todo-toggle-step') {
+        await callTodo('toggle_step', { stepId: btn.dataset.stepId });
+        return;
+      }
+      if (action === 'todo-delete-step') {
+        await callTodo('delete_step', { stepId: btn.dataset.stepId });
+        return;
+      }
+      if (action === 'todo-save-notes') {
+        const notes = document.getElementById('todo-detail-notes')?.value ?? '';
+        await callTodo('update_task', { taskId: btn.dataset.taskId, notes });
+        return addToast('Заметка сохранена');
+      }
+      if (action === 'todo-delete-task') {
+        const tid = btn.dataset.taskId;
+        await callTodo('delete_task', { taskId: tid });
+        if (state.todo.selectedTaskId === tid) state.todo.selectedTaskId = null;
+        render();
+        return addToast('Задача удалена (можно вернуть через ↶ Отменить)');
+      }
+      if (action === 'todo-undo') {
+        const res = await callTodo('undo', {});
+        return addToast(res?.result?.undone ? `Отменено: ${res.result.label || 'действие'}` : 'Нечего отменять');
+      }
+      if (action === 'todo-export') {
+        const fmt = btn.dataset.format === 'markdown' ? 'markdown' : 'json';
+        const res = await transport.callTool('app_todo_action', {
+          action: fmt === 'markdown' ? 'export_markdown' : 'export_json',
+        });
+        const payload = fmt === 'markdown' ? (res?.markdown || '') : JSON.stringify(res?.exportData || {}, null, 2);
+        const mime = fmt === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8';
+        const ext = fmt === 'markdown' ? 'md' : 'json';
+        const blob = new Blob([payload], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `df-todo-planner.${ext}`;
+        a.click();
+        URL.revokeObjectURL(url);
+        return addToast(`Экспортировано в ${ext.toUpperCase()}`);
+      }
+      if (action === 'todo-pomo-mode') {
+        const mins = Number(btn.dataset.minutes) || 25;
+        stopPomodoroInterval();
+        state.todo.pomodoro = {
+          mode: btn.dataset.mode || 'pomodoro',
+          durationSeconds: mins * 60,
+          secondsLeft: mins * 60,
+          running: false,
+          taskId: btn.dataset.taskId || null,
+        };
+        return render();
+      }
+      if (action === 'todo-pomo-toggle') {
+        const p = state.todo.pomodoro;
+        p.taskId = btn.dataset.taskId || p.taskId || null;
+        if (p.running) {
+          stopPomodoroInterval();
+          return render();
+        }
+        startPomodoroInterval();
+        return render();
+      }
+      if (action === 'todo-pomo-reset') {
+        stopPomodoroInterval();
+        state.todo.pomodoro.secondsLeft = state.todo.pomodoro.durationSeconds || 1500;
+        return render();
+      }
+      if (action === 'todo-pomo-log') {
+        const p = state.todo.pomodoro;
+        const mins = Math.max(1, Math.round((p.durationSeconds || 1500) / 60));
+        await callTodo('log_focus', {
+          taskId: btn.dataset.taskId || '',
+          mode: p.mode || 'pomodoro',
+          minutes: mins,
+        });
+        return addToast(`🍅 Засчитано +${mins} мин фокуса`);
+      }
+      if (action === 'todo-df-card') {
+        const res = await transport.callTool('app_todo_action', { action: 'format_df_draft', taskId: btn.dataset.taskId });
+        state.artifactModal = {
+          title: `Шаблон карточки DF для: ${res?.idea?.title || ''}`,
+          content: res?.idea?.taskCardMarkdown || '',
+        };
+        return render();
+      }
+      if (action === 'todo-df-kb') {
+        const tid = btn.dataset.taskId;
+        state.confirmModal = {
+          title: 'Отправить идею в DF Knowledge Base Inbox',
+          message: 'Создать локальный черновик знания в DF через df kb capture для выбранной задачи?',
+          onConfirm: async () => {
+            const res = await callTodo('send_to_df_kb', { taskId: tid, confirmAction: true });
+            addToast(res?.ok ? 'Идея отправлена в DF KB inbox' : 'Создать черновик KB не удалось (см. настройки окружения)', res?.ok ? 'ok' : 'err');
+          },
+        };
+        return render();
+      }
+      if (action === 'todo-hotkey-start') {
+        const hotkey = document.getElementById('todo-hotkey-select')?.value || state.todo.selectedHotkey || 'Ctrl+Alt+Space';
+        state.todo.selectedHotkey = hotkey;
+        state.confirmModal = {
+          title: `Запустить системный вброс (${hotkey})`,
+          message: `Будет запущен фоновый процесс Windows-трея с глобальной клавишей ${hotkey}, который открывает всплывающее окно быстрого вброса поверх любых приложений.`,
+          onConfirm: async () => {
+            const res = await callTodo('hotkey_start', { hotkey, confirmAction: true });
+            addToast(res?.hotkeyStatus?.running ? `Глобальный хоткей ${hotkey} активен (PID ${res.hotkeyStatus.pid})` : `Запуск хоткея ${hotkey} выполнен`);
+          },
+        };
+        return render();
+      }
+      if (action === 'todo-hotkey-stop') {
+        await callTodo('hotkey_stop', {});
+        return addToast('Системный хоткей вброса остановлен');
+      }
+      if (action === 'todo-hotkey-cmd') {
+        const res = await transport.callTool('app_todo_action', { action: 'hotkey_status' });
+        const hs = res?.hotkeyStatus || state.todo.data?.hotkeyStatus || {};
+        state.artifactModal = {
+          title: 'Команды системного вброса Windows',
+          content: [
+            '# Запуск всплывающего окна вброса (Windows 10/11, PowerShell 7 -STA):',
+            hs.launchCommand || '',
+            '',
+            '# Установить в автозапуск Windows (Startup folder):',
+            hs.startupCommand || '',
+          ].join('\n'),
+        };
+        return render();
+      }
+      return;
+    }
+
     if (action === 'jump-next-blocker') {
       const q = state.dashboard?.summaries?.['queue-workbenches'] || {};
       const cState = deriveCockpitState({
@@ -1723,6 +2166,48 @@ document.addEventListener('click', async (ev) => {
 
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
+  if (el.id === 'todo-detail-title' && el.dataset.taskId) {
+    const clean = el.value.trim();
+    if (clean) await callTodo('update_task', { taskId: el.dataset.taskId, title: clean });
+    return;
+  }
+  if (el.id === 'todo-detail-status' && el.dataset.taskId) {
+    await callTodo('update_task', { taskId: el.dataset.taskId, status: el.value });
+    return;
+  }
+  if (el.id === 'todo-detail-list' && el.dataset.taskId) {
+    await callTodo('update_task', { taskId: el.dataset.taskId, listId: el.value });
+    return;
+  }
+  if (el.id === 'todo-detail-due' && el.dataset.taskId) {
+    await callTodo('update_task', { taskId: el.dataset.taskId, dueDate: el.value });
+    return;
+  }
+  if (el.id === 'todo-detail-time' && el.dataset.taskId) {
+    await callTodo('update_task', { taskId: el.dataset.taskId, dueTime: el.value });
+    return;
+  }
+  if (el.id === 'todo-detail-recurrence' && el.dataset.taskId) {
+    await callTodo('update_task', { taskId: el.dataset.taskId, recurrence: el.value });
+    return;
+  }
+  if (el.id === 'todo-detail-est' && el.dataset.taskId) {
+    await callTodo('update_task', { taskId: el.dataset.taskId, estimatedMinutes: Math.max(0, Math.round(Number(el.value) || 0)) });
+    return;
+  }
+  if (el.id === 'todo-detail-tags' && el.dataset.taskId) {
+    const tags = el.value.split(/[\s,;]+/).map((s) => s.replace(/^#+/, '').trim()).filter(Boolean);
+    await callTodo('update_task', { taskId: el.dataset.taskId, tags });
+    return;
+  }
+  if (el.id === 'todo-detail-notes' && el.dataset.taskId) {
+    await callTodo('update_task', { taskId: el.dataset.taskId, notes: el.value });
+    return;
+  }
+  if (el.id === 'todo-hotkey-select') {
+    state.todo.selectedHotkey = el.value;
+    return;
+  }
   if (el.id === 'analytics-project-select') {
     state.selectedAnalyticsProjectId = el.value;
     render();
@@ -1806,12 +2291,35 @@ document.addEventListener('input', (ev) => {
     const inp = document.getElementById('cmdk-search-input');
     if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   }
+  else if (id === 'todo-capture-input') {
+    state.todo.captureText = ev.target.value;
+    const prevEl = document.getElementById('todo-nlp-preview');
+    if (prevEl) prevEl.innerHTML = renderNlpPreviewHtml(state.todo.captureText);
+  }
+  else if (id === 'todo-new-list-name') {
+    state.todo.newListName = ev.target.value;
+  }
+  else if (id === 'todo-search-input') {
+    state.todo.search = ev.target.value;
+    if (todoSearchTimer) clearTimeout(todoSearchTimer);
+    todoSearchTimer = setTimeout(async () => {
+      try {
+        await callTodo('query', {}, { renderAfter: false });
+        render();
+        const inp = document.getElementById('todo-search-input');
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      } catch {}
+    }, 180);
+  }
 });
 
 transport.onToolResult((res) => {
   const sc = res?.structuredContent;
   if (sc?.dashboard) {
     state.dashboard = sc.dashboard;
+    if (sc.dashboard?.summaries?.['todo-planner'] && !state.todo.data) {
+      state.todo.data = sc.dashboard.summaries['todo-planner'];
+    }
     if (sc.initialTab) setActiveTab(sc.initialTab);
     else setActiveTab(state.activeTab);
     state.loading = false;
