@@ -966,6 +966,46 @@ try {
         Assert-That ($smokeOk.status -ceq 'pass' -and $smokeOk.deployed -eq $true -and $smokeOk.cleanRoomDeploy -ceq 'PASS') 'A3-08: Test-DfCleanRoomHandover executes -SmokeCommand inside extractDir and records PASS'
         $smokeFail = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey -SmokeCommand { param($dir) throw 'SYNTHETIC_SMOKE_FAILURE' }
         Assert-That ($smokeFail.status -ceq 'fail' -and $smokeFail.deployed -eq $false -and $smokeFail.cleanRoomDeploy -ceq 'FAIL' -and ($smokeFail.findings.code -ccontains 'CLEANROOM_SMOKE_FAILED')) 'A3-08: Test-DfCleanRoomHandover fails closed when -SmokeCommand throws'
+
+        # P1-03: ZIP duplicate shadowing, NTFS ADS colon block, and pre-extraction signature check
+        $dupZip = Join-Path $fixtureRoot 'dup-shadow.zip'
+        $dupFs = [IO.File]::Open($dupZip, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite)
+        try {
+            $dz = [IO.Compression.ZipArchive]::new($dupFs, [IO.Compression.ZipArchiveMode]::Create)
+            try {
+                foreach ($pair in @(
+                    @{ n = 'src/app.js'; c = ('const api_key = "' + ('ghp_' + ('aB12cD34' * 5)) + '";') },
+                    @{ n = 'src/app.js'; c = 'export const ok = true;' },
+                    @{ n = 'HANDOVER-DOSSIER.md'; c = '# Dossier' }
+                )) {
+                    $de = $dz.CreateEntry($pair.n)
+                    $ds = $de.Open()
+                    $db = $utf8.GetBytes($pair.c)
+                    $ds.Write($db, 0, $db.Length)
+                    $ds.Dispose()
+                }
+            } finally { $dz.Dispose() }
+        } finally { $dupFs.Dispose() }
+        $crDup = Test-DfCleanRoomHandover -ArchivePath $dupZip
+        Assert-That ($crDup.status -ceq 'fail' -and ($crDup.findings.code -ccontains 'CLEANROOM_DUPLICATE_ENTRY')) 'P1-03: Test-DfCleanRoomHandover rejects duplicate ZIP entries (CLEANROOM_DUPLICATE_ENTRY)'
+
+        $adsHandoverZip = Join-Path $fixtureRoot 'ads-entry.zip'
+        $adsFs = [IO.File]::Open($adsHandoverZip, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite)
+        try {
+            $az = [IO.Compression.ZipArchive]::new($adsFs, [IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $ae = $az.CreateEntry('README.md:hidden')
+                $as = $ae.Open()
+                $ab = $utf8.GetBytes('ads')
+                $as.Write($ab, 0, $ab.Length)
+                $as.Dispose()
+            } finally { $az.Dispose() }
+        } finally { $adsFs.Dispose() }
+        $crAds = Test-DfCleanRoomHandover -ArchivePath $adsHandoverZip
+        Assert-That ($crAds.status -ceq 'fail' -and ($crAds.findings.code -ccontains 'CLEANROOM_ZIP_SLIP')) 'P1-03: Test-DfCleanRoomHandover blocks NTFS ADS colon entry names (CLEANROOM_ZIP_SLIP)'
+
+        $preSigErr = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint ('f' * 64)
+        Assert-That ($preSigErr.status -ceq 'fail' -and $preSigErr.verifiedFiles -eq 0 -and $preSigErr.archiveIntact -eq $false -and $preSigErr.archiveIntegrity -ceq 'NOT_RUN') 'P1-03: Test-DfCleanRoomHandover aborts before extracting ZIP when signature verification fails'
     } finally {
         $g9SignerKey.Dispose()
         $g10SignerKey.Dispose()
