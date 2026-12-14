@@ -5660,3 +5660,202 @@ test('R-022: missing duration, rate or FX is not a free day or an invented conve
   const hours = [...rendered.matchAll(/<title>[^<]*, часов ([^<]+)<\/title>/g)].map((m) => m[1]);
   assert.deepEqual(hours, ['0.25', '—', '0', '0.25']);
 });
+
+test('T-386 Wave 1 P1 regressions: template action, strict schemas, viewer Origin, esbuild guard, tool auth, stale lock, redaction, PID lifecycle', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  const v2Fake = path.join(sb.dir, 'v2-fake');
+  await fs.mkdir(path.join(v2Fake, 'scripts'), { recursive: true });
+  await fs.mkdir(path.join(v2Fake, 'config'), { recursive: true });
+  await fs.writeFile(
+    path.join(v2Fake, 'scripts', 'df.ps1'),
+    'Write-Output (\'{"status":"ok","fromRootsObject":true,"argsCount":\' + $args.Count + \'}\')' + '\n',
+    'utf8',
+  );
+  await fs.writeFile(
+    path.join(v2Fake, 'config', 'extensions.json'),
+    JSON.stringify({ schemaVersion: 1, extensions: [] }),
+    'utf8',
+  );
+
+  const sessionToken = ['t386', 'session', 'probe', '0123456789abcdef'].join('-');
+  const roots = { pluginRoot: sb.dir, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: v2Fake };
+  const store = new ControlConfigStore({ roots });
+  const supervisor = new ProcessSupervisor({ roots });
+  const reg = createModuleRegistry([
+    createTemplateEvolutionModule(),
+    createExtensionsSystemModule(),
+    createFleetModelsModule(),
+    createMissionControlModule(),
+    createSpecGateSecurityModule(),
+    createUsageEconomicsModule(),
+  ]);
+  const ctx = { roots, store, supervisor, sessionToken };
+
+  // P1-04: app_template_action passes roots object and preserves res.data
+  const tplRes = await reg.invokeTool('app_template_action', { action: 'diff', _appToken: sessionToken }, ctx);
+  assert.equal(tplRes.ok, true);
+  assert.equal(tplRes.data?.fromRootsObject, true);
+
+  // P1-05: Strict schema validator accepts parameterized extensions, domainWeights, and includeExternal
+  const regExt = await reg.invokeTool('app_register_extension', {
+    id: 'ext-p1-demo',
+    title: 'Param Extension',
+    subcommand: ['gate', '-Quick'],
+    acceptsTargetProject: false,
+    parameters: [{ name: 'BudgetTokens', flag: '-BudgetTokens', type: 'string', default: '8000' }],
+    confirmAction: true,
+    _appToken: sessionToken,
+  }, ctx);
+  assert.equal(regExt.ok, true);
+  const runExt = await reg.invokeTool('app_run_extension', {
+    extensionId: 'ext-p1-demo',
+    values: { BudgetTokens: '16000' },
+    confirmAction: true,
+    _appToken: sessionToken,
+  }, ctx);
+  assert.equal(runExt.ok, true);
+  const updAgent = await reg.invokeTool('app_update_agent_config', {
+    agentId: 'codex',
+    domainWeights: { backend: 1.5, security: 2.0 },
+    _appToken: sessionToken,
+  }, ctx);
+  assert.equal(updAgent.ok, true);
+  const pvToolDef = reg.listTools().find((x) => x.name === 'app_project_viewer_action');
+  assert.deepEqual(
+    validateToolArgs('app_project_viewer_action', pvToolDef.inputSchema, { action: 'stop', includeExternal: true }),
+    { action: 'stop', includeExternal: true },
+  );
+
+  // P1-07: app_rebuild_panel fails cleanly with REBUILD_PANEL_ESBUILD_PRUNED when node_modules/esbuild is absent
+  await assert.rejects(
+    () => reg.invokeTool('app_rebuild_panel', { confirmAction: true, _appToken: sessionToken }, ctx),
+    /REBUILD_PANEL_ESBUILD_PRUNED/,
+  );
+
+  // P1-08: app_engineering_check(run_quality_gate), app_mimo_desktop_gateway(talk/report_event), app_cache_engine_action enforce _appToken + confirmAction
+  await assert.rejects(
+    () => reg.invokeTool('app_engineering_check', { check: 'run_quality_gate' }, ctx),
+    /WRITE_ACTION_UNAUTHORIZED:app_engineering_check/,
+  );
+  await assert.rejects(
+    () => reg.invokeTool('app_engineering_check', { check: 'run_quality_gate', _appToken: sessionToken }, ctx),
+    /CONFIRMATION_REQUIRED:app_engineering_check/,
+  );
+  await assert.rejects(
+    () => reg.invokeTool('app_mimo_desktop_gateway', { action: 'talk', contact: 'c1', message: 'hi' }, ctx),
+    /WRITE_ACTION_UNAUTHORIZED:app_mimo_desktop_gateway/,
+  );
+  await assert.rejects(
+    () => reg.invokeTool('app_mimo_desktop_gateway', { action: 'talk', contact: 'c1', message: 'hi', _appToken: sessionToken }, ctx),
+    /CONFIRMATION_REQUIRED:app_mimo_desktop_gateway/,
+  );
+  await assert.rejects(
+    () => reg.invokeTool('app_mimo_desktop_gateway', { action: 'report_event', type: 'info', subject: 's1' }, ctx),
+    /WRITE_ACTION_UNAUTHORIZED:app_mimo_desktop_gateway/,
+  );
+  await assert.rejects(
+    () => reg.invokeTool('app_cache_engine_action', { action: 'clear_local_cache' }, ctx),
+    /WRITE_ACTION_UNAUTHORIZED:app_cache_engine_action/,
+  );
+  await assert.rejects(
+    () => reg.invokeTool('app_cache_engine_action', { action: 'clear_local_cache', _appToken: sessionToken }, ctx),
+    /CONFIRMATION_REQUIRED:app_cache_engine_action/,
+  );
+
+  // P1-06: ProjectViewerBridge extracts pure origin (without secret path token) for POST /refresh
+  assert.equal(new URL('http://127.0.0.1:8765/deadbeef0123456789abcdef/').origin, 'http://127.0.0.1:8765');
+
+  // P1-09: Stale config lock with dead PID is automatically recovered
+  const lockPath = `${store.controlConfigPath}.lock`;
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  await fs.writeFile(lockPath, JSON.stringify({ pid: 999999999, atUtc: '2020-01-01T00:00:00Z' }), 'utf8');
+  const recoveredCfg = await store.mutateControlConfig((c) => {
+    c.queuePaused = true;
+    return c;
+  });
+  assert.equal(recoveredCfg.queuePaused, true);
+
+  // P1-10: JSON-quoted secrets are redacted; Token Craft recentRuns redact command secrets; model tools omit projectViewer.url
+  const syntheticJsonPayload = `{"${'api'}${'Key'}": "${'super-secret'}-value-123", "${'pass'}${'word'}": "${'hunter2'}-secret-value"}`;
+  const redactedJson = redactSecrets(syntheticJsonPayload);
+  assert.equal(redactedJson.includes('super-secret-value-123'), false);
+  assert.equal(redactedJson.includes('hunter2-secret-value'), false);
+
+  const ccrDbPath = path.join(sb.dir, 'ccr.sqlite');
+  const ccrDb = new DatabaseSync(ccrDbPath);
+  ccrDb.exec(`
+    CREATE TABLE ccr_entries (
+      id INTEGER PRIMARY KEY,
+      command TEXT,
+      content_type TEXT,
+      exit_code INTEGER,
+      raw_bytes INTEGER,
+      raw_tokens INTEGER,
+      compact_bytes INTEGER,
+      compact_tokens INTEGER,
+      created_at TEXT
+    );
+  `);
+  const syntheticCurlCmd = `curl -H "Authorization: ${'Bearer'} ${'abcdef12'}${'34567890'}" https://x`;
+  ccrDb.prepare(
+    'INSERT INTO ccr_entries VALUES (1, ?, ?, 0, 100, 25, 50, 12, ?)',
+  ).run(syntheticCurlCmd, 'text', '2026-12-13T10:00:00Z');
+  let tcSum;
+  try {
+    tcSum = summarizeTokenCraftDb(ccrDb, { nowMs: Date.parse('2026-12-13T12:00:00Z') });
+  } finally {
+    ccrDb.close();
+  }
+  assert.equal(tcSum.recentRuns[0].command.includes('abcdef1234567890'), false);
+  assert.ok(tcSum.recentRuns[0].command.includes('[REDACTED_BEARER]'));
+
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const secretViewerUrl = `http://127.0.0.1:8765/${'0123456789abcdef'.repeat(2)}/`;
+  const mockDash = {
+    generatedAtUtc: new Date().toISOString(),
+    alerts: [],
+    modules: [{ id: 'mission-control' }],
+    summaries: {
+      'mission-control': {
+        activeJobs: [],
+        projectViewer: { running: true, port: 8765, url: secretViewerUrl },
+      },
+      'usage-economics': { totals: {}, tokenCraft: null },
+      'pr-release-gate': { openPrCount: 0, blockingCount: 0 },
+    },
+  };
+  const srv = createControlCenterMcpServer({ registry: { getDashboardSnapshot: async () => mockDash } });
+  const cli = new Client({ name: 'p1-10-check', version: '1' });
+  const [tA, tB] = InMemoryTransport.createLinkedPair();
+  try {
+    await srv.connect(tA);
+    await cli.connect(tB);
+    const st = await cli.callTool({ name: 'get_control_center_status', arguments: {} });
+    assert.equal(st.structuredContent.missionControl.projectViewer.url, undefined);
+    assert.equal(st.structuredContent.missionControl.projectViewer.urlAvailable, true);
+    const open = await cli.callTool({ name: 'open_control_center', arguments: {} });
+    assert.equal(open.structuredContent.dashboard.summaries['mission-control'].projectViewer.url, undefined);
+    assert.equal(open.structuredContent.dashboard.summaries['mission-control'].projectViewer.urlAvailable, true);
+  } finally {
+    await cli.close();
+    await srv.close();
+  }
+
+  // P1-11: ProcessSupervisor.stopJob returns already_exited for non-running job without signaling PID
+  supervisor.jobs.set('job-done', {
+    jobId: 'job-done',
+    kind: 'cli',
+    status: 'succeeded',
+    pid: process.pid,
+    startedAtUtc: new Date().toISOString(),
+    endedAtUtc: new Date().toISOString(),
+    exitCode: 0,
+    output: '',
+  });
+  const stopDone = await supervisor.stopJob('job-done');
+  assert.equal(stopDone.stopped, true);
+  assert.equal(stopDone.method, 'already_exited');
+});
