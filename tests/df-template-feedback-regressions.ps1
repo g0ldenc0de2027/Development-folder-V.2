@@ -276,6 +276,12 @@ try {
         $docCopy.outboxPushed -eq 1
     ) 'df new auto-stamps scaffold .df-template-origin.json and df doctor reports templateFeedback telemetry'
 
+    $tplFeedbackCfg = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/template-feedback.json'), $utf8) | ConvertFrom-Json
+    Assert-That (
+        (@($tplFeedbackCfg.managedPrefixes) -ccontains 'orchestrator/') -and
+        (@($tplFeedbackCfg.managedPrefixes) -ccontains 'desktop/')
+    ) 'config/template-feedback.json managedPrefixes includes orchestrator/ and desktop/'
+
     # 12. P0-01: Malicious proposal ID traversal in bundle JSON, Approve, and Deny fail closed without writing outside inbox
     $travZip = Join-Path $scratchRoot 'evil-id-traversal.zip'
     $travProp = [ordered]@{
