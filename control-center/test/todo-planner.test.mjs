@@ -334,3 +334,19 @@ test('T-398/T-399 CLI & Windows Overlay: todo-cli.mjs + win-quick-capture.ps1 Dr
     assert.equal(dry.vkCode, 32);
   }
 });
+
+test('T-400 UI Modal & Drawer Click Propagation: no inline onclick handlers swallow delegated clicks', async () => {
+  const uiDir = path.resolve('src', 'ui');
+  const viewsDir = path.join(uiDir, 'views');
+  const uiFiles = [
+    ...(await fs.readdir(uiDir)).filter((f) => f.endsWith('.mjs')).map((f) => path.join(uiDir, f)),
+    ...(await fs.readdir(viewsDir)).filter((f) => f.endsWith('.mjs')).map((f) => path.join(viewsDir, f)),
+  ];
+  assert.ok(uiFiles.length > 0);
+  for (const file of uiFiles) {
+    const src = await fs.readFile(file, 'utf8');
+    assert.doesNotMatch(src, /\bonclick\s*=/i, `Inline onclick= in ${path.basename(file)} swallows bubbling clicks before document handler`);
+  }
+  const appSrc = await fs.readFile(path.join(uiDir, 'app.mjs'), 'utf8');
+  assert.match(appSrc, /btn\.classList\.contains\('backdrop'\)\s*&&\s*ev\.target\s*!==\s*btn/);
+});

@@ -16,7 +16,7 @@ export function renderTicketDrawer(state) {
 
   return `
     <div class="backdrop" data-action="close-drawer-backdrop">
-      <div class="drawer" onclick="event.stopPropagation()">
+      <div class="drawer">
         <div class="drawer-head">
           <div>
             <strong>${esc(t.id)}</strong> · ${renderStatusPill(t.status)}
