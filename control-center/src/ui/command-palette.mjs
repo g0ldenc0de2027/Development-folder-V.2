@@ -1,8 +1,25 @@
+import { parseTodoQuickInput } from '../core/todo-nlp.mjs';
 import { esc } from './components.mjs';
 
-export function buildCommandPaletteItems(dashboard) {
+export function buildCommandPaletteItems(dashboard, rawQuery = '') {
   if (!dashboard) return [];
   const items = [];
+  const trimmed = String(rawQuery || '').trim();
+
+  // Instant Ctrl+K quick capture when query starts with "+ " or "todo "
+  const quickMatch = /^(?:\+\s*|todo\s+)(.+)$/i.exec(trimmed);
+  if (quickMatch && quickMatch[1].trim()) {
+    const captureText = quickMatch[1].trim();
+    const parsed = parseTodoQuickInput(captureText);
+    const metaParts = parsed.tokens.map((t) => t.label).slice(0, 4);
+    items.push({
+      id: 'todo:quick-add',
+      label: `⚡ Создать задачу в To-Do: ${parsed.title || captureText}`,
+      meta: metaParts.length ? metaParts.join(' · ') : 'Входящие / Идеи',
+      kind: 'todo-quick-add',
+      rawInput: captureText,
+    });
+  }
 
   const groupTitleById = new Map((dashboard.groups || []).map((g) => [g.id, g.shortTitle || g.title]));
   for (const mod of dashboard.modules || []) {
@@ -25,6 +42,20 @@ export function buildCommandPaletteItems(dashboard) {
     { id: 'act:add-ai', label: 'Добавить новый ИИ / IDE провайдер...', meta: 'ИИ-Флот', kind: 'open-add-provider' },
     { id: 'act:add-ext', label: 'Добавить новую команду-расширение Папки разработчика...', meta: 'Эталон', kind: 'open-add-extension' },
   );
+
+  // Surface personal To-Do tasks in Ctrl+K for instant jump
+  const todoTasks = (dashboard.summaries?.['todo-planner']?.tasks || [])
+    .filter((t) => t.status !== 'done')
+    .slice(0, 12);
+  for (const td of todoTasks) {
+    items.push({
+      id: `todo:${td.id}`,
+      label: `☑ To-Do: ${td.title}`,
+      meta: `P${td.priority}${td.dueDate ? ` · ${td.dueDate}` : ''}`,
+      kind: 'todo-jump-task',
+      taskId: td.id,
+    });
+  }
 
   const tickets = dashboard.summaries?.['queue-workbenches']?.tickets || [];
   for (const t of tickets) {
@@ -54,21 +85,24 @@ export function buildCommandPaletteItems(dashboard) {
 export function renderCommandPaletteModal(state) {
   if (!state.cmdPaletteOpen) return '';
   const q = String(state.cmdQuery || '').trim().toLowerCase();
-  const all = buildCommandPaletteItems(state.dashboard);
+  const all = buildCommandPaletteItems(state.dashboard, state.cmdQuery || '');
   const filtered = (q
-    ? all.filter((it) => it.label.toLowerCase().includes(q) || String(it.meta || '').toLowerCase().includes(q))
+    ? all.filter((it) => it.kind === 'todo-quick-add' || it.label.toLowerCase().includes(q) || String(it.meta || '').toLowerCase().includes(q))
     : all
   ).slice(0, 18);
+
+  const selectedIdx = Math.max(0, Math.min(filtered.length - 1, Number(state.cmdSelectedIdx) || 0));
 
   return `
     <div class="backdrop top" data-action="close-modal">
       <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Командная палитра" onclick="event.stopPropagation()">
-        <input class="cmdk-input" id="cmdk-search-input" aria-label="Поиск команд" placeholder="Быстрый переход по разделам, тикетам, ИИ и командам..." value="${esc(state.cmdQuery || '')}" autofocus />
+        <input class="cmdk-input" id="cmdk-search-input" aria-label="Поиск команд или + новая задача" placeholder="Поиск или «+ Задача завтра 15:00 !1 #тег»..." value="${esc(state.cmdQuery || '')}" autofocus />
         <div class="cmdk-list">
           ${filtered.length > 0 ? filtered.map((it, idx) => `
-            <button class="cmdk-item ${idx === 0 ? 'selected' : ''}" data-action="exec-cmdk"
+            <button class="cmdk-item ${idx === selectedIdx ? 'selected' : ''}" data-action="exec-cmdk"
               data-kind="${esc(it.kind)}" data-tab="${esc(it.tab || '')}" data-tool="${esc(it.tool || '')}"
-              data-ticket="${esc(it.ticketId || '')}" data-ext="${esc(it.extensionId || '')}">
+              data-ticket="${esc(it.ticketId || '')}" data-ext="${esc(it.extensionId || '')}"
+              data-todo-id="${esc(it.taskId || '')}" data-raw-input="${esc(it.rawInput || '')}">
               <span>${esc(it.label)}</span>
               <span class="pill">${esc(it.meta || '')}</span>
             </button>`).join('') : '<div class="section-sub" style="padding:10px;">Ничего не найдено</div>'}

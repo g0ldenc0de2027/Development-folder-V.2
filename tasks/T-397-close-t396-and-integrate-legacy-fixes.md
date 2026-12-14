@@ -1,6 +1,6 @@
 # T-397 — Close T-396 card, refresh tasks/INDEX.md, and integrate verified fixes from T-319/321/323/324/339/381/382
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

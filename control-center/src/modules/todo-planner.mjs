@@ -1,13 +1,16 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
 import { runDfCli } from '../core/df-runner.mjs';
 import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
 import { TodoStore } from '../core/todo-store.mjs';
 
+const execFileAsync = promisify(execFile);
 const HOTKEY_RE = /^(Ctrl|Alt|Shift|Win)(\+(Ctrl|Alt|Shift|Win)){0,2}\+(Space|[A-Z0-9]|F([1-9]|1[0-2]))$/i;
+const STOP_EVENT_NAME = 'Local\\DF_ControlCenter_TodoQuickCapture_Stop';
 
 const TODO_ACTIONS = [
   'query',
@@ -15,6 +18,7 @@ const TODO_ACTIONS = [
   'update_task',
   'toggle_complete',
   'delete_task',
+  'bulk_action',
   'add_step',
   'toggle_step',
   'delete_step',
@@ -25,6 +29,7 @@ const TODO_ACTIONS = [
   'undo',
   'export_json',
   'export_markdown',
+  'import_json',
   'format_df_draft',
   'send_to_df_kb',
   'hotkey_status',
@@ -32,14 +37,35 @@ const TODO_ACTIONS = [
   'hotkey_stop',
 ];
 
+function psSingleQuote(value) {
+  return `'${String(value ?? '').replace(/'/g, "''")}'`;
+}
+
 function buildQueryParams(args = {}) {
+  // Isolate filter* fields from mutation fields (P0 #1), keeping legacy query-only fields for action === 'query'.
+  const isPureQuery = args.action === 'query';
   return {
-    smartList: typeof args.smartList === 'string' && args.smartList ? args.smartList : 'my_day',
-    listId: typeof args.listId === 'string' && args.listId ? args.listId : null,
-    search: typeof args.search === 'string' ? args.search : '',
-    tag: typeof args.tag === 'string' ? args.tag : '',
-    priority: typeof args.priority === 'number' ? args.priority : 0,
-    includeCompleted: args.includeCompleted !== false,
+    smartList: typeof args.filterSmartList === 'string' && args.filterSmartList
+      ? args.filterSmartList
+      : (isPureQuery && typeof args.smartList === 'string' && args.smartList ? args.smartList : 'my_day'),
+    listId: typeof args.filterListId === 'string'
+      ? (args.filterListId || null)
+      : (isPureQuery && typeof args.listId === 'string' && args.listId ? args.listId : null),
+    search: typeof args.filterSearch === 'string'
+      ? args.filterSearch
+      : (isPureQuery && typeof args.search === 'string' ? args.search : ''),
+    tag: typeof args.filterTag === 'string'
+      ? args.filterTag
+      : (isPureQuery && typeof args.tag === 'string' ? args.tag : ''),
+    priority: typeof args.filterPriority === 'number'
+      ? args.filterPriority
+      : (isPureQuery && typeof args.priority === 'number' ? args.priority : 0),
+    sortBy: typeof args.filterSortBy === 'string' && args.filterSortBy
+      ? args.filterSortBy
+      : (isPureQuery && typeof args.sortBy === 'string' && args.sortBy ? args.sortBy : 'smart'),
+    includeCompleted: args.filterIncludeCompleted !== undefined
+      ? args.filterIncludeCompleted !== false
+      : args.includeCompleted !== false,
   };
 }
 
@@ -56,12 +82,12 @@ function withStore(ctx, fn) {
 
 function isPidAlive(pid) {
   const n = Number(pid);
-  if (!Number.isInteger(n) || n <= 0) return false;
+  if (!Number.isInteger(n) || n <= 0 || n === process.pid) return false;
   try {
     process.kill(n, 0);
     return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
+  } catch {
+    return false;
   }
 }
 
@@ -73,6 +99,39 @@ function overlayScriptPath(ctx) {
   return path.join(ctx.roots.pluginRoot, 'scripts', 'win-quick-capture.ps1');
 }
 
+async function stopVerifiedOverlayProcess(prevMeta) {
+  if (process.platform !== 'win32') return;
+  // 1. First signal the named EventWaitHandle so win-quick-capture.ps1 exits cleanly (unregisters hotkey + cleans tray).
+  const pwshExe = resolvePwshExecutable();
+  try {
+    await execFileAsync(
+      pwshExe,
+      [
+        '-NoLogo', '-NoProfile', '-Command',
+        `$ev = $null; if ([System.Threading.EventWaitHandle]::TryOpenExisting(${psSingleQuote(STOP_EVENT_NAME)}, [ref]$ev)) { try { [void]$ev.Set() } finally { $ev.Dispose() } }`,
+      ],
+      { timeout: 4000, windowsHide: true },
+    );
+  } catch {}
+
+  const pid = Number(prevMeta?.pid);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !isPidAlive(pid)) {
+    return;
+  }
+
+  // 2. Fallback: verify via Win32_Process CommandLine that PID actually belongs to win-quick-capture.ps1 before stopping.
+  try {
+    await execFileAsync(
+      pwshExe,
+      [
+        '-NoLogo', '-NoProfile', '-Command',
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction SilentlyContinue; if ($p -and $p.CommandLine -like '*win-quick-capture.ps1*') { Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue }`,
+      ],
+      { timeout: 4000, windowsHide: true },
+    );
+  } catch {}
+}
+
 async function getHotkeyStatus(ctx) {
   const scriptPath = overlayScriptPath(ctx);
   const supported = process.platform === 'win32' && fsSync.existsSync(scriptPath);
@@ -80,8 +139,8 @@ async function getHotkeyStatus(ctx) {
   const running = Boolean(meta?.pid && isPidAlive(meta.pid));
   const hotkey = meta?.hotkey && HOTKEY_RE.test(meta.hotkey) ? meta.hotkey : 'Ctrl+Alt+Space';
   const dataDir = ctx.roots.dataDir;
-  const launchCommand = `pwsh -NoProfile -STA -WindowStyle Hidden -File "${scriptPath}" -Hotkey "${hotkey}" -DataDir "${dataDir}"`;
-  const startupCommand = `pwsh -NoProfile -STA -File "${scriptPath}" -Hotkey "${hotkey}" -DataDir "${dataDir}" -InstallStartup`;
+  const launchCommand = `pwsh -NoProfile -STA -WindowStyle Hidden -File ${psSingleQuote(scriptPath)} -Hotkey ${psSingleQuote(hotkey)} -DataDir ${psSingleQuote(dataDir)}`;
+  const startupCommand = `pwsh -NoProfile -STA -File ${psSingleQuote(scriptPath)} -Hotkey ${psSingleQuote(hotkey)} -DataDir ${psSingleQuote(dataDir)} -InstallStartup`;
 
   return {
     supported,
@@ -102,18 +161,31 @@ export function createTodoPlannerModule() {
       {
         name: 'app_todo_action',
         title: 'Personal To-Do & Ideas Planner Action',
-        description: 'Manages Microsoft To Do style personal tasks, ideas, My Day, steps, custom lists, FTS5 search, Pomodoro focus sessions, undo, exports, DF KB capture, and Windows global hotkey overlay.',
+        description: 'Manages Microsoft To Do style personal tasks, ideas, My Day, steps, custom lists, FTS5 search, Pomodoro focus sessions, bulk ops, undo, JSON/MD exports & import, DF KB capture, and Windows global hotkey overlay.',
         inputSchema: {
           type: 'object',
           properties: {
             action: { type: 'string', enum: TODO_ACTIONS },
+            // Separate snapshot filter arguments (never overwrite mutation payloads)
+            filterSmartList: { type: 'string', enum: ['my_day', 'inbox', 'important', 'planned', 'all', 'completed'] },
+            filterListId: { type: 'string', maxLength: 64 },
+            filterSearch: { type: 'string', maxLength: 200 },
+            filterTag: { type: 'string', maxLength: 64 },
+            filterPriority: { type: 'integer', minimum: 0, maximum: 4 },
+            filterSortBy: { type: 'string', enum: ['smart', 'due', 'priority', 'newest', 'alpha'] },
+            filterIncludeCompleted: { type: 'boolean' },
+            // Legacy query-only params
             smartList: { type: 'string', enum: ['my_day', 'inbox', 'important', 'planned', 'all', 'completed'] },
-            listId: { type: 'string', maxLength: 64 },
             search: { type: 'string', maxLength: 200 },
             tag: { type: 'string', maxLength: 64 },
-            priority: { type: 'integer', minimum: 0, maximum: 4 },
+            sortBy: { type: 'string', enum: ['smart', 'due', 'priority', 'newest', 'alpha'] },
             includeCompleted: { type: 'boolean' },
+            // Task/list mutation params
+            listId: { type: 'string', maxLength: 64 },
+            priority: { type: 'integer', minimum: 0, maximum: 4 },
             taskId: { type: 'string', maxLength: 64 },
+            taskIds: { type: 'array', maxItems: 500, items: { type: 'string', maxLength: 64 } },
+            bulkOperation: { type: 'string', enum: ['complete', 'reopen', 'my_day', 'important', 'move_list', 'delete', 'reschedule_overdue_today'] },
             stepId: { type: 'string', maxLength: 64 },
             rawInput: { type: 'string', maxLength: 600 },
             title: { type: 'string', maxLength: 300 },
@@ -133,6 +205,7 @@ export function createTodoPlannerModule() {
             mode: { type: 'string', enum: ['pomodoro', 'short_break', 'long_break', 'deep_work'] },
             minutes: { type: 'integer', minimum: 1, maximum: 240 },
             hotkey: { type: 'string', maxLength: 32 },
+            importPayload: { type: 'string', maxLength: 262144 },
           },
           required: ['action'],
         },
@@ -156,8 +229,8 @@ export function createTodoPlannerModule() {
               throw new Error('TODO_HOTKEY_WINDOWS_ONLY');
             }
             const prev = await readJsonSafe(hotkeyMetaPath(ctx), null);
-            if (prev?.pid && isPidAlive(prev.pid)) {
-              try { process.kill(prev.pid); } catch {}
+            if (prev) {
+              await stopVerifiedOverlayProcess(prev);
             }
             const pwshExe = resolvePwshExecutable();
             const child = spawn(
@@ -179,9 +252,7 @@ export function createTodoPlannerModule() {
           if (action === 'hotkey_stop') {
             const metaPath = hotkeyMetaPath(ctx);
             const prev = await readJsonSafe(metaPath, null);
-            if (prev?.pid && isPidAlive(prev.pid)) {
-              try { process.kill(prev.pid); } catch {}
-            }
+            await stopVerifiedOverlayProcess(prev);
             await fs.rm(metaPath, { force: true }).catch(() => {});
             await ctx.store?.appendOperatorAudit?.('todo_hotkey_stop', String(prev?.pid || 'none'), 'stopped');
             const hotkeyStatus = await getHotkeyStatus(ctx);
@@ -269,6 +340,16 @@ export function createTodoPlannerModule() {
             } else if (action === 'delete_task') {
               if (!args.taskId) throw new Error('TODO_TASK_ID_REQUIRED');
               result = todoStore.deleteTask(args.taskId);
+            } else if (action === 'bulk_action') {
+              if (!args.bulkOperation) throw new Error('TODO_BULK_OPERATION_REQUIRED');
+              result = todoStore.bulkAction({
+                taskIds: args.taskIds || [],
+                operation: args.bulkOperation,
+                listId: args.listId ?? null,
+              });
+            } else if (action === 'import_json') {
+              if (!args.importPayload) throw new Error('TODO_IMPORT_PAYLOAD_REQUIRED');
+              result = todoStore.importJson(args.importPayload);
             } else if (action === 'add_step') {
               if (!args.taskId) throw new Error('TODO_TASK_ID_REQUIRED');
               result = todoStore.addStep(args.taskId, args.title);

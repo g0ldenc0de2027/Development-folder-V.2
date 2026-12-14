@@ -1,6 +1,6 @@
 # T-398 — Add premium Microsoft To Do planner module and SQLite FTS5 engine to DF Control Center
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

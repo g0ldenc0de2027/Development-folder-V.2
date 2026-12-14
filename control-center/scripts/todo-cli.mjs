@@ -1,32 +1,7 @@
+import { parseArgs as nodeParseArgs } from 'node:util';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../src/core/config-store.mjs';
 import { parseTodoQuickInput } from '../src/core/todo-nlp.mjs';
 import { TodoStore } from '../src/core/todo-store.mjs';
-
-function parseArgs(argv) {
-  const positionals = [];
-  const flags = {};
-  for (let i = 0; i < argv.length; i++) {
-    const tok = argv[i];
-    if (tok.startsWith('--')) {
-      const eq = tok.indexOf('=');
-      if (eq > 2) {
-        flags[tok.slice(2, eq)] = tok.slice(eq + 1);
-      } else {
-        const key = tok.slice(2);
-        const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('--')) {
-          flags[key] = next;
-          i += 1;
-        } else {
-          flags[key] = true;
-        }
-      }
-    } else {
-      positionals.push(tok);
-    }
-  }
-  return { cmd: positionals[0] || '', positionals, flags };
-}
 
 function decodeTextArg(plainVal, b64Val) {
   if (typeof b64Val === 'string' && b64Val.length > 0) {
@@ -36,7 +11,28 @@ function decodeTextArg(plainVal, b64Val) {
 }
 
 async function main() {
-  const { cmd, flags } = parseArgs(process.argv.slice(2));
+  const { positionals, values: flags } = nodeParseArgs({
+    args: process.argv.slice(2),
+    allowPositionals: true,
+    strict: false,
+    options: {
+      'data-dir': { type: 'string' },
+      input: { type: 'string' },
+      'input-b64': { type: 'string' },
+      notes: { type: 'string' },
+      'notes-b64': { type: 'string' },
+      'list-id': { type: 'string' },
+      smart: { type: 'string' },
+      search: { type: 'string' },
+      'search-b64': { type: 'string' },
+      'my-day': { type: 'boolean', default: false },
+      important: { type: 'boolean', default: false },
+      'open-only': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: true },
+    },
+  });
+
+  const cmd = String(positionals[0] || '');
   const dataDir = typeof flags['data-dir'] === 'string'
     ? flags['data-dir']
     : (process.env.DF_CONTROL_DATA_DIR || '');

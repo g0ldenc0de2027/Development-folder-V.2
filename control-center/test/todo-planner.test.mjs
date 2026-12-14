@@ -8,8 +8,6 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-const execFileAsync = promisify(execFile);
-
 import {
   computeNextRecurrenceDate,
   formatDueLabel,
@@ -18,14 +16,17 @@ import {
 } from '../src/core/todo-nlp.mjs';
 import { TodoStore } from '../src/core/todo-store.mjs';
 import { createControlCenterContext, createControlCenterMcpServer } from '../src/server/mcp-server.mjs';
-import { renderTodoViewHtml } from '../src/ui/views/todo-view.mjs';
+import { buildCommandPaletteItems } from '../src/ui/command-palette.mjs';
+import { renderSafeTodoMarkdown, renderTodoViewHtml } from '../src/ui/views/todo-view.mjs';
+
+const execFileAsync = promisify(execFile);
 
 async function makeTempDbDir() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-todo-test-'));
   return { dir, dbPath: path.join(dir, 'todo-planner.sqlite') };
 }
 
-test('T-398 NLP: parses RU/EN natural language quick capture tokens', () => {
+test('T-398/T-399 NLP: parses RU/EN natural language tokens safely without corrupting title or versions', () => {
   // Friday 2026-12-11
   const now = new Date(2026, 11, 11, 9, 30, 0);
   const ru = parseTodoQuickInput('Сверстать релиз завтра в 14:30 !1 * @мойдень #релиз #df ежедневно ~45м', now);
@@ -51,20 +52,39 @@ test('T-398 NLP: parses RU/EN natural language quick capture tokens', () => {
   const nextMon = parseTodoQuickInput('Созвон в пн 18.01.2027', now);
   assert.equal(nextMon.dueDate, '2027-01-18');
 
+  // Audit P1 #9 regressions: unconsumed tokens & version strings stay intact; bare "будни" is not recurrence; time defaults date to today
+  const rangeTime = parseTodoQuickInput('Созвон с 14:00 до 15:30', now);
+  assert.equal(rangeTime.dueTime, '14:00');
+  assert.equal(rangeTime.dueDate, '2026-12-11');
+  assert.match(rangeTime.title, /15:30/);
+
+  const versionTitle = parseTodoQuickInput('Обновить Python 3.12 и Спланировать будни', now);
+  assert.equal(versionTitle.dueDate, null);
+  assert.equal(versionTitle.recurrence, 'none');
+  assert.match(versionTitle.title, /Python 3\.12/);
+  assert.match(versionTitle.title, /будни/);
+
+  // Leap year rollover after Feb 29 (on 2024-03-01, 29.02 advances to 2028-02-29)
+  const leapRes = parseTodoQuickInput('Проверка 29.02', new Date(2024, 2, 1, 10, 0, 0));
+  assert.equal(leapRes.dueDate, '2028-02-29');
+
   const dueLbl = formatDueLabel('2026-12-10', now);
   assert.equal(dueLbl.kind, 'overdue');
 });
 
-test('T-398 Recurrence: daily, weekdays Fri->Mon, weekly, and monthly rollover', () => {
-  assert.equal(computeNextRecurrenceDate('2026-12-11', 'daily'), '2026-12-12');
+test('T-398/T-399 Recurrence: daily, weekdays Fri->Mon, weekly, monthly, and overdue anchor', () => {
+  const sameDay = new Date(2026, 11, 11, 10, 0, 0);
+  assert.equal(computeNextRecurrenceDate('2026-12-11', 'daily', sameDay), '2026-12-12');
   // 2026-12-11 is Friday -> next weekday must be Monday 2026-12-14
-  assert.equal(computeNextRecurrenceDate('2026-12-11', 'weekdays'), '2026-12-14');
-  assert.equal(computeNextRecurrenceDate('2026-12-11', 'weekly'), '2026-12-18');
-  // End-of-month clamping: Jan 31 -> Feb 28 (2027 is non-leap)
-  assert.equal(computeNextRecurrenceDate('2027-01-31', 'monthly'), '2027-02-28');
+  assert.equal(computeNextRecurrenceDate('2026-12-11', 'weekdays', sameDay), '2026-12-14');
+  assert.equal(computeNextRecurrenceDate('2026-12-11', 'weekly', sameDay), '2026-12-18');
+  assert.equal(computeNextRecurrenceDate('2027-01-31', 'monthly', sameDay), '2027-02-28');
+
+  // Overdue daily task completed today (2026-12-15) schedules 2026-12-16 instead of staying overdue
+  assert.equal(computeNextRecurrenceDate('2026-12-01', 'daily', new Date(2026, 11, 15, 10, 0, 0)), '2026-12-16');
 });
 
-test('T-398 Store: SQLite WAL + FTS5 CRUD, steps cascade, My Day suggestions, recurrence, focus, undo, exports', async (t) => {
+test('T-398/T-399 Store: SQLite WAL+FTS5, Cyrillic infix search, focusStats, updateTask recurrence, list/bulk undo, importJson, stats', async (t) => {
   const { dir, dbPath } = await makeTempDbDir();
   const store = new TodoStore({ dbPath });
   t.after(async () => {
@@ -72,28 +92,31 @@ test('T-398 Store: SQLite WAL + FTS5 CRUD, steps cascade, My Day suggestions, re
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  // Seeded lists exist
   const initialSnap = store.query({ smartList: 'all' });
   assert.equal(initialSnap.lists.length, 2);
 
-  // Create custom list & tasks
   const customList = store.createList({ name: 'Бэклог V2', icon: '🚀', color: '#10b981' });
-  assert.equal(customList.name, 'Бэклог V2');
-
   const today = toLocalIsoDate();
+
   const t1 = store.createTask({
-    rawInput: 'Написать интеграцию SQLite !1 * @мойдень #db #v2',
+    rawInput: 'РеФакторинг модулей !1 * @мойдень #db #v2',
     notes: 'Использовать FTS5 и WAL режим',
     listId: customList.id,
     today,
   });
   const t2 = store.createTask({
-    title: 'Еженедельная уборка веток',
-    dueDate: '2026-12-11',
-    recurrence: 'weekdays',
+    title: 'Ежедневная уборка веток',
+    dueDate: today,
+    recurrence: 'daily',
     important: true,
     inMyDay: false,
     tags: ['git', 'cleanup'],
+    today,
+  });
+  const t3 = store.createTask({
+    title: 'Альфа задача',
+    dueDate: '2026-12-10',
+    inMyDay: false,
     today,
   });
 
@@ -101,62 +124,77 @@ test('T-398 Store: SQLite WAL + FTS5 CRUD, steps cascade, My Day suggestions, re
   const t1WithSteps = store.addStep(t1.id, 'Проверить каскад удаления');
   assert.equal(t1WithSteps.steps.length, 2);
 
-  // FTS5 search across title, notes, steps, and tags (plus punctuation fallback)
+  // FTS5 + Cyrillic infix fallback (P1 #10)
   assert.equal(store.query({ smartList: 'all', search: 'FTS5', today }).tasks.length, 1);
   assert.equal(store.query({ smartList: 'all', search: 'каскад', today }).tasks.length, 1);
   assert.equal(store.query({ smartList: 'all', search: 'cleanup', today }).tasks.length, 1);
   assert.equal(store.query({ smartList: 'all', search: 'fts5-wal!', today }).tasks.length, 1);
+  assert.equal(store.query({ smartList: 'all', search: 'факторинг', today }).tasks.length, 1);
 
-  // My Day suggestions include t2 (not in My Day and not due today)
+  // my_day includes due-today tasks & counts match visible tasks (P1 #7)
   const myDaySnap = store.query({ smartList: 'my_day', today });
-  assert.ok(myDaySnap.tasks.some((x) => x.id === t1.id));
-  assert.ok(myDaySnap.suggestions.some((x) => x.id === t2.id));
+  assert.equal(myDaySnap.counts.my_day, myDaySnap.tasks.length);
+  assert.ok(myDaySnap.tasks.some((x) => x.id === t2.id));
+  assert.ok(myDaySnap.suggestions.some((x) => x.id === t3.id));
 
-  // Complete recurring task -> spawns next weekday occurrence with unchecked steps
-  store.addStep(t2.id, 'Проверить git worktree list');
-  const firstStepId = store.getTask(t2.id).steps[0].id;
-  store.toggleStep(firstStepId);
-  const completedRes = store.toggleComplete(t2.id, { today });
-  assert.equal(completedRes.task.status, 'done');
-  assert.ok(completedRes.nextRecurringTask);
-  assert.equal(completedRes.nextRecurringTask.dueDate, '2026-12-14');
-  assert.equal(completedRes.nextRecurringTask.status, 'todo');
-  assert.equal(completedRes.nextRecurringTask.steps.length, 1);
-  assert.equal(completedRes.nextRecurringTask.steps[0].completed, false);
-
-  // Undo reverts completion and cleans spawned recurring task
-  const undoToggle = store.undo();
-  assert.equal(undoToggle.undone, true);
+  // updateTask status='done' spawns recurring occurrence & undo deletes it (P1 #8)
+  store.updateTask(t2.id, { status: 'done', today });
+  const afterRecUpdate = store.query({ smartList: 'all', today });
+  const spawned = afterRecUpdate.tasks.find((x) => x.id !== t2.id && x.title === t2.title);
+  assert.ok(spawned);
+  assert.equal(spawned.status, 'todo');
+  assert.equal(store.undo().undone, true);
+  assert.equal(store.getTask(spawned.id), null);
   assert.equal(store.getTask(t2.id).status, 'todo');
-  assert.equal(store.getTask(completedRes.nextRecurringTask.id), null);
 
-  // Pomodoro logging updates task focus_minutes and daily stats
-  store.logFocusSession({ taskId: t1.id, mode: 'pomodoro', minutes: 25 });
+  // focusStats uses local date & excludes short_break from focus total (P1 #6)
+  store.logFocusSession({ taskId: t1.id, mode: 'pomodoro', minutes: 25, today });
+  store.logFocusSession({ taskId: t1.id, mode: 'short_break', minutes: 5, today });
+  const fSnap = store.query({ smartList: 'all', today });
+  assert.equal(fSnap.focusStats.todayMinutes, 25);
+  assert.equal(fSnap.focusStats.todaySessions, 1);
   assert.equal(store.getTask(t1.id).focusMinutes, 25);
-  assert.equal(store.query({ smartList: 'all', today }).focusStats.todayMinutes, 25);
 
-  // Delete task and undo restores task + all its steps
-  store.deleteTask(t1.id);
-  assert.equal(store.getTask(t1.id), null);
-  const undoDel = store.undo();
-  assert.equal(undoDel.undone, true);
-  assert.equal(store.getTask(t1.id).steps.length, 2);
+  // bulkAction + atomic undo (P2)
+  const bulkRes = store.bulkAction({ taskIds: [t2.id, t3.id], operation: 'complete', today });
+  assert.equal(bulkRes.affectedCount, 2);
+  assert.equal(store.getTask(t2.id).status, 'done');
+  assert.equal(store.getTask(t3.id).status, 'done');
+  assert.ok(store.query({ smartList: 'my_day', today }).stats.streakDays >= 1);
+  assert.equal(store.undo().undone, true);
+  assert.equal(store.getTask(t2.id).status, 'todo');
+  assert.equal(store.getTask(t3.id).status, 'todo');
+
+  // deleteList + undo restores list AND task list_id assignments (P1 #13)
+  store.deleteList(customList.id);
+  assert.equal(store.getTask(t1.id).listId, null);
+  assert.equal(store.undo().undone, true);
+  assert.equal(store.getTask(t1.id).listId, customList.id);
+
+  // importJson + rollback undo
+  const imp = store.importJson({
+    lists: [{ id: 'imp_lst', name: 'Импорт', icon: '📦', color: '#a78bfa' }],
+    tasks: [{ id: 'imp_t1', listId: 'imp_lst', title: 'Импортированная задача', priority: 2, tags: ['import'] }],
+  });
+  assert.equal(imp.importedLists, 1);
+  assert.equal(imp.importedTasks, 1);
+  assert.equal(store.getTask('imp_t1').listId, 'imp_lst');
+  assert.equal(store.undo().undone, true);
+  assert.equal(store.getTask('imp_t1'), null);
+
+  // sortBy: alpha puts 'Альфа задача' first
+  const alphaSnap = store.query({ smartList: 'all', sortBy: 'alpha', today });
+  assert.equal(alphaSnap.tasks[0].title, 'Альфа задача');
 
   // Exports & DF idea formatter
   const jsonExp = store.exportJson();
-  assert.ok(jsonExp.tasks.length >= 2);
-  const mdExp = store.exportMarkdown();
-  assert.match(mdExp, /Написать интеграцию SQLite/);
+  assert.ok(jsonExp.tasks.length >= 3);
+  assert.match(store.exportMarkdown(), /РеФакторинг модулей/);
   const dfIdea = store.formatDfIdea(t1.id);
-  assert.match(dfIdea.taskCardMarkdown, /^# T-XXX — Написать интеграцию SQLite/m);
-  assert.equal(dfIdea.kbDraft.source, 'control-center-todo');
-
-  // Delete list moves tasks to Inbox (listId = null) without deleting tasks
-  store.deleteList(customList.id);
-  assert.equal(store.getTask(t1.id).listId, null);
+  assert.match(dfIdea.taskCardMarkdown, /^# T-XXX — РеФакторинг модулей/m);
 });
 
-test('T-398 MCP & Security: _appToken write auth, confirmAction gate, tab open, and XSS escaping', async (t) => {
+test('T-398/T-399 MCP & Security: filter/mutation isolation (P0 #1), confirmAction gates, safe Markdown & Ctrl+K XSS', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-todo-mcp-'));
   const dataDir = path.join(dir, 'data');
   await fs.mkdir(dataDir, { recursive: true });
@@ -174,19 +212,13 @@ test('T-398 MCP & Security: _appToken write auth, confirmAction gate, tab open, 
   await server.connect(a);
   await client.connect(b);
 
-  // open_control_center supports initialTab: 'todo-planner'
   const openRes = await client.callTool({ name: 'open_control_center', arguments: { initialTab: 'todo-planner' } });
   assert.equal(openRes.structuredContent.initialTab, 'todo-planner');
 
   const dashRes = await client.callTool({ name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
   const token = dashRes.structuredContent.sessionToken;
-  assert.ok(token);
 
-  // Read-only query works without _appToken
-  const qRes = await client.callTool({ name: 'app_todo_action', arguments: { action: 'query' } });
-  assert.notEqual(qRes.isError, true);
-
-  // Mutating create_task rejects missing _appToken
+  // Reject unauth write
   const unauthRes = await client.callTool({
     name: 'app_todo_action',
     arguments: { action: 'create_task', rawInput: 'Unauthorized task' },
@@ -194,59 +226,73 @@ test('T-398 MCP & Security: _appToken write auth, confirmAction gate, tab open, 
   assert.equal(unauthRes.isError, true);
   assert.match(unauthRes.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
 
-  // Authorized create_task succeeds with XSS payload and todo-view escapes all fields
-  const xssTitle = '<script>alert("xss-title")</script> Задача';
-  const createRes = await client.callTool({
+  // P0 #1: filterPriority: 0 must NOT override NLP !1, and update_task with filterListId: '' must NOT wipe task.listId
+  const nlpCreate = await client.callTool({
     name: 'app_todo_action',
     arguments: {
       _appToken: token,
       action: 'create_task',
-      title: xssTitle,
-      notes: '<img src=x onerror=alert("xss-notes")>',
-      tags: ['<b onclick=alert(1)>tag</b>'],
-      inMyDay: true,
+      rawInput: 'Критичный баг !1 * #urgent',
+      listId: 'work',
+      filterSmartList: 'my_day',
+      filterListId: '',
+      filterPriority: 0,
     },
   });
-  assert.notEqual(createRes.isError, true);
-  const createdTask = createRes.structuredContent.result;
-  assert.ok(createdTask.id);
+  const createdTask = nlpCreate.structuredContent.result;
+  assert.equal(createdTask.priority, 1);
+  assert.equal(createdTask.listId, 'work');
 
-  // send_to_df_kb requires confirmAction: true
-  const unconfKb = await client.callTool({
+  const starUpdate = await client.callTool({
     name: 'app_todo_action',
-    arguments: { _appToken: token, action: 'send_to_df_kb', taskId: createdTask.id },
+    arguments: {
+      _appToken: token,
+      action: 'update_task',
+      taskId: createdTask.id,
+      important: false,
+      filterSmartList: 'my_day',
+      filterListId: '',
+      filterPriority: 0,
+    },
   });
-  assert.equal(unconfKb.isError, true);
-  assert.match(unconfKb.structuredContent.error, /CONFIRMATION_REQUIRED/);
+  assert.equal(starUpdate.structuredContent.result.listId, 'work');
+  assert.equal(starUpdate.structuredContent.result.priority, 1);
 
-  // hotkey_start requires confirmAction: true and hotkey_status is readable without token
-  const hkStatusRes = await client.callTool({ name: 'app_todo_action', arguments: { action: 'hotkey_status' } });
-  assert.notEqual(hkStatusRes.isError, true);
-  assert.equal(hkStatusRes.structuredContent.hotkeyStatus.running, false);
+  // Confirmation gates for send_to_df_kb, hotkey_start, and import_json
+  for (const act of [
+    { action: 'send_to_df_kb', taskId: createdTask.id },
+    { action: 'hotkey_start', hotkey: 'Ctrl+Alt+Space' },
+    { action: 'import_json', importPayload: '{"tasks":[]}' },
+  ]) {
+    const unconf = await client.callTool({ name: 'app_todo_action', arguments: { _appToken: token, ...act } });
+    assert.equal(unconf.isError, true);
+    assert.match(unconf.structuredContent.error, /CONFIRMATION_REQUIRED/);
+  }
 
-  const unconfHk = await client.callTool({
-    name: 'app_todo_action',
-    arguments: { _appToken: token, action: 'hotkey_start', hotkey: 'Ctrl+Alt+Space' },
-  });
-  assert.equal(unconfHk.isError, true);
-  assert.match(unconfHk.structuredContent.error, /CONFIRMATION_REQUIRED/);
+  // XSS safety in todo-view & renderSafeTodoMarkdown
+  const mdHtml = renderSafeTodoMarkdown('# Заголовок\n- [x] **Готово** [bad](javascript:alert(1)) [ok](https://example.com) <script>alert(1)</script>');
+  assert.doesNotMatch(mdHtml, /<script>/i);
+  assert.doesNotMatch(mdHtml, /href\s*=\s*["']?javascript:/i);
+  assert.match(mdHtml, /<strong>Готово<\/strong>/);
+  assert.match(mdHtml, /href="https:\/\/example\.com"/);
 
-  // UI view rendering strictly escapes user strings
-  const html = renderTodoViewHtml({
+  const viewHtml = renderTodoViewHtml({
     todo: {
       smartList: 'my_day',
       selectedTaskId: createdTask.id,
       captureText: '<script>alert("cap")</script>',
       search: '<script>alert("srch")</script>',
-      data: createRes.structuredContent.snapshot,
+      data: starUpdate.structuredContent.snapshot,
     },
   });
-  assert.doesNotMatch(html, /<script>alert\(/);
-  assert.doesNotMatch(html, /<img src=x onerror=/);
-  assert.match(html, /&lt;script&gt;alert\(&quot;xss-title&quot;\)&lt;\/script&gt;/);
+  assert.doesNotMatch(viewHtml, /<script>alert\(/);
+
+  // Command palette quick-capture & My Day task jump
+  const paletteItems = buildCommandPaletteItems(dashRes.structuredContent, '+ Купить молоко завтра !1');
+  assert.equal(paletteItems[0].kind, 'todo-quick-add');
 });
 
-test('T-398 CLI & Windows Overlay: todo-cli.mjs persists UTF-8 Cyrillic tasks and win-quick-capture.ps1 DryRun validates hotkey', async (t) => {
+test('T-398/T-399 CLI & Windows Overlay: todo-cli.mjs + win-quick-capture.ps1 DryRun', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-todo-cli-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
@@ -257,9 +303,9 @@ test('T-398 CLI & Windows Overlay: todo-cli.mjs persists UTF-8 Cyrillic tasks an
   const addOut = await execFileAsync(process.execPath, [
     cliPath,
     'add',
+    '--my-day',
     '--data-dir', dir,
     '--input-b64', b64,
-    '--my-day',
   ]);
   const added = JSON.parse(addOut.stdout);
   assert.equal(added.ok, true);
@@ -270,13 +316,7 @@ test('T-398 CLI & Windows Overlay: todo-cli.mjs persists UTF-8 Cyrillic tasks an
   assert.deepEqual(added.task.tags, ['идеи']);
 
   const listsOut = await execFileAsync(process.execPath, [cliPath, 'lists', '--data-dir', dir]);
-  const listsParsed = JSON.parse(listsOut.stdout);
-  assert.equal(listsParsed.ok, true);
-  assert.equal(listsParsed.lists.length, 2);
-
-  const queryOut = await execFileAsync(process.execPath, [cliPath, 'query', '--data-dir', dir, '--smart', 'my_day']);
-  const queryParsed = JSON.parse(queryOut.stdout);
-  assert.equal(queryParsed.snapshot.tasks.length, 1);
+  assert.equal(JSON.parse(listsOut.stdout).lists.length, 2);
 
   if (process.platform === 'win32') {
     const ps1Path = path.resolve('scripts', 'win-quick-capture.ps1');

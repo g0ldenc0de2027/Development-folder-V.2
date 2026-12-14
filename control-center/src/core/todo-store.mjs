@@ -13,6 +13,7 @@ import {
 
 const VALID_STATUSES = new Set(['todo', 'in_progress', 'done']);
 const VALID_RECURRENCES = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly']);
+const VALID_SORT_MODES = new Set(['smart', 'due', 'priority', 'newest', 'alpha']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 function newId(prefix = 'td') {
@@ -34,6 +35,11 @@ function normalizeRecurrence(val, fallback = 'none') {
 function normalizeStatus(val, fallback = 'todo') {
   const clean = String(val || '').trim().toLowerCase();
   return VALID_STATUSES.has(clean) ? clean : fallback;
+}
+
+function normalizeSortBy(val) {
+  const clean = String(val || '').trim().toLowerCase();
+  return VALID_SORT_MODES.has(clean) ? clean : 'smart';
 }
 
 function normalizeTags(rawTags) {
@@ -94,6 +100,15 @@ function buildFtsMatchQuery(rawSearch) {
   return words.map((w) => `"${w}"*`).join(' ');
 }
 
+function parseTagsJsonSafe(raw) {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export class TodoStore {
   constructor({ dbPath }) {
     if (!dbPath) throw new Error('TODO_DB_PATH_REQUIRED');
@@ -104,11 +119,20 @@ export class TodoStore {
   }
 
   _initSchema() {
+    // busy_timeout MUST be set first before WAL / DDL so concurrent CLI/CC connections wait cleanly instead of EBUSY.
+    this.db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+    `);
+
+    const uv = Number(this.db.prepare('PRAGMA user_version').get()?.user_version || 0);
+    if (uv >= 2) {
+      return;
+    }
+
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
 
       CREATE TABLE IF NOT EXISTS todo_lists (
         id TEXT PRIMARY KEY,
@@ -156,7 +180,8 @@ export class TodoStore {
         task_id TEXT NULL REFERENCES todo_tasks(id) ON DELETE SET NULL,
         mode TEXT NOT NULL DEFAULT 'pomodoro',
         minutes INTEGER NOT NULL,
-        completed_at TEXT NOT NULL
+        completed_at TEXT NOT NULL,
+        completed_date TEXT NULL
       );
 
       CREATE VIRTUAL TABLE IF NOT EXISTS todo_fts USING fts5(
@@ -179,7 +204,21 @@ export class TodoStore {
       CREATE INDEX IF NOT EXISTS idx_todo_tasks_list_id ON todo_tasks(list_id);
       CREATE INDEX IF NOT EXISTS idx_todo_tasks_status ON todo_tasks(status);
       CREATE INDEX IF NOT EXISTS idx_todo_tasks_due_date ON todo_tasks(due_date);
+      CREATE INDEX IF NOT EXISTS idx_todo_tasks_my_day ON todo_tasks(in_my_day, my_day_date);
       CREATE INDEX IF NOT EXISTS idx_todo_steps_task_id ON todo_steps(task_id);
+      CREATE INDEX IF NOT EXISTS idx_todo_focus_completed ON todo_focus_sessions(completed_at);
+    `);
+
+    // Upgrade existing DBs cleanly if v1 table lacked completed_date
+    const cols = this.db.prepare('PRAGMA table_info(todo_focus_sessions)').all().map((c) => c.name);
+    if (!cols.includes('completed_date')) {
+      this.db.exec('ALTER TABLE todo_focus_sessions ADD COLUMN completed_date TEXT NULL;');
+    }
+    this.db.exec(`
+      UPDATE todo_focus_sessions
+      SET completed_date = substr(completed_at, 1, 10)
+      WHERE completed_date IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_todo_focus_completed_date ON todo_focus_sessions(completed_date);
     `);
 
     const listCount = this.db.prepare('SELECT COUNT(*) AS cnt FROM todo_lists').get().cnt;
@@ -193,10 +232,12 @@ export class TodoStore {
       ins.run('ideas', 'Идеи и заметки', '💡', '#f59e0b', 1, nowIso, nowIso);
       ins.run('work', 'Рабочие задачи', '⚡', '#38bdf8', 2, nowIso, nowIso);
     }
+
+    this.db.exec('PRAGMA user_version = 2;');
   }
 
   _withTx(fn) {
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       const res = fn();
       this.db.exec('COMMIT');
@@ -213,12 +254,7 @@ export class TodoStore {
     this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(taskId);
     const task = this.db.prepare('SELECT id, title, notes, tags_json FROM todo_tasks WHERE id = ?').get(taskId);
     if (!task) return;
-    let tags = '';
-    try {
-      tags = JSON.parse(task.tags_json || '[]').join(' ');
-    } catch {
-      tags = '';
-    }
+    const tags = parseTagsJsonSafe(task.tags_json).join(' ');
     const steps = this.db
       .prepare('SELECT title FROM todo_steps WHERE task_id = ? ORDER BY sort_order ASC, created_at ASC')
       .all(taskId)
@@ -239,32 +275,41 @@ export class TodoStore {
       .run();
   }
 
-  _hydrateTasks(rows, today = toLocalIsoDate()) {
-    if (!rows || rows.length === 0) return [];
+  _fetchStepsMapForTaskIds(taskIds) {
     const stepsByTask = new Map();
-    const stepRows = this.db
-      .prepare('SELECT id, task_id, title, completed, sort_order, created_at FROM todo_steps ORDER BY sort_order ASC, created_at ASC')
-      .all();
-    for (const s of stepRows) {
-      if (!stepsByTask.has(s.task_id)) stepsByTask.set(s.task_id, []);
-      stepsByTask.get(s.task_id).push({
-        id: s.id,
-        taskId: s.task_id,
-        title: s.title,
-        completed: Boolean(s.completed),
-        sortOrder: s.sort_order,
-        createdAt: s.created_at,
-      });
-    }
-
-    const nowDate = parseIsoDateParts(today)?.date || new Date();
-    return rows.map((row) => {
-      let tags = [];
-      try {
-        tags = JSON.parse(row.tags_json || '[]');
-      } catch {
-        tags = [];
+    if (!taskIds || taskIds.length === 0) return stepsByTask;
+    // Chunk IN (...) safely below SQLite parameter limit
+    const CHUNK = 400;
+    for (let i = 0; i < taskIds.length; i += CHUNK) {
+      const slice = taskIds.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => '?').join(',');
+      const stepRows = this.db
+        .prepare(`SELECT id, task_id, title, completed, sort_order, created_at FROM todo_steps WHERE task_id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`)
+        .all(...slice);
+      for (const s of stepRows) {
+        if (!stepsByTask.has(s.task_id)) stepsByTask.set(s.task_id, []);
+        stepsByTask.get(s.task_id).push({
+          id: s.id,
+          taskId: s.task_id,
+          title: s.title,
+          completed: Boolean(s.completed),
+          sortOrder: s.sort_order,
+          createdAt: s.created_at,
+        });
       }
+    }
+    return stepsByTask;
+  }
+
+  _hydrateTasks(rows, today = toLocalIsoDate(), { includeSteps = true } = {}) {
+    if (!rows || rows.length === 0) return [];
+    const stepsByTask = includeSteps
+      ? this._fetchStepsMapForTaskIds(rows.map((r) => r.id))
+      : new Map();
+    const nowDate = parseIsoDateParts(today)?.date || new Date();
+
+    return rows.map((row) => {
+      const tags = row._parsedTags || parseTagsJsonSafe(row.tags_json);
       const inMyDayToday = Boolean(row.in_my_day) && row.my_day_date === today;
       return {
         id: row.id,
@@ -295,10 +340,10 @@ export class TodoStore {
   getTask(id) {
     const row = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
     if (!row) return null;
-    return this._hydrateTasks([row])[0];
+    return this._hydrateTasks([row], toLocalIsoDate(), { includeSteps: true })[0];
   }
 
-  _searchMatchingTaskIds(searchText) {
+  _searchMatchingTaskIds(searchText, allRows) {
     const clean = String(searchText || '').trim();
     if (!clean) return null;
 
@@ -313,23 +358,61 @@ export class TodoStore {
       } catch {}
     }
 
+    // Infix Unicode-safe JS fallback (handles Cyrillic case folding cleanly where SQLite LOWER() is ASCII-only)
     if (matchedIds.size === 0) {
-      const needle = `%${clean.toLowerCase()}%`;
-      const likeTaskRows = this.db
-        .prepare(`
-          SELECT id FROM todo_tasks
-          WHERE LOWER(title) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(tags_json) LIKE ?
-        `)
-        .all(needle, needle, needle);
-      for (const r of likeTaskRows) matchedIds.add(r.id);
-
-      const likeStepRows = this.db
-        .prepare('SELECT DISTINCT task_id FROM todo_steps WHERE LOWER(title) LIKE ?')
-        .all(needle);
-      for (const r of likeStepRows) matchedIds.add(r.task_id);
+      const needle = clean.toLocaleLowerCase('ru-RU');
+      const stepRows = this.db.prepare('SELECT task_id, title FROM todo_steps').all();
+      const stepsTextByTask = new Map();
+      for (const s of stepRows) {
+        const prev = stepsTextByTask.get(s.task_id) || '';
+        stepsTextByTask.set(s.task_id, prev ? `${prev}\n${s.title}` : s.title);
+      }
+      for (const row of allRows) {
+        const tagsStr = (row._parsedTags || []).join(' ');
+        const stepsStr = stepsTextByTask.get(row.id) || '';
+        const haystack = `${row.title}\n${row.notes || ''}\n${tagsStr}\n${stepsStr}`.toLocaleLowerCase('ru-RU');
+        if (haystack.includes(needle)) {
+          matchedIds.add(row.id);
+        }
+      }
     }
 
     return matchedIds;
+  }
+
+  _computeStreakDays(today) {
+    const activityDates = new Set();
+    const doneRows = this.db
+      .prepare('SELECT completed_at FROM todo_tasks WHERE status = ? AND completed_at IS NOT NULL')
+      .all('done');
+    for (const r of doneRows) {
+      const d = new Date(r.completed_at);
+      if (!Number.isNaN(d.getTime())) activityDates.add(toLocalIsoDate(d));
+    }
+    const focusRows = this.db
+      .prepare("SELECT completed_date, completed_at FROM todo_focus_sessions WHERE mode IN ('pomodoro', 'deep_work')")
+      .all();
+    for (const r of focusRows) {
+      if (r.completed_date) {
+        activityDates.add(r.completed_date);
+      } else if (r.completed_at) {
+        const d = new Date(r.completed_at);
+        if (!Number.isNaN(d.getTime())) activityDates.add(toLocalIsoDate(d));
+      }
+    }
+
+    let cursor = today;
+    if (!activityDates.has(cursor)) {
+      const yesterday = addDaysToIsoDate(today, -1);
+      if (!yesterday || !activityDates.has(yesterday)) return 0;
+      cursor = yesterday;
+    }
+    let streak = 0;
+    while (cursor && activityDates.has(cursor)) {
+      streak += 1;
+      cursor = addDaysToIsoDate(cursor, -1);
+    }
+    return streak;
   }
 
   query({
@@ -338,13 +421,17 @@ export class TodoStore {
     search = '',
     tag = '',
     priority = 0,
+    sortBy = 'smart',
     includeCompleted = true,
     today = toLocalIsoDate(),
   } = {}) {
     const allRows = this.db
       .prepare('SELECT * FROM todo_tasks ORDER BY sort_order ASC, priority ASC, updated_at DESC')
       .all();
-    const allTasks = this._hydrateTasks(allRows, today);
+    for (const r of allRows) {
+      r._parsedTags = parseTagsJsonSafe(r.tags_json);
+    }
+
     const lists = this.db
       .prepare('SELECT id, name, icon, color, sort_order, created_at, updated_at FROM todo_lists ORDER BY sort_order ASC, created_at ASC')
       .all()
@@ -358,7 +445,6 @@ export class TodoStore {
         updatedAt: l.updated_at,
       }));
 
-    // Counts across open tasks (except completed count)
     const counts = {
       my_day: 0,
       inbox: 0,
@@ -370,31 +456,51 @@ export class TodoStore {
       byList: {},
     };
     const tagMap = new Map();
+    for (const l of lists) counts.byList[l.id] = 0;
 
-    for (const l of lists) {
-      counts.byList[l.id] = 0;
-    }
+    let completedToday = 0;
+    let completedWeek = 0;
+    let myDayTotal = 0;
+    let myDayDone = 0;
+    const weekAgoIso = addDaysToIsoDate(today, -6) || today;
 
-    for (const t of allTasks) {
-      for (const tg of t.tags) {
-        if (t.status !== 'done') {
-          tagMap.set(tg, (tagMap.get(tg) || 0) + 1);
-        }
+    for (const row of allRows) {
+      const isDone = row.status === 'done';
+      const inMyDayToday = Boolean(row.in_my_day) && row.my_day_date === today;
+      const inMyDayView = inMyDayToday || row.due_date === today;
+
+      if (inMyDayView) {
+        myDayTotal += 1;
+        if (isDone) myDayDone += 1;
       }
-      if (t.status === 'done') {
+
+      for (const tg of row._parsedTags) {
+        if (!isDone) tagMap.set(tg, (tagMap.get(tg) || 0) + 1);
+      }
+
+      if (isDone) {
         counts.completed += 1;
+        if (row.completed_at) {
+          const cd = new Date(row.completed_at);
+          if (!Number.isNaN(cd.getTime())) {
+            const cIso = toLocalIsoDate(cd);
+            if (cIso === today) completedToday += 1;
+            if (cIso >= weekAgoIso && cIso <= today) completedWeek += 1;
+          }
+        }
         continue;
       }
+
       counts.all += 1;
-      if (t.inMyDay) counts.my_day += 1;
-      if (!t.listId) counts.inbox += 1;
-      if (t.important) counts.important += 1;
-      if (t.dueDate) {
+      if (inMyDayView) counts.my_day += 1;
+      if (!row.list_id) counts.inbox += 1;
+      if (row.important) counts.important += 1;
+      if (row.due_date) {
         counts.planned += 1;
-        if (t.dueDate < today) counts.overdue += 1;
+        if (row.due_date < today) counts.overdue += 1;
       }
-      if (t.listId) {
-        counts.byList[t.listId] = (counts.byList[t.listId] || 0) + 1;
+      if (row.list_id) {
+        counts.byList[row.list_id] = (counts.byList[row.list_id] || 0) + 1;
       }
     }
 
@@ -403,43 +509,87 @@ export class TodoStore {
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 
     const cleanSearch = String(search || '').trim();
-    const matchedSearchIds = cleanSearch ? this._searchMatchingTaskIds(cleanSearch) : null;
+    const matchedSearchIds = cleanSearch ? this._searchMatchingTaskIds(cleanSearch, allRows) : null;
     const cleanTag = String(tag || '').trim().replace(/^#+/, '').toLowerCase();
     const cleanPriority = normalizePriority(priority, 0);
     const activeListId = listId && String(listId).trim() ? String(listId).trim() : null;
+    const activeSort = normalizeSortBy(sortBy);
 
-    const filtered = allTasks.filter((t) => {
-      if (matchedSearchIds && !matchedSearchIds.has(t.id)) return false;
-      if (cleanTag && !t.tags.includes(cleanTag)) return false;
-      if (cleanPriority > 0 && t.priority !== cleanPriority) return false;
-      if (!includeCompleted && t.status === 'done') return false;
+    const filteredRows = allRows.filter((row) => {
+      if (matchedSearchIds && !matchedSearchIds.has(row.id)) return false;
+      if (cleanTag && !row._parsedTags.includes(cleanTag)) return false;
+      if (cleanPriority > 0 && row.priority !== cleanPriority) return false;
+      if (!includeCompleted && row.status === 'done') return false;
 
-      if (activeListId) {
-        return t.listId === activeListId;
-      }
+      if (activeListId) return row.list_id === activeListId;
+      const inMyDayToday = Boolean(row.in_my_day) && row.my_day_date === today;
       switch (smartList) {
         case 'my_day':
-          return t.inMyDay || (t.dueDate === today && t.status !== 'done');
+          return inMyDayToday || row.due_date === today;
         case 'inbox':
-          return !t.listId;
+          return !row.list_id;
         case 'important':
-          return t.important;
+          return Boolean(row.important);
         case 'planned':
-          return Boolean(t.dueDate);
+          return Boolean(row.due_date);
         case 'completed':
-          return t.status === 'done';
+          return row.status === 'done';
         case 'all':
         default:
           return true;
       }
     });
 
-    // Sort open tasks cleanly: status order -> priority -> dueDate -> sortOrder
+    const suggestionRows = allRows
+      .filter((row) => {
+        const inMyDayToday = Boolean(row.in_my_day) && row.my_day_date === today;
+        return row.status !== 'done' && !inMyDayToday && row.due_date !== today;
+      })
+      .sort((a, b) => {
+        const aOverdue = a.due_date && a.due_date < today ? 1 : 0;
+        const bOverdue = b.due_date && b.due_date < today ? 1 : 0;
+        if (aOverdue !== bOverdue) return bOverdue - aOverdue;
+        if (Boolean(a.important) !== Boolean(b.important)) return a.important ? -1 : 1;
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        return b.updated_at.localeCompare(a.updated_at);
+      })
+      .slice(0, 8);
+
+    // Hydrate steps ONLY for the visible slices + suggestions (P1 #14 optimization)
+    const hydratedVisible = this._hydrateTasks(filteredRows, today, { includeSteps: true });
+    const hydratedSuggestions = this._hydrateTasks(suggestionRows, today, { includeSteps: true });
+
     const statusWeight = { in_progress: 0, todo: 1, done: 2 };
-    filtered.sort((a, b) => {
+    hydratedVisible.sort((a, b) => {
+      if (activeSort === 'alpha') {
+        const sw = (a.status === 'done' ? 1 : 0) - (b.status === 'done' ? 1 : 0);
+        if (sw !== 0) return sw;
+        return a.title.localeCompare(b.title, 'ru');
+      }
+      if (activeSort === 'newest') {
+        const sw = (a.status === 'done' ? 1 : 0) - (b.status === 'done' ? 1 : 0);
+        if (sw !== 0) return sw;
+        return b.createdAt.localeCompare(a.createdAt);
+      }
+      if (activeSort === 'due') {
+        const sw = (a.status === 'done' ? 1 : 0) - (b.status === 'done' ? 1 : 0);
+        if (sw !== 0) return sw;
+        if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        if (a.dueDate && !b.dueDate) return -1;
+        if (!a.dueDate && b.dueDate) return 1;
+        return a.priority - b.priority;
+      }
+      if (activeSort === 'priority') {
+        const sw = (a.status === 'done' ? 1 : 0) - (b.status === 'done' ? 1 : 0);
+        if (sw !== 0) return sw;
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      }
+      // Default 'smart'
       const sw = (statusWeight[a.status] ?? 1) - (statusWeight[b.status] ?? 1);
       if (sw !== 0) return sw;
       if (a.status !== 'done') {
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
         if (a.important !== b.important) return a.important ? -1 : 1;
         if (a.priority !== b.priority) return a.priority - b.priority;
         if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
@@ -449,28 +599,15 @@ export class TodoStore {
       return b.updatedAt.localeCompare(a.updatedAt);
     });
 
-    // My Day Suggestions: incomplete tasks not currently in My Day & not due today
-    const suggestions = allTasks
-      .filter((t) => t.status !== 'done' && !t.inMyDay && t.dueDate !== today)
-      .sort((a, b) => {
-        const aOverdue = a.dueDate && a.dueDate < today ? 1 : 0;
-        const bOverdue = b.dueDate && b.dueDate < today ? 1 : 0;
-        if (aOverdue !== bOverdue) return bOverdue - aOverdue;
-        if (a.important !== b.important) return a.important ? -1 : 1;
-        if (a.priority !== b.priority) return a.priority - b.priority;
-        return b.updatedAt.localeCompare(a.updatedAt);
-      })
-      .slice(0, 8);
-
     const todayRow = this.db
       .prepare(`
         SELECT COALESCE(SUM(minutes), 0) AS mins, COUNT(*) AS sessions
         FROM todo_focus_sessions
-        WHERE substr(completed_at, 1, 10) = ?
+        WHERE completed_date = ? AND mode IN ('pomodoro', 'deep_work')
       `)
       .get(today);
     const totalRow = this.db
-      .prepare('SELECT COALESCE(SUM(minutes), 0) AS mins FROM todo_focus_sessions')
+      .prepare("SELECT COALESCE(SUM(minutes), 0) AS mins FROM todo_focus_sessions WHERE mode IN ('pomodoro', 'deep_work')")
       .get();
     const undoRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM todo_undo_log').get();
 
@@ -479,20 +616,76 @@ export class TodoStore {
       lists,
       counts,
       tags,
-      tasks: filtered,
-      suggestions,
+      tasks: hydratedVisible,
+      suggestions: hydratedSuggestions,
       focusStats: {
         todayMinutes: todayRow?.mins || 0,
         todaySessions: todayRow?.sessions || 0,
         totalMinutes: totalRow?.mins || 0,
       },
+      stats: {
+        completedToday,
+        completedWeek,
+        streakDays: this._computeStreakDays(today),
+        myDayTotal,
+        myDayDone,
+        myDayPct: myDayTotal > 0 ? Math.round((myDayDone / myDayTotal) * 100) : 0,
+      },
       undoCount: undoRow?.cnt || 0,
     };
   }
 
+  _spawnNextRecurrenceUnlocked(existingRow, todayIso, nowIso) {
+    if (!existingRow.recurrence || existingRow.recurrence === 'none') return null;
+    const nextDue = computeNextRecurrenceDate(
+      existingRow.due_date,
+      existingRow.recurrence,
+      parseIsoDateParts(todayIso)?.date || new Date(),
+    );
+    const spawnedTaskId = newId('td');
+    this.db
+      .prepare(`
+        INSERT INTO todo_tasks (
+          id, list_id, title, notes, status, priority, important, in_my_day, my_day_date,
+          due_date, due_time, recurrence, tags_json, estimated_minutes, focus_minutes,
+          sort_order, completed_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'todo', ?, ?, 0, NULL, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)
+      `)
+      .run(
+        spawnedTaskId,
+        existingRow.list_id,
+        existingRow.title,
+        existingRow.notes,
+        existingRow.priority,
+        existingRow.important,
+        nextDue,
+        existingRow.due_time,
+        existingRow.recurrence,
+        existingRow.tags_json,
+        existingRow.estimated_minutes,
+        existingRow.sort_order,
+        nowIso,
+        nowIso,
+      );
+
+    const existingSteps = this.db
+      .prepare('SELECT title, sort_order FROM todo_steps WHERE task_id = ? ORDER BY sort_order ASC, created_at ASC')
+      .all(existingRow.id);
+    const insStep = this.db.prepare(`
+      INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
+      VALUES (?, ?, ?, 0, ?, ?)
+    `);
+    for (const st of existingSteps) {
+      insStep.run(newId('st'), spawnedTaskId, st.title, st.sort_order, nowIso);
+    }
+    this.syncFts(spawnedTaskId);
+    return spawnedTaskId;
+  }
+
   createTask(input = {}) {
     const today = input.today || toLocalIsoDate();
-    const parsed = input.rawInput ? parseTodoQuickInput(input.rawInput) : null;
+    const todayDate = parseIsoDateParts(today)?.date || new Date();
+    const parsed = input.rawInput ? parseTodoQuickInput(input.rawInput, todayDate) : null;
     const title = String(input.title || parsed?.title || '').trim();
     if (!title) throw new Error('TODO_TITLE_REQUIRED');
 
@@ -506,9 +699,10 @@ export class TodoStore {
     }
 
     const status = normalizeStatus(input.status, 'todo');
-    const priority = normalizePriority(input.priority ?? parsed?.priority, 3);
+    const explicitPriority = Number(input.priority) > 0 ? input.priority : undefined;
+    const priority = normalizePriority(explicitPriority ?? parsed?.priority, 3);
     const important = input.important !== undefined ? Boolean(input.important) : Boolean(parsed?.important);
-    const inMyDay = input.inMyDay !== undefined ? Boolean(input.inMyDay) : Boolean(parsed?.inMyDay);
+    const inMyDay = Boolean(input.inMyDay) || Boolean(parsed?.inMyDay);
     const dueDate = input.dueDate !== undefined ? normalizeNullableDate(input.dueDate) : (parsed?.dueDate || null);
     const dueTime = input.dueTime !== undefined ? normalizeNullableTime(input.dueTime) : (parsed?.dueTime || null);
     const recurrence = normalizeRecurrence(input.recurrence ?? parsed?.recurrence, 'none');
@@ -600,10 +794,10 @@ export class TodoStore {
       ? (existingRow.completed_at || nowIso)
       : null;
 
+    let spawnedTaskId = null;
+    const transitioningToDone = existingRow.status !== 'done' && nextStatus === 'done';
+
     this._withTx(() => {
-      this.pushUndo('update_task', `Изменена задача: ${existingRow.title.slice(0, 40)}`, {
-        taskRow: existingRow,
-      });
       this.db
         .prepare(`
           UPDATE todo_tasks SET
@@ -633,6 +827,16 @@ export class TodoStore {
           id,
         );
       this.syncFts(id);
+
+      if (transitioningToDone && nextRecurrence !== 'none') {
+        const updatedRow = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
+        spawnedTaskId = this._spawnNextRecurrenceUnlocked(updatedRow, today, nowIso);
+      }
+
+      this.pushUndo('update_task', `Изменена задача: ${existingRow.title.slice(0, 40)}`, {
+        taskRow: existingRow,
+        spawnedTaskId,
+      });
     });
 
     return this.getTask(id);
@@ -654,48 +858,7 @@ export class TodoStore {
         .run(nextStatus, nextCompletedAt, nowIso, id);
 
       if (markingDone && existingRow.recurrence && existingRow.recurrence !== 'none') {
-        const nextDue = computeNextRecurrenceDate(
-          existingRow.due_date,
-          existingRow.recurrence,
-          parseIsoDateParts(today)?.date || new Date(),
-        );
-        spawnedTaskId = newId('td');
-        this.db
-          .prepare(`
-            INSERT INTO todo_tasks (
-              id, list_id, title, notes, status, priority, important, in_my_day, my_day_date,
-              due_date, due_time, recurrence, tags_json, estimated_minutes, focus_minutes,
-              sort_order, completed_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'todo', ?, ?, 0, NULL, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)
-          `)
-          .run(
-            spawnedTaskId,
-            existingRow.list_id,
-            existingRow.title,
-            existingRow.notes,
-            existingRow.priority,
-            existingRow.important,
-            nextDue,
-            existingRow.due_time,
-            existingRow.recurrence,
-            existingRow.tags_json,
-            existingRow.estimated_minutes,
-            existingRow.sort_order,
-            nowIso,
-            nowIso,
-          );
-
-        const existingSteps = this.db
-          .prepare('SELECT title, sort_order FROM todo_steps WHERE task_id = ? ORDER BY sort_order ASC, created_at ASC')
-          .all(id);
-        const insStep = this.db.prepare(`
-          INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
-          VALUES (?, ?, ?, 0, ?, ?)
-        `);
-        for (const st of existingSteps) {
-          insStep.run(newId('st'), spawnedTaskId, st.title, st.sort_order, nowIso);
-        }
-        this.syncFts(spawnedTaskId);
+        spawnedTaskId = this._spawnNextRecurrenceUnlocked(existingRow, today, nowIso);
       }
 
       this.pushUndo(
@@ -714,6 +877,87 @@ export class TodoStore {
       task: this.getTask(id),
       nextRecurringTask: spawnedTaskId ? this.getTask(spawnedTaskId) : null,
     };
+  }
+
+  bulkAction({ taskIds = [], operation, listId = null, today = toLocalIsoDate() } = {}) {
+    const nowIso = new Date().toISOString();
+    let targetIds = Array.isArray(taskIds) ? [...new Set(taskIds.map((x) => String(x || '').trim()).filter(Boolean))] : [];
+
+    if (operation === 'reschedule_overdue_today') {
+      const overdueRows = this.db
+        .prepare("SELECT id FROM todo_tasks WHERE status != 'done' AND due_date IS NOT NULL AND due_date < ?")
+        .all(today);
+      targetIds = overdueRows.map((r) => r.id);
+    }
+
+    if (targetIds.length === 0) {
+      return { affectedCount: 0, operation };
+    }
+
+    if (operation === 'move_list' && listId) {
+      const exists = this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(listId);
+      if (!exists) throw new Error(`TODO_LIST_NOT_FOUND:${listId}`);
+    }
+
+    const placeholders = targetIds.map(() => '?').join(',');
+    const prevTaskRows = this.db
+      .prepare(`SELECT * FROM todo_tasks WHERE id IN (${placeholders})`)
+      .all(...targetIds);
+    if (prevTaskRows.length === 0) {
+      return { affectedCount: 0, operation };
+    }
+    const prevStepRows = operation === 'delete'
+      ? this.db.prepare(`SELECT * FROM todo_steps WHERE task_id IN (${placeholders})`).all(...targetIds)
+      : [];
+
+    const spawnedIds = [];
+    this._withTx(() => {
+      for (const r of prevTaskRows) {
+        if (operation === 'complete') {
+          this.db
+            .prepare("UPDATE todo_tasks SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ?")
+            .run(r.completed_at || nowIso, nowIso, r.id);
+          if (r.status !== 'done' && r.recurrence && r.recurrence !== 'none') {
+            const sp = this._spawnNextRecurrenceUnlocked(r, today, nowIso);
+            if (sp) spawnedIds.push(sp);
+          }
+        } else if (operation === 'reopen') {
+          this.db
+            .prepare("UPDATE todo_tasks SET status = 'todo', completed_at = NULL, updated_at = ? WHERE id = ?")
+            .run(nowIso, r.id);
+        } else if (operation === 'my_day') {
+          this.db
+            .prepare('UPDATE todo_tasks SET in_my_day = 1, my_day_date = ?, updated_at = ? WHERE id = ?')
+            .run(today, nowIso, r.id);
+        } else if (operation === 'important') {
+          this.db
+            .prepare('UPDATE todo_tasks SET important = 1, updated_at = ? WHERE id = ?')
+            .run(nowIso, r.id);
+        } else if (operation === 'move_list') {
+          const cleanList = listId && String(listId).trim() ? String(listId).trim() : null;
+          this.db
+            .prepare('UPDATE todo_tasks SET list_id = ?, updated_at = ? WHERE id = ?')
+            .run(cleanList, nowIso, r.id);
+        } else if (operation === 'reschedule_overdue_today') {
+          this.db
+            .prepare('UPDATE todo_tasks SET due_date = ?, in_my_day = 1, my_day_date = ?, updated_at = ? WHERE id = ?')
+            .run(today, today, nowIso, r.id);
+        } else if (operation === 'delete') {
+          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(r.id);
+          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(r.id);
+        } else {
+          throw new Error(`TODO_UNSUPPORTED_BULK_OP:${operation}`);
+        }
+      }
+
+      this.pushUndo('bulk_restore', `Пакетно (${operation}): ${prevTaskRows.length} зад.`, {
+        taskRows: prevTaskRows,
+        stepRows: prevStepRows,
+        spawnedIds,
+      });
+    });
+
+    return { affectedCount: prevTaskRows.length, operation };
   }
 
   deleteTask(id) {
@@ -828,14 +1072,20 @@ export class TodoStore {
   deleteList(id) {
     const existing = this.db.prepare('SELECT * FROM todo_lists WHERE id = ?').get(id);
     if (!existing) throw new Error(`TODO_LIST_NOT_FOUND:${id}`);
+    const assignedTaskIds = this.db.prepare('SELECT id FROM todo_tasks WHERE list_id = ?').all(id).map((r) => r.id);
+
     this._withTx(() => {
+      this.pushUndo('restore_list', `Удалён список: ${existing.name.slice(0, 35)}`, {
+        listRow: existing,
+        taskIds: assignedTaskIds,
+      });
       this.db.prepare('UPDATE todo_tasks SET list_id = NULL WHERE list_id = ?').run(id);
       this.db.prepare('DELETE FROM todo_lists WHERE id = ?').run(id);
     });
     return { deletedId: id };
   }
 
-  logFocusSession({ taskId = null, mode = 'pomodoro', minutes = 25 } = {}) {
+  logFocusSession({ taskId = null, mode = 'pomodoro', minutes = 25, today = toLocalIsoDate() } = {}) {
     const mins = Math.max(1, Math.min(240, Math.round(Number(minutes) || 25)));
     const cleanMode = ['pomodoro', 'short_break', 'long_break', 'deep_work'].includes(mode) ? mode : 'pomodoro';
     const cleanTaskId = taskId && String(taskId).trim() ? String(taskId).trim() : null;
@@ -848,8 +1098,8 @@ export class TodoStore {
 
     this._withTx(() => {
       this.db
-        .prepare('INSERT INTO todo_focus_sessions (id, task_id, mode, minutes, completed_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, cleanTaskId, cleanMode, mins, nowIso);
+        .prepare('INSERT INTO todo_focus_sessions (id, task_id, mode, minutes, completed_at, completed_date) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, cleanTaskId, cleanMode, mins, nowIso, today);
       if (cleanTaskId && (cleanMode === 'pomodoro' || cleanMode === 'deep_work')) {
         this.db
           .prepare('UPDATE todo_tasks SET focus_minutes = focus_minutes + ?, updated_at = ? WHERE id = ?')
@@ -857,7 +1107,165 @@ export class TodoStore {
       }
     });
 
-    return { id, taskId: cleanTaskId, mode: cleanMode, minutes: mins, completedAt: nowIso };
+    return { id, taskId: cleanTaskId, mode: cleanMode, minutes: mins, completedAt: nowIso, completedDate: today };
+  }
+
+  importJson(payloadInput) {
+    let payload = payloadInput;
+    if (typeof payloadInput === 'string') {
+      try {
+        payload = JSON.parse(payloadInput);
+      } catch {
+        throw new Error('TODO_IMPORT_INVALID_JSON');
+      }
+    }
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.tasks)) {
+      throw new Error('TODO_IMPORT_INVALID_SCHEMA');
+    }
+    if (payload.tasks.length > 2000) {
+      throw new Error('TODO_IMPORT_TOO_MANY_TASKS');
+    }
+
+    const nowIso = new Date().toISOString();
+    const insertedListIds = [];
+    const insertedTaskIds = [];
+    let skippedTasks = 0;
+
+    this._withTx(() => {
+      const existingListIds = new Set(this.db.prepare('SELECT id FROM todo_lists').all().map((r) => r.id));
+      const existingTaskIds = new Set(this.db.prepare('SELECT id FROM todo_tasks').all().map((r) => r.id));
+      const listRemap = new Map();
+
+      if (Array.isArray(payload.lists)) {
+        for (const rawList of payload.lists.slice(0, 100)) {
+          if (!rawList || typeof rawList !== 'object') continue;
+          const cleanName = String(rawList.name || '').trim().slice(0, 80);
+          if (!cleanName) continue;
+          const rawId = String(rawList.id || '').trim().slice(0, 64);
+          if (rawId && existingListIds.has(rawId)) {
+            listRemap.set(rawId, rawId);
+            continue;
+          }
+          const targetId = rawId && /^[a-zA-Z0-9_-]{2,64}$/.test(rawId) ? rawId : newId('lst');
+          const icon = String(rawList.icon || '📋').trim().slice(0, 8) || '📋';
+          const color = normalizeColor(rawList.color, '#38bdf8');
+          this.db
+            .prepare('INSERT INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(targetId, cleanName, icon, color, Number(rawList.sortOrder) || 0, rawList.createdAt || nowIso, nowIso);
+          existingListIds.add(targetId);
+          insertedListIds.push(targetId);
+          if (rawId) listRemap.set(rawId, targetId);
+        }
+      }
+
+      for (const rawTask of payload.tasks) {
+        if (!rawTask || typeof rawTask !== 'object') continue;
+        const cleanTitle = String(rawTask.title || '').trim().slice(0, 300);
+        if (!cleanTitle) continue;
+        const rawId = String(rawTask.id || '').trim().slice(0, 64);
+        if (rawId && existingTaskIds.has(rawId)) {
+          skippedTasks += 1;
+          continue;
+        }
+        const taskId = rawId && /^[a-zA-Z0-9_-]{2,64}$/.test(rawId) ? rawId : newId('td');
+        const mappedListId = rawTask.listId && listRemap.has(rawTask.listId)
+          ? listRemap.get(rawTask.listId)
+          : (rawTask.listId && existingListIds.has(rawTask.listId) ? rawTask.listId : null);
+
+        const status = normalizeStatus(rawTask.status, 'todo');
+        const priority = normalizePriority(rawTask.priority, 3);
+        const recurrence = normalizeRecurrence(rawTask.recurrence, 'none');
+        const tags = normalizeTags(rawTask.tags);
+        const dueDate = rawTask.dueDate && parseIsoDateParts(rawTask.dueDate) ? rawTask.dueDate : null;
+        const dueTime = rawTask.dueTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(rawTask.dueTime)) ? String(rawTask.dueTime) : null;
+        const notes = String(rawTask.notes || '').slice(0, 16000);
+
+        this.db
+          .prepare(`
+            INSERT INTO todo_tasks (
+              id, list_id, title, notes, status, priority, important, in_my_day, my_day_date,
+              due_date, due_time, recurrence, tags_json, estimated_minutes, focus_minutes,
+              sort_order, completed_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          .run(
+            taskId,
+            mappedListId,
+            cleanTitle,
+            notes,
+            status,
+            priority,
+            rawTask.important ? 1 : 0,
+            rawTask.inMyDay ? 1 : 0,
+            rawTask.myDayDate || null,
+            dueDate,
+            dueTime,
+            recurrence,
+            JSON.stringify(tags),
+            Math.max(0, Math.min(1440, Math.round(Number(rawTask.estimatedMinutes) || 0))),
+            Math.max(0, Math.round(Number(rawTask.focusMinutes) || 0)),
+            Math.round(Number(rawTask.sortOrder) || 0),
+            status === 'done' ? (rawTask.completedAt || nowIso) : null,
+            rawTask.createdAt || nowIso,
+            nowIso,
+          );
+
+        if (Array.isArray(rawTask.steps)) {
+          const insStep = this.db.prepare('INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+          let idx = 0;
+          for (const st of rawTask.steps.slice(0, 100)) {
+            const stTitle = String(st?.title || '').trim().slice(0, 240);
+            if (!stTitle) continue;
+            insStep.run(newId('st'), taskId, stTitle, st?.completed ? 1 : 0, Number(st?.sortOrder) || ++idx, st?.createdAt || nowIso);
+          }
+        }
+
+        this.syncFts(taskId);
+        existingTaskIds.add(taskId);
+        insertedTaskIds.push(taskId);
+      }
+
+      if (insertedListIds.length > 0 || insertedTaskIds.length > 0) {
+        this.pushUndo('import_rollback', `Импорт JSON: ${insertedTaskIds.length} зад.`, {
+          listIds: insertedListIds,
+          taskIds: insertedTaskIds,
+        });
+      }
+    });
+
+    return {
+      importedLists: insertedListIds.length,
+      importedTasks: insertedTaskIds.length,
+      skippedTasks,
+    };
+  }
+
+  _restoreTaskRowUnlocked(r, stepRows = []) {
+    const safeListId = r.list_id && this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(r.list_id) ? r.list_id : null;
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO todo_tasks (
+          id, list_id, title, notes, status, priority, important, in_my_day, my_day_date,
+          due_date, due_time, recurrence, tags_json, estimated_minutes, focus_minutes,
+          sort_order, completed_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        r.id, safeListId, r.title, r.notes, r.status, r.priority, r.important,
+        r.in_my_day, r.my_day_date, r.due_date, r.due_time, r.recurrence,
+        r.tags_json, r.estimated_minutes, r.focus_minutes, r.sort_order,
+        r.completed_at, r.created_at, new Date().toISOString(),
+      );
+    if (stepRows.length > 0) {
+      const insStep = this.db.prepare(`
+        INSERT OR REPLACE INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const s of stepRows) {
+        insStep.run(s.id, s.task_id, s.title, s.completed, s.sort_order, s.created_at);
+      }
+    }
+    this.syncFts(r.id);
   }
 
   undo() {
@@ -878,49 +1286,13 @@ export class TodoStore {
         this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(snap.taskId);
         this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(snap.taskId);
       } else if (entry.action_type === 'restore_task' && snap.taskRow) {
-        const r = snap.taskRow;
-        const safeListId = r.list_id && this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(r.list_id) ? r.list_id : null;
-        this.db
-          .prepare(`
-            INSERT OR REPLACE INTO todo_tasks (
-              id, list_id, title, notes, status, priority, important, in_my_day, my_day_date,
-              due_date, due_time, recurrence, tags_json, estimated_minutes, focus_minutes,
-              sort_order, completed_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `)
-          .run(
-            r.id, safeListId, r.title, r.notes, r.status, r.priority, r.important,
-            r.in_my_day, r.my_day_date, r.due_date, r.due_time, r.recurrence,
-            r.tags_json, r.estimated_minutes, r.focus_minutes, r.sort_order,
-            r.completed_at, r.created_at, new Date().toISOString(),
-          );
-        const insStep = this.db.prepare(`
-          INSERT OR REPLACE INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `);
-        for (const s of snap.stepRows || []) {
-          insStep.run(s.id, s.task_id, s.title, s.completed, s.sort_order, s.created_at);
-        }
-        this.syncFts(r.id);
+        this._restoreTaskRowUnlocked(snap.taskRow, snap.stepRows || []);
       } else if (entry.action_type === 'update_task' && snap.taskRow) {
-        const r = snap.taskRow;
-        const safeListId = r.list_id && this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(r.list_id) ? r.list_id : null;
-        this.db
-          .prepare(`
-            UPDATE todo_tasks SET
-              list_id = ?, title = ?, notes = ?, status = ?, priority = ?,
-              important = ?, in_my_day = ?, my_day_date = ?, due_date = ?, due_time = ?,
-              recurrence = ?, tags_json = ?, estimated_minutes = ?, sort_order = ?,
-              completed_at = ?, updated_at = ?
-            WHERE id = ?
-          `)
-          .run(
-            safeListId, r.title, r.notes, r.status, r.priority, r.important,
-            r.in_my_day, r.my_day_date, r.due_date, r.due_time, r.recurrence,
-            r.tags_json, r.estimated_minutes, r.sort_order, r.completed_at,
-            new Date().toISOString(), r.id,
-          );
-        this.syncFts(r.id);
+        this._restoreTaskRowUnlocked(snap.taskRow, []);
+        if (snap.spawnedTaskId) {
+          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(snap.spawnedTaskId);
+          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(snap.spawnedTaskId);
+        }
       } else if (entry.action_type === 'toggle_complete' && snap.taskId) {
         this.db
           .prepare('UPDATE todo_tasks SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?')
@@ -928,6 +1300,35 @@ export class TodoStore {
         if (snap.spawnedTaskId) {
           this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(snap.spawnedTaskId);
           this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(snap.spawnedTaskId);
+        }
+      } else if (entry.action_type === 'restore_list' && snap.listRow) {
+        const l = snap.listRow;
+        this.db
+          .prepare('INSERT OR REPLACE INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(l.id, l.name, l.icon, l.color, l.sort_order, l.created_at, new Date().toISOString());
+        for (const tid of snap.taskIds || []) {
+          this.db.prepare('UPDATE todo_tasks SET list_id = ? WHERE id = ?').run(l.id, tid);
+        }
+      } else if (entry.action_type === 'bulk_restore') {
+        const stepsByTask = new Map();
+        for (const s of snap.stepRows || []) {
+          if (!stepsByTask.has(s.task_id)) stepsByTask.set(s.task_id, []);
+          stepsByTask.get(s.task_id).push(s);
+        }
+        for (const r of snap.taskRows || []) {
+          this._restoreTaskRowUnlocked(r, stepsByTask.get(r.id) || []);
+        }
+        for (const spId of snap.spawnedIds || []) {
+          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(spId);
+          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(spId);
+        }
+      } else if (entry.action_type === 'import_rollback') {
+        for (const tid of snap.taskIds || []) {
+          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(tid);
+          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(tid);
+        }
+        for (const lid of snap.listIds || []) {
+          this.db.prepare('DELETE FROM todo_lists WHERE id = ?').run(lid);
         }
       } else if (entry.action_type === 'step_delete' && snap.stepId) {
         this.db.prepare('DELETE FROM todo_steps WHERE id = ?').run(snap.stepId);
@@ -957,19 +1358,19 @@ export class TodoStore {
       lists: snap.lists,
       tasks: snap.tasks,
       focusStats: snap.focusStats,
+      stats: snap.stats,
     };
   }
 
   exportMarkdown() {
     const snap = this.query({ smartList: 'all', includeCompleted: true });
-    const listNameById = new Map(snap.lists.map((l) => [l.id, `${l.icon} ${l.name}`]));
     const groups = new Map([['__inbox__', '📥 Входящие и идеи']]);
     for (const l of snap.lists) groups.set(l.id, `${l.icon} ${l.name}`);
 
     const lines = [
       `# Планировщик и Идеи DF Control Center`,
       ``,
-      `Экспорт: ${new Date().toISOString()} · Всего задач: ${snap.tasks.length} · Фокус сегодня: ${snap.focusStats.todayMinutes} мин`,
+      `Экспорт: ${new Date().toISOString()} · Всего задач: ${snap.tasks.length} · Фокус сегодня: ${snap.focusStats.todayMinutes} мин · Стрик: ${snap.stats.streakDays} дн.`,
       ``,
     ];
 

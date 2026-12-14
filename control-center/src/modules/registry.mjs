@@ -164,7 +164,7 @@ async function requiresExplicitConfirmation(name, args, ctx) {
   if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
   if (name === 'app_mimo_desktop_gateway') return args.action === 'talk';
   if (name === 'app_cache_engine_action') return args.action === 'clear_local_cache';
-  if (name === 'app_todo_action') return args.action === 'send_to_df_kb' || args.action === 'hotkey_start';
+  if (name === 'app_todo_action') return args.action === 'send_to_df_kb' || args.action === 'hotkey_start' || args.action === 'import_json';
   if (name === 'app_run_extension') {
     const extId = String(args.extensionId || '').trim();
     if (!ctx?.store) return true;
