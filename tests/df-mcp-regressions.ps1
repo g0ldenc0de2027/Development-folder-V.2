@@ -671,6 +671,20 @@ db.close();
             $oBg.cpao.costPerAcceptedOutcomeUsd -eq 2.5
         ) 'A3-14: orch_status returns activeRuns, orch_tasks returns latestAssignmentStatus, and orch_budget returns cpao'
 
+        # P2-09: orch_telemetry degrades cleanly on v1 model_telemetry_stats without v2 effort/cli columns
+        $v1ArbDir = Join-Path $fixtureRoot 'arb-v1-proj/.work/arbiter'
+        [void][IO.Directory]::CreateDirectory($v1ArbDir)
+        [IO.File]::WriteAllText((Join-Path $fixtureRoot 'arb-v1-proj/.etalon.json'), $etalon, $utf8)
+        $v1ArbDb = (Join-Path $v1ArbDir 'runtime.sqlite').Replace('\', '/')
+        $v1Sql = @(
+            'CREATE TABLE model_telemetry_stats (provider_id TEXT NOT NULL, model_id TEXT NOT NULL, channel TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, health_light TEXT NOT NULL DEFAULT ''GREEN'', runs_total INTEGER NOT NULL DEFAULT 0, composite_score REAL NOT NULL DEFAULT 0, PRIMARY KEY (provider_id, model_id, channel));',
+            "INSERT INTO model_telemetry_stats VALUES ('codex', 'gpt-5.3-codex', 'CLI', 1, 'GREEN', 7, 94.5);"
+        ) -join ' '
+        "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('$v1ArbDb'); db.exec($(ConvertTo-Json $v1Sql -Compress)); db.close();" | & $nodeExe --input-type=module -
+        $v1Ctx = @{ ProjectRoot = (Join-Path $fixtureRoot 'arb-v1-proj'); DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai' }
+        $v1Tel = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":710,"method":"tools/call","params":{"name":"orch_telemetry","arguments":{"limit":5}}}' -Context $v1Ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+        Assert-That ($v1Tel.initialized -and $v1Tel.items.Count -eq 1 -and $v1Tel.items[0].effort_level -ceq 'default' -and $v1Tel.items[0].cli_freshness_status -ceq 'NOT_CHECKED') 'P2-09: orch_telemetry supports v1 telemetry schema missing effort/cli columns'
+
         # P2-08: gate_run validates catalog.json record paths & contentSha256 fail-closed
         $badKbProj = Join-Path $fixtureRoot 'gate-bad-kb'
         [void][IO.Directory]::CreateDirectory((Join-Path $badKbProj 'knowledge/records'))

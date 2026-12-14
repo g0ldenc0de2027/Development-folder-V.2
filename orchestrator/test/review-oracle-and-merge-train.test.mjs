@@ -260,6 +260,7 @@ test('T-280 #3: Refinery bisects 1 bad PR out of 4, checks H/B/M/S + Anti-TOCTOU
 
   // Weak-test scanner catches computed skip, empty function(){}, tautology 1===1, and malformed oracle counts
   assert.equal(scanWeakTestsAst('test["skip"]("x", () => {})').clean, false);
+  assert.equal(scanWeakTestsAst('test("x", () => { const a = obj["foo"](); expect(a).toBe(1); })').clean, true);
   assert.equal(scanWeakTestsAst('test("x", function () {})').clean, false);
   assert.equal(scanWeakTestsAst('assert.equal(1, 1)').clean, false);
   assert.equal(evaluateFiveStateOracleResult({ passedCount: 5, skippedCount: -1 }).status, 'NOT_COVERED');

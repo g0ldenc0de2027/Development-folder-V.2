@@ -81,9 +81,9 @@ export function createProjectsFactoryModule() {
             if (action === 'scaffold_create' && res.ok && res.data?.projectPlan) {
               const normPlan = normalizeStoredProjectPlan(res.data.projectPlan);
               if (normPlan) {
-                const cfg = await store.readControlConfig();
-                cfg.projectPlans = { ...(cfg.projectPlans || {}), [name]: normPlan };
-                await store.writeControlConfig(cfg);
+                await store.mutateControlConfig((cfg) => {
+                  cfg.projectPlans = { ...(cfg.projectPlans || {}), [name]: normPlan };
+                });
               }
             }
             lastResult = { action, timestampUtc: new Date().toISOString(), ...res };

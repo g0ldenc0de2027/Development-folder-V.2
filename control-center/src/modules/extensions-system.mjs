@@ -106,10 +106,10 @@ export function createExtensionsSystemModule() {
             throw new Error(`EXTENSION_ID_RESERVED:${norm.id}`);
           }
 
-          const cfg = await ctx.store.readControlConfig();
-          cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== norm.id);
-          cfg.customExtensions.push(norm);
-          await ctx.store.writeControlConfig(cfg);
+          await ctx.store.mutateControlConfig((cfg) => {
+            cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== norm.id);
+            cfg.customExtensions.push(norm);
+          });
           await ctx.store.appendOperatorAudit('register_extension', norm.id, norm.title);
           return { ok: true, extension: norm };
         },
@@ -128,13 +128,13 @@ export function createExtensionsSystemModule() {
         visibility: ['app'],
         async handler(args, ctx) {
           const extId = String(args?.extensionId || '').trim().toLowerCase();
-          const cfg = await ctx.store.readControlConfig();
-          const before = (cfg.customExtensions || []).length;
-          cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== extId);
-          if (cfg.customExtensions.length === before) {
-            throw new Error(`CUSTOM_EXTENSION_NOT_FOUND:${extId}`);
-          }
-          await ctx.store.writeControlConfig(cfg);
+          await ctx.store.mutateControlConfig((cfg) => {
+            const before = (cfg.customExtensions || []).length;
+            cfg.customExtensions = (cfg.customExtensions || []).filter((e) => e.id !== extId);
+            if (cfg.customExtensions.length === before) {
+              throw new Error(`CUSTOM_EXTENSION_NOT_FOUND:${extId}`);
+            }
+          });
           await ctx.store.appendOperatorAudit('remove_extension', extId, 'Removed custom extension');
           return { ok: true, extensionId: extId };
         },

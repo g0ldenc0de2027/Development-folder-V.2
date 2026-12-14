@@ -37,8 +37,20 @@ function inferDefaultChannel(src = {}, fallback = {}) {
   return 'IDE';
 }
 
+const UNSAFE_AGENT_SHELL_RE = /[&|;><`$\r\n()]/;
+
 function normalizeAgentEntry(src = {}, fallback = {}) {
   const channel = inferDefaultChannel(src, fallback);
+  const rawCommand = typeof src.command === 'string' ? src.command.trim() : '';
+  const safeCommand = rawCommand && rawCommand.length <= 256 && !UNSAFE_AGENT_SHELL_RE.test(rawCommand)
+    ? rawCommand
+    : (fallback.command || '');
+  const rawArgs = Array.isArray(src.argsTemplate)
+    ? src.argsTemplate.filter((a) => typeof a === 'string')
+    : null;
+  const safeArgs = rawArgs
+    ? rawArgs.filter((a) => a.length <= 256 && !UNSAFE_AGENT_SHELL_RE.test(a))
+    : (Array.isArray(fallback.argsTemplate) ? [...fallback.argsTemplate] : []);
   return {
     enabled: src.enabled === undefined ? Boolean(fallback.enabled) : Boolean(src.enabled),
     role: typeof src.role === 'string' && src.role ? src.role : (fallback.role || 'worker_and_reviewer'),
@@ -46,10 +58,8 @@ function normalizeAgentEntry(src = {}, fallback = {}) {
     executionMode: typeof src.executionMode === 'string' && src.executionMode
       ? src.executionMode
       : (fallback.executionMode || (channel === 'CLI' ? 'cli_headless' : 'relay_workbench')),
-    command: typeof src.command === 'string' ? src.command.trim() : (fallback.command || ''),
-    argsTemplate: Array.isArray(src.argsTemplate)
-      ? src.argsTemplate.filter((a) => typeof a === 'string')
-      : (Array.isArray(fallback.argsTemplate) ? [...fallback.argsTemplate] : []),
+    command: safeCommand,
+    argsTemplate: safeArgs,
     modelFlag: typeof src.modelFlag === 'string' ? src.modelFlag.trim() : (fallback.modelFlag || ''),
     effortFlag: typeof src.effortFlag === 'string' ? src.effortFlag.trim() : (fallback.effortFlag || ''),
     model: typeof src.model === 'string' ? src.model.trim() : (fallback.model || ''),
