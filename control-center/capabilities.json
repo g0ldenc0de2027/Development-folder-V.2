@@ -58,6 +58,18 @@
       "ctrl03Safe": true
     },
     {
+      "id": "todo-planner",
+      "group": "projects",
+      "title": "Планировщик и Идеи",
+      "shortTitle": "To-Do",
+      "icon": "☑",
+      "order": 11,
+      "status": "active",
+      "description": "Локальный планировщик задач и идей в стиле Microsoft To Do: Мой день, NLP-ввод, подзадачи, SQLite FTS5, Pomodoro и перенос идей в DF.",
+      "tools": ["app_todo_action"],
+      "ctrl03Safe": true
+    },
+    {
       "id": "project-progress",
       "group": "projects",
       "title": "Ход разработки и Сроки",

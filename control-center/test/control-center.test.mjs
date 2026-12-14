@@ -56,6 +56,7 @@ import {
 } from '../src/modules/queue-workbenches.mjs';
 import { createModuleRegistry, validateToolArgs } from '../src/modules/registry.mjs';
 import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
+import { createTodoPlannerModule } from '../src/modules/todo-planner.mjs';
 import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
 import { createControlCenterContext, createControlCenterMcpServer, isDirectEntrypoint } from '../src/server/mcp-server.mjs';
 import { createTemplateEvolutionModule } from '../src/modules/template-evolution.mjs';
@@ -80,6 +81,7 @@ import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/c
 import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
+import '../src/ui/views/todo-view.mjs';
 import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
 import { readTokenCraftSummary, summarizeTokenCraftDb } from '../src/core/token-craft-telemetry.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
@@ -689,9 +691,10 @@ test('R-056: the cached snapshot cannot remain fresh across a backward clock ste
   assert.equal(await api.open(), 2);
 });
 
-test('all 13 active modules register cleanly with unique IDs and tool names', async () => {
+test('all 14 active modules register cleanly with unique IDs and tool names', async () => {
   const reg = createModuleRegistry([
     createMissionControlModule(),
+    createTodoPlannerModule(),
     createProjectAnalyticsModule(),
     createFleetModelsModule(),
     createUsageEconomicsModule(),
@@ -705,11 +708,11 @@ test('all 13 active modules register cleanly with unique IDs and tool names', as
     createTemplateEvolutionModule(),
     createExtensionsSystemModule(),
   ]);
-  assert.equal(reg.modules.length, 13);
+  assert.equal(reg.modules.length, 14);
   const tools = reg.listTools();
   const names = new Set(tools.map((t) => t.name));
   assert.equal(names.size, tools.length);
-  for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension', 'app_project_viewer_action', 'app_template_action', 'app_project_analytics_query']) {
+  for (const expected of ['app_factory_action', 'app_engineering_check', 'app_kb_action', 'app_backup_action', 'app_register_extension', 'app_project_viewer_action', 'app_template_action', 'app_project_analytics_query', 'app_todo_action']) {
     assert.ok(names.has(expected), `missing tool ${expected}`);
   }
 });
@@ -938,7 +941,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   const dash = dashRes.structuredContent;
   const sessionToken = dash.sessionToken;
   assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
-  assert.equal(dash.modules.length, 15);
+  assert.equal(dash.modules.length, 16);
   assert.equal(dash.groups.length, 5);
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
@@ -1361,7 +1364,7 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
     cap.groups.map((g) => g.id),
     ['projects', 'fleet', 'delivery', 'engineering', 'system'],
   );
-  assert.equal(cap.modules.length, 15);
+  assert.equal(cap.modules.length, 16);
   for (const mod of cap.modules) {
     assert.ok(getView(mod.id), `expected UI view registered for module ${mod.id}`);
   }

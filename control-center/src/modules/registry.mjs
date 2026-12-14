@@ -141,6 +141,7 @@ function isMutatingInvocation(name, args) {
   if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
   if (name === 'app_mimo_desktop_gateway') return ['talk', 'report_event'].includes(args.action);
   if (name === 'app_cache_engine_action') return ['cas_put', 'cas_prune', 'clear_local_cache', 'lint_prefix', 'compress_output'].includes(args.action);
+  if (name === 'app_todo_action') return !['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args.action);
   return false;
 }
 
@@ -163,6 +164,7 @@ async function requiresExplicitConfirmation(name, args, ctx) {
   if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
   if (name === 'app_mimo_desktop_gateway') return args.action === 'talk';
   if (name === 'app_cache_engine_action') return args.action === 'clear_local_cache';
+  if (name === 'app_todo_action') return args.action === 'send_to_df_kb' || args.action === 'hotkey_start';
   if (name === 'app_run_extension') {
     const extId = String(args.extensionId || '').trim();
     if (!ctx?.store) return true;

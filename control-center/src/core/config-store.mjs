@@ -594,6 +594,10 @@ export class ControlConfigStore {
     return path.join(this.roots.pluginRoot, 'runtime-antigravity-models.json');
   }
 
+  get todoDbPath() {
+    return path.join(this.roots.dataDir, 'todo-planner.sqlite');
+  }
+
   async readCapabilities() {
     const capPath = path.join(this.roots.pluginRoot, 'capabilities.json');
     return (await readJsonSafe(capPath, { schemaVersion: 1, modules: [] }));

@@ -11,7 +11,7 @@
   },
   "scripts": {
     "build": "node scripts/build-ui.mjs",
-    "test": "node --test test/control-center.test.mjs test/cross-ide-handoff.test.mjs"
+    "test": "node --test test/control-center.test.mjs test/cross-ide-handoff.test.mjs test/todo-planner.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "2.0.4",
