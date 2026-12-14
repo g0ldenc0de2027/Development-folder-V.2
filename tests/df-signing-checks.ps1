@@ -112,7 +112,12 @@ try {
     $vsJson = (& pwsh -NoLogo -NoProfile -NonInteractive -File $dfScript backup verify-sig -ArtifactPath $artifactFile -SignaturePath $sgJson.signaturePath -PublicKeyPath $kgJson.publicKeyPath -Json) | ConvertFrom-Json
     Assert-That ($LASTEXITCODE -eq 0 -and $vsJson.status -ceq 'pass') 'df backup keygen / sign / verify-sig CLI commands pass'
 
-    $mcpCtx = @{ ProjectRoot = $repoRoot }
+    $mcpCtx = @{
+        ProjectRoot            = $repoRoot
+        DefaultCallerProjectId = '00000000-0000-4000-8000-000000000001'
+        DefaultCallerRole      = 'role:lead-ai'
+        AllowedExternalRoots   = @($fixtureRoot)
+    }
     $mcpReq = @{
         jsonrpc = '2.0'; id = 99; method = 'tools/call'
         params  = @{ name = 'artifact_verify_signature'; arguments = @{ artifactPath = $artifactFile; signaturePath = $sgJson.signaturePath; publicKeyPath = $kgJson.publicKeyPath } }
@@ -120,6 +125,9 @@ try {
     $mcpRes = (Invoke-McpRequest -RequestJson $mcpReq -Context $mcpCtx) | ConvertFrom-Json
     $mcpPayload = $mcpRes.result.content[0].text | ConvertFrom-Json
     Assert-That ((-not $mcpRes.result.isError) -and $mcpPayload.status -ceq 'pass') 'MCP tool artifact_verify_signature (#19) verifies signature cleanly'
+
+    $unboundVerify = (Invoke-McpRequest -RequestJson $mcpReq -Context @{ ProjectRoot = $repoRoot }) | ConvertFrom-Json
+    Assert-That ($unboundVerify.result.isError -and ($unboundVerify.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_SESSION_UNBOUND') 'P1-02: MCP artifact_verify_signature rejects unbound session fail-closed'
 
     # 6. T-246 / DF-12: Key fingerprint pinning, RequirePinnedKey fail-closed, and streaming SHA-256
     $verFp = Test-DfArtifactSignature -ArtifactPath $artifactFile -SignaturePath $sig.signaturePath -ExpectedKeyFingerprint $kp.keyFingerprintSha256 -RequirePinnedKey

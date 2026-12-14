@@ -328,6 +328,29 @@ try {
         try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $juncRestoreDir -Force } catch { $juncRestoreErr = ($_.Exception.Message -cmatch 'KB2_REPARSE_POINT|BACKUP_RESTORE_PATH_ESCAPE') }
         Assert-That $juncRestoreErr 'P2-02: Restore-DfBackupArchive -Force blocks junction escape inside OutDir'
     }
+
+    # P1-03: Detached signature is verified BEFORE ZIP extraction in Test-DfBackupArchive
+    $badZipWithBadSig = Join-Path $fixtureRoot 'pre-extract-sig-check.zip'
+    [IO.File]::WriteAllText($badZipWithBadSig, 'NOT-EVEN-A-ZIP-PAYLOAD', $utf8)
+    $badZipSha = ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($badZipWithBadSig)))).ToLowerInvariant()
+    [IO.File]::WriteAllText("$badZipWithBadSig.sha256.json", (@{ archiveSha256 = $badZipSha } | ConvertTo-Json), $utf8)
+    $fakeSigKey = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    try {
+        $fakeSigObj = [ordered]@{
+            schemaVersion = 1; algorithm = 'ECDSA-P256-SHA256'
+            artifactFile = 'pre-extract-sig-check.zip'; artifactSha256 = $badZipSha
+            artifactBytes = 22; signedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+            signer = 'attacker'; keyFingerprintSha256 = ('0' * 64)
+            publicKeyPem = ($fakeSigKey.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n")
+            signatureBase64 = [Convert]::ToBase64String([byte[]]::new(64))
+        }
+        [IO.File]::WriteAllText("$badZipWithBadSig.sig.json", ($fakeSigObj | ConvertTo-Json), $utf8)
+        $preSigCode = ''
+        try { $null = Test-DfBackupArchive -ArchivePath $badZipWithBadSig } catch { $preSigCode = $_.Exception.Message }
+        Assert-That ($preSigCode.StartsWith('SIGNING_', [StringComparison]::Ordinal)) "P1-03: Test-DfBackupArchive verifies signature before opening ZIP ($preSigCode)"
+    } finally {
+        $fakeSigKey.Dispose()
+    }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

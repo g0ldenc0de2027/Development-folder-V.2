@@ -6,10 +6,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { ArbiterError, computeCardHash, sha256Hex } from '../src/ledger/db.mjs';
-import { settleReservationInTx } from '../src/ledger/budget-tx.mjs';
+import { releaseReservationNoEffectInTx, settleReservationInTx } from '../src/ledger/budget-tx.mjs';
 import { consumePermitInTx } from '../src/ledger/permits.mjs';
 import { ArbiterLedger } from '../src/ledger/state-machine.mjs';
-import { validatePilotSubmission } from '../src/ledger/pilot-parser.mjs';
+import { recordPilotSubmission, validatePilotSubmission } from '../src/ledger/pilot-parser.mjs';
 
 const tempDirs = [];
 
@@ -582,6 +582,106 @@ test('A3-07: usageUnknown settlement never lowers unresolved liability below rem
     });
     assert.equal(settled.reservation.unresolved_usd, 10);
     assert.equal(settled.snapshot.unresolvedLiabilityUsd, 10);
+  } finally {
+    ledger.close();
+  }
+});
+
+test('T-387 #3: P1-13 durable EXPIRED permits, durable REJECTED pilot logs, INDETERMINATE outbox, usageUnknown accepted_outcomes & SETTLED release block', () => {
+  const dir = makeTempDir('arbiter-t387-inv-');
+  const ledger = new ArbiterLedger(path.join(dir, 'runtime.sqlite'));
+  try {
+    ledger.createWave({ waveId: 'W-387', projectId: 'P-387', repoRoot: 'D:/repo', specEpoch: 'v1' });
+    ledger.setProjectBudget({ projectId: 'P-387', specEpoch: 'v1', approvedCapUsd: 25, maxConcurrentRuns: 4 });
+    ledger.enqueueTask({
+      taskId: 'T-387-EXP', projectId: 'P-387', waveId: 'W-387', title: 'Expired permit task',
+      writeSet: ['src/exp.mjs'], specEpoch: 'v1', baseSha: 'cccc'.repeat(10), budgetCapUsd: 5
+    });
+
+    // 1. Standalone consumePermitInTx commits EXPIRED state before throwing
+    ledger.issuePermit({
+      permitId: 'prm-exp-1', operationKey: 'op-exp-1', projectId: 'P-387', taskId: 'T-387-EXP',
+      specEpoch: 'v1', nowUtc: '2020-01-01T00:00:00.000Z', ttlSec: 1
+    });
+    assert.throws(
+      () => consumePermitInTx(ledger.db, {
+        permitId: 'prm-exp-1', operationKey: 'op-exp-1', reservationId: 'res-none',
+        nowUtc: '2026-12-14T00:00:00.000Z'
+      }),
+      (e) => e instanceof ArbiterError && e.code === 'ERR_PERMIT_EXPIRED'
+    );
+    assert.equal(ledger.getPermit('prm-exp-1').state, 'EXPIRED');
+
+    // 2. dispatchTaskWithPermit rolls back reservation AND persists EXPIRED permit state
+    ledger.issuePermit({
+      permitId: 'prm-exp-2', operationKey: 'op-exp-2', projectId: 'P-387', taskId: 'T-387-EXP',
+      specEpoch: 'v1', nowUtc: '2020-01-01T00:00:00.000Z', ttlSec: 1
+    });
+    assert.throws(
+      () => ledger.dispatchTaskWithPermit({
+        taskId: 'T-387-EXP', permitId: 'prm-exp-2', operationKey: 'op-exp-2', reservationId: 'res-exp-2',
+        estimatedCapUsd: 5, providerId: 'codex', modelId: 'gpt-5.3-codex', channel: 'CLI',
+        expectedVersion: 1, stdoutLogPath: path.join(dir, 'e.out'), stderrLogPath: path.join(dir, 'e.err'),
+        nowUtc: '2026-12-14T00:00:00.000Z'
+      }),
+      (e) => e instanceof ArbiterError && e.code === 'ERR_PERMIT_EXPIRED'
+    );
+    assert.equal(ledger.getPermit('prm-exp-2').state, 'EXPIRED');
+    assert.equal(ledger.db.prepare('SELECT * FROM reservations WHERE reservation_id = ?').get('res-exp-2'), undefined);
+
+    // 3. Pilot rejection persists REJECTED row and event despite throwing ArbiterError
+    assert.throws(
+      () => recordPilotSubmission(ledger.db, {
+        submissionId: 'sub-bad-387',
+        rawText: 'INVALID ACK LINE',
+        expectedTaskId: 'T-387-EXP',
+        expectedRevisionNo: 0,
+        expectedAttemptNo: 1,
+        expectedProviderId: 'codex'
+      }),
+      (e) => e instanceof ArbiterError
+    );
+    const rejRow = ledger.db.prepare('SELECT status FROM pilot_submissions WHERE submission_id = ?').get('sub-bad-387');
+    assert.equal(rejRow?.status, 'REJECTED');
+    const rejEvt = ledger.db.prepare("SELECT event_type FROM events WHERE event_id = 'pilot-rejected-sub-bad-387'").get();
+    assert.equal(rejEvt?.event_type, 'PILOT_SUBMISSION_REJECTED');
+
+    // 4. completeRun TIMED_OUT sets dispatch_outbox.effect_axis='INDETERMINATE' and usageUnknown increments acceptedOutcomes once
+    ledger.enqueueTask({
+      taskId: 'T-387-TO', projectId: 'P-387', waveId: 'W-387', title: 'Timeout outbox task',
+      writeSet: ['src/to.mjs'], specEpoch: 'v1', baseSha: 'dddd'.repeat(10), budgetCapUsd: 5
+    });
+    const lease = ledger.acquireCoordinatorLease({ principalId: 'coord', bootId: 'boot-387' });
+    const scopeDigestTo = computeCardHash(['src/to.mjs']);
+    ledger.issuePermit({
+      permitId: 'prm-to', operationKey: 'op-to', projectId: 'P-387', taskId: 'T-387-TO',
+      specEpoch: 'v1', writeScopeDigest: scopeDigestTo
+    });
+    const dispTo = ledger.dispatchTaskWithPermit({
+      taskId: 'T-387-TO', permitId: 'prm-to', operationKey: 'op-to', reservationId: 'res-to',
+      estimatedCapUsd: 5, providerId: 'codex', modelId: 'gpt-5.3-codex', channel: 'CLI',
+      expectedVersion: 1, stdoutLogPath: path.join(dir, 'to.out'), stderrLogPath: path.join(dir, 'to.err')
+    });
+    ledger.completeRun({
+      runId: dispTo.run.run_id, fencingToken: dispTo.fencingToken, eventId: 'evt-to-387',
+      outcome: 'TIMED_OUT', acceptedOutcome: true
+    });
+    const outboxAfterTo = ledger.getOutboxByRun(dispTo.run.run_id);
+    assert.equal(outboxAfterTo.effect_axis, 'INDETERMINATE');
+
+    const repeatUnresolved = settleReservationInTx(ledger.db, {
+      reservationId: 'res-to', usageUnknown: true, acceptedOutcome: true
+    });
+    assert.equal(repeatUnresolved.snapshot.acceptedOutcomes, 1);
+
+    // 5. Releasing an already SETTLED reservation fails with ERR_RESERVATION_ALREADY_SETTLED
+    settleReservationInTx(ledger.db, {
+      reservationId: 'res-to', actualUsd: 2.5, acceptedOutcome: true
+    });
+    assert.throws(
+      () => releaseReservationNoEffectInTx(ledger.db, { reservationId: 'res-to' }),
+      (e) => e instanceof ArbiterError && e.code === 'ERR_RESERVATION_ALREADY_SETTLED'
+    );
   } finally {
     ledger.close();
   }

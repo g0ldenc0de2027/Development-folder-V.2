@@ -83,13 +83,13 @@ export function createTemplateEvolutionModule() {
           else if (action === 'upgrade_apply') subcmd = ['template', 'upgrade', '-ProjectRoot', target, '-Json'];
           else throw new Error(`UNSUPPORTED_TEMPLATE_ACTION:${action}`);
 
-          const res = await runDfCli(roots.v2Root, subcmd, { timeoutMs: 30000 });
+          const res = await runDfCli(roots, subcmd, { timeoutMs: 30000 });
           lastActionResult = {
             atUtc: new Date().toISOString(),
             action,
             ok: res.ok,
             exitCode: res.exitCode,
-            data: res.json || res.stdout,
+            data: res.data ?? res.stdout,
             stderr: res.stderr,
           };
           if (action === 'upgrade_apply') {
