@@ -1,6 +1,6 @@
 # T-383 — Добавить в план и черновик ТЗ эпик Cross-IDE Episodic Memory & Smart Handoff
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

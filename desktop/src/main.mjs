@@ -17,6 +17,12 @@ export const LAN_FORBIDDEN_ROUTES = Object.freeze([
 const cloudFolder = /^(OneDrive|Dropbox|Google Drive|iCloudDrive|YandexDisk|Box|Nextcloud)$/i;
 const lifecyclePrefixes = LAN_FORBIDDEN_ROUTES.slice(0, 3);
 const maxBridgeBodyBytes = 16 * 1024;
+const minLaunchTokenLength = 32;
+const maxAuthFailureSources = 4096;
+
+function isLoopbackAddress(address) {
+  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+}
 
 export function generateLaunchToken() {
   return randomBytes(32).toString('hex');
@@ -238,7 +244,8 @@ export function createDesktopServer({
   host = allowLan ? host : '127.0.0.1';
   if (typeof host !== 'string' || !host.trim()) throw new Error('INVALID_HOST');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('INVALID_PORT');
-  if (typeof launchToken !== 'string' || !/^[A-Za-z0-9._~+/-]+=*$/.test(launchToken)) {
+  if (typeof launchToken !== 'string' || launchToken.length < minLaunchTokenLength ||
+      !/^[A-Za-z0-9._~+/-]+=*$/.test(launchToken)) {
     throw new Error('INVALID_LAUNCH_TOKEN');
   }
   if (!Number.isSafeInteger(maxAuthFailures) || maxAuthFailures < 1 ||
@@ -258,11 +265,16 @@ export function createDesktopServer({
       }
       nextSweep = now + lockoutMs;
     }
-    const source = request.socket.remoteAddress;
+    const source = request.socket?.remoteAddress || 'unknown';
     let entry = failures.get(source);
     if (entry?.expiresAt <= now) {
       failures.delete(source);
       entry = undefined;
+    }
+
+    const loopback = isLoopbackAddress(source);
+    if (!loopback && entry?.count >= maxAuthFailures) {
+      return 429;
     }
 
     const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? '');
@@ -272,6 +284,16 @@ export function createDesktopServer({
       return 200;
     }
     if (entry?.count >= maxAuthFailures) return 429;
+
+    if (!failures.has(source) && failures.size >= maxAuthFailureSources) {
+      for (const [key, item] of failures) {
+        if (item.expiresAt <= now) failures.delete(key);
+      }
+      if (failures.size >= maxAuthFailureSources) {
+        const oldestKey = failures.keys().next().value;
+        if (oldestKey !== undefined) failures.delete(oldestKey);
+      }
+    }
 
     entry ??= { count: 0, expiresAt: now + lockoutMs };
     entry.count += 1;

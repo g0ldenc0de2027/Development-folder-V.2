@@ -4706,6 +4706,39 @@ test('T-292: Cursor adapter, IDE state.vscdb auth & live models, agent CLI, bubb
   assert.ok(uiHtml.includes('IDE 3.29.15'), 'UI should render Cursor IDE version');
   assert.ok(uiHtml.includes('AI Hashes: <strong>421</strong>'), 'UI should render tracked AI code hashes');
   assert.ok(uiHtml.includes('Multi-Slot'), 'UI should render Multi-Slot badge');
+
+  // 5. P0-02: DOM XSS protection on cursorMeta.agentCliVersion
+  const xssPayload = '<img src=x onerror=alert(1)>';
+  const xssAdapter = {
+    ...ideReady,
+    cursorMeta: {
+      ...ideReady.cursorMeta,
+      agentCliInstalled: true,
+      cliLoggedIn: true,
+      agentCliVersion: xssPayload,
+    },
+  };
+  const xssHtml = getView('fleet-models').render({
+    dashboard: {
+      groups: [],
+      modules: [],
+      summaries: {
+        'fleet-models': {
+          config: cfg,
+          primary: [],
+          extended: [{
+            ...xssAdapter,
+            config: { enabled: true, channel: 'IDE', model: 'default', maxConcurrent: 2 },
+            health: computeProviderHealth({ adapter: xssAdapter, agentConfig: { enabled: true, channel: 'IDE' } }),
+          }],
+          cliFreshness: { providers: {} },
+        },
+        'usage-economics': { byProvider: {}, cacheAnalytics: { byAgent: [] } },
+      },
+    },
+  });
+  assert.equal(xssHtml.includes(xssPayload), false, 'UI must escape HTML tags in Cursor CLI version');
+  assert.ok(xssHtml.includes('&lt;img src=x onerror=alert(1)&gt;'), 'UI should render escaped Cursor CLI version');
 });
 
 test('T-293 audit remediation regressions: security boundaries, config lock, emergency stop, telemetry & UI a11y', async (t) => {
