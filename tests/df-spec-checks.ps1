@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param(
     [string]$V2Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 )
@@ -518,6 +518,24 @@ try {
     [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), $badSrvApi, $utf8)
     $ctBadSrv = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
     Assert-SpecThat ($ctBadSrv.status -ceq 'fail' -and (@($ctBadSrv.findings | ForEach-Object code) -ccontains 'CONTRACT_SERVERS_NOT_ARRAY')) 'Invoke-DfContractAudit rejects non-array servers scalar cleanly with CONTRACT_SERVERS_NOT_ARRAY'
+
+    # P3-05: New-DfGherkinTestScaffold escapes Go %/\ and disambiguates colliding stems without overwrite
+    $p305Dir = Join-Path $fixtureRoot 'p305-collision'
+    [void][IO.Directory]::CreateDirectory((Join-Path $p305Dir 'spec/acceptance'))
+    [IO.File]::WriteAllText((Join-Path $p305Dir 'spec/acceptance/api-v1.feature'), "@FR-001`nFeature: API v1`n  Scenario: Reject 100% of %s in C:\tmp\a`n    Given input is sent`n    Then fails safely`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $p305Dir 'spec/acceptance/api_v1.feature'), "@FR-002`nFeature: API v1 Alt`n  Scenario: Health check`n    When GET /health`n    Then status is 200`n", $utf8)
+    $scCol = New-DfGherkinTestScaffold -ProjectRoot $p305Dir -Stack 'go-service'
+    $goColPaths = @($scCol.files | ForEach-Object { [string]$_.path })
+    $go1Txt = [IO.File]::ReadAllText((Join-Path $p305Dir $goColPaths[0]), $utf8)
+    $go2Txt = [IO.File]::ReadAllText((Join-Path $p305Dir $goColPaths[1]), $utf8)
+    $goCombined = "$go1Txt`n$go2Txt"
+    Assert-SpecThat (
+        $scCol.files.Count -eq 2 -and
+        $goColPaths[0] -cne $goColPaths[1] -and
+        $goCombined.Contains('100%% of %%s in C:\\tmp\\a') -and
+        $go1Txt.Contains('func TestApiV1Scenario1(') -and
+        $go2Txt.Contains('func TestApiV12Scenario1(')
+    ) 'P3-05: New-DfGherkinTestScaffold escapes Go %/\ literals and avoids stem collision overwrites'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

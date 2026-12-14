@@ -1209,7 +1209,8 @@ switch ($commandKey) {
                 $forceDeleteBranches = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
                 $prunableWorktrees = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
-                $basePatchIds = $null
+                $commitPatchIdCache = @{}
+                $basePatchSetByMb = @{}
                 $getGitPatchId = {
                     param([string]$WorkingDirectory, [string[]]$DiffArgs)
                     $gitExe = (Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -1239,6 +1240,52 @@ switch ($commandKey) {
                         $procP.Dispose()
                     }
                 }
+                $getCommitPatchIdMap = {
+                    param([string]$WorkingDirectory, [string[]]$CommitShas)
+                    $result = @{}
+                    $gitExe = (Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+                    if ($null -eq $gitExe -or $CommitShas.Count -eq 0) { return $result }
+                    for ($offset = 0; $offset -lt $CommitShas.Count; $offset += 40) {
+                        $limit = [Math]::Min(40, $CommitShas.Count - $offset)
+                        $chunk = @($CommitShas[$offset..($offset + $limit - 1)])
+                        $diffRes = Invoke-CleanGit -WorkingDirectory $WorkingDirectory -Arguments (@('log', '-p', '--no-walk=unsorted', '--end-of-options') + $chunk)
+                        if ($diffRes.ExitCode -ne 0) { continue }
+                        foreach ($cSha in $chunk) { $result[$cSha] = '' }
+                        if ([string]::IsNullOrWhiteSpace($diffRes.StdOut)) { continue }
+                        $psiP = [Diagnostics.ProcessStartInfo]::new($gitExe.Source)
+                        $psiP.UseShellExecute = $false; $psiP.RedirectStandardInput = $true; $psiP.RedirectStandardOutput = $true; $psiP.RedirectStandardError = $true
+                        $psiP.StandardInputEncoding = $utf8; $psiP.StandardOutputEncoding = $utf8; $psiP.StandardErrorEncoding = $utf8
+                        foreach ($k in @($psiP.Environment.Keys)) { if ($k.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { $null = $psiP.Environment.Remove($k) } }
+                        $psiP.ArgumentList.Add('patch-id'); $psiP.ArgumentList.Add('--stable')
+                        $procP = [Diagnostics.Process]::Start($psiP)
+                        try {
+                            $outTask = $procP.StandardOutput.ReadToEndAsync()
+                            $errTask = $procP.StandardError.ReadToEndAsync()
+                            $procP.StandardInput.Write($diffRes.StdOut)
+                            $procP.StandardInput.Close()
+                            if (-not $procP.WaitForExit(30000)) {
+                                try { if (-not $procP.HasExited) { $procP.Kill($true) } } catch {}
+                                foreach ($cSha in $chunk) { $null = $result.Remove($cSha) }
+                                continue
+                            }
+                            $outP = $outTask.GetAwaiter().GetResult()
+                            $null = $errTask.GetAwaiter().GetResult()
+                            if ($procP.ExitCode -ne 0) {
+                                foreach ($cSha in $chunk) { $null = $result.Remove($cSha) }
+                                continue
+                            }
+                            foreach ($pl in ($outP -split "`r?`n")) {
+                                $pt = $pl.Trim()
+                                if ($pt -match '^([0-9a-f]{40})\s+([0-9a-f]{40})\b') {
+                                    $result[$Matches[2]] = $Matches[1]
+                                }
+                            }
+                        } finally {
+                            $procP.Dispose()
+                        }
+                    }
+                    return $result
+                }
 
                 foreach ($br in $taskBranches) {
                     $taskPrefix = $br.Split('-', 3) | Select-Object -First 2
@@ -1265,8 +1312,30 @@ switch ($commandKey) {
                                 $mbSha = $mbRes.StdOut.Trim()
                                 $brPids = @(& $getGitPatchId $ctx.ProjectRoot @('diff', '--no-ext-diff', $mbSha, $br))
                                 if ($brPids.Count -eq 1) {
-                                    $basePids = @(& $getGitPatchId $ctx.ProjectRoot @('log', '-p', '--no-merges', '--first-parent', "$mbSha..$baseRef"))
-                                    if ($basePids -contains $brPids[0]) {
+                                    if (-not $basePatchSetByMb.ContainsKey($mbSha)) {
+                                        $revRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-list', '--no-merges', '--first-parent', "$mbSha..$baseRef")
+                                        $baseSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                                        if ($revRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($revRes.StdOut)) {
+                                            $revCommits = @($revRes.StdOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[0-9a-f]{40}$' })
+                                            $missingCommits = @($revCommits | Where-Object { -not $commitPatchIdCache.ContainsKey($_) })
+                                            if ($missingCommits.Count -gt 0) {
+                                                $fetchedMap = & $getCommitPatchIdMap $ctx.ProjectRoot $missingCommits
+                                                foreach ($kvp in $fetchedMap.GetEnumerator()) {
+                                                    $commitPatchIdCache[$kvp.Key] = [string]$kvp.Value
+                                                }
+                                            }
+                                            foreach ($rc in $revCommits) {
+                                                if ($commitPatchIdCache.ContainsKey($rc)) {
+                                                    $pidVal = [string]$commitPatchIdCache[$rc]
+                                                    if (-not [string]::IsNullOrEmpty($pidVal)) {
+                                                        $null = $baseSet.Add($pidVal)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        $basePatchSetByMb[$mbSha] = $baseSet
+                                    }
+                                    if ($basePatchSetByMb[$mbSha].Contains($brPids[0])) {
                                         $isMerged = $true
                                     }
                                 }
