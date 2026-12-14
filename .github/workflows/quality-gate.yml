@@ -6,6 +6,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      observe_first_go_test:
+        description: 'Show approximate first Go test duration and RED outcome on the first attempt only'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -52,28 +58,8 @@ jobs:
 
           $archivePath = Join-Path $env:RUNNER_TEMP $ciPowerShell.asset
           $installPath = Join-Path $env:RUNNER_TEMP "pwsh-$($ciPowerShell.version)-x64"
-          $downloaded = $false
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            try {
-              Invoke-WebRequest -Uri $ciPowerShell.downloadUrl -OutFile $archivePath -TimeoutSec 180
-              $downloaded = $true
-              break
-            } catch {
-              Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
-              if ($attempt -eq 3) {
-                throw "Official PowerShell download failed after three attempts: $($_.Exception.Message)"
-              }
-              Start-Sleep -Seconds (5 * $attempt)
-            }
-          }
-          if (-not $downloaded) {
-            throw 'Official PowerShell download did not complete'
-          }
-
-          $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-          if ($actualHash -ne $ciPowerShell.sha256) {
-            throw 'Official PowerShell archive SHA-256 did not match the repository pin'
-          }
+          # One budget covers headers, body and retry delays; only a verified archive is published.
+          & ./scripts/github/download-ci-powershell.ps1 -Uri $ciPowerShell.downloadUrl -Destination $archivePath -Sha256 $ciPowerShell.sha256
           Expand-Archive -LiteralPath $archivePath -DestinationPath $installPath -Force
           $pwshExecutable = Join-Path $installPath 'pwsh.exe'
           if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
@@ -208,7 +194,11 @@ jobs:
           "@
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
           }
-          & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1
+          $firstGoArgs = @()
+          if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
+              $firstGoArgs = @('-ObserveFirstGoTest')
+          }
+          & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 @firstGoArgs
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }

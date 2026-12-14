@@ -7,7 +7,8 @@ param(
     [string[]]$PushRange,
     [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
     [string]$ToolCacheRoot = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'DevelopmentFolderV2', 'tools'),
-    [ValidateRange(1, 16)][int]$MaxParallel = [Math]::Min(4, [Math]::Max(1, [Environment]::ProcessorCount))
+    [ValidateRange(1, 16)][int]$MaxParallel = [Math]::Min(4, [Math]::Max(1, [Environment]::ProcessorCount)),
+    [switch]$ObserveFirstGoTest
 )
 
 Set-StrictMode -Version Latest
@@ -615,7 +616,7 @@ try {
         @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/kb2-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @(if ($ObserveFirstGoTest) { '-ObserveFirstGoTest' }) }
         @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
         @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }

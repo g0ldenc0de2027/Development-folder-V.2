@@ -1,7 +1,6 @@
 # T-396 — Implement Cross-IDE Manual Handoff M1 in DF Control Center (CEM-001/003/007/008)
 
-Статус: in_progress
-
+Статус: merged
 ## Зона файлов
 
 - `spec/СОСТОЯНИЕ.md`

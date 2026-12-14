@@ -123,6 +123,27 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $emptyCfg = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'config/git-empty.config')).Path
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
+# VER-001: compare the declared release version with the actual CLI and exact metadata markers.
+$versionPattern = '[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?'
+$canonicalVersion = (ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8))).productVersion
+Assert-That ($canonicalVersion -cmatch ("\A$versionPattern\z")) 'VER-001: capability map declares a supported product version'
+$versionResult = Invoke-FixtureDf -Arguments @('version','-ProjectRoot',$repoRoot,'-Json')
+Assert-That ($versionResult.ExitCode -eq 0) 'VER-001: CLI version JSON succeeded'
+$cliVersion = (ConvertFrom-Json $versionResult.StdOut).cliVersion
+Assert-That ($cliVersion -ceq $canonicalVersion) 'VER-001: emitted CLI product version agrees'
+$versionMarkers = @(
+    @{ name = 'MCP'; file = 'scripts/lib/DfMcp.psm1'; pattern = '(?m)^\s*\x24script:McpServerVersion\s*=\s*\x27(?<version>{0})\x27\s*$' },
+    @{ name = 'installer default'; file = 'scripts/build-desktop-installer.ps1'; pattern = '(?m)^\s*\[string\]\x24Version\s*=\s*\x27(?<version>{0})\x27\s*,' },
+    @{ name = 'README'; file = 'README.md'; pattern = '(?m)^\*\*Версия продукта:\*\*\s*(?<version>{0})[ \t]*$' },
+    @{ name = 'latest dated changelog release'; file = 'CHANGELOG.md'; pattern = '(?m)^##\s+(?<version>{0})[ \t]+[\u2014-][ \t]+\d{{4}}-\d{{2}}-\d{{2}}[ \t]*$' }
+)
+foreach ($marker in $versionMarkers) {
+    $versionSource = [IO.File]::ReadAllText((Join-Path $repoRoot $marker.file), $utf8)
+    $versionMatch = [regex]::Match($versionSource, ($marker.pattern -f $versionPattern))
+    Assert-That ($versionMatch.Success -and $versionMatch.Groups['version'].Value -ceq $canonicalVersion) ("VER-001: " + $marker.name + " product version agrees")
+}
+
+
 # 1. Rule 16 bilingual guides validation against live df help -Json commands
 $helpRes = Invoke-FixtureDf -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json runs for guide parity check'

@@ -149,6 +149,57 @@ Assert-That ($unknown.state -ceq 'unknown' -and -not $unknown.clean -and -not $u
     }
 }
 
+# T-339: compare individual rows as well as totals so swapped statuses cannot pass.
+$statusRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-t339-' + [guid]::NewGuid().ToString('N'))
+New-GitFixtureTempDirectory $statusRoot
+try {
+    $tasks = Join-Path $statusRoot 'tasks'
+    [void][IO.Directory]::CreateDirectory($tasks)
+    $cases = @(
+        @('unknown',     '```md', '- Статус: blocked', '```'),
+        @('done',        '~~~', '## Статус', 'blocked', '~~~', 'Статус: done'),
+        @('blocked',     '```', 'Статус: done', '```', '- Статус: blocked'),
+        @('review',      '   ~~~~text', '~~~', 'Статус: done', '~~~~~  ', '* **Статус:** `REVIEW`'),
+        @('merged',      '```', '~~~', 'Статус: done', '``` extra', 'Статус: open', '```', '## Статус', '', 'merged'),
+        @('unknown',     '## Статус', '~~~', 'Статус: done', '~~~', 'merged'),
+        @('unknown',     '````', '```', 'Статус: blocked'),
+        @('unknown',     'Статус:', 'blocked'),
+        @('unknown',     '> Статус: blocked', 'Пример: Статус: done'),
+        @('unknown',     'Раздел без статуса'),
+        @('queued',      'Статус: queued', '- Статус: blocked'),
+        @('blocked',     '* Статус: blocked'),
+        @('blocked',     "-`t**Статус:** **blocked**"),
+        @('in_progress', '**Статус:** `in_progress`'),
+        @('custom-v2',   'статус: Custom-v2'),
+        @('blocked_later', 'Статус: blocked_later'),
+        @('done',        "~~~`r`nСтатус: blocked`r`n~~~`r`nСтатус: done"),
+        @('review',      "~~~`rСтатус: done`r~~~`rСтатус: review")
+    )
+    $expectedCounts = @{}
+    for ($i = 0; $i -lt $cases.Count; $i++) {
+        $id = 'T-{0:000}' -f ($i + 1)
+        $expected = $cases[$i][0]
+        $expectedCounts[$expected] = 1 + [int]$expectedCounts[$expected]
+        $body = $cases[$i][1..($cases[$i].Count - 1)] -join "`n"
+        [IO.File]::WriteAllText((Join-Path $tasks "$id-card.md"), "# $id`n$body`n", $utf8)
+    }
+    $index = Invoke-DfProcess -Arguments @('task', 'index', '-DryRun', '-Json', '-ProjectRoot', $statusRoot)
+    Assert-That ($index.ExitCode -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $tasks 'INDEX.md'))) 'T-339: task index dry run does not write an index'
+    $result = $index.StdOut | ConvertFrom-Json -AsHashtable
+    Assert-That ($result.status -ceq 'dry_run' -and $null -eq $result.outPath -and $result.totalTasks -eq $cases.Count -and $result.skippedCount -eq 0) 'T-339: dry run covers all cards'
+    $wrongRows = for ($i = 0; $i -lt $cases.Count; $i++) {
+        $id = 'T-{0:000}' -f ($i + 1)
+        if (-not $result.markdown.Contains("| $id | $($cases[$i][0]) |")) { $id }
+    }
+    Assert-That ($null -eq $wrongRows) "T-339: statuses outside code fences ($($cases.Count) cards); mismatches: $($wrongRows -join ', ')"
+    Assert-That ($result.statusCounts.Count -eq $expectedCounts.Count) 'T-339: no extra statuses'
+    foreach ($key in $expectedCounts.Keys) {
+        Assert-That ($result.statusCounts[$key] -eq $expectedCounts[$key]) "T-339: exact count for $key"
+    }
+} finally {
+    Remove-GitFixtureTempDirectory $statusRoot
+}
+
 # Ticket scenarios run before broader CLI smoke tests so their failures are reported independently.
 $ticketRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-t248-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 New-GitFixtureTempDirectory $ticketRoot
@@ -482,7 +533,7 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $auditSeed 'config'))
     [void][IO.Directory]::CreateDirectory((Join-Path $auditSeed 'tasks'))
     [IO.File]::Copy((Join-Path $repoRoot 'config/worktree-quarantine.json'), (Join-Path $auditSeed 'config/worktree-quarantine.json'), $true)
-    [IO.File]::WriteAllText((Join-Path $auditSeed 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n**Статус:** ``in_progress```n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $auditSeed 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n~~~md`nСтатус: done`n~~~`n**Статус:** ``in_progress```n", $utf8)
     $null = Invoke-TestGit -Dir $auditSeed -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditSeed -Args @('config', 'core.autocrlf', 'false') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditSeed -Args @('add', 'config/worktree-quarantine.json', 'tasks/T-004-code.md') -EmptyCfg $emptyCfg
@@ -495,7 +546,7 @@ try {
     $staleAudObj = try { $staleAud.StdOut | ConvertFrom-Json } catch { $null }
     Assert-That ($staleAud.ExitCode -ne 0 -and $staleAud.StdErr.Contains('DF_TASK_AUDIT_STALE_CARDS') -and $null -ne $staleAudObj -and $staleAudObj.worktreeAuditOk -eq $true -and $staleAudObj.staleCount -eq 1 -and ($staleAudObj.staleCards -ccontains 'T-004')) 'df task audit detects merged in_progress cards on main and fails closed'
 
-    [IO.File]::WriteAllText((Join-Path $auditMain 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n**Статус:** done`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $auditMain 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n~~~md`nСтатус: in_progress`n~~~`n**Статус:** done`n", $utf8)
     $null = Invoke-TestGit -Dir $auditMain -Args @('add', 'tasks/T-004-code.md') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditMain -Args @('-c', 'user.name=g0ldenc0de2027', '-c', 'user.email=351911852+g0ldenc0de2027@users.noreply.github.com', 'commit', '-m', 'close T-004 card to done') -EmptyCfg $emptyCfg
     $cleanAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')

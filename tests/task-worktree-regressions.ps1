@@ -150,6 +150,29 @@ try {
         }
     }
 
+    Case 'portable hook VerifyOnly accepts Unicode paths under CP866 and UTF-8' {
+        $unicodeRepo = Join-Path $scratch 'portable-unicode'
+        Invoke-Git $scratch @('init','--quiet',$unicodeRepo) | Out-Null
+        $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
+        $installer = Join-Path $repoRoot 'scripts/github/install-portable-hooks.ps1'
+        $arguments = @('-NoLogo','-NoProfile','-File',$installer,'-RepositoryRoot',$unicodeRepo)
+        $savedEncoding = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $installed = Invoke-NativeProcess $pwsh $arguments
+            if ($installed.ExitCode -ne 0) { throw ('PORTABLE_HOOK_FIXTURE_INSTALL_FAILED: ' + $installed.Error) }
+            foreach ($codePage in @(866,65001)) {
+                [Console]::OutputEncoding = [Text.Encoding]::GetEncoding($codePage)
+                $verified = Invoke-NativeProcess $pwsh ($arguments + '-VerifyOnly')
+                if ($verified.ExitCode -ne 0 -or -not $verified.Output.Contains('portable canonical Git hook shims verified')) {
+                    throw ("PORTABLE_HOOK_UNICODE_VERIFY_FAILED: CP$codePage " + $verified.Error)
+                }
+            }
+        } finally {
+            [Console]::OutputEncoding = $savedEncoding
+        }
+    }
+
     Invoke-Git $scratch @('init','--bare','--quiet',$admin) | Out-Null
     Invoke-Git $scratch @('init','--bare','--quiet',$remote) | Out-Null
     Invoke-Git $scratch @('init','--quiet',$seed) | Out-Null
@@ -1094,7 +1117,7 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
         }
     }
 
-    if ($passed -ne 35) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 35, got ' + $passed) }
+    if ($passed -ne 36) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 36, got ' + $passed) }
     Write-Output ('TASK-WORKTREE-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {

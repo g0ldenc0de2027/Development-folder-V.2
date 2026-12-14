@@ -13,9 +13,34 @@ function Fail([string]$Code) {
 
 function Get-DfTaskCardStatus {
     param([Parameter(Mandatory)][string]$RawText)
-    $stMatch = [regex]::Match($RawText, '(?mi)^(?:##\s*Статус\s*[\r\n]+|(?:[-*]\s+)?\*{0,2}Статус\s*:\*{0,2}\s*(?:\*\*|`)?)([a-z0-9_-]+)')
-    if ($stMatch.Success) {
-        return $stMatch.Groups[1].Value.Trim().ToLowerInvariant()
+    # Ignore code fences so Markdown examples inside cards cannot shadow the real status field.
+    $fence = ''
+    $afterHeading = $false
+    $reader = [IO.StringReader]::new($RawText)
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if ($line -cmatch '^ {0,3}(`{3,}|~{3,})(.*)$') {
+                if (-not $fence) {
+                    $fence = $Matches[1]
+                    $afterHeading = $false
+                } elseif ($Matches[1].StartsWith($fence, [StringComparison]::Ordinal) -and -not $Matches[2].Trim()) {
+                    $fence = ''
+                }
+                continue
+            }
+            if ($fence) { continue }
+
+            if ($line -match '^(?:[-*][ \t]+)?\*{0,2}Статус[ \t]*:\*{0,2}[ \t]*(?:\*\*|`)?([a-z0-9_-]+)') {
+                return $Matches[1].ToLowerInvariant()
+            }
+            if ($afterHeading) {
+                if (-not $line.Trim()) { continue }
+                if ($line -match '^([a-z0-9_-]+)') { return $Matches[1].ToLowerInvariant() }
+            }
+            $afterHeading = $line -match '^##[ \t]*Статус[ \t]*$'
+        }
+    } finally {
+        $reader.Dispose()
     }
     return 'unknown'
 }

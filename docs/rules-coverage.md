@@ -3,11 +3,13 @@
 Редакция 0.6.0, 2026-12-10. Область: оперативная карта соответствия норм 1–20 и реальных механизмов в `KB` и `Development folder V.2`.
 Этот документ — операционная карта вне 8-файлового нормативного пакета `rules/policy-lock.json`; обязательства каждой нормы определяются соответствующим модулем в `rules/modules/`.
 
+**Редакция пакета и редакции файлов.** Версия в policy-lock описывает набор закреплённых файлов. Редакция в заголовке описывает конкретный файл: в данном снимке индекс и модуль 06 имеют редакцию 0.6.0, остальные шесть модулей — 0.5.1. Это не требует выравнивания заголовков: целостность подтверждают совпадающие SHA-256 всех восьми файлов. Версию продукта этот пакет не задаёт.
+
 | Правило | Механизм / свидетельство (`KB` и `V2 1.0.0-v3.19`) | Охват и честный пробел |
 |---|---|---|
 | 1 | `scripts/kb.ps1`, Schema 2 `catalog.json`, `df kb index/recall/graph/promote/inbox/accept`, `kb-lite`/`kb-mcp`/`kb-chunks`/`kb-graph`/`kb-inbox` | Работает локально с FTS5 (`winsqlite3.dll`), темпоральными рёбрами, ACL/audience на уровне записей и федерацией `-IncludeShared` + `data/knowledge/inbox/`. Пробелы: ручной `promote`/`accept`, parser isolation/OCR-ASR для вложений — future `v2.0` scope |
 | 2 | `df task new/index/audit/gc`, карточки `tasks/T-*.md`, ограниченный scope-review | Автоматизирован аудит зависших карточек и branch/worktree гигиена; глубокий смысловой аудит выполняется по триггерам |
-| 3 | `quality-gate.ps1` (30 параллельных сьют), hosted CI `quality-gate` и `knowledge-quality`, `actionlint`, `gitleaks`, regression-сьюты | Полное покрытие контрольной плоскости (`KB` + `V2`). Прикладные стековые пороги для будущих продуктов (`coverage`/`SBOM`/`DAST`) требуют подключения профиля при инициализации целевого проекта |
+| 3 | `quality-gate.ps1` (список и число наборов определяет сам скрипт), hosted CI `quality-gate` и `knowledge-quality`, `actionlint`, `gitleaks`, regression-сьюты | Базовые автоматические проверки контрольной плоскости (`KB` + `V2`). Прикладные стековые пороги для будущих продуктов (`coverage`/`SBOM`/`DAST`) требуют подключения профиля при инициализации целевого проекта |
 | 4 | TDD/regression сьюты (`kb-regressions.ps1`, `df-cli-regressions.ps1`), `df kb capture/reflect/accept` | Уроки фиксируются как черновики с последующим ревью; автоматическое принятие без человека не включается (осознанное ограничение) |
 | 5 | `.worktrees/T-NNN`, `task-worktree-audit.ps1`, `df spec packet/contract`, `df agents sync` | Один активный worktree и `write-set` контракты проверяются локально и в gate; `ARBITER` / `Studio Dispatch` остаются `DRAFT / NOT READY` (`v2.0`) |
 | 6 | `AGENTS.md`, ролевой handoff (`docs/handoff.md`), независимое review и отдельная приёмка scope по `docs/github-workflow.md` | Процедурные роли и раздельный review; не является криптографической OS-изоляцией между локальными процессами одного пользователя |
