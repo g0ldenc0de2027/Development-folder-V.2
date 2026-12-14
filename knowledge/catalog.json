@@ -926,6 +926,146 @@
           "to": "component:studio-workflow"
         }
       ]
+    },
+    {
+      "id": "audit-intake-calibration-rule",
+      "kind": "observation",
+      "title": "Калибровка: приём внешних аудитов и отчётов",
+      "status": "accepted",
+      "path": "knowledge/records/audit-intake-calibration-rule.md",
+      "contentSha256": "c76de9a82c577629746531180788fdbbea6a6c505f09373a0edbc5f85ce72380",
+      "originProjectId": "e803282e-a9ab-4da7-8579-519e3602f2fa",
+      "scope": "project",
+      "classification": "internal",
+      "audience": [
+        "project:e803282e-a9ab-4da7-8579-519e3602f2fa",
+        "role:owner",
+        "role:lead-ai"
+      ],
+      "recordedAt": "2026-12-14T14:12:40Z",
+      "validFrom": "2026-12-14T14:12:40Z",
+      "validUntil": null,
+      "supersedes": null,
+      "supersededBy": null,
+      "sources": [
+        "observed:2026-11-19; rule:rules/modules/01-knowledge-and-calibration.md; skill:calibrate",
+        "task:T-392",
+        "author:Codex"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-14T14:12:40Z",
+        "contentSha256": "c76de9a82c577629746531180788fdbbea6a6c505f09373a0edbc5f85ce72380",
+        "evidence": [
+          "inbox:313579a0-d183-42df-9098-4493c538971d"
+        ]
+      },
+      "derivedFrom": []
+    },
+    {
+      "id": "review-intake-verify-tracker",
+      "kind": "observation",
+      "title": "Review intake must verify tracker before status claims",
+      "status": "accepted",
+      "path": "knowledge/records/review-intake-verify-tracker.md",
+      "contentSha256": "16f6261c16e29c6434fcecbad49a9da4b54a6c38adb966ef6e9fa9e5d811f2d6",
+      "originProjectId": "e803282e-a9ab-4da7-8579-519e3602f2fa",
+      "scope": "project",
+      "classification": "internal",
+      "audience": [
+        "project:e803282e-a9ab-4da7-8579-519e3602f2fa",
+        "role:owner",
+        "role:lead-ai"
+      ],
+      "recordedAt": "2026-12-14T14:12:44Z",
+      "validFrom": "2026-12-14T14:12:44Z",
+      "validUntil": null,
+      "supersedes": null,
+      "supersededBy": null,
+      "sources": [
+        "tasks/T-008-audit-remediation.md lines 116-121; docs/handoff.md line 6; owner feedback 2026-11-19",
+        "task:T-392",
+        "author:Codex GPT-6"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-14T14:12:44Z",
+        "contentSha256": "16f6261c16e29c6434fcecbad49a9da4b54a6c38adb966ef6e9fa9e5d811f2d6",
+        "evidence": [
+          "inbox:feb3c486-6170-4112-b646-a717240b498b"
+        ]
+      },
+      "derivedFrom": []
+    },
+    {
+      "id": "multi-project-kb-parallel-isolation",
+      "kind": "observation",
+      "title": "Изоляция нескольких локальных БЗ при параллельной работе агентов",
+      "status": "accepted",
+      "path": "knowledge/records/multi-project-kb-parallel-isolation.md",
+      "contentSha256": "2c14e5f9337f0a9e94204efd9c37182e6bd522ae99d435d36d8cf6ff58d31793",
+      "originProjectId": "e803282e-a9ab-4da7-8579-519e3602f2fa",
+      "scope": "project",
+      "classification": "internal",
+      "audience": [
+        "project:e803282e-a9ab-4da7-8579-519e3602f2fa",
+        "role:owner",
+        "role:lead-ai"
+      ],
+      "recordedAt": "2026-12-14T14:12:48Z",
+      "validFrom": "2026-12-14T14:12:48Z",
+      "validUntil": null,
+      "supersedes": null,
+      "supersededBy": null,
+      "sources": [
+        "owner-and-local-test:multi-project-kb:f22ea068",
+        "task:T-392",
+        "author:Codex"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-14T14:12:48Z",
+        "contentSha256": "2c14e5f9337f0a9e94204efd9c37182e6bd522ae99d435d36d8cf6ff58d31793",
+        "evidence": [
+          "inbox:e571bca5-6564-4331-9b3f-1e9609791b4e"
+        ]
+      },
+      "derivedFrom": []
+    },
+    {
+      "id": "orchestrator-arbitrary-project-kb-routing",
+      "kind": "observation",
+      "title": "Оркестратор: произвольное число проектных БЗ",
+      "status": "accepted",
+      "path": "knowledge/records/orchestrator-arbitrary-project-kb-routing.md",
+      "contentSha256": "dd0211d635ece49cfc66657c05bb9ba570a72d73affbf5051f8345ab3e530df2",
+      "originProjectId": "e803282e-a9ab-4da7-8579-519e3602f2fa",
+      "scope": "project",
+      "classification": "internal",
+      "audience": [
+        "project:e803282e-a9ab-4da7-8579-519e3602f2fa",
+        "role:owner",
+        "role:lead-ai"
+      ],
+      "recordedAt": "2026-12-14T14:12:52Z",
+      "validFrom": "2026-12-14T14:12:52Z",
+      "validUntil": null,
+      "supersedes": null,
+      "supersededBy": null,
+      "sources": [
+        "owner-and-local-test:eight-kb-projects",
+        "task:T-392",
+        "author:Codex"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-14T14:12:52Z",
+        "contentSha256": "dd0211d635ece49cfc66657c05bb9ba570a72d73affbf5051f8345ab3e530df2",
+        "evidence": [
+          "inbox:1dc2fd61-4009-4096-9cf3-81917118ac51"
+        ]
+      },
+      "derivedFrom": []
     }
   ]
 }
