@@ -70,11 +70,20 @@ export function renderSafeTodoMarkdown(rawText) {
     return '<div class="section-sub">Заметка пуста</div>';
   }
 
-  const formatInline = (escapedLine) => escapedLine
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const formatInline = (escapedLine) => {
+    const protectedChunks = [];
+    const stash = (html) => {
+      const idx = protectedChunks.length;
+      protectedChunks.push(html);
+      return `\u0000P${idx}\u0000`;
+    };
+    let s = escapedLine.replace(/`([^`]+)`/g, (_, code) => stash(`<code>${code}</code>`));
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_, lbl, url) => stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${lbl}</a>`));
+    s = s
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    return s.replace(/\u0000P(\d+)\u0000/g, (_, i) => protectedChunks[Number(i)] || '');
+  };
 
   const out = [];
   let inList = false;
@@ -249,7 +258,7 @@ function renderTaskGroups(tasks, smartList, selectedId, listsById, completedColl
   return `${openHtml}${doneHtml}`;
 }
 
-function renderKanbanView(tasks, selectedId, listsById) {
+function renderKanbanView(tasks, selectedId, listsById, bulkUi = { enabled: false, selectedSet: new Set() }) {
   const columns = [
     { status: 'todo', title: '📥 К работе', items: tasks.filter((t) => t.status === 'todo') },
     { status: 'in_progress', title: '⚡ В работе', items: tasks.filter((t) => t.status === 'in_progress') },
@@ -268,8 +277,9 @@ function renderKanbanView(tasks, selectedId, listsById) {
             ${col.items.length > 0 ? col.items.map((t) => {
               const listObj = t.listId ? listsById.get(t.listId) : null;
               const isSelected = t.id === selectedId;
+              const isBulkSelected = bulkUi.enabled && bulkUi.selectedSet?.has(t.id);
               return `
-                <div class="todo-kanban-card prio-${esc(t.priority)} ${isSelected ? 'is-selected' : ''}"
+                <div class="todo-kanban-card prio-${esc(t.priority)} ${isSelected ? 'is-selected' : ''} ${isBulkSelected ? 'is-bulk-checked' : ''}"
                      draggable="true"
                      tabindex="0"
                      role="button"
@@ -278,7 +288,18 @@ function renderKanbanView(tasks, selectedId, listsById) {
                      data-action="todo-select-task"
                      data-task-id="${esc(t.id)}">
                   <div class="todo-kanban-card-top">
-                    <span class="todo-pill todo-pill-p${esc(t.priority)}">P${esc(t.priority)}</span>
+                    <div class="inline-actions" style="gap:6px;">
+                      ${bulkUi.enabled ? `
+                        <button type="button"
+                                class="todo-bulk-check ${isBulkSelected ? 'checked' : ''}"
+                                role="checkbox"
+                                aria-checked="${isBulkSelected ? 'true' : 'false'}"
+                                aria-label="Выбрать задачу"
+                                data-action="todo-bulk-toggle-one"
+                                data-task-id="${esc(t.id)}">${isBulkSelected ? '✓' : ''}</button>
+                      ` : ''}
+                      <span class="todo-pill todo-pill-p${esc(t.priority)}">P${esc(t.priority)}</span>
+                    </div>
                     <button type="button" class="todo-star ${t.important ? 'active' : ''}" aria-pressed="${t.important ? 'true' : 'false'}" data-action="todo-toggle-important" data-task-id="${esc(t.id)}" data-important="${t.important ? '1' : '0'}">${t.important ? '★' : '☆'}</button>
                   </div>
                   <div class="todo-kanban-card-title">${esc(t.title)}</div>
@@ -317,7 +338,7 @@ function renderDetailsDrawer(task, lists, todoUi) {
     <aside class="todo-detail" aria-label="Детали задачи">
       <div class="todo-detail-head">
         <button type="button" class="todo-check ${isDone ? 'checked' : ''}" role="checkbox" aria-checked="${isDone ? 'true' : 'false'}" data-action="todo-toggle-complete" data-task-id="${esc(task.id)}">${isDone ? '✓' : ''}</button>
-        <input class="todo-detail-title-input" id="todo-detail-title" value="${esc(task.title)}" data-task-id="${esc(task.id)}" aria-label="Название задачи" />
+        <input class="todo-detail-title-input" id="todo-detail-title" maxlength="300" value="${esc(task.title)}" data-task-id="${esc(task.id)}" aria-label="Название задачи" />
         <button type="button" class="todo-star ${task.important ? 'active' : ''}" aria-pressed="${task.important ? 'true' : 'false'}" data-action="todo-toggle-important" data-task-id="${esc(task.id)}" data-important="${task.important ? '1' : '0'}">${task.important ? '★' : '☆'}</button>
         <button type="button" class="btn btn-sm" data-action="todo-close-detail" title="Закрыть (Esc)">✕</button>
       </div>
@@ -352,7 +373,7 @@ function renderDetailsDrawer(task, lists, todoUi) {
             `).join('')}
           </div>
           <div class="todo-step-add">
-            <input class="input" id="todo-new-step-input" data-task-id="${esc(task.id)}" aria-label="Новый шаг" placeholder="+ Следующий шаг (Enter)..." />
+            <input class="input" id="todo-new-step-input" maxlength="240" data-task-id="${esc(task.id)}" aria-label="Новый шаг" placeholder="+ Следующий шаг (Enter)..." />
             <button type="button" class="btn btn-sm" data-action="todo-add-step" data-task-id="${esc(task.id)}" aria-label="Добавить шаг">+</button>
           </div>
         </section>
@@ -389,7 +410,7 @@ function renderDetailsDrawer(task, lists, todoUi) {
           </div>
           <div class="field" style="margin-top:6px;">
             <label for="todo-detail-tags">Теги (через пробел или запятую)</label>
-            <input class="input" id="todo-detail-tags" data-task-id="${esc(task.id)}" value="${esc(task.tags.map((t) => `#${t}`).join(' '))}" placeholder="#идея #df #срочно" />
+            <input class="input" id="todo-detail-tags" maxlength="350" data-task-id="${esc(task.id)}" value="${esc(task.tags.map((t) => `#${t}`).join(' '))}" placeholder="#идея #df #срочно" />
           </div>
         </section>
 
@@ -398,12 +419,12 @@ function renderDetailsDrawer(task, lists, todoUi) {
             <span>Заметка (Markdown)</span>
             <div class="inline-actions">
               <button type="button" class="btn btn-sm ${todoUi.notesPreview ? 'btn-primary' : ''}" data-action="todo-toggle-notes-preview">${todoUi.notesPreview ? '✏ Редактор' : '👁 Просмотр'}</button>
-              <button type="button" class="btn btn-sm" data-action="todo-save-notes" data-task-id="${esc(task.id)}">Сохранить</button>
+              ${todoUi.notesPreview ? '' : `<button type="button" class="btn btn-sm" data-action="todo-save-notes" data-task-id="${esc(task.id)}">Сохранить</button>`}
             </div>
           </div>
           ${todoUi.notesPreview
             ? `<div class="todo-md-preview">${renderSafeTodoMarkdown(task.notes || '')}</div>`
-            : `<textarea class="input todo-notes-area" rows="4" id="todo-detail-notes" aria-label="Markdown заметка" data-task-id="${esc(task.id)}" placeholder="Поддержка # заголовков, **жирный**, *курсив*, \`код\`, - [ ] чеклист, [ссылка](https://...)...">${esc(task.notes || '')}</textarea>`}
+            : `<textarea class="input todo-notes-area" rows="4" id="todo-detail-notes" maxlength="16000" aria-label="Markdown заметка" data-task-id="${esc(task.id)}" placeholder="Поддержка # заголовков, **жирный**, *курсив*, \`код\`, - [ ] чеклист, [ссылка](https://...)...">${esc(task.notes || '')}</textarea>`}
         </section>
 
         <section class="todo-detail-block todo-pomo">
@@ -491,7 +512,7 @@ export function renderTodoViewHtml(state) {
               <button type="button"
                       class="todo-nav-item ${isAct ? 'active' : ''}"
                       aria-current="${isAct ? 'page' : 'false'}"
-                      data-drop-smart="${esc(m.id)}"
+                      ${m.id !== 'all' ? `data-drop-smart="${esc(m.id)}"` : ''}
                       data-action="todo-switch-smart"
                       data-smart="${esc(m.id)}">
                 <span class="todo-nav-left"><span style="color:${esc(m.accent)}">${esc(m.icon)}</span><span>${esc(m.title)}</span></span>
@@ -510,7 +531,7 @@ export function renderTodoViewHtml(state) {
           </div>
           ${todoUi.newListOpen ? `
             <div class="todo-new-list-box">
-              <input class="input" id="todo-new-list-name" value="${esc(todoUi.newListName || '')}" placeholder="Название списка..." />
+              <input class="input" id="todo-new-list-name" maxlength="80" value="${esc(todoUi.newListName || '')}" placeholder="Название списка..." />
               <div class="todo-picker-row">
                 ${LIST_ICON_PRESETS.map((ic) => `<button type="button" class="todo-icon-opt ${(todoUi.newListIcon || '📋') === ic ? 'active' : ''}" data-action="todo-pick-list-icon" data-icon="${esc(ic)}">${esc(ic)}</button>`).join('')}
               </div>
@@ -692,7 +713,7 @@ export function renderTodoViewHtml(state) {
 
         <div class="todo-content-scroll">
           ${todoUi.viewMode === 'kanban'
-            ? renderKanbanView(snap.tasks || [], todoUi.selectedTaskId, listsById)
+            ? renderKanbanView(snap.tasks || [], todoUi.selectedTaskId, listsById, bulkUi)
             : renderTaskGroups(snap.tasks || [], activeSmartList, todoUi.selectedTaskId, listsById, Boolean(todoUi.completedCollapsed), bulkUi)}
         </div>
       </section>

@@ -43,11 +43,12 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     { id: 'act:add-ext', label: 'Добавить новую команду-расширение Папки разработчика...', meta: 'Эталон', kind: 'open-add-extension' },
   );
 
-  // Surface personal To-Do tasks in Ctrl+K for instant jump
+  // Surface personal To-Do tasks in Ctrl+K for instant jump (filtered before slicing in renderCommandPaletteModal)
   const todoTasks = (dashboard.summaries?.['todo-planner']?.tasks || [])
-    .filter((t) => t.status !== 'done')
-    .slice(0, 12);
+    .filter((t) => t.status !== 'done');
+  let addedTodoCount = 0;
   for (const td of todoTasks) {
+    if (!trimmed && addedTodoCount >= 12) break;
     items.push({
       id: `todo:${td.id}`,
       label: `☑ To-Do: ${td.title}`,
@@ -55,6 +56,7 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
       kind: 'todo-jump-task',
       taskId: td.id,
     });
+    addedTodoCount += 1;
   }
 
   const tickets = dashboard.summaries?.['queue-workbenches']?.tickets || [];

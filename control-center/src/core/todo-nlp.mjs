@@ -66,27 +66,24 @@ function nextWeekdayIso(baseDate, targetDow) {
 function normalizeDdMmDate(dayStr, monthStr, yearStr, now) {
   const day = Number(dayStr);
   const month = Number(monthStr);
-  let year = yearStr ? Number(yearStr) : now.getFullYear();
-  if (year < 100) year += 2000;
-  const probe = new Date(year, month - 1, day);
-  if (probe.getFullYear() !== year || probe.getMonth() !== month - 1 || probe.getDate() !== day) {
-    return null;
-  }
-  if (!yearStr) {
-    const todayIso = toLocalIsoDate(now);
-    const probeIso = toLocalIsoDate(probe);
-    if (probeIso < todayIso) {
-      // Advance up to 4 years to handle leap-day 29.02 properly instead of returning a past date.
-      for (let offset = 1; offset <= 4; offset++) {
-        const nextProbe = new Date(year + offset, month - 1, day);
-        if (nextProbe.getFullYear() === year + offset && nextProbe.getMonth() === month - 1 && nextProbe.getDate() === day) {
-          return toLocalIsoDate(nextProbe);
-        }
-      }
+  const baseYear = yearStr ? (Number(yearStr) < 100 ? Number(yearStr) + 2000 : Number(yearStr)) : now.getFullYear();
+  if (yearStr) {
+    const probe = new Date(baseYear, month - 1, day);
+    if (probe.getFullYear() !== baseYear || probe.getMonth() !== month - 1 || probe.getDate() !== day) {
       return null;
     }
+    return toLocalIsoDate(probe);
   }
-  return toLocalIsoDate(probe);
+  const todayIso = toLocalIsoDate(now);
+  // Search up to 4 years ahead so leap-day 29.02 resolves cleanly even in non-leap years.
+  for (let offset = 0; offset <= 4; offset++) {
+    const yr = baseYear + offset;
+    const probe = new Date(yr, month - 1, day);
+    if (probe.getFullYear() !== yr || probe.getMonth() !== month - 1 || probe.getDate() !== day) continue;
+    const iso = toLocalIsoDate(probe);
+    if (iso >= todayIso) return iso;
+  }
+  return null;
 }
 
 /**
@@ -260,8 +257,8 @@ export function parseTodoQuickInput(rawInput, now = new Date()) {
     return punct ? `${pre}${punct}` : true;
   });
 
-  // Natural keywords: сегодня / завтра / послезавтра / today / tomorrow / dayafter
-  stripMatch(/(^|\s)(сегодня|today|завтра|tomorrow|послезавтра|dayafter)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
+  // Natural keywords: сегодня / завтра / послезавтра / today / tomorrow / dayafter (with optional "на "/"до "/"on ")
+  stripMatch(/(^|\s)(?:(?:до|на|on)\s+)?(сегодня|today|завтра|tomorrow|послезавтра|dayafter)([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
     if (dueDate) return false;
     const norm = word.toLowerCase();
     if (norm === 'сегодня' || norm === 'today') {
@@ -277,8 +274,8 @@ export function parseTodoQuickInput(rawInput, now = new Date()) {
     return punct ? `${pre}${punct}` : true;
   });
 
-  // Weekdays (with optional "в "/"на "/"on ")
-  stripMatch(/(^|\s)(?:(?:в|на|on)\s+)?([\p{L}]{2,12})([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
+  // Weekdays (with optional "в "/"во "/"на "/"on ")
+  stripMatch(/(^|\s)(?:(?:в|во|на|on)\s+)?([\p{L}]{2,12})([,.;:!?)]*)(?=\s|$)/giu, (full, pre, word, punct) => {
     if (dueDate) return false;
     const dow = WEEKDAY_MAP.get(word.toLowerCase());
     if (dow === undefined) return false;

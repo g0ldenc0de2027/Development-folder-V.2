@@ -101,8 +101,10 @@ function overlayScriptPath(ctx) {
 
 async function stopVerifiedOverlayProcess(prevMeta) {
   if (process.platform !== 'win32') return;
-  // 1. First signal the named EventWaitHandle so win-quick-capture.ps1 exits cleanly (unregisters hotkey + cleans tray).
   const pwshExe = resolvePwshExecutable();
+  const pid = Number(prevMeta?.pid);
+
+  // 1. Signal named EventWaitHandle so win-quick-capture.ps1 exits cleanly (unregisters hotkey + cleans tray + releases mutex).
   try {
     await execFileAsync(
       pwshExe,
@@ -114,9 +116,14 @@ async function stopVerifiedOverlayProcess(prevMeta) {
     );
   } catch {}
 
-  const pid = Number(prevMeta?.pid);
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !isPidAlive(pid)) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
     return;
+  }
+
+  // Wait up to ~1500ms for graceful shutdown before resorting to Stop-Process -Force (avoids ghost tray icons).
+  for (let i = 0; i < 15; i++) {
+    if (!isPidAlive(pid)) return;
+    await new Promise((r) => setTimeout(r, 100));
   }
 
   // 2. Fallback: verify via Win32_Process CommandLine that PID actually belongs to win-quick-capture.ps1 before stopping.
@@ -130,6 +137,10 @@ async function stopVerifiedOverlayProcess(prevMeta) {
       { timeout: 4000, windowsHide: true },
     );
   } catch {}
+}
+
+function hotkeyErrorPath(ctx) {
+  return path.join(ctx.roots.dataDir, 'todo-hotkey-error.txt');
 }
 
 async function getHotkeyStatus(ctx) {
@@ -205,7 +216,7 @@ export function createTodoPlannerModule() {
             mode: { type: 'string', enum: ['pomodoro', 'short_break', 'long_break', 'deep_work'] },
             minutes: { type: 'integer', minimum: 1, maximum: 240 },
             hotkey: { type: 'string', maxLength: 32 },
-            importPayload: { type: 'string', maxLength: 262144 },
+            importPayload: { type: 'string', maxLength: 2097152 },
           },
           required: ['action'],
         },
@@ -232,6 +243,9 @@ export function createTodoPlannerModule() {
             if (prev) {
               await stopVerifiedOverlayProcess(prev);
             }
+            const errPath = hotkeyErrorPath(ctx);
+            const metaPath = hotkeyMetaPath(ctx);
+            await fs.rm(errPath, { force: true }).catch(() => {});
             const pwshExe = resolvePwshExecutable();
             const child = spawn(
               pwshExe,
@@ -239,14 +253,32 @@ export function createTodoPlannerModule() {
               { cwd: ctx.roots.pluginRoot, detached: true, windowsHide: true, stdio: 'ignore', shell: false },
             );
             child.unref();
-            await writeJsonAtomic(hotkeyMetaPath(ctx), {
-              pid: child.pid || null,
-              hotkey,
-              startedAtUtc: new Date().toISOString(),
-            });
-            await ctx.store?.appendOperatorAudit?.('todo_hotkey_start', hotkey, `pid=${child.pid || 'unknown'}`);
+
+            // Wait up to ~3s for win-quick-capture.ps1 to register the hotkey and write todo-hotkey.json (or todo-hotkey-error.txt).
+            const spawnedPid = Number(child.pid || 0);
+            let verifiedReady = false;
+            for (let i = 0; i < 25; i++) {
+              const errMsg = await fs.readFile(errPath, 'utf8').catch(() => '');
+              if (errMsg && errMsg.trim()) {
+                throw new Error(`TODO_OVERLAY_START_FAILED:${errMsg.trim()}`);
+              }
+              const liveMeta = await readJsonSafe(metaPath, null);
+              if (liveMeta && Number(liveMeta.pid) === spawnedPid && isPidAlive(spawnedPid)) {
+                verifiedReady = true;
+                break;
+              }
+              if (spawnedPid > 0 && !isPidAlive(spawnedPid)) {
+                const postErr = await fs.readFile(errPath, 'utf8').catch(() => '');
+                throw new Error(`TODO_OVERLAY_EXITED:${(postErr || 'HOTKEY_UNAVAILABLE_OR_BUSY').trim()}`);
+              }
+              await new Promise((r) => setTimeout(r, 120));
+            }
+            if (!verifiedReady && !(spawnedPid > 0 && isPidAlive(spawnedPid))) {
+              throw new Error('TODO_OVERLAY_START_TIMEOUT');
+            }
+            await ctx.store?.appendOperatorAudit?.('todo_hotkey_start', hotkey, `pid=${spawnedPid || 'unknown'}`);
             const hotkeyStatus = await getHotkeyStatus(ctx);
-            return { ok: true, hotkeyStatus };
+            return { ok: Boolean(hotkeyStatus.running), hotkeyStatus };
           }
 
           if (action === 'hotkey_stop') {

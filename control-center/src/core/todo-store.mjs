@@ -119,9 +119,10 @@ export class TodoStore {
   }
 
   _initSchema() {
-    // busy_timeout MUST be set first before WAL / DDL so concurrent CLI/CC connections wait cleanly instead of EBUSY.
+    // busy_timeout, synchronous, and foreign_keys are per-connection pragmas in SQLite and MUST run on every open.
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
+      PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
     `);
 
@@ -130,110 +131,116 @@ export class TodoStore {
       return;
     }
 
-    this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
+    this.db.exec('PRAGMA journal_mode = WAL;');
 
-      CREATE TABLE IF NOT EXISTS todo_lists (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        icon TEXT NOT NULL DEFAULT '📋',
-        color TEXT NOT NULL DEFAULT '#38bdf8',
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
+    this._withTx(() => {
+      const uvLocked = Number(this.db.prepare('PRAGMA user_version').get()?.user_version || 0);
+      if (uvLocked >= 2) {
+        return;
+      }
 
-      CREATE TABLE IF NOT EXISTS todo_tasks (
-        id TEXT PRIMARY KEY,
-        list_id TEXT NULL REFERENCES todo_lists(id) ON DELETE SET NULL,
-        title TEXT NOT NULL,
-        notes TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'todo',
-        priority INTEGER NOT NULL DEFAULT 3,
-        important INTEGER NOT NULL DEFAULT 0,
-        in_my_day INTEGER NOT NULL DEFAULT 0,
-        my_day_date TEXT NULL,
-        due_date TEXT NULL,
-        due_time TEXT NULL,
-        recurrence TEXT NOT NULL DEFAULT 'none',
-        tags_json TEXT NOT NULL DEFAULT '[]',
-        estimated_minutes INTEGER NOT NULL DEFAULT 0,
-        focus_minutes INTEGER NOT NULL DEFAULT 0,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        completed_at TEXT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS todo_lists (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          icon TEXT NOT NULL DEFAULT '📋',
+          color TEXT NOT NULL DEFAULT '#38bdf8',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
 
-      CREATE TABLE IF NOT EXISTS todo_steps (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES todo_tasks(id) ON DELETE CASCADE,
-        title TEXT NOT NULL,
-        completed INTEGER NOT NULL DEFAULT 0,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL
-      );
+        CREATE TABLE IF NOT EXISTS todo_tasks (
+          id TEXT PRIMARY KEY,
+          list_id TEXT NULL REFERENCES todo_lists(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          notes TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'todo',
+          priority INTEGER NOT NULL DEFAULT 3,
+          important INTEGER NOT NULL DEFAULT 0,
+          in_my_day INTEGER NOT NULL DEFAULT 0,
+          my_day_date TEXT NULL,
+          due_date TEXT NULL,
+          due_time TEXT NULL,
+          recurrence TEXT NOT NULL DEFAULT 'none',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          estimated_minutes INTEGER NOT NULL DEFAULT 0,
+          focus_minutes INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          completed_at TEXT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
 
-      CREATE TABLE IF NOT EXISTS todo_focus_sessions (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NULL REFERENCES todo_tasks(id) ON DELETE SET NULL,
-        mode TEXT NOT NULL DEFAULT 'pomodoro',
-        minutes INTEGER NOT NULL,
-        completed_at TEXT NOT NULL,
-        completed_date TEXT NULL
-      );
+        CREATE TABLE IF NOT EXISTS todo_steps (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES todo_tasks(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          completed INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
 
-      CREATE VIRTUAL TABLE IF NOT EXISTS todo_fts USING fts5(
-        task_id UNINDEXED,
-        title,
-        notes,
-        tags,
-        steps,
-        tokenize = 'unicode61'
-      );
+        CREATE TABLE IF NOT EXISTS todo_focus_sessions (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NULL REFERENCES todo_tasks(id) ON DELETE SET NULL,
+          mode TEXT NOT NULL DEFAULT 'pomodoro',
+          minutes INTEGER NOT NULL,
+          completed_at TEXT NOT NULL,
+          completed_date TEXT NULL
+        );
 
-      CREATE TABLE IF NOT EXISTS todo_undo_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        action_type TEXT NOT NULL,
-        label TEXT NOT NULL,
-        snapshot_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
+        CREATE VIRTUAL TABLE IF NOT EXISTS todo_fts USING fts5(
+          task_id UNINDEXED,
+          title,
+          notes,
+          tags,
+          steps,
+          tokenize = 'unicode61'
+        );
 
-      CREATE INDEX IF NOT EXISTS idx_todo_tasks_list_id ON todo_tasks(list_id);
-      CREATE INDEX IF NOT EXISTS idx_todo_tasks_status ON todo_tasks(status);
-      CREATE INDEX IF NOT EXISTS idx_todo_tasks_due_date ON todo_tasks(due_date);
-      CREATE INDEX IF NOT EXISTS idx_todo_tasks_my_day ON todo_tasks(in_my_day, my_day_date);
-      CREATE INDEX IF NOT EXISTS idx_todo_steps_task_id ON todo_steps(task_id);
-      CREATE INDEX IF NOT EXISTS idx_todo_focus_completed ON todo_focus_sessions(completed_at);
-    `);
+        CREATE TABLE IF NOT EXISTS todo_undo_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          action_type TEXT NOT NULL,
+          label TEXT NOT NULL,
+          snapshot_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
 
-    // Upgrade existing DBs cleanly if v1 table lacked completed_date
-    const cols = this.db.prepare('PRAGMA table_info(todo_focus_sessions)').all().map((c) => c.name);
-    if (!cols.includes('completed_date')) {
-      this.db.exec('ALTER TABLE todo_focus_sessions ADD COLUMN completed_date TEXT NULL;');
-    }
-    this.db.exec(`
-      UPDATE todo_focus_sessions
-      SET completed_date = substr(completed_at, 1, 10)
-      WHERE completed_date IS NULL;
-      CREATE INDEX IF NOT EXISTS idx_todo_focus_completed_date ON todo_focus_sessions(completed_date);
-    `);
-
-    const listCount = this.db.prepare('SELECT COUNT(*) AS cnt FROM todo_lists').get().cnt;
-    const taskCount = this.db.prepare('SELECT COUNT(*) AS cnt FROM todo_tasks').get().cnt;
-    if (listCount === 0 && taskCount === 0) {
-      const nowIso = new Date().toISOString();
-      const ins = this.db.prepare(`
-        INSERT INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        CREATE INDEX IF NOT EXISTS idx_todo_tasks_list_id ON todo_tasks(list_id);
+        CREATE INDEX IF NOT EXISTS idx_todo_tasks_status ON todo_tasks(status);
+        CREATE INDEX IF NOT EXISTS idx_todo_tasks_due_date ON todo_tasks(due_date);
+        CREATE INDEX IF NOT EXISTS idx_todo_tasks_my_day ON todo_tasks(in_my_day, my_day_date);
+        CREATE INDEX IF NOT EXISTS idx_todo_steps_task_id ON todo_steps(task_id);
+        CREATE INDEX IF NOT EXISTS idx_todo_focus_completed ON todo_focus_sessions(completed_at);
       `);
-      ins.run('ideas', 'Идеи и заметки', '💡', '#f59e0b', 1, nowIso, nowIso);
-      ins.run('work', 'Рабочие задачи', '⚡', '#38bdf8', 2, nowIso, nowIso);
-    }
 
-    this.db.exec('PRAGMA user_version = 2;');
+      // Upgrade existing DBs cleanly if v1 table lacked completed_date
+      const cols = this.db.prepare('PRAGMA table_info(todo_focus_sessions)').all().map((c) => c.name);
+      if (!cols.includes('completed_date')) {
+        this.db.exec('ALTER TABLE todo_focus_sessions ADD COLUMN completed_date TEXT NULL;');
+      }
+      this.db.exec(`
+        UPDATE todo_focus_sessions
+        SET completed_date = substr(completed_at, 1, 10)
+        WHERE completed_date IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_todo_focus_completed_date ON todo_focus_sessions(completed_date);
+      `);
+
+      const listCount = this.db.prepare('SELECT COUNT(*) AS cnt FROM todo_lists').get().cnt;
+      const taskCount = this.db.prepare('SELECT COUNT(*) AS cnt FROM todo_tasks').get().cnt;
+      if (listCount === 0 && taskCount === 0) {
+        const nowIso = new Date().toISOString();
+        const ins = this.db.prepare(`
+          INSERT OR IGNORE INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        ins.run('ideas', 'Идеи и заметки', '💡', '#f59e0b', 1, nowIso, nowIso);
+        ins.run('work', 'Рабочие задачи', '⚡', '#38bdf8', 2, nowIso, nowIso);
+      }
+
+      this.db.exec('PRAGMA user_version = 2;');
+    });
   }
 
   _withTx(fn) {
@@ -752,52 +759,52 @@ export class TodoStore {
   }
 
   updateTask(id, patch = {}) {
-    const existingRow = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
-    if (!existingRow) throw new Error(`TODO_TASK_NOT_FOUND:${id}`);
-
-    const today = patch.today || toLocalIsoDate();
-    const nowIso = new Date().toISOString();
-
-    const nextTitle = patch.title !== undefined ? String(patch.title || '').trim() : existingRow.title;
-    if (!nextTitle) throw new Error('TODO_TITLE_REQUIRED');
-
-    let nextListId = existingRow.list_id;
-    if (patch.listId !== undefined) {
-      nextListId = patch.listId && String(patch.listId).trim() ? String(patch.listId).trim() : null;
-      if (nextListId) {
-        const listExists = this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(nextListId);
-        if (!listExists) throw new Error(`TODO_LIST_NOT_FOUND:${nextListId}`);
-      }
-    }
-
-    const nextNotes = patch.notes !== undefined ? String(patch.notes || '').slice(0, 16000) : existingRow.notes;
-    const nextStatus = patch.status !== undefined ? normalizeStatus(patch.status, existingRow.status) : existingRow.status;
-    const nextPriority = patch.priority !== undefined ? normalizePriority(patch.priority, existingRow.priority) : existingRow.priority;
-    const nextImportant = patch.important !== undefined ? (patch.important ? 1 : 0) : existingRow.important;
-
-    let nextInMyDay = existingRow.in_my_day;
-    let nextMyDayDate = existingRow.my_day_date;
-    if (patch.inMyDay !== undefined) {
-      nextInMyDay = patch.inMyDay ? 1 : 0;
-      nextMyDayDate = patch.inMyDay ? today : null;
-    }
-
-    const nextDueDate = patch.dueDate !== undefined ? normalizeNullableDate(patch.dueDate) : existingRow.due_date;
-    const nextDueTime = patch.dueTime !== undefined ? normalizeNullableTime(patch.dueTime) : existingRow.due_time;
-    const nextRecurrence = patch.recurrence !== undefined ? normalizeRecurrence(patch.recurrence, existingRow.recurrence) : existingRow.recurrence;
-    const nextTagsJson = patch.tags !== undefined ? JSON.stringify(normalizeTags(patch.tags)) : existingRow.tags_json;
-    const nextEstimated = patch.estimatedMinutes !== undefined
-      ? Math.max(0, Math.min(1440, Math.round(Number(patch.estimatedMinutes) || 0)))
-      : existingRow.estimated_minutes;
-    const nextSortOrder = patch.sortOrder !== undefined ? Math.round(Number(patch.sortOrder) || 0) : existingRow.sort_order;
-    const nextCompletedAt = nextStatus === 'done'
-      ? (existingRow.completed_at || nowIso)
-      : null;
-
-    let spawnedTaskId = null;
-    const transitioningToDone = existingRow.status !== 'done' && nextStatus === 'done';
-
     this._withTx(() => {
+      const existingRow = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
+      if (!existingRow) throw new Error(`TODO_TASK_NOT_FOUND:${id}`);
+
+      const today = patch.today || toLocalIsoDate();
+      const nowIso = new Date().toISOString();
+
+      const nextTitle = patch.title !== undefined ? String(patch.title || '').trim() : existingRow.title;
+      if (!nextTitle) throw new Error('TODO_TITLE_REQUIRED');
+
+      let nextListId = existingRow.list_id;
+      if (patch.listId !== undefined) {
+        nextListId = patch.listId && String(patch.listId).trim() ? String(patch.listId).trim() : null;
+        if (nextListId) {
+          const listExists = this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(nextListId);
+          if (!listExists) throw new Error(`TODO_LIST_NOT_FOUND:${nextListId}`);
+        }
+      }
+
+      const nextNotes = patch.notes !== undefined ? String(patch.notes || '').slice(0, 16000) : existingRow.notes;
+      const nextStatus = patch.status !== undefined ? normalizeStatus(patch.status, existingRow.status) : existingRow.status;
+      const nextPriority = patch.priority !== undefined ? normalizePriority(patch.priority, existingRow.priority) : existingRow.priority;
+      const nextImportant = patch.important !== undefined ? (patch.important ? 1 : 0) : existingRow.important;
+
+      let nextInMyDay = existingRow.in_my_day;
+      let nextMyDayDate = existingRow.my_day_date;
+      if (patch.inMyDay !== undefined) {
+        nextInMyDay = patch.inMyDay ? 1 : 0;
+        nextMyDayDate = patch.inMyDay ? today : null;
+      }
+
+      const nextDueDate = patch.dueDate !== undefined ? normalizeNullableDate(patch.dueDate) : existingRow.due_date;
+      const nextDueTime = patch.dueTime !== undefined ? normalizeNullableTime(patch.dueTime) : existingRow.due_time;
+      const nextRecurrence = patch.recurrence !== undefined ? normalizeRecurrence(patch.recurrence, existingRow.recurrence) : existingRow.recurrence;
+      const nextTagsJson = patch.tags !== undefined ? JSON.stringify(normalizeTags(patch.tags)) : existingRow.tags_json;
+      const nextEstimated = patch.estimatedMinutes !== undefined
+        ? Math.max(0, Math.min(1440, Math.round(Number(patch.estimatedMinutes) || 0)))
+        : existingRow.estimated_minutes;
+      const nextSortOrder = patch.sortOrder !== undefined ? Math.round(Number(patch.sortOrder) || 0) : existingRow.sort_order;
+      const nextCompletedAt = nextStatus === 'done'
+        ? (existingRow.completed_at || nowIso)
+        : null;
+
+      let spawnedTaskId = null;
+      const transitioningToDone = existingRow.status !== 'done' && nextStatus === 'done';
+
       this.db
         .prepare(`
           UPDATE todo_tasks SET
@@ -843,16 +850,16 @@ export class TodoStore {
   }
 
   toggleComplete(id, { today = toLocalIsoDate() } = {}) {
-    const existingRow = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
-    if (!existingRow) throw new Error(`TODO_TASK_NOT_FOUND:${id}`);
-
-    const nowIso = new Date().toISOString();
-    const markingDone = existingRow.status !== 'done';
-    const nextStatus = markingDone ? 'done' : 'todo';
-    const nextCompletedAt = markingDone ? nowIso : null;
     let spawnedTaskId = null;
-
     this._withTx(() => {
+      const existingRow = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
+      if (!existingRow) throw new Error(`TODO_TASK_NOT_FOUND:${id}`);
+
+      const nowIso = new Date().toISOString();
+      const markingDone = existingRow.status !== 'done';
+      const nextStatus = markingDone ? 'done' : 'todo';
+      const nextCompletedAt = markingDone ? nowIso : null;
+
       this.db
         .prepare('UPDATE todo_tasks SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?')
         .run(nextStatus, nextCompletedAt, nowIso, id);
@@ -880,38 +887,38 @@ export class TodoStore {
   }
 
   bulkAction({ taskIds = [], operation, listId = null, today = toLocalIsoDate() } = {}) {
-    const nowIso = new Date().toISOString();
-    let targetIds = Array.isArray(taskIds) ? [...new Set(taskIds.map((x) => String(x || '').trim()).filter(Boolean))] : [];
-
-    if (operation === 'reschedule_overdue_today') {
-      const overdueRows = this.db
-        .prepare("SELECT id FROM todo_tasks WHERE status != 'done' AND due_date IS NOT NULL AND due_date < ?")
-        .all(today);
-      targetIds = overdueRows.map((r) => r.id);
-    }
-
-    if (targetIds.length === 0) {
-      return { affectedCount: 0, operation };
-    }
-
-    if (operation === 'move_list' && listId) {
-      const exists = this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(listId);
-      if (!exists) throw new Error(`TODO_LIST_NOT_FOUND:${listId}`);
-    }
-
-    const placeholders = targetIds.map(() => '?').join(',');
-    const prevTaskRows = this.db
-      .prepare(`SELECT * FROM todo_tasks WHERE id IN (${placeholders})`)
-      .all(...targetIds);
-    if (prevTaskRows.length === 0) {
-      return { affectedCount: 0, operation };
-    }
-    const prevStepRows = operation === 'delete'
-      ? this.db.prepare(`SELECT * FROM todo_steps WHERE task_id IN (${placeholders})`).all(...targetIds)
-      : [];
-
-    const spawnedIds = [];
+    let affectedCount = 0;
     this._withTx(() => {
+      const nowIso = new Date().toISOString();
+      let targetIds = Array.isArray(taskIds) ? [...new Set(taskIds.map((x) => String(x || '').trim()).filter(Boolean))] : [];
+
+      if (operation === 'reschedule_overdue_today') {
+        const overdueRows = this.db
+          .prepare("SELECT id FROM todo_tasks WHERE status != 'done' AND due_date IS NOT NULL AND due_date < ?")
+          .all(today);
+        targetIds = overdueRows.map((r) => r.id);
+      }
+
+      if (targetIds.length === 0) return;
+
+      if (operation === 'move_list' && listId) {
+        const exists = this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(listId);
+        if (!exists) throw new Error(`TODO_LIST_NOT_FOUND:${listId}`);
+      }
+
+      const prevTaskRows = [];
+      const prevStepRows = [];
+      for (let i = 0; i < targetIds.length; i += 400) {
+        const chunk = targetIds.slice(i, i + 400);
+        const placeholders = chunk.map(() => '?').join(',');
+        prevTaskRows.push(...this.db.prepare(`SELECT * FROM todo_tasks WHERE id IN (${placeholders})`).all(...chunk));
+        if (operation === 'delete') {
+          prevStepRows.push(...this.db.prepare(`SELECT * FROM todo_steps WHERE task_id IN (${placeholders})`).all(...chunk));
+        }
+      }
+      if (prevTaskRows.length === 0) return;
+
+      const spawnedIds = [];
       for (const r of prevTaskRows) {
         if (operation === 'complete') {
           this.db
@@ -950,6 +957,7 @@ export class TodoStore {
         }
       }
 
+      affectedCount = prevTaskRows.length;
       this.pushUndo('bulk_restore', `Пакетно (${operation}): ${prevTaskRows.length} зад.`, {
         taskRows: prevTaskRows,
         stepRows: prevStepRows,
@@ -957,17 +965,17 @@ export class TodoStore {
       });
     });
 
-    return { affectedCount: prevTaskRows.length, operation };
+    return { affectedCount, operation };
   }
 
   deleteTask(id) {
-    const existingRow = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
-    if (!existingRow) throw new Error(`TODO_TASK_NOT_FOUND:${id}`);
-    const stepRows = this.db
-      .prepare('SELECT * FROM todo_steps WHERE task_id = ? ORDER BY sort_order ASC, created_at ASC')
-      .all(id);
-
     this._withTx(() => {
+      const existingRow = this.db.prepare('SELECT * FROM todo_tasks WHERE id = ?').get(id);
+      if (!existingRow) throw new Error(`TODO_TASK_NOT_FOUND:${id}`);
+      const stepRows = this.db
+        .prepare('SELECT * FROM todo_steps WHERE task_id = ? ORDER BY sort_order ASC, created_at ASC')
+        .all(id);
+
       this.pushUndo('restore_task', `Удалена задача: ${existingRow.title.slice(0, 40)}`, {
         taskRow: existingRow,
         stepRows,
@@ -982,16 +990,17 @@ export class TodoStore {
   addStep(taskId, title) {
     const clean = String(title || '').trim();
     if (!clean) throw new Error('TODO_STEP_TITLE_REQUIRED');
-    const task = this.db.prepare('SELECT id, title FROM todo_tasks WHERE id = ?').get(taskId);
-    if (!task) throw new Error(`TODO_TASK_NOT_FOUND:${taskId}`);
-
-    const stepId = newId('st');
-    const nowIso = new Date().toISOString();
-    const maxSort = this.db
-      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_so FROM todo_steps WHERE task_id = ?')
-      .get(taskId).max_so;
 
     this._withTx(() => {
+      const task = this.db.prepare('SELECT id, title FROM todo_tasks WHERE id = ?').get(taskId);
+      if (!task) throw new Error(`TODO_TASK_NOT_FOUND:${taskId}`);
+
+      const stepId = newId('st');
+      const nowIso = new Date().toISOString();
+      const maxSort = this.db
+        .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_so FROM todo_steps WHERE task_id = ?')
+        .get(taskId).max_so;
+
       this.db
         .prepare('INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at) VALUES (?, ?, ?, 0, ?, ?)')
         .run(stepId, taskId, clean.slice(0, 240), maxSort + 1, nowIso);
@@ -1004,37 +1013,41 @@ export class TodoStore {
   }
 
   toggleStep(stepId) {
-    const step = this.db.prepare('SELECT * FROM todo_steps WHERE id = ?').get(stepId);
-    if (!step) throw new Error(`TODO_STEP_NOT_FOUND:${stepId}`);
-
-    const nextCompleted = step.completed ? 0 : 1;
-    const nowIso = new Date().toISOString();
+    let taskId = null;
     this._withTx(() => {
+      const step = this.db.prepare('SELECT * FROM todo_steps WHERE id = ?').get(stepId);
+      if (!step) throw new Error(`TODO_STEP_NOT_FOUND:${stepId}`);
+
+      taskId = step.task_id;
+      const nextCompleted = step.completed ? 0 : 1;
+      const nowIso = new Date().toISOString();
       this.db.prepare('UPDATE todo_steps SET completed = ? WHERE id = ?').run(nextCompleted, stepId);
-      this.db.prepare('UPDATE todo_tasks SET updated_at = ? WHERE id = ?').run(nowIso, step.task_id);
+      this.db.prepare('UPDATE todo_tasks SET updated_at = ? WHERE id = ?').run(nowIso, taskId);
       this.pushUndo('step_toggle', `Шаг: ${step.title.slice(0, 35)}`, {
         stepId,
-        taskId: step.task_id,
+        taskId,
         prevCompleted: step.completed,
       });
     });
 
-    return this.getTask(step.task_id);
+    return this.getTask(taskId);
   }
 
   deleteStep(stepId) {
-    const step = this.db.prepare('SELECT * FROM todo_steps WHERE id = ?').get(stepId);
-    if (!step) throw new Error(`TODO_STEP_NOT_FOUND:${stepId}`);
-    const nowIso = new Date().toISOString();
-
+    let taskId = null;
     this._withTx(() => {
+      const step = this.db.prepare('SELECT * FROM todo_steps WHERE id = ?').get(stepId);
+      if (!step) throw new Error(`TODO_STEP_NOT_FOUND:${stepId}`);
+      taskId = step.task_id;
+      const nowIso = new Date().toISOString();
+
       this.pushUndo('step_restore', `Удалён шаг: ${step.title.slice(0, 35)}`, { stepRow: step });
       this.db.prepare('DELETE FROM todo_steps WHERE id = ?').run(stepId);
-      this.db.prepare('UPDATE todo_tasks SET updated_at = ? WHERE id = ?').run(nowIso, step.task_id);
-      this.syncFts(step.task_id);
+      this.db.prepare('UPDATE todo_tasks SET updated_at = ? WHERE id = ?').run(nowIso, taskId);
+      this.syncFts(taskId);
     });
 
-    return this.getTask(step.task_id);
+    return this.getTask(taskId);
   }
 
   createList({ name, icon = '📋', color = '#38bdf8' } = {}) {
@@ -1042,39 +1055,43 @@ export class TodoStore {
     if (!cleanName) throw new Error('TODO_LIST_NAME_REQUIRED');
     const id = newId('lst');
     const nowIso = new Date().toISOString();
-    const maxSort = this.db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_so FROM todo_lists').get().max_so;
     const cleanIcon = String(icon || '📋').trim().slice(0, 8) || '📋';
     const cleanColor = normalizeColor(color, '#38bdf8');
 
-    this.db
-      .prepare('INSERT INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, cleanName.slice(0, 80), cleanIcon, cleanColor, maxSort + 1, nowIso, nowIso);
+    this._withTx(() => {
+      const maxSort = this.db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_so FROM todo_lists').get().max_so;
+      this.db
+        .prepare('INSERT INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, cleanName.slice(0, 80), cleanIcon, cleanColor, maxSort + 1, nowIso, nowIso);
+    });
 
     return this.db.prepare('SELECT * FROM todo_lists WHERE id = ?').get(id);
   }
 
   updateList(id, { name, icon, color } = {}) {
-    const existing = this.db.prepare('SELECT * FROM todo_lists WHERE id = ?').get(id);
-    if (!existing) throw new Error(`TODO_LIST_NOT_FOUND:${id}`);
-    const cleanName = name !== undefined ? String(name || '').trim() : existing.name;
-    if (!cleanName) throw new Error('TODO_LIST_NAME_REQUIRED');
-    const cleanIcon = icon !== undefined ? (String(icon || '').trim().slice(0, 8) || existing.icon) : existing.icon;
-    const cleanColor = color !== undefined ? normalizeColor(color, existing.color) : existing.color;
-    const nowIso = new Date().toISOString();
+    this._withTx(() => {
+      const existing = this.db.prepare('SELECT * FROM todo_lists WHERE id = ?').get(id);
+      if (!existing) throw new Error(`TODO_LIST_NOT_FOUND:${id}`);
+      const cleanName = name !== undefined ? String(name || '').trim() : existing.name;
+      if (!cleanName) throw new Error('TODO_LIST_NAME_REQUIRED');
+      const cleanIcon = icon !== undefined ? (String(icon || '').trim().slice(0, 8) || existing.icon) : existing.icon;
+      const cleanColor = color !== undefined ? normalizeColor(color, existing.color) : existing.color;
+      const nowIso = new Date().toISOString();
 
-    this.db
-      .prepare('UPDATE todo_lists SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?')
-      .run(cleanName.slice(0, 80), cleanIcon, cleanColor, nowIso, id);
+      this.db
+        .prepare('UPDATE todo_lists SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?')
+        .run(cleanName.slice(0, 80), cleanIcon, cleanColor, nowIso, id);
+    });
 
     return this.db.prepare('SELECT * FROM todo_lists WHERE id = ?').get(id);
   }
 
   deleteList(id) {
-    const existing = this.db.prepare('SELECT * FROM todo_lists WHERE id = ?').get(id);
-    if (!existing) throw new Error(`TODO_LIST_NOT_FOUND:${id}`);
-    const assignedTaskIds = this.db.prepare('SELECT id FROM todo_tasks WHERE list_id = ?').all(id).map((r) => r.id);
-
     this._withTx(() => {
+      const existing = this.db.prepare('SELECT * FROM todo_lists WHERE id = ?').get(id);
+      if (!existing) throw new Error(`TODO_LIST_NOT_FOUND:${id}`);
+      const assignedTaskIds = this.db.prepare('SELECT id FROM todo_tasks WHERE list_id = ?').all(id).map((r) => r.id);
+
       this.pushUndo('restore_list', `Удалён список: ${existing.name.slice(0, 35)}`, {
         listRow: existing,
         taskIds: assignedTaskIds,
@@ -1242,13 +1259,34 @@ export class TodoStore {
 
   _restoreTaskRowUnlocked(r, stepRows = []) {
     const safeListId = r.list_id && this.db.prepare('SELECT id FROM todo_lists WHERE id = ?').get(r.list_id) ? r.list_id : null;
+    // Use UPSERT (ON CONFLICT DO UPDATE) instead of INSERT OR REPLACE so updating an existing row in-place
+    // NEVER deletes it first and therefore NEVER triggers ON DELETE CASCADE on todo_steps / SET NULL on todo_focus_sessions.
     this.db
       .prepare(`
-        INSERT OR REPLACE INTO todo_tasks (
+        INSERT INTO todo_tasks (
           id, list_id, title, notes, status, priority, important, in_my_day, my_day_date,
           due_date, due_time, recurrence, tags_json, estimated_minutes, focus_minutes,
           sort_order, completed_at, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          list_id = excluded.list_id,
+          title = excluded.title,
+          notes = excluded.notes,
+          status = excluded.status,
+          priority = excluded.priority,
+          important = excluded.important,
+          in_my_day = excluded.in_my_day,
+          my_day_date = excluded.my_day_date,
+          due_date = excluded.due_date,
+          due_time = excluded.due_time,
+          recurrence = excluded.recurrence,
+          tags_json = excluded.tags_json,
+          estimated_minutes = excluded.estimated_minutes,
+          focus_minutes = excluded.focus_minutes,
+          sort_order = excluded.sort_order,
+          completed_at = excluded.completed_at,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at
       `)
       .run(
         r.id, safeListId, r.title, r.notes, r.status, r.priority, r.important,
@@ -1258,8 +1296,14 @@ export class TodoStore {
       );
     if (stepRows.length > 0) {
       const insStep = this.db.prepare(`
-        INSERT OR REPLACE INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
+        INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          task_id = excluded.task_id,
+          title = excluded.title,
+          completed = excluded.completed,
+          sort_order = excluded.sort_order,
+          created_at = excluded.created_at
       `);
       for (const s of stepRows) {
         insStep.run(s.id, s.task_id, s.title, s.completed, s.sort_order, s.created_at);
@@ -1269,19 +1313,21 @@ export class TodoStore {
   }
 
   undo() {
-    const entry = this.db
-      .prepare('SELECT id, action_type, label, snapshot_json FROM todo_undo_log ORDER BY id DESC LIMIT 1')
-      .get();
-    if (!entry) return { undone: false };
-
-    let snap = {};
-    try {
-      snap = JSON.parse(entry.snapshot_json || '{}');
-    } catch {
-      snap = {};
-    }
+    let outcome = { undone: false };
 
     this._withTx(() => {
+      const entry = this.db
+        .prepare('SELECT id, action_type, label, snapshot_json FROM todo_undo_log ORDER BY id DESC LIMIT 1')
+        .get();
+      if (!entry) return;
+
+      let snap = {};
+      try {
+        snap = JSON.parse(entry.snapshot_json || '{}');
+      } catch {
+        snap = {};
+      }
+
       if (entry.action_type === 'delete_task' && snap.taskId) {
         this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(snap.taskId);
         this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(snap.taskId);
@@ -1304,7 +1350,17 @@ export class TodoStore {
       } else if (entry.action_type === 'restore_list' && snap.listRow) {
         const l = snap.listRow;
         this.db
-          .prepare('INSERT OR REPLACE INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .prepare(`
+            INSERT INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name,
+              icon = excluded.icon,
+              color = excluded.color,
+              sort_order = excluded.sort_order,
+              created_at = excluded.created_at,
+              updated_at = excluded.updated_at
+          `)
           .run(l.id, l.name, l.icon, l.color, l.sort_order, l.created_at, new Date().toISOString());
         for (const tid of snap.taskIds || []) {
           this.db.prepare('UPDATE todo_tasks SET list_id = ? WHERE id = ?').run(l.id, tid);
@@ -1339,15 +1395,25 @@ export class TodoStore {
         const s = snap.stepRow;
         if (this.db.prepare('SELECT id FROM todo_tasks WHERE id = ?').get(s.task_id)) {
           this.db
-            .prepare('INSERT OR REPLACE INTO todo_steps (id, task_id, title, completed, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+            .prepare(`
+              INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
+              VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                task_id = excluded.task_id,
+                title = excluded.title,
+                completed = excluded.completed,
+                sort_order = excluded.sort_order,
+                created_at = excluded.created_at
+            `)
             .run(s.id, s.task_id, s.title, s.completed, s.sort_order, s.created_at);
           this.syncFts(s.task_id);
         }
       }
       this.db.prepare('DELETE FROM todo_undo_log WHERE id = ?').run(entry.id);
+      outcome = { undone: true, actionType: entry.action_type, label: entry.label };
     });
 
-    return { undone: true, actionType: entry.action_type, label: entry.label };
+    return outcome;
   }
 
   exportJson() {

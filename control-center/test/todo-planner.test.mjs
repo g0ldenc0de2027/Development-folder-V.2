@@ -350,3 +350,77 @@ test('T-400 UI Modal & Drawer Click Propagation: no inline onclick handlers swal
   const appSrc = await fs.readFile(path.join(uiDir, 'app.mjs'), 'utf8');
   assert.match(appSrc, /btn\.classList\.contains\('backdrop'\)\s*&&\s*ev\.target\s*!==\s*btn/);
 });
+
+test('T-401 Regressions: undo preserves steps (ON CONFLICT UPSERT), Markdown protects inline code, 29.02 resolves, and PS1 time regex ignores bare numbers', async (t) => {
+  const { dir, dbPath } = await makeTempDbDir();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const store = new TodoStore({ dbPath });
+  const task = store.createTask({ title: 'Задача с шагами и фокусом' });
+  store.addStep(task.id, 'Шаг 1 — важный');
+  store.addStep(task.id, 'Шаг 2 — контрольный');
+  store.logFocusSession({ taskId: task.id, mode: 'pomodoro', minutes: 25 });
+
+  // Undo updateTask must NOT cascade-delete todo_steps or orphan focus sessions (P0-1)
+  store.updateTask(task.id, { title: 'Переименованная задача', priority: 1 });
+  store.undo();
+  const afterUpdateUndo = store.getTask(task.id);
+  assert.equal(afterUpdateUndo.title, 'Задача с шагами и фокусом');
+  assert.equal(afterUpdateUndo.steps.length, 2);
+
+  // Undo non-delete bulkAction must NOT cascade-delete todo_steps (P0-1)
+  store.bulkAction({ taskIds: [task.id], operation: 'important' });
+  store.undo();
+  const afterBulkUndo = store.getTask(task.id);
+  assert.equal(afterBulkUndo.important, false);
+  assert.equal(afterBulkUndo.steps.length, 2);
+  store.close();
+
+  // Leap-day 29.02 on non-leap year 2026 must resolve to 2028-02-29 + prepositions "во"/"до" stripped (P2-5)
+  const leapParsed = parseTodoQuickInput('Поздравить 29.02', new Date(2026, 2, 1, 10, 0, 0));
+  assert.equal(leapParsed.dueDate, '2028-02-29');
+  const prepParsed = parseTodoQuickInput('Созвон во вторник до завтра', new Date(2026, 11, 14, 10, 0, 0));
+  assert.doesNotMatch(prepParsed.title, /\bво\s*$|\bдо\s*$/);
+
+  // Markdown preview hides save button & protects inline code `*` (P0-2, P2-5)
+  const mdCode = renderSafeTodoMarkdown('Вычислить `a * b * c` и [ссылка](https://example.com/?x=1*2)');
+  assert.match(mdCode, /<code>a \* b \* c<\/code>/);
+  assert.doesNotMatch(mdCode, /<em>.*b.*<\/em>/);
+
+  const previewHtml = renderTodoViewHtml({
+    todo: {
+      smartList: 'my_day',
+      selectedTaskId: afterBulkUndo.id,
+      notesPreview: true,
+      data: {
+        today: '2026-12-15',
+        lists: [],
+        counts: { my_day: 1, inbox: 1, important: 0, planned: 0, overdue: 0, all: 1, completed: 0, byList: {} },
+        tags: [],
+        tasks: [afterBulkUndo],
+        suggestions: [],
+        focusStats: { todayMinutes: 25, todaySessions: 1, totalMinutes: 25 },
+        stats: { completedToday: 0, completedWeek: 0, streakDays: 0, myDayTotal: 1, myDayDone: 0, myDayPct: 0 },
+        undoCount: 0,
+      },
+    },
+  });
+  assert.doesNotMatch(previewHtml, /data-action="todo-save-notes"/);
+
+  // PowerShell Get-TodoNlpChips time regex must NOT match "Купить 2 яблока" and MUST match full "15:00" (P0-4)
+  if (process.platform === 'win32') {
+    const ps1Path = path.resolve('scripts', 'win-quick-capture.ps1').replace(/'/g, "''");
+    const cmd = [
+      `$raw = Get-Content -LiteralPath '${ps1Path}' -Raw`,
+      "$m = [regex]::Match($raw, 'function Get-TodoNlpChips\\s*\\{[\\s\\S]*?^\\}', 'Multiline')",
+      'Invoke-Expression $m.Value',
+      "$a = @(Get-TodoNlpChips -Text 'Купить 2 яблока')",
+      "$b = @(Get-TodoNlpChips -Text 'Созвон в 15:00')",
+      '[PSCustomObject]@{ a = $a; b = $b } | ConvertTo-Json -Compress -Depth 4',
+    ].join('; ');
+    const out = await execFileAsync('pwsh', ['-NoProfile', '-Command', cmd]);
+    const parsedOut = JSON.parse(out.stdout);
+    assert.equal(parsedOut.a.length, 0);
+    assert.equal(parsedOut.b[0].Label, '⏰ 15:00');
+  }
+});

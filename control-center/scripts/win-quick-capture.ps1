@@ -73,7 +73,9 @@ if (-not $nodeCmd) {
     throw 'NODE_EXECUTABLE_NOT_FOUND'
 }
 $nodePath = $nodeCmd.Source
-$effectiveDataDir = if ($DataDir) { $DataDir } else { $pluginRoot }
+$effectiveDataDir = if ($DataDir) { $DataDir } elseif ($env:DF_CONTROL_DATA_DIR) { $env:DF_CONTROL_DATA_DIR } else { $pluginRoot }
+$effectiveDataDir = $effectiveDataDir.TrimEnd('\')
+if (-not $effectiveDataDir) { $effectiveDataDir = $pluginRoot.TrimEnd('\') }
 $parsedHotkey = Parse-HotkeySpec -Spec $Hotkey
 
 if ($DryRun) {
@@ -114,7 +116,7 @@ function Install-StartupShortcut {
     try {
         $sc = $wsh.CreateShortcut($startupLnkPath)
         $sc.TargetPath = $pwshPath
-        $sc.Arguments = "-NoProfile -STA -WindowStyle Hidden -File `"$PSCommandPath`" -Hotkey `"$($parsedHotkey.Normalized)`" -DataDir `"$effectiveDataDir`""
+        $sc.Arguments = "-NoProfile -STA -WindowStyle Hidden -File `"$PSCommandPath`" -Hotkey `"$($parsedHotkey.Normalized)`" -DataDir `"$($effectiveDataDir.TrimEnd('\'))`""
         $sc.WorkingDirectory = $pluginRoot
         $sc.WindowStyle = 7 # Minimized / hidden
         $sc.Description = 'DF Control Center To-Do Global Quick Capture'
@@ -142,7 +144,16 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Thr
 
 $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Local\DF_ControlCenter_TodoQuickCapture', [ref]$createdNew)
-if (-not $createdNew) {
+$hasMutex = $createdNew
+if (-not $hasMutex) {
+    try {
+        $hasMutex = $mutex.WaitOne(1500)
+    } catch [System.Threading.AbandonedMutexException] {
+        $hasMutex = $true
+    }
+}
+if (-not $hasMutex) {
+    try { $mutex.Dispose() } catch {}
     exit 0
 }
 
@@ -218,22 +229,22 @@ function Get-TodoNlpChips {
     $chips = [System.Collections.Generic.List[object]]::new()
     if ([string]::IsNullOrWhiteSpace($Text)) { return $chips }
 
-    if ($Text -match '(?i)(?:^|\s)(сегодня|today|завтра|tomorrow|послезавтра|dayafter|\+\d{1,3}[dд]|\d{4}-\d{2}-\d{2}|(?<!\d)\d{2}\.\d{2}(?:\.\d{2,4})?)(?=[,.;:!?\s]|$)') {
+    if ($Text -match '(?i)(?:^|\s)(сегодня|today|завтра|tomorrow|послезавтра|dayafter|через\s+\d{1,3}\s*(?:д|дн|дня|дней)|\+\d{1,3}[dд]|\d{4}-\d{2}-\d{2}|(?<!\d)\d{2}\.\d{2}(?:\.\d{2,4})?)(?=[,.;:!?\s]|$)') {
         $chips.Add(@{ Label = "📅 $($Matches[1])"; Bg = '#0C4A6E'; Fg = '#38BDF8' })
     }
-    if ($Text -match '(?i)(?:^|\s)(?:в\s+|@)?([01]?\d|2[0-3]:[0-5]\d)(?=[,.;:!?\s]|$)') {
+    if ($Text -match '(?i)(?:^|\s)(?:в\s+|@)?((?:[01]?\d|2[0-3]):[0-5]\d)(?=[,.;:!?\s]|$)') {
         $chips.Add(@{ Label = "⏰ $($Matches[1])"; Bg = '#0C4A6E'; Fg = '#7DD3FC' })
     }
     if ($Text -match '(?i)(?:^|\s)!(p?[1-4]|срочно|urgent|высокий|high|средний|medium|med|низкий|low)(?=[,.;:!?\s]|$)') {
         $chips.Add(@{ Label = "🔥 !$($Matches[1])"; Bg = '#7F1D1D'; Fg = '#FCA5A5' })
     }
-    if ($Text -match '(?i)(?:^|\s)(!важно|!star|[*★])(?=[,.;:!?\s]|$)') {
+    if ($Text -match '(?i)(?:^|\s)(!важно|!star|!important|[*★])(?=[,.;:!?\s]|$)') {
         $chips.Add(@{ Label = '★ Важно'; Bg = '#78350F'; Fg = '#FCD34D' })
     }
     if ($Text -match '(?i)(?:^|\s)@(мойдень|мой_день|myday|день)(?=[,.;:!?\s]|$)') {
         $chips.Add(@{ Label = '☀ Мой день'; Bg = '#064E3B'; Fg = '#34D399' })
     }
-    if ($Text -match '(?i)(?:^|\s)(каждый\s+день|ежедневно|daily|по\s+будням|weekdays|еженедельно|weekly|ежемесячно|monthly)(?=[,.;:!?\s]|$)') {
+    if ($Text -match '(?i)(?:^|\s)(каждый\s+день|ежедневно|daily|по\s+будням|weekdays|каждую\s+неделю|еженедельно|weekly|каждый\s+месяц|ежемесячно|monthly)(?=[,.;:!?\s]|$)') {
         $chips.Add(@{ Label = "🔁 $($Matches[1])"; Bg = '#1E1B4B'; Fg = '#A5B4FC' })
     }
     if ($Text -match '(?i)(?:^|\s)~(\d{1,3}(?:[.,]\d)?\s*(?:h|ч|m|м|min|мин)?)(?=[,.;:!?\s]|$)') {
@@ -310,6 +321,11 @@ $hotkeyBadge.Text = $parsedHotkey.Normalized
 $brushConv = [System.Windows.Media.BrushConverter]::new()
 $script:allowDeactivateHide = $true
 $script:cachedLists = @()
+$script:listFetchInFlight = $false
+$script:submitting = $false
+$script:hideTimer = $null
+$script:metaFile = Join-Path $effectiveDataDir 'todo-hotkey.json'
+$script:errFile = Join-Path $effectiveDataDir 'todo-hotkey-error.txt'
 
 function Render-PreviewChips {
     param([string]$Text)
@@ -357,16 +373,96 @@ function Apply-ListsToPicker {
 }
 
 function Refresh-ListPickerAsync {
+    if ($script:listFetchInFlight) { return }
+    $script:listFetchInFlight = $true
     try {
-        $res = Invoke-TodoCli -CliArgs @('lists')
-        if ($res -and $res.ok -and $res.lists) {
-            $script:cachedLists = @($res.lists)
-            Apply-ListsToPicker -Lists $script:cachedLists
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $nodePath
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $psi.ArgumentList.Add($cliPath)
+        if ($effectiveDataDir) {
+            $psi.ArgumentList.Add('--data-dir')
+            $psi.ArgumentList.Add($effectiveDataDir)
         }
-    } catch {}
+        $psi.ArgumentList.Add('lists')
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($null -eq $proc) {
+            $script:listFetchInFlight = $false
+            return
+        }
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $startedAt = [DateTime]::UtcNow
+        $poll = New-Object System.Windows.Threading.DispatcherTimer
+        $poll.Interval = [TimeSpan]::FromMilliseconds(45)
+        $poll.Add_Tick({
+            param($s)
+            try {
+                if (-not $proc.HasExited) {
+                    if (([DateTime]::UtcNow - $startedAt).TotalSeconds -lt 10) { return }
+                    try { $proc.Kill($true) } catch {}
+                }
+                $s.Stop()
+                [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask, $errTask), 500)
+                if ($proc.ExitCode -eq 0 -and -not $listPicker.IsDropDownOpen) {
+                    $stdout = $outTask.GetAwaiter().GetResult()
+                    if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+                        $res = $stdout | ConvertFrom-Json
+                        if ($res -and $res.ok -and $res.lists) {
+                            $script:cachedLists = @($res.lists)
+                            Apply-ListsToPicker -Lists $script:cachedLists
+                        }
+                    }
+                }
+            } catch {} finally {
+                try { $proc.Dispose() } catch {}
+                $script:listFetchInFlight = $false
+            }
+        })
+        $poll.Start()
+    } catch {
+        $script:listFetchInFlight = $false
+    }
+}
+
+function Set-WindowPositionOnCursorScreen {
+    $cursor = [System.Windows.Forms.Cursor]::Position
+    $wa = [System.Windows.Forms.Screen]::FromPoint($cursor).WorkingArea
+    $dpiX = 1.0
+    $dpiY = 1.0
+    $ps = [System.Windows.PresentationSource]::FromVisual($window)
+    if ($ps -and $ps.CompositionTarget) {
+        $m = $ps.CompositionTarget.TransformFromDevice
+        $dpiX = $m.M11
+        $dpiY = $m.M22
+    }
+    $waLeft = $wa.Left * $dpiX
+    $waTop = $wa.Top * $dpiY
+    $waWidth = $wa.Width * $dpiX
+    $waHeight = $wa.Height * $dpiY
+    $window.Left = $waLeft + (($waWidth - $window.Width) / 2)
+    $window.Top = $waTop + ($waHeight * 0.16)
 }
 
 function Show-CaptureWindow {
+    if ($script:hideTimer) {
+        try { $script:hideTimer.Stop() } catch {}
+        $script:hideTimer = $null
+    }
+    if ($window.IsVisible) {
+        Set-WindowPositionOnCursorScreen
+        $window.Activate() | Out-Null
+        $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle
+        [void][DFTodoWin32]::SetForegroundWindow($hwnd)
+        $captureInput.Focus() | Out-Null
+        [void][System.Windows.Input.Keyboard]::Focus($captureInput)
+        return
+    }
     if ($listPicker.Items.Count -eq 0) {
         Apply-ListsToPicker -Lists $script:cachedLists
     }
@@ -374,17 +470,18 @@ function Show-CaptureWindow {
     $notesInput.Text = ''
     $notesInput.Visibility = [System.Windows.Visibility]::Collapsed
     $btnToggleNotes.Content = '+ Заметка'
+    $chkMyDay.IsChecked = $true
+    $chkImportant.IsChecked = $false
     Render-PreviewChips -Text ''
     $statusText.Foreground = $brushConv.ConvertFromString('#94A3B8')
     $statusText.Text = 'NLP: сегодня · завтра · 15:00 · !1..4 · * · #тег · @мойдень · ~25м'
-    $wa = [System.Windows.SystemParameters]::WorkArea
-    $window.Left = $wa.Left + (($wa.Width - $window.Width) / 2)
-    $window.Top = $wa.Top + ($wa.Height * 0.16)
     $window.Show()
+    Set-WindowPositionOnCursorScreen
     $window.Activate() | Out-Null
     $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle
     [void][DFTodoWin32]::SetForegroundWindow($hwnd)
     $captureInput.Focus() | Out-Null
+    [void][System.Windows.Input.Keyboard]::Focus($captureInput)
 
     [void]$window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [Action]{
         Refresh-ListPickerAsync
@@ -392,12 +489,15 @@ function Show-CaptureWindow {
 }
 
 function Submit-Capture {
+    if ($script:submitting) { return }
     $rawText = $captureInput.Text.Trim()
     if (-not $rawText) {
         $statusText.Foreground = $brushConv.ConvertFromString('#FBBF24')
         $statusText.Text = 'Введите текст задачи или мысли'
         return
     }
+    $script:submitting = $true
+    $btnSave.IsEnabled = $false
     try {
         $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($rawText))
         $cliArgs = [System.Collections.Generic.List[string]]::new()
@@ -417,20 +517,30 @@ function Submit-Capture {
             $cliArgs.Add([string]$listPicker.SelectedItem.Tag)
         }
         $res = Invoke-TodoCli -CliArgs $cliArgs.ToArray()
-        $savedTitle = if ($res.task.title) { $res.task.title } else { $rawText }
+        $taskProp = if ($res) { $res.PSObject.Properties['task'] } else { $null }
+        $taskObj = if ($taskProp) { $taskProp.Value } else { $null }
+        $titleProp = if ($taskObj) { $taskObj.PSObject.Properties['title'] } else { $null }
+        $savedTitle = if ($titleProp -and $titleProp.Value) { [string]$titleProp.Value } else { $rawText }
         $statusText.Foreground = $brushConv.ConvertFromString('#34D399')
         $statusText.Text = "✓ Сохранено: $savedTitle"
-        $timer = New-Object System.Windows.Threading.DispatcherTimer
-        $timer.Interval = [TimeSpan]::FromMilliseconds(300)
-        $timer.Add_Tick({
+        if ($script:hideTimer) {
+            try { $script:hideTimer.Stop() } catch {}
+        }
+        $script:hideTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:hideTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+        $script:hideTimer.Add_Tick({
             param($s)
             $s.Stop()
+            $script:hideTimer = $null
             $window.Hide()
         })
-        $timer.Start()
+        $script:hideTimer.Start()
     } catch {
         $statusText.Foreground = $brushConv.ConvertFromString('#F87171')
         $statusText.Text = "Ошибка: $($_.Exception.Message)"
+    } finally {
+        $script:submitting = $false
+        $btnSave.IsEnabled = $true
     }
 }
 
@@ -452,6 +562,16 @@ $btnSave.Add_Click({ Submit-Capture })
 $captureInput.Add_PreviewKeyDown({
     param($s, $e)
     if ($e.Key -eq [System.Windows.Input.Key]::Enter) {
+        $e.Handled = $true
+        Submit-Capture
+    } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+        $e.Handled = $true
+        $window.Hide()
+    }
+})
+$notesInput.Add_PreviewKeyDown({
+    param($s, $e)
+    if ($e.Key -eq [System.Windows.Input.Key]::Enter -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
         $e.Handled = $true
         Submit-Capture
     } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
@@ -493,6 +613,10 @@ $hotkeyHost.AddHook($hook)
 
 $regOk = [DFTodoWin32]::RegisterHotKey($hotkeyHost.Handle, $HOTKEY_ID, $parsedHotkey.ModifiersMask, $parsedHotkey.VkCode)
 if (-not $regOk) {
+    try {
+        [System.IO.Directory]::CreateDirectory($effectiveDataDir) | Out-Null
+        [System.IO.File]::WriteAllText($script:errFile, "HOTKEY_REGISTER_FAILED:$($parsedHotkey.Normalized)", [System.Text.UTF8Encoding]::new($false))
+    } catch {}
     $hotkeyHost.Dispose()
     $stopEvent.Dispose()
     $mutex.ReleaseMutex()
@@ -500,10 +624,25 @@ if (-not $regOk) {
     throw "HOTKEY_REGISTER_FAILED:$($parsedHotkey.Normalized)"
 }
 
+# Publish live runtime metadata only after RegisterHotKey succeeded
+try {
+    if (Test-Path -LiteralPath $script:errFile) {
+        Remove-Item -LiteralPath $script:errFile -Force -ErrorAction SilentlyContinue
+    }
+    [System.IO.Directory]::CreateDirectory($effectiveDataDir) | Out-Null
+    $metaJson = [PSCustomObject]@{
+        pid          = $PID
+        hotkey       = $parsedHotkey.Normalized
+        startedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+    } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($script:metaFile, ($metaJson + "`n"), [System.Text.UTF8Encoding]::new($false))
+} catch {}
+
 # System Tray icon + menu
 $notifyIcon = New-Object System.Windows.Forms.NotifyIcon
 $notifyIcon.Icon = [System.Drawing.SystemIcons]::Application
-$notifyIcon.Text = "DF To-Do Quick Capture ($($parsedHotkey.Normalized))"
+$rawTrayText = "DF To-Do Quick Capture ($($parsedHotkey.Normalized))"
+$notifyIcon.Text = if ($rawTrayText.Length -gt 63) { $rawTrayText.Substring(0, 63) } else { $rawTrayText }
 $notifyIcon.Visible = $true
 
 $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
@@ -536,11 +675,22 @@ $notifyIcon.Add_MouseClick({
 $app = New-Object System.Windows.Application
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
 
+function Remove-OwnedHotkeyMeta {
+    try {
+        if (Test-Path -LiteralPath $script:metaFile) {
+            $rawMeta = Get-Content -LiteralPath $script:metaFile -Raw -ErrorAction SilentlyContinue
+            if ($rawMeta) {
+                $parsedMeta = $rawMeta | ConvertFrom-Json -ErrorAction SilentlyContinue
+                if ($parsedMeta -and [int]$parsedMeta.pid -eq $PID) {
+                    Remove-Item -LiteralPath $script:metaFile -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch {}
+}
+
 $cleanupAndExit = {
-    $metaFile = Join-Path $effectiveDataDir 'todo-hotkey.json'
-    if (Test-Path -LiteralPath $metaFile) {
-        Remove-Item -LiteralPath $metaFile -Force -ErrorAction SilentlyContinue
-    }
+    Remove-OwnedHotkeyMeta
     try { [void][DFTodoWin32]::UnregisterHotKey($hotkeyHost.Handle, $HOTKEY_ID) } catch {}
     try { $hotkeyHost.Dispose() } catch {}
     try { $notifyIcon.Visible = $false; $notifyIcon.Dispose() } catch {}
@@ -569,6 +719,7 @@ if ($OpenImmediately) {
 try {
     [void]$app.Run()
 } finally {
+    Remove-OwnedHotkeyMeta
     try { $stopWatcher.Stop() } catch {}
     try { [void][DFTodoWin32]::UnregisterHotKey($hotkeyHost.Handle, $HOTKEY_ID) } catch {}
     try { $hotkeyHost.Dispose() } catch {}
