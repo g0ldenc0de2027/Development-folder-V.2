@@ -7,10 +7,11 @@
     "description": "Safe local Control Plane, SDD verification, Manual Relay contracts, Supply-Chain SARIF, Client Contour, and Governance Analytics without autonomous write-capable runners.",
     "cli": {
       "entrypoint": "scripts/df.ps1",
-      "commandCount": 18,
+      "commandCount": 21,
       "commands": [
         "help", "version", "doctor", "task", "kb", "gate", "spec", "pr",
-        "viewer", "mcp", "agents", "new", "handover", "backup", "deps", "profile", "template", "orch"
+        "viewer", "mcp", "agents", "new", "handover", "backup", "deps", "profile", "template", "orch",
+        "desk", "ask", "approve"
       ]
     },
     "mcp": {

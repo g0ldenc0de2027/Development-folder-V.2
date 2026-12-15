@@ -60,7 +60,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
 
 Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command supports structured `-Json` output.
 
-- `df help` — The [capability map](../config/capability-map.json#L10) lists 18 top-level commands. The [T-270 guide dated 7 December 2026](https://github.com/g0ldenc0de2027/Development-folder-V.2/blob/21e4815d494373e3612371c34c16c71c9214a874/docs/studio-v3-guide.en.md#L63) said it “lists all 17 supported commands (`df help -Json`).”
+- `df help` — The [capability map](../config/capability-map.json#L10) lists 21 top-level commands. The [T-270 guide dated 7 December 2026](https://github.com/g0ldenc0de2027/Development-folder-V.2/blob/21e4815d494373e3612371c34c16c71c9214a874/docs/studio-v3-guide.en.md#L63) said it “lists all 17 supported commands (`df help -Json`).”
 - `df version` — prints CLI version, PowerShell version, active `HEAD`, branch, and repository metadata.
 - `df doctor` — runs 5 baseline health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), `-Deep` Studio diagnostics (adding `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`), or `df doctor -Release` 14-check release readiness verification (adding `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — manages isolated linked task worktrees and orchestration packets:
@@ -121,6 +121,18 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df orch verify-chain [-DbPath <file.sqlite>] [-Json]` — verifies the SHA-256 hash chain over `events` and fails closed on tampering;
   - `df orch stats [-Provider <id>] [-Model <id>] [-Channel <CLI|API|IDE_RELAY|LOCAL>] [-OnlyGreen] [-DbPath <file.sqlite>] [-Json]` — inspects per-model telemetry, token/cache economics, and `GREEN`/`RED` dispatch eligibility;
   - `df orch reconcile [-BootId <id>] [-DbPath <file.sqlite>] [-Json]` — reconciles orphaned `STARTING`/`RUNNING` runs after a crash or reboot (`QUEUED` or `NEEDS_OWNER`).
+- `df desk` — manages DF Studio Desk file-first dialog threads (`df.dialog.v0` inside local non-Git, non-cloud-sync `dataRoot`), two-tier AI roster (`ai-roster.json`), pre-dispatch Dual-KB 2.0 recall, Exchange queue bridge, 90-day TTL purge, and clean Git summary export (`OperatorDesk.psm1`):
+  - `df desk init [-DataRoot <dir>] [-Force] [-Json]`
+  - `df desk roster list|enable|disable|lead|add|set [-DataRoot <dir>] [-AgentId <id>] [-Json]`
+  - `df desk new -Title <text> [-Intent <intent>] [-DispatchMode <mode>] [-TaskId T-NNN] [-DataRoot <dir>] [-ProjectRoot <dir>] [-Json]`
+  - `df desk list|read [-ThreadId <id>] [-DataRoot <dir>] [-Json]`
+  - `df desk dispatch -ThreadId <id> (-Prompt <text>|-PromptFile <file>) [-Agents <csv>] [-Preset <id>] [-AllEnabled] [-DispatchMode <mode>] [-LeadAgentId <id>] [-QuorumMin <n>] [-ExchangeRoot <dir>] [-SharedKbRoot <dir>] [-IncludeManualRelay] [-AllowRedactedManualRelay] [-DryRun] [-Json]`
+  - `df desk collect|synthesize -ThreadId <id> [-AgentId <id>] [-QuorumMin <n>] [-ForceQuorum] [-Json]`
+  - `df desk export -ThreadId <id> -TaskId T-NNN [-DryRun] [-Json]` — exports only final synthesis and gate decisions (`6A`).
+  - `df desk purge [-Mode manual|auto] [-TtlDays 90] [-ThreadId <id>] [-Archive] [-DryRun] [-Json]`
+  - `df desk status [-DataRoot <dir>] [-ExchangeRoot <dir>] [-HubRoot <dir>] [-OwnerDecisionsPath <file>] [-Json]`
+- `df ask` — records an operator question or message into a Studio Desk thread (`-ThreadId <id>`, `-Text <text>` or `-TextFile <file>`, `-ClientMessageId <id>`, `-ExpectedVersion <n>`, defaulting to read-only `question` without creating a branch, `worktree`, or `permit`).
+- `df approve` — records an idempotent owner gate decision (`-ThreadId <id>`, `-GateType DISPATCH|SCOPE_EXPAND|G4_SPEC|G7_MERGE|G9_RELEASE|G10_UAT|POLICY_ADMIN|KILL_SWITCH`, `-Decision APPROVED|REJECTED|NEEDS_REWORK`, `-OperationKey <key>`, `-TargetSha256 <sha>`, `-ConfirmStep2`, `-Rationale <text>`).
 
 ## 4. Configuration
 

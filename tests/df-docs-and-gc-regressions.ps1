@@ -148,7 +148,7 @@ foreach ($marker in $versionMarkers) {
 $helpRes = Invoke-FixtureDf -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json runs for guide parity check'
 $helpCmds = @(($helpRes.StdOut | ConvertFrom-Json).commands | ForEach-Object { [string]$_.name })
-Assert-That ($helpCmds.Count -eq 18) 'df help reports 18 documented commands'
+Assert-That ($helpCmds.Count -eq 21) 'df help reports 21 documented commands'
 
 foreach ($docPair in @(
     @{ path = (Join-Path $repoRoot 'docs/studio-v3-guide.ru.md'); label = 'RU' },

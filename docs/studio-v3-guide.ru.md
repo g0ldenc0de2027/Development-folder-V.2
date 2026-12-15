@@ -60,7 +60,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
 
 Единая точка входа: `scripts/df.ps1` (или `scripts/df.cmd`). Все команды поддерживают структурированный вывод `-Json`.
 
-- `df help` — В [карте возможностей](../config/capability-map.json#L10) указано 18 команд верхнего уровня. В [руководстве T-270 от 7 декабря 2026 года](https://github.com/g0ldenc0de2027/Development-folder-V.2/blob/21e4815d494373e3612371c34c16c71c9214a874/docs/studio-v3-guide.ru.md#L63) описание было таким: «перечисляет доступные 17 команд и краткую справку (`df help -Json`)».
+- `df help` — В [карте возможностей](../config/capability-map.json#L10) указано 21 команда верхнего уровня. В [руководстве T-270 от 7 декабря 2026 года](https://github.com/g0ldenc0de2027/Development-folder-V.2/blob/21e4815d494373e3612371c34c16c71c9214a874/docs/studio-v3-guide.ru.md#L63) описание было таким: «перечисляет доступные 17 команд и краткую справку (`df help -Json`)».
 - `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
 - `df doctor` — диагностика по 5 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), расширенная проверка `-Deep` (плюс `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`) и релизный контроль `df doctor -Release` по 14 проверкам (включая `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — полный жизненный цикл изолированных задач и оркестрация:
@@ -125,6 +125,18 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
   - `df orch verify-chain [-DbPath <file.sqlite>] [-Json]` — проверяет криптографическую SHA-256 hash-chain целостность журнала событий с fail-closed отказом при подмене;
   - `df orch stats [-Provider <id>] [-Model <id>] [-Channel <CLI|API|IDE_RELAY|LOCAL>] [-OnlyGreen] [-DbPath <file.sqlite>] [-Json]` — возвращает статистику по моделям, токенам, кэшу, стоимости и индикатору `GREEN`/`RED`;
   - `df orch reconcile [-BootId <id>] [-DbPath <file.sqlite>] [-Json]` — сверяет прерванные запуски после крэша/перезагрузки (`STARTING`/`RUNNING` -> `QUEUED` или `NEEDS_OWNER`).
+- `df desk` — управление операторским контуром DF Studio Desk (`OperatorDesk.psm1`, треды `df.dialog.v0` в локальном `dataRoot` вне Git/облачных папок, двухуровневый Пульт ИИ `ai-roster.json`, pre-dispatch `Dual-KB 2.0`, мост в каталоги очередей агентов и хаб релиза, 90-дневный TTL с ручной/автоочисткой и чистый экспорт итогов в Git):
+  - `df desk init [-DataRoot <dir>] [-Force] [-Json]`
+  - `df desk roster list|enable|disable|lead|add|set [-DataRoot <dir>] [-AgentId <id>] [-Json]`
+  - `df desk new -Title <text> [-Intent <intent>] [-DispatchMode <mode>] [-TaskId T-NNN] [-DataRoot <dir>] [-ProjectRoot <dir>] [-Json]`
+  - `df desk list|read [-ThreadId <id>] [-DataRoot <dir>] [-Json]`
+  - `df desk dispatch -ThreadId <id> (-Prompt <text>|-PromptFile <file>) [-Agents <csv>] [-Preset <id>] [-AllEnabled] [-DispatchMode <mode>] [-LeadAgentId <id>] [-QuorumMin <n>] [-ExchangeRoot <dir>] [-SharedKbRoot <dir>] [-IncludeManualRelay] [-AllowRedactedManualRelay] [-DryRun] [-Json]`
+  - `df desk collect|synthesize -ThreadId <id> [-AgentId <id>] [-QuorumMin <n>] [-ForceQuorum] [-Json]`
+  - `df desk export -ThreadId <id> -TaskId T-NNN [-DryRun] [-Json]` — экспортирует только финальный синтез и решения гейтов (`6А`).
+  - `df desk purge [-Mode manual|auto] [-TtlDays 90] [-ThreadId <id>] [-Archive] [-DryRun] [-Json]`
+  - `df desk status [-DataRoot <dir>] [-ExchangeRoot <dir>] [-HubRoot <dir>] [-OwnerDecisionsPath <file>] [-Json]`
+- `df ask` — запись вопроса/сообщения оператора в тред Studio Desk (`-ThreadId <id>`, `-Text <text>` или `-TextFile <file>`, `-ClientMessageId <id>`, `-ExpectedVersion <n>`, `-Intent question` по умолчанию строго read-only без создания ветки/`worktree`/`permit`).
+- `df approve` — идемпотентное утверждение раздельных гейтов оператора (`-ThreadId <id>`, `-GateType DISPATCH|SCOPE_EXPAND|G4_SPEC|G7_MERGE|G9_RELEASE|G10_UAT|POLICY_ADMIN|KILL_SWITCH`, `-Decision APPROVED|REJECTED|NEEDS_REWORK`, `-OperationKey <key>`, `-TargetSha256 <sha>`, `-ConfirmStep2`, `-Rationale <text>`).
 
 ## 4. Настройки
 
