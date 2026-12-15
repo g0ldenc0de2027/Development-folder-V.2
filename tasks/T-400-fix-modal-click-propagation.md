@@ -1,6 +1,6 @@
 # T-400 — Fix modal/drawer click propagation bug in Control Center UI
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 
