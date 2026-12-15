@@ -28,7 +28,21 @@ function sha256Hex(text) {
 
 const ISO_TS_RE = /\b20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi;
-const VOLATILE_RE = /(?:current\s+(?:time|date|timestamp)|session[_\s]?id\s*[:=]|pid\s*[:=])/gi;
+const VOLATILE_RE = /(?:current\s+(?:time|date|timestamp)|session[_\s]?id\s*[:=]|pid\s*[:=])/i;
+const MAX_CAS_ENTRY_BYTES = 256 * 1024;
+const fileWriteChains = new Map();
+
+function serializeFileMutation(filePath, fn) {
+  const key = path.resolve(String(filePath || 'default'));
+  const prev = fileWriteChains.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  const tail = next.then(() => {}, () => {});
+  fileWriteChains.set(key, tail);
+  tail.then(() => {
+    if (fileWriteChains.get(key) === tail) fileWriteChains.delete(key);
+  });
+  return next;
+}
 
 /**
  * Checks static prompt sections for prefix-busting anti-patterns.
@@ -572,29 +586,31 @@ export async function recordLocalCacheSaving(store, {
 } = {}) {
   if (!store?.roots?.dataDir) return null;
   const filePath = path.join(store.roots.dataDir, STATS_FILENAME);
-  const stats = (await readJsonSafe(filePath, null)) || emptyStats();
-  if (!stats.byAgent || typeof stats.byAgent !== 'object') stats.byAgent = {};
-  const row = ensureAgentStat(stats, providerId);
+  return await serializeFileMutation(filePath, async () => {
+    const stats = (await readJsonSafe(filePath, null)) || emptyStats();
+    if (!stats.byAgent || typeof stats.byAgent !== 'object') stats.byAgent = {};
+    const row = ensureAgentStat(stats, providerId);
 
-  const tok = Math.max(0, Math.round(Number(tokensSaved) || 0));
-  const usd = Math.max(0, Number(usdSaved) || 0);
-  if (kind === 'cas_hit') {
-    row.casHits += 1;
-    row.casTokensSaved += tok;
-  } else if (kind === 'cas_miss') {
-    row.casMisses += 1;
-  } else if (kind === 'compression') {
-    row.compressionRuns += 1;
-    row.compressionTokensSaved += tok;
-  } else if (kind === 'prefix_lint' && Number.isFinite(Number(lintScore))) {
-    row.prefixLintRuns += 1;
-    row.prefixLintScoreSum = (Number(row.prefixLintScoreSum) || 0) + Number(lintScore);
-    row.prefixLintAvgScore = Math.round((row.prefixLintScoreSum / row.prefixLintRuns) * 10) / 10;
-  }
-  row.estimatedUsdSaved = Math.round(((Number(row.estimatedUsdSaved) || 0) + usd) * 10000) / 10000;
-  stats.updatedAtUtc = new Date().toISOString();
-  await writeJsonAtomic(filePath, stats);
-  return stats;
+    const tok = Math.max(0, Math.round(Number(tokensSaved) || 0));
+    const usd = Math.max(0, Number(usdSaved) || 0);
+    if (kind === 'cas_hit') {
+      row.casHits += 1;
+      row.casTokensSaved += tok;
+    } else if (kind === 'cas_miss') {
+      row.casMisses += 1;
+    } else if (kind === 'compression') {
+      row.compressionRuns += 1;
+      row.compressionTokensSaved += tok;
+    } else if (kind === 'prefix_lint' && Number.isFinite(Number(lintScore))) {
+      row.prefixLintRuns += 1;
+      row.prefixLintScoreSum = (Number(row.prefixLintScoreSum) || 0) + Number(lintScore);
+      row.prefixLintAvgScore = Math.round((row.prefixLintScoreSum / row.prefixLintRuns) * 10) / 10;
+    }
+    row.estimatedUsdSaved = Math.round(((Number(row.estimatedUsdSaved) || 0) + usd) * 10000) / 10000;
+    stats.updatedAtUtc = new Date().toISOString();
+    await writeJsonAtomic(filePath, stats);
+    return stats;
+  });
 }
 
 /**
@@ -631,68 +647,88 @@ export class LocalCasCache {
   }
 
   async get({ key, providerId = 'global', usdPer1MTokens = 2.0, nowMs = Date.now() } = {}) {
-    const data = await this._load(nowMs);
-    const idx = data.entries.findIndex((e) => e.key === key);
-    if (idx === -1) {
+    const out = await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
+      const data = await this._load(nowMs);
+      const idx = data.entries.findIndex((e) => e.key === key);
+      if (idx === -1) {
+        return { hit: false, value: null, tokensSaved: 0, miss: true };
+      }
+      const [entry] = data.entries.splice(idx, 1);
+      entry.hits = (Number(entry.hits) || 0) + 1;
+      entry.lastHitAtMs = nowMs;
+      data.entries.push(entry); // MRU tail
+      await this._save(data);
+
+      const tokensSaved = Math.max(0, Number(entry.tokens) || estimateTokens(JSON.stringify(entry.value ?? '')));
+      return { hit: true, value: entry.value, tokensSaved, entry };
+    });
+
+    if (out.miss) {
       if (this.store) {
         await recordLocalCacheSaving(this.store, { providerId, kind: 'cas_miss' });
       }
       return { hit: false, value: null, tokensSaved: 0 };
     }
-    const [entry] = data.entries.splice(idx, 1);
-    entry.hits = (Number(entry.hits) || 0) + 1;
-    entry.lastHitAtMs = nowMs;
-    data.entries.push(entry); // MRU tail
-    await this._save(data);
-
-    const tokensSaved = Math.max(0, Number(entry.tokens) || estimateTokens(JSON.stringify(entry.value ?? '')));
-    const usdSaved = (tokensSaved * Math.max(0, Number(usdPer1MTokens) || 0)) / 1_000_000;
+    const usdSaved = (out.tokensSaved * Math.max(0, Number(usdPer1MTokens) || 0)) / 1_000_000;
     if (this.store) {
       await recordLocalCacheSaving(this.store, {
-        providerId: entry.providerId || providerId,
+        providerId: out.entry.providerId || providerId,
         kind: 'cas_hit',
-        tokensSaved,
+        tokensSaved: out.tokensSaved,
         usdSaved,
       });
     }
-    return { hit: true, value: entry.value, tokensSaved, entry };
+    return { hit: true, value: out.value, tokensSaved: out.tokensSaved, entry: out.entry };
   }
 
   async put({ key, value, providerId = 'global', tokens = null, ttlMs = this.ttlMs, nowMs = Date.now() } = {}) {
-    const data = await this._load(nowMs);
-    const filtered = data.entries.filter((e) => e.key !== key);
+    const serialized = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_CAS_ENTRY_BYTES) {
+      return { ok: false, skipped: 'CAS_ENTRY_TOO_LARGE', key, tokens: 0 };
+    }
     const tokCount = Number.isFinite(Number(tokens)) && Number(tokens) >= 0
       ? Math.round(Number(tokens))
-      : estimateTokens(typeof value === 'string' ? value : JSON.stringify(value ?? ''));
+      : estimateTokens(serialized);
 
-    filtered.push({
-      key,
-      providerId: String(providerId || 'global').toLowerCase(),
-      value,
-      tokens: tokCount,
-      hits: 0,
-      createdAtMs: nowMs,
-      lastHitAtMs: nowMs,
-      expiresAtMs: nowMs + Math.max(1000, Number(ttlMs) || this.ttlMs),
+    return await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
+      const data = await this._load(nowMs);
+      const filtered = data.entries.filter((e) => e.key !== key);
+      filtered.push({
+        key,
+        providerId: String(providerId || 'global').toLowerCase(),
+        value,
+        tokens: tokCount,
+        hits: 0,
+        createdAtMs: nowMs,
+        lastHitAtMs: nowMs,
+        expiresAtMs: nowMs + Math.max(1000, Number(ttlMs) || this.ttlMs),
+      });
+
+      while (filtered.length > this.maxEntries) {
+        filtered.shift();
+      }
+      await this._save({ schemaVersion: 1, entries: filtered });
+      return { ok: true, key, tokens: tokCount, entriesCount: filtered.length };
     });
-
-    while (filtered.length > this.maxEntries) {
-      filtered.shift();
-    }
-    await this._save({ schemaVersion: 1, entries: filtered });
-    return { ok: true, key, tokens: tokCount, entriesCount: filtered.length };
   }
 
   async prune(nowMs = Date.now()) {
-    const data = await this._load(nowMs);
-    await this._save(data);
-    return { entriesCount: data.entries.length };
+    return await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
+      const data = await this._load(nowMs);
+      await this._save(data);
+      return { entriesCount: data.entries.length };
+    });
   }
 
   async clear() {
     if (!this.store?.roots?.dataDir) return { ok: true };
-    await this._save({ schemaVersion: 1, entries: [] });
-    await writeJsonAtomic(path.join(this.store.roots.dataDir, STATS_FILENAME), emptyStats());
+    const statsPath = path.join(this.store.roots.dataDir, STATS_FILENAME);
+    await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
+      await this._save({ schemaVersion: 1, entries: [] });
+    });
+    await serializeFileMutation(statsPath, async () => {
+      await writeJsonAtomic(statsPath, emptyStats());
+    });
     return { ok: true };
   }
 }

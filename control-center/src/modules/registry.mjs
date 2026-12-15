@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
+import { redactSecrets } from '../core/redaction.mjs';
 
 function validateSchemaValue(toolName, schema, value, propPath = '') {
   if (!schema || typeof schema !== 'object' || value === undefined) return;
@@ -140,7 +142,7 @@ function isMutatingInvocation(name, args) {
   if (name === 'app_project_analytics_query') return Boolean(args.autoStart) || args.action === 'refresh' || args.action === 'sync';
   if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
   if (name === 'app_mimo_desktop_gateway') return ['talk', 'report_event'].includes(args.action);
-  if (name === 'app_cache_engine_action') return ['cas_put', 'cas_prune', 'clear_local_cache', 'lint_prefix', 'compress_output'].includes(args.action);
+  if (name === 'app_cache_engine_action') return ['cas_get', 'cas_put', 'cas_prune', 'clear_local_cache', 'lint_prefix', 'compress_output'].includes(args.action);
   if (name === 'app_todo_action') return !['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args.action);
   return false;
 }
@@ -258,12 +260,26 @@ export class ModuleRegistry {
     const capabilities = await ctx.store.readCapabilities();
     const controlConfig = await ctx.store.readControlConfig();
     const scoreboard = await ctx.store.readScoreboard();
+    let targetsPromise = null;
+    let viewerStatusPromise = null;
     const sharedCtx = {
       ...ctx,
       capabilities,
       controlConfig,
       scoreboard,
       options,
+      getWorkspaceTargets: () => {
+        if (!targetsPromise) targetsPromise = discoverWorkspaceTargets(ctx.roots);
+        return targetsPromise;
+      },
+      getProjectViewerStatus: () => {
+        if (!viewerStatusPromise) {
+          viewerStatusPromise = ctx.projectViewer
+            ? ctx.projectViewer.getStatus({ fetchLive: false })
+            : Promise.resolve(null);
+        }
+        return viewerStatusPromise;
+      },
     };
 
     const descriptors = [];
@@ -272,12 +288,37 @@ export class ModuleRegistry {
 
     const capById = new Map((capabilities.modules || []).map((m) => [m.id, m]));
     const moduleResults = await Promise.all(
-      this.modules.map(async (mod) => ({
-        mod,
-        res: typeof mod.getSummary === 'function' ? await mod.getSummary(sharedCtx) : null,
-      })),
+      this.modules.map(async (mod) => {
+        if (typeof mod.getSummary !== 'function') return { mod, res: null, err: null };
+        try {
+          return { mod, res: await mod.getSummary(sharedCtx), err: null };
+        } catch (err) {
+          return { mod, res: null, err };
+        }
+      }),
     );
-    for (const { mod, res } of moduleResults) {
+    for (const { mod, res, err } of moduleResults) {
+      if (err) {
+        const capMeta = capById.get(mod.id) || {};
+        descriptors.push({
+          id: mod.id,
+          group: capMeta.group || 'projects',
+          icon: capMeta.icon || '⚠',
+          title: capMeta.title || mod.id,
+          shortTitle: capMeta.shortTitle || mod.id,
+          description: capMeta.description || '',
+          order: typeof capMeta.order === 'number' ? capMeta.order : 999,
+          status: 'error',
+          badge: 'ERR',
+        });
+        alerts.push({
+          severity: 'danger',
+          code: 'MODULE_SUMMARY_ERROR',
+          title: `Ошибка загрузки модуля «${capMeta.shortTitle || mod.id}»`,
+          message: redactSecrets(err?.message || String(err)),
+        });
+        continue;
+      }
       if (res && typeof res === 'object') {
         const mergeDesc = (rawDesc) => {
           const capMeta = capById.get(rawDesc.id) || {};

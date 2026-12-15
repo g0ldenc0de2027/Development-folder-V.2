@@ -384,22 +384,23 @@ export function createProjectAnalyticsModule() {
 
     async getSummary(ctx) {
       const pv = ctx?.projectViewer;
-      const status = pv
-        ? await pv.getStatus({ fetchLive: false })
-        : {
-            configured: false,
-            running: false,
-            externalPids: [],
-            url: '',
-            port: 8765,
-            lastSummary: null,
-            lastFullProjects: null,
-            lastStudio: null,
-            lastVelocityByKey: {},
-            lastPeriodByKey: {},
-            lastSddByProject: {},
-            lastError: '',
-          };
+      const sharedStatus = typeof ctx.getProjectViewerStatus === 'function'
+        ? await ctx.getProjectViewerStatus()
+        : (pv ? await pv.getStatus({ fetchLive: false }) : null);
+      const status = sharedStatus || {
+        configured: false,
+        running: false,
+        externalPids: [],
+        url: '',
+        port: 8765,
+        lastSummary: null,
+        lastFullProjects: null,
+        lastStudio: null,
+        lastVelocityByKey: {},
+        lastPeriodByKey: {},
+        lastSddByProject: {},
+        lastError: '',
+      };
 
       const viewerProjects = Array.isArray(status.lastFullProjects) ? status.lastFullProjects : [];
       const localProjects = await discoverLocalWorkspaceProjects(ctx.roots);

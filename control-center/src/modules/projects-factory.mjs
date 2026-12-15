@@ -92,7 +92,9 @@ export function createProjectsFactoryModule() {
           }
 
           if (action === 'agents_sync_preview' || action === 'agents_sync_apply') {
-            const targets = await discoverWorkspaceTargets(roots);
+            const targets = typeof ctx.getWorkspaceTargets === 'function'
+        ? await ctx.getWorkspaceTargets()
+        : await discoverWorkspaceTargets(roots);
             const targetRoot = resolveTargetPathById(targets, args?.targetId, roots.v2Root);
             const cliArgs = ['agents', 'sync', '-ProjectRoot', targetRoot, '-Json'];
             if (action === 'agents_sync_preview') cliArgs.push('-DryRun');
@@ -112,7 +114,9 @@ export function createProjectsFactoryModule() {
       const catalog = roots.v2Root
         ? await readJsonSafe(path.join(roots.v2Root, 'config', 'project-profiles.json'), { profiles: [], tiers: {}, ndaLevels: [] })
         : { profiles: [], tiers: {}, ndaLevels: [] };
-      const targets = await discoverWorkspaceTargets(roots);
+      const targets = typeof ctx.getWorkspaceTargets === 'function'
+        ? await ctx.getWorkspaceTargets()
+        : await discoverWorkspaceTargets(roots);
       const projects = targets.filter((t) => t.kind === 'project');
       const worktrees = targets.filter((t) => t.kind === 'v2_worktree' || t.kind === 'v2_main');
 

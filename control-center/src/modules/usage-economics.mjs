@@ -357,9 +357,10 @@ function buildCacheAnalytics({ adapters, controlConfig, snap, arbiterLedger, loc
 
 export function createUsageEconomicsModule() {
   let cachedSnapshot = null;
+  let cachedAtMs = 0;
 
   async function buildSnapshot(ctx, force = false) {
-    if (cachedSnapshot && !force) return cachedSnapshot;
+    if (cachedSnapshot && !force && (Date.now() - cachedAtMs) < 8000) return cachedSnapshot;
     const controlConfig = ctx.controlConfig || (await ctx.store.readControlConfig());
     const scoreboard = ctx.scoreboard || (await ctx.store.readScoreboard());
     const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
@@ -412,6 +413,7 @@ export function createUsageEconomicsModule() {
         failedCount: cachedFreshness?.summary?.failedCount ?? 0,
       },
     };
+    cachedAtMs = Date.now();
     return cachedSnapshot;
   }
 
@@ -579,7 +581,7 @@ export function createUsageEconomicsModule() {
     ],
 
     async getSummary(ctx) {
-      const snap = await buildSnapshot(ctx, true);
+      const snap = await buildSnapshot(ctx, ctx?.options?.forceRefresh !== false);
       const alerts = [];
 
       const agLowest = snap.byProvider?.antigravity?.quota?.lowestQuotaPercent;

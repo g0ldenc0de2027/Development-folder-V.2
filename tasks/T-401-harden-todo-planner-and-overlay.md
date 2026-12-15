@@ -1,6 +1,6 @@
 # T-401 — Harden To-Do undo/SQLite concurrency, UI state/a11y, and Windows Quick-Capture overlay
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

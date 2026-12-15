@@ -244,9 +244,9 @@ export function createMissionControlModule() {
       const externalProcesses = ctx.options?.includeExternal === false
         ? []
         : await ctx.supervisor.discoverExternalProcesses();
-      const projectViewer = ctx.projectViewer
-        ? await ctx.projectViewer.getStatus({ fetchLive: false })
-        : null;
+      const projectViewer = typeof ctx.getProjectViewerStatus === 'function'
+        ? await ctx.getProjectViewerStatus()
+        : (ctx.projectViewer ? await ctx.projectViewer.getStatus({ fetchLive: false }) : null);
       const templateInbox = await readTemplateInboxSummary(ctx.roots?.v2Root);
       const alerts = [];
       if (ctx.controlConfig.queuePaused) {

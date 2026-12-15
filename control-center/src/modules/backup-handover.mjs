@@ -69,7 +69,9 @@ export function createBackupHandoverModule() {
 
     async getSummary(ctx) {
       const info = await inspectBackupsFolder(ctx.roots.devFolderRoot);
-      const targets = await discoverWorkspaceTargets(ctx.roots);
+      const targets = typeof ctx.getWorkspaceTargets === 'function'
+        ? await ctx.getWorkspaceTargets()
+        : await discoverWorkspaceTargets(ctx.roots);
       const alerts = [];
 
       if (info.autopilotLastRun?.status === 'fail') {
