@@ -53,7 +53,9 @@ export function fmtResetCountdown(iso) {
 
 export function fmtElapsed(startedIso) {
   if (!startedIso) return '—';
-  const sec = Math.max(0, Math.floor((Date.now() - Date.parse(startedIso)) / 1000));
+  const startedMs = Date.parse(startedIso);
+  if (!Number.isFinite(startedMs)) return '—';
+  const sec = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
@@ -140,7 +142,7 @@ export function renderDailyChartSvg(dailySeries = []) {
 
   return `
     <div class="chart-wrap">
-      <svg class="chart-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
+      <svg class="chart-svg" viewBox="0 0 ${width} ${height}">
         <defs>
           <linearGradient id="ccBarGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#38bdf8"/>
@@ -483,7 +485,7 @@ export function renderCacheEfficiencyBarsSvg(agentRows = [], period = 'allTime')
 
   return `
     <div class="chart-wrap">
-      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
+      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}">
         <g font-size="9.5" fill="var(--fg-2)">
           <rect x="${labelW}" y="2" width="10" height="8" rx="2" fill="#10b981"/><text x="${labelW + 14}" y="9">Cache Read</text>
           <rect x="${labelW + 86}" y="2" width="10" height="8" rx="2" fill="#f59e0b"/><text x="${labelW + 100}" y="9">Cache Write</text>
@@ -531,7 +533,7 @@ export function renderCacheSavingsTrendSvg(dailySeries = []) {
 
   return `
     <div class="chart-wrap">
-      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
+      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}">
         <defs>
           <linearGradient id="ccCacheGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#34d399"/>

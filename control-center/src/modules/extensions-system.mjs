@@ -50,7 +50,9 @@ export function createExtensionsSystemModule() {
 
           const cliArgs = [...(ext.subcommand || [])];
           if (ext.acceptsTargetProject && args?.targetId) {
-            const targets = await discoverWorkspaceTargets(ctx.roots);
+            const targets = typeof ctx.getWorkspaceTargets === 'function'
+        ? await ctx.getWorkspaceTargets()
+        : await discoverWorkspaceTargets(ctx.roots);
             const targetPath = resolveTargetPathById(targets, args.targetId, ctx.roots.v2Root);
             cliArgs.push('-ProjectRoot', targetPath);
           }
@@ -167,7 +169,9 @@ export function createExtensionsSystemModule() {
 
     async getSummary(ctx) {
       const extensions = await listAllExtensions(ctx);
-      const targets = await discoverWorkspaceTargets(ctx.roots);
+      const targets = typeof ctx.getWorkspaceTargets === 'function'
+        ? await ctx.getWorkspaceTargets()
+        : await discoverWorkspaceTargets(ctx.roots);
       return {
         descriptor: {
           id: 'extensions-system',

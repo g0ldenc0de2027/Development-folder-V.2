@@ -76,7 +76,9 @@ export function createSpecGateSecurityModule() {
     ],
 
     async getSummary(ctx) {
-      const targets = await discoverWorkspaceTargets(ctx.roots);
+      const targets = typeof ctx.getWorkspaceTargets === 'function'
+        ? await ctx.getWorkspaceTargets()
+        : await discoverWorkspaceTargets(ctx.roots);
       return {
         descriptor: {
           id: 'spec-gate-security',

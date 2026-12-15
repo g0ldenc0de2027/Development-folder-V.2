@@ -17,11 +17,20 @@ async function getSqliteDatabaseSync() {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSION_FILES = 250;
-const MAX_TELEMETRY_CACHE_ENTRIES = 1200;
+const MAX_TELEMETRY_CACHE_ENTRIES = 3200;
 const parsedFileCache = new Map();
 
 export function clearTelemetryFileCache() {
   parsedFileCache.clear();
+}
+
+function getCachedFileEntry(cacheKey) {
+  const entry = parsedFileCache.get(cacheKey);
+  if (entry !== undefined) {
+    parsedFileCache.delete(cacheKey);
+    parsedFileCache.set(cacheKey, entry);
+  }
+  return entry;
 }
 
 function setCachedFileEntry(cacheKey, entry) {
@@ -1320,6 +1329,7 @@ export async function collectMiniMaxCodeTelemetry({ minimaxHome = '', nowMs = Da
         ORDER BY ts DESC
         LIMIT 20000
       `).all();
+      const rowCapHit = rows.length >= 20000;
       totalTurns = rows.length;
       for (const row of rows) {
         const rawModel = String(row?.model || '').trim();
@@ -1383,7 +1393,7 @@ export async function collectMiniMaxCodeTelemetry({ minimaxHome = '', nowMs = Da
           },
         });
       }
-      setCachedFileEntry(cacheKey, { mtimeMs: sigMtime, size: sigSize, records, sessionCount, totalTurns });
+      setCachedFileEntry(cacheKey, { mtimeMs: sigMtime, size: sigSize, records, sessionCount, totalTurns, partial: rowCapHit });
     } catch {
       records = [];
       sessionCount = 0;
@@ -1398,7 +1408,7 @@ export async function collectMiniMaxCodeTelemetry({ minimaxHome = '', nowMs = Da
     source: records.length > 0 ? 'minimax_v2_sqlite' : 'no_local_sessions',
     scannedFiles: sessionCount,
     totalFilesFound: sessionCount,
-    partial: false,
+    partial: Boolean(getCachedFileEntry(cacheKey)?.partial),
     totalTurns,
     records,
     nowMs,
@@ -1474,7 +1484,9 @@ export async function collectKimiTelemetry({ kimiHome = '', kimiDesktopAppData =
           perModel.set(mid, cur);
         }
       });
-    } catch {}
+    } catch {
+      continue;
+    }
     const fileRecords = [...perModel.values()];
     setCachedFileEntry(cacheKey, { mtimeMs: wf.mtimeMs, size: wf.size, fileRecords });
     records.push(...fileRecords);
@@ -1621,7 +1633,9 @@ export async function collectGrokBotTelemetry({ grokHome = '', nowMs = Date.now(
           });
         }
       }
-    } catch {}
+    } catch {
+      continue;
+    }
     setCachedFileEntry(cacheKey, { mtimeMs: uf.mtimeMs, size: uf.size, fileRecords });
     records.push(...fileRecords);
   }
@@ -1706,14 +1720,14 @@ export async function collectDeepSeekHarnessTelemetry({
 
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const totalFilesFound = candidates.length;
-  const partial = totalFilesFound > maxFiles;
+  let partial = totalFilesFound > maxFiles;
   const files = candidates.slice(0, maxFiles);
   const records = [];
   let totalTurns = 0;
 
   for (const sf of files) {
     const cacheKey = `dsh-zstd::${sf.path}`;
-    const cached = parsedFileCache.get(cacheKey);
+    const cached = getCachedFileEntry(cacheKey);
     if (cached && cached.mtimeMs === sf.mtimeMs && cached.size === sf.size) {
       records.push(...cached.fileRecords);
       totalTurns += cached.fileTurns || 0;
@@ -1725,10 +1739,10 @@ export async function collectDeepSeekHarnessTelemetry({
     try {
       if (typeof zlib.zstdDecompressSync !== 'function') {
         partial = true;
-        continue;
+        break;
       }
       const compressed = await fs.readFile(sf.path);
-      const text = zlib.zstdDecompressSync(compressed).toString('utf8');
+      const text = zlib.zstdDecompressSync(compressed, { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
       let activeModel = 'deepseek-flash';
       let contextWindow = 1048576;
       const byModel = new Map();
@@ -1792,7 +1806,8 @@ export async function collectDeepSeekHarnessTelemetry({
         if (rec.usage.totalTokens > 0) fileRecords.push(rec);
       }
     } catch {
-      // Skip unreadable or truncated session file
+      // Skip unreadable or truncated session file without poisoning cache
+      continue;
     }
 
     setCachedFileEntry(cacheKey, { mtimeMs: sf.mtimeMs, size: sf.size, fileRecords, fileTurns });
@@ -1835,16 +1850,23 @@ export async function collectCursorTelemetry({
   let aiCodeHashes = 0;
   const aiDbPath = path.join(baseHome, 'ai-tracking', 'ai-code-tracking.db');
   try {
-    await fs.access(aiDbPath);
-    let aiDb;
-    try {
-      const SqliteDb = await getSqliteDatabaseSync();
-      if (SqliteDb) {
-        aiDb = new SqliteDb(aiDbPath, { open: true, readOnly: true });
-        aiCodeHashes = Number(aiDb.prepare('SELECT count(*) as c FROM ai_code_hashes').get()?.c || 0);
+    const aiStat = await fs.stat(aiDbPath);
+    const aiCacheKey = `cursor-ai-db::${aiDbPath}`;
+    const aiCached = getCachedFileEntry(aiCacheKey);
+    if (aiCached && aiCached.mtimeMs === aiStat.mtimeMs && aiCached.size === aiStat.size) {
+      aiCodeHashes = aiCached.aiCodeHashes;
+    } else {
+      let aiDb;
+      try {
+        const SqliteDb = await getSqliteDatabaseSync();
+        if (SqliteDb) {
+          aiDb = new SqliteDb(aiDbPath, { open: true, readOnly: true });
+          aiCodeHashes = Number(aiDb.prepare('SELECT count(*) as c FROM ai_code_hashes').get()?.c || 0);
+          setCachedFileEntry(aiCacheKey, { mtimeMs: aiStat.mtimeMs, size: aiStat.size, aiCodeHashes });
+        }
+      } finally {
+        try { aiDb?.close(); } catch {}
       }
-    } finally {
-      try { aiDb?.close(); } catch {}
     }
   } catch {
     // Optional tracking db
@@ -1874,8 +1896,8 @@ export async function collectCursorTelemetry({
   const sigMtime = Math.max(st.mtimeMs, walStat?.mtimeMs || 0, shmStat?.mtimeMs || 0);
   const sigSize = st.size + (walStat?.size || 0) + (shmStat?.size || 0);
 
-  const cacheKey = `cursor-vscdb::${stateDbPath}::${aiCodeHashes}`;
-  const cached = parsedFileCache.get(cacheKey);
+  const cacheKey = `cursor-vscdb::${stateDbPath}`;
+  const cached = getCachedFileEntry(cacheKey);
   if (cached && cached.mtimeMs === sigMtime && cached.size === sigSize) {
     return {
       providerId: 'cursor',

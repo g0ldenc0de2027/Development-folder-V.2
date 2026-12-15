@@ -428,7 +428,16 @@ export async function writeJsonAtomic(filePath, data) {
         throw new AggregateError([writeError, closeError], writeError.message, { cause: writeError });
       });
     }
-    await fs.rename(tmpPath, filePath);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await fs.rename(tmpPath, filePath);
+        break;
+      } catch (err) {
+        const retryable = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
+        if (!retryable || attempt === 3) throw err;
+        await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+      }
+    }
   } finally {
     if (fsSync.existsSync(tmpPath)) {
       try {

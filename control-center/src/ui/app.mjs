@@ -76,8 +76,23 @@ const state = {
   ticketOverrides: {},
   selectedEngTarget: 'v2:main',
   factoryName: 'demo-app-v1',
+  factoryTier: 'C2',
+  factoryRisk: 'Lite',
+  factoryNda: 'private-cloud-ai-ok',
+  factoryStart: '',
+  factoryTasks: '',
+  factoryHours: '',
+  factoryRate: '1500',
+  factoryAi: '',
+  factoryRiskBuf: '',
+  factoryClientContour: false,
   factorySelectedProfiles: ['ts-web'],
+  specStrict: true,
+  specTier: 'C2',
   kbQuery: '',
+  kbIncShared: null,
+  kbIncDrafts: false,
+  pendingBackgroundRender: false,
   cmdPaletteOpen: false,
   cmdQuery: '',
   cmdSelectedIdx: 0,
@@ -185,8 +200,21 @@ function isUserEditingInput() {
   return false;
 }
 
+function hasOpenFormModal() {
+  return Boolean(
+    state.pricingModal
+    || state.addProviderModal
+    || state.createAiTicketModal
+    || state.newV2TaskModal
+    || state.addExtensionModal
+    || state.todoImportModal
+    || state.projectPlanModal,
+  );
+}
+
 let refreshInFlight = null;
 let refreshSeq = 0;
+let logLoadSeq = 0;
 let analyticsSyncInFlight = null;
 let cliFreshnessLastAttemptMs = 0;
 let cliFreshnessInFlight = null;
@@ -323,7 +351,10 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
       if (refreshInFlight === run) refreshInFlight = null;
       if (seq === refreshSeq) {
         state.loading = false;
-        if (!(background && isUserEditingInput())) {
+        if (background && (isUserEditingInput() || hasOpenFormModal())) {
+          state.pendingBackgroundRender = true;
+        } else {
+          state.pendingBackgroundRender = false;
           render();
         }
       }
@@ -553,6 +584,12 @@ function render() {
 
   const prevLogEl = document.getElementById('main-log-viewer');
   const prevLogScroll = prevLogEl ? prevLogEl.scrollTop : 0;
+  const prevDrawerBodyEl = document.querySelector('.drawer-body');
+  const prevDrawerScroll = prevDrawerBodyEl ? prevDrawerBodyEl.scrollTop : 0;
+  const prevModalBodyEl = document.querySelector('.modal-body');
+  const prevModalScroll = prevModalBodyEl ? prevModalBodyEl.scrollTop : 0;
+  const prevModalLogEl = document.querySelector('.modal .log-viewer');
+  const prevModalLogScroll = prevModalLogEl ? prevModalLogEl.scrollTop : 0;
   const prevTodoScrollEl = document.querySelector('.todo-content-scroll');
   const prevTodoScroll = prevTodoScrollEl ? prevTodoScrollEl.scrollTop : 0;
   const prevTodoDetailScrollEl = document.querySelector('.todo-detail-scroll');
@@ -710,6 +747,12 @@ function render() {
   renderToasts();
   const nextLogEl = document.getElementById('main-log-viewer');
   if (nextLogEl && prevLogScroll > 0) nextLogEl.scrollTop = prevLogScroll;
+  const nextDrawerBodyEl = document.querySelector('.drawer-body');
+  if (nextDrawerBodyEl && prevDrawerScroll > 0) nextDrawerBodyEl.scrollTop = prevDrawerScroll;
+  const nextModalBodyEl = document.querySelector('.modal-body');
+  if (nextModalBodyEl && prevModalScroll > 0) nextModalBodyEl.scrollTop = prevModalScroll;
+  const nextModalLogEl = document.querySelector('.modal .log-viewer');
+  if (nextModalLogEl && prevModalLogScroll > 0) nextModalLogEl.scrollTop = prevModalLogScroll;
   const nextTodoScrollEl = document.querySelector('.todo-content-scroll');
   if (nextTodoScrollEl && prevTodoScroll > 0) nextTodoScrollEl.scrollTop = prevTodoScroll;
   const nextTodoDetailScrollEl = document.querySelector('.todo-detail-scroll');
@@ -717,12 +760,17 @@ function render() {
   if (winScrollY > 0) window.scrollTo(0, winScrollY);
   if (state.cmdPaletteOpen) {
     document.getElementById('cmdk-search-input')?.focus();
-  } else if (restoreFocusAfterCmdk && lastCmdkFocus && lastCmdkFocus.isConnected && typeof lastCmdkFocus.focus === 'function') {
-    lastCmdkFocus.focus();
+  } else if (restoreFocusAfterCmdk && lastCmdkFocusDesc) {
+    let targetEl = lastCmdkFocusDesc.id ? document.getElementById(lastCmdkFocusDesc.id) : null;
+    if (!targetEl && lastCmdkFocusDesc.action) {
+      targetEl = document.querySelector(`[data-action="${CSS.escape(lastCmdkFocusDesc.action)}"]`);
+    }
+    if (targetEl && typeof targetEl.focus === 'function') targetEl.focus();
     restoreFocusAfterCmdk = false;
-    lastCmdkFocus = null;
+    lastCmdkFocusDesc = null;
   } else {
     restoreFocusAfterCmdk = false;
+    lastCmdkFocusDesc = null;
   }
 }
 
@@ -765,12 +813,13 @@ function readProviderForm(cardEl) {
   };
 }
 
-let lastCmdkFocus = null;
+let lastCmdkFocusDesc = null;
 let restoreFocusAfterCmdk = false;
 
 function openCmdPalette() {
   if (!state.cmdPaletteOpen) {
-    lastCmdkFocus = document.activeElement;
+    const ae = document.activeElement;
+    lastCmdkFocusDesc = ae ? { id: ae.id || '', action: ae.dataset?.action || '' } : null;
     restoreFocusAfterCmdk = false;
   }
   state.cmdPaletteOpen = true;
@@ -1599,8 +1648,17 @@ document.addEventListener('click', async (ev) => {
       }
       if (kind === 'quick-tool') {
         const toolName = btn.dataset.tool;
+        render();
+        const selProj = getSelectedAnalyticsProject(state);
         const toolArgs = toolName === 'app_project_analytics_query'
-          ? { action: 'sync', autoStart: true, window: state.analyticsVelocityWindow, days: state.analyticsPeriodDays }
+          ? {
+              action: 'sync',
+              autoStart: true,
+              projectId: selProj?.id || undefined,
+              window: state.analyticsVelocityWindow,
+              days: state.analyticsPeriodDays,
+              port: getViewerPort(),
+            }
           : {};
         await transport.callTool(toolName, toolArgs);
         await refreshDashboard(true);
@@ -1657,6 +1715,8 @@ document.addEventListener('click', async (ev) => {
     }
 
     if (action === 'switch-group') {
+      state.signalsDrawerOpen = false;
+      state.selectedTicketId = null;
       setActiveGroup(btn.dataset.group);
       render();
       if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
@@ -1670,6 +1730,8 @@ document.addEventListener('click', async (ev) => {
     }
 
     if (action === 'switch-tab') {
+      state.signalsDrawerOpen = false;
+      state.selectedTicketId = null;
       setActiveTab(btn.dataset.tab);
       render();
       if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
@@ -1739,7 +1801,7 @@ document.addEventListener('click', async (ev) => {
       state.analyticsPeriodDays = days;
       const proj = getSelectedAnalyticsProject(state);
       render();
-      await transport.callTool('app_project_analytics_query', { action: 'period', projectId: proj?.id, days, autoStart: true });
+      await transport.callTool('app_project_analytics_query', { action: 'period', projectId: proj?.id, days, autoStart: true, port: getViewerPort() });
       await refreshDashboard(true);
       return;
     }
@@ -1748,7 +1810,7 @@ document.addEventListener('click', async (ev) => {
       state.analyticsVelocityWindow = win;
       const proj = getSelectedAnalyticsProject(state);
       render();
-      await transport.callTool('app_project_analytics_query', { action: 'velocity', projectId: proj?.id, window: win, autoStart: true });
+      await transport.callTool('app_project_analytics_query', { action: 'velocity', projectId: proj?.id, window: win, autoStart: true, port: getViewerPort() });
       await refreshDashboard(true);
       return;
     }
@@ -1836,9 +1898,16 @@ document.addEventListener('click', async (ev) => {
       return addToast(`4-Tier Cache Test: Prefix Score ${score}/100 · Сжатие тестов -${pct}%`);
     }
     if (action === 'clear-local-cas') {
-      await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache', confirmAction: true });
-      await refreshDashboard(true);
-      return addToast('Локальный CAS-кэш и счётчики сжатия очищены');
+      state.confirmModal = {
+        title: 'Очистить локальный CAS и счётчики кэша?',
+        message: 'Все сохранённые записи CAS и локальная статистика экономии токенов будут удалены.',
+        onConfirm: async () => {
+          await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache', confirmAction: true });
+          await refreshDashboard(true);
+          addToast('Локальный CAS и счётчики очищены');
+        },
+      };
+      return render();
     }
     if (action === 'set-usage-period') {
       state.usagePeriod = btn.dataset.period;
@@ -2105,10 +2174,19 @@ document.addEventListener('click', async (ev) => {
       return addToast(res?.job ? `Задача создана и запущена (${res.job.jobId})` : `Задача ${res.ticket?.id} добавлена на доску`);
     }
     if (action === 'delete-ai-ticket') {
-      await transport.callTool('app_delete_ai_ticket', { ticketId: btn.dataset.ticket, manifestName: btn.dataset.manifest, confirmAction: true });
-      state.selectedTicketId = null;
-      await refreshDashboard(true);
-      return addToast(`Задача ${btn.dataset.ticket} удалена из манифеста`);
+      const tid = btn.dataset.ticket;
+      const manifestName = btn.dataset.manifest;
+      state.confirmModal = {
+        title: `Удалить тикет ${tid}?`,
+        message: 'Задача будет удалена из выбранного JSON-манифеста оркестратора.',
+        onConfirm: async () => {
+          await transport.callTool('app_delete_ai_ticket', { ticketId: tid, manifestName, confirmAction: true });
+          state.selectedTicketId = null;
+          await refreshDashboard(true);
+          addToast(`Задача ${tid} удалена из манифеста`);
+        },
+      };
+      return render();
     }
     if (action === 'open-new-v2-task') {
       state.newV2TaskModal = true;
@@ -2343,9 +2421,17 @@ document.addEventListener('click', async (ev) => {
       return addToast('Команда-расширение добавлена в панель');
     }
     if (action === 'remove-extension') {
-      await transport.callTool('app_remove_extension', { extensionId: btn.dataset.ext, confirmAction: true });
-      await refreshDashboard(true);
-      return addToast('Пользовательское расширение удалено');
+      const extId = btn.dataset.ext;
+      state.confirmModal = {
+        title: `Удалить расширение «${extId}»?`,
+        message: 'Пользовательская команда будет удалена из DF Control Center.',
+        onConfirm: async () => {
+          await transport.callTool('app_remove_extension', { extensionId: extId, confirmAction: true });
+          await refreshDashboard(true);
+          addToast('Пользовательское расширение удалено');
+        },
+      };
+      return render();
     }
     if (action === 'rebuild-panel') {
       const res = await transport.callTool('app_rebuild_panel', { confirmAction: true });
@@ -2591,31 +2677,65 @@ document.addEventListener('change', async (ev) => {
   }
   if (el.id === 'manifest-select') { state.selectedManifest = el.value; return render(); }
   if (el.id === 'v2-task-status') { state.v2TaskStatusFilter = el.value; return render(); }
+  if (el.id === 'fac-name') { state.factoryName = el.value; return; }
+  if (el.id === 'fac-tier') { state.factoryTier = el.value; return; }
+  if (el.id === 'fac-risk') { state.factoryRisk = el.value; return; }
+  if (el.id === 'fac-nda') { state.factoryNda = el.value; return; }
+  if (el.id === 'fac-start') { state.factoryStart = el.value; return; }
+  if (el.id === 'fac-tasks') { state.factoryTasks = el.value; return; }
+  if (el.id === 'fac-hours') { state.factoryHours = el.value; return; }
+  if (el.id === 'fac-rate') { state.factoryRate = el.value; return; }
+  if (el.id === 'fac-ai') { state.factoryAi = el.value; return; }
+  if (el.id === 'fac-risk-buf') { state.factoryRiskBuf = el.value; return; }
+  if (el.id === 'fac-client-contour') { state.factoryClientContour = Boolean(el.checked); return; }
+  if (el.id === 'spec-strict-chk') { state.specStrict = Boolean(el.checked); return; }
+  if (el.id === 'spec-tier-select') { state.specTier = el.value; return; }
+  if (el.id === 'kb-inc-shared') { state.kbIncShared = Boolean(el.checked); return; }
+  if (el.id === 'kb-inc-drafts') { state.kbIncDrafts = Boolean(el.checked); return; }
   if (el.id === 'spec-target-select' || el.id === 'bak-target-select' || el.id === 'fac-sync-target') {
     state.selectedEngTarget = el.value;
     return;
   }
-  if (el.id === 'drawer-agent' && state.selectedTicketId) {
+  if ((el.id === 'drawer-agent' || el.id === 'drawer-model' || el.id === 'drawer-effort') && state.selectedTicketId) {
+    const prevOv = state.ticketOverrides[state.selectedTicketId] || { agent: 'auto', model: '', reasoningEffort: '' };
+    if (el.id === 'drawer-agent') {
+      state.ticketOverrides[state.selectedTicketId] = {
+        agent: el.value,
+        model: '',
+        reasoningEffort: document.getElementById('drawer-effort')?.value ?? prevOv.reasoningEffort,
+      };
+      return render();
+    }
     state.ticketOverrides[state.selectedTicketId] = {
-      agent: el.value,
-      model: '',
-      reasoningEffort: document.getElementById('drawer-effort')?.value || '',
+      agent: document.getElementById('drawer-agent')?.value || prevOv.agent || 'auto',
+      model: document.getElementById('drawer-model')?.value ?? prevOv.model ?? '',
+      reasoningEffort: document.getElementById('drawer-effort')?.value ?? prevOv.reasoningEffort ?? '',
     };
-    return render();
+    return;
   }
-  if (el.id === 'log-source-select' && el.value) {
+  if (el.id === 'log-source-select') {
+    if (!el.value) {
+      ++logLoadSeq;
+      state.selectedLogSource = '';
+      state.logTitle = '';
+      state.logContent = '';
+      return render();
+    }
     state.selectedLogSource = el.value;
+    const seq = ++logLoadSeq;
     try {
       if (el.value.startsWith('job:')) {
         const res = await transport.callTool('app_read_artifact', { kind: 'job-log', jobId: el.value.slice(4) });
+        if (seq !== logLoadSeq) return;
         state.logTitle = res.title; state.logContent = res.content;
       } else if (el.value.startsWith('file:')) {
         const res = await transport.callTool('app_read_artifact', { kind: 'ticket-log', logFile: el.value.slice(5) });
+        if (seq !== logLoadSeq) return;
         state.logTitle = res.title; state.logContent = res.content;
       }
       render();
     } catch (err) {
-      addToast(err.message || 'Ошибка чтения лога', 'err');
+      if (seq === logLoadSeq) addToast(err.message || 'Ошибка чтения лога', 'err');
     }
   }
   } catch (err) {
@@ -2623,46 +2743,47 @@ document.addEventListener('change', async (ev) => {
   }
 });
 
+function renderWithCaretPreserved(updateStateFn, targetId) {
+  const active = document.activeElement;
+  const keepFocus = active?.id === targetId;
+  const sStart = keepFocus ? active.selectionStart : null;
+  const sEnd = keepFocus ? active.selectionEnd : null;
+  updateStateFn();
+  render();
+  if (keepFocus) {
+    const inp = document.getElementById(targetId);
+    if (inp) {
+      inp.focus();
+      if (sStart !== null && sEnd !== null && typeof inp.setSelectionRange === 'function') {
+        try { inp.setSelectionRange(sStart, sEnd); } catch {}
+      }
+    }
+  }
+}
+
 document.addEventListener('input', (ev) => {
   const id = ev.target.id;
-  if (id === 'log-search-input') { state.logSearch = ev.target.value; render(); }
+  if (id === 'log-search-input') {
+    renderWithCaretPreserved(() => { state.logSearch = ev.target.value; }, id);
+  }
   else if (id === 'fleet-search-input') {
-    state.fleetSearch = ev.target.value;
-    render();
-    const inp = document.getElementById('fleet-search-input');
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    renderWithCaretPreserved(() => { state.fleetSearch = ev.target.value; }, id);
   }
   else if (id === 'models-search-input') {
-    state.modelsSearch = ev.target.value;
-    render();
-    const inp = document.getElementById('models-search-input');
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    renderWithCaretPreserved(() => { state.modelsSearch = ev.target.value; }, id);
   }
   else if (id === 'analytics-task-search') {
-    state.analyticsTaskSearch = ev.target.value;
-    render();
-    const inp = document.getElementById('analytics-task-search');
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    renderWithCaretPreserved(() => { state.analyticsTaskSearch = ev.target.value; }, id);
   }
   else if (['cal-s', 'cal-m', 'cal-l', 'cal-xl', 'cal-rate'].includes(id)) {
     const kMap = { 'cal-s': 'S', 'cal-m': 'M', 'cal-l': 'L', 'cal-xl': 'XL', 'cal-rate': 'rateRub' };
-    state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0);
-    render();
-    const inp = document.getElementById(id);
-    if (inp) { inp.focus(); }
+    renderWithCaretPreserved(() => { state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0); }, id);
   }
   else if (id === 'v2-task-search') {
-    state.v2TaskSearch = ev.target.value;
-    render();
-    const inp = document.getElementById('v2-task-search');
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id);
   }
   else if (id === 'cmdk-search-input') {
-    state.cmdQuery = ev.target.value;
-    state.cmdSelectedIdx = 0;
-    render();
-    const inp = document.getElementById('cmdk-search-input');
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    renderWithCaretPreserved(() => { state.cmdQuery = ev.target.value; state.cmdSelectedIdx = 0; }, id);
   }
   else if (id === 'todo-capture-input') {
     state.todo.captureText = ev.target.value;
@@ -2838,6 +2959,14 @@ async function boot() {
   window.addEventListener('focus', refreshTodoIfVisible);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refreshTodoIfVisible();
+  });
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (state.pendingBackgroundRender && !isUserEditingInput() && !hasOpenFormModal()) {
+        state.pendingBackgroundRender = false;
+        render();
+      }
+    }, 0);
   });
 }
 

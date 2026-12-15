@@ -2,9 +2,13 @@ import { esc, fmtBytes, fmtNum, renderStatusPill, renderStructuredResult } from 
 import { registerView } from './registry.mjs';
 
 function renderTargetSelect(targets = [], selectedId = '', selectId = 'eng-target-select') {
+  if (!Array.isArray(targets) || targets.length === 0) {
+    return `<select class="select" style="width:auto;min-width:250px;" id="${esc(selectId)}" disabled><option value="">Цели не найдены</option></select>`;
+  }
+  const activeId = targets.some((t) => t.id === selectedId) ? selectedId : targets[0].id;
   return `
     <select class="select" style="width:auto;min-width:250px;" id="${esc(selectId)}">
-      ${targets.map((t) => `<option value="${esc(t.id)}" ${t.id === selectedId ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
+      ${targets.map((t) => `<option value="${esc(t.id)}" ${t.id === activeId ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
     </select>
   `;
 }
@@ -19,6 +23,9 @@ registerView({
     const projects = pf.projects || [];
     const targets = pf.targets || [];
     const selectedSet = new Set(state.factorySelectedProfiles || ['ts-web']);
+    const curTier = state.factoryTier || 'C2';
+    const curRisk = state.factoryRisk || 'Lite';
+    const curNda = state.factoryNda || 'private-cloud-ai-ok';
 
     return `
       <div class="split-2">
@@ -33,19 +40,19 @@ registerView({
               <div class="field">
                 <label>Tier надёжности</label>
                 <select class="select" id="fac-tier">
-                  ${Object.entries(tiers).map(([tid, tObj]) => `<option value="${esc(tid)}" ${tid === 'C2' ? 'selected' : ''}>${esc(tid)} — ${esc(tObj.label)} (${tObj.minCoveragePct}%)</option>`).join('')}
+                  ${Object.entries(tiers).map(([tid, tObj]) => `<option value="${esc(tid)}" ${tid === curTier ? 'selected' : ''}>${esc(tid)} — ${esc(tObj.label)} (${tObj.minCoveragePct}%)</option>`).join('')}
                 </select>
               </div>
             </div>
             <div class="field-row">
               <div class="field">
                 <label>Risk Profile</label>
-                <select class="select" id="fac-risk"><option value="Lite">Lite</option><option value="Full">Full (Spec + OpenAPI + ADR + Runbooks)</option></select>
+                <select class="select" id="fac-risk"><option value="Lite" ${curRisk === 'Lite' ? 'selected' : ''}>Lite</option><option value="Full" ${curRisk === 'Full' ? 'selected' : ''}>Full (Spec + OpenAPI + ADR + Runbooks)</option></select>
               </div>
               <div class="field">
                 <label>Уровень NDA</label>
                 <select class="select" id="fac-nda">
-                  ${ndaLevels.map((n) => `<option value="${esc(n)}" ${n === 'private-cloud-ai-ok' ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+                  ${ndaLevels.map((n) => `<option value="${esc(n)}" ${n === curNda ? 'selected' : ''}>${esc(n)}</option>`).join('')}
                 </select>
               </div>
             </div>
@@ -62,18 +69,18 @@ registerView({
             <div class="sub-box">
               <div style="font-weight:600;margin-bottom:6px;">Стартовый план сроков и цены (авто по Tier, если пусто)</div>
               <div class="field-row">
-                <div class="field"><label>Старт разработки</label><input class="input" type="date" id="fac-start" /></div>
-                <div class="field"><label>Задач (план)</label><input class="input" type="number" min="1" id="fac-tasks" placeholder="авто" /></div>
-                <div class="field"><label>Часов (план)</label><input class="input" type="number" min="1" step="0.5" id="fac-hours" placeholder="авто" /></div>
+                <div class="field"><label>Старт разработки</label><input class="input" type="date" id="fac-start" value="${esc(state.factoryStart || '')}" /></div>
+                <div class="field"><label>Задач (план)</label><input class="input" type="number" min="1" id="fac-tasks" placeholder="авто" value="${esc(state.factoryTasks || '')}" /></div>
+                <div class="field"><label>Часов (план)</label><input class="input" type="number" min="1" step="0.5" id="fac-hours" placeholder="авто" value="${esc(state.factoryHours || '')}" /></div>
               </div>
               <div class="field-row">
-                <div class="field"><label>Ставка (₽/ч)</label><input class="input" type="number" min="0" id="fac-rate" value="1500" /></div>
-                <div class="field"><label>Бюджет ИИ ($)</label><input class="input" type="number" min="0" step="10" id="fac-ai" placeholder="авто" /></div>
-                <div class="field"><label>Резерв риска (%)</label><input class="input" type="number" min="0" max="100" id="fac-risk-buf" placeholder="авто" /></div>
+                <div class="field"><label>Ставка (₽/ч)</label><input class="input" type="number" min="0" id="fac-rate" value="${esc(state.factoryRate ?? '1500')}" /></div>
+                <div class="field"><label>Бюджет ИИ ($)</label><input class="input" type="number" min="0" step="10" id="fac-ai" placeholder="авто" value="${esc(state.factoryAi || '')}" /></div>
+                <div class="field"><label>Резерв риска (%)</label><input class="input" type="number" min="0" max="100" id="fac-risk-buf" placeholder="авто" value="${esc(state.factoryRiskBuf || '')}" /></div>
               </div>
             </div>
             <label class="inline-actions" style="cursor:pointer;">
-              <input type="checkbox" id="fac-client-contour" />
+              <input type="checkbox" id="fac-client-contour" ${state.factoryClientContour ? 'checked' : ''} />
               <span>Включить клиентский контур (SOW, оферта, акт приёмки, Change Order)</span>
             </label>
             <div class="inline-actions">
@@ -137,8 +144,10 @@ registerView({
             ${renderTargetSelect(targets, curTarget, 'spec-target-select')}
           </div>
           <div class="inline-actions">
-            <label class="inline-actions section-sub"><input type="checkbox" id="spec-strict-chk" checked /> Strict</label>
-            <select class="select" style="width:auto;" id="spec-tier-select"><option value="C1">Tier C1</option><option value="C2" selected>Tier C2</option><option value="C3">Tier C3</option></select>
+            <label class="inline-actions section-sub"><input type="checkbox" id="spec-strict-chk" ${state.specStrict !== false ? 'checked' : ''} /> Strict</label>
+            <select class="select" style="width:auto;" id="spec-tier-select">
+              ${['C1', 'C2', 'C3'].map((t) => `<option value="${t}" ${(state.specTier || 'C2') === t ? 'selected' : ''}>Tier ${t}</option>`).join('')}
+            </select>
           </div>
         </div>
         <div class="panel-body">
@@ -210,8 +219,8 @@ registerView({
         <div class="panel-body">
           <div class="inline-actions">
             <input class="input" style="flex:1;min-width:220px;" id="kb-query-input" placeholder="Поисковый запрос по правилам, архитектуре, опыту..." value="${esc(state.kbQuery || '')}" />
-            <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${sh.configured ? 'checked' : ''} /> + Общая БЗ</label>
-            <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-drafts" /> + Черновики</label>
+            <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${(state.kbIncShared ?? Boolean(sh.configured)) ? 'checked' : ''} /> + Общая БЗ</label>
+            <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-drafts" ${state.kbIncDrafts ? 'checked' : ''} /> + Черновики</label>
             <button class="btn btn-sm btn-primary" data-action="kb-cmd" data-cmd="recall">🔎 Найти</button>
           </div>
           ${renderStructuredResult(kb.lastKbResult)}

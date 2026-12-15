@@ -135,6 +135,54 @@ function buildCompactStatusText(dashboard) {
   ].join('\n');
 }
 
+function redactDashboardForModel(dashboard) {
+  if (!dashboard || typeof dashboard !== 'object') return dashboard;
+  const summaries = dashboard.summaries;
+  if (!summaries || typeof summaries !== 'object') return dashboard;
+
+  let nextSummaries = null;
+  const ensureCopy = () => {
+    if (!nextSummaries) nextSummaries = { ...summaries };
+  };
+
+  const mc = summaries['mission-control'];
+  if (mc?.projectViewer?.url) {
+    ensureCopy();
+    nextSummaries['mission-control'] = {
+      ...mc,
+      projectViewer: {
+        ...mc.projectViewer,
+        url: undefined,
+        urlAvailable: true,
+      },
+    };
+  }
+
+  const pa = summaries['project-analytics'];
+  if (pa?.url) {
+    ensureCopy();
+    nextSummaries['project-analytics'] = {
+      ...pa,
+      url: undefined,
+      urlAvailable: true,
+    };
+  }
+
+  return nextSummaries ? { ...dashboard, summaries: nextSummaries } : dashboard;
+}
+
+const READ_ONLY_SUBACTIONS = new Map([
+  ['app_read_artifact', () => true],
+  ['app_todo_action', (args) => ['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args?.action)],
+  ['app_kb_action', (args) => ['recall', 'graph'].includes(args?.action)],
+  ['app_project_viewer_action', (args) => args?.action === 'status'],
+]);
+
+function isKnownReadOnlyTool(name, args) {
+  const fn = READ_ONLY_SUBACTIONS.get(name);
+  return fn ? fn(args) : false;
+}
+
 export function createControlCenterMcpServer(ctx) {
   const STATUS_CACHE_TTL_MS = 10_000;
   // A local-only request and one that includes external PRs are distinct
@@ -165,7 +213,7 @@ export function createControlCenterMcpServer(ctx) {
 
     const request = {
       forceRefresh,
-      promise: Promise.resolve().then(() => ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch })),
+      promise: Promise.resolve().then(() => ctx.registry.getDashboardSnapshot(ctx, { skipExternalPrFetch, forceRefresh })),
     };
     pending.set(skipExternalPrFetch, request);
     try {
@@ -309,23 +357,7 @@ export function createControlCenterMcpServer(ctx) {
         const cleanArgs = validateToolArgs(name, OPEN_CONTROL_CENTER_INPUT, args);
         const dashboard = await getCachedDashboard({ skipExternalPrFetch: true });
         const initialTab = selectInitialTab(cleanArgs.initialTab, dashboard.modules);
-        const mc = dashboard.summaries?.['mission-control'];
-        const safeDashboard = mc?.projectViewer?.url
-          ? {
-              ...dashboard,
-              summaries: {
-                ...dashboard.summaries,
-                'mission-control': {
-                  ...mc,
-                  projectViewer: {
-                    ...mc.projectViewer,
-                    url: undefined,
-                    urlAvailable: true,
-                  },
-                },
-              },
-            }
-          : dashboard;
+        const safeDashboard = redactDashboardForModel(dashboard);
         return {
           content: [{ type: 'text', text: buildCompactStatusText(safeDashboard) }],
           structuredContent: {
@@ -394,7 +426,9 @@ export function createControlCenterMcpServer(ctx) {
 
       if (ctx.registry.hasTool(name)) {
         const result = await ctx.registry.invokeTool(name, args, ctx);
-        invalidateDashboardCache();
+        if (!isKnownReadOnlyTool(name, args)) {
+          invalidateDashboardCache();
+        }
         return {
           content: [{ type: 'text', text: `${name}: ok` }],
           structuredContent: result,
@@ -436,14 +470,22 @@ if (isEntrypoint) {
   const ctx = createControlCenterContext(roots);
   const server = createControlCenterMcpServer(ctx);
   let cleaningUp = false;
-  const cleanupOnExit = () => {
+  const cleanupOnExit = async () => {
     if (cleaningUp) return;
     cleaningUp = true;
-    ctx.supervisor.emergencyStopAll().catch(() => {});
+    const hardExit = setTimeout(() => process.exit(0), 4000);
+    hardExit.unref?.();
+    await Promise.allSettled([
+      server.close().catch(() => {}),
+      ctx.supervisor.emergencyStopAll().catch(() => {}),
+      ctx.projectViewer.stop().catch(() => {}),
+    ]);
+    process.exit(0);
   };
-  process.on('SIGINT', cleanupOnExit);
-  process.on('SIGTERM', cleanupOnExit);
-  process.stdin.on('close', cleanupOnExit);
+  process.on('SIGINT', () => { void cleanupOnExit(); });
+  process.on('SIGTERM', () => { void cleanupOnExit(); });
+  process.stdin.on('close', () => { void cleanupOnExit(); });
+  process.stdin.on('end', () => { void cleanupOnExit(); });
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

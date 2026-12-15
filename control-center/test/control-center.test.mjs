@@ -5953,3 +5953,90 @@ test('T-386 Wave 1 P1 regressions: template action, strict schemas, viewer Origi
   assert.equal(stopDone.stopped, true);
   assert.equal(stopDone.method, 'already_exited');
 });
+
+test('T-402 Core Hardening: redact project-analytics.url, serialize cache writes, deterministic lintPromptPrefix, module fault isolation, and fmtElapsed NaN guard', async (t) => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const { recordLocalCacheSaving, readCacheEngineStats, lintPromptPrefix } = await import('../src/core/cache-engine.mjs');
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const { fmtElapsed, renderDailyChartSvg } = await import('../src/ui/components.mjs');
+
+  // 1. P0-2: open_control_center must redact project-analytics.url alongside mission-control.projectViewer.url
+  const secretUrl = `http://127.0.0.1:8765/${'abcdef0123456789'.repeat(2)}/`;
+  const paSrv = createControlCenterMcpServer({
+    registry: {
+      getDashboardSnapshot: async () => ({
+        generatedAtUtc: new Date().toISOString(),
+        alerts: [],
+        modules: [{ id: 'mission-control' }, { id: 'project-analytics' }],
+        summaries: {
+          'mission-control': { activeJobs: [], projectViewer: { running: true, port: 8765, url: secretUrl } },
+          'project-analytics': { running: true, port: 8765, url: secretUrl, projects: [] },
+        },
+      }),
+    },
+  });
+  const paCli = new Client({ name: 't402-redact', version: '1' });
+  const [pA, pB] = InMemoryTransport.createLinkedPair();
+  try {
+    await paSrv.connect(pA);
+    await paCli.connect(pB);
+    const open = await paCli.callTool({ name: 'open_control_center', arguments: {} });
+    assert.equal(open.structuredContent.dashboard.summaries['mission-control'].projectViewer.url, undefined);
+    assert.equal(open.structuredContent.dashboard.summaries['project-analytics'].url, undefined);
+    assert.equal(open.structuredContent.dashboard.summaries['project-analytics'].urlAvailable, true);
+  } finally {
+    await paCli.close();
+    await paSrv.close();
+  }
+
+  // 2. P0-5: concurrent recordLocalCacheSaving mutations must not lose updates
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t402-cache-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const mockStore = { roots: { dataDir: cacheDir } };
+  await Promise.all([
+    recordLocalCacheSaving(mockStore, { providerId: 'codex', kind: 'prefix_lint', lintScore: 90 }),
+    recordLocalCacheSaving(mockStore, { providerId: 'codex', kind: 'compression', tokensSaved: 120, usdSaved: 0.01 }),
+    recordLocalCacheSaving(mockStore, { providerId: 'codex', kind: 'cas_hit', tokensSaved: 300, usdSaved: 0.02 }),
+  ]);
+  const stats = await readCacheEngineStats(mockStore);
+  assert.equal(stats.byAgent.codex.prefixLintRuns, 1);
+  assert.equal(stats.byAgent.codex.compressionRuns, 1);
+  assert.equal(stats.byAgent.codex.casHits, 1);
+
+  // 3. P1-5: VOLATILE_RE must not drop alternate findings due to stateful /g lastIndex
+  const p1 = lintPromptPrefix({ systemPrompt: 'Current time: 12:00', tools: [], repoContext: '' });
+  const p2 = lintPromptPrefix({ systemPrompt: 'Current time: 12:00', tools: [], repoContext: '' });
+  assert.equal(p1.score, p2.score);
+  assert.equal(p1.findings.some((f) => f.code === 'VOLATILE_DATETIME'), true);
+  assert.equal(p2.findings.some((f) => f.code === 'VOLATILE_DATETIME'), true);
+
+  // 4. P1-1: ModuleRegistry.getDashboardSnapshot isolates failing modules
+  const isoReg = new ModuleRegistry([
+    {
+      id: 'healthy-mod',
+      async getSummary() {
+        return { descriptor: { id: 'healthy-mod', title: 'OK', shortTitle: 'OK', order: 1 }, data: { ok: true } };
+      },
+    },
+    {
+      id: 'broken-mod',
+      async getSummary() {
+        throw new Error('simulated module crash Bearer secret_token_1234567890');
+      },
+    },
+  ]);
+  const fakeStore = {
+    readCapabilities: async () => ({ modules: [], groups: [] }),
+    readControlConfig: async () => ({}),
+    readScoreboard: async () => ({}),
+  };
+  const isoSnap = await isoReg.getDashboardSnapshot({ store: fakeStore, roots: {} });
+  assert.equal(isoSnap.summaries['healthy-mod'].ok, true);
+  assert.equal(isoSnap.alerts.some((a) => a.code === 'MODULE_SUMMARY_ERROR' && !a.message.includes('secret_token_1234567890')), true);
+
+  // 5. P2-3: fmtElapsed handles invalid dates cleanly and SVG charts omit preserveAspectRatio="none"
+  assert.equal(fmtElapsed('not-a-valid-iso-date'), '—');
+  const svg = renderDailyChartSvg([{ date: '2026-12-15', label: '15.12', totalTokens: 1000, estimatedApiCostUsd: 0.01, cacheSavingsUsd: 0, sessions: 1 }]);
+  assert.doesNotMatch(svg, /preserveAspectRatio="none"/i);
+});

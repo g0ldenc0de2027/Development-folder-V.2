@@ -8,7 +8,8 @@ param(
     [string]$DevFolderRoot = '',
     [switch]$SkipNpmInstall,
     [switch]$SkipTests,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$StopRunningServer
 )
 
 Set-StrictMode -Version Latest
@@ -60,6 +61,70 @@ if ([string]::IsNullOrWhiteSpace($PluginDir)) {
 $pluginDirFull = [IO.Path]::GetFullPath($PluginDir)
 $pluginParentDir = Split-Path -Parent $pluginDirFull
 [void][IO.Directory]::CreateDirectory($pluginParentDir)
+
+# Best-effort cleanup of stale staging/backup directories left behind by dead PIDs
+$pluginLeaf = Split-Path -Leaf $pluginDirFull
+foreach ($stale in (Get-ChildItem -LiteralPath $pluginParentDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ('^' + [regex]::Escape($pluginLeaf) + '\.(staging|prev)\.(\d+)$') })) {
+    $stalePid = 0
+    if ([int]::TryParse($Matches[2], [ref]$stalePid) -and $stalePid -gt 0 -and $stalePid -ne $PID) {
+        if (-not (Get-Process -Id $stalePid -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $stale.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-PluginLockingProcesses {
+    param([Parameter(Mandatory)][string]$TargetDir)
+    $escaped = $TargetDir.TrimEnd('\')
+    if (-not [IO.Directory]::Exists($escaped)) { return @() }
+    try {
+        return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf($escaped, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        })
+    } catch {
+        return @()
+    }
+}
+
+function Move-DirectoryWithRetry {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$DestPath,
+        [int]$Attempts = 4
+    )
+    for ($i = 1; $i -le $Attempts; $i++) {
+        try {
+            Move-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+            return
+        } catch {
+            if ($i -eq $Attempts) { throw }
+            Start-Sleep -Milliseconds (120 * $i)
+        }
+    }
+}
+
+if ([IO.Directory]::Exists($pluginDirFull)) {
+    $lockProcs = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
+    if ($lockProcs.Count -gt 0) {
+        if ($StopRunningServer) {
+            foreach ($lp in $lockProcs) {
+                try { Stop-Process -Id ([int]$lp.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}
+            }
+            for ($w = 0; $w -lt 20; $w++) {
+                Start-Sleep -Milliseconds 150
+                if ((Get-PluginLockingProcesses -TargetDir $pluginDirFull).Count -eq 0) { break }
+            }
+            $remaining = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
+            if ($remaining.Count -gt 0) {
+                $pidList = ($remaining | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+                throw "PLUGIN_DIR_LOCKED: Processes still hold handles in ${pluginDirFull}: $pidList"
+            }
+        } else {
+            $pidList = ($lockProcs | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+            throw "PLUGIN_DIR_LOCKED: Stop df-control-center in Plugins Manager or pass -StopRunningServer ($pidList)"
+        }
+    }
+}
 
 if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
     $markerPath = Join-Path $pluginDirFull $ownershipMarkerName
@@ -371,17 +436,24 @@ try {
     [IO.File]::WriteAllText((Join-Path $stagingDir $ownershipMarkerName), ($markerPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
 
     if ([IO.Directory]::Exists($pluginDirFull)) {
-        Move-Item -LiteralPath $pluginDirFull -Destination $backupDir -Force
+        Move-DirectoryWithRetry -SourcePath $pluginDirFull -DestPath $backupDir
         $movedBackup = $true
     }
-    Move-Item -LiteralPath $stagingDir -Destination $pluginDirFull -Force
+    Move-DirectoryWithRetry -SourcePath $stagingDir -DestPath $pluginDirFull
     if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
-        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+        try {
+            Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction Stop
+        } catch {
+            Write-Warning ("Could not remove backup directory {0}: {1}" -f $backupDir, $_.Exception.Message)
+        }
     }
 } catch {
-    if ($movedBackup -and -not [IO.Directory]::Exists($pluginDirFull) -and [IO.Directory]::Exists($backupDir)) {
+    if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
         try {
-            Move-Item -LiteralPath $backupDir -Destination $pluginDirFull -Force
+            if ([IO.Directory]::Exists($pluginDirFull)) {
+                Remove-Item -LiteralPath $pluginDirFull -Recurse -Force -ErrorAction Stop
+            }
+            Move-DirectoryWithRetry -SourcePath $backupDir -DestPath $pluginDirFull
         } catch {
             Write-Warning ("Rollback restore failed: " + $_.Exception.Message)
         }
