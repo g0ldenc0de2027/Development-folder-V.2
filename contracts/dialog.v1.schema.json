@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dialog.v1",
+  "title": "DF Studio Desk Dialog ReplyCard v1 Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "thread_id",
+    "msg_id",
+    "seq_in_thread",
+    "intent",
+    "dispatch_mode",
+    "author",
+    "trust_level",
+    "summary_for_operator",
+    "checks",
+    "evidence_refs",
+    "proposed_actions",
+    "cost",
+    "verified_by_df",
+    "body_sha256",
+    "created_at_utc"
+  ],
+  "properties": {
+    "schema_id": {
+      "const": "dialog.v1"
+    },
+    "thread_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "msg_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seq_in_thread": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "intent": {
+      "enum": [
+        "question",
+        "spec_intake",
+        "task_dispatch",
+        "review",
+        "approval",
+        "research",
+        "audit",
+        "incident"
+      ]
+    },
+    "dispatch_mode": {
+      "enum": [
+        "single",
+        "council_blind",
+        "council_debate",
+        "audit_duplicate",
+        "audit_sharded",
+        "code_tournament",
+        "lead_worker_wave"
+      ]
+    },
+    "project_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "head_sha": {
+      "type": ["string", "null"],
+      "pattern": "^([0-9a-fA-F]{7,40})?$"
+    },
+    "kb_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_id", "shared_status", "recalled_refs"],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "local_collection_id": {
+          "type": ["string", "null"]
+        },
+        "shared_status": {
+          "enum": ["AVAILABLE", "KB_SHARED_UNAVAILABLE", "DISABLED", "NOT_QUERIED"]
+        },
+        "recalled_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["collection_id", "record_id", "scope", "status"],
+            "properties": {
+              "collection_id": { "type": "string", "minLength": 1 },
+              "record_id": { "type": "string", "minLength": 1 },
+              "scope": { "enum": ["local", "shared"] },
+              "status": { "enum": ["accepted", "reviewed", "draft", "stale_pin"] },
+              "rev_sha256": {
+                "type": ["string", "null"],
+                "pattern": "^([0-9a-fA-F]{7,64})?$"
+              }
+            }
+          }
+        },
+        "capture_candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "kind", "rationale"],
+            "properties": {
+              "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+              "kind": { "enum": ["adr", "fact", "lesson", "contract", "term"] },
+              "rationale": { "type": "string", "minLength": 1, "maxLength": 512 },
+              "suggested_scope": { "enum": ["local", "promote_candidate"] }
+            }
+          }
+        }
+      }
+    },
+    "parent_dispatch_id": {
+      "type": ["string", "null"]
+    },
+    "round_no": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "blind_alias": {
+      "type": ["string", "null"]
+    },
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "agent_id", "provider_id", "model_id", "channel"],
+      "properties": {
+        "kind": {
+          "enum": ["HUMAN", "AI_AGENT", "SYSTEM_GATE"]
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "channel": {
+          "enum": ["UI", "CLI", "IDE_RELAY", "MANUAL_RELAY", "SYSTEM"]
+        }
+      }
+    },
+    "trust_level": {
+      "enum": [
+        "trusted_operator",
+        "untrusted_agent_output",
+        "untrusted_external"
+      ]
+    },
+    "summary_for_operator": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "items"],
+      "properties": {
+        "status": {
+          "enum": ["PASS", "FAIL", "NOT_RUN", "UNKNOWN"]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "status"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "status": { "enum": ["PASS", "FAIL", "NOT_RUN", "UNKNOWN"] },
+              "details": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "ref", "sha256"],
+        "properties": {
+          "kind": {
+            "enum": ["git_commit", "file", "gate", "permit", "review", "kb_entry", "attachment"]
+          },
+          "ref": { "type": "string", "minLength": 1 },
+          "sha256": {
+            "type": ["string", "null"],
+            "pattern": "^([0-9a-fA-F]{7,64})?$"
+          }
+        }
+      }
+    },
+    "proposed_actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action_id", "label", "gate_type"],
+        "properties": {
+          "action_id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "gate_type": {
+            "enum": ["auto", "permit", "admin_2step", "kill_switch"]
+          },
+          "target_ref": { "type": "string" }
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["verified", "unknown"] },
+        "usd": { "type": ["number", "null"], "minimum": 0 },
+        "rub": { "type": ["number", "null"], "minimum": 0 },
+        "source": { "type": "string" }
+      }
+    },
+    "verified_by_df": {
+      "type": "boolean"
+    },
+    "body_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "role_details": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "developer": { "type": "object" },
+        "manager": { "type": "object" },
+        "admin": { "type": "object" }
+      }
+    },
+    "dropped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item", "reason"],
+        "properties": {
+          "item": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "created_at_utc": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
