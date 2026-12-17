@@ -295,13 +295,43 @@ export class BugOutbox {
 }
 
 export function evaluateL2SecurityAndL3Ui({
-  syftSbom = null, trivyFindings = [], playwrightWcagViolations = [], themesChecked = 18, localesChecked = 10
+  syftSbom = null,
+  trivyFindings = null,
+  playwrightWcagViolations = null,
+  themesChecked = null,
+  localesChecked = null
 } = {}) {
-  const hasSevereFinding = trivyFindings.some((finding) => {
+  const hasValidSbom = Boolean(
+    syftSbom &&
+    typeof syftSbom === 'object' &&
+    (
+      (Array.isArray(syftSbom.components) && syftSbom.components.length > 0) ||
+      (Array.isArray(syftSbom.artifacts) && syftSbom.artifacts.length > 0) ||
+      (Array.isArray(syftSbom.packages) && syftSbom.packages.length > 0)
+    )
+  );
+  const hasTrivyList = Array.isArray(trivyFindings);
+  const hasSevereFinding = hasTrivyList && trivyFindings.some((finding) => {
     const severity = finding?.Severity ?? finding?.severity;
     return typeof severity === 'string' && /^(?:critical|high)$/i.test(severity);
   });
-  const l2Status = syftSbom && !hasSevereFinding ? 'PASS' : 'FAIL';
-  const l3Status = playwrightWcagViolations.length === 0 && themesChecked >= 18 && localesChecked >= 10 ? 'PASS' : 'FAIL';
+  let l2Status;
+  if (hasSevereFinding) {
+    l2Status = 'FAIL';
+  } else if (!hasValidSbom || !hasTrivyList) {
+    l2Status = 'NOT_RUN';
+  } else {
+    l2Status = 'PASS';
+  }
+
+  let l3Status;
+  if (!Array.isArray(playwrightWcagViolations) || !Number.isInteger(themesChecked) || !Number.isInteger(localesChecked)) {
+    l3Status = 'NOT_RUN';
+  } else if (playwrightWcagViolations.length === 0 && themesChecked >= 18 && localesChecked >= 10) {
+    l3Status = 'PASS';
+  } else {
+    l3Status = 'FAIL';
+  }
+
   return { l2Status, l3Status, releaseAllowed: l2Status === 'PASS' && l3Status === 'PASS' };
 }
