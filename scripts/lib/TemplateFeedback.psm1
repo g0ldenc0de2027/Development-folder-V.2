@@ -2058,26 +2058,38 @@ function Install-TfUpdatePlan {
         Write-TfAtomicUtf8Lf -Path (Join-Path $backupDir 'origin.prev.json') -Content $originRaw
 
         $backedUp = [Collections.Generic.List[string]]::new()
+        $preUpgradeHashes = [ordered]@{}
+        $expectedPostHashes = [ordered]@{}
         foreach ($rel in (@($check.fastForward) + @($applyPrune))) {
             $localFile = Join-Path $projFull ($rel.Replace('/', '\'))
             if ([IO.File]::Exists($localFile)) {
                 $bakTarget = Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))
                 $bakParent = Split-Path -Parent $bakTarget
                 if (-not [IO.Directory]::Exists($bakParent)) { [void][IO.Directory]::CreateDirectory($bakParent) }
-                [IO.File]::Copy($localFile, $bakTarget, $true)
+                $bakBytes = [IO.File]::ReadAllBytes($localFile)
+                [IO.File]::WriteAllBytes($bakTarget, $bakBytes)
+                $preUpgradeHashes[$rel] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bakBytes)).ToLowerInvariant()
                 $backedUp.Add($rel)
             }
         }
+        foreach ($rel in (@($check.fastForward) + @($check.newInTemplate))) {
+            $expectedPostHashes[$rel] = [string]$latestManaged[$rel]['sha256']
+        }
+        foreach ($rel in $applyPrune) {
+            $expectedPostHashes[$rel] = $null
+        }
 
         $manifestObj = [ordered]@{
-            schemaVersion    = 1
-            backupId         = $backupId
-            createdAtUtc     = [DateTime]::UtcNow.ToString('o')
-            fromVersion      = $check.baseVersion
-            toVersion        = $check.latestVersion
-            overwrittenFiles = @($backedUp)
-            addedFiles       = @($check.newInTemplate)
-            removedFiles     = @($applyPrune)
+            schemaVersion      = 2
+            backupId           = $backupId
+            createdAtUtc       = [DateTime]::UtcNow.ToString('o')
+            fromVersion        = $check.baseVersion
+            toVersion          = $check.latestVersion
+            overwrittenFiles   = @($backedUp)
+            addedFiles         = @($check.newInTemplate)
+            removedFiles       = @($applyPrune)
+            preUpgradeHashes   = $preUpgradeHashes
+            expectedPostHashes = $expectedPostHashes
         }
         Write-TfAtomicUtf8Lf -Path (Join-Path $backupDir 'backup-manifest.json') -Content ($manifestObj | ConvertTo-Json -Depth 6)
 
@@ -2116,12 +2128,13 @@ function Install-TfUpdatePlan {
 function Restore-DfTemplateRollback {
     <#
     .SYNOPSIS
-    Restores managed template files and .df-template-origin.json from a pre-upgrade snapshot.
+    Restores managed template files and .df-template-origin.json from a pre-upgrade snapshot, failing closed on post-upgrade local edits unless -Force is set.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [Parameter(Mandatory)][string]$BackupId,
+        [switch]$Force,
         [switch]$DryRun
     )
 
@@ -2134,39 +2147,144 @@ function Restore-DfTemplateRollback {
     $prevOriginPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'origin.prev.json') -MustExist $true
 
     $manifest = ([IO.File]::ReadAllText($manifestPath, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
+    $prevOriginRaw = [IO.File]::ReadAllText($prevOriginPath, $script:TfUtf8NoBom)
+    $currentOriginPath = Join-Path $projFull '.df-template-origin.json'
+    $currentManagedHashes = @{}
+    if ([IO.File]::Exists($currentOriginPath)) {
+        $curOrigin = ([IO.File]::ReadAllText($currentOriginPath, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
+        if ($curOrigin -is [Collections.IDictionary] -and $curOrigin.Contains('managedFiles') -and $curOrigin['managedFiles'] -is [Collections.IDictionary]) {
+            $currentManagedHashes = $curOrigin['managedFiles']
+        }
+    }
+    $preHashes = if ($manifest.Contains('preUpgradeHashes') -and $manifest['preUpgradeHashes'] -is [Collections.IDictionary]) { $manifest['preUpgradeHashes'] } else { @{} }
+    $postHashes = if ($manifest.Contains('expectedPostHashes') -and $manifest['expectedPostHashes'] -is [Collections.IDictionary]) { $manifest['expectedPostHashes'] } else { @{} }
+
+    $conflicts = [Collections.Generic.List[object]]::new()
+    $restoreSources = [ordered]@{}
+    foreach ($relObj in @($manifest['overwrittenFiles'])) {
+        $rel = [string]$relObj
+        $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))) -MustExist $true
+        $bakHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($bakSrc))).ToLowerInvariant()
+        if ($preHashes.Contains($rel) -and $preHashes[$rel] -is [string] -and $bakHash -cne [string]$preHashes[$rel]) {
+            throw "TEMPLATE_ROLLBACK_BACKUP_CORRUPTED:$rel"
+        }
+        $restoreSources[$rel] = $bakSrc
+        if (-not $Force) {
+            $expectedPost = if ($postHashes.Contains($rel)) { $postHashes[$rel] } elseif ($currentManagedHashes.Contains($rel)) { $currentManagedHashes[$rel] } else { $null }
+            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+            if ([IO.File]::Exists($dstFile)) {
+                $curHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($dstFile))).ToLowerInvariant()
+                $isExpectedRemoved = ($null -eq $expectedPost)
+                $matchesPost = (-not $isExpectedRemoved) -and ($curHash -ceq [string]$expectedPost)
+                $matchesPre = ($curHash -ceq $bakHash)
+                if (-not $matchesPost -and -not $matchesPre) {
+                    $conflicts.Add([pscustomobject][ordered]@{ path = $rel; reason = 'modified_since_upgrade' })
+                }
+            } elseif ($null -ne $expectedPost) {
+                $conflicts.Add([pscustomobject][ordered]@{ path = $rel; reason = 'deleted_since_upgrade' })
+            }
+        }
+    }
+
+    foreach ($relObj in @($manifest['addedFiles'])) {
+        $rel = [string]$relObj
+        if (-not $Force) {
+            $expectedPost = if ($postHashes.Contains($rel)) { [string]$postHashes[$rel] } elseif ($currentManagedHashes.Contains($rel)) { [string]$currentManagedHashes[$rel] } else { $null }
+            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+            if ([IO.File]::Exists($dstFile)) {
+                $curHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($dstFile))).ToLowerInvariant()
+                if (-not [string]::IsNullOrWhiteSpace($expectedPost) -and $curHash -cne $expectedPost) {
+                    $conflicts.Add([pscustomobject][ordered]@{ path = $rel; reason = 'added_file_modified_since_upgrade' })
+                } elseif ([string]::IsNullOrWhiteSpace($expectedPost)) {
+                    $conflicts.Add([pscustomobject][ordered]@{ path = $rel; reason = 'added_file_unverified_hash' })
+                }
+            }
+        }
+    }
+
+    foreach ($relObj in @($manifest['removedFiles'])) {
+        $rel = [string]$relObj
+        if (-not $Force) {
+            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+            if ([IO.File]::Exists($dstFile)) {
+                $bakHash = $null
+                if ($restoreSources.Contains($rel)) {
+                    $bakHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($restoreSources[$rel]))).ToLowerInvariant()
+                }
+                $curHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($dstFile))).ToLowerInvariant()
+                if (-not $bakHash -or $curHash -cne $bakHash) {
+                    $conflicts.Add([pscustomobject][ordered]@{ path = $rel; reason = 'removed_file_recreated_since_upgrade' })
+                }
+            }
+        }
+    }
+
+    if ($conflicts.Count -gt 0 -and -not $Force) {
+        if ($DryRun) {
+            return [pscustomobject][ordered]@{
+                status          = 'conflict'
+                projectRoot     = $projFull
+                backupId        = $BackupId
+                restoredVersion = [string]$manifest['fromVersion']
+                hasConflicts    = $true
+                conflicts       = @($conflicts)
+                restoredFiles   = @()
+                removedAdded    = @()
+            }
+        }
+        $msg = ($conflicts | ForEach-Object { "$($_.path)($($_.reason))" }) -join ','
+        throw "TEMPLATE_ROLLBACK_CONFLICTS:$msg"
+    }
+
     $restored = [Collections.Generic.List[string]]::new()
     $removedAdded = [Collections.Generic.List[string]]::new()
 
     if (-not $DryRun) {
-        foreach ($rel in @($manifest['overwrittenFiles'])) {
-            $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + ([string]$rel).Replace('/', '\'))) -MustExist $true
-            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull (([string]$rel).Replace('/', '\'))) -MustExist $false
-            $dstParent = Split-Path -Parent $dstFile
-            if (-not [IO.Directory]::Exists($dstParent)) { [void][IO.Directory]::CreateDirectory($dstParent) }
-            [IO.File]::Copy($bakSrc, $dstFile, $true)
-            $restored.Add([string]$rel)
-        }
-        foreach ($rel in @($manifest['addedFiles'])) {
-            $dstFile = Join-Path $projFull (([string]$rel).Replace('/', '\'))
-            if ([IO.File]::Exists($dstFile)) {
-                [IO.File]::Delete($dstFile)
-                $removedAdded.Add([string]$rel)
+        $stagedRestore = [ordered]@{}
+        try {
+            foreach ($rel in $restoreSources.Keys) {
+                $bakSrc = $restoreSources[$rel]
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                $dstParent = Split-Path -Parent $dstFile
+                if (-not [IO.Directory]::Exists($dstParent)) { [void][IO.Directory]::CreateDirectory($dstParent) }
+                $tmp = Join-Path $dstParent ('.tf-rb-' + [guid]::NewGuid().ToString('N'))
+                [IO.File]::Copy($bakSrc, $tmp, $true)
+                $stagedRestore[$rel] = @{ tmp = $tmp; dst = $dstFile }
+            }
+            foreach ($rel in $stagedRestore.Keys) {
+                $entry = $stagedRestore[$rel]
+                [IO.File]::Move($entry.tmp, $entry.dst, $true)
+                $entry.tmp = $null
+                $restored.Add($rel)
+            }
+            foreach ($relObj in @($manifest['addedFiles'])) {
+                $rel = [string]$relObj
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                if ([IO.File]::Exists($dstFile)) {
+                    [IO.File]::Delete($dstFile)
+                    $removedAdded.Add($rel)
+                }
+            }
+            Write-TfAtomicUtf8Lf -Path $currentOriginPath -Content $prevOriginRaw
+        } finally {
+            foreach ($entry in $stagedRestore.Values) {
+                if ($entry.tmp -and [IO.File]::Exists($entry.tmp)) { Remove-Item -LiteralPath $entry.tmp -Force -ErrorAction SilentlyContinue }
             }
         }
-        $prevOriginRaw = [IO.File]::ReadAllText($prevOriginPath, $script:TfUtf8NoBom)
-        Write-TfAtomicUtf8Lf -Path (Join-Path $projFull '.df-template-origin.json') -Content $prevOriginRaw
     } else {
-        foreach ($rel in @($manifest['overwrittenFiles'])) { $restored.Add([string]$rel) }
-        foreach ($rel in @($manifest['addedFiles'])) { $removedAdded.Add([string]$rel) }
+        foreach ($relObj in @($manifest['overwrittenFiles'])) { $restored.Add([string]$relObj) }
+        foreach ($relObj in @($manifest['addedFiles'])) { $removedAdded.Add([string]$relObj) }
     }
 
     return [pscustomobject][ordered]@{
-        status         = if ($DryRun) { 'dry_run' } else { 'rolled_back' }
-        projectRoot    = $projFull
-        backupId       = $BackupId
+        status          = if ($DryRun) { 'dry_run' } else { 'rolled_back' }
+        projectRoot     = $projFull
+        backupId        = $BackupId
         restoredVersion = [string]$manifest['fromVersion']
-        restoredFiles  = @($restored)
-        removedAdded   = @($removedAdded)
+        hasConflicts    = $false
+        conflicts       = @()
+        restoredFiles   = @($restored)
+        removedAdded    = @($removedAdded)
     }
 }
 

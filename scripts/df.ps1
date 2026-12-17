@@ -2963,11 +2963,12 @@ switch ($commandKey) {
                 break
             }
             'rollback' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('ProjectRoot', 'BackupId')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Force', 'Json') -ValueFlags @('ProjectRoot', 'BackupId')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('BackupId')) { Fail 'DF_TEMPLATE_MISSING:BackupId' }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $rbArgs = @{ ProjectRoot = $ctx.ProjectRoot; BackupId = [string]$parsed.Values['BackupId'] }
+                if ($parsed.Switches['Force']) { $rbArgs['Force'] = $true }
                 if ($parsed.Switches['DryRun']) { $rbArgs['DryRun'] = $true }
                 $res = Restore-DfTemplateRollback @rbArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])

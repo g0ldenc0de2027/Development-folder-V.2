@@ -253,6 +253,30 @@ try {
         (-not (Test-Path -LiteralPath (Join-Path $copyDiskA 'scripts/new-feature.ps1')))
     ) 'df template rollback restores prior template snapshot cleanly'
 
+    # B01 (T-408): Rollback refuses to overwrite local post-upgrade edits to upgraded OR newly-added files
+    $upg2 = Invoke-DfTemplateUpgrade -ProjectRoot $copyDiskA
+    [IO.File]::WriteAllText((Join-Path $copyDiskA 'scripts/shared.ps1'), "Write-Output 'shared-local-post-upgrade-edit'`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $copyDiskA 'scripts/new-feature.ps1'), "Write-Output 'new-feature-local-post-upgrade-edit'`n", $utf8)
+    $originBeforeRb = [IO.File]::ReadAllText((Join-Path $copyDiskA '.df-template-origin.json'), $utf8)
+    $rbDryConflict = Invoke-DfCli -Arguments @('template', 'rollback', '-ProjectRoot', $copyDiskA, '-BackupId', $upg2.backupId, '-DryRun', '-Json')
+    $rbDryObj = $rbDryConflict.StdOut | ConvertFrom-Json
+    Assert-That (
+        $rbDryConflict.ExitCode -eq 0 -and
+        $rbDryObj.status -ceq 'conflict' -and
+        $rbDryObj.hasConflicts -and
+        @($rbDryObj.conflicts | Where-Object { $_.path -ceq 'scripts/shared.ps1' }).Count -eq 1 -and
+        @($rbDryObj.conflicts | Where-Object { $_.path -ceq 'scripts/new-feature.ps1' }).Count -eq 1
+    ) 'B01: rollback -DryRun reports conflicts for both upgraded and newly-added files edited locally'
+    Assert-ThrowsCode { Restore-DfTemplateRollback -ProjectRoot $copyDiskA -BackupId $upg2.backupId } 'TEMPLATE_ROLLBACK_CONFLICTS' 'B01: rollback aborts fail-closed on post-upgrade local edits'
+    Assert-That (
+        ([IO.File]::ReadAllText((Join-Path $copyDiskA 'scripts/shared.ps1'), $utf8).Contains('shared-local-post-upgrade-edit')) -and
+        ([IO.File]::ReadAllText((Join-Path $copyDiskA 'scripts/new-feature.ps1'), $utf8).Contains('new-feature-local-post-upgrade-edit')) -and
+        ([IO.File]::ReadAllText((Join-Path $copyDiskA '.df-template-origin.json'), $utf8) -ceq $originBeforeRb)
+    ) 'B01: conflict abort preserves post-upgrade edits in shared and added files byte-for-byte plus origin stamp'
+    # Explicit -Force rollback succeeds cleanly after B01 verification, returning to base state before existing conflict check
+    $rbForced = Invoke-DfCli -Arguments @('template', 'rollback', '-ProjectRoot', $copyDiskA, '-BackupId', $upg2.backupId, '-Force', '-Json')
+    Assert-That ($rbForced.ExitCode -eq 0 -and (($rbForced.StdOut | ConvertFrom-Json).status -ceq 'rolled_back')) 'B01: rollback -Force applies when explicitly requested'
+
     # Conflict fails closed without modifying any file
     [IO.File]::WriteAllText((Join-Path $copyDiskA 'scripts/shared.ps1'), "Write-Output 'shared-local-conflict'`n", $utf8)
     $conflictCheck = Get-DfTemplateUpdates -ProjectRoot $copyDiskA
