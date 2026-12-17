@@ -460,6 +460,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $fedSharedDir 'knowledge/catalog.json'), (($fedSharedCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $fedLocalDir '.etalon.json'), ((@{ project_id = $fedLocalUuid; knowledge_base = $fedSharedDir } | ConvertTo-Json -Depth 4) -replace "`r`n","`n") + "`n", $utf8)
 
+    $prevHostEnvKb = $env:ETALON_KNOWLEDGE_BASE
+    Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue
+    try {
     $fedRes = Search-KbFederated -ProjectRoot $fedLocalDir -Query 'Postgres migration pipeline' -IncludeShared -CallerRole 'role:lead-ai'
     $fedOrigins = @($fedRes.hits | ForEach-Object { "$($_.origin):$($_.id)" })
     Assert-That ($fedRes.federated -and $fedOrigins -contains 'local:local-edge' -and $fedOrigins -contains 'shared:shared-port' -and ($fedOrigins -notcontains 'shared:shared-priv')) 'KB2 federated recall merges local + portfolio shared hits and blocks other-project confidential records'
@@ -522,6 +525,9 @@ try {
     $restPromErr = $false
     try { $null = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId 'rest-local' } catch { $restPromErr = ($_.Exception.Message -ceq 'KB_PROMOTE_CLASSIFICATION_FORBIDDEN') }
     Assert-That $restPromErr 'P1-01: KB2 promote rejects restricted classification fail-closed'
+    } finally {
+        if ($null -ne $prevHostEnvKb) { $env:ETALON_KNOWLEDGE_BASE = $prevHostEnvKb } else { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue }
+    }
 
     # Schema-2 shared catalog without per-record ACL metadata acts as collection-level shared KB; explicit ACL fields enforce project isolation
     $s2ColSharedDir = Join-Path $fixtureRoot 'fed-s2-collection-shared'
@@ -680,7 +686,13 @@ try {
         review = [ordered]@{ by = 'owner'; at = '2026-12-01T00:00:00Z'; contentSha256 = $longRecSha; evidence = @('P2-03') }
     }
     [IO.File]::WriteAllText((Join-Path $fedLocalDir 'knowledge/catalog.json'), (($fedLocalCat | ConvertTo-Json -Depth 10) -replace "`r`n","`n") + "`n", $utf8)
-    $longProp = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId $longRecId -Author 'antigravity'
+    $prevHostEnvKb2 = $env:ETALON_KNOWLEDGE_BASE
+    Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue
+    try {
+        $longProp = Invoke-KbPromoteProposal -ProjectRoot $fedLocalDir -RecordId $longRecId -Author 'antigravity'
+    } finally {
+        if ($null -ne $prevHostEnvKb2) { $env:ETALON_KNOWLEDGE_BASE = $prevHostEnvKb2 } else { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue }
+    }
     $longDraftId = $longProp.proposal.id
     $promTest = Test-KbInboxItem -ProjectRoot $fedSharedDir -DraftId $longDraftId
     Assert-That ($longDraftId.Length -le 64 -and $promTest.valid) 'P2-03: Invoke-KbPromoteProposal caps ID <= 64 chars and Test-KbInboxItem validates promotion-proposal'

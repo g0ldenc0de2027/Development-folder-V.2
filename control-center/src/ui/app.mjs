@@ -6,6 +6,7 @@ import { renderTicketDrawer } from './views/delivery-views.mjs';
 import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../modules/fleet-cockpit.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-analytics.mjs';
 import './views/engineering-views.mjs';
+import './views/design-system-view.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
@@ -33,6 +34,26 @@ function applyThemeMode(mode) {
   try {
     window.localStorage?.setItem('df-cc-theme', clean);
   } catch {}
+}
+
+function applyDesignSystemAttrs(dashboard) {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const ds = dashboard?.summaries?.['design-system'];
+  const prefs = ds?.preferences || {};
+  const enabled = ds ? (ds.enabled !== false && prefs.enabled !== false) : true;
+  if (!enabled) {
+    document.documentElement.removeAttribute('data-df-theme');
+    document.documentElement.removeAttribute('data-df-density');
+    document.documentElement.removeAttribute('data-df-accent');
+    return;
+  }
+  const theme = state.dsPreviewTheme || prefs.theme || state.themeMode || 'auto';
+  if (theme === 'auto') document.documentElement.removeAttribute('data-df-theme');
+  else document.documentElement.setAttribute('data-df-theme', theme);
+  const density = state.dsPreviewDensity || prefs.density || 'comfortable';
+  document.documentElement.setAttribute('data-df-density', density);
+  const accentId = state.dsPreviewAccent || prefs.accentId || 'blue';
+  document.documentElement.setAttribute('data-df-accent', accentId);
 }
 
 const state = {
@@ -597,6 +618,7 @@ function render() {
   const winScrollY = window.scrollY;
 
   const d = state.dashboard;
+  applyDesignSystemAttrs(d);
   const mc = d.summaries['mission-control'] || {};
   const pa = d.summaries['project-analytics'] || {};
   const te = d.summaries['template-evolution'] || {};
@@ -1750,6 +1772,97 @@ document.addEventListener('click', async (ev) => {
       applyThemeMode(next);
       return render();
     }
+    if (action === 'ds-set-theme') {
+      const nextTheme = btn.dataset.theme || 'light';
+      state.dsPreviewTheme = nextTheme;
+      await transport.callTool('app_design_system_action', { action: 'set_preferences', theme: nextTheme });
+      await refreshDashboard(true);
+      return;
+    }
+    if (action === 'ds-set-density') {
+      const nextDensity = btn.dataset.density || 'comfortable';
+      state.dsPreviewDensity = nextDensity;
+      await transport.callTool('app_design_system_action', { action: 'set_preferences', density: nextDensity });
+      await refreshDashboard(true);
+      return;
+    }
+    if (action === 'ds-toggle-rtl') {
+      const dsPrefs = state.dashboard?.summaries?.['design-system']?.preferences || {};
+      const nextRtl = !Boolean(state.dsPreviewRtl ?? dsPrefs.previewRtl);
+      state.dsPreviewRtl = nextRtl;
+      await transport.callTool('app_design_system_action', { action: 'set_preferences', previewRtl: nextRtl });
+      await refreshDashboard(true);
+      return;
+    }
+    if (action === 'ds-toggle-enabled') {
+      const enable = btn.dataset.enabled === '1';
+      await transport.callTool('app_design_system_action', { action: 'set_preferences', enabled: enable });
+      await refreshDashboard(true);
+      return addToast(enable ? 'Слой дизайн-системы включён' : 'Слой дизайн-системы отключён (AC-13)');
+    }
+    if (action === 'ds-subtab') {
+      state.dsSubtab = btn.dataset.subtab || 'tokens';
+      return render();
+    }
+    if (action === 'ds-reg-cat') {
+      state.dsRegistryCat = btn.dataset.cat || 'all';
+      return render();
+    }
+    if (action === 'ds-set-accent') {
+      const nextAccent = btn.dataset.accent || 'blue';
+      state.dsPreviewAccent = nextAccent;
+      await transport.callTool('app_design_system_action', { action: 'set_preferences', accentId: nextAccent });
+      await refreshDashboard(true);
+      return;
+    }
+    if (action === 'ds-synthesize') {
+      const domain = document.getElementById('ds-synth-domain')?.value || state.dsSynthDomain || 'saas analytics workbench';
+      const identityMode = document.getElementById('ds-synth-identity')?.value || state.dsSynthIdentity || 'bespoke';
+      state.dsSynthDomain = domain;
+      state.dsSynthIdentity = identityMode;
+      const res = await transport.callTool('app_design_system_action', { action: 'synthesize_concepts', domain, identityMode });
+      state.dsSynthResult = res;
+      state.dsUiSpecResult = null;
+      return render();
+    }
+    if (action === 'ds-validate-uispec') {
+      const topDna = state.dsSynthResult?.concepts?.[0];
+      const uiSpec = {
+        schema_id: 'design.uispec.v1',
+        project_id: topDna?.project_id || 'studio-product',
+        direction_lock_id: topDna?.archetype || 'industrial-precision',
+        archetype: topDna?.archetype || 'industrial-precision',
+        locales: ['ru', 'en', 'ar'],
+        declared_states: ['default', 'loading', 'empty', 'error', 'success'],
+        routes: [{
+          id: 'overview',
+          path: '/',
+          nav_depth: topDna?.axes?.grid?.max_nav_depth || 2,
+          card_nesting_depth: topDna?.axes?.surfaces?.max_card_nesting_depth || 2,
+          zones: [{ zone_id: 'main', primary_cta_count: 1, primary_cta_label: 'Создать проект', components: ['app-shell', 'primary-button', 'virtualized-table'] }],
+        }],
+      };
+      const res = await transport.callTool('app_design_system_action', { action: 'validate_uispec', uiSpec });
+      state.dsUiSpecResult = res?.validation || null;
+      return render();
+    }
+    if (action === 'ds-lint-preset') {
+      const preset = btn.dataset.preset === 'slop' ? 'slop' : 'clean';
+      const snippet = preset === 'slop'
+        ? '<div class="box" style="color: #8b5cf6; margin-left: 12px; transition: all .2s;">🚀 Lorem ipsum $1,234/mo</div>'
+        : '<section class="panel" dir="auto"><button class="btn btn-primary" type="button">Сохранить отчёт</button></section>';
+      state.dsLintSnippet = snippet;
+      const res = await transport.callTool('app_design_system_action', { action: 'lint_snippet', snippet });
+      state.dsLintResult = res?.report || null;
+      return render();
+    }
+    if (action === 'ds-run-lint') {
+      const snippet = document.getElementById('ds-lint-snippet')?.value || state.dsLintSnippet || '';
+      state.dsLintSnippet = snippet;
+      const res = await transport.callTool('app_design_system_action', { action: 'lint_snippet', snippet });
+      state.dsLintResult = res?.report || null;
+      return render();
+    }
 
     if (action === 'open-project-analytics') {
       state.selectedAnalyticsProjectId = btn.dataset.project || '';
@@ -2592,6 +2705,10 @@ document.addEventListener('click', async (ev) => {
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
   try {
+    if (el.id === 'ds-token-filter') {
+      state.dsTokenFilter = el.value || '';
+      return render();
+    }
     if (el.id === 'todo-sort-select') {
       state.todo.sortBy = el.value || 'smart';
       await callTodo('query', {});
@@ -2771,6 +2888,9 @@ document.addEventListener('input', (ev) => {
   }
   else if (id === 'models-search-input') {
     renderWithCaretPreserved(() => { state.modelsSearch = ev.target.value; }, id);
+  }
+  else if (id === 'ds-token-filter') {
+    renderWithCaretPreserved(() => { state.dsTokenFilter = ev.target.value; }, id);
   }
   else if (id === 'analytics-task-search') {
     renderWithCaretPreserved(() => { state.analyticsTaskSearch = ev.target.value; }, id);

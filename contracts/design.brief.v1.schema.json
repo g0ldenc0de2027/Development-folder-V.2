@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "design.brief.v1",
+  "title": "DF Design Engine Brief v1 Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "project_id",
+    "base_sha",
+    "identity_mode",
+    "palette_mode",
+    "freedom_mode",
+    "form_factor",
+    "ia_max_depth",
+    "primary_cta_per_zone",
+    "locales",
+    "assumptions"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_id": { "const": "design.brief.v1" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "base_sha": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+    "identity_mode": { "type": "string", "enum": ["bespoke", "family", "utility-lite"] },
+    "palette_mode": { "type": "string", "enum": ["bespoke", "family", "multi-accent"] },
+    "freedom_mode": { "type": "string", "enum": ["strict", "balanced", "expressive"] },
+    "form_factor": { "type": "string", "enum": ["web-saas", "editorial-web", "desktop-workbench", "mobile-app", "hybrid", "cli"] },
+    "tier": { "type": "string", "enum": ["C1", "C2", "C3"] },
+    "nda_level": { "type": "string", "enum": ["public", "private-cloud-ai-ok", "strict-local-only"] },
+    "ia_max_depth": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "primary_cta_per_zone": { "const": 1 },
+    "locales": {
+      "type": "array",
+      "minItems": 2,
+      "items": { "type": "string", "enum": ["ru", "en", "zh-Hans", "hi", "es", "ar", "fr", "bn", "pt-BR", "de"] },
+      "uniqueItems": true
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "statement", "owner", "verify_by"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^ASM-[0-9]{3,}$" },
+          "statement": { "type": "string", "minLength": 1 },
+          "owner": { "type": "string", "minLength": 1 },
+          "verify_by": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

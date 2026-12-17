@@ -226,6 +226,18 @@
       "ctrl03Safe": true
     },
     {
+      "id": "design-system",
+      "group": "system",
+      "title": "Дизайн-система (DF Design OS v2.0)",
+      "shortTitle": "Дизайн",
+      "icon": "◈",
+      "order": 95,
+      "status": "active",
+      "description": "Единые 3-слойные W3C DTCG токены, математический замок WCAG 2.2 AA + APCA Lc, живая витрина тем/плотности/RTL и анти-слоп линтер.",
+      "tools": ["app_design_system_action"],
+      "ctrl03Safe": true
+    },
+    {
       "id": "extensions-system",
       "group": "system",
       "title": "Студия Расширений",

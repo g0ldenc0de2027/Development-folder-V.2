@@ -171,6 +171,9 @@ function New-DfProject {
         [double]$PlannedAiUsd = -1,
         [double]$RiskBufferPct = -1,
         [switch]$ClientContour,
+        [ValidateSet('bespoke','family','utility-lite')][string]$IdentityMode = 'bespoke',
+        [ValidateSet('bespoke','family','multi-accent')][string]$PaletteMode = 'bespoke',
+        [string]$DesignArchetype = '',
         [switch]$DryRun
     )
 
@@ -919,7 +922,111 @@ function New-DfProject {
         }
         $files['tsconfig.json'] = (($tsconfigObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
         $files['src/index.ts'] = "export function health(): string {`n  return 'ok';`n}"
-        $files['tests/index.test.ts'] = "import { describe, expect, it } from 'vitest';`nimport { health } from '../src/index';`n`ndescribe('health', () => {`n  it('returns ok', () => {`n    expect(health()).toBe('ok');`n  });`n});"
+        $files['tests/index.test.ts'] = "import { describe, expect, it } from 'vitest';`nimport { health } from '../src/index';`ndescribe('health', () => {`n  it('returns ok', () => {`n    expect(health()).toBe('ok');`n  });`n});"
+    }
+    if ($seenProf.Contains('ts-web') -or $seenProf.Contains('flutter-app')) {
+        $chosenArch = if ([string]::IsNullOrWhiteSpace($DesignArchetype)) {
+            if ($IdentityMode -ceq 'utility-lite') { 'industrial-precision' } elseif ($seenProf.Contains('flutter-app')) { 'expressive-consumer' } else { 'industrial-precision' }
+        } else { $DesignArchetype }
+
+        $matchedArch = $null
+        $archCatalogPath = Join-Path $ControlPlaneRoot 'control-center\design-system\archetypes.json'
+        if (Test-Path -LiteralPath $archCatalogPath -PathType Leaf) {
+            try {
+                $archCatalog = [IO.File]::ReadAllText($archCatalogPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+                $matchedArch = @($archCatalog.archetypes | Where-Object { $_.id -ceq $chosenArch }) | Select-Object -First 1
+            } catch {
+                $matchedArch = $null
+            }
+        }
+
+        $dnaAxes = if ($null -ne $matchedArch) {
+            [ordered]@{
+                domain_mood = @($matchedArch.domainMood)
+                grid        = [ordered]@{ system = [string]$matchedArch.grid.system; columns_desktop = [int]$matchedArch.grid.columns_desktop; max_nav_depth = [int]$matchedArch.grid.max_nav_depth }
+                density     = if ($IdentityMode -ceq 'utility-lite') { 'compact' } else { [string]$matchedArch.density }
+                typography  = [ordered]@{ display_family = [string]$matchedArch.typography.display_family; ui_family = [string]$matchedArch.typography.ui_family; mono_family = [string]$matchedArch.typography.mono_family; tabular_nums = [bool]$matchedArch.typography.tabular_nums; scale_ratio = [double]$matchedArch.typography.scale_ratio }
+                color       = [ordered]@{ space = 'oklch'; neutral_hue = [double]$matchedArch.color.neutral_hue; neutral_chroma = [double]$matchedArch.color.neutral_chroma; accent_hue = [double]$matchedArch.color.accent_hue; themes = @('light', 'dark', 'high-contrast') }
+                surfaces    = [ordered]@{ elevation_model = [string]$matchedArch.surfaces.elevation_model; glass_chrome = [string]$matchedArch.surfaces.glass_chrome; max_card_nesting_depth = [int]$matchedArch.surfaces.max_card_nesting_depth }
+                iconography = [ordered]@{ library = 'df-stroke-24'; stroke_width_px = $(if ([string]$matchedArch.density -ceq 'compact') { 1.75 } else { 1.5 }); allow_emoji_in_ui = $false }
+                motion      = [ordered]@{ view_transitions = $true; starting_style = $true; anchor_positioning = $true; reduced_motion_fallback = $true }
+            }
+        } else {
+            [ordered]@{
+                domain_mood = @('focused', 'verifiable')
+                grid        = [ordered]@{ system = 'master-detail-subgrid'; columns_desktop = 12; max_nav_depth = 3 }
+                density     = if ($IdentityMode -ceq 'utility-lite') { 'compact' } else { 'comfortable' }
+                typography  = [ordered]@{ display_family = 'Space Grotesk Variable'; ui_family = 'IBM Plex Sans'; mono_family = 'JetBrains Mono'; tabular_nums = $true; scale_ratio = 1.2 }
+                color       = [ordered]@{ space = 'oklch'; neutral_hue = 250; neutral_chroma = 0.009; accent_hue = 250; themes = @('light', 'dark', 'high-contrast') }
+                surfaces    = [ordered]@{ elevation_model = 'tonal-plus-hairline'; glass_chrome = 'none'; max_card_nesting_depth = 2 }
+                iconography = [ordered]@{ library = 'df-stroke-24'; stroke_width_px = 1.5; allow_emoji_in_ui = $false }
+                motion      = [ordered]@{ view_transitions = $true; starting_style = $true; anchor_positioning = $true; reduced_motion_fallback = $true }
+            }
+        }
+
+        $dnaCanonicalJson = ([ordered]@{ archetype = $chosenArch; axes = $dnaAxes } | ConvertTo-Json -Depth 8 -Compress)
+        $dnaHashBytes = [Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($dnaCanonicalJson))
+        $dnaVectorHash = ([BitConverter]::ToString($dnaHashBytes)).Replace('-', '').ToLowerInvariant()
+
+        $locales10 = @('ru', 'en', 'zh-Hans', 'hi', 'es', 'ar', 'fr', 'bn', 'pt-BR', 'de')
+        $localeCatalog = [ordered]@{
+            'ru'      = @{ loading = 'Загрузка...'; empty = 'Пока нет данных'; error = 'Ошибка операции'; success = 'Выполнено' }
+            'en'      = @{ loading = 'Loading...'; empty = 'No items yet'; error = 'Operation failed'; success = 'Completed' }
+            'zh-Hans' = @{ loading = '正在加载...'; empty = '暂无数据'; error = '操作失败'; success = '已完成' }
+            'hi'      = @{ loading = 'लोड हो रहा है...'; empty = 'अभी कोई डेटा नहीं'; error = 'कार्रवाई विफल'; success = 'पूर्ण' }
+            'es'      = @{ loading = 'Cargando...'; empty = 'Sin elementos'; error = 'Error de operación'; success = 'Completado' }
+            'ar'      = @{ loading = 'جاري التحميل...'; empty = 'لا توجد عناصر بعد'; error = 'تعذر إتمام العملية'; success = 'تم بنجاح' }
+            'fr'      = @{ loading = 'Chargement...'; empty = 'Aucun élément'; error = 'Échec de l''opération'; success = 'Terminé' }
+            'bn'      = @{ loading = 'লোড হচ্ছে...'; empty = 'এখনো কোনো তথ্য নেই'; error = 'কার্যক্রম ব্যর্থ'; success = 'সম্পন্ন' }
+            'pt-BR'   = @{ loading = 'Carregando...'; empty = 'Nenhum item ainda'; error = 'Falha na operação'; success = 'Concluído' }
+            'de'      = @{ loading = 'Wird geladen...'; empty = 'Noch keine Einträge'; error = 'Vorgang fehlgeschlagen'; success = 'Abgeschlossen' }
+        }
+        $briefObj = [ordered]@{
+            schema_id             = 'design.brief.v1'
+            project_id            = $Name
+            base_sha              = '0000000000000000000000000000000000000000'
+            identity_mode         = $IdentityMode
+            palette_mode          = $PaletteMode
+            freedom_mode          = if ($IdentityMode -ceq 'utility-lite') { 'strict' } else { 'balanced' }
+            form_factor           = if ($seenProf.Contains('flutter-app')) { 'mobile-app' } else { 'web-saas' }
+            tier                  = $Tier
+            nda_level             = $NdaLevel
+            ia_max_depth          = [int]$dnaAxes.grid.max_nav_depth
+            primary_cta_per_zone  = 1
+            locales               = $locales10
+            assumptions           = @()
+        }
+        $dnaObj = [ordered]@{
+            schema_id             = 'design.dna.v1'
+            project_id            = $Name
+            archetype             = $chosenArch
+            direction_lock        = $true
+            axes                  = $dnaAxes
+            portfolio_fingerprint = [ordered]@{
+                vector_hash    = $dnaVectorHash
+                max_similarity = 0
+            }
+        }
+        $states15 = [ordered]@{
+            schema_id = 'design.states.v1'
+            control   = @('default', 'hover', 'active', 'focus-visible', 'disabled')
+            data      = @('loading', 'empty', 'error', 'partial', 'success', 'no-permission', 'offline', 'stale', 'optimistic', 'rate-limited')
+        }
+        $files['design/design-brief.json'] = (($briefObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n")
+        $files['design/design-dna.json'] = (($dnaObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n")
+        $files['design/ux-states.json'] = (($states15 | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
+        foreach ($loc in $locales10) {
+            $locObj = [ordered]@{
+                locale  = $loc
+                dir     = if ($loc -ceq 'ar') { 'rtl' } else { 'ltr' }
+                appName = $Name
+                status  = $localeCatalog[$loc]
+            }
+            if ($loc -in @('ar', 'hi', 'bn')) {
+                $locObj['scriptPolicy'] = [ordered]@{ lineHeightMin = 1.5; letterSpacing = 0 }
+            }
+            $files["locales/$loc.json"] = (($locObj | ConvertTo-Json -Depth 5) -replace "`r`n", "`n")
+        }
     }
     if ($seenProf.Contains('py-api') -or $seenProf.Contains('py-data')) {
         $pyDepsList = [Collections.Generic.List[string]]::new()

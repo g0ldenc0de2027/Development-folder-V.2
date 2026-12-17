@@ -1,0 +1,36 @@
+{
+  "$schema": "../contracts/design.registry.v1.schema.json",
+  "schema_id": "design.registry.v1",
+  "version": "2.0.0",
+  "components": [
+    { "id": "app-surface", "category": "foundation", "maturity": "stable", "fsm_spec": "none", "supported_states": ["default"], "a11y_roles": ["region"] },
+    { "id": "split-pane", "category": "foundation", "maturity": "stable", "fsm_spec": "splitter-fsm", "supported_states": ["default", "hover", "focus-visible"], "a11y_roles": ["separator"] },
+    { "id": "bdi-isolate", "category": "foundation", "maturity": "stable", "fsm_spec": "none", "supported_states": ["default"], "a11y_roles": ["none"] },
+    { "id": "focus-trap", "category": "foundation", "maturity": "stable", "fsm_spec": "dialog-fsm", "supported_states": ["default", "focus-visible"], "a11y_roles": ["dialog"] },
+
+    { "id": "primary-button", "category": "input", "maturity": "stable", "fsm_spec": "button-fsm", "supported_states": ["default", "hover", "active", "focus-visible", "disabled", "loading"], "a11y_roles": ["button"] },
+    { "id": "segmented-control", "category": "input", "maturity": "stable", "fsm_spec": "tabs-fsm", "supported_states": ["default", "hover", "active", "focus-visible", "disabled"], "a11y_roles": ["radiogroup", "radio"] },
+    { "id": "text-field", "category": "input", "maturity": "stable", "fsm_spec": "input-fsm", "supported_states": ["default", "hover", "focus-visible", "disabled", "error"], "a11y_roles": ["textbox"] },
+    { "id": "numeric-input", "category": "input", "maturity": "stable", "fsm_spec": "input-fsm", "supported_states": ["default", "hover", "focus-visible", "disabled", "error"], "a11y_roles": ["spinbutton"] },
+    { "id": "combobox", "category": "input", "maturity": "stable", "fsm_spec": "combobox-fsm", "supported_states": ["default", "hover", "focus-visible", "disabled", "loading", "empty"], "a11y_roles": ["combobox", "listbox", "option"] },
+
+    { "id": "native-dialog", "category": "feedback", "maturity": "stable", "fsm_spec": "dialog-fsm", "supported_states": ["default", "focus-visible", "loading", "error"], "a11y_roles": ["dialog", "alertdialog"] },
+    { "id": "anchor-popover", "category": "feedback", "maturity": "candidate", "fsm_spec": "dialog-fsm", "supported_states": ["default", "focus-visible"], "a11y_roles": ["dialog"] },
+    { "id": "toast-queue", "category": "feedback", "maturity": "stable", "fsm_spec": "toast-fsm", "supported_states": ["default", "success", "error"], "a11y_roles": ["status"] },
+    { "id": "empty-state", "category": "feedback", "maturity": "stable", "fsm_spec": "none", "supported_states": ["empty"], "a11y_roles": ["region"] },
+    { "id": "error-recovery-card", "category": "feedback", "maturity": "stable", "fsm_spec": "none", "supported_states": ["error", "partial", "offline", "rate-limited"], "a11y_roles": ["alert"] },
+    { "id": "skeleton-block", "category": "feedback", "maturity": "stable", "fsm_spec": "none", "supported_states": ["loading"], "a11y_roles": ["status"] },
+
+    { "id": "app-shell", "category": "navigation", "maturity": "stable", "fsm_spec": "tabs-fsm", "supported_states": ["default", "focus-visible"], "a11y_roles": ["navigation", "main"] },
+    { "id": "command-palette", "category": "navigation", "maturity": "stable", "fsm_spec": "combobox-fsm", "supported_states": ["default", "focus-visible", "loading", "empty"], "a11y_roles": ["dialog", "combobox", "listbox"] },
+    { "id": "tabs", "category": "navigation", "maturity": "stable", "fsm_spec": "tabs-fsm", "supported_states": ["default", "hover", "active", "focus-visible", "disabled"], "a11y_roles": ["tablist", "tab", "tabpanel"] },
+
+    { "id": "virtualized-table", "category": "data", "maturity": "stable", "fsm_spec": "table-fsm", "supported_states": ["default", "loading", "empty", "error", "partial", "stale"], "a11y_roles": ["table", "row", "columnheader", "cell"] },
+    { "id": "kpi-metric-strip", "category": "data", "maturity": "stable", "fsm_spec": "none", "supported_states": ["default", "loading", "stale"], "a11y_roles": ["region"] },
+
+    { "id": "streaming-canvas", "category": "ai-native", "maturity": "stable", "fsm_spec": "stream-fsm", "supported_states": ["default", "loading", "error", "partial", "success"], "a11y_roles": ["region", "status"] },
+    { "id": "suggestion-card", "category": "ai-native", "maturity": "stable", "fsm_spec": "approval-fsm", "supported_states": ["default", "hover", "focus-visible", "optimistic", "success", "error"], "a11y_roles": ["article"] },
+    { "id": "human-gate-bar", "category": "ai-native", "maturity": "stable", "fsm_spec": "approval-fsm", "supported_states": ["default", "focus-visible", "disabled", "no-permission", "success"], "a11y_roles": ["region"] },
+    { "id": "patch-review", "category": "ai-native", "maturity": "candidate", "fsm_spec": "approval-fsm", "supported_states": ["default", "loading", "empty", "error", "success"], "a11y_roles": ["region"] }
+  ]
+}

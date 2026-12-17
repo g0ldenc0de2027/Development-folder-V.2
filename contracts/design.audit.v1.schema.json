@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "design.audit.v1",
+  "title": "DF Design Engine Audit & Rubric v1 Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "source_sha",
+    "status",
+    "score_0_10",
+    "craft_score_0_100",
+    "non_compensable_blockers",
+    "rubric_0_4",
+    "findings"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_id": { "const": "design.audit.v1" },
+    "source_sha": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+    "status": { "type": "string", "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "NOT_COVERED", "STALE"] },
+    "score_0_10": { "type": "number", "minimum": 0, "maximum": 10 },
+    "craft_score_0_100": { "type": "number", "minimum": 0, "maximum": 100 },
+    "non_compensable_blockers": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "rubric_0_4": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["specificity", "hierarchy", "consistency", "originality", "craft", "accessibility", "truthfulness", "practicality"],
+      "properties": {
+        "specificity": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "hierarchy": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "consistency": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "originality": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "craft": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "accessibility": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "truthfulness": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "practicality": { "type": "integer", "minimum": 0, "maximum": 4 }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule_id", "severity", "observation", "impact", "evidence", "action"],
+        "properties": {
+          "rule_id": { "type": "string", "pattern": "^DS-(?:SLOP|A11Y|WARN)-[0-9]{2}$" },
+          "severity": { "type": "string", "enum": ["blocker", "warn", "info"] },
+          "observation": { "type": "string", "minLength": 1 },
+          "impact": { "type": "string", "minLength": 1 },
+          "evidence": { "type": "string", "minLength": 1 },
+          "action": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}
