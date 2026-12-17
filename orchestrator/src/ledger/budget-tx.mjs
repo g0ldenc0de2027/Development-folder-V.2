@@ -8,6 +8,72 @@ function roundUsd(value) {
 }
 
 /**
+ * Strictly validates an optional non-negative finite USD amount (rejects NaN, strings, booleans, negatives).
+ */
+export function validateOptionalCostUsd(value, fieldName = 'costUsdActual') {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new ArbiterError(
+      'ERR_INVALID_COST_USD',
+      400,
+      `${fieldName} must be a non-negative finite number, got ${typeof value === 'number' ? String(value) : typeof value}.`,
+      { field: fieldName, valueType: typeof value }
+    );
+  }
+  return roundUsd(value);
+}
+
+function assertScopedBudgetCapInTx(db, {
+  scopeType,
+  table,
+  idColumn,
+  idValue,
+  specEpoch,
+  projectId,
+  cap,
+  errorCode
+}) {
+  if (!idValue) return;
+  const scopeRow = db.prepare(`SELECT budget_cap_usd FROM ${table} WHERE ${idColumn} = ?`).get(idValue);
+  if (!scopeRow) return;
+  const rawCap = Number(scopeRow.budget_cap_usd);
+  if (!Number.isFinite(rawCap) || rawCap <= 0) return;
+  const scopeCap = roundUsd(rawCap);
+  const committedRow = db.prepare(`
+    SELECT COALESCE(SUM(
+      CASE
+        WHEN state = 'ACTIVE' THEN cap_usd
+        WHEN state = 'UNRESOLVED' THEN settled_usd + unresolved_usd
+        WHEN state = 'SETTLED' THEN settled_usd
+        ELSE 0
+      END
+    ), 0) AS committed_usd
+    FROM reservations
+    WHERE ${idColumn} = ? AND spec_epoch = ?
+  `).get(idValue, specEpoch);
+  const committedScopeUsd = roundUsd(committedRow?.committed_usd ?? 0);
+  const projectedScopeUsd = roundUsd(committedScopeUsd + cap);
+  if (projectedScopeUsd > scopeCap + EPSILON) {
+    throw new ArbiterError(
+      errorCode,
+      402,
+      `${scopeType} "${idValue}" budget invariant violated: committed (${committedScopeUsd}) + request (${cap}) = ${projectedScopeUsd} > ${scopeType.toLowerCase()}_cap (${scopeCap}).`,
+      {
+        projectId,
+        [idColumn]: idValue,
+        specEpoch,
+        capUsd: scopeCap,
+        committedScopeUsd,
+        requestedCapUsd: cap,
+        projectedUsd: projectedScopeUsd
+      }
+    );
+  }
+}
+
+/**
  * Configures or updates approved budget cap and concurrency limit for a project & spec_epoch.
  */
 export function setProjectBudget(db, {
@@ -129,6 +195,27 @@ export function reserveBudgetInTx(db, {
       );
     }
 
+    assertScopedBudgetCapInTx(db, {
+      scopeType: 'Wave',
+      table: 'waves',
+      idColumn: 'wave_id',
+      idValue: waveId,
+      specEpoch,
+      projectId,
+      cap,
+      errorCode: 'ERR_WAVE_BUDGET_CAP_EXCEEDED'
+    });
+    assertScopedBudgetCapInTx(db, {
+      scopeType: 'Task',
+      table: 'tasks',
+      idColumn: 'task_id',
+      idValue: taskId,
+      specEpoch,
+      projectId,
+      cap,
+      errorCode: 'ERR_TASK_BUDGET_CAP_EXCEEDED'
+    });
+
     db.prepare(`
       INSERT INTO reservations (
         reservation_id, project_id, wave_id, task_id, spec_epoch,
@@ -154,10 +241,35 @@ export function recordIncrementalSpend(db, {
   worstCaseEstimateUsd = null,
   nowUtc = new Date().toISOString()
 }) {
+  const validatedDelta = validateOptionalCostUsd(deltaUsd, 'deltaUsd') ?? 0;
+  const validatedWorstCase = validateOptionalCostUsd(worstCaseEstimateUsd, 'worstCaseEstimateUsd');
+
   return withImmediateTx(db, () => {
     if (spendEventId) {
-      const seen = db.prepare('SELECT seq FROM events WHERE event_id = ?').get(spendEventId);
+      const seen = db.prepare('SELECT seq, payload_json FROM events WHERE event_id = ?').get(spendEventId);
       if (seen) {
+        let seenPayload = null;
+        try {
+          seenPayload = seen.payload_json ? JSON.parse(seen.payload_json) : null;
+        } catch {
+          seenPayload = null;
+        }
+        const seenWorstCase = (seenPayload?.worstCaseEstimateUsd ?? null) === null
+          ? null
+          : roundUsd(seenPayload.worstCaseEstimateUsd);
+        const samePayload = seenPayload &&
+          seenPayload.reservationId === reservationId &&
+          roundUsd(seenPayload.deltaUsd ?? 0) === validatedDelta &&
+          Boolean(seenPayload.usageUnknown) === Boolean(usageUnknown) &&
+          seenWorstCase === validatedWorstCase;
+        if (!samePayload) {
+          throw new ArbiterError(
+            'ERR_SPEND_EVENT_CONFLICT',
+            409,
+            `spendEventId "${spendEventId}" already recorded with different payload.`,
+            { spendEventId, reservationId }
+          );
+        }
         const res = db.prepare('SELECT * FROM reservations WHERE reservation_id = ?').get(reservationId);
         return {
           duplicate: true,
@@ -177,8 +289,8 @@ export function recordIncrementalSpend(db, {
 
     if (usageUnknown) {
       const minRemainingCap = Math.max(0.01, roundUsd(Number(res.cap_usd) - Number(res.settled_usd)));
-      const worstCase = worstCaseEstimateUsd !== null && worstCaseEstimateUsd !== undefined
-        ? Math.max(minRemainingCap, roundUsd(worstCaseEstimateUsd))
+      const worstCase = validatedWorstCase !== null
+        ? Math.max(minRemainingCap, validatedWorstCase)
         : minRemainingCap;
 
       const addedUnresolved = Math.max(0, roundUsd(worstCase - Number(res.unresolved_usd)));
@@ -199,7 +311,7 @@ export function recordIncrementalSpend(db, {
         `).run(addedUnresolved, nowUtc, res.project_id, res.spec_epoch);
       }
     } else {
-      const delta = Math.max(0, roundUsd(deltaUsd));
+      const delta = validatedDelta;
       if (delta > 0) {
         db.prepare(`
           UPDATE reservations
@@ -224,7 +336,12 @@ export function recordIncrementalSpend(db, {
         taskId: res.task_id,
         runId: res.run_id,
         eventType: 'RESERVATION_SPEND_RECORDED',
-        payload: { reservationId, deltaUsd, usageUnknown, worstCaseEstimateUsd }
+        payload: {
+          reservationId,
+          deltaUsd: validatedDelta,
+          usageUnknown: Boolean(usageUnknown),
+          worstCaseEstimateUsd: validatedWorstCase
+        }
       });
     }
 
@@ -248,6 +365,9 @@ export function settleReservationInTx(db, {
   acceptedOutcome = false,
   nowUtc = new Date().toISOString()
 }) {
+  const validatedActual = validateOptionalCostUsd(actualUsd, 'actualUsd');
+  const validatedWorstCase = validateOptionalCostUsd(worstCaseUsd, 'worstCaseUsd');
+
   return withImmediateTx(db, () => {
     const res = db.prepare('SELECT * FROM reservations WHERE reservation_id = ?').get(reservationId);
     if (!res) {
@@ -262,10 +382,27 @@ export function settleReservationInTx(db, {
       };
     }
 
-    if (usageUnknown || actualUsd === null || actualUsd === undefined) {
+    const outcomeEventId = `res-accepted-outcome-${reservationId}`;
+    const canRecordOutcome = acceptedOutcome
+      ? !db.prepare('SELECT seq FROM events WHERE event_id = ?').get(outcomeEventId)
+      : false;
+    const recordOutcomeOnce = () => {
+      if (!canRecordOutcome) return 0;
+      appendEvent(db, {
+        eventId: outcomeEventId,
+        correlationId: res.task_id || res.project_id,
+        taskId: res.task_id,
+        runId: res.run_id,
+        eventType: 'RESERVATION_ACCEPTED_OUTCOME_RECORDED',
+        payload: { reservationId, projectId: res.project_id, specEpoch: res.spec_epoch }
+      });
+      return 1;
+    };
+
+    if (usageUnknown || validatedActual === null) {
       const remainingCap = Math.max(0.01, roundUsd(Number(res.cap_usd) - Number(res.settled_usd)));
-      const worstCase = worstCaseUsd !== null && worstCaseUsd !== undefined
-        ? Math.max(remainingCap, roundUsd(worstCaseUsd))
+      const worstCase = validatedWorstCase !== null
+        ? Math.max(remainingCap, validatedWorstCase)
         : remainingCap;
       const addedUnresolved = Math.max(0, roundUsd(worstCase - Number(res.unresolved_usd)));
       const nextUnresolved = roundUsd(Number(res.unresolved_usd) + addedUnresolved);
@@ -276,7 +413,7 @@ export function settleReservationInTx(db, {
         WHERE reservation_id = ?
       `).run(nextUnresolved, nowUtc, reservationId);
 
-      const acceptedDelta = (acceptedOutcome && res.state !== 'UNRESOLVED') ? 1 : 0;
+      const acceptedDelta = recordOutcomeOnce();
       if (addedUnresolved > 0 || acceptedDelta > 0) {
         db.prepare(`
           UPDATE project_budgets
@@ -295,10 +432,11 @@ export function settleReservationInTx(db, {
       };
     }
 
-    const totalActual = Math.max(0, roundUsd(actualUsd));
+    const totalActual = validatedActual;
     const alreadySettled = roundUsd(res.settled_usd);
     const deltaSettled = roundUsd(totalActual - alreadySettled);
     const priorUnresolved = roundUsd(res.unresolved_usd);
+    const acceptedDelta = recordOutcomeOnce();
 
     db.prepare(`
       UPDATE reservations
@@ -318,7 +456,7 @@ export function settleReservationInTx(db, {
       deltaSettled,
       deltaSettled,
       priorUnresolved,
-      acceptedOutcome ? 1 : 0,
+      acceptedDelta,
       nowUtc,
       res.project_id,
       res.spec_epoch

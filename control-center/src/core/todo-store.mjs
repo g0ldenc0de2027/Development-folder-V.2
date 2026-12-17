@@ -1142,11 +1142,23 @@ export class TodoStore {
     if (payload.tasks.length > 2000) {
       throw new Error('TODO_IMPORT_TOO_MANY_TASKS');
     }
+    if (Array.isArray(payload.lists) && payload.lists.length > 100) {
+      throw new Error('TODO_IMPORT_TOO_MANY_LISTS');
+    }
+    for (const rawTask of payload.tasks) {
+      if (rawTask && Array.isArray(rawTask.steps) && rawTask.steps.length > 100) {
+        throw new Error('TODO_IMPORT_TOO_MANY_STEPS');
+      }
+    }
 
     const nowIso = new Date().toISOString();
     const insertedListIds = [];
     const insertedTaskIds = [];
+    let skippedLists = 0;
     let skippedTasks = 0;
+    let importedSteps = 0;
+    let skippedSteps = 0;
+    const orphanedListRefs = [];
 
     this._withTx(() => {
       const existingListIds = new Set(this.db.prepare('SELECT id FROM todo_lists').all().map((r) => r.id));
@@ -1154,13 +1166,20 @@ export class TodoStore {
       const listRemap = new Map();
 
       if (Array.isArray(payload.lists)) {
-        for (const rawList of payload.lists.slice(0, 100)) {
-          if (!rawList || typeof rawList !== 'object') continue;
+        for (const rawList of payload.lists) {
+          if (!rawList || typeof rawList !== 'object') {
+            skippedLists += 1;
+            continue;
+          }
           const cleanName = String(rawList.name || '').trim().slice(0, 80);
-          if (!cleanName) continue;
+          if (!cleanName) {
+            skippedLists += 1;
+            continue;
+          }
           const rawId = String(rawList.id || '').trim().slice(0, 64);
           if (rawId && existingListIds.has(rawId)) {
             listRemap.set(rawId, rawId);
+            skippedLists += 1;
             continue;
           }
           const targetId = rawId && /^[a-zA-Z0-9_-]{2,64}$/.test(rawId) ? rawId : newId('lst');
@@ -1176,18 +1195,32 @@ export class TodoStore {
       }
 
       for (const rawTask of payload.tasks) {
-        if (!rawTask || typeof rawTask !== 'object') continue;
+        if (!rawTask || typeof rawTask !== 'object') {
+          skippedTasks += 1;
+          continue;
+        }
         const cleanTitle = String(rawTask.title || '').trim().slice(0, 300);
-        if (!cleanTitle) continue;
+        if (!cleanTitle) {
+          skippedTasks += 1;
+          continue;
+        }
         const rawId = String(rawTask.id || '').trim().slice(0, 64);
         if (rawId && existingTaskIds.has(rawId)) {
           skippedTasks += 1;
           continue;
         }
         const taskId = rawId && /^[a-zA-Z0-9_-]{2,64}$/.test(rawId) ? rawId : newId('td');
-        const mappedListId = rawTask.listId && listRemap.has(rawTask.listId)
-          ? listRemap.get(rawTask.listId)
-          : (rawTask.listId && existingListIds.has(rawTask.listId) ? rawTask.listId : null);
+        const requestedListId = typeof rawTask.listId === 'string' ? rawTask.listId.trim() : '';
+        let mappedListId = null;
+        if (requestedListId) {
+          if (listRemap.has(requestedListId)) {
+            mappedListId = listRemap.get(requestedListId);
+          } else if (existingListIds.has(requestedListId)) {
+            mappedListId = requestedListId;
+          } else {
+            orphanedListRefs.push({ taskId, title: cleanTitle, requestedListId });
+          }
+        }
 
         const status = normalizeStatus(rawTask.status, 'todo');
         const priority = normalizePriority(rawTask.priority, 3);
@@ -1230,10 +1263,14 @@ export class TodoStore {
         if (Array.isArray(rawTask.steps)) {
           const insStep = this.db.prepare('INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)');
           let idx = 0;
-          for (const st of rawTask.steps.slice(0, 100)) {
+          for (const st of rawTask.steps) {
             const stTitle = String(st?.title || '').trim().slice(0, 240);
-            if (!stTitle) continue;
+            if (!stTitle) {
+              skippedSteps += 1;
+              continue;
+            }
             insStep.run(newId('st'), taskId, stTitle, st?.completed ? 1 : 0, Number(st?.sortOrder) || ++idx, st?.createdAt || nowIso);
+            importedSteps += 1;
           }
         }
 
@@ -1252,8 +1289,12 @@ export class TodoStore {
 
     return {
       importedLists: insertedListIds.length,
+      skippedLists,
       importedTasks: insertedTaskIds.length,
       skippedTasks,
+      importedSteps,
+      skippedSteps,
+      orphanedListRefs,
     };
   }
 

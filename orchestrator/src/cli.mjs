@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { ArbiterError, assertSafeLedgerPath } from './ledger/db.mjs';
-import { ArbiterLedger } from './ledger/state-machine.mjs';
+import { ArbiterLedger, computeCurrentBootId } from './ledger/state-machine.mjs';
 import { importLegacyScoreboard } from './ledger/telemetry-store.mjs';
 
 const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info']);
@@ -166,8 +165,7 @@ export function runCli(argv = process.argv.slice(2)) {
         };
       }
       case 'reconcile': {
-        const bootEpochBucket = Math.floor((Date.now() - os.uptime() * 1000) / 60_000) * 60_000;
-        const bootId = flags['boot-id'] || `${os.hostname()}:${bootEpochBucket}`;
+        const bootId = flags['boot-id'] || computeCurrentBootId();
         const result = ledger.reconcileOnBoot({ currentBootId: bootId });
         return {
           exitCode: 0,
