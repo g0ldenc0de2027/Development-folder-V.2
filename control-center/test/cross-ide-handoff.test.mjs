@@ -550,5 +550,5 @@ test('M1 obeys no-network/no-clipboard/no-write/no-MCP-expansion invariants', as
 
   const roots = resolveWorkspaceRoots(path.resolve('.'));
   const ctx = createControlCenterContext(roots);
-  assert.equal(ctx.registry.modules.length, 14);
+  assert.equal(ctx.registry.modules.length, 15);
 });

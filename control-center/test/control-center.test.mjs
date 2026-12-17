@@ -81,6 +81,7 @@ import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/c
 import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
+import '../src/ui/views/design-system-view.mjs';
 import '../src/ui/views/todo-view.mjs';
 import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
 import { readTokenCraftSummary, summarizeTokenCraftDb } from '../src/core/token-craft-telemetry.mjs';
@@ -941,7 +942,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   const dash = dashRes.structuredContent;
   const sessionToken = dash.sessionToken;
   assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
-  assert.equal(dash.modules.length, 16);
+  assert.equal(dash.modules.length, 17);
   assert.equal(dash.groups.length, 5);
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
@@ -1080,6 +1081,7 @@ test('MCP stdio server launches cleanly when path contains spaces and Cyrillic c
   t.after(() => fs.rm(cyrRoot, { recursive: true, force: true }));
 
   await fs.cp(path.join(CC_ROOT, 'src'), path.join(cyrRoot, 'src'), { recursive: true });
+  await fs.cp(path.join(CC_ROOT, 'design-system'), path.join(cyrRoot, 'design-system'), { recursive: true });
   await fs.copyFile(path.join(CC_ROOT, 'package.json'), path.join(cyrRoot, 'package.json'));
   await fs.copyFile(path.join(CC_ROOT, 'capabilities.json'), path.join(cyrRoot, 'capabilities.json'));
   await fs.symlink(
@@ -1364,7 +1366,7 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
     cap.groups.map((g) => g.id),
     ['projects', 'fleet', 'delivery', 'engineering', 'system'],
   );
-  assert.equal(cap.modules.length, 16);
+  assert.equal(cap.modules.length, 17);
   for (const mod of cap.modules) {
     assert.ok(getView(mod.id), `expected UI view registered for module ${mod.id}`);
   }

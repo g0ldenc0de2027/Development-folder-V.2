@@ -10,8 +10,10 @@
     "npm": ">=10.0.0"
   },
   "scripts": {
+    "ds:generate": "node design-system/generate.mjs",
+    "ds:check": "node design-system/generate.mjs --check",
     "build": "node scripts/build-ui.mjs",
-    "test": "node --test test/control-center.test.mjs test/cross-ide-handoff.test.mjs test/todo-planner.test.mjs"
+    "test": "node --test test/control-center.test.mjs test/cross-ide-handoff.test.mjs test/todo-planner.test.mjs test/design-system.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "2.0.4",

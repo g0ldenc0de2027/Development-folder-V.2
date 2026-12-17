@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "design.dna.v1",
+  "title": "DF Design Engine DNA v1 Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "project_id",
+    "archetype",
+    "direction_lock",
+    "axes",
+    "portfolio_fingerprint"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_id": { "const": "design.dna.v1" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "archetype": {
+      "type": "string",
+      "enum": [
+        "editorial-swiss",
+        "industrial-precision",
+        "tactile-warmth",
+        "telemetry-finops",
+        "spatial-glass-chrome",
+        "architectural-monochrome",
+        "expressive-consumer",
+        "neo-utilitarian-console"
+      ]
+    },
+    "direction_lock": { "type": "boolean" },
+    "axes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domain_mood", "grid", "density", "typography", "color", "surfaces", "iconography", "motion"],
+      "properties": {
+        "domain_mood": { "type": "array", "minItems": 2, "maxItems": 4, "items": { "type": "string", "minLength": 1 } },
+        "grid": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["system", "columns_desktop", "max_nav_depth"],
+          "properties": {
+            "system": { "type": "string", "minLength": 1 },
+            "columns_desktop": { "type": "integer", "minimum": 4, "maximum": 24 },
+            "max_nav_depth": { "type": "integer", "minimum": 1, "maximum": 3 }
+          }
+        },
+        "density": { "type": "string", "enum": ["compact", "comfortable", "spacious"] },
+        "typography": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["display_family", "ui_family", "mono_family", "tabular_nums", "scale_ratio"],
+          "properties": {
+            "display_family": { "type": "string", "minLength": 1 },
+            "ui_family": { "type": "string", "minLength": 1 },
+            "mono_family": { "type": "string", "minLength": 1 },
+            "tabular_nums": { "const": true },
+            "scale_ratio": { "type": "number", "minimum": 1.05, "maximum": 1.6 }
+          }
+        },
+        "color": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["space", "neutral_hue", "neutral_chroma", "accent_hue", "themes"],
+          "properties": {
+            "space": { "const": "oklch" },
+            "neutral_hue": { "type": "number", "minimum": 0, "maximum": 360 },
+            "neutral_chroma": { "type": "number", "minimum": 0, "maximum": 0.03 },
+            "accent_hue": { "type": "number", "minimum": 0, "maximum": 360 },
+            "themes": { "type": "array", "minItems": 1, "items": { "type": "string", "enum": ["light", "dark", "high-contrast"] }, "uniqueItems": true }
+          }
+        },
+        "surfaces": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["elevation_model", "glass_chrome", "max_card_nesting_depth"],
+          "properties": {
+            "elevation_model": { "type": "string", "enum": ["tonal-plus-hairline", "layered-tonal", "translucent-chrome"] },
+            "glass_chrome": { "type": "string", "enum": ["none", "nav-only-with-opaque-fallback"] },
+            "max_card_nesting_depth": { "type": "integer", "minimum": 1, "maximum": 2 }
+          }
+        },
+        "iconography": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["library", "stroke_width_px", "allow_emoji_in_ui"],
+          "properties": {
+            "library": { "type": "string", "minLength": 1 },
+            "stroke_width_px": { "type": "number", "minimum": 1, "maximum": 3 },
+            "allow_emoji_in_ui": { "const": false }
+          }
+        },
+        "motion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["view_transitions", "starting_style", "anchor_positioning", "reduced_motion_fallback"],
+          "properties": {
+            "view_transitions": { "type": "boolean" },
+            "starting_style": { "type": "boolean" },
+            "anchor_positioning": { "type": "boolean" },
+            "reduced_motion_fallback": { "const": true }
+          }
+        }
+      }
+    },
+    "portfolio_fingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vector_hash", "max_similarity"],
+      "properties": {
+        "vector_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "max_similarity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
+  }
+}

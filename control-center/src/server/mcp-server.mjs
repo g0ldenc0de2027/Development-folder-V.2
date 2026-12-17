@@ -16,6 +16,7 @@ import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
+import { createDesignSystemModule } from '../modules/design-system.mjs';
 import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
 import { createFleetModelsModule } from '../modules/fleet-models.mjs';
 import { createKnowledgeBaseModule } from '../modules/knowledge-base.mjs';
@@ -36,7 +37,7 @@ export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
 const INITIAL_TABS = [
   'mission-control', 'todo-planner', 'project-progress', 'project-cost', 'project-velocity', 'fleet-models',
   'usage-economics', 'queue-workbenches', 'pr-release-gate', 'logs-scoreboard', 'projects-factory',
-  'spec-gate-security', 'knowledge-base', 'backup-handover', 'template-evolution', 'extensions-system',
+  'spec-gate-security', 'knowledge-base', 'backup-handover', 'template-evolution', 'design-system', 'extensions-system',
 ];
 
 const OPEN_CONTROL_CENTER_INPUT = {
@@ -97,6 +98,7 @@ export function createControlCenterContext(roots) {
     createKnowledgeBaseModule(),
     createBackupHandoverModule(),
     createTemplateEvolutionModule(),
+    createDesignSystemModule(),
     createExtensionsSystemModule(),
   ]);
   const sessionToken = crypto.randomBytes(24).toString('hex');
@@ -176,6 +178,17 @@ const READ_ONLY_SUBACTIONS = new Map([
   ['app_todo_action', (args) => ['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args?.action)],
   ['app_kb_action', (args) => ['recall', 'graph'].includes(args?.action)],
   ['app_project_viewer_action', (args) => args?.action === 'status'],
+  ['app_design_system_action', (args) => [
+    'get_catalog',
+    'get_contrast_report',
+    'get_token_listing',
+    'get_themes_18',
+    'get_registry',
+    'search_catalog',
+    'synthesize_concepts',
+    'validate_uispec',
+    'lint_snippet',
+  ].includes(args?.action)],
 ]);
 
 function isKnownReadOnlyTool(name, args) {

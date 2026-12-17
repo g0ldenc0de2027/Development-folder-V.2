@@ -60,7 +60,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
 
 Единая точка входа: `scripts/df.ps1` (или `scripts/df.cmd`). Все команды поддерживают структурированный вывод `-Json`.
 
-- `df help` — В [карте возможностей](../config/capability-map.json#L10) указано 18 команд верхнего уровня. В [руководстве T-270 от 7 декабря 2026 года](https://github.com/g0ldenc0de2027/Development-folder-V.2/blob/21e4815d494373e3612371c34c16c71c9214a874/docs/studio-v3-guide.ru.md#L63) описание было таким: «перечисляет доступные 17 команд и краткую справку (`df help -Json`)».
+- `df help` — В [карте возможностей](../config/capability-map.json#L10) указано 19 команд верхнего уровня (добавлена `df design` поверх 18 команд v3.22).
 - `df version` — показывает версию CLI, PowerShell, текущий commit `HEAD`, ветку и метаданные репозитория.
 - `df doctor` — диагностика по 5 базовым контурам (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), расширенная проверка `-Deep` (плюс `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`) и релизный контроль `df doctor -Release` по 14 проверкам (включая `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — полный жизненный цикл изолированных задач и оркестрация:
@@ -125,6 +125,12 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
   - `df orch verify-chain [-DbPath <file.sqlite>] [-Json]` — проверяет криптографическую SHA-256 hash-chain целостность журнала событий с fail-closed отказом при подмене;
   - `df orch stats [-Provider <id>] [-Model <id>] [-Channel <CLI|API|IDE_RELAY|LOCAL>] [-OnlyGreen] [-DbPath <file.sqlite>] [-Json]` — возвращает статистику по моделям, токенам, кэшу, стоимости и индикатору `GREEN`/`RED`;
   - `df orch reconcile [-BootId <id>] [-DbPath <file.sqlite>] [-Json]` — сверяет прерванные запуски после крэша/перезагрузки (`STARTING`/`RUNNING` -> `QUEUED` или `NEEDS_OWNER`).
+- `df design` — движок автоматизированной дизайн-системы DF Design Engine v2.0 (`DesignEngine.psm1`):
+  - `df design tokens [-Mode check|build] [-Target tailwind-v4|ts|flutter|xaml|cli|variables|all] [-OutDir <dir>] [-Json]` — проверка и компиляция 3-слойных W3C DTCG токенов в OKLCH с математическим замком WCAG 2.2 AA (`0.04045` без округления) + APCA `Lc`;
+  - `df design synthesize [-ProjectId <id>] [-Domain <text>] [-IdentityMode bespoke|family|utility-lite] [-Json]` — оффлайн-синтез 3 контрастных концептов `Design DNA` для гейта `G4` с проверкой `Portfolio Fingerprint < 0.35`;
+  - `df design themes [-Json]` — выдача 18 сертифицированных схем `multi-accent` (9 акцентов × 2 темы по Правилу 7);
+  - `df design catalog -Query <text> [-Json]` — оффлайн BM25-поиск по 8 архетипам и 7 экранным playbooks;
+  - `df design audit [-ProjectRoot <dir>] [-Strict] [-SarifOutPath <file>] [-Json]` и `df gate -Design [-Strict] [-SarifOutPath <file>]` — аудит `DS-SLOP-01..20` с экспортом SARIF 2.1.0 L2.
 
 ## 4. Настройки
 

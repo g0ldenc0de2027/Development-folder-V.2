@@ -1459,3 +1459,95 @@ textarea:focus-visible,
     grid-template-columns: 1fr;
   }
 }
+
+/* DF Design Studio v2.0 (Zero inline styles, logical properties, token-driven) */
+.ds-studio-panel {
+  gap: var(--df-density-gap, 8px);
+  padding: var(--df-density-panel-pad, 12px);
+}
+.ds-filter-input {
+  inline-size: 210px;
+}
+.ds-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+.ds-scheme-card {
+  background: var(--df-surface-panel, var(--bg-2));
+  border: 1px solid var(--df-border-subtle, var(--border-1));
+  border-radius: var(--df-c-card-radius, 12px);
+  padding-block: 8px;
+  padding-inline: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: start;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ds-scheme-card:hover {
+  border-color: var(--df-border-focus, var(--accent));
+}
+.ds-scheme-card.active {
+  border-color: var(--df-border-focus, var(--accent));
+  background: var(--df-bg-selected, var(--bg-2));
+}
+.ds-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ds-swatch-dot {
+  inline-size: 11px;
+  block-size: 11px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: var(--df-action-primary, var(--accent));
+}
+.ds-swatch-blue { background: oklch(0.34 0.13 250); }
+.ds-swatch-indigo { background: oklch(0.34 0.16 274); }
+.ds-swatch-purple { background: oklch(0.34 0.16 300); }
+.ds-swatch-pink { background: oklch(0.35 0.16 342); }
+.ds-swatch-red { background: oklch(0.35 0.16 22); }
+.ds-swatch-orange { background: oklch(0.37 0.13 46); }
+.ds-swatch-amber { background: oklch(0.38 0.11 75); }
+.ds-swatch-green { background: oklch(0.36 0.11 156); }
+.ds-swatch-teal { background: oklch(0.36 0.10 192); }
+:root[data-df-accent="blue"] { --df-action-primary: oklch(0.34 0.13 250); --df-border-focus: oklch(0.42 0.14 250); }
+:root[data-df-accent="indigo"] { --df-action-primary: oklch(0.34 0.16 274); --df-border-focus: oklch(0.42 0.16 274); }
+:root[data-df-accent="purple"] { --df-action-primary: oklch(0.34 0.16 300); --df-border-focus: oklch(0.42 0.16 300); }
+:root[data-df-accent="pink"] { --df-action-primary: oklch(0.35 0.16 342); --df-border-focus: oklch(0.44 0.16 342); }
+:root[data-df-accent="red"] { --df-action-primary: oklch(0.35 0.16 22); --df-border-focus: oklch(0.44 0.16 22); }
+:root[data-df-accent="orange"] { --df-action-primary: oklch(0.37 0.13 46); --df-border-focus: oklch(0.46 0.14 46); }
+:root[data-df-accent="amber"] { --df-action-primary: oklch(0.38 0.11 75); --df-border-focus: oklch(0.47 0.12 75); }
+:root[data-df-accent="green"] { --df-action-primary: oklch(0.36 0.11 156); --df-border-focus: oklch(0.45 0.12 156); }
+:root[data-df-accent="teal"] { --df-action-primary: oklch(0.36 0.10 192); --df-border-focus: oklch(0.45 0.11 192); }
+:root[data-df-theme="dark"][data-df-accent="blue"] { --df-action-primary: oklch(0.90 0.05 250); --df-border-focus: oklch(0.84 0.08 250); }
+:root[data-df-theme="dark"][data-df-accent="indigo"] { --df-action-primary: oklch(0.90 0.06 274); --df-border-focus: oklch(0.84 0.09 274); }
+:root[data-df-theme="dark"][data-df-accent="purple"] { --df-action-primary: oklch(0.90 0.06 300); --df-border-focus: oklch(0.84 0.09 300); }
+:root[data-df-theme="dark"][data-df-accent="pink"] { --df-action-primary: oklch(0.90 0.06 342); --df-border-focus: oklch(0.84 0.09 342); }
+:root[data-df-theme="dark"][data-df-accent="red"] { --df-action-primary: oklch(0.90 0.06 22); --df-border-focus: oklch(0.84 0.09 22); }
+:root[data-df-theme="dark"][data-df-accent="orange"] { --df-action-primary: oklch(0.90 0.06 46); --df-border-focus: oklch(0.84 0.09 46); }
+:root[data-df-theme="dark"][data-df-accent="amber"] { --df-action-primary: oklch(0.90 0.06 75); --df-border-focus: oklch(0.84 0.09 75); }
+:root[data-df-theme="dark"][data-df-accent="green"] { --df-action-primary: oklch(0.90 0.09 156); --df-border-focus: oklch(0.84 0.11 156); }
+:root[data-df-theme="dark"][data-df-accent="teal"] { --df-action-primary: oklch(0.90 0.09 192); --df-border-focus: oklch(0.84 0.11 192); }
+.ds-snippet-box {
+  inline-size: 100%;
+  min-block-size: 110px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.ds-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ds-studio-panel :focus-visible {
+  outline: var(--df-c-focus-width, 2px) solid var(--df-focus-ring, var(--accent));
+  outline-offset: var(--df-c-focus-gap, 2px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-scheme-card { transition: none; }
+}

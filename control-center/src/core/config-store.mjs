@@ -248,6 +248,13 @@ export function createDefaultControlConfig() {
     customPricing: {},
     customExtensions: [],
     projectPlans: {},
+    designSystem: {
+      enabled: true,
+      theme: 'auto',
+      density: 'comfortable',
+      accentId: 'blue',
+      previewRtl: false,
+    },
     agents: {
       antigravity: normalizeAgentEntry({}, {
         enabled: true,
@@ -366,6 +373,19 @@ export function normalizeControlConfig(raw) {
         }
       }
       return out;
+    })(),
+    designSystem: (() => {
+      const ds = raw.designSystem && typeof raw.designSystem === 'object' ? raw.designSystem : {};
+      const theme = ['auto', 'light', 'dark', 'high-contrast'].includes(ds.theme) ? ds.theme : 'auto';
+      const density = ['compact', 'comfortable', 'spacious'].includes(ds.density) ? ds.density : 'comfortable';
+      const accentId = ['blue', 'indigo', 'purple', 'pink', 'red', 'orange', 'amber', 'green', 'teal'].includes(ds.accentId) ? ds.accentId : 'blue';
+      return {
+        enabled: ds.enabled === undefined ? true : Boolean(ds.enabled),
+        theme,
+        density,
+        accentId,
+        previewRtl: Boolean(ds.previewRtl),
+      };
     })(),
     agents: { ...base.agents },
   };
