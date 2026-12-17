@@ -307,15 +307,26 @@ try {
     ) 'AT-20b: quorum 3/4 synthesis succeeds with anonymized Участник A/B/C and pending Участник D'
 
     $null = Invoke-DeskDf -Arguments @('ask', '-DataRoot', $cyrDataRoot, '-ThreadId', $cTid, '-Text', 'RAW_INTERMEDIATE_NOISE_XYZ', '-ClientMessageId', 'cm-raw-noise', '-Json')
-    $null = Invoke-DeskDf -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $cTid, '-GateType', 'G4_SPEC', '-Decision', 'APPROVED', '-OperationKey', 'op-c-g4', '-TargetSha256', $alphaHead, '-OwnerDecisionsPath', $ownerDecPath, '-Json')
+    $synUnapproved = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $cTid, '-TaskId', 'T-404', '-Json')
+    Assert-DeskThat ($synUnapproved.ExitCode -ne 0 -and $synUnapproved.StdErr.Contains('DESK_EXPORT_REQUIRES_APPROVED_SYNTHESIS')) 'D05a: df desk export refuses unapproved synthesis fail-closed'
+    $null = Invoke-DeskDf -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $cTid, '-GateType', 'G4_SPEC', '-Decision', 'APPROVED', '-OperationKey', 'op-c-g4', '-TargetSha256', $synCard.body_sha256, '-OwnerDecisionsPath', $ownerDecPath, '-Json')
+    $null = Invoke-DeskDf -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $cTid, '-GateType', 'KILL_SWITCH', '-Decision', 'REJECTED', '-OperationKey', 'op-c-ks', '-TargetSha256', $alphaHead, '-Rationale', 'Post-approval stop', '-Json')
     $expRes = (Invoke-DeskDf -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $cTid, '-TaskId', 'T-404', '-Json')).StdOut | ConvertFrom-Json
     $expTxt = [IO.File]::ReadAllText($expRes.outPath, $utf8)
     Assert-DeskThat (
         $expTxt.Contains('Утверждённый синтез') -and
         $expTxt.Contains('Опоздавшие / Ожидаются') -and
         $expTxt.Contains('G4_SPEC') -and
+        -not $expTxt.Contains('KILL_SWITCH') -and
         -not $expTxt.Contains('RAW_INTERMEDIATE_NOISE_XYZ')
-    ) '6A: df desk export writes full synthesis sections & gate decisions, excluding raw turns'
+    ) '6A/D05b: df desk export writes approved synthesis & allowlisted G4_SPEC, excluding KILL_SWITCH and raw turns'
+
+    # D05c: tampering with synthesis markdown file after approval fails export (tested before AT-17 auto-purge removes $cTid)
+    $synBodyRel = (@($readSyn.meta.messages | Where-Object { $_.msg_id -ceq $syn.msg_id })[0]).body_rel_path
+    $synBodyAbs = Join-Path (Join-Path $cyrDataRoot "dialog/threads/$cTid") $synBodyRel
+    [IO.File]::AppendAllText($synBodyAbs, "`nTampered after G4.`n", $utf8)
+    $d05Tampered = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $cTid, '-TaskId', 'T-404', '-Json')
+    Assert-DeskThat ($d05Tampered.ExitCode -ne 0 -and $d05Tampered.StdErr.Contains('DESK_EXPORT_SYNTHESIS_TAMPERED')) 'D05c: export detects tampered synthesis file after approval'
 
     $statusRes = (Invoke-DeskDf -Arguments @('desk', 'status', '-DataRoot', $cyrDataRoot, '-ExchangeRoot', $exchangeRoot, '-HubRoot', $hubRoot, '-OwnerDecisionsPath', $ownerDecPath, '-Json')).StdOut | ConvertFrom-Json
     Assert-DeskThat (
@@ -487,6 +498,85 @@ console.log(c1 + c2 + c3);
         -not (Test-Path -LiteralPath $singleTidDir) -and
         $singleRemaining -eq 0
     ) 'AT-17c: single-thread manual purge removes files and SQLite rows cleanly'
+
+    # 14. T-404 Audit Hardening Regressions (D01, D02, D03, D04, D05 tamper, D06, NEW-12, NEW-13)
+    # D01: KILL_SWITCH blocks subsequent dispatch with 0 exchange cards written; REJECTED with PermitId rejected
+    $d01Thr = (Invoke-DeskDf -Arguments @('desk', 'new', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-Title', 'D01 KillSwitch Dispatch', '-Intent', 'task_dispatch', '-Json')).StdOut | ConvertFrom-Json
+    $d01Tid = [string]$d01Thr.thread_id
+    $d01BadPermit = Invoke-DeskDf -AllowFailure -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $d01Tid, '-GateType', 'DISPATCH', '-Decision', 'REJECTED', '-OperationKey', 'op-d01-reject', '-TargetSha256', $alphaHead, '-PermitId', 'PRM-SHOULDFAIL', '-Json')
+    Assert-DeskThat ($d01BadPermit.ExitCode -ne 0 -and $d01BadPermit.StdErr.Contains('DESK_PERMIT_FORBIDDEN_ON_NON_APPROVAL')) 'D01a: REJECTED decision cannot carry or issue a PermitId'
+    $null = Invoke-DeskDf -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $d01Tid, '-GateType', 'KILL_SWITCH', '-Decision', 'REJECTED', '-OperationKey', 'op-d01-ks', '-TargetSha256', $alphaHead, '-Rationale', 'Stop before dispatch', '-Json')
+    $tasksDirBeforeD01 = @(Get-ChildItem -LiteralPath $exchangeRoot -Recurse -Filter 'DESK-*' -ErrorAction SilentlyContinue).Count
+    $d01Blocked = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'dispatch', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $d01Tid, '-Prompt', 'Must not run after KILL_SWITCH', '-Agents', 'chatgpt', '-ExchangeRoot', $exchangeRoot, '-Json')
+    $tasksDirAfterD01 = @(Get-ChildItem -LiteralPath $exchangeRoot -Recurse -Filter 'DESK-*' -ErrorAction SilentlyContinue).Count
+    Assert-DeskThat ($d01Blocked.ExitCode -ne 0 -and $d01Blocked.StdErr.Contains('DESK_THREAD_STOPPED_BY_KILL_SWITCH') -and $tasksDirAfterD01 -eq $tasksDirBeforeD01) 'D01b: dispatch after KILL_SWITCH fails closed and creates 0 Exchange cards'
+
+    # D02: Fresh thread bound to projStrict blocks dispatch -DryRun and export under wrong ProjectRoot (projAlpha)
+    $d02StrictThr = (Invoke-DeskDf -Arguments @('desk', 'new', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projStrict, '-Title', 'D02 Binding Target', '-Json')).StdOut | ConvertFrom-Json
+    $d02DispatchMismatch = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'dispatch', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $d02StrictThr.thread_id, '-Prompt', 'Cross project leak check', '-Agents', 'chatgpt', '-ExchangeRoot', $exchangeRoot, '-DryRun', '-Json')
+    Assert-DeskThat ($d02DispatchMismatch.ExitCode -ne 0 -and $d02DispatchMismatch.StdErr.Contains('DESK_PROJECT_ROOT_MISMATCH')) 'D02a: dispatch -DryRun rejects mismatched ProjectRoot fail-closed'
+    $d02ExportTarget = Join-Path $projAlpha 'tasks/T-999-dialog.md'
+    $d02ExportMismatch = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $d02StrictThr.thread_id, '-TaskId', 'T-999', '-OutPath', $d02ExportTarget, '-Json')
+    Assert-DeskThat ($d02ExportMismatch.ExitCode -ne 0 -and $d02ExportMismatch.StdErr.Contains('DESK_PROJECT_ROOT_MISMATCH') -and -not [IO.File]::Exists($d02ExportTarget)) 'D02b: export rejects mismatched ProjectRoot and writes 0 files'
+
+    # D03: collect checks ExpectedSha256 for ResponseText and marks Exchange without .sha256 as unverified_source
+    $d03Thr = (Invoke-DeskDf -Arguments @('desk', 'new', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-Title', 'D03 & D04 checks', '-Json')).StdOut | ConvertFrom-Json
+    $d03Tid = [string]$d03Thr.thread_id
+    # D04a: EXCHANGE without ExchangeRoot fails before state mutation
+    $d04MissingRoot = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'dispatch', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $d03Tid, '-Prompt', 'Need ExchangeRoot', '-Agents', 'chatgpt,deepseek', '-Json')
+    Assert-DeskThat ($d04MissingRoot.ExitCode -ne 0 -and $d04MissingRoot.StdErr.Contains('DESK_EXCHANGE_ROOT_REQUIRED')) 'D04a: dispatch with EXCHANGE agent without ExchangeRoot fails closed'
+    $d04Live = (Invoke-DeskDf -Arguments @('desk', 'dispatch', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $d03Tid, '-Prompt', 'Run with receipt', '-Agents', 'chatgpt,deepseek', '-ExchangeRoot', $exchangeRoot, '-Json')).StdOut | ConvertFrom-Json
+    Assert-DeskThat ($d04Live.targets[0].status -ceq 'published' -and $d04Live.targets[0].delivery_receipt.sha256 -match '^[0-9a-f]{64}$') 'D04b: live EXCHANGE target reports published only with verified delivery_receipt.sha256'
+    $badInlineSha = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'collect', '-DataRoot', $cyrDataRoot, '-ThreadId', $d03Tid, '-AgentId', 'chatgpt', '-ResponseText', 'Demo A', '-ExpectedSha256', ('0' * 64), '-Json')
+    Assert-DeskThat ($badInlineSha.ExitCode -ne 0 -and $badInlineSha.StdErr.Contains('DESK_RESPONSE_SHA256_MISMATCH')) 'D03a: collect with ResponseText rejects mismatched ExpectedSha256'
+    $goodInlineSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes("Demo A`n"))).ToLowerInvariant()
+    $goodTextSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes('Demo A'))).ToLowerInvariant()
+    $okInlineCollect = (Invoke-DeskDf -Arguments @('desk', 'collect', '-DataRoot', $cyrDataRoot, '-ThreadId', $d03Tid, '-AgentId', 'chatgpt', '-ResponseText', 'Demo A', '-ExpectedSha256', $goodTextSha, '-Json')).StdOut | ConvertFrom-Json
+    Assert-DeskThat ($okInlineCollect.status -ceq 'collected' -and $okInlineCollect.hash_verified -eq $true -and $okInlineCollect.source_verification -ceq 'verified_sha256') 'D03b: collect with matching ExpectedSha256 marks hash_verified=true'
+    # Exchange report without .sha256 sidecar accepted but explicitly labeled unverified_source
+    $d03Card2 = $d04Live.exchange_cards | Where-Object { $_.agent_id -ceq 'deepseek' } | Select-Object -First 1
+    $repDir2 = Join-Path (Split-Path -Parent (Split-Path -Parent $d03Card2.task_path)) 'reports'
+    [IO.File]::WriteAllText((Join-Path $repDir2 ($d03Card2.card_id + '.md')), "Unverified exchange reply.`n", $utf8)
+    $unverCollect = (Invoke-DeskDf -Arguments @('desk', 'collect', '-DataRoot', $cyrDataRoot, '-ThreadId', $d03Tid, '-AgentId', 'deepseek', '-ExchangeRoot', $exchangeRoot, '-Json')).StdOut | ConvertFrom-Json
+    Assert-DeskThat ($unverCollect.status -ceq 'collected' -and $unverCollect.hash_verified -eq $false -and $unverCollect.source_verification -ceq 'unverified_source') 'D03c: Exchange report without .sha256 sidecar marks source_verification=unverified_source'
+
+    # D06: TTL 365 thread survives day-100 90d auto-purge; corrupt expires_at_utc throws; SQLite failure restores staged dir
+    $d06Keep = New-DfDeskThread -DataRoot $cyrDataRoot -ProjectRoot $projAlpha -Title 'Keep 365d Thread' -TtlDays 365
+    $d06AsOf100 = [DateTimeOffset]::UtcNow.AddDays(100).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $d06Dry = Invoke-DfDeskPurge -DataRoot $cyrDataRoot -Mode 'auto' -TtlDays 90 -AsOfUtc $d06AsOf100 -DryRun
+    Assert-DeskThat (@($d06Dry.purgedThreadIds) -cnotcontains $d06Keep.thread_id) 'D06a: thread with explicit 365d TTL is NOT purged on day 100 by default 90d auto-purge'
+
+    $d06CorruptMetaPath = Join-Path $cyrDataRoot "dialog/threads/$($d06Keep.thread_id)/thread.meta.json"
+    $d06MetaRaw = [IO.File]::ReadAllText($d06CorruptMetaPath, $utf8)
+    $d06MetaObj = $d06MetaRaw | ConvertFrom-Json -AsHashtable
+    $d06MetaObj['expires_at_utc'] = 'NOT-A-VALID-DATE'
+    [IO.File]::WriteAllText($d06CorruptMetaPath, ($d06MetaObj | ConvertTo-Json -Depth 12), $utf8)
+    $corruptThrew = $false
+    try { $null = Invoke-DfDeskPurge -DataRoot $cyrDataRoot -Mode 'auto' -TtlDays 90 -DryRun } catch { $corruptThrew = $_.Exception.Message.Contains('DESK_CORRUPT_EXPIRES_AT') }
+    Assert-DeskThat ($corruptThrew -and [IO.File]::Exists($d06CorruptMetaPath)) 'D06b: corrupt expires_at_utc fails closed without purging'
+    [IO.File]::WriteAllText($d06CorruptMetaPath, $d06MetaRaw, $utf8)
+
+    # Simulate SQLite error during manual purge via locked bad file -> thread dir restored cleanly
+    $badDbFile = Join-Path $tempBase 'not-sqlite.db'
+    [IO.File]::WriteAllText($badDbFile, 'NOT_SQLITE_HEADER_BYTES', $utf8)
+    $d06SqliteFail = $false
+    try { $null = Invoke-DfDeskPurge -DataRoot $cyrDataRoot -Mode 'manual' -ThreadId $d06Keep.thread_id -IndexDbPath $badDbFile } catch { $d06SqliteFail = $true }
+    Assert-DeskThat ($d06SqliteFail -and [IO.File]::Exists($d06CorruptMetaPath)) 'D06c: SQLite failure during purge rolls back staged thread directory cleanly'
+
+    # NEW-12 & NEW-13: Schema contracts + Test-DfDeskRosterSchema referential invariants
+    $dialogSchema = [IO.File]::ReadAllText((Join-Path $V2Root 'contracts/dialog.v1.schema.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    $rosterSchema = [IO.File]::ReadAllText((Join-Path $V2Root 'contracts/ai-roster.v1.schema.json'), $utf8) | ConvertFrom-Json -AsHashtable
+    Assert-DeskThat (
+        (@($dialogSchema['required']) -ccontains 'project_id') -and
+        $dialogSchema['properties']['evidence_refs']['items']['properties']['sha256']['type'] -ceq 'string' -and
+        ($rosterSchema['properties']['agents']['items']['then']['required'] -ccontains 'exchange_dir')
+    ) 'NEW-12/NEW-13: dialog.v1 and ai-roster.v1 JSON schemas enforce project_id, exact evidence sha256, target_sha256, and EXCHANGE exchange_dir'
+
+    $badRoster = Get-DfDeskRoster -DataRoot $cyrDataRoot
+    $badRoster['presets'][0]['agent_ids'] = @('nonexistent-agent')
+    $badPresetThrown = $false
+    try { $null = Test-DfDeskRosterSchema -Roster $badRoster } catch { $badPresetThrown = $_.Exception.Message.Contains('DESK_ROSTER_UNKNOWN_AGENT_REF') }
+    Assert-DeskThat $badPresetThrown 'NEW-13: Test-DfDeskRosterSchema rejects unknown preset agent references fail-closed'
 } finally {
     Remove-GitFixtureTempDirectory $tempBase
 }

@@ -95,6 +95,21 @@
             "minimum": 10,
             "maximum": 3600
           }
+        },
+        "if": {
+          "properties": {
+            "transport": { "const": "EXCHANGE" }
+          },
+          "required": ["transport"]
+        },
+        "then": {
+          "required": ["exchange_dir"],
+          "properties": {
+            "exchange_dir": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },

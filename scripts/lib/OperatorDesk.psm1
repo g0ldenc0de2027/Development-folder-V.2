@@ -642,6 +642,17 @@ function Test-DfDeskRosterSchema {
     $presetAllowed = @('preset_id', 'name', 'dispatch_mode', 'agent_ids', 'lead_agent_id', 'quorum_min')
     $presetRequired = @('preset_id', 'name', 'dispatch_mode', 'agent_ids')
     $seenPresets = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($a in @($Roster['agents'])) {
+        if ([string]$a['transport'] -ceq 'EXCHANGE' -and
+            (-not $a.Contains('exchange_dir') -or [string]::IsNullOrWhiteSpace([string]$a['exchange_dir']))) {
+            throw "DESK_ROSTER_EXCHANGE_DIR_REQUIRED:$($a['agent_id'])"
+        }
+    }
+    if ($Roster.Contains('last_lead_agent_id') -and $null -ne $Roster['last_lead_agent_id'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$Roster['last_lead_agent_id']) -and
+        -not $seenIds.Contains([string]$Roster['last_lead_agent_id'])) {
+        throw "DESK_ROSTER_UNKNOWN_AGENT_REF:$($Roster['last_lead_agent_id'])"
+    }
     foreach ($p in @($Roster['presets'])) {
         if ($p -isnot [Collections.IDictionary]) { throw 'DESK_ROSTER_SCHEMA_INVALID:preset_not_object' }
         foreach ($req in $presetRequired) {
@@ -661,8 +672,18 @@ function Test-DfDeskRosterSchema {
             throw "DESK_ROSTER_SCHEMA_INVALID:preset_mode:$presetId"
         }
         foreach ($refId in @($p['agent_ids'])) {
-            if ([string]::IsNullOrWhiteSpace([string]$refId)) {
+            $refStr = [string]$refId
+            if ([string]::IsNullOrWhiteSpace($refStr)) {
                 throw "DESK_ROSTER_SCHEMA_INVALID:preset_agent_id:$presetId"
+            }
+            if (-not $seenIds.Contains($refStr)) {
+                throw "DESK_ROSTER_UNKNOWN_AGENT_REF:$refStr"
+            }
+        }
+        if ($p.Contains('lead_agent_id') -and $null -ne $p['lead_agent_id'] -and -not [string]::IsNullOrWhiteSpace([string]$p['lead_agent_id'])) {
+            $leadRef = [string]$p['lead_agent_id']
+            if (-not $seenIds.Contains($leadRef)) {
+                throw "DESK_ROSTER_UNKNOWN_AGENT_REF:$leadRef"
             }
         }
         if ($p.Contains('quorum_min') -and [int]$p['quorum_min'] -lt 1) {
@@ -679,11 +700,11 @@ function Test-DfDeskDialogCardSchema {
 
     $required = @(
         'schema_id', 'thread_id', 'msg_id', 'seq_in_thread', 'intent', 'dispatch_mode',
-        'author', 'trust_level', 'summary_for_operator', 'checks', 'evidence_refs',
+        'project_id', 'author', 'trust_level', 'summary_for_operator', 'checks', 'evidence_refs',
         'proposed_actions', 'cost', 'verified_by_df', 'body_sha256', 'created_at_utc'
     )
     $allowed = $required + @(
-        'project_id', 'head_sha', 'kb_context', 'parent_dispatch_id',
+        'head_sha', 'kb_context', 'parent_dispatch_id',
         'round_no', 'blind_alias', 'role_details', 'dropped'
     )
     foreach ($req in $required) {
@@ -695,6 +716,7 @@ function Test-DfDeskDialogCardSchema {
     if ([string]$Card['schema_id'] -cne 'dialog.v1') { throw 'DESK_CARD_SCHEMA_INVALID:schema_id' }
     if ([string]::IsNullOrWhiteSpace([string]$Card['thread_id'])) { throw 'DESK_CARD_SCHEMA_INVALID:thread_id' }
     if ([string]::IsNullOrWhiteSpace([string]$Card['msg_id'])) { throw 'DESK_CARD_SCHEMA_INVALID:msg_id' }
+    if ([string]::IsNullOrWhiteSpace([string]$Card['project_id'])) { throw 'DESK_CARD_SCHEMA_INVALID:project_id' }
     if ([int]$Card['seq_in_thread'] -lt 1) { throw 'DESK_CARD_SCHEMA_INVALID:seq_in_thread' }
     if ([string]$Card['intent'] -cnotin $script:DeskIntents) { throw 'DESK_CARD_SCHEMA_INVALID:intent' }
     if ([string]$Card['dispatch_mode'] -cnotin $script:DeskDispatchModes) { throw 'DESK_CARD_SCHEMA_INVALID:dispatch_mode' }
@@ -722,6 +744,38 @@ function Test-DfDeskDialogCardSchema {
     $cost = $Card['cost']
     if ($cost -isnot [Collections.IDictionary] -or [string]$cost['mode'] -cnotin @('verified', 'unknown')) {
         throw 'DESK_CARD_SCHEMA_INVALID:cost'
+    }
+
+    foreach ($er in @($Card['evidence_refs'])) {
+        if ($er -isnot [Collections.IDictionary]) { throw 'DESK_CARD_SCHEMA_INVALID:evidence_ref' }
+        foreach ($erek in @('kind', 'ref', 'sha256')) {
+            if (-not $er.Contains($erek) -or [string]::IsNullOrWhiteSpace([string]$er[$erek])) {
+                throw "DESK_CARD_SCHEMA_INVALID:evidence_ref:$erek"
+            }
+        }
+        $evKind = [string]$er['kind']
+        $evSha = [string]$er['sha256']
+        if ($evKind -ceq 'git_commit') {
+            if ($evSha -cnotmatch '^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$') {
+                throw 'DESK_CARD_SCHEMA_INVALID:evidence_ref:sha256'
+            }
+        } elseif ($evSha -cnotmatch '^[0-9a-fA-F]{64}$') {
+            throw 'DESK_CARD_SCHEMA_INVALID:evidence_ref:sha256'
+        }
+    }
+    foreach ($pa in @($Card['proposed_actions'])) {
+        if ($pa -isnot [Collections.IDictionary]) { throw 'DESK_CARD_SCHEMA_INVALID:proposed_action' }
+        foreach ($pak in @('action_id', 'label', 'gate_type')) {
+            if (-not $pa.Contains($pak) -or [string]::IsNullOrWhiteSpace([string]$pa[$pak])) {
+                throw "DESK_CARD_SCHEMA_INVALID:proposed_action:$pak"
+            }
+        }
+        if ([string]$pa['gate_type'] -cin @('permit', 'admin_2step', 'kill_switch')) {
+            if (-not $pa.Contains('target_ref') -or [string]::IsNullOrWhiteSpace([string]$pa['target_ref']) -or
+                -not $pa.Contains('target_sha256') -or [string]$pa['target_sha256'] -cnotmatch '^[0-9a-fA-F]{64}$') {
+                throw 'DESK_CARD_SCHEMA_INVALID:proposed_action:target_binding'
+            }
+        }
     }
 
     if ($Card.Contains('kb_context') -and $null -ne $Card['kb_context']) {
@@ -1122,6 +1176,37 @@ function Resolve-DfDeskProjectInfo {
         headSha        = $headSha
         hasLocalKb     = [IO.File]::Exists($catalogPath)
     }
+}
+
+function Assert-DfDeskThreadProjectBinding {
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$Meta,
+        [string]$ProjectRoot
+    )
+
+    $rawBoundRoot = [string]$Meta['project_root']
+    if ([string]::IsNullOrWhiteSpace($rawBoundRoot) -or -not [IO.Directory]::Exists($rawBoundRoot)) {
+        throw "DESK_PROJECT_ROOT_MISSING:$rawBoundRoot"
+    }
+    $boundRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($rawBoundRoot))
+    if (-not [string]::IsNullOrWhiteSpace($ProjectRoot)) {
+        if (-not [IO.Directory]::Exists($ProjectRoot)) {
+            throw "DESK_PROJECT_ROOT_MISSING:$ProjectRoot"
+        }
+        $reqRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ProjectRoot))
+        if ($reqRoot -ine $boundRoot) {
+            throw "DESK_PROJECT_ROOT_MISMATCH:expected=$boundRoot;got=$reqRoot"
+        }
+    }
+
+    $proj = Resolve-DfDeskProjectInfo -ProjectRoot $boundRoot
+    if ($proj.projectId -cne [string]$Meta['project_id']) {
+        throw "DESK_PROJECT_ID_MISMATCH:expected=$($Meta['project_id']);got=$($proj.projectId)"
+    }
+    if ([string]$Meta['nda_level'] -ceq 'strict-local-only') {
+        $proj.ndaLevel = 'strict-local-only'
+    }
+    return $proj
 }
 
 function Get-DfDeskThreadDir {
@@ -1723,10 +1808,11 @@ function Invoke-DfDeskApprove {
     $decId = 'DEC-' + $decSeq.ToString('0000')
     $nowIso = Get-DfDeskUtcIso
 
-    $effectivePermitId = if (-not [string]::IsNullOrWhiteSpace($PermitId)) {
-        $PermitId
-    } elseif ($Decision -ceq 'APPROVED' -and $GateType -cin @('DISPATCH', 'SCOPE_EXPAND', 'G4_SPEC', 'G7_MERGE', 'G9_RELEASE', 'G10_UAT')) {
-        'PRM-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    if ($Decision -cne 'APPROVED' -and -not [string]::IsNullOrWhiteSpace($PermitId)) {
+        throw 'DESK_PERMIT_FORBIDDEN_ON_NON_APPROVAL'
+    }
+    $effectivePermitId = if ($Decision -ceq 'APPROVED' -and $GateType -cin @('DISPATCH', 'SCOPE_EXPAND', 'G4_SPEC', 'G7_MERGE', 'G9_RELEASE', 'G10_UAT')) {
+        if (-not [string]::IsNullOrWhiteSpace($PermitId)) { $PermitId } else { 'PRM-' + [guid]::NewGuid().ToString('N').Substring(0, 12) }
     } else {
         $null
     }
@@ -1743,6 +1829,15 @@ function Invoke-DfDeskApprove {
         }
         $meta['cancel_intent'] = 'IMMEDIATE'
         $meta['state'] = 'REJECTED'
+    } elseif ($Decision -cne 'APPROVED' -and $GateType -ceq 'DISPATCH') {
+        foreach ($pk in @($meta['permits'].Keys)) {
+            $pRec = $meta['permits'][$pk]
+            if ([string]$pRec['status'] -ceq 'ISSUED' -and [string]$pRec['gate_type'] -ceq 'DISPATCH') {
+                $pRec['status'] = 'REVOKED'
+                $pRec['revoked_at_utc'] = $nowIso
+                $revokedPermits.Add($pk)
+            }
+        }
     } elseif ($null -ne $effectivePermitId) {
         $meta['permits'][$effectivePermitId] = [ordered]@{
             permit_id      = $effectivePermitId
@@ -2090,7 +2185,26 @@ function Invoke-DfDeskDispatch {
     $roster = Get-DfDeskRoster -DataRoot $safeRoot
     $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
     $meta = $loaded.meta
-    $proj = Resolve-DfDeskProjectInfo -ProjectRoot $(if ($ProjectRoot) { $ProjectRoot } else { [string]$meta['project_root'] }) -ProjectId ([string]$meta['project_id'])
+
+    # D02: Bind thread metadata strictly to its owning project root/id/NDA policy before any DryRun or mutation.
+    $proj = Assert-DfDeskThreadProjectBinding -Meta $meta -ProjectRoot $ProjectRoot
+
+    # D01: Fail closed immediately when KILL_SWITCH / rejection / revoked DISPATCH permit is active.
+    if ([string]$meta['state'] -cin @('REJECTED', 'CANCELLED', 'CLOSED') -or
+        ($meta.Contains('cancel_intent') -and [string]$meta['cancel_intent'] -ceq 'IMMEDIATE')) {
+        throw "DESK_THREAD_STOPPED_BY_KILL_SWITCH:$ThreadId"
+    }
+    if ([string]$meta['intent'] -ceq 'task_dispatch' -and $meta['gates'].Contains('DISPATCH')) {
+        $dispGate = $meta['gates']['DISPATCH']
+        if ([string]$dispGate['decision'] -cne 'APPROVED') {
+            throw "DESK_DISPATCH_PERMIT_REVOKED:$ThreadId"
+        }
+        $dispPermit = [string]$dispGate['permit_id']
+        if (-not [string]::IsNullOrWhiteSpace($dispPermit) -and $meta['permits'].Contains($dispPermit) -and
+            [string]$meta['permits'][$dispPermit]['status'] -cne 'ISSUED') {
+            throw "DESK_DISPATCH_PERMIT_REVOKED:$dispPermit"
+        }
+    }
 
     $effectiveMode = if (-not [string]::IsNullOrWhiteSpace($DispatchMode)) {
         $DispatchMode
@@ -2107,6 +2221,18 @@ function Invoke-DfDeskDispatch {
     $selectedAgents = @($resolvedTargets.selected)
     if ($selectedAgents.Count -eq 0) {
         throw 'DESK_NO_ENABLED_AGENTS'
+    }
+
+    # D04: Validate EXCHANGE transport channel requirements BEFORE dispatch/state changes.
+    foreach ($ag in $selectedAgents) {
+        if ([string]$ag['transport'] -ceq 'EXCHANGE') {
+            if ([string]::IsNullOrWhiteSpace($ExchangeRoot)) {
+                throw "DESK_EXCHANGE_ROOT_REQUIRED:$($ag['agent_id'])"
+            }
+            if (-not $ag.Contains('exchange_dir') -or [string]::IsNullOrWhiteSpace([string]$ag['exchange_dir'])) {
+                throw "DESK_AGENT_EXCHANGE_DIR_MISSING:$($ag['agent_id'])"
+            }
+        }
     }
 
     $effectiveLead = $null
@@ -2240,7 +2366,7 @@ function Invoke-DfDeskDispatch {
             manual_relay_redacted   = $manualRelayRedacted
             redacted_secret_count   = $redactedSecretCount
             exchange_card_id        = $safeCardId
-            status                  = if ($DryRun) { 'dry_run' } else { 'dispatched' }
+            status                  = if ($DryRun) { 'prepared' } elseif ([string]$ag['transport'] -ceq 'EXCHANGE') { 'pending_publish' } else { 'dispatched' }
         }
         if ($effectiveMode -ceq 'lead_worker_wave') {
             $packet['wave_role'] = if ($aid -ceq $effectiveLead) { 'lead' } else { 'worker' }
@@ -2290,14 +2416,25 @@ function Invoke-DfDeskDispatch {
                 Write-DfDeskUtf8LfFile -Path $cardMdPath -Content $cardText
                 $cardSha = Get-DfDeskFileSha256 -Path $cardMdPath
                 Write-DfDeskUtf8LfFile -Path $cardShaPath -Content "$cardSha  $safeCardId.md" -EnsureTrailingNewline
+                if (-not [IO.File]::Exists($cardMdPath) -or -not [IO.File]::Exists($cardShaPath)) {
+                    throw "DESK_EXCHANGE_DELIVERY_UNVERIFIED:$safeCardId"
+                }
 
                 $packet['exchange_task_path'] = $cardMdPath
                 $packet['exchange_sha256'] = $cardSha
+                $packet['status'] = 'published'
+                $packet['delivery_receipt'] = [ordered]@{
+                    card_id     = $safeCardId
+                    task_path   = $cardMdPath
+                    sha256_path = $cardShaPath
+                    sha256      = $cardSha
+                }
                 $exchangeCards.Add([ordered]@{
-                    agent_id   = $aid
-                    card_id    = $safeCardId
-                    task_path  = $cardMdPath
-                    sha256     = $cardSha
+                    agent_id    = $aid
+                    card_id     = $safeCardId
+                    task_path   = $cardMdPath
+                    sha256_path = $cardShaPath
+                    sha256      = $cardSha
                 })
             }
         }
@@ -2403,32 +2540,43 @@ function Invoke-DfDeskCollectResponse {
 
     $body = $ResponseText
     $verifiedSha = $null
+    $hashVerified = $false
     if ([string]::IsNullOrWhiteSpace($body) -and -not [string]::IsNullOrWhiteSpace($ResponsePath)) {
         $respFull = [IO.Path]::GetFullPath($ResponsePath)
         Assert-DfDeskPlainDirectoryChain -Path (Split-Path -Parent $respFull) -ErrorCodePrefix 'DESK_RESPONSE'
         if (-not [IO.File]::Exists($respFull)) { throw "DESK_RESPONSE_FILE_NOT_FOUND:$ResponsePath" }
-        $verifiedSha = Get-DfDeskFileSha256 -Path $respFull
-        if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and ($verifiedSha -cne $ExpectedSha256.ToLowerInvariant())) {
-            throw "DESK_RESPONSE_SHA256_MISMATCH:$AgentId"
-        }
-        $body = [IO.File]::ReadAllText($respFull, $script:DeskUtf8)
+        $rawBytes = [IO.File]::ReadAllBytes($respFull)
+        $verifiedSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawBytes)).ToLowerInvariant()
+        $body = $script:DeskUtf8.GetString($rawBytes)
     } elseif ([string]::IsNullOrWhiteSpace($body) -and -not [string]::IsNullOrWhiteSpace($ExchangeRoot)) {
         Assert-DfDeskPlainDirectoryChain -Path $ExchangeRoot -ErrorCodePrefix 'DESK_EXCHANGE'
         $cardId = [string]$target['exchange_card_id']
         $reportPath = Join-Path (Join-Path $ExchangeRoot ([string]$agent[0]['exchange_dir'])) "reports/$cardId.md"
         if (-not [IO.File]::Exists($reportPath)) { throw "DESK_EXCHANGE_REPORT_NOT_READY:$reportPath" }
         Assert-DfDeskPlainDirectoryChain -Path (Split-Path -Parent $reportPath) -ErrorCodePrefix 'DESK_EXCHANGE'
-        $verifiedSha = Get-DfDeskFileSha256 -Path $reportPath
+        $rawBytes = [IO.File]::ReadAllBytes($reportPath)
+        $verifiedSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawBytes)).ToLowerInvariant()
         $shaFile = Join-Path (Join-Path $ExchangeRoot ([string]$agent[0]['exchange_dir'])) "reports/$cardId.sha256"
         if ([IO.File]::Exists($shaFile)) {
             $declaredSha = ([IO.File]::ReadAllText($shaFile, $script:DeskUtf8).Trim() -split '\s+')[0].ToLowerInvariant()
             if ($declaredSha -cne $verifiedSha) {
                 throw "DESK_EXCHANGE_REPORT_SHA256_MISMATCH:$cardId"
             }
+            $hashVerified = $true
         }
-        $body = [IO.File]::ReadAllText($reportPath, $script:DeskUtf8)
+        $body = $script:DeskUtf8.GetString($rawBytes)
+    } elseif (-not [string]::IsNullOrWhiteSpace($body)) {
+        $verifiedSha = Get-DfDeskTextSha256 $body
     }
     if ([string]::IsNullOrWhiteSpace($body)) { throw 'DESK_RESPONSE_TEXT_REQUIRED' }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        $expNormalized = $ExpectedSha256.Trim().ToLowerInvariant()
+        if ($verifiedSha -cne $expNormalized) {
+            throw "DESK_RESPONSE_SHA256_MISMATCH:$AgentId"
+        }
+        $hashVerified = $true
+    }
+    $sourceVerification = if ($hashVerified) { 'verified_sha256' } else { 'unverified_source' }
 
     $rawBodySha = Get-DfDeskTextSha256 $body
     $existingResp = @($manifest['responses'] | Where-Object { [string]$_['agent_id'] -ceq $AgentId } | Select-Object -First 1)
@@ -2467,26 +2615,32 @@ function Invoke-DfDeskCollectResponse {
         -NoLock
 
     $respEntry = [ordered]@{
-        agent_id        = $AgentId
-        blind_alias     = $target['blind_alias']
-        msg_id          = $recorded.msg_id
-        body_sha256     = $recorded.body_sha256
-        raw_body_sha256 = $rawBodySha
-        late_addendum   = [bool]$manifest['synthesized']
-        collected_utc   = Get-DfDeskUtcIso
+        agent_id            = $AgentId
+        blind_alias         = $target['blind_alias']
+        msg_id              = $recorded.msg_id
+        body_sha256         = $recorded.body_sha256
+        raw_body_sha256     = $rawBodySha
+        content_sha256      = $verifiedSha
+        hash_verified       = $hashVerified
+        source_verification = $sourceVerification
+        late_addendum       = [bool]$manifest['synthesized']
+        collected_utc       = Get-DfDeskUtcIso
     }
     $manifest['responses'] = @($manifest['responses']) + @($respEntry)
     Write-DfDeskJsonFile -Path $manifestPath -Data $manifest -Depth 20
 
     return [ordered]@{
-        status        = 'collected'
-        duplicate     = $false
-        dispatch_id   = $targetDispatchId
-        thread_id     = $ThreadId
-        agent_id      = $AgentId
-        blind_alias   = $target['blind_alias']
-        msg_id        = $recorded.msg_id
-        late_addendum = [bool]$manifest['synthesized']
+        status              = 'collected'
+        duplicate           = $false
+        dispatch_id         = $targetDispatchId
+        thread_id           = $ThreadId
+        agent_id            = $AgentId
+        blind_alias         = $target['blind_alias']
+        msg_id              = $recorded.msg_id
+        content_sha256      = $verifiedSha
+        hash_verified       = $hashVerified
+        source_verification = $sourceVerification
+        late_addendum       = [bool]$manifest['synthesized']
     }
     })
 }
@@ -2628,7 +2782,8 @@ function Export-DfDeskThreadToGit {
     $safeRoot = Resolve-DfDeskDataRoot -DataRoot $DataRoot -Create
     $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
     $meta = $loaded.meta
-    $proj = Resolve-DfDeskProjectInfo -ProjectRoot $(if ($ProjectRoot) { $ProjectRoot } else { [string]$meta['project_root'] }) -ProjectId ([string]$meta['project_id'])
+    # D02: Verify thread belongs to requested ProjectRoot / matching .etalon.json projectId
+    $proj = Assert-DfDeskThreadProjectBinding -Meta $meta -ProjectRoot $ProjectRoot
 
     $effectiveTaskId = if (-not [string]::IsNullOrWhiteSpace($TaskId)) {
         $TaskId
@@ -2642,41 +2797,67 @@ function Export-DfDeskThreadToGit {
     }
 
     $destPath = if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
-        $OutPath
+        $fullOut = [IO.Path]::GetFullPath($OutPath)
+        $projNorm = $proj.projectRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        if (-not $fullOut.StartsWith($projNorm, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "DESK_EXPORT_PATH_OUTSIDE_PROJECT:$OutPath"
+        }
+        $fullOut
     } else {
         Join-Path $proj.projectRoot ("tasks/$effectiveTaskId-dialog.md")
     }
     Assert-DfDeskPlainDirectoryChain -Path (Split-Path -Parent ([IO.Path]::GetFullPath($destPath))) -ErrorCodePrefix 'DESK_EXPORT'
 
-    # 6A rule: export ONLY final synthesis/system summaries and formal owner decisions (G4/G7/G9/G10), never raw intermediate turns.
+    # D05 / 6A rule: export ONLY approved synthesis (live SHA-256 verified against allowlisted APPROVED gates), never unapproved synthesis or KILL_SWITCH/REJECTED.
+    $exportableGates = @('G4_SPEC', 'G7_MERGE', 'G9_RELEASE', 'G10_UAT')
+    $approvedDecisions = @($meta['decisions'] | Where-Object {
+        [string]$_['gate_type'] -cin $exportableGates -and [string]$_['decision'] -ceq 'APPROVED'
+    })
+    $approvedShas = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($ad in $approvedDecisions) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$ad['target_sha256'])) {
+            $null = $approvedShas.Add([string]$ad['target_sha256'])
+        }
+    }
+
     $synthSummaries = [Collections.Generic.List[string]]::new()
     foreach ($m in @($meta['messages'])) {
         if ([string]$m['author_kind'] -ceq 'SYSTEM_GATE') {
             $bodyAbs = if ($m.Contains('body_rel_path')) { Join-Path $loaded.dir ([string]$m['body_rel_path']) } else { '' }
             $fullSynthBody = ''
             if (-not [string]::IsNullOrWhiteSpace($bodyAbs) -and [IO.File]::Exists($bodyAbs)) {
-                $rawMd = ([IO.File]::ReadAllText($bodyAbs, $script:DeskUtf8) -replace "`r`n", "`n")
+                $rawMdBytes = [IO.File]::ReadAllBytes($bodyAbs)
+                $liveFileSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawMdBytes)).ToLowerInvariant()
+                if ($m.Contains('body_sha256') -and -not [string]::IsNullOrWhiteSpace([string]$m['body_sha256']) -and $liveFileSha -cne [string]$m['body_sha256']) {
+                    throw "DESK_EXPORT_SYNTHESIS_TAMPERED:$($m['msg_id'])"
+                }
+                $rawMd = ($script:DeskUtf8.GetString($rawMdBytes) -replace "`r`n", "`n")
                 if ($rawMd -match '(?s)\n## Содержание\n+(.*)$') {
                     $fullSynthBody = $matches[1].Trim()
                 }
             }
+            $card = Read-DfDeskJsonStrict -Path (Join-Path $loaded.dir ([string]$m['card_rel_path']))
+            $cardBodySha = [string]$card['body_sha256']
+            if ($m.Contains('body_sha256') -and $cardBodySha -cne [string]$m['body_sha256']) {
+                throw "DESK_EXPORT_SYNTHESIS_TAMPERED:$($m['msg_id'])"
+            }
             if ([string]::IsNullOrWhiteSpace($fullSynthBody)) {
-                $card = Read-DfDeskJsonStrict -Path (Join-Path $loaded.dir ([string]$m['card_rel_path']))
                 $fullSynthBody = [string]$card['summary_for_operator']
+            }
+            $liveContentSha = Get-DfDeskTextSha256 ($fullSynthBody + "`n")
+            if (-not ($approvedShas.Contains($cardBodySha) -or $approvedShas.Contains($liveContentSha))) {
+                continue
             }
             $synthSummaries.Add("### $($m['msg_id'])`n`n$fullSynthBody")
         }
     }
-    if ($synthSummaries.Count -eq 0) {
-        $synthSummaries.Add('- (no final synthesis recorded)')
+    if ($synthSummaries.Count -eq 0 -or $approvedDecisions.Count -eq 0) {
+        throw "DESK_EXPORT_REQUIRES_APPROVED_SYNTHESIS:$ThreadId"
     }
 
     $decisionLines = [Collections.Generic.List[string]]::new()
-    foreach ($d in @($meta['decisions'])) {
+    foreach ($d in $approvedDecisions) {
         $decisionLines.Add("- **$($d['decision_id'])** | gate=``$($d['gate_type'])`` | decision=``$($d['decision'])`` | sha=``$($d['target_sha256'])`` | op=``$($d['operation_key'])`` | permit=``$($d['permit_id'])``")
-    }
-    if ($decisionLines.Count -eq 0) {
-        $decisionLines.Add('- (no owner gate decisions recorded)')
     }
 
     $md = @(
@@ -2747,6 +2928,8 @@ function Invoke-DfDeskPurge {
     $purgedIds = [Collections.Generic.List[string]]::new()
     $archivedPaths = [Collections.Generic.List[string]]::new()
     $removedSidecars = [Collections.Generic.List[string]]::new()
+    $stagedMoves = [Collections.Generic.List[hashtable]]::new()
+    $pendingPurgeRoot = $null
     $sqliteRowsRemoved = 0
 
     if ([IO.Directory]::Exists($threadsRoot)) {
@@ -2762,15 +2945,20 @@ function Invoke-DfDeskPurge {
                     $shouldPurge = $true
                 }
             } else {
-                $expInstant = [DateTimeOffset]::MaxValue
+                # D06: Strict TryParse on timestamps (never treat malformed date as expired), and honor explicit thread expires_at_utc
                 if ($meta.Contains('expires_at_utc') -and -not [string]::IsNullOrWhiteSpace([string]$meta['expires_at_utc'])) {
-                    [void][DateTimeOffset]::TryParse([string]$meta['expires_at_utc'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$expInstant)
-                }
-                $updInstant = [DateTimeOffset]::MinValue
-                [void][DateTimeOffset]::TryParse([string]$meta['updated_at_utc'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$updInstant)
-                $ttlCutoff = $updInstant.AddDays($TtlDays)
-                if ($now -ge $expInstant -or $now -ge $ttlCutoff) {
-                    $shouldPurge = $true
+                    $expInstant = [DateTimeOffset]::MaxValue
+                    if (-not [DateTimeOffset]::TryParse([string]$meta['expires_at_utc'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$expInstant)) {
+                        throw "DESK_CORRUPT_EXPIRES_AT:$tid"
+                    }
+                    $shouldPurge = ($now -ge $expInstant.ToUniversalTime())
+                } else {
+                    $updInstant = [DateTimeOffset]::MinValue
+                    if (-not $meta.Contains('updated_at_utc') -or -not [DateTimeOffset]::TryParse([string]$meta['updated_at_utc'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$updInstant)) {
+                        throw "DESK_CORRUPT_UPDATED_AT:$tid"
+                    }
+                    $ttlCutoff = $updInstant.ToUniversalTime().AddDays($TtlDays)
+                    $shouldPurge = ($now -ge $ttlCutoff)
                 }
             }
 
@@ -2785,35 +2973,35 @@ function Invoke-DfDeskPurge {
                         Write-DfDeskJsonFile -Path $archDest -Data $meta -Depth 20
                         $archivedPaths.Add($archDest)
                     }
-                    Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+                    if ($null -eq $pendingPurgeRoot) {
+                        $pendingPurgeRoot = Join-Path $safeRoot ('dialog/.purge-pending-' + [guid]::NewGuid().ToString('N'))
+                        [void][IO.Directory]::CreateDirectory($pendingPurgeRoot)
+                    }
+                    $stagedDir = Join-Path $pendingPurgeRoot $tid
+                    [IO.Directory]::Move($dir.FullName, $stagedDir)
+                    $stagedMoves.Add(@{ src = $dir.FullName; staged = $stagedDir })
                 }
             }
         }
     }
 
     if (-not $DryRun -and $purgedIds.Count -gt 0) {
-        if ([IO.Directory]::Exists($cacheRoot)) {
-            foreach ($cf in @(Get-ChildItem -LiteralPath $cacheRoot -Force)) {
-                Remove-Item -LiteralPath $cf.FullName -Recurse -Force
-                $removedSidecars.Add($cf.FullName)
+        try {
+            $dbCandidates = [Collections.Generic.List[string]]::new()
+            if (-not [string]::IsNullOrWhiteSpace($IndexDbPath)) {
+                $dbCandidates.Add($IndexDbPath)
             }
-        }
+            $defaultRuntimeDb = Join-Path $safeRoot 'runtime.sqlite'
+            if ([IO.File]::Exists($defaultRuntimeDb) -and -not $dbCandidates.Contains($defaultRuntimeDb)) {
+                $dbCandidates.Add($defaultRuntimeDb)
+            }
 
-        $dbCandidates = [Collections.Generic.List[string]]::new()
-        if (-not [string]::IsNullOrWhiteSpace($IndexDbPath)) {
-            $dbCandidates.Add($IndexDbPath)
-        }
-        $defaultRuntimeDb = Join-Path $safeRoot 'runtime.sqlite'
-        if ([IO.File]::Exists($defaultRuntimeDb) -and -not $dbCandidates.Contains($defaultRuntimeDb)) {
-            $dbCandidates.Add($defaultRuntimeDb)
-        }
-
-        foreach ($dbPath in $dbCandidates) {
-            if ([IO.File]::Exists($dbPath)) {
-                $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-                if ($null -ne $nodeCmd) {
-                    $idsJson = ConvertTo-Json -InputObject @($purgedIds) -Compress
-                    $js = @"
+            foreach ($dbPath in $dbCandidates) {
+                if ([IO.File]::Exists($dbPath)) {
+                    $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($null -ne $nodeCmd) {
+                        $idsJson = ConvertTo-Json -InputObject @($purgedIds) -Compress
+                        $js = @"
 import { DatabaseSync } from 'node:sqlite';
 const dbPath = process.argv[2];
 const parsedIds = JSON.parse(process.argv[3]);
@@ -2833,32 +3021,53 @@ try {
 }
 console.log(JSON.stringify({ deleted }));
 "@
-                    $tmpJs = Join-Path $safeRoot ('dialog/cache/.purge-' + [guid]::NewGuid().ToString('N') + '.mjs')
-                    if (-not [IO.Directory]::Exists((Split-Path -Parent $tmpJs))) {
-                        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $tmpJs))
+                        $tmpJs = Join-Path $safeRoot ('dialog/cache/.purge-' + [guid]::NewGuid().ToString('N') + '.mjs')
+                        if (-not [IO.Directory]::Exists((Split-Path -Parent $tmpJs))) {
+                            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $tmpJs))
+                        }
+                        try {
+                            [IO.File]::WriteAllText($tmpJs, ($js -replace "`r`n", "`n"), $script:DeskUtf8)
+                            $out = & $nodeCmd.Source --disable-warning=ExperimentalWarning $tmpJs $dbPath $idsJson 2>&1
+                            if ($LASTEXITCODE -ne 0) {
+                                throw ("DESK_PURGE_SQLITE_FAILED:" + ($out -join ' '))
+                            }
+                            if (-not [string]::IsNullOrWhiteSpace(($out -join ''))) {
+                                $parsedRes = ($out -join '') | ConvertFrom-Json
+                                $sqliteRowsRemoved += [int]$parsedRes.deleted
+                            }
+                        } finally {
+                            if ([IO.File]::Exists($tmpJs)) { [IO.File]::Delete($tmpJs) }
+                        }
                     }
-                    try {
-                        [IO.File]::WriteAllText($tmpJs, ($js -replace "`r`n", "`n"), $script:DeskUtf8)
-                        $out = & $nodeCmd.Source --disable-warning=ExperimentalWarning $tmpJs $dbPath $idsJson 2>&1
-                        if ($LASTEXITCODE -ne 0) {
-                            throw ("DESK_PURGE_SQLITE_FAILED:" + ($out -join ' '))
-                        }
-                        if (-not [string]::IsNullOrWhiteSpace(($out -join ''))) {
-                            $parsedRes = ($out -join '') | ConvertFrom-Json
-                            $sqliteRowsRemoved += [int]$parsedRes.deleted
-                        }
-                    } finally {
-                        if ([IO.File]::Exists($tmpJs)) { [IO.File]::Delete($tmpJs) }
+                }
+                foreach ($suffix in @('-wal', '-shm')) {
+                    $sidecar = $dbPath + $suffix
+                    if ([IO.File]::Exists($sidecar)) {
+                        Remove-Item -LiteralPath $sidecar -Force
+                        $removedSidecars.Add($sidecar)
                     }
                 }
             }
-            foreach ($suffix in @('-wal', '-shm')) {
-                $sidecar = $dbPath + $suffix
-                if ([IO.File]::Exists($sidecar)) {
-                    Remove-Item -LiteralPath $sidecar -Force
-                    $removedSidecars.Add($sidecar)
+
+            if ([IO.Directory]::Exists($cacheRoot)) {
+                foreach ($cf in @(Get-ChildItem -LiteralPath $cacheRoot -Force)) {
+                    Remove-Item -LiteralPath $cf.FullName -Recurse -Force
+                    $removedSidecars.Add($cf.FullName)
                 }
             }
+            if ($null -ne $pendingPurgeRoot -and [IO.Directory]::Exists($pendingPurgeRoot)) {
+                Remove-Item -LiteralPath $pendingPurgeRoot -Recurse -Force
+            }
+        } catch {
+            foreach ($mv in $stagedMoves) {
+                if ([IO.Directory]::Exists($mv.staged) -and -not [IO.Directory]::Exists($mv.src)) {
+                    [IO.Directory]::Move($mv.staged, $mv.src)
+                }
+            }
+            if ($null -ne $pendingPurgeRoot -and [IO.Directory]::Exists($pendingPurgeRoot)) {
+                Remove-Item -LiteralPath $pendingPurgeRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            throw
         }
     }
 
