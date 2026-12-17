@@ -291,8 +291,35 @@ try {
     try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $restoreDir } catch { $nonEmptyErr = ($_.Exception.Message -ceq 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY') }
     Assert-That $nonEmptyErr 'REQ-02: Restore-DfBackupArchive blocks non-empty OutDir without -Force'
 
+    $nonEmptyDryErr = $false
+    try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $restoreDir -DryRun } catch { $nonEmptyDryErr = ($_.Exception.Message -ceq 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY') }
+    Assert-That $nonEmptyDryErr 'B03: Restore-DfBackupArchive -DryRun also blocks non-empty OutDir without -Force'
+
     $restForce = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $restoreDir -Force
     Assert-That ($restForce.status -ceq 'restored' -and $restForce.restoredFiles -eq 2) 'REQ-02: Restore-DfBackupArchive -Force overwrites existing OutDir cleanly'
+
+    # B02 (T-408): Atomic sibling swap prevents torn restore when a target file is locked open
+    $atomicTarget = Join-Path $fixtureRoot 'atomic-restore-target'
+    [void][IO.Directory]::CreateDirectory($atomicTarget)
+    $aPath = Join-Path $atomicTarget 'a.md'
+    $zPath = Join-Path $atomicTarget 'z.md'
+    [IO.File]::WriteAllText($aPath, 'ORIGINAL_A', $utf8)
+    [IO.File]::WriteAllText($zPath, 'ORIGINAL_Z', $utf8)
+    $zLock = [IO.File]::Open($zPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    $swapFailed = $false
+    try {
+        $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $atomicTarget -Force
+    } catch {
+        $swapFailed = ($_.Exception.Message -cmatch 'BACKUP_RESTORE_SWAP_FAILED|KB2_WRITE_LOCK_TIMEOUT')
+    } finally {
+        $zLock.Dispose()
+    }
+    Assert-That (
+        $swapFailed -and
+        ([IO.File]::ReadAllText($aPath, $utf8) -ceq 'ORIGINAL_A') -and
+        ([IO.File]::ReadAllText($zPath, $utf8) -ceq 'ORIGINAL_Z') -and
+        -not [IO.File]::Exists((Join-Path $atomicTarget 'studio/AGENTS.md'))
+    ) 'B02: failed restore -Force under locked z.md leaves both a.md and z.md unchanged (zero torn tree)'
 
     $insideRepoRestoreErr = $false
     try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir (Join-Path $repoRoot 'temp/restore-should-fail') } catch { $insideRepoRestoreErr = ($_.Exception.Message -ceq 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO') }

@@ -1668,171 +1668,255 @@ function Invoke-KbAcceptDraft {
     if ($RecordId -cnotmatch '\A[a-z][a-z0-9-]{2,63}\z') { throw 'KB2_RECORD_ID' }
 
     $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
-    $draftPath = Resolve-KbRelFile -Root $fullRoot -RelativePath "data/knowledge/inbox/$DraftId.json"
-    $draft = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($draftPath)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
-    if ($draft -isnot [Collections.IDictionary]) { throw 'KB2_INVALID_DRAFT' }
-    if (($draft.Contains('retain_cron') -and ($draft['retain_cron'] -isnot [bool] -or $draft['retain_cron'])) -or
-        (Test-KbCronContext -CallerRole ([string]$draft['callerRole']) -Runtime ([string]$draft['runtime']))) {
-        throw 'KB_RETAIN_CRON_FORBIDDEN'
+    $dataKbDir = Assert-KbLocalPath -Path (Join-Path $fullRoot 'data/knowledge') -MustExist $false
+    if (-not [IO.Directory]::Exists($dataKbDir)) { [void][IO.Directory]::CreateDirectory($dataKbDir) }
+    $lockPath = Join-Path $dataKbDir '.kb-write.lock'
+    $lockStream = $null
+    $lockDeadline = [DateTime]::UtcNow.AddSeconds(3)
+    while ($null -eq $lockStream) {
+        try {
+            $lockStream = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch {
+            if ([DateTime]::UtcNow -ge $lockDeadline) { throw 'KB2_WRITE_LOCK_TIMEOUT' }
+            Start-Sleep -Milliseconds 40
+        }
     }
 
-    $title = ([string]$draft['title']).Trim()
-    $text = ([string]$draft['text']).Trim()
-    $source = ([string]$draft['source']).Trim()
-    if ([string]::IsNullOrWhiteSpace($title) -or [string]::IsNullOrWhiteSpace($text)) {
-        throw 'KB2_EMPTY_DRAFT'
-    }
-    Assert-KbNoSecret ($title + "`n" + $text + "`n" + $source)
+    try {
+        $draftPath = Resolve-KbRelFile -Root $fullRoot -RelativePath "data/knowledge/inbox/$DraftId.json"
+        $draft = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($draftPath)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
+        if ($draft -isnot [Collections.IDictionary]) { throw 'KB2_INVALID_DRAFT' }
+        if (($draft.Contains('retain_cron') -and ($draft['retain_cron'] -isnot [bool] -or $draft['retain_cron'])) -or
+            (Test-KbCronContext -CallerRole ([string]$draft['callerRole']) -Runtime ([string]$draft['runtime']))) {
+            throw 'KB_RETAIN_CRON_FORBIDDEN'
+        }
 
-    $corpus = Read-KbCatalogNormalized -Root $fullRoot
-    foreach ($existing in $corpus.records) {
-        if ($existing.id -ceq $RecordId) { throw 'KB2_RECORD_ALREADY_EXISTS' }
-    }
-    if ($corpus.schemaVersion -eq 1 -and ($Kind -cnotin @('lesson', 'decision', 'reference', 'research'))) {
-        throw 'KB_SCHEMA1_UNSUPPORTED_KIND'
-    }
-    if (-not [string]::IsNullOrWhiteSpace($Supersedes)) {
-        $supExists = $false
+        $corpus = Read-KbCatalogNormalized -Root $fullRoot
+        $draftStatus = if ($draft.Contains('status')) { [string]$draft['status'] } else { '' }
+        if ($draftStatus -ceq 'accepted') {
+            if ($draft.Contains('acceptedRecordId') -and [string]$draft['acceptedRecordId'] -ceq $RecordId) {
+                $existingRec = $corpus.records | Where-Object { $_.id -ceq $RecordId } | Select-Object -First 1
+                $acceptedSha = if ($draft.Contains('acceptedContentSha256')) { [string]$draft['acceptedContentSha256'] } else { '' }
+                if ($null -ne $existingRec -and ([string]::IsNullOrWhiteSpace($acceptedSha) -or $existingRec.contentSha256 -ceq $acceptedSha)) {
+                    $indexPathResolved = if (-not [string]::IsNullOrWhiteSpace($IndexPath)) { $IndexPath } else { Join-Path $fullRoot 'data/knowledge/index.sqlite' }
+                    $idxResult = Build-KbIndex -ProjectRoot $fullRoot -IndexPath $indexPathResolved
+                    return [pscustomobject][ordered]@{
+                        status        = 'accepted'
+                        draftId       = $DraftId
+                        recordId      = $RecordId
+                        kind          = $existingRec.kind
+                        path          = $existingRec.relPath
+                        contentSha256 = $existingRec.contentSha256
+                        supersedes    = $existingRec.supersedes
+                        catalogSha256 = $idxResult.catalogSha256
+                        indexPath     = $idxResult.indexPath
+                        idempotent    = $true
+                    }
+                }
+            }
+            throw 'KB2_DRAFT_ALREADY_ACCEPTED'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($draftStatus) -and $draftStatus -cne 'draft') {
+            throw "KB2_DRAFT_INVALID_STATUS:$draftStatus"
+        }
+        if ($draft.Contains('projectId') -and -not [string]::IsNullOrWhiteSpace([string]$draft['projectId']) -and [string]$draft['projectId'] -cne $corpus.projectId) {
+            throw 'KB2_DRAFT_PROJECT_MISMATCH'
+        }
+        if ($draft.Contains('id') -and [string]$draft['id'] -cne $DraftId) {
+            throw 'KB2_DRAFT_ID_MISMATCH'
+        }
+
+        $title = ([string]$draft['title']).Trim()
+        $text = ([string]$draft['text']).Trim()
+        $source = ([string]$draft['source']).Trim()
+        if ([string]::IsNullOrWhiteSpace($title) -or [string]::IsNullOrWhiteSpace($text)) {
+            throw 'KB2_EMPTY_DRAFT'
+        }
+        $secretParts = [Collections.Generic.List[string]]::new()
+        foreach ($key in $draft.Keys) {
+            if ($draft[$key] -is [string]) { $secretParts.Add([string]$draft[$key]) }
+        }
+        Assert-KbNoSecret ($secretParts -join "`n")
+
+        foreach ($existing in $corpus.records) {
+            if ($existing.id -ceq $RecordId) { throw 'KB2_RECORD_ALREADY_EXISTS' }
+        }
+        if ($corpus.schemaVersion -eq 1 -and ($Kind -cnotin @('lesson', 'decision', 'reference', 'research'))) {
+            throw 'KB_SCHEMA1_UNSUPPORTED_KIND'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($Supersedes)) {
+            $supExists = $false
+            foreach ($old in @($corpus.rawDocument['records'])) {
+                if ([string]$old['id'] -ceq $Supersedes) {
+                    $supExists = $true
+                    break
+                }
+            }
+            if (-not $supExists) { throw 'KB2_SUPERSEDES_NOT_FOUND' }
+        }
+
+        $nowUtc = [DateTimeOffset]::UtcNow
+        $recordedAt = $nowUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        $effValidFrom = if (-not [string]::IsNullOrWhiteSpace($ValidFrom)) {
+            ConvertTo-CanonicalUtc $ValidFrom
+        } else {
+            $recordedAt
+        }
+
+        $relRecordPath = "knowledge/records/$RecordId.md"
+        $absRecordPath = Assert-KbLocalPath -Path (Join-Path $fullRoot $relRecordPath) -MustExist $false
+        if ([IO.File]::Exists($absRecordPath)) { throw 'KB2_RECORD_FILE_ALREADY_EXISTS' }
+        $recDir = Split-Path -Parent $absRecordPath
+        if (-not [IO.Directory]::Exists($recDir)) { [void][IO.Directory]::CreateDirectory($recDir) }
+
+        $mdLines = [Collections.Generic.List[string]]::new()
+        $mdLines.Add("# $title")
+        $mdLines.Add('')
+        $mdLines.Add(($text -replace "`r`n", "`n"))
+        if (-not [string]::IsNullOrWhiteSpace($source)) {
+            $mdLines.Add('')
+            $mdLines.Add('## Источники')
+            $mdLines.Add('')
+            $mdLines.Add("- $source")
+        }
+        $mdBody = ($mdLines -join "`n") + "`n"
+        $mdBytes = $script:Kb2Utf8.GetBytes($mdBody)
+        $newSha = Get-BytesSha256 $mdBytes
+
+        $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
+        $isSchema1 = ($corpus.schemaVersion -eq 1)
+        $doc = if ($isSchema1) {
+            [ordered]@{
+                schemaVersion = 1
+                projectId     = $corpus.projectId
+                records       = [Collections.Generic.List[object]]::new()
+            }
+        } else {
+            [ordered]@{
+                schemaVersion = 2
+                collectionId  = $corpus.collectionId
+                projectId     = $corpus.projectId
+                records       = [Collections.Generic.List[object]]::new()
+            }
+        }
+
+        $derivedFrom = @()
         foreach ($old in @($corpus.rawDocument['records'])) {
-            if ([string]$old['id'] -ceq $Supersedes) {
-                $supExists = $true
-                break
+            $copy = [ordered]@{}
+            foreach ($k in $old.Keys) { $copy[$k] = $old[$k] }
+            if (-not [string]::IsNullOrWhiteSpace($Supersedes) -and [string]$copy['id'] -ceq $Supersedes) {
+                $copy['status'] = 'superseded'
+                if ($isSchema1) {
+                    $copy['review'] = $null
+                } else {
+                    $copy['validUntil'] = $effValidFrom
+                    $copy['supersededBy'] = $RecordId
+                    $derivedFrom = @([ordered]@{ recordId = $Supersedes; contentSha256 = [string]$copy['contentSha256'] })
+                }
             }
+            $doc.records.Add($copy)
         }
-        if (-not $supExists) { throw 'KB2_SUPERSEDES_NOT_FOUND' }
-    }
 
-    $nowUtc = [DateTimeOffset]::UtcNow
-    $recordedAt = $nowUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
-    $effValidFrom = if (-not [string]::IsNullOrWhiteSpace($ValidFrom)) {
-        ConvertTo-CanonicalUtc $ValidFrom
-    } else {
-        $recordedAt
-    }
-
-    $relRecordPath = "knowledge/records/$RecordId.md"
-    $absRecordPath = Assert-KbLocalPath -Path (Join-Path $fullRoot $relRecordPath) -MustExist $false
-    $recDir = Split-Path -Parent $absRecordPath
-    if (-not [IO.Directory]::Exists($recDir)) { [void][IO.Directory]::CreateDirectory($recDir) }
-
-    $mdLines = [Collections.Generic.List[string]]::new()
-    $mdLines.Add("# $title")
-    $mdLines.Add('')
-    $mdLines.Add(($text -replace "`r`n", "`n"))
-    if (-not [string]::IsNullOrWhiteSpace($source)) {
-        $mdLines.Add('')
-        $mdLines.Add('## Источники')
-        $mdLines.Add('')
-        $mdLines.Add("- $source")
-    }
-    $mdBody = ($mdLines -join "`n") + "`n"
-    $mdBytes = $script:Kb2Utf8.GetBytes($mdBody)
-    [IO.File]::WriteAllBytes($absRecordPath, $mdBytes)
-    $newSha = Get-BytesSha256 $mdBytes
-
-    $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
-    $isSchema1 = ($corpus.schemaVersion -eq 1)
-    $doc = if ($isSchema1) {
-        [ordered]@{
-            schemaVersion = 1
-            projectId     = $corpus.projectId
-            records       = [Collections.Generic.List[object]]::new()
+        $sourcesList = [string[]]@(if (-not [string]::IsNullOrWhiteSpace($source)) { $source } else { "inbox:$DraftId" })
+        $reviewObj = [ordered]@{
+            by            = 'owner'
+            at            = $recordedAt
+            contentSha256 = $newSha
+            evidence      = [string[]]@("inbox:$DraftId")
         }
-    } else {
-        [ordered]@{
-            schemaVersion = 2
-            collectionId  = $corpus.collectionId
-            projectId     = $corpus.projectId
-            records       = [Collections.Generic.List[object]]::new()
-        }
-    }
 
-    $derivedFrom = @()
-    foreach ($old in @($corpus.rawDocument['records'])) {
-        $copy = [ordered]@{}
-        foreach ($k in $old.Keys) { $copy[$k] = $old[$k] }
-        if (-not [string]::IsNullOrWhiteSpace($Supersedes) -and [string]$copy['id'] -ceq $Supersedes) {
-            $copy['status'] = 'superseded'
-            if ($isSchema1) {
-                $copy['review'] = $null
+        $newEntry = if ($isSchema1) {
+            [ordered]@{
+                id            = $RecordId
+                kind          = $Kind
+                title         = $title
+                status        = 'accepted'
+                path          = $relRecordPath
+                contentSha256 = $newSha
+                sources       = $sourcesList
+                review        = $reviewObj
+            }
+        } else {
+            $effAudience = [string[]]@(if ($Audience -and $Audience.Count -gt 0) {
+                $Audience
             } else {
-                $copy['validUntil'] = $effValidFrom
-                $copy['supersededBy'] = $RecordId
-                $derivedFrom = @([ordered]@{ recordId = $Supersedes; contentSha256 = [string]$copy['contentSha256'] })
+                @("project:$($corpus.projectId)", 'role:owner', 'role:lead-ai')
+            })
+            [ordered]@{
+                id              = $RecordId
+                kind            = $Kind
+                title           = $title
+                status          = 'accepted'
+                path            = $relRecordPath
+                contentSha256   = $newSha
+                originProjectId = $corpus.projectId
+                scope           = $Scope
+                classification  = $Classification
+                audience        = $effAudience
+                recordedAt      = $recordedAt
+                validFrom       = $effValidFrom
+                validUntil      = $null
+                supersedes      = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
+                supersededBy    = $null
+                sources         = $sourcesList
+                review          = $reviewObj
+                derivedFrom     = [object[]]@($derivedFrom)
             }
         }
-        $doc.records.Add($copy)
-    }
+        $doc.records.Add($newEntry)
 
-    $sourcesList = [string[]]@(if (-not [string]::IsNullOrWhiteSpace($source)) { $source } else { "inbox:$DraftId" })
-    $reviewObj = [ordered]@{
-        by            = 'owner'
-        at            = $recordedAt
-        contentSha256 = $newSha
-        evidence      = [string[]]@("inbox:$DraftId")
-    }
+        $catalogJson = (($doc | ConvertTo-Json -Depth 16) -replace "`r`n", "`n").TrimEnd() + "`n"
+        $tmpCatalogPath = "$catalogPath.tmp." + [guid]::NewGuid().ToString('N')
+        $createdRecordFile = $false
+        try {
+            $recStream = [IO.File]::Open($absRecordPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                $recStream.Write($mdBytes, 0, $mdBytes.Length)
+                $createdRecordFile = $true
+            } finally {
+                $recStream.Dispose()
+            }
+            [IO.File]::WriteAllBytes($tmpCatalogPath, $script:Kb2Utf8.GetBytes($catalogJson))
+            [IO.File]::Move($tmpCatalogPath, $catalogPath, $true)
+        } catch {
+            if ($createdRecordFile -and [IO.File]::Exists($absRecordPath)) {
+                [IO.File]::Delete($absRecordPath)
+            }
+            if ([IO.File]::Exists($tmpCatalogPath)) { [IO.File]::Delete($tmpCatalogPath) }
+            throw
+        }
 
-    $newEntry = if ($isSchema1) {
-        [ordered]@{
-            id            = $RecordId
-            kind          = $Kind
-            title         = $title
+        $draft['status'] = 'accepted'
+        $draft['acceptedAt'] = $recordedAt
+        $draft['acceptedRecordId'] = $RecordId
+        $draft['acceptedContentSha256'] = $newSha
+        $draftJson = (($draft | ConvertTo-Json -Depth 16) -replace "`r`n", "`n").TrimEnd() + "`n"
+        $tmpDraftPath = "$draftPath.tmp." + [guid]::NewGuid().ToString('N')
+        try {
+            [IO.File]::WriteAllBytes($tmpDraftPath, $script:Kb2Utf8.GetBytes($draftJson))
+            [IO.File]::Move($tmpDraftPath, $draftPath, $true)
+        } finally {
+            if ([IO.File]::Exists($tmpDraftPath)) { [IO.File]::Delete($tmpDraftPath) }
+        }
+
+        Clear-KbIndexFreshnessCache -ProjectRoot $fullRoot
+        $indexResult = Build-KbIndex -ProjectRoot $fullRoot -IndexPath $IndexPath
+        return [pscustomobject][ordered]@{
             status        = 'accepted'
+            draftId       = $DraftId
+            recordId      = $RecordId
+            kind          = $Kind
             path          = $relRecordPath
             contentSha256 = $newSha
-            sources       = $sourcesList
-            review        = $reviewObj
+            supersedes    = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
+            catalogSha256 = $indexResult.catalogSha256
+            indexPath     = $indexResult.indexPath
         }
-    } else {
-        $effAudience = [string[]]@(if ($Audience -and $Audience.Count -gt 0) {
-            $Audience
-        } else {
-            @("project:$($corpus.projectId)", 'role:owner', 'role:lead-ai')
-        })
-        [ordered]@{
-            id              = $RecordId
-            kind            = $Kind
-            title           = $title
-            status          = 'accepted'
-            path            = $relRecordPath
-            contentSha256   = $newSha
-            originProjectId = $corpus.projectId
-            scope           = $Scope
-            classification  = $Classification
-            audience        = $effAudience
-            recordedAt      = $recordedAt
-            validFrom       = $effValidFrom
-            validUntil      = $null
-            supersedes      = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
-            supersededBy    = $null
-            sources         = $sourcesList
-            review          = $reviewObj
-            derivedFrom     = [object[]]@($derivedFrom)
-        }
-    }
-    $doc.records.Add($newEntry)
-
-    $catalogJson = (($doc | ConvertTo-Json -Depth 16) -replace "`r`n", "`n").TrimEnd() + "`n"
-    $tmpCatalogPath = "$catalogPath.tmp." + [guid]::NewGuid().ToString('N')
-    try {
-        [IO.File]::WriteAllBytes($tmpCatalogPath, $script:Kb2Utf8.GetBytes($catalogJson))
-        [IO.File]::Move($tmpCatalogPath, $catalogPath, $true)
     } finally {
-        if ([IO.File]::Exists($tmpCatalogPath)) { [IO.File]::Delete($tmpCatalogPath) }
-    }
-
-    Clear-KbIndexFreshnessCache -ProjectRoot $fullRoot
-    $indexResult = Build-KbIndex -ProjectRoot $fullRoot -IndexPath $IndexPath
-    return [pscustomobject][ordered]@{
-        status        = 'accepted'
-        draftId       = $DraftId
-        recordId      = $RecordId
-        kind          = $Kind
-        path          = $relRecordPath
-        contentSha256 = $newSha
-        supersedes    = $(if ([string]::IsNullOrWhiteSpace($Supersedes)) { $null } else { $Supersedes })
-        catalogSha256 = $indexResult.catalogSha256
-        indexPath     = $indexResult.indexPath
+        if ($null -ne $lockStream) {
+            $lockStream.Dispose()
+            if ([IO.File]::Exists($lockPath)) { [IO.File]::Delete($lockPath) }
+        }
     }
 }
 

@@ -319,3 +319,4 @@ Skipped historical IDs (90): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-401 | merged | T-401 — Harden To-Do undo/SQLite concurrency, UI state/a11y, and Windows Quick-Capture overlay | [T-401-harden-todo-planner-and-overlay.md](T-401-harden-todo-planner-and-overlay.md) |
 | T-402 | in_progress | T-402 — Harden Control Center MCP security/shutdown, cache concurrency, telemetry perf, and installer locks | [T-402-harden-cc-core-security-perf-installer.md](T-402-harden-cc-core-security-perf-installer.md) |
 | T-403 | in_progress | T-403 — Operator Desk (DF-only Studio Desk) specification and contracts | [T-403-operator-desk-spec.md](T-403-operator-desk-spec.md) |
+| T-408 | in_progress | T-408 — Remediate Main Audit P0 Safety & Atomicity Findings (I01, I02, I03, I05, B01, B02, B03, R02, K02, K03) | [T-408-audit-p0-safety-atomicity.md](T-408-audit-p0-safety-atomicity.md) |

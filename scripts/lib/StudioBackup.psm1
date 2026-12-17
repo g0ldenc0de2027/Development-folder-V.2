@@ -570,15 +570,21 @@ function Restore-DfBackupArchive {
     if ([IO.File]::Exists($destDir)) { throw 'BACKUP_RESTORE_OUTDIR_IS_FILE' }
     Assert-BackupPathOutsideGit -Path $destDir -ErrorCode 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO'
 
-    if (-not $DryRun -and [IO.Directory]::Exists($destDir) -and -not $Force) {
+    if ([IO.Directory]::Exists($destDir) -and -not $Force) {
         $hasEntries = $null -ne (Get-ChildItem -LiteralPath $destDir -Force | Select-Object -First 1)
         if ($hasEntries) { throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY' }
     }
+
+    $destParent = Split-Path -Parent $destDir
+    if ([string]::IsNullOrWhiteSpace($destParent)) { throw 'BACKUP_RESTORE_PARENT_REQUIRED' }
+    $destParentChecked = Assert-KbLocalPath -Path $destParent -MustExist $false
+    Assert-BackupPathOutsideGit -Path $destParentChecked -ErrorCode 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO'
 
     $tempRoot = [IO.Path]::TrimEndingDirectorySeparator((Assert-KbLocalPath -Path ([IO.Path]::GetTempPath()) -MustExist $true))
     $stage = Join-Path $tempRoot ('df-restore-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($tempRoot)) -Name ([IO.Path]::GetFileName($stage)) -ErrorAction Stop
     $restoreSucceeded = $false
+    $siblingNew = $null
     try {
         $restored = Join-Path $stage 'extracted'
         $archiveHandle = [IO.File]::OpenRead($zip)
@@ -602,26 +608,106 @@ function Restore-DfBackupArchive {
         }
 
         if (-not $DryRun) {
-            [void][IO.Directory]::CreateDirectory($destDir)
-            $destDirChecked = Assert-KbLocalPath -Path $destDir -MustExist $true
-            $destNorm = $destDirChecked.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+            [void][IO.Directory]::CreateDirectory($destParentChecked)
+            $siblingNew = Join-Path $destParentChecked ('.df-restore-new-' + [guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($siblingNew)
+            $siblingChecked = Assert-KbLocalPath -Path $siblingNew -MustExist $true
+            $siblingNorm = $siblingChecked.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+            $copiedCount = 0
+            $copiedBytes = [long]0
             foreach ($entry in @(Get-ChildItem -LiteralPath $restored -Recurse -File -Force)) {
                 $rel = [IO.Path]::GetRelativePath($restored, $entry.FullName)
-                $targetPath = [IO.Path]::Combine($destDirChecked, $rel)
+                $targetPath = [IO.Path]::Combine($siblingChecked, $rel)
                 $parentDir = [IO.Path]::GetDirectoryName($targetPath)
                 if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
                     $safeParent = Assert-KbLocalPath -Path $parentDir -MustExist $false
-                    if (-not ($safeParent.Equals($destDirChecked, [StringComparison]::OrdinalIgnoreCase) -or
-                              $safeParent.StartsWith($destNorm, [StringComparison]::OrdinalIgnoreCase))) {
+                    if (-not ($safeParent.Equals($siblingChecked, [StringComparison]::OrdinalIgnoreCase) -or
+                              $safeParent.StartsWith($siblingNorm, [StringComparison]::OrdinalIgnoreCase))) {
                         throw 'BACKUP_RESTORE_PATH_ESCAPE'
                     }
                     [void][IO.Directory]::CreateDirectory($safeParent)
                 }
                 $safeTarget = Assert-KbLocalPath -Path $targetPath -MustExist $false
-                if (-not $safeTarget.StartsWith($destNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                if (-not $safeTarget.StartsWith($siblingNorm, [StringComparison]::OrdinalIgnoreCase)) {
                     throw 'BACKUP_RESTORE_PATH_ESCAPE'
                 }
-                [IO.File]::Copy($entry.FullName, $safeTarget, [bool]$Force)
+                [IO.File]::Copy($entry.FullName, $safeTarget, $false)
+                if ($rel.Replace('\', '/') -cne 'BACKUP-MANIFEST.json') {
+                    $copiedCount++
+                    $copiedBytes += $entry.Length
+                }
+            }
+            if ($copiedCount -ne [int]$verified.verifiedFiles -or $copiedBytes -ne [long]$verified.totalBytes) {
+                throw 'BACKUP_RESTORE_STAGE_COUNT_MISMATCH'
+            }
+
+            if (-not [IO.Directory]::Exists($destDir)) {
+                [IO.Directory]::Move($siblingChecked, $destDir)
+                $siblingNew = $null
+            } else {
+                $destChecked = Assert-KbLocalPath -Path $destDir -MustExist $true
+                $pendingDirs = [Collections.Generic.Stack[string]]::new()
+                $pendingDirs.Push($destChecked)
+                while ($pendingDirs.Count -gt 0) {
+                    $curDir = $pendingDirs.Pop()
+                    foreach ($entry in @(Get-ChildItem -LiteralPath $curDir -Force -ErrorAction Stop)) {
+                        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                            throw 'KB2_REPARSE_POINT'
+                        }
+                        if ($entry.PSIsContainer) {
+                            $pendingDirs.Push($entry.FullName)
+                        }
+                    }
+                }
+                $siblingPrev = Join-Path $destParentChecked ('.df-restore-prev-' + [guid]::NewGuid().ToString('N'))
+                $journalPath = Join-Path $destParentChecked ('.df-restore-journal-' + [guid]::NewGuid().ToString('N') + '.json')
+                $journalDoc = [ordered]@{
+                    schemaVersion = 1
+                    state         = 'swapping'
+                    destDir       = $destDir
+                    prevDir       = $siblingPrev
+                    newDir        = $siblingChecked
+                    archivePath   = $zip
+                    startedAtUtc  = [DateTime]::UtcNow.ToString('o')
+                }
+                [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                $movedOld = $false
+                try {
+                    try {
+                        [IO.Directory]::Move($destDir, $siblingPrev)
+                        $movedOld = $true
+                    } catch {
+                        throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:" + $_.Exception.Message), $_.Exception)
+                    }
+                    try {
+                        [IO.Directory]::Move($siblingChecked, $destDir)
+                        $siblingNew = $null
+                    } catch {
+                        $switchErr = $_.Exception.Message
+                        try {
+                            [IO.Directory]::Move($siblingPrev, $destDir)
+                            $movedOld = $false
+                        } catch {
+                            $journalDoc['state'] = 'rollback_required'
+                            $journalDoc['error'] = $switchErr
+                            $journalDoc['rollbackError'] = $_.Exception.Message
+                            [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                            throw [IO.IOException]::new(("BACKUP_RESTORE_ROLLBACK_REQUIRED:$siblingPrev ($switchErr)"), $_.Exception)
+                        }
+                        throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:$switchErr"), $_.Exception)
+                    }
+                    if ($movedOld -and [IO.Directory]::Exists($siblingPrev)) {
+                        Remove-Item -LiteralPath $siblingPrev -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    if ([IO.File]::Exists($journalPath)) {
+                        [IO.File]::Delete($journalPath)
+                    }
+                } catch {
+                    if (-not $movedOld -and [IO.File]::Exists($journalPath)) {
+                        [IO.File]::Delete($journalPath)
+                    }
+                    throw
+                }
             }
         }
 
@@ -637,6 +723,9 @@ function Restore-DfBackupArchive {
             totalBytes           = $verified.totalBytes
         }
     } finally {
+        if ($null -ne $siblingNew -and [IO.Directory]::Exists($siblingNew)) {
+            Remove-Item -LiteralPath $siblingNew -Recurse -Force -ErrorAction SilentlyContinue
+        }
         if ([IO.Directory]::Exists($stage)) {
             if ($restoreSucceeded) {
                 $safeStage = Assert-KbLocalPath -Path $stage -MustExist $true

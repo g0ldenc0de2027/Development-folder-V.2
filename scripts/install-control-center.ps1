@@ -60,26 +60,65 @@ if ([string]::IsNullOrWhiteSpace($PluginDir)) {
 }
 $pluginDirFull = [IO.Path]::GetFullPath($PluginDir)
 $pluginParentDir = Split-Path -Parent $pluginDirFull
+$pluginLeaf = Split-Path -Leaf $pluginDirFull
 [void][IO.Directory]::CreateDirectory($pluginParentDir)
 
-# Best-effort cleanup of stale staging/backup directories left behind by dead PIDs
-$pluginLeaf = Split-Path -Leaf $pluginDirFull
-foreach ($stale in (Get-ChildItem -LiteralPath $pluginParentDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ('^' + [regex]::Escape($pluginLeaf) + '\.(staging|prev)\.(\d+)$') })) {
-    $stalePid = 0
-    if ([int]::TryParse($Matches[2], [ref]$stalePid) -and $stalePid -gt 0 -and $stalePid -ne $PID) {
-        if (-not (Get-Process -Id $stalePid -ErrorAction SilentlyContinue)) {
-            Remove-Item -LiteralPath $stale.FullName -Recurse -Force -ErrorAction SilentlyContinue
+$runId = [guid]::NewGuid().ToString('N')
+$runLeaf = "$pluginLeaf.run.$runId"
+$runDir = Join-Path $pluginParentDir $runLeaf
+$runMarkerName = '.df-installer-run-owner'
+$runMarkerPath = Join-Path $runDir $runMarkerName
+
+function Assert-InstallerDirectoryChain([string]$Path) {
+    for ($directory = [IO.DirectoryInfo]::new($Path); $null -ne $directory; $directory = $directory.Parent) {
+        try {
+            $item = Get-Item -LiteralPath $directory.FullName -Force
+        } catch [Management.Automation.ItemNotFoundException] {
+            continue
         }
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "INSTALL_UNSAFE_DIRECTORY:$($directory.FullName)"
+        }
+    }
+}
+
+function Test-InstallerManagedPlugin([string]$Path) {
+    $marker = Get-Item -LiteralPath (Join-Path $Path $ownershipMarkerName) -Force -ErrorAction SilentlyContinue
+    if (-not $marker -or $marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $marker.Length -gt 8192) {
+        return $false
+    }
+    try {
+        $metadata = Get-Content -LiteralPath $marker.FullName -Raw | ConvertFrom-Json -AsHashtable
+        return ($metadata -is [Collections.IDictionary] -and $metadata['managedBy'] -ceq 'df-control-center-installer')
+    } catch {
+        return $false
+    }
+}
+
+function Assert-OwnedInstallerRun {
+    Assert-InstallerDirectoryChain $runDir
+    $resolved = [IO.Path]::GetFullPath($runDir)
+    if ([IO.Path]::GetDirectoryName($resolved) -ine $pluginParentDir -or
+        [IO.Path]::GetFileName($resolved) -cne $runLeaf) {
+        throw "INSTALL_UNEXPECTED_RUN_PATH:$resolved"
+    }
+    $marker = Get-Item -LiteralPath $runMarkerPath -Force
+    if ($marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $marker.Length -ne $runId.Length -or [IO.File]::ReadAllText($marker.FullName) -cne $runId) {
+        throw "INSTALL_RUN_OWNERSHIP_LOST:$resolved"
     }
 }
 
 function Get-PluginLockingProcesses {
     param([Parameter(Mandatory)][string]$TargetDir)
-    $escaped = $TargetDir.TrimEnd('\')
+    $escaped = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($TargetDir))
     if (-not [IO.Directory]::Exists($escaped)) { return @() }
+    $pathPattern = '(?i)(?:^|[\s"''])' + [regex]::Escape($escaped) + '(?:[\\/]+)(?:src[\\/]+server[\\/]+mcp-server\.mjs)(?=$|[\s"''])'
     try {
         return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf($escaped, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            $_.ProcessId -ne $PID -and
+            $_.ExecutablePath -and ($_.ExecutablePath -imatch '[\\/]node\.exe$') -and
+            $_.CommandLine -and ($_.CommandLine -match $pathPattern)
         })
     } catch {
         return @()
@@ -103,33 +142,11 @@ function Move-DirectoryWithRetry {
     }
 }
 
-if ([IO.Directory]::Exists($pluginDirFull)) {
-    $lockProcs = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
-    if ($lockProcs.Count -gt 0) {
-        if ($StopRunningServer) {
-            foreach ($lp in $lockProcs) {
-                try { Stop-Process -Id ([int]$lp.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}
-            }
-            for ($w = 0; $w -lt 20; $w++) {
-                Start-Sleep -Milliseconds 150
-                if ((Get-PluginLockingProcesses -TargetDir $pluginDirFull).Count -eq 0) { break }
-            }
-            $remaining = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
-            if ($remaining.Count -gt 0) {
-                $pidList = ($remaining | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
-                throw "PLUGIN_DIR_LOCKED: Processes still hold handles in ${pluginDirFull}: $pidList"
-            }
-        } else {
-            $pidList = ($lockProcs | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
-            throw "PLUGIN_DIR_LOCKED: Stop df-control-center in Plugins Manager or pass -StopRunningServer ($pidList)"
-        }
-    }
-}
+Assert-InstallerDirectoryChain $pluginDirFull
 
 if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
-    $markerPath = Join-Path $pluginDirFull $ownershipMarkerName
-    if (-not [IO.File]::Exists($markerPath)) {
-        throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull (missing $ownershipMarkerName; pass -Force to adopt)"
+    if (-not (Test-InstallerManagedPlugin -Path $pluginDirFull)) {
+        throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull (missing or invalid $ownershipMarkerName; pass -Force to adopt)"
     }
     $srcFiles = @{}
     foreach ($rf in (Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Include '*.mjs', '*.json' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })) {
@@ -153,6 +170,37 @@ if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
     if ($drifted.Count -gt 0) {
         $sample = ($drifted | Select-Object -First 5) -join ', '
         throw "LIVE_PLUGIN_DRIFT_DETECTED:$($drifted.Count) file(s) differ in $pluginDirFull ($sample). Sync control-center/ in repo first or pass -Force."
+    }
+}
+
+if ([IO.Directory]::Exists($pluginDirFull)) {
+    $lockProcs = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
+    if ($lockProcs.Count -gt 0) {
+        if ($StopRunningServer) {
+            foreach ($lp in $lockProcs) {
+                $live = Get-Process -Id ([int]$lp.ProcessId) -ErrorAction SilentlyContinue
+                if ($null -ne $live -and $lp.CreationDate) {
+                    try {
+                        $cimStart = [Management.ManagementDateTimeConverter]::ToDateTime([string]$lp.CreationDate)
+                        if ([Math]::Abs(($live.StartTime - $cimStart).TotalSeconds) -le 2 -and $live.ProcessName -ieq 'node') {
+                            Stop-Process -Id ([int]$lp.ProcessId) -Force -ErrorAction SilentlyContinue
+                        }
+                    } catch {}
+                }
+            }
+            for ($w = 0; $w -lt 20; $w++) {
+                Start-Sleep -Milliseconds 150
+                if ((Get-PluginLockingProcesses -TargetDir $pluginDirFull).Count -eq 0) { break }
+            }
+            $remaining = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
+            if ($remaining.Count -gt 0) {
+                $pidList = ($remaining | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+                throw "PLUGIN_DIR_LOCKED: Processes still hold handles in ${pluginDirFull}: $pidList"
+            }
+        } else {
+            $pidList = ($lockProcs | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+            throw "PLUGIN_DIR_LOCKED: Stop df-control-center in Plugins Manager or pass -StopRunningServer ($pidList)"
+        }
     }
 }
 
@@ -216,11 +264,22 @@ if ([string]::IsNullOrWhiteSpace($HubRoot)) {
     }
 }
 
-$stagingDir = "$pluginDirFull.staging.$PID"
-$backupDir = "$pluginDirFull.prev.$PID"
-if ([IO.Directory]::Exists($stagingDir)) { Remove-Item -LiteralPath $stagingDir -Recurse -Force }
-if ([IO.Directory]::Exists($backupDir)) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
-[void][IO.Directory]::CreateDirectory($stagingDir)
+$stagingDir = Join-Path $runDir 'staging'
+$backupDir = Join-Path $runDir 'prev'
+if ([IO.Directory]::Exists($runDir)) { throw "INSTALL_RUN_ALREADY_EXISTS:$runDir" }
+[void][IO.Directory]::CreateDirectory($runDir)
+try {
+    $ownerStream = [IO.File]::Open($runMarkerPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $ownerBytes = [Text.Encoding]::ASCII.GetBytes($runId)
+        $ownerStream.Write($ownerBytes, 0, $ownerBytes.Length)
+    } finally {
+        $ownerStream.Dispose()
+    }
+    [void][IO.Directory]::CreateDirectory($stagingDir)
+} catch {
+    throw
+}
 
 $itemsToCopy = @(
     'plugin.json',
@@ -435,21 +494,35 @@ try {
     } | ConvertTo-Json -Depth 2
     [IO.File]::WriteAllText((Join-Path $stagingDir $ownershipMarkerName), ($markerPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
 
+    Assert-OwnedInstallerRun
     if ([IO.Directory]::Exists($pluginDirFull)) {
+        if (-not $Force -and -not (Test-InstallerManagedPlugin -Path $pluginDirFull)) {
+            throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull"
+        }
         Move-DirectoryWithRetry -SourcePath $pluginDirFull -DestPath $backupDir
         $movedBackup = $true
     }
     Move-DirectoryWithRetry -SourcePath $stagingDir -DestPath $pluginDirFull
     if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
         try {
+            Assert-OwnedInstallerRun
             Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction Stop
         } catch {
             Write-Warning ("Could not remove backup directory {0}: {1}" -f $backupDir, $_.Exception.Message)
         }
     }
+    if ([IO.Directory]::Exists($runDir)) {
+        try {
+            Assert-OwnedInstallerRun
+            Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction Stop
+        } catch {
+            Write-Warning ("Could not remove run directory {0}: {1}" -f $runDir, $_.Exception.Message)
+        }
+    }
 } catch {
     if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
         try {
+            Assert-OwnedInstallerRun
             if ([IO.Directory]::Exists($pluginDirFull)) {
                 Remove-Item -LiteralPath $pluginDirFull -Recurse -Force -ErrorAction Stop
             }
@@ -458,8 +531,13 @@ try {
             Write-Warning ("Rollback restore failed: " + $_.Exception.Message)
         }
     }
-    if ([IO.Directory]::Exists($stagingDir)) {
-        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ([IO.Directory]::Exists($runDir)) {
+        try {
+            Assert-OwnedInstallerRun
+            Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
+        } catch {
+            Write-Warning ("Could not remove run directory {0}: {1}" -f $runDir, $_.Exception.Message)
+        }
     }
     throw
 }
