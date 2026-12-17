@@ -586,6 +586,72 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
   };
 }
 
+export async function withFileLock(lockPath, fn, kind, timeoutMs = 4000) {
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  const deadline = performance.now() + timeoutMs;
+  const staleLockMs = 30000;
+  const isPidDead = (pid) => {
+    const n = Number(pid);
+    if (!Number.isInteger(n) || n <= 0 || n === process.pid) return false;
+    try {
+      process.kill(n, 0);
+      return false;
+    } catch (err) {
+      return err?.code === 'ESRCH';
+    }
+  };
+  let handle;
+  while (!handle) {
+    try {
+      handle = await fs.open(lockPath, 'wx');
+    } catch (err) {
+      const exists = err?.code === 'EEXIST';
+      const windowsSharingError = process.platform === 'win32' && err?.code === 'EPERM';
+      if (!exists && !windowsSharingError) throw err;
+      if (exists) {
+        try {
+          const [rawLock, lockStat] = await Promise.all([
+            fs.readFile(lockPath, 'utf8'),
+            fs.stat(lockPath),
+          ]);
+          let parsed = null;
+          try { parsed = JSON.parse(rawLock); } catch {}
+          const hasPid = Number.isInteger(Number(parsed?.pid)) && Number(parsed.pid) > 0;
+          const deadHolder = hasPid ? isPidDead(parsed.pid) : false;
+          const orphanWithoutPid = !hasPid && (Date.now() - lockStat.mtimeMs) > staleLockMs;
+          if (deadHolder || orphanWithoutPid) {
+            await fs.unlink(lockPath).catch(() => {});
+            continue;
+          }
+        } catch (probeErr) {
+          if (probeErr?.code === 'ENOENT') continue;
+        }
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        if (exists) throw new Error(`${kind}_LOCK_TIMEOUT`);
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, 15 + Math.random() * 20)));
+    }
+  }
+
+  let operationSucceeded = false;
+  try {
+    await handle.writeFile(JSON.stringify({ pid: process.pid, atUtc: new Date().toISOString() }), 'utf8');
+    const result = await fn();
+    operationSucceeded = true;
+    return result;
+  } finally {
+    try {
+      await handle.close();
+      await fs.unlink(lockPath);
+    } catch (err) {
+      if (operationSucceeded) throw new Error(`${kind}_LOCK_RELEASE_FAILED`, { cause: err });
+    }
+  }
+}
+
 export class ControlConfigStore {
   constructor({ roots }) {
     this.roots = roots;
@@ -659,69 +725,7 @@ export class ControlConfigStore {
 
   async withConfigLock(fn, timeoutMs = 4000) {
     const lockPath = `${this.controlConfigPath}.lock`;
-    await fs.mkdir(path.dirname(lockPath), { recursive: true });
-    const deadline = performance.now() + timeoutMs;
-    const staleLockMs = 30000;
-    const isPidDead = (pid) => {
-      const n = Number(pid);
-      if (!Number.isInteger(n) || n <= 0 || n === process.pid) return false;
-      try {
-        process.kill(n, 0);
-        return false;
-      } catch (err) {
-        return err?.code === 'ESRCH';
-      }
-    };
-    let handle;
-    while (!handle) {
-      try {
-        handle = await fs.open(lockPath, 'wx');
-      } catch (err) {
-        const exists = err?.code === 'EEXIST';
-        const windowsSharingError = process.platform === 'win32' && err?.code === 'EPERM';
-        if (!exists && !windowsSharingError) throw err;
-        if (exists) {
-          try {
-            const [rawLock, lockStat] = await Promise.all([
-              fs.readFile(lockPath, 'utf8'),
-              fs.stat(lockPath),
-            ]);
-            let parsed = null;
-            try { parsed = JSON.parse(rawLock); } catch {}
-            const hasPid = Number.isInteger(Number(parsed?.pid)) && Number(parsed.pid) > 0;
-            const deadHolder = hasPid ? isPidDead(parsed.pid) : false;
-            const orphanWithoutPid = !hasPid && (Date.now() - lockStat.mtimeMs) > staleLockMs;
-            if (deadHolder || orphanWithoutPid) {
-              await fs.unlink(lockPath).catch(() => {});
-              continue;
-            }
-          } catch (probeErr) {
-            if (probeErr?.code === 'ENOENT') continue;
-          }
-        }
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) {
-          if (exists) throw new Error('CONFIG_LOCK_TIMEOUT');
-          throw err;
-        }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, 15 + Math.random() * 20)));
-      }
-    }
-
-    let operationSucceeded = false;
-    try {
-      await handle.writeFile(JSON.stringify({ pid: process.pid, atUtc: new Date().toISOString() }), 'utf8');
-      const result = await fn();
-      operationSucceeded = true;
-      return result;
-    } finally {
-      try {
-        await handle.close();
-        await fs.unlink(lockPath);
-      } catch (err) {
-        if (operationSucceeded) throw new Error('CONFIG_LOCK_RELEASE_FAILED', { cause: err });
-      }
-    }
+    return withFileLock(lockPath, fn, 'CONFIG', timeoutMs);
   }
 
   async readControlConfig() {

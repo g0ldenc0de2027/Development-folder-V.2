@@ -269,19 +269,190 @@ function forecastDate(value) {
   return Number.isFinite(parsed.getTime()) && formatUtcDate(parsed) === date ? date : null;
 }
 
+// Viewer provides native confirmed components and already-inclusive estimates.
+// Do not coerce absent amounts to zero, or borrow a plan FX for actuals.
+function amount(value) {
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function moneyRange(values) {
+  return Array.isArray(values) && values.length === 3 && values.every((v) => amount(v) !== null)
+    && values[0] <= values[1] && values[1] <= values[2] ? values : null;
+}
+
+// The legacy flat payload also accepted decimal strings. Nested amounts
+// follow Get-ProjectCost's stricter JSON number-or-null contract.
+function flatAmount(value) {
+  return amount(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : value);
+}
+
+function readEstimate(raw, missingConfirmed = false) {
+  const missing = new Set(Array.isArray(raw?.missingInputs) ? raw.missingInputs : []);
+  if (missingConfirmed) missing.add('confirmedCost');
+  const known = [...missing].every((code) => code === 'exchangeRate');
+  return {
+    laborRub: moneyRange(raw?.laborRub),
+    aiRub: moneyRange(raw?.aiRub),
+    aiUsd: moneyRange(raw?.aiUsd),
+    totalRub: known ? moneyRange(raw?.totalRub) : null,
+    totalUsd: known ? moneyRange(raw?.totalUsd) : null,
+    missingInputs: [...missing],
+  };
+}
+
+function exchangeRate(fx, parse = amount) {
+  const rate = parse(fx?.rubPerUsd);
+  return fx?.state !== 'unavailable' && rate > 0 ? rate : null;
+}
+
+function usdAtRate(rub, rate) {
+  return rub !== null && rate !== null ? amount(Math.round((rub / rate) * 100) / 100) : null;
+}
+
+export function readViewerCost(cost) {
+  const valid = !['invalid', 'unconfigured', 'unavailable'].includes(cost?.state);
+  const values = (valid && cost?.values) || {};
+  const nested = ['plan', 'confirmed', 'forecast'].some((key) => Object.hasOwn(values, key));
+  const fx = (valid && cost?.exchange?.forecast) || {};
+  const rubPerUsd = exchangeRate(fx, nested ? amount : flatAmount);
+  const confirmedLaborRub = nested ? amount(values.confirmed?.laborRub) : flatAmount(values.confirmedLaborRub);
+  const confirmedAiRub = nested ? amount(values.confirmed?.aiRub) : flatAmount(values.confirmedAiRub);
+  const confirmedAiUsd = nested ? amount(values.confirmed?.aiUsd) : flatAmount(values.confirmedAiUsd);
+  const known = confirmedLaborRub !== null && confirmedAiRub !== null && confirmedAiUsd !== null;
+  const nativeRub = known ? confirmedLaborRub + confirmedAiRub : null;
+  const plan = nested ? readEstimate(values.plan) : null;
+  const forecast = nested ? readEstimate(values.forecast, !known) : null;
+
+  // Only convert when there is an actual exchange rate. With one native
+  // currency, that total remains available even without its equivalent.
+  let confirmedTotalRub = null;
+  if (known && confirmedAiUsd === 0) confirmedTotalRub = amount(nativeRub);
+  else if (known && rubPerUsd !== null) confirmedTotalRub = amount(nativeRub + confirmedAiUsd * rubPerUsd);
+  if (!nested && Object.hasOwn(values, 'confirmedTotalRub')) confirmedTotalRub = flatAmount(values.confirmedTotalRub);
+  const confirmedTotalUsd = !nested && Object.hasOwn(values, 'confirmedTotalUsd')
+    ? flatAmount(values.confirmedTotalUsd) : nativeRub === 0 ? confirmedAiUsd : usdAtRate(confirmedTotalRub, rubPerUsd);
+
+  const remainingLaborRub = nested ? forecast.laborRub?.[1] ?? null : flatAmount(values.remainingLaborRub);
+  let forecastTotalRub = nested ? forecast.totalRub?.[1] ?? null : flatAmount(values.forecastTotalRub);
+  if (!nested && !Object.hasOwn(values, 'forecastTotalRub') && confirmedTotalRub !== null && remainingLaborRub !== null) {
+    forecastTotalRub = amount(confirmedTotalRub + remainingLaborRub);
+  }
+  const forecastTotalUsd = nested ? forecast.totalUsd?.[1] ?? null
+    : Object.hasOwn(values, 'forecastTotalUsd') ? flatAmount(values.forecastTotalUsd) : usdAtRate(forecastTotalRub, rubPerUsd);
+  const remainingTotalRub = confirmedTotalRub !== null && forecastTotalRub !== null && forecastTotalRub >= confirmedTotalRub
+    ? forecastTotalRub - confirmedTotalRub : null;
+
+  return {
+    plan, forecast,
+    confirmedLaborRub, confirmedAiRub, confirmedAiUsd, confirmedTotalRub, confirmedTotalUsd,
+    remainingLaborRub, remainingTotalRub, forecastTotalRub, forecastTotalUsd,
+    rubPerUsd,
+    fxSource: fx.source || '',
+    fxDate: fx.effectiveDate || '',
+    fxState: fx.state || (rubPerUsd !== null ? 'manual' : 'unavailable'),
+  };
+}
+
+function projectDate(value) {
+  return typeof value === 'string' && ISO_DATE_RE.test(value) && parseUtcDate(value) ? value : null;
+}
+
+// The Viewer supplies the project's local day (its Windows zone name is not
+// necessarily an Intl zone). A UTC instant may straddle an adjacent local day.
+function matchesCutoff(instant, localDay) {
+  if (typeof instant !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|[+-]\d\d:\d\d)$/.test(instant)
+    || !projectDate(instant.slice(0, 10))) return false;
+  const hours = (Date.parse(instant) - Date.parse(localDay)) / 3_600_000;
+  return hours >= -14 && hours < 36;
+}
+
+// ProjectProgress folds the decisions (including revocations) against a
+// versioned scope. Neither a closed task nor a Git timestamp is such a decision.
+export function readViewerProgress(project, today = new Date().toISOString().slice(0, 10)) {
+  const wp = project?.weightedProgress || {};
+  const df = project?.dateForecast || {};
+  const { acceptedWeight, remainingWeight, totalWeight, percent } = wp;
+  const cutoff = projectDate(wp.localDate);
+  const current = !project?.stale && (!project?.journal || project.journal.state === 'readable');
+  const assessed = current && project?.origin !== 'workspace_auto' && wp.state === 'available'
+    && typeof wp.projectId === 'string' && wp.projectId === project?.id
+    && typeof wp.scopeVersion === 'string' && wp.scopeVersion.trim() !== ''
+    && cutoff && cutoff <= (projectDate(project?.timeline?.today) || today)
+    && matchesCutoff(wp.asOf, cutoff)
+    && [acceptedWeight, remainingWeight, totalWeight, percent].every((n) => amount(n) !== null)
+    && totalWeight > 0 && percent <= 100 && (remainingWeight === 0) === (percent === 100)
+    && (acceptedWeight === 0) === (percent === 0) && (remainingWeight !== 0 || acceptedWeight === totalWeight)
+    && Math.abs(acceptedWeight + remainingWeight - totalWeight) <= 4 * Number.EPSILON * totalWeight
+    // The producer rounds to tenths and reserves 0 and 100 for exact endpoints.
+    && Math.abs(100 * (acceptedWeight / totalWeight) - percent) <= 0.1;
+  const weightedProgress = {
+    state: assessed ? 'available' : wp.state === 'available' ? 'incomplete' : String(wp.state || 'unknown'),
+    projectId: assessed ? wp.projectId : null,
+    percent: assessed ? percent : null,
+    acceptedWeight: assessed ? acceptedWeight : null,
+    totalWeight: assessed ? totalWeight : null,
+    remainingWeight: assessed ? remainingWeight : null,
+    acceptedCount: assessed ? amount(wp.acceptedCount) : null,
+    totalItems: assessed ? amount(wp.totalItems) : null,
+    scopeVersion: assessed ? wp.scopeVersion : null,
+    asOf: assessed ? wp.asOf : null,
+    localDate: assessed ? cutoff : null,
+  };
+
+  // The forecast has its own confirmation date. Keep the scenario bounds:
+  // "latest" is neither a median nor an actual date.
+  const hasWp = Boolean(project?.weightedProgress && (
+    (project.weightedProgress.state && project.weightedProgress.state !== 'unknown')
+    || Object.entries(project.weightedProgress).some(([k, v]) => k !== 'state' && v != null)
+  ));
+  const invalidAsOf = df.asOf != null && df.asOf !== '' && !projectDate(df.asOf);
+  const sameCutoff = assessed && df.asOf === cutoff;
+  const completedAt = sameCutoff && remainingWeight === 0 && df.state === 'completed'
+    && projectDate(df.completedAt) && df.completedAt <= cutoff ? df.completedAt : null;
+  const standaloneScenario = !hasWp && current && project?.origin !== 'workspace_auto'
+    && df.state === 'available' && df.method === 'scenario' && !invalidAsOf
+    && projectDate(df.earliest) && projectDate(df.latest) && df.earliest <= df.latest
+    && (!projectDate(df.asOf) || projectDate(df.asOf) < df.earliest);
+  const scenario = standaloneScenario || (sameCutoff && remainingWeight > 0 && df.state === 'available'
+    && projectDate(df.earliest) && projectDate(df.latest) && cutoff < df.earliest && df.earliest <= df.latest);
+  const unavailable = invalidAsOf || (df.state === 'completed' && !completedAt) || df.state === 'not_assessed'
+    || (df.method === 'scenario' && df.state === 'available' && !scenario);
+  const dateForecast = {
+    state: unavailable ? 'not_assessed' : String(df.state || 'unknown'),
+    asOf: projectDate(df.asOf),
+    method: df.method || null,
+    earliest: scenario ? df.earliest : null,
+    latest: scenario ? df.latest : null,
+    expectedDate: unavailable ? null : projectDate(df.expectedDate || df.medianDate),
+    medianDate: unavailable ? null : projectDate(df.medianDate || df.expectedDate),
+    optimisticDate: unavailable ? null : projectDate(df.optimisticDate),
+    pessimisticDate: unavailable ? null : projectDate(df.pessimisticDate),
+    completedAt,
+    remainingWorkDays: unavailable ? null : amount(df.remainingWorkDays),
+  };
+  return { weightedProgress, dateForecast };
+}
+
+// Keep the unrounded ratio when one decimal would hide unfinished cards.
+export function closedCardPercent(completed, total) {
+  if (!(total > 0)) return 0;
+  const pct = 100 * completed / total;
+  const rounded = Math.round(pct * 10) / 10;
+  return rounded === 100 && completed < total ? pct : rounded;
+}
+
 export function computeProjectLifecycleModel(
   project,
-  { savedPlan = null, velocityAll = null, periodData = null, todayIso = new Date().toISOString().slice(0, 10) } = {},
+  { savedPlan = null, projectBaseline = null, velocityAll = null, periodData = null, todayIso = new Date().toISOString().slice(0, 10) } = {},
 ) {
   if (!project || typeof project !== 'object') return null;
 
   const tc = project.taskCounts || {};
-  const wp = project.weightedProgress || {};
-  const df = project.dateForecast || {};
+  const { weightedProgress: wp, dateForecast: df } = readViewerProgress(project, todayIso);
   const tl = project.timeline || {};
   const cost = project.cost || {};
-  const costVals = cost.values || {};
-  const fx = cost.exchange?.forecast || cost.exchange?.plan || {};
+  const costVals = ['invalid', 'unavailable', 'unconfigured'].includes(cost.state) ? {} : cost.values || {};
+  const viewer = readViewerCost(cost);
   const dailyList = Array.isArray(velocityAll?.series?.daily) ? velocityAll.series.daily : [];
 
   const nonEmptyDaily = dailyList.filter((d) => (d.commits || 0) > 0 || (d.prs || 0) > 0);
@@ -309,21 +480,19 @@ export function computeProjectLifecycleModel(
 
   const totalTasks = Number(tc.total || 0);
   const completedTasks = Number(tc.completed || 0);
-  const pctTasks = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 1000) / 10 : 0;
-  const workProgressPct = wp.percent !== null && wp.percent !== undefined ? Number(wp.percent) : pctTasks;
+  const allCardsClosed = totalTasks > 0 && completedTasks === totalTasks;
+  const workProgressPct = wp.percent ?? closedCardPercent(completedTasks, totalTasks);
+  const progressLabel = wp.percent === null ? 'Закрыто карточек' : 'Принято по весу';
 
   const defaultPlannedHours = Number(costVals.planHours) > 0
     ? Number(costVals.planHours)
     : Math.max(8, (totalTasks > 0 ? totalTasks : 12) * 2);
   const rateRub = savedPlan?.rateRub ?? (Number(costVals.rateRub) > 0 ? Number(costVals.rateRub) : 1500);
-  const rubPerUsd = Number(fx.rubPerUsd) > 0
-    ? Number(fx.rubPerUsd)
-    : (Number(velocityAll?.plannerBaseline?.rubPerUsd) > 0 ? Number(velocityAll.plannerBaseline.rubPerUsd) : 85);
 
   const plan = normalizeStoredProjectPlan(
     savedPlan || {
       startDate,
-      targetEndDate: tl.stages?.[tl.stages.length - 1]?.plannedDate || df.completedAt || '',
+      targetEndDate: tl.stages?.[tl.stages.length - 1]?.plannedDate || '',
       plannedTasks: totalTasks > 0 ? totalTasks : 12,
       plannedHours: defaultPlannedHours,
       hoursPerDay: 6,
@@ -338,14 +507,11 @@ export function computeProjectLifecycleModel(
   const baseWorkDays = Math.max(1, Math.ceil(Math.round(plan.plannedHours * 10) / Math.round(plan.hoursPerDay * 10)));
   const bufferedWorkDays = Math.ceil(baseWorkDays * (100 + plan.riskBufferPct) / 100);
   const computedPlannedEnd = addWorkDays(startDate, baseWorkDays, plan.workDaysPerWeek);
-  const plannedEndDate = plan.targetEndDate || df.expectedDate || df.medianDate || computedPlannedEnd;
+  const plannedEndDate = plan.targetEndDate || (projectBaseline ? computedPlannedEnd
+    : df.expectedDate || df.medianDate || computedPlannedEnd);
   const computedPessimisticEnd = addWorkDays(startDate, bufferedWorkDays, plan.workDaysPerWeek);
 
-  const completedAt = df.completedAt || (workProgressPct >= 100 && lastGitDate ? lastGitDate : '');
-  const forecastEndDate = completedAt || df.medianDate || df.expectedDate || computedPlannedEnd;
-  const forecastEndSource = completedAt ? 'completed'
-    : !(df.medianDate || df.expectedDate) ? 'calculated_plan'
-      : project.origin === 'workspace_auto' ? 'project_plan' : 'viewer';
+  const completedAt = df.completedAt || '';
   // The plan's historical pessimisticEndDate is a deterministic risk buffer.
   // Viewer scenario bounds are a separate estimate, not a statistical date.
   const bufferDate = forecastDate(savedPlan?.pessimisticEndDate);
@@ -360,10 +526,17 @@ export function computeProjectLifecycleModel(
   const earliest = forecastDate(df.earliest);
   const latest = forecastDate(df.latest);
   const asOf = forecastDate(df.asOf);
-  const currentForecast = !completedAt && !project.stale && (df.asOf == null || Boolean(asOf));
+  const rawDf = project.dateForecast || {};
+  const currentForecast = !completedAt && !project.stale && (rawDf.asOf == null || Boolean(asOf));
   const scenarioLatestDate = currentForecast && df.state === 'available' && df.method === 'scenario'
     && earliest && latest && (!effectiveStart || effectiveStart <= earliest) && earliest <= latest
     && (!asOf || asOf < earliest) ? latest : null;
+  const scenarioEarliestDate = scenarioLatestDate ? earliest : null;
+  const forecastEndDate = df.state === 'not_assessed' ? ''
+    : completedAt || scenarioLatestDate || df.medianDate || df.expectedDate || plannedEndDate;
+  const forecastEndSource = completedAt ? 'completed'
+    : !(scenarioLatestDate || df.medianDate || df.expectedDate) ? 'calculated_plan'
+      : project.origin === 'workspace_auto' ? 'project_plan' : 'viewer';
   const legacy = forecastDate(df.pessimisticDate);
   const viewerEstimateDate = currentForecast && !df.method && legacy && (!effectiveStart || legacy >= effectiveStart)
     && (!asOf || asOf <= legacy) && ['unknown', 'available', 'forecast'].includes(df.state || 'unknown')
@@ -373,69 +546,80 @@ export function computeProjectLifecycleModel(
   const totalPlannedDays = Math.max(1, calendarDaysBetween(startDate, plannedEndDate) ?? 1);
   const elapsedRef = completedAt || todayIso;
   const elapsedDays = Math.max(0, calendarDaysBetween(startDate, elapsedRef) ?? 0);
-  const remainingDays = completedAt ? 0 : Math.max(0, calendarDaysBetween(todayIso, forecastEndDate) ?? 0);
+  const remainingDays = !forecastEndDate ? null : completedAt ? 0 : Math.max(0, calendarDaysBetween(todayIso, forecastEndDate) ?? 0);
   const timeProgressPct = completedAt
     ? 100
     : Math.min(100, Math.max(0, Math.round((elapsedDays / totalPlannedDays) * 1000) / 10));
 
-  const spi = timeProgressPct > 0 ? Math.round((workProgressPct / timeProgressPct) * 100) / 100 : 1;
-  const scheduleDeltaDays = (plannedEndDate && forecastEndDate)
-    ? calendarDaysBetween(plannedEndDate, forecastEndDate)
-    : 0;
+  const spi = timeProgressPct > 0 && wp.percent !== null ? Math.round((wp.percent / timeProgressPct) * 100) / 100 : null;
+  const scheduleDeltaDays = calendarDaysBetween(plannedEndDate, forecastEndDate);
 
   let scheduleStatus = 'ON_TRACK';
   let scheduleLabel = 'В графике';
-  if (workProgressPct >= 100 || df.state === 'completed') {
+  if (completedAt) {
     scheduleStatus = 'COMPLETED';
-    scheduleLabel = 'Завершено';
+    scheduleLabel = 'Работы завершены';
+  } else if (!forecastEndDate || (wp.percent === null && allCardsClosed) || wp.percent === 100) {
+    scheduleStatus = 'NOT_ASSESSED';
+    scheduleLabel = 'Завершение не подтверждено';
   } else if (scheduleDeltaDays !== null && scheduleDeltaDays < -1) {
     scheduleStatus = 'AHEAD';
     scheduleLabel = `Опережение на ${Math.abs(scheduleDeltaDays)} дн.`;
   } else if (scheduleDeltaDays !== null && scheduleDeltaDays > 5) {
     scheduleStatus = 'DELAYED';
     scheduleLabel = `Отставание +${scheduleDeltaDays} дн.`;
-  } else if (spi < 0.85 || (tc.blockers || 0) > 0) {
+  } else if ((spi !== null && spi < 0.85) || (tc.blockers || 0) > 0) {
     scheduleStatus = 'AT_RISK';
     scheduleLabel = 'Риск сдвига';
   }
 
   // Day-1 initial budget vs confirmed & forecast cost
   // An edit replaces the old C3 estimate as a unit, whether local or linked.
-  // A new manual plan uses the same baseline FX as the save path, not a
-  // later forecast's exchange rate. Viewer actuals keep their own rate.
+  // A linked file owns the complete starting budget. An independent nested
+  // estimate is already priced; do not add the scheduling model's defaults.
   const overridesLongPlan = savedPlan && Number(costVals.planHours) > 50000
     && plan.plannedHours !== Number(costVals.planHours);
-  const planRubPerUsd = plan.rubPerUsdBaseline ?? (overridesLongPlan ? 85 : rubPerUsd);
-  const initialLaborRub = plan.initialLaborRub ?? Math.round(plan.plannedHours * plan.rateRub);
-  const initialAiRub = plan.initialAiRub ?? Math.round(plan.plannedAiUsd * planRubPerUsd);
-  const riskReserveRub = plan.riskReserveRub ?? Math.round((initialLaborRub + initialAiRub) * (plan.riskBufferPct / 100));
-  const initialTotalRub = plan.initialTotalRub ?? (!overridesLongPlan && Number(costVals.planTotalRub) > 0
-    ? Number(costVals.planTotalRub)
-    : initialLaborRub + initialAiRub + riskReserveRub);
-  const initialTotalUsd = plan.initialTotalUsd ?? Math.round((initialTotalRub / planRubPerUsd) * 100) / 100;
-
-  const confirmedLaborRub = Number(costVals.confirmedLaborRub) || 0;
-  const confirmedAiRub = Number(costVals.confirmedAiRub) || 0;
-  const confirmedAiUsd = Number(costVals.confirmedAiUsd) || 0;
-  const confirmedTotalRub = Number(costVals.confirmedTotalRub) || (confirmedLaborRub + confirmedAiRub + Math.round(confirmedAiUsd * rubPerUsd));
-  const confirmedTotalUsd = Number(costVals.confirmedTotalUsd) || Math.round((confirmedTotalRub / rubPerUsd) * 100) / 100;
-
-  const remainingLaborRub = Number(costVals.remainingLaborRub) || (workProgressPct >= 100 ? 0 : Math.max(0, initialTotalRub - confirmedTotalRub));
-  const forecastTotalRub = Number(costVals.forecastTotalRub) || (confirmedTotalRub + remainingLaborRub);
-  const forecastTotalUsd = Number(costVals.forecastTotalUsd) || Math.round((forecastTotalRub / rubPerUsd) * 100) / 100;
-  const budgetDeltaRub = forecastTotalRub - initialTotalRub;
+  const sourcePlan = projectBaseline ? null : viewer.plan;
+  const hasFlatPlanTotal = !projectBaseline && !sourcePlan && Object.hasOwn(costVals, 'planTotalRub');
+  const flatPlan = hasFlatPlanTotal && !savedPlan;
+  const noPlan = !projectBaseline && !savedPlan && !sourcePlan && !flatPlan
+    && ['invalid', 'unconfigured', 'unavailable', 'available'].includes(cost.state);
+  const useModel = !sourcePlan && !flatPlan && !noPlan;
+  const planRubPerUsd = projectBaseline?.rubPerUsd ?? (sourcePlan
+    ? exchangeRate(cost.exchange?.plan)
+    : plan.rubPerUsdBaseline ?? (overridesLongPlan ? 85
+      : exchangeRate(cost.exchange?.plan, flatAmount) ?? viewer.rubPerUsd
+        ?? (useModel ? exchangeRate(velocityAll?.plannerBaseline) ?? 85 : null)));
+  const initialLaborRub = useModel ? (plan.initialLaborRub ?? Math.round(plan.plannedHours * plan.rateRub)) : sourcePlan?.laborRub?.[1] ?? null;
+  const initialAiRub = useModel ? (plan.initialAiRub ?? Math.round(plan.plannedAiUsd * planRubPerUsd)) : sourcePlan?.aiRub?.[1] ?? null;
+  const riskReserveRub = useModel ? (plan.riskReserveRub ?? Math.round((initialLaborRub + initialAiRub) * (plan.riskBufferPct / 100))) : null;
+  const flatOverrideTotal = useModel && !projectBaseline && !overridesLongPlan && hasFlatPlanTotal && plan.initialTotalRub == null
+    ? flatAmount(costVals.planTotalRub)
+    : null;
+  const initialTotalRub = useModel
+    ? (plan.initialTotalRub ?? flatOverrideTotal ?? (initialLaborRub + initialAiRub + riskReserveRub))
+    : flatPlan ? flatAmount(costVals.planTotalRub) : sourcePlan?.totalRub?.[1] ?? null;
+  const initialTotalUsd = useModel && plan.initialTotalUsd != null
+    ? plan.initialTotalUsd
+    : sourcePlan ? sourcePlan.totalUsd?.[1] ?? null : usdAtRate(initialTotalRub, planRubPerUsd);
+  const { confirmedTotalRub, forecastTotalRub } = viewer;
+  const budgetDeltaRub = forecastTotalRub !== null && initialTotalRub !== null ? forecastTotalRub - initialTotalRub : null;
 
   const regStages = Array.isArray(tl.stages) ? tl.stages : [];
   let stages;
   if (regStages.length > 0) {
-    stages = regStages.map((s) => ({
-      id: s.id,
-      name: s.name,
-      plannedDate: s.plannedDate || '—',
-      actualDate: s.actualDate || '—',
-      state: s.actualDate ? 'done' : 'pending',
-      taskCount: Array.isArray(s.taskIds) ? s.taskIds.length : 0,
-    }));
+    stages = regStages.map((s) => {
+      const actual = projectDate(s.actualDate);
+      const done = actual && actual <= (projectDate(tl.today) || todayIso);
+      return {
+        id: s.id,
+        name: s.name,
+        plannedDate: s.plannedDate || '—',
+        actualDate: done ? actual : '—',
+        state: done ? 'done' : 'pending',
+        taskCount: Array.isArray(s.taskIds) ? s.taskIds.length : 0,
+      };
+    });
   } else {
     const milestoneNames = [
       '1. Приёмка и ТЗ (G4)',
@@ -446,17 +630,14 @@ export function computeProjectLifecycleModel(
     ];
     stages = milestoneNames.map((name, idx) => {
       const frac = (idx + 1) / milestoneNames.length;
-      const doneThresh = (idx + 1) * 20;
-      const prevThresh = idx * 20;
       const stageWorkDay = Math.max(1, Math.round(baseWorkDays * frac));
       const stDate = idx === 0 ? startDate : addWorkDays(startDate, stageWorkDay, plan.workDaysPerWeek);
-      const stState = workProgressPct >= doneThresh ? 'done' : (workProgressPct > prevThresh ? 'active' : 'pending');
       return {
         id: `stage-${idx + 1}`,
         name,
         plannedDate: stDate,
-        actualDate: stState === 'done' ? (completedAt || stDate) : '—',
-        state: stState,
+        actualDate: '—',
+        state: 'planned',
         taskCount: Math.round(plan.plannedTasks / milestoneNames.length),
       };
     });
@@ -466,42 +647,36 @@ export function computeProjectLifecycleModel(
   let burndown = [];
   const rwPoints = Array.isArray(periodData?.remainingWork?.points) ? periodData.remainingWork.points : [];
   if (rwPoints.length >= 2) {
-    const firstRem = Number(rwPoints[0]?.remainingWeight ?? 100) || 100;
-    burndown = rwPoints.map((pt, i) => {
-      const planned = Math.round((firstRem * (1 - i / Math.max(1, rwPoints.length - 1))) * 10) / 10;
-      return {
-        label: String(pt.date || pt.label || i).slice(5),
-        plannedRemaining: Math.max(0, planned),
-        actualRemaining: Number(pt.remainingWeight ?? 0),
-      };
-    });
+    const measured = (pt) => pt.state === 'available' ? amount(pt.remainingWeight) : null;
+    const firstRem = measured(rwPoints[0]);
+    burndown = rwPoints.map((pt, i) => ({
+      label: String(pt.date || pt.label || i).slice(5),
+      plannedRemaining: firstRem === null ? null : Math.round(firstRem * (1 - i / (rwPoints.length - 1)) * 10) / 10,
+      actualRemaining: measured(pt),
+    }));
   } else if (dailyList.length > 0) {
+    // Keep the reference line, but Git activity is not measured remaining work.
     const targetTotal = Math.max(totalTasks, plan.plannedTasks, 1);
-    let doneSoFar = 0;
     const totalWindowDays = Math.max(1, dailyList.length - 1);
-    burndown = dailyList.map((d, i) => {
-      doneSoFar += Number(d.prs || d.commits || 0);
-      const scaleDone = Math.min(targetTotal, doneSoFar);
-      const plannedRem = Math.round(targetTotal * (1 - i / totalWindowDays));
-      return {
-        label: d.date.slice(5).split('-').reverse().join('.'),
-        plannedRemaining: Math.max(0, plannedRem),
-        actualRemaining: Math.max(0, targetTotal - scaleDone),
-      };
-    });
+    burndown = dailyList.map((d, i) => ({
+      label: d.date.slice(5).split('-').reverse().join('.'),
+      plannedRemaining: Math.round(targetTotal * (1 - i / totalWindowDays)),
+      actualRemaining: null,
+    }));
   }
 
   const velKpi = velocityAll?.kpi || {};
   const avgPrPerHr = Number(velKpi.prsPerActiveHour || 0);
+  const money = (value, unit) => value === null ? '—' : `${value.toLocaleString('ru-RU')} ${unit}`;
   const verdictBullets = [
-    `Готовность: ${workProgressPct}% (${completedTasks} из ${totalTasks || plan.plannedTasks} задач), освоение календарного срока: ${timeProgressPct}% (${elapsedDays} дн. от старта ${startDate}).`,
+    `Закрыто карточек: ${completedTasks} из ${totalTasks}. Прошло ${timeProgressPct}% планового срока (${elapsedDays} дн. от старта ${startDate}).`,
     avgPrPerHr > 0
       ? `Средний темп за всё время: ${avgPrPerHr} PR/ч · PR: ${velKpi.mergedPrs ?? 0} · Активных часов: ~${velKpi.activeHours ?? 0} ч · CI Pass: ${velKpi.ciPassRatePct ?? '—'}%.`
       : 'Загрузите серию Worklog & Velocity (окно «all») для детального расчёта темпа PR/ч и активных часов.',
-    `Начальная оценка проекта: ${initialTotalRub.toLocaleString('ru-RU')} ₽ (${initialTotalUsd.toLocaleString('ru-RU')} $) · Подтверждено: ${confirmedTotalRub.toLocaleString('ru-RU')} ₽ · Прогноз итого: ${forecastTotalRub.toLocaleString('ru-RU')} ₽.`,
+    `Начальная оценка проекта: ${money(initialTotalRub, '₽')} (${money(initialTotalUsd, '$')}) · Подтверждено: ${money(confirmedTotalRub, '₽')} · Прогноз итого: ${money(forecastTotalRub, '₽')}.`,
     (tc.blockers || 0) > 0 || (tc.actionsRequired || 0) > 0
       ? `Требует внимания: блокеров ${tc.blockers || 0}, задач к решению владельца ${tc.actionsRequired || 0}.`
-      : 'Блокеров нет; конвейер и качество в рабочем состоянии.',
+      : 'В карточках не отмечены блокировки и запросы решения.',
   ];
 
   return {
@@ -516,6 +691,7 @@ export function computeProjectLifecycleModel(
       plannedEndDate,
       forecastEndDate,
       forecastEndSource,
+      forecastStartDate: scenarioEarliestDate || '',
       startIsPlaceholder: !effectiveStart,
       pessimisticEndDate,
       planWithBufferEndDate,
@@ -524,6 +700,8 @@ export function computeProjectLifecycleModel(
       viewerEstimateDate,
       // The statistical source exposes p85Hours only. No date distribution is supplied.
       p85EndDate: null,
+      progressLabel,
+      acceptedPct: wp.percent,
       completedAt,
       elapsedDays,
       totalPlannedDays,
@@ -543,29 +721,20 @@ export function computeProjectLifecycleModel(
       riskReserveRub,
       initialTotalRub,
       initialTotalUsd,
-      confirmedLaborRub,
-      confirmedAiRub,
-      confirmedAiUsd,
-      confirmedTotalRub,
-      confirmedTotalUsd,
-      remainingLaborRub,
-      forecastTotalRub,
-      forecastTotalUsd,
+      ...viewer,
+      plan: sourcePlan,
+      planSource: useModel ? 'model' : noPlan ? 'unavailable' : 'viewer',
       budgetDeltaRub,
       planRubPerUsd,
-      rubPerUsd,
-      fxSource: fx.source || 'baseline',
-      fxDate: fx.effectiveDate || cost.asOf || '',
-      fxState: fx.state || 'manual',
     },
     stages,
     burndown,
     verdict: {
       statusLabel: scheduleLabel,
       tone: scheduleStatus === 'COMPLETED' || scheduleStatus === 'AHEAD' || scheduleStatus === 'ON_TRACK' ? 'ok' : 'warn',
-      headline: scheduleStatus === 'COMPLETED'
-        ? `Проект завершён ${completedAt || forecastEndDate} (готовность ${workProgressPct}%)`
-        : `${scheduleLabel}: старт ${startDate} → прогноз ${forecastEndDate} (готовность ${workProgressPct}%)`,
+      headline: completedAt
+        ? `Работы завершены ${completedAt} (принято по весу: ${wp.percent}%)`
+        : `${scheduleLabel}: старт ${startDate} · ${forecastEndDate ? 'ориентир ' + forecastEndDate : 'прогноз не рассчитан'}`,
       bullets: verdictBullets,
     },
   };
