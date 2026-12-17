@@ -146,7 +146,9 @@ function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
 function resolveDesktopUiHtml(uiBundlePath = '') {
   const candidates = [];
   if (uiBundlePath) candidates.push(uiBundlePath);
+  if (process.env.DF_DESKTOP_UI_BUNDLE) candidates.push(process.env.DF_DESKTOP_UI_BUNDLE);
   const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  candidates.push(path.resolve(selfDir, '../ui/app.html'));
   candidates.push(path.resolve(selfDir, '../../control-center/dist/app.html'));
   for (const cand of candidates) {
     if (cand && existsSync(cand)) {

@@ -1,6 +1,6 @@
 # T-407 — Fix configure-local.ps1 StrictMode Array Wrapping & Isolate Fixture ETALON_KNOWLEDGE_BASE Tests
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

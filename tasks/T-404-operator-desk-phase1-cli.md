@@ -1,6 +1,6 @@
 # T-404 — Phase 1 DF Studio Desk CLI, AI Roster, Dual-KB recall, Exchange bridge, and 90d TTL
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

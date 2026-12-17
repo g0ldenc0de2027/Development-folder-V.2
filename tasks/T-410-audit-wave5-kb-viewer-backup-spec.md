@@ -1,6 +1,6 @@
 # T-410 — Audit Wave 5: KB, MCP, Project Viewer, StudioBackup, SpecEngine & Docs P1/P2 (K04–K13, NEW-07, NEW-08, B04, B05, G03)
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

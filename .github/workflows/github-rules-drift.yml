@@ -38,10 +38,7 @@ jobs:
           }
           $archive = Join-Path $env:RUNNER_TEMP $asset
           $install = Join-Path $env:RUNNER_TEMP "pwsh-$version-x64"
-          Invoke-WebRequest -Uri $uri -OutFile $archive -TimeoutSec 180
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $pin.sha256) {
-            throw 'Pinned CI PowerShell archive hash mismatch'
-          }
+          & ./scripts/github/download-ci-powershell.ps1 -Uri $uri -Destination $archive -Sha256 $pin.sha256
           Expand-Archive -LiteralPath $archive -DestinationPath $install
           $pwsh = Join-Path $install 'pwsh.exe'
           & $pwsh -NoLogo -NoProfile -NonInteractive -File scripts/verify-runtime.ps1 -Mode ci

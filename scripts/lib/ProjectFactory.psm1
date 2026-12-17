@@ -897,7 +897,7 @@ function New-DfProject {
     $files['.github/workflows/ci.yml'] = ($ciLines -join "`n")
 
     if ($seenProf.Contains('ts-web')) {
-        $files['.npmrc'] = "minimum-release-age=10080`nsave-exact=true"
+        $files['.npmrc'] = "# pnpm 7-day release quarantine (minutes); npm 12+ uses min-release-age=7`nminimum-release-age=10080`nsave-exact=true"
         $pkg = [ordered]@{
             name            = $Name
             version         = '0.1.0'

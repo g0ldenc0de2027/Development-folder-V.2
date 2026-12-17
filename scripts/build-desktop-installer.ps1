@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$OutDir,
     [string]$Version = '1.0.0-v3.22',
+    [string]$UiBundlePath = '',
     [switch]$BuildExe,
     [switch]$Json
 )
@@ -97,7 +98,19 @@ try {
     }
 
     Copy-Item -LiteralPath (Join-Path $desktopSrc 'package.json') -Destination (Join-Path $stagingDir 'package.json') -Force
-    Copy-Item -LiteralPath (Join-Path $desktopSrc 'src/main.mjs') -Destination (Join-Path $stagingDir 'main.mjs') -Force
+    [void][IO.Directory]::CreateDirectory((Join-Path $stagingDir 'src'))
+    Copy-Item -LiteralPath (Join-Path $desktopSrc 'src/main.mjs') -Destination (Join-Path $stagingDir 'src/main.mjs') -Force
+    $resolvedUiBundle = if (-not [string]::IsNullOrWhiteSpace($UiBundlePath)) {
+        if (-not (Test-Path -LiteralPath $UiBundlePath -PathType Leaf)) { throw 'DESKTOP_UI_BUNDLE_MISSING' }
+        $UiBundlePath
+    } else {
+        $defaultUiBundle = Join-Path $repoRoot 'control-center/dist/app.html'
+        if (Test-Path -LiteralPath $defaultUiBundle -PathType Leaf) { $defaultUiBundle } else { '' }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($resolvedUiBundle)) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $stagingDir 'ui'))
+        Copy-Item -LiteralPath $resolvedUiBundle -Destination (Join-Path $stagingDir 'ui/app.html') -Force
+    }
 
     $cmdLauncher = @'
 @echo off
@@ -109,7 +122,8 @@ if exist "%APP_DIR%desktop-config.json" (
 )
 if not "%CFG_DATA%"=="" set "DF_DATA_ROOT=%CFG_DATA%"
 if "%DF_DATA_ROOT%"=="" set "DF_DATA_ROOT=%LOCALAPPDATA%\DF-Studio-Desktop"
-node "%APP_DIR%main.mjs" "%DF_DATA_ROOT%"
+if exist "%APP_DIR%ui\app.html" set "DF_DESKTOP_UI_BUNDLE=%APP_DIR%ui\app.html"
+node "%APP_DIR%src\main.mjs" "%DF_DATA_ROOT%"
 '@
     [IO.File]::WriteAllBytes((Join-Path $stagingDir 'df-studio-desktop.cmd'), $utf8.GetBytes(($cmdLauncher -replace "`r`n", "`n")))
 
@@ -178,7 +192,7 @@ function Read-DesktopInstallation([string]$InstallRoot) {
             (Read-DesktopJsonFile $packagePath)['name'] -cne 'df-studio-desktop') {
             throw 'DESKTOP_INSTALLATION_NOT_OWNED'
         }
-        foreach ($name in @('main.mjs','df-studio-desktop.cmd')) {
+        foreach ($name in @('src/main.mjs','df-studio-desktop.cmd')) {
             if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot $name) -PathType Leaf)) {
                 throw 'DESKTOP_INSTALLATION_NOT_OWNED'
             }
@@ -187,7 +201,11 @@ function Read-DesktopInstallation([string]$InstallRoot) {
     return $config
 }
 
-$programNames = @('main.mjs','package.json','df-studio-desktop.cmd')
+$programNames = [Collections.Generic.List[string]]::new()
+$programNames.AddRange([string[]]@('src/main.mjs','package.json','df-studio-desktop.cmd'))
+if ([IO.File]::Exists((Join-Path $PSScriptRoot 'ui/app.html'))) {
+    $programNames.Add('ui/app.html')
+}
 
 function Get-DesktopDigest([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
@@ -215,7 +233,16 @@ function Assert-DesktopPayload([string]$InstallRoot, [Collections.IDictionary]$C
 }
 
 function Get-SafeDesktopProgramFiles([string]$InstallRoot) {
-    foreach ($name in @('main.mjs','package.json','df-studio-desktop.cmd','desktop-config.json')) {
+    foreach ($subDir in @('src','ui')) {
+        $sdPath = Join-Path $InstallRoot $subDir
+        if (Test-Path -LiteralPath $sdPath) {
+            $sdItem = Get-Item -LiteralPath $sdPath -Force
+            if (-not $sdItem.PSIsContainer -or ($sdItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
+            }
+        }
+    }
+    foreach ($name in @('src/main.mjs','ui/app.html','main.mjs','package.json','df-studio-desktop.cmd','desktop-config.json')) {
         try {
             $item = Get-Item -LiteralPath (Join-Path $InstallRoot $name) -Force
         } catch [Management.Automation.ItemNotFoundException] {
@@ -282,7 +309,9 @@ if ($claimDataRoot) {
 # Use a new file, then rename: never truncate another hard link to an existing payload.
 function Publish-DesktopFile([string]$Name, [byte[]]$Bytes) {
     $target = Join-Path $fullInst $Name
-    $temp = Join-Path $fullInst ('.df-install-' + [guid]::NewGuid().ToString('N'))
+    $targetParent = Split-Path -Parent $target
+    if (-not [IO.Directory]::Exists($targetParent)) { [void][IO.Directory]::CreateDirectory($targetParent) }
+    $temp = Join-Path $targetParent ('.df-install-' + [guid]::NewGuid().ToString('N'))
     $stream = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         try { $stream.Write($Bytes); $stream.Flush($true) } finally { $stream.Dispose() }
@@ -382,6 +411,12 @@ if ($PurgeData) {
 foreach ($file in $programFiles) {
     [IO.File]::Delete($file)
 }
+foreach ($subDir in @('src','ui')) {
+    $sdPath = Join-Path $fullInst $subDir
+    if ([IO.Directory]::Exists($sdPath) -and -not (Get-ChildItem -LiteralPath $sdPath -Force | Select-Object -First 1)) {
+        [IO.Directory]::Delete($sdPath, $false)
+    }
+}
 if (-not (Get-ChildItem -LiteralPath $fullInst -Force | Select-Object -First 1)) {
     [IO.Directory]::Delete($fullInst, $false)
 }
@@ -392,101 +427,174 @@ Write-Output ([pscustomobject][ordered]@{
 '@
     [IO.File]::WriteAllBytes((Join-Path $stagingDir 'uninstall.ps1'), $utf8.GetBytes(($uninstallPs1.Replace('# DESKTOP_PATH_HELPERS', $desktopPathHelpers) -replace "`r`n", "`n")))
 
-    $pkgZip = Join-Path $resolvedOut ("df-studio-desktop-" + $Version + "-win-x64.zip")
-    if (Test-Path -LiteralPath $pkgZip) { Remove-Item -LiteralPath $pkgZip -Force }
-
-    $fixedTime = [DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
-    $relFiles = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File | ForEach-Object {
-        $_.FullName.Substring($stagingDir.Length).TrimStart('\', '/').Replace('\', '/')
-    } | Sort-Object -CaseSensitive)
-
-    $zipStream = [IO.File]::Open($pkgZip, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+    $zipFileName = "df-studio-desktop-" + $Version + "-win-x64.zip"
+    $pkgZip = Join-Path $resolvedOut $zipFileName
+    $pubStageName = '.publish-stage-' + [guid]::NewGuid().ToString('N')
+    $pubStageDir = (New-Item -ItemType Directory -Path (Join-Path $resolvedOut $pubStageName) -ErrorAction Stop).FullName
+    $asciiStageDir = $null
+    $publishRollback = [Collections.Generic.List[hashtable]]::new()
     try {
-        $archive = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Create, $false, $utf8)
+        $stagedZip = Join-Path $pubStageDir $zipFileName
+        $fixedTime = [DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+        $relFiles = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File | ForEach-Object {
+            $_.FullName.Substring($stagingDir.Length).TrimStart('\', '/').Replace('\', '/')
+        } | Sort-Object -CaseSensitive)
+
+        $zipStream = [IO.File]::Open($stagedZip, [IO.FileMode]::Create, [IO.FileAccess]::Write)
         try {
-            foreach ($rel in $relFiles) {
-                $full = Join-Path $stagingDir ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
-                $entry = $archive.CreateEntry($rel, [IO.Compression.CompressionLevel]::Optimal)
-                $entry.LastWriteTime = $fixedTime
-                $inFs = [IO.File]::OpenRead($full)
-                try {
-                    $outSt = $entry.Open()
-                    try { $inFs.CopyTo($outSt) } finally { $outSt.Dispose() }
-                } finally { $inFs.Dispose() }
+            $archive = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Create, $false, $utf8)
+            try {
+                foreach ($rel in $relFiles) {
+                    $full = Join-Path $stagingDir ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
+                    $entry = $archive.CreateEntry($rel, [IO.Compression.CompressionLevel]::Optimal)
+                    $entry.LastWriteTime = $fixedTime
+                    $inFs = [IO.File]::OpenRead($full)
+                    try {
+                        $outSt = $entry.Open()
+                        try { $inFs.CopyTo($outSt) } finally { $outSt.Dispose() }
+                    } finally { $inFs.Dispose() }
+                }
+            } finally {
+                $archive.Dispose()
             }
         } finally {
-            $archive.Dispose()
+            $zipStream.Dispose()
+        }
+
+        $zipSha = Get-FileSha256Lower -Path $stagedZip
+        $exeOut = $null
+        $exeSha = $null
+        if ($BuildExe) {
+            $iexpress = Get-Command iexpress.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -eq $iexpress) { throw 'IEXPRESS_EXE_NOT_FOUND' }
+            $exeName = "df-studio-desktop-" + $Version + "-setup.exe"
+            $stagedExe = Join-Path $pubStageDir $exeName
+            $iexSourceDir = $stagingDir
+            $iexTargetExe = $stagedExe
+            if ($stagingDir -match '[^\x00-\x7F]' -or $stagedExe -match '[^\x00-\x7F]') {
+                $asciiBase = if ($env:SystemRoot -and ($env:SystemRoot -notmatch '[^\x00-\x7F]') -and (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Temp') -PathType Container)) {
+                    Join-Path $env:SystemRoot 'Temp'
+                } else {
+                    'C:\Temp'
+                }
+                [void][IO.Directory]::CreateDirectory($asciiBase)
+                $asciiStageDir = (New-Item -ItemType Directory -Path (Join-Path $asciiBase ('df-iex-' + [guid]::NewGuid().ToString('N'))) -ErrorAction Stop).FullName
+                Copy-Item -Path (Join-Path $stagingDir '*') -Destination $asciiStageDir -Recurse -Force
+                $iexSourceDir = $asciiStageDir
+                $iexTargetExe = Join-Path $asciiStageDir $exeName
+            }
+            $iexSrcList = [Collections.Generic.List[string]]::new()
+            $iexSrcList.AddRange([string[]]@('package.json=', 'src\main.mjs=', 'df-studio-desktop.cmd=', 'install.ps1=', 'uninstall.ps1='))
+            if ([IO.File]::Exists((Join-Path $iexSourceDir 'ui\app.html'))) {
+                $iexSrcList.Add('ui\app.html=')
+            }
+            $sedPath = Join-Path $iexSourceDir 'installer.sed'
+            $sedLines = @(
+                '[Version]',
+                'Class=IEXPRESS',
+                'SEDVersion=3',
+                '[Options]',
+                'PackagePurpose=InstallApp',
+                'ShowInstallProgramWindow=0',
+                'HideExtractAnimation=1',
+                'UseLongFileName=1',
+                'InsideCompressed=0',
+                'CAB_FixedSize=0',
+                'CAB_ResvCodeSigning=0',
+                'RebootMode=N',
+                'InstallPrompt=',
+                'DisplayLicense=',
+                'FinishMessage=',
+                "TargetName=$iexTargetExe",
+                'FriendlyName=DF Studio Desktop',
+                'AppLaunched=cmd /c df-studio-desktop.cmd',
+                'PostInstallCmd=<None>',
+                'AdminQuietInstCmd=',
+                'UserQuietInstCmd=',
+                'SourceFiles=SourceFiles',
+                '[SourceFiles]',
+                "SourceFiles0=$iexSourceDir",
+                '[SourceFiles0]'
+            ) + $iexSrcList.ToArray()
+            [IO.File]::WriteAllText($sedPath, ($sedLines -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
+            & $iexpress.Source /N /Q $sedPath | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $iexTargetExe -PathType Leaf)) {
+                throw "IEXPRESS_BUILD_FAILED:$LASTEXITCODE"
+            }
+            if ($iexTargetExe -cne $stagedExe) {
+                Copy-Item -LiteralPath $iexTargetExe -Destination $stagedExe -Force
+            }
+            $exeOut = $exeName
+            $exeSha = Get-FileSha256Lower -Path $stagedExe
+        }
+
+        $sums = @("$zipSha *$zipFileName")
+        if ($exeOut -and $exeSha) { $sums += "$exeSha *$exeOut" }
+        $sumsText = ($sums -join "`n") + "`n"
+        $versionedSumsName = "df-studio-desktop-" + $Version + "-SHA256SUMS.txt"
+        $versionedManifestName = "df-studio-desktop-" + $Version + "-manifest.json"
+        [IO.File]::WriteAllBytes((Join-Path $pubStageDir 'SHA256SUMS.txt'), $utf8.GetBytes($sumsText))
+        [IO.File]::WriteAllBytes((Join-Path $pubStageDir $versionedSumsName), $utf8.GetBytes($sumsText))
+
+        $artifactsList = @([ordered]@{ path = $zipFileName; sha256 = $zipSha; type = 'portable_zip' })
+        if ($exeOut -and $exeSha) {
+            $artifactsList += [ordered]@{ path = $exeOut; sha256 = $exeSha; type = 'windows_exe_setup' }
+        }
+    $manifest = [ordered]@{
+            schemaVersion   = 1
+            version         = $Version
+            runtimeModel    = '3-runtime-boundary-node-shell'
+            zeroRepoExe     = $true
+            checksumsFile   = $versionedSumsName
+            manifestFile    = $versionedManifestName
+            artifacts       = $artifactsList
+        }
+        $manifestJsonText = (($manifest | ConvertTo-Json -Depth 5) -replace "`r`n", "`n") + "`n"
+        [IO.File]::WriteAllBytes((Join-Path $pubStageDir 'installer-manifest.json'), $utf8.GetBytes($manifestJsonText))
+        [IO.File]::WriteAllBytes((Join-Path $pubStageDir $versionedManifestName), $utf8.GetBytes($manifestJsonText))
+
+        # Verify staged artifacts before publishing atomically
+        foreach ($art in $artifactsList) {
+            $artPath = Join-Path $pubStageDir $art.path
+            if (-not [IO.File]::Exists($artPath) -or (Get-FileSha256Lower -Path $artPath) -cne $art.sha256) {
+                throw "INSTALLER_STAGED_HASH_MISMATCH:$($art.path)"
+            }
+        }
+
+        $publishNames = @($zipFileName) + $(if ($exeOut) { @($exeOut) } else { @() }) + @($versionedSumsName, $versionedManifestName, 'SHA256SUMS.txt', 'installer-manifest.json')
+        try {
+            foreach ($pName in $publishNames) {
+                $srcPub = Join-Path $pubStageDir $pName
+                $dstPub = Join-Path $resolvedOut $pName
+                $bakPub = $null
+                if ([IO.File]::Exists($dstPub)) {
+                    $bakPub = Join-Path $pubStageDir ('bak-' + $pName)
+                    [IO.File]::Move($dstPub, $bakPub, $true)
+                }
+                [IO.File]::Move($srcPub, $dstPub, $false)
+                $publishRollback.Add(@{ dst = $dstPub; bak = $bakPub })
+            }
+            foreach ($rb in $publishRollback) {
+                if ($null -ne $rb.bak -and [IO.File]::Exists($rb.bak)) { [IO.File]::Delete($rb.bak) }
+            }
+        } catch {
+            for ($ri = $publishRollback.Count - 1; $ri -ge 0; $ri--) {
+                $rb = $publishRollback[$ri]
+                try {
+                    if ([IO.File]::Exists($rb.dst)) { [IO.File]::Delete($rb.dst) }
+                    if ($null -ne $rb.bak -and [IO.File]::Exists($rb.bak)) { [IO.File]::Move($rb.bak, $rb.dst, $true) }
+                } catch {}
+            }
+            throw
         }
     } finally {
-        $zipStream.Dispose()
-    }
-
-    $zipSha = Get-FileSha256Lower -Path $pkgZip
-    $exeOut = $null
-    $exeSha = $null
-    if ($BuildExe) {
-        $iexpress = Get-Command iexpress.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($null -eq $iexpress) { throw 'IEXPRESS_EXE_NOT_FOUND' }
-        $exePath = Join-Path $resolvedOut ("df-studio-desktop-" + $Version + "-setup.exe")
-        if (Test-Path -LiteralPath $exePath) { Remove-Item -LiteralPath $exePath -Force }
-        $sedPath = Join-Path $stagingDir 'installer.sed'
-        $sedLines = @(
-            '[Version]',
-            'Class=IEXPRESS',
-            'SEDVersion=3',
-            '[Options]',
-            'PackagePurpose=InstallApp',
-            'ShowInstallProgramWindow=0',
-            'HideExtractAnimation=1',
-            'UseLongFileName=1',
-            'InsideCompressed=0',
-            'CAB_FixedSize=0',
-            'CAB_ResvCodeSigning=0',
-            'RebootMode=N',
-            'InstallPrompt=',
-            'DisplayLicense=',
-            'FinishMessage=',
-            "TargetName=$exePath",
-            'FriendlyName=DF Studio Desktop',
-            'AppLaunched=cmd /c df-studio-desktop.cmd',
-            'PostInstallCmd=<None>',
-            'AdminQuietInstCmd=',
-            'UserQuietInstCmd=',
-            'SourceFiles=SourceFiles',
-            '[SourceFiles]',
-            "SourceFiles0=$stagingDir",
-            '[SourceFiles0]',
-            'package.json=',
-            'main.mjs=',
-            'df-studio-desktop.cmd=',
-            'install.ps1=',
-            'uninstall.ps1='
-        )
-        [IO.File]::WriteAllText($sedPath, ($sedLines -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
-        & $iexpress.Source /N /Q $sedPath | Out-Null
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
-            throw "IEXPRESS_BUILD_FAILED:$LASTEXITCODE"
+        if ($null -ne $asciiStageDir -and [IO.Directory]::Exists($asciiStageDir)) {
+            Remove-Item -LiteralPath $asciiStageDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        $exeOut = [IO.Path]::GetFileName($exePath)
-        $exeSha = Get-FileSha256Lower -Path $exePath
+        if ([IO.Directory]::Exists($pubStageDir)) {
+            Remove-Item -LiteralPath $pubStageDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
-
-    $sums = @("$zipSha *$([IO.Path]::GetFileName($pkgZip))")
-    if ($exeOut -and $exeSha) { $sums += "$exeSha *$exeOut" }
-    [IO.File]::WriteAllBytes((Join-Path $resolvedOut 'SHA256SUMS.txt'), $utf8.GetBytes(($sums -join "`n") + "`n"))
-
-    $artifactsList = @([ordered]@{ path = [IO.Path]::GetFileName($pkgZip); sha256 = $zipSha; type = 'portable_zip' })
-    if ($exeOut -and $exeSha) {
-        $artifactsList += [ordered]@{ path = $exeOut; sha256 = $exeSha; type = 'windows_exe_setup' }
-    }
-    $manifest = [ordered]@{
-        schemaVersion = 1
-        version       = $Version
-        runtimeModel  = '3-runtime-boundary-node-shell'
-        zeroRepoExe   = $true
-        artifacts     = $artifactsList
-    }
-    [IO.File]::WriteAllBytes((Join-Path $resolvedOut 'installer-manifest.json'), $utf8.GetBytes((($manifest | ConvertTo-Json -Depth 5) -replace "`r`n", "`n") + "`n"))
 
 } catch {
     $operationError = $_

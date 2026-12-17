@@ -214,3 +214,26 @@ test('P0-04: non-loopback LAN auth lockout blocks even valid token during lockou
   const loopbackRecover = await dispatchSynthetic('127.0.0.1', `Bearer ${srv.token}`);
   assert.equal(loopbackRecover.status, 200);
 });
+
+test('I04: resolve/serve packaged DF_DESKTOP_UI_BUNDLE html cleanly on GET /', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-ui-'));
+  const bundlePath = path.join(dir, 'app.html');
+  await fs.writeFile(bundlePath, '<!doctype html><html><body>Packaged UI Bundle OK</body></html>', 'utf8');
+  const prevBundle = process.env.DF_DESKTOP_UI_BUNDLE;
+  process.env.DF_DESKTOP_UI_BUNDLE = bundlePath;
+  const dataRoot = path.join(dir, 'data');
+  const srv = createDesktopServer({ dataRoot });
+  t.after(async () => {
+    await srv.close();
+    if (prevBundle === undefined) delete process.env.DF_DESKTOP_UI_BUNDLE;
+    else process.env.DF_DESKTOP_UI_BUNDLE = prevBundle;
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  await srv.listen();
+  const res = await fetch(`http://${srv.host}:${srv.port}/`, {
+    headers: { Authorization: `Bearer ${srv.token}` },
+  });
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.ok(body.includes('Packaged UI Bundle OK'));
+});
