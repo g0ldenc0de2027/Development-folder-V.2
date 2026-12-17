@@ -3,6 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
 
 $script:FactoryUtf8 = [Text.UTF8Encoding]::new($false, $true)
 
@@ -98,7 +99,7 @@ function Get-FactoryTemplateSha {
         if ($ProfileBlob -cnotmatch '^[0-9a-f]{40}$') { return $unknown }
         $profileAtHead = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', ($sha + ':config/project-profiles.json'))
         if ($ProfileBlob -cne $profileAtHead) { return $unknown }
-        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1')
+        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1')
         $objects = foreach ($file in $inputs) { $sha + ':' + $file }
         $expected = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('rev-parse') + $objects)
         $actual = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('hash-object', '--no-filters', '--') + $inputs)
@@ -1408,9 +1409,10 @@ public static class HealthServiceTests
     if (-not $DryRun) {
         [void][IO.Directory]::CreateDirectory($destFull)
         $targetExistedEmpty = (Test-Path -LiteralPath $targetDir -PathType Container)
-        $stagingDir = Join-Path $destFull (".df-staging-$Name-" + [guid]::NewGuid().ToString('N'))
+        $staging = New-DfOwnedPublicationDirectory -Prefix 'df-scaffold' -Destination $targetDir
+        $stagingDir = $staging.Payload
+        $operationError = $null
         try {
-            [void][IO.Directory]::CreateDirectory($stagingDir)
             foreach ($rel in $files.Keys) {
                 $outPath = Assert-KbLocalPath -Path (Join-Path $stagingDir $rel) -MustExist $false
                 $pDir = Split-Path -Parent $outPath
@@ -1435,10 +1437,10 @@ public static class HealthServiceTests
             }
             [IO.Directory]::Move($stagingDir, $targetDir)
         } catch {
-            if (Test-Path -LiteralPath $stagingDir) {
-                Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            $operationError = $_
             throw
+        } finally {
+            Remove-DfOwnedTempDirectory -Directory $staging -PrimaryError $operationError
         }
     }
 
