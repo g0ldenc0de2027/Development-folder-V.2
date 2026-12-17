@@ -15,6 +15,48 @@ Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.22'
+
+function ConvertFrom-McpJsonElement {
+    param([Parameter(Mandatory)][System.Text.Json.JsonElement]$Element)
+    switch ($Element.ValueKind) {
+        ([System.Text.Json.JsonValueKind]::Object) {
+            $ht = [ordered]@{}
+            foreach ($prop in $Element.EnumerateObject()) {
+                $ht[$prop.Name] = ConvertFrom-McpJsonElement -Element $prop.Value
+            }
+            return $ht
+        }
+        ([System.Text.Json.JsonValueKind]::Array) {
+            $list = [System.Collections.Generic.List[object]]::new()
+            foreach ($item in $Element.EnumerateArray()) {
+                $list.Add((ConvertFrom-McpJsonElement -Element $item))
+            }
+            return ,($list.ToArray())
+        }
+        ([System.Text.Json.JsonValueKind]::String) {
+            return $Element.GetString()
+        }
+        ([System.Text.Json.JsonValueKind]::Number) {
+            [long]$lv = 0
+            if ($Element.TryGetInt64([ref]$lv)) { return $lv }
+            return $Element.GetDouble()
+        }
+        ([System.Text.Json.JsonValueKind]::True) { return $true }
+        ([System.Text.Json.JsonValueKind]::False) { return $false }
+        ([System.Text.Json.JsonValueKind]::Null) { return $null }
+        default { return $null }
+    }
+}
+
+function ConvertFrom-McpJsonRaw {
+    param([Parameter(Mandatory)][string]$JsonText)
+    $doc = [System.Text.Json.JsonDocument]::Parse($JsonText)
+    try {
+        return (ConvertFrom-McpJsonElement -Element $doc.RootElement)
+    } finally {
+        $doc.Dispose()
+    }
+}
 $script:McpDefaultProtocolVersion = '2024-11-05'
 $script:McpSupportedProtocolVersions = @('2024-11-05', '2025-03-26')
 # Ordered from least to most restrictive for request policy narrowing.
@@ -248,6 +290,7 @@ function Get-McpToolDefinitions {
                     callerProjectId = [ordered]@{ type = 'string' }
                     callerRole      = [ordered]@{ type = 'string' }
                     maxDepth        = [ordered]@{ type = 'integer'; minimum = 1; maximum = 4 }
+                    maxPaths        = [ordered]@{ type = 'integer'; minimum = 1; maximum = 200 }
                 }
             }
         },
@@ -927,8 +970,20 @@ function Invoke-McpToolCall {
                 }
                 if ($argsDict.Contains('includeWithdrawn') -and $argsDict['includeWithdrawn']) { $sArgs['IncludeWithdrawn'] = $true }
                 if ($argsDict.Contains('includeDrafts') -and $argsDict['includeDrafts']) { $sArgs['IncludeDrafts'] = $true }
-                if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) { $sArgs['Limit'] = [int]$argsDict['limit'] }
-                if ($argsDict.Contains('maxOutputBytes') -and $null -ne $argsDict['maxOutputBytes']) { $sArgs['MaxOutputBytes'] = [int]$argsDict['maxOutputBytes'] }
+                if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) {
+                    $rawLim = $argsDict['limit']
+                    if ($rawLim -isnot [int] -and $rawLim -isnot [long]) { throw 'MCP_INVALID_ARG:limit' }
+                    $limVal = [int]$rawLim
+                    if ($limVal -lt 1 -or $limVal -gt 50) { throw 'MCP_INVALID_ARG:limit' }
+                    $sArgs['Limit'] = $limVal
+                }
+                if ($argsDict.Contains('maxOutputBytes') -and $null -ne $argsDict['maxOutputBytes']) {
+                    $rawMob = $argsDict['maxOutputBytes']
+                    if ($rawMob -isnot [int] -and $rawMob -isnot [long]) { throw 'MCP_INVALID_ARG:maxOutputBytes' }
+                    $mobVal = [int]$rawMob
+                    if ($mobVal -lt 512 -or $mobVal -gt 131072) { throw 'MCP_INVALID_ARG:maxOutputBytes' }
+                    $sArgs['MaxOutputBytes'] = $mobVal
+                }
                 if ($argsDict.Contains('includeShared') -and [bool]$argsDict['includeShared']) {
                     $sArgs['IncludeShared'] = $true
                     Search-KbFederated @sArgs
@@ -950,7 +1005,20 @@ function Invoke-McpToolCall {
                 }
                 if ($callerProject) { $gArgs['CallerProjectId'] = $callerProject }
                 if ($argsDict.Contains('asOf') -and $argsDict['asOf']) { $gArgs['AsOf'] = [string]$argsDict['asOf'] }
-                if ($argsDict.Contains('maxDepth') -and $null -ne $argsDict['maxDepth']) { $gArgs['MaxDepth'] = [int]$argsDict['maxDepth'] }
+                if ($argsDict.Contains('maxDepth') -and $null -ne $argsDict['maxDepth']) {
+                    $rawMd = $argsDict['maxDepth']
+                    if ($rawMd -isnot [int] -and $rawMd -isnot [long]) { throw 'MCP_INVALID_ARG:maxDepth' }
+                    $mdVal = [int]$rawMd
+                    if ($mdVal -lt 1 -or $mdVal -gt 4) { throw 'MCP_INVALID_ARG:maxDepth' }
+                    $gArgs['MaxDepth'] = $mdVal
+                }
+                if ($argsDict.Contains('maxPaths') -and $null -ne $argsDict['maxPaths']) {
+                    $rawMp = $argsDict['maxPaths']
+                    if ($rawMp -isnot [int] -and $rawMp -isnot [long]) { throw 'MCP_INVALID_ARG:maxPaths' }
+                    $mpVal = [int]$rawMp
+                    if ($mpVal -lt 1 -or $mpVal -gt 200) { throw 'MCP_INVALID_ARG:maxPaths' }
+                    $gArgs['MaxPaths'] = $mpVal
+                }
                 Get-KbGraphWalk @gArgs
                 break
             }
@@ -1610,7 +1678,7 @@ function Invoke-McpRequest {
     )
 
     try {
-        $req = $RequestJson | ConvertFrom-Json -AsHashtable -Depth 20
+        $req = ConvertFrom-McpJsonRaw -JsonText $RequestJson
     } catch {
         return ([ordered]@{
             jsonrpc = '2.0'

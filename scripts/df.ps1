@@ -1665,7 +1665,7 @@ switch ($commandKey) {
                     break
                 }
                 'graph' {
-                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'Json') -ValueFlags @('EntityId', 'AsOf', 'CallerProjectId', 'CallerRole', 'MaxDepth', 'ProjectRoot', 'IndexPath')
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'Json') -ValueFlags @('EntityId', 'AsOf', 'CallerProjectId', 'CallerRole', 'MaxDepth', 'Hops', 'MaxPaths', 'ProjectRoot', 'IndexPath')
                     if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                     if (-not $parsed.Values.Contains('EntityId')) { Fail 'DF_KB_ENTITY_REQUIRED' }
                     $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
@@ -1676,7 +1676,12 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('AsOf')) { $gArgs['AsOf'] = [string]$parsed.Values['AsOf'] }
                     if ($parsed.Values.Contains('CallerProjectId')) { $gArgs['CallerProjectId'] = [string]$parsed.Values['CallerProjectId'] }
                     if ($parsed.Values.Contains('CallerRole')) { $gArgs['CallerRole'] = [string]$parsed.Values['CallerRole'] }
-                    if ($parsed.Values.Contains('MaxDepth')) { $gArgs['MaxDepth'] = [int]$parsed.Values['MaxDepth'] }
+                    if ($parsed.Values.Contains('MaxDepth')) {
+                        $gArgs['MaxDepth'] = [int]$parsed.Values['MaxDepth']
+                    } elseif ($parsed.Values.Contains('Hops')) {
+                        $gArgs['MaxDepth'] = [int]$parsed.Values['Hops']
+                    }
+                    if ($parsed.Values.Contains('MaxPaths')) { $gArgs['MaxPaths'] = [int]$parsed.Values['MaxPaths'] }
                     if ($parsed.Values.Contains('IndexPath')) { $gArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     if ($parsed.Switches['AllowRestricted']) { $gArgs['AllowRestricted'] = $true }
                     $res = Get-KbGraphWalk @gArgs

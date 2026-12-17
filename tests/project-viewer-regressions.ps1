@@ -1310,6 +1310,50 @@ CI_HEAD_SHA: $old
         $missingSddStatus = $null
         try { $null = Invoke-WebRequest ($mixedUrl + 'project-sdd?project=missing') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingSddStatus = [int]$_.StatusCode } } catch {}
         Assert-That ($missingSddStatus -eq 404) 'T-231 GET /project-sdd rejects unknown project with HTTP 404'
+
+        # B04 & K11/K12: invalid backup + empty sidecars never report signed/verified, and studio-kb exposes scope/partial + UI race protection
+        $viewerUtf8 = [Text.UTF8Encoding]::new($false)
+        $badBkDir = Join-Path $root 'bad-viewer-backups'
+        [void][IO.Directory]::CreateDirectory($badBkDir)
+        $fakeBkZip = Join-Path $badBkDir 'studio-backup-99990101-000000-aaaaaaaaaaaa.zip'
+        [IO.File]::WriteAllText($fakeBkZip, 'NOT-A-VALID-ZIP', $viewerUtf8)
+        [IO.File]::WriteAllText("$fakeBkZip.sha256.json", '{}', $viewerUtf8)
+        [IO.File]::WriteAllText("$fakeBkZip.sig.json", '{}', $viewerUtf8)
+        $prevBkEnv = $env:DF_BACKUPS_DIR
+        $env:DF_BACKUPS_DIR = $badBkDir
+        try {
+            $badBkProcess = Start-RegressionViewer $script $mixedRegistry
+            try {
+                $badStudio = Invoke-RestMethod ($badBkProcess.url + 'studio') -TimeoutSec 10
+                Assert-That (
+                    $badStudio.backup.available -and
+                    -not $badStudio.backup.signed -and
+                    -not $badStudio.backup.verifiedSidecar -and
+                    $badStudio.backup.verificationStatus -ceq 'INVALID' -and
+                    $badStudio.automation.customerDashboard.ops -ceq 'UnverifiedBackup'
+                ) 'B04: GET /studio rejects unverified ZIP and empty sidecar/sig without green status'
+            } finally {
+                if (!$badBkProcess.process.HasExited) { $badBkProcess.process.Kill($true); $badBkProcess.process.WaitForExit(5000) | Out-Null }
+                $badBkProcess.process.Dispose()
+            }
+        } finally {
+            if ($null -ne $prevBkEnv) { $env:DF_BACKUPS_DIR = $prevBkEnv } else { Remove-Item Env:DF_BACKUPS_DIR -ErrorAction SilentlyContinue }
+        }
+        $prevViewerEnvKb = $env:ETALON_KNOWLEDGE_BASE
+        Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue
+        try {
+            $partialKb = Invoke-RestMethod ($mixedUrl + 'studio-kb?q=NoMatchZZZZ&shared=1') -TimeoutSec 10
+            Assert-That ($partialKb.requestedShared -eq $true -and $partialKb.PSObject.Properties.Name -ccontains 'scope' -and $partialKb.PSObject.Properties.Name -ccontains 'partial') 'K12: GET /studio-kb reports requestedShared, scope, and partial fields'
+        } finally {
+            if ($null -ne $prevViewerEnvKb) { $env:ETALON_KNOWLEDGE_BASE = $prevViewerEnvKb } else { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue }
+        }
+        $viewerHtmlTxt = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/project-viewer.html'), $viewerUtf8)
+        Assert-That (
+            $viewerHtmlTxt.Contains('studioKbSeq') -and
+            $viewerHtmlTxt.Contains('new AbortController()') -and
+            $viewerHtmlTxt.Contains('listEl.replaceChildren(...nextItems)') -and
+            $viewerHtmlTxt.Contains('res.partial')
+        ) 'K11/K12: project-viewer.html guards rapid search against stale races and renders partial shared notice'
     } finally {
         if (!$mixedProcess.HasExited) { $mixedProcess.Kill($true); $mixedProcess.WaitForExit(5000) | Out-Null }
         $mixedProcess.Dispose()
