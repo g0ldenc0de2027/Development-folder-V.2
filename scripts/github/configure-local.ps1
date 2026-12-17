@@ -58,7 +58,7 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
                 $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 2000)
                 $ghExit = $proc.ExitCode
                 $rawOut = $outTask.GetAwaiter().GetResult()
-                $profileJson = if ([string]::IsNullOrEmpty($rawOut)) { @() } else { @($rawOut -split "`r?`n") }
+                $profileJson = @(if ([string]::IsNullOrEmpty($rawOut)) { @() } else { $rawOut -split "`r?`n" })
             } else {
                 try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
                 $ghExit = 124
