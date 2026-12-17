@@ -319,7 +319,20 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     $configPath = Join-Path $app 'desktop-config.json'
     $savedConfig = [IO.File]::ReadAllText($configPath)
     $saved = $savedConfig | ConvertFrom-Json -AsHashtable
-    Assert-That ($saved.programSha256.Count -eq 3) 'Desktop records hashes for each installed program file'
+    $expectedProgramFiles = [Collections.Generic.List[string]]::new()
+    $expectedProgramFiles.AddRange([string[]]@('src/main.mjs', 'package.json', 'df-studio-desktop.cmd'))
+    if (Test-Path -LiteralPath (Join-Path $unzipDir 'ui/app.html') -PathType Leaf) {
+        $expectedProgramFiles.Add('ui/app.html')
+    }
+    $allProgramHashesMatch = ($saved.programSha256.Count -eq $expectedProgramFiles.Count)
+    if ($allProgramHashesMatch) {
+        foreach ($rel in $expectedProgramFiles) {
+            if (-not $saved.programSha256.ContainsKey($rel)) { $allProgramHashesMatch = $false; break }
+            $actualHash = (Get-FileHash -LiteralPath (Join-Path $app $rel) -Algorithm SHA256).Hash
+            if ($saved.programSha256[$rel] -ine $actualHash) { $allProgramHashesMatch = $false; break }
+        }
+    }
+    Assert-That $allProgramHashesMatch 'Desktop records hashes for each installed program file'
     $database = Join-Path $data 'runtime.sqlite'
     [IO.File]::WriteAllText($database, 'DB_KEEP')
     Install-DesktopFixture
@@ -418,6 +431,19 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
         (Test-Path -LiteralPath (Join-Path $v1ZipUnpack 'ui/app.html')) -and
         ([IO.File]::ReadAllText((Join-Path $v1ZipUnpack 'df-studio-desktop.cmd')) -match 'DF_DESKTOP_UI_BUNDLE')
     ) 'I04: Desktop package bundles ui/app.html and wires DF_DESKTOP_UI_BUNDLE in launcher'
+    $v1InstallDir = Join-Path $tmpRoot 'v1-install'
+    $v1DataDir = Join-Path $tmpRoot 'v1-data'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $v1ZipUnpack 'install.ps1') -InstallDir $v1InstallDir -DataRoot $v1DataDir
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled UI installation fixture failed' }
+    $v1Cfg = ([IO.File]::ReadAllText((Join-Path $v1InstallDir 'desktop-config.json')) | ConvertFrom-Json -AsHashtable)
+    $v1HashOk = ($v1Cfg.programSha256.Count -eq 4 -and $v1Cfg.programSha256.ContainsKey('ui/app.html'))
+    if ($v1HashOk) {
+        $v1UiHash = (Get-FileHash -LiteralPath (Join-Path $v1InstallDir 'ui/app.html') -Algorithm SHA256).Hash
+        $v1HashOk = ($v1Cfg.programSha256['ui/app.html'] -ieq $v1UiHash)
+    }
+    Assert-That $v1HashOk 'I04: bundled ui/app.html installation records all 4 programSha256 hashes'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $v1ZipUnpack 'uninstall.ps1') -InstallDir $v1InstallDir -DataRoot $v1DataDir
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled UI uninstallation fixture failed' }
     $prevZipBytes = [IO.File]::ReadAllBytes((Join-Path $v1Out $v2Man.artifacts[0].path))
     $missingUiOk = $false
     try {
