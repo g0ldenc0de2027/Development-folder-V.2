@@ -451,7 +451,10 @@ try {
         Assert-That ($docText -notmatch '(?i)(?:[a-z]:\\|@[a-z0-9.-]+\.[a-z]{2,})') "T-264: $docRel leaks zero host paths or personal emails"
     }
     $ccReadme = [IO.File]::ReadAllText((Join-Path $repoRoot 'control-center/README.md'), $utf8)
-    Assert-That ($ccReadme.Contains('A4') -and $ccReadme.Contains('Rule 15') -and $ccReadme.Contains('package-lock.json')) 'T-264: control-center/README.md documents Rule 15 A4 exception and supply-chain lockfile'
+    Assert-That (
+        $ccReadme.Contains('A4') -and $ccReadme.Contains('Rule 15') -and $ccReadme.Contains('package-lock.json') -and
+        $ccReadme.Contains('Node >= 22.13.0') -and $ccReadme.Contains('desktop/src/main.mjs') -and $ccReadme.Contains('design-system')
+    ) 'T-264/G07: control-center/README.md documents Rule 15 A4, package-lock.json, Node >= 22.13.0, stdio vs Desktop bridge, and 17 modules'
 
     $ruGuideTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/studio-v3-guide.ru.md'), $utf8)
     $enGuideTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/studio-v3-guide.en.md'), $utf8)

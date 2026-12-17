@@ -36,6 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Install and verify pinned PowerShell
+        id: install_pwsh
         shell: pwsh
         run: |
           $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
@@ -79,6 +80,7 @@ jobs:
           }
 
       - name: Verify exact pull request merge-result
+        id: verify_pr
         shell: pwsh
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -204,6 +206,7 @@ jobs:
           }
 
       - name: Verify Control Center build, tests, and MCP stdio smoke
+        if: ${{ !cancelled() && steps.install_pwsh.outcome == 'success' && steps.verify_pr.outcome != 'failure' }}
         shell: pwsh
         run: |
           $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
@@ -227,6 +230,8 @@ jobs:
           try {
             & npm ci
             if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+            & npm run ds:check
+            if ($LASTEXITCODE -ne 0) { throw "npm run ds:check failed with exit code $LASTEXITCODE" }
             & npm run build
             if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
             if (-not (Test-Path -LiteralPath 'dist/app.html' -PathType Leaf) -or (Get-Item -LiteralPath 'dist/app.html').Length -lt 8192) {
@@ -234,38 +239,6 @@ jobs:
             }
             & npm test
             if ($LASTEXITCODE -ne 0) { throw "npm test failed with exit code $LASTEXITCODE" }
-          } finally {
-            Pop-Location
-          }
-
-      - name: Verify ARBITER orchestrator SQLite WAL ledger and chaos tests
-        shell: pwsh
-        run: |
-          $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
-          $minNode = [version]$runtimePolicy.node.minimumVersion
-          $rawNode = ((& node --version) -join '').Trim()
-          if ($LASTEXITCODE -ne 0 -or $rawNode -notmatch 'v?(?<ver>\d+\.\d+\.\d+)') {
-            throw "Unable to resolve node version: $rawNode"
-          }
-          $nodeVer = [version]$Matches.ver
-          if ($nodeVer -lt $minNode) {
-            throw "Node below policy minimum: node=$nodeVer (<$minNode)"
-          }
-          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'orchestrator')
-          try {
-            & npm test
-            if ($LASTEXITCODE -ne 0) { throw "orchestrator npm test failed with exit code $LASTEXITCODE" }
-          } finally {
-            Pop-Location
-          }
-
-      - name: Verify Desktop shell HTTP, bridge, and UI route tests
-        shell: pwsh
-        run: |
-          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'desktop')
-          try {
-            & npm test
-            if ($LASTEXITCODE -ne 0) { throw "desktop npm test failed with exit code $LASTEXITCODE" }
           } finally {
             Pop-Location
           }

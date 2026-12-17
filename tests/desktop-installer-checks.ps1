@@ -260,7 +260,7 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     $userDataDir = Join-Path $tmpRoot 'user-ntfs-data'
     $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $unzipDir 'install.ps1') -InstallDir $installDir -DataRoot $userDataDir
     'USER_DB_KEEP' | Set-Content -LiteralPath (Join-Path $userDataDir 'runtime.sqlite') -NoNewline
-    $installedMain = (Join-Path $installDir 'main.mjs').Replace('\', '/')
+    $installedMain = (Join-Path $installDir 'src/main.mjs').Replace('\', '/')
     $userDataJson = $userDataDir | ConvertTo-Json -Compress
     $smokeCode = "import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL('$installedMain').href); const s = m.createDesktopServer({ dataRoot: $userDataJson }); await s.listen(); try { const r = await fetch('http://' + s.host + ':' + s.port + '/api/health', { headers: { Authorization: 'Bearer ' + s.token } }); if (r.status !== 200) process.exit(2); } finally { await s.close(); }"
     $smokeCode | & node --input-type=module -
@@ -297,12 +297,12 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     $null = New-Item -ItemType Junction -Path $junction -Target $unowned
     try {
         Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $ownedInstall, '-DataRoot', $ownedData, '-PurgeData') 'DESKTOP_DATA_PURGE_UNSAFE_REPARSE_POINT'
-        Assert-That ((Test-Path -LiteralPath (Join-Path $unowned 'sentinel.txt')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'main.mjs'))) 'Refused purge preserves the installation and junction target'
+        Assert-That ((Test-Path -LiteralPath (Join-Path $unowned 'sentinel.txt')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'src/main.mjs'))) 'Refused purge preserves the installation and junction target'
     } finally {
         [IO.Directory]::Delete($junction, $false)
     }
     $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $uninstallScript -InstallDir $ownedInstall -DataRoot $ownedData -PurgeData
-    Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $ownedData) -and -not (Test-Path -LiteralPath (Join-Path $ownedInstall 'main.mjs')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'notes.txt'))) 'Explicit purge removes only owned data and retains unrelated install files'
+    Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $ownedData) -and -not (Test-Path -LiteralPath (Join-Path $ownedInstall 'src/main.mjs')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'notes.txt'))) 'Explicit purge removes only owned data and retains unrelated install files'
 
     # T-325. All invocations use the files extracted from this build in the owned fixture.
     $app = Join-Path $tmpRoot 'desktop проверка'
@@ -325,12 +325,12 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     Install-DesktopFixture
     Assert-That ([IO.File]::ReadAllText($configPath) -ceq $savedConfig -and
         [IO.File]::ReadAllText($database) -ceq 'DB_KEEP') 'Reinstall retains ownership and the database'
-    $mainPath = Join-Path $app 'main.mjs'
+    $mainPath = Join-Path $app 'src/main.mjs'
     $savedMain = [IO.File]::ReadAllBytes($mainPath)
     function Assert-DesktopFixtureIntact {
         if ([IO.File]::ReadAllText($database) -cne 'DB_KEEP' -or
             [IO.File]::ReadAllText($configPath) -cne $savedConfig -or
-            (Get-FileHash -LiteralPath $mainPath).Hash -cne $saved.programSha256['main.mjs'] -or
+            (Get-FileHash -LiteralPath $mainPath).Hash -cne $saved.programSha256['src/main.mjs'] -or
             -not [IO.File]::Exists((Join-Path $data '.df-studio-desktop-data.json')) -or
             -not [IO.Directory]::Exists((Join-Path $data 'config')) -or
             -not [IO.Directory]::Exists((Join-Path $data 'logs'))) {
@@ -392,6 +392,40 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $legacyInstall, '-DataRoot', $legacyData, '-PurgeData') 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP'
     $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $uninstallScript -InstallDir $legacyInstall
     Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $legacyInstall) -and (Test-Path -LiteralPath (Join-Path $legacyData 'runtime.sqlite'))) 'Legacy schema-1 uninstall preserves the configured data without a DataRoot override'
+
+    # I04, NEW-03, NEW-05: unpacked ZIP supports npm run check + bundled UI, atomic publish preserves prior build on fault, and versioned manifests stay independent
+    Push-Location $unzipDir
+    try {
+        & npm run check | Out-Null
+        Assert-That ($LASTEXITCODE -eq 0) 'I04: npm run check exits 0 inside unpacked Desktop package'
+    } finally {
+        Pop-Location
+    }
+    $uiFixtureHtml = Join-Path $tmpRoot 'mock-app.html'
+    [IO.File]::WriteAllText($uiFixtureHtml, '<!doctype html><html><body>Mock UI</body></html>')
+    $v1Out = Join-Path $tmpRoot 'versioned-out'
+    $v1Man = & pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $v1Out -Version '1.0.0' -UiBundlePath $uiFixtureHtml -Json | ConvertFrom-Json
+    $v2Man = & pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $v1Out -Version '1.0.1' -UiBundlePath $uiFixtureHtml -Json | ConvertFrom-Json
+    Assert-That (
+        (Test-Path -LiteralPath (Join-Path $v1Out 'df-studio-desktop-1.0.0-manifest.json')) -and
+        (Test-Path -LiteralPath (Join-Path $v1Out 'df-studio-desktop-1.0.0-SHA256SUMS.txt')) -and
+        (Test-Path -LiteralPath (Join-Path $v1Out 'df-studio-desktop-1.0.1-manifest.json')) -and
+        (Test-Path -LiteralPath (Join-Path $v1Out 'df-studio-desktop-1.0.1-SHA256SUMS.txt'))
+    ) 'NEW-05: two adjacent versions keep independent versioned manifests and SHA256SUMS'
+    $v1ZipUnpack = Join-Path $tmpRoot 'v1-unpack'
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $v1Out $v1Man.artifacts[0].path), $v1ZipUnpack)
+    Assert-That (
+        (Test-Path -LiteralPath (Join-Path $v1ZipUnpack 'ui/app.html')) -and
+        ([IO.File]::ReadAllText((Join-Path $v1ZipUnpack 'df-studio-desktop.cmd')) -match 'DF_DESKTOP_UI_BUNDLE')
+    ) 'I04: Desktop package bundles ui/app.html and wires DF_DESKTOP_UI_BUNDLE in launcher'
+    $prevZipBytes = [IO.File]::ReadAllBytes((Join-Path $v1Out $v2Man.artifacts[0].path))
+    $missingUiOk = $false
+    try {
+        & pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $v1Out -Version '1.0.1' -UiBundlePath (Join-Path $tmpRoot 'missing-app.html') | Out-Null
+        $missingUiOk = ($LASTEXITCODE -eq 0)
+    } catch { $missingUiOk = $false }
+    $afterZipBytes = [IO.File]::ReadAllBytes((Join-Path $v1Out $v2Man.artifacts[0].path))
+    Assert-That ((-not $missingUiOk) -and ([Convert]::ToBase64String($prevZipBytes) -ceq [Convert]::ToBase64String($afterZipBytes))) 'NEW-03: failed build leaves previously published ZIP and manifest intact'
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

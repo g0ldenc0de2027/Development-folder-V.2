@@ -386,26 +386,49 @@ function Get-DepsAudit {
             $npmrcPath = if ([IO.File]::Exists($localNpmrc)) { $localNpmrc } elseif ([IO.File]::Exists($rootNpmrc)) { $rootNpmrc } else { $null }
             $npmrcRel = if ([string]::IsNullOrWhiteSpace($m.RelDir)) { '.npmrc' } else { "$($m.RelDir)/.npmrc" }
             if ($null -eq $npmrcPath) {
-                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRel -Message 'Missing .npmrc with 7-day release quarantine (minimum-release-age=10080).'
+                Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRel -Message 'Missing .npmrc with 7-day release quarantine (min-release-age=7 for npm or minimum-release-age=10080 for pnpm).'
                 Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File $npmrcRel -Message 'Missing .npmrc with save-exact=true.'
             } else {
                 $npmrcRelReport = [IO.Path]::GetRelativePath($root, $npmrcPath).Replace('\', '/')
                 $npmrcLines = ([IO.File]::ReadAllText($npmrcPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
-                $lastReleaseAgeRaw = $null
+                $lastMinReleaseAgeDaysRaw = $null
+                $lastMinimumReleaseAgeMinsRaw = $null
                 $lastSaveExactRaw = $null
                 foreach ($rawLine in $npmrcLines) {
                     $trimmedLine = $rawLine.Trim()
                     if ([string]::IsNullOrEmpty($trimmedLine) -or $trimmedLine.StartsWith('#') -or $trimmedLine.StartsWith(';')) { continue }
-                    if ($trimmedLine -match '^(?i)minimum-release-age\s*=\s*(.+?)\s*(?:[#;].*)?$') {
-                        $lastReleaseAgeRaw = $Matches[1].Trim()
+                    if ($trimmedLine -match '^(?i)min-release-age\s*=\s*(.+?)\s*(?:[#;].*)?$') {
+                        $lastMinReleaseAgeDaysRaw = $Matches[1].Trim()
+                    } elseif ($trimmedLine -match '^(?i)minimum-release-age\s*=\s*(.+?)\s*(?:[#;].*)?$') {
+                        $lastMinimumReleaseAgeMinsRaw = $Matches[1].Trim()
                     } elseif ($trimmedLine -match '^(?i)save-exact\s*=\s*(.+?)\s*(?:[#;].*)?$') {
                         $lastSaveExactRaw = $Matches[1].Trim()
                     }
                 }
-                [int]$parsedReleaseAge = 0
-                $hasValidReleaseAge = ($null -ne $lastReleaseAgeRaw) -and [int]::TryParse($lastReleaseAgeRaw, [ref]$parsedReleaseAge) -and ($parsedReleaseAge -ge 10080)
+                [int]$parsedDays = 0
+                [int]$parsedMins = 0
+                $hasValidNpmAge = ($null -ne $lastMinReleaseAgeDaysRaw) -and [int]::TryParse($lastMinReleaseAgeDaysRaw, [ref]$parsedDays) -and ($parsedDays -ge 7)
+                $hasValidPnpmAge = ($null -ne $lastMinimumReleaseAgeMinsRaw) -and [int]::TryParse($lastMinimumReleaseAgeMinsRaw, [ref]$parsedMins) -and ($parsedMins -ge 10080)
+                $usesPnpmLock = [IO.File]::Exists((Join-Path $pkgDir 'pnpm-lock.yaml'))
+                $usesNpmLock = [IO.File]::Exists((Join-Path $pkgDir 'package-lock.json'))
+                $hasValidReleaseAge = if ($usesPnpmLock -and -not $usesNpmLock) {
+                    $hasValidPnpmAge
+                } elseif ($usesNpmLock -and -not $usesPnpmLock) {
+                    $hasValidNpmAge
+                } else {
+                    ($hasValidNpmAge -or $hasValidPnpmAge) -and
+                    -not (($null -ne $lastMinReleaseAgeDaysRaw) -and -not $hasValidNpmAge) -and
+                    -not (($null -ne $lastMinimumReleaseAgeMinsRaw) -and -not $hasValidPnpmAge)
+                }
                 if (-not $hasValidReleaseAge) {
-                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRelReport -Message '.npmrc must set minimum-release-age>=10080 (7 days).'
+                    $qMsg = if ($usesNpmLock -and -not $usesPnpmLock) {
+                        '.npmrc must set min-release-age>=7 (7 days for npm 12+).'
+                    } elseif ($usesPnpmLock -and -not $usesNpmLock) {
+                        '.npmrc must set minimum-release-age>=10080 (7 days for pnpm).'
+                    } else {
+                        '.npmrc must set min-release-age>=7 (npm) or minimum-release-age>=10080 (pnpm).'
+                    }
+                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_QUARANTINE_MISSING' -Stack 'ts-web' -File $npmrcRelReport -Message $qMsg
                 }
                 if ($null -eq $lastSaveExactRaw -or -not $lastSaveExactRaw.Equals('true', [StringComparison]::OrdinalIgnoreCase)) {
                     Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_NPMRC_SAVE_EXACT_MISSING' -Stack 'ts-web' -File $npmrcRelReport -Message '.npmrc must enable save-exact=true.'

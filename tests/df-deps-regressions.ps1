@@ -54,7 +54,7 @@ try {
         if ($_.Exception.Message -cne 'DEPS_TS_INVALID_PACKAGE_JSON') { throw }
     }
     [IO.File]::WriteAllText($manifest, '{"name":"ticket","dependencies":{"direct":"^1.0.0"}}', $utf8)
-    [IO.File]::WriteAllText((Join-Path $ticketDir '.npmrc'), ("minimum-release-age=10080" + [char]10 + 'save-exact=true'), $utf8)
+    [IO.File]::WriteAllText((Join-Path $ticketDir '.npmrc'), ("min-release-age=7" + [char]10 + 'save-exact=true'), $utf8)
     [IO.File]::WriteAllText((Join-Path $ticketDir 'package-lock.json'), '{"lockfileVersion":3,"packages":{"":{"name":"ticket","dependencies":{"direct":"^1.0.0"}},"node_modules/direct":{"version":"1.1.0","license":"MIT","dependencies":{"transitive":"2.0.0"}},"node_modules/transitive":{"version":"2.0.0","license":"MIT OR AGPL-3.0-only"}}}', $utf8)
     $guardAudit = Invoke-DfDepsAudit -ProjectRoot $ticketDir -Tier C2
     if ('DEPS_SPDX_COPYLEFT' -cnotin @($guardAudit.findings | ForEach-Object { $_['code'] })) {
@@ -370,6 +370,18 @@ try {
         ($uvPurls -ccontains 'pkg:pypi/fastapi@0.115.6') -and
         ($uvPurls -ccontains 'pkg:pypi/starlette@0.41.3')
     ) 'DepsAudit/New-DfSbom parses uv.lock into resolved-lock CycloneDX SBOM excluding virtual root'
+
+    # G02: npm 12 uses min-release-age=7 (days) vs pnpm minimum-release-age=10080 (minutes)
+    $npmG02Dir = Join-Path $fixtureRoot 'npm12-g02'
+    [void][IO.Directory]::CreateDirectory($npmG02Dir)
+    [IO.File]::WriteAllText((Join-Path $npmG02Dir 'package.json'), '{"name":"npm12-g02","dependencies":{"zod":"4.6.7"}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $npmG02Dir 'package-lock.json'), '{"name":"npm12-g02","lockfileVersion":3,"packages":{"":{"dependencies":{"zod":"4.6.7"}},"node_modules/zod":{"version":"4.6.7"}}}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $npmG02Dir '.npmrc'), "min-release-age=7`nsave-exact=true`n", $utf8)
+    $npmG02Pass = Invoke-DfDepsAudit -ProjectRoot $npmG02Dir -Tier 'C3'
+    Assert-That (@($npmG02Pass.findings | Where-Object { $_['code'] -ceq 'DEPS_NPMRC_QUARANTINE_MISSING' }).Count -eq 0) 'G02: npm package-lock.json passes quarantine guard with min-release-age=7'
+    [IO.File]::WriteAllText((Join-Path $npmG02Dir '.npmrc'), "minimum-release-age=10080`nsave-exact=true`n", $utf8)
+    $npmG02Fail = Invoke-DfDepsAudit -ProjectRoot $npmG02Dir -Tier 'C3'
+    Assert-That (@($npmG02Fail.findings | Where-Object { $_['code'] -ceq 'DEPS_NPMRC_QUARANTINE_MISSING' }).Count -eq 1) 'G02: npm package-lock.json rejects deprecated minimum-release-age=10080 without min-release-age'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

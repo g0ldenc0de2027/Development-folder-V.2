@@ -1833,4 +1833,14 @@ foreach ($pkgRel in @('control-center/package.json', 'orchestrator/package.json'
         throw "$pkgRel engines.node must require >=22.13.0 (found $($pkgJson.engines.node))"
     }
 }
+$driftWorkflowText = [System.IO.File]::ReadAllText((Join-Path $repoRoot '.github/workflows/github-rules-drift.yml'))
+if (-not $driftWorkflowText.Contains('download-ci-powershell.ps1') -or $driftWorkflowText.Contains('Invoke-WebRequest')) {
+    throw 'NEW-06: github-rules-drift.yml must reuse download-ci-powershell.ps1 instead of direct Invoke-WebRequest'
+}
+$qgWorkflowText = [System.IO.File]::ReadAllText((Join-Path $repoRoot '.github/workflows/quality-gate.yml'))
+if ($qgWorkflowText.Contains('Verify ARBITER orchestrator SQLite WAL ledger and chaos tests') -or
+    $qgWorkflowText.Contains('Verify Desktop shell HTTP, bridge, and UI route tests') -or
+    -not $qgWorkflowText.Contains("steps.install_pwsh.outcome == 'success'")) {
+    throw 'G09: quality-gate.yml must avoid duplicate orchestrator/desktop reruns and expose Control Center check independently'
+}
 Write-Output 'PASS: T-390 quality-gate checks-script coverage, Node >=22.13.0 engine parity, and zero-dep Node runtime gates verified'
