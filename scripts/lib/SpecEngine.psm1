@@ -806,12 +806,36 @@ function Invoke-DfSpecConverge {
 
     $isGitRepo = $false
     $headSha = $null
+    $dirtyNonTraceFiles = [System.Collections.Generic.List[string]]::new()
+    $dirtyNonTraceSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $gitInside = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('rev-parse', '--is-inside-work-tree')
     if ($gitInside.ExitCode -eq 0 -and $gitInside.StdOut.Trim() -ceq 'true') {
         $isGitRepo = $true
         $headRes = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('rev-parse', 'HEAD')
         if ($headRes.ExitCode -eq 0) {
             $headSha = $headRes.StdOut.Trim()
+        }
+        if ($headSha) {
+            $addDirtyPath = {
+                param([string]$RawPath)
+                if ([string]::IsNullOrWhiteSpace($RawPath)) { return }
+                $relDirty = $RawPath.Trim().Replace('\', '/')
+                if ($relDirty.Equals($traceLoc.RelPath, [StringComparison]::OrdinalIgnoreCase) -or
+                    $relDirty.StartsWith(($evDirLoc.RelPath.TrimEnd('/') + '/'), [StringComparison]::OrdinalIgnoreCase)) {
+                    return
+                }
+                if ($dirtyNonTraceSet.Add($relDirty)) {
+                    $dirtyNonTraceFiles.Add($relDirty)
+                }
+            }
+            $diffDirtyRes = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('-c', 'core.quotepath=false', 'diff', '--name-only', 'HEAD', '--')
+            if ($diffDirtyRes.ExitCode -eq 0) {
+                foreach ($line in @($diffDirtyRes.StdOut -split "`r?`n")) { & $addDirtyPath $line }
+            }
+            $untrackedRes = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard')
+            if ($untrackedRes.ExitCode -eq 0) {
+                foreach ($line in @($untrackedRes.StdOut -split "`r?`n")) { & $addDirtyPath $line }
+            }
         }
     }
 
@@ -911,8 +935,19 @@ function Invoke-DfSpecConverge {
                                 $repEvId = if ($repJson.Contains('ev_id')) { [string]$repJson['ev_id'] } elseif ($repJson.Contains('evId')) { [string]$repJson['evId'] } else { '' }
                                 $repStatus = if ($repJson.Contains('status')) { ([string]$repJson['status']).Trim().ToUpperInvariant() } elseif ($repJson.Contains('result')) { ([string]$repJson['result']).Trim().ToUpperInvariant() } else { '' }
                                 $repSha = if ($repJson.Contains('commit_sha')) { ([string]$repJson['commit_sha']).Trim() } elseif ($repJson.Contains('commitSha')) { ([string]$repJson['commitSha']).Trim() } else { '' }
-                                if ($repEvId -cne $evId -or $repStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
+                                $repTestSha = if ($repJson.Contains('test_sha256')) { ([string]$repJson['test_sha256']).Trim().ToLowerInvariant() } elseif ($repJson.Contains('testSha256')) { ([string]$repJson['testSha256']).Trim().ToLowerInvariant() } else { '' }
+                                if ([bool]$RequireEvidenceReports -and [string]::IsNullOrWhiteSpace($repSha)) {
+                                    $evidenceIssue = 'EVIDENCE_REPORT_MISSING_COMMIT_SHA'
+                                } elseif ($repEvId -cne $evId -or $repStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
                                     $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                                } elseif (-not [string]::IsNullOrWhiteSpace($repTestSha) -and $testExists) {
+                                    $actualTestSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($testLoc.FullPath))).ToLowerInvariant()
+                                    if ($actualTestSha -cne $repTestSha) {
+                                        $evidenceIssue = 'EVIDENCE_TEST_HASH_MISMATCH'
+                                    } else {
+                                        $evidenceReportVerified = $true
+                                        $verifiedEvidenceReports++
+                                    }
                                 } else {
                                     $evidenceReportVerified = $true
                                     $verifiedEvidenceReports++
@@ -929,6 +964,8 @@ function Invoke-DfSpecConverge {
         $staleReason = $null
         if ($evStatus -ceq 'STALE') {
             $staleReason = 'EXPLICIT_STALE'
+        } elseif ($testExists -and $dirtyNonTraceSet.Contains($testLoc.RelPath)) {
+            $staleReason = 'TEST_MODIFIED_UNCOMMITTED'
         } elseif ($evSha -match '^[0-9a-f]{40}$' -and $headSha -and $headSha -ine $evSha) {
             if (-not $diffCache.ContainsKey($evSha)) {
                 $dRes = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('diff', '--name-only', "${evSha}^{commit}..HEAD", '--')
@@ -946,6 +983,9 @@ function Invoke-DfSpecConverge {
                     $staleReason = 'EV_SHA_DRIFT'
                 }
             }
+        }
+        if ($null -eq $staleReason -and $Strict -and $dirtyNonTraceFiles.Count -gt 0) {
+            $staleReason = 'WORKING_TREE_DIRTY'
         }
 
         $hasRef = ($null -ne $row) -or $testRefIds.Contains($rid) -or $accInfo.Tags.Contains($rid)
@@ -1001,6 +1041,9 @@ function Invoke-DfSpecConverge {
         verifiedEvidenceReports = $verifiedEvidenceReports
         isGitRepo               = $isGitRepo
         headSha                 = $headSha
+        workingTreeDirty        = ($dirtyNonTraceFiles.Count -gt 0)
+        dirtyFiles              = @($dirtyNonTraceFiles)
+        evidenceVerificationMode = 'artifact_attestation_only'
         baseRef                 = $BaseRef
         total                   = $reqs.Count
         implemented             = $counts.implemented

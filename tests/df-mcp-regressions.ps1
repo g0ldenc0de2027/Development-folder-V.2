@@ -309,6 +309,35 @@ try {
     $bvMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"backup_verify","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That ($bvMiss.result.isError -and ($bvMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_ARCHIVE_PATH_REQUIRED') 'MCP backup_verify rejects missing archivePath fail-closed'
 
+    # K07 & K10: MCP preserves millisecond precision in ISO asOf and enforces schema limit/maxOutputBytes upfront
+    $msProj = Join-Path $fixtureRoot 'mcp-ms-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $msProj 'knowledge/records'))
+    $msMdPath = Join-Path $msProj 'knowledge/records/ms-rec.md'
+    [IO.File]::WriteAllText($msMdPath, "# Millisecond Marker`nHalf-second ValidFrom markerMs500.`n", $utf8)
+    $msSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($msMdPath))).ToLowerInvariant()
+    $msCat = [ordered]@{
+        schemaVersion = 2; collectionId = $projId; projectId = $projId
+        records = @([ordered]@{
+            id = 'ms-rec'; kind = 'fact'; title = 'Millisecond Marker'; status = 'accepted'
+            path = 'knowledge/records/ms-rec.md'; contentSha256 = $msSha
+            originProjectId = $projId; scope = 'project'; classification = 'internal'
+            audience = @("project:$projId", 'role:lead-ai')
+            recordedAt = '2026-10-01T00:00:00.500Z'; validFrom = '2026-10-01T00:00:00.500Z'
+            sources = @('owner:2026-10-01'); review = @{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = $msSha; evidence = @('K07') }
+        })
+    }
+    [IO.File]::WriteAllText((Join-Path $msProj 'knowledge/catalog.json'), ($msCat | ConvertTo-Json -Depth 8) + "`n", $utf8)
+    $msCtx = @{ ProjectRoot = $msProj; IndexPath = (Join-Path $fixtureRoot 'mcp-ms.sqlite'); AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai' }
+    $msHit = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1601,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"markerMs500","asOf":"2026-10-01T00:00:00.750Z"}}}' -Context $msCtx) | ConvertFrom-Json -DateKind String).result.content[0].text | ConvertFrom-Json -DateKind String
+    Assert-That ($msHit.totalMatches -eq 1 -and $msHit.asOf -ceq '2026-10-01T00:00:00.750Z') 'K07: MCP preserves ISO asOf millisecond precision without truncation'
+
+    $badLim = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1602,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"markerMs500","limit":51}}}' -Context $msCtx) | ConvertFrom-Json
+    $badBytes = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1603,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"markerMs500","maxOutputBytes":131073}}}' -Context $msCtx) | ConvertFrom-Json
+    Assert-That (
+        $badLim.result.isError -and ($badLim.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_ARG:limit' -and
+        $badBytes.result.isError -and ($badBytes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_ARG:maxOutputBytes'
+    ) 'K10: MCP rejects limit > 50 and maxOutputBytes > 131072 upfront'
+
     $repoCatObj = [IO.File]::ReadAllText((Join-Path $repoRoot 'knowledge/catalog.json'), $utf8) | ConvertFrom-Json
     $repoProjId = [string]$repoCatObj.projectId
     $repoCtx = @{

@@ -752,6 +752,138 @@ try {
     $k02DiffRecErr = $false
     try { $null = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId $k03DraftId -RecordId 'k03-other-rec' -Kind 'observation' } catch { $k02DiffRecErr = ($_.Exception.Message -ceq 'KB2_DRAFT_ALREADY_ACCEPTED') }
     Assert-That ($k02Acc1.status -ceq 'accepted' -and $k02Acc2.idempotent -and $k02DiffRecErr) 'K02: Invoke-KbAcceptDraft replays idempotently for matching RecordId and rejects conflicting RecordId'
+
+    # K04, K05, K06, K09, NEW-07, NEW-08 (T-410 Wave 5 regressions)
+    $w5Dir = Join-Path $fixtureRoot 'wave5-kb'
+    [void][IO.Directory]::CreateDirectory((Join-Path $w5Dir 'knowledge/records'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'rules') -Destination (Join-Path $w5Dir 'rules') -Recurse -Force
+    [void][IO.Directory]::CreateDirectory((Join-Path $w5Dir 'config'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $w5Dir 'spec'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $w5Dir 'tasks'))
+    $w5ProjId = [guid]::NewGuid().ToString('D')
+    [IO.File]::WriteAllText((Join-Path $w5Dir '.etalon.json'), (@{ schemaVersion = 1; projectId = $w5ProjId } | ConvertTo-Json) + "`n", $utf8)
+
+    $k04Path = Join-Path $w5Dir 'knowledge/records/k04-alpha.md'
+    $k04BodyA = "# Alpha Marker`nStable equal-length body AlphaToken here.`n"
+    $k04BodyO = "# Alpha Marker`nStable equal-length body OmegaToken here.`n"
+    [IO.File]::WriteAllText($k04Path, $k04BodyA, $utf8)
+    $k04Sha = Get-Utf8Sha $k04Path
+
+    $staleRecPath = Join-Path $w5Dir 'knowledge/records/recheck-stale.md'
+    [IO.File]::WriteAllText($staleRecPath, "# Recheck Stale`nExpired recheckAfter MarkerRecheck.`n", $utf8)
+    $staleRecSha = Get-Utf8Sha $staleRecPath
+
+    $futOldPath = Join-Path $w5Dir 'knowledge/records/fut-old.md'
+    [IO.File]::WriteAllText($futOldPath, "# Future Superseded`nActive now until 2099 FutureMarkerNow.`n", $utf8)
+    $futOldSha = Get-Utf8Sha $futOldPath
+
+    $futNewPath = Join-Path $w5Dir 'knowledge/records/fut-new.md'
+    [IO.File]::WriteAllText($futNewPath, "# Future Successor`nReplacement scheduled for 2099 FutureMarkerLater.`n", $utf8)
+    $futNewSha = Get-Utf8Sha $futNewPath
+
+    $w5Cat = [ordered]@{
+        schemaVersion = 2; collectionId = $w5ProjId; projectId = $w5ProjId
+        records = @(
+            [ordered]@{
+                id = 'k04-alpha'; kind = 'fact'; title = 'Alpha Marker'; status = 'accepted'
+                path = 'knowledge/records/k04-alpha.md'; contentSha256 = $k04Sha
+                originProjectId = $w5ProjId; scope = 'project'; classification = 'internal'
+                audience = @("project:$w5ProjId", 'role:owner'); recordedAt = '2026-10-01T00:00:00Z'
+                sources = @('owner:2026-10-01'); review = @{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = $k04Sha; evidence = @('K04') }
+            },
+            [ordered]@{
+                id = 'recheck-stale'; kind = 'fact'; title = 'Recheck Stale'; status = 'accepted'
+                path = 'knowledge/records/recheck-stale.md'; contentSha256 = $staleRecSha
+                originProjectId = $w5ProjId; scope = 'project'; classification = 'internal'
+                audience = @("project:$w5ProjId", 'role:owner'); recordedAt = '2026-10-01T00:00:00Z'
+                recheckAfter = '2026-10-15T00:00:00Z'
+                sources = @('owner:2026-10-01'); review = @{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = $staleRecSha; evidence = @('NEW-07') }
+            },
+            [ordered]@{
+                id = 'fut-old'; kind = 'decision'; title = 'Future Superseded'; status = 'superseded'
+                path = 'knowledge/records/fut-old.md'; contentSha256 = $futOldSha
+                originProjectId = $w5ProjId; scope = 'project'; classification = 'internal'
+                audience = @("project:$w5ProjId", 'role:owner'); recordedAt = '2026-10-01T00:00:00Z'
+                validFrom = '2026-10-01T00:00:00Z'; validUntil = '2099-01-01T00:00:00Z'; supersededBy = 'fut-new'
+                sources = @('owner:2026-10-01'); review = @{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = $futOldSha; evidence = @('K05') }
+            },
+            [ordered]@{
+                id = 'fut-new'; kind = 'decision'; title = 'Future Successor'; status = 'accepted'
+                path = 'knowledge/records/fut-new.md'; contentSha256 = $futNewSha
+                originProjectId = $w5ProjId; scope = 'project'; classification = 'internal'
+                audience = @("project:$w5ProjId", 'role:owner'); recordedAt = '2026-10-01T00:00:00Z'
+                validFrom = '2099-01-01T00:00:00Z'; supersedes = 'fut-old'
+                entities = @(
+                    @{ type = 'hub'; id = 'hub:w5'; label = 'Hub W5' },
+                    @{ type = 'node'; id = 'node:n1'; label = 'Node 1' },
+                    @{ type = 'node'; id = 'node:n2'; label = 'Node 2' },
+                    @{ type = 'node'; id = 'node:n3'; label = 'Node 3' }
+                )
+                relations = @(
+                    @{ from = 'hub:w5'; to = 'node:n1'; rel = 'uses' },
+                    @{ from = 'hub:w5'; to = 'node:n2'; rel = 'uses' },
+                    @{ from = 'hub:w5'; to = 'node:n3'; rel = 'uses' }
+                )
+                sources = @('owner:2026-10-01'); review = @{ by = 'owner'; at = '2026-10-01T00:00:00Z'; contentSha256 = $futNewSha; evidence = @('NEW-08') }
+            }
+        )
+    }
+    $w5CatPath = Join-Path $w5Dir 'knowledge/catalog.json'
+    [IO.File]::WriteAllText($w5CatPath, (($w5Cat | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n", $utf8)
+    $w5Index = Join-Path $fixtureRoot 'wave5-index/kb.sqlite'
+
+    # K05: Future successor keeps current record visible without -AsOf; duplicate supersede rejected
+    $k05Now = Search-KbIndex -ProjectRoot $w5Dir -IndexPath $w5Index -Query 'FutureMarkerNow' -CallerProjectId $w5ProjId -CallerRole 'role:owner'
+    Assert-That ($k05Now.totalMatches -eq 1 -and $k05Now.records[0].id -ceq 'fut-old') 'K05: Search-KbIndex keeps future-superseded record visible in present without -AsOf'
+
+    $dupSupCap = Invoke-KbCaptureDraft -ProjectRoot $w5Dir -Title 'Dup Supersede' -Text 'Attempt double supersede.' -Source 'owner:2026-12-17' -Scope 'project' -Author 'owner' -Runtime 'test-suite'
+    $dupSupErr = $false
+    try { $null = Invoke-KbAcceptDraft -ProjectRoot $w5Dir -DraftId $dupSupCap.result.id -RecordId 'fut-dup' -Kind 'decision' -Supersedes 'fut-old' } catch { $dupSupErr = ($_.Exception.Message -ceq 'KB2_ALREADY_SUPERSEDED') }
+    Assert-That $dupSupErr 'K05: Invoke-KbAcceptDraft rejects second successor on already superseded record'
+
+    # K06: Schema 2 accept -Supersedes -> kb.ps1 check -AllowSchema2 -> Test-DfBackupRestoreDrill succeeds cleanly
+    Import-Module (Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1')
+    $k06Cap = Invoke-KbCaptureDraft -ProjectRoot $w5Dir -Title 'K06 Alpha v2' -Text 'Superseding k04-alpha on Schema 2.' -Source 'owner:2026-12-17' -Scope 'project' -Author 'owner' -Runtime 'test-suite'
+    $null = Invoke-KbAcceptDraft -ProjectRoot $w5Dir -DraftId $k06Cap.result.id -RecordId 'k06-alpha-v2' -Kind 'fact' -Supersedes 'k04-alpha' -IndexPath $w5Index
+    $kbScript = Join-Path $repoRoot 'scripts/kb.ps1'
+    $k06CheckOut = & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $kbScript check -ProjectRoot $w5Dir -AllowSchema2
+    Assert-That ($LASTEXITCODE -eq 0 -and ($k06CheckOut | ConvertFrom-Json).result.integrity -ceq 'pass') 'K06: Schema 2 accept -Supersedes passes kb.ps1 check -AllowSchema2 with retained review'
+    $k06Drill = Test-DfBackupRestoreDrill -ProjectRoot $w5Dir -TempRoot $fixtureRoot
+    Assert-That ($k06Drill.integrity -ceq 'pass' -and $k06Drill.rpoTargetOk) 'K06: Schema 2 supersede -> Test-DfBackupRestoreDrill passes with full RPO'
+
+    # NEW-07: recheckAfter participates in isStale / freshnessStatus on recall and Invoke-KbFreshnessRadar
+    $new07Stale = Search-KbIndex -ProjectRoot $w5Dir -IndexPath $w5Index -Query 'MarkerRecheck' -CallerProjectId $w5ProjId -CallerRole 'role:owner'
+    $new07Unver = Search-KbIndex -ProjectRoot $w5Dir -IndexPath $w5Index -Query 'Superseding' -CallerProjectId $w5ProjId -CallerRole 'role:owner'
+    $radarRes = Invoke-KbFreshnessRadar -Records @(
+        @{ id = 'r-expired'; recheckAfter = '2026-01-01T00:00:00Z' },
+        @{ id = 'r-fresh'; recheckAfter = '2099-01-01T00:00:00Z' },
+        @{ id = 'r-unverified' }
+    ) -CurrentLockHashes @{} -NowUtc '2026-12-17T00:00:00Z'
+    Assert-That (
+        $new07Stale.records[0].isStale -eq $true -and $new07Stale.records[0].freshnessStatus -ceq 'stale' -and
+        $new07Unver.records[0].freshnessStatus -ceq 'unverified' -and
+        $radarRes.records[0].freshnessStatus -ceq 'STALE_REVIEW_REQUIRED' -and
+        $radarRes.records[1].freshnessStatus -ceq 'FRESH' -and
+        $radarRes.records[2].freshnessStatus -ceq 'UNVERIFIED'
+    ) 'NEW-07: recheckAfter drives isStale/freshnessStatus on recall and distinguishes UNVERIFIED in radar'
+
+    # NEW-08: Get-KbGraphWalk -MaxPaths bounds dense traversals and marks truncated=$true
+    $w5Walk = Get-KbGraphWalk -ProjectRoot $w5Dir -IndexPath $w5Index -EntityId 'hub:w5' -AsOf '2099-06-01T00:00:00Z' -CallerProjectId $w5ProjId -CallerRole 'role:owner' -MaxPaths 2
+    Assert-That ($w5Walk.count -eq 2 -and $w5Walk.truncated -eq $true) 'NEW-08: Get-KbGraphWalk respects -MaxPaths and sets truncated=true'
+
+    # K09: Search-KbIndex and Search-KbFederated bound empty/oversized envelope <= MaxOutputBytes
+    $k09Empty = Search-KbIndex -ProjectRoot $w5Dir -IndexPath $w5Index -Query ('NoHits' + ('z' * 200)) -CallerProjectId $w5ProjId -CallerRole 'role:owner' -MaxOutputBytes 512
+    $k09Bytes = $utf8.GetByteCount(($k09Empty | ConvertTo-Json -Depth 10))
+    Assert-That ($k09Bytes -le 512 -and $k09Empty.returned -eq 0) 'K09: Search-KbIndex keeps empty response within small MaxOutputBytes'
+
+    # K04: Equal-length modification + restored mtime in warm cache triggers KB2_HASH_MISMATCH
+    $null = Search-KbIndex -ProjectRoot $w5Dir -IndexPath $w5Index -Query 'AlphaToken' -CallerProjectId $w5ProjId -CallerRole 'role:owner'
+    $origMtime = [IO.File]::GetLastWriteTimeUtc($k04Path)
+    [IO.File]::WriteAllText($k04Path, $k04BodyO, $utf8)
+    [IO.File]::SetLastWriteTimeUtc($k04Path, $origMtime)
+    $k04Err = $false
+    try { $null = Search-KbIndex -ProjectRoot $w5Dir -IndexPath $w5Index -Query 'AlphaToken' -CallerProjectId $w5ProjId -CallerRole 'role:owner' } catch { $k04Err = ($_.Exception.Message -ceq 'KB2_HASH_MISMATCH') }
+    Assert-That $k04Err 'K04: Ensure-FreshKbIndex detects equal-length+mtime tamper in warm cache with KB2_HASH_MISMATCH'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

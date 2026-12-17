@@ -5,11 +5,16 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1')
 
 $script:BackupUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:BackupZipUtf8 = [Text.UTF8Encoding]::new($false)
+$script:BackupMaxEntries = 20000
+[long]$script:BackupMaxUncompressedBytes = 536870912
+$script:BackupMaxCompressionRatio = 100
+[long]$script:BackupRatioCheckMinBytes = 65536
 
 $script:BackupSkipDirs = [System.Collections.Generic.HashSet[string]]::new(
     [string[]]@('.git', '.index', '.worktrees', 'node_modules', '.venv', '__pycache__', '.vs', 'temp'),
@@ -54,12 +59,46 @@ function Add-BackupFileItem {
         [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[object]]$List
     )
 
-    $bytes = [IO.File]::ReadAllBytes($FullPath)
+    $fi = [IO.FileInfo]::new($FullPath)
+    [long]$fileLen = $fi.Length
+    $entryLevel = [IO.Compression.CompressionLevel]::Optimal
+    $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+    try {
+        $buf = [byte[]]::new(65536)
+        $fs = [IO.File]::OpenRead($FullPath)
+        try {
+            if ($fileLen -ge $script:BackupRatioCheckMinBytes) {
+                $probeStream = [IO.MemoryStream]::new()
+                try {
+                    $deflate = [IO.Compression.DeflateStream]::new($probeStream, [IO.Compression.CompressionLevel]::Optimal, $true)
+                    try {
+                        while (($read = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+                            $hasher.AppendData($buf, 0, $read)
+                            $deflate.Write($buf, 0, $read)
+                        }
+                    } finally { $deflate.Dispose() }
+                    $compLen = [double]$probeStream.Length
+                    if ($compLen -le 0 -or (($fileLen / $compLen) -gt 95.0)) {
+                        $entryLevel = [IO.Compression.CompressionLevel]::NoCompression
+                    }
+                } finally { $probeStream.Dispose() }
+            } else {
+                while (($read = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $hasher.AppendData($buf, 0, $read)
+                }
+            }
+        } finally { $fs.Dispose() }
+        $shaHex = [Convert]::ToHexString($hasher.GetHashAndReset()).ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
+    }
+
     $List.Add([ordered]@{
-        path     = $ArchiveRelPath.Replace('\', '/')
-        fullPath = $FullPath
-        sha256   = Get-BackupSha256Hex -Bytes $bytes
-        bytes    = $bytes.LongLength
+        path       = $ArchiveRelPath.Replace('\', '/')
+        fullPath   = $FullPath
+        sha256     = $shaHex
+        bytes      = $fileLen
+        entryLevel = $entryLevel
     })
 }
 
@@ -225,6 +264,12 @@ function Invoke-DfBackupRun {
                 files         = $manifestFiles
             }
             $manifestBytes = $script:BackupUtf8.GetBytes((($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n")
+            if (($manifestFiles.Count + 1) -gt $script:BackupMaxEntries) {
+                throw 'BACKUP_MAX_ENTRIES_EXCEEDED'
+            }
+            if (($totalBytes + $manifestBytes.LongLength) -gt $script:BackupMaxUncompressedBytes) {
+                throw 'BACKUP_MAX_BYTES_EXCEEDED'
+            }
 
             $fs = [IO.File]::Open($stagedArchive, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
             try {
@@ -234,30 +279,28 @@ function Invoke-DfBackupRun {
                     $ms = $me.Open()
                     try { $ms.Write($manifestBytes, 0, $manifestBytes.Length) } finally { $ms.Dispose() }
 
+                    $streamBuf = [byte[]]::new(65536)
                     foreach ($item in $sorted) {
-                        $diskBytes = [IO.File]::ReadAllBytes($item['fullPath'])
-                        if ((Get-BackupSha256Hex -Bytes $diskBytes) -cne $item['sha256']) {
-                            throw "BACKUP_TOCTOU_MODIFIED:$($item['path'])"
-                        }
-                        $entryLevel = [IO.Compression.CompressionLevel]::Optimal
-                        if ($diskBytes.Length -ge 65536) {
-                            $probeStream = [IO.MemoryStream]::new()
-                            try {
-                                $deflate = [IO.Compression.DeflateStream]::new($probeStream, [IO.Compression.CompressionLevel]::Optimal, $true)
-                                try { $deflate.Write($diskBytes, 0, $diskBytes.Length) } finally { $deflate.Dispose() }
-                                $compLen = [double]$probeStream.Length
-                                if ($compLen -le 0 -or (($diskBytes.Length / $compLen) -gt 95.0)) {
-                                    $entryLevel = [IO.Compression.CompressionLevel]::NoCompression
-                                }
-                            } finally {
-                                $probeStream.Dispose()
-                            }
-                        }
+                        $entryLevel = if ($item.Contains('entryLevel')) { $item['entryLevel'] } else { [IO.Compression.CompressionLevel]::Optimal }
                         $ze = $zip.CreateEntry($item['path'], $entryLevel)
                         $zs = $ze.Open()
+                        $incHash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+                        [long]$writtenBytes = 0
                         try {
-                            $zs.Write($diskBytes, 0, $diskBytes.Length)
+                            $srcStream = [IO.File]::OpenRead($item['fullPath'])
+                            try {
+                                while (($read = $srcStream.Read($streamBuf, 0, $streamBuf.Length)) -gt 0) {
+                                    $incHash.AppendData($streamBuf, 0, $read)
+                                    $zs.Write($streamBuf, 0, $read)
+                                    $writtenBytes += $read
+                                }
+                            } finally { $srcStream.Dispose() }
+                            $gotStreamSha = [Convert]::ToHexString($incHash.GetHashAndReset()).ToLowerInvariant()
+                            if ($writtenBytes -ne [long]$item['bytes'] -or $gotStreamSha -cne $item['sha256']) {
+                                throw "BACKUP_TOCTOU_MODIFIED:$($item['path'])"
+                            }
                         } finally {
+                            $incHash.Dispose()
                             $zs.Dispose()
                         }
                     }
@@ -283,6 +326,17 @@ function Invoke-DfBackupRun {
                 $sigOutPath = "$archivePath.sig.json"
                 $keyFingerprint = $sigRes.keyFingerprintSha256
             }
+
+            $selfExtractDir = Join-Path $stage 'self-verify'
+            $selfVerArgs = @{
+                ArchivePath    = $stagedArchive
+                ExtractionRoot = $selfExtractDir
+            }
+            if ($shouldSign) {
+                $selfVerArgs['ExpectedKeyFingerprint'] = $keyFingerprint
+                $selfVerArgs['RequirePinnedKey'] = $true
+            }
+            $null = Invoke-BackupArchiveVerification @selfVerArgs
 
             # Publish the archive last so restore never discovers an incomplete set.
             [IO.File]::Move($stagedSidecar, $sidecarPath)
@@ -395,10 +449,10 @@ function Invoke-BackupArchiveVerification {
         throw 'BACKUP_SIGNATURE_MISSING'
     }
 
-    $maxEntries = 20000
-    [long]$maxUncompressedBytes = 536870912
-    $maxCompressionRatio = 100
-    [long]$ratioCheckMinBytes = 65536
+    $maxEntries = $script:BackupMaxEntries
+    [long]$maxUncompressedBytes = $script:BackupMaxUncompressedBytes
+    $maxCompressionRatio = $script:BackupMaxCompressionRatio
+    [long]$ratioCheckMinBytes = $script:BackupRatioCheckMinBytes
     [long]$extractedBytesTotal = 0
     $entryCount = 0
 
@@ -770,6 +824,16 @@ function Test-DfBackupRestoreDrill {
 
     $liveCatalog = Assert-KbLocalPath -Path (Join-Path $source 'knowledge/catalog.json') -MustExist $true
     $sourceSha = Get-BackupFileSha256Hex -FilePath $liveCatalog
+    $expectedStudioHashes = @{}
+    foreach ($dirName in @('rules', 'config', 'knowledge', 'spec', 'tasks')) {
+        $dirPath = Join-Path $source $dirName
+        if (-not [IO.Directory]::Exists($dirPath)) { continue }
+        foreach ($f in @(Get-ChildItem -LiteralPath $dirPath -Recurse -File -Force)) {
+            $relFromStudio = [IO.Path]::GetRelativePath($source, $f.FullName).Replace('\', '/')
+            if (Test-BackupSkippedPath -RelPath $relFromStudio) { continue }
+            $expectedStudioHashes[$relFromStudio] = Get-BackupFileSha256Hex -FilePath $f.FullName
+        }
+    }
     $stage = Join-Path $temp ('df-drill-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($temp)) -Name ([IO.Path]::GetFileName($stage)) -ErrorAction Stop
     $drillSucceeded = $false
@@ -802,6 +866,18 @@ function Test-DfBackupRestoreDrill {
         }
         $restoredStudio = Join-Path $restored 'studio'
         [void][IO.Directory]::CreateDirectory((Join-Path $restoredStudio 'knowledge/records'))
+        $rpoMismatchPaths = [Collections.Generic.List[string]]::new()
+        foreach ($expRel in @($expectedStudioHashes.Keys | Sort-Object)) {
+            $restoredFile = Join-Path $restoredStudio $expRel
+            if (-not [IO.File]::Exists($restoredFile)) {
+                $rpoMismatchPaths.Add("missing:$expRel")
+            } else {
+                $restSha = Get-BackupFileSha256Hex -FilePath $restoredFile
+                if ($restSha -cne $expectedStudioHashes[$expRel]) {
+                    $rpoMismatchPaths.Add("hash:$expRel")
+                }
+            }
+        }
         $pwsh = Join-Path $PSHOME 'pwsh.exe'
         $kbScript = Join-Path $PSScriptRoot '../kb.ps1'
         $PSNativeCommandUseErrorActionPreference = $false
@@ -813,7 +889,8 @@ function Test-DfBackupRestoreDrill {
         $drillSucceeded = $true
         return [pscustomobject][ordered]@{
             integrity         = 'pass'
-            rpoTargetOk       = ($check['result']['catalogSha256'] -ceq $sourceSha)
+            rpoTargetOk       = (($check['result']['catalogSha256'] -ceq $sourceSha) -and ($rpoMismatchPaths.Count -eq 0))
+            rpoMismatchPaths  = @($rpoMismatchPaths)
             rtoMs             = $timer.ElapsedMilliseconds
             restoredFileCount = $verified.verifiedFiles
         }

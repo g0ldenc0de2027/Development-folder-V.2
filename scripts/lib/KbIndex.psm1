@@ -439,6 +439,7 @@ function Read-KbCatalogNormalized {
     $rawRecords = @($doc['records'])
     $normalized = [Collections.Generic.List[object]]::new()
     $seenIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $seenSupersedes = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $hasExplicitRecordAcl = $false
 
     foreach ($rec in $rawRecords) {
@@ -506,10 +507,13 @@ function Read-KbCatalogNormalized {
             ConvertTo-CanonicalUtc $rec['validUntil']
         } else { $null }
         $recheckAfter = if ($rec.Contains('recheckAfter') -and $null -ne $rec['recheckAfter']) {
-            [string]$rec['recheckAfter']
+            ConvertTo-CanonicalUtc $rec['recheckAfter']
         } else { $null }
 
         $supersedes = if ($rec.Contains('supersedes') -and $null -ne $rec['supersedes']) { [string]$rec['supersedes'] } else { $null }
+        if (-not [string]::IsNullOrWhiteSpace($supersedes) -and -not $seenSupersedes.Add($supersedes)) {
+            throw 'KB2_DUPLICATE_SUPERSEDE'
+        }
         $supersededBy = if ($rec.Contains('supersededBy') -and $null -ne $rec['supersededBy']) { [string]$rec['supersededBy'] } else { $null }
 
         $sources = @($rec['sources'] | ForEach-Object { [string]$_ })
@@ -1113,12 +1117,19 @@ function Ensure-FreshKbIndex {
             $catInfo.Length -eq $cached.catalogLength -and $catInfo.LastWriteTimeUtc.Ticks -eq $cached.catalogTicks -and
             $dbInfo.Length -eq $cached.sqliteLength -and $dbInfo.LastWriteTimeUtc.Ticks -eq $cached.sqliteTicks -and
             $mdCount -eq $cached.recordDirCount) {
-            $allRecordsFresh = $true
-            foreach ($rs in $cached.recordStats) {
-                $rInfo = [IO.FileInfo]::new($rs.fullPath)
-                if (-not $rInfo.Exists -or $rInfo.Length -ne $rs.length -or $rInfo.LastWriteTimeUtc.Ticks -ne $rs.ticks) {
-                    $allRecordsFresh = $false
-                    break
+            $allRecordsFresh = (Get-BytesSha256 ([IO.File]::ReadAllBytes($catalogPath))) -ceq $cached.corpus.catalogSha256
+            if ($allRecordsFresh) {
+                foreach ($rs in $cached.recordStats) {
+                    $rInfo = [IO.FileInfo]::new($rs.fullPath)
+                    if (-not $rInfo.Exists -or $rInfo.Length -ne $rs.length -or $rInfo.LastWriteTimeUtc.Ticks -ne $rs.ticks) {
+                        $allRecordsFresh = $false
+                        break
+                    }
+                    $gotSha = Get-BytesSha256 ([IO.File]::ReadAllBytes($rs.fullPath))
+                    if ($gotSha -cne $rs.sha256) {
+                        $allRecordsFresh = $false
+                        break
+                    }
                 }
             }
             if ($allRecordsFresh) {
@@ -1164,7 +1175,7 @@ function Ensure-FreshKbIndex {
     $recStatsNow = @(foreach ($rec in $corpus.records) {
         $absRec = Join-Path $fullRoot $rec.relPath
         $ri = [IO.FileInfo]::new($absRec)
-        @{ fullPath = $absRec; length = $ri.Length; ticks = $ri.LastWriteTimeUtc.Ticks }
+        @{ fullPath = $absRec; length = $ri.Length; ticks = $ri.LastWriteTimeUtc.Ticks; sha256 = $rec.contentSha256 }
     })
     $script:Kb2FreshnessCache[$cacheKey] = @{
         corpus         = $corpus
@@ -1281,6 +1292,7 @@ WITH RECURSIVE graph_walk(entity_id, depth, path_text, source_record_id, visited
               AND (e_next.scope = 'portfolio' OR e_next.origin_project_id = :caller_project_uuid)
           )
       )
+    LIMIT :max_graph_rows
 )
 "@
 
@@ -1294,6 +1306,7 @@ function Get-KbGraphWalk {
         [string]$CallerRole = 'role:reader',
         [switch]$AllowRestricted,
         [ValidateRange(1,4)][int]$MaxDepth = 2,
+        [ValidateRange(1,500)][int]$MaxPaths = 100,
         [string]$IndexPath
     )
 
@@ -1302,13 +1315,16 @@ function Get-KbGraphWalk {
     $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
     $params['start_entity_id'] = $EntityId
     $params['max_depth'] = $MaxDepth
+    $params['max_graph_rows'] = [math]::Max(($MaxPaths * 4) + 1, 200)
+    $params['max_paths_plus_one'] = $MaxPaths + 1
 
     $sql = @"
 $script:Kb2GraphWalkCte
 SELECT entity_id, depth, path_text, source_record_id
 FROM graph_walk
 WHERE depth > 0
-ORDER BY depth ASC, entity_id ASC;
+ORDER BY depth ASC, entity_id ASC, path_text ASC
+LIMIT :max_paths_plus_one;
 "@
 
     $db = [KbSqliteDb]::Open($ensured.indexPath, $true)
@@ -1318,7 +1334,9 @@ ORDER BY depth ASC, entity_id ASC;
         $db.Dispose()
     }
 
-    $edges = @(foreach ($row in $rows) {
+    $walkTruncated = (@($rows).Count -gt $MaxPaths)
+    $boundedRows = @($rows | Select-Object -First $MaxPaths)
+    $edges = @(foreach ($row in $boundedRows) {
         [pscustomobject][ordered]@{
             entityId       = [string]$row['entity_id']
             depth          = [int]$row['depth']
@@ -1331,6 +1349,8 @@ ORDER BY depth ASC, entity_id ASC;
         asOf          = $params['as_of']
         indexState    = $ensured.indexState
         count         = $edges.Count
+        maxPaths      = $MaxPaths
+        truncated     = $walkTruncated
         edges         = $edges
     }
 }
@@ -1356,7 +1376,7 @@ function Search-KbIndex {
     $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
     $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
     if ($null -eq $ftsQuery) {
-        return [pscustomobject][ordered]@{
+        $emptyResp = [pscustomobject][ordered]@{
             collectionId  = $ensured.corpus.collectionId
             catalogSha256 = $ensured.corpus.catalogSha256
             indexState    = $ensured.indexState
@@ -1366,6 +1386,21 @@ function Search-KbIndex {
             truncated     = $false
             records       = @()
         }
+        if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $emptyResp -Depth 10)) -gt $MaxOutputBytes) {
+            $compactEmpty = [pscustomobject][ordered]@{
+                collectionId = $ensured.corpus.collectionId
+                indexState   = $ensured.indexState
+                totalMatches = 0
+                returned     = 0
+                truncated    = $true
+                records      = @()
+            }
+            if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $compactEmpty -Depth 10)) -gt $MaxOutputBytes) {
+                throw 'KB2_OUTPUT_BUDGET_TOO_SMALL'
+            }
+            return $compactEmpty
+        }
+        return $emptyResp
     }
     $params['query'] = $ftsQuery
     $params['include_history'] = $(if ($IncludeWithdrawn) { 1 } else { 0 })
@@ -1379,7 +1414,7 @@ WHERE records_fts MATCH :query
       OR (
           r.status IN ('accepted', 'reviewed')
           OR (:include_drafts = 1 AND r.status = 'draft')
-          OR (:as_of_explicit = 1 AND r.status = 'superseded' AND r.valid_until IS NOT NULL)
+          OR (r.status = 'superseded' AND r.valid_until IS NOT NULL)
       )
   )
   AND (
@@ -1394,6 +1429,7 @@ WHERE records_fts MATCH :query
 
     $params['start_entity_id'] = $EntityId
     $params['max_depth'] = 2
+    $params['max_graph_rows'] = 500
     $params['result_limit'] = $Limit
 
     # Each channel proposes up to 100 candidates. Aggregate their reciprocal ranks
@@ -1447,7 +1483,7 @@ total AS (
 )
 SELECT r.id, r.kind, r.title, r.status, r.classification, r.scope, r.origin_project_id,
     r.rel_path, r.content_sha256, r.recorded_at, r.valid_from, r.valid_until,
-    r.supersedes, r.superseded_by, r.is_stale, ranked.score AS rrf_score, snippets.match_snippet,
+    r.recheck_after, r.supersedes, r.superseded_by, r.is_stale, ranked.score AS rrf_score, snippets.match_snippet,
     total.matches AS total_matches
 FROM total LEFT JOIN ranked ON 1 = 1
 LEFT JOIN records r ON r.id = ranked.id
@@ -1471,7 +1507,11 @@ ORDER BY ranked.score DESC, ranked.id;
     $results = [Collections.Generic.List[object]]::new()
     foreach ($r in $rows) {
         if ($null -eq $r['id']) { break }
-        $item = [pscustomobject][ordered]@{
+            $recheckVal = $r['recheck_after']
+            $recheckExpired = (-not [string]::IsNullOrWhiteSpace([string]$recheckVal)) -and ([string]$recheckVal -cle [string]$params['as_of'])
+            $itemStale = ([int64]$r['is_stale'] -eq 1) -or $recheckExpired
+            $itemFreshness = if ($itemStale) { 'stale' } elseif ([string]::IsNullOrWhiteSpace([string]$recheckVal)) { 'unverified' } else { 'fresh' }
+            $item = [pscustomobject][ordered]@{
             id              = [string]$r['id']
             kind            = [string]$r['kind']
             title           = [string]$r['title']
@@ -1484,9 +1524,11 @@ ORDER BY ranked.score DESC, ranked.id;
             recordedAt      = [string]$r['recorded_at']
             validFrom       = $r['valid_from']
             validUntil      = $r['valid_until']
+            recheckAfter    = $recheckVal
             supersedes      = $r['supersedes']
             supersededBy    = $r['superseded_by']
-            isStale         = ([int64]$r['is_stale'] -eq 1)
+            isStale         = $itemStale
+            freshnessStatus = $itemFreshness
             snippet         = [string]$r['match_snippet']
             rrfScore        = [math]::Round([double]$r['rrf_score'], 6)
         }
@@ -1525,6 +1567,20 @@ ORDER BY ranked.score DESC, ranked.id;
         $response.returned = $low
     }
     $response.truncated = $response.returned -lt $totalMatches
+    if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $response -Depth 10)) -gt $MaxOutputBytes) {
+        $compactResp = [pscustomobject][ordered]@{
+            collectionId = $ensured.corpus.collectionId
+            indexState   = $ensured.indexState
+            totalMatches = $totalMatches
+            returned     = 0
+            truncated    = $true
+            records      = @()
+        }
+        if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $compactResp -Depth 10)) -gt $MaxOutputBytes) {
+            throw 'KB2_OUTPUT_BUDGET_TOO_SMALL'
+        }
+        return $compactResp
+    }
     return $response
 }
 
@@ -1746,13 +1802,22 @@ function Invoke-KbAcceptDraft {
         }
         if (-not [string]::IsNullOrWhiteSpace($Supersedes)) {
             $supExists = $false
+            $alreadySuperseded = $false
             foreach ($old in @($corpus.rawDocument['records'])) {
                 if ([string]$old['id'] -ceq $Supersedes) {
                     $supExists = $true
-                    break
+                    if ($old.Contains('supersededBy') -and -not [string]::IsNullOrWhiteSpace([string]$old['supersededBy'])) {
+                        $alreadySuperseded = $true
+                    }
+                    if ([string]$old['status'] -ceq 'superseded') {
+                        $alreadySuperseded = $true
+                    }
+                } elseif ($old.Contains('supersedes') -and [string]$old['supersedes'] -ceq $Supersedes) {
+                    $alreadySuperseded = $true
                 }
             }
             if (-not $supExists) { throw 'KB2_SUPERSEDES_NOT_FOUND' }
+            if ($alreadySuperseded) { throw 'KB2_ALREADY_SUPERSEDED' }
         }
 
         $nowUtc = [DateTimeOffset]::UtcNow
@@ -2115,9 +2180,11 @@ function Search-KbFederated {
             recordedAt      = $rec.recordedAt
             validFrom       = $rec.validFrom
             validUntil      = $rec.validUntil
+            recheckAfter    = $rec.recheckAfter
             supersedes      = $rec.supersedes
             supersededBy    = $rec.supersededBy
             isStale         = $rec.isStale
+            freshnessStatus = $rec.freshnessStatus
             snippet         = $rec.snippet
             rrfScore        = $rec.rrfScore
         })
@@ -2194,9 +2261,11 @@ function Search-KbFederated {
                     recordedAt      = $rec.recordedAt
                     validFrom       = $rec.validFrom
                     validUntil      = $rec.validUntil
+                    recheckAfter    = $rec.recheckAfter
                     supersedes      = $rec.supersedes
                     supersededBy    = $rec.supersededBy
                     isStale         = $rec.isStale
+                    freshnessStatus = $rec.freshnessStatus
                     snippet         = $rec.snippet
                     rrfScore        = $rec.rrfScore
                 })
@@ -2239,7 +2308,7 @@ function Search-KbFederated {
         $finalHits.Add($hit)
     }
 
-    return [pscustomobject][ordered]@{
+    $fedResp = [pscustomobject][ordered]@{
         status          = 'ok'
         federated       = $federated
         localProjectId  = $localRes.collectionId
@@ -2252,6 +2321,25 @@ function Search-KbFederated {
         truncated       = ($finalHits.Count -lt $totalMatches)
         hits            = @($finalHits)
     }
+    if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $fedResp -Depth 10)) -gt $MaxOutputBytes) {
+        $fedResp.sharedRoot = $null
+        if ($fedResp.query.Length -gt 64) { $fedResp.query = $fedResp.query.Substring(0, 64) }
+        if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $fedResp -Depth 10)) -gt $MaxOutputBytes) {
+            $compactFed = [pscustomobject][ordered]@{
+                status       = 'ok'
+                federated    = $federated
+                totalMatches = $totalMatches
+                returned     = 0
+                truncated    = $true
+                hits         = @()
+            }
+            if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $compactFed -Depth 10)) -gt $MaxOutputBytes) {
+                throw 'KB2_OUTPUT_BUDGET_TOO_SMALL'
+            }
+            return $compactFed
+        }
+    }
+    return $fedResp
 }
 
 function Invoke-KbPromoteProposal {
@@ -2724,22 +2812,30 @@ function Invoke-KbFreshnessRadar {
         if ($null -eq $rec) { continue }
         $reasons = [System.Collections.Generic.List[string]]::new()
         $recId = [string](Get-KbSafeProp -Obj $rec -Name 'id' -Default '')
+        $recheckRaw = [string](Get-KbSafeProp -Obj $rec -Name 'recheckAfter' -Default '')
+        if ([string]::IsNullOrWhiteSpace($recheckRaw)) {
+            $recheckRaw = [string](Get-KbSafeProp -Obj $rec -Name 'recheck_after' -Default '')
+        }
         $staleAfter = [string](Get-KbSafeProp -Obj $rec -Name 'stale_after' -Default '')
-        if (-not [string]::IsNullOrWhiteSpace($staleAfter)) {
-            $exp = [DateTimeOffset]::Parse($staleAfter, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
+        $expiryRaw = if (-not [string]::IsNullOrWhiteSpace($recheckRaw)) { $recheckRaw } else { $staleAfter }
+        $hasExpiryCheck = -not [string]::IsNullOrWhiteSpace($expiryRaw)
+        if ($hasExpiryCheck) {
+            $exp = [DateTimeOffset]::Parse($expiryRaw, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
             if ($nowDto -ge $exp) {
                 $reasons.Add('STALE_AFTER_EXPIRED')
             }
         }
         $lockKey = [string](Get-KbSafeProp -Obj $rec -Name 'lockfileKey' -Default '')
         $lockHash = [string](Get-KbSafeProp -Obj $rec -Name 'lockfileSha256' -Default '')
-        if (-not [string]::IsNullOrWhiteSpace($lockKey)) {
+        $hasLockCheck = -not [string]::IsNullOrWhiteSpace($lockKey)
+        if ($hasLockCheck) {
             if (-not $CurrentLockHashes.ContainsKey($lockKey) -or [string]$CurrentLockHashes[$lockKey] -cne $lockHash) {
                 $reasons.Add('LOCKFILE_DRIFT_DETECTED')
             }
         }
         $srcHash = [string](Get-KbSafeProp -Obj $rec -Name 'sourceSha256' -Default '')
-        if (-not [string]::IsNullOrWhiteSpace($srcHash) -and $CurrentSourceHashes.ContainsKey($recId)) {
+        $hasSourceCheck = (-not [string]::IsNullOrWhiteSpace($srcHash)) -and $CurrentSourceHashes.ContainsKey($recId)
+        if ($hasSourceCheck) {
             if ([string]$CurrentSourceHashes[$recId] -cne $srcHash) {
                 $reasons.Add('SOURCE_HASH_DRIFT_DETECTED')
             }
@@ -2747,9 +2843,16 @@ function Invoke-KbFreshnessRadar {
 
         $isStale = ($reasons.Count -gt 0)
         if ($isStale) { $staleCount++ }
+        $freshLabel = if ($isStale) {
+            'STALE_REVIEW_REQUIRED'
+        } elseif (-not $hasExpiryCheck -and -not $hasLockCheck -and -not $hasSourceCheck) {
+            'UNVERIFIED'
+        } else {
+            'FRESH'
+        }
         $results.Add([pscustomobject][ordered]@{
             id              = $recId
-            freshnessStatus = if ($isStale) { 'STALE_REVIEW_REQUIRED' } else { 'FRESH' }
+            freshnessStatus = $freshLabel
             reasons         = @($reasons)
         })
     }

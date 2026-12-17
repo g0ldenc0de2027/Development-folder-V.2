@@ -16,6 +16,8 @@ Import-Module (Join-Path $PSScriptRoot 'lib/ProjectForecast.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib/ProjectCost.psm1')
 $velocityModule = Join-Path $PSScriptRoot 'lib/ProjectVelocity.psm1'
 if (Test-Path -LiteralPath $velocityModule) { Import-Module $velocityModule }
+$studioBackupModule = Join-Path $PSScriptRoot 'lib/StudioBackup.psm1'
+if (Test-Path -LiteralPath $studioBackupModule) { Import-Module $studioBackupModule }
 $kbIndexModule = Join-Path $PSScriptRoot 'lib/KbIndex.psm1'
 if (Test-Path -LiteralPath $kbIndexModule) { Import-Module $kbIndexModule }
 $specEngineModule = Join-Path $PSScriptRoot 'lib/SpecEngine.psm1'
@@ -121,13 +123,17 @@ function Get-StudioStatus {
     }
 
     $backupInfo = [ordered]@{
-        available        = $false
-        latestFile       = $null
-        verifiedSidecar  = $false
-        fileCount        = 0
-        totalBytes       = 0
+        available          = $false
+        latestFile         = $null
+        sidecarPresent     = $false
+        verifiedSidecar    = $false
+        fileCount          = 0
+        totalBytes         = 0
         archiveSha256Short = $null
-        signed           = $false
+        signaturePresent   = $false
+        signed             = $false
+        trustedKey         = $false
+        verificationStatus = 'NONE'
     }
     $backupCandidates = [Collections.Generic.List[string]]::new()
     $envBackupDir = [Environment]::GetEnvironmentVariable('DF_BACKUPS_DIR')
@@ -148,19 +154,44 @@ function Get-StudioStatus {
             $latestZip = $zips[0]
             $backupInfo.available = $true
             $backupInfo.latestFile = $latestZip.Name
-            $backupInfo.signed = (Test-Path -LiteralPath ($latestZip.FullName + '.sig.json') -PathType Leaf)
+            $sigPath = $latestZip.FullName + '.sig.json'
             $sidecarPath = $latestZip.FullName + '.sha256.json'
-            if (Test-Path -LiteralPath $sidecarPath -PathType Leaf) {
+            $backupInfo.sidecarPresent = (Test-Path -LiteralPath $sidecarPath -PathType Leaf)
+            $backupInfo.signaturePresent = (Test-Path -LiteralPath $sigPath -PathType Leaf)
+
+            $verifiedArchive = $null
+            if (Get-Command -Name 'Test-DfBackupArchive' -ErrorAction SilentlyContinue) {
                 try {
-                    $scObj = [IO.File]::ReadAllText($sidecarPath, $utf8) | ConvertFrom-Json
-                    $backupInfo.verifiedSidecar = $true
-                    if ($null -ne $scObj.fileCount) { $backupInfo.fileCount = [int]$scObj.fileCount }
-                    if ($null -ne $scObj.totalBytes) { $backupInfo.totalBytes = [long]$scObj.totalBytes }
-                    if ($scObj.archiveSha256) {
-                        $shaFull = [string]$scObj.archiveSha256
-                        $backupInfo.archiveSha256Short = if ($shaFull.Length -gt 12) { $shaFull.Substring(0, 12) } else { $shaFull }
-                    }
-                } catch {}
+                    $verifiedArchive = Test-DfBackupArchive -ArchivePath $latestZip.FullName
+                } catch {
+                    $verifiedArchive = $null
+                }
+            }
+            if ($null -ne $verifiedArchive -and [string]$verifiedArchive.status -ceq 'pass') {
+                $backupInfo.verifiedSidecar = $true
+                $backupInfo.fileCount = [int]$verifiedArchive.verifiedFiles
+                $backupInfo.totalBytes = [long]$verifiedArchive.totalBytes
+                $shaFull = [string]$verifiedArchive.archiveSha256
+                $backupInfo.archiveSha256Short = if ($shaFull.Length -gt 12) { $shaFull.Substring(0, 12) } else { $shaFull }
+                $backupInfo.signed = [bool]$verifiedArchive.signatureVerified
+                $backupInfo.trustedKey = $false
+                $backupInfo.verificationStatus = if ($backupInfo.signed) { 'VERIFIED_SIGNED' } else { 'VERIFIED_SHA256' }
+            } else {
+                $backupInfo.verifiedSidecar = $false
+                $backupInfo.signed = $false
+                $backupInfo.trustedKey = $false
+                $backupInfo.verificationStatus = if ($backupInfo.sidecarPresent -or $backupInfo.signaturePresent) { 'INVALID' } else { 'UNVERIFIED' }
+                if ($backupInfo.sidecarPresent) {
+                    try {
+                        $scObj = [IO.File]::ReadAllText($sidecarPath, $utf8) | ConvertFrom-Json -ErrorAction Stop
+                        if ($null -ne $scObj.PSObject.Properties['fileCount']) { $backupInfo.fileCount = [int]$scObj.fileCount }
+                        if ($null -ne $scObj.PSObject.Properties['totalBytes']) { $backupInfo.totalBytes = [long]$scObj.totalBytes }
+                        if ($null -ne $scObj.PSObject.Properties['archiveSha256'] -and $scObj.archiveSha256) {
+                            $shaFull = [string]$scObj.archiveSha256
+                            $backupInfo.archiveSha256Short = if ($shaFull.Length -gt 12) { $shaFull.Substring(0, 12) } else { $shaFull }
+                        }
+                    } catch {}
+                }
             }
         }
     }
@@ -179,7 +210,15 @@ function Get-StudioStatus {
             }
         } catch {}
     }
-    $opsLabel = if ($backupInfo.signed) { 'SignedBackup' } elseif ($backupInfo.available) { 'Sha256Backup' } else { 'Pending' }
+    $opsLabel = if ($backupInfo.signed -and $backupInfo.verifiedSidecar) {
+        'SignedBackup'
+    } elseif ($backupInfo.verifiedSidecar) {
+        'Sha256Backup'
+    } elseif ($backupInfo.available) {
+        'UnverifiedBackup'
+    } else {
+        'Pending'
+    }
 
     return [ordered]@{
         studioVersion = $studioVersion
@@ -282,8 +321,11 @@ function Search-StudioKb {
 
     return [ordered]@{
         query           = $q
+        requestedShared = [bool]$IncludeShared
         federated       = $federated
         sharedAvailable = $sharedAvailable
+        scope           = $(if ($federated) { 'local+shared' } else { 'local' })
+        partial         = ([bool]$IncludeShared -and -not $sharedAvailable)
         totalMatches    = if ($null -ne $res -and $null -ne $res.totalMatches) { [int]$res.totalMatches } else { $hits.Count }
         hits            = @($hits)
     }

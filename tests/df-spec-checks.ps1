@@ -514,6 +514,34 @@ try {
     $evTamper = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports -Strict
     Assert-SpecThat ($evTamper.status -ceq 'fail' -and $evTamper.items[0].evidenceIssue -ceq 'EVIDENCE_REPORT_DIGEST_MISMATCH') 'SpecConverge fails closed on EV-ID report SHA-256 mismatch'
 
+    # G03: Uncommitted test edit without HEAD change triggers TEST_MODIFIED_UNCOMMITTED; RequireEvidenceReports enforces commit_sha and test_sha256
+    $testShaBefore = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $evProj 'tests/fr001.test.ps1')))).ToLowerInvariant()
+    $badTestShaRep = (@{ ev_id = 'EV-001'; status = 'PASS'; commit_sha = $evHeadSha; test_sha256 = ('0' * 64) } | ConvertTo-Json -Compress) + "`n"
+    [IO.File]::WriteAllText($repPath, $badTestShaRep, $utf8)
+    $badTestDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$badTestDigest,done`n", $utf8)
+    $g03TestSha = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports -Strict
+    Assert-SpecThat ($g03TestSha.status -ceq 'fail' -and $g03TestSha.items[0].evidenceIssue -ceq 'EVIDENCE_TEST_HASH_MISMATCH') 'G03: SpecConverge detects test_sha256 mismatch in EV-ID report'
+
+    $goodTestShaRep = (@{ ev_id = 'EV-001'; status = 'PASS'; commit_sha = $evHeadSha; test_sha256 = $testShaBefore } | ConvertTo-Json -Compress) + "`n"
+    [IO.File]::WriteAllText($repPath, $goodTestShaRep, $utf8)
+    $goodTestDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$goodTestDigest,done`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $evProj 'tests/fr001.test.ps1'), "exit 23`n", $utf8)
+    $g03Dirty = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports -Strict
+    Assert-SpecThat (
+        $g03Dirty.status -ceq 'fail' -and
+        $g03Dirty.workingTreeDirty -eq $true -and
+        $g03Dirty.items[0].staleReason -ceq 'TEST_MODIFIED_UNCOMMITTED'
+    ) 'G03: SpecConverge -Strict detects uncommitted test edits without HEAD change'
+
+    $missingShaRep = (@{ ev_id = 'EV-001'; status = 'PASS' } | ConvertTo-Json -Compress) + "`n"
+    [IO.File]::WriteAllText($repPath, $missingShaRep, $utf8)
+    $missingShaDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$missingShaDigest,done`n", $utf8)
+    $g03NoCommit = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports -Strict
+    Assert-SpecThat ($g03NoCommit.status -ceq 'fail' -and $g03NoCommit.items[0].evidenceIssue -ceq 'EVIDENCE_REPORT_MISSING_COMMIT_SHA') 'G03: SpecConverge -RequireEvidenceReports rejects report without commit_sha'
+
     $badSrvApi = "openapi: 3.1.0`ninfo: { title: Bad, version: 1.0.0 }`nservers: https://example.invalid`npaths:`n  /ok:`n    get:`n      responses:`n        '200':`n          description: OK`n"
     [IO.File]::WriteAllText((Join-Path $intakeClean 'contracts/openapi.yaml'), $badSrvApi, $utf8)
     $ctBadSrv = Invoke-DfContractAudit -ProjectRoot $intakeClean -Strict
