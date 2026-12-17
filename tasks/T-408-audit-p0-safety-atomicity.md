@@ -1,6 +1,6 @@
 # T-408 — Remediate Main Audit P0 Safety & Atomicity Findings (I01, I02, I03, I05, B01, B02, B03, R02, K02, K03)
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

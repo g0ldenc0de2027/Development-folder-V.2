@@ -1,6 +1,6 @@
 # T-409 — Audit Wave 4: Orchestrator & Control Center P1/P2 Hardening (R03–R08, NEW-09..NEW-11, NEW-14)
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

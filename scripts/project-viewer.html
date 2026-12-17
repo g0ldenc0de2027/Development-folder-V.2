@@ -320,8 +320,9 @@ let hasSnapshot = false;
 let selected;
 let viewGeneration = 0;
 
-async function request(path, method = 'GET') {
-  const response = await fetch(path, {method, cache:'no-store'});
+async function request(path, optionsOrMethod = 'GET') {
+  const opts = typeof optionsOrMethod === 'string' ? { method: optionsOrMethod } : (optionsOrMethod || {});
+  const response = await fetch(path, { method: opts.method || 'GET', signal: opts.signal, cache: 'no-store' });
   if (!response.ok) throw new Error(response.status === 409 ? 'FRAME_CHANGED' : 'REQUEST_FAILED');
   return response.json();
 }
@@ -1867,8 +1868,11 @@ function renderStudioPanel() {
   addMetric(t('studio.profiles'), node('bdi', String(prof.count ?? 0)));
   addMetric(t('studio.sbom'), node('bdi', sc.sbomFormat ?? 'CycloneDX 1.5'));
   const bk = studioSnapshot.backup ?? {};
+  const bkBadge = bk.signed && bk.verifiedSidecar
+    ? ' · SIG'
+    : (bk.verifiedSidecar ? ' · SHA256' : (' · ' + String(bk.verificationStatus ?? 'UNVERIFIED')));
   const bkText = bk.available
-    ? String(bk.latestFile) + ' · ' + String(bk.fileCount ?? 0) + (bk.signed ? ' · SIG' : (bk.verifiedSidecar ? ' · SHA256' : ''))
+    ? String(bk.latestFile) + ' · ' + String(bk.fileCount ?? 0) + bkBadge
     : '—';
   addMetric(t('studio.backup'), node('bdi', bkText));
   addMetric(t('studio.specStatus'), node('bdi', rr.specStatus ?? '—'));
@@ -1909,29 +1913,47 @@ async function loadStudio() {
     if (statusEl) statusEl.textContent = '—';
   }
 }
+let studioKbSeq = 0;
+let studioKbAbort = null;
 async function searchStudioKb() {
   const qInput = byId('studio-kb-q');
   const sharedInput = byId('studio-kb-shared');
   const statusEl = byId('studio-kb-status');
   const listEl = byId('studio-kb-results');
   if (!qInput || !statusEl || !listEl) return;
+  const seq = ++studioKbSeq;
+  if (studioKbAbort) {
+    try { studioKbAbort.abort(); } catch {}
+    studioKbAbort = null;
+  }
   const q = qInput.value.trim();
-  listEl.replaceChildren();
   if (!q) {
+    listEl.replaceChildren();
     statusEl.textContent = '';
     return;
   }
+  const controller = new AbortController();
+  studioKbAbort = controller;
   const params = new URLSearchParams({ q, shared: sharedInput?.checked ? '1' : '0' });
   try {
-    const res = await request('studio-kb?' + params);
+    const res = await request('studio-kb?' + params, { signal: controller.signal });
+    if (seq !== studioKbSeq) return;
     const hits = Array.isArray(res.hits) ? res.hits : [];
-    statusEl.textContent = hits.length ? String(hits.length) + ' / ' + String(res.totalMatches ?? hits.length) : t('studio.kbNoHits');
+    const nextItems = [];
     for (const h of hits) {
       const li = node('li');
       li.append(node('bdi', '[' + h.origin + '] '), node('bdi', h.id), ' — ', node('strong', h.title || h.id), node('div', h.snippet || ''));
-      listEl.append(li);
+      nextItems.push(li);
     }
-  } catch {
+    listEl.replaceChildren(...nextItems);
+    const scopeLabel = res.scope === 'local+shared' ? 'local+shared' : 'local';
+    const baseStatus = hits.length ? String(hits.length) + ' / ' + String(res.totalMatches ?? hits.length) : t('studio.kbNoHits');
+    statusEl.textContent = res.partial
+      ? baseStatus + ' · ' + scopeLabel + ' (' + t('studio.kbShared') + ': UNAVAILABLE — retry)'
+      : baseStatus + ' · ' + scopeLabel;
+  } catch (err) {
+    if (seq !== studioKbSeq || err?.name === 'AbortError') return;
+    listEl.replaceChildren();
     statusEl.textContent = '—';
   }
 }

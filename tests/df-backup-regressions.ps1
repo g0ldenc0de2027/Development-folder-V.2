@@ -378,6 +378,18 @@ try {
     } finally {
         $fakeSigKey.Dispose()
     }
+
+    # B05: Restore drill detects non-catalog file drift in rpoTargetOk / rpoMismatchPaths
+    $driftBak = Invoke-DfBackupRun -ProjectRoot $drillSource -OutDir (Join-Path $fixtureRoot 'b05-drift-out')
+    $nonCatFile = Join-Path $drillSource 'config/drift-check.json'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $nonCatFile))
+    [IO.File]::WriteAllText($nonCatFile, '{"drift":"extra-file-added-after-backup"}' + "`n", $utf8)
+    $driftDrill = Test-DfBackupRestoreDrill -ProjectRoot $drillSource -ArchivePath $driftBak.archivePath -TempRoot $fixtureRoot
+    Assert-That (
+        $driftDrill.integrity -ceq 'pass' -and
+        -not $driftDrill.rpoTargetOk -and
+        @($driftDrill.rpoMismatchPaths | Where-Object { $_ -like '*config/drift-check.json' }).Count -ge 1
+    ) 'B05: Test-DfBackupRestoreDrill detects non-catalog studio file differences in rpoTargetOk'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

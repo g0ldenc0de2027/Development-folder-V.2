@@ -1,10 +1,16 @@
 # T-411 — Audit Wave 6: Desktop Installer, .npmrc / DepsAudit, CI Workflows & Docs P1/P2 (I04, NEW-03..NEW-06, G02, G07, G09)
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 
 - `tasks/T-411-audit-wave6-desktop-deps-ci-docs.md`
+- `tasks/T-410-audit-wave5-kb-viewer-backup-spec.md`
+- `tasks/T-409-audit-wave4-arbiter-cc-p1.md`
+- `tasks/T-408-audit-p0-safety-atomicity.md`
+- `tasks/T-407-fix-configure-local-and-kb-test-env.md`
+- `tasks/T-405-design-system-phase0-and-core.md`
+- `tasks/T-404-operator-desk-phase1-cli.md`
 - `tasks/INDEX.md`
 - `scripts/build-desktop-installer.ps1`
 - `desktop/src/main.mjs`

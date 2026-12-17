@@ -430,7 +430,7 @@ function Load-Catalog([switch]$ValidateOnly) {
         }
         $recReview = $null
         if ($record.ContainsKey('review')) { $recReview = $record['review'] }
-        if ($record.status -cin @('reviewed','accepted')) {
+        if ($record.status -cin @('reviewed','accepted') -or ($isSchema2 -and $record.status -ceq 'superseded' -and $null -ne $recReview)) {
             Assert-Keys $recReview @('by','at','contentSha256','evidence')
             Assert-String $recReview.by
             Assert-NoObviousSecret $recReview.by

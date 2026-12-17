@@ -480,6 +480,12 @@ try {
 
     $dfGcSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/df.ps1'), $utf8)
     Assert-That ($dfGcSrc.Contains('$commitPatchIdCache') -and $dfGcSrc.Contains('$basePatchSetByMb')) 'P3-04: df task gc caches base commit patch-ids across branches'
+
+    # K13: docs/local-knowledge.md documents -MaxDepth 1..4 and df kb graph supports both -MaxDepth and -Hops alias
+    Assert-That ($lkRaw.Contains('-MaxDepth 1..4') -and -not $lkRaw.Contains('[-Hops 1|2]')) 'K13: docs/local-knowledge.md documents -MaxDepth 1..4 for df kb graph'
+    $gDepth = Invoke-FixtureDf -Arguments @('kb', 'graph', '-ProjectRoot', $repoRoot, '-EntityId', 'project:v2', '-MaxDepth', '1', '-Json')
+    $gHops = Invoke-FixtureDf -Arguments @('kb', 'graph', '-ProjectRoot', $repoRoot, '-EntityId', 'project:v2', '-Hops', '1', '-Json')
+    Assert-That ($gDepth.ExitCode -eq 0 -and $gHops.ExitCode -eq 0 -and ($gHops.StdOut | ConvertFrom-Json).count -eq ($gDepth.StdOut | ConvertFrom-Json).count) 'K13: df kb graph accepts both -MaxDepth and compatible -Hops alias'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -1,6 +1,6 @@
 # T-405 — DF Design Engine v2.0 (Phase 0 Spec/Contracts + Phase 0.5 Zero-Dep Core & Control Center Integration)
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 
