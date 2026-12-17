@@ -64,7 +64,14 @@ test('AT-DS-01: all 7 design.* JSON schemas are Draft 2020-12 with unique $id an
 });
 
 test('AT-DS-02 & AT-DS-06: generate.mjs --check passes, CSS <= 22 KiB, motion/density vars exist, 6 dist files match SHA-256', async () => {
-  const checkRun = spawnSync(process.execPath, [path.join(CC_ROOT, 'design-system', 'generate.mjs'), '--check'], {
+  const genPath = path.join(CC_ROOT, 'design-system', 'generate.mjs');
+  const manifestPath = path.join(CC_ROOT, 'design-system', 'dist', 'tokens.manifest.json');
+  const hasDist = await fs.access(manifestPath).then(() => true, () => false);
+  if (!hasDist) {
+    const buildRun = spawnSync(process.execPath, [genPath], { encoding: 'utf8' });
+    assert.equal(buildRun.status, 0, buildRun.stderr || buildRun.stdout);
+  }
+  const checkRun = spawnSync(process.execPath, [genPath, '--check'], {
     encoding: 'utf8',
   });
   assert.equal(checkRun.status, 0, checkRun.stderr || checkRun.stdout);

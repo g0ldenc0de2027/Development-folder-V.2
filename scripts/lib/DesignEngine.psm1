@@ -13,7 +13,7 @@ function Resolve-DfDesignEngineDir {
 function Invoke-DfDesignNodeScript {
     param(
         [Parameter(Mandatory)][string]$ScriptPath,
-        [Parameter(Mandatory)][string[]]$Arguments,
+        [AllowEmptyCollection()][string[]]$Arguments = @(),
         [Parameter(Mandatory)][string]$WorkingDirectory
     )
     if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) {
@@ -189,6 +189,10 @@ function Invoke-DfDesignAudit {
         [IO.File]::Move($tmpFile, $SarifOutPath, $true)
     }
 
+    $manifestFile = Join-Path $engineDir 'dist\tokens.manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) {
+        $null = Invoke-DfDesignTokens -ControlPlaneRoot $ControlPlaneRoot -Mode build
+    }
     $tokensCheck = Invoke-DfDesignTokens -ControlPlaneRoot $ControlPlaneRoot -Mode check
     $passed = ($jsonRes.ExitCode -eq 0) -and ($tokensCheck.status -ceq 'pass')
     if ($Strict -and [double]$report.score -lt 9.0) {

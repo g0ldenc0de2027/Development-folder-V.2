@@ -21,14 +21,18 @@ function Invoke-DfJson([string[]]$Arguments) {
         $psi.ArgumentList.Add($a)
     }
     $p = [Diagnostics.Process]::Start($psi)
-    $out = $p.StandardOutput.ReadToEndAsync()
-    $err = $p.StandardError.ReadToEndAsync()
-    Assert-That ($p.WaitForExit(90000)) 'df.ps1 timeout'
-    [Threading.Tasks.Task]::WaitAll(@($out, $err))
-    return [pscustomobject]@{
-        ExitCode = $p.ExitCode
-        StdOut   = $out.Result
-        StdErr   = $err.Result
+    try {
+        $out = $p.StandardOutput.ReadToEndAsync()
+        $err = $p.StandardError.ReadToEndAsync()
+        Assert-That ($p.WaitForExit(90000)) 'df.ps1 timeout'
+        [Threading.Tasks.Task]::WaitAll(@($out, $err))
+        return [pscustomobject]@{
+            ExitCode = $p.ExitCode
+            StdOut   = $out.Result
+            StdErr   = $err.Result
+        }
+    } finally {
+        $p.Dispose()
     }
 }
 
@@ -42,7 +46,12 @@ try {
     Assert-That ($helpObj.commands.Count -eq 19) 'df help lists 19 commands'
     Assert-That (@($helpObj.commands | ForEach-Object name) -contains 'design') 'design command registered'
 
-    # 2. df design tokens -Mode check -Json
+    # 2. df design tokens -Mode build + check -Json (clean-checkout safe: dist/ is gitignored)
+    $tokBuild = Invoke-DfJson @('design', 'tokens', '-Mode', 'build', '-Json')
+    Assert-That ($tokBuild.ExitCode -eq 0) ("df design tokens build failed: " + $tokBuild.StdErr + " " + $tokBuild.StdOut)
+    $tokBuildObj = $tokBuild.StdOut | ConvertFrom-Json
+    Assert-That ($tokBuildObj.status -ceq 'pass' -and $tokBuildObj.stats.multiAccentSchemes -eq 18) 'tokens build returns 18 schemes'
+
     $tokChk = Invoke-DfJson @('design', 'tokens', '-Mode', 'check', '-Json')
     Assert-That ($tokChk.ExitCode -eq 0) ("df design tokens check failed: " + $tokChk.StdErr)
     $tokObj = $tokChk.StdOut | ConvertFrom-Json
