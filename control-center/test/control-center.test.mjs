@@ -8,6 +8,10 @@ import test from 'node:test';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
+import { App } from '@modelcontextprotocol/ext-apps';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createAntigravityTransport } from '../src/ui/transport.mjs';
 
 import { computeProviderHealth, discoverAllAdapters, discoverAntigravityCatalog, discoverClaudeCatalog, discoverCodexCatalog, discoverCursorCatalog, discoverDeepSeekHarnessCatalog, discoverGitHubCopilotCatalog, discoverGrokBotCatalog, discoverKimiCatalog, discoverKiroCatalog, discoverMiniMaxCodeCatalog, discoverQoderCatalog, discoverWorkBuddyCatalog, discoverXiaomiMimoCatalog, discoverZCodeCatalog, isLoopbackAddress } from '../src/core/adapters.mjs';
 import { readArbiterLedgerSnapshot, writeCliFreshnessToArbiter } from '../src/core/arbiter-bridge.mjs';
@@ -6041,4 +6045,1507 @@ test('T-402 Core Hardening: redact project-analytics.url, serialize cache writes
   assert.equal(fmtElapsed('not-a-valid-iso-date'), '—');
   const svg = renderDailyChartSvg([{ date: '2026-12-15', label: '15.12', totalTokens: 1000, estimatedApiCostUsd: 0.01, cacheSavingsUsd: 0, sessions: 1 }]);
   assert.doesNotMatch(svg, /preserveAspectRatio="none"/i);
+});
+
+// Let a second client commit just before the first acquires its real file lock.
+// No clocks, simulated writes or pauses inside the critical section.
+async function configClients(t) {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const roots = {
+    pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot,
+    v2Root: sb.dir, devFolderRoot: sb.dir, kbRoot: '', configured: true,
+  };
+  function client(sessionToken) {
+    const store = new ControlConfigStore({ roots });
+    const registry = createModuleRegistry([
+      createProjectAnalyticsModule(), createExtensionsSystemModule(),
+      createProjectsFactoryModule(), createUsageEconomicsModule(),
+    ]);
+    return {
+      store,
+      invoke: (name, args) => registry.invokeTool(
+        name, { ...args, _appToken: sessionToken, confirmAction: true }, { roots, store, sessionToken },
+      ),
+    };
+  }
+  const first = client('fixture-one');
+  const other = client('fixture-two');
+  function beforeFirstLock(commit) {
+    const acquire = first.store.withConfigLock.bind(first.store);
+    first.store.withConfigLock = async (...args) => {
+      first.store.withConfigLock = acquire;
+      const result = await commit();
+      assert.equal(result.ok, true);
+      return acquire(...args);
+    };
+  }
+  return { first, other, beforeFirstLock, root: sb.dir, read: () => new ControlConfigStore({ roots }).readControlConfig() };
+}
+
+const fixtureCard = (id) => ({ id, title: id, subcommand: ['task', 'list'] });
+const fixturePlan = (projectId) => ({ projectId, startDate: '2026-12-07', plannedHours: 27 });
+
+// The desktop host bridge is replaced by a local SDK client. Requests and
+// replies still traverse the UI transport, MCP server, registry and storage.
+async function planTransport(t, { projectViewer = null, onReply = (_, reply) => reply } = {}) {
+  const sb = await makeTempSandbox();
+  const roots = {
+    pluginRoot: CC_ROOT, dataDir: sb.dataDir, devFolderRoot: sb.dir,
+    hubRoot: '', kbRoot: '', v2Root: '', configured: true,
+  };
+  const ctx = createControlCenterContext(roots);
+  ctx.registry = createModuleRegistry([createProjectAnalyticsModule()]);
+  ctx.projectViewer = projectViewer;
+  const server = createControlCenterMcpServer(ctx);
+  const client = new Client({ name: 'plan-fixture', version: '1.0.0' }, { capabilities: {} });
+  t.after(async () => {
+    try { await client.close(); } finally {
+      try { await server.close(); } finally { await fs.rm(sb.dir, { recursive: true, force: true }); }
+    }
+  });
+  const [caller, callee] = InMemoryTransport.createLinkedPair();
+  await server.connect(callee);
+  await client.connect(caller);
+  t.mock.method(App.prototype, 'callServerTool', async (request) => onReply(request, await client.callTool(request)));
+  const ui = createAntigravityTransport();
+  const projects = path.join(sb.dir, 'Projects');
+  const linked = path.join(projects, 'linked', 'plan');
+  if (!projectViewer) await fs.mkdir(linked, { recursive: true });
+  return {
+    projects, linked, store: ctx.store, ctx, ui,
+    summary: async () => (await ui.callTool('app_get_dashboard', { skipPrFetch: true })).summaries['project-analytics'],
+    read: () => new ControlConfigStore({ roots }).readControlConfig(),
+    save: (projectId, plannedHours, expectedPlanVersion) => ui.callTool('app_save_project_plan', {
+      projectId, startDate: '2026-12-07', plannedHours, rateRub: 1500, plannedAiUsd: 0, riskBufferPct: 0,
+      ...(expectedPlanVersion === undefined ? {} : { expectedPlanVersion }),
+    }),
+  };
+}
+
+test('T-329: linked and profile-only saves keep their distinct destinations', async (t) => {
+  const { projects, linked, read, save } = await planTransport(t);
+  const file = path.join(linked, 'project-plan.json');
+  await fs.writeFile(file, JSON.stringify({ name: 'Linked', extra: 'keep' }));
+  const backed = await save('linked', 6);
+  assert.equal(backed.ok, true);
+  assert.equal(backed.syncedDiskPath, 'plan/project-plan.json');
+  const disk = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.deepEqual([disk.plannedHours, disk.initialTotalRub, disk.extra], [6, 9000, 'keep']);
+  const local = await save('profile-only', 8);
+  assert.equal(local.ok, true);
+  assert.equal(local.syncedDiskPath, '');
+  await assert.rejects(fs.stat(path.join(projects, 'profile-only')), { code: 'ENOENT' });
+  const cfg = await read();
+  assert.deepEqual([cfg.revision, cfg.projectPlans.linked.plannedHours, cfg.projectPlans['profile-only'].plannedHours], [2, 6, 8]);
+});
+
+test('T-329: a refused project write cannot advance the profile or the success log', async (t) => {
+  const { projects, store, save, read } = await planTransport(t);
+  await save('linked', 6);
+  await save('profile-only', 8);
+  const marker = path.join(projects, 'busy', 'plan');
+  await fs.mkdir(path.dirname(marker));
+  await fs.writeFile(marker, 'fixture marker', { flag: 'wx' });
+  const before = await fs.readFile(store.controlConfigPath, 'utf8');
+  const audit = await fs.readFile(store.operatorAuditPath, 'utf8');
+  const failure = await save('busy', 11).then(() => null, (err) => err);
+  assert.ok(failure instanceof Error);
+  assert.equal(await fs.readFile(marker, 'utf8'), 'fixture marker');
+  const fresh = await read();
+  assert.equal(fresh.revision, 2, 'failed save advanced the profile');
+  assert.equal(fresh.projectPlans.busy, undefined);
+  assert.match(failure.message, /PLAN_FILE_FAILED/);
+  assert.ok(!failure.message.includes(projects));
+  assert.equal(await fs.readFile(store.controlConfigPath, 'utf8'), before);
+  assert.equal(await fs.readFile(store.operatorAuditPath, 'utf8'), audit);
+  await assert.rejects(fs.stat(store.controlConfigPath + '.lock'), { code: 'ENOENT' });
+});
+
+for (const [kind, contents] of [['malformed', '{"unfinished":'], ['non-object', '[]']]) {
+  test(`T-329: a ${kind} linked plan is not treated as a new file`, async (t) => {
+    const { linked, store, save } = await planTransport(t);
+    const file = path.join(linked, 'project-plan.json');
+    await fs.writeFile(file, contents, { flag: 'wx' });
+    await assert.rejects(save('linked', 12), /PLAN_FILE_FAILED/);
+    assert.equal(await fs.readFile(file, 'utf8'), contents);
+    await assert.rejects(fs.stat(store.controlConfigPath), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(store.operatorAuditPath), { code: 'ENOENT' });
+  });
+}
+
+test('T-329: a blocked mirror reports the saved file, not a full success', async (t) => {
+  const { linked, store, save } = await planTransport(t);
+  const lock = store.controlConfigPath + '.lock';
+  await fs.writeFile(lock, 'other fixture writer', { flag: 'wx' });
+  await assert.rejects(save('linked', 13), /PLAN_PROFILE_UNCONFIRMED.*CONFIG_LOCK_TIMEOUT/);
+  const disk = JSON.parse(await fs.readFile(path.join(linked, 'project-plan.json'), 'utf8'));
+  assert.equal(disk.plannedHours, 13);
+  assert.equal(await fs.readFile(lock, 'utf8'), 'other fixture writer');
+  await assert.rejects(fs.stat(store.controlConfigPath), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(store.operatorAuditPath), { code: 'ENOENT' });
+});
+
+for (const id of ['linked', 'profile-only']) {
+  test(`T-329: ${id} audit failure identifies the committed destination`, async (t) => {
+    const { linked, projects, store, save, read } = await planTransport(t);
+    await fs.mkdir(store.operatorAuditPath);
+    const expected = id === 'linked' ? /PLAN_AUDIT_UNCONFIRMED:FILE_AND_PROFILE/ : /PLAN_AUDIT_UNCONFIRMED:PROFILE_ONLY/;
+    await assert.rejects(save(id, 14), expected);
+    const cfg = await read();
+    assert.equal(cfg.revision, 1);
+    assert.equal(cfg.projectPlans[id].plannedHours, 14);
+    if (id === 'linked') {
+      const disk = JSON.parse(await fs.readFile(path.join(linked, 'project-plan.json'), 'utf8'));
+      assert.deepEqual([disk.plannedHours, disk.initialTotalRub], [14, 21000]);
+    } else {
+      await assert.rejects(fs.stat(path.join(projects, id)), { code: 'ENOENT' });
+    }
+    assert.deepEqual(await fs.readdir(store.operatorAuditPath), []);
+  });
+}
+
+test('T-329: publishing a linked plan keeps an independent client update', async (t) => {
+  const { first, other, beforeFirstLock, read, root } = await configClients(t);
+  const dir = path.join(root, 'Projects', 'linked', 'plan');
+  await fs.mkdir(dir, { recursive: true });
+  beforeFirstLock(() => other.invoke('app_register_extension', fixtureCard('parallel-card')));
+  const response = await first.invoke('app_save_project_plan', fixturePlan('linked'));
+  assert.equal(response.syncedDiskPath, 'plan/project-plan.json');
+  const cfg = await read();
+  assert.equal(cfg.projectPlans.linked.plannedHours, 27);
+  assert.deepEqual(cfg.customExtensions.map((card) => card.id), ['parallel-card']);
+  assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'project-plan.json'), 'utf8')).plannedHours, 27);
+});
+
+// Exercise the registered form handlers. Only the desktop host and the small
+// DOM surface used by the form are synthetic; the server writes real fixtures.
+for (const scenario of ['linked', 'profile', 'missing', 'wrong-id', 'unknown-path', 'not-ok', 'audit']) {
+  test(`T-330: plan form reports the actual save destination (${scenario})`, { timeout: 15000 }, async (t) => {
+    const local = scenario === 'profile';
+    const id = local ? 'standalone' : 'linked';
+    let requests = 0;
+    const { linked, read, store } = await planTransport(t, {
+      projectViewer: local ? { getStatus: async () => ({
+        configured: true, running: false, lastFullProjects: [{ id, name: 'Standalone', sources: [] }],
+      }) } : null,
+      onReply(request, reply) {
+        if (request.name !== 'app_save_project_plan') return reply;
+        requests++;
+        const receipt = reply.structuredContent;
+        if (scenario === 'missing') return { content: reply.content };
+        if (scenario === 'wrong-id') return { ...reply, structuredContent: { ...receipt, projectId: 'other' } };
+        if (scenario === 'unknown-path') return { ...reply, structuredContent: { ...receipt, syncedDiskPath: 'other' } };
+        if (scenario === 'not-ok') return { ...reply, structuredContent: { ...receipt, ok: false } };
+        return reply;
+      },
+    });
+    if (scenario === 'audit') await fs.mkdir(store.operatorAuditPath);
+    const panel = { innerHTML: '' };
+    const toasts = { innerHTML: '' };
+    const values = { 'pp-start': '2026-12-07', 'pp-hours': '11', 'pp-rate': '1500', 'pp-ai': '0', 'pp-risk': '0' };
+    let click;
+    const previous = Object.getOwnPropertyDescriptors(globalThis);
+    t.after(() => {
+      for (const key of ['window', 'document']) {
+        if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+        else delete globalThis[key];
+      }
+    });
+    globalThis.window = { scrollY: 0, addEventListener: () => {} };
+    globalThis.document = {
+      activeElement: null, querySelector: () => null,
+      addEventListener(kind, handler) { if (kind === 'click') click = handler; },
+      getElementById(key) {
+        if (key === 'app-root') return panel;
+        if (key === 'toast-stack') return toasts;
+        return Object.hasOwn(values, key) ? { value: values[key] } : null;
+      },
+    };
+    t.mock.method(App.prototype, 'connect', async () => {});
+    t.mock.method(App.prototype, 'getHostCapabilities', () => ({}));
+    t.mock.method(App.prototype, 'getHostContext', () => ({}));
+    const ready = Promise.withResolvers();
+    const interval = globalThis.setInterval;
+    const timer = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+      if (ms !== 5000) return interval(fn, ms, ...args);
+      ready.resolve();
+      return null;
+    });
+    // Do not let an expired toast touch another test's DOM.
+    t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => ms === 4200 ? null : timer(fn, ms, ...args));
+    await import(`../src/ui/app.mjs?plan-form=${scenario}`);
+    await ready.promise;
+    const press = (action) => click({ target: { closest: () => ({ dataset: { action }, classList: { contains: () => false } }) } });
+    const open = () => panel.innerHTML.includes('data-action="submit-project-plan"');
+    await press('open-project-plan');
+    assert.ok(open());
+    await press('submit-project-plan');
+    assert.equal(requests, 1);
+    const profile = await read();
+    assert.equal(profile.projectPlans[id].plannedHours, 11);
+    assert.equal(profile.revision, 1);
+    const file = path.join(linked, 'project-plan.json');
+    if (local) await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+    else assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).plannedHours, 11);
+    const confirmed = local || scenario === 'linked';
+    assert.equal(open(), !confirmed);
+    assert.equal(toasts.innerHTML.includes('toast-err'), !confirmed);
+    if (local) assert.match(toasts.innerHTML, /только в профиле.*Файл проекта не обновлён/);
+    else if (confirmed) assert.match(toasts.innerHTML, /в файле проекта и профиле/);
+    else if (scenario === 'audit') assert.match(toasts.innerHTML, /Файл плана и профиль сохранены.*PLAN_AUDIT_UNCONFIRMED/);
+    else assert.match(toasts.innerHTML, /Сохранение плана не подтверждено/);
+  });
+}
+
+// Only the Viewer HTTP response and process inventory are synthetic. Exercise
+// both bridge ingestion paths, the UI transport and the real save handler.
+async function viewerPlanFixture(t) {
+  const api = await planTransport(t);
+  const { roots } = api.ctx;
+  const viewer = new ProjectViewerBridge({ roots });
+  api.ctx.projectViewer = viewer;
+  t.mock.method(viewer, 'findExternalViewerPids', async () => []);
+  let records = [];
+  const url = 'http://127.0.0.1:8765/fixture/';
+  t.mock.method(globalThis, 'fetch', async (request) => {
+    assert.ok([url + 'summary', url + 'studio', url + 'refresh'].includes(request));
+    return { ok: true, json: async () => request.endsWith('studio') ? {} : records };
+  });
+  const local = path.dirname(api.linked);
+  const other = path.join(api.projects, 'other');
+  const outside = path.join(roots.devFolderRoot, 'OtherWorkspace', 'linked');
+  const file = (root) => path.join(root, 'plan', 'project-plan.json');
+  for (const [root, plannedHours] of [[local, 6], [other, 9], [outside, 14]]) {
+    await fs.mkdir(path.dirname(file(root)), { recursive: true });
+    await fs.writeFile(file(root), JSON.stringify({ plannedHours, startDate: '2026-12-07', marker: 'keep' }));
+  }
+  const load = async (entries) => {
+    records = entries.map(([id, paths]) => ({ id, name: id, sources: paths.map((p) => ({ path: p })) }));
+    await viewer.fetchLiveSnapshots(url);
+  };
+  return { ...api, viewer, load, local, other, outside, file, url };
+}
+
+test('T-331: a Viewer alias reads and saves the same project, even when its local root is second', async (t) => {
+  const { load, local, file, summary, save, read, viewer, outside } = await viewerPlanFixture(t);
+  await load([['viewer', [path.join(path.dirname(outside), 'separate'), local]]]);
+  const data = await summary();
+  assert.equal(data.lifecycleByProject.viewer.plan.plannedHours, 6);
+  assert.deepEqual(data.projects.map((p) => p.id).sort(), ['other', 'viewer']);
+  assert.deepEqual(Object.keys(viewer.lastFullProjects[0].sources[1]).sort(), ['error', 'label', 'updated']);
+  const receipt = await save('viewer', 11);
+  assert.equal(receipt.projectId, 'viewer');
+  assert.equal(receipt.syncedDiskPath, 'plan/project-plan.json');
+  const disk = JSON.parse(await fs.readFile(file(local), 'utf8'));
+  assert.deepEqual([disk.plannedHours, disk.marker], [11, 'keep']);
+  const profile = await read();
+  assert.deepEqual(Object.keys(profile.projectPlans), ['viewer']);
+  assert.equal(profile.projectPlans.viewer.plannedHours, 11);
+  assert.equal((await summary()).lifecycleByProject.viewer.plan.plannedHours, 11);
+  const status = await viewer.getStatus({ fetchLive: false });
+  for (const obj of [data, status, receipt, { ...status.lastFullProjects[0].sources[1] }]) {
+    assert.ok(!JSON.stringify(obj).includes(JSON.stringify(local).slice(1, -1)));
+  }
+});
+
+test('T-331: an explicit Viewer refresh replaces the old binding and preserves the new one', async (t) => {
+  const { load, local, other, file, viewer, url, save } = await viewerPlanFixture(t);
+  await load([['viewer', [local]]]);
+  viewer.url = url;
+  viewer.pid = process.pid;
+  t.mock.method(viewer, 'fetchLiveSnapshots', async () => ({}));
+  t.mock.method(globalThis, 'fetch', async (request) => {
+    assert.equal(request, url + 'refresh');
+    return { ok: true, json: async () => [{ id: 'viewer', sources: [{ path: other }] }] };
+  });
+  await viewer.refreshSnapshot();
+  assert.equal((await save('viewer', 12)).syncedDiskPath, 'plan/project-plan.json');
+  assert.equal(JSON.parse(await fs.readFile(file(other), 'utf8')).plannedHours, 12);
+  assert.equal(JSON.parse(await fs.readFile(file(local), 'utf8')).plannedHours, 6);
+});
+
+for (const scenario of ['same-label', 'two-local', 'shared-local', 'id-conflict', 'missing-local', 'label-only']) {
+  test(`T-331: unresolved Viewer identity leaves files, profile and audit intact (${scenario})`, async (t) => {
+    const { load, local, other, outside, file, projects, viewer, store, summary, save, read } = await viewerPlanFixture(t);
+    const id = scenario === 'id-conflict' ? 'other' : 'viewer';
+    const roots = {
+      'same-label': [outside], 'two-local': [local, other], 'shared-local': [local],
+      'id-conflict': [local], 'missing-local': [path.join(projects, 'archived')], 'label-only': [local],
+    }[scenario];
+    const entries = [[id, roots]];
+    if (scenario === 'shared-local') entries.push(['second', [local]]);
+    await save('independent', 8);
+    await load(entries);
+    if (scenario === 'label-only') viewer.lastFullProjects = JSON.parse(JSON.stringify(viewer.lastFullProjects));
+    const before = await fs.readFile(store.controlConfigPath);
+    const journal = await fs.readFile(store.operatorAuditPath);
+    const bytes = () => Promise.all([local, other, outside].map((p) => fs.readFile(file(p), 'utf8')));
+    const old = await bytes();
+    const data = await summary();
+    await assert.rejects(save(id, 21), (err) => {
+      assert.match(err.message, /PLAN_TARGET_UNCONFIRMED/);
+      assert.ok(!err.message.includes(projects));
+      return true;
+    });
+    if (scenario === 'shared-local') await assert.rejects(save('second', 18), /PLAN_TARGET_UNCONFIRMED/);
+    assert.deepEqual(await bytes(), old);
+    assert.deepEqual(await fs.readFile(store.controlConfigPath), before);
+    assert.deepEqual(await fs.readFile(store.operatorAuditPath), journal);
+    assert.equal((await read()).revision, 1);
+    if (scenario !== 'id-conflict') {
+      assert.ok(data.projects.some((p) => p.id === 'linked'));
+      if (scenario !== 'label-only') assert.notEqual(data.lifecycleByProject[id].plan.plannedHours, 6);
+    }
+  });
+}
+
+test('T-331: direct and genuinely non-local projects retain their distinct destinations', async (t) => {
+  const { load, local, outside, file, save, read } = await viewerPlanFixture(t);
+  await load([['linked', [local]], ['remote', [path.join(path.dirname(outside), 'remote')]]]);
+  assert.equal((await save('linked', 8)).syncedDiskPath, 'plan/project-plan.json');
+  assert.equal((await save('remote', 15)).syncedDiskPath, '');
+  assert.equal(JSON.parse(await fs.readFile(file(local), 'utf8')).plannedHours, 8);
+  const profile = await read();
+  assert.deepEqual([profile.revision, profile.projectPlans.linked.plannedHours, profile.projectPlans.remote.plannedHours], [2, 8, 15]);
+});
+
+// The dashboard comes through the panel's real transport. Check the HTML too:
+// a correct total alone is insufficient if the labour row came from a mirror.
+function planScreen(data, id, tab = 'project-cost') {
+  const state = { dashboard: { summaries: { 'project-analytics': data } }, selectedAnalyticsProjectId: id };
+  return getView(tab).render(state).replace(/<[^>]+>/g, ' ').replace(/\s+/gu, ' ').trim();
+}
+
+async function assertFreshPlan(api) {
+  const file = path.join(api.linked, 'project-plan.json');
+  const profile = await fs.readFile(api.store.controlConfigPath);
+  const project = await fs.readFile(file);
+  api.ctx.store = new ControlConfigStore({ roots: api.ctx.roots });
+  const data = await api.summary();
+  const lc = data.lifecycleByProject.linked;
+  const cost = planScreen(data, 'linked');
+  assert.deepEqual([lc.plan.plannedHours, lc.cost.initialLaborRub, lc.cost.initialTotalRub], [12, 18000, 18000]);
+  assert.equal(data.projectPlans.linked.plannedHours, 12);
+  assert.equal(lc.schedule.baseWorkDays, 2);
+  assert.equal(lc.schedule.plannedEndDate, '2026-12-08');
+  assert.match(cost, /Стартовая оценка труда \(12 ч × 1500 ₽\) 18 000 ₽/);
+  assert.match(cost, /Итого начальная цена проекта 18 000 ₽/);
+  assert.match(planScreen(data, 'linked', 'project-progress'), /12 ч · 1500 ₽\/ч/);
+  assert.deepEqual(await fs.readFile(api.store.controlConfigPath), profile);
+  assert.deepEqual(await fs.readFile(file), project);
+}
+
+test('T-332: a fresh dashboard reads the saved file after the profile lock times out', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const lock = api.store.controlConfigPath + '.lock';
+  await fs.writeFile(lock, 'fixture writer', { flag: 'wx' });
+  await assert.rejects(api.save('linked', 12), /PLAN_PROFILE_UNCONFIRMED:CONFIG_LOCK_TIMEOUT/);
+  assert.equal((await api.read()).projectPlans.linked.plannedHours, 6);
+  await assertFreshPlan(api);
+  assert.equal(await fs.readFile(lock, 'utf8'), 'fixture writer');
+});
+
+test('T-332: a rate edit in an older profile cannot override a second profile’s plan', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const previous = await api.read();
+  const roots = { ...api.ctx.roots, dataDir: path.join(api.ctx.roots.devFolderRoot, 'second-profile') };
+  const other = new ControlConfigStore({ roots });
+  const sessionToken = 'plan-fixture';
+  const registry = createModuleRegistry([createProjectAnalyticsModule(), createUsageEconomicsModule()]);
+  await registry.invokeTool('app_save_project_plan', {
+    projectId: 'linked', startDate: '2026-12-07', plannedHours: 12, rateRub: 1500,
+    plannedAiUsd: 0, riskBufferPct: 0, _appToken: sessionToken,
+  }, { roots, store: other, sessionToken });
+  await registry.invokeTool('app_update_model_pricing', {
+    modelKey: 'fixture-rate', inputPer1M: 2, cachedInputPer1M: 1, outputPer1M: 3, _appToken: sessionToken,
+  }, { roots: api.ctx.roots, store: api.store, sessionToken });
+  const after = await api.read();
+  assert.equal(after.revision, previous.revision + 1);
+  assert.deepEqual(after.projectPlans, previous.projectPlans);
+  assert.equal((await other.readControlConfig()).projectPlans.linked.plannedHours, 12);
+  await assertFreshPlan(api);
+});
+
+test('T-332: an alias uses the file’s hours, plan FX and dates without replacing Viewer actuals or forecasts', async (t) => {
+  const api = await viewerPlanFixture(t);
+  await api.load([['viewer', [api.local]]]);
+  await api.save('viewer', 6);
+  const raw = { source: 'control-center', startDate: '2026-12-07', plannedHours: 16, hoursPerDay: 4, rateRub: 2000, riskBufferPct: 0,
+    plannedAiUsd: 10, rubPerUsdBaseline: 100, initialTotalRub: 33000 };
+  await fs.writeFile(api.file(api.local), JSON.stringify(raw));
+  const viewer = api.viewer.lastFullProjects[0];
+  viewer.cost = { values: { planTotalRub: 777, confirmedTotalRub: 2500, forecastTotalRub: 4100 },
+    exchange: { forecast: { rubPerUsd: 110, source: 'fixture' } } };
+  viewer.dateForecast = { expectedDate: '2026-12-25', medianDate: '2026-12-24' };
+  const data = await api.summary();
+  const lc = data.lifecycleByProject.viewer;
+  assert.deepEqual([lc.plan.plannedHours, lc.plan.rateRub, lc.schedule.baseWorkDays], [16, 2000, 4]);
+  assert.deepEqual([data.projectPlans.viewer.plannedHours, data.projectPlans.linked.plannedHours], [16, 16]);
+  assert.deepEqual([lc.schedule.plannedEndDate, lc.schedule.forecastEndDate], ['2026-12-10', '2026-12-24']);
+  assert.deepEqual([lc.cost.initialAiRub, lc.cost.initialTotalRub, lc.cost.initialTotalUsd], [1000, 33000, 330]);
+  assert.deepEqual([lc.cost.confirmedTotalRub, lc.cost.forecastTotalRub, lc.cost.rubPerUsd], [2500, 4100, 110]);
+  const cost = planScreen(data, 'viewer');
+  assert.match(cost, /Стартовый бюджет ИИ \(\$10 × 100\.00 ₽\) 1 000 ₽/);
+  assert.match(cost, /Прогноз итого 4 100 ₽/);
+  assert.deepEqual(JSON.parse(await fs.readFile(api.file(api.local), 'utf8')), raw);
+  assert.equal((await api.read()).projectPlans.viewer.plannedHours, 6);
+});
+
+for (const [kind, expected] of [
+  ['missing', /Файл плана не найден/],
+  ['broken', /Файл плана повреждён/],
+  ['invalid', /Файл плана повреждён/],
+  ['unreadable', /Не удалось прочитать файл плана/],
+]) {
+  test(`T-332: the panel discloses source status (${kind}) instead of promoting an old mirror`, async (t) => {
+    const api = await planTransport(t);
+    await api.save('later', 73);
+    const file = path.join(api.projects, 'later', 'plan', 'project-plan.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    if (kind === 'unreadable') await fs.mkdir(file);
+    if (kind === 'invalid') await fs.writeFile(file, JSON.stringify({ plannedHours: 'bad' }));
+    if (kind === 'broken') await fs.writeFile(file, '{');
+    const original = await fs.readFile(api.store.controlConfigPath);
+    const data = await api.summary();
+    const screen = planScreen(data, 'later');
+    assert.match(screen, expected);
+    assert.doesNotMatch(screen, /Итого начальная цена проекта|Начальная цена проекта От приёмки/);
+    assert.match(screen, /Начальная смета не подтверждена/);
+    assert.match(screen, /Подтверждённый труд \(факт\)/);
+    assert.ok(!screen.includes(api.projects));
+    assert.notEqual(data.lifecycleByProject.later.plan.plannedHours, 73);
+    assert.ok(!Object.hasOwn(data.projectPlans, 'later'));
+    assert.deepEqual(await fs.readFile(api.store.controlConfigPath), original);
+    if (kind === 'missing') await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  });
+}
+
+test('T-332: the panel flags ambiguous Viewer roots before a save is attempted', async (t) => {
+  const api = await viewerPlanFixture(t);
+  await api.load([['viewer', [api.local, api.other]]]);
+  const data = await api.summary();
+  assert.match(planScreen(data, 'viewer'), /Не удалось однозначно определить проект/);
+  assert.doesNotMatch(planScreen(data, 'viewer'), /Итого начальная цена проекта/);
+  assert.match(planScreen(data, 'viewer', 'project-progress'), /Не удалось однозначно определить проект/);
+});
+
+test('T-332: a contradictory stored total is disclosed, not silently mixed with the components', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const file = path.join(api.linked, 'project-plan.json');
+  const plan = JSON.parse(await fs.readFile(file, 'utf8'));
+  const source = JSON.stringify({ ...plan, initialTotalRub: 18000 });
+  await fs.writeFile(file, source);
+  const data = await api.summary();
+  const screen = planScreen(data, 'linked');
+  assert.match(screen, /Сумма в файле плана.*18 000 ₽.*не совпадает/);
+  assert.match(screen, /Итого начальная цена проекта 9 000 ₽/);
+  assert.equal(data.lifecycleByProject.linked.cost.initialTotalRub, 9000);
+  assert.equal(await fs.readFile(file, 'utf8'), source);
+});
+
+test('T-332: an unlinked profile and a Viewer-only baseline still work without a project file', async (t) => {
+  const projects = [{ id: 'profile', sources: [] }, { id: 'remote', sources: [],
+    cost: { values: { planHours: 32, rateRub: 1700, planTotalRub: 55000, forecastTotalRub: 61200 } } }];
+  const projectViewer = { getStatus: async () => ({ configured: true, lastFullProjects: projects }) };
+  const api = await planTransport(t, { projectViewer });
+  await api.save('profile', 9);
+  const data = await api.summary();
+  assert.equal(data.lifecycleByProject.profile.plan.plannedHours, 9);
+  const remote = data.lifecycleByProject.remote;
+  assert.deepEqual([remote.plan.plannedHours, remote.plan.rateRub, remote.cost.initialTotalRub, remote.cost.forecastTotalRub],
+    [32, 1700, 55000, 61200]);
+  assert.doesNotMatch(planScreen(data, 'remote'), /Файл плана не найден/);
+});
+
+// T-333: keep the real form, transport and storage. Only the host DOM is
+// synthetic. Each imported window retains its own dashboard and draft.
+async function planWindows(t) {
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  t.after(() => {
+    for (const name of ['window', 'document']) {
+      if (previous[name]) Object.defineProperty(globalThis, name, previous[name]);
+      else delete globalThis[name];
+    }
+  });
+  const timer = setTimeout;
+  const interval = setInterval;
+  let ready;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => ms === 4200 ? null : timer(fn, ms, ...args));
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms !== 5000) return interval(fn, ms, ...args);
+    ready.resolve();
+    return null;
+  });
+  t.mock.method(App.prototype, 'connect', async () => {});
+  t.mock.method(App.prototype, 'getHostContext', () => ({}));
+  t.mock.method(App.prototype, 'getHostCapabilities', () => ({}));
+  globalThis.window = { scrollY: 0, addEventListener: () => {} };
+  return async (name) => {
+    const events = {};
+    const fields = {};
+    const toast = { innerHTML: '' };
+    let html;
+    const panel = {
+      get innerHTML() { return html; },
+      set innerHTML(value) {
+        html = value;
+        for (const tag of value.match(/<input\b[^>]*>/g) || []) {
+          const key = tag.match(/id="(pp-[^"]+)"/)?.[1];
+          if (key) fields[key] = { id: key, value: tag.match(/value="([^"]*)"/)?.[1] || '' };
+        }
+      },
+    };
+    const doc = {
+      activeElement: null, querySelector: () => null,
+      addEventListener(event, fn) { events[event] = fn; },
+      getElementById(id) { return id === 'app-root' ? panel : id === 'toast-stack' ? toast : fields[id]; },
+    };
+    const press = async (action) => {
+      globalThis.document = doc;
+      await events.click({ target: { closest: () => ({ dataset: { action }, classList: { contains: () => false } }) } });
+    };
+    globalThis.document = doc;
+    ready = Promise.withResolvers();
+    await import(`../src/ui/app.mjs?parallel=${name}`);
+    await ready.promise;
+    await press('open-project-plan');
+    assert.match(html, /data-action="submit-project-plan"/);
+    return {
+      press, toast, panel,
+      pair: () => [Number(fields['pp-hours'].value), Number(fields['pp-rate'].value)],
+      edit(id, value) {
+        globalThis.document = doc;
+        const target = fields[id];
+        target.value = String(value);
+        events.input({ target });
+      },
+    };
+  };
+}
+
+const planPair = (p) => [p.plannedHours, p.rateRub];
+const readPair = async (file) => planPair(JSON.parse(await fs.readFile(file, 'utf8')));
+const savedBytes = (store, ...files) => Promise.all(
+  [...files, store.controlConfigPath, store.operatorAuditPath].map((file) => fs.readFile(file)),
+);
+
+for (const order of ['hours-first', 'rate-first']) {
+  test(`T-333: a stale form keeps its draft without replacing the first edit (${order})`, { timeout: 15000 }, async (t) => {
+    const api = await planTransport(t);
+    const file = path.join(api.linked, 'project-plan.json');
+    await api.save('linked', 6);
+    const open = await planWindows(t);
+    const hours = await open(order + '-a');
+    const rate = await open(order + '-b');
+    assert.deepEqual(hours.pair(), [6, 1500]);
+    assert.deepEqual(rate.pair(), [6, 1500]);
+    hours.edit('pp-hours', 12);
+    rate.edit('pp-rate', 2200);
+    const [first, stale] = order === 'hours-first' ? [hours, rate] : [rate, hours];
+    const draft = stale.pair();
+    await first.press('submit-project-plan');
+    assert.match(first.toast.innerHTML, /в файле проекта и профиле/);
+    assert.deepEqual(await readPair(file), first.pair());
+    const before = await savedBytes(api.store, file);
+    // A dashboard update must neither upgrade the open form's version nor reset its fields.
+    await stale.press('refresh-now');
+    await stale.press('submit-project-plan');
+    assert.match(stale.toast.innerHTML, /PLAN_CONFLICT/);
+    assert.doesNotMatch(stale.toast.innerHTML, /toast-ok/);
+    assert.match(stale.panel.innerHTML, /data-action="submit-project-plan"/);
+    assert.deepEqual(stale.pair(), draft);
+    assert.deepEqual(await savedBytes(api.store, file), before);
+    await stale.press('close-modal');
+    await stale.press('refresh-now');
+    await stale.press('open-project-plan');
+    assert.deepEqual(stale.pair(), first.pair());
+    stale.edit(order === 'hours-first' ? 'pp-rate' : 'pp-hours', order === 'hours-first' ? 2200 : 12);
+    await stale.press('submit-project-plan');
+    assert.match(stale.toast.innerHTML, /в файле проекта и профиле/);
+    assert.deepEqual(await readPair(file), [12, 2200]);
+    assert.deepEqual(planPair((await api.read()).projectPlans.linked), [12, 2200]);
+  });
+}
+
+test('T-333: a Viewer form cannot follow a changed binding even with identical files', async (t) => {
+  const api = await viewerPlanFixture(t);
+  const { load, local, other, file, store, summary } = api;
+  await api.save('independent', 9);
+  await fs.copyFile(file(local), file(other));
+  await load([['viewer', [local]]]);
+  const version = (await summary()).lifecycleByProject.viewer.planVersion;
+  await load([['viewer', [other]]]);
+  const before = await savedBytes(store, file(local), file(other));
+  await assert.rejects(api.save('viewer', 17, version), /PLAN_CONFLICT/);
+  assert.deepEqual(await savedBytes(store, file(local), file(other)), before);
+  await api.save('viewer', 17, (await summary()).lifecycleByProject.viewer.planVersion);
+  assert.deepEqual(await readPair(file(other)), [17, 1500]);
+  assert.equal((await api.read()).projectPlans.viewer.plannedHours, 17);
+});
+
+test('T-333: creating or removing the file invalidates the open form', async (t) => {
+  const api = await planTransport(t);
+  const file = path.join(api.linked, 'project-plan.json');
+  const version = async () => (await api.summary()).lifecycleByProject.linked.planVersion;
+  const absent = await version();
+  await api.save('linked', 6, absent);
+  const before = await savedBytes(api.store, file);
+  await assert.rejects(api.save('linked', 19, absent), /PLAN_CONFLICT/);
+  assert.deepEqual(await savedBytes(api.store, file), before);
+  const present = await version();
+  await fs.unlink(file);
+  await assert.rejects(api.save('linked', 20, present), /PLAN_CONFLICT/);
+  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  assert.deepEqual(await savedBytes(api.store), before.slice(1));
+});
+
+test('T-333: a profile-only edit checks this plan, not the profile revision', async (t) => {
+  const api = await planTransport(t, { projectViewer: { getStatus: async () => ({
+    lastFullProjects: [{ id: 'solo', sources: [] }],
+  }) } });
+  const version = async () => (await api.summary()).lifecycleByProject.solo.planVersion;
+  const absent = await version();
+  await api.save('independent', 11);
+  assert.equal((await api.save('solo', 6, absent)).syncedDiskPath, '');
+  const original = await version();
+  await api.save('independent', 12);
+  await api.save('solo', 8, original);
+  const before = await savedBytes(api.store);
+  await assert.rejects(api.save('solo', 9, original), /PLAN_CONFLICT/);
+  assert.deepEqual(await savedBytes(api.store), before);
+  const cfg = await api.read();
+  assert.deepEqual([cfg.revision, cfg.projectPlans.solo.plannedHours, cfg.projectPlans.independent.plannedHours], [4, 8, 12]);
+});
+
+test('T-333: a fresh second writer cannot overtake an unfinished mirror', { timeout: 15000 }, async (t) => {
+  const api = await planTransport(t);
+  const file = path.join(api.linked, 'project-plan.json');
+  await api.save('linked', 6);
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const mutate = api.store.mutateControlConfig.bind(api.store);
+  t.mock.method(api.store, 'mutateControlConfig', async (...args) => {
+    paused.resolve();
+    await resume.promise;
+    return mutate(...args);
+  });
+  const first = api.save('linked', 12, (await api.summary()).lifecycleByProject.linked.planVersion);
+  await Promise.race([paused.promise, first]);
+  const { roots } = api.ctx;
+  const store = new ControlConfigStore({ roots });
+  const sessionToken = 'second-writer';
+  const registry = createModuleRegistry([createProjectAnalyticsModule()]);
+  let second;
+  try {
+    const latest = (await api.summary()).lifecycleByProject.linked;
+    assert.deepEqual(planPair(latest.plan), [12, 1500]);
+    assert.equal((await api.read()).projectPlans.linked.plannedHours, 6);
+    // Release A once B has actually met the busy lock or finished saving.
+    const busy = Promise.withResolvers();
+    const open = fs.open.bind(fs);
+    t.mock.method(fs, 'open', async (...args) => {
+      try { return await open(...args); } catch (err) {
+        if (['EEXIST', 'EPERM'].includes(err.code)) busy.resolve();
+        throw err;
+      }
+    });
+    second = registry.invokeTool('app_save_project_plan', {
+      projectId: 'linked', plannedHours: 12, rateRub: 2200,
+      ...(latest.planVersion ? { expectedPlanVersion: latest.planVersion } : {}),
+      startDate: '2026-12-07', plannedAiUsd: 0, riskBufferPct: 0, _appToken: sessionToken,
+    }, { store, sessionToken, roots });
+    await Promise.race([busy.promise, second]);
+  } finally {
+    resume.resolve();
+    await first;
+  }
+  assert.equal((await second).ok, true);
+  const cfg = await api.read();
+  assert.deepEqual(await readPair(file), [12, 2200]);
+  assert.deepEqual(planPair(cfg.projectPlans.linked), [12, 2200]);
+  assert.equal(cfg.revision, 3);
+  const log = (await fs.readFile(store.operatorAuditPath, 'utf8')).trim().split('\n');
+  assert.equal(log.length, 3);
+  assert.match(log.at(-1), /rate=2200/);
+});
+
+test('T-333: an unversioned dashboard cannot turn the form into an unconditional save', { timeout: 15000 }, async (t) => {
+  let writes = 0;
+  const api = await planTransport(t, { onReply(request, result) {
+    if (request.name === 'app_save_project_plan') writes++;
+    if (request.name === 'app_get_dashboard') {
+      delete result.structuredContent.summaries['project-analytics'].lifecycleByProject.linked.planVersion;
+    }
+    return result;
+  } });
+  const win = await (await planWindows(t))('no-version');
+  win.edit('pp-hours', 15);
+  await win.press('submit-project-plan');
+  assert.equal(writes, 0);
+  assert.match(win.toast.innerHTML, /PLAN_VERSION_UNAVAILABLE/);
+  assert.match(win.panel.innerHTML, /data-action="submit-project-plan"/);
+  await assert.rejects(fs.stat(api.store.controlConfigPath), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(path.join(api.linked, 'project-plan.json')), { code: 'ENOENT' });
+});
+
+test('T-333: a profile-only snapshot cannot authorize a new file with the same defaults', async (t) => {
+  const api = await planTransport(t, { projectViewer: { getStatus: async () => ({
+    lastFullProjects: [{ id: 'linked', sources: [] }],
+  }) } });
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  api.ctx.projectViewer = null;
+  await fs.mkdir(api.linked, { recursive: true });
+  await assert.rejects(api.save('linked', 12, version), /PLAN_CONFLICT/);
+  await assert.rejects(fs.stat(api.store.controlConfigPath), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(api.store.operatorAuditPath), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readdir(api.linked), []);
+});
+
+test('T-333: two concurrent edits of one snapshot have exactly one winner across profiles', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const file = path.join(api.linked, 'project-plan.json');
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  const roots = { ...api.ctx.roots, dataDir: path.join(api.ctx.roots.devFolderRoot, 'other-profile') };
+  const other = new ControlConfigStore({ roots });
+  const registry = createModuleRegistry([createProjectAnalyticsModule()]);
+  const sessionToken = 'other-profile';
+  const outcomes = await Promise.allSettled([
+    api.save('linked', 12, version),
+    registry.invokeTool('app_save_project_plan', {
+      ...fixturePlan('linked'), _appToken: sessionToken, ...(version ? { expectedPlanVersion: version } : {}),
+    }, { store: other, roots, sessionToken }),
+  ]);
+  const wins = outcomes.filter((r) => r.status === 'fulfilled');
+  const losses = outcomes.filter((r) => r.status === 'rejected');
+  assert.equal(wins.length, 1);
+  assert.match(losses[0].reason.message, /PLAN_CONFLICT/);
+  const hours = wins[0].value.plan.plannedHours;
+  assert.deepEqual(await readPair(file), [hours, 1500]);
+  const one = await api.read();
+  const two = await other.readControlConfig();
+  assert.deepEqual([one.revision, two.revision], hours === 12 ? [2, 0] : [1, 1]);
+  assert.equal((hours === 12 ? one : two).projectPlans.linked.plannedHours, hours);
+});
+
+test('T-333: reject a Viewer rebind during project lock acquisition', async (t) => {
+  const api = await viewerPlanFixture(t);
+  await api.load([['viewer', [api.local]]]);
+  const version = (await api.summary()).lifecycleByProject.viewer.planVersion;
+  const before = await Promise.all([api.local, api.other].map((p) => fs.readFile(api.file(p))));
+  const open = fs.open.bind(fs);
+  let switched = false;
+  t.mock.method(fs, 'open', async (name, flags, ...rest) => {
+    if (flags === 'wx' && !switched) {
+      switched = true;
+      await api.load([['viewer', [api.other]]]);
+    }
+    return open(name, flags, ...rest);
+  });
+  await assert.rejects(api.save('viewer', 15, version), /PLAN_CONFLICT/);
+  assert.equal(switched, true);
+  assert.deepEqual(await Promise.all([api.local, api.other].map((p) => fs.readFile(api.file(p)))), before);
+  await assert.rejects(fs.stat(api.store.controlConfigPath), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(api.store.operatorAuditPath), { code: 'ENOENT' });
+});
+
+test('T-333: do not publish a profile-only edit if a binding appeared while waiting', async (t) => {
+  const api = await planTransport(t, { projectViewer: { getStatus: async () => ({
+    lastFullProjects: [{ id: 'linked', sources: [] }],
+  }) } });
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  const acquire = api.store.withConfigLock.bind(api.store);
+  t.mock.method(api.store, 'withConfigLock', async (...args) => {
+    api.ctx.projectViewer = null;
+    await fs.mkdir(api.linked, { recursive: true });
+    return acquire(...args);
+  });
+  await assert.rejects(api.save('linked', 12, version), /PLAN_(CONFLICT|TARGET_UNCONFIRMED)/);
+  assert.deepEqual(await fs.readdir(api.linked), []);
+  await assert.rejects(fs.stat(api.store.controlConfigPath), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(api.store.operatorAuditPath), { code: 'ENOENT' });
+});
+
+test('T-333: a busy project fails closed and keeps the other writer’s lock', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const lock = path.join(path.dirname(api.linked), '.project-plan.lock');
+  const file = path.join(api.linked, 'project-plan.json');
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  await fs.writeFile(lock, 'second writer', { flag: 'wx' });
+  const before = await savedBytes(api.store, file, lock);
+  await assert.rejects(api.save('linked', 12, version), /PLAN_LOCK_UNAVAILABLE/);
+  assert.deepEqual(await savedBytes(api.store, file, lock), before);
+});
+
+test('T-333: a failed unlock reports the already committed plan and journal', async (t) => {
+  const api = await planTransport(t);
+  const lock = path.join(path.dirname(api.linked), '.project-plan.lock');
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  const unlink = fs.unlink.bind(fs);
+  t.mock.method(fs, 'unlink', async (file) => {
+    if (file === lock) throw new Error('fixture busy');
+    return unlink(file);
+  });
+  await assert.rejects(api.save('linked', 12, version), /журнал сохранены.*PLAN_LOCK_RELEASE_FAILED/);
+  assert.deepEqual(await readPair(path.join(api.linked, 'project-plan.json')), [12, 1500]);
+  assert.equal((await api.read()).revision, 1);
+  assert.match(await fs.readFile(api.store.operatorAuditPath, 'utf8'), /hours=12/);
+});
+
+// Viewer cost shape from Get-ProjectCost. Keep these values literal: the
+// installer runs this same suite from a standalone copy without scripts/lib.
+function viewerEstimate() {
+  return {
+    state: 'available', asOf: '2026-12-11', scopeVersion: 'one',
+    exchange: {
+      plan: { source: 'manual', rubPerUsd: 100, effectiveDate: '2026-12-01' },
+      forecast: { source: 'manual', rubPerUsd: 100, effectiveDate: '2026-12-10' },
+    },
+    values: {
+      plan: { laborRub: [1500, 3000, 4500], aiRub: [0, 0, 0], aiUsd: [1, 1, 1],
+        totalRub: [1600, 3100, 4600], totalUsd: [16, 31, 46], missingInputs: [] },
+      confirmed: { laborRub: 2000, aiRub: 300, aiUsd: 2 },
+      forecast: { laborRub: [1500, 1500, 1500], aiRub: [0, 0, 0], aiUsd: [1, 1, 1],
+        totalRub: [4100, 4100, 4100], totalUsd: [41, 41, 41], missingInputs: [] },
+    },
+  };
+}
+
+async function costDashboard(t, { linked = false } = {}) {
+  const { ctx, ui, linked: dir } = await planTransport(t);
+  const viewer = new ProjectViewerBridge({ roots: ctx.roots });
+  ctx.projectViewer = viewer;
+  viewer.pid = process.pid;
+  viewer.url = 'http://127.0.0.1:8765/fixture/';
+  t.mock.method(viewer, 'findExternalViewerPids', async () => []);
+  t.mock.method(viewer, 'isConfigured', () => true);
+  const records = [{ id: 'demo', name: 'Demo', sources: linked ? [{ path: path.dirname(dir) }] : [],
+    tasks: [{ id: 'sample', versions: [{ status: 'open' }] }], weightedProgress: { percent: 0 } }];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.ok(url.startsWith(viewer.url));
+    const route = url.slice(viewer.url.length).split('?')[0];
+    assert.ok(['summary', 'refresh', 'studio', 'velocity', 'period', 'project-sdd'].includes(route));
+    return Response.json(['summary', 'refresh'].includes(route) ? records : {});
+  });
+  const read = async (cost) => {
+    records[0].cost = cost;
+    if (!viewer.lastSummary) await viewer.fetchLiveSnapshots();
+    else await ui.callTool('app_project_analytics_query', { action: 'refresh', projectId: 'demo' });
+    const dashboard = await ui.callTool('app_get_dashboard', { skipPrFetch: true });
+    const data = dashboard.summaries['project-analytics'];
+    assert.deepEqual(data.projects[0].cost.values, cost.values ?? null);
+    return {
+      model: data.lifecycleByProject.demo.cost, summary: viewer.lastSummary.projects[0],
+      badge: dashboard.modules.find((m) => m.id === 'project-cost').badge,
+      price: planScreen(data, 'demo'), progress: planScreen(data, 'demo', 'project-progress'),
+    };
+  };
+  return { read, file: path.join(dir, 'project-plan.json') };
+}
+
+test('T-334: both tabs and compact Viewer totals follow an explicit dashboard refresh', async (t) => {
+  const { read } = await costDashboard(t);
+  const source = viewerEstimate();
+  const first = await read(source);
+  source.values.confirmed.laborRub = 4500;
+  source.values.forecast.totalRub = [6600, 6600, 6600];
+  source.values.forecast.totalUsd = [66, 66, 66];
+  const next = await read(source);
+  assert.deepEqual([first, next].map(({ model }) => [model.confirmedTotalRub, model.forecastTotalRub]),
+    [[2500, 4100], [5000, 6600]]);
+  for (const [d, actual, forecast, badge] of [[first, 2500, 4100, '4k ₽'], [next, 5000, 6600, '7k ₽']]) {
+    assert.deepEqual([d.summary.confirmedTotalRub, d.summary.forecastTotalRub, d.badge], [actual, forecast, badge]);
+    assert.deepEqual([d.model.initialTotalRub, d.model.remainingLaborRub, d.model.remainingTotalRub], [3100, 1500, 1600]);
+    for (const screen of [d.price, d.progress]) {
+      assert.ok(screen.includes(actual === 2500 ? 'Факт: 2 500 ₽' : 'Факт: 5 000 ₽'));
+      assert.ok(screen.includes(forecast === 4100 ? '4 100 ₽' : '6 600 ₽'));
+      assert.match(screen, /Остаток прогноза 1 600 ₽/);
+      assert.doesNotMatch(screen, /38 400 ₽|NaN|undefined/);
+    }
+  }
+  assert.match(first.price, /Подтверждённый труд \(факт\) 2 000 ₽/);
+  assert.match(first.price, /Подтверждённые расходы на ИИ 300 ₽ \/ 2,00 \$/);
+  assert.match(next.progress, /Структура бюджета проекта \(6 600 ₽\)/);
+  assert.match(next.price, /Прогноз итого 6 600 ₽ \/ 66,00 \$/);
+});
+
+test('T-334: ranges, stale forecast FX and a different plan FX remain distinct', async (t) => {
+  const { read } = await costDashboard(t);
+  const source = viewerEstimate();
+  source.exchange.plan.rubPerUsd = 80;
+  source.values.plan.totalRub = [1580, 3080, 4580];
+  source.values.plan.totalUsd = [19.75, 38.5, 57.25];
+  source.exchange.forecast = { source: 'cbr', state: 'stale', rubPerUsd: 100, effectiveDate: '2026-12-04' };
+  Object.assign(source.values.forecast, { totalRub: [4100, 5700, 7300], totalUsd: [41, 57, 73],
+    laborRub: [1500, 3000, 4500], aiUsd: [1, 2, 3] });
+  const d = await read(source);
+  assert.deepEqual([d.model.initialTotalRub, d.model.initialTotalUsd, d.model.planRubPerUsd,
+    d.model.forecastTotalRub, d.model.forecastTotalUsd, d.model.rubPerUsd], [3080, 38.5, 80, 5700, 57, 100]);
+  for (const screen of [d.price, d.progress]) {
+    assert.match(screen, /1 580 ₽.*3 080 ₽.*4 580 ₽/);
+    assert.match(screen, /4 100 ₽.*5 700 ₽.*7 300 ₽/);
+    assert.match(screen, /ЦБ.*2026-12-04.*устарел/);
+    assert.match(screen, /центральн/i);
+  }
+});
+
+test('T-334: missing FX does not borrow a plan rate, velocity rate or default', async (t) => {
+  const { read } = await costDashboard(t);
+  const source = viewerEstimate();
+  source.exchange.forecast = { source: 'cbr', state: 'unavailable' };
+  Object.assign(source.values.forecast, { totalRub: null, totalUsd: null, missingInputs: ['exchangeRate'] });
+  const d = await read(source);
+  assert.deepEqual([d.model.rubPerUsd, d.model.confirmedTotalRub, d.model.forecastTotalRub,
+    d.model.forecastTotalUsd, d.model.budgetDeltaRub], [null, null, null, null, null]);
+  assert.deepEqual([d.summary.confirmedTotalRub, d.summary.forecastTotalRub], [null, null]);
+  for (const screen of [d.price, d.progress]) {
+    assert.match(screen, /курс.*недоступен/i);
+    assert.match(screen, /Факт: —/);
+    assert.doesNotMatch(screen, /85\.00 ₽|34 800 ₽|38 400 ₽|NaN/);
+  }
+  assert.match(d.price, /Подтверждённые расходы на ИИ 300 ₽ \/ 2,00 \$/);
+  source.values.confirmed.aiUsd = 0;
+  Object.assign(source.values.forecast, { aiUsd: [0, 0, 0], totalRub: [3800, 3800, 3800] });
+  const rub = await read(source);
+  assert.deepEqual([rub.model.confirmedTotalRub, rub.model.forecastTotalRub, rub.model.forecastTotalUsd], [2300, 3800, null]);
+  assert.match(rub.price, /Прогноз итого 3 800 ₽ \/ —/);
+});
+
+test('T-334: missing expenses keep their known components without reporting zero', async (t) => {
+  const { read } = await costDashboard(t);
+  const source = viewerEstimate();
+  source.values.confirmed.aiUsd = null;
+  Object.assign(source.values.forecast, { totalRub: null, totalUsd: null, missingInputs: ['confirmedCost'] });
+  const d = await read(source);
+  assert.deepEqual([d.model.confirmedAiUsd, d.model.confirmedTotalRub, d.model.forecastTotalRub], [null, null, null]);
+  assert.match(d.price, /Подтверждённые расходы на ИИ 300 ₽ \/ —/);
+  for (const screen of [d.price, d.progress]) {
+    assert.match(screen, /неполны.*подтверждённ/i);
+    assert.doesNotMatch(screen, /Факт: 0 ₽|38 400 ₽/);
+  }
+});
+
+test('T-334: explicit zeroes survive nested, then legacy flat values and a positive control', async (t) => {
+  const { read } = await costDashboard(t);
+  const source = viewerEstimate();
+  for (const section of [source.values.plan, source.values.forecast]) {
+    for (const key of ['laborRub', 'aiRub', 'aiUsd', 'totalRub', 'totalUsd']) section[key] = [0, 0, 0];
+  }
+  source.values.confirmed = { laborRub: 0, aiRub: 0, aiUsd: 0 };
+  for (const values of [source.values, { confirmedTotalRub: 0, planTotalRub: 0, forecastTotalRub: 0, remainingLaborRub: 0 }]) {
+    const d = await read({ ...source, values });
+    assert.deepEqual([d.model.initialTotalRub, d.model.confirmedTotalRub, d.model.forecastTotalRub, d.badge], [0, 0, 0, '0 ₽']);
+    assert.match(d.price, /Прогноз итого 0 ₽/);
+    assert.match(d.progress, /Структура бюджета проекта \(0 ₽\)/);
+  }
+  const flat = await read({ ...source, values: { planTotalRub: 3100, forecastTotalRub: 4100, forecastTotalUsd: 41,
+    confirmedLaborRub: 2000, confirmedAiRub: 300, confirmedAiUsd: 2, confirmedTotalRub: 2500, remainingLaborRub: 1600 } });
+  assert.deepEqual([flat.model.initialTotalRub, flat.model.confirmedTotalRub, flat.model.forecastTotalRub], [3100, 2500, 4100]);
+  assert.match(flat.price, /Прогноз итого 4 100 ₽/);
+});
+
+test('T-334: a linked file owns the initial budget while Viewer owns actuals and forecast', async (t) => {
+  const { read, file } = await costDashboard(t, { linked: true });
+  const raw = { plannedHours: 16, rateRub: 2000, riskBufferPct: 0, plannedAiUsd: 10,
+    rubPerUsdBaseline: 90, initialTotalRub: 32900 };
+  await fs.writeFile(file, JSON.stringify(raw));
+  const d = await read(viewerEstimate());
+  assert.deepEqual([d.model.initialTotalRub, d.model.planRubPerUsd, d.model.confirmedTotalRub,
+    d.model.forecastTotalRub, d.model.budgetDeltaRub], [32900, 90, 2500, 4100, -28800]);
+  assert.match(d.price, /Стартовый бюджет ИИ \(\$10 × 90\.00 ₽\) 900 ₽/);
+  assert.doesNotMatch(d.price, /3 100 ₽/);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), raw);
+});
+
+test('T-334: invalid and incomplete snapshots cannot bring back the last good totals or a flat fallback', async (t) => {
+  const { read } = await costDashboard(t);
+  await read(viewerEstimate());
+  const malformed = viewerEstimate();
+  malformed.values.forecast.totalRub = [4000, null, 4400];
+  malformed.values.forecastTotalRub = 999;
+  const invalid = { ...viewerEstimate(), state: 'invalid' };
+  for (const source of [invalid, malformed, { state: 'available', values: null }, { state: 'unconfigured' }]) {
+    const d = await read(source);
+    assert.deepEqual([d.model.forecastTotalRub, d.summary.forecastTotalRub], [null, null]);
+    assert.doesNotMatch(d.price, /Прогноз итого (?:0|999|4 100|38 400) ₽/);
+    assert.match(d.progress, /Прогноз итого: —/);
+  }
+});
+
+test('T-334: corrupt amounts cannot resurface through a second range or an invalid snapshot', async (t) => {
+  const { read } = await costDashboard(t);
+  for (const bad of [null, '2', false, -1]) {
+    const source = viewerEstimate();
+    source.values.confirmed.aiUsd = bad;
+    const d = await read(source);
+    assert.deepEqual([d.model.confirmedTotalRub, d.model.forecastTotalRub, d.model.forecastTotalUsd], [null, null, null]);
+    for (const screen of [d.price, d.progress]) {
+      assert.doesNotMatch(screen, /4 100 ₽|41,00 \$/);
+      assert.match(screen, /неполны.*подтверждённ/i);
+    }
+  }
+  const invalid = await read({ ...viewerEstimate(), state: 'invalid' });
+  assert.deepEqual([invalid.model.initialTotalRub, invalid.model.forecastTotalRub], [null, null]);
+  assert.doesNotMatch(invalid.price, /38 400 ₽|34 800 ₽|85\.00 ₽/);
+});
+
+test('T-334: native USD survives an absent FX, with no derived RUB or hidden zero', async (t) => {
+  const { read } = await costDashboard(t);
+  const source = viewerEstimate();
+  source.exchange.forecast = { source: 'cbr', state: 'unavailable' };
+  source.values.confirmed = { laborRub: 0, aiRub: 0, aiUsd: 2 };
+  Object.assign(source.values.forecast, { laborRub: [0, 0, 0], aiUsd: [1, 2, 3], totalRub: null,
+    totalUsd: [3, 4, 5], missingInputs: ['exchangeRate'] });
+  const d = await read(source);
+  assert.deepEqual([d.model.confirmedTotalUsd, d.model.forecastTotalUsd, d.model.forecastTotalRub], [2, 4, null]);
+  for (const screen of [d.price, d.progress]) {
+    assert.match(screen, /Факт: — \/ 2,00 \$/);
+    assert.match(screen, /3,00 \$.*4,00 \$.*5,00 \$/);
+  }
+});
+
+test('T-334: preserve legacy decimal strings but not empty, boolean or null amounts', async (t) => {
+  const { read } = await costDashboard(t);
+  const source = { state: 'available', values: { confirmedTotalRub: '2500', forecastTotalRub: '4100', planTotalRub: '3100' } };
+  const d = await read(source);
+  assert.deepEqual([d.model.initialTotalRub, d.summary.confirmedTotalRub, d.summary.forecastTotalRub], [3100, 2500, 4100]);
+  for (const bad of ['', '  ', false, null]) {
+    const malformed = await read({ state: 'available', values: { confirmedTotalRub: bad, forecastTotalRub: bad } });
+    assert.deepEqual([malformed.model.confirmedTotalRub, malformed.model.forecastTotalRub], [null, null]);
+  }
+});
+
+test('T-334: an overflowing confirmed subtotal is never exposed as a currency amount', () => {
+  const cost = viewerEstimate();
+  cost.values.confirmed = { laborRub: Number.MAX_VALUE, aiRub: Number.MAX_VALUE, aiUsd: 0 };
+  const result = computeProjectLifecycleModel({ id: 'demo', cost });
+  assert.equal(result.cost.confirmedTotalRub, null);
+  assert.equal(result.cost.remainingTotalRub, null);
+  assert.doesNotMatch(result.verdict.bullets.join(' '), /∞|Infinity|NaN/);
+});
+
+// ProjectProgress reports accepted weight, not a count of closed cards.
+// Use the same public snapshot shape in these standalone Control Center tests.
+function scopeSnapshot(accepted = 3) {
+  return {
+    id: 'demo', name: 'Demo', sources: [], tasks: [{ id: 'T-001', versions: [{ status: 'merged' }] }],
+    weightedProgress: { projectId: 'demo', state: 'available', scopeVersion: 'v1',
+      asOf: '2026-11-15T12:00:00Z', localDate: '2026-11-15', totalWeight: 3,
+      acceptedWeight: accepted, remainingWeight: 3 - accepted, percent: accepted * 100 / 3 },
+    dateForecast: accepted === 3
+      ? { state: 'completed', method: 'scenario', asOf: '2026-11-15', completedAt: '2026-11-14' }
+      : { state: 'available', method: 'scenario', asOf: '2026-11-15', earliest: '2026-11-17', latest: '2026-11-20' },
+    timeline: { startDate: '2026-11-01', today: '2026-11-15', stages: [] },
+    journal: { state: 'readable' }, cost: viewerEstimate(),
+  };
+}
+
+async function scopeDashboard(t) {
+  const { ctx, ui } = await planTransport(t);
+  const viewer = new ProjectViewerBridge({ roots: ctx.roots });
+  ctx.projectViewer = viewer;
+  viewer.pid = process.pid;
+  viewer.url = 'http://127.0.0.1:8765/fixture/';
+  t.mock.method(viewer, 'findExternalViewerPids', async () => []);
+  t.mock.method(viewer, 'isConfigured', () => true);
+  let snapshot;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.ok(url.startsWith(viewer.url));
+    const route = url.slice(viewer.url.length).split('?')[0];
+    if (route === 'velocity') return Response.json({ series: { daily: [
+      { date: '2026-11-09', commits: 1 }, { date: '2026-11-13', prs: 1 },
+    ] } });
+    return Response.json(['summary', 'refresh'].includes(route) ? [snapshot] : {});
+  });
+  return async (next) => {
+    snapshot = next;
+    if (!viewer.lastSummary) await viewer.fetchLiveSnapshots();
+    await ui.callTool('app_project_analytics_query', { action: 'refresh', projectId: 'demo' });
+    const dashboard = await ui.callTool('app_get_dashboard', { skipPrFetch: true });
+    const data = dashboard.summaries['project-analytics'];
+    return {
+      model: data.lifecycleByProject.demo, project: data.projects[0], compact: viewer.lastSummary.projects[0],
+      badge: dashboard.modules.find((m) => m.id === 'project-progress').badge,
+      screens: ['project-progress', 'project-cost'].map((tab) => planScreen(data, 'demo', tab)),
+    };
+  };
+}
+
+for (const status of ['queued', 'merged', 'done', 'completed', 'ready_for_review']) {
+  test('T-335: auto-discovery keeps acceptance unknown for ' + status, async (t) => {
+    const { linked, ui } = await planTransport(t);
+    const tasks = path.join(path.dirname(linked), 'tasks');
+    await fs.mkdir(tasks);
+    const card = '# T-001\n\nСтатус: ' + status + '\n';
+    await fs.writeFile(path.join(tasks, 'T-001.md'), card);
+    const closed = ['merged', 'done', 'completed'].includes(status) ? 1 : 0;
+    for (const targetEndDate of ['2027-02-12', '2027-03-12']) {
+      const plan = JSON.stringify({ startDate: '2027-01-04', targetEndDate, plannedTasks: 1,
+        plannedHours: 6, hoursPerDay: 6, rateRub: 1500, plannedAiUsd: 0, riskBufferPct: 0 });
+      await fs.writeFile(path.join(linked, 'project-plan.json'), plan);
+      const dashboard = await ui.callTool('app_get_dashboard', { skipPrFetch: true });
+      const data = dashboard.summaries['project-analytics'];
+      const [project] = data.projects;
+      const model = data.lifecycleByProject.linked;
+      assert.equal(project.origin, 'workspace_auto');
+      assert.equal(project.taskCounts.completed, closed);
+      assert.equal(model.schedule.completedAt, '');
+      assert.notEqual(model.schedule.status, 'COMPLETED');
+      assert.equal(model.schedule.forecastEndDate, targetEndDate);
+      assert.equal(model.stages.length, 5);
+      assert.ok(model.stages.every((s) => s.actualDate === '—' && s.state !== 'done'));
+      const wp = project.weightedProgress;
+      assert.deepEqual([wp.acceptedCount, wp.acceptedWeight, wp.remainingWeight, wp.percent], [null, null, null, null]);
+      assert.equal(dashboard.modules.find((m) => m.id === 'project-progress').badge, closed + '/1');
+      for (const tab of ['project-progress', 'project-cost']) {
+        const screen = planScreen(data, 'linked', tab);
+        assert.match(screen, /Приёмка не подтверждена/);
+        assert.match(screen, /Закрыто карточек/);
+        assert.equal((screen.match(/Факт: —/gu) ?? []).length >= 5, true);
+        assert.doesNotMatch(screen, /Проект завершён|Факт завершения|Факт: \d{4}-|Готовность: 100%/);
+      }
+      assert.equal(await fs.readFile(path.join(linked, 'project-plan.json'), 'utf8'), plan);
+      assert.equal(await fs.readFile(path.join(tasks, 'T-001.md'), 'utf8'), card);
+    }
+  });
+}
+
+test('T-335: the accepted scope and its separate dated completion survive refresh; a revocation reopens it', async (t) => {
+  const read = await scopeDashboard(t);
+  const done = await read(scopeSnapshot());
+  assert.equal(done.model.schedule.status, 'COMPLETED');
+  assert.equal(done.model.schedule.completedAt, '2026-11-14');
+  assert.equal(done.model.cost.forecastTotalRub, 4100);
+  assert.equal(done.badge, '100%');
+  assert.equal(done.project.weightedProgress.acceptedCount, null);
+  for (const screen of done.screens) {
+    assert.match(screen, /Принято по весу.*100%/);
+    assert.match(screen, /Факт завершения.*2026-11-14/);
+    assert.doesNotMatch(screen, /Факт: \d{4}-|проект сдан заказчику/i);
+  }
+  const revoked = await read(scopeSnapshot(0));
+  assert.equal(revoked.project.taskCounts.completed, 1);
+  assert.equal(revoked.project.weightedProgress.acceptedWeight, 0);
+  assert.equal(revoked.compact.remainingWeight, 3);
+  assert.equal(revoked.badge, '0%');
+  assert.equal(revoked.model.schedule.completedAt, '');
+  assert.notEqual(revoked.model.schedule.status, 'COMPLETED');
+  assert.equal(revoked.model.schedule.forecastEndDate, '2026-11-20');
+  for (const screen of revoked.screens) {
+    assert.match(screen, /Принято по весу.*0%/);
+    assert.match(screen, /2026-11-17.*2026-11-20/);
+    assert.doesNotMatch(screen, /Факт завершения|2026-11-14|Проект завершён/);
+  }
+});
+
+test('T-335: neither a merge nor 100% accepted weight establishes a date from Git or the plan', async (t) => {
+  const input = scopeSnapshot();
+  input.dateForecast = { state: 'not_assessed', reason: 'completion_date_unavailable' };
+  const d = await (await scopeDashboard(t))(input);
+  assert.equal(d.model.lastGitDate, '2026-11-13');
+  assert.equal(d.model.schedule.completedAt, '');
+  assert.notEqual(d.model.schedule.status, 'COMPLETED');
+  assert.equal(d.project.weightedProgress.acceptedWeight, 3);
+  for (const screen of d.screens) {
+    assert.match(screen, /Дата завершения не подтверждена/);
+    assert.doesNotMatch(screen, /Факт завершения|Проект завершён|Факт: \d{4}-|Готовность: 100%/);
+  }
+  assert.doesNotMatch(d.screens[0], /Фактический остаток/);
+});
+
+test('T-335: stale, incomplete or contradictory progress cannot certify a completion', async (t) => {
+  const read = await scopeDashboard(t);
+  for (const change of [
+    { journal: { state: 'stale' } }, { journal: { state: 'unavailable' } }, { stale: true },
+    ...[{ state: 'incomplete' }, { projectId: 'different' }, { remainingWeight: null },
+      { remainingWeight: false }, { acceptedWeight: 2 }, { scopeVersion: '' }, { percent: null }]
+      .map((overrides) => ({ weightedProgress: { ...scopeSnapshot().weightedProgress, ...overrides } })),
+  ]) {
+    const d = await read({ ...scopeSnapshot(), ...change });
+    assert.deepEqual([d.compact.percent, d.compact.remainingWeight, d.project.weightedProgress.percent], [null, null, null]);
+    assert.notEqual(d.compact.forecastState, 'completed');
+    assert.equal(d.model.schedule.completedAt, '');
+    for (const screen of d.screens) {
+      assert.match(screen, /Приёмка не подтверждена/);
+      assert.doesNotMatch(screen, /Проект завершён|Факт завершения|2026-11-14/);
+    }
+  }
+});
+
+test('T-335: completion requires an explicit valid date at the same cutoff and zero remaining weight', async (t) => {
+  const read = await scopeDashboard(t);
+  for (const override of [
+    { completedAt: null }, { completedAt: '2026-02-30' }, { completedAt: '2026-11-16' },
+    { state: 'available' }, { asOf: '2026-11-13' }, { asOf: undefined },
+  ]) {
+    const input = scopeSnapshot();
+    Object.assign(input.dateForecast, override);
+    const d = await read(input);
+    assert.equal(d.project.dateForecast.completedAt, null);
+    assert.notEqual(d.compact.forecastState, 'completed');
+    assert.notEqual(d.model.schedule.status, 'COMPLETED');
+    assert.equal(d.model.schedule.completedAt, '');
+  }
+  const reopened = await read({ ...scopeSnapshot(0), dateForecast: scopeSnapshot().dateForecast });
+  assert.equal(reopened.model.schedule.completedAt, '');
+  assert.notEqual(reopened.model.schedule.status, 'COMPLETED');
+});
+
+test('T-335: only explicit dates on the corresponding milestones count as actuals', async (t) => {
+  const input = scopeSnapshot(0);
+  input.timeline.stages = [
+    { id: 'start', name: 'Start', plannedDate: '2026-11-01', actualDate: '2026-11-03' },
+    { id: 'end', name: 'End', plannedDate: '2026-11-04', actualDate: null },
+    { id: 'invalid', name: 'Other', plannedDate: '2026-11-05', actualDate: '2026-02-30' },
+  ];
+  const d = await (await scopeDashboard(t))(input);
+  assert.deepEqual(d.model.stages.map((s) => s.actualDate), ['2026-11-03', '—', '—']);
+  for (const screen of d.screens) {
+    assert.match(screen, /Факт: 2026-11-03/);
+    assert.equal((screen.match(/Факт: \d{4}-/gu) ?? []).length, 1);
+  }
+});
+
+test('T-335: gaps in measured remaining weight do not become zero or a Git-based actual', () => {
+  const points = [{ date: '2026-11-13', state: 'available', remainingWeight: 0 },
+    { date: '2026-11-14', state: 'incomplete' }, { date: '2026-11-15', state: 'available', remainingWeight: 3 }];
+  const lc = computeProjectLifecycleModel(scopeSnapshot(0), { periodData: { remainingWork: { state: 'available', points } } });
+  assert.deepEqual(lc.burndown.map((p) => p.actualRemaining), [0, null, 3]);
+  assert.equal(lc.burndown[0].plannedRemaining, 0);
+});
+
+test('T-335: reject a mismatched observation time but accept a legitimate time zone boundary', () => {
+  const original = scopeSnapshot();
+  const check = (asOf) => computeProjectLifecycleModel({
+    ...original, weightedProgress: { ...original.weightedProgress, asOf },
+  }).schedule.completedAt;
+  assert.equal(check('2026-11-14T22:30:00Z'), '2026-11-14');
+  assert.equal(check('2026-11-01T12:00:00Z'), '');
+  assert.equal(check('2026-11-15'), '');
+  assert.equal(check('2026-11-15T12:00:00'), '');
+  assert.equal(check('invalid'), '');
+});
+
+test('T-335: a gap in coverage separates rather than hides measured stretches; Git stays unmeasured', () => {
+  const project = scopeSnapshot();
+  const points = [5, 3, null, 0, 2].map((remainingWeight, i) => ({
+    date: '2026-11-' + (10 + i), state: remainingWeight === null ? 'incomplete' : 'available', remainingWeight,
+  }));
+  const model = computeProjectLifecycleModel(project, { periodData: { remainingWork: { state: 'available', points } } });
+  const data = { projects: [project], lifecycleByProject: { demo: model } };
+  const screen = planScreen(data, 'demo', 'project-progress');
+  assert.match(screen, /Фактический остаток/);
+  assert.match(screen, /Пробелы.*нет подтверждённых данных/);
+  const html = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': data } } });
+  const lines = html.match(/<polyline[^>]+stroke="#f59e0b"[^>]+>/gu) || [];
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((line) => /points="[\d,]+ [\d,]+"/.test(line)));
+  const daily = [{ date: '2026-11-10', commits: 10 }, { date: '2026-11-11', prs: 12 }];
+  const estimate = computeProjectLifecycleModel(project, { velocityAll: { series: { daily } } });
+  assert.deepEqual(estimate.burndown.map((p) => p.actualRemaining), [null, null]);
+});
+
+for (const [name, field, expected] of [
+  ['dash', '- Статус: blocked', 'blocked'],
+  ['star', '* Статус: blocked', 'blocked'],
+  ['markup', '- **Статус:** `blocked`', 'blocked'],
+  ['emphasis', '**Статус:** **blocked**', 'blocked'],
+  ['working', '* Статус: in_progress', 'in_progress'],
+  ['done', '- Статус: done', 'done'],
+  ['review', '- Статус: ready_for_review', 'ready_for_review'],
+  ['custom', '- Статус: xyz_state', 'xyz_state'],
+  ['plain', 'Статус: blocked', 'blocked'],
+  ['heading', '## Статус\r\nblocked', 'blocked'],
+  ['inline', 'Пример: - Статус: blocked\n> Статус: blocked\nСтатус: todo', 'todo'],
+  ['prefix', '-Статус: blocked\nСтатус: blocked_later', 'blocked_later'],
+  ['example', '```md\nСтатус: blocked\n```\n- Статус: todo', 'todo'],
+  ['tilde', '~~~\n* Статус: blocked\n~~~\nСтатус: done', 'done'],
+]) {
+  test('T-337: local task status in both dashboards: ' + name, async (t) => {
+    const { ctx, ui, linked } = await planTransport(t);
+    ctx.registry = createModuleRegistry([createProjectAnalyticsModule(), createQueueWorkbenchesModule()]);
+    ctx.roots.v2Root = path.dirname(linked);
+    const dir = path.join(ctx.roots.v2Root, 'tasks');
+    await fs.mkdir(dir);
+    const file = path.join(dir, 'T-001-sample.md');
+    const raw = '# T-001 SampleTask\n\n' + field + '\n';
+    await fs.writeFile(file, raw);
+    const dashboard = await ui.callTool('app_get_dashboard', { skipPrFetch: true, useCache: false });
+    const [project] = dashboard.summaries['project-analytics'].projects;
+    const v2 = dashboard.summaries['queue-workbenches'].canonicalV2;
+    assert.deepEqual([project.tasks[0].status, v2.items[0].status], [expected, expected]);
+    assert.equal(v2.counts[expected], 1);
+    const blocked = expected === 'blocked';
+    assert.equal(project.taskCounts.blockers, Number(blocked));
+    assert.equal(project.tasks[0].blocker, blocked);
+    assert.equal(project.weightedProgress.acceptedCount, null);
+    const progress = getView('project-progress').render({ dashboard, analyticsTaskFilter: 'blockers' });
+    assert.equal(progress.includes('SampleTask'), blocked);
+    const list = getView('queue-workbenches').render({ dashboard, tasksViewMode: 'v2' });
+    assert.ok(list.includes('SampleTask') && list.includes('>' + expected + '</span>'));
+    assert.equal(await fs.readFile(file, 'utf8'), raw);
+  });
+}
+
+function previewSnapshot(total, position, status = 'blocked', { action = false, blocker = '' } = {}) {
+  const tasks = Array.from({ length: total - 1 }, (_, i) => ({
+    id: 'T-' + String(i + 1).padStart(3, '0'), versions: [{ status: 'done', title: 'Ordinary ' + (i + 1) }],
+  }));
+  tasks.splice(position - 1, 0, {
+    id: 'T-999', action: { required: action }, versions: [{ title: 'MarkerCard', status, blocker }],
+  });
+  return { id: 'demo', name: 'Demo', tasks };
+}
+
+function previewScreen({ project, model }, filter = 'all', search = '') {
+  const data = { projects: [project], lifecycleByProject: { demo: model } };
+  return getView('project-progress').render({
+    dashboard: { summaries: { 'project-analytics': data } },
+    analyticsTaskFilter: filter, analyticsTaskSearch: search,
+  }).replace(/<[^>]+>/g, ' ').replace(/\s+/gu, ' ').trim();
+}
+
+test('T-338: moving one blocked card across the Viewer preview cannot change totals or risk', async (t) => {
+  const read = await scopeDashboard(t);
+  const first = await read(previewSnapshot(351, 1));
+  const last = await read(previewSnapshot(351, 351));
+  assert.deepEqual(last.project.taskCounts, first.project.taskCounts);
+  for (const result of [first, last]) {
+    const { total, completed, remaining, blockers, other } = result.project.taskCounts;
+    assert.deepEqual([total, completed, remaining, blockers, other], [351, 350, 1, 1, 0]);
+    assert.equal(result.model.schedule.acceptedPct, null);
+    assert.equal(result.model.schedule.status, 'AT_RISK');
+    assert.equal(result.project.tasks.length, 350);
+    assert.match(result.screens[0], /Требует внимания: блокеров 1, задач к решению владельца 0/);
+    for (const tab of result.screens) assert.match(tab, /Риск сдвига/);
+  }
+  assert.equal(first.project.tasks[0].id, 'T-999');
+  assert.equal(last.project.tasks.at(-1).id, 'T-350');
+  assert.doesNotMatch(JSON.stringify(last.project), /MarkerCard/);
+});
+
+test('T-338: the filter distinguishes hidden blockers, empty search and a genuinely empty result', async (t) => {
+  const read = await scopeDashboard(t);
+  const tail = await read(previewSnapshot(351, 351));
+  const all = previewScreen(tail);
+  assert.match(all, /Все \(351\)/);
+  assert.match(all, /Поиск и фильтры: первые 350 из 351/);
+  assert.match(all, /Показано 60 из 350/);
+  assert.match(all, /99[,.]7% 350\/351/);
+  assert.equal((all.match(/Ordinary \d+/g) || []).length, 60);
+  const filtered = previewScreen(tail, 'blockers');
+  assert.match(filtered, /Блокеры \(1\)/);
+  assert.match(filtered, /За пределами списка: 1/);
+  assert.doesNotMatch(filtered, /Нет задач по фильтру|MarkerCard/);
+  const first = await read(previewSnapshot(351, 1));
+  assert.match(previewScreen(first, 'blockers'), /MarkerCard/);
+  const search = previewScreen(first, 'blockers', 'no such title');
+  assert.match(search, /В доступной части списка совпадений нет/);
+  assert.doesNotMatch(search, /За пределами списка: 1/);
+  const complete = await read(previewSnapshot(350, 350, 'done'));
+  assert.match(previewScreen(complete, 'blockers'), /Нет задач по фильтру/);
+  assert.doesNotMatch(previewScreen(complete), /Поиск и фильтры: первые/);
+});
+
+test('T-338: the last item is searchable on both sides of the 349 and 350 boundary', async (t) => {
+  const read = await scopeDashboard(t);
+  for (const size of [349, 350, 351, 350]) {
+    const x = await read(previewSnapshot(size, Math.min(size, 350), 'blocked', { action: true }));
+    assert.equal(x.project.tasks.length, Math.min(size, 350));
+    assert.equal(x.project.taskCounts.blockers, 1);
+    assert.equal(x.project.taskCounts.actionsRequired, 1);
+    assert.equal(x.compact.actionsCount, 1);
+    assert.match(previewScreen(x, 'actions', 'markercard'), /MarkerCard/);
+    assert.match(previewScreen(x, 'blockers'), /MarkerCard/);
+  }
+});
+
+for (const [status, expected] of [
+  ['in_progress', [350, 1, 1, 0, 0, 0, 0]], ['ready_for_review', [350, 1, 0, 1, 0, 0, 0]],
+  ['queued', [350, 1, 0, 0, 0, 0, 0]], [' БЛОКЕР ', [350, 1, 0, 0, 1, 0, 0]],
+  ['done', [351, 0, 0, 0, 0, 0, 0]], ['unknown', [350, 0, 0, 0, 0, 1, 0]],
+  ['custom', [350, 0, 0, 0, 0, 0, 1]],
+]) {
+  test('T-338: status and owner action stay independent on both sides of the cap: ' + status, async (t) => {
+    const read = await scopeDashboard(t);
+    for (const pos of [351, 350]) {
+      const x = await read(previewSnapshot(351, pos, status, { action: true }));
+      const { completed, remaining, inWork, reviewAcceptance, blockers, unknown, other, actionsRequired } = x.project.taskCounts;
+      assert.deepEqual([completed, remaining, inWork, reviewAcceptance, blockers, unknown, other], expected);
+      assert.equal(actionsRequired, 1);
+      assert.equal(x.compact.actionsCount, 1);
+      assert.equal(x.project.tasks.some((row) => row.id === 'T-999'), pos === 350);
+      if (blockers && pos === 350) assert.match(previewScreen(x, 'blockers'), /MarkerCard/);
+      if (unknown) assert.match(x.screens[0], /Статус неизвестен 1/);
+    }
+  });
+}
+
+test('T-338: a declared blocker is a risk, not a second status or an extra card', async (t) => {
+  const read = await scopeDashboard(t);
+  for (const pos of [1, 351]) {
+    const x = await read(previewSnapshot(351, pos, 'in_progress', { blocker: 'Awaiting review' }));
+    const { inWork, blockers, remaining } = x.project.taskCounts;
+    assert.deepEqual([inWork, blockers, remaining], [1, 1, 1]);
+    assert.equal(x.model.schedule.status, 'AT_RISK');
+    assert.match(x.screens[0], /В работе 1 .*По статусу заблокировано 0/);
+    assert.equal(previewScreen(x, 'blockers').includes('MarkerCard'), pos === 1);
+  }
+  const both = await read(previewSnapshot(351, 351, 'blocked', { blocker: 'Awaiting review' }));
+  assert.equal(both.project.taskCounts.blockers, 1);
+  assert.match(both.screens[0], /По статусу заблокировано 1/);
+});
+
+test('T-338: one matching blocker can be outside the preview even when 60 rows are visible', async (t) => {
+  const read = await scopeDashboard(t);
+  const input = previewSnapshot(351, 351);
+  for (const card of input.tasks.slice(0, 61)) card.versions[0].status = 'blocked';
+  const result = await read(input);
+  const filtered = previewScreen(result, 'blockers');
+  assert.equal(result.project.taskCounts.blockers, 62);
+  assert.match(filtered, /Блокеры \(62\)/);
+  assert.match(filtered, /Показано 60 из 61/);
+  assert.match(filtered, /За пределами списка: 1/);
+  assert.equal((filtered.match(/Ordinary \d+/g) || []).length, 60);
+  assert.doesNotMatch(filtered, /MarkerCard/);
+  const search = previewScreen(result, 'blockers', 'Ordinary 61');
+  assert.match(search, /Показано 1 из 1/);
+  assert.doesNotMatch(search, /За пределами списка:/);
+});
+
+test('T-338: an empty preview filter does not claim the project has zero matching items', async (t) => {
+  const read = await scopeDashboard(t);
+  const source = await read(previewSnapshot(351, 351, 'blocked', { action: true }));
+  for (const filter of ['blockers', 'actions']) {
+    const text = previewScreen(source, filter);
+    assert.doesNotMatch(text, /Показано 0 из 0/);
+    assert.match(text, /За пределами списка: 1/);
+    assert.match(text, /Откройте полный список в Viewer/);
+  }
+  const local = { ...source, project: { ...source.project, origin: 'workspace_auto' } };
+  assert.doesNotMatch(previewScreen(local), /Откройте полный список в Viewer/);
+});
+
+test('T-338: a rounded percent cannot hide the one remaining blocker among 2001 received cards', async (t) => {
+  const read = await scopeDashboard(t);
+  const snapshot = previewSnapshot(2001, 2001);
+  snapshot.tasks.at(-1).id = 'T-9001';
+  const x = await read(snapshot);
+  assert.equal(x.project.taskCounts.completed, 2000);
+  assert.equal(x.project.taskCounts.blockers, 1);
+  assert.equal(x.project.tasks.length, 350);
+  const data = { projects: [x.project], lifecycleByProject: { demo: x.model } };
+  const html = getView('project-progress').render({ dashboard: { summaries: { 'project-analytics': data } } });
+  assert.match(html, />&lt;100%<\/text>/);
+  assert.doesNotMatch(html, /><100%<\/text>/);
+  assert.equal(x.model.schedule.status, 'AT_RISK');
+  assert.ok(x.model.schedule.workProgressPct < 100);
+  assert.equal(x.model.schedule.acceptedPct, null);
+  assert.match(x.screens[0], /Счётчики учитывают все полученные задачи/);
 });

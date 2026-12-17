@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
 import { resolvePwshExecutable } from './process-supervisor.mjs';
 import { redactSecrets } from './redaction.mjs';
+import { readViewerCost, readViewerProgress } from './project-lifecycle.mjs';
 
 const execFileAsync = promisify(execFile);
 const VIEWER_URL_RE = /https?:\/\/127\.0\.0\.1:\d+\/[A-Fa-f0-9]{16,}\/?/;
@@ -50,9 +51,35 @@ export function findFreeLoopbackPort(preferredPort = 8765) {
   })();
 }
 
+// Keep the Viewer root off public status, including object spread and JSON.
+// A display label alone cannot establish that two projects share a folder.
+const sourceRoots = new WeakMap();
+
+function summarizeSource(source) {
+  const root = typeof source?.path === 'string' ? source.path : '';
+  const summary = {
+    label: path.basename(root) || 'repo',
+    error: source?.error || null,
+    updated: source?.updated || null,
+  };
+  if (path.isAbsolute(root) && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(root))) {
+    sourceRoots.set(summary, root);
+  }
+  return summary;
+}
+
+// Only compare paths here. Never open or return a directory supplied by Viewer.
+// null = confirmed external; undefined = no trustworthy source identity.
+export function localViewerSourceName(source, devFolderRoot) {
+  const root = sourceRoots.get(source);
+  if (!root) return undefined;
+  if (!devFolderRoot || path.relative(path.join(devFolderRoot, 'Projects'), path.dirname(root))) return null;
+  return path.basename(root);
+}
+
+const VIEWER_TASK_PREVIEW_LIMIT = 350;
+
 function summarizeFullProject(p) {
-  const wp = p?.weightedProgress || {};
-  const df = p?.dateForecast || {};
   const cost = p?.cost || {};
   const timeline = p?.timeline || null;
   const rawTasks = Array.isArray(p?.tasks) ? p.tasks : [];
@@ -65,16 +92,21 @@ function summarizeFullProject(p) {
     reviewAcceptance: 0,
     unknown: 0,
     blockers: 0,
+    blockedByStatus: 0,
     actionsRequired: 0,
     other: 0,
   };
 
+  // The payload cap limits details only. Risk flags can overlap a status.
   const compactTasks = [];
   for (const t of rawTasks) {
     const versions = Array.isArray(t?.versions) ? t.versions : [];
     const latest = versions[0] || {};
     const status = String(latest.status || '').trim();
     const sLow = status.toLowerCase();
+    const blockedByStatus = sLow === 'blocked' || sLow === 'блокер';
+    const blocker = blockedByStatus || Boolean(latest.blocker);
+    if (blocker) counts.blockers += 1;
     const actionReq = Boolean(t?.action?.required);
     if (actionReq) counts.actionsRequired += 1;
 
@@ -86,8 +118,8 @@ function summarizeFullProject(p) {
     } else if (['review', 'acceptance', 'ревью', 'приёмка', 'ready_for_review'].includes(sLow)) {
       counts.reviewAcceptance += 1;
       counts.remaining += 1;
-    } else if (['blocked', 'блокер'].includes(sLow)) {
-      counts.blockers += 1;
+    } else if (blockedByStatus) {
+      counts.blockedByStatus += 1;
       counts.remaining += 1;
     } else if (['queued', 'pending', 'open', 'todo', 'в очереди'].includes(sLow)) {
       counts.remaining += 1;
@@ -97,14 +129,14 @@ function summarizeFullProject(p) {
       counts.other += 1;
     }
 
-    if (compactTasks.length >= 350) continue;
+    if (compactTasks.length >= VIEWER_TASK_PREVIEW_LIMIT) continue;
     compactTasks.push({
       id: String(t?.id || ''),
       title: String(latest.title || t?.id || ''),
       status: status || 'unknown',
       hash: String(latest.hash || ''),
       priority: String(latest.priority || ''),
-      blocker: sLow === 'blocked' || Boolean(latest.blocker),
+      blocker,
       actionRequired: actionReq,
       actionReason: String(t?.action?.reason || ''),
       actionText: String(t?.action?.text || ''),
@@ -119,42 +151,12 @@ function summarizeFullProject(p) {
     stale: Boolean(p?.stale),
     historyConfigured: Boolean(p?.historyConfigured),
     snapshotAt: p?.snapshotAt || null,
-    sources: Array.isArray(p?.sources)
-      ? p.sources.map((s) => ({
-          label: path.basename(String(s?.path || '')) || 'repo',
-          error: s?.error || null,
-          updated: s?.updated || null,
-        }))
-      : [],
+    sources: Array.isArray(p?.sources) ? p.sources.map(summarizeSource) : [],
     queue: p?.queue ? { id: String(p.queue.id || ''), stale: Boolean(p.queue.stale), updated: p.queue.updated || null } : null,
     evidence: p?.evidence || null,
     journal: p?.journal || null,
     frame: p?.frame || null,
-    weightedProgress: {
-      state: String(wp.state || 'unknown'),
-      percent: Number.isFinite(Number(wp.percent)) ? Math.round(Number(wp.percent) * 10) / 10 : null,
-      acceptedWeight: Number.isFinite(Number(wp.acceptedWeight)) ? Number(wp.acceptedWeight) : null,
-      totalWeight: Number.isFinite(Number(wp.totalWeight)) ? Number(wp.totalWeight) : null,
-      remainingWeight: Number.isFinite(Number(wp.remainingWeight)) ? Number(wp.remainingWeight) : null,
-      acceptedCount: Number.isFinite(Number(wp.acceptedCount)) ? Number(wp.acceptedCount) : null,
-      totalItems: Number.isFinite(Number(wp.totalItems)) ? Number(wp.totalItems) : null,
-      scopeVersion: wp.scopeVersion || null,
-      asOf: wp.asOf || null,
-      localDate: wp.localDate || null,
-    },
-    dateForecast: {
-      state: String(df.state || 'unknown'),
-      method: typeof df.method === 'string' ? df.method : null,
-      asOf: df.asOf ?? null,
-      earliest: df.earliest ?? null,
-      latest: df.latest ?? null,
-      expectedDate: df.expectedDate || df.medianDate || null,
-      medianDate: df.medianDate || df.expectedDate || null,
-      optimisticDate: df.optimisticDate || null,
-      pessimisticDate: df.pessimisticDate || null,
-      completedAt: df.completedAt || null,
-      remainingWorkDays: Number.isFinite(Number(df.remainingWorkDays)) ? Number(df.remainingWorkDays) : null,
-    },
+    ...readViewerProgress(p),
     cost: {
       state: String(cost.state || 'unknown'),
       asOf: cost.asOf || null,
@@ -179,23 +181,25 @@ function summarizeFullProject(p) {
 function summarizeViewerProjects(raw) {
   const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : []);
   return list.slice(0, 12).map((p) => {
-    const wp = p?.weightedProgress || {};
-    const df = p?.dateForecast || {};
-    const costVals = p?.cost?.values || {};
+    const { weightedProgress: wp, dateForecast: df } = readViewerProgress(p);
+    const { confirmedTotalRub, forecastTotalRub } = readViewerCost(p?.cost);
     const tasks = Array.isArray(p?.tasks) ? p.tasks : [];
     const actionsCount = tasks.filter((t) => Boolean(t?.action?.required)).length;
     return {
       id: String(p?.id || ''),
       name: String(p?.name || p?.id || 'Project'),
-      progressState: String(wp.state || 'unknown'),
-      percent: Number.isFinite(Number(wp.percent)) ? Math.round(Number(wp.percent) * 10) / 10 : null,
-      remainingWeight: Number.isFinite(Number(wp.remainingWeight)) ? Number(wp.remainingWeight) : null,
-      forecastState: String(df.state || 'unknown'),
-      medianDate: df.medianDate || df.expectedDate || null,
-      pessimisticDate: df.pessimisticDate || null,
+      progressState: wp.state,
+      percent: wp.percent,
+      remainingWeight: wp.remainingWeight,
+      forecastState: df.state,
+      medianDate: df.medianDate,
+      pessimisticDate: df.pessimisticDate,
+      earliest: df.earliest,
+      latest: df.latest,
+      completedAt: df.completedAt,
       costState: String(p?.cost?.state || 'unknown'),
-      confirmedTotalRub: Number.isFinite(Number(costVals.confirmedTotalRub)) ? Number(costVals.confirmedTotalRub) : null,
-      forecastTotalRub: Number.isFinite(Number(costVals.forecastTotalRub)) ? Number(costVals.forecastTotalRub) : null,
+      confirmedTotalRub,
+      forecastTotalRub,
       queueStale: Boolean(p?.queue?.stale),
       tasksCount: tasks.length,
       actionsCount,

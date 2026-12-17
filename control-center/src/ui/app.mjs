@@ -1886,6 +1886,7 @@ document.addEventListener('click', async (ev) => {
         projectId: proj.id,
         name: proj.name,
         ...(lc?.plan || {}),
+        expectedPlanVersion: lc?.planVersion,
         startDate: lc?.plan?.startDate || lc?.startDate || '',
       };
       return render();
@@ -1893,8 +1894,12 @@ document.addEventListener('click', async (ev) => {
     if (action === 'submit-project-plan') {
       const pp = state.projectPlanModal;
       if (!pp) return;
-      await transport.callTool('app_save_project_plan', {
+      if (!pp.expectedPlanVersion) {
+        return addToast('Версия плана не подтверждена. Проверьте источник, обновите панель и откройте план заново. (PLAN_VERSION_UNAVAILABLE)', 'err');
+      }
+      const receipt = await transport.callTool('app_save_project_plan', {
         projectId: pp.projectId,
+        expectedPlanVersion: pp.expectedPlanVersion,
         startDate: document.getElementById('pp-start')?.value || '',
         targetEndDate: document.getElementById('pp-end')?.value || '',
         plannedTasks: Number(document.getElementById('pp-tasks')?.value || 12),
@@ -1905,9 +1910,15 @@ document.addEventListener('click', async (ev) => {
         plannedAiUsd: Number(document.getElementById('pp-ai')?.value || 200),
         riskBufferPct: Number(document.getElementById('pp-risk')?.value || 20),
       });
+      if (receipt?.ok !== true || receipt.projectId !== pp.projectId ||
+          !['', 'plan/project-plan.json'].includes(receipt.syncedDiskPath)) {
+        return addToast('Сохранение плана не подтверждено. Сверьте профиль и файл перед повтором.', 'err');
+      }
       state.projectPlanModal = null;
       await refreshDashboard(true);
-      return addToast('План сроков и бюджета сохранён');
+      return addToast(receipt.syncedDiskPath
+        ? 'План сохранён в файле проекта и профиле.'
+        : 'План сохранён только в профиле. Файл проекта не обновлён.');
     }
     if (action === 'analytics-period') {
       const days = Number(btn.dataset.days) || 7;
@@ -2878,8 +2889,20 @@ function renderWithCaretPreserved(updateStateFn, targetId) {
   }
 }
 
+// Preserve the draft and its opening version when a dashboard refresh
+// rebuilds the modal.
+const planFields = {
+  'pp-start': 'startDate', 'pp-end': 'targetEndDate', 'pp-tasks': 'plannedTasks',
+  'pp-hours': 'plannedHours', 'pp-hpd': 'hoursPerDay', 'pp-wpw': 'workDaysPerWeek',
+  'pp-rate': 'rateRub', 'pp-ai': 'plannedAiUsd', 'pp-risk': 'riskBufferPct',
+};
+
 document.addEventListener('input', (ev) => {
   const id = ev.target.id;
+  if (state.projectPlanModal && Object.hasOwn(planFields, id)) {
+    state.projectPlanModal[planFields[id]] = ev.target.value;
+    return;
+  }
   if (id === 'log-search-input') {
     renderWithCaretPreserved(() => { state.logSearch = ev.target.value; }, id);
   }

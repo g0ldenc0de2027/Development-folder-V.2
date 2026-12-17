@@ -6,6 +6,7 @@ import { isCtrl03ProtectedPath, readJsonSafe, writeJsonAtomic } from '../core/co
 import { runDfCli } from '../core/df-runner.mjs';
 import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
 import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
+import { readTaskCardStatus } from '../core/task-card-status.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_ARTIFACT_BYTES = 120 * 1024;
@@ -124,8 +125,7 @@ async function collectCanonicalV2Tasks(v2Root) {
       } catch {
         continue;
       }
-      const stMatch = /^(?:##\s*Статус\s*[\r\n]+|Статус\s*:\s*)([a-z0-9_-]+)/im.exec(raw);
-      const status = stMatch ? stMatch[1].trim().toLowerCase() : 'unknown';
+      const status = readTaskCardStatus(raw).toLowerCase() || 'unknown';
       const h1Match = /^#\s+(.+)$/m.exec(raw);
       const title = h1Match ? h1Match[1].trim() : cf.name;
       counts[status] = (counts[status] || 0) + 1;
