@@ -298,7 +298,7 @@ $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json exits 0'
 $help = $helpRes.StdOut | ConvertFrom-Json
 $cmdNames = @($help.commands | ForEach-Object name)
-Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,spec,pr,viewer,mcp,agents,new,handover,backup,deps,profile,template,orch,design') 'df help exposes all 19 commands'
+Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,spec,pr,viewer,mcp,agents,new,handover,backup,deps,profile,template,orch,design,desk,ask,approve') 'df help exposes all 22 commands'
 
 # CLI discovery and Studio smoke
 $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
@@ -411,7 +411,7 @@ $relChecksOk = (
     $relJson.checks.changelogEntry.pass -and
     $relJson.checks.changelogEntry.exists -and
     $relJson.checks.guidesParity.pass -and
-    $relJson.checks.guidesParity.commandCount -eq 19 -and
+    $relJson.checks.guidesParity.commandCount -eq 22 -and
     $relJson.checks.guidesParity.missingSectionsRu.Count -eq 0 -and
     $relJson.checks.guidesParity.missingSectionsEn.Count -eq 0 -and
     $relJson.checks.kbReleaseReady.pass -and
@@ -640,3 +640,4 @@ try {
 
 & (Join-Path $PSScriptRoot 'df-spec-checks.ps1') -V2Root $repoRoot
 & (Join-Path $PSScriptRoot 'df-workflow-checks.ps1') -V2Root $repoRoot
+& (Join-Path $PSScriptRoot 'df-desk-checks.ps1') -V2Root $repoRoot

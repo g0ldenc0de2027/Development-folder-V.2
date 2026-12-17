@@ -1,6 +1,6 @@
 # T-403 — Operator Desk (DF-only Studio Desk) specification and contracts
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 

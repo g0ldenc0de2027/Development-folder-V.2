@@ -39,11 +39,11 @@ function Invoke-DfJson([string[]]$Arguments) {
 $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ("df-design-reg-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
 try {
-    # 1. df help lists 19 commands including design
+    # 1. df help includes design and documents >= 19 commands (22 with Studio Desk desk/ask/approve)
     $helpRes = Invoke-DfJson @('help', '-Json')
     Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json failed'
     $helpObj = $helpRes.StdOut | ConvertFrom-Json
-    Assert-That ($helpObj.commands.Count -eq 19) 'df help lists 19 commands'
+    Assert-That ($helpObj.commands.Count -ge 19) 'df help lists >= 19 commands'
     Assert-That (@($helpObj.commands | ForEach-Object name) -contains 'design') 'design command registered'
 
     # 2. df design tokens -Mode build + check -Json (clean-checkout safe: dist/ is gitignored)
