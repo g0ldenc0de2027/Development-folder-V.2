@@ -1,0 +1,103 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Assert-That([bool]$Cond, [string]$Msg) {
+    if (-not $Cond) { throw "ASSERTION_FAILED: $Msg" }
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$dfScript = Join-Path $repoRoot 'scripts\df.ps1'
+
+function Invoke-DfJson([string[]]$Arguments) {
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = (Get-Process -Id $PID).Path
+    $psi.WorkingDirectory = $repoRoot
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    foreach ($a in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $dfScript) + $Arguments) {
+        $psi.ArgumentList.Add($a)
+    }
+    $p = [Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEndAsync()
+    $err = $p.StandardError.ReadToEndAsync()
+    Assert-That ($p.WaitForExit(90000)) 'df.ps1 timeout'
+    [Threading.Tasks.Task]::WaitAll(@($out, $err))
+    return [pscustomobject]@{
+        ExitCode = $p.ExitCode
+        StdOut   = $out.Result
+        StdErr   = $err.Result
+    }
+}
+
+$tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ("df-design-reg-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
+try {
+    # 1. df help lists 19 commands including design
+    $helpRes = Invoke-DfJson @('help', '-Json')
+    Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json failed'
+    $helpObj = $helpRes.StdOut | ConvertFrom-Json
+    Assert-That ($helpObj.commands.Count -eq 19) 'df help lists 19 commands'
+    Assert-That (@($helpObj.commands | ForEach-Object name) -contains 'design') 'design command registered'
+
+    # 2. df design tokens -Mode check -Json
+    $tokChk = Invoke-DfJson @('design', 'tokens', '-Mode', 'check', '-Json')
+    Assert-That ($tokChk.ExitCode -eq 0) ("df design tokens check failed: " + $tokChk.StdErr)
+    $tokObj = $tokChk.StdOut | ConvertFrom-Json
+    Assert-That ($tokObj.status -ceq 'pass' -and $tokObj.stats.multiAccentSchemes -eq 18) 'tokens check returns 18 schemes'
+
+    # 3. df design tokens -Target all -OutDir <tmp>
+    $targetsOut = Join-Path $tmpRoot 'targets'
+    $tokAll = Invoke-DfJson @('design', 'tokens', '-Target', 'all', '-OutDir', $targetsOut, '-Json')
+    Assert-That ($tokAll.ExitCode -eq 0) 'df design tokens -Target all failed'
+    foreach ($f in @('df-theme.tailwind.css', 'df-tokens.ts', 'df_tokens.g.dart', 'DfTokens.g.xaml', 'df-cli-theme.json', 'df-variables.dtcg.json')) {
+        Assert-That (Test-Path -LiteralPath (Join-Path $targetsOut $f) -PathType Leaf) "missing compiled target $f"
+    }
+
+    # 4. df design synthesize & themes & catalog
+    $syn = Invoke-DfJson @('design', 'synthesize', '-ProjectId', 'reg-app', '-Domain', 'fintech analytics', '-IdentityMode', 'bespoke', '-Json')
+    Assert-That ($syn.ExitCode -eq 0) 'df design synthesize failed'
+    $synObj = $syn.StdOut | ConvertFrom-Json
+    Assert-That ($synObj.conceptCount -eq 3 -and $synObj.allBelowPortfolioThreshold) 'synthesizer yields 3 bespoke concepts < 0.35'
+
+    $th = Invoke-DfJson @('design', 'themes', '-Json')
+    Assert-That ($th.ExitCode -eq 0 -and ($th.StdOut | ConvertFrom-Json).totalCombinations -eq 18) 'df design themes returns 18 combinations'
+
+    $cat = Invoke-DfJson @('design', 'catalog', '-Query', 'devtools ide', '-Json')
+    Assert-That ($cat.ExitCode -eq 0 -and ($cat.StdOut | ConvertFrom-Json).results[0].id -ceq 'industrial-precision') 'BM25 catalog finds industrial-precision'
+
+    # 5. df design audit & df gate -Design -SarifOutPath
+    $sarifPath = Join-Path $tmpRoot 'design.sarif.json'
+    $gateRes = Invoke-DfJson @('gate', '-Design', '-Strict', '-SarifOutPath', $sarifPath, '-Json')
+    Assert-That ($gateRes.ExitCode -eq 0) ("df gate -Design failed: " + $gateRes.StdErr + " " + $gateRes.StdOut)
+    $gateObj = $gateRes.StdOut | ConvertFrom-Json
+    Assert-That ($gateObj.status -ceq 'pass' -and $gateObj.blockerCount -eq 0) 'df gate -Design -Strict passed with 0 blockers'
+    Assert-That (Test-Path -LiteralPath $sarifPath -PathType Leaf) 'SARIF file written'
+    $sarifJson = Get-Content -LiteralPath $sarifPath -Raw -Encoding utf8 | ConvertFrom-Json
+    Assert-That ($sarifJson.version -ceq '2.1.0') 'SARIF 2.1.0 generated'
+
+    # 6. df new -Profiles ts-web generates design/*.json (real hash + archetype axes) + 10 localized locales
+    $projOut = Join-Path $tmpRoot 'projects'
+    New-Item -ItemType Directory -Path $projOut -Force | Out-Null
+    $newRes = Invoke-DfJson @('new', '-Name', 'ds-smoke-web', '-Destination', $projOut, '-Profiles', 'ts-web', '-Tier', 'C2', '-RiskProfile', 'Lite', '-IdentityMode', 'bespoke', '-PaletteMode', 'multi-accent', '-DesignArchetype', 'telemetry-finops', '-Json')
+    Assert-That ($newRes.ExitCode -eq 0) ("df new failed: " + $newRes.StdErr)
+    $projDir = Join-Path $projOut 'ds-smoke-web'
+    foreach ($rel in @('design/design-brief.json', 'design/design-dna.json', 'design/ux-states.json', 'locales/ru.json', 'locales/ar.json', 'locales/hi.json', 'locales/bn.json', 'locales/zh-Hans.json')) {
+        Assert-That (Test-Path -LiteralPath (Join-Path $projDir $rel) -PathType Leaf) "missing scaffold file $rel"
+    }
+    $dnaJson = Get-Content -LiteralPath (Join-Path $projDir 'design/design-dna.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    Assert-That ($dnaJson.archetype -ceq 'telemetry-finops' -and $dnaJson.axes.grid.columns_desktop -eq 16) 'design-dna matches selected telemetry-finops archetype'
+    Assert-That ($dnaJson.portfolio_fingerprint.vector_hash -cmatch '^[0-9a-f]{64}$' -and $dnaJson.portfolio_fingerprint.vector_hash -cne ('0' * 64)) 'design-dna carries non-zero SHA-256 vector_hash'
+    $arJson = Get-Content -LiteralPath (Join-Path $projDir 'locales/ar.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    Assert-That ($arJson.dir -ceq 'rtl' -and $arJson.scriptPolicy.lineHeightMin -eq 1.5 -and $arJson.status.loading -cne 'loading') 'ar locale declares RTL, lineHeightMin=1.5, and localized copy'
+    $ruJson = Get-Content -LiteralPath (Join-Path $projDir 'locales/ru.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    Assert-That ($ruJson.status.loading -cne 'loading') 'ru locale carries localized copy'
+
+    Write-Output 'DF-DESIGN-REGRESSIONS=PASS'
+} finally {
+    if (Test-Path -LiteralPath $tmpRoot) {
+        Remove-Item -LiteralPath $tmpRoot -Recurse -Force
+    }
+}

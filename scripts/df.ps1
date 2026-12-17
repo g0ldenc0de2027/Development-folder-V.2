@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $cliVersion = '1.0.0-v3.22'
-$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template', 'orch')
+$dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template', 'orch', 'design')
 
 function Fail([string]$Code) {
     throw $Code
@@ -575,7 +575,8 @@ switch ($commandKey) {
                 [ordered]@{ name = 'deps'; summary = 'Audit dependency quarantine, lockfiles, and pinning or generate CycloneDX 1.5 SBOM across stack profiles (audit, sbom)' },
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
                 [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' },
-                [ordered]@{ name = 'orch'; summary = 'Manage ARBITER multi-agent SQLite WAL ledger, telemetry stats, hash-chain audit, and crash recovery (init, status, events, verify-chain, stats, reconcile, lease-info)' }
+                [ordered]@{ name = 'orch'; summary = 'Manage ARBITER multi-agent SQLite WAL ledger, telemetry stats, hash-chain audit, and crash recovery (init, status, events, verify-chain, stats, reconcile, lease-info)' },
+                [ordered]@{ name = 'design'; summary = 'Run DF Design Engine v2.0 (tokens check/build/targets, synthesize 3 G4 concepts, audit DS-SLOP + SARIF, themes 18 schemes, catalog BM25 search)' }
             )
         }
         Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
@@ -1876,9 +1877,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if (-not $parsed.Switches['Capabilities']) { Assert-NotBareAdminRoot $ctx }
@@ -1979,6 +1980,17 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('BaseRef')) { $htArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
             $htRes = Test-DfHighTrustChange @htArgs
             Write-OutputResult -Data $htRes -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['Design']) {
+            Import-Module (Join-Path $PSScriptRoot 'lib/DesignEngine.psm1') -Force
+            $dsArgs = @{
+                ControlPlaneRoot = (Split-Path -Parent $PSScriptRoot)
+                ProjectRoot      = $ctx.ProjectRoot
+            }
+            if ($parsed.Switches['Strict']) { $dsArgs['Strict'] = $true }
+            if ($parsed.Values.Contains('SarifOutPath')) { $dsArgs['SarifOutPath'] = [string]$parsed.Values['SarifOutPath'] }
+            $dsRes = Invoke-DfDesignAudit @dsArgs
+            Write-OutputResult -Data $dsRes -AsJson ([bool]$parsed.Switches['Json'])
+            if ($dsRes.status -ceq 'fail') { Fail 'DF_DESIGN_GATE_FAILED' }
         } else {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
@@ -2457,7 +2469,7 @@ switch ($commandKey) {
 
     'new' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot', 'StartDate', 'PlannedTasks', 'PlannedHours', 'HoursPerDay', 'WorkDaysPerWeek', 'RateRub', 'PlannedAiUsd', 'RiskBufferPct')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot', 'StartDate', 'PlannedTasks', 'PlannedHours', 'HoursPerDay', 'WorkDaysPerWeek', 'RateRub', 'PlannedAiUsd', 'RiskBufferPct', 'IdentityMode', 'PaletteMode', 'DesignArchetype')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {
@@ -2479,6 +2491,9 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('RiskProfile')) { $newArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
         if ($parsed.Values.Contains('NdaLevel')) { $newArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
         if ($parsed.Values.Contains('ClientName')) { $newArgs['ClientName'] = [string]$parsed.Values['ClientName'] }
+        if ($parsed.Values.Contains('IdentityMode')) { $newArgs['IdentityMode'] = [string]$parsed.Values['IdentityMode'] }
+        if ($parsed.Values.Contains('PaletteMode')) { $newArgs['PaletteMode'] = [string]$parsed.Values['PaletteMode'] }
+        if ($parsed.Values.Contains('DesignArchetype')) { $newArgs['DesignArchetype'] = [string]$parsed.Values['DesignArchetype'] }
         if ($parsed.Values.Contains('GitAuthorName')) { $newArgs['GitAuthorName'] = [string]$parsed.Values['GitAuthorName'] }
         if ($parsed.Values.Contains('GitAuthorEmail')) { $newArgs['GitAuthorEmail'] = [string]$parsed.Values['GitAuthorEmail'] }
         if ($parsed.Values.Contains('StartDate')) { $newArgs['StartDate'] = [string]$parsed.Values['StartDate'] }
@@ -3079,6 +3094,70 @@ switch ($commandKey) {
         }
         $orchObj = $orchRes.StdOut | ConvertFrom-Json
         Write-OutputResult -Data $orchObj -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'design' {
+        if ($rest.Count -lt 1) { Fail 'DF_DESIGN_SUBCOMMAND_REQUIRED' }
+        $sub = $rest[0].ToLowerInvariant()
+        $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }
+        Import-Module (Join-Path $PSScriptRoot 'lib/DesignEngine.psm1') -Force
+        $cpRoot = Split-Path -Parent $PSScriptRoot
+
+        switch ($sub) {
+            'tokens' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('Mode', 'TokensPath', 'Target', 'OutDir', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $tokArgs = @{ ControlPlaneRoot = $cpRoot }
+                if ($parsed.Values.Contains('Mode')) { $tokArgs['Mode'] = [string]$parsed.Values['Mode'] }
+                if ($parsed.Values.Contains('TokensPath')) { $tokArgs['TokensPath'] = [string]$parsed.Values['TokensPath'] }
+                if ($parsed.Values.Contains('Target')) { $tokArgs['Target'] = [string]$parsed.Values['Target'] }
+                if ($parsed.Values.Contains('OutDir')) { $tokArgs['OutDir'] = [string]$parsed.Values['OutDir'] }
+                $res = Invoke-DfDesignTokens @tokArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                if ($res.status -ceq 'fail') { Fail 'DF_DESIGN_TOKENS_FAILED' }
+                break
+            }
+            'synthesize' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectId', 'Domain', 'IdentityMode', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $synArgs = @{ ControlPlaneRoot = $cpRoot }
+                if ($parsed.Values.Contains('ProjectId')) { $synArgs['ProjectId'] = [string]$parsed.Values['ProjectId'] }
+                if ($parsed.Values.Contains('Domain')) { $synArgs['Domain'] = [string]$parsed.Values['Domain'] }
+                if ($parsed.Values.Contains('IdentityMode')) { $synArgs['IdentityMode'] = [string]$parsed.Values['IdentityMode'] }
+                $res = Invoke-DfDesignSynthesize @synArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'themes' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $res = Get-DfDesignThemes -ControlPlaneRoot $cpRoot
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'catalog' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('Query', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('Query')) { Fail 'DF_DESIGN_MISSING:Query' }
+                $res = Search-DfDesignCatalog -ControlPlaneRoot $cpRoot -Query ([string]$parsed.Values['Query'])
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'audit' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Strict', 'Json') -ValueFlags @('ProjectRoot', 'SarifOutPath')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $audArgs = @{ ControlPlaneRoot = $cpRoot; ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Switches['Strict']) { $audArgs['Strict'] = $true }
+                if ($parsed.Values.Contains('SarifOutPath')) { $audArgs['SarifOutPath'] = [string]$parsed.Values['SarifOutPath'] }
+                $res = Invoke-DfDesignAudit @audArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                if ($res.status -ceq 'fail') { Fail 'DF_DESIGN_AUDIT_FAILED' }
+                break
+            }
+            default { Fail "DF_UNKNOWN_DESIGN_SUBCOMMAND:$sub" }
+        }
         break
     }
 

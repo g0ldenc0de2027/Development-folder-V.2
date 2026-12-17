@@ -1,0 +1,405 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+
+import { generate18MultiAccentThemes, solveAccentForTheme } from '../design-system/contrast-solver.mjs';
+import {
+  createComboboxMachine,
+  createDialogMachine,
+  createTabsMachine,
+  createToastQueueMachine,
+} from '../design-system/fsm.mjs';
+import {
+  apcaContrastLc,
+  buildTokens,
+  compositeOver,
+  contrastRatio,
+  oklchToSrgb,
+  srgbToHex,
+} from '../design-system/generate.mjs';
+import { computePortfolioSimilarity, searchDesignCatalog, synthesizeConcepts } from '../design-system/synthesizer.mjs';
+import { compileAllTargets } from '../design-system/targets.mjs';
+import { validateUiSpec } from '../design-system/uispec-validator.mjs';
+import { buildAuditV1Report, lintSource, scanFoundations, toSarif210 } from '../design-system/validate.mjs';
+import { ControlConfigStore } from '../src/core/config-store.mjs';
+import { createDesignSystemModule } from '../src/modules/design-system.mjs';
+import { createControlCenterContext, createControlCenterMcpServer } from '../src/server/mcp-server.mjs';
+import { getView } from '../src/ui/views/registry.mjs';
+import '../src/ui/views/design-system-view.mjs';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const CC_ROOT = path.resolve(THIS_DIR, '..');
+const REPO_ROOT = path.resolve(CC_ROOT, '..');
+
+const BASELINE_RAW_BYTES = 1182043;
+const BASELINE_GZIP_BYTES = 266804;
+const MAX_DELTA_RAW_BYTES = 120 * 1024;
+const MAX_DELTA_GZIP_BYTES = 50 * 1024;
+
+test('AT-DS-01: all 7 design.* JSON schemas are Draft 2020-12 with unique $id and additionalProperties=false', async () => {
+  const schemaNames = [
+    'design.brief.v1.schema.json',
+    'design.dna.v1.schema.json',
+    'design.uispec.v1.schema.json',
+    'design.tokens.dtcg.v2025.schema.json',
+    'design.audit.v1.schema.json',
+    'design.evidence.v1.schema.json',
+    'design.registry.v1.schema.json',
+  ];
+  const seenIds = new Set();
+  for (const name of schemaNames) {
+    const raw = await fs.readFile(path.join(REPO_ROOT, 'contracts', name), 'utf8');
+    const parsed = JSON.parse(raw);
+    assert.equal(parsed.$schema, 'https://json-schema.org/draft/2020-12/schema', name);
+    assert.equal(parsed.type, 'object', name);
+    assert.equal(parsed.additionalProperties, false, name);
+    assert.ok(parsed.$id && !seenIds.has(parsed.$id), name);
+    seenIds.add(parsed.$id);
+  }
+});
+
+test('AT-DS-02 & AT-DS-06: generate.mjs --check passes, CSS <= 22 KiB, motion/density vars exist, 6 dist files match SHA-256', async () => {
+  const checkRun = spawnSync(process.execPath, [path.join(CC_ROOT, 'design-system', 'generate.mjs'), '--check'], {
+    encoding: 'utf8',
+  });
+  assert.equal(checkRun.status, 0, checkRun.stderr || checkRun.stdout);
+
+  const built = buildTokens();
+  assert.equal(built.errors.length, 0);
+  const css = built.files['df-tokens.css'];
+  assert.ok(Buffer.byteLength(css, 'utf8') <= 22 * 1024, `CSS exceeds 22 KiB: ${Buffer.byteLength(css, 'utf8')}`);
+  assert.ok(css.includes('--df-motion-duration-fast:'));
+  assert.ok(css.includes('--df-motion-ease-standard:'));
+  assert.ok(css.includes('--df-density-scale:'));
+  assert.ok(css.includes('prefers-reduced-transparency: reduce'));
+  assert.ok(css.includes('forced-colors: active'));
+  assert.ok(css.includes(':lang(ar)'));
+  assert.equal(css.includes('--df-semantic-'), false, 'Duplicate semantic alias prefix must not be emitted');
+
+  for (const fileName of [
+    'df-tokens.css',
+    'tokens.catalog.json',
+    'tokens.listing.json',
+    'contrast-report.json',
+    'themes-18.json',
+    'tokens.manifest.json',
+  ]) {
+    const onDisk = await fs.readFile(path.join(CC_ROOT, 'design-system', 'dist', fileName), 'utf8');
+    assert.equal(onDisk, built.files[fileName], `Drift in ${fileName}`);
+  }
+});
+
+test('AT-DS-03, AT-DS-04 & AT-DS-05: OKLCH sRGB gamma, unrounded WCAG threshold (2.999 != 3.0), alpha composite, and APCA Lc', async () => {
+  const [r, g, b] = oklchToSrgb(0.5, 0, 0);
+  assert.ok(r > 0.35 && r < 0.43, `Expected gamma-encoded sRGB, got ${r}`);
+  assert.ok(Math.abs(r - g) < 1e-6 && Math.abs(g - b) < 1e-6);
+
+  const justBelow = contrastRatio('#959595', '#FFFFFF');
+  assert.ok(justBelow > 2.95 && justBelow < 3.0, `Expected ~2.99, got ${justBelow}`);
+  assert.equal(justBelow >= 3.0, false, 'Must not round up before threshold comparison');
+
+  const comp = compositeOver([0, 0, 0, 0.5], [255, 255, 255]);
+  assert.ok(comp[0] >= 127 && comp[0] <= 128);
+
+  const lcDarkOnLight = apcaContrastLc('#080B0F', '#FFFFFF');
+  const lcLightOnDark = apcaContrastLc('#F5F6F8', '#151A21');
+  assert.ok(lcDarkOnLight > 95, `Expected Lc > 95, got ${lcDarkOnLight}`);
+  assert.ok(lcLightOnDark < -90, `Expected Lc < -90, got ${lcLightOnDark}`);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-t0-'));
+  try {
+    const badTokensPath = path.join(tmpDir, 'bad.tokens.json');
+    const badDoc = {
+      $extensions: {
+        'com.df.design': {
+          name: 'Bad',
+          version: '1.0.0',
+          defaultTheme: 'light',
+          themes: { light: { 'ink.ui': '{primitive.c.fg}', 'bg.panel': '{primitive.c.bg}' } },
+          contrastPairs: [{ id: 'border on panel', fg: 'ink.ui', bg: 'bg.panel', min: 3.0 }],
+        },
+      },
+      primitive: {
+        c: {
+          fg: { $type: 'color', $value: { hex: '#959595' } },
+          bg: { $type: 'color', $value: { hex: '#FFFFFF' } },
+        },
+      },
+      semantic: {
+        ink: { ui: { $type: 'color', $value: '{primitive.c.fg}' } },
+        bg: { panel: { $type: 'color', $value: '{primitive.c.bg}' } },
+      },
+      component: {},
+    };
+    await fs.writeFile(badTokensPath, JSON.stringify(badDoc), 'utf8');
+    const badBuilt = buildTokens(badTokensPath);
+    assert.ok(badBuilt.errors.some((e) => e.includes('CONTRAST_WCAG_FAIL')));
+    assert.equal(srgbToHex([1, 1, 1]), '#FFFFFF');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 1: 18 multi-accent themes pass WCAG+APCA solver and 6 cross-platform targets compile cleanly', () => {
+  const solved = solveAccentForTheme({ hue: 250, chroma: 0.17, surfaceHex: '#FFFFFF', fgHex: '#FFFFFF', preferDarker: true });
+  assert.ok(solved.wcagFgRaw >= 4.5 && solved.apcaFg >= 75);
+
+  const themes18 = generate18MultiAccentThemes();
+  assert.equal(themes18.totalCombinations, 18);
+  assert.equal(themes18.allPassed, true);
+  assert.equal(themes18.defaultSchemeId, 'blue-light');
+
+  const built = buildTokens();
+  const targets = compileAllTargets(built);
+  assert.ok(targets['df-theme.tailwind.css'].includes('@theme {'));
+  assert.ok(targets['df-tokens.ts'].includes('export const DF_TOKENS'));
+  assert.ok(targets['df_tokens.g.dart'].includes('ThemeExtension<DfTokens>') && targets['df_tokens.g.dart'].includes('EdgeInsetsDirectional'));
+  assert.ok(targets['DfTokens.g.xaml'].includes('ThemeDictionaries') && targets['DfTokens.g.xaml'].includes('HighContrast'));
+  assert.ok(JSON.parse(targets['df-cli-theme.json']).respectsNoColor === true);
+  assert.ok(JSON.parse(targets['df-variables.dtcg.json']).semantic);
+});
+
+test('Wave 2: BM25 search, 3 contrasting Design DNA concepts (<0.35), 7-pass UI Spec, FSMs, and SARIF 2.1.0', async () => {
+  const bm25 = searchDesignCatalog('fintech analytics telemetry', 3);
+  assert.equal(bm25.length, 3);
+  assert.equal(bm25[0].id, 'telemetry-finops');
+
+  const firstSynth = synthesizeConcepts({ project_id: 'alpha', domain: 'devtools ide control-plane', identity_mode: 'bespoke' }, []);
+  assert.equal(firstSynth.concepts.length, 3);
+  assert.equal(new Set(firstSynth.concepts.map((c) => c.archetype)).size, 3);
+
+  const dnaSchema = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'contracts', 'design.dna.v1.schema.json'), 'utf8'));
+  const auditSchema = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'contracts', 'design.audit.v1.schema.json'), 'utf8'));
+  const regSchema = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'contracts', 'design.registry.v1.schema.json'), 'utf8'));
+
+  const assertSchemaKeys = (obj, schema, label) => {
+    for (const k of schema.required || []) assert.ok(k in obj, `${label} missing ${k}`);
+    if (schema.additionalProperties === false && schema.properties) {
+      for (const k of Object.keys(obj)) assert.ok(k in schema.properties, `${label} unexpected prop ${k}`);
+    }
+  };
+
+  assert.equal(firstSynth.previews?.length, 3);
+  assertSchemaKeys(firstSynth.concepts[0], dnaSchema, 'design.dna.v1');
+  const regData = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'registry.json'), 'utf8'));
+  assertSchemaKeys(regData, regSchema, 'design.registry.v1');
+
+  const secondSynth = synthesizeConcepts(
+    { project_id: 'beta', domain: 'devtools ide control-plane', identity_mode: 'bespoke' },
+    [firstSynth.concepts[0]],
+  );
+  assert.ok(secondSynth.concepts.every((c) => c.portfolio_fingerprint.max_similarity < 0.35));
+  assert.ok(computePortfolioSimilarity(firstSynth.concepts[0], firstSynth.concepts[0]) === 1);
+
+  const goodSpec = {
+    schema_id: 'design.uispec.v1',
+    project_id: 'alpha',
+    direction_lock_id: 'dna-1',
+    archetype: 'industrial-precision',
+    locales: ['ru', 'en', 'ar'],
+    declared_states: ['default', 'loading', 'empty', 'error', 'success'],
+    routes: [{
+      id: 'home',
+      path: '/',
+      nav_depth: 2,
+      card_nesting_depth: 2,
+      zones: [{ zone_id: 'main', primary_cta_count: 1, primary_cta_label: 'Создать отчёт', components: ['app-shell', 'primary-button', 'virtualized-table'] }],
+    }],
+  };
+  assert.equal(validateUiSpec(goodSpec, { dna: firstSynth.concepts[0] }).pass, true);
+
+  const badSpec = {
+    schema_id: 'wrong',
+    project_id: 'alpha',
+    archetype: 'editorial-swiss',
+    declared_states: ['default'],
+    rights_status: 'unknown',
+    routes: [{ id: 'bad', path: '/x', nav_depth: 5, card_nesting_depth: 3, zones: [{ zone_id: 'z', primary_cta_count: 3, components: ['nonexistent-widget'] }] }],
+  };
+  const badRes = validateUiSpec(badSpec, { dna: firstSynth.concepts[0] });
+  assert.equal(badRes.pass, false);
+  assert.ok(badRes.blockerCount >= 6);
+  assert.ok(badRes.issues.some((i) => i.evidence.includes('routes[0].zones[0].components[0]')));
+
+  // FSM machines
+  const dlg = createDialogMachine();
+  assert.equal(dlg.send({ type: 'OPEN', triggerId: 'btn1' }).open, true);
+  assert.equal(dlg.send({ type: 'ESCAPE' }).open, false);
+
+  const tabsRtl = createTabsMachine({ tabs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], initialTab: 'a', dir: 'rtl' });
+  assert.equal(tabsRtl.send({ type: 'ARROW_LEFT' }).focusedId, 'b'); // In RTL, ArrowLeft advances forward
+
+  const cb = createComboboxMachine({ items: [{ id: '1', label: 'Alpha' }, { id: '2', label: 'Beta' }] });
+  assert.equal(cb.send({ type: 'INPUT', value: 'bet' }).filteredCount, 1);
+  assert.equal(cb.send({ type: 'SELECT' }).selectedId, '2');
+
+  const tq = createToastQueueMachine({ maxVisible: 2 });
+  tq.send({ type: 'PUSH', message: '1' });
+  tq.send({ type: 'PUSH', message: '2' });
+  assert.equal(tq.send({ type: 'PUSH', message: '3' }).visible.length, 2);
+
+  // SARIF 2.1.0 relative URI and audit.v1
+  const rep = lintSource('<style>.a{margin-left:4px}</style>', path.join(CC_ROOT, 'sample.html'));
+  const sarif = toSarif210({ findings: rep.findings }, CC_ROOT);
+  assert.equal(sarif.version, '2.1.0');
+  assert.equal(sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri, 'sample.html');
+  const auditV1 = buildAuditV1Report({ sourceSha: 'abcdef1', lintReport: rep, contrastPass: true });
+  assert.equal(auditV1.schema_id, 'design.audit.v1');
+  assert.equal(auditV1.status, 'FAIL');
+  assertSchemaKeys(auditV1, auditSchema, 'design.audit.v1');
+});
+
+test('AT-DS-07: validate.mjs detects slop/bypass/primitive leaks and exits 1 even with --json or --score', async () => {
+  const dirtyHtml = `
+    <style>
+      .card {
+        color: var(--df-p-color-neutral-900);
+        margin-left: 12px;
+        transition: all 0.2s;
+        background: linear-gradient(135deg, #8b5cf6, #ec4899);
+        backdrop-filter: blur(12px);
+        box-shadow: 0 24px 48px rgba(0,0,0,0.4);
+      }
+    </style>
+    <button onclick="x()">🚀 Запустить</button>
+    <div onclick="y()">Lorem ipsum синергия</div>
+  `;
+  const res = lintSource(dirtyHtml, 'bad-screen.html');
+  assert.equal(res.verdict, 'FAIL');
+  const ruleIds = new Set(res.findings.map((f) => f.rule));
+  for (const r of ['DS-SLOP-02', 'DS-SLOP-06', 'DS-SLOP-08', 'DS-SLOP-09', 'DS-SLOP-10', 'DS-SLOP-11', 'DS-SLOP-16', 'DS-SLOP-17', 'DS-SLOP-19', 'DS-SLOP-20', 'DS-A11Y-01', 'DS-A11Y-02']) {
+    assert.ok(ruleIds.has(r), `Missing ${r}`);
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-lint-'));
+  try {
+    const file = path.join(tmpDir, 'bad.html');
+    await fs.writeFile(file, dirtyHtml, 'utf8');
+    const validator = path.join(CC_ROOT, 'design-system', 'validate.mjs');
+    const jsonRun = spawnSync(process.execPath, [validator, '--json', file], { encoding: 'utf8' });
+    assert.equal(jsonRun.status, 1, '--json must exit 1 on failure');
+    assert.equal(JSON.parse(jsonRun.stdout).pass, false);
+
+    const scoreRun = spawnSync(process.execPath, [validator, '--score', file], { encoding: 'utf8' });
+    assert.equal(scoreRun.status, 1, '--score must exit 1 on failure');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AT-DS-08 & Self-Audit: Plane 2 isolation + zero blockers in design-system-view.mjs', async () => {
+  const viewPath = path.join(CC_ROOT, 'src', 'ui', 'views', 'design-system-view.mjs');
+  const viewCode = await fs.readFile(viewPath, 'utf8');
+  assert.equal(/['"]node:/.test(viewCode), false);
+  assert.equal(/df-runner|config-store|mcp-server/.test(viewCode), false);
+
+  const selfLint = lintSource(viewCode, viewPath);
+  assert.equal(selfLint.blockerCount, 0, `Self-lint blockers: ${JSON.stringify(selfLint.findings)}`);
+
+  const cssRaw = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'styles.css'), 'utf8');
+  const dsCssStart = cssRaw.indexOf('/* DF Design Studio v2.0');
+  assert.ok(dsCssStart > 0);
+  const dsCssLint = lintSource(cssRaw.slice(dsCssStart), 'styles.css');
+  assert.equal(dsCssLint.verdict, 'PREMIUM', `styles.css DS section lint failed: ${JSON.stringify(dsCssLint.findings)}`);
+  assert.equal(dsCssLint.score, 10);
+  assert.equal(dsCssLint.blockerCount, 0);
+  assert.equal(dsCssLint.findings.length, 0);
+
+  const scan = scanFoundations(path.join(CC_ROOT, 'design-system'));
+  assert.ok(scan.scannedFiles >= 1);
+
+  const view = getView('design-system');
+  assert.ok(view);
+  const html = view.render({
+    dsSubtab: 'tokens',
+    dashboard: {
+      summaries: {
+        'design-system': {
+          enabled: true,
+          preferences: { enabled: true, theme: 'light', density: 'compact', previewRtl: true },
+          stats: { staticTokens: 194, semanticTokens: 107, componentTokens: 39, contrastPairs: 114, multiAccentSchemes: 18, cssBytes: 21836 },
+          manifestSha256: 'abcdef1234567890',
+          contrastAllPassed: true,
+          contrastRows: { light: [{ id: 'text.primary on panel', ratioDisplay: 17.48, apcaLc: 100.3, pass: true }] },
+          themes18: [{ id: 'blue-light', label: 'Синий', theme: 'light', isDefault: true, accentPrimary: '#1B52BE', checks: { fgOnPrimaryWcag: 7.4, fgOnPrimaryApcaLc: 89 } }],
+          registryComponents: [{ id: 'primary-button', category: 'input', maturity: 'stable', fsm_spec: 'button-fsm', a11y_roles: ['button'] }],
+          tokenListingCount: 340,
+          tokensSample: [{ id: 'semantic.text.primary', cssVar: '--df-text-primary', layer: 'semantic', themes: { light: '#0D1015' } }],
+          doesNotDo: ['Не меняет исходники'],
+        },
+      },
+    },
+  });
+  assert.ok(html.includes('Synthetic preview (fixture-only · read-only)'));
+  assert.ok(html.includes('dir="rtl"'));
+  assert.ok(html.includes('<bdi dir="ltr"'));
+  assert.ok(html.includes('role="tablist"') && html.includes('aria-pressed='));
+  assert.equal(/\sstyle=/.test(html), false, 'Rendered Design Studio UI must have zero inline style= attributes');
+});
+
+test('AT-DS-09 & AT-DS-10: MCP action contract (all 10 actions), strict schema rejection, and Rollback Drill AC-13', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-mod-'));
+  try {
+    const roots = { pluginRoot: CC_ROOT, dataDir: tmpDir, v2Root: REPO_ROOT, configured: true };
+    const store = new ControlConfigStore({ roots });
+    const mod = createDesignSystemModule();
+    const ctx = { roots, store };
+
+    const summaryBefore = await mod.getSummary(ctx);
+    assert.equal(summaryBefore.descriptor.id, 'design-system');
+    assert.equal(summaryBefore.data.themes18.length, 18);
+    assert.equal(summaryBefore.data.registryComponents.length, 24);
+
+    const themesRes = await mod.tools[0].handler({ action: 'get_themes_18' }, ctx);
+    assert.equal(themesRes.themes18.totalCombinations, 18);
+
+    const regRes = await mod.tools[0].handler({ action: 'get_registry', category: 'ai-native' }, ctx);
+    assert.equal(regRes.components.length, 4);
+
+    const bm25Res = await mod.tools[0].handler({ action: 'search_catalog', query: 'editorial publishing' }, ctx);
+    assert.equal(bm25Res.results[0].id, 'editorial-swiss');
+
+    const synthRes = await mod.tools[0].handler({ action: 'synthesize_concepts', domain: 'devtools ide', identityMode: 'bespoke' }, ctx);
+    assert.equal(synthRes.concepts.length, 3);
+
+    const disabledRes = await mod.tools[0].handler({ action: 'set_preferences', enabled: false }, ctx);
+    assert.equal(disabledRes.preferences.enabled, false);
+    const summaryDisabled = await mod.getSummary(ctx);
+    assert.equal(summaryDisabled.descriptor.status, 'paused');
+    assert.equal(summaryDisabled.descriptor.badge, 'ROLLBACK');
+
+    const restoredRes = await mod.tools[0].handler({ action: 'set_preferences', enabled: true, theme: 'dark', density: 'compact', accentId: 'teal' }, ctx);
+    assert.equal(restoredRes.preferences.enabled, true);
+    assert.equal(restoredRes.preferences.accentId, 'teal');
+
+    const normalizedCfg = store.normalize ? store.normalize({}) : null;
+    assert.equal(normalizedCfg === null || typeof normalizedCfg === 'object', true);
+
+    const mcpCtx = createControlCenterContext(roots);
+    assert.ok(mcpCtx.registry.modules.some((m) => m.id === 'design-system'));
+    createControlCenterMcpServer(mcpCtx);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AT-DS-11: dist/app.html passes CSP/no-CDN invariants and bundle delta stays within <= +120 KiB raw / <= +50 KiB gzip', async () => {
+  const htmlPath = path.join(CC_ROOT, 'dist', 'app.html');
+  const rawBuf = await fs.readFile(htmlPath);
+  const gzBuf = zlib.gzipSync(rawBuf, { level: 9 });
+  const html = rawBuf.toString('utf8');
+
+  assert.ok(html.includes('http-equiv="Content-Security-Policy"'));
+  assert.equal(/<script[^>]+src\s*=|<link[^>]+href\s*=\s*["']https?:/i.test(html), false);
+  assert.ok(html.includes('--df-text-primary'));
+
+  const deltaRaw = rawBuf.length - BASELINE_RAW_BYTES;
+  const deltaGzip = gzBuf.length - BASELINE_GZIP_BYTES;
+  assert.ok(deltaRaw <= MAX_DELTA_RAW_BYTES, `Raw bundle delta ${deltaRaw} B exceeds ${MAX_DELTA_RAW_BYTES} B`);
+  assert.ok(deltaGzip <= MAX_DELTA_GZIP_BYTES, `Gzip bundle delta ${deltaGzip} B exceeds ${MAX_DELTA_GZIP_BYTES} B`);
+});

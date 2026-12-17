@@ -60,7 +60,7 @@ pwsh -NoProfile -File scripts/df.ps1 handover -VerifyArchive "<handover-out>\my-
 
 Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command supports structured `-Json` output.
 
-- `df help` — The [capability map](../config/capability-map.json#L10) lists 18 top-level commands. The [T-270 guide dated 7 December 2026](https://github.com/g0ldenc0de2027/Development-folder-V.2/blob/21e4815d494373e3612371c34c16c71c9214a874/docs/studio-v3-guide.en.md#L63) said it “lists all 17 supported commands (`df help -Json`).”
+- `df help` — The [capability map](../config/capability-map.json#L10) lists 19 top-level commands (adding `df design` to the 18 v3.22 commands).
 - `df version` — prints CLI version, PowerShell version, active `HEAD`, branch, and repository metadata.
 - `df doctor` — runs 5 baseline health checks (`runtime`, `worktreeAudit`, `kbDoctor`, `kbCheck`, `longPaths`), `-Deep` Studio diagnostics (adding `mcpSmoke`, `depsAudit`, `agentsSync`, `baseSync`), or `df doctor -Release` 14-check release readiness verification (adding `versionParity`, `changelogEntry`, `guidesParity`, `kbReleaseReady`, `baseSync`, `nodeRuntime`).
 - `df task` — manages isolated linked task worktrees and orchestration packets:
@@ -121,6 +121,12 @@ Unified entrypoint: `scripts/df.ps1` (or `scripts/df.cmd`). Every command suppor
   - `df orch verify-chain [-DbPath <file.sqlite>] [-Json]` — verifies the SHA-256 hash chain over `events` and fails closed on tampering;
   - `df orch stats [-Provider <id>] [-Model <id>] [-Channel <CLI|API|IDE_RELAY|LOCAL>] [-OnlyGreen] [-DbPath <file.sqlite>] [-Json]` — inspects per-model telemetry, token/cache economics, and `GREEN`/`RED` dispatch eligibility;
   - `df orch reconcile [-BootId <id>] [-DbPath <file.sqlite>] [-Json]` — reconciles orphaned `STARTING`/`RUNNING` runs after a crash or reboot (`QUEUED` or `NEEDS_OWNER`).
+- `df design` — automated DF Design Engine v2.0 (`DesignEngine.psm1`):
+  - `df design tokens [-Mode check|build] [-Target tailwind-v4|ts|flutter|xaml|cli|variables|all] [-OutDir <dir>] [-Json]` — validates and compiles 3-layer W3C DTCG OKLCH tokens with unrounded WCAG 2.2 AA (`0.04045`) + APCA `Lc` gates;
+  - `df design synthesize [-ProjectId <id>] [-Domain <text>] [-IdentityMode bespoke|family|utility-lite] [-Json]` — offline synthesis of 3 contrasting `Design DNA` concepts for Gate `G4` enforcing `Portfolio Fingerprint < 0.35`;
+  - `df design themes [-Json]` — lists all 18 certified `multi-accent` schemes (9 accents × 2 themes per Rule 7);
+  - `df design catalog -Query <text> [-Json]` — offline BM25 search across 8 archetypes and 7 UI playbooks;
+  - `df design audit [-ProjectRoot <dir>] [-Strict] [-SarifOutPath <file>] [-Json]` and `df gate -Design [-Strict] [-SarifOutPath <file>]` — runs `DS-SLOP-01..20` checks and emits SARIF 2.1.0 L2.
 
 ## 4. Configuration
 

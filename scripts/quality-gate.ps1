@@ -622,6 +622,7 @@ try {
         @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-factory-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-design-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
         @{ Script = 'tests/pr-merge-result-regressions.ps1'; Args = $tempRootArgs }

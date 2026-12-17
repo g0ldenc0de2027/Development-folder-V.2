@@ -22,7 +22,18 @@ async function build() {
   });
 
   const jsCode = bundled.outputFiles[0].text;
-  const cssCode = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'styles.css'), 'utf8');
+  const dsCssPath = path.join(ROOT_DIR, 'design-system', 'dist', 'df-tokens.css');
+  let dsCss = '';
+  try {
+    dsCss = await fs.readFile(dsCssPath, 'utf8');
+  } catch {
+    throw new Error('DESIGN_SYSTEM_TOKENS_CSS_MISSING_RUN_DS_GENERATE');
+  }
+  if (Buffer.byteLength(dsCss, 'utf8') > 22 * 1024) {
+    throw new Error('DESIGN_SYSTEM_TOKENS_CSS_EXCEEDS_22KIB');
+  }
+  const stylesCss = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'styles.css'), 'utf8');
+  const cssCode = `${dsCss}\n${stylesCss}`;
   const template = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
 
   const html = template
