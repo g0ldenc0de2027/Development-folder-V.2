@@ -703,6 +703,55 @@ try {
         $liveFed = Search-KbFederated -ProjectRoot $repoRoot -Query 'Studio' -IncludeShared -Limit 10
         Assert-That ($liveFed.federated -and $liveFed.sharedProjectId -and @($liveFed.hits | Where-Object { $_.origin -ceq 'shared' }).Count -ge 1) 'KB2 federated recall queries live shared portfolio KB cleanly'
     }
+
+    # K02 / K03 (T-408): Atomic draft accept, CreateNew guard, catalog lock rollback, projectId/status enforcement & idempotent replay
+    $k03Draft = Invoke-KbCaptureDraft -ProjectRoot $inboxProjDir -Title 'K03 Atomic Lock Test' -Text 'Verify rollback on catalog lock failure.' -Source 'task:T-408' -Scope 'project' -Author 'owner' -Runtime 'test-suite'
+    $k03DraftId = $k03Draft.result.id
+    $k03RecPath = Join-Path $inboxProjDir 'knowledge/records/k03-locked-rec.md'
+    $k03CatPath = Join-Path $inboxProjDir 'knowledge/catalog.json'
+    $k03CatShaBefore = Get-Utf8Sha $k03CatPath
+    $catLock = [IO.File]::Open($k03CatPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    $catLockedErr = $false
+    try {
+        $null = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId $k03DraftId -RecordId 'k03-locked-rec' -Kind 'observation'
+    } catch {
+        $catLockedErr = $true
+    } finally {
+        $catLock.Dispose()
+    }
+    Assert-That (
+        $catLockedErr -and
+        -not [IO.File]::Exists($k03RecPath) -and
+        (Get-Utf8Sha $k03CatPath) -ceq $k03CatShaBefore
+    ) 'K03: locked catalog.json rolls back newly written record Markdown file and keeps catalog intact'
+
+    # Pre-existing record Markdown file refuses overwrite via CreateNew
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $k03RecPath))
+    [IO.File]::WriteAllText($k03RecPath, 'EXISTING_SENTINEL', $utf8)
+    $preExistErr = $false
+    try { $null = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId $k03DraftId -RecordId 'k03-locked-rec' -Kind 'observation' } catch { $preExistErr = ($_.Exception.Message -ceq 'KB2_RECORD_FILE_ALREADY_EXISTS') }
+    Assert-That ($preExistErr -and [IO.File]::ReadAllText($k03RecPath, $utf8) -ceq 'EXISTING_SENTINEL') 'K03: CreateNew guard rejects pre-existing record file without overwriting sentinel bytes'
+    [IO.File]::Delete($k03RecPath)
+
+    # K02: wrong projectId & non-draft status fail before catalog write; second accept with same RecordId is idempotent, different RecordId fails
+    $badProjDraftPath = Join-Path $inboxProjDir 'data/knowledge/inbox/k02-wrong-proj.json'
+    [IO.File]::WriteAllText($badProjDraftPath, (@{ id='k02-wrong-proj'; projectId=[guid]::NewGuid().ToString('D'); createdAt='2026-12-17T00:00:00Z'; status='draft'; title='Wrong proj'; text='Body'; source='owner:2026-12-17'; scope='project'; author='owner'; runtime='test' } | ConvertTo-Json), $utf8)
+    $wrongProjErr = $false
+    try { $null = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId 'k02-wrong-proj' -RecordId 'k02-wrong-proj-rec' -Kind 'observation' } catch { $wrongProjErr = ($_.Exception.Message -ceq 'KB2_DRAFT_PROJECT_MISMATCH') }
+    Assert-That $wrongProjErr 'K02: Invoke-KbAcceptDraft rejects mismatched draft projectId'
+
+    $withdrawnDraftPath = Join-Path $inboxProjDir 'data/knowledge/inbox/k02-withdrawn.json'
+    $inboxProjCat = [IO.File]::ReadAllText($k03CatPath, $utf8) | ConvertFrom-Json -AsHashtable
+    [IO.File]::WriteAllText($withdrawnDraftPath, (@{ id='k02-withdrawn'; projectId=$inboxProjCat['projectId']; createdAt='2026-12-17T00:00:00Z'; status='withdrawn'; title='Withdrawn'; text='Body'; source='owner:2026-12-17'; scope='project'; author='owner'; runtime='test' } | ConvertTo-Json), $utf8)
+    $withdrawnErr = $false
+    try { $null = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId 'k02-withdrawn' -RecordId 'k02-withdrawn-rec' -Kind 'observation' } catch { $withdrawnErr = ($_.Exception.Message -ceq 'KB2_DRAFT_INVALID_STATUS:withdrawn') }
+    Assert-That $withdrawnErr 'K02: Invoke-KbAcceptDraft rejects withdrawn draft'
+
+    $k02Acc1 = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId $k03DraftId -RecordId 'k03-final-rec' -Kind 'observation'
+    $k02Acc2 = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId $k03DraftId -RecordId 'k03-final-rec' -Kind 'observation'
+    $k02DiffRecErr = $false
+    try { $null = Invoke-KbAcceptDraft -ProjectRoot $inboxProjDir -DraftId $k03DraftId -RecordId 'k03-other-rec' -Kind 'observation' } catch { $k02DiffRecErr = ($_.Exception.Message -ceq 'KB2_DRAFT_ALREADY_ACCEPTED') }
+    Assert-That ($k02Acc1.status -ceq 'accepted' -and $k02Acc2.idempotent -and $k02DiffRecErr) 'K02: Invoke-KbAcceptDraft replays idempotently for matching RecordId and rejects conflicting RecordId'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

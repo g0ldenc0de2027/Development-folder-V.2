@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -8,6 +8,74 @@ function Assert-That {
     if (-not $Condition) { throw "FAIL: $Message" }
     Write-Output "PASS: $Message"
 }
+
+
+# An open handle models delayed cleanup on Windows without involving existing user data.
+Import-Module (Join-Path $repoRoot 'scripts/lib/TempGuard.psm1') -ErrorAction Stop
+$owned = New-DfOwnedTempDirectory -Prefix 'temp-guard-test'
+$lockFile = Join-Path $owned.Payload 'held.lock'
+$lock = [IO.File]::Open($lockFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    $marker = Join-Path $owned.Root '.df-temp-owner'
+    [IO.File]::WriteAllText($marker, '00000000000000000000000000000000')
+    try {
+        $mismatch = $null
+        try { Remove-DfOwnedTempDirectory -Directory $owned }
+        catch { $mismatch = $_ }
+        Assert-That ($null -ne $mismatch -and $mismatch.Exception.Message.Contains('TEMP_GUARD_OWNER_MISMATCH') -and
+            (Test-Path -LiteralPath $owned.Payload)) 'Mismatched ownership blocks cleanup before touching the payload'
+    } finally {
+        [IO.File]::WriteAllText($marker, $owned.Token)
+    }
+
+    $other = New-DfOwnedTempDirectory -Prefix 'temp-guard-neighbor'
+    try {
+        $sentinel = Join-Path $other.Payload 'keep.txt'
+        [IO.File]::WriteAllText($sentinel, 'KEEP')
+        $junction = Join-Path $owned.Payload 'neighbor'
+        $null = New-Item -ItemType Junction -Path $junction -Target $other.Payload
+        try {
+            $unsafe = $null
+            try { Remove-DfOwnedTempDirectory -Directory $owned }
+            catch { $unsafe = $_ }
+            Assert-That ($null -ne $unsafe -and $unsafe.Exception.Message.Contains('TEMP_GUARD_UNSAFE_ENTRY') -and
+                [IO.File]::ReadAllText($sentinel) -ceq 'KEEP') 'A reparse point stops cleanup before the neighboring payload is touched'
+        } finally {
+            [IO.Directory]::Delete($junction, $false)
+        }
+    } finally {
+        Remove-DfOwnedTempDirectory -Directory $other
+    }
+
+    $cleanupError = $null
+    try { Remove-DfOwnedTempDirectory -Directory $owned }
+    catch { $cleanupError = $_ }
+    Assert-That ($null -ne $cleanupError -and
+        $cleanupError.Exception.Message.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
+        $cleanupError.Exception.Message.Contains($owned.Root) -and
+        (Test-Path -LiteralPath (Join-Path $owned.Root '.df-temp-owner'))) 'Owned temp cleanup reports the blocked path and retains the ownership marker'
+
+    $originalError = $null
+    $diagnostics = [IO.StringWriter]::new()
+    $previousStderr = [Console]::Error
+    [Console]::SetError($diagnostics)
+    try {
+        try {
+            try { throw 'SIMULATED_PRIMARY_FAILURE' }
+            catch { $primaryError = $_; throw }
+            finally { Remove-DfOwnedTempDirectory -Directory $owned -PrimaryError $primaryError }
+        } catch { $originalError = $_ }
+        Assert-That ($originalError.Exception.Message -ceq 'SIMULATED_PRIMARY_FAILURE' -and
+            $diagnostics.ToString().Contains($owned.Root)) 'Primary error survives a second cleanup error with separate diagnostics'
+    } finally {
+        [Console]::SetError($previousStderr)
+        $diagnostics.Dispose()
+    }
+} finally {
+    $lock.Dispose()
+    Remove-DfOwnedTempDirectory -Directory $owned
+}
+Assert-That (-not (Test-Path -LiteralPath $owned.Root)) 'Owned temp cleanup succeeds when the file handle is released'
 
 # 1. Verify zero .exe binaries are committed or left inside the Git working tree outside ignored node_modules (verify-push-size rule)
 $exeInRepo = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:\.git|node_modules)[\\/]' })
@@ -106,21 +174,81 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     } catch { $badVerRejected = $true }
     Assert-That $badVerRejected 'build-desktop-installer rejects traversal in Version fail-closed'
 
+    function Invoke-DesktopBuild([string]$Destination, [switch]$BuildExe) {
+        $arguments = @('-OutDir', $Destination, '-Version', '1.0.0-test', '-Json')
+        if ($BuildExe) { $arguments += '-BuildExe' }
+        $output = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript @arguments 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            throw ("Desktop packaging failed with exit code " + $LASTEXITCODE + ": " + ($output -join "`n"))
+        }
+        return ($output -join "`n") | ConvertFrom-Json
+    }
+
     $outA = Join-Path $tmpRoot 'outA'
     $outB = Join-Path $tmpRoot 'outB'
     $iexpressAvail = $null -ne (Get-Command iexpress.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($iexpressAvail) {
-        $manA = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outA -Version '1.0.0-test' -BuildExe -Json) | ConvertFrom-Json
+        $manA = Invoke-DesktopBuild $outA -BuildExe
         Assert-That (@($manA.artifacts | Where-Object { $_.type -ceq 'windows_exe_setup' }).Count -eq 1) 'BuildExe generates self-contained Windows .exe setup with SHA-256 manifest'
     } else {
-        $manA = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outA -Version '1.0.0-test' -Json) | ConvertFrom-Json
+        $manA = Invoke-DesktopBuild $outA
     }
-    $manB = (& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outB -Version '1.0.0-test' -Json) | ConvertFrom-Json
+    $manB = Invoke-DesktopBuild $outB
     Assert-That ($manA.artifacts[0].sha256 -ceq $manB.artifacts[0].sha256 -and (Test-Path -LiteralPath (Join-Path $outA 'SHA256SUMS.txt'))) 'Desktop build produces deterministic reproducible ZIP SHA-256 across builds'
+
+
+    # Exercise the builder's exit contract with a handle held until the child process exits.
+    $faultSource = Join-Path $tmpRoot 'fault-source'
+    foreach ($subdir in @('scripts/lib', 'desktop/src', 'config')) {
+        [IO.Directory]::CreateDirectory((Join-Path $faultSource $subdir)) | Out-Null
+    }
+    foreach ($relative in @('scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1',
+        'desktop/package.json', 'desktop/src/main.mjs', 'config/git-empty.config')) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot $relative) -Destination (Join-Path $faultSource $relative)
+    }
+
+    $fixtureBuilder = Join-Path $faultSource 'scripts/build-desktop-installer.ps1'
+    $sourceText = [IO.File]::ReadAllText($buildScript)
+    $injectionPoint = '    $manifest = [ordered]@{'
+    if ([regex]::Matches($sourceText, [regex]::Escape($injectionPoint)).Count -ne 1) { throw 'Builder fault injection anchor changed' }
+    $holdHandle = '    $fixtureHold = [IO.File]::Open((Join-Path $stagingDir ''fixture.lock''), [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)'
+    [IO.File]::WriteAllText($fixtureBuilder, $sourceText.Replace($injectionPoint, $holdHandle + "`n" + $injectionPoint))
+
+    $baseTemp = $env:TEMP
+    $baseTmp = $env:TMP
+    try {
+        $env:TEMP = $tmpRoot
+        $env:TMP = $tmpRoot
+        $failure = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $fixtureBuilder -OutDir (Join-Path $tmpRoot 'fault-out') -Json 2>&1)
+        $faultExit = $LASTEXITCODE
+    } finally {
+        $env:TEMP = $baseTemp
+        $env:TMP = $baseTmp
+    }
+    $leftovers = @(Get-ChildItem -LiteralPath $tmpRoot -Directory -Filter 'df-desktop-stage-*')
+    Assert-That ($leftovers.Count -eq 1) 'Desktop cleanup fault retains one owned staging directory'
+    $retained = $leftovers[0]
+    try {
+        $text = $failure -join "`n"
+        Assert-That ($faultExit -ne 0 -and $text.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
+            $text.Contains($retained.Name) -and $text -notmatch '"schemaVersion"') 'Desktop reports cleanup failure without emitting a success manifest'
+    } finally {
+        $fixtureToken = [IO.File]::ReadAllText((Join-Path $retained.FullName '.df-temp-owner'))
+        Remove-DfOwnedTempDirectory -Directory ([pscustomobject]@{
+            Root = $retained.FullName; Parent = $tmpRoot; Name = $retained.Name; Token = $fixtureToken
+        })
+    }
 
     # 4. Clean-room extract -> nested DataRoot blocked -> install -> verify installed runtime works & config preserved -> uninstall
     $unzipDir = Join-Path $tmpRoot 'unpacked'
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $outA $manA.artifacts[0].path), $unzipDir)
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $unzipDir '.df-temp-owner'))) 'Temporary ownership metadata stays out of the Desktop package'
+    # T-325: do not exercise the destructive legacy script, even in a fixture.
+    foreach ($name in 'install.ps1', 'uninstall.ps1') {
+        $scriptText = [IO.File]::ReadAllText((Join-Path $unzipDir $name))
+        Assert-That ($scriptText -notmatch '(?im)\bRemove-Item\b[^\r\n]*-Recurse\b' -and
+            $scriptText -notmatch '(?im)\[IO\.Directory\]::Delete\([^\r\n]*\$true') "No recursive removal in packaged $name"
+    }
     $installDir = Join-Path $tmpRoot 'installed-app'
     $nestedFailed = $false
     try {
@@ -139,6 +267,131 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     if ($LASTEXITCODE -ne 0) { throw 'Installed desktop main.mjs health smoke failed' }
     $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $unzipDir 'uninstall.ps1') -InstallDir $installDir -DataRoot $userDataDir
     Assert-That (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath (Join-Path $userDataDir 'runtime.sqlite'))) 'Clean-room install -> live health launch -> uninstall removes app while preserving user NTFS runtime.sqlite'
+    $repeatUninstall = (& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $unzipDir 'uninstall.ps1') -InstallDir $installDir) | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $repeatUninstall.status -ceq 'already_uninstalled' -and $repeatUninstall.dataPreserved -eq $true -and -not $repeatUninstall.installDirPreserved) 'I01: repeated Desktop uninstall is idempotent cleanly without -PurgeData'
+
+    $installScript = Join-Path $unzipDir 'install.ps1'
+    $uninstallScript = Join-Path $unzipDir 'uninstall.ps1'
+    function Assert-DesktopCommandRejected([string]$Script, [string[]]$Arguments, [string]$Code) {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $out = & pwsh -NoLogo -NoProfile -NonInteractive -File $Script @Arguments 2>&1
+        Assert-That ($LASTEXITCODE -ne 0 -and ($out -join ' ') -match $Code) "Desktop command rejected $Code"
+    }
+
+    $unowned = Join-Path $tmpRoot 'unowned'
+    [void][IO.Directory]::CreateDirectory($unowned)
+    Set-Content -LiteralPath (Join-Path $unowned 'sentinel.txt') -Value 'KEEP'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $unowned) 'DESKTOP_INSTALLATION_NOT_OWNED'
+    Assert-DesktopCommandRejected $installScript @('-InstallDir', $unowned, '-DataRoot', (Join-Path $tmpRoot 'new-data')) 'DESKTOP_INSTALLATION_NOT_OWNED'
+    Assert-That ((Get-Content -LiteralPath (Join-Path $unowned 'sentinel.txt')) -eq 'KEEP') 'An unrelated installation target is preserved'
+
+    $ownedInstall = Join-Path $tmpRoot 'owned-install'
+    $ownedData = Join-Path $tmpRoot 'owned-data'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $installScript -InstallDir $ownedInstall -DataRoot $ownedData
+    if ($LASTEXITCODE -ne 0) { throw 'Owned installation fixture failed' }
+    Set-Content -LiteralPath (Join-Path $ownedInstall 'notes.txt') -Value 'USER_FILE'
+    Set-Content -LiteralPath (Join-Path $ownedData 'runtime.sqlite') -Value 'TEST_DB'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $ownedInstall, '-DataRoot', $unowned, '-PurgeData') 'DESKTOP_DATA_ROOT_MISMATCH'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $ownedInstall, '-PurgeData') 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP'
+    $junction = Join-Path $ownedData 'foreign-link'
+    $null = New-Item -ItemType Junction -Path $junction -Target $unowned
+    try {
+        Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $ownedInstall, '-DataRoot', $ownedData, '-PurgeData') 'DESKTOP_DATA_PURGE_UNSAFE_REPARSE_POINT'
+        Assert-That ((Test-Path -LiteralPath (Join-Path $unowned 'sentinel.txt')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'main.mjs'))) 'Refused purge preserves the installation and junction target'
+    } finally {
+        [IO.Directory]::Delete($junction, $false)
+    }
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $uninstallScript -InstallDir $ownedInstall -DataRoot $ownedData -PurgeData
+    Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $ownedData) -and -not (Test-Path -LiteralPath (Join-Path $ownedInstall 'main.mjs')) -and (Test-Path -LiteralPath (Join-Path $ownedInstall 'notes.txt'))) 'Explicit purge removes only owned data and retains unrelated install files'
+
+    # T-325. All invocations use the files extracted from this build in the owned fixture.
+    $app = Join-Path $tmpRoot 'desktop проверка'
+    $data = Join-Path $tmpRoot 'data проверка'
+    $argsInstall = @('-InstallDir', $app, '-DataRoot', $data)
+    $argsPurge = $argsInstall + '-PurgeData'
+    function Install-DesktopFixture {
+        $result = & pwsh -NoLogo -NoProfile -NonInteractive -File $installScript @argsInstall
+        if ($LASTEXITCODE -ne 0 -or ($result | ConvertFrom-Json).status -cne 'installed') {
+            throw 'Desktop fixture installation failed'
+        }
+    }
+    Install-DesktopFixture
+    $configPath = Join-Path $app 'desktop-config.json'
+    $savedConfig = [IO.File]::ReadAllText($configPath)
+    $saved = $savedConfig | ConvertFrom-Json -AsHashtable
+    Assert-That ($saved.programSha256.Count -eq 3) 'Desktop records hashes for each installed program file'
+    $database = Join-Path $data 'runtime.sqlite'
+    [IO.File]::WriteAllText($database, 'DB_KEEP')
+    Install-DesktopFixture
+    Assert-That ([IO.File]::ReadAllText($configPath) -ceq $savedConfig -and
+        [IO.File]::ReadAllText($database) -ceq 'DB_KEEP') 'Reinstall retains ownership and the database'
+    $mainPath = Join-Path $app 'main.mjs'
+    $savedMain = [IO.File]::ReadAllBytes($mainPath)
+    function Assert-DesktopFixtureIntact {
+        if ([IO.File]::ReadAllText($database) -cne 'DB_KEEP' -or
+            [IO.File]::ReadAllText($configPath) -cne $savedConfig -or
+            (Get-FileHash -LiteralPath $mainPath).Hash -cne $saved.programSha256['main.mjs'] -or
+            -not [IO.File]::Exists((Join-Path $data '.df-studio-desktop-data.json')) -or
+            -not [IO.Directory]::Exists((Join-Path $data 'config')) -or
+            -not [IO.Directory]::Exists((Join-Path $data 'logs'))) {
+            throw 'Refused action must leave the app, config, database and ownership marker intact'
+        }
+    }
+    Assert-DesktopCommandRejected $installScript @('-InstallDir', $app, '-DataRoot', $unowned) 'DESKTOP_DATA_ROOT_MISMATCH'
+    $dataMarker = Join-Path $data '.df-studio-desktop-data.json'
+    $markerText = [IO.File]::ReadAllText($dataMarker)
+    $foreignMarker = $markerText | ConvertFrom-Json -AsHashtable
+    $foreignMarker.installationId = [guid]::NewGuid().ToString('N')
+    [IO.File]::WriteAllText($dataMarker, ($foreignMarker | ConvertTo-Json -Compress))
+    Assert-DesktopCommandRejected $uninstallScript $argsPurge 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP'
+    Assert-DesktopFixtureIntact
+    [IO.File]::WriteAllText($dataMarker, $markerText)
+    $annotated = $savedConfig | ConvertFrom-Json -AsHashtable
+    $annotated['notes'] = 'USER_SETTING'
+    $custom = $annotated | ConvertTo-Json -Depth 4 -Compress
+    [IO.File]::WriteAllText($configPath, $custom)
+    Assert-DesktopCommandRejected $uninstallScript $argsPurge 'DESKTOP_INSTALLATION_NOT_OWNED'
+    Assert-That ([IO.File]::ReadAllText($configPath) -ceq $custom) 'Unknown configuration is preserved'
+    [IO.File]::WriteAllText($configPath, $savedConfig)
+    Assert-DesktopFixtureIntact
+    foreach ($relative in 'keep.txt','logs/notes.log','config/settings.json','runtime.sqlite.extra') {
+        $sentinel = Join-Path $data $relative
+        [IO.File]::WriteAllText($sentinel, 'LEAVE_ME')
+        Assert-DesktopCommandRejected $uninstallScript $argsPurge 'DESKTOP_DATA_PURGE_UNOWNED_CONTENT'
+        Assert-DesktopFixtureIntact
+        Assert-That ([IO.File]::ReadAllText($sentinel) -ceq 'LEAVE_ME') "Purge leaves unrelated $relative intact"
+        [IO.File]::Delete($sentinel)
+    }
+    $unexpected = Join-Path $data 'runtime.sqlite-wal'
+    $null = [IO.Directory]::CreateDirectory($unexpected)
+    Assert-DesktopCommandRejected $uninstallScript $argsPurge 'DESKTOP_DATA_PURGE_UNOWNED_CONTENT'
+    Assert-DesktopFixtureIntact
+    [IO.Directory]::Delete($unexpected, $false)
+    [IO.File]::WriteAllText($mainPath, 'EDIT_KEEP')
+    Assert-DesktopCommandRejected $installScript $argsInstall 'DESKTOP_PROGRAM_FILE_CHANGED'
+    Assert-DesktopCommandRejected $uninstallScript $argsPurge 'DESKTOP_PROGRAM_FILE_CHANGED'
+    Assert-That ([IO.File]::ReadAllText($mainPath) -ceq 'EDIT_KEEP' -and
+        [IO.File]::ReadAllText($database) -ceq 'DB_KEEP') 'Modified program files are neither replaced nor removed'
+    $legacyConfig = @{schemaVersion=1; dataRoot=$data} | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($configPath, $legacyConfig)
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $app) 'DESKTOP_PROGRAM_FILE_CHANGED'
+    [IO.File]::WriteAllText($configPath, $savedConfig)
+    [IO.File]::WriteAllBytes($mainPath, $savedMain)
+    Assert-DesktopFixtureIntact
+    [IO.File]::WriteAllText($unexpected, 'FIXTURE_WAL')
+    $result = & pwsh -NoLogo -NoProfile -NonInteractive -File $uninstallScript @argsPurge
+    Assert-That ($LASTEXITCODE -eq 0 -and ($result | ConvertFrom-Json).dataPreserved -eq $false -and
+        -not (Test-Path -LiteralPath $app) -and -not (Test-Path -LiteralPath $data)) 'Explicit purge removes reserved SQLite files and empty owned directories'
+
+    $legacyInstall = Join-Path $tmpRoot 'legacy-install'
+    $legacyData = Join-Path $tmpRoot 'legacy-data'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $installScript -InstallDir $legacyInstall -DataRoot $legacyData
+    if ($LASTEXITCODE -ne 0) { throw 'Legacy installation fixture failed' }
+    @{schemaVersion=1; dataRoot=$legacyData} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $legacyInstall 'desktop-config.json') -Encoding utf8NoBOM
+    Set-Content -LiteralPath (Join-Path $legacyData 'runtime.sqlite') -Value 'LEGACY_DB'
+    Assert-DesktopCommandRejected $uninstallScript @('-InstallDir', $legacyInstall, '-DataRoot', $legacyData, '-PurgeData') 'DESKTOP_DATA_PURGE_REQUIRES_OWNERSHIP'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $uninstallScript -InstallDir $legacyInstall
+    Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $legacyInstall) -and (Test-Path -LiteralPath (Join-Path $legacyData 'runtime.sqlite'))) 'Legacy schema-1 uninstall preserves the configured data without a DataRoot override'
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -214,6 +467,40 @@ try {
     Assert-That ($LASTEXITCODE -ne 0 -and ($failure -join ' ') -match 'GIT_CLEAN_EMPTY_CONFIG_MISSING') 'T-296 repository installation refuses unverifiable source inventory'
     Assert-That (!(Test-Path -LiteralPath $failedDestination) -and
         @(Get-ChildItem -LiteralPath $fixture -Filter 'broken-inventory.staging.*' -Force).Count -eq 0) 'T-296 source inventory failure leaves no installed or staged files'
+
+    # I02 / I05 (T-408): Ownership checks before stopping processes, foreign staging/prev sibling preservation, and strict process target boundary
+    $i02Dest = Join-Path $fixture 'i02-target'
+    [void][IO.Directory]::CreateDirectory($i02Dest)
+    [IO.File]::WriteAllText((Join-Path $i02Dest 'user-keep.txt'), 'KEEP_UNMANAGED')
+    $foreignStaging = Join-Path $fixture 'i02-target.staging.99999'
+    $foreignPrev = Join-Path $fixture 'i02-target.prev.99999'
+    [void][IO.Directory]::CreateDirectory($foreignStaging)
+    [void][IO.Directory]::CreateDirectory($foreignPrev)
+    [IO.File]::WriteAllText((Join-Path $foreignStaging 'foreign.txt'), 'FOREIGN_STAGING')
+    [IO.File]::WriteAllText((Join-Path $foreignPrev 'foreign.txt'), 'FOREIGN_PREV')
+    $unmanagedOut = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $installerScriptPath -PluginDir $i02Dest -V2Root $fixture -DevFolderRoot $fixture -KbRoot $fixture -HubRoot $fixture -SkipTests 2>&1)
+    Assert-That ($LASTEXITCODE -ne 0 -and ($unmanagedOut -join ' ') -match 'PLUGIN_DIR_NOT_MANAGED') 'I02: installer refuses unmanaged PluginDir without -Force'
+    Assert-That (
+        [IO.File]::ReadAllText((Join-Path $i02Dest 'user-keep.txt')) -ceq 'KEEP_UNMANAGED' -and
+        [IO.File]::ReadAllText((Join-Path $foreignStaging 'foreign.txt')) -ceq 'FOREIGN_STAGING' -and
+        [IO.File]::ReadAllText((Join-Path $foreignPrev 'foreign.txt')) -ceq 'FOREIGN_PREV'
+    ) 'I02: failed install preserves unmanaged directory and foreign staging/prev siblings'
+
+    $adoptOut = @(& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path (Join-Path $source 'nested-export') 'scripts/install-control-center.ps1') -PluginDir $i02Dest -V2Root $fixture -DevFolderRoot $fixture -KbRoot $fixture -HubRoot $fixture -Force -SkipTests 2>&1)
+    Assert-That (
+        $LASTEXITCODE -eq 0 -and
+        [IO.File]::ReadAllText((Join-Path $foreignStaging 'foreign.txt')) -ceq 'FOREIGN_STAGING' -and
+        [IO.File]::ReadAllText((Join-Path $foreignPrev 'foreign.txt')) -ceq 'FOREIGN_PREV' -and
+        @(Get-ChildItem -LiteralPath $fixture -Filter 'i02-target.run.*' -Directory -Force).Count -eq 0
+    ) 'I02: successful Control Center install uses isolated owned .run.<id>, cleans it up, and preserves foreign staging/prev siblings'
+
+    $installerRaw = [IO.File]::ReadAllText($installerScriptPath, [Text.UTF8Encoding]::new($false, $true))
+    $idxOwnerCheck = $installerRaw.IndexOf('Test-InstallerManagedPlugin -Path $pluginDirFull', [StringComparison]::Ordinal)
+    $idxLockProcs = $installerRaw.IndexOf('Get-PluginLockingProcesses -TargetDir $pluginDirFull', [StringComparison]::Ordinal)
+    Assert-That (
+        $idxOwnerCheck -gt 0 -and $idxLockProcs -gt $idxOwnerCheck -and
+        $installerRaw.Contains("mcp-server\.mjs") -and $installerRaw.Contains("node\.exe")
+    ) 'I05: installer validates ownership before lock-process scan and restricts StopRunningServer matching to node.exe + bounded mcp-server path'
 } finally {
     Remove-GitFixtureTempDirectory $fixture
 }
