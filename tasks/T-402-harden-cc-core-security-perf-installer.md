@@ -1,6 +1,6 @@
 # T-402 — Harden Control Center MCP security/shutdown, cache concurrency, telemetry perf, and installer locks
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 
