@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
 
@@ -33,9 +34,50 @@ const MAX_CAS_ENTRY_BYTES = 256 * 1024;
 const fileWriteChains = new Map();
 
 function serializeFileMutation(filePath, fn) {
-  const key = path.resolve(String(filePath || 'default'));
+  const rawPath = String(filePath || 'default');
+  const isMemoryOnly = !filePath || rawPath === 'cas-mem';
+  const key = path.resolve(rawPath);
+  const runLocked = async () => {
+    if (isMemoryOnly) {
+      return await fn();
+    }
+    const lockPath = `${key}.lock`;
+    await fs.promises.mkdir(path.dirname(lockPath), { recursive: true });
+    const deadline = Date.now() + 5000;
+    let fd = null;
+    while (true) {
+      try {
+        fd = fs.openSync(lockPath, 'wx');
+        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+        break;
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 30_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          // Lock removed concurrently; retry immediately.
+        }
+        if (Date.now() >= deadline) {
+          const lockErr = new Error(`Timed out waiting for cache lock: ${lockPath}`);
+          lockErr.code = 'ERR_CACHE_LOCK_TIMEOUT';
+          throw lockErr;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 15)));
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      try { if (fd !== null) fs.closeSync(fd); } catch { /* ignore */ }
+      try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+    }
+  };
   const prev = fileWriteChains.get(key) || Promise.resolve();
-  const next = prev.catch(() => {}).then(fn);
+  const next = prev.catch(() => {}).then(runLocked);
   const tail = next.then(() => {}, () => {});
   fileWriteChains.set(key, tail);
   tail.then(() => {
@@ -362,10 +404,24 @@ export function buildProviderCacheEnvelope({
   };
 }
 
-function stripVolatileMarkers(text) {
+function stripVolatileMarkers(text, source = 'text', extractedMarkers = []) {
   return String(text || '')
-    .replace(ISO_TS_RE, '<TIME_MOVED_TO_TAIL>')
-    .replace(UUID_RE, '<ID_MOVED_TO_TAIL>');
+    .replace(ISO_TS_RE, (match) => {
+      extractedMarkers.push({ source, kind: 'iso_timestamp', token: '<TIME_MOVED_TO_TAIL>', value: match });
+      return '<TIME_MOVED_TO_TAIL>';
+    })
+    .replace(UUID_RE, (match) => {
+      extractedMarkers.push({ source, kind: 'uuid', token: '<ID_MOVED_TO_TAIL>', value: match });
+      return '<ID_MOVED_TO_TAIL>';
+    });
+}
+
+function parseExplicitTokens(tokens) {
+  if (tokens === null || tokens === undefined || typeof tokens === 'boolean') return null;
+  if (typeof tokens === 'string' && tokens.trim() === '') return null;
+  const n = Number(tokens);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n);
 }
 
 /**
@@ -395,15 +451,24 @@ export function compileStablePrefix({
   const sortedTools = (Array.isArray(tools) ? tools : [])
     .slice()
     .sort((a, b) => String(a?.name || a?.function?.name || '').localeCompare(String(b?.name || b?.function?.name || '')));
-  const cleanSystem = autoStabilize ? stripVolatileMarkers(systemPrompt) : String(systemPrompt || '');
-  const cleanRepo = autoStabilize ? stripVolatileMarkers(repoContext) : String(repoContext || '');
+  const extractedMarkers = [];
+  const cleanSystem = autoStabilize ? stripVolatileMarkers(systemPrompt, 'systemPrompt', extractedMarkers) : String(systemPrompt || '');
+  const cleanRepo = autoStabilize ? stripVolatileMarkers(repoContext, 'repoContext', extractedMarkers) : String(repoContext || '');
   const lint = lintPromptPrefix({ systemPrompt: cleanSystem, tools: sortedTools, repoContext: cleanRepo });
 
   const staticPayload = `${canonicalizeJson(sortedTools)}\n\n${cleanSystem}\n\n${cleanRepo}`;
   const prefixHash = sha256Hex(staticPayload);
   const promptCacheKey = `${projectId}:e${specEpoch}:${modelId}:${prefixHash.slice(0, 12)}`;
+  const tailParts = [];
+  if (dynamicContext) {
+    tailParts.push(String(dynamicContext));
+  }
+  if (extractedMarkers.length > 0) {
+    tailParts.push(`[VOLATILE_TAIL]\n${extractedMarkers.map((m) => `${m.source}.${m.kind}=${m.value}`).join('\n')}`);
+  }
+  const dynamicTail = tailParts.join('\n\n');
   const staticTokens = estimateTokens(staticPayload);
-  const dynamicTokens = estimateTokens(dynamicContext);
+  const dynamicTokens = estimateTokens(dynamicTail);
   const envelope = buildProviderCacheEnvelope({
     providerId,
     modelId,
@@ -421,6 +486,8 @@ export function compileStablePrefix({
     envelope,
     staticTokens,
     dynamicTokens,
+    dynamicTail,
+    extractedMarkers,
   };
 }
 
@@ -659,7 +726,8 @@ export class LocalCasCache {
       data.entries.push(entry); // MRU tail
       await this._save(data);
 
-      const tokensSaved = Math.max(0, Number(entry.tokens) || estimateTokens(JSON.stringify(entry.value ?? '')));
+      const entryTokens = parseExplicitTokens(entry.tokens);
+      const tokensSaved = entryTokens !== null ? entryTokens : estimateTokens(JSON.stringify(entry.value ?? ''));
       return { hit: true, value: entry.value, tokensSaved, entry };
     });
 
@@ -686,8 +754,9 @@ export class LocalCasCache {
     if (Buffer.byteLength(serialized, 'utf8') > MAX_CAS_ENTRY_BYTES) {
       return { ok: false, skipped: 'CAS_ENTRY_TOO_LARGE', key, tokens: 0 };
     }
-    const tokCount = Number.isFinite(Number(tokens)) && Number(tokens) >= 0
-      ? Math.round(Number(tokens))
+    const explicitTokens = parseExplicitTokens(tokens);
+    const tokCount = explicitTokens !== null
+      ? explicitTokens
       : estimateTokens(serialized);
 
     return await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {

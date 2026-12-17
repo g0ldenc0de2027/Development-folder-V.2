@@ -265,6 +265,17 @@ test('T-280 #3: Refinery bisects 1 bad PR out of 4, checks H/B/M/S + Anti-TOCTOU
   assert.equal(scanWeakTestsAst('assert.equal(1, 1)').clean, false);
   assert.equal(evaluateFiveStateOracleResult({ passedCount: 5, skippedCount: -1 }).status, 'NOT_COVERED');
 
-  const l2l3 = evaluateL2SecurityAndL3Ui({ syftSbom: { spdxVersion: 'SPDX-2.3' }, trivyFindings: [], playwrightWcagViolations: [] });
+  const l2l3Empty = evaluateL2SecurityAndL3Ui({ syftSbom: {} });
+  assert.equal(l2l3Empty.l2Status, 'NOT_RUN');
+  assert.equal(l2l3Empty.l3Status, 'NOT_RUN');
+  assert.equal(l2l3Empty.releaseAllowed, false);
+
+  const l2l3 = evaluateL2SecurityAndL3Ui({
+    syftSbom: { spdxVersion: 'SPDX-2.3', packages: [{ name: 'df-app' }] },
+    trivyFindings: [],
+    playwrightWcagViolations: [],
+    themesChecked: 18,
+    localesChecked: 10
+  });
   assert.equal(l2l3.releaseAllowed, true);
 });

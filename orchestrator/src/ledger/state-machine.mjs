@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import {
   ACTIVE_TASK_STATES,
@@ -30,11 +31,21 @@ import {
   releaseReservationNoEffectInTx,
   reserveBudgetInTx,
   setProjectBudget,
-  settleReservationInTx
+  settleReservationInTx,
+  validateOptionalCostUsd
 } from './budget-tx.mjs';
 import { recordPilotSubmission } from './pilot-parser.mjs';
 
 const LEASE_EXTEND_DRIFT_MS = 30_000;
+
+/**
+ * Computes a deterministic host boot identifier aligned with CLI reconcile buckets (60s granularity).
+ * @returns {string}
+ */
+export function computeCurrentBootId() {
+  const bootEpochBucket = Math.floor((Date.now() - os.uptime() * 1000) / 60_000) * 60_000;
+  return `${os.hostname()}:${bootEpochBucket}`;
+}
 
 /**
  * Normalizes a repository-relative path for deterministic write_set collision checks.
@@ -529,7 +540,7 @@ export class ArbiterLedger {
     branchName = null,
     stdoutLogPath,
     stderrLogPath,
-    bootId = 'boot-local',
+    bootId = computeCurrentBootId(),
     runId = `run-${crypto.randomUUID().slice(0, 12)}`,
     assignmentId = `asgn-${taskId}-${crypto.randomUUID().slice(0, 8)}`,
     outboxId = `obx-${crypto.randomUUID().slice(0, 12)}`,
@@ -566,7 +577,21 @@ export class ArbiterLedger {
         .prepare('SELECT * FROM dispatch_outbox WHERE operation_key = ?')
         .get(operationKey);
       if (existingOutbox) {
-        if (cardHash && existingOutbox.card_hash !== cardHash) {
+        if (existingOutbox.task_id !== taskId || existingOutbox.permit_id !== permitId) {
+          throw new ArbiterError(
+            'ERR_OPERATION_KEY_CONFLICT',
+            409,
+            `Dispatch operationKey "${operationKey}" already bound to a different task or permit.`,
+            {
+              operationKey,
+              expectedTaskId: existingOutbox.task_id,
+              suppliedTaskId: taskId,
+              expectedPermitId: existingOutbox.permit_id,
+              suppliedPermitId: permitId
+            }
+          );
+        }
+        if (existingOutbox.card_hash !== resolvedCardHash) {
           throw new ArbiterError(
             'ERR_OPERATION_KEY_CARD_MISMATCH',
             409,
@@ -574,7 +599,7 @@ export class ArbiterLedger {
             {
               operationKey,
               expectedCardHash: existingOutbox.card_hash,
-              suppliedCardHash: cardHash
+              suppliedCardHash: resolvedCardHash
             }
           );
         }
@@ -583,7 +608,7 @@ export class ArbiterLedger {
         return {
           duplicate: true,
           applied: false,
-          task,
+          task: this.getTask(existingOutbox.task_id),
           assignment: existingAsgn,
           run: existingRun,
           permit: getPermit(this.db, existingOutbox.permit_id),
@@ -1584,6 +1609,8 @@ export class ArbiterLedger {
         };
       }
 
+      const validatedActualUsd = validateOptionalCostUsd(costUsdActual, 'costUsdActual');
+
       const run = this.getRun(runId);
       if (!run) {
         throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
@@ -1647,7 +1674,7 @@ export class ArbiterLedger {
         Math.max(0, Number(tokensCached) || 0),
         Math.max(0, Number(tokensOut) || 0),
         Math.max(0, Number(quotaUnits) || 0),
-        costUsdActual !== null && costUsdActual !== undefined ? Number(costUsdActual) : null,
+        validatedActualUsd,
         Math.max(0, Number(costUsdEstimated) || 0),
         Math.max(0, Number(cacheSavingsUsd) || 0),
         Math.max(0, Number(durationSec) || 0),
@@ -1675,16 +1702,16 @@ export class ArbiterLedger {
         WHERE task_id = ? AND expected_version = ?
       `).run(nextTaskState, nextEffectState, headSha, nowUtc, task.task_id, task.expected_version);
 
-      const effectiveCost = costUsdActual !== null && costUsdActual !== undefined
-        ? Number(costUsdActual)
+      const effectiveCost = validatedActualUsd !== null
+        ? validatedActualUsd
         : (Number(costUsdEstimated) || 0);
 
       const outbox = this.getOutboxByRun(runId);
       if (outbox?.reservation_id) {
-        const hasActual = costUsdActual !== null && costUsdActual !== undefined;
+        const hasActual = validatedActualUsd !== null;
         settleReservationInTx(this.db, {
           reservationId: outbox.reservation_id,
-          actualUsd: hasActual ? Number(costUsdActual) : null,
+          actualUsd: validatedActualUsd,
           usageUnknown: !hasActual,
           acceptedOutcome: Boolean(acceptedOutcome),
           nowUtc
@@ -1991,7 +2018,7 @@ export class ArbiterLedger {
       const reconciled = [];
       for (const run of orphanedRuns) {
         const preSpawnCrash = run.state === 'STARTING';
-        const bootIdChanged = Boolean(currentBootId && run.boot_id && run.boot_id !== currentBootId);
+        const bootIdChanged = Boolean(currentBootId && run.boot_id && run.boot_id !== 'boot-local' && run.boot_id !== currentBootId);
         const pidStartMs = run.os_pid_start_utc ? Date.parse(run.os_pid_start_utc) : NaN;
         const restartedAfterPid = Number.isFinite(lastBootMs) && Number.isFinite(pidStartMs) && lastBootMs > pidStartMs;
         const rebooted = bootIdChanged || restartedAfterPid;
