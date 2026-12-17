@@ -86,6 +86,8 @@ try {
     # 2. Black-box df template clone -InitGit -LinkTemplate creates isolated copy with origin stamp + journal
     $cloneRes = Invoke-DfCli -Arguments @('template', 'clone', '-ProjectRoot', $tplRoot, '-Destination', $copyDiskA, '-InitGit', '-LinkTemplate', '-Json')
     Assert-That ($cloneRes.ExitCode -eq 0) 'df template clone -InitGit -LinkTemplate exits 0'
+    Assert-That (!(Test-Path -LiteralPath (Join-Path $copyDiskA '.df-temp-owner')) -and
+        !@(Get-ChildItem -LiteralPath (Split-Path -Parent $copyDiskA) -Directory -Filter 'df-clone-*').Count) 'Template clone publishes no staging directories or ownership metadata'
     $cloneObj = $cloneRes.StdOut | ConvertFrom-Json
     $originFile = Join-Path $copyDiskA '.df-template-origin.json'
     $journalFile = Join-Path $copyDiskA 'TEMPLATE-IMPROVEMENTS.md'
