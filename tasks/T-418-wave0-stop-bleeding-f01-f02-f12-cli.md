@@ -1,6 +1,6 @@
 # T-418 — Wave 0 Stop-Bleeding: F01 Safe Restore, F02 ARBITER SHA Guard, F12 Tri-State Telemetry, df orch CLI Fix & State Parity
 
-Статус: in_progress
+Статус: merged
 
 ## Зона файлов
 
