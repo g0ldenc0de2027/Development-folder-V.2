@@ -76,11 +76,16 @@ export function computeHonestEta({
   completedWeight = 0, totalWeight = 0, remainingWeight, hasBaseline, pacePerDay,
   ownerAttentionMinutes, completedTasksCount,
 } = {}) {
-  const oarMinutes = Number(ownerAttentionMinutes || 0);
+  const oarMeasured = typeof ownerAttentionMinutes === 'number'
+    && Number.isFinite(ownerAttentionMinutes)
+    && ownerAttentionMinutes >= 0;
+  const oarMinutes = oarMeasured ? ownerAttentionMinutes : null;
   const oarTargetMax = 8;
-  const oarHealthy = oarMinutes <= oarTargetMax;
-  const cpao = completedTasksCount > 0 ? Number((oarMinutes / completedTasksCount).toFixed(2)) : null;
-  const attention = { oarMinutes, oarTargetMax, oarHealthy, cpao };
+  const oarHealthy = oarMeasured ? oarMinutes <= oarTargetMax : null;
+  const cpao = oarMeasured && completedTasksCount > 0
+    ? Number((oarMinutes / completedTasksCount).toFixed(2))
+    : null;
+  const attention = { oarMeasured, oarMinutes, oarTargetMax, oarHealthy, cpao };
   if (!hasBaseline || !(totalWeight > 0)) {
     return { status: 'NOT_ESTIMABLE', percentComplete: null, etaIso: null, ...attention };
   }
@@ -144,7 +149,11 @@ export function deriveTaskLane(task, events = []) {
 
   apply('WORKING',
     task.activeRun && !task.activeRun.terminal ? 'ACTIVE_NON_TERMINAL_RUN' : 'DEFAULT_WORKING_LANE');
-  if (task.crossVendorReviewPassed) apply('CROSS_VENDOR_REVIEW', 'CROSS_VENDOR_REVIEW_PASSED');
+  if (task.crossVendorReviewPassed) {
+    apply('CROSS_VENDOR_REVIEW', 'CROSS_VENDOR_REVIEW_PASSED');
+  } else if (task.inReview) {
+    apply('REVIEW_REQUESTED', 'AWAITING_CROSS_VENDOR_REVIEW');
+  }
 
   for (const event of taskEvents(task, events, true)) {
     const eventType = event.type ?? event.eventType;

@@ -413,7 +413,7 @@ function New-DfProject {
         "- **NDA / Egress Class:** ``$NdaLevel``",
         "- **Stack Profiles:** $profileMd",
         "- **Minimum Coverage:** $($tierInfo['minCoveragePct'])%",
-        "- **Max Allowed CVE Severity:** $($tierInfo['maxSeverity'])",
+        "- **Blocked CVE Severity (blockAtOrAbove):** $(if ($tierInfo.ContainsKey('blockAtOrAbove')) { $tierInfo['blockAtOrAbove'] } else { $tierInfo['maxSeverity'] }) (unknown: $(if ($tierInfo.ContainsKey('unknownSeverityPolicy')) { $tierInfo['unknownSeverityPolicy'] } else { 'block' }))",
         "- **SBOM Required:** $($tierInfo['requiresSbom'])",
         "- **Mutation Tests Required:** $($tierInfo['requiresMutationTests'])",
         '',
@@ -434,23 +434,28 @@ function New-DfProject {
     $files['plan/project-plan.json'] = (($projectPlanObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
 
     $starterChecks = [ordered]@{
-        'py-api'       = @('GET /health returns HTTP 200 and JSON status ok', 'tests/test_app.py', 'uv run --locked uvicorn src.app:app')
-        'go-service'   = @('GET /health returns HTTP 200 and JSON status ok', 'cmd/server/main_test.go', 'go run ./cmd/server')
-        'dotnet-api'   = @('GET /health returns HTTP 200 and JSON status ok', 'tests/HealthServiceTests.cs', 'dotnet run --no-restore')
-        'ts-web'       = @('the web status function returns ok', 'tests/index.test.ts')
-        'flutter-app'  = @('the Flutter app renders ready status', 'test/main_test.dart')
-        'rust-service' = @('the CLI prints ok and exits successfully', 'src/main.rs')
-        'py-data'      = @('the pipeline returns the count and sum of integer inputs', 'tests/test_pipeline.py')
-        'docker-infra' = @('the Compose configuration declares an app service with a local build context', 'docker compose -f compose.dev.yaml config')
-        'db-stack'     = @('the Compose configuration declares PostgreSQL and Redis', 'POSTGRES_PASSWORD=ci-placeholder docker compose -f compose.data.yaml config --quiet')
+        'py-api'       = [ordered]@{ expectation = 'GET /health returns HTTP 200 and JSON status ok'; checkId = 'tests/test_app.py'; startCommand = 'uv run --locked uvicorn src.app:app' }
+        'go-service'   = [ordered]@{ expectation = 'GET /health returns HTTP 200 and JSON status ok'; checkId = 'cmd/server/main_test.go'; startCommand = 'go run ./cmd/server' }
+        'dotnet-api'   = [ordered]@{ expectation = 'GET /health returns HTTP 200 and JSON status ok'; checkId = 'tests/HealthServiceTests.cs'; startCommand = 'dotnet run --no-restore' }
+        'ts-web'       = [ordered]@{ expectation = 'the web status function returns ok'; checkId = 'tests/index.test.ts'; startCommand = $null }
+        'flutter-app'  = [ordered]@{ expectation = 'the Flutter app renders ready status'; checkId = 'test/main_test.dart'; startCommand = $null }
+        'rust-service' = [ordered]@{ expectation = 'the CLI prints ok and exits successfully'; checkId = 'src/main.rs'; startCommand = $null }
+        'py-data'      = [ordered]@{ expectation = 'the pipeline returns the count and sum of integer inputs'; checkId = 'tests/test_pipeline.py'; startCommand = $null }
+        'docker-infra' = [ordered]@{ expectation = 'the Compose configuration declares an app service with a local build context'; checkId = 'docker compose -f compose.dev.yaml config'; startCommand = $null }
+        'db-stack'     = [ordered]@{ expectation = 'the Compose configuration declares PostgreSQL and Redis'; checkId = 'POSTGRES_PASSWORD=ci-placeholder docker compose -f compose.data.yaml config --quiet'; startCommand = $null }
     }
     $starterProfile = @($starterChecks.Keys | Where-Object { $seenProf.Contains($_) })[0]
     $hasHttp = $seenProf.Contains('py-api') -or $seenProf.Contains('go-service') -or $seenProf.Contains('dotnet-api')
-    $starterExpectation, $primaryTestId = $starterChecks[$starterProfile]
+    $starterSpec = $starterChecks[$starterProfile]
+    $starterExpectation = [string]$starterSpec['expectation']
+    $primaryTestId = [string]$starterSpec['checkId']
     $loadTestId = 'SLO-001-load-check'
     foreach ($profileId in $starterChecks.Keys) {
         if ($seenProf.Contains($profileId)) {
-            $expectation, $check, $startCommand = $starterChecks[$profileId]
+            $profCheck = $starterChecks[$profileId]
+            $expectation = [string]$profCheck['expectation']
+            $check = [string]$profCheck['checkId']
+            $startCommand = $profCheck['startCommand']
             $files["contracts/$profileId.md"] = @(
                 "# Starter Contract — $profileId",
                 '',
@@ -498,7 +503,7 @@ function New-DfProject {
             '    Given a required starter prerequisite is unavailable',
             '    When verification is attempted',
             '    Then the result is recorded as blocked',
-            '  @edge',
+            '  @NFR-001 @edge',
             '  Scenario: Measure performance under the agreed workload',
             '    Given the workload and target agreed in intake',
             '    When the starter scenario runs under that workload',

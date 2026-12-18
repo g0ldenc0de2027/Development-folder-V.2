@@ -2804,6 +2804,47 @@ test('T-282: Exception Cockpit, H/B/M/S PR digest gate, Derived-Only lanes, 4-st
   assert.ok(barHtml.includes('export-analytics-csv') && barHtml.includes('export-analytics-json'));
 });
 
+test('T-419 (P03 / F07 / A06): exception cockpit avoids fake Independently verified, false review pass, and fabricated OAR 0м', () => {
+  const unmeasuredEta = computeHonestEta({ hasBaseline: false });
+  assert.equal(unmeasuredEta.oarMeasured, false);
+  assert.equal(unmeasuredEta.oarMinutes, null);
+  assert.equal(unmeasuredEta.oarHealthy, null);
+  assert.equal(unmeasuredEta.cpao, null);
+
+  const zeroMeasuredEta = computeHonestEta({ hasBaseline: false, ownerAttentionMinutes: 0 });
+  assert.equal(zeroMeasuredEta.oarMeasured, true);
+  assert.equal(zeroMeasuredEta.oarMinutes, 0);
+  assert.equal(zeroMeasuredEta.oarHealthy, true);
+
+  const dash = {
+    summaries: {
+      'queue-workbenches': {
+        tickets: [
+          { ticketId: 'T-Q', status: 'QUEUED' },
+          { ticketId: 'T-C', status: 'COMPLETED' },
+          { ticketId: 'T-R', status: 'READY_FOR_CROSS_VENDOR_REVIEW' },
+        ],
+      },
+      'pr-release-gate': { pullRequests: [] },
+      'knowledge-base': { skills: [] },
+    },
+  };
+  const html = renderExceptionCockpitPanel(dash, {});
+  assert.ok(!html.includes('Independently verified'));
+  assert.ok(!html.includes('Provider receipt'));
+  assert.ok(!html.includes('CROSS_VENDOR_REVIEW_PASSED'));
+  assert.ok(html.includes('AWAITING_CROSS_VENDOR_REVIEW'));
+  assert.ok(html.includes('OAR: не измерено'));
+  assert.ok(!html.includes('OAR 0м'));
+  assert.ok(html.includes('Provenance: Unknown'));
+
+  const measuredHtml = renderExceptionCockpitPanel({
+    ...dash,
+    cockpitBaseline: { hasBaseline: false, ownerAttentionMinutes: 0, completedTasksCount: 1 },
+  }, {});
+  assert.ok(measuredHtml.includes('OAR 0м / 8м'));
+});
+
 test('Free Models Radar classifies free models across providers, tracks diffs, caches TTL, and exposes UI panel + MCP scan tool', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-free-radar-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

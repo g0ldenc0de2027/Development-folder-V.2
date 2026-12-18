@@ -459,6 +459,9 @@ function New-DfUatScript {
 
     $reqIds = [Collections.Generic.List[string]]::new()
     $reqSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $linkedReqSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $unknownReqSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $unsupportedSyntax = [Collections.Generic.List[string]]::new()
     $reqSummaries = @{}
 
     if (-not [string]::IsNullOrWhiteSpace($specPath)) {
@@ -483,6 +486,7 @@ function New-DfUatScript {
         $featFiles = @(Get-ChildItem -LiteralPath $acceptDir -Filter '*.feature' -File | Sort-Object Name)
         foreach ($ff in $featFiles) {
             $lines = ([IO.File]::ReadAllText($ff.FullName, $script:HandoverUtf8) -replace "`r`n", "`n") -split "`n"
+            $featureTags = [Collections.Generic.List[string]]::new()
             $pendingTags = [Collections.Generic.List[string]]::new()
             $current = $null
             foreach ($raw in $lines) {
@@ -490,32 +494,62 @@ function New-DfUatScript {
                 if ([string]::IsNullOrWhiteSpace($t) -or $t.StartsWith('#')) { continue }
                 if ($t.StartsWith('@')) {
                     foreach ($tagTok in ($t -split '\s+')) {
-                        if ($tagTok.StartsWith('@')) { $pendingTags.Add($tagTok.Substring(1)) }
+                        if ($tagTok.StartsWith('@') -and $tagTok.Length -gt 1) { $pendingTags.Add($tagTok.Substring(1)) }
                     }
                     continue
                 }
-                if ($t -match '^(?:Scenario Outline|Scenario)\s*:\s*(.+)$') {
+                if ($t -match '^Feature\s*:') {
+                    $featureTags.Clear()
+                    foreach ($pt in $pendingTags) { $featureTags.Add($pt) }
+                    $pendingTags.Clear()
+                    continue
+                }
+                if ($t -match '^Examples\s*:') {
+                    $unsupportedSyntax.Add("$($ff.Name):Examples")
+                    continue
+                }
+                if ($t -match '^(Scenario Outline|Scenario)\s*:\s*(.+)$') {
+                    if ($Matches[1] -ceq 'Scenario Outline') {
+                        $unsupportedSyntax.Add("$($ff.Name):Scenario Outline:$($Matches[2].Trim())")
+                    }
                     if ($null -ne $current) { $scenarios.Add($current) }
-                    $title = $Matches[1].Trim()
-                    $reqRef = ''
+                    $title = $Matches[2].Trim()
+                    $scenReqRefs = [Collections.Generic.List[string]]::new()
                     foreach ($tg in $pendingTags) {
                         if ($tg -match '^((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})$') {
-                            $reqRef = $Matches[1].ToUpperInvariant()
-                            break
+                            $up = $Matches[1].ToUpperInvariant()
+                            if ($scenReqRefs -cnotcontains $up) { $scenReqRefs.Add($up) }
                         }
                     }
-                    if ([string]::IsNullOrWhiteSpace($reqRef) -and $title -match '\b((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})\b') {
-                        $reqRef = $Matches[1].ToUpperInvariant()
+                    if ($scenReqRefs.Count -eq 0) {
+                        foreach ($ft in $featureTags) {
+                            if ($ft -match '^((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})$') {
+                                $up = $Matches[1].ToUpperInvariant()
+                                if ($scenReqRefs -cnotcontains $up) { $scenReqRefs.Add($up) }
+                            }
+                        }
                     }
-                    if (-not [string]::IsNullOrWhiteSpace($reqRef) -and $reqSet.Add($reqRef)) {
-                        $reqIds.Add($reqRef)
+                    if ($scenReqRefs.Count -eq 0 -and $title -match '\b((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})\b') {
+                        $scenReqRefs.Add($Matches[1].ToUpperInvariant())
                     }
+                    $effectiveTags = [Collections.Generic.List[string]]::new()
+                    foreach ($ft in $featureTags) { if ($effectiveTags -cnotcontains $ft) { $effectiveTags.Add($ft) } }
+                    foreach ($pt in $pendingTags) { if ($effectiveTags -cnotcontains $pt) { $effectiveTags.Add($pt) } }
+                    foreach ($rr in $scenReqRefs) {
+                        if ($reqSet.Contains($rr)) {
+                            [void]$linkedReqSet.Add($rr)
+                        } else {
+                            [void]$unknownReqSet.Add($rr)
+                        }
+                    }
+                    $reqRef = if ($scenReqRefs.Count -gt 0) { $scenReqRefs[0] } else { 'GENERAL' }
                     $current = [ordered]@{
                         id       = ''
-                        reqId    = if ($reqRef) { $reqRef } else { 'GENERAL' }
+                        reqId    = $reqRef
+                        reqIds   = @($scenReqRefs)
                         source   = $ff.Name
                         title    = $title
-                        tags     = @($pendingTags)
+                        tags     = @($effectiveTags)
                         steps    = [Collections.Generic.List[string]]::new()
                         expected = ''
                     }
@@ -540,8 +574,9 @@ function New-DfUatScript {
                 $scenarios.Add([ordered]@{
                     id       = ''
                     reqId    = $rid
-                    source   = 'spec/spec.md'
-                    title    = "Verify requirement $rid"
+                    reqIds   = @($rid)
+                    source   = 'spec/spec.md (draft-stub)'
+                    title    = "Draft stub: verify requirement $rid"
                     tags     = @($rid)
                     steps    = [Collections.Generic.List[string]]::new([string[]]@("Given a clean deployment of $projName", "When exercising $rid ($desc)", "Then requirement $rid passes without P0/P1 defects"))
                     expected = "Requirement $rid passes without P0/P1 defects"
@@ -551,7 +586,8 @@ function New-DfUatScript {
             $scenarios.Add([ordered]@{
                 id       = ''
                 reqId    = 'SMOKE-001'
-                source   = 'baseline'
+                reqIds   = @()
+                source   = 'baseline (draft-stub)'
                 title    = 'Verify clean-room build and healthcheck'
                 tags     = @('smoke')
                 steps    = [Collections.Generic.List[string]]::new([string[]]@("Given $projName is extracted from the handover archive", 'When installation and smoke checks execute', 'Then the application starts and passes baseline verification'))
@@ -559,6 +595,10 @@ function New-DfUatScript {
             })
         }
     }
+
+    $unlinkedRequirements = @($reqIds | Where-Object { -not $linkedReqSet.Contains($_) })
+    $linkedKnownCount = @($reqIds | Where-Object { $linkedReqSet.Contains($_) }).Count
+    $unknownReqList = @($unknownReqSet | Sort-Object)
 
     for ($i = 0; $i -lt $scenarios.Count; $i++) {
         $acId = 'UAT-{0:D3}' -f ($i + 1)
@@ -572,8 +612,20 @@ function New-DfUatScript {
     $uatLines = [Collections.Generic.List[string]]::new()
     $uatLines.Add("# User Acceptance Testing (UAT) Script: $projName")
     $uatLines.Add('')
-    $uatLines.Add("- **Gate:** $($bt)G6 (Client Acceptance & Sign-Off)$($bt)")
-    $uatLines.Add("- **Requirements Covered:** $($reqIds.Count)")
+    $uatLines.Add("- **Gate:** $($bt)G10 (Client Acceptance & Sign-Off)$($bt)")
+    $uatLines.Add("- **Requirements Defined:** $($reqIds.Count)")
+    $uatLines.Add("- **Requirements Linked:** $linkedKnownCount / $($reqIds.Count)")
+    $uatLines.Add("- **Requirements Executed:** 0 / $($reqIds.Count) (NOT_RUN)")
+    $uatLines.Add("- **Requirements Accepted:** 0 / $($reqIds.Count)")
+    if ($unlinkedRequirements.Count -gt 0) {
+        $uatLines.Add("- **Unlinked Requirements:** $($unlinkedRequirements -join ', ')")
+    }
+    if ($unknownReqList.Count -gt 0) {
+        $uatLines.Add("- **Unknown Requirement Tags:** $($unknownReqList -join ', ')")
+    }
+    if ($unsupportedSyntax.Count -gt 0) {
+        $uatLines.Add("- **Unsupported Gherkin Syntax:** $($unsupportedSyntax -join ', ')")
+    }
     $uatLines.Add("- **Acceptance Scenarios:** $($scenarios.Count)")
     $uatLines.Add('- **Sign-Off Rule:** Zero open **P0** (blocker) or **P1** (critical) defects allowed before Final Sign-Off.')
     $uatLines.Add('')
@@ -591,9 +643,9 @@ function New-DfUatScript {
     $uatMd = (($uatLines -join "`n").TrimEnd("`n") + "`n")
 
     $actLines = [Collections.Generic.List[string]]::new()
-    $actLines.Add("# Client Acceptance Act (Gate G6): $projName")
+    $actLines.Add("# Client Acceptance Act (Gate G10): $projName")
     $actLines.Add('')
-    $actLines.Add('- **Verification Policy:** Complete every row during UAT. Any `FAIL` with severity `P0` or `P1` blocks sign-off until remediated.')
+    $actLines.Add('- **Verification Policy:** Complete every row during UAT (`G6` internal QA must pass before client `G10`). Any `FAIL` with severity `P0` or `P1` blocks sign-off until remediated.')
     $actLines.Add('')
     $actLines.Add('| AC ID | Req ID | Scenario | Expected | Actual | Status | Defect Severity (P0-P3) |')
     $actLines.Add('| --- | --- | --- | --- | --- | --- | --- |')
@@ -634,6 +686,13 @@ function New-DfUatScript {
         status                = 'ok'
         projectName           = $projName
         requirementCount      = $reqIds.Count
+        requirementsDefined   = $reqIds.Count
+        requirementsLinked    = $linkedKnownCount
+        requirementsExecuted  = 0
+        requirementsAccepted  = 0
+        unlinkedRequirements  = @($unlinkedRequirements)
+        unknownRequirements   = @($unknownReqList)
+        unsupportedSyntax     = @($unsupportedSyntax)
         scenarioCount         = $scenarios.Count
         requirementIds        = @($reqIds)
         scenarios             = @($scenarios)
@@ -2704,6 +2763,9 @@ function Test-DfDeliveryClaimsGuard {
         } else {
             $g10SigVerified = $true
         }
+        if ($ClientContour -and -not $g9SigVerified) {
+            Add-ClaimError 'CLAIMS_G9_REQUIRED_BEFORE_G10' 'G9' 'G10 customer acceptance requires a verified G9 Release Authorization on the same archive.'
+        }
     }
     $signedGatesVerified = if ($needG9Sig -or $needG10Sig) {
         ((-not $needG9Sig) -or $g9SigVerified) -and ((-not $needG10Sig) -or $g10SigVerified)
@@ -2797,6 +2859,19 @@ function Test-DfDeliveryClaimsGuard {
         'archive_bound'
     }
 
+    $diagPass = ($findings.Count -eq 0)
+    $releaseEligible = $diagPass -and $archiveChecked -and $policyBound -and $g9SigVerified
+    $customerAccepted = $releaseEligible -and $g10SigVerified
+    $nextRequiredGate = if ($customerAccepted) {
+        'NONE'
+    } elseif ($releaseEligible) {
+        'G10_CUSTOMER_ACCEPTANCE'
+    } elseif ($diagPass -and $archiveChecked -and $policyBound) {
+        'G9_RELEASE_AUTHORIZATION'
+    } else {
+        'POLICY_AND_ARCHIVE_BINDING'
+    }
+
     return [pscustomobject][ordered]@{
         schemaVersion       = 1
         controlId           = 'ADR-04'
@@ -2806,6 +2881,14 @@ function Test-DfDeliveryClaimsGuard {
         archiveChecked      = $archiveChecked
         policyBound         = $policyBound
         signedGatesVerified = $signedGatesVerified
+        deliveryReadiness   = [ordered]@{
+            diagnosticVerified   = $diagPass
+            releaseEligible      = $releaseEligible
+            customerAccepted     = $customerAccepted
+            g9SignatureVerified  = $g9SigVerified
+            g10SignatureVerified = $g10SigVerified
+            nextRequiredGate     = $nextRequiredGate
+        }
         clientContour       = [bool]$ClientContour
         gateSeparation      = [ordered]@{
             g7Merge                = $g7Confirmed

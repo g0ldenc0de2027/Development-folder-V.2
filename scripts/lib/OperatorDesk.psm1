@@ -1960,8 +1960,25 @@ function Invoke-DfDeskKbRecall {
         [bool]$IncludeShared = $true,
         [string[]]$AllowedDataClasses = @('portfolio-general', 'internal', 'project-confidential', 'restricted'),
         [int]$Limit = 10,
-        [hashtable]$PinnedSharedHashes = @{}
+        [hashtable]$PinnedSharedHashes = @{},
+        [string]$CallerRole = 'role:owner',
+        [bool]$AllowRestricted
     )
+
+    $effCallerRole = if ([string]::IsNullOrWhiteSpace($CallerRole)) {
+        'role:owner'
+    } elseif ($CallerRole.StartsWith('role:', [StringComparison]::Ordinal)) {
+        $CallerRole
+    } else {
+        "role:$CallerRole"
+    }
+    $effAllowRestricted = if ($effCallerRole -cne 'role:owner') {
+        $false
+    } elseif ($PSBoundParameters.ContainsKey('AllowRestricted')) {
+        [bool]$AllowRestricted
+    } else {
+        ($AllowedDataClasses -ccontains 'restricted')
+    }
 
     $proj = Resolve-DfDeskProjectInfo -ProjectRoot $ProjectRoot -ProjectId $ProjectId
     if (-not (Get-Command Search-KbFederated -ErrorAction SilentlyContinue)) {
@@ -1979,8 +1996,8 @@ function Invoke-DfDeskKbRecall {
                 Query           = $Query
                 IncludeShared   = $true
                 CallerProjectId = $proj.projectId
-                CallerRole      = 'role:owner'
-                AllowRestricted = $true
+                CallerRole      = $effCallerRole
+                AllowRestricted = $effAllowRestricted
                 Limit           = $Limit
             }
             if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
@@ -2003,7 +2020,7 @@ function Invoke-DfDeskKbRecall {
             } catch {
                 if ($_.Exception.Message -match 'KB_SHARED_UNAVAILABLE|KB2_') {
                     $sharedStatus = 'KB_SHARED_UNAVAILABLE'
-                    $locRes = Search-KbIndex -ProjectRoot $proj.projectRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole 'role:owner' -AllowRestricted -Limit $Limit
+                    $locRes = Search-KbIndex -ProjectRoot $proj.projectRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole $effCallerRole -AllowRestricted:$effAllowRestricted -Limit $Limit
                     $rawRecords = @($locRes.records | ForEach-Object {
                         $_ | Add-Member -MemberType NoteProperty -Name 'origin' -Value 'local' -Force
                         $_ | Add-Member -MemberType NoteProperty -Name 'collectionId' -Value $locRes.collectionId -Force -PassThru
@@ -2013,7 +2030,7 @@ function Invoke-DfDeskKbRecall {
                 }
             }
         } else {
-            $locRes = Search-KbIndex -ProjectRoot $proj.projectRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole 'role:owner' -AllowRestricted -Limit $Limit
+            $locRes = Search-KbIndex -ProjectRoot $proj.projectRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole $effCallerRole -AllowRestricted:$effAllowRestricted -Limit $Limit
             $rawRecords = @($locRes.records | ForEach-Object {
                 $_ | Add-Member -MemberType NoteProperty -Name 'origin' -Value 'local' -Force
                 $_ | Add-Member -MemberType NoteProperty -Name 'collectionId' -Value $locRes.collectionId -Force -PassThru
@@ -2024,7 +2041,7 @@ function Invoke-DfDeskKbRecall {
         if ($IncludeShared) {
             if (-not [string]::IsNullOrWhiteSpace($SharedRoot) -and [IO.File]::Exists((Join-Path $SharedRoot 'knowledge/catalog.json'))) {
                 try {
-                    $shRes = Search-KbIndex -ProjectRoot $SharedRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole 'role:owner' -Limit $Limit
+                    $shRes = Search-KbIndex -ProjectRoot $SharedRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole $effCallerRole -AllowRestricted:$effAllowRestricted -Limit $Limit
                     $rawRecords = @($shRes.records | ForEach-Object {
                         $_ | Add-Member -MemberType NoteProperty -Name 'origin' -Value 'shared' -Force
                         $_ | Add-Member -MemberType NoteProperty -Name 'collectionId' -Value $shRes.collectionId -Force -PassThru
@@ -2041,11 +2058,16 @@ function Invoke-DfDeskKbRecall {
     $kept = [Collections.Generic.List[object]]::new()
     $recalledRefs = [Collections.Generic.List[object]]::new()
     $dropped = [Collections.Generic.List[object]]::new()
+    $seenSharedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
     foreach ($rec in $rawRecords) {
         $recOriginProject = if ($rec.PSObject.Properties['originProjectId'] -and $rec.originProjectId) { [string]$rec.originProjectId } else { $proj.projectId }
         $scope = if ($rec.PSObject.Properties['origin'] -and [string]$rec.origin -ceq 'shared') { 'shared' } else { 'local' }
         $classification = if ($rec.PSObject.Properties['classification'] -and $rec.classification) { [string]$rec.classification } else { 'internal' }
+        $recId = [string]$rec.id
+        if ($scope -ceq 'shared' -and -not [string]::IsNullOrWhiteSpace($recId)) {
+            [void]$seenSharedIds.Add($recId)
+        }
 
         # Fail-closed project isolation check for project-confidential/restricted local records.
         if ($scope -eq 'local' -and $classification -cin @('project-confidential', 'restricted') -and
@@ -2066,7 +2088,6 @@ function Invoke-DfDeskKbRecall {
             continue
         }
 
-        $recId = [string]$rec.id
         $revSha = if ($rec.PSObject.Properties['contentSha256'] -and $rec.contentSha256) { [string]$rec.contentSha256 } else { $null }
         $rawStatus = if ($rec.PSObject.Properties['status'] -and $rec.status) { [string]$rec.status } else { 'accepted' }
         $isStaleFlag = ($rec.PSObject.Properties['isStale'] -and [bool]$rec.isStale)
@@ -2115,6 +2136,72 @@ function Invoke-DfDeskKbRecall {
             snippet            = $snippetText
             ignored_escalation = $escalationHits
         })
+    }
+
+    # Verify all pinned shared KB hashes explicitly, even when pinned entries drop out of top-k search results.
+    if ($PinnedSharedHashes -and $PinnedSharedHashes.Count -gt 0) {
+        $sharedCatalogMap = @{}
+        $sharedCatalogLoaded = $false
+        $effSharedRoot = if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
+            $SharedRoot
+        } elseif ($env:ETALON_KNOWLEDGE_BASE -and -not [string]::IsNullOrWhiteSpace($env:ETALON_KNOWLEDGE_BASE)) {
+            $env:ETALON_KNOWLEDGE_BASE
+        } else {
+            ''
+        }
+        if ($IncludeShared -and -not [string]::IsNullOrWhiteSpace($effSharedRoot)) {
+            $shCatPath = Join-Path $effSharedRoot 'knowledge/catalog.json'
+            if ([IO.File]::Exists($shCatPath)) {
+                try {
+                    $shCatObj = ([IO.File]::ReadAllText($shCatPath, $script:DeskUtf8) | ConvertFrom-Json -AsHashtable)
+                    foreach ($cRec in @($shCatObj['records'])) {
+                        if ($null -ne $cRec -and $cRec.Contains('id')) {
+                            $sharedCatalogMap[[string]$cRec['id']] = $cRec
+                        }
+                    }
+                    $sharedCatalogLoaded = $true
+                } catch {
+                    $sharedCatalogLoaded = $false
+                }
+            }
+        }
+        foreach ($pinId in $PinnedSharedHashes.Keys) {
+            $pinKey = [string]$pinId
+            if ($seenSharedIds.Contains($pinKey)) { continue }
+            $expectedSha = [string]$PinnedSharedHashes[$pinId]
+            if (-not $IncludeShared -or $sharedStatus -ceq 'KB_SHARED_UNAVAILABLE' -or -not $sharedCatalogLoaded) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'PINNED_SHARED_UNVERIFIED'
+                    rev_sha256 = $null
+                })
+                continue
+            }
+            if (-not $sharedCatalogMap.ContainsKey($pinKey)) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'PINNED_MISSING_OR_WITHDRAWN'
+                    rev_sha256 = $null
+                })
+                continue
+            }
+            $cEntry = $sharedCatalogMap[$pinKey]
+            $cStatus = if ($cEntry.Contains('status')) { [string]$cEntry['status'] } else { 'accepted' }
+            $cSha = if ($cEntry.Contains('contentSha256')) { [string]$cEntry['contentSha256'] } else { $null }
+            if ($cStatus -cin @('withdrawn', 'superseded')) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'SHARED_ENTRY_STALE_OR_SUPERSEDED'
+                    rev_sha256 = $cSha
+                })
+            } elseif (-not [string]::IsNullOrWhiteSpace($expectedSha) -and $cSha -cne $expectedSha) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'PINNED_SHA_CHANGED'
+                    rev_sha256 = $cSha
+                })
+            }
+        }
     }
 
     $kbContext = [ordered]@{
@@ -2174,6 +2261,7 @@ function Invoke-DfDeskDispatch {
         [string]$SharedKbRoot,
         [switch]$IncludeManualRelay,
         [switch]$AllowRedactedManualRelay,
+        [hashtable]$PinnedSharedHashes = @{},
         [switch]$DryRun
     )
 
@@ -2288,15 +2376,7 @@ function Invoke-DfDeskDispatch {
         Assert-DfDeskPlainDirectoryChain -Path $ExchangeRoot -ErrorCodePrefix 'DESK_EXCHANGE'
     }
 
-    # Execute Dual-KB recall once for the active project, then apply per-agent allowed_data_classes fail-closed filter.
-    $baseKbRecall = Invoke-DfDeskKbRecall `
-        -ProjectRoot $proj.projectRoot `
-        -ProjectId $proj.projectId `
-        -Query $effectivePrompt `
-        -SharedRoot $SharedKbRoot `
-        -IncludeShared $true `
-        -AllowedDataClasses $script:DeskDataClasses
-    $kbSharedStatus = $baseKbRecall.shared_status
+    $kbSharedStatus = 'AVAILABLE'
 
     $idx = 0
     foreach ($ag in $selectedAgents) {
@@ -2305,34 +2385,37 @@ function Invoke-DfDeskDispatch {
         $idx++
 
         $allowedSet = @($ag['allowed_data_classes'])
-        $agentRecords = [Collections.Generic.List[object]]::new()
-        $agentRefs = [Collections.Generic.List[object]]::new()
-        foreach ($d in @($baseKbRecall.dropped)) {
+        $agentRole = if ($ag.Contains('kb_role') -and -not [string]::IsNullOrWhiteSpace([string]$ag['kb_role'])) {
+            [string]$ag['kb_role']
+        } elseif ($aid -ceq $effectiveLead) {
+            'role:lead'
+        } else {
+            'role:worker'
+        }
+        $agentAllowRestricted = ($agentRole -ceq 'role:owner' -and ($allowedSet -ccontains 'restricted'))
+
+        # Pre-assembly Dual-KB recall scoped to the target recipient role & data classes (F08 / A07-A08).
+        $agentRecall = Invoke-DfDeskKbRecall `
+            -ProjectRoot $proj.projectRoot `
+            -ProjectId $proj.projectId `
+            -Query $effectivePrompt `
+            -SharedRoot $SharedKbRoot `
+            -IncludeShared $true `
+            -AllowedDataClasses $allowedSet `
+            -CallerRole $agentRole `
+            -AllowRestricted $agentAllowRestricted `
+            -PinnedSharedHashes $PinnedSharedHashes
+        if ($agentRecall.shared_status -ceq 'KB_SHARED_UNAVAILABLE') {
+            $kbSharedStatus = 'KB_SHARED_UNAVAILABLE'
+        }
+        foreach ($d in @($agentRecall.dropped)) {
             $allDropped.Add([ordered]@{
                 agent_id = $aid
-                item     = $d['item']
                 reason   = $d['reason']
             })
         }
-        foreach ($kbRec in @($baseKbRecall.records)) {
-            $cls = [string]$kbRec['classification']
-            if ($cls -cnotin $allowedSet) {
-                $allDropped.Add([ordered]@{
-                    agent_id = $aid
-                    item     = $kbRec['record_id']
-                    reason   = "DATA_CLASS_NOT_ALLOWED:$cls"
-                })
-                continue
-            }
-            $agentRecords.Add($kbRec)
-            $agentRefs.Add([ordered]@{
-                collection_id = $kbRec['collection_id']
-                record_id     = $kbRec['record_id']
-                scope         = $kbRec['scope']
-                status        = $kbRec['status']
-                rev_sha256    = $kbRec['rev_sha256']
-            })
-        }
+        $agentRecords = @($agentRecall.records)
+        $agentRefs = @($agentRecall.recalled_refs)
 
         $cacheKey = Get-DfDeskPromptCacheKey `
             -ProjectId $proj.projectId `
@@ -2347,6 +2430,7 @@ function Invoke-DfDeskDispatch {
             thread_id               = $ThreadId
             project_id              = $proj.projectId
             agent_id                = $aid
+            kb_caller_role          = $agentRole
             vendor_family           = $ag['vendor_family']
             transport               = $ag['transport']
             blind_alias             = $alias
@@ -2354,12 +2438,15 @@ function Invoke-DfDeskDispatch {
             peer_responses_included = $false
             head_sha                = $proj.headSha
             prompt_cache_key        = $cacheKey
-            kb_shared_status        = $kbSharedStatus
+            kb_shared_status        = $agentRecall.shared_status
+            kb_stale_pin            = [bool]$agentRecall.stale_kb_pin
+            kb_stale_pins           = @($agentRecall.stale_pins)
+            kb_dropped_count        = @($agentRecall.dropped).Count
             kb_trust_level          = 'untrusted_external'
             kb_context              = [ordered]@{
                 project_id          = $proj.projectId
                 local_collection_id = $proj.kbCollectionId
-                shared_status       = $kbSharedStatus
+                shared_status       = $agentRecall.shared_status
                 recalled_refs       = @($agentRefs)
             }
             kb_records              = @($agentRecords)
@@ -2401,7 +2488,7 @@ function Invoke-DfDeskDispatch {
                     "- **Project:** ``$($proj.projectId)``",
                     "- **Head SHA:** ``$($proj.headSha)``",
                     "- **Blind Isolation:** ``$isBlind``",
-                    "- **KB Shared Status:** ``$kbSharedStatus``",
+                    "- **KB Shared Status:** ``$($agentRecall.shared_status)``",
                     "- **Prompt Cache Key:** ``$cacheKey``",
                     '',
                     '## Prompt',
