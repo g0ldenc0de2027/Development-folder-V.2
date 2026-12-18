@@ -113,7 +113,9 @@ function Get-PluginLockingProcesses {
     param([Parameter(Mandatory)][string]$TargetDir)
     $escaped = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($TargetDir))
     if (-not [IO.Directory]::Exists($escaped)) { return @() }
-    $pathPattern = '(?i)(?:^|[\s"''])' + [regex]::Escape($escaped) + '(?:[\\/]+)(?:src[\\/]+server[\\/]+mcp-server\.mjs)(?=$|[\s"''])'
+    $escapedSegments = @($escaped -split '[\\/]+' | ForEach-Object { [regex]::Escape($_) })
+    $escapedPattern = $escapedSegments -join '[\\/]+'
+    $pathPattern = '(?i)(?:^|[\s"''])' + $escapedPattern + '(?:[\\/]+)(?:src[\\/]+server[\\/]+mcp-server\.mjs)(?=$|[\s"''])'
     try {
         return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
             $_.ProcessId -ne $PID -and
@@ -122,6 +124,37 @@ function Get-PluginLockingProcesses {
         })
     } catch {
         return @()
+    }
+}
+
+function Stop-PluginLockingProcesses {
+    param(
+        [Parameter(Mandatory)][string]$TargetDir,
+        [Parameter(Mandatory)][object[]]$LockProcs
+    )
+    foreach ($lp in $LockProcs) {
+        $live = Get-Process -Id ([int]$lp.ProcessId) -ErrorAction SilentlyContinue
+        if ($null -ne $live -and $null -ne $lp.CreationDate) {
+            try {
+                $cimStart = if ($lp.CreationDate -is [datetime]) {
+                    [datetime]$lp.CreationDate
+                } else {
+                    [Management.ManagementDateTimeConverter]::ToDateTime([string]$lp.CreationDate)
+                }
+                if ([Math]::Abs(($live.StartTime - $cimStart).TotalSeconds) -le 2 -and $live.ProcessName -ieq 'node') {
+                    Stop-Process -Id ([int]$lp.ProcessId) -Force -ErrorAction SilentlyContinue
+                }
+            } catch {}
+        }
+    }
+    for ($w = 0; $w -lt 20; $w++) {
+        Start-Sleep -Milliseconds 150
+        if ((Get-PluginLockingProcesses -TargetDir $TargetDir).Count -eq 0) { break }
+    }
+    $remaining = @(Get-PluginLockingProcesses -TargetDir $TargetDir)
+    if ($remaining.Count -gt 0) {
+        $pidList = ($remaining | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+        throw "PLUGIN_DIR_LOCKED: Processes still hold handles in ${TargetDir}: $pidList"
     }
 }
 
@@ -177,26 +210,7 @@ if ([IO.Directory]::Exists($pluginDirFull)) {
     $lockProcs = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
     if ($lockProcs.Count -gt 0) {
         if ($StopRunningServer) {
-            foreach ($lp in $lockProcs) {
-                $live = Get-Process -Id ([int]$lp.ProcessId) -ErrorAction SilentlyContinue
-                if ($null -ne $live -and $lp.CreationDate) {
-                    try {
-                        $cimStart = [Management.ManagementDateTimeConverter]::ToDateTime([string]$lp.CreationDate)
-                        if ([Math]::Abs(($live.StartTime - $cimStart).TotalSeconds) -le 2 -and $live.ProcessName -ieq 'node') {
-                            Stop-Process -Id ([int]$lp.ProcessId) -Force -ErrorAction SilentlyContinue
-                        }
-                    } catch {}
-                }
-            }
-            for ($w = 0; $w -lt 20; $w++) {
-                Start-Sleep -Milliseconds 150
-                if ((Get-PluginLockingProcesses -TargetDir $pluginDirFull).Count -eq 0) { break }
-            }
-            $remaining = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
-            if ($remaining.Count -gt 0) {
-                $pidList = ($remaining | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
-                throw "PLUGIN_DIR_LOCKED: Processes still hold handles in ${pluginDirFull}: $pidList"
-            }
+            Stop-PluginLockingProcesses -TargetDir $pluginDirFull -LockProcs $lockProcs
         } else {
             $pidList = ($lockProcs | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
             throw "PLUGIN_DIR_LOCKED: Stop df-control-center in Plugins Manager or pass -StopRunningServer ($pidList)"
@@ -513,6 +527,12 @@ try {
     if ([IO.Directory]::Exists($pluginDirFull)) {
         if (-not $Force -and -not (Test-InstallerManagedPlugin -Path $pluginDirFull)) {
             throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull"
+        }
+        if ($StopRunningServer) {
+            $swapLockProcs = @(Get-PluginLockingProcesses -TargetDir $pluginDirFull)
+            if ($swapLockProcs.Count -gt 0) {
+                Stop-PluginLockingProcesses -TargetDir $pluginDirFull -LockProcs $swapLockProcs
+            }
         }
         Move-DirectoryWithRetry -SourcePath $pluginDirFull -DestPath $backupDir
         $movedBackup = $true

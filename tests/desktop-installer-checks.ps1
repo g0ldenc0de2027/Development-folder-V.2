@@ -577,6 +577,21 @@ try {
         $idxOwnerCheck -gt 0 -and $idxLockProcs -gt $idxOwnerCheck -and
         $installerRaw.Contains("mcp-server\.mjs") -and $installerRaw.Contains("node\.exe")
     ) 'I05: installer validates ownership before lock-process scan and restricts StopRunningServer matching to node.exe + bounded mcp-server path'
+
+    Assert-That (
+        $installerRaw.Contains("-split '[\\/]+'") -and
+        $installerRaw.Contains('$lp.CreationDate -is [datetime]') -and
+        $installerRaw.Contains('Stop-PluginLockingProcesses -TargetDir $pluginDirFull -LockProcs $swapLockProcs')
+    ) 'T-428: installer StopRunningServer matches forward-slash CommandLines, handles CIM DateTime directly, and re-stops before swap'
+
+    $sampleTarget = 'C:\Users\chris\.gemini\config\plugins\df-control-center'
+    $sampleSegments = @($sampleTarget -split '[\\/]+' | ForEach-Object { [regex]::Escape($_) })
+    $sampleRegex = '(?i)(?:^|[\s"''])' + ($sampleSegments -join '[\\/]+') + '(?:[\\/]+)(?:src[\\/]+server[\\/]+mcp-server\.mjs)(?=$|[\s"''])'
+    Assert-That (
+        ('node C:/Users/chris/.gemini/config/plugins/df-control-center/src/server/mcp-server.mjs --data-dir C:/tmp' -match $sampleRegex) -and
+        ('"C:\Users\chris\.gemini\config\plugins\df-control-center\src\server\mcp-server.mjs"' -match $sampleRegex) -and
+        ('node C:/Users/chris/.gemini/config/plugins/df-control-center-other/src/server/mcp-server.mjs' -notmatch $sampleRegex)
+    ) 'T-428: segment-joined regex matches both forward-slash and backslash mcp-server CommandLines without prefix bleed'
 } finally {
     Remove-GitFixtureTempDirectory $fixture
 }
