@@ -948,7 +948,43 @@ try {
         $boundClaimsPath = Join-Path $fixtureRoot 'bound-claims.json'
         [IO.File]::WriteAllText($boundClaimsPath, ($boundClaims | ConvertTo-Json -Depth 5), $utf8)
         $cliBound = & $pwshExe -NoLogo -NoProfile -NonInteractive -File $dfEntry handover -VerifyClaims -ClaimsJsonPath $boundClaimsPath -ArchivePath $archive -PolicyManifestPath $policyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -ClientContour -Json | ConvertFrom-Json
-        Assert-That ($LASTEXITCODE -eq 0 -and $cliBound.verified -and $cliBound.signedGatesVerified) 'df handover -VerifyClaims forwards PolicyManifestPath and signed G9/G10 approval paths'
+        Assert-That ($LASTEXITCODE -eq 0 -and $cliBound.verified -and $cliBound.signedGatesVerified -and $cliBound.deliveryReadiness.customerAccepted -and $cliBound.deliveryReadiness.nextRequiredGate -ceq 'NONE') 'df handover -VerifyClaims forwards PolicyManifestPath and signed G9/G10 approval paths'
+
+        # P05 (F03 / A16-A17): Archive-only check != releaseEligible; G9-only != customerAccepted; G10 without G9 blocked
+        $diagOnly = Test-DfDeliveryClaimsGuard @validClaims -ArchivePath $archive
+        $g9OnlyClaims = $boundClaims.Clone()
+        $g9OnlyClaims.customerAcceptedG10 = $false
+        $g9OnlyRes = Test-DfDeliveryClaimsGuard @g9OnlyClaims -ArchivePath $archive -PolicyManifestPath $policyPath -G9ApprovalPath $g9AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        $g10WithoutG9 = Test-DfDeliveryClaimsGuard @boundClaims -ArchivePath $archive -PolicyManifestPath $policyPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        Assert-That (
+            $diagOnly.verified -eq $true -and
+            $diagOnly.deliveryReadiness.releaseEligible -eq $false -and
+            $diagOnly.deliveryReadiness.customerAccepted -eq $false -and
+            $g9OnlyRes.status -ceq 'pass' -and
+            $g9OnlyRes.deliveryReadiness.releaseEligible -eq $true -and
+            $g9OnlyRes.deliveryReadiness.customerAccepted -eq $false -and
+            $g9OnlyRes.deliveryReadiness.nextRequiredGate -ceq 'G10_CUSTOMER_ACCEPTANCE' -and
+            $g10WithoutG9.status -ceq 'fail' -and
+            ($g10WithoutG9.findings.code -ccontains 'CLAIMS_G9_REQUIRED_BEFORE_G10')
+        ) 'P05 (F03 / A16-A17): separates diagnostic verified, G9 releaseEligible, and G10 customerAccepted'
+
+        # P06 (F04 / A11): New-DfUatScript separates defined vs linked vs executed requirements and labels Act with Gate G10
+        $uatPartialDir = Join-Path $fixtureRoot 'uat-partial-req'
+        [void][IO.Directory]::CreateDirectory((Join-Path $uatPartialDir 'spec/acceptance'))
+        [IO.File]::WriteAllText((Join-Path $uatPartialDir '.etalon.json'), '{"schemaVersion":1,"name":"UatPartial"}' + "`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $uatPartialDir 'spec/spec.md'), "# Spec`n### FR-001 First`n### FR-002 Second`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $uatPartialDir 'spec/acceptance/fr-001.feature'), "@FR-001`nFeature: One`n  Scenario: Check FR-001`n    Given ready`n    When invoked`n    Then ok`n  Scenario: Unlisted GENERAL check`n    Given extra`n    When invoked`n    Then ok`n", $utf8)
+        $uatPartial = New-DfUatScript -ProjectRoot $uatPartialDir
+        Assert-That (
+            $uatPartial.requirementsDefined -eq 2 -and
+            $uatPartial.requirementsLinked -eq 1 -and
+            $uatPartial.requirementsExecuted -eq 0 -and
+            (@($uatPartial.unlinkedRequirements) -ccontains 'FR-002') -and
+            $uatPartial.uatMarkdown.Contains('Requirements Defined:** 2') -and
+            $uatPartial.uatMarkdown.Contains('Requirements Linked:** 1 / 2') -and
+            $uatPartial.acceptanceActMarkdown.Contains('# Client Acceptance Act (Gate G10):') -and
+            -not $uatPartial.acceptanceActMarkdown.Contains('Gate G6')
+        ) 'P06 (F04 / A11): New-DfUatScript avoids coverage inflation and marks Client Acceptance Act as Gate G10'
 
         # Positive allowlist in SaaS excludes unknown/exotic extensions like .zig and .ipynb
         $zigProj = Join-Path $fixtureRoot 'saas-positive-allowlist'

@@ -37,9 +37,10 @@ export function renderExceptionCockpitPanel(dashboard = {}, state = {}) {
     budgetExceeded: Boolean(t.budgetExceeded),
     reviewOverdue: Boolean(t.reviewOverdue),
     hasConflict: Boolean(t.hasConflict),
-    crossVendorReviewPassed: t.status === 'READY_FOR_CROSS_VENDOR_REVIEW',
+    inReview: t.status === 'READY_FOR_CROSS_VENDOR_REVIEW' || t.status === 'IN_REVIEW',
+    crossVendorReviewPassed: Boolean(t.crossVendorReviewPassed || t.crossVendorReview?.verdict === 'APPROVE'),
     activeRun: t.status === 'RUNNING' ? { terminal: false } : null,
-    provenance: t.provenance || (t.status === 'COMPLETED' ? 'INDEPENDENT_VERIFIED' : 'PROVIDER_RECEIPT'),
+    provenance: t.provenance || 'UNKNOWN',
   }));
   const repoPrs = (prsSummary.repos || []).flatMap((r) => (r.prs || []).map((p) => ({ ...p, repo: r.repo || p.repo })));
   const rawPrList = [...(prsSummary.pullRequests || []), ...repoPrs, ...(queue.pullRequests || [])];
@@ -86,7 +87,12 @@ export function renderExceptionCockpitPanel(dashboard = {}, state = {}) {
   const oarLabel = cockpit.oar.status === 'NOT_ESTIMABLE'
     ? 'NOT_ESTIMABLE (нет базового плана)'
     : `${Math.round(cockpit.oar.percentComplete)}%`;
-  const oarClass = cockpit.oar.oarHealthy ? 'pill-ok' : 'pill-danger';
+  const oarClass = !cockpit.oar.oarMeasured
+    ? 'pill-warn'
+    : (cockpit.oar.oarHealthy ? 'pill-ok' : 'pill-danger');
+  const oarBadgeText = !cockpit.oar.oarMeasured
+    ? 'OAR: не измерено'
+    : `OAR ${cockpit.oar.oarMinutes}м / ${cockpit.oar.oarTargetMax}м${cockpit.oar.cpao !== null ? ` · CPAO ${cockpit.oar.cpao}м` : ''}`;
 
   const laneHtml = Object.entries(cockpit.lanes).map(([laneName, items]) => `
     <div class="sub-box" style="min-width:190px;flex:1;">
@@ -125,7 +131,7 @@ export function renderExceptionCockpitPanel(dashboard = {}, state = {}) {
       <div class="panel-head">
         <div class="panel-title">5-секундный Exception Cockpit &amp; Derived-Only Lanes</div>
         <div class="inline-actions">
-          <span class="pill ${oarClass}">OAR ${cockpit.oar.oarMinutes}м / ${cockpit.oar.oarTargetMax}м${cockpit.oar.cpao !== null ? ` · CPAO ${cockpit.oar.cpao}м` : ''}</span>
+          <span class="pill ${oarClass}">${esc(oarBadgeText)}</span>
           <span class="pill ${cockpit.oar.status === 'NOT_ESTIMABLE' ? 'pill-warn' : 'pill-info'}">ETA: ${esc(oarLabel)}</span>
           ${cockpit.releaseBlockedByP0 ? '<span class="pill pill-danger">RELEASE_BLOCKED (P0)</span>' : ''}
           <button class="btn btn-sm" data-action="jump-next-blocker" title="Ctrl+J">⏭ К блокерам (Ctrl+J · ${cockpit.blockers.length})</button>

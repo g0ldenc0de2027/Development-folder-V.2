@@ -426,6 +426,47 @@ try {
         -not (Test-Path -LiteralPath (Join-Path $kbProjA 'data/knowledge/inbox'))
     ) 'AT-24: allowed_data_classes filters confidential, KB marked untrusted_external, STALE_KB_PIN raised, kb_context passes dialog.v1 schema'
 
+    # P04 (F08 / A07-A08): Pre-assembly audience/role isolation in KB + dispatch + unconditional pin check outside top-k
+    $kbProjC = Join-Path $tempBase 'kb-proj-c'
+    $uuidC = '44444444-4444-4444-8444-444444444444'
+    [void][IO.Directory]::CreateDirectory((Join-Path $kbProjC 'knowledge/records'))
+    [IO.File]::WriteAllText((Join-Path $kbProjC '.etalon.json'), "{`"schemaVersion`":1,`"projectId`":`"$uuidC`",`"ndaLevel`":`"private-cloud-ai-ok`"}`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $kbProjC 'knowledge/records/owner-only.md'), "# Owner Secret Rule`n`np04_common_query SECRET_OWNER_TITLE_NOLEAK`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $kbProjC 'knowledge/records/worker-ok.md'), "# Worker Allowed Rule`n`np04_common_query visible worker guidance`n", $utf8)
+    $shaOwnerOnly = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $kbProjC 'knowledge/records/owner-only.md')))).ToLowerInvariant()
+    $shaWorkerOk = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $kbProjC 'knowledge/records/worker-ok.md')))).ToLowerInvariant()
+    $catC = [ordered]@{
+        schemaVersion = 2; projectId = $uuidC; collectionId = $uuidC
+        records = @(
+            [ordered]@{ id = 'rec-owner-only'; kind = 'fact'; title = 'SECRET_OWNER_ONLY_RECORD'; status = 'accepted'; classification = 'internal'; scope = 'project'; originProjectId = $uuidC; audience = @('role:owner'); path = 'knowledge/records/owner-only.md'; contentSha256 = $shaOwnerOnly; recordedAt = '2026-12-01T00:00:00.000Z'; sources = @('spec/operator-desk.md') },
+            [ordered]@{ id = 'rec-worker-ok'; kind = 'fact'; title = 'WORKER_VISIBLE_RECORD'; status = 'accepted'; classification = 'internal'; scope = 'project'; originProjectId = $uuidC; audience = @('role:worker', 'role:lead', 'role:owner'); path = 'knowledge/records/worker-ok.md'; contentSha256 = $shaWorkerOk; recordedAt = '2026-12-01T00:00:00.000Z'; sources = @('spec/operator-desk.md') }
+        )
+    }
+    [IO.File]::WriteAllText((Join-Path $kbProjC 'knowledge/catalog.json'), ($catC | ConvertTo-Json -Depth 6) + "`n", $utf8)
+
+    $workerRecall = Invoke-DfDeskKbRecall -ProjectRoot $kbProjC -Query 'p04_common_query' -SharedRoot $kbShared -IncludeShared $true -AllowedDataClasses @('portfolio-general', 'internal') -CallerRole 'role:worker' -PinnedSharedHashes @{ 'sh-01' = ('e' * 64) }
+    $workerRecallJson = ($workerRecall | ConvertTo-Json -Depth 10)
+    Assert-DeskThat (
+        @($workerRecall.records | Where-Object { $_.record_id -ceq 'rec-worker-ok' }).Count -eq 1 -and
+        @($workerRecall.records | Where-Object { $_.record_id -ceq 'rec-owner-only' }).Count -eq 0 -and
+        -not $workerRecallJson.Contains('rec-owner-only') -and
+        -not $workerRecallJson.Contains('SECRET_OWNER_ONLY_RECORD') -and
+        $workerRecall.stale_kb_pin -eq $true -and
+        (@($workerRecall.stale_pins | Where-Object { $_.record_id -ceq 'sh-01' -and $_.reason -ceq 'PINNED_SHA_CHANGED' }).Count -eq 1)
+    ) 'P04 (A07-A08): role:worker excludes role:owner internal record pre-assembly without ID/title leak and detects stale pin outside top-k'
+
+    $p04Thr = New-DfDeskThread -DataRoot $cyrDataRoot -ProjectRoot $kbProjC -Title 'P04 Dispatch Isolation' -DispatchMode 'council_blind'
+    $p04Dsp = Invoke-DfDeskDispatch -DataRoot $cyrDataRoot -ProjectRoot $kbProjC -ThreadId $p04Thr.thread_id -Prompt 'p04_common_query' -AgentIds @('chatgpt') -ExchangeRoot $exchangeRoot -SharedKbRoot $kbShared -PinnedSharedHashes @{ 'sh-missing' = ('a' * 64) }
+    $p04Target = $p04Dsp.targets[0]
+    $p04CardTxt = [IO.File]::ReadAllText($p04Target.exchange_task_path, $utf8)
+    Assert-DeskThat (
+        $p04Target.kb_caller_role -ceq 'role:worker' -and
+        $p04Target.kb_stale_pin -eq $true -and
+        (@($p04Target.kb_records | Where-Object { $_.record_id -ceq 'rec-worker-ok' }).Count -eq 1) -and
+        -not $p04CardTxt.Contains('rec-owner-only') -and
+        -not $p04CardTxt.Contains('SECRET_OWNER_ONLY_RECORD')
+    ) 'P04 (A07-A08): Invoke-DfDeskDispatch enforces recipient role ACL in packets/cards and detects missing pinned shared entry'
+
     # 12. AT-17: 90-day TTL purge (auto & manual) removes files, SQLite rows, WAL/SHM, and cache
     $cacheFile = Join-Path $cyrDataRoot 'dialog/cache/temp-entry.json'
     [IO.File]::WriteAllText($cacheFile, '{"tmp":1}' + "`n", $utf8)

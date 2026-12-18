@@ -2513,7 +2513,7 @@ switch ($commandKey) {
 
     'new' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot', 'StartDate', 'PlannedTasks', 'PlannedHours', 'HoursPerDay', 'WorkDaysPerWeek', 'RateRub', 'PlannedAiUsd', 'RiskBufferPct', 'IdentityMode', 'PaletteMode', 'DesignArchetype')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'CiMode', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot', 'StartDate', 'PlannedTasks', 'PlannedHours', 'HoursPerDay', 'WorkDaysPerWeek', 'RateRub', 'PlannedAiUsd', 'RiskBufferPct', 'IdentityMode', 'PaletteMode', 'DesignArchetype')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {
@@ -2534,6 +2534,7 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('Tier')) { $newArgs['Tier'] = [string]$parsed.Values['Tier'] }
         if ($parsed.Values.Contains('RiskProfile')) { $newArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
         if ($parsed.Values.Contains('NdaLevel')) { $newArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
+        if ($parsed.Values.Contains('CiMode')) { $newArgs['CiMode'] = [string]$parsed.Values['CiMode'] }
         if ($parsed.Values.Contains('ClientName')) { $newArgs['ClientName'] = [string]$parsed.Values['ClientName'] }
         if ($parsed.Values.Contains('IdentityMode')) { $newArgs['IdentityMode'] = [string]$parsed.Values['IdentityMode'] }
         if ($parsed.Values.Contains('PaletteMode')) { $newArgs['PaletteMode'] = [string]$parsed.Values['PaletteMode'] }

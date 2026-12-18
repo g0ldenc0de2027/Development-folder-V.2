@@ -16,6 +16,8 @@
       "label": "Prototype / Utility",
       "minCoveragePct": 70,
       "maxSeverity": "high",
+      "blockAtOrAbove": "high",
+      "unknownSeverityPolicy": "block",
       "requiresSbom": false,
       "requiresMutationTests": false
     },
@@ -23,6 +25,8 @@
       "label": "Commercial Business App / API",
       "minCoveragePct": 80,
       "maxSeverity": "medium",
+      "blockAtOrAbove": "medium",
+      "unknownSeverityPolicy": "block",
       "requiresSbom": true,
       "requiresMutationTests": false
     },
@@ -30,6 +34,8 @@
       "label": "Critical SaaS / Payments / PII",
       "minCoveragePct": 90,
       "maxSeverity": "low",
+      "blockAtOrAbove": "low",
+      "unknownSeverityPolicy": "block",
       "requiresSbom": true,
       "requiresMutationTests": true
     }
@@ -79,7 +85,7 @@
       "title": "TypeScript Web SPA (Vite + pnpm + Biome + Vitest)",
       "miseTools": {
         "node": "22",
-        "pnpm": "9"
+        "pnpm": "10.16"
       },
       "devcontainerExtensions": [
         "biomejs.biome",

@@ -672,9 +672,12 @@ export function createQueueWorkbenchesModule() {
             assignedAgent: runningJob?.agent || stateObj?.assignedAgent || 'auto',
             model: runningJob?.model || stateObj?.model || '',
             reasoningEffort: runningJob?.reasoningEffort || stateObj?.reasoningEffort || '',
-            attemptsUsed: stateObj?.attemptsUsed || 0,
-            durationMinutes: stateObj?.durationMinutes || 0,
+            attemptsUsed: stateObj?.attemptsUsed ?? 0,
+            durationMinutes: typeof stateObj?.durationMinutes === 'number' && Number.isFinite(stateObj.durationMinutes)
+              ? stateObj.durationMinutes
+              : null,
             crossVendorReview: stateObj?.crossVendorReview || null,
+            provenance: stateObj?.provenance || null,
             lastDiagnostics: redactSecrets(stateObj?.lastDiagnostics || ''),
             workbenchProvisioned,
             handInReportReady,

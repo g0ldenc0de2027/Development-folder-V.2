@@ -582,6 +582,33 @@ try {
     }
     Assert-That ($catalog.profiles.Count -eq 9 -and $matrixOk) 'All 9 stack profiles define bootstrap/release CI commands, scaffold cleanly, and pass Lite SpecLint with SHA-pinned CI actions'
 
+    # P06 & P07 (F04-F06 / A11-A15): Clean test_id in traceability.csv across all 9 profiles, NFR-001 linkage, blockAtOrAbove, pnpm 10.16, and CLI -CiMode release
+    $stdMatrixOk = $true
+    $dfEntryForNew = Join-Path $repoRoot 'scripts/df.ps1'
+    foreach ($profObj in @($catalog.profiles)) {
+        $profId = [string]$profObj['id']
+        $sApp = New-DfProject -ControlPlaneRoot $repoRoot -Name ("st-$profId") -Destination $matrixRoot -Profiles @($profId) -Tier 'C2' -RiskProfile 'Standard'
+        $traceText = [IO.File]::ReadAllText((Join-Path $sApp.targetDir 'plan/traceability.csv'), $utf8)
+        $frRow = ($traceText -split "`n" | Where-Object { $_.StartsWith('FR-001,', [StringComparison]::Ordinal) } | Select-Object -First 1)
+        $testIdCell = ($frRow -split ',')[4]
+        $featText = [IO.File]::ReadAllText((Join-Path $sApp.targetDir 'spec/acceptance/fr-001.feature'), $utf8)
+        $briefText = [IO.File]::ReadAllText((Join-Path $sApp.targetDir 'spec/delivery-brief.md'), $utf8)
+        if ($testIdCell.Contains('uv run') -or $testIdCell.Contains('go run') -or $testIdCell.Contains('dotnet run') -or
+            -not $featText.Contains('@NFR-001') -or -not $briefText.Contains('Blocked CVE Severity (blockAtOrAbove):** medium')) {
+            $stdMatrixOk = $false
+            break
+        }
+    }
+    $cliCiDry = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfEntryForNew new -Name 'cli-ci-dry' -Destination $matrixRoot -Profiles 'ts-web' -CiMode 'release' -DryRun -Json
+    $cliCiDryObj = ($cliCiDry -join "`n") | ConvertFrom-Json
+    $tsWebProf = @($catalog.profiles | Where-Object { $_['id'] -ceq 'ts-web' })[0]
+    Assert-That (
+        $stdMatrixOk -and
+        $LASTEXITCODE -eq 0 -and
+        $cliCiDryObj.ciMode -ceq 'release' -and
+        [version]$tsWebProf['miseTools']['pnpm'] -ge [version]'10.16'
+    ) 'P06/P07 (F04-F06): 9/9 Standard profiles emit clean test_id + NFR-001 tag + blockAtOrAbove, ts-web pnpm >= 10.16, and df new supports -CiMode release'
+
     # R-025. Keep whole rubles through arithmetic and JSON, including reserve
     # immediately below, at, and above Int32.MaxValue.
     $budgetArgs = @{
