@@ -7770,3 +7770,67 @@ test('T-417: Token Craft 3-level Context & KV-Cache Guard hardened persistence, 
   assert.ok(emptyHtml.includes('data-action="save-tc-guard"'));
   assert.doesNotMatch(emptyHtml, /передано ИИ|В контекст|API экв.|SAVED|IDLE/);
 });
+
+test('T-418 (F12 / A22): zero limits return empty lists, missing exit_code stays unknown/null, and incomplete Auto-Calibrate schemas never report ready', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+  const nowIso = new Date().toISOString();
+
+  // 1. Token Craft recentLimit=0 and missing exit_code on savings_events
+  const tcDbFile = path.join(sb.dir, 'f12-tc.sqlite');
+  const tcDb = new DatabaseSync(tcDbFile);
+  tcDb.exec(`
+    CREATE TABLE ccr_entries (
+      id TEXT PRIMARY KEY, command TEXT NOT NULL, content_type TEXT NOT NULL, exit_code INTEGER,
+      raw_bytes INTEGER NOT NULL, raw_tokens INTEGER NOT NULL, compact_bytes INTEGER NOT NULL, compact_tokens INTEGER NOT NULL,
+      raw_text TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE savings_events (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, content_type TEXT NOT NULL DEFAULT 'text',
+      raw_bytes INTEGER NOT NULL, out_bytes INTEGER NOT NULL, raw_tokens INTEGER NOT NULL, out_tokens INTEGER NOT NULL,
+      saved_tokens INTEGER NOT NULL, created_at TEXT NOT NULL
+    );
+  `);
+  tcDb.prepare('INSERT INTO ccr_entries VALUES (?,?,?,?,?,?,?,?,?,?)').run('ccr_null', 'git status', 'text', null, 1000, 250, 200, 50, 'raw', nowIso);
+  tcDb.prepare('INSERT INTO savings_events VALUES (?,?,?,?,?,?,?,?,?,?)').run('ev_only', 'outline_read', 'big.mjs', 'code', 2000, 500, 400, 100, 300, nowIso);
+  tcDb.close();
+
+  const tcZeroLimit = readTokenCraftSummary({ dbPath: tcDbFile, recentLimit: 0 });
+  assert.equal(tcZeroLimit.runs, 2);
+  assert.deepEqual(tcZeroLimit.recentRuns, []);
+
+  const tcRuns = readTokenCraftSummary({ dbPath: tcDbFile, recentLimit: 5 });
+  assert.equal(tcRuns.recentRuns.length, 2);
+  for (const run of tcRuns.recentRuns) {
+    assert.equal(run.exitCode, null);
+    assert.equal(run.exitState, 'unknown');
+  }
+
+  // 2. Auto-Calibrate missing attempt_breakers table -> incomplete (never ready)
+  const partialAcFile = path.join(sb.dir, 'ac-partial.sqlite');
+  const partialAc = new DatabaseSync(partialAcFile);
+  partialAc.exec('CREATE TABLE instincts (id TEXT PRIMARY KEY, stage TEXT NOT NULL);');
+  partialAc.prepare('INSERT INTO instincts VALUES (?, ?)').run('i1', 'ACTIVE');
+  partialAc.close();
+
+  const acPartialRes = readAutoCalibrateSummary({ dbPath: partialAcFile });
+  assert.equal(acPartialRes.available, false);
+  assert.equal(acPartialRes.sourceState, 'incomplete');
+  assert.equal(acPartialRes.schemaComplete, false);
+  assert.deepEqual(acPartialRes.missingTables, ['attempt_breakers']);
+
+  // 3. Auto-Calibrate broken columns inside attempt_breakers -> incomplete
+  const brokenAcFile = path.join(sb.dir, 'ac-broken.sqlite');
+  const brokenAc = new DatabaseSync(brokenAcFile);
+  brokenAc.exec(`
+    CREATE TABLE instincts (id TEXT PRIMARY KEY, stage TEXT NOT NULL);
+    CREATE TABLE attempt_breakers (id TEXT PRIMARY KEY);
+  `);
+  brokenAc.close();
+
+  const acBrokenRes = readAutoCalibrateSummary({ dbPath: brokenAcFile });
+  assert.equal(acBrokenRes.available, false);
+  assert.equal(acBrokenRes.sourceState, 'incomplete');
+  assert.equal(acBrokenRes.schemaComplete, false);
+  assert.ok(acBrokenRes.incompleteReasons.some((r) => r.includes('query_failed')));
+});

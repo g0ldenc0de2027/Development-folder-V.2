@@ -422,6 +422,14 @@ try {
         $oChain.ExitCode -eq 0 -and $oChainObj.valid -eq $true -and
         $oStats.ExitCode -eq 0 -and $oStatsObj.command -ceq 'stats'
     ) 'df orch init/status/verify-chain/stats succeed cleanly on SQLite WAL ledger'
+
+    $oBareStatus = Invoke-DfProcess -Arguments @('orch', 'status')
+    $oBareChain = Invoke-DfProcess -Arguments @('orch', 'verify-chain')
+    Assert-That (
+        $oBareStatus.ExitCode -eq 0 -and
+        $oBareChain.ExitCode -eq 0 -and
+        ($oBareStatus.StdOut -notmatch 'Не удалось найти свойство "Count"|cannot be found on this object')
+    ) 'df orch status/verify-chain with zero extra flags do not crash in StrictMode Parse-CliTokens'
 } finally {
     Remove-GitFixtureTempDirectory $cliDryRoot
 }

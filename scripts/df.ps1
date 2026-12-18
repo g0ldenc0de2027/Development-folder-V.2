@@ -256,16 +256,22 @@ function Invoke-NodeJsonScript {
 
 function Parse-CliTokens {
     param(
-        [string[]]$Tokens,
+        [AllowNull()][AllowEmptyCollection()][string[]]$Tokens = @(),
         [string[]]$SwitchFlags = @(),
         [string[]]$ValueFlags = @()
     )
 
+    $tokenList = [Collections.Generic.List[string]]::new()
+    if ($null -ne $Tokens) {
+        foreach ($item in $Tokens) {
+            if ($null -ne $item) { [void]$tokenList.Add([string]$item) }
+        }
+    }
     $values = [ordered]@{}
     $switches = [ordered]@{}
     $positionals = [Collections.Generic.List[string]]::new()
-    for ($i = 0; $i -lt $Tokens.Count; $i++) {
-        $tok = $Tokens[$i]
+    for ($i = 0; $i -lt $tokenList.Count; $i++) {
+        $tok = $tokenList[$i]
         if ($tok -is [string] -and $tok.StartsWith('-', [StringComparison]::Ordinal)) {
             $norm = $tok.TrimStart('-')
             $matchedSwitch = $SwitchFlags | Where-Object { $_ -ieq $norm } | Select-Object -First 1
@@ -275,9 +281,9 @@ function Parse-CliTokens {
             }
             $matchedValue = $ValueFlags | Where-Object { $_ -ieq $norm } | Select-Object -First 1
             if ($matchedValue) {
-                if (($i + 1) -ge $Tokens.Count) { Fail "DF_MISSING_OPTION_VALUE:$matchedValue" }
-                if ([string]::IsNullOrWhiteSpace([string]$Tokens[$i + 1])) { Fail "DF_EMPTY_OPTION_VALUE:$matchedValue" }
-                $values[$matchedValue] = $Tokens[$i + 1]
+                if (($i + 1) -ge $tokenList.Count) { Fail "DF_MISSING_OPTION_VALUE:$matchedValue" }
+                if ([string]::IsNullOrWhiteSpace([string]$tokenList[$i + 1])) { Fail "DF_EMPTY_OPTION_VALUE:$matchedValue" }
+                $values[$matchedValue] = $tokenList[$i + 1]
                 $i++
                 continue
             }
@@ -2695,7 +2701,7 @@ switch ($commandKey) {
                 break
             }
             'restore' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('AllowMissingSidecar', 'Force', 'DryRun', 'RequirePinnedKey', 'Json') -ValueFlags @('ArchivePath', 'OutDir', 'PublicKeyPath', 'ExpectedKeyFingerprint')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('AllowMissingSidecar', 'Force', 'AllowDeleteExtraneous', 'KeepPrevious', 'DryRun', 'RequirePinnedKey', 'Json') -ValueFlags @('ArchivePath', 'OutDir', 'PublicKeyPath', 'ExpectedKeyFingerprint')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 foreach ($req in @('ArchivePath', 'OutDir')) {
                     if (-not $parsed.Values.Contains($req)) { Fail "DF_BACKUP_MISSING:$req" }
@@ -2709,6 +2715,8 @@ switch ($commandKey) {
                 if ($parsed.Switches['RequirePinnedKey']) { $restArgs['RequirePinnedKey'] = $true }
                 if ($parsed.Switches['AllowMissingSidecar']) { $restArgs['AllowMissingSidecar'] = $true }
                 if ($parsed.Switches['Force']) { $restArgs['Force'] = $true }
+                if ($parsed.Switches['AllowDeleteExtraneous']) { $restArgs['AllowDeleteExtraneous'] = $true }
+                if ($parsed.Switches['KeepPrevious']) { $restArgs['KeepPrevious'] = $true }
                 if ($parsed.Switches['DryRun']) { $restArgs['DryRun'] = $true }
                 $res = Restore-DfBackupArchive @restArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])

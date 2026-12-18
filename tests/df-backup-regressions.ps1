@@ -308,7 +308,7 @@ try {
     $zLock = [IO.File]::Open($zPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
     $swapFailed = $false
     try {
-        $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $atomicTarget -Force
+        $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $atomicTarget -Force -AllowDeleteExtraneous
     } catch {
         $swapFailed = ($_.Exception.Message -cmatch 'BACKUP_RESTORE_SWAP_FAILED|KB2_WRITE_LOCK_TIMEOUT')
     } finally {
@@ -320,6 +320,61 @@ try {
         ([IO.File]::ReadAllText($zPath, $utf8) -ceq 'ORIGINAL_Z') -and
         -not [IO.File]::Exists((Join-Path $atomicTarget 'studio/AGENTS.md'))
     ) 'B02: failed restore -Force under locked z.md leaves both a.md and z.md unchanged (zero torn tree)'
+
+    # T-418 (F01 / A01-A03): Safe restore plan preview, extraneous file protection, overlap & pending-journal guards
+    $f01Target = Join-Path $fixtureRoot 'f01-safe-restore'
+    [void][IO.Directory]::CreateDirectory($f01Target)
+    $keepFile = Join-Path $f01Target 'keep.txt'
+    [IO.File]::WriteAllText($keepFile, 'KEEP_ME', $utf8)
+
+    $f01Dry = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli backup restore -ArchivePath $cyrBak.archivePath -OutDir $f01Target -Force -DryRun -Json
+    $f01DryObj = ($f01Dry -join "`n") | ConvertFrom-Json
+    Assert-That (
+        $LASTEXITCODE -eq 0 -and
+        $f01DryObj.status -ceq 'dry_run' -and
+        $f01DryObj.plan.removeCount -eq 1 -and
+        (@($f01DryObj.plan.removedPaths) -ccontains 'keep.txt') -and
+        $f01DryObj.plan.requiresAllowDeleteExtraneous -eq $true -and
+        [IO.File]::Exists($keepFile)
+    ) 'F01 (A02): restore -Force -DryRun reveals extraneous removals without deleting keep.txt'
+
+    $f01BlockedErr = ''
+    try {
+        $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $f01Target -Force
+    } catch {
+        $f01BlockedErr = $_.Exception.Message
+    }
+    Assert-That (
+        $f01BlockedErr.StartsWith('BACKUP_RESTORE_EXTRANEOUS_FILES_BLOCKED:1', [StringComparison]::Ordinal) -and
+        ([IO.File]::ReadAllText($keepFile, $utf8) -ceq 'KEEP_ME') -and
+        (-not [IO.File]::Exists((Join-Path $f01Target 'studio/AGENTS.md')))
+    ) 'F01 (A02): restore -Force without -AllowDeleteExtraneous blocks silent deletion of keep.txt'
+
+    $f01Applied = & pwsh -NoLogo -NoProfile -NonInteractive -File $dfCli backup restore -ArchivePath $cyrBak.archivePath -OutDir $f01Target -Force -AllowDeleteExtraneous -KeepPrevious -Json
+    $f01AppliedObj = ($f01Applied -join "`n") | ConvertFrom-Json
+    Assert-That (
+        $LASTEXITCODE -eq 0 -and
+        $f01AppliedObj.status -ceq 'restored' -and
+        [IO.File]::Exists((Join-Path $f01Target 'studio/AGENTS.md')) -and
+        (-not [string]::IsNullOrWhiteSpace([string]$f01AppliedObj.previousBackupDir)) -and
+        [IO.File]::Exists((Join-Path ([string]$f01AppliedObj.previousBackupDir) 'keep.txt'))
+    ) 'F01 (A03): restore -Force -AllowDeleteExtraneous -KeepPrevious restores target and retains previous backup with keep.txt'
+
+    $nestedOut = Join-Path $fixtureRoot 'nested-archive-target'
+    [void][IO.Directory]::CreateDirectory($nestedOut)
+    $nestedZip = Join-Path $nestedOut 'inside.zip'
+    [IO.File]::Copy($cyrBak.archivePath, $nestedZip, $true)
+    $overlapErr = ''
+    try { $null = Restore-DfBackupArchive -ArchivePath $nestedZip -OutDir $nestedOut -Force } catch { $overlapErr = $_.Exception.Message }
+    Assert-That ($overlapErr -ceq 'BACKUP_RESTORE_ARCHIVE_INSIDE_OUTDIR') 'F01: rejects archive located inside restore OutDir'
+
+    $journalOut = Join-Path $fixtureRoot 'journal-blocked-target'
+    $journalStub = Join-Path $fixtureRoot '.df-restore-journal-teststub.json'
+    [IO.File]::WriteAllText($journalStub, (@{ schemaVersion = 1; state = 'swapping'; destDir = $journalOut } | ConvertTo-Json), $utf8)
+    $journalErr = ''
+    try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $journalOut } catch { $journalErr = $_.Exception.Message }
+    [IO.File]::Delete($journalStub)
+    Assert-That ($journalErr.StartsWith('BACKUP_RESTORE_PENDING_JOURNAL:', [StringComparison]::Ordinal)) 'F01 (A03): blocks restore when unresolved swap journal exists for OutDir'
 
     $insideRepoRestoreErr = $false
     try { $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir (Join-Path $repoRoot 'temp/restore-should-fail') } catch { $insideRepoRestoreErr = ($_.Exception.Message -ceq 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO') }

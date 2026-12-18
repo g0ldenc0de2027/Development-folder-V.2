@@ -357,7 +357,7 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
         COALESCE(NULLIF(TRIM(s.kind), ''), 'ccr_run') AS kind,
         COALESCE(s.target, 'stdin') AS command,
         COALESCE(s.content_type, 'text') AS content_type,
-        COALESCE((SELECT c.exit_code FROM ccr_entries c WHERE c.id = s.id LIMIT 1), 0) AS exit_code,
+        (SELECT c.exit_code FROM ccr_entries c WHERE c.id = s.id LIMIT 1) AS exit_code,
         s.raw_bytes,
         s.out_bytes AS compact_bytes,
         s.raw_tokens,
@@ -401,7 +401,7 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
         COALESCE(NULLIF(TRIM(kind), ''), 'ccr_run') AS kind,
         COALESCE(target, 'stdin') AS command,
         COALESCE(content_type, 'text') AS content_type,
-        0 AS exit_code,
+        NULL AS exit_code,
         raw_bytes,
         out_bytes AS compact_bytes,
         raw_tokens,
@@ -497,7 +497,10 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
     byKind[kindKey] = finalizePeriod(row, 'kind', usdPer1MTokens);
   }
 
-  const limit = Math.max(0, Math.min(25, Number(recentLimit) || 5));
+  const parsedLimit = (recentLimit === null || recentLimit === undefined || recentLimit === '')
+    ? 5
+    : Number(recentLimit);
+  const limit = Number.isFinite(parsedLimit) ? Math.max(0, Math.min(25, Math.trunc(parsedLimit))) : 5;
   const recentRows = limit > 0
     ? db.prepare(`
         ${timedCteSql}
@@ -513,12 +516,19 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
   const recentRuns = recentRows.map((row) => {
     const rawTokens = row.raw_tokens;
     const compactTokens = row.compact_tokens;
+    const hasExitCode = row.exit_code !== null
+      && row.exit_code !== undefined
+      && row.exit_code !== ''
+      && Number.isFinite(Number(row.exit_code));
+    const exitCode = hasExitCode ? Number(row.exit_code) : null;
+    const exitState = exitCode === null ? 'unknown' : (exitCode === 0 ? 'ok' : 'failed');
     return {
       id: String(row.id || ''),
       kind: String(row.kind || 'ccr_run'),
       command: sanitizeLabel(row.command || ''),
       contentType: String(row.content_type || 'text'),
-      exitCode: Number(row.exit_code || 0),
+      exitCode,
+      exitState,
       rawTokens,
       compactTokens,
       ...changeWithLegacySavings(rawTokens, compactTokens, usdPer1MTokens),

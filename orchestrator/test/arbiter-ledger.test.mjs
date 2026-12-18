@@ -719,3 +719,200 @@ test('T-387 #2: P1-13 verifyHashChain detects tampered task_id/correlation_id/ru
   assert.deepEqual(writeSetsOverlap(['src/a/../b.mjs'], ['src/b.mjs']).length > 0, true);
   assert.deepEqual(writeSetsOverlap(['src/foo.mjs'], ['src/foobar.mjs']), []);
 });
+
+test('T-418 (F02 / A04-A05): recordReview & computeDerivedTaskStatus enforce headSha/baseSha binding, independence threshold, context isolation, idempotency conflict, and SUPERSEDED cleanup', () => {
+  const dir = makeTempDir('arbiter-f02-');
+  const dbPath = path.join(dir, 'runtime.sqlite');
+  const ledger = new ArbiterLedger(dbPath);
+  const baseSha = 'aaaa'.repeat(10);
+  const headSha = 'bbbb'.repeat(10);
+  const wrongHeadSha = 'cccc'.repeat(10);
+  const wrongBaseSha = 'dddd'.repeat(10);
+
+  try {
+    ledger.createWave({ waveId: 'W-F02', projectId: 'P-F02', repoRoot: 'D:/repo', specEpoch: 'v1' });
+    ledger.enqueueTask({
+      taskId: 'T-F02-1',
+      projectId: 'P-F02',
+      waveId: 'W-F02',
+      title: 'Revision bound review test',
+      writeSet: ['src/f02.mjs'],
+      baseSha,
+      routingMode: 'LEAD_HYBRID',
+      confidentialityLevel: 'C2'
+    });
+
+    const lease1 = ledger.leaseTask({ taskId: 'T-F02-1', providerId: 'claude', modelId: 'opus', channel: 'CLI' });
+    const run1 = ledger.beginPreSpawnRun({
+      runId: 'run-f02-1',
+      taskId: 'T-F02-1',
+      assignmentId: lease1.assignment.assignment_id,
+      fencingToken: lease1.fencingToken,
+      stdoutLogPath: path.join(dir, 'f02-1.out.log'),
+      stderrLogPath: path.join(dir, 'f02-1.err.log'),
+      bootId: 'boot-F02'
+    });
+    ledger.completeRun({
+      runId: run1.run.run_id,
+      fencingToken: lease1.fencingToken,
+      eventId: 'evt-f02-done-1',
+      outcome: 'SUCCEEDED',
+      headSha
+    });
+    ledger.transitionTask({ taskId: 'T-F02-1', toState: 'IN_REVIEW', eventId: 'evt-f02-rev-1' });
+
+    // 1. APPROVE on wrong headSha -> ERR_REVIEW_HEAD_SHA_MISMATCH
+    assert.throws(
+      () => ledger.recordReview({
+        taskId: 'T-F02-1',
+        assignmentId: lease1.assignment.assignment_id,
+        reviewerProviderId: 'codex',
+        reviewerModelId: 'gpt-6',
+        reviewerVendorFamily: 'openai',
+        authorVendorFamily: 'anthropic',
+        independenceScore: 0.96,
+        headSha: wrongHeadSha,
+        baseSha,
+        diffDigest: 'sha256:d1',
+        verdict: 'APPROVE',
+        eventId: 'evt-f02-wrong-head'
+      }),
+      (err) => err instanceof ArbiterError && err.code === 'ERR_REVIEW_HEAD_SHA_MISMATCH'
+    );
+
+    // 2. APPROVE on wrong baseSha -> ERR_REVIEW_BASE_SHA_MISMATCH
+    assert.throws(
+      () => ledger.recordReview({
+        taskId: 'T-F02-1',
+        assignmentId: lease1.assignment.assignment_id,
+        reviewerProviderId: 'codex',
+        reviewerModelId: 'gpt-6',
+        reviewerVendorFamily: 'openai',
+        authorVendorFamily: 'anthropic',
+        independenceScore: 0.96,
+        headSha,
+        baseSha: wrongBaseSha,
+        diffDigest: 'sha256:d1',
+        verdict: 'APPROVE',
+        eventId: 'evt-f02-wrong-base'
+      }),
+      (err) => err instanceof ArbiterError && err.code === 'ERR_REVIEW_BASE_SHA_MISMATCH'
+    );
+
+    // 3. APPROVE with independenceScore=0 -> ERR_INDEPENDENCE_SCORE_TOO_LOW
+    assert.throws(
+      () => ledger.recordReview({
+        taskId: 'T-F02-1',
+        assignmentId: lease1.assignment.assignment_id,
+        reviewerProviderId: 'codex',
+        reviewerModelId: 'gpt-6',
+        reviewerVendorFamily: 'openai',
+        authorVendorFamily: 'anthropic',
+        independenceScore: 0,
+        headSha,
+        baseSha,
+        diffDigest: 'sha256:d1',
+        verdict: 'APPROVE',
+        eventId: 'evt-f02-zero-ind'
+      }),
+      (err) => err instanceof ArbiterError && err.code === 'ERR_INDEPENDENCE_SCORE_TOO_LOW'
+    );
+
+    // 4. APPROVE without context isolation -> ERR_REVIEW_CONTEXT_NOT_ISOLATED
+    assert.throws(
+      () => ledger.recordReview({
+        taskId: 'T-F02-1',
+        assignmentId: lease1.assignment.assignment_id,
+        reviewerProviderId: 'codex',
+        reviewerModelId: 'gpt-6',
+        reviewerVendorFamily: 'openai',
+        authorVendorFamily: 'anthropic',
+        independenceScore: 0.96,
+        contextIsolated: false,
+        headSha,
+        baseSha,
+        diffDigest: 'sha256:d1',
+        verdict: 'APPROVE',
+        eventId: 'evt-f02-unisolated'
+      }),
+      (err) => err instanceof ArbiterError && err.code === 'ERR_REVIEW_CONTEXT_NOT_ISOLATED'
+    );
+
+    // 5. Valid APPROVE passes -> TRAIN_QUEUED + idempotency conflict check
+    const okRev = ledger.recordReview({
+      reviewId: 'rev-f02-ok',
+      taskId: 'T-F02-1',
+      assignmentId: lease1.assignment.assignment_id,
+      reviewerProviderId: 'codex',
+      reviewerModelId: 'gpt-6',
+      reviewerVendorFamily: 'openai',
+      authorVendorFamily: 'anthropic',
+      independenceScore: 0.96,
+      headSha,
+      baseSha,
+      diffDigest: 'sha256:d1',
+      verdict: 'APPROVE',
+      eventId: 'evt-f02-ok'
+    });
+    assert.equal(okRev.task.lifecycle_state, 'TRAIN_QUEUED');
+
+    const replaySame = ledger.recordReview({
+      reviewId: 'rev-f02-ok',
+      taskId: 'T-F02-1',
+      assignmentId: lease1.assignment.assignment_id,
+      reviewerProviderId: 'codex',
+      reviewerModelId: 'gpt-6',
+      reviewerVendorFamily: 'openai',
+      authorVendorFamily: 'anthropic',
+      independenceScore: 0.96,
+      headSha,
+      baseSha,
+      diffDigest: 'sha256:d1',
+      verdict: 'APPROVE',
+      eventId: 'evt-f02-ok'
+    });
+    assert.equal(replaySame.duplicate, true);
+    assert.equal(replaySame.applied, false);
+
+    assert.throws(
+      () => ledger.recordReview({
+        reviewId: 'rev-f02-ok',
+        taskId: 'T-F02-1',
+        assignmentId: lease1.assignment.assignment_id,
+        reviewerProviderId: 'codex',
+        reviewerModelId: 'gpt-6',
+        reviewerVendorFamily: 'openai',
+        authorVendorFamily: 'anthropic',
+        independenceScore: 0.96,
+        headSha: wrongHeadSha,
+        baseSha,
+        diffDigest: 'sha256:d1',
+        verdict: 'APPROVE',
+        eventId: 'evt-f02-ok'
+      }),
+      (err) => err instanceof ArbiterError && err.code === 'ERR_IDEMPOTENCY_CONFLICT'
+    );
+
+    // 6. If task head_sha or base_sha changes later, computeDerivedTaskStatus MUST NOT keep deriving TRAIN_QUEUED
+    ledger.db.prepare('UPDATE tasks SET lifecycle_state = ?, head_sha = ? WHERE task_id = ?').run('IN_REVIEW', wrongHeadSha, 'T-F02-1');
+    const derivedHeadChanged = ledger.computeDerivedTaskStatus('T-F02-1');
+    assert.equal(derivedHeadChanged.derivedState, 'IN_REVIEW');
+    assert.equal(derivedHeadChanged.latestReviewValid, false);
+    assert.equal(derivedHeadChanged.latestReviewInvalidReason, 'HEAD_SHA_MISMATCH');
+
+    ledger.db.prepare('UPDATE tasks SET head_sha = ?, base_sha = ? WHERE task_id = ?').run(headSha, wrongBaseSha, 'T-F02-1');
+    const derivedBaseChanged = ledger.computeDerivedTaskStatus('T-F02-1');
+    assert.equal(derivedBaseChanged.derivedState, 'IN_REVIEW');
+    assert.equal(derivedBaseChanged.latestReviewValid, false);
+    assert.equal(derivedBaseChanged.latestReviewInvalidReason, 'BASE_SHA_MISMATCH');
+
+    // 7. Re-work & new lease supersedes prior APPROVE review cleanly
+    ledger.db.prepare('UPDATE tasks SET base_sha = ? WHERE task_id = ?').run(baseSha, 'T-F02-1');
+    ledger.transitionTask({ taskId: 'T-F02-1', toState: 'REWORK', eventId: 'evt-f02-rework' });
+    ledger.leaseTask({ taskId: 'T-F02-1', providerId: 'claude', modelId: 'opus', channel: 'CLI' });
+    const oldRevRow = ledger.db.prepare('SELECT verdict FROM reviews WHERE review_id = ?').get('rev-f02-ok');
+    assert.equal(oldRevRow.verdict, 'SUPERSEDED');
+  } finally {
+    ledger.close();
+  }
+});
