@@ -255,11 +255,26 @@ registerView({
           </div>
           <div class="inline-actions">
             <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_dryrun">🔍 Dry-Run Бэкапа</button>
+            <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_drill">🧪 Учение DR</button>
             <button class="btn btn-sm btn-primary" data-action="backup-cmd" data-cmd="backup_run">💾 Создать ZIP-бэкап</button>
             <button class="btn btn-sm" data-action="backup-cmd" data-cmd="handover_dryrun">📦 Предпросмотр Handover</button>
           </div>
         </div>
         <div class="panel-body">
+          <div class="kpi-grid" style="margin-bottom:10px;">
+            <div class="kpi-card">
+              <div class="kpi-label">Последнее учение DR</div>
+              <div class="kpi-value">${esc(bh.lastDrillStatus || 'Не проводилось')}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">RTO учения</div>
+              <div class="kpi-value">${esc(bh.lastRtoMs != null ? `${bh.lastRtoMs} мс` : 'Не измерено')}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">RPO Target</div>
+              <div class="kpi-value">${esc(bh.rpoTargetOk === true ? 'Подтверждён' : bh.rpoTargetOk === false ? 'Расхождение' : 'Не измерено')}</div>
+            </div>
+          </div>
           <div class="table-wrap">
             <table class="cc-table">
               <thead><tr><th>Архив в Backups/</th><th>Размер</th><th>Дата UTC</th><th>SHA-256 Sidecar</th><th>ECDSA Подпись</th><th></th></tr></thead>

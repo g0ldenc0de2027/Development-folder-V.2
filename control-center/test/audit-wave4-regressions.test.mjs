@@ -12,6 +12,9 @@ import {
   LocalCasCache,
 } from '../src/core/cache-engine.mjs';
 import { TodoStore } from '../src/core/todo-store.mjs';
+import { createBackupHandoverModule } from '../src/modules/backup-handover.mjs';
+import '../src/ui/views/engineering-views.mjs';
+import { getView } from '../src/ui/views/registry.mjs';
 
 test('NEW-09: LocalCasCache serializes concurrent writes across separate OS processes via file lock', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-new09-'));
@@ -143,4 +146,49 @@ test('NEW-14: TodoStore.importJson enforces lists/steps limits instead of silent
     title: 'Orphan ref task',
     requestedListId: 'missing_lst_999',
   });
+});
+
+test('Wave 4: backup-handover exposes backup_drill action and renders honest DR posture KPIs', async (t) => {
+  const mod = createBackupHandoverModule();
+  const tool = mod.tools.find((item) => item.name === 'app_backup_action');
+  assert.ok(tool);
+  assert.ok(tool.inputSchema.properties.action.enum.includes('backup_drill'));
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-bak-w4-'));
+  t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+  const summary = await mod.getSummary({
+    roots: { v2Root: tmpRoot, devFolderRoot: tmpRoot },
+    getWorkspaceTargets: async () => [{ id: 'v2:main', label: 'V2 Main', path: tmpRoot }],
+  });
+  assert.equal(summary.data.lastDrillStatus, null);
+  assert.equal(summary.data.lastRtoMs, null);
+  assert.equal(summary.data.rpoTargetOk, null);
+
+  const view = getView('backup-handover');
+  assert.ok(view);
+  const emptyHtml = view.render({
+    dashboard: { summaries: { 'backup-handover': summary.data } },
+    selectedEngTarget: 'v2:main',
+    crossIdeM1: {},
+  });
+  assert.ok(emptyHtml.includes('data-cmd="backup_drill"'));
+  assert.ok(emptyHtml.includes('Не проводилось'));
+  assert.ok(emptyHtml.includes('Не измерено'));
+
+  const ranHtml = view.render({
+    dashboard: {
+      summaries: {
+        'backup-handover': {
+          ...summary.data,
+          lastDrillStatus: 'pass',
+          lastRtoMs: 142,
+          rpoTargetOk: true,
+        },
+      },
+    },
+    selectedEngTarget: 'v2:main',
+    crossIdeM1: {},
+  });
+  assert.ok(ranHtml.includes('142 мс'));
+  assert.ok(ranHtml.includes('Подтверждён'));
 });

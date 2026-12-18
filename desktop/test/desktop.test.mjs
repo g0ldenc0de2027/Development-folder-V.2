@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { createDesktopServer, invokeBridgeChannel } from '../src/main.mjs';
+import { createDesktopServer, invokeBridgeChannel, renderFallbackShellHtml } from '../src/main.mjs';
 
 const unavailableSearch = { ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED' };
 
@@ -236,4 +236,55 @@ test('I04: resolve/serve packaged DF_DESKTOP_UI_BUNDLE html cleanly on GET /', a
   assert.equal(res.status, 200);
   const body = await res.text();
   assert.ok(body.includes('Packaged UI Bundle OK'));
+
+  const hRes = await fetch(`http://${srv.host}:${srv.port}/api/health`, {
+    headers: { Authorization: `Bearer ${srv.token}` },
+  });
+  assert.equal(hRes.status, 200);
+  const health = await hRes.json();
+  assert.equal(health.edition, 'full-with-ui');
+  assert.equal(health.uiBundled, true);
+  assert.equal(health.arbiterStatus, 'not_initialized');
+
+  const unauthDiag = await fetch(`http://${srv.host}:${srv.port}/api/diagnostics`);
+  assert.equal(unauthDiag.status, 401);
+
+  const dRes = await fetch(`http://${srv.host}:${srv.port}/api/diagnostics`, {
+    headers: { Authorization: `Bearer ${srv.token}` },
+  });
+  assert.equal(dRes.status, 200);
+  const diag = await dRes.json();
+  assert.equal(diag.ok, true);
+  assert.equal(diag.schemaVersion, 1);
+  assert.equal(diag.edition, 'full-with-ui');
+  assert.equal(diag.dataRootName, 'data');
+  assert.equal(JSON.stringify(diag).includes(dir), false);
+});
+
+test('Wave 4: cockpit:status reflects real ARBITER readiness and fallback shell renders zero-CDN accessible HTML', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-cockpit-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dataRoot = path.join(dir, 'ntfs-data');
+  await fs.mkdir(dataRoot, { recursive: true });
+
+  const degraded = invokeBridgeChannel({ channel: 'cockpit:status', dataRoot });
+  assert.equal(degraded.ok, true);
+  assert.equal(degraded.payload.status, 'degraded');
+  assert.equal(degraded.payload.arbiterStatus, 'not_initialized');
+
+  const dbPath = path.join(dataRoot, 'runtime.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`CREATE TABLE tasks (task_id TEXT PRIMARY KEY); INSERT INTO tasks VALUES ('T-1');`);
+  db.close();
+
+  const ready = invokeBridgeChannel({ channel: 'cockpit:status', dataRoot });
+  assert.equal(ready.ok, true);
+  assert.equal(ready.payload.status, 'ready');
+  assert.equal(ready.payload.arbiter.tasks, 1);
+
+  const fallbackHtml = renderFallbackShellHtml({ arbiter: ready.payload.arbiter, dataRootName: 'pilot-data' });
+  assert.ok(fallbackHtml.includes('<main>'));
+  assert.ok(fallbackHtml.includes('Shell-Only Mode'));
+  assert.ok(fallbackHtml.includes('prefers-reduced-motion'));
+  assert.equal(/https?:\/\//i.test(fallbackHtml), false);
 });

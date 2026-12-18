@@ -5,18 +5,19 @@ import { resolveScopedPath } from '../core/redaction.mjs';
 
 export function createBackupHandoverModule() {
   let lastBackupResult = null;
+  let lastDrillResult = null;
 
   return {
     id: 'backup-handover',
     tools: [
       {
         name: 'app_backup_action',
-        title: 'Backup, Archive Verification, and Handover Actions',
-        description: 'Verifies backup ZIP integrity/SHA-256, runs DryRun or live backup, or previews Clean-Room handover.',
+        title: 'Backup, Archive Verification, DR Drill, and Handover Actions',
+        description: 'Verifies backup ZIP integrity/SHA-256, runs DryRun, live backup, restore DR drill, or previews Clean-Room handover.',
         inputSchema: {
           type: 'object',
           properties: {
-            action: { type: 'string', enum: ['verify_archive', 'backup_dryrun', 'backup_run', 'handover_dryrun'] },
+            action: { type: 'string', enum: ['verify_archive', 'backup_dryrun', 'backup_run', 'backup_drill', 'handover_dryrun'] },
             archiveName: { type: 'string' },
             targetId: { type: 'string' },
           },
@@ -62,6 +63,25 @@ export function createBackupHandoverModule() {
             return lastBackupResult;
           }
 
+          if (action === 'backup_drill') {
+            const targets = await discoverWorkspaceTargets(roots);
+            const targetPath = resolveTargetPathById(targets, args?.targetId, roots.v2Root);
+            const res = await runDfCli(roots, ['backup', 'drill', '-ProjectRoot', targetPath, '-Json'], { timeoutMs: 60000 });
+            const drillData = res.data || null;
+            const timestampUtc = new Date().toISOString();
+            lastDrillResult = {
+              status: drillData?.integrity || (res.ok ? 'pass' : 'fail'),
+              rtoMs: typeof drillData?.rtoMs === 'number' ? drillData.rtoMs : null,
+              rpoTargetOk: typeof drillData?.rpoTargetOk === 'boolean' ? drillData.rpoTargetOk : null,
+              restoredFileCount: typeof drillData?.restoredFileCount === 'number' ? drillData.restoredFileCount : null,
+              timestampUtc,
+              ok: Boolean(res.ok),
+            };
+            lastBackupResult = { action, timestampUtc, ...res };
+            await store.appendOperatorAudit('backup_drill', String(args?.targetId || 'v2:main'), `ok=${res.ok}`);
+            return lastBackupResult;
+          }
+
           throw new Error(`UNSUPPORTED_BACKUP_ACTION:${action}`);
         },
       },
@@ -99,6 +119,11 @@ export function createBackupHandoverModule() {
           ...info,
           targets,
           lastBackupResult,
+          lastDrillStatus: lastDrillResult?.status ?? null,
+          lastRtoMs: lastDrillResult?.rtoMs ?? null,
+          lastDrillAtUtc: lastDrillResult?.timestampUtc ?? null,
+          rpoTargetOk: lastDrillResult?.rpoTargetOk ?? null,
+          lastDrillResult,
         },
       };
     },

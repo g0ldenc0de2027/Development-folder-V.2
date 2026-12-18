@@ -195,3 +195,4 @@ try {
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
+& (Join-Path $PSScriptRoot 'df-readiness-checks.ps1')
