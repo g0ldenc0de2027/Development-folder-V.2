@@ -5,8 +5,10 @@ import { ArbiterError, assertSafeLedgerPath } from './ledger/db.mjs';
 import { ArbiterLedger, computeCurrentBootId } from './ledger/state-machine.mjs';
 import { importLegacyScoreboard } from './ledger/telemetry-store.mjs';
 
-const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info']);
-const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info']);
+import { runArbiterDiagnostics } from './ledger/diagnostics.mjs';
+
+const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor']);
+const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor']);
 
 function uninitializedPayload(command, safeDbPath) {
   switch (command) {
@@ -80,6 +82,16 @@ export function runCli(argv = process.argv.slice(2)) {
   }
   const dbPath = resolveDbPath(flags);
   const isReadOnly = READ_ONLY_COMMANDS.has(command);
+
+  if (command === 'doctor') {
+    const report = runArbiterDiagnostics(dbPath, {
+      verifyChain: !Boolean(flags.fast || flags['no-verify-chain']),
+    });
+    return {
+      exitCode: report.status === 'corrupt' ? 2 : 0,
+      data: report,
+    };
+  }
 
   if (isReadOnly) {
     const safeDbPath = assertSafeLedgerPath(dbPath);

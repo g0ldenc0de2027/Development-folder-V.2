@@ -143,7 +143,46 @@ function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
   return { source: 'none', events: [] };
 }
 
-function resolveDesktopUiHtml(uiBundlePath = '') {
+export function renderFallbackShellHtml({ arbiter = null, dataRootName = '' } = {}) {
+  const statusLabel = arbiter?.status || 'not_initialized';
+  const badgeText = statusLabel === 'ready' ? 'ARBITER Ready' : `ARBITER: ${statusLabel}`;
+  const safeName = String(dataRootName || 'DF-Studio-Desktop').replace(/[<>&"']/g, '');
+  const tasksCount = Number(arbiter?.tasks || 0);
+  const activeRuns = Number(arbiter?.activeRuns || 0);
+
+  return [
+    '<!doctype html>',
+    '<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>DF Control Center Desktop · Shell-Only</title>',
+    '<style>',
+    ':root{--bg:#0b1120;--surface:#111827;--border:#1f2937;--ink:#f3f4f6;--muted:#9ca3af;--accent:#38bdf8;--ok:#34d399;--warn:#fbbf24;}',
+    '@media(prefers-color-scheme:light){:root{--bg:#f8fafc;--surface:#ffffff;--border:#e2e8f0;--ink:#0f172a;--muted:#475569;--accent:#0284c7;--ok:#059669;--warn:#d97706;}}',
+    '@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important;}}',
+    'body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5;padding:24px;}',
+    'main{max-width:860px;margin:0 auto;display:grid;gap:16px;}',
+    '.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;}',
+    '.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);color:var(--warn);}',
+    '.badge.ok{color:var(--ok);}',
+    'code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:rgba(148,163,184,0.14);padding:2px 6px;border-radius:6px;}',
+    'ul{margin:8px 0 0;padding-left:20px;} li{margin:4px 0;}',
+    '</style></head><body><main>',
+    '<section class="card">',
+    `<span class="badge ${statusLabel === 'ready' ? 'ok' : ''}">Shell-Only Mode · ${badgeText}</span>`,
+    '<h1>DF Control Center Desktop Shell</h1>',
+    `<p id="status">Локальный мост активен на <code>127.0.0.1</code> (профиль данных: <strong>${safeName}</strong>; задач в ARBITER: <strong>${tasksCount}</strong>, активных запусков: <strong>${activeRuns}</strong>).</p>`,
+    '</section>',
+    '<section class="card"><h2>Доступные каналы моста</h2><ul>',
+    '<li><code>cockpit:status</code>, <code>arbiter:summary</code>, <code>telemetry:read</code>, <code>control:ping</code> — активны (Bearer auth)</li>',
+    '<li><code>kb:search</code> — <code>501 KB_SEARCH_NOT_IMPLEMENTED</code> (используйте <code>df kb search</code> или Control Center UI)</li>',
+    '<li><code>GET /api/health</code>, <code>GET /api/diagnostics</code> — диагностика состояния и целостности</li>',
+    '</ul></section>',
+    '<section class="card"><h2>Подключение полного Control Center UI</h2>',
+    '<p>Соберите <code>control-center/dist/app.html</code> командой <code>npm run build</code> в <code>control-center/</code> или передайте путь в <code>DF_DESKTOP_UI_BUNDLE</code>.</p>',
+    '</section></main></body></html>',
+  ].join('');
+}
+
+function resolveDesktopUiBundle(uiBundlePath = '', { dataRoot = '', arbiterDbPath = '' } = {}) {
   const candidates = [];
   if (uiBundlePath) candidates.push(uiBundlePath);
   if (process.env.DF_DESKTOP_UI_BUNDLE) candidates.push(process.env.DF_DESKTOP_UI_BUNDLE);
@@ -153,25 +192,29 @@ function resolveDesktopUiHtml(uiBundlePath = '') {
   for (const cand of candidates) {
     if (cand && existsSync(cand)) {
       try {
-        return readFileSync(cand, 'utf8');
+        return {
+          html: readFileSync(cand, 'utf8'),
+          uiBundled: true,
+          edition: 'full-with-ui',
+          bundleSource: path.basename(cand),
+        };
       } catch {}
     }
   }
-  return [
-    '<!doctype html>',
-    '<html lang="ru"><head><meta charset="utf-8"><title>DF Control Center Desktop</title></head>',
-    '<body style="font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:24px;">',
-    '<h1>DF Control Center Desktop Shell</h1>',
-    '<p id="status">Desktop bridge is online on 127.0.0.1. Connect Control Center UI bundle at control-center/dist/app.html.</p>',
-    '</body></html>',
-  ].join('');
+  const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+  return {
+    html: renderFallbackShellHtml({ arbiter, dataRootName: dataRoot ? path.basename(dataRoot) : '' }),
+    uiBundled: false,
+    edition: 'shell-only',
+    bundleSource: 'built-in-fallback',
+  };
 }
 
 const SEARCH_UNAVAILABLE = Object.freeze({
   ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED',
 });
 
-export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataRoot = '', arbiterDbPath = '' } = {}) {
+export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataRoot = '', arbiterDbPath = '', uiBundlePath = '' } = {}) {
   if (role !== 'renderer' || !BRIDGE_CHANNELS.includes(channel)) {
     throw new Error('FORBIDDEN_BRIDGE_CHANNEL');
   }
@@ -195,12 +238,25 @@ export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataR
   if (channel === 'telemetry:read') {
     return { ok: true, channel, payload: readBoundedTelemetryEvents(dataRoot) };
   }
+  if (channel === 'cockpit:status') {
+    const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+    const telemetry = readBoundedTelemetryEvents(dataRoot);
+    const bundleInfo = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
+    return {
+      ok: true,
+      channel,
+      payload: {
+        status: arbiter.status === 'ready' ? 'ready' : 'degraded',
+        edition: bundleInfo.edition,
+        uiBundled: bundleInfo.uiBundled,
+        arbiterStatus: arbiter.status,
+        arbiter,
+        telemetryEventsCount: telemetry.events.length,
+      },
+    };
+  }
 
-  const results = {
-    'cockpit:status': { status: 'ready' },
-    'control:ping': { pong: true },
-  };
-  return { ok: true, channel, payload: results[channel] };
+  return { ok: true, channel, payload: { pong: true } };
 }
 
 function sendJson(response, status, data) {
@@ -327,21 +383,54 @@ export function createDesktopServer({
     }
 
     if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-      const html = resolveDesktopUiHtml(uiBundlePath);
+      const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'self' 'unsafe-inline'",
       });
-      response.end(html);
+      response.end(bundle.html);
       return;
     }
 
     if (request.method === 'GET' && pathname === '/api/health') {
+      const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
+      const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
       sendJson(response, 200, {
-        ok: true, bridgeChannels: BRIDGE_CHANNELS, unavailableBridgeChannels: [SEARCH_UNAVAILABLE.channel],
-        dataRootConfigured: true, dataRootName: path.basename(dataRoot), allowLan,
+        ok: true,
+        bridgeChannels: BRIDGE_CHANNELS,
+        unavailableBridgeChannels: [SEARCH_UNAVAILABLE.channel],
+        dataRootConfigured: true,
+        dataRootName: path.basename(dataRoot),
+        allowLan,
+        edition: bundle.edition,
+        uiBundled: bundle.uiBundled,
+        arbiterStatus: arbiter.status,
+      });
+      return;
+    }
+
+    if (request.method === 'GET' && pathname === '/api/diagnostics') {
+      const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
+      const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+      const telemetry = readBoundedTelemetryEvents(dataRoot);
+      sendJson(response, 200, {
+        ok: true,
+        schemaVersion: 1,
+        nodeVersion: process.version,
+        platform: process.platform,
+        uptimeSeconds: Math.floor(process.uptime()),
+        memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+        edition: bundle.edition,
+        uiBundled: bundle.uiBundled,
+        bundleSource: bundle.bundleSource,
+        dataRootName: path.basename(dataRoot),
+        allowLan,
+        arbiter,
+        telemetry: { source: telemetry.source, eventsCount: telemetry.events.length },
+        bridgeChannels: BRIDGE_CHANNELS,
+        unavailableBridgeChannels: [SEARCH_UNAVAILABLE.channel],
       });
       return;
     }
