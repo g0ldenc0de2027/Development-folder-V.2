@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -15,7 +15,7 @@ Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'TaskCard.psm1')
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.23'
+$script:McpServerVersion = '1.0.0-v3.24'
 
 function ConvertFrom-McpJsonElement {
     param([Parameter(Mandatory)][System.Text.Json.JsonElement]$Element)

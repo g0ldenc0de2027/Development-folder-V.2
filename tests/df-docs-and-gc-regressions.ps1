@@ -325,10 +325,10 @@ try {
     Assert-That ($adminGuardRes.ExitCode -ne 0 -and $adminGuardRes.StdErr.Contains('DF_ADMIN_ROOT_NOT_WORKTREE')) 'F6: df doctor fails closed on bare admin root with DF_ADMIN_ROOT_NOT_WORKTREE guidance'
 
     $readmeTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'README.md'), $utf8)
-    Assert-That ($readmeTxt.Contains('1.0.0-v3.23') -and $readmeTxt.Contains('27 принятых локальных записей') -and $readmeTxt.Contains('17 канонических записей общей БЗ') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.23 and Dual-KB 27/17 counts consistently'
+    Assert-That ($readmeTxt.Contains('1.0.0-v3.24') -and $readmeTxt.Contains('27 принятых локальных записей') -and $readmeTxt.Contains('17 канонических записей общей БЗ') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.24 and Dual-KB 27/17 counts consistently'
 
     $capMap = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8) | ConvertFrom-Json
-    Assert-That ($capMap.productVersion -ceq '1.0.0-v3.23' -and $capMap.layerA.workflows.kind -ceq 'specification workflows' -and $capMap.layerBC_v2.status -ceq 'DRAFT / NOT READY') 'F2/F3: config/capability-map.json documents v3.23 Layer A vs v2.0 DRAFT and P1-P12 specification workflows'
+    Assert-That ($capMap.productVersion -ceq '1.0.0-v3.24' -and $capMap.layerA.workflows.kind -ceq 'specification workflows' -and $capMap.layerBC_v2.status -ceq 'DRAFT / NOT READY') 'F2/F3: config/capability-map.json documents v3.24 Layer A vs v2.0 DRAFT and P1-P12 specification workflows'
 
     # DF-24 & GOV-01: sync checks for spec/ТЗ.md, spec/СОСТОЯНИЕ.md, config/*.json, CHANGELOG.md, CODEOWNERS, CONTRIBUTING.md, and RULES 0.6.0
     $tzTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'spec/ТЗ.md'), $utf8)
@@ -340,10 +340,10 @@ try {
     $contribTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'CONTRIBUTING.md'), $utf8)
     $policyLock = [IO.File]::ReadAllText((Join-Path $repoRoot 'rules/policy-lock.json'), $utf8) | ConvertFrom-Json
     Assert-That (
-        $tzTxt.Contains('1.0.0-v3.23') -and $tzTxt.Contains('87 × 10 = 870') -and $tzTxt.Contains('**30** MCP-инструментов') -and
-        $stateTxt.Contains('1.0.0-v3.23') -and $stateTxt.Contains('**30** MCP-инструментов') -and
-        $chgTxt.Contains('## 1.0.0-v3.23') -and
-        $capTxt.Contains('1.0.0-v3.23') -and $rtTxt.Contains('2026-12-06') -and
+        $tzTxt.Contains('1.0.0-v3.24') -and $tzTxt.Contains('87 × 10 = 870') -and $tzTxt.Contains('**30** MCP-инструментов') -and
+        $stateTxt.Contains('1.0.0-v3.24') -and $stateTxt.Contains('**30** MCP-инструментов') -and
+        $chgTxt.Contains('## 1.0.0-v3.24') -and
+        $capTxt.Contains('1.0.0-v3.24') -and $rtTxt.Contains('2026-12-06') -and
         $ownersTxt.Contains('@g0ldenc0de2027') -and
         $contribTxt.Contains('scripts/quality-gate.ps1') -and
         $contribTxt -notmatch '(?i)(?:[a-z]:\\|@[a-z0-9.-]+\.[a-z]{2,})' -and
