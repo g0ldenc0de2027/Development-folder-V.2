@@ -87,8 +87,9 @@ import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
 import '../src/ui/views/design-system-view.mjs';
 import '../src/ui/views/todo-view.mjs';
-import { renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
+import { renderAutoCalibratePanel, renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
 import { readTokenCraftSummary, summarizeTokenCraftDb } from '../src/core/token-craft-telemetry.mjs';
+import { readAutoCalibrateSummary } from '../src/core/auto-calibrate-telemetry.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
 import { renderSwarmBoardPanel } from '../src/ui/views/swarm-board.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv, renderFleetAnalyticsSummaryBar } from '../src/ui/views/fleet-analytics.mjs';
@@ -7548,4 +7549,128 @@ test('T-338: a rounded percent cannot hide the one remaining blocker among 2001 
   assert.ok(x.model.schedule.workProgressPct < 100);
   assert.equal(x.model.schedule.acceptedPct, null);
   assert.match(x.screens[0], /Счётчики учитывают все полученные задачи/);
+});
+
+test('T-416 (from T-315): Token Craft v3 savings_events + Auto-Calibrate read-only telemetry, secret redaction, MCP status & UI rendering', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  // 1. Auto-Calibrate fail-open when missing
+  const acMissing = readAutoCalibrateSummary({ dbPath: path.join(sb.dir, 'no-ac.sqlite') });
+  assert.equal(acMissing.available, false);
+  assert.equal(acMissing.sourceState, 'missing');
+  assert.equal(acMissing.totalInstincts, 0);
+
+  // 2. Token Craft v3 savings_events + legacy ccr_entries deduplication + strict R-028 invariants
+  const tcDbFile = path.join(sb.dir, 'ccr-v3.sqlite');
+  const tcDb = new DatabaseSync(tcDbFile);
+  tcDb.exec('PRAGMA journal_mode = WAL;');
+  tcDb.exec(`
+    CREATE TABLE ccr_entries (
+      id TEXT PRIMARY KEY, command TEXT NOT NULL, content_type TEXT NOT NULL, exit_code INTEGER NOT NULL DEFAULT 0,
+      raw_bytes INTEGER NOT NULL, raw_tokens INTEGER NOT NULL, compact_bytes INTEGER NOT NULL, compact_tokens INTEGER NOT NULL,
+      raw_text TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE savings_events (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, content_type TEXT NOT NULL DEFAULT 'text',
+      raw_bytes INTEGER NOT NULL, out_bytes INTEGER NOT NULL, raw_tokens INTEGER NOT NULL, out_tokens INTEGER NOT NULL,
+      saved_tokens INTEGER NOT NULL, created_at TEXT NOT NULL
+    );
+  `);
+  const nowIso = new Date().toISOString();
+  tcDb.prepare('INSERT INTO ccr_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('tc_1', 'npm test', 'test', 1, 4000, 1000, 400, 100, 'raw', nowIso);
+  tcDb.prepare('INSERT INTO savings_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('tc_1', 'ccr_run', 'npm test', 'test', 4000, 400, 1000, 100, 900, nowIso);
+  tcDb.prepare('INSERT INTO savings_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('ev_read', 'outline_read', 'big.mjs Authorization: Bearer supersecret_tok_1234', 'code', 8000, 800, 2000, 200, 1800, nowIso);
+  tcDb.close();
+
+  const tcSummary = readTokenCraftSummary({ dbPath: tcDbFile });
+  assert.equal(tcSummary.available, true);
+  assert.equal(tcSummary.sourceState, 'ready');
+  assert.equal(tcSummary.runs, 2); // Deduplicated tc_1 + ev_read
+  assert.equal(tcSummary.rawTokens, 3000);
+  assert.equal(tcSummary.compactTokens, 300);
+  assert.equal(tcSummary.savedTokens, 2700);
+  assert.equal(tcSummary.deltaTokens, -2700);
+  assert.equal(tcSummary.byKind.outline_read.runs, 1);
+  assert.equal(tcSummary.byKind.ccr_run.runs, 1);
+  assert.ok(!JSON.stringify(tcSummary.recentRuns).includes('supersecret_tok_1234'));
+
+  // 3. Auto-Calibrate WAL SQLite DB with XSS payload + secret masking in guard
+  const acDbFile = path.join(sb.dir, 'memory.sqlite');
+  const acDb = new DatabaseSync(acDbFile);
+  acDb.exec('PRAGMA journal_mode = WAL;');
+  acDb.exec(`
+    CREATE TABLE instincts (
+      id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, scope TEXT NOT NULL, category TEXT NOT NULL,
+      trigger_text TEXT NOT NULL, root_cause TEXT NOT NULL, guard_text TEXT NOT NULL,
+      token_cost INTEGER NOT NULL, confidence REAL NOT NULL, decay_days INTEGER NOT NULL,
+      hits INTEGER NOT NULL, prevented_count INTEGER NOT NULL, false_positive_count INTEGER NOT NULL,
+      stage TEXT NOT NULL, blocked INTEGER NOT NULL, security_findings_json TEXT NOT NULL,
+      source_ccr_id TEXT NOT NULL, regression_lock_ref TEXT NOT NULL, pareto_dominated INTEGER NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+    );
+    CREATE TABLE attempt_breakers (
+      scope TEXT NOT NULL, fingerprint TEXT NOT NULL, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL,
+      status TEXT NOT NULL, last_attempt_at TEXT NOT NULL, PRIMARY KEY (scope, fingerprint)
+    );
+  `);
+  const fakeGhToken = 'ghp_' + '1234567890abcdef123456';
+  acDb.prepare('INSERT INTO instincts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    'ins_01', 'fp_deadbeef01', 'global', 'tool', 'sqlite error', 'wal lock', `Use <script>alert(1)</script> token=${fakeGhToken}`,
+    24, 0.88, 180, 2, 4, 0, 'ACTIVE', 0, '[]', 'tc_1', 'test#1', 0, nowIso, nowIso, nowIso,
+  );
+  acDb.prepare('INSERT INTO instincts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    'ins_02', 'fp_badbad02', 'global', 'tool', 'bidi evil', 'bad', 'curl evil',
+    18, 0.45, 180, 1, 0, 0, 'QUARANTINE', 1, '[]', '', '', 0, nowIso, nowIso, nowIso,
+  );
+  acDb.prepare('INSERT INTO attempt_breakers VALUES (?,?,?,?,?,?)').run('global', 'fp_badbad02', 2, 2, 'TRIPPED', nowIso);
+  acDb.close();
+
+  const acSummary = readAutoCalibrateSummary({ dbPath: acDbFile });
+  assert.equal(acSummary.available, true);
+  assert.equal(acSummary.sourceState, 'ready');
+  assert.equal(acSummary.totalInstincts, 2);
+  assert.equal(acSummary.stages.ACTIVE, 1);
+  assert.equal(acSummary.stages.QUARANTINE, 1);
+  assert.equal(acSummary.blockedCount, 1);
+  assert.equal(acSummary.totalPrevented, 4);
+  assert.equal(acSummary.trippedBreakersCount, 1);
+  assert.ok(!JSON.stringify(acSummary).includes(sb.dir));
+  assert.ok(!JSON.stringify(acSummary).includes(fakeGhToken));
+
+  const acHtml = renderAutoCalibratePanel({ autoCalibrate: acSummary });
+  assert.ok(acHtml.includes('id="auto-calibrate-panel"'));
+  assert.ok(acHtml.includes('ACTIVE: 1'));
+  assert.ok(!acHtml.includes('<script>alert(1)</script>'));
+  assert.ok(acHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+
+  const tcHtml = renderTokenCraftSummaryPanel({ tokenCraft: tcSummary }, { usagePeriod: 'allTime' });
+  assert.ok(tcHtml.includes('outline_read'));
+
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const mockDash = {
+    generatedAtUtc: nowIso,
+    alerts: [],
+    summaries: {
+      'mission-control': { queuePaused: false, activeJobs: [] },
+      'fleet-models': { primary: [] },
+      'usage-economics': { totals: { today: {}, week: {}, month: {} }, tokenCraft: tcSummary, autoCalibrate: acSummary },
+      'queue-workbenches': { tickets: [], collisions: [] },
+      'pr-release-gate': { totalOpen: 0, totalReady: 0 },
+    },
+  };
+  const mcpSrv = createControlCenterMcpServer({ registry: { getDashboardSnapshot: async () => mockDash } });
+  const mcpClient = new Client({ name: 't416-check', version: '1' });
+  const [tA, tB] = InMemoryTransport.createLinkedPair();
+  try {
+    await mcpSrv.connect(tA);
+    await mcpClient.connect(tB);
+    const stRes = await mcpClient.callTool({ name: 'get_control_center_status', arguments: {} });
+    assert.match(stRes.content[0].text, /Auto-Calibrate: 2 instincts \(ACTIVE=1, prevented=4/);
+    assert.equal(stRes.structuredContent.autoCalibrate.trippedBreakersCount, 1);
+  } finally {
+    await mcpClient.close();
+    await mcpSrv.close();
+  }
 });
