@@ -11,7 +11,7 @@ import {
 import { readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-collector.mjs';
 import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
-import { readTokenCraftSummary } from '../core/token-craft-telemetry.mjs';
+import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
 
 const STANDARD_DOMAINS = ['architecture', 'backend', 'ui', 'tests', 'security', 'review'];
 
@@ -356,9 +356,13 @@ function buildCacheAnalytics({ adapters, controlConfig, snap, arbiterLedger, loc
   };
 }
 
-export function createUsageEconomicsModule() {
+export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
   let cachedSnapshot = null;
   let cachedAtMs = 0;
+
+  function resolveGuardPath(ctx) {
+    return String(guardConfigPath || ctx?.tokenCraftGuardPath || '').trim();
+  }
 
   async function buildSnapshot(ctx, force = false) {
     if (cachedSnapshot && !force && (Date.now() - cachedAtMs) < 8000) return cachedSnapshot;
@@ -393,7 +397,7 @@ export function createUsageEconomicsModule() {
       localEngineStats,
       pricingCatalog,
     });
-    const tokenCraft = readTokenCraftSummary();
+    const tokenCraft = readTokenCraftSummary({ guardConfigPath: resolveGuardPath(ctx) });
     const autoCalibrate = readAutoCalibrateSummary();
     cachedSnapshot = {
       ...baseSnap,
@@ -579,6 +583,61 @@ export function createUsageEconomicsModule() {
             return res;
           }
           throw new Error(`UNSUPPORTED_CACHE_ACTION:${action}`);
+        },
+      },
+      {
+        name: 'app_token_craft_guard_config',
+        title: 'Token Craft 3-Level Context & KV-Cache Guard Settings',
+        description: 'Reads or updates the live Token Craft Context & KV-Cache Guard policy (off, banner, hard_stop, auto_handoff) shared with Antigravity hooks.',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: ['get', 'update'] },
+            mode: { type: 'string', enum: ['off', 'banner', 'hard_stop', 'auto_handoff'] },
+            warnThresholds: { type: 'array', maxItems: 8, items: { type: 'number', minimum: 50_000, maximum: 900_000 } },
+            hardStopThreshold: { type: 'number', minimum: 50_000, maximum: 900_000 },
+            autoHandoffThreshold: { type: 'number', minimum: 50_000, maximum: 900_000 },
+            blockLongWaits: { type: 'boolean' },
+            longWaitContextThreshold: { type: 'number', minimum: 50_000, maximum: 900_000 },
+            longWaitMinSec: { type: 'number', minimum: 60, maximum: 3600 },
+            warnIdleTtl: { type: 'boolean' },
+            idleTtlSec: { type: 'number', minimum: 60, maximum: 3600 },
+            warnModelSwitch: { type: 'boolean' },
+            autoWrapNoisyCommands: { type: 'boolean' },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || 'get');
+          const cfgPath = resolveGuardPath(ctx);
+          if (action === 'get') {
+            return { ok: true, guardConfig: readTokenCraftGuardConfig({ configPath: cfgPath }) };
+          }
+          if (action === 'update') {
+            const patch = {};
+            for (const k of [
+              'mode',
+              'warnThresholds',
+              'hardStopThreshold',
+              'autoHandoffThreshold',
+              'blockLongWaits',
+              'longWaitContextThreshold',
+              'longWaitMinSec',
+              'warnIdleTtl',
+              'idleTtlSec',
+              'warnModelSwitch',
+              'autoWrapNoisyCommands',
+            ]) {
+              if (args?.[k] !== undefined) patch[k] = args[k];
+            }
+            const res = writeTokenCraftGuardConfig(patch, { configPath: cfgPath });
+            cachedSnapshot = null;
+            await ctx.store?.appendOperatorAudit?.('update_tc_guard', 'token_craft_guard', `mode=${res.config.mode}`);
+            return { ok: true, source: res.source, guardConfig: res.config };
+          }
+          throw new Error(`UNSUPPORTED_GUARD_ACTION:${action}`);
         },
       },
     ],

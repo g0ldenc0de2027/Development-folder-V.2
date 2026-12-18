@@ -194,6 +194,7 @@ const READ_ONLY_SUBACTIONS = new Map([
     'validate_uispec',
     'lint_snippet',
   ].includes(args?.action)],
+  ['app_token_craft_guard_config', (args) => args?.action === 'get'],
 ]);
 
 function isKnownReadOnlyTool(name, args) {

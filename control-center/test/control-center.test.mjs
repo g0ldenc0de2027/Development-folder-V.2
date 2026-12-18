@@ -88,7 +88,7 @@ import '../src/ui/views/engineering-views.mjs';
 import '../src/ui/views/design-system-view.mjs';
 import '../src/ui/views/todo-view.mjs';
 import { renderAutoCalibratePanel, renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
-import { readTokenCraftSummary, summarizeTokenCraftDb } from '../src/core/token-craft-telemetry.mjs';
+import { readTokenCraftGuardConfig, readTokenCraftSummary, summarizeTokenCraftDb, writeTokenCraftGuardConfig } from '../src/core/token-craft-telemetry.mjs';
 import { readAutoCalibrateSummary } from '../src/core/auto-calibrate-telemetry.mjs';
 import { renderExceptionCockpitPanel } from '../src/ui/views/exception-queue.mjs';
 import { renderSwarmBoardPanel } from '../src/ui/views/swarm-board.mjs';
@@ -7673,4 +7673,100 @@ test('T-416 (from T-315): Token Craft v3 savings_events + Auto-Calibrate read-on
     await mcpClient.close();
     await mcpSrv.close();
   }
+});
+
+test('T-417: Token Craft 3-level Context & KV-Cache Guard hardened persistence, auth, path isolation & UI rendering', async (t) => {
+  const sb = await makeTempSandbox();
+  t.after(() => fs.rm(sb.dir, { recursive: true, force: true }));
+
+  const cfgPath = path.join(sb.dir, 'guard-settings.json');
+  const defCfg = readTokenCraftGuardConfig({ configPath: cfgPath });
+  assert.equal(defCfg.mode, 'banner');
+  assert.equal(defCfg.source, 'default');
+  assert.ok(!('configPath' in defCfg) && !('path' in defCfg));
+  assert.ok(!JSON.stringify(defCfg).includes(sb.dir));
+
+  const written = writeTokenCraftGuardConfig({
+    mode: 'hard_stop',
+    hardStopThreshold: 190_000,
+    autoWrapNoisyCommands: true,
+    blockLongWaits: 'false',
+  }, { configPath: cfgPath });
+  assert.equal(written.ok, true);
+  assert.equal(written.source, 'primary');
+  assert.ok(!('path' in written) && !('configPath' in written));
+  assert.ok(!JSON.stringify(written).includes(sb.dir));
+  assert.equal(written.config.blockLongWaits, true);
+
+  const reloaded = readTokenCraftGuardConfig({ configPath: cfgPath });
+  assert.equal(reloaded.mode, 'hard_stop');
+  assert.equal(reloaded.hardStopThreshold, 190_000);
+  assert.equal(reloaded.autoWrapNoisyCommands, true);
+  assert.ok(!JSON.stringify(reloaded).includes(sb.dir));
+  assert.equal((await fs.readdir(sb.dir)).some((f) => f.endsWith('.tmp')), false);
+
+  // Symlink target rejection (skip cleanly on Windows hosts lacking symlink privilege)
+  const linkTarget = path.join(sb.dir, 'symlink-guard.json');
+  const realTarget = path.join(sb.dir, 'real-target.json');
+  await fs.writeFile(realTarget, '{}', 'utf8');
+  let symlinkCreated = false;
+  try {
+    await fs.symlink(realTarget, linkTarget, 'file');
+    symlinkCreated = true;
+  } catch (err) {
+    if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+  }
+  if (symlinkCreated) {
+    assert.throws(() => writeTokenCraftGuardConfig({ mode: 'off' }, { configPath: linkTarget }), /TOKEN_CRAFT_GUARD_UNSAFE_TARGET/);
+    assert.equal(readTokenCraftGuardConfig({ configPath: linkTarget }).source, 'default');
+  }
+
+  const store = new ControlConfigStore({ roots: { pluginRoot: CC_ROOT, dataDir: sb.dataDir, hubRoot: sb.hubRoot, v2Root: '', kbRoot: '', configured: false } });
+  const mod = createModuleRegistry([createUsageEconomicsModule({ guardConfigPath: cfgPath })]);
+  const evilPath = path.join(sb.dir, 'evil-arbitrary-write.json');
+
+  await assert.rejects(
+    () => mod.invokeTool('app_token_craft_guard_config', { action: 'update', mode: 'off', configPath: evilPath, _appToken: 'tok-tcg' }, { store, sessionToken: 'tok-tcg' }),
+    /INVALID_TOOL_ARGS:app_token_craft_guard_config:UNKNOWN_PROPERTY:configPath/,
+  );
+  await assert.rejects(() => fs.access(evilPath), { code: 'ENOENT' });
+
+  await assert.rejects(
+    () => mod.invokeTool('app_token_craft_guard_config', { action: 'update', mode: 'off' }, { store, sessionToken: 'tok-tcg' }),
+    /WRITE_ACTION_UNAUTHORIZED:app_token_craft_guard_config/,
+  );
+  await assert.rejects(
+    () => mod.invokeTool('app_token_craft_guard_config', { action: 'update', mode: 'bogus_mode', _appToken: 'tok-tcg' }, { store, sessionToken: 'tok-tcg' }),
+    /INVALID_TOOL_ARGS:app_token_craft_guard_config/,
+  );
+  await assert.rejects(
+    () => mod.invokeTool('app_token_craft_guard_config', { action: 'update', hardStopThreshold: 123, _appToken: 'tok-tcg' }, { store, sessionToken: 'tok-tcg' }),
+    /INVALID_TOOL_ARGS:app_token_craft_guard_config/,
+  );
+
+  const upRes = await mod.invokeTool(
+    'app_token_craft_guard_config',
+    { action: 'update', mode: 'auto_handoff', autoHandoffThreshold: 140_000, _appToken: 'tok-tcg' },
+    { store, sessionToken: 'tok-tcg' },
+  );
+  assert.equal(upRes.ok, true);
+  assert.equal(upRes.guardConfig.mode, 'auto_handoff');
+  assert.equal(upRes.guardConfig.autoHandoffThreshold, 140_000);
+  assert.ok(!('path' in upRes) && !JSON.stringify(upRes).includes(sb.dir));
+
+  const getRes = await mod.invokeTool('app_token_craft_guard_config', { action: 'get' }, { store, sessionToken: 'tok-tcg' });
+  assert.equal(getRes.guardConfig.mode, 'auto_handoff');
+  assert.ok(!JSON.stringify(getRes).includes(sb.dir));
+
+  const summary = readTokenCraftSummary({ dbPath: path.join(sb.dir, 'missing.sqlite'), guardConfigPath: cfgPath });
+  assert.equal(summary.guardConfig.mode, 'auto_handoff');
+  assert.ok(!JSON.stringify(summary).includes(sb.dir));
+
+  const emptyHtml = renderTokenCraftSummaryPanel({ tokenCraft: summary }, { usagePeriod: 'allTime' });
+  assert.ok(emptyHtml.includes('id="token-craft-guard-panel"'));
+  assert.ok(emptyHtml.includes('data-action="set-tc-guard-mode"'));
+  assert.ok(emptyHtml.includes('data-mode="hard_stop"'));
+  assert.ok(emptyHtml.includes('data-mode="auto_handoff"'));
+  assert.ok(emptyHtml.includes('data-action="save-tc-guard"'));
+  assert.doesNotMatch(emptyHtml, /передано ИИ|В контекст|API экв.|SAVED|IDLE/);
 });

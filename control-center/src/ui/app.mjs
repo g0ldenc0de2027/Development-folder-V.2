@@ -2033,6 +2033,35 @@ document.addEventListener('click', async (ev) => {
       };
       return render();
     }
+    if (action === 'set-tc-guard-mode') {
+      const allowedModes = ['off', 'banner', 'hard_stop', 'auto_handoff'];
+      const nextMode = allowedModes.includes(btn.dataset.mode) ? btn.dataset.mode : 'banner';
+      await transport.callTool('app_token_craft_guard_config', { action: 'update', mode: nextMode });
+      await refreshDashboard(true);
+      return addToast(`Режим авто-защиты Token Craft: ${nextMode}`);
+    }
+    if (action === 'save-tc-guard') {
+      const clampK = (id, fb) => {
+        const n = Number(document.getElementById(id)?.value);
+        return Math.max(50, Math.min(900, Number.isFinite(n) ? Math.round(n) : fb)) * 1000;
+      };
+      const w1 = clampK('tcg-warn1', 120);
+      const w2 = clampK('tcg-warn2', 150);
+      const stopTok = clampK('tcg-stop', 200);
+      const handoffTok = clampK('tcg-handoff', 150);
+      await transport.callTool('app_token_craft_guard_config', {
+        action: 'update',
+        warnThresholds: [w1, w2],
+        hardStopThreshold: stopTok,
+        autoHandoffThreshold: handoffTok,
+        blockLongWaits: Boolean(document.getElementById('tcg-block-waits')?.checked),
+        warnIdleTtl: Boolean(document.getElementById('tcg-idle-ttl')?.checked),
+        warnModelSwitch: Boolean(document.getElementById('tcg-model-switch')?.checked),
+        autoWrapNoisyCommands: Boolean(document.getElementById('tcg-auto-wrap')?.checked),
+      });
+      await refreshDashboard(true);
+      return addToast('Настройки защиты контекста и KV-кэша сохранены');
+    }
     if (action === 'set-usage-period') {
       state.usagePeriod = btn.dataset.period;
       return render();
