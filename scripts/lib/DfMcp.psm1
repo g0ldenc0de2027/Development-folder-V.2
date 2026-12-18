@@ -15,7 +15,7 @@ Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'TaskCard.psm1')
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.22'
+$script:McpServerVersion = '1.0.0-v3.23'
 
 function ConvertFrom-McpJsonElement {
     param([Parameter(Mandatory)][System.Text.Json.JsonElement]$Element)

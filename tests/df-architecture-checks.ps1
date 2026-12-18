@@ -22,6 +22,19 @@ Assert-That (
     [int]$liveObj.defaultMaxLines -eq 1500
 ) "Wave 5: architecture LOC budget passes on live repo ($($liveObj.scannedFiles) files, $($liveObj.ratchetCount) ratchets)"
 
+# 1b. Wave 6 decomposition modules exist under 1500 LOC and monolith ratchets lowered strictly below Wave 5 ceilings
+$dfHelpersPath = Join-Path $repoRoot 'scripts/lib/DfCliHelpers.psm1'
+$appModalsPath = Join-Path $repoRoot 'control-center/src/ui/views/app-modals.mjs'
+$budgetCfg = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/architecture-budget.json'), $utf8) | ConvertFrom-Json
+Assert-That (
+    (Test-Path -LiteralPath $dfHelpersPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $appModalsPath -PathType Leaf) -and
+    ([IO.File]::ReadAllLines($dfHelpersPath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($appModalsPath, $utf8).Length -lt 1500) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/df.ps1' -lt 3740) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/ui/app.mjs' -lt 3290)
+) 'Wave 6: DfCliHelpers.psm1 & app-modals.mjs extracted < 1500 LOC and monolith ratchets lowered'
+
 # 2. New file over defaultMaxLines fails closed with ARCHITECTURE_BUDGET_EXCEEDED
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-arch-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-GitFixtureTempDirectory $tmp
