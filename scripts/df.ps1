@@ -1,10 +1,10 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.23'
+$cliVersion = '1.0.0-v3.24'
 $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template', 'orch', 'design', 'desk', 'ask', 'approve')
 Import-Module (Join-Path $PSScriptRoot 'lib/DfCliHelpers.psm1') -Force -DisableNameChecking -ErrorAction Stop
 
