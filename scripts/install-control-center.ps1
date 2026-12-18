@@ -448,8 +448,18 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "UI_BUILD_FAILED:$LASTEXITCODE" }
 
         if (-not $SkipTests) {
-            & npm test
-            if ($LASTEXITCODE -ne 0) { throw "CONTROL_CENTER_TESTS_FAILED:$LASTEXITCODE" }
+            $prevV2Root = $env:DF_CONTROL_V2_ROOT
+            $env:DF_CONTROL_V2_ROOT = $repoRoot
+            try {
+                & npm test
+                if ($LASTEXITCODE -ne 0) { throw "CONTROL_CENTER_TESTS_FAILED:$LASTEXITCODE" }
+            } finally {
+                if ($null -eq $prevV2Root) {
+                    Remove-Item Env:DF_CONTROL_V2_ROOT -ErrorAction SilentlyContinue
+                } else {
+                    $env:DF_CONTROL_V2_ROOT = $prevV2Root
+                }
+            }
         }
         if (-not $SkipNpmInstall -and (Test-Path -LiteralPath (Join-Path $stagingDir 'package-lock.json') -PathType Leaf)) {
             & npm prune --omit=dev --no-fund --no-audit

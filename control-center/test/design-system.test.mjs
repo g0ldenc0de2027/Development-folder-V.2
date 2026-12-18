@@ -34,7 +34,9 @@ import '../src/ui/views/design-system-view.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CC_ROOT = path.resolve(THIS_DIR, '..');
-const REPO_ROOT = path.resolve(CC_ROOT, '..');
+const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(CC_ROOT, '..');
 
 const BASELINE_RAW_BYTES = 1182043;
 const BASELINE_GZIP_BYTES = 266804;
