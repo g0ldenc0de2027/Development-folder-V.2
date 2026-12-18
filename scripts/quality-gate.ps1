@@ -7,7 +7,7 @@ param(
     [string[]]$PushRange,
     [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
     [string]$ToolCacheRoot = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'DevelopmentFolderV2', 'tools'),
-    [ValidateRange(1, 16)][int]$MaxParallel = [Math]::Min(4, [Math]::Max(1, [Environment]::ProcessorCount)),
+    [ValidateRange(1, 16)][int]$MaxParallel = [Math]::Min(8, [Math]::Max(1, [Environment]::ProcessorCount)),
     [switch]$ObserveFirstGoTest
 )
 
@@ -595,6 +595,10 @@ try {
         & (Join-Path $repoRoot 'scripts/verify-architecture-budget.ps1') -RepoRoot $repoRoot
         $gateChecks.Add(@{ name = 'architecture-budget'; status = 'PASS'; required = $true })
     }
+    if (Test-Path -LiteralPath (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -PathType Leaf) {
+        & (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -RepoRoot $repoRoot
+        $gateChecks.Add(@{ name = 'v2-readiness'; status = 'PASS'; required = $true })
+    }
 
     Write-Output 'QUALITY-GATE: running regression checks'
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
@@ -620,32 +624,34 @@ try {
 
     $tempRootArgs = @('-TempRoot', $temporaryRoot)
     $secretScanArgs = @('-GitleaksPath', $gitleaks, '-GitleaksArchivePath', $gitleaksArchive, '-TempRoot', $temporaryRoot)
-    # Longest-Processing-Time-First (LPT) order minimizes parallel tail latency at MaxParallel=4.
+    # Empirical Longest-Processing-Time-First (LPT) order from hosted CI run 50379380285.
     $parallelSuites = @(
-        @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = $secretScanArgs }
         @{ Script = 'tests/df-cli-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = $secretScanArgs }
+        @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
-        @{ Script = 'tests/ide-cache-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/kb2-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @(if ($ObserveFirstGoTest) { '-ObserveFirstGoTest' }) }
-        @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
-        @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-factory-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-design-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/ide-cache-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/df-desk-checks.ps1'; Args = @() }
-        @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @(if ($ObserveFirstGoTest) { '-ObserveFirstGoTest' }) }
+        @{ Script = 'tests/kb2-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
         @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/pr-merge-result-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/desktop-installer-checks.ps1'; Args = @() }
+        @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-deps-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/push-size-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-design-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/pr-merge-result-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/df-profile-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/push-size-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-velocity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/project-cbr-fx-regressions.ps1'; Args = $tempRootArgs }
+        @{ Script = 'tests/orch-isolation-and-delivery.ps1'; Args = @() }
         @{ Script = 'tests/project-decision-journal-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/github-merge-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-remaining-work-regressions.ps1'; Args = @() }
@@ -655,8 +661,6 @@ try {
         @{ Script = 'tests/project-cost-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-progress-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/desktop-installer-checks.ps1'; Args = @() }
-        @{ Script = 'tests/orch-isolation-and-delivery.ps1'; Args = @() }
     ) | ForEach-Object {
         [pscustomobject]@{
             Name           = [IO.Path]::GetFileName($_.Script)
