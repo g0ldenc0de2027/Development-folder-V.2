@@ -475,11 +475,13 @@ $idxNpmCi = $installerText.IndexOf('& npm ci --no-fund --no-audit', [StringCompa
 $idxNpmBuild = $installerText.IndexOf('& npm run build', [StringComparison]::Ordinal)
 $idxNpmTest = $installerText.IndexOf('& npm test', [StringComparison]::Ordinal)
 $idxNpmPrune = $installerText.IndexOf('& npm prune --omit=dev --no-fund --no-audit', [StringComparison]::Ordinal)
+$idxDsGenerate = $installerText.IndexOf('& npm run ds:generate', [StringComparison]::Ordinal)
 Assert-That (
     (-not $installerText.Contains('npm ci --omit=dev')) -and
-    $idxNpmCi -gt 0 -and $idxNpmBuild -gt $idxNpmCi -and
+    $installerText.Contains("'design-system'") -and
+    $idxNpmCi -gt 0 -and $idxDsGenerate -gt $idxNpmCi -and $idxNpmBuild -gt $idxDsGenerate -and
     $idxNpmTest -gt $idxNpmBuild -and $idxNpmPrune -gt $idxNpmTest
-) 'T-293: install-control-center.ps1 runs npm ci (with devDeps/esbuild) before build/test and npm prune --omit=dev after'
+) 'T-293/T-426: install-control-center.ps1 copies design-system, runs npm ci + ds:generate before build/test, and prunes after'
 
 # T-296: Exercise provenance using a dependency-free synthetic plugin.
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')

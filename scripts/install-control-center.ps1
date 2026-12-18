@@ -290,6 +290,7 @@ $itemsToCopy = @(
     'providers-catalog.json',
     'pricing-catalog.json',
     'assets',
+    'design-system',
     'scripts',
     'src',
     'test'
@@ -438,6 +439,10 @@ try {
                 }
                 $dependencyMode = 'npm-ci-offline'
             }
+        }
+        if (Test-Path -LiteralPath (Join-Path $stagingDir 'design-system/generate.mjs') -PathType Leaf) {
+            & npm run ds:generate
+            if ($LASTEXITCODE -ne 0) { throw "DS_GENERATE_FAILED:$LASTEXITCODE" }
         }
         & npm run build
         if ($LASTEXITCODE -ne 0) { throw "UI_BUILD_FAILED:$LASTEXITCODE" }
