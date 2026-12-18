@@ -618,6 +618,41 @@ console.log(c1 + c2 + c3);
     $badPresetThrown = $false
     try { $null = Test-DfDeskRosterSchema -Roster $badRoster } catch { $badPresetThrown = $_.Exception.Message.Contains('DESK_ROSTER_UNKNOWN_AGENT_REF') }
     Assert-DeskThat $badPresetThrown 'NEW-13: Test-DfDeskRosterSchema rejects unknown preset agent references fail-closed'
+
+    # P08 (F09 / A09-A10): Unreachable quorum guard, full-body >509ch divergence + unverified provenance, project binding on approve, recoverable outbox
+    $qFail = $false
+    try { $null = Invoke-DfDeskDispatch -DataRoot $cyrDataRoot -ProjectRoot $projAlpha -ThreadId $d03Tid -Prompt 'Quorum impossible' -AgentIds @('chatgpt', 'deepseek') -QuorumMin 5 -ExchangeRoot $exchangeRoot -DryRun } catch { $qFail = $_.Exception.Message.StartsWith('DESK_QUORUM_UNREACHABLE:5/2', [StringComparison]::Ordinal) }
+    Assert-DeskThat $qFail 'P08 (F09): blocks dispatch when QuorumMin exceeds enabled targets'
+
+    $divThr = New-DfDeskThread -DataRoot $cyrDataRoot -ProjectRoot $projAlpha -Title 'P08 Divergence >509 chars' -DispatchMode 'council_blind'
+    $null = Invoke-DfDeskDispatch -DataRoot $cyrDataRoot -ProjectRoot $projAlpha -ThreadId $divThr.thread_id -Prompt 'Long body divergence test' -AgentIds @('chatgpt', 'deepseek') -ExchangeRoot $exchangeRoot
+    $sharedPreamble = ('Общая вводная часть для обоих участников длиной более 520 символов. ' * 9)
+    $null = Invoke-DfDeskCollectResponse -DataRoot $cyrDataRoot -ThreadId $divThr.thread_id -AgentId 'chatgpt' -ResponseText ($sharedPreamble + "`nVERDICT: APPROVE")
+    $null = Invoke-DfDeskCollectResponse -DataRoot $cyrDataRoot -ThreadId $divThr.thread_id -AgentId 'deepseek' -ResponseText ($sharedPreamble + "`nVERDICT: REJECT")
+    $divSyn = Invoke-DfDeskSynthesize -DataRoot $cyrDataRoot -ThreadId $divThr.thread_id
+    Assert-DeskThat (
+        $divSyn.divergence_detected -eq $true -and
+        @($divSyn.unverified_aliases).Count -eq 2 -and
+        @($divSyn.objections).Count -eq 1
+    ) 'P08 (A09): detects opposing verdicts past 509 chars and surfaces unverified_aliases'
+
+    $outboxMissingPath = Join-Path $tempBase 'delayed-owner-decisions.json'
+    $mismatchProjErr = $false
+    try { $null = Invoke-DfDeskApprove -DataRoot $cyrDataRoot -ProjectRoot $projStrict -ThreadId $divThr.thread_id -GateType 'G4_SPEC' -OperationKey 'op-p08-mismatch' -TargetSha256 $alphaHead } catch { $mismatchProjErr = $_.Exception.Message.Contains('DESK_PROJECT_ROOT_MISMATCH') }
+    Assert-DeskThat $mismatchProjErr 'P08 (A10): Invoke-DfDeskApprove rejects mismatched ProjectRoot fail-closed'
+
+    $outboxPending = Invoke-DfDeskApprove -DataRoot $cyrDataRoot -ProjectRoot $projAlpha -ThreadId $divThr.thread_id -GateType 'G4_SPEC' -OperationKey 'op-p08-outbox' -TargetSha256 $alphaHead -OwnerDecisionsPath $outboxMissingPath
+    [IO.File]::WriteAllText($outboxMissingPath, '{"schemaVersion":1,"projectId":"proj-alpha","events":[]}' + "`n", $utf8)
+    $outboxRetry = Invoke-DfDeskApprove -DataRoot $cyrDataRoot -ProjectRoot $projAlpha -ThreadId $divThr.thread_id -GateType 'G4_SPEC' -OperationKey 'op-p08-outbox' -TargetSha256 $alphaHead -OwnerDecisionsPath $outboxMissingPath
+    $outboxJson = [IO.File]::ReadAllText($outboxMissingPath, $utf8) | ConvertFrom-Json
+    Assert-DeskThat (
+        $outboxPending.journal_synced -eq $false -and
+        $outboxPending.journal_sync_status -ceq 'PENDING_RETRY' -and
+        $outboxRetry.duplicate -eq $true -and
+        $outboxRetry.journal_synced -eq $true -and
+        $outboxRetry.journal_sync_status -ceq 'SYNCED' -and
+        @($outboxJson.events | Where-Object { $_.eventId -ceq 'op-p08-outbox' }).Count -eq 1
+    ) 'P08 (A10): unavailable owner-decisions retries via outbox cleanly with exactly 1 delivered event'
 } finally {
     Remove-GitFixtureTempDirectory $tempBase
 }

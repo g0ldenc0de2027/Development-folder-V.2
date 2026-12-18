@@ -1741,10 +1741,36 @@ function Add-DfDeskMessage {
     return (Invoke-DfDeskWithLock -SafeDataRoot $safeRoot -LockName ("thread-$ThreadId") -ScriptBlock $work)
 }
 
+function Try-SyncDfDeskOwnerDecisionEvent {
+    param(
+        [Parameter(Mandatory)][string]$OwnerDecisionsPath,
+        [Parameter(Mandatory)][Collections.IDictionary]$EventRecord
+    )
+    if ([string]::IsNullOrWhiteSpace($OwnerDecisionsPath) -or -not [IO.File]::Exists($OwnerDecisionsPath)) {
+        return $false
+    }
+    try {
+        $jRaw = Read-DfDeskJsonStrict -Path $OwnerDecisionsPath
+        if ($jRaw.Contains('events') -and ($jRaw['events'] -is [array] -or $jRaw['events'] -is [Collections.IList])) {
+            $opKey = [string]$EventRecord['eventId']
+            $existingEvent = @($jRaw['events'] | Where-Object { [string]$_['eventId'] -ceq $opKey })
+            if ($existingEvent.Count -eq 0) {
+                $jRaw['events'] = @($jRaw['events']) + @($EventRecord)
+                Write-DfDeskJsonFile -Path $OwnerDecisionsPath -Data $jRaw -Depth 16
+            }
+            return $true
+        }
+    } catch {
+        return $false
+    }
+    return $false
+}
+
 function Invoke-DfDeskApprove {
     [CmdletBinding()]
     param(
         [string]$DataRoot,
+        [string]$ProjectRoot,
         [Parameter(Mandatory)][string]$ThreadId,
         [Parameter(Mandatory)][string]$GateType,
         [string]$Decision = 'APPROVED',
@@ -1774,6 +1800,10 @@ function Invoke-DfDeskApprove {
     $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
     $meta = $loaded.meta
 
+    if (-not [string]::IsNullOrWhiteSpace($ProjectRoot)) {
+        $null = Assert-DfDeskThreadProjectBinding -Meta $meta -ProjectRoot $ProjectRoot
+    }
+
     $resolvedMsgId = if (-not [string]::IsNullOrWhiteSpace($MsgId)) {
         $MsgId
     } elseif (@($meta['messages']).Count -gt 0) {
@@ -1789,18 +1819,38 @@ function Invoke-DfDeskApprove {
         if ([string]$prev['payload_sha256'] -cne $opPayloadHash) {
             throw "DESK_OPERATION_KEY_CONFLICT:409:operationKey=$OperationKey"
         }
+        $retrySynced = $false
+        $retryStatus = 'NONE'
+        if ($meta.Contains('journal_outbox') -and $meta['journal_outbox'].Contains($OperationKey)) {
+            $outEntry = $meta['journal_outbox'][$OperationKey]
+            $retryStatus = [string]$outEntry['status']
+            if ($retryStatus -ceq 'PENDING_RETRY') {
+                $targetJournal = if (-not [string]::IsNullOrWhiteSpace($OwnerDecisionsPath)) { $OwnerDecisionsPath } else { [string]$outEntry['owner_decisions_path'] }
+                if (Try-SyncDfDeskOwnerDecisionEvent -OwnerDecisionsPath $targetJournal -EventRecord $outEntry['event']) {
+                    $outEntry['status'] = 'SYNCED'
+                    $outEntry['synced_at_utc'] = Get-DfDeskUtcIso
+                    Save-DfDeskThreadMeta -MetaPath $loaded.metaPath -Meta $meta
+                    $retrySynced = $true
+                    $retryStatus = 'SYNCED'
+                }
+            } elseif ($retryStatus -ceq 'SYNCED') {
+                $retrySynced = $true
+            }
+        }
         return [ordered]@{
-            status        = 'duplicate'
-            duplicate     = $true
-            statusCode    = 200
-            thread_id     = $ThreadId
-            decision_id   = $prev['decision_id']
-            gate_type     = $prev['gate_type']
-            decision      = $prev['decision']
-            target_sha256 = $prev['target_sha256']
-            permit_id     = $prev['permit_id']
-            cancel_intent = if ($meta.Contains('cancel_intent')) { $meta['cancel_intent'] } else { $null }
-            gates         = $meta['gates']
+            status              = 'duplicate'
+            duplicate           = $true
+            statusCode          = 200
+            thread_id           = $ThreadId
+            decision_id         = $prev['decision_id']
+            gate_type           = $prev['gate_type']
+            decision            = $prev['decision']
+            target_sha256       = $prev['target_sha256']
+            permit_id           = $prev['permit_id']
+            cancel_intent       = if ($meta.Contains('cancel_intent')) { $meta['cancel_intent'] } else { $null }
+            gates               = $meta['gates']
+            journal_synced      = $retrySynced
+            journal_sync_status = $retryStatus
         }
     }
 
@@ -1906,47 +1956,100 @@ function Invoke-DfDeskApprove {
     Save-DfDeskThreadMeta -MetaPath $loaded.metaPath -Meta $meta
 
     $journalSynced = $false
-    if (-not [string]::IsNullOrWhiteSpace($OwnerDecisionsPath) -and [IO.File]::Exists($OwnerDecisionsPath)) {
-        try {
-            $jRaw = Read-DfDeskJsonStrict -Path $OwnerDecisionsPath
-            if ($jRaw.Contains('events') -and ($jRaw['events'] -is [array] -or $jRaw['events'] -is [Collections.IList])) {
-                $existingEvent = @($jRaw['events'] | Where-Object { [string]$_['eventId'] -ceq $OperationKey })
-                if ($existingEvent.Count -eq 0) {
-                    $jRaw['events'] = @($jRaw['events']) + @([ordered]@{
-                        projectId       = [string]$meta['project_id']
-                        eventId         = $OperationKey
-                        itemId          = $GateType
-                        scopeVersion    = [string]$meta['spec_epoch']
-                        criteriaVersion = '1'
-                        type            = if ($Decision -eq 'APPROVED') { 'accepted' } else { 'acceptance_revoked' }
-                        at              = $nowIso
-                        evidenceId      = $decId
-                    })
-                    Write-DfDeskJsonFile -Path $OwnerDecisionsPath -Data $jRaw -Depth 16
-                    $journalSynced = $true
-                }
-            }
-        } catch {
-            # Do not silently corrupt an incompatible journal schema.
-            $journalSynced = $false
+    $journalSyncStatus = 'NOT_CONFIGURED'
+    if (-not [string]::IsNullOrWhiteSpace($OwnerDecisionsPath)) {
+        $journalEvent = [ordered]@{
+            projectId       = [string]$meta['project_id']
+            eventId         = $OperationKey
+            itemId          = $GateType
+            scopeVersion    = [string]$meta['spec_epoch']
+            criteriaVersion = '1'
+            type            = if ($Decision -eq 'APPROVED') { 'accepted' } else { 'acceptance_revoked' }
+            at              = $nowIso
+            evidenceId      = $decId
         }
+        if (-not $meta.Contains('journal_outbox') -or $null -eq $meta['journal_outbox']) {
+            $meta['journal_outbox'] = [ordered]@{}
+        }
+        if (Try-SyncDfDeskOwnerDecisionEvent -OwnerDecisionsPath $OwnerDecisionsPath -EventRecord $journalEvent) {
+            $journalSynced = $true
+            $journalSyncStatus = 'SYNCED'
+            $meta['journal_outbox'][$OperationKey] = [ordered]@{
+                status               = 'SYNCED'
+                owner_decisions_path = $OwnerDecisionsPath
+                event                = $journalEvent
+                synced_at_utc        = $nowIso
+            }
+        } else {
+            $journalSynced = $false
+            $journalSyncStatus = 'PENDING_RETRY'
+            $meta['journal_outbox'][$OperationKey] = [ordered]@{
+                status               = 'PENDING_RETRY'
+                owner_decisions_path = $OwnerDecisionsPath
+                event                = $journalEvent
+                created_at_utc       = $nowIso
+            }
+        }
+        Save-DfDeskThreadMeta -MetaPath $loaded.metaPath -Meta $meta
     }
 
     return [ordered]@{
-        status          = 'decided'
-        duplicate       = $false
-        statusCode      = 201
-        thread_id       = $ThreadId
-        decision_id     = $decId
-        gate_type       = $GateType
-        decision        = $Decision
-        target_sha256   = $TargetSha256
-        permit_id       = $effectivePermitId
-        revoked_permits = @($revokedPermits)
-        cancel_intent   = if ($meta.Contains('cancel_intent')) { $meta['cancel_intent'] } else { $null }
-        gates           = $meta['gates']
-        journal_synced  = $journalSynced
+        status              = 'decided'
+        duplicate           = $false
+        statusCode          = 201
+        thread_id           = $ThreadId
+        decision_id         = $decId
+        gate_type           = $GateType
+        decision            = $Decision
+        target_sha256       = $TargetSha256
+        permit_id           = $effectivePermitId
+        revoked_permits     = @($revokedPermits)
+        cancel_intent       = if ($meta.Contains('cancel_intent')) { $meta['cancel_intent'] } else { $null }
+        gates               = $meta['gates']
+        journal_synced      = $journalSynced
+        journal_sync_status = $journalSyncStatus
     }
+    })
+}
+
+function Sync-DfDeskOwnerDecisionsOutbox {
+    [CmdletBinding()]
+    param(
+        [string]$DataRoot,
+        [Parameter(Mandatory)][string]$ThreadId,
+        [string]$OwnerDecisionsPath
+    )
+
+    $safeRoot = Resolve-DfDeskDataRoot -DataRoot $DataRoot -Create
+    $null = Get-DfDeskThreadDir -SafeDataRoot $safeRoot -ThreadId $ThreadId
+
+    return (Invoke-DfDeskWithLock -SafeDataRoot $safeRoot -LockName ("thread-$ThreadId") -ScriptBlock {
+        $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
+        $meta = $loaded.meta
+        if (-not $meta.Contains('journal_outbox') -or $null -eq $meta['journal_outbox']) {
+            return [ordered]@{ status = 'ok'; thread_id = $ThreadId; flushedCount = 0; pendingCount = 0 }
+        }
+        $flushed = 0
+        $pending = 0
+        $dirty = $false
+        foreach ($opKey in @($meta['journal_outbox'].Keys)) {
+            $entry = $meta['journal_outbox'][$opKey]
+            if ([string]$entry['status'] -ceq 'PENDING_RETRY') {
+                $targetPath = if (-not [string]::IsNullOrWhiteSpace($OwnerDecisionsPath)) { $OwnerDecisionsPath } else { [string]$entry['owner_decisions_path'] }
+                if (Try-SyncDfDeskOwnerDecisionEvent -OwnerDecisionsPath $targetPath -EventRecord $entry['event']) {
+                    $entry['status'] = 'SYNCED'
+                    $entry['synced_at_utc'] = Get-DfDeskUtcIso
+                    $flushed++
+                    $dirty = $true
+                } else {
+                    $pending++
+                }
+            }
+        }
+        if ($dirty) {
+            Save-DfDeskThreadMeta -MetaPath $loaded.metaPath -Meta $meta
+        }
+        return [ordered]@{ status = 'ok'; thread_id = $ThreadId; flushedCount = $flushed; pendingCount = $pending }
     })
 }
 
@@ -2294,14 +2397,20 @@ function Invoke-DfDeskDispatch {
         }
     }
 
+    $resolvedPreset = $null
     $effectiveMode = if (-not [string]::IsNullOrWhiteSpace($DispatchMode)) {
         $DispatchMode
     } elseif (-not [string]::IsNullOrWhiteSpace($PresetId)) {
         $presetObj = @($roster['presets'] | Where-Object { [string]$_['preset_id'] -ceq $PresetId } | Select-Object -First 1)
         if ($presetObj.Count -eq 0) { throw "DESK_PRESET_NOT_FOUND:$PresetId" }
-        [string]$presetObj[0]['dispatch_mode']
+        $resolvedPreset = $presetObj[0]
+        [string]$resolvedPreset['dispatch_mode']
     } else {
         [string]$meta['dispatch_mode']
+    }
+    if (-not $resolvedPreset -and -not [string]::IsNullOrWhiteSpace($PresetId)) {
+        $presetObj = @($roster['presets'] | Where-Object { [string]$_['preset_id'] -ceq $PresetId } | Select-Object -First 1)
+        if ($presetObj.Count -gt 0) { $resolvedPreset = $presetObj[0] }
     }
     if ($effectiveMode -cnotin $script:DeskDispatchModes) { throw "DESK_INVALID_DISPATCH_MODE:$effectiveMode" }
 
@@ -2363,7 +2472,17 @@ function Invoke-DfDeskDispatch {
     $dispatchSeq = @($meta['dispatches']).Count + 1
     $dispatchId = 'DSP-' + $dispatchSeq.ToString('0000')
     $isBlind = ($effectiveMode -cin @('council_blind', 'council_debate', 'audit_duplicate', 'audit_sharded'))
-    $effectiveQuorum = if ($QuorumMin -gt 0) { $QuorumMin } else { [Math]::Max(1, [int][Math]::Ceiling($selectedAgents.Count / 2.0)) }
+    $presetQuorum = if ($resolvedPreset -and $resolvedPreset.Contains('quorum_min')) { [int]$resolvedPreset['quorum_min'] } else { 0 }
+    $effectiveQuorum = if ($QuorumMin -gt 0) {
+        $QuorumMin
+    } elseif ($presetQuorum -gt 0) {
+        $presetQuorum
+    } else {
+        [Math]::Max(1, [int][Math]::Ceiling($selectedAgents.Count / 2.0))
+    }
+    if ($effectiveQuorum -gt $selectedAgents.Count) {
+        throw ("DESK_QUORUM_UNREACHABLE:" + $effectiveQuorum + "/" + $selectedAgents.Count)
+    }
 
     $dispatchedItems = [Collections.Generic.List[object]]::new()
     $exchangeCards = [Collections.Generic.List[object]]::new()
@@ -2787,16 +2906,64 @@ function Invoke-DfDeskSynthesize {
     }
 
     $anonymizedLines = [Collections.Generic.List[string]]::new()
+    $unverifiedAliases = [Collections.Generic.List[string]]::new()
+    $lateAliases = [Collections.Generic.List[string]]::new()
+    $approveAliases = [Collections.Generic.List[string]]::new()
+    $rejectAliases = [Collections.Generic.List[string]]::new()
+    $objections = [Collections.Generic.List[string]]::new()
+
     foreach ($r in $responses) {
         $alias = [string]$r['blind_alias']
-        $msgEntry = @($meta['messages'] | Where-Object { [string]$_['msg_id'] -ceq [string]$r['msg_id'] } | Select-Object -First 1)
-        $snippet = if ($msgEntry.Count -gt 0) {
-            $cardObj = Read-DfDeskJsonStrict -Path (Join-Path $loaded.dir ([string]$msgEntry[0]['card_rel_path']))
-            [string]$cardObj['summary_for_operator']
-        } else {
-            'response recorded'
+        $srcVer = if ($r.Contains('source_verification')) { [string]$r['source_verification'] } else { 'unverified_source' }
+        if ($srcVer -cne 'verified_sha256' -or -not ($r.Contains('hash_verified') -and [bool]$r['hash_verified'])) {
+            $unverifiedAliases.Add($alias)
         }
-        $anonymizedLines.Add("- **${alias}:** $snippet")
+        if ($r.Contains('late_addendum') -and [bool]$r['late_addendum']) {
+            $lateAliases.Add($alias)
+        }
+
+        $msgEntry = @($meta['messages'] | Where-Object { [string]$_['msg_id'] -ceq [string]$r['msg_id'] } | Select-Object -First 1)
+        $fullBodyText = ''
+        $snippet = 'response recorded'
+        if ($msgEntry.Count -gt 0) {
+            if ($msgEntry[0].Contains('body_rel_path')) {
+                $bPath = Join-Path $loaded.dir ([string]$msgEntry[0]['body_rel_path'])
+                if ([IO.File]::Exists($bPath)) {
+                    $fullBodyText = [IO.File]::ReadAllText($bPath, $script:DeskUtf8)
+                }
+            }
+            $cardObj = Read-DfDeskJsonStrict -Path (Join-Path $loaded.dir ([string]$msgEntry[0]['card_rel_path']))
+            $snippet = [string]$cardObj['summary_for_operator']
+        }
+        $inspectText = if (-not [string]::IsNullOrWhiteSpace($fullBodyText)) { $fullBodyText } else { $snippet }
+        $tailText = if ($inspectText.Length -gt 800) { $inspectText.Substring($inspectText.Length - 800) } else { $inspectText }
+        $verdictTag = 'NEUTRAL'
+        if ($inspectText -match '(?im)\bVERDICT\s*:\s*(APPROVE|REJECT|BLOCK|CHANGES_REQUESTED)\b') {
+            $rawV = $Matches[1].ToUpperInvariant()
+            $verdictTag = if ($rawV -ceq 'APPROVE') { 'APPROVE' } else { 'REJECT' }
+        } elseif ($tailText -match '(?im)\b(?:REJECT|BLOCK|ОТКЛОНИТЬ|БЛОКИРОВАТЬ|ЗАПРЕТИТЬ)\b') {
+            $verdictTag = 'REJECT'
+        } elseif ($tailText -match '(?im)\b(?:APPROVE|ОДОБРИТЬ|ПРИНЯТЬ)\b') {
+            $verdictTag = 'APPROVE'
+        }
+        if ($verdictTag -ceq 'APPROVE') { $approveAliases.Add($alias) }
+        elseif ($verdictTag -ceq 'REJECT') {
+            $rejectAliases.Add($alias)
+            $objections.Add("${alias} ($srcVer): conclusion=$verdictTag")
+        }
+
+        $provenanceTag = if ($srcVer -ceq 'verified_sha256') { 'verified' } else { 'unverified_source' }
+        $anonymizedLines.Add("- **${alias} [$provenanceTag, $verdictTag]:** $snippet")
+    }
+
+    $divergenceDetected = ($approveAliases.Count -gt 0 -and $rejectAliases.Count -gt 0)
+    $objectionSection = if ($divergenceDetected -or $unverifiedAliases.Count -gt 0 -or $lateAliases.Count -gt 0) {
+        $obLines = [Collections.Generic.List[string]]::new()
+        $obLines.Add("divergence_detected=$divergenceDetected; unverified=$($unverifiedAliases -join ', '); late=$($lateAliases -join ', ')")
+        foreach ($ob in $objections) { $obLines.Add("- $ob") }
+        $obLines -join "`n"
+    } else {
+        '- (none)'
     }
 
     $pendingSection = if ($pendingAliases.Count -gt 0) {
@@ -2811,6 +2978,10 @@ function Invoke-DfDeskSynthesize {
         '### Консенсус и позиции (обезличено)',
         '',
         ($anonymizedLines -join "`n"),
+        '',
+        '### Расхождения и возражения',
+        '',
+        $objectionSection,
         '',
         '### Опоздавшие / Ожидаются',
         '',
@@ -2841,16 +3012,20 @@ function Invoke-DfDeskSynthesize {
     Save-DfDeskThreadMeta -MetaPath $reloaded.metaPath -Meta $reloaded.meta
 
     return [ordered]@{
-        status          = 'synthesized'
-        thread_id       = $ThreadId
-        dispatch_id     = $targetDispatchId
-        msg_id          = $synthMsg.msg_id
-        responded_count = $responses.Count
-        expected_count  = $expectedCount
-        quorum_min      = $effectiveQuorum
-        quorum_label    = "$($responses.Count)/$expectedCount"
-        pending_aliases = @($pendingAliases)
-        anonymized      = $true
+        status              = 'synthesized'
+        thread_id           = $ThreadId
+        dispatch_id         = $targetDispatchId
+        msg_id              = $synthMsg.msg_id
+        responded_count     = $responses.Count
+        expected_count      = $expectedCount
+        quorum_min          = $effectiveQuorum
+        quorum_label        = "$($responses.Count)/$expectedCount"
+        pending_aliases     = @($pendingAliases)
+        divergence_detected = $divergenceDetected
+        unverified_aliases  = @($unverifiedAliases)
+        late_aliases        = @($lateAliases)
+        objections          = @($objections)
+        anonymized          = $true
     }
     })
 }
@@ -3291,6 +3466,7 @@ Export-ModuleMember -Function `
     Get-DfDeskThread, `
     Add-DfDeskMessage, `
     Invoke-DfDeskApprove, `
+    Sync-DfDeskOwnerDecisionsOutbox, `
     Invoke-DfDeskKbRecall, `
     Get-DfDeskPromptCacheKey, `
     Invoke-DfDeskDispatch, `

@@ -121,7 +121,7 @@ try {
     $fullPkt = Get-DfTaskPacket -ProjectRoot $projDir -TaskId 'T-001' -RiskProfile 'Full'
     Assert-That (
         $fullLint.status -ceq 'pass' -and $fullLint.errorCount -eq 0 -and $fullLint.warningCount -eq 0 -and
-        $fullConv.status -ceq 'fail' -and $fullConv.implemented -eq 0 -and $fullConv.partial -eq 2 -and $fullConv.stale -eq 0 -and
+        $fullConv.status -ceq 'fail' -and $fullConv.implemented -eq 0 -and $fullConv.partial -eq 3 -and $fullConv.stale -eq 0 -and
         $fullIntake.status -ceq 'fail' -and $fullIntake.protocolFactsCount -eq 0 -and $fullIntake.openQuestions -eq 12 -and $fullIntake.openBlockers -eq 0 -and $fullIntake.glossaryTermsCount -ge 3 -and
         $fullContract.status -ceq 'pass' -and $fullContract.hasRfc9457 -and
         $fullLc.transitionAllowed -eq $true -and
@@ -447,8 +447,8 @@ try {
             $dotnetApp.Contains('MapGet("/health"')
         )
         'DF-05 starter trace records pending evidence and distinct checks' = (
-            $trace.Count -eq 2 -and $trace[0].req_id -ceq 'FR-001' -and $trace[1].req_id -ceq 'NFR-001' -and
-            $trace[0].test_id -cne $trace[1].test_id -and
+            $trace.Count -eq 3 -and $trace[0].req_id -ceq 'FR-001' -and $trace[1].req_id -ceq 'NFR-001' -and $trace[2].req_id -ceq 'FR-002' -and
+            (@($trace.test_id | Select-Object -Unique).Count -eq 3) -and
             @($trace | Where-Object { $_.ev_status -cne 'NOT_RUN' -or $_.ev_id -cne 'PENDING' -or $_.ev_sha -cne 'PENDING' -or $_.status -cne 'NOT_RUN' }).Count -eq 0
         )
         'DF-19 CI has read-only contents, a job timeout and pinned checkout' = (
@@ -562,6 +562,22 @@ try {
         -not $relCiText.Contains('uv lock') -and
         -not $relCiText.Contains('--use-lock-file')
     ) 'New-DfProject -CiMode release emits frozen/locked CI commands without lockfile mutation fallbacks'
+
+    # P11 (A19): Combined ts-web + py-api scaffold emits connected multi-tenant API client, integration test, Cyrillic CSV export, and FR-002
+    $pilotWebApi = New-DfProject -ControlPlaneRoot $repoRoot -Name 'pilot-orders' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api') -Tier 'C2' -RiskProfile 'Standard'
+    $pilotApiClient = [IO.File]::ReadAllText((Join-Path $pilotWebApi.targetDir 'src/api-client.ts'), $utf8)
+    $pilotIntTest = [IO.File]::ReadAllText((Join-Path $pilotWebApi.targetDir 'tests/integration.test.ts'), $utf8)
+    $pilotPyApp = [IO.File]::ReadAllText((Join-Path $pilotWebApi.targetDir 'src/app.py'), $utf8)
+    $pilotSpec = [IO.File]::ReadAllText((Join-Path $pilotWebApi.targetDir 'spec/spec.md'), $utf8)
+    Assert-That (
+        $pilotApiClient.Contains('/api/requests/export') -and
+        $pilotApiClient.Contains('X-Org-Id') -and
+        $pilotApiClient.Contains('retryable: true') -and
+        $pilotIntTest.Contains('ECONNREFUSED') -and
+        $pilotPyApp.Contains('Idempotency-Key') -and
+        $pilotPyApp.Contains('ORG_HEADER_REQUIRED') -and
+        $pilotSpec.Contains('FR-002')
+    ) 'P11 (A19): combined ts-web+py-api scaffolds tenant-isolated API, client integration, and FR-002'
 
     $matrixRoot = Join-Path $fixtureRoot 'matrix-9'
     [void][IO.Directory]::CreateDirectory($matrixRoot)
