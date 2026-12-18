@@ -1,6 +1,6 @@
 # T-314 — Add Token Craft savings summary to DF Control Center
 
-Статус: ready_for_review
+Статус: merged
 
 ## Зона файлов
 

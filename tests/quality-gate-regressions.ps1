@@ -666,7 +666,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = 'FAE0D94B19DF8F715A8EAE06807325D2ACBB1C2D3510B6E1267BFE987FE9DB15'
+    $expectedGateScriptSha256 = '80702D01D3E81C9C248D8B6EEA549A6246AB388A4D2A0096D0E34FD7C16698F2'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
@@ -1911,3 +1911,18 @@ if ($qgWorkflowText.Contains('Verify ARBITER orchestrator SQLite WAL ledger and 
     throw 'G09: quality-gate.yml must avoid duplicate orchestrator/desktop reruns and expose Control Center check independently'
 }
 Write-Output 'PASS: T-390 quality-gate checks-script coverage, Node >=22.13.0 engine parity, and zero-dep Node runtime gates verified'
+
+if ($qualityGateSource -notmatch '\[Math\]::Min\(8,') {
+    throw 'T-430: quality-gate.ps1 must allow up to 8 parallel suites on multi-core hosts'
+}
+$idxDfCli = $qualityGateSource.IndexOf("tests/df-cli-regressions.ps1", [StringComparison]::Ordinal)
+$idxKbReg = $qualityGateSource.IndexOf("tests/kb-regressions.ps1", [StringComparison]::Ordinal)
+if ($idxDfCli -le 0 -or $idxKbReg -le 0 -or $idxDfCli -gt $idxKbReg) {
+    throw 'T-430: df-cli-regressions.ps1 (longest suite) must lead LPT queue before kb-regressions.ps1'
+}
+$pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
+$v2Json = (& $pwshExe -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -RepoRoot $repoRoot -Json | ConvertFrom-Json)
+if ($LASTEXITCODE -ne 0 -or $v2Json.status -cne 'pass' -or $v2Json.adr01.autonomyEligible -ne $false -or $v2Json.v2Extensions.cloudHsmReleaseSigning -cne 'DRAFT / NOT READY') {
+    throw 'T-430: verify-v2-readiness.ps1 must pass and keep v2.0 extensions honestly DRAFT / NOT READY'
+}
+Write-Output 'PASS: T-430 LPT queue order, MaxParallel=8 scaling, and v2.0 fail-closed readiness gate verified'
