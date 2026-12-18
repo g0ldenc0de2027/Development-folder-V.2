@@ -35,6 +35,22 @@ Assert-That (
     ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/ui/app.mjs' -lt 3290)
 ) 'Wave 6: DfCliHelpers.psm1 & app-modals.mjs extracted < 1500 LOC and monolith ratchets lowered'
 
+# 1c. Wave 7 decomposition modules exist under 1500 LOC and OperatorDesk/ProjectHandover/app.mjs ratchets lowered
+$deskCorePath = Join-Path $repoRoot 'scripts/lib/OperatorDeskCore.ps1'
+$handDocsPath = Join-Path $repoRoot 'scripts/lib/HandoverDocuments.ps1'
+$todoActPath = Join-Path $repoRoot 'control-center/src/ui/views/app-todo-actions.mjs'
+Assert-That (
+    (Test-Path -LiteralPath $deskCorePath -PathType Leaf) -and
+    (Test-Path -LiteralPath $handDocsPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $todoActPath -PathType Leaf) -and
+    ([IO.File]::ReadAllLines($deskCorePath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($handDocsPath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($todoActPath, $utf8).Length -lt 1500) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/OperatorDesk.psm1' -lt 3560) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/ProjectHandover.psm1' -lt 3180) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/ui/app.mjs' -lt 3075)
+) 'Wave 7: OperatorDeskCore.ps1, HandoverDocuments.ps1 & app-todo-actions.mjs extracted < 1500 LOC and ratchets lowered'
+
 # 2. New file over defaultMaxLines fails closed with ARCHITECTURE_BUDGET_EXCEEDED
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-arch-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-GitFixtureTempDirectory $tmp

@@ -14,9 +14,9 @@
   ],
   "monolithRatchetMaxLines": {
     "scripts/df.ps1": 3190,
-    "scripts/lib/OperatorDesk.psm1": 3560,
-    "control-center/src/ui/app.mjs": 3075,
-    "scripts/lib/ProjectHandover.psm1": 3180,
+    "scripts/lib/OperatorDesk.psm1": 2765,
+    "control-center/src/ui/app.mjs": 2660,
+    "scripts/lib/ProjectHandover.psm1": 2660,
     "scripts/project-viewer.html": 3030,
     "scripts/lib/KbIndex.psm1": 2990,
     "control-center/src/core/telemetry-collector.mjs": 2520,
