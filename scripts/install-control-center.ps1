@@ -149,7 +149,7 @@ function Stop-PluginLockingProcesses {
     }
     for ($w = 0; $w -lt 20; $w++) {
         Start-Sleep -Milliseconds 150
-        if ((Get-PluginLockingProcesses -TargetDir $TargetDir).Count -eq 0) { break }
+        if (@(Get-PluginLockingProcesses -TargetDir $TargetDir).Count -eq 0) { break }
     }
     $remaining = @(Get-PluginLockingProcesses -TargetDir $TargetDir)
     if ($remaining.Count -gt 0) {
