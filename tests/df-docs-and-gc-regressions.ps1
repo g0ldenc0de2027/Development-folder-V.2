@@ -489,3 +489,4 @@ try {
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
+& (Join-Path $PSScriptRoot 'df-architecture-checks.ps1')

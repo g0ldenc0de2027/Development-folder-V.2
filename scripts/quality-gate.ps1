@@ -587,6 +587,14 @@ try {
     $managedNpmPackages = @('desktop', 'orchestrator', 'control-center') | ForEach-Object { Join-Path $repoRoot $_ }
     & (Join-Path $repoRoot 'scripts/verify-npm-quarantine.ps1') -PackageRoot $managedNpmPackages
     $gateChecks.Add(@{ name = 'npm-quarantine'; status = 'PASS'; required = $true })
+    if (Test-Path -LiteralPath (Join-Path $repoRoot 'config/studio-registry.json') -PathType Leaf) {
+        & (Join-Path $repoRoot 'scripts/verify-studio-registry.ps1') -RepoRoot $repoRoot
+        $gateChecks.Add(@{ name = 'studio-registry'; status = 'PASS'; required = $true })
+    }
+    if (Test-Path -LiteralPath (Join-Path $repoRoot 'config/architecture-budget.json') -PathType Leaf) {
+        & (Join-Path $repoRoot 'scripts/verify-architecture-budget.ps1') -RepoRoot $repoRoot
+        $gateChecks.Add(@{ name = 'architecture-budget'; status = 'PASS'; required = $true })
+    }
 
     Write-Output 'QUALITY-GATE: running regression checks'
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source

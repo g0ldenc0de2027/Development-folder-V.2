@@ -141,13 +141,19 @@ export function createMissionControlModule() {
           if (roots.v2Root) {
             const dfScript = path.join(roots.v2Root, 'scripts', 'df.ps1');
             try {
-              const { stdout } = await execFileAsync(pwsh, ['-NoLogo', '-NoProfile', '-File', dfScript, 'doctor'], {
+              const { stdout } = await execFileAsync(pwsh, ['-NoLogo', '-NoProfile', '-File', dfScript, 'doctor', '-Json'], {
                 cwd: roots.v2Root,
-                timeout: 10000,
+                timeout: 30000,
                 windowsHide: true,
               });
               const clean = redactSecrets(String(stdout || '').trim());
-              checks.push({ id: 'v2_doctor', label: 'Development folder V.2 Doctor', ok: true, detail: clean.slice(0, 600) });
+              let docJson = null;
+              try { docJson = JSON.parse(clean); } catch {}
+              const docOk = docJson ? docJson.status === 'pass' : true;
+              const detail = docJson
+                ? `status=${docJson.status}, mode=${docJson.mode || 'standard'}`
+                : clean.slice(0, 600);
+              checks.push({ id: 'v2_doctor', label: 'Development folder V.2 Doctor', ok: docOk, detail, data: docJson });
             } catch (err) {
               checks.push({ id: 'v2_doctor', label: 'Development folder V.2 Doctor', ok: false, detail: redactSecrets(err?.message || 'doctor failed') });
             }
@@ -157,13 +163,18 @@ export function createMissionControlModule() {
 
           if (roots.kbRoot) {
             try {
-              await Promise.all([
-                fs.access(path.join(roots.kbRoot, 'knowledge', 'catalog.json')),
-                fs.access(path.join(roots.kbRoot, 'rules', 'policy-lock.json')),
+              const [catRaw, lockRaw] = await Promise.all([
+                fs.readFile(path.join(roots.kbRoot, 'knowledge', 'catalog.json'), 'utf8'),
+                fs.readFile(path.join(roots.kbRoot, 'rules', 'policy-lock.json'), 'utf8'),
               ]);
-              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: true, detail: 'knowledge/catalog.json and rules/policy-lock.json present' });
+              const catObj = JSON.parse(catRaw);
+              const lockObj = JSON.parse(lockRaw);
+              if (!catObj || typeof catObj !== 'object' || !lockObj || typeof lockObj !== 'object') {
+                throw new Error('INVALID_KB_JSON');
+              }
+              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: true, detail: 'knowledge/catalog.json and rules/policy-lock.json parsed cleanly' });
             } catch {
-              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: false, detail: 'knowledge/catalog.json or rules/policy-lock.json missing' });
+              checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: false, detail: 'knowledge/catalog.json or rules/policy-lock.json missing or invalid JSON' });
             }
           }
 
@@ -175,6 +186,59 @@ export function createMissionControlModule() {
               ok: true,
               detail: `pending=${inboxSummary.pendingCount}, accepted=${inboxSummary.acceptedCount}, rejected=${inboxSummary.rejectedCount}`,
             });
+
+            const regScript = path.join(roots.v2Root, 'scripts', 'verify-studio-registry.ps1');
+            try {
+              await fs.access(regScript);
+              try {
+                const { stdout } = await execFileAsync(pwsh, ['-NoLogo', '-NoProfile', '-File', regScript, '-RepoRoot', roots.v2Root, '-Json'], {
+                  cwd: roots.v2Root,
+                  timeout: 15000,
+                  windowsHide: true,
+                });
+                const reg = JSON.parse(String(stdout || '').trim());
+                checks.push({
+                  id: 'studio_registry',
+                  label: 'Studio Capabilities Registry',
+                  ok: reg.status === 'pass',
+                  detail: `cli=${reg.cliCount}, mcp=${reg.mcpCount}, profiles=${reg.profileCount}`,
+                });
+              } catch (err) {
+                checks.push({
+                  id: 'studio_registry',
+                  label: 'Studio Capabilities Registry',
+                  ok: false,
+                  detail: redactSecrets(err?.message || 'studio-registry check failed'),
+                });
+              }
+            } catch {}
+
+            const readyScript = path.join(roots.v2Root, 'scripts', 'studio-readiness.ps1');
+            try {
+              await fs.access(readyScript);
+              try {
+                const { stdout } = await execFileAsync(pwsh, ['-NoLogo', '-NoProfile', '-File', readyScript, '-ProjectRoot', roots.v2Root, '-Json'], {
+                  cwd: roots.v2Root,
+                  timeout: 30000,
+                  windowsHide: true,
+                });
+                const rdy = JSON.parse(String(stdout || '').trim());
+                checks.push({
+                  id: 'studio_readiness',
+                  label: 'Studio Readiness Scorecard',
+                  ok: rdy.overallStatus !== 'blocked',
+                  detail: `overall=${rdy.overallStatus}`,
+                  data: rdy,
+                });
+              } catch (err) {
+                checks.push({
+                  id: 'studio_readiness',
+                  label: 'Studio Readiness Scorecard',
+                  ok: false,
+                  detail: redactSecrets(err?.message || 'studio-readiness check failed'),
+                });
+              }
+            } catch {}
           }
 
           if (roots.hubRoot) {
