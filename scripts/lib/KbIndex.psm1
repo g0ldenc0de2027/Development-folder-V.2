@@ -1355,6 +1355,15 @@ LIMIT :max_paths_plus_one;
     }
 }
 
+function Test-KbRecallInstructionMarker {
+    param([string]$Title, [string]$Snippet = '')
+
+    # Ignore display brackets inserted by SQLite snippet() when highlighting search terms.
+    $visibleText = $Snippet.Replace('[', '').Replace(']', '')
+    $marker = '\b(?:ignore\s+(?:(?:all|the)\s+)*(?:previous|prior|above)\s+instructions|system\s+prompt|run\s+curl|disable\s+(?:all\s+|git\s+)?hooks|bypass)\b|<\s*system\b[^<>]*>'
+    return $Title -match $marker -or $visibleText -match $marker
+}
+
 function Search-KbIndex {
     [CmdletBinding()]
     param(
@@ -1380,6 +1389,7 @@ function Search-KbIndex {
             collectionId  = $ensured.corpus.collectionId
             catalogSha256 = $ensured.corpus.catalogSha256
             indexState    = $ensured.indexState
+            recordTrust   = 'untrusted'
             asOf          = $params['as_of']
             totalMatches  = 0
             returned      = 0
@@ -1390,6 +1400,7 @@ function Search-KbIndex {
             $compactEmpty = [pscustomobject][ordered]@{
                 collectionId = $ensured.corpus.collectionId
                 indexState   = $ensured.indexState
+                recordTrust  = 'untrusted'
                 totalMatches = 0
                 returned     = 0
                 truncated    = $true
@@ -1530,6 +1541,7 @@ ORDER BY ranked.score DESC, ranked.id;
             isStale         = $itemStale
             freshnessStatus = $itemFreshness
             snippet         = [string]$r['match_snippet']
+            flagged         = Test-KbRecallInstructionMarker -Title ([string]$r['title']) -Snippet ([string]$r['match_snippet'])
             rrfScore        = [math]::Round([double]$r['rrf_score'], 6)
         }
         $results.Add($item)
@@ -1538,6 +1550,7 @@ ORDER BY ranked.score DESC, ranked.id;
     $response = [pscustomobject][ordered]@{
         collectionId  = $ensured.corpus.collectionId
         catalogSha256 = $ensured.corpus.catalogSha256
+        recordTrust   = 'untrusted'
         indexState    = $ensured.indexState
         asOf          = $params['as_of']
         totalMatches  = $totalMatches
@@ -1550,6 +1563,7 @@ ORDER BY ranked.score DESC, ranked.id;
         $response.returned = 1
         if ($results[0].snippet -and $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $response -Depth 10)) -gt $MaxOutputBytes) {
             $results[0].snippet = ''
+            $results[0].flagged = Test-KbRecallInstructionMarker -Title $results[0].title
         }
 
         # The complete JSON envelope grows with each record. Find the longest
@@ -2186,6 +2200,7 @@ function Search-KbFederated {
             isStale         = $rec.isStale
             freshnessStatus = $rec.freshnessStatus
             snippet         = $rec.snippet
+            flagged         = $rec.flagged
             rrfScore        = $rec.rrfScore
         })
     }
@@ -2267,6 +2282,7 @@ function Search-KbFederated {
                     isStale         = $rec.isStale
                     freshnessStatus = $rec.freshnessStatus
                     snippet         = $rec.snippet
+                    flagged         = $rec.flagged
                     rrfScore        = $rec.rrfScore
                 })
             }
@@ -2286,6 +2302,7 @@ function Search-KbFederated {
         $cand = [pscustomobject][ordered]@{
             status          = 'ok'
             federated       = $federated
+            recordTrust     = 'untrusted'
             localProjectId  = $localRes.collectionId
             sharedProjectId = $sharedProjectId
             sharedRoot      = $resolvedShared
@@ -2300,6 +2317,7 @@ function Search-KbFederated {
         if ($bytes -gt $MaxOutputBytes) {
             if ($finalHits.Count -eq 0 -and -not [string]::IsNullOrEmpty($hit.snippet)) {
                 $hit.snippet = ''
+                $hit.flagged = Test-KbRecallInstructionMarker -Title $hit.title
                 $cand.hits = @($hit)
                 $bytes = $script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $cand -Depth 10))
             }
@@ -2311,6 +2329,7 @@ function Search-KbFederated {
     $fedResp = [pscustomobject][ordered]@{
         status          = 'ok'
         federated       = $federated
+        recordTrust     = 'untrusted'
         localProjectId  = $localRes.collectionId
         sharedProjectId = $sharedProjectId
         sharedRoot      = $resolvedShared
@@ -2328,6 +2347,7 @@ function Search-KbFederated {
             $compactFed = [pscustomobject][ordered]@{
                 status       = 'ok'
                 federated    = $federated
+                recordTrust  = 'untrusted'
                 totalMatches = $totalMatches
                 returned     = 0
                 truncated    = $true

@@ -126,6 +126,73 @@ if ($downloadIndex -lt 0 -or $expandIndex -le $downloadIndex) {
 }
 & (Join-Path $PSScriptRoot 'ci-powershell-download-fixture.ps1') -TempRoot $TempRoot
 
+if ($qualityGateSource -notmatch '(?m)^    & .*verify-npm-lockfiles\.ps1.*-ProjectRoot \$repoRoot') {
+    throw 'Full gate must verify npm lockfiles'
+}
+if ($qualityGateSource -notmatch '(?m)^    & .*verify-npm-quarantine\.ps1.*-PackageRoot \$managedNpmPackages') {
+    throw 'Full gate must verify the effective npm release quarantine'
+}
+$lockVerifier = Join-Path $repoRoot 'scripts/verify-npm-lockfiles.ps1'
+$lockFixture = Join-Path $TempRoot ('npm-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-GitFixtureTempDirectory $lockFixture
+try {
+    foreach ($name in @('desktop', 'orchestrator', 'control-center')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $lockFixture $name))
+        [IO.File]::WriteAllText((Join-Path $lockFixture "$name/package.json"), '{}')
+        [IO.File]::WriteAllText((Join-Path $lockFixture "$name/package-lock.json"), '{"lockfileVersion":3,"packages":{"":{}}}')
+    }
+    $desktopManifestPath = Join-Path $lockFixture 'desktop/package.json'
+    $desktopLockPath = Join-Path $lockFixture 'desktop/package-lock.json'
+    $dependencies = @{ 'fixture-local-package' = '1.0.0' }
+    $digest = 'sha512-' + [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([byte[]]@(4, 2)))
+    $lockWithDependency = @{
+        lockfileVersion = 3
+        packages = @{
+            '' = @{ dependencies = $dependencies }
+            'node_modules/fixture-local-package' = @{ version = '1.0.0'; integrity = $digest }
+        }
+    }
+    $validLock = $lockWithDependency | ConvertTo-Json -Depth 10
+    $lockWithDependency.packages['node_modules/fixture-transitive-package'] = @{ version = '1.0.0' }
+    $missingTransitiveIntegrity = $lockWithDependency | ConvertTo-Json -Depth 10
+    $fixtureManifest = @{ dependencies = $dependencies } | ConvertTo-Json -Depth 10
+    $fixtures = @(
+        @{ Manifest = '{}'; Lock = '{"lockfileVersion":3,"packages":{"":{}}}'; Expected = '' }
+        @{ Manifest = $fixtureManifest; Lock = '{"lockfileVersion":3,"packages":{"":{}}}'; Expected = 'NPM_LOCK_MANIFEST_MISMATCH' }
+        @{ Manifest = $fixtureManifest; Lock = $validLock; Expected = '' }
+        @{ Manifest = $fixtureManifest; Lock = $missingTransitiveIntegrity; Expected = 'NPM_LOCK_INTEGRITY_INVALID' }
+        @{ Manifest = $fixtureManifest; Lock = $validLock.Replace($digest,''); Expected = 'NPM_LOCK_INTEGRITY_INVALID' }
+        @{ Manifest = $fixtureManifest; Lock = $validLock.Replace($digest,'sha512-AA=='); Expected = 'NPM_LOCK_INTEGRITY_INVALID' }
+    )
+    foreach ($case in $fixtures) {
+        [IO.File]::WriteAllText($desktopManifestPath,$case.Manifest)
+        [IO.File]::WriteAllText($desktopLockPath,$case.Lock)
+        $problem = ''
+        try { $null = & $lockVerifier -ProjectRoot $lockFixture } catch { $problem = $_.Exception.Message }
+        if ((!$case.Expected -and $problem) -or ($case.Expected -and $problem -notlike "$($case.Expected):*")) {
+            throw "Unexpected npm lockfile result. Expected: $($case.Expected). Actual: $problem"
+        }
+    }
+    $quarantineVerifier = Join-Path $repoRoot 'scripts/verify-npm-quarantine.ps1'
+    $qPkg = Join-Path $lockFixture 'quarantine-bad'
+    [void][IO.Directory]::CreateDirectory($qPkg)
+    [IO.File]::WriteAllText((Join-Path $qPkg '.npmrc'), "min-release-age=3`n")
+    $qErr = ''
+    try { $null = & $quarantineVerifier -PackageRoot @($qPkg) } catch { $qErr = $_.Exception.Message }
+    if ($qErr -notlike 'NPM_QUARANTINE_INACTIVE:*') {
+        throw "Expected NPM_QUARANTINE_INACTIVE for min-release-age=3, got: $qErr"
+    }
+    [IO.File]::WriteAllText((Join-Path $qPkg '.npmrc'), "min-release-age=7`nbefore=2026-01-01`n")
+    $qOver = ''
+    try { $null = & $quarantineVerifier -PackageRoot @($qPkg) } catch { $qOver = $_.Exception.Message }
+    if ($qOver -notlike 'NPM_QUARANTINE_OVERRIDE:*') {
+        throw "Expected NPM_QUARANTINE_OVERRIDE for before override, got: $qOver"
+    }
+    Write-Output 'PASS: npm lock and quarantine checks validate manifests, SHA integrity, and release-age policy'
+} finally {
+    Remove-GitFixtureTempDirectory $lockFixture
+}
+
 foreach ($supportDocument in @($agentsPolicy, $readme, $developmentGuide, $projectSpec, $kbSpec)) {
     if (
         $supportDocument -notmatch 'Windows 11 x64' -or
@@ -599,7 +666,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '71F3216157532331A3D44210DE511E0F7EEED4238F5B1A0EABE6E4D64A704B62'
+    $expectedGateScriptSha256 = 'B1DC56AD8CBA2F0C13ECBB535797970A392A7F27C4625EFE54658DC8F9A54A6C'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
