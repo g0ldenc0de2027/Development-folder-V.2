@@ -112,6 +112,9 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
   const byId = new Map();
   const breakersMap = new Map();
   const storageModes = [];
+  const schemaErrors = [];
+  let hasInstinctsTable = false;
+  let hasBreakersTable = false;
   let anyDbOpened = false;
   let lastErrorState = 'missing';
 
@@ -127,19 +130,26 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
     try {
       const { db } = opened;
       if (tableExists(db, 'instincts')) {
-        for (const r of db.prepare('SELECT * FROM instincts').all()) {
-          const id = String(r.id || '');
-          if (id && !byId.has(id)) byId.set(id, r);
+        hasInstinctsTable = true;
+        const instCols = new Set(db.prepare('PRAGMA table_info(instincts)').all().map((c) => c.name));
+        if (!instCols.has('id') || !instCols.has('stage')) {
+          schemaErrors.push(`${cand.tag}:instincts:missing_columns`);
+        } else {
+          for (const r of db.prepare('SELECT * FROM instincts').all()) {
+            const id = String(r.id || '');
+            if (id && !byId.has(id)) byId.set(id, r);
+          }
         }
       }
       if (tableExists(db, 'attempt_breakers')) {
+        hasBreakersTable = true;
         for (const b of db.prepare('SELECT scope, fingerprint, status FROM attempt_breakers').all()) {
           const k = `${b.scope}|${b.fingerprint}`;
           if (!breakersMap.has(k)) breakersMap.set(k, b);
         }
       }
-    } catch {
-      // fail-open on partial table queries
+    } catch (err) {
+      schemaErrors.push(`${cand.tag}:query_failed:${String(err?.message || 'error').slice(0, 80)}`);
     } finally {
       try {
         opened.db.close();
@@ -151,6 +161,21 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
 
   if (!anyDbOpened) {
     return emptyAutoCalibrateSummary(lastErrorState);
+  }
+
+  const missingTables = [];
+  if (!hasInstinctsTable) missingTables.push('instincts');
+  if (!hasBreakersTable) missingTables.push('attempt_breakers');
+  const schemaComplete = missingTables.length === 0 && schemaErrors.length === 0;
+  if (!schemaComplete) {
+    const state = (!hasInstinctsTable && !hasBreakersTable && schemaErrors.length > 0) ? 'unreadable' : 'incomplete';
+    return {
+      ...emptyAutoCalibrateSummary(state),
+      storageMode: storageModes.join('+') || 'readonly',
+      schemaComplete: false,
+      missingTables,
+      incompleteReasons: [...missingTables.map((t) => `missing_table:${t}`), ...schemaErrors],
+    };
   }
 
   const rows = [...byId.values()];
@@ -179,7 +204,8 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
   const avgTokenCost = totalInstincts > 0 ? Number((tokenSum / totalInstincts).toFixed(1)) : 0;
   const trippedBreakersCount = [...breakersMap.values()].filter((b) => b.status === 'TRIPPED').length;
 
-  const limit = Math.max(0, Math.min(20, Number(topLimit) || 6));
+  const parsedLimit = (topLimit === null || topLimit === undefined || topLimit === '') ? 6 : Number(topLimit);
+  const limit = Number.isFinite(parsedLimit) ? Math.max(0, Math.min(20, Math.trunc(parsedLimit))) : 6;
   const topInstincts = rows
     .filter((r) => Number(r.blocked || 0) === 0 && r.stage !== 'DEPRECATED')
     .sort((a, b) => (Number(b.prevented_count || 0) - Number(a.prevented_count || 0)) || (Number(b.confidence || 0) - Number(a.confidence || 0)) || (Number(b.hits || 0) - Number(a.hits || 0)))
@@ -201,6 +227,7 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
   return {
     available: true,
     sourceState: 'ready',
+    schemaComplete: true,
     source: 'auto-calibrate',
     storageMode: storageModes.join('+') || 'readonly',
     totalInstincts,

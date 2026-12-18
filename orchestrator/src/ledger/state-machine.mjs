@@ -1357,12 +1357,17 @@ export class ArbiterLedger {
       const leaseEpoch = lease ? Number(lease.lease_epoch) : 1;
       const fencingToken = crypto.randomUUID();
 
-      // Supersede any stale active assignments for this task
+      // Supersede any stale active assignments and prior APPROVE reviews for this task
       this.db.prepare(`
         UPDATE assignments
         SET status = 'SUPERSEDED', finished_at_utc = COALESCE(finished_at_utc, ?)
         WHERE task_id = ? AND status IN ('CREATED', 'ACTIVE')
       `).run(nowUtc, taskId);
+      this.db.prepare(`
+        UPDATE reviews
+        SET verdict = 'SUPERSEDED'
+        WHERE task_id = ? AND verdict = 'APPROVE'
+      `).run(taskId);
 
       const priorCountRow = this.db
         .prepare('SELECT COUNT(*) AS cnt FROM assignments WHERE task_id = ?')
@@ -1702,6 +1707,14 @@ export class ArbiterLedger {
         WHERE task_id = ? AND expected_version = ?
       `).run(nextTaskState, nextEffectState, headSha, nowUtc, task.task_id, task.expected_version);
 
+      if (headSha) {
+        this.db.prepare(`
+          UPDATE reviews
+          SET verdict = 'SUPERSEDED'
+          WHERE task_id = ? AND verdict = 'APPROVE' AND head_sha != ?
+        `).run(task.task_id, headSha);
+      }
+
       const effectiveCost = validatedActualUsd !== null
         ? validatedActualUsd
         : (Number(costUsdEstimated) || 0);
@@ -1884,6 +1897,44 @@ export class ArbiterLedger {
   }
 
   /**
+   * Canonical validator for whether an APPROVE review certifies the current task revision and assignment.
+   */
+  evaluateReviewValidity(task, latestAssignment, review, { contextIsolated = true } = {}) {
+    const threshold = (task?.confidentiality_level === 'C3' || task?.routing_mode === 'LEAD_HYBRID') ? 0.85 : 0.65;
+    if (!review || review.verdict !== 'APPROVE') {
+      return { valid: false, reason: 'NOT_APPROVED', threshold };
+    }
+    if (!latestAssignment || review.assignment_id !== latestAssignment.assignment_id || latestAssignment.status === 'EXPIRED') {
+      return { valid: false, reason: 'STALE_OR_EXPIRED_ASSIGNMENT', threshold };
+    }
+    if (!task?.head_sha || !review.head_sha || review.head_sha !== task.head_sha) {
+      return { valid: false, reason: 'HEAD_SHA_MISMATCH', threshold };
+    }
+    if (review.base_sha && task.base_sha && review.base_sha !== task.base_sha) {
+      return { valid: false, reason: 'BASE_SHA_MISMATCH', threshold };
+    }
+    if (!String(review.diff_digest || '').trim()) {
+      return { valid: false, reason: 'DIFF_DIGEST_MISSING', threshold };
+    }
+    const reviewerVendor = String(review.reviewer_vendor_family || '').trim().toLowerCase();
+    const authorVendor = String(review.author_vendor_family || '').trim().toLowerCase();
+    if (!reviewerVendor || !authorVendor || reviewerVendor === authorVendor) {
+      return { valid: false, reason: 'SELF_REVIEW_OR_SAME_VENDOR', threshold };
+    }
+    if (latestAssignment.provider_id && review.reviewer_provider_id === latestAssignment.provider_id) {
+      return { valid: false, reason: 'SAME_PROVIDER_REVIEW', threshold };
+    }
+    if (contextIsolated === false) {
+      return { valid: false, reason: 'CONTEXT_NOT_ISOLATED', threshold };
+    }
+    const score = Number(review.independence_score);
+    if (!Number.isFinite(score) || score < threshold) {
+      return { valid: false, reason: 'INDEPENDENCE_SCORE_TOO_LOW', threshold };
+    }
+    return { valid: true, reason: null, threshold };
+  }
+
+  /**
    * Records an independent cross-vendor review (self_review: false enforced even for LEAD_HYBRID).
    */
   recordReview({
@@ -1896,10 +1947,12 @@ export class ArbiterLedger {
     authorVendorFamily,
     independenceScore,
     headSha,
+    baseSha = null,
     diffDigest,
     verdict,
     findings = [],
     disagreementNotes = null,
+    contextIsolated = true,
     eventId = `review-${reviewId}`,
     nowUtc = new Date().toISOString()
   }) {
@@ -1916,10 +1969,41 @@ export class ArbiterLedger {
         { authorVendorFamily, reviewerVendorFamily, selfReviewAllowed: false }
       );
     }
+    if (!String(diffDigest || '').trim()) {
+      throw new ArbiterError('ERR_REVIEW_DIFF_DIGEST_REQUIRED', 400, `Review for task "${taskId}" requires a non-empty diffDigest.`);
+    }
+    const effectiveBaseSha = baseSha === null || baseSha === undefined || String(baseSha).trim() === ''
+      ? null
+      : String(baseSha);
 
     return withImmediateTx(this.db, () => {
-      const existingEvent = this.db.prepare('SELECT seq FROM events WHERE event_id = ?').get(eventId);
+      const existingEvent = this.db
+        .prepare('SELECT seq, task_id, event_type, payload_json FROM events WHERE event_id = ?')
+        .get(eventId);
       if (existingEvent) {
+        let prevPayload = {};
+        try {
+          prevPayload = JSON.parse(existingEvent.payload_json || '{}') || {};
+        } catch {
+          prevPayload = {};
+        }
+        const conflict =
+          existingEvent.task_id !== taskId ||
+          existingEvent.event_type !== 'REVIEW_RECORDED' ||
+          prevPayload.verdict !== verdict ||
+          prevPayload.reviewerProviderId !== reviewerProviderId ||
+          ('assignmentId' in prevPayload && prevPayload.assignmentId !== assignmentId) ||
+          ('headSha' in prevPayload && prevPayload.headSha !== headSha) ||
+          ('diffDigest' in prevPayload && prevPayload.diffDigest !== diffDigest) ||
+          (effectiveBaseSha !== null && 'baseSha' in prevPayload && prevPayload.baseSha !== effectiveBaseSha);
+        if (conflict) {
+          throw new ArbiterError(
+            'ERR_IDEMPOTENCY_CONFLICT',
+            409,
+            `Event "${eventId}" already exists with conflicting review payload.`,
+            { eventId, taskId }
+          );
+        }
         return {
           duplicate: true,
           applied: false,
@@ -1943,6 +2027,17 @@ export class ArbiterLedger {
       if (!assignment || assignment.task_id !== taskId) {
         throw new ArbiterError('ERR_ASSIGNMENT_NOT_FOUND', 404, `Assignment "${assignmentId}" not found.`);
       }
+      const latestAssignment = this.db
+        .prepare('SELECT * FROM assignments WHERE task_id = ? ORDER BY attempt_no DESC LIMIT 1')
+        .get(taskId);
+      if (!latestAssignment || latestAssignment.assignment_id !== assignmentId || assignment.status === 'EXPIRED' || assignment.status === 'SUPERSEDED') {
+        throw new ArbiterError(
+          'ERR_STALE_ASSIGNMENT',
+          409,
+          `Assignment "${assignmentId}" is not the active/latest assignment for task "${taskId}".`,
+          { taskId, assignmentId, latestAssignmentId: latestAssignment?.assignment_id ?? null }
+        );
+      }
       if (assignment.provider_id === reviewerProviderId) {
         throw new ArbiterError(
           'ERR_SELF_REVIEW_FORBIDDEN',
@@ -1950,17 +2045,64 @@ export class ArbiterLedger {
           `Provider "${reviewerProviderId}" cannot review its own assignment.`
         );
       }
+      if (!task.head_sha || headSha !== task.head_sha) {
+        throw new ArbiterError(
+          'ERR_REVIEW_HEAD_SHA_MISMATCH',
+          409,
+          `Review headSha "${headSha}" does not match current task head_sha "${task.head_sha}".`,
+          { taskId, expectedHeadSha: task.head_sha, receivedHeadSha: headSha }
+        );
+      }
+      if (effectiveBaseSha !== null && effectiveBaseSha !== task.base_sha) {
+        throw new ArbiterError(
+          'ERR_REVIEW_BASE_SHA_MISMATCH',
+          409,
+          `Review baseSha "${effectiveBaseSha}" does not match current task base_sha "${task.base_sha}".`,
+          { taskId, expectedBaseSha: task.base_sha, receivedBaseSha: effectiveBaseSha }
+        );
+      }
+      const storedBaseSha = effectiveBaseSha || task.base_sha;
+
+      const numericScore = Number(independenceScore);
+      if (verdict === 'APPROVE') {
+        if (contextIsolated !== true) {
+          throw new ArbiterError(
+            'ERR_REVIEW_CONTEXT_NOT_ISOLATED',
+            403,
+            `APPROVE review for "${taskId}" requires isolated reviewer context.`
+          );
+        }
+        const validity = this.evaluateReviewValidity(task, latestAssignment, {
+          verdict,
+          assignment_id: assignmentId,
+          head_sha: headSha,
+          base_sha: storedBaseSha,
+          diff_digest: diffDigest,
+          reviewer_vendor_family: reviewerVendorFamily,
+          author_vendor_family: authorVendorFamily,
+          reviewer_provider_id: reviewerProviderId,
+          independence_score: Number.isFinite(numericScore) ? numericScore : -1
+        }, { contextIsolated });
+        if (!validity.valid) {
+          throw new ArbiterError(
+            validity.reason === 'INDEPENDENCE_SCORE_TOO_LOW' ? 'ERR_INDEPENDENCE_SCORE_TOO_LOW' : 'ERR_REVIEW_INVALID',
+            403,
+            `Review cannot qualify for TRAIN_QUEUED (${validity.reason}; score=${numericScore}, threshold=${validity.threshold}).`,
+            { taskId, reason: validity.reason, independenceScore: numericScore, threshold: validity.threshold }
+          );
+        }
+      }
 
       this.db.prepare(`
         INSERT INTO reviews (
           review_id, task_id, assignment_id, reviewer_provider_id, reviewer_model_id,
           reviewer_vendor_family, author_vendor_family, independence_score, head_sha,
-          diff_digest, verdict, findings_json, disagreement_notes, created_at_utc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          base_sha, diff_digest, verdict, findings_json, disagreement_notes, created_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         reviewId, taskId, assignmentId, reviewerProviderId, reviewerModelId,
-        reviewerVendorFamily, authorVendorFamily, Number(independenceScore) || 0, headSha,
-        diffDigest, verdict, JSON.stringify(findings), disagreementNotes, nowUtc
+        reviewerVendorFamily, authorVendorFamily, Number.isFinite(numericScore) ? numericScore : 0, headSha,
+        storedBaseSha, diffDigest, verdict, JSON.stringify(findings), disagreementNotes, nowUtc
       );
 
       let nextState;
@@ -1985,7 +2127,17 @@ export class ArbiterLedger {
         correlationId: task.wave_id || taskId,
         taskId,
         eventType: 'REVIEW_RECORDED',
-        payload: { reviewId, verdict, reviewerProviderId, reviewerModelId, nextState }
+        payload: {
+          reviewId,
+          assignmentId,
+          verdict,
+          reviewerProviderId,
+          reviewerModelId,
+          headSha,
+          baseSha: storedBaseSha,
+          diffDigest,
+          nextState
+        }
       });
 
       return {
@@ -2173,21 +2325,23 @@ export class ArbiterLedger {
       .prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at_utc DESC LIMIT 1')
       .get(taskId) ?? null;
     const latestReview = this.db
-      .prepare('SELECT * FROM reviews WHERE task_id = ? ORDER BY created_at_utc DESC LIMIT 1')
+      .prepare('SELECT * FROM reviews WHERE task_id = ? ORDER BY created_at_utc DESC, rowid DESC LIMIT 1')
       .get(taskId) ?? null;
     const latestTrain = this.db
       .prepare("SELECT * FROM merge_train WHERE task_id = ? AND status != 'SUPERSEDED' ORDER BY position DESC LIMIT 1")
       .get(taskId) ?? null;
 
+    const reviewEval = latestReview ? this.evaluateReviewValidity(task, latestAssignment, latestReview) : null;
     let derivedState = task.lifecycle_state;
     if (latestTrain) {
       if (latestTrain.status === 'MERGED') derivedState = 'MERGED';
       else if (latestTrain.status === 'READY_FOR_OWNER') derivedState = 'READY_FOR_OWNER';
       else if (latestTrain.status === 'FAILED_BISECTED') derivedState = 'REWORK';
       else if (['WAITING', 'TESTING', 'PASSED'].includes(latestTrain.status)) derivedState = 'TRAIN_QUEUED';
-    } else if (latestReview && (!latestAssignment || latestReview.assignment_id === latestAssignment.assignment_id)) {
-      if (latestReview.verdict === 'APPROVE') derivedState = 'TRAIN_QUEUED';
-      else if (latestReview.verdict === 'CHANGES_REQUESTED') derivedState = 'REWORK';
+    } else if (latestReview && latestReview.verdict !== 'SUPERSEDED' && (!latestAssignment || latestReview.assignment_id === latestAssignment.assignment_id)) {
+      if (latestReview.verdict === 'APPROVE') {
+        if (reviewEval?.valid) derivedState = 'TRAIN_QUEUED';
+      } else if (latestReview.verdict === 'CHANGES_REQUESTED') derivedState = 'REWORK';
       else if (latestReview.verdict === 'REJECT') derivedState = 'NEEDS_OWNER';
     } else if (latestRun && (!latestAssignment || latestRun.assignment_id === latestAssignment.assignment_id)) {
       if (latestRun.state === 'STARTING' || latestRun.state === 'RUNNING') {
@@ -2213,6 +2367,8 @@ export class ArbiterLedger {
       latestAssignmentStatus: latestAssignment?.status ?? null,
       latestRunState: latestRun?.state ?? null,
       latestReviewVerdict: latestReview?.verdict ?? null,
+      latestReviewValid: reviewEval ? reviewEval.valid : null,
+      latestReviewInvalidReason: reviewEval && !reviewEval.valid ? reviewEval.reason : null,
       latestTrainStatus: latestTrain?.status ?? null
     };
   }
