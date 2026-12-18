@@ -592,6 +592,11 @@ try {
         ('"C:\Users\chris\.gemini\config\plugins\df-control-center\src\server\mcp-server.mjs"' -match $sampleRegex) -and
         ('node C:/Users/chris/.gemini/config/plugins/df-control-center-other/src/server/mcp-server.mjs' -notmatch $sampleRegex)
     ) 'T-428: segment-joined regex matches both forward-slash and backslash mcp-server CommandLines without prefix bleed'
+
+    Assert-That (
+        $installerRaw.Contains('@(Get-PluginLockingProcesses -TargetDir $TargetDir).Count') -and
+        (-not $installerRaw.Contains('((Get-PluginLockingProcesses -TargetDir $TargetDir).Count'))
+    ) 'T-429: Stop-PluginLockingProcesses wraps Get-PluginLockingProcesses poll in @() under StrictMode'
 } finally {
     Remove-GitFixtureTempDirectory $fixture
 }
