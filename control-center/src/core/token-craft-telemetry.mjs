@@ -22,6 +22,7 @@ export function emptyTokenCraftSummary(sourceState = 'missing') {
   return {
     available: false,
     sourceState,
+    storageMode: 'uninitialized',
     checkedAtUtc: new Date(Date.now()).toISOString(),
     source: 'token-craft-ccr',
     ...emptyPeriod(),
@@ -32,6 +33,7 @@ export function emptyTokenCraftSummary(sourceState = 'missing') {
       month: emptyPeriod(),
       allTime: emptyPeriod(),
     },
+    byKind: {},
     recentRuns: [],
   };
 }
@@ -43,6 +45,57 @@ export function resolveTokenCraftDbPath(explicitPath = '') {
   if (envPath) return path.resolve(envPath);
   const base = process.env.LOCALAPPDATA || process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
   return path.join(base, 'token-craft', 'ccr.sqlite');
+}
+
+function resolveFallbackTokenCraftDbPath() {
+  return path.join(os.tmpdir(), 'token-craft', 'ccr.sqlite');
+}
+
+function toImmutableSqliteUri(filePath) {
+  const normalized = path.resolve(filePath).replace(/\\/g, '/').replace(/^\/+/, '');
+  const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F');
+  return `file:///${encoded}?immutable=1`;
+}
+
+function openReadOnlySqliteWithFallback(dbPath) {
+  if (!dbPath) return { state: 'missing' };
+  let st;
+  try {
+    st = fs.statSync(dbPath);
+  } catch (error) {
+    return { state: error?.code === 'ENOENT' ? 'missing' : 'unreadable' };
+  }
+  if (!st.isFile()) return { state: 'unreadable' };
+
+  let plainDb = null;
+  try {
+    plainDb = new DatabaseSync(dbPath, { readOnly: true });
+    plainDb.prepare('SELECT name FROM sqlite_master LIMIT 1').get();
+    return { state: 'ready', db: plainDb, mode: 'readonly' };
+  } catch {
+    try {
+      plainDb?.close();
+    } catch {
+      // ignore close error before immutable retry
+    }
+    try {
+      const uri = toImmutableSqliteUri(dbPath);
+      const immDb = new DatabaseSync(uri, { readOnly: true });
+      immDb.prepare('SELECT name FROM sqlite_master LIMIT 1').get();
+      return { state: 'ready', db: immDb, mode: 'immutable' };
+    } catch {
+      return { state: 'unreadable' };
+    }
+  }
+}
+
+function sanitizeLabel(text) {
+  let out = String(text || '');
+  const home = os.homedir();
+  if (home && home.length > 3) {
+    out = out.split(home).join('~').split(home.replace(/\\/g, '/')).join('~');
+  }
+  return redactSecrets(out).slice(0, 80);
 }
 
 function changeWithLegacySavings(rawTokens, compactTokens, usdPer1MTokens) {
@@ -77,7 +130,7 @@ function finalizePeriod(agg, prefix, usdPer1MTokens) {
 }
 
 /**
- * Read-only, fail-open telemetry summary from Token Craft's SQLite CCR store.
+ * Read-only, fail-open telemetry summary from Token Craft's SQLite CCR + savings_events store.
  * Never returns raw local filesystem paths or uncompressed command outputs.
  */
 export function readTokenCraftSummary({
@@ -85,31 +138,57 @@ export function readTokenCraftSummary({
   usdPer1MTokens = 2.0,
   recentLimit = 5,
 } = {}) {
+  const explicitProvided = Boolean(String(dbPath || '').trim() || String(process.env.TOKEN_CRAFT_DB || '').trim());
   const targetPath = resolveTokenCraftDbPath(dbPath);
-  let db;
+  const candidates = [targetPath];
+  if (!explicitProvided) {
+    const fbPath = resolveFallbackTokenCraftDbPath();
+    if (path.resolve(fbPath).toLowerCase() !== path.resolve(targetPath).toLowerCase()) {
+      candidates.push(fbPath);
+    }
+  }
+
+  let opened = { state: 'missing' };
+  for (const candidate of candidates) {
+    opened = openReadOnlySqliteWithFallback(candidate);
+    if (opened.state === 'ready' || explicitProvided) break;
+  }
+
+  if (opened.state !== 'ready' || !opened.db) {
+    return emptyTokenCraftSummary(opened.state === 'unreadable' ? 'unreadable' : 'missing');
+  }
+
   try {
-    if (!fs.statSync(targetPath).isFile()) return emptyTokenCraftSummary('unreadable');
-    db = new DatabaseSync(targetPath, { readOnly: true });
-    const columns = new Set(db.prepare('PRAGMA table_info(ccr_entries)').all().map(c => c.name));
-    const required = ['id', 'command', 'content_type', 'exit_code', 'raw_bytes', 'compact_bytes',
-      'raw_tokens', 'compact_tokens', 'created_at'];
-    if (!required.every(name => columns.has(name))) return emptyTokenCraftSummary('unsupported');
-    return summarizeTokenCraftDb(db, { usdPer1MTokens, recentLimit });
-  } catch (error) {
-    return emptyTokenCraftSummary(error?.code === 'ENOENT' ? 'missing' : 'unreadable');
+    const summary = summarizeTokenCraftDb(opened.db, { usdPer1MTokens, recentLimit });
+    return {
+      ...summary,
+      storageMode: summary.sourceState === 'unsupported' ? 'unsupported' : opened.mode,
+    };
+  } catch {
+    return emptyTokenCraftSummary('unreadable');
   } finally {
-    if (db) {
-      try {
-        db.close();
-      } catch {
-        // ignore close failure on read-only fallback
-      }
+    try {
+      opened.db.close();
+    } catch {
+      // ignore close failure on read-only fallback
     }
   }
 }
 
 // Read an already opened connection; the caller owns its lifetime.
 export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 5 } = {}) {
+  const ccrColumns = new Set(db.prepare('PRAGMA table_info(ccr_entries)').all().map((c) => c.name));
+  const requiredCcr = ['id', 'command', 'content_type', 'exit_code', 'raw_bytes', 'compact_bytes',
+    'raw_tokens', 'compact_tokens', 'created_at'];
+  const hasCcr = requiredCcr.every((name) => ccrColumns.has(name));
+
+  const savingsColumns = new Set(db.prepare('PRAGMA table_info(savings_events)').all().map((c) => c.name));
+  const requiredSavings = ['id', 'kind', 'target', 'content_type', 'raw_bytes', 'out_bytes',
+    'raw_tokens', 'out_tokens', 'created_at'];
+  const hasSavings = requiredSavings.every((name) => savingsColumns.has(name));
+
+  if (!hasCcr && !hasSavings) return emptyTokenCraftSummary('unsupported');
+
   const nowMs = Date.now();
   const asOfUtc = new Date(nowMs).toISOString();
   const todayIso = `${asOfUtc.slice(0, 10)}T00:00:00.000Z`;
@@ -130,15 +209,84 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
     THEN julianday(created_at)
   END`;
 
+  let sourceSelectSql;
+  if (hasSavings && hasCcr) {
+    sourceSelectSql = `
+      SELECT
+        s.id,
+        COALESCE(NULLIF(TRIM(s.kind), ''), 'ccr_run') AS kind,
+        COALESCE(s.target, 'stdin') AS command,
+        COALESCE(s.content_type, 'text') AS content_type,
+        COALESCE((SELECT c.exit_code FROM ccr_entries c WHERE c.id = s.id LIMIT 1), 0) AS exit_code,
+        s.raw_bytes,
+        s.out_bytes AS compact_bytes,
+        s.raw_tokens,
+        s.out_tokens AS compact_tokens,
+        s.created_at
+      FROM savings_events s
+      UNION ALL
+      SELECT
+        c.id,
+        'ccr_run' AS kind,
+        c.command,
+        c.content_type,
+        c.exit_code,
+        c.raw_bytes,
+        c.compact_bytes,
+        c.raw_tokens,
+        c.compact_tokens,
+        c.created_at
+      FROM ccr_entries c
+      WHERE c.id NOT IN (SELECT id FROM savings_events)
+    `;
+  } else if (hasCcr) {
+    sourceSelectSql = `
+      SELECT
+        id,
+        'ccr_run' AS kind,
+        command,
+        content_type,
+        exit_code,
+        raw_bytes,
+        compact_bytes,
+        raw_tokens,
+        compact_tokens,
+        created_at
+      FROM ccr_entries
+    `;
+  } else {
+    sourceSelectSql = `
+      SELECT
+        id,
+        COALESCE(NULLIF(TRIM(kind), ''), 'ccr_run') AS kind,
+        COALESCE(target, 'stdin') AS command,
+        COALESCE(content_type, 'text') AS content_type,
+        0 AS exit_code,
+        raw_bytes,
+        out_bytes AS compact_bytes,
+        raw_tokens,
+        out_tokens AS compact_tokens,
+        created_at
+      FROM savings_events
+    `;
+  }
+
+  const timedCteSql = `
+    WITH raw_events AS (${sourceSelectSql}),
+    timed AS MATERIALIZED (
+      SELECT
+        id, kind, command, content_type, exit_code, created_at,
+        ${instantSql} AS at_utc, raw_tokens, compact_tokens, raw_bytes, compact_bytes,
+        (typeof(raw_tokens) <> 'integer' OR raw_tokens < 0
+          OR typeof(compact_tokens) <> 'integer' OR compact_tokens < 0) AS incomplete
+      FROM raw_events
+    )
+  `;
+
   // A single conversion per aggregate input keeps the validated time
   // consistent across the three rolling counters and their components.
   const agg = db.prepare(`
-    WITH timed AS MATERIALIZED (
-      SELECT ${instantSql} AS at_utc, raw_tokens, compact_tokens, raw_bytes, compact_bytes,
-        (typeof(raw_tokens) <> 'integer' OR raw_tokens < 0
-          OR typeof(compact_tokens) <> 'integer' OR compact_tokens < 0) AS incomplete
-      FROM ccr_entries
-    )
+    ${timedCteSql}
     SELECT
       COUNT(*) AS all_runs,
       COUNT(*) FILTER (WHERE incomplete) AS all_incomplete,
@@ -187,16 +335,39 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
     }
   }
 
+  const kindRows = db.prepare(`
+    ${timedCteSql}
+    SELECT
+      kind,
+      COUNT(*) AS kind_runs,
+      COUNT(*) FILTER (WHERE incomplete) AS kind_incomplete,
+      SUM(raw_tokens) AS kind_raw_tok,
+      SUM(compact_tokens) AS kind_cmp_tok,
+      SUM(raw_bytes) AS kind_raw_bytes,
+      SUM(compact_bytes) AS kind_cmp_bytes
+    FROM timed
+    WHERE at_utc IS NULL OR at_utc <= julianday($cutoff)
+    GROUP BY kind
+    ORDER BY kind ASC
+  `).all({ $cutoff: asOfUtc });
+
+  const byKind = {};
+  for (const row of kindRows) {
+    const kindKey = String(row.kind || 'ccr_run');
+    byKind[kindKey] = finalizePeriod(row, 'kind', usdPer1MTokens);
+  }
+
   const limit = Math.max(0, Math.min(25, Number(recentLimit) || 5));
   const recentRows = limit > 0
     ? db.prepare(`
-        SELECT id, command, content_type, exit_code, raw_bytes, raw_tokens, compact_bytes, compact_tokens,
-          strftime('%Y-%m-%dT%H:%M:%fZ', created_at) AS created_at
-        FROM ccr_entries
-        WHERE ${instantSql} <= julianday(?)
-        ORDER BY julianday(created_at) DESC, id DESC
-        LIMIT ?
-      `).all(asOfUtc, limit)
+        ${timedCteSql}
+        SELECT id, kind, command, content_type, exit_code, raw_bytes, raw_tokens, compact_bytes, compact_tokens,
+          strftime('%Y-%m-%dT%H:%M:%fZ', at_utc) AS created_at
+        FROM timed
+        WHERE at_utc IS NOT NULL AND at_utc <= julianday($cutoff)
+        ORDER BY at_utc DESC, id DESC
+        LIMIT $limit
+      `).all({ $cutoff: asOfUtc, $limit: limit })
     : [];
 
   const recentRuns = recentRows.map((row) => {
@@ -204,7 +375,8 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
     const compactTokens = row.compact_tokens;
     return {
       id: String(row.id || ''),
-      command: redactSecrets(String(row.command || '')).slice(0, 80),
+      kind: String(row.kind || 'ccr_run'),
+      command: sanitizeLabel(row.command || ''),
       contentType: String(row.content_type || 'text'),
       exitCode: Number(row.exit_code || 0),
       rawTokens,
@@ -216,6 +388,7 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
 
   return {
     sourceState: periods.allTime.available ? 'ready' : 'incomplete',
+    storageMode: 'readonly',
     checkedAtUtc: asOfUtc,
     source: 'token-craft-ccr',
     ...periods.allTime,
@@ -223,6 +396,7 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
     periodStartsUtc: { today: todayIso, week: weekIso, month: monthIso },
     lastRunAtUtc: !agg.undated_runs && agg.last_run_at ? String(agg.last_run_at) : null,
     periods,
+    byKind,
     recentRuns,
   };
 }
