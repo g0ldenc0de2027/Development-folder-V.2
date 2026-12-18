@@ -329,3 +329,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-412 | merged | T-412 — Align Desktop programSha256 check with optional bundled ui/app.html | [T-412-fix-desktop-program-hash-check.md](T-412-fix-desktop-program-hash-check.md) |
 | T-413 | merged | T-413 — Integrate TempGuard owned temp cleanup across CLI, Handover, Backup, Factory, and TemplateFeedback (from T-327) | [T-413-integrate-tempguard-cleanup-from-t327.md](T-413-integrate-tempguard-cleanup-from-t327.md) |
 | T-414 | merged | T-414 — Integrate 10 verified Control Center plan/snapshot/status fixes from T-339 (T-328..T-335, T-337, T-338) | [T-414-integrate-control-center-hardening-from-t339.md](T-414-integrate-control-center-hardening-from-t339.md) |
+| T-415 | merged | T-415 — Port Security & Reliability Hardening from PRs #287, #288, and #293 Gate Scripts | [T-415-security-reliability-audit-kb-npm-gates.md](T-415-security-reliability-audit-kb-npm-gates.md) |
