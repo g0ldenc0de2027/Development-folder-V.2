@@ -476,12 +476,14 @@ $idxNpmBuild = $installerText.IndexOf('& npm run build', [StringComparison]::Ord
 $idxNpmTest = $installerText.IndexOf('& npm test', [StringComparison]::Ordinal)
 $idxNpmPrune = $installerText.IndexOf('& npm prune --omit=dev --no-fund --no-audit', [StringComparison]::Ordinal)
 $idxDsGenerate = $installerText.IndexOf('& npm run ds:generate', [StringComparison]::Ordinal)
+$idxSetV2Root = $installerText.IndexOf('$env:DF_CONTROL_V2_ROOT = $repoRoot', [StringComparison]::Ordinal)
 Assert-That (
     (-not $installerText.Contains('npm ci --omit=dev')) -and
     $installerText.Contains("'design-system'") -and
     $idxNpmCi -gt 0 -and $idxDsGenerate -gt $idxNpmCi -and $idxNpmBuild -gt $idxDsGenerate -and
-    $idxNpmTest -gt $idxNpmBuild -and $idxNpmPrune -gt $idxNpmTest
-) 'T-293/T-426: install-control-center.ps1 copies design-system, runs npm ci + ds:generate before build/test, and prunes after'
+    $idxSetV2Root -gt $idxNpmBuild -and $idxNpmTest -gt $idxSetV2Root -and $idxNpmPrune -gt $idxNpmTest -and
+    $installerText.Contains('Remove-Item Env:DF_CONTROL_V2_ROOT')
+) 'T-293/T-426/T-427: install-control-center.ps1 copies design-system, runs npm ci + ds:generate before build/test, sets DF_CONTROL_V2_ROOT for standalone tests, and prunes after'
 
 # T-296: Exercise provenance using a dependency-free synthetic plugin.
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
