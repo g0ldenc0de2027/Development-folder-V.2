@@ -144,6 +144,7 @@ function isMutatingInvocation(name, args) {
   if (name === 'app_mimo_desktop_gateway') return ['talk', 'report_event'].includes(args.action);
   if (name === 'app_cache_engine_action') return ['cas_get', 'cas_put', 'cas_prune', 'clear_local_cache', 'lint_prefix', 'compress_output'].includes(args.action);
   if (name === 'app_todo_action') return !['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args.action);
+  if (name === 'app_token_craft_guard_config') return args.action === 'update';
   return false;
 }
 

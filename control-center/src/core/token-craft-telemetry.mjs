@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,143 @@ function emptyPeriod() {
   };
 }
 
-export function emptyTokenCraftSummary(sourceState = 'missing') {
+export const DEFAULT_TOKEN_CRAFT_GUARD_CONFIG = Object.freeze({
+  mode: 'banner',
+  warnThresholds: [120_000, 150_000],
+  hardStopThreshold: 200_000,
+  autoHandoffThreshold: 150_000,
+  blockLongWaits: true,
+  longWaitContextThreshold: 150_000,
+  longWaitMinSec: 180,
+  warnIdleTtl: true,
+  idleTtlSec: 180,
+  warnModelSwitch: true,
+  autoWrapNoisyCommands: false,
+});
+
+const TC_GUARD_MODES = ['off', 'banner', 'hard_stop', 'auto_handoff'];
+
+function clampTcInt(v, min, max, fallback) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(v)));
+}
+
+export function resolveTokenCraftGuardPath(explicitPath = '') {
+  const clean = String(explicitPath || '').trim();
+  if (clean) return path.resolve(clean);
+  if (process.platform === 'win32') {
+    const base = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(base, 'token-craft', 'guard-settings.json');
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(xdg, 'token-craft', 'guard-settings.json');
+}
+
+export function normalizeTokenCraftGuardConfig(raw = {}) {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const mode = TC_GUARD_MODES.includes(r.mode) ? r.mode : DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.mode;
+  const rawWarns = Array.isArray(r.warnThresholds)
+    ? r.warnThresholds.slice(0, 8)
+    : DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.warnThresholds;
+  const warns = [...new Set(
+    rawWarns
+      .filter((x) => typeof x === 'number' && Number.isFinite(x))
+      .map((x) => clampTcInt(x, 50_000, 900_000, 120_000)),
+  )].sort((a, b) => a - b);
+  return {
+    mode,
+    warnThresholds: warns.length ? warns : [...DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.warnThresholds],
+    hardStopThreshold: clampTcInt(r.hardStopThreshold, 50_000, 900_000, DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.hardStopThreshold),
+    autoHandoffThreshold: clampTcInt(r.autoHandoffThreshold, 50_000, 900_000, DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.autoHandoffThreshold),
+    blockLongWaits: typeof r.blockLongWaits === 'boolean' ? r.blockLongWaits : DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.blockLongWaits,
+    longWaitContextThreshold: clampTcInt(r.longWaitContextThreshold, 50_000, 900_000, DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.longWaitContextThreshold),
+    longWaitMinSec: clampTcInt(r.longWaitMinSec, 60, 3600, DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.longWaitMinSec),
+    warnIdleTtl: typeof r.warnIdleTtl === 'boolean' ? r.warnIdleTtl : DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.warnIdleTtl,
+    idleTtlSec: clampTcInt(r.idleTtlSec, 60, 3600, DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.idleTtlSec),
+    warnModelSwitch: typeof r.warnModelSwitch === 'boolean' ? r.warnModelSwitch : DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.warnModelSwitch,
+    autoWrapNoisyCommands: typeof r.autoWrapNoisyCommands === 'boolean' ? r.autoWrapNoisyCommands : DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.autoWrapNoisyCommands,
+  };
+}
+
+function lstatIfExists(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function assertSafeGuardFilePath(targetPath) {
+  const dir = path.dirname(targetPath);
+  const parent = path.dirname(dir);
+  for (const candidateDir of parent && parent !== dir ? [parent, dir] : [dir]) {
+    const dirStat = lstatIfExists(candidateDir);
+    if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      throw new Error('TOKEN_CRAFT_GUARD_UNSAFE_DIR');
+    }
+  }
+  const targetStat = lstatIfExists(targetPath);
+  if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+    throw new Error('TOKEN_CRAFT_GUARD_UNSAFE_TARGET');
+  }
+}
+
+export function readTokenCraftGuardConfig({ configPath = '' } = {}) {
+  const primary = resolveTokenCraftGuardPath(configPath);
+  try {
+    const dirStat = fs.lstatSync(path.dirname(primary));
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return { ...normalizeTokenCraftGuardConfig(DEFAULT_TOKEN_CRAFT_GUARD_CONFIG), source: 'default' };
+    }
+    const st = fs.lstatSync(primary);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 65_536) {
+      return { ...normalizeTokenCraftGuardConfig(DEFAULT_TOKEN_CRAFT_GUARD_CONFIG), source: 'default' };
+    }
+    const parsed = JSON.parse(fs.readFileSync(primary, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...normalizeTokenCraftGuardConfig(DEFAULT_TOKEN_CRAFT_GUARD_CONFIG), source: 'default' };
+    }
+    return { ...normalizeTokenCraftGuardConfig(parsed), source: 'primary' };
+  } catch {
+    return { ...normalizeTokenCraftGuardConfig(DEFAULT_TOKEN_CRAFT_GUARD_CONFIG), source: 'default' };
+  }
+}
+
+export function writeTokenCraftGuardConfig(patch = {}, { configPath = '' } = {}) {
+  const target = resolveTokenCraftGuardPath(configPath);
+  assertSafeGuardFilePath(target);
+
+  const current = readTokenCraftGuardConfig({ configPath });
+  const safePatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+  const next = normalizeTokenCraftGuardConfig({ ...current, ...safePatch });
+  const payload = { ...next, updatedAtUtc: new Date().toISOString() };
+  const body = JSON.stringify(payload, null, 2);
+
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  assertSafeGuardFilePath(target);
+
+  const tmp = path.join(dir, `.guard-settings.${process.pid}.${crypto.randomUUID()}.tmp`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    fs.writeSync(fd, body, null, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, target);
+    return { ok: true, source: 'primary', config: { ...next, updatedAtUtc: payload.updatedAtUtc } };
+  } catch (err) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+export function emptyTokenCraftSummary(sourceState = 'missing', { guardConfigPath = '' } = {}) {
   return {
     available: false,
     sourceState,
@@ -35,6 +172,7 @@ export function emptyTokenCraftSummary(sourceState = 'missing') {
     },
     byKind: {},
     recentRuns: [],
+    guardConfig: readTokenCraftGuardConfig({ configPath: guardConfigPath }),
   };
 }
 
@@ -137,6 +275,7 @@ export function readTokenCraftSummary({
   dbPath = '',
   usdPer1MTokens = 2.0,
   recentLimit = 5,
+  guardConfigPath = '',
 } = {}) {
   const explicitProvided = Boolean(String(dbPath || '').trim() || String(process.env.TOKEN_CRAFT_DB || '').trim());
   const targetPath = resolveTokenCraftDbPath(dbPath);
@@ -155,7 +294,7 @@ export function readTokenCraftSummary({
   }
 
   if (opened.state !== 'ready' || !opened.db) {
-    return emptyTokenCraftSummary(opened.state === 'unreadable' ? 'unreadable' : 'missing');
+    return emptyTokenCraftSummary(opened.state === 'unreadable' ? 'unreadable' : 'missing', { guardConfigPath });
   }
 
   try {
@@ -163,9 +302,10 @@ export function readTokenCraftSummary({
     return {
       ...summary,
       storageMode: summary.sourceState === 'unsupported' ? 'unsupported' : opened.mode,
+      guardConfig: readTokenCraftGuardConfig({ configPath: guardConfigPath }),
     };
   } catch {
-    return emptyTokenCraftSummary('unreadable');
+    return emptyTokenCraftSummary('unreadable', { guardConfigPath });
   } finally {
     try {
       opened.db.close();

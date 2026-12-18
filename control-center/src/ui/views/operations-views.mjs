@@ -1112,6 +1112,51 @@ function craftRowChange(row) {
   return esc(change.percent + ' (' + change.count + ')');
 }
 
+function clampUiK(val, fallback) {
+  const k = Math.round(Number(val) / 1000);
+  return Number.isFinite(k) && k > 0 ? Math.max(50, Math.min(900, k)) : fallback;
+}
+
+function renderTokenCraftGuardSubpanel(guardConfig) {
+  const g = guardConfig && typeof guardConfig === 'object' ? guardConfig : {};
+  const warn1K = clampUiK(g.warnThresholds?.[0] ?? 120_000, 120);
+  const warn2K = clampUiK(g.warnThresholds?.[1] ?? 150_000, 150);
+  const stopK = clampUiK(g.hardStopThreshold ?? 200_000, 200);
+  const handoffK = clampUiK(g.autoHandoffThreshold ?? 150_000, 150);
+  const activeMode = ['off', 'banner', 'hard_stop', 'auto_handoff'].includes(g.mode) ? g.mode : 'banner';
+  const guardModes = [
+    { id: 'off', label: 'Выкл' },
+    { id: 'banner', label: 'Ур. 1: Баннеры' },
+    { id: 'hard_stop', label: 'Ур. 2: Авто-стоп' },
+    { id: 'auto_handoff', label: 'Ур. 3: Авто-переезд' },
+  ];
+  return `
+        <div class="sub-box" id="token-craft-guard-panel" style="margin-top:10px;">
+          <div class="inline-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <div>
+              <strong>🛡 Авто-защита контекста и KV-кэша (Live Hooks)</strong>
+              <span class="pill pill-info">${esc(activeMode)}</span>
+            </div>
+            <div class="inline-actions" style="flex-wrap:wrap;gap:6px;">
+              ${guardModes.map((m) => `<button type="button" class="btn btn-sm ${activeMode === m.id ? 'btn-primary' : ''}" data-action="set-tc-guard-mode" data-mode="${esc(m.id)}">${esc(m.label)}</button>`).join('')}
+            </div>
+          </div>
+          <div class="field-row" style="gap:12px;margin-bottom:8px;flex-wrap:wrap;">
+            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-block-waits" ${g.blockLongWaits !== false ? 'checked' : ''} /><span>Блок длинных ожиданий (&gt;3м при &gt;=150K)</span></label>
+            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-idle-ttl" ${g.warnIdleTtl !== false ? 'checked' : ''} /><span>Предупр. о паузах TTL (&gt;3м)</span></label>
+            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-model-switch" ${g.warnModelSwitch !== false ? 'checked' : ''} /><span>Предупр. о смене модели (&gt;=150K)</span></label>
+            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-auto-wrap" ${g.autoWrapNoisyCommands ? 'checked' : ''} /><span>Авто-сжатие шумных команд (tc run)</span></label>
+          </div>
+          <div class="field-row" style="gap:8px;align-items:flex-end;flex-wrap:wrap;">
+            <div class="field"><label>Баннер 1 (K)</label><input class="input" type="number" id="tcg-warn1" min="50" max="900" value="${esc(warn1K)}" style="width:90px;" /></div>
+            <div class="field"><label>Баннер 2 (K)</label><input class="input" type="number" id="tcg-warn2" min="50" max="900" value="${esc(warn2K)}" style="width:90px;" /></div>
+            <div class="field"><label>Авто-стоп (K)</label><input class="input" type="number" id="tcg-stop" min="50" max="900" value="${esc(stopK)}" style="width:95px;" /></div>
+            <div class="field"><label>Авто-переезд (K)</label><input class="input" type="number" id="tcg-handoff" min="50" max="900" value="${esc(handoffK)}" style="width:105px;" /></div>
+            <button type="button" class="btn btn-sm btn-primary" data-action="save-tc-guard">Сохранить настройки</button>
+          </div>
+        </div>`;
+}
+
 export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
   const tc = usage?.tokenCraft || {};
   const checked = tc.checkedAtUtc ? 'Проверено: ' + formatCheckTimestamp(tc.checkedAtUtc) : 'Время проверки неизвестно';
@@ -1141,6 +1186,7 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
         <div class="panel-body">${available ? 'За этот период запусков не было.' : 'Данные за этот период недоступны.'}
           ${!available ? esc(craftIssue(tc)) : ''}
           <div class="section-sub">${esc(checked)}</div>
+          ${renderTokenCraftGuardSubpanel(tc.guardConfig)}
         </div>
       </div>`;
   }
@@ -1224,6 +1270,7 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
               </tbody>
             </table>
           </div>` : '<div class="section-sub">Подробности запусков за этот период недоступны.</div>'}
+        ${renderTokenCraftGuardSubpanel(tc.guardConfig)}
       </div>
     </div>`;
 }
