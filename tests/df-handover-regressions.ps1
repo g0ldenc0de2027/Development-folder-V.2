@@ -1084,6 +1084,38 @@ try {
 
         $preSigErr = Test-DfCleanRoomHandover -ArchivePath $fullZip -DeliveryMode 'SaaS' -ExpectedKeyFingerprint ('f' * 64)
         Assert-That ($preSigErr.status -ceq 'fail' -and $preSigErr.verifiedFiles -eq 0 -and $preSigErr.archiveIntact -eq $false -and $preSigErr.archiveIntegrity -ceq 'NOT_RUN') 'P1-03: Test-DfCleanRoomHandover aborts before extracting ZIP when signature verification fails'
+
+        # P10 (Wave 3): CleanRoom CycloneDX structural SBOM validation + Decommissioning readiness gate
+        $stubSbomZip = Join-Path $fixtureRoot 'stub-sbom.zip'
+        Copy-Item -LiteralPath $fullZip -Destination $stubSbomZip
+        $sbFs = [IO.File]::Open($stubSbomZip, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+        try {
+            $sbZip = [IO.Compression.ZipArchive]::new($sbFs, [IO.Compression.ZipArchiveMode]::Update)
+            try {
+                $eOldSbom = $sbZip.GetEntry('sbom.cdx.json')
+                if ($null -ne $eOldSbom) { $eOldSbom.Delete() }
+                $eNewSbom = $sbZip.CreateEntry('sbom.cdx.json')
+                $swSbom = [IO.StreamWriter]::new($eNewSbom.Open(), $utf8)
+                $swSbom.Write('{"bomFormat":"CycloneDX"}' + "`n")
+                $swSbom.Dispose()
+            } finally { $sbZip.Dispose() }
+        } finally { $sbFs.Dispose() }
+        $crStubSbom = Test-DfCleanRoomHandover -ArchivePath $stubSbomZip
+        $stubCodes = @($crStubSbom.findings | ForEach-Object { $_['code'] })
+        Assert-That ($crStubSbom.status -ceq 'fail' -and ($stubCodes -ccontains 'CLEANROOM_INVALID_SBOM')) 'P10: Test-DfCleanRoomHandover rejects CycloneDX SBOM missing specVersion/version/components'
+
+        $decommDir = Join-Path $fixtureRoot 'p10-decomm'
+        [void][IO.Directory]::CreateDirectory($decommDir)
+        [IO.File]::WriteAllText((Join-Path $decommDir 'RETIRED-CHECKLIST.md'), "# Retired Checklist`n- [ ] Rotate secrets`n- [x] Export handover`n", $utf8)
+        $decommFail = Test-DfDecommissioningReadiness -ProjectRoot $decommDir
+        Assert-That ($decommFail.status -ceq 'fail' -and -not $decommFail.readyForDecommission -and $decommFail.uncheckedItems -eq 1) 'P10: Test-DfDecommissioningReadiness blocks when RETIRED-CHECKLIST.md has unchecked items'
+        [IO.File]::WriteAllText((Join-Path $decommDir 'RETIRED-CHECKLIST.md'), "# Retired Checklist`n- [x] Rotate secrets`n- [x] Export handover`n", $utf8)
+        $crReportJson = Join-Path $fixtureRoot 'p10-cr-report.json'
+        [IO.File]::WriteAllText($crReportJson, '{"status":"pass"}' + "`n", $utf8)
+        $bakManJson = Join-Path $fixtureRoot 'p10-bak-manifest.json'
+        [IO.File]::WriteAllText($bakManJson, '{"fileCount":3}' + "`n", $utf8)
+        $decommPass = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson
+        Assert-That ($decommPass.status -ceq 'pass' -and $decommPass.readyForDecommission -and $decommPass.uncheckedItems -eq 0) 'P10: Test-DfDecommissioningReadiness passes when checklist, cleanroom, and backup are verified'
     } finally {
         $g9SignerKey.Dispose()
         $g10SignerKey.Dispose()

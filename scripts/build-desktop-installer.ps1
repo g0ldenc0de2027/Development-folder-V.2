@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$OutDir,
     [string]$Version = '1.0.0-v3.22',
     [string]$UiBundlePath = '',
+    [switch]$RequireUiBundle,
     [switch]$BuildExe,
     [switch]$Json
 )
@@ -107,7 +108,12 @@ try {
         $defaultUiBundle = Join-Path $repoRoot 'control-center/dist/app.html'
         if (Test-Path -LiteralPath $defaultUiBundle -PathType Leaf) { $defaultUiBundle } else { '' }
     }
-    if (-not [string]::IsNullOrWhiteSpace($resolvedUiBundle)) {
+    $uiBundled = -not [string]::IsNullOrWhiteSpace($resolvedUiBundle)
+    if ($RequireUiBundle -and -not $uiBundled) {
+        throw 'INSTALLER_UI_BUNDLE_REQUIRED'
+    }
+    $edition = if ($uiBundled) { 'full-with-ui' } else { 'shell-only' }
+    if ($uiBundled) {
         [void][IO.Directory]::CreateDirectory((Join-Path $stagingDir 'ui'))
         Copy-Item -LiteralPath $resolvedUiBundle -Destination (Join-Path $stagingDir 'ui/app.html') -Force
     }
@@ -543,6 +549,8 @@ Write-Output ([pscustomobject][ordered]@{
     $manifest = [ordered]@{
             schemaVersion   = 1
             version         = $Version
+            edition         = $edition
+            uiBundled       = $uiBundled
             runtimeModel    = '3-runtime-boundary-node-shell'
             zeroRepoExe     = $true
             checksumsFile   = $versionedSumsName

@@ -196,6 +196,18 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     $manB = Invoke-DesktopBuild $outB
     Assert-That ($manA.artifacts[0].sha256 -ceq $manB.artifacts[0].sha256 -and (Test-Path -LiteralPath (Join-Path $outA 'SHA256SUMS.txt'))) 'Desktop build produces deterministic reproducible ZIP SHA-256 across builds'
 
+    # P10 (Wave 3): Desktop installer honesty (edition, uiBundled, -RequireUiBundle)
+    $tmpUiHtml = Join-Path $tmpRoot 'fake-ui.html'
+    [IO.File]::WriteAllText($tmpUiHtml, '<!doctype html><title>UI</title>')
+    $outFullUi = Join-Path $tmpRoot 'out-full-ui'
+    $manFullUi = (@(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outFullUi -Version '1.0.0-p10' -UiBundlePath $tmpUiHtml -RequireUiBundle -Json 2>&1) -join "`n") | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $manFullUi.edition -ceq 'full-with-ui' -and $manFullUi.uiBundled -eq $true) 'P10: build-desktop-installer records edition=full-with-ui and uiBundled=true when UI bundle is included'
+    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'control-center/dist/app.html') -PathType Leaf)) {
+        Assert-That ($manB.edition -ceq 'shell-only' -and $manB.uiBundled -eq $false) 'P10: build-desktop-installer marks package without bundled UI honestly as shell-only'
+        $reqUiOut = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir (Join-Path $tmpRoot 'out-req-fail') -Version '1.0.0-p10' -RequireUiBundle -Json 2>&1)
+        Assert-That ($LASTEXITCODE -ne 0 -and ($reqUiOut -join "`n").Contains('INSTALLER_UI_BUNDLE_REQUIRED')) 'P10: build-desktop-installer -RequireUiBundle fails closed when UI bundle is absent'
+    }
+
 
     # Exercise the builder's exit contract with a handle held until the child process exits.
     $faultSource = Join-Path $tmpRoot 'fault-source'

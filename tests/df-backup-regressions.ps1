@@ -496,6 +496,39 @@ try {
         -not $driftDrill.rpoTargetOk -and
         @($driftDrill.rpoMismatchPaths | Where-Object { $_ -like '*config/drift-check.json' }).Count -ge 1
     ) 'B05: Test-DfBackupRestoreDrill detects non-catalog studio file differences in rpoTargetOk'
+
+    # P10 (Wave 3): Workspace backup map + online SQLite VACUUM INTO snapshots
+    $wsRoot = Join-Path $fixtureRoot 'p10-workspace-src'
+    [void][IO.Directory]::CreateDirectory((Join-Path $wsRoot 'rules'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $wsRoot 'orchestrator/data'))
+    [IO.File]::WriteAllText((Join-Path $wsRoot 'rules/r.md'), "# Rule`n", $utf8)
+    $liveDb = Join-Path $wsRoot 'orchestrator/data/arbiter-ledger.sqlite'
+    $seedJs = 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(process.argv[1]); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT); INSERT INTO t VALUES (1, ''wal-ok'');"); db.close();'
+    $nodeBin = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+    & $nodeBin --disable-warning=ExperimentalWarning -e $seedJs $liveDb
+    if ($LASTEXITCODE -ne 0) { throw 'Failed seeding WAL SQLite fixture for P10 test' }
+
+    $wsMap = Get-DfWorkspaceBackupMap -ProjectRoot $wsRoot
+    Assert-That (
+        ($wsMap.included -ccontains 'rules/') -and
+        (@($wsMap.sqliteSources | Where-Object { $_.exists -and $_.backupMethod -ceq 'VACUUM_INTO' }).Count -ge 1)
+    ) 'P10: Get-DfWorkspaceBackupMap classifies included dirs and detects WAL SQLite sources needing VACUUM INTO'
+
+    $snapBakDir = Join-Path $fixtureRoot 'p10-sqlite-bak-out'
+    $snapBak = Invoke-DfBackupRun -ProjectRoot $wsRoot -OutDir $snapBakDir -SqliteDbSnapshots @{ arbiter = $liveDb }
+    $snapVer = Test-DfBackupArchive -ArchivePath $snapBak.archivePath
+    Assert-That (
+        $snapBak.sqliteSnapshotCount -eq 1 -and
+        $snapVer.status -ceq 'pass' -and
+        (@($snapBak.files | Where-Object { $_.path -ceq 'sqlite-snapshots/arbiter.sqlite' }).Count -eq 1)
+    ) 'P10: Invoke-DfBackupRun creates consistent VACUUM INTO SQLite snapshot verified by Test-DfBackupArchive'
+
+    $snapExtract = Join-Path $fixtureRoot 'p10-sqlite-extract'
+    $null = Restore-DfBackupArchive -ArchivePath $snapBak.archivePath -OutDir $snapExtract
+    $restoredDb = Join-Path $snapExtract 'sqlite-snapshots/arbiter.sqlite'
+    $verifyJs = 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(process.argv[1], { readOnly: true }); const chk = db.prepare("PRAGMA integrity_check").get(); const row = db.prepare("SELECT val FROM t WHERE id=1").get(); console.log(chk.integrity_check + "|" + row.val); db.close();'
+    $dbCheckOut = (& $nodeBin --disable-warning=ExperimentalWarning -e $verifyJs $restoredDb) -join ''
+    Assert-That ($LASTEXITCODE -eq 0 -and $dbCheckOut.Trim() -ceq 'ok|wal-ok') 'P10: restored VACUUM INTO SQLite snapshot passes PRAGMA integrity_check and preserves WAL rows'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

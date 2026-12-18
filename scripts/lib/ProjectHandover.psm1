@@ -1308,8 +1308,23 @@ function Test-DfCleanRoomHandover {
                 $hasSbom = $true
                 try {
                     $sbomObj = [IO.File]::ReadAllText($sbomPath, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
-                    if (-not $sbomObj -or [string]$sbomObj['bomFormat'] -cne 'CycloneDX') {
-                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_INVALID_SBOM' -Target 'sbom.cdx.json' -Message 'sbom.cdx.json is not valid CycloneDX format.'
+                    $sbomValid = ($null -ne $sbomObj) -and
+                        ([string]$sbomObj['bomFormat'] -ceq 'CycloneDX') -and
+                        ([string]$sbomObj['specVersion'] -cmatch '\A\d+\.\d+(?:\.\d+)?\z') -and
+                        ($sbomObj.ContainsKey('version') -and ([int]$sbomObj['version'] -ge 1)) -and
+                        ($sbomObj.ContainsKey('components') -and ($sbomObj['components'] -is [System.Collections.IList]))
+                    if ($sbomValid) {
+                        foreach ($comp in @($sbomObj['components'])) {
+                            if (-not ($comp -is [System.Collections.IDictionary]) -or
+                                [string]::IsNullOrWhiteSpace([string]$comp['name']) -or
+                                [string]::IsNullOrWhiteSpace([string]$comp['version'])) {
+                                $sbomValid = $false
+                                break
+                            }
+                        }
+                    }
+                    if (-not $sbomValid) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_INVALID_SBOM' -Target 'sbom.cdx.json' -Message 'sbom.cdx.json failed CycloneDX structural validation (bomFormat/specVersion/version/components).'
                     }
                 } catch {
                     Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'CLEANROOM_INVALID_SBOM' -Target 'sbom.cdx.json' -Message 'sbom.cdx.json failed JSON validation.'
@@ -2981,6 +2996,93 @@ function Test-DfFourWayAcceptanceSplit {
     return [pscustomobject][ordered]@{ allowed = $true; stage = $canonicalStage; reason = $null }
 }
 
+function Test-DfDecommissioningReadiness {
+    <#
+    .SYNOPSIS
+    Verifies project decommissioning (RETIRED) checklist completion, Clean-Room verification, and backup archive readiness.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$CleanRoomReportPath = '',
+        [string]$BackupManifestPath = ''
+    )
+
+    $root = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
+    if (-not [IO.Directory]::Exists($root)) { throw 'DECOMM_PROJECT_NOT_DIR' }
+
+    $findings = [Collections.Generic.List[object]]::new()
+    $uncheckedCount = 0
+
+    $checklistPath = Join-Path $root 'RETIRED-CHECKLIST.md'
+    if (-not [IO.File]::Exists($checklistPath)) {
+        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CHECKLIST_MISSING' -Target 'RETIRED-CHECKLIST.md' -Message 'RETIRED-CHECKLIST.md is required before decommissioning.'
+    } else {
+        $chkRaw = [IO.File]::ReadAllText($checklistPath, $script:HandoverUtf8)
+        $uncheckedMatches = [regex]::Matches($chkRaw, '(?m)^\s*-\s*\[\s\]')
+        $uncheckedCount = $uncheckedMatches.Count
+        if ($uncheckedCount -gt 0) {
+            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_UNCHECKED_ITEMS' -Target 'RETIRED-CHECKLIST.md' -Message "RETIRED-CHECKLIST.md still has $uncheckedCount unchecked item(s)."
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($CleanRoomReportPath)) {
+        $safeCr = Assert-HandoverLocalPath -Path $CleanRoomReportPath -MustExist $false
+        if (-not [IO.File]::Exists($safeCr)) {
+            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room report file not found.'
+        } else {
+            try {
+                $crObj = [IO.File]::ReadAllText($safeCr, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
+                if (-not $crObj -or [string]$crObj['status'] -cne 'pass') {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room handover verification did not pass.'
+                }
+            } catch {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room report failed JSON parse.'
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($BackupManifestPath)) {
+        $safeBak = Assert-HandoverLocalPath -Path $BackupManifestPath -MustExist $false
+        if (-not [IO.File]::Exists($safeBak)) {
+            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest file not found.'
+        } else {
+            try {
+                $bakObj = [IO.File]::ReadAllText($safeBak, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
+                $fileCnt = if ($bakObj -and $bakObj.ContainsKey('fileCount')) { [int]$bakObj['fileCount'] } else { 0 }
+                if ($fileCnt -le 0) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest records zero protected files.'
+                }
+            } catch {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest failed JSON parse.'
+            }
+        }
+    }
+
+    $lcPath = Join-Path $root 'plan/lifecycle-state.json'
+    if ([IO.File]::Exists($lcPath)) {
+        try {
+            $lcObj = [IO.File]::ReadAllText($lcPath, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
+            $state = [string]$lcObj['currentState']
+            if ($state -cin @('IN_PROGRESS', 'IMPLEMENTING')) {
+                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_ACTIVE_LIFECYCLE_STATE' -Target 'plan/lifecycle-state.json' -Message "Project lifecycle state is still active ($state)."
+            }
+        } catch {
+            Add-CleanRoomFinding -Findings $findings -Severity 'WARN' -Code 'DECOMM_LIFECYCLE_UNREADABLE' -Target 'plan/lifecycle-state.json' -Message 'Could not parse plan/lifecycle-state.json.'
+        }
+    }
+
+    $errCount = @($findings | Where-Object { $_['severity'] -ceq 'ERROR' }).Count
+    return [pscustomobject][ordered]@{
+        schemaVersion        = 1
+        status               = if ($errCount -eq 0) { 'pass' } else { 'fail' }
+        readyForDecommission = ($errCount -eq 0)
+        uncheckedItems       = $uncheckedCount
+        errorCount           = $errCount
+        findings             = @($findings)
+    }
+}
+
 Export-ModuleMember -Function @(
     'Export-DfHandoverPack',
     'New-DfUatScript',
@@ -2989,5 +3091,6 @@ Export-ModuleMember -Function @(
     'Test-DfDeliveryClaimsGuard',
     'Get-HandoverFileSha256Hex',
     'Test-DfInstalledArtifactSmokeVerify',
-    'Test-DfFourWayAcceptanceSplit'
+    'Test-DfFourWayAcceptanceSplit',
+    'Test-DfDecommissioningReadiness'
 )
