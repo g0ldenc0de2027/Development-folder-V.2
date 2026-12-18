@@ -8,6 +8,7 @@ import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-anal
 import './views/engineering-views.mjs';
 import './views/design-system-view.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
+import { OPERATOR_SCREENS, renderOperatorWorkbench } from './views/operator-desk-view.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
 import { createCrossIdeHandoffSession } from '../core/cross-ide-handoff.mjs';
@@ -22,6 +23,14 @@ function readSavedTheme() {
     return v === 'light' || v === 'dark' ? v : 'auto';
   } catch {
     return 'auto';
+  }
+}
+
+function readSavedOperatorDraft() {
+  try {
+    return window.localStorage?.getItem('df-cc-operator-draft') || '';
+  } catch {
+    return '';
   }
 }
 
@@ -58,6 +67,9 @@ function applyDesignSystemAttrs(dashboard) {
 
 const state = {
   dashboard: null,
+  operatorMode: false,
+  operatorScreen: 'today',
+  operatorDraft: readSavedOperatorDraft(),
   activeGroup: 'projects',
   activeTab: 'mission-control',
   lastTabByGroup: {},
@@ -637,7 +649,9 @@ function render() {
   const activeGroupObj = groups.find((g) => g.id === activeGroupId) || groups[0];
   const groupModules = modules.filter((m) => (m.group || 'projects') === activeGroupId);
   const viewPlugin = getView(activeMod?.id || 'mission-control');
-  const bodyHtml = viewPlugin ? viewPlugin.render(state) : '<div class="section-sub">Раздел не зарегистрирован.</div>';
+  const bodyHtml = state.operatorMode
+    ? renderOperatorWorkbench(d, state)
+    : (viewPlugin ? viewPlugin.render(state) : '<div class="section-sub">Раздел не зарегистрирован.</div>');
 
   const analyticsProjects = Array.isArray(pa.projects) ? pa.projects : [];
   const activeAnalyticsProj = getSelectedAnalyticsProject(state);
@@ -694,6 +708,7 @@ function render() {
             <select class="select" style="width:auto;max-width:190px;padding:4px 8px;font-size:11.5px;" id="analytics-project-select" title="Активный проект">
               ${analyticsProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === activeAnalyticsProj?.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
             </select>` : ''}
+          <button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (5 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>
           <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${esc(themeLabels[state.themeMode] || '🌓 Auto')}</button>
           <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
           <label class="inline-actions section-sub" style="cursor:pointer;">
@@ -1037,6 +1052,16 @@ document.addEventListener('keydown', (ev) => {
 
   if ((ev.ctrlKey || ev.metaKey) && isKeyK) {
     ev.preventDefault();
+    if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+      ev.preventDefault();
+      const ids = OPERATOR_SCREENS.map((s) => s.id);
+      const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
+      const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
+      state.operatorScreen = ids[nextIdx];
+      render();
+      document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
+      return;
+    }
     if (state.cmdPaletteOpen) {
       closeCmdPalette({ restoreFocus: true });
       render();
@@ -1135,7 +1160,17 @@ document.addEventListener('keydown', (ev) => {
         ae.blur();
         return;
       }
-      if (state.cmdPaletteOpen) {
+      if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+      ev.preventDefault();
+      const ids = OPERATOR_SCREENS.map((s) => s.id);
+      const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
+      const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
+      state.operatorScreen = ids[nextIdx];
+      render();
+      document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
+      return;
+    }
+    if (state.cmdPaletteOpen) {
         closeCmdPalette({ restoreFocus: true });
         return render();
       }
@@ -1766,6 +1801,17 @@ document.addEventListener('click', async (ev) => {
       return;
     }
 
+    if (action === 'toggle-operator-mode') {
+      state.operatorMode = !state.operatorMode;
+      return render();
+    }
+    if (action === 'set-operator-screen') {
+      const nextScreen = btn.dataset.screen || 'today';
+      if (OPERATOR_SCREENS.some((s) => s.id === nextScreen)) {
+        state.operatorScreen = nextScreen;
+      }
+      return render();
+    }
     if (action === 'cycle-theme') {
       const next = state.themeMode === 'auto' ? 'light' : (state.themeMode === 'light' ? 'dark' : 'auto');
       state.themeMode = next;
@@ -2953,6 +2999,12 @@ document.addEventListener('input', (ev) => {
   }
   else if (id === 'v2-task-search') {
     renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id);
+  }
+  else if (id === 'operator-task-draft') {
+    state.operatorDraft = ev.target.value;
+    try {
+      window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft);
+    } catch {}
   }
   else if (id === 'cmdk-search-input') {
     renderWithCaretPreserved(() => { state.cmdQuery = ev.target.value; state.cmdSelectedIdx = 0; }, id);

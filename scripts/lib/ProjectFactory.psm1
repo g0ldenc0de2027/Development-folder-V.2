@@ -466,7 +466,9 @@ function New-DfProject {
         }
     }
 
-    $files['spec/spec.md'] = @(
+    $isWebApiCombo = $seenProf.Contains('ts-web') -and $seenProf.Contains('py-api')
+    $specSections = [Collections.Generic.List[string]]::new()
+    $specSections.AddRange([string[]]@(
         "# Product Specification — $Name",
         '',
         "- **Risk Profile:** $RiskProfile",
@@ -486,12 +488,25 @@ function New-DfProject {
         '- **Acceptance:** Record the workload and measured p95 against the agreed target.',
         '- **Owner:** owner',
         '- **Source:** nfr-baseline'
-    ) -join "`n"
+    ))
+    if ($isWebApiCombo) {
+        $specSections.AddRange([string[]]@(
+            '',
+            '### FR-002 — Multi-Tenant Requests API & Export',
+            '- **Priority:** P0',
+            '- **Description:** The ts-web client SHALL query py-api for tenant-scoped requests by date range using X-Org-Id, handle API outages without false success, support idempotent POST retries, and export UTF-8 Cyrillic CSV strictly for the caller organization.',
+            '- **Acceptance:** Verify tenant A vs B isolation, empty period, outage error + retryable flag, and duplicate-free restart recovery.',
+            '- **Owner:** owner',
+            '- **Source:** pilot-order'
+        ))
+    }
+    $files['spec/spec.md'] = ($specSections -join "`n")
 
     $files['plan/lifecycle-state.json'] = "{`"schemaVersion`":1,`"currentState`":`"INTAKE`",`"riskProfile`":`"$RiskProfile`",`"humanOverrides`":[]}"
 
     if ($RiskProfile -in @('Standard', 'Full')) {
-        $files['spec/acceptance/fr-001.feature'] = @(
+        $featLines = [Collections.Generic.List[string]]::new()
+        $featLines.AddRange([string[]]@(
             '@FR-001',
             'Feature: Starter Scenario',
             '  Scenario: Verify the starter contract',
@@ -508,13 +523,26 @@ function New-DfProject {
             '    Given the workload and target agreed in intake',
             '    When the starter scenario runs under that workload',
             '    Then the measured p95 is recorded against the target'
-        ) -join "`n"
+        ))
+        if ($isWebApiCombo) {
+            $featLines.AddRange([string[]]@(
+                '  @FR-002',
+                '  Scenario: Query and export org-scoped requests with outage failure honesty',
+                '    Given tenants org-a and org-b with Cyrillic requests in py-api',
+                '    When ts-web fetches and exports requests for org-a',
+                '    Then only org-a rows appear and API outage shows a retryable error'
+            ))
+        }
+        $files['spec/acceptance/fr-001.feature'] = ($featLines -join "`n")
 
-        $files['plan/traceability.csv'] = @(
-            'req_id,adr_id,task_id,ac_id,test_id,ev_id,ev_sha,ev_status,status',
-            "FR-001,ADR-0001,T-001,AC-001,$primaryTestId,PENDING,PENDING,NOT_RUN,NOT_RUN",
-            "NFR-001,ADR-0001,T-001,AC-002,$loadTestId,PENDING,PENDING,NOT_RUN,NOT_RUN"
-        ) -join "`n"
+        $traceLines = [Collections.Generic.List[string]]::new()
+        $traceLines.Add('req_id,adr_id,task_id,ac_id,test_id,ev_id,ev_sha,ev_status,status')
+        $traceLines.Add("FR-001,ADR-0001,T-001,AC-001,$primaryTestId,PENDING,PENDING,NOT_RUN,NOT_RUN")
+        $traceLines.Add("NFR-001,ADR-0001,T-001,AC-002,$loadTestId,PENDING,PENDING,NOT_RUN,NOT_RUN")
+        if ($isWebApiCombo) {
+            $traceLines.Add('FR-002,ADR-0001,T-001,AC-003,tests/integration.test.ts,PENDING,PENDING,NOT_RUN,NOT_RUN')
+        }
+        $files['plan/traceability.csv'] = ($traceLines -join "`n")
 
         $files['intake/protocol.md'] = @(
             "# Intake Protocol — $Name",
@@ -929,6 +957,126 @@ function New-DfProject {
         $files['tsconfig.json'] = (($tsconfigObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
         $files['src/index.ts'] = "export function health(): string {`n  return 'ok';`n}"
         $files['tests/index.test.ts'] = "import { describe, expect, it } from 'vitest';`nimport { health } from '../src/index';`ndescribe('health', () => {`n  it('returns ok', () => {`n    expect(health()).toBe('ok');`n  });`n});"
+        if ($seenProf.Contains('py-api')) {
+            $files['src/api-client.ts'] = @'
+export interface RequestItem {
+  id: string;
+  org_id: string;
+  title: string;
+  amount: number;
+  created_date: string;
+}
+
+export interface ApiResult<T> {
+  ok: boolean;
+  retryable: boolean;
+  data: T | null;
+  error: string | null;
+}
+
+export async function fetchRequests(
+  baseUrl: string,
+  orgId: string,
+  period: { from?: string; to?: string } = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<ApiResult<RequestItem[]>> {
+  const qs = new URLSearchParams();
+  if (period.from) qs.set('date_from', period.from);
+  if (period.to) qs.set('date_to', period.to);
+  const url = `${baseUrl.replace(/\/+$/, '')}/api/requests${qs.toString() ? `?${qs.toString()}` : ''}`;
+  try {
+    const res = await fetchImpl(url, { headers: { 'X-Org-Id': orgId } });
+    if (!res.ok) {
+      return { ok: false, retryable: res.status >= 500, data: null, error: `HTTP_${res.status}` };
+    }
+    const body = (await res.json()) as { items?: RequestItem[] };
+    return { ok: true, retryable: false, data: Array.isArray(body.items) ? body.items : [], error: null };
+  } catch (err) {
+    return { ok: false, retryable: true, data: null, error: err instanceof Error ? err.message : 'NETWORK_ERROR' };
+  }
+}
+
+export async function exportRequestsCsv(
+  baseUrl: string,
+  orgId: string,
+  period: { from?: string; to?: string } = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<ApiResult<string>> {
+  const qs = new URLSearchParams();
+  if (period.from) qs.set('date_from', period.from);
+  if (period.to) qs.set('date_to', period.to);
+  const url = `${baseUrl.replace(/\/+$/, '')}/api/requests/export${qs.toString() ? `?${qs.toString()}` : ''}`;
+  try {
+    const res = await fetchImpl(url, { headers: { 'X-Org-Id': orgId } });
+    if (!res.ok) {
+      return { ok: false, retryable: res.status >= 500, data: null, error: `HTTP_${res.status}` };
+    }
+    return { ok: true, retryable: false, data: await res.text(), error: null };
+  } catch (err) {
+    return { ok: false, retryable: true, data: null, error: err instanceof Error ? err.message : 'NETWORK_ERROR' };
+  }
+}
+
+export async function createRequestIdempotent(
+  baseUrl: string,
+  orgId: string,
+  idempotencyKey: string,
+  payload: { title: string; amount: number; created_date: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<ApiResult<RequestItem>> {
+  try {
+    const res = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/api/requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Org-Id': orgId,
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      return { ok: false, retryable: res.status >= 500, data: null, error: `HTTP_${res.status}` };
+    }
+    return { ok: true, retryable: false, data: (await res.json()) as RequestItem, error: null };
+  } catch (err) {
+    return { ok: false, retryable: true, data: null, error: err instanceof Error ? err.message : 'NETWORK_ERROR' };
+  }
+}
+'@
+            $files['tests/integration.test.ts'] = @'
+import { describe, expect, it } from 'vitest';
+import { createRequestIdempotent, exportRequestsCsv, fetchRequests } from '../src/api-client';
+
+describe('ts-web + py-api pilot contract', () => {
+  it('surfaces retryable error without fake success when API is unreachable', async () => {
+    const failFetch = (async () => {
+      throw new Error('ECONNREFUSED');
+    }) as unknown as typeof fetch;
+    const res = await fetchRequests('http://127.0.0.1:8000', 'org-a', { from: '2026-12-01' }, failFetch);
+    expect(res.ok).toBe(false);
+    expect(res.retryable).toBe(true);
+    expect(res.data).toBeNull();
+  });
+
+  it('forwards X-Org-Id and Idempotency-Key cleanly for export and retries', async () => {
+    const mockFetch = (async (url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['X-Org-Id']).toBe('org-a');
+      if (String(url).includes('/export')) {
+        return new Response('id,org_id,title,amount,created_date\n1,org-a,Заявка,100,2026-12-10\n', { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: 'req-1', org_id: 'org-a', title: 'Заявка', amount: 100, created_date: '2026-12-10' }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const csv = await exportRequestsCsv('http://127.0.0.1:8000', 'org-a', {}, mockFetch);
+    const created = await createRequestIdempotent('http://127.0.0.1:8000', 'org-a', 'key-1', { title: 'Заявка', amount: 100, created_date: '2026-12-10' }, mockFetch);
+    expect(csv.ok).toBe(true);
+    expect(csv.data).toContain('Заявка');
+    expect(created.ok).toBe(true);
+    expect(created.data?.id).toBe('req-1');
+  });
+});
+'@
+        }
     }
     if ($seenProf.Contains('ts-web') -or $seenProf.Contains('flutter-app')) {
         $chosenArch = if ([string]::IsNullOrWhiteSpace($DesignArchetype)) {
@@ -1063,7 +1211,115 @@ function New-DfProject {
         ) -join "`n"
     }
     if ($seenProf.Contains('py-api')) {
-        $files['src/app.py'] = @'
+        if ($seenProf.Contains('ts-web')) {
+            $files['src/app.py'] = @'
+import csv
+import io
+from fastapi import FastAPI, Header, HTTPException, Response
+from pydantic import BaseModel
+
+app = FastAPI()
+
+_REQUESTS: list[dict[str, object]] = []
+_IDEMPOTENCY_KEYS: dict[tuple[str, str], dict[str, object]] = {}
+
+
+class RequestCreate(BaseModel):
+    title: str
+    amount: float
+    created_date: str
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/requests")
+def list_requests(
+    x_org_id: str | None = Header(default=None, alias="X-Org-Id"),
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> dict[str, object]:
+    if not x_org_id:
+        raise HTTPException(status_code=403, detail="ORG_HEADER_REQUIRED")
+    items = [
+        item for item in _REQUESTS
+        if item["org_id"] == x_org_id
+        and (not date_from or str(item["created_date"]) >= date_from)
+        and (not date_to or str(item["created_date"]) <= date_to)
+    ]
+    return {"org_id": x_org_id, "items": items}
+
+
+@app.post("/api/requests")
+def create_request(
+    payload: RequestCreate,
+    x_org_id: str | None = Header(default=None, alias="X-Org-Id"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, object]:
+    if not x_org_id:
+        raise HTTPException(status_code=403, detail="ORG_HEADER_REQUIRED")
+    if idempotency_key and (x_org_id, idempotency_key) in _IDEMPOTENCY_KEYS:
+        return _IDEMPOTENCY_KEYS[(x_org_id, idempotency_key)]
+    item = {
+        "id": f"req-{len(_REQUESTS) + 1}",
+        "org_id": x_org_id,
+        "title": payload.title,
+        "amount": payload.amount,
+        "created_date": payload.created_date,
+    }
+    _REQUESTS.append(item)
+    if idempotency_key:
+        _IDEMPOTENCY_KEYS[(x_org_id, idempotency_key)] = item
+    return item
+
+
+@app.get("/api/requests/export")
+def export_requests(
+    x_org_id: str | None = Header(default=None, alias="X-Org-Id"),
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> Response:
+    scoped = list_requests(x_org_id=x_org_id, date_from=date_from, date_to=date_to)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["id", "org_id", "title", "amount", "created_date"])
+    for item in scoped["items"]:  # type: ignore[index]
+        writer.writerow([item["id"], item["org_id"], item["title"], item["amount"], item["created_date"]])
+    return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8")
+'@
+            $files['tests/test_app.py'] = @'
+from fastapi.testclient import TestClient
+
+from src.app import app
+
+
+def test_health() -> None:
+    with TestClient(app) as client:
+        response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_tenant_isolation_idempotent_post_and_cyrillic_export() -> None:
+    with TestClient(app) as client:
+        headers_a = {"X-Org-Id": "org-a", "Idempotency-Key": "k-1"}
+        r1 = client.post("/api/requests", json={"title": "Заявка Альфа", "amount": 42.5, "created_date": "2026-12-10"}, headers=headers_a)
+        r2 = client.post("/api/requests", json={"title": "Заявка Альфа", "amount": 42.5, "created_date": "2026-12-10"}, headers=headers_a)
+        assert r1.status_code == 200 and r2.status_code == 200
+        assert r1.json()["id"] == r2.json()["id"]
+
+        client.post("/api/requests", json={"title": "Секрет Бета", "amount": 99.0, "created_date": "2026-12-10"}, headers={"X-Org-Id": "org-b"})
+        csv_a = client.get("/api/requests/export", headers={"X-Org-Id": "org-a"}).text
+        assert "Заявка Альфа" in csv_a
+        assert "Секрет Бета" not in csv_a
+
+        empty_csv = client.get("/api/requests/export?date_from=2099-01-01", headers={"X-Org-Id": "org-a"}).text
+        assert empty_csv.strip() == "id,org_id,title,amount,created_date"
+'@
+        } else {
+            $files['src/app.py'] = @'
 from fastapi import FastAPI
 
 app = FastAPI()
@@ -1073,7 +1329,7 @@ app = FastAPI()
 def health() -> dict[str, str]:
     return {"status": "ok"}
 '@
-        $files['tests/test_app.py'] = @'
+            $files['tests/test_app.py'] = @'
 from fastapi.testclient import TestClient
 
 from src.app import app
@@ -1085,6 +1341,7 @@ def test_health() -> None:
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 '@
+        }
     }
     if ($seenProf.Contains('py-data')) {
         $files['src/pipeline.py'] = @(

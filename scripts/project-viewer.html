@@ -102,6 +102,7 @@ html[dir="rtl"] code, html[dir="rtl"] pre, html[dir="rtl"] .ltr-isolate { direct
 html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: center; }
 .studio-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
 .studio-chip { font-size: .82rem; padding: .2rem .55rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--surface); }
+#legacy-viewer-notice { margin-bottom: .75rem; }
 </style>
 <header>
 <h1 data-i18n="app.title">Проекты и задачи</h1>
@@ -114,6 +115,7 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 </div>
 </header>
 <p id="notice" role="status"></p>
+<div id="legacy-viewer-notice" role="note" class="studio-chip">Legacy Read-Only режим: основной рабочий контур оператора перенесён в DF Control Center.</div>
 <main>
 <section id="portfolio" aria-labelledby="portfolio-title">
 <h2 id="portfolio-title" data-i18n="section.projects">Проекты</h2><ul id="projects"></ul>
