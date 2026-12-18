@@ -51,6 +51,26 @@ Assert-That (
     ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/ui/app.mjs' -lt 3075)
 ) 'Wave 7: OperatorDeskCore.ps1, HandoverDocuments.ps1 & app-todo-actions.mjs extracted < 1500 LOC and ratchets lowered'
 
+# 1d. Wave 8 decomposition modules exist under 1500 LOC and df/KbIndex/telemetry-collector/state-machine ratchets lowered
+$dfDeskOrchPath = Join-Path $repoRoot 'scripts/lib/DfCliDeskOrch.ps1'
+$kbInboxPath = Join-Path $repoRoot 'scripts/lib/KbIndexInbox.ps1'
+$telExtraPath = Join-Path $repoRoot 'control-center/src/core/telemetry-providers-extra.mjs'
+$smHelpersPath = Join-Path $repoRoot 'orchestrator/src/ledger/state-machine-helpers.mjs'
+Assert-That (
+    (Test-Path -LiteralPath $dfDeskOrchPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $kbInboxPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $telExtraPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $smHelpersPath -PathType Leaf) -and
+    ([IO.File]::ReadAllLines($dfDeskOrchPath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($kbInboxPath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($telExtraPath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($smHelpersPath, $utf8).Length -lt 1500) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/df.ps1' -lt 3190) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/KbIndex.psm1' -lt 2990) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/core/telemetry-collector.mjs' -lt 2520) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'orchestrator/src/ledger/state-machine.mjs' -lt 2460)
+) 'Wave 8: DfCliDeskOrch.ps1, KbIndexInbox.ps1, telemetry-providers-extra.mjs & state-machine-helpers.mjs extracted < 1500 LOC and ratchets lowered'
+
 # 2. New file over defaultMaxLines fails closed with ARCHITECTURE_BUDGET_EXCEEDED
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-arch-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-GitFixtureTempDirectory $tmp

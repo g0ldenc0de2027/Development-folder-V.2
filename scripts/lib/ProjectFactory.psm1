@@ -99,7 +99,7 @@ function Get-FactoryTemplateSha {
         if ($ProfileBlob -cnotmatch '^[0-9a-f]{40}$') { return $unknown }
         $profileAtHead = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', ($sha + ':config/project-profiles.json'))
         if ($ProfileBlob -cne $profileAtHead) { return $unknown }
-        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1')
+        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/KbIndexInbox.ps1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1')
         $objects = foreach ($file in $inputs) { $sha + ':' + $file }
         $expected = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('rev-parse') + $objects)
         $actual = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('hash-object', '--no-filters', '--') + $inputs)
