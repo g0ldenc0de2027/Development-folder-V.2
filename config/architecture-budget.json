@@ -13,9 +13,9 @@
     ".html"
   ],
   "monolithRatchetMaxLines": {
-    "scripts/df.ps1": 3740,
+    "scripts/df.ps1": 3190,
     "scripts/lib/OperatorDesk.psm1": 3560,
-    "control-center/src/ui/app.mjs": 3290,
+    "control-center/src/ui/app.mjs": 3075,
     "scripts/lib/ProjectHandover.psm1": 3180,
     "scripts/project-viewer.html": 3030,
     "scripts/lib/KbIndex.psm1": 2990,

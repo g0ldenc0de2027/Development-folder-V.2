@@ -88,7 +88,8 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 # Exercise unavailable rows without removing a directory or forcing a Git error.
 $cliAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts/df.ps1'), [ref]$null, [ref]$null)
-$itemBody = $cliAst.Find({
+$helpersAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts/lib/DfCliHelpers.psm1'), [ref]$null, [ref]$null)
+$itemBody = $helpersAst.Find({
     param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-DfTaskListItem'
 }, $true).Body.GetScriptBlock()
@@ -113,7 +114,7 @@ Assert-That ($unknown.state -ceq 'unknown' -and -not $unknown.clean -and -not $u
     }
     Assert-That ($feedback.mode -ceq 'error' -and $feedback.pass -is [bool] -and -not $feedback.pass) 'R-046 feedback errors are not successful checks'
 
-    $formatter = $cliAst.Find({
+    $formatter = $helpersAst.Find({
         param($n)
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Write-DoctorReport'
     }, $true).Body.Find({ param($n) $n -is [Management.Automation.Language.ScriptBlockExpressionAst] }, $true).ScriptBlock.GetScriptBlock()
@@ -208,15 +209,21 @@ try {
     $projectRoot = Join-Path $ticketRoot 'synthetic-private-path'
     $configDir = Join-Path $projectRoot 'config'
     $fixtureScripts = Join-Path $ticketRoot 'scripts'
+    $fixtureLib = Join-Path $fixtureScripts 'lib'
     [void][IO.Directory]::CreateDirectory($configDir)
     [void][IO.Directory]::CreateDirectory($fixtureScripts)
+    [void][IO.Directory]::CreateDirectory($fixtureLib)
 
     # Exercise the real process timeout with short limits and deterministic fixture children.
+    $helpersSource = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/lib/DfCliHelpers.psm1'), $utf8)
+    $shortTimeoutHelpers = $helpersSource.Replace('WaitForExit(180000)', 'WaitForExit(3000)')
+    if ($shortTimeoutHelpers -ceq $helpersSource) { throw 'DF_TEST_TIMEOUT_FIXTURE_NOT_PATCHED' }
+    [IO.File]::WriteAllText((Join-Path $fixtureLib 'DfCliHelpers.psm1'), $shortTimeoutHelpers, $utf8)
+
     $source = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/df.ps1'), $utf8)
     $fixtureDf = Join-Path $fixtureScripts 'df.ps1'
-    $shortTimeoutSource = $source.Replace('WaitForExit(180000)', 'WaitForExit(3000)')
-    if ($shortTimeoutSource -ceq $source) { throw 'DF_TEST_TIMEOUT_FIXTURE_NOT_PATCHED' }
-    $fixtureSource = $shortTimeoutSource.Replace("'task-worktree-audit.ps1'", "'worktree-check.fixture.ps1'")
+    $fixtureSource = $source.Replace("'task-worktree-audit.ps1'", "'worktree-check.fixture.ps1'")
+    if ($fixtureSource -ceq $source) { throw 'DF_TEST_WORKTREE_AUDIT_FIXTURE_NOT_PATCHED' }
     [IO.File]::WriteAllText($fixtureDf, $fixtureSource, $utf8)
     [IO.File]::WriteAllText((Join-Path $fixtureScripts 'verify-runtime.ps1'), 'exit 0', $utf8)
     [IO.File]::WriteAllText((Join-Path $fixtureScripts 'worktree-check.fixture.ps1'), 'exit 1', $utf8)
@@ -257,7 +264,7 @@ try {
     $verRes = Invoke-DfProcess -Arguments @('version', '-ProjectRoot', $projectRoot, '-Json')
     Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
     $ver = $verRes.StdOut | ConvertFrom-Json
-    Assert-That ($ver.cliVersion -ceq '1.0.0-v3.22' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+    Assert-That ($ver.cliVersion -ceq '1.0.0-v3.23' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
 
     foreach ($branch in 'task/T-456', 'task/T-456-recovery', 'task/T-4560', 'task/T-457-only', 'task/T-457-other', 'task/T-013-old') {
         $null = Invoke-TestGit -Dir $projectRoot -Args @('branch', $branch) -EmptyCfg $emptyCfg
@@ -305,7 +312,7 @@ $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
 Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
 $smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
-Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.22' -and $smokeObj.toolCount -eq 34) 'df mcp smoke -Json verifies live stdio MCP server'
+Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.23' -and $smokeObj.toolCount -eq 34) 'df mcp smoke -Json verifies live stdio MCP server'
 
 # Run the real CLI in a disposable copy with only a synthetic cleanup lock added.
 $cleanupFixture = Join-Path ([IO.Path]::GetTempPath()) ('df-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -471,8 +478,8 @@ $relJson = $relRes.StdOut | ConvertFrom-Json
 $relChecksOk = (
     $relJson.mode -ceq 'release' -and
     $relJson.checks.versionParity.pass -and
-    $relJson.checks.versionParity.cliVersion -ceq '1.0.0-v3.22' -and
-    $relJson.checks.versionParity.mcpVersion -ceq '1.0.0-v3.22' -and
+    $relJson.checks.versionParity.cliVersion -ceq '1.0.0-v3.23' -and
+    $relJson.checks.versionParity.mcpVersion -ceq '1.0.0-v3.23' -and
     $relJson.checks.changelogEntry.pass -and
     $relJson.checks.changelogEntry.exists -and
     $relJson.checks.guidesParity.pass -and
@@ -639,7 +646,7 @@ try {
 # scripts/df.cmd invocation and clean EOF exit of df mcp start
 $cmdLauncher = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.22') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.23') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
 
 $dfEntryPath = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.ps1')).Path
 $eofOut = "" | & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $dfEntryPath mcp start -ProjectRoot $repoRoot 2>&1

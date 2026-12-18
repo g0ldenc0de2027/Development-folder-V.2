@@ -184,7 +184,7 @@ try {
             return $child.StandardOutput.ReadToEnd().Trim()
         } finally { $child.Dispose() }
     }
-    $sourceInputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1', 'config/git-empty.config', 'config/project-profiles.json')
+    $sourceInputs = @('scripts/df.ps1', 'scripts/lib/DfCliHelpers.psm1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1', 'config/git-empty.config', 'config/project-profiles.json')
     if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
         $templateSha = Invoke-OriginTestGit $repoRoot @('rev-parse', '--verify', 'HEAD^{commit}')
         $pending = Invoke-OriginTestGit $repoRoot (@('diff', '--no-ext-diff', '--name-only', 'HEAD', '--') + $sourceInputs)
