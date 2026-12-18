@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "defaultMaxLines": 1500,
+  "scanRoots": [
+    "scripts",
+    "control-center/src",
+    "orchestrator/src"
+  ],
+  "extensions": [
+    ".ps1",
+    ".psm1",
+    ".mjs",
+    ".html"
+  ],
+  "monolithRatchetMaxLines": {
+    "scripts/df.ps1": 3740,
+    "scripts/lib/OperatorDesk.psm1": 3560,
+    "control-center/src/ui/app.mjs": 3290,
+    "scripts/lib/ProjectHandover.psm1": 3180,
+    "scripts/project-viewer.html": 3030,
+    "scripts/lib/KbIndex.psm1": 2990,
+    "control-center/src/core/telemetry-collector.mjs": 2520,
+    "orchestrator/src/ledger/state-machine.mjs": 2460,
+    "scripts/lib/TemplateFeedback.psm1": 2390,
+    "scripts/lib/SpecEngine.psm1": 2390,
+    "scripts/lib/DfMcp.psm1": 2135,
+    "control-center/src/ui/views/operations-views.mjs": 1875,
+    "scripts/lib/ProjectFactory.psm1": 1860,
+    "control-center/src/core/adapters/ide-providers.mjs": 1770,
+    "scripts/project-viewer.ps1": 1705,
+    "control-center/src/core/todo-store.mjs": 1645
+  }
+}

@@ -13,6 +13,9 @@ import {
 } from '../src/core/cache-engine.mjs';
 import { TodoStore } from '../src/core/todo-store.mjs';
 import { createBackupHandoverModule } from '../src/modules/backup-handover.mjs';
+import { createMissionControlModule } from '../src/modules/mission-control.mjs';
+import { ControlConfigStore } from '../src/core/config-store.mjs';
+import { ProcessSupervisor } from '../src/core/process-supervisor.mjs';
 import '../src/ui/views/engineering-views.mjs';
 import { getView } from '../src/ui/views/registry.mjs';
 
@@ -191,4 +194,42 @@ test('Wave 4: backup-handover exposes backup_drill action and renders honest DR 
   });
   assert.ok(ranHtml.includes('142 мс'));
   assert.ok(ranHtml.includes('Подтверждён'));
+});
+
+test('Wave 5: app_run_doctor rejects corrupt KB JSON and parses structured registry/readiness JSON checks', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-doc-w5-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  const v2Root = path.join(tmpDir, 'v2');
+  const kbRoot = path.join(tmpDir, 'kb');
+  const dataDir = path.join(tmpDir, 'data');
+  await Promise.all([
+    fs.mkdir(path.join(v2Root, 'scripts'), { recursive: true }),
+    fs.mkdir(path.join(kbRoot, 'knowledge'), { recursive: true }),
+    fs.mkdir(path.join(kbRoot, 'rules'), { recursive: true }),
+    fs.mkdir(dataDir, { recursive: true }),
+  ]);
+  await fs.writeFile(path.join(v2Root, 'scripts', 'df.ps1'), 'param([Parameter(ValueFromRemainingArguments=$true)][string[]]$A)\n\'{"status":"pass","mode":"standard"}\'\n', 'utf8');
+  await fs.writeFile(path.join(v2Root, 'scripts', 'verify-studio-registry.ps1'), 'param([string]$RepoRoot, [switch]$Json)\n\'{"status":"pass","cliCount":22,"mcpCount":34,"profileCount":9}\'\n', 'utf8');
+  await fs.writeFile(path.join(v2Root, 'scripts', 'studio-readiness.ps1'), 'param([string]$ProjectRoot, [switch]$Json)\n\'{"overallStatus":"ready"}\'\n', 'utf8');
+  await fs.writeFile(path.join(kbRoot, 'knowledge', 'catalog.json'), '{not-valid-json', 'utf8');
+  await fs.writeFile(path.join(kbRoot, 'rules', 'policy-lock.json'), '{"schemaVersion":2,"files":[]}\n', 'utf8');
+
+  const store = new ControlConfigStore({
+    roots: { pluginRoot: tmpDir, dataDir, v2Root, kbRoot, configured: true },
+  });
+  const supervisor = new ProcessSupervisor({ store });
+  const mod = createMissionControlModule();
+  const docTool = mod.tools.find((item) => item.name === 'app_run_doctor');
+
+  const badRes = await docTool.handler({}, { roots: { v2Root, kbRoot, dataDir }, store, supervisor });
+  const kbBad = badRes.checks.find((c) => c.id === 'kb_root');
+  const v2Doc = badRes.checks.find((c) => c.id === 'v2_doctor');
+  const regChk = badRes.checks.find((c) => c.id === 'studio_registry');
+  const rdyChk = badRes.checks.find((c) => c.id === 'studio_readiness');
+  assert.equal(kbBad?.ok, false);
+  assert.equal(v2Doc?.ok, true);
+  assert.equal(regChk?.ok, true);
+  assert.equal(rdyChk?.ok, true);
+  assert.equal(badRes.allOk, false);
 });
