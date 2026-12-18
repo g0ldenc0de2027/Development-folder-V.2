@@ -385,3 +385,4 @@ try {
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
+& (Join-Path $PSScriptRoot 'df-registry-checks.ps1')

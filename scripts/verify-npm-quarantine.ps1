@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string[]]$PackageRoot,
-    [switch]$RequireLiveEnforcement
+    [switch]$RequireLiveEnforcement,
+    [switch]$Json
 )
 
 Set-StrictMode -Version Latest
@@ -69,11 +70,31 @@ foreach ($package in $PackageRoot) {
                     throw "NPM_QUARANTINE_OVERRIDE: $(Split-Path -Leaf $package) has npm release-age exclusions."
                 }
             }
-            Write-Output ("PASS: {0} npm release age is {1} days (npm {2})" -f (Split-Path -Leaf $package), $age, $version)
+            if (-not $Json) {
+                Write-Output ("PASS: {0} npm release age is {1} days (npm {2})" -f (Split-Path -Leaf $package), $age, $version)
+            }
         } finally {
             Pop-Location
         }
     } else {
-        Write-Output ("PASS: {0} .npmrc min-release-age={1} days (static policy check; host npm {2} < {3})" -f (Split-Path -Leaf $package), $ageVal, $version, $liveQuarantineMinimum)
+        if (-not $Json) {
+            Write-Output ("PASS: {0} .npmrc min-release-age={1} days (static policy check; host npm {2} < {3})" -f (Split-Path -Leaf $package), $ageVal, $version, $liveQuarantineMinimum)
+        }
     }
+}
+
+$summaryObj = [pscustomobject][ordered]@{
+    schemaVersion         = 1
+    status                = 'pass'
+    mode                  = if ($supportsLiveConfig) { 'live_npm_config' } else { 'static_npmrc_only' }
+    liveEnforced          = [bool]$supportsLiveConfig
+    npmVersion            = $version
+    liveQuarantineMinimum = [string]$liveQuarantineMinimum
+    packageCount          = $PackageRoot.Count
+    warning               = if ($supportsLiveConfig) { $null } else { "Installed npm ($version) is below $liveQuarantineMinimum; release-age quarantine verified statically from .npmrc only." }
+}
+if ($Json) {
+    $summaryObj | ConvertTo-Json -Depth 4
+} else {
+    Write-Output ("PASS: npm quarantine verified (mode={0}, packages={1}, npm={2})" -f $summaryObj.mode, $summaryObj.packageCount, $summaryObj.npmVersion)
 }

@@ -113,6 +113,86 @@ function Get-BackupFileSha256Hex {
     }
 }
 
+function Get-DfWorkspaceBackupMap {
+    <#
+    .SYNOPSIS
+    Documents what StudioBackup protects by default, what is excluded unless explicitly included, and which local SQLite databases require online VACUUM INTO snapshots.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$DataRoot = '',
+        [string[]]$ExtraSqlitePaths = @()
+    )
+
+    $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    if (-not [IO.Directory]::Exists($srcRoot)) { throw 'BACKUP_SOURCE_NOT_DIR' }
+
+    $included = [Collections.Generic.List[string]]::new()
+    foreach ($dirName in @('rules', 'config', 'knowledge', 'spec', 'tasks')) {
+        if ([IO.Directory]::Exists((Join-Path $srcRoot $dirName))) {
+            $included.Add("$dirName/")
+        }
+    }
+    foreach ($fileName in @('AGENTS.md', '.etalon.json')) {
+        if ([IO.File]::Exists((Join-Path $srcRoot $fileName))) {
+            $included.Add($fileName)
+        }
+    }
+
+    $excludedByDefault = @(
+        'data/knowledge/inbox/ (included only with -IncludeInbox)',
+        '.git/ (version-controlled Git internals)',
+        'node_modules/ and build outputs',
+        '*.sqlite / *.sqlite-wal / *.sqlite-shm (live SQLite DBs skipped unless passed via -SqliteDbSnapshots for VACUUM INTO)',
+        'external product repositories and %LOCALAPPDATA% runtime state (included only via -ExtraPaths / -SqliteDbSnapshots)'
+    )
+
+    $candidateSqlite = [Collections.Generic.List[string]]::new()
+    foreach ($sub in @('orchestrator/data', 'data')) {
+        $subPath = Join-Path $srcRoot $sub
+        if ([IO.Directory]::Exists($subPath)) {
+            foreach ($db in @(Get-ChildItem -LiteralPath $subPath -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue)) {
+                $candidateSqlite.Add($db.FullName)
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($DataRoot)) {
+        $safeData = Assert-KbLocalPath -Path $DataRoot -MustExist $false
+        if ([IO.Directory]::Exists($safeData)) {
+            foreach ($db in @(Get-ChildItem -LiteralPath $safeData -Recurse -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue)) {
+                $candidateSqlite.Add($db.FullName)
+            }
+        }
+    }
+    foreach ($extraDb in @($ExtraSqlitePaths)) {
+        if ([string]::IsNullOrWhiteSpace($extraDb)) { continue }
+        $safeExtra = Assert-KbLocalPath -Path $extraDb -MustExist $false
+        $candidateSqlite.Add($safeExtra)
+    }
+
+    $seenSqlite = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $sqliteSources = [Collections.Generic.List[object]]::new()
+    foreach ($dbPath in $candidateSqlite) {
+        if (-not $seenSqlite.Add($dbPath)) { continue }
+        $sqliteSources.Add([pscustomobject][ordered]@{
+            path             = $dbPath
+            exists           = [IO.File]::Exists($dbPath)
+            snapshotRequired = $true
+            backupMethod     = 'VACUUM_INTO'
+        })
+    }
+
+    return [pscustomobject][ordered]@{
+        schemaVersion     = 1
+        projectRoot       = $srcRoot
+        included          = @($included)
+        excludedByDefault = @($excludedByDefault)
+        sqliteSources     = @($sqliteSources)
+        warning           = 'Live SQLite databases are skipped by file-copy rules and require Invoke-DfBackupRun -SqliteDbSnapshots @{ <name> = <path> } for consistent VACUUM INTO backup.'
+    }
+}
+
 function Invoke-DfBackupRun {
     <#
     .SYNOPSIS
@@ -126,7 +206,8 @@ function Invoke-DfBackupRun {
         [string]$SigningKeyPath,
         [string]$Signer = 'operator',
         [switch]$IncludeInbox,
-        [switch]$DryRun
+        [switch]$DryRun,
+        [hashtable]$SqliteDbSnapshots = @{}
     )
 
     $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
@@ -221,6 +302,63 @@ function Invoke-DfBackupRun {
         }
     }
 
+    $sqliteSnapStage = $null
+    $sqliteSnapshotCount = 0
+    $sqlitePrimaryErr = $null
+    try {
+        if ($null -ne $SqliteDbSnapshots -and $SqliteDbSnapshots.Count -gt 0) {
+            if (-not $DryRun) {
+                $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (-not $nodeCmd) { throw 'BACKUP_SQLITE_NODE_MISSING' }
+                $sqliteSnapStage = New-DfOwnedTempDirectory -Prefix 'df-bak-sqlite'
+            }
+            foreach ($snapKey in @($SqliteDbSnapshots.Keys | Sort-Object)) {
+                $keyStr = [string]$snapKey
+                if ($keyStr -cnotmatch '\A[A-Za-z0-9._-]+\z' -or $keyStr.Contains('..')) {
+                    throw "BACKUP_INVALID_SQLITE_SNAPSHOT_NAME:$keyStr"
+                }
+                $dbSrc = Assert-KbLocalPath -Path ([string]$SqliteDbSnapshots[$snapKey]) -MustExist $true
+                if (-not [IO.File]::Exists($dbSrc)) { throw "BACKUP_SQLITE_SOURCE_MISSING:$keyStr" }
+                $archPath = "sqlite-snapshots/$keyStr.sqlite"
+                if ($DryRun) {
+                    if ($seenArchivePaths.Add($archPath)) {
+                        Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $dbSrc -List $items
+                        $sqliteSnapshotCount++
+                    }
+                } else {
+                    $snapOut = Join-Path $sqliteSnapStage.Payload "$keyStr.sqlite"
+                    $nodeCode = 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(process.env.DF_SQLITE_SRC, { timeout: 5000 }); try { db.exec("VACUUM INTO ''" + process.env.DF_SQLITE_DST.replace(/''/g, "''''") + "''"); } finally { db.close(); }'
+                    $psiSnap = [Diagnostics.ProcessStartInfo]::new($nodeCmd.Source)
+                    $psiSnap.UseShellExecute = $false
+                    $psiSnap.RedirectStandardOutput = $true
+                    $psiSnap.RedirectStandardError = $true
+                    $psiSnap.StandardOutputEncoding = $script:BackupUtf8
+                    $psiSnap.StandardErrorEncoding = $script:BackupUtf8
+                    $psiSnap.Environment['DF_SQLITE_SRC'] = $dbSrc
+                    $psiSnap.Environment['DF_SQLITE_DST'] = $snapOut
+                    $psiSnap.ArgumentList.Add('--disable-warning=ExperimentalWarning')
+                    $psiSnap.ArgumentList.Add('-e')
+                    $psiSnap.ArgumentList.Add($nodeCode)
+                    $procSnap = [Diagnostics.Process]::Start($psiSnap)
+                    try {
+                        $snapErr = $procSnap.StandardError.ReadToEnd()
+                        [void]$procSnap.StandardOutput.ReadToEnd()
+                        $null = $procSnap.WaitForExit(30000)
+                        if (-not $procSnap.HasExited) { $procSnap.Kill($true); throw "BACKUP_SQLITE_SNAPSHOT_FAILED:$keyStr" }
+                        if ($procSnap.ExitCode -ne 0 -or -not [IO.File]::Exists($snapOut)) {
+                            throw ("BACKUP_SQLITE_SNAPSHOT_FAILED:{0}:{1}" -f $keyStr, $snapErr.Trim())
+                        }
+                    } finally {
+                        $procSnap.Dispose()
+                    }
+                    if ($seenArchivePaths.Add($archPath)) {
+                        Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $snapOut -List $items
+                        $sqliteSnapshotCount++
+                    }
+                }
+            }
+        }
+
     $sorted = @($items | Sort-Object -Property { $_['path'] })
     [long]$totalBytes = 0
     $manifestFiles = @($sorted | ForEach-Object {
@@ -257,12 +395,13 @@ function Invoke-DfBackupRun {
         $published = [Collections.Generic.List[string]]::new()
         try {
             $manifestObj = [ordered]@{
-                schemaVersion = 1
-                createdAtUtc  = [DateTimeOffset]::UtcNow.ToString('o')
-                includeInbox  = [bool]$IncludeInbox
-                fileCount     = $manifestFiles.Count
-                totalBytes    = $totalBytes
-                files         = $manifestFiles
+                schemaVersion       = 1
+                createdAtUtc        = [DateTimeOffset]::UtcNow.ToString('o')
+                includeInbox        = [bool]$IncludeInbox
+                sqliteSnapshotCount = $sqliteSnapshotCount
+                fileCount           = $manifestFiles.Count
+                totalBytes          = $totalBytes
+                files               = $manifestFiles
             }
             $manifestBytes = $script:BackupUtf8.GetBytes((($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n")
             if (($manifestFiles.Count + 1) -gt $script:BackupMaxEntries) {
@@ -377,6 +516,7 @@ function Invoke-DfBackupRun {
         projectRoot          = $srcRoot
         outDir               = $destDir
         includeInbox         = [bool]$IncludeInbox
+        sqliteSnapshotCount  = $sqliteSnapshotCount
         archiveFile          = $archiveName
         archivePath          = $archivePath
         sidecarPath          = $sidecarPath
@@ -386,6 +526,14 @@ function Invoke-DfBackupRun {
         fileCount            = $manifestFiles.Count
         totalBytes           = $totalBytes
         files                = $manifestFiles
+    }
+    } catch {
+        $sqlitePrimaryErr = $_
+        throw
+    } finally {
+        if ($null -ne $sqliteSnapStage) {
+            Remove-DfOwnedTempDirectory -Directory $sqliteSnapStage -PrimaryError $sqlitePrimaryErr
+        }
     }
 }
 
@@ -1058,6 +1206,7 @@ function Test-DfBackupRestoreDrill {
 
 
 Export-ModuleMember -Function @(
+    'Get-DfWorkspaceBackupMap',
     'Invoke-DfBackupRun',
     'Test-DfBackupArchive',
     'Restore-DfBackupArchive',
