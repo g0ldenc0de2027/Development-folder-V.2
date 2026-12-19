@@ -43,7 +43,7 @@ function serializeFileMutation(filePath, fn) {
     }
     const lockPath = `${key}.lock`;
     await fs.promises.mkdir(path.dirname(lockPath), { recursive: true });
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 10_000;
     let fd = null;
     while (true) {
       try {
@@ -51,29 +51,47 @@ function serializeFileMutation(filePath, fn) {
         fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
         break;
       } catch (err) {
-        if (err?.code !== 'EEXIST') throw err;
-        try {
-          const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs > 30_000) {
-            fs.unlinkSync(lockPath);
-            continue;
+        const code = err?.code;
+        // On Windows NTFS, concurrent wx-open against a handle being closed/unlinked
+        // can surface EPERM/EBUSY/EACCES instead of EEXIST.
+        const retryable = code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+        if (!retryable) throw err;
+        if (code === 'EEXIST') {
+          try {
+            const st = fs.statSync(lockPath);
+            if (Date.now() - st.mtimeMs > 30_000) {
+              fs.unlinkSync(lockPath);
+              continue;
+            }
+          } catch {
+            // Lock removed concurrently; retry immediately.
           }
-        } catch {
-          // Lock removed concurrently; retry immediately.
         }
         if (Date.now() >= deadline) {
-          const lockErr = new Error(`Timed out waiting for cache lock: ${lockPath}`);
+          const lockErr = new Error(`Timed out waiting for cache lock (${code}): ${lockPath}`);
           lockErr.code = 'ERR_CACHE_LOCK_TIMEOUT';
           throw lockErr;
         }
-        await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 15)));
+        await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 20)));
       }
     }
     try {
       return await fn();
     } finally {
       try { if (fd !== null) fs.closeSync(fd); } catch { /* ignore */ }
-      try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+      for (let i = 0; i < 5; i++) {
+        try {
+          fs.unlinkSync(lockPath);
+          break;
+        } catch (err) {
+          if (err?.code === 'ENOENT') break;
+          if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && i < 4) {
+            await new Promise((resolve) => setTimeout(resolve, 10 * (i + 1)));
+            continue;
+          }
+          break;
+        }
+      }
     }
   };
   const prev = fileWriteChains.get(key) || Promise.resolve();

@@ -169,6 +169,7 @@ jobs:
           Write-Output "PASS: verified $idx embedded viewer script block(s) with node --check"
 
       - name: Run quality gate and record tested revisions
+        if: ${{ !cancelled() && steps.install_pwsh.outcome == 'success' && steps.verify_pr.outcome != 'failure' }}
         shell: pwsh
         env:
           PR_BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
@@ -194,22 +195,16 @@ jobs:
           - PR base SHA: $env:PR_BASE_SHA
           - Tested merge-result SHA: $env:EVENT_TEST_SHA
           "@
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
-          }
-          $firstGoArgs = @()
-          if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
-              $firstGoArgs = @('-ObserveFirstGoTest')
-          }
-          & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 @firstGoArgs
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
           }
 
-      - name: Verify Control Center build, tests, and MCP stdio smoke
-        if: ${{ !cancelled() && steps.install_pwsh.outcome == 'success' && steps.verify_pr.outcome != 'failure' }}
-        shell: pwsh
-        run: |
-          $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+          $ccScriptPath = Join-Path $env:RUNNER_TEMP 'run-control-center-ci.ps1'
+          $ccLogOut = Join-Path $env:RUNNER_TEMP 'cc-ci.out.log'
+          $ccLogErr = Join-Path $env:RUNNER_TEMP 'cc-ci.err.log'
+          $ccScript = @'
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $runtimePolicy = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'config/runtime-support.json') -Raw | ConvertFrom-Json
           $minNode = [version]$runtimePolicy.node.minimumVersion
           $minNpm = [version]$runtimePolicy.node.npmMinimumVersion
           $rawNode = ((& node --version) -join '').Trim()
@@ -241,4 +236,33 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "npm test failed with exit code $LASTEXITCODE" }
           } finally {
             Pop-Location
+          }
+          '@
+          [IO.File]::WriteAllText($ccScriptPath, $ccScript, [Text.UTF8Encoding]::new($false))
+          $ccProc = Start-Process -FilePath $pwshExecutable -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $ccScriptPath) -RedirectStandardOutput $ccLogOut -RedirectStandardError $ccLogErr -NoNewWindow -PassThru
+
+          $qgExit = 0
+          $firstGoArgs = @()
+          if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
+            $firstGoArgs = @('-ObserveFirstGoTest')
+          }
+          try {
+            & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 @firstGoArgs
+            $qgExit = $LASTEXITCODE
+          } finally {
+            if (-not $ccProc.HasExited) {
+              $ccProc.WaitForExit()
+            }
+            $ccExit = $ccProc.ExitCode
+            Write-Output '##[group]Verify Control Center build, tests, and MCP stdio smoke (parallel)'
+            if (Test-Path -LiteralPath $ccLogOut -PathType Leaf) { Get-Content -LiteralPath $ccLogOut }
+            if (Test-Path -LiteralPath $ccLogErr -PathType Leaf) { Get-Content -LiteralPath $ccLogErr }
+            Write-Output '##[endgroup]'
+            Remove-Item -LiteralPath $ccScriptPath, $ccLogOut, $ccLogErr -Force -ErrorAction SilentlyContinue
+          }
+          if ($qgExit -ne 0) {
+            throw "quality-gate.ps1 failed with exit code $qgExit"
+          }
+          if ($ccExit -ne 0) {
+            throw "Control Center CI failed with exit code $ccExit"
           }
