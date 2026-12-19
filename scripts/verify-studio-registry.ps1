@@ -25,8 +25,6 @@ foreach ($reqPath in @($registryPath, $dfPath, $mcpPath, $profilesPath)) {
 $registry = [IO.File]::ReadAllText($registryPath, $utf8) | ConvertFrom-Json -AsHashtable
 
 $dfRaw = [IO.File]::ReadAllText($dfPath, $utf8)
-$dfMatch = [regex]::Match($dfRaw, '(?m)^\$script:dfCommandNames\s*=|^\$dfCommandNames\s*=\s*@\((?<items>[^)]+)\)')
-# Prefer the exact line pattern `$dfCommandNames = @(...)`
 $dfMatch = [regex]::Match($dfRaw, '(?ms)^\s*\$dfCommandNames\s*=\s*@\((?<items>[^)]+)\)')
 if (-not $dfMatch.Success) {
     throw 'STUDIO_REGISTRY_DRIFT:Unable to parse $dfCommandNames from scripts/df.ps1'

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "productVersion": "1.0.0-v3.27",
-  "releaseDate": "2026-12-18",
+  "releaseDate": "2026-12-19",
   "layerA": {
     "status": "READY",
     "description": "Safe local Control Plane, SDD verification, Manual Relay contracts, Supply-Chain SARIF, Client Contour, and Governance Analytics without autonomous write-capable runners.",
@@ -45,8 +45,8 @@
       "G9 (Release Authorization)"
     ],
     "dualKb": {
-      "localAcceptedRecords": 27,
-      "sharedCanonicalRecords": 10
+      "localAcceptedRecords": 31,
+      "sharedCanonicalRecords": 59
     },
     "viewer": {
       "themes": 18,

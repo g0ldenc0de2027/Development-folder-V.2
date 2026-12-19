@@ -624,24 +624,24 @@ try {
 
     $tempRootArgs = @('-TempRoot', $temporaryRoot)
     $secretScanArgs = @('-GitleaksPath', $gitleaks, '-GitleaksArchivePath', $gitleaksArchive, '-TempRoot', $temporaryRoot)
-    # Empirical Longest-Processing-Time-First (LPT) order from hosted CI run 50379380285.
+    # Empirical Longest-Processing-Time-First (LPT) order (heavy suites first, keeping df-cli before kb-regressions).
     $parallelSuites = @(
         @{ Script = 'tests/df-cli-regressions.ps1'; Args = @() }
         @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = $secretScanArgs }
         @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
-        @{ Script = 'tests/df-factory-regressions.ps1'; Args = @() }
         @{ Script = 'tests/ide-cache-regressions.ps1'; Args = $tempRootArgs }
-        @{ Script = 'tests/df-desk-checks.ps1'; Args = @() }
         @{ Script = 'tests/df-e2e-blackbox-regressions.ps1'; Args = @(if ($ObserveFirstGoTest) { '-ObserveFirstGoTest' }) }
+        @{ Script = 'tests/df-desk-checks.ps1'; Args = @() }
         @{ Script = 'tests/kb2-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-factory-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/desktop-installer-checks.ps1'; Args = @() }
         @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
         @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/desktop-installer-checks.ps1'; Args = @() }
         @{ Script = 'tests/df-template-feedback-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-deps-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-mcp-regressions.ps1'; Args = @() }
@@ -840,7 +840,7 @@ try {
         throw "QUALITY-GATE: aggregate gate check failed ($($aggResult.status))"
     }
 
-    Write-Output 'NOT COVERED: no application stack is selected in the template; stack build and dependency audit do not apply to this baseline.'
+    Write-Output 'NOT COVERED: template baseline has no selected product stack; Control Center, Desktop, and Orchestrator Node contours are covered by their own test/build gates.'
 }
 catch {
     [Console]::Error.WriteLine('QUALITY-GATE=FAIL: ' + $_.Exception.Message)

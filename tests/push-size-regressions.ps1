@@ -127,9 +127,10 @@ try {
     try { $null = & $verifyScript -RepositoryRoot $bulkRepo -PushRange "$renBase..$renHead" } catch { $renErr = $_.Exception.Message }
     Assert-That ($renErr -ceq 'PUSH_ARTIFACT_FORBIDDEN:sneaky.sqlite') 'verify-push-size catches forbidden extension on identical reused blob via git diff'
 
-    # 9. Hosted workflow enforces verify-push-size.ps1 on pull requests
+    # 9. Hosted workflow enforces verify-push-size.ps1 on pull requests and quality-gate.ps1 runs embedded viewer JS check
     $wfText = [IO.File]::ReadAllText((Join-Path $repoRoot '.github/workflows/quality-gate.yml'), $utf8)
-    Assert-That ($wfText.Contains('verify-push-size.ps1') -and $wfText.Contains('node --check')) 'quality-gate.yml runs verify-push-size.ps1 and embedded viewer JS check'
+    $qgText = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/quality-gate.ps1'), $utf8)
+    Assert-That ($wfText.Contains('verify-push-size.ps1') -and $qgText.Contains('gate-viewer-script-') -and $qgText.Contains('--check')) 'quality-gate.yml runs verify-push-size.ps1 and quality-gate.ps1 runs embedded viewer JS check'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

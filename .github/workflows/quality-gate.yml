@@ -35,6 +35,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Cache pinned PowerShell archive
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/PowerShell-*-win-x64.zip
+          key: ${{ runner.os }}-pwsh-${{ hashFiles('config/runtime-support.json') }}
+
       - name: Install and verify pinned PowerShell
         id: install_pwsh
         shell: pwsh
@@ -59,8 +65,20 @@ jobs:
 
           $archivePath = Join-Path $env:RUNNER_TEMP $ciPowerShell.asset
           $installPath = Join-Path $env:RUNNER_TEMP "pwsh-$($ciPowerShell.version)-x64"
-          # One budget covers headers, body and retry delays; only a verified archive is published.
-          & ./scripts/github/download-ci-powershell.ps1 -Uri $ciPowerShell.downloadUrl -Destination $archivePath -Sha256 $ciPowerShell.sha256
+          $cacheHitValid = $false
+          if (Test-Path -LiteralPath $archivePath -PathType Leaf) {
+            $cachedHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+            if ($cachedHash -ieq $ciPowerShell.sha256) {
+              $cacheHitValid = $true
+              Write-Output 'Using cached pinned PowerShell archive (SHA-256 verified)'
+            } else {
+              Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+            }
+          }
+          if (-not $cacheHitValid) {
+            # One budget covers headers, body and retry delays; only a verified archive is published.
+            & ./scripts/github/download-ci-powershell.ps1 -Uri $ciPowerShell.downloadUrl -Destination $archivePath -Sha256 $ciPowerShell.sha256
+          }
           Expand-Archive -LiteralPath $archivePath -DestinationPath $installPath -Force
           $pwshExecutable = Join-Path $installPath 'pwsh.exe'
           if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
@@ -144,30 +162,6 @@ jobs:
             Write-Output 'NOT APPLICABLE: current event is not pull_request'
           }
 
-      - name: Check viewer embedded JavaScript syntax
-        shell: pwsh
-        run: |
-          $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($null -eq $nodeCmd) {
-            throw 'FAIL: node executable not found for embedded viewer JS syntax check'
-          }
-          $html = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE 'scripts/project-viewer.html'), [Text.UTF8Encoding]::new($false, $true))
-          $matches = [regex]::Matches($html, '(?is)<script(?:\s[^>]*)?>(?<code>[\s\S]*?)</script>')
-          if ($matches.Count -eq 0) { throw 'No embedded <script> block found in scripts/project-viewer.html' }
-          $idx = 0
-          foreach ($m in $matches) {
-            $idx++
-            $tmpJs = Join-Path $env:RUNNER_TEMP "viewer-script-$idx.js"
-            [IO.File]::WriteAllText($tmpJs, $m.Groups['code'].Value, [Text.UTF8Encoding]::new($false))
-            try {
-              & $nodeCmd.Source --check $tmpJs
-              if ($LASTEXITCODE -ne 0) { throw "Embedded viewer script #$idx syntax check failed" }
-            } finally {
-              Remove-Item -LiteralPath $tmpJs -Force -ErrorAction SilentlyContinue
-            }
-          }
-          Write-Output "PASS: verified $idx embedded viewer script block(s) with node --check"
-
       - name: Run quality gate and record tested revisions
         if: ${{ !cancelled() && steps.install_pwsh.outcome == 'success' && steps.verify_pr.outcome != 'failure' }}
         shell: pwsh
@@ -198,17 +192,46 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
           }
 
-          # Generate gitignored design-system/dist once before parallel execution so
-          # Control Center ds:check and df-design-regressions.ps1 never race on clean checkouts.
+          # Generate gitignored design-system/dist once so df-design-regressions.ps1 sees fresh tokens.
           & node (Join-Path $env:GITHUB_WORKSPACE 'control-center/design-system/generate.mjs')
           if ($LASTEXITCODE -ne 0) {
             throw "design-system generate failed with exit code $LASTEXITCODE"
           }
 
-          $ccScriptPath = Join-Path $env:RUNNER_TEMP 'run-control-center-ci.ps1'
-          $ccLogOut = Join-Path $env:RUNNER_TEMP 'cc-ci.out.log'
-          $ccLogErr = Join-Path $env:RUNNER_TEMP 'cc-ci.err.log'
-          $ccScript = @'
+          $firstGoArgs = @()
+          if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
+            $firstGoArgs = @('-ObserveFirstGoTest')
+          }
+          & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 @firstGoArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "quality-gate.ps1 failed with exit code $LASTEXITCODE"
+          }
+
+  control-center-ci:
+    name: control-center-ci
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Cache npm downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/AppData/Local/npm-cache
+          key: ${{ runner.os }}-cc-npm-${{ hashFiles('control-center/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-cc-npm-
+
+      - name: Verify Control Center build, design system, and tests
+        shell: pwsh
+        run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $runtimePolicy = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'config/runtime-support.json') -Raw | ConvertFrom-Json
@@ -232,6 +255,8 @@ jobs:
           try {
             & npm ci
             if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+            & npm run ds:generate
+            if ($LASTEXITCODE -ne 0) { throw "npm run ds:generate failed with exit code $LASTEXITCODE" }
             & npm run ds:check
             if ($LASTEXITCODE -ne 0) { throw "npm run ds:check failed with exit code $LASTEXITCODE" }
             & npm run build
@@ -243,33 +268,4 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "npm test failed with exit code $LASTEXITCODE" }
           } finally {
             Pop-Location
-          }
-          '@
-          [IO.File]::WriteAllText($ccScriptPath, $ccScript, [Text.UTF8Encoding]::new($false))
-          $ccProc = Start-Process -FilePath $pwshExecutable -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $ccScriptPath) -RedirectStandardOutput $ccLogOut -RedirectStandardError $ccLogErr -NoNewWindow -PassThru
-
-          $qgExit = 0
-          $firstGoArgs = @()
-          if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
-            $firstGoArgs = @('-ObserveFirstGoTest')
-          }
-          try {
-            & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 @firstGoArgs
-            $qgExit = $LASTEXITCODE
-          } finally {
-            if (-not $ccProc.HasExited) {
-              $ccProc.WaitForExit()
-            }
-            $ccExit = $ccProc.ExitCode
-            Write-Output '##[group]Verify Control Center build, tests, and MCP stdio smoke (parallel)'
-            if (Test-Path -LiteralPath $ccLogOut -PathType Leaf) { Get-Content -LiteralPath $ccLogOut }
-            if (Test-Path -LiteralPath $ccLogErr -PathType Leaf) { Get-Content -LiteralPath $ccLogErr }
-            Write-Output '##[endgroup]'
-            Remove-Item -LiteralPath $ccScriptPath, $ccLogOut, $ccLogErr -Force -ErrorAction SilentlyContinue
-          }
-          if ($qgExit -ne 0) {
-            throw "quality-gate.ps1 failed with exit code $qgExit"
-          }
-          if ($ccExit -ne 0) {
-            throw "Control Center CI failed with exit code $ccExit"
           }

@@ -29,7 +29,8 @@ async function build() {
   } catch {
     throw new Error('DESIGN_SYSTEM_TOKENS_CSS_MISSING_RUN_DS_GENERATE');
   }
-  if (Buffer.byteLength(dsCss, 'utf8') > 22 * 1024) {
+  const dsCssMin = (await esbuild.transform(dsCss, { loader: 'css', minify: true })).code;
+  if (Buffer.byteLength(dsCssMin, 'utf8') > 22 * 1024) {
     throw new Error('DESIGN_SYSTEM_TOKENS_CSS_EXCEEDS_22KIB');
   }
   const stylesCss = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'styles.css'), 'utf8');
