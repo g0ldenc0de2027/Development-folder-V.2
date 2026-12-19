@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -33,8 +33,13 @@ function Assert-That([bool]$Condition, [string]$Name) {
 function gh {
     $global:LASTEXITCODE = 0
     $pr = @{ id = 'PR_mock'; state = 'OPEN'; isDraft = $false; baseRefName = 'main'
+        headRefName = 'task/T-999-synthetic'; author = @{ login = $script:fixtureRepo.commitIdentity.login }
         headRefOid = $script:fixtureHead; baseRefOid = $script:fixtureBase; mergeStateStatus = 'CLEAN'
         statusCheckRollup = @(@{ name = 'quality-gate'; conclusion = 'SUCCESS'; detailsUrl = $script:fixtureMock.JobUrl }) }
+    if ($script:fixtureMock['DependabotPr']) {
+        $pr.headRefName = 'dependabot/npm_and_yarn/modelcontextprotocol/ext-apps-2.1.0'
+        $pr.author = @{ login = 'app/dependabot' }
+    }
     if ($script:fixtureMock.Context) {
         $pr.statusCheckRollup += @{ context = 'legacy-status'; state = 'SUCCESS'; targetUrl = 'https://checks.invalid/result' }
     }
@@ -113,8 +118,13 @@ function gh {
         "repos/$script:fixtureSlug/git/commits/$script:fixtureMerge" { @{ sha = $script:fixtureMerge; parents = @(@{ sha = $script:fixtureBase }, @{ sha = $script:fixtureHead }); tree = @{ sha = $script:fixtureTree } } }
         "repos/$script:fixtureSlug/git/commits/$script:fixtureSquash" {
             $tree = if ($script:fixtureMock['WrongSquashTree']) { 'f' * 40 } else { $script:fixtureTree }
+            $authorEmail = if ($script:fixtureMock['SquashDependabotEmail']) {
+                '49699333+dependabot[bot]@users.noreply.github.com'
+            } else {
+                "$($script:fixtureRepo.commitIdentity.userId)+$($script:fixtureRepo.commitIdentity.login)@users.noreply.github.com"
+            }
             @{ sha = $script:fixtureSquash; parents = @(@{ sha = $script:fixtureBase }); tree = @{ sha = $tree }
-                author = @{ email = "$($script:fixtureRepo.commitIdentity.userId)+$($script:fixtureRepo.commitIdentity.login)@users.noreply.github.com" } }
+                author = @{ email = $authorEmail } }
         }
         "repos/$script:fixtureSlug/pulls/42" {
             @{ merged = $true; number=42; changed_files=1; head = @{ref='task/T-999-synthetic'; sha=$script:fixtureHead}
@@ -273,6 +283,23 @@ $script:fixtureMock.WorkflowPath = '.github/workflows/quality-gate.yml'
 
 $merged = & (Join-Path $github 'merge-reviewed-pr.ps1') @preflight -Execute -AcceptedHeadSha $script:fixtureHead -Confirm:$false
 Assert-That (($merged -join [char]10).Contains("merged at $script:fixtureSquash")) 'GitHub squash verifies the merged commit'
+$script:fixtureMock['DependabotPr'] = $true
+$script:fixtureMock['SquashDependabotEmail'] = $true
+try {
+    $depMerged = & (Join-Path $github 'merge-reviewed-pr.ps1') @preflight -Execute -AcceptedHeadSha $script:fixtureHead -Confirm:$false
+    Assert-That (($depMerged -join [char]10).Contains("merged at $script:fixtureSquash")) 'GitHub squash accepts Dependabot noreply identity for matching Dependabot PRs'
+} finally {
+    $script:fixtureMock.Remove('DependabotPr')
+    $script:fixtureMock.Remove('SquashDependabotEmail')
+}
+$script:fixtureMock['SquashDependabotEmail'] = $true
+$spoofMessage = ''
+try {
+    $null = & (Join-Path $github 'merge-reviewed-pr.ps1') @preflight -Execute -AcceptedHeadSha $script:fixtureHead -Confirm:$false
+} catch { $spoofMessage = $_.Exception.Message } finally {
+    $script:fixtureMock.Remove('SquashDependabotEmail')
+}
+Assert-That ($spoofMessage.Contains('expected noreply identity')) 'GitHub squash rejects Dependabot author email on non-Dependabot PRs'
 $script:fixtureMock.MergeFailure = $true
 $mutationMessage = ''
 try {

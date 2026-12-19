@@ -186,7 +186,7 @@ try {
     foreach ($name in 'project-viewer.ps1', 'project-viewer.html') {
         [IO.File]::Copy((Join-Path $source $name), (Join-Path $scripts $name))
     }
-    foreach ($name in 'ProjectPeriod', 'ProjectProgress', 'ProjectRemainingWork', 'ProjectForecast', 'ProjectCost') {
+    foreach ($name in 'ProjectPeriod', 'ProjectProgress', 'ProjectRemainingWork', 'ProjectForecast', 'ProjectCost', 'ViewerStudioStatus') {
         [IO.File]::Copy((Join-Path $source "lib/$name.psm1"), (Join-Path $lib "$name.psm1"))
     }
     $fixture = @"
