@@ -198,6 +198,13 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
           }
 
+          # Generate gitignored design-system/dist once before parallel execution so
+          # Control Center ds:check and df-design-regressions.ps1 never race on clean checkouts.
+          & node (Join-Path $env:GITHUB_WORKSPACE 'control-center/design-system/generate.mjs')
+          if ($LASTEXITCODE -ne 0) {
+            throw "design-system generate failed with exit code $LASTEXITCODE"
+          }
+
           $ccScriptPath = Join-Path $env:RUNNER_TEMP 'run-control-center-ci.ps1'
           $ccLogOut = Join-Path $env:RUNNER_TEMP 'cc-ci.out.log'
           $ccLogErr = Join-Path $env:RUNNER_TEMP 'cc-ci.err.log'
