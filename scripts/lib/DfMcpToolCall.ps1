@@ -800,6 +800,117 @@ function Invoke-McpToolCall {
                 break
             }
 
+            'design_synthesize' {
+                $cpRoot = Split-Path -Parent $PSScriptRoot
+                $synArgs = @{ ControlPlaneRoot = (Split-Path -Parent $cpRoot) }
+                if ($argsDict.Contains('projectId') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['projectId'])) {
+                    $synArgs['ProjectId'] = [string]$argsDict['projectId']
+                }
+                if ($argsDict.Contains('domain') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['domain'])) {
+                    $synArgs['Domain'] = [string]$argsDict['domain']
+                }
+                if ($argsDict.Contains('identityMode') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['identityMode'])) {
+                    $im = [string]$argsDict['identityMode']
+                    if ($im -cnotin @('bespoke', 'family', 'utility-lite')) { throw 'MCP_INVALID_IDENTITY_MODE' }
+                    $synArgs['IdentityMode'] = $im
+                }
+                Invoke-DfDesignSynthesize @synArgs
+                break
+            }
+
+            'design_compile_tokens_preview' {
+                $cpRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+                $cmpArgs = @{ ControlPlaneRoot = $cpRoot; IncludeFileContents = $true }
+                if ($argsDict.Contains('dnaJson') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['dnaJson'])) {
+                    $cmpArgs['DnaJson'] = [string]$argsDict['dnaJson']
+                } elseif ($argsDict.Contains('archetype') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['archetype'])) {
+                    $cmpArgs['Archetype'] = [string]$argsDict['archetype']
+                } else {
+                    throw 'MCP_DESIGN_DNA_OR_ARCHETYPE_REQUIRED'
+                }
+                if ($argsDict.Contains('projectId') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['projectId'])) {
+                    $cmpArgs['ProjectId'] = [string]$argsDict['projectId']
+                }
+                if ($argsDict.Contains('targets') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['targets'])) {
+                    $cmpArgs['Targets'] = [string]$argsDict['targets']
+                }
+                $bundle = Invoke-DfDesignCompileDna @cmpArgs
+                $fileSummaries = [ordered]@{}
+                foreach ($prop in $bundle.files.PSObject.Properties) {
+                    $txt = [string]$prop.Value
+                    $fileSummaries[$prop.Name] = [ordered]@{
+                        bytes   = $script:McpUtf8.GetByteCount($txt)
+                        preview = if ($txt.Length -gt 800) { $txt.Substring(0, 800) } else { $txt }
+                    }
+                }
+                [ordered]@{
+                    ok                = [bool]$bundle.ok
+                    schema            = [string]$bundle.schema
+                    projectId         = [string]$bundle.projectId
+                    archetype         = [string]$bundle.archetype
+                    vectorHash        = [string]$bundle.vectorHash
+                    contrastAllPassed = [bool]$bundle.contrastAllPassed
+                    contrastPairs     = [int]$bundle.contrastPairs
+                    tokenCount        = [int]$bundle.tokenCount
+                    cssBytes          = [int]$bundle.cssBytes
+                    files             = $fileSummaries
+                }
+                break
+            }
+
+            'design_catalog_search' {
+                if (-not $argsDict.Contains('query') -or [string]::IsNullOrWhiteSpace([string]$argsDict['query'])) {
+                    throw 'MCP_DESIGN_QUERY_REQUIRED'
+                }
+                $cpRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+                Search-DfDesignCatalog -ControlPlaneRoot $cpRoot -Query ([string]$argsDict['query'])
+                break
+            }
+
+            'design_registry_list' {
+                $cpRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+                $regArgs = @{ ControlPlaneRoot = $cpRoot }
+                if ($argsDict.Contains('category') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['category'])) {
+                    $cat = [string]$argsDict['category']
+                    if ($cat -cnotin @('foundation', 'input', 'feedback', 'navigation', 'data', 'ai-native')) { throw 'MCP_INVALID_DESIGN_CATEGORY' }
+                    $regArgs['Category'] = $cat
+                }
+                if ($argsDict.Contains('maturity') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['maturity'])) {
+                    $mat = [string]$argsDict['maturity']
+                    if ($mat -cnotin @('draft', 'experimental', 'candidate', 'stable', 'deprecated')) { throw 'MCP_INVALID_DESIGN_MATURITY' }
+                    $regArgs['Maturity'] = $mat
+                }
+                Get-DfDesignRegistry @regArgs
+                break
+            }
+
+            'design_validate_uispec' {
+                if (-not $argsDict.Contains('uiSpecJson') -or [string]::IsNullOrWhiteSpace([string]$argsDict['uiSpecJson'])) {
+                    throw 'MCP_DESIGN_UISPEC_REQUIRED'
+                }
+                $cpRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+                $valArgs = @{
+                    ControlPlaneRoot = $cpRoot
+                    UiSpecJson       = [string]$argsDict['uiSpecJson']
+                }
+                if ($argsDict.Contains('dnaJson') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['dnaJson'])) {
+                    $valArgs['DnaJson'] = [string]$argsDict['dnaJson']
+                }
+                Invoke-DfDesignValidateUiSpec @valArgs
+                break
+            }
+
+            'design_audit' {
+                $cpRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+                $audArgs = @{
+                    ControlPlaneRoot = $cpRoot
+                    ProjectRoot      = $projectRoot
+                }
+                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) { $audArgs['Strict'] = $true }
+                Invoke-DfDesignAudit @audArgs
+                break
+            }
+
             default { throw "MCP_UNKNOWN_TOOL:$Name" }
         }
 

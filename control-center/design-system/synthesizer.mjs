@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { solveAccentForTheme } from './contrast-solver.mjs';
+import { loadPortfolioFingerprints, registerPortfolioFingerprint } from './portfolio-registry.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCHETYPES_PATH = path.join(HERE, 'archetypes.json');
@@ -176,15 +177,18 @@ function dnaFromArchetype(projectId, arch, hueShift = 0, existingFingerprints = 
 /**
  * Generates 3 genuinely contrasting concepts for Gate G4 (different archetypes, fonts, grids, hues).
  */
-export function synthesizeConcepts(brief = {}, existingFingerprints = []) {
+export function synthesizeConcepts(brief = {}, existingFingerprints = null, { registryPath = '' } = {}) {
   const cat = loadDesignCatalog();
+  const fingerprints = Array.isArray(existingFingerprints)
+    ? existingFingerprints
+    : loadPortfolioFingerprints(registryPath);
   const projectId = String(brief.project_id || 'demo-project').trim();
   const domainQuery = [brief.domain, brief.form_factor, brief.freedom_mode].filter(Boolean).join(' ');
   const identityMode = brief.identity_mode || 'bespoke';
 
   if (identityMode === 'utility-lite') {
     const utilArch = cat.archetypes.find((a) => a.id === 'industrial-precision') || cat.archetypes[0];
-    const single = dnaFromArchetype(projectId, utilArch, 0, existingFingerprints);
+    const single = dnaFromArchetype(projectId, utilArch, 0, fingerprints);
     return {
       identityMode,
       concepts: [single.dna],
@@ -207,11 +211,11 @@ export function synthesizeConcepts(brief = {}, existingFingerprints = []) {
     seen.add(arch.id);
 
     const shifts = [selected.length * 47, 137 + selected.length * 61, 229 + selected.length * 83];
-    let best = dnaFromArchetype(projectId, arch, shifts[0], existingFingerprints);
+    let best = dnaFromArchetype(projectId, arch, shifts[0], fingerprints);
 
     if (identityMode === 'bespoke' && best.dna.portfolio_fingerprint.max_similarity >= 0.35) {
       for (let i = 1; i < shifts.length; i++) {
-        const shifted = dnaFromArchetype(projectId, arch, shifts[i], existingFingerprints);
+        const shifted = dnaFromArchetype(projectId, arch, shifts[i], fingerprints);
         if (shifted.dna.portfolio_fingerprint.max_similarity < best.dna.portfolio_fingerprint.max_similarity) {
           best = shifted;
         }
@@ -258,7 +262,13 @@ function main() {
   const identityMode = idIdx >= 0 ? args[idIdx + 1] : 'bespoke';
   const projIdx = args.indexOf('--project');
   const projectId = projIdx >= 0 ? args[projIdx + 1] : 'df-product';
-  const res = synthesizeConcepts({ project_id: projectId, domain, identity_mode: identityMode }, []);
+  const regIdx = args.indexOf('--registry');
+  const registryPath = regIdx >= 0 ? args[regIdx + 1] : '';
+  const shouldRegister = args.includes('--register');
+  const res = synthesizeConcepts({ project_id: projectId, domain, identity_mode: identityMode }, null, { registryPath });
+  if (shouldRegister && res.concepts[0]) {
+    res.registered = registerPortfolioFingerprint(res.concepts[0], registryPath);
+  }
   console.log(JSON.stringify(res, null, 2));
 }
 

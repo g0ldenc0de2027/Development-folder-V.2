@@ -360,3 +360,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-443 | merged | T-443 — Release 1.0.0-v3.27: sync version parity, state, and changelog | [T-443-release-v1-0-0-v3-27-sync.md](T-443-release-v1-0-0-v3-27-sync.md) |
 | T-444 | merged | T-444 — Audit Wave A: fix P0/P1 auth, KB, Trivy, Desktop, Orchestrator, and readiness bugs | [T-444-audit-wave-a-p0-p1-fixes.md](T-444-audit-wave-a-p0-p1-fixes.md) |
 | T-445 | merged | T-445 — Audit Wave B: CI speedup, df.ps1 LOC split, CSS budget, Backup .lock, and docs parity | [T-445-audit-wave-b-ci-loc-docs-parity.md](T-445-audit-wave-b-ci-loc-docs-parity.md) |
+| T-446 | merged | T-446 — DF Design Engine v3.0 Wave 1: DNA->Tokens Compiler, Portfolio Registry, df-studio MCP Tools, KB Canon, Skill & Factory Upgrade | [T-446-design-engine-v3-wave1-dna-mcp-factory.md](T-446-design-engine-v3-wave1-dna-mcp-factory.md) |

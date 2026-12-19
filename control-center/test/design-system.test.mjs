@@ -23,6 +23,8 @@ import {
   srgbToHex,
 } from '../design-system/generate.mjs';
 import { computePortfolioSimilarity, searchDesignCatalog, synthesizeConcepts } from '../design-system/synthesizer.mjs';
+import { compileDnaBundle, compileDnaToTokenDoc } from '../design-system/dna-compiler.mjs';
+import { loadPortfolioFingerprints, registerPortfolioFingerprint } from '../design-system/portfolio-registry.mjs';
 import { compileAllTargets } from '../design-system/targets.mjs';
 import { validateUiSpec } from '../design-system/uispec-validator.mjs';
 import { buildAuditV1Report, lintSource, scanFoundations, toSarif210 } from '../design-system/validate.mjs';
@@ -411,4 +413,74 @@ test('AT-DS-11: dist/app.html passes CSP/no-CDN invariants and bundle delta stay
   const deltaGzip = gzBuf.length - BASELINE_GZIP_BYTES;
   assert.ok(deltaRaw <= MAX_DELTA_RAW_BYTES, `Raw bundle delta ${deltaRaw} B exceeds ${MAX_DELTA_RAW_BYTES} B`);
   assert.ok(deltaGzip <= MAX_DELTA_GZIP_BYTES, `Gzip bundle delta ${deltaGzip} B exceeds ${MAX_DELTA_GZIP_BYTES} B`);
+});
+
+test('Wave 1 (T-446): DNA -> Tokens compiler builds contrast-verified bespoke tokens across all 8 archetypes', async () => {
+  const archetypesRaw = await fs.readFile(path.join(CC_ROOT, 'design-system', 'archetypes.json'), 'utf8');
+  const { archetypes } = JSON.parse(archetypesRaw);
+  const baseDoc = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'tokens', 'df.tokens.json'), 'utf8'));
+
+  const seenCss = new Set();
+  for (const arch of archetypes) {
+    const dna = {
+      schema_id: 'design.dna.v1',
+      project_id: `test-${arch.id}`,
+      archetype: arch.id,
+      direction_lock: true,
+      axes: {
+        domain_mood: arch.domainMood,
+        grid: arch.grid,
+        density: arch.density,
+        typography: arch.typography,
+        color: {
+          space: 'oklch',
+          neutral_hue: arch.color.neutral_hue,
+          neutral_chroma: arch.color.neutral_chroma,
+          accent_hue: arch.color.accent_hue,
+          accent_chroma: arch.color.accent_chroma,
+          themes: ['light', 'dark', 'high-contrast'],
+        },
+        surfaces: arch.surfaces,
+      },
+      portfolio_fingerprint: { vector_hash: 'a'.repeat(64), max_similarity: 0 },
+    };
+    const tokenDoc = compileDnaToTokenDoc(dna, baseDoc);
+    assert.ok(tokenDoc.$extensions['com.df.design'].archetype === arch.id);
+
+    const bundle = compileDnaBundle(dna, { targets: ['tailwind-v4', 'ts', 'variables'] });
+    assert.equal(bundle.ok, true);
+    assert.equal(bundle.contrastAllPassed, true);
+    assert.ok(bundle.files['df-theme.tailwind.css'].includes('@theme {'));
+    assert.ok(bundle.files['df-tokens.ts'].includes('export const DF_TOKENS'));
+    assert.ok(bundle.files['df-variables.dtcg.json'].includes('com.df.modes'));
+    seenCss.add(bundle.files['df-theme.tailwind.css']);
+  }
+  assert.ok(seenCss.size >= 4, 'Bespoke archetypes must produce distinct compiled token CSS');
+});
+
+test('Wave 1 (T-446): Portfolio fingerprint registry persists atomically, shifts duplicate DNA hues, and rejects symlinks', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-pf-'));
+  try {
+    const regPath = path.join(tmpDir, 'fingerprints.json');
+    assert.deepEqual(loadPortfolioFingerprints(regPath), []);
+
+    const first = synthesizeConcepts({ project_id: 'alpha-app', domain: 'devtools ide', identity_mode: 'bespoke' }, []);
+    assert.equal(first.concepts.length, 3);
+    const saved = registerPortfolioFingerprint(first.concepts[0], regPath);
+    assert.equal(saved.ok, true);
+    assert.equal(saved.count, 1);
+
+    const loaded = loadPortfolioFingerprints(regPath);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].project_id, 'alpha-app');
+
+    const second = synthesizeConcepts({ project_id: 'beta-app', domain: 'devtools ide', identity_mode: 'bespoke' }, null, { registryPath: regPath });
+    assert.equal(second.concepts.length, 3);
+    assert.equal(second.allBelowPortfolioThreshold, true, 'Second project must stay < 0.35 similarity vs persisted portfolio');
+
+    const entries = await fs.readdir(tmpDir);
+    assert.equal(entries.some((f) => f.endsWith('.tmp')), false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

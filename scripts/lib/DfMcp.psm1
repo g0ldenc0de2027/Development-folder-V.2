@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -13,6 +13,7 @@ Import-Module (Join-Path $PSScriptRoot 'KbIngest.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'TaskCard.psm1') -Global
+Import-Module (Join-Path $PSScriptRoot 'DesignEngine.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.27'
@@ -97,6 +98,12 @@ $script:McpToolEgressClass = @{
     'orch_tasks'                   = 'local-only'
     'orch_budget'                  = 'local-only'
     'orch_telemetry'               = 'local-only'
+    'design_synthesize'            = 'local-only'
+    'design_compile_tokens_preview'= 'local-only'
+    'design_catalog_search'        = 'local-only'
+    'design_registry_list'         = 'local-only'
+    'design_validate_uispec'       = 'local-only'
+    'design_audit'                 = 'local-only'
 }
 
 function Get-McpToolEgressClass {
@@ -645,6 +652,81 @@ function Get-McpToolDefinitions {
                 type       = 'object'
                 properties = [ordered]@{
                     limit = [ordered]@{ type = 'integer'; minimum = 1; maximum = 100 }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'design_synthesize'
+            description = 'Read-only offline Design DNA synthesis (up to 3 contrasting G4 concepts) checked against studio portfolio fingerprints.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                additionalProperties = $false
+                properties = [ordered]@{
+                    projectId    = [ordered]@{ type = 'string'; maxLength = 80 }
+                    domain       = [ordered]@{ type = 'string'; maxLength = 160 }
+                    identityMode = [ordered]@{ type = 'string'; enum = @('bespoke', 'family', 'utility-lite') }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'design_compile_tokens_preview'
+            description = 'Zero-write compilation of Design DNA or archetype into W3C DTCG / Tailwind v4 / TS / Flutter / XAML token outputs with T0 WCAG+APCA check.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                additionalProperties = $false
+                properties = [ordered]@{
+                    dnaJson   = [ordered]@{ type = 'string'; maxLength = 16384 }
+                    archetype = [ordered]@{ type = 'string'; maxLength = 64 }
+                    projectId = [ordered]@{ type = 'string'; maxLength = 80 }
+                    targets   = [ordered]@{ type = 'string'; maxLength = 120 }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'design_catalog_search'
+            description = 'Read-only offline BM25 search across DF Design Engine archetypes and playbooks.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                additionalProperties = $false
+                required   = @('query')
+                properties = [ordered]@{
+                    query = [ordered]@{ type = 'string'; minLength = 1; maxLength = 160 }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'design_registry_list'
+            description = 'Read-only listing of DF Design Engine component registry entries filtered by category or maturity.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                additionalProperties = $false
+                properties = [ordered]@{
+                    category = [ordered]@{ type = 'string'; enum = @('foundation', 'input', 'feedback', 'navigation', 'data', 'ai-native') }
+                    maturity = [ordered]@{ type = 'string'; enum = @('draft', 'experimental', 'candidate', 'stable', 'deprecated') }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'design_validate_uispec'
+            description = 'Read-only 7-pass deterministic validation of a design.uispec.v1 JSON document against registry, IA depth, states, RTL, and optional DNA lock.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                additionalProperties = $false
+                required   = @('uiSpecJson')
+                properties = [ordered]@{
+                    uiSpecJson = [ordered]@{ type = 'string'; minLength = 2; maxLength = 65536 }
+                    dnaJson    = [ordered]@{ type = 'string'; maxLength = 16384 }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'design_audit'
+            description = 'Read-only Anti-Slop linter & T0 token integrity check against the active project root.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                additionalProperties = $false
+                properties = [ordered]@{
+                    strict = [ordered]@{ type = 'boolean' }
                 }
             }
         }

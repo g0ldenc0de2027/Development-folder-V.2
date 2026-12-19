@@ -253,6 +253,129 @@ describe('ts-web + py-api pilot contract', () => {
         $files['design/design-brief.json'] = (($briefObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n")
         $files['design/design-dna.json'] = (($dnaObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n")
         $files['design/ux-states.json'] = (($states15 | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
+
+        # Compile bespoke W3C DTCG / Tailwind v4 / TS / Flutter tokens strictly in memory (zero disk writes for -DryRun)
+        $dnaCompilerPath = Join-Path $ControlPlaneRoot 'control-center\design-system\dna-compiler.mjs'
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($null -ne $nodeCmd -and (Test-Path -LiteralPath $dnaCompilerPath -PathType Leaf)) {
+            $targetList = if ($seenProf.Contains('ts-web') -and $seenProf.Contains('flutter-app')) {
+                'tailwind-v4,ts,flutter,variables'
+            } elseif ($seenProf.Contains('flutter-app')) {
+                'flutter,variables'
+            } else {
+                'tailwind-v4,ts,variables'
+            }
+            $psi = [Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $nodeCmd.Source
+            $psi.WorkingDirectory = $ControlPlaneRoot
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            foreach ($a in @($dnaCompilerPath, '--stdin', '--targets', $targetList, '--json-files')) {
+                $psi.ArgumentList.Add($a)
+            }
+            $proc = [Diagnostics.Process]::Start($psi)
+            try {
+                $inBytes = [Text.UTF8Encoding]::new($false).GetBytes($files['design/design-dna.json'])
+                $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+                $proc.StandardInput.Close()
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $errTask = $proc.StandardError.ReadToEndAsync()
+                if ($proc.WaitForExit(30000)) {
+                    [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))
+                    if ($proc.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($outTask.Result)) {
+                        $compiled = $outTask.Result | ConvertFrom-Json
+                        if ($seenProf.Contains('ts-web')) {
+                            if ($compiled.files.'df-theme.tailwind.css') {
+                                $files['design/tokens/df-theme.tailwind.css'] = ([string]$compiled.files.'df-theme.tailwind.css' -replace "`r`n", "`n")
+                            }
+                            if ($compiled.files.'df-tokens.ts') {
+                                $files['design/tokens/df-tokens.ts'] = ([string]$compiled.files.'df-tokens.ts' -replace "`r`n", "`n")
+                            }
+                        }
+                        if ($seenProf.Contains('flutter-app') -and $compiled.files.'df_tokens.g.dart') {
+                            $files['lib/theme/df_tokens.g.dart'] = ([string]$compiled.files.'df_tokens.g.dart' -replace "`r`n", "`n")
+                        }
+                        if ($compiled.files.'df-variables.dtcg.json') {
+                            $files['design/tokens/df-variables.dtcg.json'] = ([string]$compiled.files.'df-variables.dtcg.json' -replace "`r`n", "`n")
+                        }
+                    }
+                } else {
+                    try { $proc.Kill($true) } catch {}
+                }
+            } finally {
+                $proc.Dispose()
+            }
+        }
+
+        if ($seenProf.Contains('ts-web')) {
+            $componentsCfg = [ordered]@{
+                '$schema' = 'https://ui.shadcn.com/schema.json'
+                style     = 'df-design-os-v3'
+                tsx       = $true
+                tailwind  = [ordered]@{
+                    config       = ''
+                    css          = 'design/tokens/df-theme.tailwind.css'
+                    baseColor    = 'neutral'
+                    cssVariables = $true
+                    prefix       = 'df-'
+                }
+                aliases   = [ordered]@{
+                    components = '@/components'
+                    ui         = '@/components/ui'
+                    lib        = '@/lib'
+                    tokens     = '@/design/tokens'
+                }
+                dfDesign  = [ordered]@{
+                    archetype    = $chosenArch
+                    identityMode = $IdentityMode
+                    paletteMode  = $PaletteMode
+                    locales      = $locales10
+                }
+            }
+            $files['components.json'] = (($componentsCfg | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
+            $files['src/design-shell.ts'] = @'
+export type UiDataState =
+  | 'loading'
+  | 'empty'
+  | 'error'
+  | 'partial'
+  | 'success'
+  | 'no-permission'
+  | 'offline'
+  | 'stale'
+  | 'optimistic'
+  | 'rate-limited';
+
+export type UiControlState = 'default' | 'hover' | 'active' | 'focus-visible' | 'disabled';
+
+export interface DesignShellState<T> {
+  state: UiDataState;
+  data: T | null;
+  errorMessage: string | null;
+  retryable: boolean;
+}
+
+export function createInitialShellState<T>(): DesignShellState<T> {
+  return { state: 'loading', data: null, errorMessage: null, retryable: false };
+}
+
+export function toErrorShellState<T>(message: string, retryable = true): DesignShellState<T> {
+  return { state: 'error', data: null, errorMessage: message, retryable };
+}
+
+export function toReadyShellState<T>(data: T | null): DesignShellState<T> {
+  if (data === null || (Array.isArray(data) && data.length === 0)) {
+    return { state: 'empty', data, errorMessage: null, retryable: false };
+  }
+  return { state: 'success', data, errorMessage: null, retryable: false };
+}
+'@ -replace "`r`n", "`n"
+        }
         foreach ($loc in $locales10) {
             $locObj = [ordered]@{
                 locale  = $loc

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -922,6 +922,10 @@ function New-DfProject {
     $ciLines.Add('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1')
     $ciLines.Add('      - name: Walking Skeleton Spec Check')
     $ciLines.Add('        run: test -f spec/spec.md && test -f plan/lifecycle-state.json')
+    if ($seenProf.Contains('ts-web') -or $seenProf.Contains('flutter-app')) {
+        $ciLines.Add('      - name: Design System Artifacts Check')
+        $ciLines.Add('        run: test -f design/design-brief.json && test -f design/design-dna.json && test -f design/ux-states.json')
+    }
     if ($miseTools.Count -gt 0) {
         $ciLines.Add('      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2')
     }

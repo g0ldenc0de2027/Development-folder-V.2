@@ -105,3 +105,32 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
     issues,
   };
 }
+
+function main() {
+  const args = process.argv.slice(2);
+  if (!args.includes('--stdin')) {
+    process.stderr.write('USAGE: uispec-validator.mjs --stdin (JSON: { uiSpec, dna? } or raw uiSpec)\n');
+    process.exit(2);
+  }
+  const raw = fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '');
+  if (!raw.trim()) {
+    process.stderr.write('UISPEC_EMPTY_STDIN\n');
+    process.exit(2);
+  }
+  const parsed = JSON.parse(raw);
+  const uiSpec = parsed && typeof parsed === 'object' && parsed.uiSpec ? parsed.uiSpec : parsed;
+  const dna = parsed && typeof parsed === 'object' && parsed.dna ? parsed.dna : null;
+  const report = validateUiSpec(uiSpec, { dna });
+  process.stdout.write(JSON.stringify(report) + '\n');
+  process.exit(report.pass ? 0 : 1);
+}
+
+const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isEntrypoint) {
+  try {
+    main();
+  } catch (err) {
+    process.stderr.write(`UISPEC_VALIDATOR_FAILED: ${err.message}\n`);
+    process.exit(1);
+  }
+}
