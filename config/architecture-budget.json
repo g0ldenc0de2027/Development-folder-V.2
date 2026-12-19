@@ -16,13 +16,9 @@
     "scripts/df.ps1": 2710,
     "scripts/lib/OperatorDesk.psm1": 2345,
     "control-center/src/ui/app.mjs": 2660,
-    "scripts/lib/ProjectHandover.psm1": 2080,
     "scripts/project-viewer.html": 3030,
     "scripts/lib/KbIndex.psm1": 2610,
-    "control-center/src/core/telemetry-collector.mjs": 2030,
     "orchestrator/src/ledger/state-machine.mjs": 2355,
-    "scripts/lib/TemplateFeedback.psm1": 1935,
-    "scripts/lib/SpecEngine.psm1": 1895,
     "scripts/lib/DfMcp.psm1": 2135
   }
 }
