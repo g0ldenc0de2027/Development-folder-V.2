@@ -25,6 +25,21 @@
 - **`DF Control Center` — полный парк 19 ИИ (🟢/🔴, модели, `IDE/API/CLI`, Lead-запись, SVG-аналитика и мост `ARBITER`, `T-272`, Фаза B):** встроенный каталог расширен до `19` провайдеров (`3` Главных + `16` Рабочих, включая `Genspark`, `Devin`, `Zed`, `Cursor`, `Manus`, `Perplexity` и `ZCode` `2+` слота); добавлены строгий индикатор готовности `🟢 Готов / 🔴 Выкл или Проблема`, мгновенный 1-клик тумблер включения, переключатель каналов `IDE | API | CLI`, настройка `Lead может писать код (LEAD_HYBRID)`, потолок волны до `32` слотов, read-only мост `arbiter-bridge.mjs` к `.work/arbiter/runtime.sqlite`, а также `SVG Model Leaderboard`, `Channel Donut SVG`, матрица `Провайдер × Домен` и сортируемая таблица моделей.
 - **Фундамент ARBITER (`T-271`, Фаза A):** добавлен локальный транзакционный SQLite WAL ledger (`orchestrator/` на Node.js ESM + встроенный `node:sqlite`, zero external deps) с машиной состояний `Task / Assignment / Run`, `write_set` проверкой коллизий, `fencing_token`, CAS `expected_version`, SHA-256 hash-chain событий, таблицей телеметрии `model_telemetry_stats` (строгая фильтрация `enabled + GREEN`), 5 хаос-тестами (`npm test`), командой `df orch` (`18` команд CLI) и CI-шагом в `quality-gate.yml`.
 
+## 1.0.0-v3.26 — 2026-12-19
+
+### Переносная общая БЗ, Desktop `kb:search`, `inbox`/`REBIND_VAULT` UI, UTF-8 якоря тома и финал декомпозиции (`T-437..T-441`, PR `#385..#389`)
+- **Фикс UTF-8 `volumeLabel` и протокол живого пилота `ADR-01`/`M1` (`T-441`, PR `#389`):**
+  - В [shared-kb-vault.mjs](control-center/src/core/shared-kb-vault.mjs) принудительно включён UTF-8 stdout (`[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)`) и явный путь `pwsh.exe` для `getWindowsVolumeIdentity` и `pickFolderNativeWindows` — устранена искажённая кириллица OEM CP866 в `volumeLabel`.
+  - Добавлен честный протокол живых замеров [docs/adr01-m1-pilot-runbook.md](docs/adr01-m1-pilot-runbook.md) (`ADR-01`: `CALIBRATING`, `n=0/30`; `M1`: `0/6` живых парных переключений, без синтетической подгонки).
+  - Подтверждено разделение ответственности переменных окружения: `DF_CONTROL_KB_ROOT` полностью перенесена в `workspace-roots.json`, а `ETALON_KNOWLEDGE_BASE` сохранена как документированный CLI-контракт (`kb.ps1`, `rebind-vault.ps1`, `rules/modules/01-knowledge-and-calibration.md`).
+- **Desktop `kb:search`, `REBIND_VAULT` + триаж `inbox` UI, `DF_REQUIRE_SHARED_KB`, опциональный Trivy/Syft (`T-440`, PR `#388`):**
+  - [desktop/src/main.mjs](desktop/src/main.mjs): `kb:search` по подтверждённому `.kb-vault.json` + сводка `sharedKb` в `/api/diagnostics` без утечки пути (сохранён `R-060` при отсутствии vault).
+  - [shared-kb-inbox.mjs](control-center/src/core/shared-kb-inbox.mjs), `knowledge-base.mjs`, `shared-kb-gate.mjs`: 1-click перепривязка `vault_rebind` и триаж `inbox_list`/`inbox_triage` (`accept`/`reject` → `_triaged/<status>/`).
+  - [build-ui.mjs](control-center/scripts/build-ui.mjs): минификация встроенного CSS через `esbuild.transform` (`-11 018 B`, `dist/app.html` `1266 KB`, `AT-DS-11` green без повышения лимита).
+  - [DepsVulnScanner.ps1](scripts/lib/DepsVulnScanner.ps1) и `Assert-KbSharedRequired`: opt-in `-ScanVulnerabilities` (честный `NOT_COVERED` без оффлайн-БД) и fail-closed `-RequireSharedKb` / `DF_REQUIRE_SHARED_KB=1`.
+- **Переносная общая БЗ и `Shared KB Gate` (`T-439`, PR `#387`):** валидация `.kb-vault.json`, `catalog.json`, `policy-lock.json`, якоря тома Windows, `recentSharedKbs` и оверлей подключения с кнопкой «Продолжить без общей БЗ».
+- **Волны 11–12 — финал декомпозиции монолитов (`T-437` `#385`, `T-438` `#386`):** все оставшиеся 10 код-монолитов выведены строго ниже `1500` LOC (`11 → 1` храповик; в [architecture-budget.json](config/architecture-budget.json) остался только однофайловый `scripts/project-viewer.html` для CSP/CI).
+
 ## 1.0.0-v3.25 — 2026-12-19
 
 ### Волны 9–10, фикс CAS/CI/Dependabot и чистота архитектуры (`T-433..T-436`, PR `#380..#384`)

@@ -264,7 +264,7 @@ try {
     $verRes = Invoke-DfProcess -Arguments @('version', '-ProjectRoot', $projectRoot, '-Json')
     Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
     $ver = $verRes.StdOut | ConvertFrom-Json
-    Assert-That ($ver.cliVersion -ceq '1.0.0-v3.25' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
+    Assert-That ($ver.cliVersion -ceq '1.0.0-v3.26' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
 
     foreach ($branch in 'task/T-456', 'task/T-456-recovery', 'task/T-4560', 'task/T-457-only', 'task/T-457-other', 'task/T-013-old') {
         $null = Invoke-TestGit -Dir $projectRoot -Args @('branch', $branch) -EmptyCfg $emptyCfg
@@ -312,7 +312,7 @@ $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
 Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
 $smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
-Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.25' -and $smokeObj.toolCount -eq 34) 'df mcp smoke -Json verifies live stdio MCP server'
+Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.26' -and $smokeObj.toolCount -eq 34) 'df mcp smoke -Json verifies live stdio MCP server'
 
 # Run the real CLI in a disposable copy with only a synthetic cleanup lock added.
 $cleanupFixture = Join-Path ([IO.Path]::GetTempPath()) ('df-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -478,8 +478,8 @@ $relJson = $relRes.StdOut | ConvertFrom-Json
 $relChecksOk = (
     $relJson.mode -ceq 'release' -and
     $relJson.checks.versionParity.pass -and
-    $relJson.checks.versionParity.cliVersion -ceq '1.0.0-v3.25' -and
-    $relJson.checks.versionParity.mcpVersion -ceq '1.0.0-v3.25' -and
+    $relJson.checks.versionParity.cliVersion -ceq '1.0.0-v3.26' -and
+    $relJson.checks.versionParity.mcpVersion -ceq '1.0.0-v3.26' -and
     $relJson.checks.changelogEntry.pass -and
     $relJson.checks.changelogEntry.exists -and
     $relJson.checks.guidesParity.pass -and
@@ -646,7 +646,7 @@ try {
 # scripts/df.cmd invocation and clean EOF exit of df mcp start
 $cmdLauncher = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.25') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.26') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
 
 $dfEntryPath = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.ps1')).Path
 $eofOut = "" | & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $dfEntryPath mcp start -ProjectRoot $repoRoot 2>&1

@@ -68,12 +68,15 @@ export async function getWindowsVolumeIdentity(fullPath) {
   const drive = /^[A-Za-z]:\\/.test(parsedRoot) ? parsedRoot.slice(0, 2) : '';
   if (!drive) return { volumeLabel: '', volumeSerial: '' };
   try {
-    const ps = `$d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${drive}'" -ErrorAction Stop; [pscustomobject]@{ label = [string]$d.VolumeName; serial = [string]$d.VolumeSerialNumber } | ConvertTo-Json -Compress`;
-    const { stdout } = await execFileAsync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps], {
+    const pwshBin = fsSync.existsSync('C:\\Program Files\\PowerShell\\7\\pwsh.exe')
+      ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+      : 'pwsh';
+    const ps = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${drive}'" -ErrorAction Stop; [pscustomobject]@{ label = [string]$d.VolumeName; serial = [string]$d.VolumeSerialNumber } | ConvertTo-Json -Compress`;
+    const { stdout } = await execFileAsync(pwshBin, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps], {
       timeout: 4000,
       windowsHide: true,
     });
-    const parsed = JSON.parse(String(stdout || '').trim());
+    const parsed = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim());
     return {
       volumeLabel: String(parsed?.label || '').trim(),
       volumeSerial: String(parsed?.serial || '').trim().toUpperCase(),
@@ -436,6 +439,7 @@ export async function pickFolderNativeWindows(initialPath = '') {
   }
   const safeInit = String(initialPath || '').trim();
   const script = [
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
     'Add-Type -AssemblyName System.Windows.Forms',
     '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
     '$dlg.Description = "Выберите папку общей Базы знаний (.kb-vault.json)"',
@@ -446,7 +450,10 @@ export async function pickFolderNativeWindows(initialPath = '') {
     'if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }',
   ].filter(Boolean).join('; ');
   try {
-    const { stdout } = await execFileAsync('pwsh', ['-NoLogo', '-NoProfile', '-STA', '-Command', script], {
+    const pwshBin = fsSync.existsSync('C:\\Program Files\\PowerShell\\7\\pwsh.exe')
+      ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+      : 'pwsh';
+    const { stdout } = await execFileAsync(pwshBin, ['-NoLogo', '-NoProfile', '-STA', '-Command', script], {
       timeout: 120000,
       windowsHide: false,
       env: { ...process.env, DF_KB_PICKER_INIT: safeInit },
