@@ -1122,6 +1122,25 @@ export function registerAppClickHandler({
         await refreshDashboard(true);
         return addToast('Общая БЗ отключена');
       }
+      if (action === 'shared-kb-rebind') {
+        const res = await transport.callTool('app_kb_action', { action: 'vault_rebind' });
+        const sc = res?.structuredContent || res;
+        await refreshDashboard(true);
+        return addToast(sc?.ok ? 'Vault успешно перепривязан (rebind-vault.ps1)' : (sc?.error || 'Не удалось перепривязать vault'), sc?.ok ? 'ok' : 'err');
+      }
+      if (action === 'shared-kb-inbox-triage') {
+        const id = btn.dataset.id || '';
+        const decision = btn.dataset.decision || '';
+        const res = await transport.callTool('app_kb_action', { action: 'inbox_triage', id, decision });
+        const sc = res?.structuredContent || res;
+        await refreshDashboard(true);
+        return addToast(
+          sc?.ok
+            ? `Inbox «${id}»: ${decision === 'accept' ? 'принято' : 'отклонено'}`
+            : (sc?.error || 'Ошибка триажа inbox'),
+          sc?.ok ? 'ok' : 'err',
+        );
+      }
       if (action === 'cem-toggle') {
         const cem = state.crossIdeM1;
         if (cem.enabled) {

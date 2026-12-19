@@ -11,7 +11,8 @@ import {
 } from '../src/core/shared-kb-vault.mjs';
 import { resolveWorkspaceRoots } from '../src/core/config-store.mjs';
 import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
-import { renderSharedKbGateModal, renderSharedKbLocationCard, shouldShowSharedKbGate } from '../src/ui/views/shared-kb-gate.mjs';
+import { renderSharedKbGateModal, renderSharedKbInboxCard, renderSharedKbLocationCard, shouldShowSharedKbGate } from '../src/ui/views/shared-kb-gate.mjs';
+import { listSharedKbInboxItems, runSharedKbRebind, triageSharedKbInboxItem } from '../src/core/shared-kb-inbox.mjs';
 
 async function makeTempVault(rootDir, name, { projectId = '7c85d01f-3de1-4fe6-b090-960e41c20cf1', role = 'unified-kb-obsidian', withManifest = true, records = 3, withPolicyLock = true } = {}) {
   const dir = path.join(rootDir, name);
@@ -190,4 +191,92 @@ test('T-439: knowledge-base module blocks federated recall when disconnected and
   const locHtml = renderSharedKbLocationCard(sumConnected.data.sharedKb);
   assert.match(locHtml, /Подключена/);
   assert.match(locHtml, /Сменить \/ Проверить/);
+});
+
+test('T-440: Shared KB inbox triage handles accept/reject, mismatched filename/id, invalid inputs, and UI/module wiring', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-inbox-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const vault = await makeTempVault(tmp, 'vault-inbox', { records: 2 });
+  const inboxDir = path.join(vault, 'data', 'knowledge', 'inbox');
+  // Replace default stub with realistic inbox files (one where filename != internal id)
+  await fs.unlink(path.join(inboxDir, 'pending-1.json'));
+  await fs.writeFile(path.join(inboxDir, 'long-file-name-20261219.json'), JSON.stringify({
+    id: 'prop-accept-1',
+    title: 'Decision A',
+    kind: 'promotion-proposal',
+    status: 'draft',
+    author: 'owner',
+    createdAt: '2026-12-19T10:00:00Z',
+    text: 'Useful architecture note.',
+  }), 'utf8');
+  await fs.writeFile(path.join(inboxDir, 'prop-reject-2.json'), JSON.stringify({
+    id: 'prop-reject-2',
+    title: 'Test artifact',
+    kind: 'draft',
+    status: 'pending',
+    author: 'test',
+    createdAt: '2026-12-19T09:00:00Z',
+    text: 'Noise to reject.',
+  }), 'utf8');
+
+  const listed = await listSharedKbInboxItems(vault);
+  assert.equal(listed.length, 2);
+  assert.equal(listed[0].id, 'prop-accept-1');
+
+  await assert.rejects(() => triageSharedKbInboxItem({ kbRoot: vault, id: '../escape', decision: 'accept' }), /INVALID_INBOX_ITEM_ID/);
+  await assert.rejects(() => triageSharedKbInboxItem({ kbRoot: vault, id: 'prop-accept-1', decision: 'delete' }), /INVALID_INBOX_DECISION/);
+  await assert.rejects(() => runSharedKbRebind(vault), /REBIND_SCRIPT_NOT_FOUND/);
+
+  const kbMod = createKnowledgeBaseModule();
+  const actionTool = kbMod.tools.find((x) => x.name === 'app_kb_action');
+  const ctx = {
+    roots: {
+      dataDir: tmp,
+      pluginRoot: tmp,
+      v2Root: tmp,
+      kbRoot: vault,
+      kbStatus: 'connected',
+      kbVaultStatus: 'connected',
+      kbUnavailableReason: '',
+      kbVault: { projectId: '7c85d01f-3de1-4fe6-b090-960e41c20cf1', schemaVersion: 2, recordsCount: 2, inboxPendingCount: 2, rebindScriptPresent: true },
+      sharedKbAnchor: null,
+      recentSharedKbs: [],
+      kbCandidates: [],
+      devFolderRoot: tmp,
+    },
+    store: { appendOperatorAudit: async () => {} },
+  };
+
+  const sumBefore = await kbMod.getSummary(ctx);
+  assert.equal(sumBefore.data.sharedKb.inboxPendingCount, 2);
+  const locWithRebind = renderSharedKbLocationCard(sumBefore.data.sharedKb);
+  assert.match(locWithRebind, /shared-kb-rebind/);
+  const inboxHtml = renderSharedKbInboxCard(sumBefore.data.sharedKb);
+  assert.match(inboxHtml, /Decision A/);
+  assert.match(inboxHtml, /data-decision="accept"/);
+  assert.match(inboxHtml, /data-decision="reject"/);
+
+  const acc = await actionTool.handler({ action: 'inbox_triage', id: 'prop-accept-1', decision: 'accept' }, ctx);
+  assert.equal(acc.ok, true);
+  assert.equal(acc.status, 'accepted');
+  assert.equal(acc.inboxPendingCount, 1);
+
+  const rej = await actionTool.handler({ action: 'inbox_triage', id: 'prop-reject-2', decision: 'reject', reason: 'test noise' }, ctx);
+  assert.equal(rej.ok, true);
+  assert.equal(rej.status, 'rejected');
+  assert.equal(rej.inboxPendingCount, 0);
+
+  const sumAfter = await kbMod.getSummary(ctx);
+  assert.equal(sumAfter.data.sharedKb.inboxPendingCount, 0);
+  assert.equal(sumAfter.data.sharedKb.inboxItems.length, 0);
+  const emptyHtml = renderSharedKbInboxCard(sumAfter.data.sharedKb);
+  assert.match(emptyHtml, /Очередь входящих черновиков пуста/);
+
+  // Verify archived files exist in _triaged/accepted and _triaged/rejected
+  const accFile = JSON.parse(await fs.readFile(path.join(inboxDir, '_triaged', 'accepted', 'long-file-name-20261219.json'), 'utf8'));
+  const rejFile = JSON.parse(await fs.readFile(path.join(inboxDir, '_triaged', 'rejected', 'prop-reject-2.json'), 'utf8'));
+  assert.equal(accFile.status, 'accepted');
+  assert.equal(rejFile.status, 'rejected');
+  assert.equal(rejFile.triageReason, 'test noise');
 });

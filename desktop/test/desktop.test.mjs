@@ -288,3 +288,67 @@ test('Wave 4: cockpit:status reflects real ARBITER readiness and fallback shell 
   assert.ok(fallbackHtml.includes('prefers-reduced-motion'));
   assert.equal(/https?:\/\//i.test(fallbackHtml), false);
 });
+
+test('T-440: desktop kb:search searches validated portable Shared KB without leaking vault path in diagnostics', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-kb-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const dataRoot = path.join(tmp, 'data');
+  const vaultRoot = path.join(tmp, 'portable-kb');
+  await fs.mkdir(path.join(vaultRoot, 'knowledge'), { recursive: true });
+  await fs.mkdir(dataRoot, { recursive: true });
+
+  const projectId = '7c85d01f-3de1-4fe6-b090-960e41c20cf1';
+  await fs.writeFile(path.join(vaultRoot, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1,
+    vaultRole: 'unified-kb-obsidian',
+    projectId,
+  }), 'utf8');
+  await fs.writeFile(path.join(vaultRoot, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2,
+    records: [
+      { id: 'r-1', title: 'Архитектура переносной БЗ', kind: 'decision', status: 'accepted', summary: 'Использует .kb-vault.json', tags: ['vault', 'kb'] },
+      { id: 'r-2', title: 'Unrelated item', kind: 'note', status: 'accepted', summary: 'Other topic', tags: ['misc'] },
+    ],
+  }), 'utf8');
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({ kbRoot: vaultRoot }), 'utf8');
+
+  const srv = createDesktopServer({ dataRoot });
+  await srv.listen();
+  t.after(() => srv.close());
+
+  const base = `http://${srv.host}:${srv.port}`;
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+
+  const hRes = await fetch(`${base}/api/health`, { headers });
+  const health = await hRes.json();
+  assert.equal(health.sharedKbStatus, 'connected');
+  assert.deepEqual(health.unavailableBridgeChannels, []);
+
+  const dRes = await fetch(`${base}/api/diagnostics`, { headers });
+  const diag = await dRes.json();
+  assert.equal(diag.sharedKb.configured, true);
+  assert.equal(diag.sharedKb.status, 'connected');
+  assert.equal(diag.sharedKb.vaultProjectId, projectId);
+  assert.equal(diag.sharedKb.recordsCount, 2);
+  assert.equal(JSON.stringify(diag).includes(vaultRoot), false);
+
+  const sRes = await fetch(`${base}/api/bridge`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ channel: 'kb:search', payload: { query: 'переносной БЗ' } }),
+  });
+  assert.equal(sRes.status, 200);
+  const sJson = await sRes.json();
+  assert.equal(sJson.ok, true);
+  assert.equal(sJson.payload.vaultProjectId, projectId);
+  assert.equal(sJson.payload.totalMatches, 1);
+  assert.equal(sJson.payload.hits[0].id, 'r-1');
+  assert.equal(sJson.payload.hits[0].source, 'shared_kb');
+
+  // Invalid vault falls back to honest 501 R-060
+  const badVault = path.join(tmp, 'bad-vault');
+  await fs.mkdir(badVault, { recursive: true });
+  const badRes = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'vault' }, dataRoot, sharedKbRoot: badVault });
+  assert.deepEqual(badRes, unavailableSearch);
+});

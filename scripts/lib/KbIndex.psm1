@@ -1247,6 +1247,7 @@ ORDER BY ranked.score DESC, ranked.id;
 Export-ModuleMember -Function @(
     'Assert-KbLocalPath',
     'Resolve-KbSharedRoot',
+    'Assert-KbSharedRequired',
     'Build-KbIndex',
     'Clear-KbIndexFreshnessCache',
     'Test-KbIndexCorpus',

@@ -3,6 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+. (Join-Path $PSScriptRoot 'DepsVulnScanner.ps1')
 
 $script:DepsUtf8 = [Text.UTF8Encoding]::new($false, $true)
 
@@ -302,7 +303,8 @@ function Invoke-DfDepsAudit {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [ValidateSet('C1', 'C2', 'C3')][string]$Tier,
         [AllowEmptyCollection()][string[]]$SpdxLicenseAllowlist = @(),
-        [string]$ControlPlanePolicyPath
+        [string]$ControlPlanePolicyPath,
+        [switch]$ScanVulnerabilities
     )
     Get-DepsAudit @PSBoundParameters
 }
@@ -318,6 +320,7 @@ function Get-DepsAudit {
         [ValidateSet('C1', 'C2', 'C3')][string]$Tier,
         [AllowEmptyCollection()][string[]]$SpdxLicenseAllowlist = @(),
         [string]$ControlPlanePolicyPath,
+        [switch]$ScanVulnerabilities,
         [ref]$LockInventoryResult
     )
 
@@ -739,10 +742,25 @@ function Get-DepsAudit {
         Add-DepsFinding -Findings $findings -Severity 'error' -Code $lockError.code -Stack $lockError.stack -File $lockError.file -Message 'Invalid dependency lock JSON or package records.'
     }
 
+    $vulnReport = if ($ScanVulnerabilities) {
+        Invoke-OptionalTrivyScan -ProjectRoot $root
+    } else {
+        [ordered]@{
+            source     = $null
+            dbVersion  = $null
+            snapshotAt = $null
+            status     = 'NOT_COVERED'
+        }
+    }
+    if ($ScanVulnerabilities -and $vulnReport.status -ceq 'FAIL') {
+        foreach ($vf in @($vulnReport.findings | Where-Object { $_['severity'] -in @('CRITICAL', 'HIGH') })) {
+            Add-DepsFinding -Findings $findings -Severity 'error' -Code ('DEPS_VULN_' + [string]$vf['severity']) -Stack 'trivy' -File ([string]$vf['target']) -Message ("$($vf['id']) in $($vf['package']) $($vf['installedVersion']) (fix: $($vf['fixedVersion']))")
+        }
+    }
     $errCount = @($findings | Where-Object { $_['severity'] -ceq 'error' }).Count
     $warnCount = @($findings | Where-Object { $_['severity'] -ceq 'warning' }).Count
     $infoCount = @($findings | Where-Object { $_['severity'] -ceq 'info' }).Count
-    $status = if ($errCount -gt 0) { 'fail' } else { 'NOT_COVERED' }
+    $status = if ($errCount -gt 0) { 'fail' } elseif ($ScanVulnerabilities -and $vulnReport.status -ceq 'PASS' -and $resolutionComplete) { 'pass' } else { 'NOT_COVERED' }
 
     return [pscustomobject][ordered]@{
         schemaVersion  = 1
@@ -760,12 +778,7 @@ function Get-DepsAudit {
             status = if ($lockInventory.errors.Count -gt 0) { 'FAIL' } elseif ($resolutionComplete) { 'PASS' } else { 'NOT_COVERED' }
             complete = $resolutionComplete
         }
-        vulnerabilities = [ordered]@{
-            source = $null
-            dbVersion = $null
-            snapshotAt = $null
-            status = 'NOT_COVERED'
-        }
+        vulnerabilities = $vulnReport
         spdxLicenseGuard = $guard
         projectRoot    = $root
         tier           = $effectiveTier

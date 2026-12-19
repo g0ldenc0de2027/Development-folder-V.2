@@ -33,7 +33,11 @@ async function build() {
     throw new Error('DESIGN_SYSTEM_TOKENS_CSS_EXCEEDS_22KIB');
   }
   const stylesCss = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'styles.css'), 'utf8');
-  const cssCode = `${dsCss}\n${stylesCss}`;
+  const cssTransformed = await esbuild.transform(`${dsCss}\n${stylesCss}`, {
+    loader: 'css',
+    minify: true,
+  });
+  const cssCode = cssTransformed.code;
   const template = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
 
   const html = template
