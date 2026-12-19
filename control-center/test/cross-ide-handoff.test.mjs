@@ -530,7 +530,7 @@ test('CEM-003 screens secrets, personal paths, emails, BiDi, and hidden reasonin
 test('M1 obeys no-network/no-clipboard/no-write/no-MCP-expansion invariants', async () => {
   const coreSrc = await fs.readFile(new URL('../src/core/cross-ide-handoff.mjs', import.meta.url), 'utf8');
   const viewsSrc = await fs.readFile(new URL('../src/ui/views/engineering-views.mjs', import.meta.url), 'utf8');
-  const appSrc = await fs.readFile(new URL('../src/ui/app.mjs', import.meta.url), 'utf8');
+  const appSrc = await fs.readFile(new URL('../src/ui/views/app-click-handler.mjs', import.meta.url), 'utf8');
 
   assert.doesNotMatch(coreSrc, /\bfrom\s+['"]node:/);
   assert.doesNotMatch(coreSrc, /\bfetch\s*\(/);

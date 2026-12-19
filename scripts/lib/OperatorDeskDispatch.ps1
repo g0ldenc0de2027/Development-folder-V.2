@@ -1,0 +1,982 @@
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Invoke-DfDeskKbRecall {
+    [CmdletBinding()]
+    param(
+        [string]$ProjectRoot,
+        [string]$ProjectId,
+        [Parameter(Mandatory)][string]$Query,
+        [string]$SharedRoot,
+        [bool]$IncludeShared = $true,
+        [string[]]$AllowedDataClasses = @('portfolio-general', 'internal', 'project-confidential', 'restricted'),
+        [int]$Limit = 10,
+        [hashtable]$PinnedSharedHashes = @{},
+        [string]$CallerRole = 'role:owner',
+        [bool]$AllowRestricted
+    )
+
+    $effCallerRole = if ([string]::IsNullOrWhiteSpace($CallerRole)) {
+        'role:owner'
+    } elseif ($CallerRole.StartsWith('role:', [StringComparison]::Ordinal)) {
+        $CallerRole
+    } else {
+        "role:$CallerRole"
+    }
+    $effAllowRestricted = if ($effCallerRole -cne 'role:owner') {
+        $false
+    } elseif ($PSBoundParameters.ContainsKey('AllowRestricted')) {
+        [bool]$AllowRestricted
+    } else {
+        ($AllowedDataClasses -ccontains 'restricted')
+    }
+
+    $proj = Resolve-DfDeskProjectInfo -ProjectRoot $ProjectRoot -ProjectId $ProjectId
+    if (-not (Get-Command Search-KbFederated -ErrorAction SilentlyContinue)) {
+        Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+    }
+
+    $sharedStatus = if ($IncludeShared) { 'AVAILABLE' } else { 'DISABLED' }
+    $rawRecords = @()
+    $stalePins = [Collections.Generic.List[object]]::new()
+
+    if ($proj.hasLocalKb) {
+        if ($IncludeShared) {
+            $fedArgs = @{
+                ProjectRoot     = $proj.projectRoot
+                Query           = $Query
+                IncludeShared   = $true
+                CallerProjectId = $proj.projectId
+                CallerRole      = $effCallerRole
+                AllowRestricted = $effAllowRestricted
+                Limit           = $Limit
+            }
+            if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
+                $fedArgs['SharedRoot'] = $SharedRoot
+            }
+            try {
+                $fedRes = Search-KbFederated @fedArgs
+                $rawRecords = if ($fedRes.PSObject.Properties['hits']) {
+                    @($fedRes.hits)
+                } elseif ($fedRes.PSObject.Properties['records']) {
+                    @($fedRes.records)
+                } else {
+                    @()
+                }
+                $fedHasShared = ($fedRes.PSObject.Properties['federated'] -and [bool]$fedRes.federated) -or
+                                ($fedRes.PSObject.Properties['sharedRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$fedRes.sharedRoot))
+                if (-not $fedHasShared) {
+                    $sharedStatus = 'KB_SHARED_UNAVAILABLE'
+                }
+            } catch {
+                if ($_.Exception.Message -match 'KB_SHARED_UNAVAILABLE|KB2_') {
+                    $sharedStatus = 'KB_SHARED_UNAVAILABLE'
+                    $locRes = Search-KbIndex -ProjectRoot $proj.projectRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole $effCallerRole -AllowRestricted:$effAllowRestricted -Limit $Limit
+                    $rawRecords = @($locRes.records | ForEach-Object {
+                        $_ | Add-Member -MemberType NoteProperty -Name 'origin' -Value 'local' -Force
+                        $_ | Add-Member -MemberType NoteProperty -Name 'collectionId' -Value $locRes.collectionId -Force -PassThru
+                    })
+                } else {
+                    throw
+                }
+            }
+        } else {
+            $locRes = Search-KbIndex -ProjectRoot $proj.projectRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole $effCallerRole -AllowRestricted:$effAllowRestricted -Limit $Limit
+            $rawRecords = @($locRes.records | ForEach-Object {
+                $_ | Add-Member -MemberType NoteProperty -Name 'origin' -Value 'local' -Force
+                $_ | Add-Member -MemberType NoteProperty -Name 'collectionId' -Value $locRes.collectionId -Force -PassThru
+            })
+        }
+    } else {
+        # Active project has no local KB yet: never leak records from another project's KB.
+        if ($IncludeShared) {
+            if (-not [string]::IsNullOrWhiteSpace($SharedRoot) -and [IO.File]::Exists((Join-Path $SharedRoot 'knowledge/catalog.json'))) {
+                try {
+                    $shRes = Search-KbIndex -ProjectRoot $SharedRoot -Query $Query -CallerProjectId $proj.projectId -CallerRole $effCallerRole -AllowRestricted:$effAllowRestricted -Limit $Limit
+                    $rawRecords = @($shRes.records | ForEach-Object {
+                        $_ | Add-Member -MemberType NoteProperty -Name 'origin' -Value 'shared' -Force
+                        $_ | Add-Member -MemberType NoteProperty -Name 'collectionId' -Value $shRes.collectionId -Force -PassThru
+                    })
+                } catch {
+                    $sharedStatus = 'KB_SHARED_UNAVAILABLE'
+                }
+            } else {
+                $sharedStatus = 'KB_SHARED_UNAVAILABLE'
+            }
+        }
+    }
+
+    $kept = [Collections.Generic.List[object]]::new()
+    $recalledRefs = [Collections.Generic.List[object]]::new()
+    $dropped = [Collections.Generic.List[object]]::new()
+    $seenSharedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+
+    foreach ($rec in $rawRecords) {
+        $recOriginProject = if ($rec.PSObject.Properties['originProjectId'] -and $rec.originProjectId) { [string]$rec.originProjectId } else { $proj.projectId }
+        $scope = if ($rec.PSObject.Properties['origin'] -and [string]$rec.origin -ceq 'shared') { 'shared' } else { 'local' }
+        $classification = if ($rec.PSObject.Properties['classification'] -and $rec.classification) { [string]$rec.classification } else { 'internal' }
+        $recId = [string]$rec.id
+        if ($scope -ceq 'shared' -and -not [string]::IsNullOrWhiteSpace($recId)) {
+            [void]$seenSharedIds.Add($recId)
+        }
+
+        # Fail-closed project isolation check for project-confidential/restricted local records.
+        if ($scope -eq 'local' -and $classification -cin @('project-confidential', 'restricted') -and
+            -not [string]::IsNullOrWhiteSpace($recOriginProject) -and $recOriginProject -cne $proj.projectId -and
+            $recOriginProject -cne $proj.kbCollectionId) {
+            $dropped.Add([ordered]@{
+                item   = [string]$rec.id
+                reason = 'PROJECT_ISOLATION_MISMATCH'
+            })
+            continue
+        }
+
+        if ($classification -cnotin $AllowedDataClasses) {
+            $dropped.Add([ordered]@{
+                item   = [string]$rec.id
+                reason = "DATA_CLASS_NOT_ALLOWED:$classification"
+            })
+            continue
+        }
+
+        $revSha = if ($rec.PSObject.Properties['contentSha256'] -and $rec.contentSha256) { [string]$rec.contentSha256 } else { $null }
+        $rawStatus = if ($rec.PSObject.Properties['status'] -and $rec.status) { [string]$rec.status } else { 'accepted' }
+        $isStaleFlag = ($rec.PSObject.Properties['isStale'] -and [bool]$rec.isStale)
+        $pinMismatch = ($PinnedSharedHashes.ContainsKey($recId) -and $null -ne $revSha -and [string]$PinnedSharedHashes[$recId] -cne $revSha)
+
+        $refStatus = if ($scope -eq 'shared' -and ($isStaleFlag -or $pinMismatch -or $rawStatus -cin @('withdrawn', 'superseded'))) {
+            $stalePins.Add([ordered]@{
+                record_id = $recId
+                reason    = if ($pinMismatch) { 'PINNED_SHA_CHANGED' } else { 'SHARED_ENTRY_STALE_OR_SUPERSEDED' }
+                rev_sha256 = $revSha
+            })
+            'stale_pin'
+        } elseif ($rawStatus -cin @('accepted', 'reviewed', 'draft')) {
+            $rawStatus
+        } else {
+            'reviewed'
+        }
+
+        $colId = if ($rec.PSObject.Properties['collectionId'] -and $rec.collectionId) {
+            [string]$rec.collectionId
+        } elseif (-not [string]::IsNullOrWhiteSpace([string]$proj.kbCollectionId)) {
+            [string]$proj.kbCollectionId
+        } else {
+            $proj.projectId
+        }
+        $snippetText = if ($rec.PSObject.Properties['snippet'] -and $rec.snippet) { [string]$rec.snippet } else { '' }
+        $escalationHits = @(Test-DfDeskPromptEscalation -Text $snippetText)
+
+        $recalledRefs.Add([ordered]@{
+            collection_id = $colId
+            record_id     = $recId
+            scope         = $scope
+            status        = $refStatus
+            rev_sha256    = $revSha
+        })
+
+        $kept.Add([ordered]@{
+            record_id          = $recId
+            collection_id      = $colId
+            scope              = $scope
+            classification     = $classification
+            status             = $refStatus
+            rev_sha256         = $revSha
+            trust_level        = 'untrusted_external'
+            title              = if ($rec.PSObject.Properties['title']) { [string]$rec.title } else { $recId }
+            snippet            = $snippetText
+            ignored_escalation = $escalationHits
+        })
+    }
+
+    # Verify all pinned shared KB hashes explicitly, even when pinned entries drop out of top-k search results.
+    if ($PinnedSharedHashes -and $PinnedSharedHashes.Count -gt 0) {
+        $sharedCatalogMap = @{}
+        $sharedCatalogLoaded = $false
+        $effSharedRoot = if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
+            $SharedRoot
+        } elseif ($env:ETALON_KNOWLEDGE_BASE -and -not [string]::IsNullOrWhiteSpace($env:ETALON_KNOWLEDGE_BASE)) {
+            $env:ETALON_KNOWLEDGE_BASE
+        } else {
+            ''
+        }
+        if ($IncludeShared -and -not [string]::IsNullOrWhiteSpace($effSharedRoot)) {
+            $shCatPath = Join-Path $effSharedRoot 'knowledge/catalog.json'
+            if ([IO.File]::Exists($shCatPath)) {
+                try {
+                    $shCatObj = ([IO.File]::ReadAllText($shCatPath, $script:DeskUtf8) | ConvertFrom-Json -AsHashtable)
+                    foreach ($cRec in @($shCatObj['records'])) {
+                        if ($null -ne $cRec -and $cRec.Contains('id')) {
+                            $sharedCatalogMap[[string]$cRec['id']] = $cRec
+                        }
+                    }
+                    $sharedCatalogLoaded = $true
+                } catch {
+                    $sharedCatalogLoaded = $false
+                }
+            }
+        }
+        foreach ($pinId in $PinnedSharedHashes.Keys) {
+            $pinKey = [string]$pinId
+            if ($seenSharedIds.Contains($pinKey)) { continue }
+            $expectedSha = [string]$PinnedSharedHashes[$pinId]
+            if (-not $IncludeShared -or $sharedStatus -ceq 'KB_SHARED_UNAVAILABLE' -or -not $sharedCatalogLoaded) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'PINNED_SHARED_UNVERIFIED'
+                    rev_sha256 = $null
+                })
+                continue
+            }
+            if (-not $sharedCatalogMap.ContainsKey($pinKey)) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'PINNED_MISSING_OR_WITHDRAWN'
+                    rev_sha256 = $null
+                })
+                continue
+            }
+            $cEntry = $sharedCatalogMap[$pinKey]
+            $cStatus = if ($cEntry.Contains('status')) { [string]$cEntry['status'] } else { 'accepted' }
+            $cSha = if ($cEntry.Contains('contentSha256')) { [string]$cEntry['contentSha256'] } else { $null }
+            if ($cStatus -cin @('withdrawn', 'superseded')) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'SHARED_ENTRY_STALE_OR_SUPERSEDED'
+                    rev_sha256 = $cSha
+                })
+            } elseif (-not [string]::IsNullOrWhiteSpace($expectedSha) -and $cSha -cne $expectedSha) {
+                $stalePins.Add([ordered]@{
+                    record_id  = $pinKey
+                    reason     = 'PINNED_SHA_CHANGED'
+                    rev_sha256 = $cSha
+                })
+            }
+        }
+    }
+
+    $kbContext = [ordered]@{
+        project_id          = $proj.projectId
+        local_collection_id = $proj.kbCollectionId
+        shared_status       = $sharedStatus
+        recalled_refs       = @($recalledRefs)
+    }
+
+    return [ordered]@{
+        project_id          = $proj.projectId
+        local_collection_id = $proj.kbCollectionId
+        shared_status       = $sharedStatus
+        stale_kb_pin        = ($stalePins.Count -gt 0)
+        stale_pins          = @($stalePins)
+        trust_level         = 'untrusted_external'
+        kb_context          = $kbContext
+        recalled_refs       = @($recalledRefs)
+        records             = @($kept)
+        dropped             = @($dropped)
+    }
+}
+
+function Get-DfDeskPromptCacheKey {
+    param(
+        [Parameter(Mandatory)][string]$ProjectId,
+        [Parameter(Mandatory)][string]$Scope,
+        [Parameter(Mandatory)][string]$SpecEpoch,
+        [Parameter(Mandatory)][string]$ModelId
+    )
+    # Stable prefix without timestamps, threadId, or msgSeq (DESK-011).
+    return "${ProjectId}::${Scope}::${SpecEpoch}::${ModelId}"
+}
+
+function Get-DfDeskBlindAlias([int]$Index) {
+    $letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    if ($Index -lt $letters.Length) {
+        return ('Участник ' + $letters[$Index])
+    }
+    return ('Участник ' + ($Index + 1))
+}
+
+function Invoke-DfDeskDispatch {
+    [CmdletBinding()]
+    param(
+        [string]$DataRoot,
+        [string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$ThreadId,
+        [Parameter(Mandatory)][string]$Prompt,
+        [string[]]$AgentIds = @(),
+        [string]$PresetId,
+        [switch]$AllEnabled,
+        [string]$DispatchMode,
+        [string]$LeadAgentId,
+        [int]$QuorumMin = 0,
+        [string]$ExchangeRoot,
+        [string]$SharedKbRoot,
+        [switch]$IncludeManualRelay,
+        [switch]$AllowRedactedManualRelay,
+        [hashtable]$PinnedSharedHashes = @{},
+        [switch]$DryRun
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Prompt)) { throw 'DESK_DISPATCH_PROMPT_REQUIRED' }
+    $safeRoot = Resolve-DfDeskDataRoot -DataRoot $DataRoot -Create
+    $null = Get-DfDeskThreadDir -SafeDataRoot $safeRoot -ThreadId $ThreadId
+
+    return (Invoke-DfDeskWithLock -SafeDataRoot $safeRoot -LockName ("thread-$ThreadId") -ScriptBlock {
+    $roster = Get-DfDeskRoster -DataRoot $safeRoot
+    $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
+    $meta = $loaded.meta
+
+    # D02: Bind thread metadata strictly to its owning project root/id/NDA policy before any DryRun or mutation.
+    $proj = Assert-DfDeskThreadProjectBinding -Meta $meta -ProjectRoot $ProjectRoot
+
+    # D01: Fail closed immediately when KILL_SWITCH / rejection / revoked DISPATCH permit is active.
+    if ([string]$meta['state'] -cin @('REJECTED', 'CANCELLED', 'CLOSED') -or
+        ($meta.Contains('cancel_intent') -and [string]$meta['cancel_intent'] -ceq 'IMMEDIATE')) {
+        throw "DESK_THREAD_STOPPED_BY_KILL_SWITCH:$ThreadId"
+    }
+    if ([string]$meta['intent'] -ceq 'task_dispatch' -and $meta['gates'].Contains('DISPATCH')) {
+        $dispGate = $meta['gates']['DISPATCH']
+        if ([string]$dispGate['decision'] -cne 'APPROVED') {
+            throw "DESK_DISPATCH_PERMIT_REVOKED:$ThreadId"
+        }
+        $dispPermit = [string]$dispGate['permit_id']
+        if (-not [string]::IsNullOrWhiteSpace($dispPermit) -and $meta['permits'].Contains($dispPermit) -and
+            [string]$meta['permits'][$dispPermit]['status'] -cne 'ISSUED') {
+            throw "DESK_DISPATCH_PERMIT_REVOKED:$dispPermit"
+        }
+    }
+
+    $resolvedPreset = $null
+    $effectiveMode = if (-not [string]::IsNullOrWhiteSpace($DispatchMode)) {
+        $DispatchMode
+    } elseif (-not [string]::IsNullOrWhiteSpace($PresetId)) {
+        $presetObj = @($roster['presets'] | Where-Object { [string]$_['preset_id'] -ceq $PresetId } | Select-Object -First 1)
+        if ($presetObj.Count -eq 0) { throw "DESK_PRESET_NOT_FOUND:$PresetId" }
+        $resolvedPreset = $presetObj[0]
+        [string]$resolvedPreset['dispatch_mode']
+    } else {
+        [string]$meta['dispatch_mode']
+    }
+    if (-not $resolvedPreset -and -not [string]::IsNullOrWhiteSpace($PresetId)) {
+        $presetObj = @($roster['presets'] | Where-Object { [string]$_['preset_id'] -ceq $PresetId } | Select-Object -First 1)
+        if ($presetObj.Count -gt 0) { $resolvedPreset = $presetObj[0] }
+    }
+    if ($effectiveMode -cnotin $script:DeskDispatchModes) { throw "DESK_INVALID_DISPATCH_MODE:$effectiveMode" }
+
+    $resolvedTargets = Resolve-DfDeskTargetAgents -Roster $roster -AgentIds $AgentIds -PresetId $PresetId -AllEnabled:$AllEnabled
+    $selectedAgents = @($resolvedTargets.selected)
+    if ($selectedAgents.Count -eq 0) {
+        throw 'DESK_NO_ENABLED_AGENTS'
+    }
+
+    # D04: Validate EXCHANGE transport channel requirements BEFORE dispatch/state changes.
+    foreach ($ag in $selectedAgents) {
+        if ([string]$ag['transport'] -ceq 'EXCHANGE') {
+            if ([string]::IsNullOrWhiteSpace($ExchangeRoot)) {
+                throw "DESK_EXCHANGE_ROOT_REQUIRED:$($ag['agent_id'])"
+            }
+            if (-not $ag.Contains('exchange_dir') -or [string]::IsNullOrWhiteSpace([string]$ag['exchange_dir'])) {
+                throw "DESK_AGENT_EXCHANGE_DIR_MISSING:$($ag['agent_id'])"
+            }
+        }
+    }
+
+    $effectiveLead = $null
+    if ($effectiveMode -ceq 'lead_worker_wave') {
+        $candLead = if (-not [string]::IsNullOrWhiteSpace($LeadAgentId)) { $LeadAgentId } else { [string]$roster['last_lead_agent_id'] }
+        if ([string]::IsNullOrWhiteSpace($candLead)) { throw 'DESK_LEAD_AGENT_REQUIRED' }
+        $leadObj = @($roster['agents'] | Where-Object { [string]$_['agent_id'] -ceq $candLead } | Select-Object -First 1)
+        if ($leadObj.Count -eq 0 -or -not [bool]$leadObj[0]['enabled_global']) {
+            throw "DESK_LEAD_AGENT_DISABLED:$candLead"
+        }
+        $effectiveLead = $candLead
+    }
+
+    # Check strict-local-only NDA constraints (AT-13) and Manual Relay secret leakage (AT-14).
+    $hasManualRelayTarget = [bool]$IncludeManualRelay
+    foreach ($ag in $selectedAgents) {
+        if ([string]$ag['transport'] -ceq 'MANUAL') {
+            $hasManualRelayTarget = $true
+        }
+        if ($proj.ndaLevel -ceq 'strict-local-only' -and ([string]$ag['transport'] -ceq 'MANUAL' -or $IncludeManualRelay)) {
+            throw "DESK_NDA_MANUAL_RELAY_BLOCKED:$($ag['agent_id'])"
+        }
+    }
+
+    $effectivePrompt = $Prompt
+    $manualRelayRedacted = $false
+    $redactedSecretCount = 0
+    if ($hasManualRelayTarget) {
+        $scan = Protect-DfDeskManualRelayText -Text $Prompt
+        if ($scan.hasSecrets) {
+            if (-not $AllowRedactedManualRelay) {
+                throw ("DESK_MANUAL_RELAY_SECRET_DETECTED:" + ($scan.matchedRules -join ','))
+            }
+            $effectivePrompt = $scan.redactedText
+            $manualRelayRedacted = $true
+            $redactedSecretCount = [int]$scan.redactedSecretCount
+        }
+    }
+
+    $dispatchSeq = @($meta['dispatches']).Count + 1
+    $dispatchId = 'DSP-' + $dispatchSeq.ToString('0000')
+    $isBlind = ($effectiveMode -cin @('council_blind', 'council_debate', 'audit_duplicate', 'audit_sharded'))
+    $presetQuorum = if ($resolvedPreset -and $resolvedPreset.Contains('quorum_min')) { [int]$resolvedPreset['quorum_min'] } else { 0 }
+    $effectiveQuorum = if ($QuorumMin -gt 0) {
+        $QuorumMin
+    } elseif ($presetQuorum -gt 0) {
+        $presetQuorum
+    } else {
+        [Math]::Max(1, [int][Math]::Ceiling($selectedAgents.Count / 2.0))
+    }
+    if ($effectiveQuorum -gt $selectedAgents.Count) {
+        throw ("DESK_QUORUM_UNREACHABLE:" + $effectiveQuorum + "/" + $selectedAgents.Count)
+    }
+
+    $dispatchedItems = [Collections.Generic.List[object]]::new()
+    $exchangeCards = [Collections.Generic.List[object]]::new()
+    $allDropped = [Collections.Generic.List[object]]::new()
+
+    if (-not [string]::IsNullOrWhiteSpace($ExchangeRoot) -and -not $DryRun) {
+        if (-not [IO.Directory]::Exists($ExchangeRoot)) {
+            throw "DESK_EXCHANGE_ROOT_MISSING:$ExchangeRoot"
+        }
+        Assert-DfDeskPlainDirectoryChain -Path $ExchangeRoot -ErrorCodePrefix 'DESK_EXCHANGE'
+    }
+
+    $kbSharedStatus = 'AVAILABLE'
+
+    $idx = 0
+    foreach ($ag in $selectedAgents) {
+        $aid = [string]$ag['agent_id']
+        $alias = Get-DfDeskBlindAlias -Index $idx
+        $idx++
+
+        $allowedSet = @($ag['allowed_data_classes'])
+        $agentRole = if ($ag.Contains('kb_role') -and -not [string]::IsNullOrWhiteSpace([string]$ag['kb_role'])) {
+            [string]$ag['kb_role']
+        } elseif ($aid -ceq $effectiveLead) {
+            'role:lead'
+        } else {
+            'role:worker'
+        }
+        $agentAllowRestricted = ($agentRole -ceq 'role:owner' -and ($allowedSet -ccontains 'restricted'))
+
+        # Pre-assembly Dual-KB recall scoped to the target recipient role & data classes (F08 / A07-A08).
+        $agentRecall = Invoke-DfDeskKbRecall `
+            -ProjectRoot $proj.projectRoot `
+            -ProjectId $proj.projectId `
+            -Query $effectivePrompt `
+            -SharedRoot $SharedKbRoot `
+            -IncludeShared $true `
+            -AllowedDataClasses $allowedSet `
+            -CallerRole $agentRole `
+            -AllowRestricted $agentAllowRestricted `
+            -PinnedSharedHashes $PinnedSharedHashes
+        if ($agentRecall.shared_status -ceq 'KB_SHARED_UNAVAILABLE') {
+            $kbSharedStatus = 'KB_SHARED_UNAVAILABLE'
+        }
+        foreach ($d in @($agentRecall.dropped)) {
+            $allDropped.Add([ordered]@{
+                agent_id = $aid
+                reason   = $d['reason']
+            })
+        }
+        $agentRecords = @($agentRecall.records)
+        $agentRefs = @($agentRecall.recalled_refs)
+
+        $cacheKey = Get-DfDeskPromptCacheKey `
+            -ProjectId $proj.projectId `
+            -Scope $effectiveMode `
+            -SpecEpoch ([string]$meta['spec_epoch']) `
+            -ModelId $aid
+
+        $safeCardId = ('DESK-' + ($ThreadId -replace '[^A-Za-z0-9]', '') + '-' + $dispatchSeq.ToString('0000') + '-' + ($aid -replace '[^A-Za-z0-9]', '')).ToUpperInvariant()
+
+        $packet = [ordered]@{
+            dispatch_id             = $dispatchId
+            thread_id               = $ThreadId
+            project_id              = $proj.projectId
+            agent_id                = $aid
+            kb_caller_role          = $agentRole
+            vendor_family           = $ag['vendor_family']
+            transport               = $ag['transport']
+            blind_alias             = $alias
+            blind_isolation         = $isBlind
+            peer_responses_included = $false
+            head_sha                = $proj.headSha
+            prompt_cache_key        = $cacheKey
+            kb_shared_status        = $agentRecall.shared_status
+            kb_stale_pin            = [bool]$agentRecall.stale_kb_pin
+            kb_stale_pins           = @($agentRecall.stale_pins)
+            kb_dropped_count        = @($agentRecall.dropped).Count
+            kb_trust_level          = 'untrusted_external'
+            kb_context              = [ordered]@{
+                project_id          = $proj.projectId
+                local_collection_id = $proj.kbCollectionId
+                shared_status       = $agentRecall.shared_status
+                recalled_refs       = @($agentRefs)
+            }
+            kb_records              = @($agentRecords)
+            manual_relay_redacted   = $manualRelayRedacted
+            redacted_secret_count   = $redactedSecretCount
+            exchange_card_id        = $safeCardId
+            status                  = if ($DryRun) { 'prepared' } elseif ([string]$ag['transport'] -ceq 'EXCHANGE') { 'pending_publish' } else { 'dispatched' }
+        }
+        if ($effectiveMode -ceq 'lead_worker_wave') {
+            $packet['wave_role'] = if ($aid -ceq $effectiveLead) { 'lead' } else { 'worker' }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($ExchangeRoot) -and [string]$ag['transport'] -ceq 'EXCHANGE' -and $ag.Contains('exchange_dir')) {
+            $agentRoot = Join-Path $ExchangeRoot ([string]$ag['exchange_dir'])
+            $tasksDir = Join-Path $agentRoot 'tasks'
+            $cardMdPath = Join-Path $tasksDir "$safeCardId.md"
+            $cardShaPath = Join-Path $tasksDir "$safeCardId.sha256"
+
+            if (-not $DryRun) {
+                if (-not [IO.Directory]::Exists($tasksDir)) {
+                    [void][IO.Directory]::CreateDirectory($tasksDir)
+                }
+                Assert-DfDeskPlainDirectoryChain -Path $tasksDir -ErrorCodePrefix 'DESK_EXCHANGE'
+
+                $kbLines = if ($agentRecords.Count -gt 0) {
+                    @($agentRecords | ForEach-Object {
+                        "- [$($_['scope'])] ``$($_['record_id'])`` (trust=$($_['trust_level']), sha256=$($_['rev_sha256'])): $($_['title'])"
+                    })
+                } else {
+                    @('- (none)')
+                }
+
+                $cardMd = @(
+                    "# $safeCardId",
+                    '',
+                    "- **Thread:** ``$ThreadId``",
+                    "- **Dispatch:** ``$dispatchId``",
+                    "- **Mode:** ``$effectiveMode``",
+                    "- **Project:** ``$($proj.projectId)``",
+                    "- **Head SHA:** ``$($proj.headSha)``",
+                    "- **Blind Isolation:** ``$isBlind``",
+                    "- **KB Shared Status:** ``$($agentRecall.shared_status)``",
+                    "- **Prompt Cache Key:** ``$cacheKey``",
+                    '',
+                    '## Prompt',
+                    '',
+                    $effectivePrompt.TrimEnd(),
+                    '',
+                    '## Grounding (untrusted_external)',
+                    ''
+                ) + $kbLines
+
+                $cardText = ($cardMd -join "`n") + "`n"
+                Write-DfDeskUtf8LfFile -Path $cardMdPath -Content $cardText
+                $cardSha = Get-DfDeskFileSha256 -Path $cardMdPath
+                Write-DfDeskUtf8LfFile -Path $cardShaPath -Content "$cardSha  $safeCardId.md" -EnsureTrailingNewline
+                if (-not [IO.File]::Exists($cardMdPath) -or -not [IO.File]::Exists($cardShaPath)) {
+                    throw "DESK_EXCHANGE_DELIVERY_UNVERIFIED:$safeCardId"
+                }
+
+                $packet['exchange_task_path'] = $cardMdPath
+                $packet['exchange_sha256'] = $cardSha
+                $packet['status'] = 'published'
+                $packet['delivery_receipt'] = [ordered]@{
+                    card_id     = $safeCardId
+                    task_path   = $cardMdPath
+                    sha256_path = $cardShaPath
+                    sha256      = $cardSha
+                }
+                $exchangeCards.Add([ordered]@{
+                    agent_id    = $aid
+                    card_id     = $safeCardId
+                    task_path   = $cardMdPath
+                    sha256_path = $cardShaPath
+                    sha256      = $cardSha
+                })
+            }
+        }
+
+        $dispatchedItems.Add($packet)
+    }
+
+    $dispatchManifest = [ordered]@{
+        dispatch_id       = $dispatchId
+        thread_id         = $ThreadId
+        dispatch_mode     = $effectiveMode
+        lead_agent_id     = $effectiveLead
+        quorum_min        = $effectiveQuorum
+        expected_count    = $dispatchedItems.Count
+        blind_isolation   = $isBlind
+        head_sha          = $proj.headSha
+        kb_shared_status  = $kbSharedStatus
+        excluded_disabled = @($resolvedTargets.excludedDisabled)
+        targets           = @($dispatchedItems)
+        dropped           = @($allDropped)
+        responses         = @()
+        synthesized       = $false
+        created_at_utc    = Get-DfDeskUtcIso
+    }
+
+    if (-not $DryRun) {
+        $manifestPath = Join-Path $loaded.dir ("dispatches/$dispatchId.json")
+        Write-DfDeskJsonFile -Path $manifestPath -Data $dispatchManifest -Depth 20
+        $meta['dispatch_mode'] = $effectiveMode
+        $meta['lead_agent_id'] = $effectiveLead
+        $meta['target_agents'] = @($dispatchedItems | ForEach-Object { $_['agent_id'] })
+        $meta['state'] = 'DISPATCHED'
+        $meta['dispatches'] = @($meta['dispatches']) + @([ordered]@{
+            dispatch_id    = $dispatchId
+            dispatch_mode  = $effectiveMode
+            expected_count = $dispatchedItems.Count
+            quorum_min     = $effectiveQuorum
+            created_at_utc = $dispatchManifest['created_at_utc']
+        })
+        $meta['expected_version'] = [int]$meta['expected_version'] + 1
+        Save-DfDeskThreadMeta -MetaPath $loaded.metaPath -Meta $meta
+    }
+
+    return [ordered]@{
+        status                = if ($DryRun) { 'dry_run' } else { 'dispatched' }
+        dispatch_id           = $dispatchId
+        thread_id             = $ThreadId
+        dispatch_mode         = $effectiveMode
+        lead_agent_id         = $effectiveLead
+        quorum_min            = $effectiveQuorum
+        blind_isolation       = $isBlind
+        kb_shared_status      = $kbSharedStatus
+        manual_relay_redacted = $manualRelayRedacted
+        redacted_secret_count = $redactedSecretCount
+        excluded_disabled     = @($resolvedTargets.excludedDisabled)
+        targets               = @($dispatchedItems)
+        exchange_cards        = @($exchangeCards)
+        dropped               = @($allDropped)
+    }
+    })
+}
+
+function Invoke-DfDeskCollectResponse {
+    [CmdletBinding()]
+    param(
+        [string]$DataRoot,
+        [Parameter(Mandatory)][string]$ThreadId,
+        [Parameter(Mandatory)][string]$AgentId,
+        [string]$DispatchId,
+        [string]$ExchangeRoot,
+        [string]$ResponseText,
+        [string]$ResponsePath,
+        [string]$ExpectedSha256
+    )
+
+    $safeRoot = Resolve-DfDeskDataRoot -DataRoot $DataRoot -Create
+    $null = Get-DfDeskThreadDir -SafeDataRoot $safeRoot -ThreadId $ThreadId
+
+    return (Invoke-DfDeskWithLock -SafeDataRoot $safeRoot -LockName ("thread-$ThreadId") -ScriptBlock {
+    $roster = Get-DfDeskRoster -DataRoot $safeRoot
+    $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
+    $meta = $loaded.meta
+
+    $agent = @($roster['agents'] | Where-Object { [string]$_['agent_id'] -ceq $AgentId } | Select-Object -First 1)
+    if ($agent.Count -eq 0) { throw "DESK_ROSTER_AGENT_NOT_FOUND:$AgentId" }
+    if (-not [bool]$agent[0]['enabled_global']) { throw "DESK_AGENT_DISABLED:$AgentId" }
+
+    $targetDispatchId = if (-not [string]::IsNullOrWhiteSpace($DispatchId)) {
+        $DispatchId
+    } elseif (@($meta['dispatches']).Count -gt 0) {
+        [string]$meta['dispatches'][-1]['dispatch_id']
+    } else {
+        throw "DESK_NO_DISPATCH_FOUND:$ThreadId"
+    }
+
+    $manifestPath = Join-Path $loaded.dir ("dispatches/$targetDispatchId.json")
+    if (-not [IO.File]::Exists($manifestPath)) { throw "DESK_DISPATCH_NOT_FOUND:$targetDispatchId" }
+    $manifest = Read-DfDeskJsonStrict -Path $manifestPath
+
+    $targetEntry = @($manifest['targets'] | Where-Object { [string]$_['agent_id'] -ceq $AgentId } | Select-Object -First 1)
+    if ($targetEntry.Count -eq 0) { throw "DESK_AGENT_NOT_IN_DISPATCH:$AgentId" }
+    $target = $targetEntry[0]
+
+    $body = $ResponseText
+    $verifiedSha = $null
+    $hashVerified = $false
+    if ([string]::IsNullOrWhiteSpace($body) -and -not [string]::IsNullOrWhiteSpace($ResponsePath)) {
+        $respFull = [IO.Path]::GetFullPath($ResponsePath)
+        Assert-DfDeskPlainDirectoryChain -Path (Split-Path -Parent $respFull) -ErrorCodePrefix 'DESK_RESPONSE'
+        if (-not [IO.File]::Exists($respFull)) { throw "DESK_RESPONSE_FILE_NOT_FOUND:$ResponsePath" }
+        $rawBytes = [IO.File]::ReadAllBytes($respFull)
+        $verifiedSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawBytes)).ToLowerInvariant()
+        $body = $script:DeskUtf8.GetString($rawBytes)
+    } elseif ([string]::IsNullOrWhiteSpace($body) -and -not [string]::IsNullOrWhiteSpace($ExchangeRoot)) {
+        Assert-DfDeskPlainDirectoryChain -Path $ExchangeRoot -ErrorCodePrefix 'DESK_EXCHANGE'
+        $cardId = [string]$target['exchange_card_id']
+        $reportPath = Join-Path (Join-Path $ExchangeRoot ([string]$agent[0]['exchange_dir'])) "reports/$cardId.md"
+        if (-not [IO.File]::Exists($reportPath)) { throw "DESK_EXCHANGE_REPORT_NOT_READY:$reportPath" }
+        Assert-DfDeskPlainDirectoryChain -Path (Split-Path -Parent $reportPath) -ErrorCodePrefix 'DESK_EXCHANGE'
+        $rawBytes = [IO.File]::ReadAllBytes($reportPath)
+        $verifiedSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawBytes)).ToLowerInvariant()
+        $shaFile = Join-Path (Join-Path $ExchangeRoot ([string]$agent[0]['exchange_dir'])) "reports/$cardId.sha256"
+        if ([IO.File]::Exists($shaFile)) {
+            $declaredSha = ([IO.File]::ReadAllText($shaFile, $script:DeskUtf8).Trim() -split '\s+')[0].ToLowerInvariant()
+            if ($declaredSha -cne $verifiedSha) {
+                throw "DESK_EXCHANGE_REPORT_SHA256_MISMATCH:$cardId"
+            }
+            $hashVerified = $true
+        }
+        $body = $script:DeskUtf8.GetString($rawBytes)
+    } elseif (-not [string]::IsNullOrWhiteSpace($body)) {
+        $verifiedSha = Get-DfDeskTextSha256 $body
+    }
+    if ([string]::IsNullOrWhiteSpace($body)) { throw 'DESK_RESPONSE_TEXT_REQUIRED' }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        $expNormalized = $ExpectedSha256.Trim().ToLowerInvariant()
+        if ($verifiedSha -cne $expNormalized) {
+            throw "DESK_RESPONSE_SHA256_MISMATCH:$AgentId"
+        }
+        $hashVerified = $true
+    }
+    $sourceVerification = if ($hashVerified) { 'verified_sha256' } else { 'unverified_source' }
+
+    $rawBodySha = Get-DfDeskTextSha256 $body
+    $existingResp = @($manifest['responses'] | Where-Object { [string]$_['agent_id'] -ceq $AgentId } | Select-Object -First 1)
+    if ($existingResp.Count -gt 0) {
+        $prevResp = $existingResp[0]
+        $prevSha = if ($prevResp.Contains('raw_body_sha256')) { [string]$prevResp['raw_body_sha256'] } else { '' }
+        if ($prevSha -ceq $rawBodySha) {
+            return [ordered]@{
+                status        = 'duplicate'
+                duplicate     = $true
+                dispatch_id   = $targetDispatchId
+                thread_id     = $ThreadId
+                agent_id      = $AgentId
+                blind_alias   = $target['blind_alias']
+                msg_id        = $prevResp['msg_id']
+                late_addendum = [bool]$prevResp['late_addendum']
+            }
+        }
+        throw "DESK_DUPLICATE_AGENT_RESPONSE:409:$AgentId"
+    }
+
+    $recorded = Add-DfDeskMessage `
+        -DataRoot $safeRoot `
+        -ThreadId $ThreadId `
+        -Text $body `
+        -Intent ([string]$meta['intent']) `
+        -AuthorKind 'AI_AGENT' `
+        -AuthorId $AgentId `
+        -ProviderId ([string]$agent[0]['vendor_family']) `
+        -ModelId $AgentId `
+        -Channel $(if ([string]$agent[0]['transport'] -ceq 'MANUAL') { 'MANUAL_RELAY' } else { 'CLI' }) `
+        -DispatchMode ([string]$manifest['dispatch_mode']) `
+        -ParentDispatchId $targetDispatchId `
+        -RoundNo 1 `
+        -BlindAlias ([string]$target['blind_alias']) `
+        -NoLock
+
+    $respEntry = [ordered]@{
+        agent_id            = $AgentId
+        blind_alias         = $target['blind_alias']
+        msg_id              = $recorded.msg_id
+        body_sha256         = $recorded.body_sha256
+        raw_body_sha256     = $rawBodySha
+        content_sha256      = $verifiedSha
+        hash_verified       = $hashVerified
+        source_verification = $sourceVerification
+        late_addendum       = [bool]$manifest['synthesized']
+        collected_utc       = Get-DfDeskUtcIso
+    }
+    $manifest['responses'] = @($manifest['responses']) + @($respEntry)
+    Write-DfDeskJsonFile -Path $manifestPath -Data $manifest -Depth 20
+
+    return [ordered]@{
+        status              = 'collected'
+        duplicate           = $false
+        dispatch_id         = $targetDispatchId
+        thread_id           = $ThreadId
+        agent_id            = $AgentId
+        blind_alias         = $target['blind_alias']
+        msg_id              = $recorded.msg_id
+        content_sha256      = $verifiedSha
+        hash_verified       = $hashVerified
+        source_verification = $sourceVerification
+        late_addendum       = [bool]$manifest['synthesized']
+    }
+    })
+}
+
+function Invoke-DfDeskSynthesize {
+    [CmdletBinding()]
+    param(
+        [string]$DataRoot,
+        [Parameter(Mandatory)][string]$ThreadId,
+        [string]$DispatchId,
+        [int]$QuorumMin = 0,
+        [switch]$ForceQuorum
+    )
+
+    $safeRoot = Resolve-DfDeskDataRoot -DataRoot $DataRoot -Create
+    $null = Get-DfDeskThreadDir -SafeDataRoot $safeRoot -ThreadId $ThreadId
+
+    return (Invoke-DfDeskWithLock -SafeDataRoot $safeRoot -LockName ("thread-$ThreadId") -ScriptBlock {
+    $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
+    $meta = $loaded.meta
+
+    $targetDispatchId = if (-not [string]::IsNullOrWhiteSpace($DispatchId)) {
+        $DispatchId
+    } elseif (@($meta['dispatches']).Count -gt 0) {
+        [string]$meta['dispatches'][-1]['dispatch_id']
+    } else {
+        throw "DESK_NO_DISPATCH_FOUND:$ThreadId"
+    }
+
+    $manifestPath = Join-Path $loaded.dir ("dispatches/$targetDispatchId.json")
+    $manifest = Read-DfDeskJsonStrict -Path $manifestPath
+    $rawResponses = @($manifest['responses'])
+    $uniqueMap = [ordered]@{}
+    foreach ($r in $rawResponses) {
+        $rAid = [string]$r['agent_id']
+        if (-not $uniqueMap.Contains($rAid)) {
+            $uniqueMap[$rAid] = $r
+        }
+    }
+    $responses = @($uniqueMap.Values)
+    $expectedCount = [int]$manifest['expected_count']
+    $effectiveQuorum = if ($QuorumMin -gt 0) { $QuorumMin } else { [int]$manifest['quorum_min'] }
+
+    if ($responses.Count -eq 0) {
+        throw "DESK_SYNTHESIS_NO_RESPONSES:$targetDispatchId"
+    }
+    if ($responses.Count -lt $effectiveQuorum -and -not $ForceQuorum) {
+        throw "DESK_QUORUM_NOT_MET:$($responses.Count)/$effectiveQuorum"
+    }
+
+    $respondedIds = @($responses | ForEach-Object { [string]$_['agent_id'] })
+    $pendingAliases = [Collections.Generic.List[string]]::new()
+    foreach ($t in @($manifest['targets'])) {
+        if ([string]$t['agent_id'] -cnotin $respondedIds) {
+            $pendingAliases.Add([string]$t['blind_alias'])
+        }
+    }
+
+    $anonymizedLines = [Collections.Generic.List[string]]::new()
+    $unverifiedAliases = [Collections.Generic.List[string]]::new()
+    $lateAliases = [Collections.Generic.List[string]]::new()
+    $approveAliases = [Collections.Generic.List[string]]::new()
+    $rejectAliases = [Collections.Generic.List[string]]::new()
+    $objections = [Collections.Generic.List[string]]::new()
+
+    foreach ($r in $responses) {
+        $alias = [string]$r['blind_alias']
+        $srcVer = if ($r.Contains('source_verification')) { [string]$r['source_verification'] } else { 'unverified_source' }
+        if ($srcVer -cne 'verified_sha256' -or -not ($r.Contains('hash_verified') -and [bool]$r['hash_verified'])) {
+            $unverifiedAliases.Add($alias)
+        }
+        if ($r.Contains('late_addendum') -and [bool]$r['late_addendum']) {
+            $lateAliases.Add($alias)
+        }
+
+        $msgEntry = @($meta['messages'] | Where-Object { [string]$_['msg_id'] -ceq [string]$r['msg_id'] } | Select-Object -First 1)
+        $fullBodyText = ''
+        $snippet = 'response recorded'
+        if ($msgEntry.Count -gt 0) {
+            if ($msgEntry[0].Contains('body_rel_path')) {
+                $bPath = Join-Path $loaded.dir ([string]$msgEntry[0]['body_rel_path'])
+                if ([IO.File]::Exists($bPath)) {
+                    $fullBodyText = [IO.File]::ReadAllText($bPath, $script:DeskUtf8)
+                }
+            }
+            $cardObj = Read-DfDeskJsonStrict -Path (Join-Path $loaded.dir ([string]$msgEntry[0]['card_rel_path']))
+            $snippet = [string]$cardObj['summary_for_operator']
+        }
+        $inspectText = if (-not [string]::IsNullOrWhiteSpace($fullBodyText)) { $fullBodyText } else { $snippet }
+        $tailText = if ($inspectText.Length -gt 800) { $inspectText.Substring($inspectText.Length - 800) } else { $inspectText }
+        $verdictTag = 'NEUTRAL'
+        if ($inspectText -match '(?im)\bVERDICT\s*:\s*(APPROVE|REJECT|BLOCK|CHANGES_REQUESTED)\b') {
+            $rawV = $Matches[1].ToUpperInvariant()
+            $verdictTag = if ($rawV -ceq 'APPROVE') { 'APPROVE' } else { 'REJECT' }
+        } elseif ($tailText -match '(?im)\b(?:REJECT|BLOCK|ОТКЛОНИТЬ|БЛОКИРОВАТЬ|ЗАПРЕТИТЬ)\b') {
+            $verdictTag = 'REJECT'
+        } elseif ($tailText -match '(?im)\b(?:APPROVE|ОДОБРИТЬ|ПРИНЯТЬ)\b') {
+            $verdictTag = 'APPROVE'
+        }
+        if ($verdictTag -ceq 'APPROVE') { $approveAliases.Add($alias) }
+        elseif ($verdictTag -ceq 'REJECT') {
+            $rejectAliases.Add($alias)
+            $objections.Add("${alias} ($srcVer): conclusion=$verdictTag")
+        }
+
+        $provenanceTag = if ($srcVer -ceq 'verified_sha256') { 'verified' } else { 'unverified_source' }
+        $anonymizedLines.Add("- **${alias} [$provenanceTag, $verdictTag]:** $snippet")
+    }
+
+    $divergenceDetected = ($approveAliases.Count -gt 0 -and $rejectAliases.Count -gt 0)
+    $objectionSection = if ($divergenceDetected -or $unverifiedAliases.Count -gt 0 -or $lateAliases.Count -gt 0) {
+        $obLines = [Collections.Generic.List[string]]::new()
+        $obLines.Add("divergence_detected=$divergenceDetected; unverified=$($unverifiedAliases -join ', '); late=$($lateAliases -join ', ')")
+        foreach ($ob in $objections) { $obLines.Add("- $ob") }
+        $obLines -join "`n"
+    } else {
+        '- (none)'
+    }
+
+    $pendingSection = if ($pendingAliases.Count -gt 0) {
+        ($pendingAliases | ForEach-Object { "- $_ (pending / timeout)" }) -join "`n"
+    } else {
+        '- (none)'
+    }
+
+    $synthText = @(
+        "Синтез по кворуму $($responses.Count)/$expectedCount (dispatch $targetDispatchId).",
+        '',
+        '### Консенсус и позиции (обезличено)',
+        '',
+        ($anonymizedLines -join "`n"),
+        '',
+        '### Расхождения и возражения',
+        '',
+        $objectionSection,
+        '',
+        '### Опоздавшие / Ожидаются',
+        '',
+        $pendingSection
+    ) -join "`n"
+
+    $synthMsg = Add-DfDeskMessage `
+        -DataRoot $safeRoot `
+        -ThreadId $ThreadId `
+        -Text $synthText `
+        -Intent ([string]$meta['intent']) `
+        -AuthorKind 'SYSTEM_GATE' `
+        -AuthorId 'desk_synthesizer' `
+        -ProviderId 'df-studio' `
+        -ModelId 'quorum-synthesizer' `
+        -Channel 'SYSTEM' `
+        -DispatchMode ([string]$manifest['dispatch_mode']) `
+        -ParentDispatchId $targetDispatchId `
+        -RoundNo 2 `
+        -NoLock
+
+    $manifest['synthesized'] = $true
+    $manifest['synthesis_msg_id'] = $synthMsg.msg_id
+    Write-DfDeskJsonFile -Path $manifestPath -Data $manifest -Depth 20
+
+    $reloaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
+    $reloaded.meta['state'] = 'AWAITING_HUMAN'
+    Save-DfDeskThreadMeta -MetaPath $reloaded.metaPath -Meta $reloaded.meta
+
+    return [ordered]@{
+        status              = 'synthesized'
+        thread_id           = $ThreadId
+        dispatch_id         = $targetDispatchId
+        msg_id              = $synthMsg.msg_id
+        responded_count     = $responses.Count
+        expected_count      = $expectedCount
+        quorum_min          = $effectiveQuorum
+        quorum_label        = "$($responses.Count)/$expectedCount"
+        pending_aliases     = @($pendingAliases)
+        divergence_detected = $divergenceDetected
+        unverified_aliases  = @($unverifiedAliases)
+        late_aliases        = @($lateAliases)
+        objections          = @($objections)
+        anonymized          = $true
+    }
+    })
+}
+
+. (Join-Path $PSScriptRoot 'OperatorDeskLifecycle.ps1')

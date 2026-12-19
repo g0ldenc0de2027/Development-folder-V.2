@@ -347,7 +347,9 @@ test('T-400 UI Modal & Drawer Click Propagation: no inline onclick handlers swal
     const src = await fs.readFile(file, 'utf8');
     assert.doesNotMatch(src, /\bonclick\s*=/i, `Inline onclick= in ${path.basename(file)} swallows bubbling clicks before document handler`);
   }
-  const appSrc = await fs.readFile(path.join(uiDir, 'app.mjs'), 'utf8');
+  const appSrc = (await fs.readFile(path.join(uiDir, 'app.mjs'), 'utf8'))
+    + '\n'
+    + (await fs.readFile(path.join(uiDir, 'views', 'app-click-handler.mjs'), 'utf8'));
   assert.match(appSrc, /btn\.classList\.contains\('backdrop'\)\s*&&\s*ev\.target\s*!==\s*btn/);
 });
 

@@ -18,7 +18,7 @@ $liveObj = ($liveRaw -join "`n") | ConvertFrom-Json
 Assert-That (
     $liveObj.status -ceq 'pass' -and
     [int]$liveObj.scannedFiles -ge 20 -and
-    [int]$liveObj.ratchetCount -eq 7 -and
+    [int]$liveObj.ratchetCount -eq 1 -and
     [int]$liveObj.defaultMaxLines -eq 1500
 ) "Wave 5: architecture LOC budget passes on live repo ($($liveObj.scannedFiles) files, $($liveObj.ratchetCount) ratchets)"
 
@@ -133,6 +133,27 @@ foreach ($pair in $wave11Pairs) {
     if ($null -ne $budgetCfg.monolithRatchetMaxLines.PSObject.Properties[$pair[0]]) { $wave11Ok = $false; break }
 }
 Assert-That $wave11Ok 'Wave 11: SpecEngine, TemplateFeedback, telemetry-collector & ProjectHandover dropped < 1500 LOC and removed from ratchets (11 -> 7)'
+
+# 1h. Wave 12: final 6 code monoliths dropped strictly below 1500 LOC (7 -> 1 ratchet: only single-file project-viewer.html remains for CSP/CI invariants)
+$wave12Pairs = @(
+    @('scripts/lib/DfMcp.psm1', 'scripts/lib/DfMcpToolCall.ps1'),
+    @('scripts/lib/OperatorDesk.psm1', 'scripts/lib/OperatorDeskDispatch.ps1'),
+    @('scripts/lib/KbIndex.psm1', 'scripts/lib/KbIndexStorage.ps1'),
+    @('scripts/lib/KbIndex.psm1', 'scripts/lib/KbIndexFederation.ps1'),
+    @('scripts/df.ps1', 'scripts/lib/DfCliCommands.ps1'),
+    @('orchestrator/src/ledger/state-machine.mjs', 'orchestrator/src/ledger/state-machine-lifecycle.mjs'),
+    @('control-center/src/ui/app.mjs', 'control-center/src/ui/views/app-click-handler.mjs')
+)
+$wave12Ok = ($null -ne $budgetCfg.monolithRatchetMaxLines.PSObject.Properties['scripts/project-viewer.html'])
+foreach ($pair in $wave12Pairs) {
+    $origPath = Join-Path $repoRoot $pair[0]
+    $extPath = Join-Path $repoRoot $pair[1]
+    if (-not (Test-Path -LiteralPath $origPath -PathType Leaf) -or -not (Test-Path -LiteralPath $extPath -PathType Leaf)) { $wave12Ok = $false; break }
+    if ([IO.File]::ReadAllLines($origPath, $utf8).Length -ge 1500) { $wave12Ok = $false; break }
+    if ([IO.File]::ReadAllLines($extPath, $utf8).Length -ge 1500) { $wave12Ok = $false; break }
+    if ($null -ne $budgetCfg.monolithRatchetMaxLines.PSObject.Properties[$pair[0]]) { $wave12Ok = $false; break }
+}
+Assert-That $wave12Ok 'Wave 12: DfMcp, OperatorDesk, KbIndex, df.ps1, state-machine & app.mjs dropped < 1500 LOC (7 -> 1 single-file HTML ratchet)'
 
 # 2. New file over defaultMaxLines fails closed with ARCHITECTURE_BUDGET_EXCEEDED
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-arch-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

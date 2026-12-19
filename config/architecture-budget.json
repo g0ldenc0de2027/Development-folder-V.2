@@ -13,12 +13,6 @@
     ".html"
   ],
   "monolithRatchetMaxLines": {
-    "scripts/df.ps1": 2710,
-    "scripts/lib/OperatorDesk.psm1": 2345,
-    "control-center/src/ui/app.mjs": 2660,
-    "scripts/project-viewer.html": 3030,
-    "scripts/lib/KbIndex.psm1": 2610,
-    "orchestrator/src/ledger/state-machine.mjs": 2355,
-    "scripts/lib/DfMcp.psm1": 2135
+    "scripts/project-viewer.html": 3030
   }
 }
