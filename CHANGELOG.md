@@ -25,6 +25,17 @@
 - **`DF Control Center` — полный парк 19 ИИ (🟢/🔴, модели, `IDE/API/CLI`, Lead-запись, SVG-аналитика и мост `ARBITER`, `T-272`, Фаза B):** встроенный каталог расширен до `19` провайдеров (`3` Главных + `16` Рабочих, включая `Genspark`, `Devin`, `Zed`, `Cursor`, `Manus`, `Perplexity` и `ZCode` `2+` слота); добавлены строгий индикатор готовности `🟢 Готов / 🔴 Выкл или Проблема`, мгновенный 1-клик тумблер включения, переключатель каналов `IDE | API | CLI`, настройка `Lead может писать код (LEAD_HYBRID)`, потолок волны до `32` слотов, read-only мост `arbiter-bridge.mjs` к `.work/arbiter/runtime.sqlite`, а также `SVG Model Leaderboard`, `Channel Donut SVG`, матрица `Провайдер × Домен` и сортируемая таблица моделей.
 - **Фундамент ARBITER (`T-271`, Фаза A):** добавлен локальный транзакционный SQLite WAL ledger (`orchestrator/` на Node.js ESM + встроенный `node:sqlite`, zero external deps) с машиной состояний `Task / Assignment / Run`, `write_set` проверкой коллизий, `fencing_token`, CAS `expected_version`, SHA-256 hash-chain событий, таблицей телеметрии `model_telemetry_stats` (строгая фильтрация `enabled + GREEN`), 5 хаос-тестами (`npm test`), командой `df orch` (`18` команд CLI) и CI-шагом в `quality-gate.yml`.
 
+## 1.0.0-v3.27 — 2026-12-19
+
+### `Supply-Chain` KPI, `CVE (Trivy offline)` UI, `df kb promote` UI, хелперы `ADR-01`/`M1` и `0/0` task audit (`T-442..T-443`, PR `#390..#391`)
+- **UI и DX-апгрейд `DF Control Center` (`T-442`, PR `#390`):**
+  - В `Mission Control` ([mission-control.mjs](control-center/src/modules/mission-control.mjs), `operations-views.mjs`): добавлены живая KPI-карточка `Supply-Chain (CVE)` (локальное чтение `trivy`/`syft` и оффлайн-БД `trivy.db` без сети) и бейдж свежести последнего бэкапа (`warn` при возрасте > 48 ч).
+  - В `Spec/Gate/Security` ([spec-gate-security.mjs](control-center/src/modules/spec-gate-security.mjs), `engineering-views.mjs`, `app-click-handler.mjs`): добавлен чекбокс `CVE (Trivy offline)` (`-ScanVulnerabilities`, таймаут `90s`).
+  - В `Knowledge Base` ([knowledge-base.mjs](control-center/src/modules/knowledge-base.mjs), `engineering-views.mjs`, `app-click-handler.mjs`): добавлены action `promote` и кнопки «Предпросмотр Promote» / «↗ Отправить в inbox».
+- **Инструменты живых замеров без синтетики (`T-442`, PR `#390`):** добавлены [scripts/m1-pilot-log.mjs](scripts/m1-pilot-log.mjs) (`0/6` живых пар `M1`) и [scripts/record-adr01-eval.ps1](scripts/record-adr01-eval.ps1) (`0/30` живых замеров `ADR-01`), интегрированы в [docs/adr01-m1-pilot-runbook.md](docs/adr01-m1-pilot-runbook.md).
+- **Чистый `df task audit` `0/0` (`T-442`, PR `#390`):** в исторические карточки `T-008`, `T-009`, `T-031`, `T-032` добавлены фактические разделы `## Приёмка` (`missingAcceptanceCount: 0`, `staleCount: 0`).
+- **Переносимый Desktop `1.0.0-v3.27` (`T-443`, PR `#391`):** синхронизация версий во всех 15 отслеживаемых файлах, `CHANGELOG.md` и `spec/СОСТОЯНИЕ.md` с сохранением `DRAFT / NOT READY` для `v2.0`.
+
 ## 1.0.0-v3.26 — 2026-12-19
 
 ### Переносная общая БЗ, Desktop `kb:search`, `inbox`/`REBIND_VAULT` UI, UTF-8 якоря тома и финал декомпозиции (`T-437..T-441`, PR `#385..#389`)

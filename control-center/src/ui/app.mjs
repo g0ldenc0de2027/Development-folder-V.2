@@ -477,7 +477,7 @@ function render() {
             <div class="cc-logo">DF</div>
             <div>
               <div class="cc-brand-title">DF Control Center</div>
-              <div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.26')}</div>
+              <div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.27')}</div>
             </div>
           </div>
 
