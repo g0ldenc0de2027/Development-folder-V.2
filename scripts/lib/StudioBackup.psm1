@@ -22,7 +22,7 @@ $script:BackupSkipDirs = [System.Collections.Generic.HashSet[string]]::new(
 )
 
 $script:BackupSkipExtensions = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.sqlite', '.sqlite3', '.key', '.pem', '.p12', '.pfx', '.jks', '.kdbx'),
+    [string[]]@('.sqlite', '.sqlite3', '.lock', '.key', '.pem', '.p12', '.pfx', '.jks', '.kdbx'),
     [System.StringComparer]::OrdinalIgnoreCase
 )
 

@@ -478,7 +478,7 @@ try {
         $tzTxt.Contains('G10')
     ) 'T-264: spec/ТЗ.md uses g0ldenc0de2027 and documents G4/Merge(G7)/G9/G10 gate matrix'
 
-    $dfGcSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/df.ps1'), $utf8)
+    $dfGcSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/lib/DfCliTask.ps1'), $utf8)
     Assert-That ($dfGcSrc.Contains('$commitPatchIdCache') -and $dfGcSrc.Contains('$basePatchSetByMb')) 'P3-04: df task gc caches base commit patch-ids across branches'
 
     # K13: docs/local-knowledge.md documents -MaxDepth 1..4 and df kb graph supports both -MaxDepth and -Hops alias
