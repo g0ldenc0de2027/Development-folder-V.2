@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -773,6 +773,37 @@ switch ($commandKey) {
                 $res = Invoke-DfDesignAudit @audArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 if ($res.status -ceq 'fail') { Fail 'DF_DESIGN_AUDIT_FAILED' }
+                break
+            }
+            'compile-dna' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'IncludeFileContents') -ValueFlags @('DnaPath', 'Archetype', 'ProjectId', 'Targets', 'OutDir', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $cmpArgs = @{ ControlPlaneRoot = $cpRoot }
+                if ($parsed.Values.Contains('DnaPath')) {
+                    $dnaFile = [string]$parsed.Values['DnaPath']
+                    if (-not (Test-Path -LiteralPath $dnaFile -PathType Leaf)) { Fail "DF_DESIGN_DNA_NOT_FOUND:$dnaFile" }
+                    $cmpArgs['DnaJson'] = [IO.File]::ReadAllText($dnaFile, $utf8)
+                } elseif ($parsed.Values.Contains('Archetype')) {
+                    $cmpArgs['Archetype'] = [string]$parsed.Values['Archetype']
+                } else {
+                    Fail 'DF_DESIGN_MISSING:DnaPath_or_Archetype'
+                }
+                if ($parsed.Values.Contains('ProjectId')) { $cmpArgs['ProjectId'] = [string]$parsed.Values['ProjectId'] }
+                if ($parsed.Values.Contains('Targets')) { $cmpArgs['Targets'] = [string]$parsed.Values['Targets'] }
+                if ($parsed.Values.Contains('OutDir')) { $cmpArgs['OutDir'] = [string]$parsed.Values['OutDir'] }
+                if ($parsed.Switches['IncludeFileContents']) { $cmpArgs['IncludeFileContents'] = $true }
+                $res = Invoke-DfDesignCompileDna @cmpArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'registry' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('Category', 'Maturity', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $regArgs = @{ ControlPlaneRoot = $cpRoot }
+                if ($parsed.Values.Contains('Category')) { $regArgs['Category'] = [string]$parsed.Values['Category'] }
+                if ($parsed.Values.Contains('Maturity')) { $regArgs['Maturity'] = [string]$parsed.Values['Maturity'] }
+                $res = Get-DfDesignRegistry @regArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_DESIGN_SUBCOMMAND:$sub" }

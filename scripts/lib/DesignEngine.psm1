@@ -14,7 +14,8 @@ function Invoke-DfDesignNodeScript {
     param(
         [Parameter(Mandatory)][string]$ScriptPath,
         [AllowEmptyCollection()][string[]]$Arguments = @(),
-        [Parameter(Mandatory)][string]$WorkingDirectory
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [string]$StdInText = ''
     )
     if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) {
         throw "DESIGN_ENGINE_SCRIPT_MISSING:$ScriptPath"
@@ -28,6 +29,9 @@ function Invoke-DfDesignNodeScript {
     $psi.WorkingDirectory = $WorkingDirectory
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    if (-not [string]::IsNullOrEmpty($StdInText)) {
+        $psi.RedirectStandardInput = $true
+    }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -38,6 +42,11 @@ function Invoke-DfDesignNodeScript {
     }
 
     $proc = [Diagnostics.Process]::Start($psi)
+    if (-not [string]::IsNullOrEmpty($StdInText)) {
+        $inBytes = [Text.UTF8Encoding]::new($false).GetBytes($StdInText)
+        $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+        $proc.StandardInput.Close()
+    }
     $outTask = $proc.StandardOutput.ReadToEndAsync()
     $errTask = $proc.StandardError.ReadToEndAsync()
     if (-not $proc.WaitForExit(60000)) {
@@ -210,9 +219,102 @@ function Invoke-DfDesignAudit {
     }
 }
 
+function Invoke-DfDesignCompileDna {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [string]$DnaJson = '',
+        [string]$Archetype = '',
+        [string]$ProjectId = 'df-product',
+        [string]$Targets = 'tailwind-v4,ts,variables',
+        [string]$OutDir = '',
+        [switch]$IncludeFileContents
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $scriptPath = Join-Path $engineDir 'dna-compiler.mjs'
+    $argsList = [Collections.Generic.List[string]]::new()
+    $stdinPayload = ''
+    if (-not [string]::IsNullOrWhiteSpace($DnaJson)) {
+        $argsList.Add('--stdin')
+        $stdinPayload = $DnaJson
+    } elseif (-not [string]::IsNullOrWhiteSpace($Archetype)) {
+        $argsList.Add('--archetype')
+        $argsList.Add($Archetype)
+        $argsList.Add('--project')
+        $argsList.Add($ProjectId)
+    } else {
+        throw 'DESIGN_DNA_INPUT_REQUIRED'
+    }
+    $argsList.Add('--targets')
+    $argsList.Add($Targets)
+    if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
+        $argsList.Add('--out')
+        $argsList.Add($OutDir)
+    }
+    if ($IncludeFileContents) {
+        $argsList.Add('--json-files')
+    }
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @($argsList) -WorkingDirectory $ControlPlaneRoot -StdInText $stdinPayload
+    if ($res.ExitCode -ne 0) {
+        throw "DESIGN_COMPILE_DNA_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
+function Get-DfDesignRegistry {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [string]$Category = '',
+        [string]$Maturity = ''
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $regPath = Join-Path $engineDir 'registry.json'
+    if (-not (Test-Path -LiteralPath $regPath -PathType Leaf)) {
+        throw "DESIGN_REGISTRY_MISSING:$regPath"
+    }
+    $reg = [IO.File]::ReadAllText($regPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+    $filtered = @($reg.components | Where-Object {
+        ([string]::IsNullOrWhiteSpace($Category) -or $_.category -ceq $Category) -and
+        ([string]::IsNullOrWhiteSpace($Maturity) -or $_.maturity -ceq $Maturity)
+    })
+    return [ordered]@{
+        schema     = [string]$reg.schema_id
+        version    = [string]$reg.version
+        total      = @($reg.components).Count
+        filtered   = $filtered.Count
+        components = $filtered
+    }
+}
+
+function Invoke-DfDesignValidateUiSpec {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [Parameter(Mandatory)][string]$UiSpecJson,
+        [string]$DnaJson = ''
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $scriptPath = Join-Path $engineDir 'uispec-validator.mjs'
+    $uiObj = $UiSpecJson | ConvertFrom-Json
+    $wrapper = [ordered]@{ uiSpec = $uiObj }
+    if (-not [string]::IsNullOrWhiteSpace($DnaJson)) {
+        $wrapper['dna'] = ($DnaJson | ConvertFrom-Json)
+    }
+    $payload = $wrapper | ConvertTo-Json -Depth 20 -Compress
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @('--stdin') -WorkingDirectory $ControlPlaneRoot -StdInText $payload
+    if ([string]::IsNullOrWhiteSpace($res.StdOut)) {
+        throw "DESIGN_UISPEC_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
 Export-ModuleMember -Function @(
     'Invoke-DfDesignTokens',
     'Invoke-DfDesignSynthesize',
+    'Invoke-DfDesignCompileDna',
+    'Get-DfDesignRegistry',
+    'Invoke-DfDesignValidateUiSpec',
     'Search-DfDesignCatalog',
     'Get-DfDesignThemes',
     'Invoke-DfDesignAudit'

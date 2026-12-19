@@ -1066,6 +1066,49 @@
         ]
       },
       "derivedFrom": []
+    },
+    {
+      "id": "ui-ux-modern-craft-canon",
+      "kind": "reference",
+      "title": "Канон современного UI/UX и премиального ремесла (2026)",
+      "status": "accepted",
+      "path": "knowledge/records/ui-ux-modern-craft-canon.md",
+      "contentSha256": "e300c60078dd88654fefe9d000e6429decaf7f80e0d93e2d286a21d7a8bb3f91",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-19T00:00:00Z",
+      "sources": [
+        "owner:RULES-0.6.0-Rule-7",
+        "author:Antigravity:Gemini-4-Neon-High"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-19T00:00:00Z",
+        "contentSha256": "e300c60078dd88654fefe9d000e6429decaf7f80e0d93e2d286a21d7a8bb3f91",
+        "evidence": [
+          "T-446:design-engine-v3-wave1",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "canon:ui-ux-2026",
+          "type": "standard",
+          "label": "UI/UX Modern Craft Canon 2026"
+        },
+        {
+          "id": "system:df-design-engine",
+          "type": "architecture",
+          "label": "DF Design Engine v3.0"
+        }
+      ],
+      "relations": [
+        {
+          "from": "system:df-design-engine",
+          "rel": "follows",
+          "to": "canon:ui-ux-2026"
+        }
+      ]
     }
   ]
 }

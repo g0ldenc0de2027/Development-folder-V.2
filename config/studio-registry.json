@@ -58,7 +58,13 @@
     "orch_status",
     "orch_tasks",
     "orch_budget",
-    "orch_telemetry"
+    "orch_telemetry",
+    "design_synthesize",
+    "design_compile_tokens_preview",
+    "design_catalog_search",
+    "design_registry_list",
+    "design_validate_uispec",
+    "design_audit"
   ],
   "projectProfiles": [
     "ts-web",

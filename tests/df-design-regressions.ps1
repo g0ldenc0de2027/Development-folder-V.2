@@ -104,6 +104,24 @@ try {
     $ruJson = Get-Content -LiteralPath (Join-Path $projDir 'locales/ru.json') -Raw -Encoding utf8 | ConvertFrom-Json
     Assert-That ($ruJson.status.loading -cne 'loading') 'ru locale carries localized copy'
 
+    # 7. Wave 1 (T-446): compile-dna, registry, compiled tokens in df new (ts-web & flutter-app)
+    $cmpOut = Join-Path $tmpRoot 'compiled-dna'
+    $cmpRes = Invoke-DfJson @('design', 'compile-dna', '-Archetype', 'editorial-swiss', '-ProjectId', 'reg-ed', '-Targets', 'tailwind-v4,ts,variables', '-OutDir', $cmpOut, '-Json')
+    Assert-That ($cmpRes.ExitCode -eq 0) ("df design compile-dna failed: " + $cmpRes.StdErr)
+    $cmpObj = $cmpRes.StdOut | ConvertFrom-Json
+    Assert-That ($cmpObj.ok -eq $true -and $cmpObj.contrastAllPassed -eq $true -and (Test-Path -LiteralPath (Join-Path $cmpOut 'df-theme.tailwind.css') -PathType Leaf)) 'df design compile-dna emits contrast-verified bespoke tokens'
+
+    $regRes = Invoke-DfJson @('design', 'registry', '-Category', 'ai-native', '-Json')
+    Assert-That ($regRes.ExitCode -eq 0 -and ($regRes.StdOut | ConvertFrom-Json).filtered -eq 4) 'df design registry filters component entries'
+
+    foreach ($webRel in @('design/tokens/df-theme.tailwind.css', 'design/tokens/df-tokens.ts', 'design/tokens/df-variables.dtcg.json', 'components.json', 'src/design-shell.ts')) {
+        Assert-That (Test-Path -LiteralPath (Join-Path $projDir $webRel) -PathType Leaf) "missing Wave 1 ts-web scaffold file $webRel"
+    }
+
+    $flRes = Invoke-DfJson @('new', '-Name', 'ds-smoke-fl', '-Destination', $projOut, '-Profiles', 'flutter-app', '-Tier', 'C2', '-RiskProfile', 'Lite', '-DesignArchetype', 'tactile-warmth', '-Json')
+    Assert-That ($flRes.ExitCode -eq 0) ("df new flutter failed: " + $flRes.StdErr)
+    Assert-That (Test-Path -LiteralPath (Join-Path $projOut 'ds-smoke-fl\lib\theme\df_tokens.g.dart') -PathType Leaf) 'df new flutter-app emits lib/theme/df_tokens.g.dart'
+
     Write-Output 'DF-DESIGN-REGRESSIONS=PASS'
 } finally {
     if (Test-Path -LiteralPath $tmpRoot) {

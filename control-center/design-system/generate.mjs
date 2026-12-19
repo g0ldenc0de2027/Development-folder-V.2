@@ -137,9 +137,8 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-export function buildTokens(tokensPath = TOKENS_PATH) {
-  const rawBytes = fs.readFileSync(tokensPath);
-  const raw = JSON.parse(rawBytes.toString('utf8').replace(/^\uFEFF/, ''));
+export function buildTokensFromDoc(raw, { sourceLabel = 'tokens/df.tokens.json', rawBytes = null } = {}) {
+  const bytesBuf = rawBytes || Buffer.from(JSON.stringify(raw, null, 2) + '\n', 'utf8');
   const ext = raw.$extensions?.['com.df.design'] || {};
   const themes = ext.themes || {};
   const contrastPairs = ext.contrastPairs || [];
@@ -394,7 +393,7 @@ export function buildTokens(tokensPath = TOKENS_PATH) {
   const manifest = {
     schema: 'df-design-os/manifest/v2.0',
     inputs: {
-      'tokens/df.tokens.json': { sha256: sha256(rawBytes), bytes: rawBytes.length },
+      [sourceLabel]: { sha256: sha256(bytesBuf), bytes: bytesBuf.length },
     },
     outputs: Object.fromEntries(
       Object.entries(files).map(([name, body]) => {
@@ -414,6 +413,12 @@ export function buildTokens(tokensPath = TOKENS_PATH) {
   files['tokens.manifest.json'] = JSON.stringify(manifest, null, 2) + '\n';
 
   return { errors, files, contrastReport, manifest, catalog, listing, themes18 };
+}
+
+export function buildTokens(tokensPath = TOKENS_PATH) {
+  const rawBytes = fs.readFileSync(tokensPath);
+  const raw = JSON.parse(rawBytes.toString('utf8').replace(/^\uFEFF/, ''));
+  return buildTokensFromDoc(raw, { sourceLabel: 'tokens/df.tokens.json', rawBytes });
 }
 
 function writeAtomic(filePath, content) {

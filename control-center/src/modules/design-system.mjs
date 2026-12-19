@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { searchDesignCatalog, synthesizeConcepts } from '../../design-system/synthesizer.mjs';
+import { loadPortfolioFingerprints } from '../../design-system/portfolio-registry.mjs';
 import { validateUiSpec } from '../../design-system/uispec-validator.mjs';
 import { lintSource } from '../../design-system/validate.mjs';
 
@@ -115,7 +116,7 @@ export function createDesignSystemModule() {
               project_id: String(args?.projectId || 'studio-product'),
               domain: String(args?.domain || args?.query || 'saas workbench'),
               identity_mode: args?.identityMode || 'bespoke',
-            }, []);
+            }, loadPortfolioFingerprints());
             return { action, doesNotDo: DOES_NOT_DO, ...res };
           }
 
