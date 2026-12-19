@@ -71,6 +71,26 @@ Assert-That (
     ([int]$budgetCfg.monolithRatchetMaxLines.'orchestrator/src/ledger/state-machine.mjs' -lt 2460)
 ) 'Wave 8: DfCliDeskOrch.ps1, KbIndexInbox.ps1, telemetry-providers-extra.mjs & state-machine-helpers.mjs extracted < 1500 LOC and ratchets lowered'
 
+# 1e. Wave 9 decomposition modules exist under 1500 LOC and TemplateFeedback/SpecEngine/OperatorDesk/ProjectHandover ratchets lowered
+$tplUpgPath = Join-Path $repoRoot 'scripts/lib/TemplateUpgrade.ps1'
+$specScafPath = Join-Path $repoRoot 'scripts/lib/SpecScaffold.ps1'
+$deskLifePath = Join-Path $repoRoot 'scripts/lib/OperatorDeskLifecycle.ps1'
+$handGuardsPath = Join-Path $repoRoot 'scripts/lib/HandoverGuards.ps1'
+Assert-That (
+    (Test-Path -LiteralPath $tplUpgPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $specScafPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $deskLifePath -PathType Leaf) -and
+    (Test-Path -LiteralPath $handGuardsPath -PathType Leaf) -and
+    ([IO.File]::ReadAllLines($tplUpgPath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($specScafPath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($deskLifePath, $utf8).Length -lt 1500) -and
+    ([IO.File]::ReadAllLines($handGuardsPath, $utf8).Length -lt 1500) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/TemplateFeedback.psm1' -lt 2390) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/SpecEngine.psm1' -lt 2390) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/OperatorDesk.psm1' -lt 2765) -and
+    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/ProjectHandover.psm1' -lt 2660)
+) 'Wave 9: TemplateUpgrade.ps1, SpecScaffold.ps1, OperatorDeskLifecycle.ps1 & HandoverGuards.ps1 extracted < 1500 LOC and ratchets lowered'
+
 # 2. New file over defaultMaxLines fails closed with ARCHITECTURE_BUDGET_EXCEEDED
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-arch-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-GitFixtureTempDirectory $tmp
