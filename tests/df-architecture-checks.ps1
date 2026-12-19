@@ -18,7 +18,7 @@ $liveObj = ($liveRaw -join "`n") | ConvertFrom-Json
 Assert-That (
     $liveObj.status -ceq 'pass' -and
     [int]$liveObj.scannedFiles -ge 20 -and
-    [int]$liveObj.ratchetCount -eq 11 -and
+    [int]$liveObj.ratchetCount -eq 7 -and
     [int]$liveObj.defaultMaxLines -eq 1500
 ) "Wave 5: architecture LOC budget passes on live repo ($($liveObj.scannedFiles) files, $($liveObj.ratchetCount) ratchets)"
 
@@ -26,13 +26,19 @@ Assert-That (
 $dfHelpersPath = Join-Path $repoRoot 'scripts/lib/DfCliHelpers.psm1'
 $appModalsPath = Join-Path $repoRoot 'control-center/src/ui/views/app-modals.mjs'
 $budgetCfg = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/architecture-budget.json'), $utf8) | ConvertFrom-Json
+function Test-MonolithBelow([string]$RelPath, [int]$MaxExclusive) {
+    $prop = $budgetCfg.monolithRatchetMaxLines.PSObject.Properties[$RelPath]
+    if ($null -ne $prop) { return [int]$prop.Value -lt $MaxExclusive }
+    $full = Join-Path $repoRoot $RelPath
+    return (Test-Path -LiteralPath $full -PathType Leaf) -and ([IO.File]::ReadAllLines($full, $utf8).Length -lt [Math]::Min(1500, $MaxExclusive))
+}
 Assert-That (
     (Test-Path -LiteralPath $dfHelpersPath -PathType Leaf) -and
     (Test-Path -LiteralPath $appModalsPath -PathType Leaf) -and
     ([IO.File]::ReadAllLines($dfHelpersPath, $utf8).Length -lt 1500) -and
     ([IO.File]::ReadAllLines($appModalsPath, $utf8).Length -lt 1500) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/df.ps1' -lt 3740) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/ui/app.mjs' -lt 3290)
+    (Test-MonolithBelow 'scripts/df.ps1' 3740) -and
+    (Test-MonolithBelow 'control-center/src/ui/app.mjs' 3290)
 ) 'Wave 6: DfCliHelpers.psm1 & app-modals.mjs extracted < 1500 LOC and monolith ratchets lowered'
 
 # 1c. Wave 7 decomposition modules exist under 1500 LOC and OperatorDesk/ProjectHandover/app.mjs ratchets lowered
@@ -46,9 +52,9 @@ Assert-That (
     ([IO.File]::ReadAllLines($deskCorePath, $utf8).Length -lt 1500) -and
     ([IO.File]::ReadAllLines($handDocsPath, $utf8).Length -lt 1500) -and
     ([IO.File]::ReadAllLines($todoActPath, $utf8).Length -lt 1500) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/OperatorDesk.psm1' -lt 3560) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/ProjectHandover.psm1' -lt 3180) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/ui/app.mjs' -lt 3075)
+    (Test-MonolithBelow 'scripts/lib/OperatorDesk.psm1' 3560) -and
+    (Test-MonolithBelow 'scripts/lib/ProjectHandover.psm1' 3180) -and
+    (Test-MonolithBelow 'control-center/src/ui/app.mjs' 3075)
 ) 'Wave 7: OperatorDeskCore.ps1, HandoverDocuments.ps1 & app-todo-actions.mjs extracted < 1500 LOC and ratchets lowered'
 
 # 1d. Wave 8 decomposition modules exist under 1500 LOC and df/KbIndex/telemetry-collector/state-machine ratchets lowered
@@ -65,10 +71,10 @@ Assert-That (
     ([IO.File]::ReadAllLines($kbInboxPath, $utf8).Length -lt 1500) -and
     ([IO.File]::ReadAllLines($telExtraPath, $utf8).Length -lt 1500) -and
     ([IO.File]::ReadAllLines($smHelpersPath, $utf8).Length -lt 1500) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/df.ps1' -lt 3190) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/KbIndex.psm1' -lt 2990) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'control-center/src/core/telemetry-collector.mjs' -lt 2520) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'orchestrator/src/ledger/state-machine.mjs' -lt 2460)
+    (Test-MonolithBelow 'scripts/df.ps1' 3190) -and
+    (Test-MonolithBelow 'scripts/lib/KbIndex.psm1' 2990) -and
+    (Test-MonolithBelow 'control-center/src/core/telemetry-collector.mjs' 2520) -and
+    (Test-MonolithBelow 'orchestrator/src/ledger/state-machine.mjs' 2460)
 ) 'Wave 8: DfCliDeskOrch.ps1, KbIndexInbox.ps1, telemetry-providers-extra.mjs & state-machine-helpers.mjs extracted < 1500 LOC and ratchets lowered'
 
 # 1e. Wave 9 decomposition modules exist under 1500 LOC and TemplateFeedback/SpecEngine/OperatorDesk/ProjectHandover ratchets lowered
@@ -85,10 +91,10 @@ Assert-That (
     ([IO.File]::ReadAllLines($specScafPath, $utf8).Length -lt 1500) -and
     ([IO.File]::ReadAllLines($deskLifePath, $utf8).Length -lt 1500) -and
     ([IO.File]::ReadAllLines($handGuardsPath, $utf8).Length -lt 1500) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/TemplateFeedback.psm1' -lt 2390) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/SpecEngine.psm1' -lt 2390) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/OperatorDesk.psm1' -lt 2765) -and
-    ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/ProjectHandover.psm1' -lt 2660)
+    (Test-MonolithBelow 'scripts/lib/TemplateFeedback.psm1' 2390) -and
+    (Test-MonolithBelow 'scripts/lib/SpecEngine.psm1' 2390) -and
+    (Test-MonolithBelow 'scripts/lib/OperatorDesk.psm1' 2765) -and
+    (Test-MonolithBelow 'scripts/lib/ProjectHandover.psm1' 2660)
 ) 'Wave 9: TemplateUpgrade.ps1, SpecScaffold.ps1, OperatorDeskLifecycle.ps1 & HandoverGuards.ps1 extracted < 1500 LOC and ratchets lowered'
 
 # 1f. Wave 10: 5 near-threshold monoliths dropped strictly below 1500 LOC and removed from ratchets
@@ -109,6 +115,24 @@ foreach ($pair in $wave10Pairs) {
     if ($null -ne $budgetCfg.monolithRatchetMaxLines.PSObject.Properties[$pair[0]]) { $wave10Ok = $false; break }
 }
 Assert-That $wave10Ok 'Wave 10: todo-store, project-viewer, ide-providers, ProjectFactory & operations-views dropped < 1500 LOC and removed from ratchets (16 -> 11)'
+
+# 1g. Wave 11: 4 monoliths dropped strictly below 1500 LOC and removed from ratchets (11 -> 7)
+$wave11Pairs = @(
+    @('scripts/lib/SpecEngine.psm1', 'scripts/lib/SpecIntakeContract.ps1'),
+    @('scripts/lib/TemplateFeedback.psm1', 'scripts/lib/TemplateInbox.ps1'),
+    @('control-center/src/core/telemetry-collector.mjs', 'control-center/src/core/telemetry-providers-ide.mjs'),
+    @('scripts/lib/ProjectHandover.psm1', 'scripts/lib/HandoverCleanRoom.ps1')
+)
+$wave11Ok = $true
+foreach ($pair in $wave11Pairs) {
+    $origPath = Join-Path $repoRoot $pair[0]
+    $extPath = Join-Path $repoRoot $pair[1]
+    if (-not (Test-Path -LiteralPath $origPath -PathType Leaf) -or -not (Test-Path -LiteralPath $extPath -PathType Leaf)) { $wave11Ok = $false; break }
+    if ([IO.File]::ReadAllLines($origPath, $utf8).Length -ge 1500) { $wave11Ok = $false; break }
+    if ([IO.File]::ReadAllLines($extPath, $utf8).Length -ge 1500) { $wave11Ok = $false; break }
+    if ($null -ne $budgetCfg.monolithRatchetMaxLines.PSObject.Properties[$pair[0]]) { $wave11Ok = $false; break }
+}
+Assert-That $wave11Ok 'Wave 11: SpecEngine, TemplateFeedback, telemetry-collector & ProjectHandover dropped < 1500 LOC and removed from ratchets (11 -> 7)'
 
 # 2. New file over defaultMaxLines fails closed with ARCHITECTURE_BUDGET_EXCEEDED
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-arch-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

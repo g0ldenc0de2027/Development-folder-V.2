@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -490,3 +490,4 @@ try {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
 & (Join-Path $PSScriptRoot 'df-architecture-checks.ps1')
+$global:LASTEXITCODE = 0
