@@ -74,7 +74,7 @@ export function renderSharedKbGateModal(state = {}) {
   const reasonText = REASON_LABELS[sh.unavailableReason] || '';
 
   return `
-    <div class="backdrop center" role="dialog" aria-modal="true" aria-labelledby="shared-kb-gate-title">
+    <div class="backdrop center" data-action="shared-kb-dismiss" role="dialog" aria-modal="true" aria-labelledby="shared-kb-gate-title">
       <div class="modal" style="width:min(680px,100%);">
         <div class="modal-head">
           <div class="inline-actions" style="gap:8px;flex-wrap:wrap;">
@@ -102,7 +102,7 @@ export function renderSharedKbGateModal(state = {}) {
                 <div class="inline-actions" style="justify-content:space-between;gap:8px;margin-top:4px;flex-wrap:wrap;">
                   <div>
                     <div class="mono" style="font-size:12px;">${esc(c.path)}</div>
-                    <div class="section-sub">${esc(c.source)} · Записей: ${fmtNum(c.recordsCount)} · ${esc(c.projectId.slice(0, 8))}…</div>
+                    <div class="section-sub">${esc(c.source)} · Записей: ${fmtNum(c.recordsCount)} · ${esc(String(c.projectId || '').slice(0, 8))}…</div>
                   </div>
                   <button type="button" class="btn btn-sm" data-action="shared-kb-use-path" data-path="${esc(c.path)}">Подставить</button>
                 </div>`).join('')}

@@ -162,17 +162,28 @@ export async function runSandboxedCommand({
     return stream;
   };
 
+  const safeRunLabel = String(runLabel || 'run').trim();
+  if (!/^[A-Za-z0-9._-]{1,120}$/.test(safeRunLabel)) {
+    throw new Error('INVALID_RUN_LABEL');
+  }
   if (logDir) {
     await fs.mkdir(logDir, { recursive: true });
-    stdoutPath = path.join(logDir, `${runLabel}.stdout.log`);
-    stderrPath = path.join(logDir, `${runLabel}.stderr.log`);
+    stdoutPath = path.join(logDir, `${safeRunLabel}.stdout.log`);
+    stderrPath = path.join(logDir, `${safeRunLabel}.stderr.log`);
     stdoutStream = await openFileStream(stdoutPath);
     stderrStream = await openFileStream(stderrPath);
   }
 
   const capBytes = Math.max(1024, Number(maxBufferBytes) || DEFAULT_MAX_BUFFER_BYTES);
   const startedAt = Date.now();
-  const proc = spawnJobBoundProcess(command, args, { cwd, env });
+  let proc;
+  try {
+    proc = spawnJobBoundProcess(command, args, { cwd, env });
+  } catch (err) {
+    stdoutStream?.destroy();
+    stderrStream?.destroy();
+    throw err;
+  }
   const { child } = proc;
 
   const outChunks = [];
@@ -225,10 +236,12 @@ export async function runSandboxedCommand({
       resolve(info);
     };
     const timeoutTimer = setTimeout(() => {
+      if (settled) return;
       timedOut = true;
       if (proc.pid) {
         killPromise = killProcessTree(proc.pid).catch(() => {});
       }
+      clearTimeout(graceTimer);
       graceTimer = setTimeout(() => {
         destroyChildStreams(child);
         finish({ code: 124, signal: 'SIGKILL' });

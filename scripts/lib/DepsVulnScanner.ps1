@@ -2,6 +2,38 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Get-TrivyDbMetadata {
+    param([Parameter(Mandatory)][string]$TrivySource)
+    $meta = [ordered]@{ dbVersion = $null; snapshotAt = $null }
+    $psi = [Diagnostics.ProcessStartInfo]::new($TrivySource)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    foreach ($a in @('--version', '--format', 'json')) { $psi.ArgumentList.Add($a) }
+    $p = $null
+    try {
+        $p = [Diagnostics.Process]::Start($psi)
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        if ($p.WaitForExit(5000) -and $p.ExitCode -eq 0) {
+            $obj = ($outTask.GetAwaiter().GetResult()) | ConvertFrom-Json -AsHashtable
+            $vdb = if ($obj -is [Collections.IDictionary]) { $obj['VulnerabilityDB'] } else { $null }
+            if ($vdb -is [Collections.IDictionary]) {
+                $updated = [string]$vdb['UpdatedAt']
+                $meta.dbVersion = "v$($vdb['Version'])"
+                if (-not [string]::IsNullOrWhiteSpace($updated)) { $meta.snapshotAt = $updated }
+            }
+        } else {
+            try { if ($p -and -not $p.HasExited) { $p.Kill($true) } } catch {}
+        }
+    } catch {
+        # Best effort metadata lookup
+    } finally {
+        if ($null -ne $p) { $p.Dispose() }
+    }
+    return $meta
+}
+
 function Invoke-OptionalTrivyScan {
     [CmdletBinding()]
     param(
@@ -11,13 +43,15 @@ function Invoke-OptionalTrivyScan {
     $trivyCmd = Get-Command trivy -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $trivyCmd) {
         return [ordered]@{
-            source     = $null
-            dbVersion  = $null
-            snapshotAt = $null
-            status     = 'NOT_COVERED'
-            reason     = 'TRIVY_NOT_INSTALLED'
-            counts     = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
-            findings   = @()
+            source        = $null
+            dbVersion     = $null
+            snapshotAt    = $null
+            status        = 'NOT_COVERED'
+            reason        = 'TRIVY_NOT_INSTALLED'
+            counts        = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
+            totalFindings = 0
+            truncated     = $false
+            findings      = @()
         }
     }
 
@@ -27,7 +61,14 @@ function Invoke-OptionalTrivyScan {
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    foreach ($a in @('fs', '--format', 'json', '--quiet', '--offline-scan', '--skip-db-update', '--skip-java-db-update', $ProjectRoot)) {
+    $trivyArgs = @(
+        'fs', '--format', 'json', '--quiet', '--scanners', 'vuln',
+        '--offline-scan', '--skip-db-update', '--skip-java-db-update',
+        '--skip-version-check', '--skip-check-update', '--skip-vex-repo-update',
+        '--skip-dirs', '.git', '--skip-dirs', '.worktrees', '--skip-dirs', 'node_modules',
+        $ProjectRoot
+    )
+    foreach ($a in $trivyArgs) {
         $psi.ArgumentList.Add($a)
     }
 
@@ -38,70 +79,93 @@ function Invoke-OptionalTrivyScan {
         if (-not $proc.WaitForExit($TimeoutMs)) {
             try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
             return [ordered]@{
-                source     = 'trivy'
-                dbVersion  = $null
-                snapshotAt = [DateTimeOffset]::UtcNow.ToString('o')
-                status     = 'NOT_COVERED'
-                reason     = 'TRIVY_TIMEOUT'
-                counts     = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
-                findings   = @()
+                source        = 'trivy-offline'
+                dbVersion     = $null
+                snapshotAt    = $null
+                status        = 'NOT_COVERED'
+                reason        = 'TRIVY_TIMEOUT'
+                counts        = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
+                totalFindings = 0
+                truncated     = $false
+                findings      = @()
             }
         }
         $stdout = $outTask.GetAwaiter().GetResult()
         $stderr = $errTask.GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($stdout)) {
-            $reason = if ($stderr -match 'cannot be specified on the first run|db.*not found|database.*missing|unable to initialize') {
+            $reason = if ($stderr -match 'cannot be specified on the first run|db.*not found|database.*missing|metadata\.json|java db|vulnerability db|failed to download.*db') {
                 'TRIVY_DB_UNAVAILABLE'
             } else {
                 'TRIVY_SCAN_FAILED'
             }
             return [ordered]@{
-                source     = 'trivy'
-                dbVersion  = $null
-                snapshotAt = [DateTimeOffset]::UtcNow.ToString('o')
-                status     = 'NOT_COVERED'
-                reason     = $reason
-                counts     = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
-                findings   = @()
+                source        = 'trivy-offline'
+                dbVersion     = $null
+                snapshotAt    = $null
+                status        = 'NOT_COVERED'
+                reason        = $reason
+                counts        = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
+                totalFindings = 0
+                truncated     = $false
+                findings      = @()
             }
         }
 
+        $dbMeta = Get-TrivyDbMetadata -TrivySource $trivyCmd.Source
         $parsed = $stdout | ConvertFrom-Json -AsHashtable
         $counts = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
-        $vulnFindings = [Collections.Generic.List[object]]::new()
-        foreach ($res in @($parsed['Results'])) {
+        $allFindings = [Collections.Generic.List[object]]::new()
+        $resultsArr = if ($parsed -is [Collections.IDictionary]) { @($parsed['Results']) } else { @() }
+        foreach ($res in $resultsArr) {
             if ($null -eq $res -or -not ($res -is [Collections.IDictionary])) { continue }
             $target = [string]$res['Target']
             foreach ($v in @($res['Vulnerabilities'])) {
                 if ($null -eq $v -or -not ($v -is [Collections.IDictionary])) { continue }
                 $sev = ([string]$v['Severity']).ToUpperInvariant()
+                $sevRank = 3
                 switch ($sev) {
-                    'CRITICAL' { $counts.critical++ }
-                    'HIGH'     { $counts.high++ }
-                    'MEDIUM'   { $counts.medium++ }
-                    default    { $counts.low++ }
+                    'CRITICAL' { $counts.critical++; $sevRank = 0 }
+                    'HIGH'     { $counts.high++; $sevRank = 1 }
+                    'MEDIUM'   { $counts.medium++; $sevRank = 2 }
+                    default    { $counts.low++; $sevRank = 3 }
                 }
-                if ($vulnFindings.Count -lt 100) {
-                    $vulnFindings.Add([ordered]@{
-                        id               = [string]$v['VulnerabilityID']
-                        package          = [string]$v['PkgName']
-                        installedVersion = [string]$v['InstalledVersion']
-                        fixedVersion     = [string]$v['FixedVersion']
-                        severity         = $sev
-                        target           = $target
-                    })
-                }
+                $allFindings.Add([ordered]@{
+                    sevRank          = $sevRank
+                    id               = [string]$v['VulnerabilityID']
+                    package          = [string]$v['PkgName']
+                    installedVersion = [string]$v['InstalledVersion']
+                    fixedVersion     = [string]$v['FixedVersion']
+                    severity         = $sev
+                    target           = $target
+                })
             }
+        }
+        # Prioritize CRITICAL/HIGH before truncating at 100 so severe vulns can never be dropped silently.
+        $sorted = @($allFindings | Sort-Object { [int]$_['sevRank'] }, { [string]$_['id'] })
+        $totalCount = $sorted.Count
+        $limited = if ($totalCount -gt 100) { @($sorted[0..99]) } else { $sorted }
+        $cleanFindings = [Collections.Generic.List[object]]::new()
+        foreach ($item in $limited) {
+            $cleanFindings.Add([ordered]@{
+                id               = $item['id']
+                package          = $item['package']
+                installedVersion = $item['installedVersion']
+                fixedVersion     = $item['fixedVersion']
+                severity         = $item['severity']
+                target           = $item['target']
+            })
         }
         $status = if (($counts.critical + $counts.high) -gt 0) { 'FAIL' } else { 'PASS' }
         return [ordered]@{
-            source     = 'trivy-offline'
-            dbVersion  = $null
-            snapshotAt = [DateTimeOffset]::UtcNow.ToString('o')
-            status     = $status
-            reason     = $null
-            counts     = $counts
-            findings   = @($vulnFindings)
+            source        = 'trivy-offline'
+            dbVersion     = $dbMeta.dbVersion
+            snapshotAt    = $dbMeta.snapshotAt
+            status        = $status
+            reason        = $null
+            counts        = $counts
+            totalFindings = $totalCount
+            truncated     = ($totalCount -gt $cleanFindings.Count)
+            findings      = @($cleanFindings)
         }
     } finally {
         $proc.Dispose()

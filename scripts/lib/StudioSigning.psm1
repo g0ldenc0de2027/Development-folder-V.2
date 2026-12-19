@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
 
 $script:SigningUtf8 = [Text.UTF8Encoding]::new($false, $true)
 

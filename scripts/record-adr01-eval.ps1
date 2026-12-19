@@ -24,8 +24,18 @@ $resolvedPath = [IO.Path]::GetFullPath($BaselinePath)
 $samples = [Collections.Generic.List[object]]::new()
 if ([IO.File]::Exists($resolvedPath)) {
     $existing = [IO.File]::ReadAllText($resolvedPath, $utf8).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable
+    if ($existing -isnot [Collections.IDictionary]) {
+        throw 'ADR01_INVALID_BASELINE_JSON'
+    }
     if ($existing.Contains('samples') -and $null -ne $existing['samples']) {
         foreach ($s in @($existing['samples'])) {
+            if ($s -isnot [Collections.IDictionary] -or -not $s.Contains('substrateScore')) {
+                throw 'ADR01_INVALID_SAMPLE'
+            }
+            $sv = [double]$s['substrateScore']
+            if (-not [double]::IsFinite($sv) -or $sv -lt 0.0 -or $sv -gt 1.0) {
+                throw 'ADR01_INVALID_SUBSTRATE_SCORE'
+            }
             $samples.Add($s)
         }
     }
@@ -42,18 +52,24 @@ function Build-LiveEvalSummary([Collections.Generic.List[object]]$List) {
     } else {
         $null
     }
-    $status = if ($n -ge 30 -and $null -ne $mean -and $mean -ge 0.70) {
-        'READY_FOR_OWNER_REVIEW'
-    } elseif ($n -ge 30) {
-        'HOLD_BELOW_THRESHOLD'
+    if ($n -lt 15) {
+        $status = 'CALIBRATING'
+        $decision = 'HOLD_CALIBRATING'
+    } elseif ($n -lt 30) {
+        $status = 'INSUFFICIENT_FOR_AUTONOMY'
+        $decision = 'HOLD_INSUFFICIENT_SAMPLES'
+    } elseif ($null -eq $mean -or $mean -lt 0.70) {
+        $status = 'INSUFFICIENT_FOR_AUTONOMY'
+        $decision = 'HOLD_LOW_SUBSTRATE'
     } else {
-        'CALIBRATING'
+        $status = 'READY_FOR_OWNER_REVIEW'
+        $decision = 'ELIGIBLE_FOR_REVIEW'
     }
-    $decision = if ($status -ceq 'READY_FOR_OWNER_REVIEW') { 'ELIGIBLE_FOR_REVIEW' } else { 'HOLD_CALIBRATING' }
     return [ordered]@{
         status              = $status
         decision            = $decision
-        autonomyEligible    = ($status -ceq 'READY_FOR_OWNER_REVIEW')
+        autonomyEligible    = $false
+        reviewEligible      = ($status -ceq 'READY_FOR_OWNER_REVIEW')
         realSampleSize      = $n
         requiredCalibrating = 15
         requiredPromotion   = 30
@@ -66,15 +82,22 @@ if ($Action -ceq 'record') {
     if ([string]::IsNullOrWhiteSpace($TaskRef)) {
         throw 'ADR01_TASK_REF_REQUIRED'
     }
-    if (@($samples | Where-Object { [string]$_['taskRef'] -ceq $TaskRef }).Count -gt 0) {
+    if (-not [double]::IsFinite($SubstrateScore) -or $SubstrateScore -lt 0.0 -or $SubstrateScore -gt 1.0) {
+        throw 'ADR01_INVALID_SUBSTRATE_SCORE'
+    }
+    if (-not [double]::IsFinite($TokenDeltaPct)) {
+        throw 'ADR01_INVALID_TOKEN_DELTA'
+    }
+    if (@($samples | Where-Object { [string]$_['taskRef'] -ieq $TaskRef }).Count -gt 0) {
         throw "ADR01_DUPLICATE_TASK_REF:$TaskRef"
     }
+    $cleanNote = ($Note -replace '[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]', '').Trim()
     $samples.Add([ordered]@{
         taskRef          = $TaskRef
         substrateScore   = [math]::Round($SubstrateScore, 4)
         tokenDeltaPct    = [math]::Round($TokenDeltaPct, 2)
         wallSecondsSaved = $WallSecondsSaved
-        note             = $Note.Trim().Substring(0, [math]::Min($Note.Trim().Length, 160))
+        note             = $cleanNote.Substring(0, [math]::Min($cleanNote.Length, 160))
         recordedAtUtc    = [DateTimeOffset]::UtcNow.ToString('o')
     })
     $summary = Build-LiveEvalSummary -List $samples

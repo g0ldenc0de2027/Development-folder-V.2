@@ -181,7 +181,7 @@ function redactDashboardForModel(dashboard) {
 const READ_ONLY_SUBACTIONS = new Map([
   ['app_read_artifact', () => true],
   ['app_todo_action', (args) => ['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args?.action)],
-  ['app_kb_action', (args) => ['recall', 'graph'].includes(args?.action)],
+  ['app_kb_action', (args) => ['recall', 'vault_inspect', 'vault_discover', 'inbox_list'].includes(args?.action) || (args?.action === 'promote' && args?.dryRun === true)],
   ['app_project_viewer_action', (args) => args?.action === 'status'],
   ['app_design_system_action', (args) => [
     'get_catalog',

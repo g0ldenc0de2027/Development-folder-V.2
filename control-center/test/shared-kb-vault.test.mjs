@@ -11,6 +11,7 @@ import {
 } from '../src/core/shared-kb-vault.mjs';
 import { resolveWorkspaceRoots } from '../src/core/config-store.mjs';
 import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
+import { ModuleRegistry } from '../src/modules/registry.mjs';
 import { renderSharedKbGateModal, renderSharedKbInboxCard, renderSharedKbLocationCard, shouldShowSharedKbGate } from '../src/ui/views/shared-kb-gate.mjs';
 import { listSharedKbInboxItems, runSharedKbRebind, triageSharedKbInboxItem } from '../src/core/shared-kb-inbox.mjs';
 
@@ -294,4 +295,36 @@ test('T-442: knowledge-base promote validates recordId and requires connected sh
   };
   await assert.rejects(() => actionTool.handler({ action: 'promote', recordId: '../bad' }, ctx), /INVALID_PROMOTE_RECORD_ID/);
   await assert.rejects(() => actionTool.handler({ action: 'promote', recordId: 'valid-rec-1' }, ctx), /KB_SHARED_UNAVAILABLE/);
+});
+
+test('T-444: registry enforces _appToken auth and confirmAction on mutating/exec app_kb_action subactions', async () => {
+  const kbMod = createKnowledgeBaseModule();
+  const registry = new ModuleRegistry([kbMod]);
+  const ctx = {
+    roots: { dataDir: '', pluginRoot: '', v2Root: '', kbRoot: '', kbVaultStatus: 'disconnected' },
+    store: { appendOperatorAudit: async () => {} },
+    sessionToken: 'secret-token-value',
+  };
+  for (const act of ['vault_rebind', 'vault_connect', 'vault_disconnect', 'inbox_triage', 'vault_pick_folder']) {
+    await assert.rejects(
+      () => registry.invokeTool('app_kb_action', { action: act }, ctx),
+      /WRITE_ACTION_UNAUTHORIZED/,
+    );
+  }
+  await assert.rejects(
+    () => registry.invokeTool('app_kb_action', { action: 'promote', recordId: 'r1', dryRun: false }, ctx),
+    /WRITE_ACTION_UNAUTHORIZED/,
+  );
+  await assert.rejects(
+    () => registry.invokeTool('app_kb_action', { action: 'vault_rebind', _appToken: 'secret-token-value' }, ctx),
+    /CONFIRMATION_REQUIRED/,
+  );
+  await assert.rejects(
+    () => registry.invokeTool('app_kb_action', { action: 'vault_disconnect', _appToken: 'secret-token-value' }, ctx),
+    /CONFIRMATION_REQUIRED/,
+  );
+  await assert.rejects(
+    () => registry.invokeTool('app_kb_action', { action: 'promote', recordId: 'r1', dryRun: false, _appToken: 'secret-token-value' }, ctx),
+    /CONFIRMATION_REQUIRED/,
+  );
 });

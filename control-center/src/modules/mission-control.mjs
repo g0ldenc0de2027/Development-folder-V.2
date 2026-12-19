@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -36,7 +37,8 @@ async function findBinaryOnPath(name) {
     for (const ext of exts) {
       const candidate = path.join(dir, `${name}${ext}`);
       try {
-        await fs.access(candidate);
+        const st = await fs.stat(candidate);
+        if (!st.isFile()) continue;
         return true;
       } catch {}
     }
@@ -46,17 +48,25 @@ async function findBinaryOnPath(name) {
 
 async function detectSupplyChainStatus() {
   const [trivy, syft] = await Promise.all([findBinaryOnPath('trivy'), findBinaryOnPath('syft')]);
+  const cacheRoots = [];
+  if (process.env.TRIVY_CACHE_DIR) cacheRoots.push(process.env.TRIVY_CACHE_DIR);
+  if (process.env.LOCALAPPDATA) cacheRoots.push(path.join(process.env.LOCALAPPDATA, 'trivy'));
+  if (process.env.XDG_CACHE_HOME) cacheRoots.push(path.join(process.env.XDG_CACHE_HOME, 'trivy'));
+  if (process.platform === 'darwin') cacheRoots.push(path.join(os.homedir(), 'Library', 'Caches', 'trivy'));
+  cacheRoots.push(path.join(os.homedir(), '.cache', 'trivy'));
+
   let trivyDbPresent = false;
   let trivyDbUpdatedAtUtc = null;
   let trivyDbSizeMb = null;
-  if (process.env.LOCALAPPDATA) {
-    const dbPath = path.join(process.env.LOCALAPPDATA, 'trivy', 'db', 'trivy.db');
+  for (const base of cacheRoots) {
+    const dbPath = path.join(base, 'db', 'trivy.db');
     try {
       const st = await fs.stat(dbPath);
       if (st.isFile() && st.size > 0) {
         trivyDbPresent = true;
         trivyDbUpdatedAtUtc = st.mtime.toISOString();
         trivyDbSizeMb = Number((st.size / (1024 * 1024)).toFixed(1));
+        break;
       }
     } catch {}
   }
@@ -180,13 +190,13 @@ export function createMissionControlModule() {
                 timeout: 30000,
                 windowsHide: true,
               });
-              const clean = redactSecrets(String(stdout || '').trim());
+              const clean = redactSecrets(String(stdout || '').replace(/^\uFEFF/, '').trim());
               let docJson = null;
               try { docJson = JSON.parse(clean); } catch {}
-              const docOk = docJson ? docJson.status === 'pass' : true;
+              const docOk = Boolean(docJson && docJson.status === 'pass');
               const detail = docJson
                 ? `status=${docJson.status}, mode=${docJson.mode || 'standard'}`
-                : clean.slice(0, 600);
+                : 'INVALID_DOCTOR_JSON';
               checks.push({ id: 'v2_doctor', label: 'Development folder V.2 Doctor', ok: docOk, detail, data: docJson });
             } catch (err) {
               checks.push({ id: 'v2_doctor', label: 'Development folder V.2 Doctor', ok: false, detail: redactSecrets(err?.message || 'doctor failed') });
@@ -201,8 +211,8 @@ export function createMissionControlModule() {
                 fs.readFile(path.join(roots.kbRoot, 'knowledge', 'catalog.json'), 'utf8'),
                 fs.readFile(path.join(roots.kbRoot, 'rules', 'policy-lock.json'), 'utf8'),
               ]);
-              const catObj = JSON.parse(catRaw);
-              const lockObj = JSON.parse(lockRaw);
+              const catObj = JSON.parse(catRaw.replace(/^\uFEFF/, ''));
+              const lockObj = JSON.parse(lockRaw.replace(/^\uFEFF/, ''));
               if (!catObj || typeof catObj !== 'object' || !lockObj || typeof lockObj !== 'object') {
                 throw new Error('INVALID_KB_JSON');
               }
@@ -230,7 +240,7 @@ export function createMissionControlModule() {
                   timeout: 15000,
                   windowsHide: true,
                 });
-                const reg = JSON.parse(String(stdout || '').trim());
+                const reg = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim());
                 checks.push({
                   id: 'studio_registry',
                   label: 'Studio Capabilities Registry',
@@ -256,11 +266,11 @@ export function createMissionControlModule() {
                   timeout: 30000,
                   windowsHide: true,
                 });
-                const rdy = JSON.parse(String(stdout || '').trim());
+                const rdy = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim());
                 checks.push({
                   id: 'studio_readiness',
                   label: 'Studio Readiness Scorecard',
-                  ok: rdy.overallStatus !== 'blocked',
+                  ok: Boolean(rdy?.overallStatus && rdy.overallStatus !== 'blocked'),
                   detail: `overall=${rdy.overallStatus}`,
                   data: rdy,
                 });

@@ -526,27 +526,28 @@ import {
 } from './shared-kb-vault.mjs';
 
 export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir = '' } = {}) {
-  const candidates = [];
-  if (dataDir) {
-    candidates.push(path.join(dataDir, 'workspace-roots.json'));
-  }
-  candidates.push(path.join(pluginRoot, 'runtime-roots.json'));
+  const runtimeParsed = await readJsonSafe(path.join(pluginRoot, 'runtime-roots.json'), null);
+  const workspaceParsed = dataDir
+    ? await readJsonSafe(path.join(dataDir, 'workspace-roots.json'), null)
+    : null;
+  const rt = runtimeParsed && typeof runtimeParsed === 'object' ? runtimeParsed : {};
+  const ws = workspaceParsed && typeof workspaceParsed === 'object' ? workspaceParsed : {};
+  // Merge per-key so a workspace-roots.json containing only kbRoot does not shadow updated runtime-roots.json paths,
+  // while an explicit empty string kbRoot:'' in workspace-roots.json still disconnects Shared KB intentionally.
+  const fileRoots = {
+    ...rt,
+    ...ws,
+    hubRoot: ws.hubRoot || rt.hubRoot || '',
+    v2Root: ws.v2Root || rt.v2Root || '',
+    devFolderRoot: ws.devFolderRoot || rt.devFolderRoot || '',
+    kbRoot: Object.hasOwn(ws, 'kbRoot') ? String(ws.kbRoot || '') : String(rt.kbRoot || ''),
+  };
 
-  let fileRoots = {};
-  for (const candidate of candidates) {
-    const parsed = await readJsonSafe(candidate, null);
-    if (parsed && typeof parsed === 'object') {
-      fileRoots = parsed;
-      break;
-    }
-  }
-
-  const hubRoot = process.env.DF_CONTROL_HUB_ROOT || fileRoots.hubRoot || '';
-  const v2Root = process.env.DF_CONTROL_V2_ROOT || fileRoots.v2Root || '';
-  const hasExplicitEnv = Boolean(process.env.DF_CONTROL_KB_ROOT);
-  const explicitKbRoot = hasExplicitEnv
-    ? process.env.DF_CONTROL_KB_ROOT
-    : (fileRoots.kbRoot || '');
+  const hubRoot = String(process.env.DF_CONTROL_HUB_ROOT || '').trim() || fileRoots.hubRoot || '';
+  const v2Root = String(process.env.DF_CONTROL_V2_ROOT || '').trim() || fileRoots.v2Root || '';
+  const envKbRoot = String(process.env.DF_CONTROL_KB_ROOT || '').trim();
+  const hasExplicitEnv = Boolean(envKbRoot);
+  const explicitKbRoot = hasExplicitEnv ? envKbRoot : (fileRoots.kbRoot || '');
   let kbRoot = '';
   let kbStatus = 'unavailable';
   let kbVaultStatus = 'disconnected';
