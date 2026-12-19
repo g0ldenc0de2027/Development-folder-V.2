@@ -108,7 +108,7 @@ if ($testedCommit['sha'] -cne $MergeResultSha -or
 }
 $approvedTree = $testedCommit['tree']['sha']
 
-$pr = Read-MergeEvidenceJson @('pr','view',"$Number",'-R',"github.com/$slug",'--json','id,state,isDraft,baseRefName,headRefOid,baseRefOid')
+$pr = Read-MergeEvidenceJson @('pr','view',"$Number",'-R',"github.com/$slug",'--json','id,state,isDraft,baseRefName,headRefOid,baseRefOid,headRefName,author')
 if (!$pr['id'] -or $pr['state'] -cne 'OPEN' -or $pr['isDraft'] -ne $false -or
     $pr['baseRefName'] -cne 'main' -or $pr['headRefOid'] -cne $HeadSha -or $pr['baseRefOid'] -cne $BaseSha) {
     throw 'PR changed after preflight'
@@ -173,7 +173,14 @@ if ($parents.Count -ne 1 -or $parents[0] -isnot [System.Collections.IDictionary]
 if ($squash['tree'] -isnot [System.Collections.IDictionary] -or $squash['tree']['sha'] -cne $approvedTree) {
     throw "PR is already merged at ${mergedSha}, but its tree does not match the tested merge-result."
 }
-if ($squash['author'] -isnot [System.Collections.IDictionary] -or $squash['author']['email'] -cne $email) {
+$isDependabotPr = (
+    $pr['headRefName'] -is [string] -and
+    $pr['headRefName'] -cmatch '^dependabot/(github_actions|npm_and_yarn)/[A-Za-z0-9._/-]+$' -and
+    $pr['author'] -is [System.Collections.IDictionary] -and
+    ($pr['author']['login'] -ceq 'dependabot[bot]' -or $pr['author']['login'] -ceq 'app/dependabot')
+)
+$expectedAuthorEmail = if ($isDependabotPr) { '49699333+dependabot[bot]@users.noreply.github.com' } else { $email }
+if ($squash['author'] -isnot [System.Collections.IDictionary] -or $squash['author']['email'] -cne $expectedAuthorEmail) {
     throw "PR is already merged at ${mergedSha}, but its author does not match the expected noreply identity."
 }
 Write-Output "PR #$Number merged at $mergedSha. Verified the approved base, tested tree and expected noreply author."

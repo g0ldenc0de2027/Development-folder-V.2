@@ -18,7 +18,7 @@ $liveObj = ($liveRaw -join "`n") | ConvertFrom-Json
 Assert-That (
     $liveObj.status -ceq 'pass' -and
     [int]$liveObj.scannedFiles -ge 20 -and
-    [int]$liveObj.ratchetCount -eq 16 -and
+    [int]$liveObj.ratchetCount -eq 11 -and
     [int]$liveObj.defaultMaxLines -eq 1500
 ) "Wave 5: architecture LOC budget passes on live repo ($($liveObj.scannedFiles) files, $($liveObj.ratchetCount) ratchets)"
 
@@ -90,6 +90,25 @@ Assert-That (
     ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/OperatorDesk.psm1' -lt 2765) -and
     ([int]$budgetCfg.monolithRatchetMaxLines.'scripts/lib/ProjectHandover.psm1' -lt 2660)
 ) 'Wave 9: TemplateUpgrade.ps1, SpecScaffold.ps1, OperatorDeskLifecycle.ps1 & HandoverGuards.ps1 extracted < 1500 LOC and ratchets lowered'
+
+# 1f. Wave 10: 5 near-threshold monoliths dropped strictly below 1500 LOC and removed from ratchets
+$wave10Pairs = @(
+    @('control-center/src/core/todo-store.mjs', 'control-center/src/core/todo-exporters.mjs'),
+    @('scripts/project-viewer.ps1', 'scripts/lib/ViewerStudioStatus.psm1'),
+    @('control-center/src/core/adapters/ide-providers.mjs', 'control-center/src/core/adapters/ide-cursor.mjs'),
+    @('scripts/lib/ProjectFactory.psm1', 'scripts/lib/ProjectFactoryTemplates.ps1'),
+    @('control-center/src/ui/views/operations-views.mjs', 'control-center/src/ui/views/operations-telemetry-panels.mjs')
+)
+$wave10Ok = $true
+foreach ($pair in $wave10Pairs) {
+    $origPath = Join-Path $repoRoot $pair[0]
+    $extPath = Join-Path $repoRoot $pair[1]
+    if (-not (Test-Path -LiteralPath $origPath -PathType Leaf) -or -not (Test-Path -LiteralPath $extPath -PathType Leaf)) { $wave10Ok = $false; break }
+    if ([IO.File]::ReadAllLines($origPath, $utf8).Length -ge 1500) { $wave10Ok = $false; break }
+    if ([IO.File]::ReadAllLines($extPath, $utf8).Length -ge 1500) { $wave10Ok = $false; break }
+    if ($null -ne $budgetCfg.monolithRatchetMaxLines.PSObject.Properties[$pair[0]]) { $wave10Ok = $false; break }
+}
+Assert-That $wave10Ok 'Wave 10: todo-store, project-viewer, ide-providers, ProjectFactory & operations-views dropped < 1500 LOC and removed from ratchets (16 -> 11)'
 
 # 2. New file over defaultMaxLines fails closed with ARCHITECTURE_BUDGET_EXCEEDED
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-arch-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

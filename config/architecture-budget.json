@@ -23,11 +23,6 @@
     "orchestrator/src/ledger/state-machine.mjs": 2355,
     "scripts/lib/TemplateFeedback.psm1": 1935,
     "scripts/lib/SpecEngine.psm1": 1895,
-    "scripts/lib/DfMcp.psm1": 2135,
-    "control-center/src/ui/views/operations-views.mjs": 1875,
-    "scripts/lib/ProjectFactory.psm1": 1860,
-    "control-center/src/core/adapters/ide-providers.mjs": 1770,
-    "scripts/project-viewer.ps1": 1705,
-    "control-center/src/core/todo-store.mjs": 1645
+    "scripts/lib/DfMcp.psm1": 2135
   }
 }
