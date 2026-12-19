@@ -1056,6 +1056,72 @@ export function registerAppClickHandler({
         const res = await transport.callTool('app_rebuild_panel', { confirmAction: true });
         return addToast(res?.message || 'UI бандл пересобран');
       }
+      if (action === 'shared-kb-open-gate') {
+        state.sharedKbModalOpen = true;
+        state.sharedKbPathDraft = state.dashboard?.summaries?.['knowledge-base']?.sharedKb?.path || '';
+        state.sharedKbPreview = null;
+        render();
+        return;
+      }
+      if (action === 'shared-kb-dismiss') {
+        state.sharedKbModalOpen = false;
+        state.sharedKbDismissed = true;
+        render();
+        return;
+      }
+      if (action === 'shared-kb-use-path') {
+        const picked = btn.dataset.path || '';
+        state.sharedKbPathDraft = picked;
+        const res = await transport.callTool('app_kb_action', { action: 'vault_inspect', path: picked, allowProjectSwitch: true });
+        state.sharedKbPreview = res?.structuredContent || res;
+        render();
+        return;
+      }
+      if (action === 'shared-kb-browse') {
+        const cur = document.getElementById('shared-kb-path-input')?.value || state.sharedKbPathDraft || '';
+        const res = await transport.callTool('app_kb_action', { action: 'vault_pick_folder', path: cur });
+        const sc = res?.structuredContent || res;
+        if (sc?.ok && !sc.canceled && sc.path) {
+          state.sharedKbPathDraft = sc.path;
+          state.sharedKbPreview = sc.preview || null;
+          render();
+        } else if (sc && !sc.ok) {
+          addToast(sc.reason || 'Не удалось открыть диалог выбора папки', 'err');
+        }
+        return;
+      }
+      if (action === 'shared-kb-inspect') {
+        const target = String(document.getElementById('shared-kb-path-input')?.value || '').trim();
+        state.sharedKbPathDraft = target;
+        const res = await transport.callTool('app_kb_action', { action: 'vault_inspect', path: target, allowProjectSwitch: true });
+        state.sharedKbPreview = res?.structuredContent || res;
+        render();
+        return;
+      }
+      if (action === 'shared-kb-connect') {
+        const target = String(document.getElementById('shared-kb-path-input')?.value || state.sharedKbPathDraft || '').trim();
+        state.sharedKbPathDraft = target;
+        const res = await transport.callTool('app_kb_action', { action: 'vault_connect', path: target, allowProjectSwitch: true });
+        const sc = res?.structuredContent || res;
+        state.sharedKbPreview = sc;
+        if (!sc?.ok) {
+          render();
+          return addToast(sc?.reason || 'Не удалось подключить общую БЗ', 'err');
+        }
+        state.sharedKbModalOpen = false;
+        state.sharedKbDismissed = false;
+        await refreshDashboard(true);
+        return addToast(sc.envOverrideActive ? 'Сохранено (но активна DF_CONTROL_KB_ROOT)' : `Общая БЗ подключена (${sc.vault?.recordsCount || 0} зап.)`);
+      }
+      if (action === 'shared-kb-disconnect') {
+        await transport.callTool('app_kb_action', { action: 'vault_disconnect' });
+        state.sharedKbPreview = null;
+        state.sharedKbPathDraft = '';
+        state.sharedKbModalOpen = false;
+        state.sharedKbDismissed = true;
+        await refreshDashboard(true);
+        return addToast('Общая БЗ отключена');
+      }
       if (action === 'cem-toggle') {
         const cem = state.crossIdeM1;
         if (cem.enabled) {

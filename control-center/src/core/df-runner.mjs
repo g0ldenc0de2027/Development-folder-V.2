@@ -41,6 +41,7 @@ export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, 
         NO_COLOR: '1',
         TERM: 'dumb',
         PYTHONDONTWRITEBYTECODE: '1',
+        ...(roots?.dataDir ? { DF_WORKSPACE_ROOTS_PATH: path.join(roots.dataDir, 'workspace-roots.json') } : {}),
       },
     });
     stdout = res.stdout || '';

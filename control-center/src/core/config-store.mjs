@@ -520,6 +520,11 @@ export async function appendJsonLine(filePath, entry) {
   await fs.appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
 }
 
+import {
+  discoverCandidateSharedKbVaults,
+  inspectSharedKbVault,
+} from './shared-kb-vault.mjs';
+
 export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir = '' } = {}) {
   const candidates = [];
   if (dataDir) {
@@ -538,40 +543,56 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
 
   const hubRoot = process.env.DF_CONTROL_HUB_ROOT || fileRoots.hubRoot || '';
   const v2Root = process.env.DF_CONTROL_V2_ROOT || fileRoots.v2Root || '';
-  const explicitKbRoot = process.env.DF_CONTROL_KB_ROOT || fileRoots.kbRoot || '';
-  let kbRoot = explicitKbRoot;
+  const hasExplicitEnv = Boolean(process.env.DF_CONTROL_KB_ROOT);
+  const explicitKbRoot = hasExplicitEnv
+    ? process.env.DF_CONTROL_KB_ROOT
+    : (fileRoots.kbRoot || '');
+  let kbRoot = '';
   let kbStatus = 'unavailable';
+  let kbVaultStatus = 'disconnected';
   let kbUnavailableReason = '';
+  let kbVault = null;
   const devFolderRoot = process.env.DF_CONTROL_DEV_ROOT || fileRoots.devFolderRoot || '';
+  const sharedKbAnchor = fileRoots.sharedKbAnchor && typeof fileRoots.sharedKbAnchor === 'object'
+    ? fileRoots.sharedKbAnchor
+    : null;
+  const recentSharedKbs = Array.isArray(fileRoots.recentSharedKbs) ? fileRoots.recentSharedKbs : [];
+  const expectedProjectId = hasExplicitEnv ? '' : String(sharedKbAnchor?.expectedProjectId || '').trim();
 
-  // FR-009: When kbRoot is explicitly configured and missing, fail explicitly instead of silently substituting another repo
+  // FR-009: When kbRoot is explicitly configured and missing/invalid, fail explicitly instead of silently substituting another repo
   if (explicitKbRoot) {
-    if (fsSync.existsSync(explicitKbRoot)) {
+    const inspected = inspectSharedKbVault(explicitKbRoot, { expectedProjectId, devFolderRoot });
+    if (inspected.ok) {
+      kbRoot = inspected.path;
       kbStatus = 'connected';
-    } else {
+      kbVaultStatus = 'connected';
+      kbVault = inspected.vault;
+    } else if (inspected.status === 'disconnected') {
       kbRoot = '';
       kbStatus = 'unavailable';
+      kbVaultStatus = 'disconnected';
       kbUnavailableReason = 'CONFIGURED_KB_ROOT_MISSING';
-    }
-  } else if (devFolderRoot) {
-    const workspaceTop = path.dirname(path.resolve(devFolderRoot));
-    try {
-      for (const dirEntry of fsSync.readdirSync(workspaceTop, { withFileTypes: true })) {
-        if (!dirEntry.isDirectory()) continue;
-        const candKb = path.join(workspaceTop, dirEntry.name, 'KB');
-        if (fsSync.existsSync(path.join(candKb, '.git')) && fsSync.existsSync(path.join(candKb, 'knowledge'))) {
-          kbRoot = candKb;
-          kbStatus = 'connected';
-          break;
-        }
-      }
-    } catch {}
-    if (!kbRoot) {
-      kbUnavailableReason = 'KB_ROOT_NOT_FOUND';
+    } else if (fsSync.existsSync(explicitKbRoot)) {
+      // Preserve directory-based legacy compatibility for non-vault tests while surfacing honest vault status for the Shared KB Gate.
+      kbRoot = path.resolve(explicitKbRoot);
+      kbStatus = 'connected';
+      kbVaultStatus = inspected.status;
+      kbUnavailableReason = inspected.reason;
+      kbVault = inspected.vault;
     }
   } else {
+    kbVaultStatus = 'disconnected';
     kbUnavailableReason = 'KB_ROOT_NOT_CONFIGURED';
   }
+
+  const kbCandidates = kbVaultStatus === 'connected'
+    ? []
+    : discoverCandidateSharedKbVaults({
+      anchor: sharedKbAnchor,
+      devFolderRoot,
+      currentRoot: explicitKbRoot,
+      recent: recentSharedKbs,
+    });
 
   return {
     pluginRoot,
@@ -580,7 +601,12 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
     v2Root: v2Root ? path.resolve(v2Root) : '',
     kbRoot: kbRoot ? path.resolve(kbRoot) : '',
     kbStatus,
+    kbVaultStatus,
     kbUnavailableReason,
+    kbVault,
+    sharedKbAnchor,
+    recentSharedKbs,
+    kbCandidates,
     devFolderRoot: devFolderRoot ? path.resolve(devFolderRoot) : '',
     configured: Boolean(hubRoot && v2Root),
   };
