@@ -198,3 +198,8 @@
 - Hosted run [#44460186961](https://github.com/g0ldenc0de2027/Development-folder-V.2/actions/runs/44460186961) завершился SUCCESS на `pull_request`; PR head `7483dc749dc5d35453c4532010ccec458f0dfe3e`, base `f577dc70e58d75ab5fd61d0c2e712c27b590713a`, checkout/test merge-result `8e2e3956f9c16a216b31609120c7e5f106e27814` с точными родителями base/head.
 - В checkpoint PR #8 оставался OPEN/Draft, не слит; GitHub-native reviews отсутствовали. Нужен свежий независимый review текущего live head и проверка актуальных CI перед merge. Stack build/dependency audit не применяется к шаблону без выбранного app stack.
 - Первый запуск через системный Temp завершился exit 1 при автоочистке и не считается PASS. Повторный gate через пользовательский Temp завершился exit 0; его временный каталог удалён штатно.
+
+## Приёмка
+
+- Историческая закрытая задача (интегрирована в [PR #8](https://github.com/g0ldenc0de2027/Development-folder-V.2/pull/8), squash `af9210e7aa73b9ec3aa63160686f88af6990096e`, post-merge CI run `44502136129`).
+- Подтверждено закрытие `P2-01`–`P2-03` в `PR #11` / `PR #12` и фиксация всех находок аудита 2026-11-15 в реестре этой карточки.

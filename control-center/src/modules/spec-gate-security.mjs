@@ -21,6 +21,7 @@ export function createSpecGateSecurityModule() {
             targetId: { type: 'string' },
             tier: { type: 'string', enum: ['C1', 'C2', 'C3'] },
             strict: { type: 'boolean' },
+            scanVulnerabilities: { type: 'boolean' },
           },
           required: ['check'],
         },
@@ -54,6 +55,7 @@ export function createSpecGateSecurityModule() {
             cliArgs = ['spec', 'converge', '-ProjectRoot', targetPath, '-Json'];
           } else if (check === 'deps_audit') {
             cliArgs = ['deps', 'audit', '-ProjectRoot', targetPath, '-Tier', String(args?.tier || 'C2'), '-Json'];
+            if (args?.scanVulnerabilities) cliArgs.push('-ScanVulnerabilities');
           } else if (check === 'deps_sbom') {
             cliArgs = ['deps', 'sbom', '-ProjectRoot', targetPath, '-Json'];
           } else if (check === 'task_audit') {
@@ -62,7 +64,8 @@ export function createSpecGateSecurityModule() {
             throw new Error(`UNSUPPORTED_ENGINEERING_CHECK:${check}`);
           }
 
-          const res = await runDfCli(roots, cliArgs, { cwd: targetPath, timeoutMs: 25000 });
+          const timeoutMs = check === 'deps_audit' && args?.scanVulnerabilities ? 90000 : 25000;
+          const res = await runDfCli(roots, cliArgs, { cwd: targetPath, timeoutMs });
           lastCheck = {
             check,
             targetId: String(args?.targetId || 'v2:main'),

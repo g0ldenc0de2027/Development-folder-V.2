@@ -973,15 +973,27 @@ export function registerAppClickHandler({
       if (action === 'eng-check') {
         const targetId = document.getElementById('spec-target-select')?.value || 'v2:main';
         state.selectedEngTarget = targetId;
+        const scanVulns = Boolean(document.getElementById('spec-trivy-chk')?.checked);
+        state.specScanVulns = scanVulns;
         const res = await transport.callTool('app_engineering_check', {
           check: btn.dataset.check,
           targetId,
           tier: document.getElementById('spec-tier-select')?.value || 'C2',
           strict: Boolean(document.getElementById('spec-strict-chk')?.checked),
+          scanVulnerabilities: btn.dataset.check === 'deps_audit' ? scanVulns : false,
           confirmAction: btn.dataset.check === 'run_quality_gate',
         });
         await refreshDashboard(true);
         return addToast(res?.backgroundJob ? `Quality Gate запущен в фоне (${res.backgroundJob.jobId})` : `Проверка ${btn.dataset.check} завершена`);
+      }
+      if (action === 'kb-promote') {
+        const recordId = String(document.getElementById('kb-promote-id')?.value || '').trim();
+        state.kbPromoteId = recordId;
+        const dryRun = btn.dataset.dryrun !== '0';
+        const res = await transport.callTool('app_kb_action', { action: 'promote', recordId, dryRun });
+        const sc = res?.structuredContent || res;
+        await refreshDashboard(true);
+        return addToast(sc?.ok ? `Promote (${dryRun ? 'dry-run' : 'inbox'}): ${recordId}` : (sc?.error || 'Ошибка promote'), sc?.ok ? 'ok' : 'err');
       }
       if (action === 'kb-cmd') {
         const q = document.getElementById('kb-query-input')?.value || '';

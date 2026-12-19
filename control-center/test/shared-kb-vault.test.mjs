@@ -281,3 +281,17 @@ test('T-440: Shared KB inbox triage handles accept/reject, mismatched filename/i
   assert.equal(rejFile.status, 'rejected');
   assert.equal(rejFile.triageReason, 'test noise');
 });
+
+test('T-442: knowledge-base promote validates recordId and requires connected shared KB', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-kb-promote-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const kbMod = createKnowledgeBaseModule();
+  const actionTool = kbMod.tools.find((x) => x.name === 'app_kb_action');
+  const ctx = {
+    roots: { dataDir: tmp, pluginRoot: tmp, v2Root: tmp, kbRoot: '', kbVaultStatus: 'disconnected' },
+    store: { appendOperatorAudit: async () => {} },
+  };
+  await assert.rejects(() => actionTool.handler({ action: 'promote', recordId: '../bad' }, ctx), /INVALID_PROMOTE_RECORD_ID/);
+  await assert.rejects(() => actionTool.handler({ action: 'promote', recordId: 'valid-rec-1' }, ctx), /KB_SHARED_UNAVAILABLE/);
+});

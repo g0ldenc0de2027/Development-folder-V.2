@@ -26,6 +26,13 @@ pwsh -NoProfile -File scripts/verify-v2-readiness.ps1 -Json
   - Потери обязательных ограничений, открытых вопросов, неизвестных и последнего проверенного статуса: **0**.
 - **Ограничения:** без вставки секретов, без записи буфера самим DF, без `app.asar`/CDP/скрытых хуков. При `strict-local-only` внешний адресат обязан оставаться заблокированным.
 
+### Автоматизированный журнал M1 (`scripts/m1-pilot-log.mjs`)
+
+```powershell
+node scripts/m1-pilot-log.mjs status
+node scripts/m1-pilot-log.mjs record --order "manual->M1" --manual-sec 180 --m1-sec 90 --dropped 0 --note "real task"
+```
+
 ### Шаблон обезличенного журнала M1
 
 | Пара # | Порядок | `t_ручное` (сек) | `t_M1` (сек) | Выигрыш `(t_р−t_M1)/t_р` | Потери ограничений/статуса | Вердикт |
@@ -41,7 +48,12 @@ pwsh -NoProfile -File scripts/verify-v2-readiness.ps1 -Json
 
 Инструменты: `orchestrator/src/eval/paired-context-eval.mjs` и `orchestrator/src/adapters/conformance-runner.mjs`.
 
-1. На каждой реальной парной задаче (baseline vs context-pack) сохраняйте обезличенную метрику в локальный `liveEval.json` **вне Git-репозитория** (например, в `%LOCALAPPDATA%\DF-Studio\adr01-live-eval.json`).
+1. На каждой реальной парной задаче (baseline vs context-pack) сохраняйте обезличенную метрику в локальный `liveEval.json` **вне Git-репозитория** через `scripts/record-adr01-eval.ps1`:
+
+```powershell
+pwsh -NoProfile -File scripts/record-adr01-eval.ps1 -Action record -TaskRef "TASK-001" -SubstrateScore 0.82 -TokenDeltaPct -24.5 -WallSecondsSaved 120 -Json
+pwsh -NoProfile -File scripts/record-adr01-eval.ps1 -Action status -Json
+```
 2. Проверяйте порог продвижения строго без синтетических заглушек:
 
 ```powershell
