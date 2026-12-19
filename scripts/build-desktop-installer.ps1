@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutDir,
-    [string]$Version = '1.0.0-v3.25',
+    [string]$Version = '1.0.0-v3.26',
     [string]$UiBundlePath = '',
     [switch]$RequireUiBundle,
     [switch]$BuildExe,

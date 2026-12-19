@@ -110,6 +110,7 @@ test('T-439: save/clear binding persists recentSharedKbs, discovers moved vault 
   });
   assert.equal(saved.ok, true);
   assert.equal(saved.recentSharedKbs.length, 1);
+  assert.equal(String(saved.anchor.volumeLabel || '').includes('\uFFFD'), false);
 
   const resolved = await resolveWorkspaceRoots({ pluginRoot: dataDir, dataDir });
   assert.equal(resolved.kbVaultStatus, 'connected');
