@@ -52,6 +52,7 @@ export function createKnowledgeBaseModule() {
                 'vault_rebind',
                 'inbox_list',
                 'inbox_triage',
+                'promote',
               ],
             },
             query: { type: 'string' },
@@ -60,6 +61,8 @@ export function createKnowledgeBaseModule() {
             limit: { type: 'integer', minimum: 1, maximum: 30 },
             path: { type: 'string' },
             id: { type: 'string' },
+            recordId: { type: 'string' },
+            dryRun: { type: 'boolean' },
             decision: { type: 'string', enum: ['accept', 'reject'] },
             reason: { type: 'string' },
             allowProjectSwitch: { type: 'boolean' },
@@ -189,6 +192,22 @@ export function createKnowledgeBaseModule() {
             await store.appendOperatorAudit('kb_inbox_triage', String(res.id).slice(0, 40), `status=${res.status}`);
             lastKbResult = { action, timestampUtc: new Date().toISOString(), ...res };
             return { ...res, inboxPendingCount: remaining.length };
+          }
+
+          if (action === 'promote') {
+            const recordId = String(args?.recordId || '').trim();
+            if (!recordId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(recordId)) {
+              throw new Error('INVALID_PROMOTE_RECORD_ID');
+            }
+            if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
+              throw new Error('KB_SHARED_UNAVAILABLE');
+            }
+            const cliArgs = ['kb', 'promote', '-RecordId', recordId, '-SharedRoot', roots.kbRoot, '-Json'];
+            if (args?.dryRun !== false) cliArgs.push('-DryRun');
+            const res = await runDfCli(roots, cliArgs, { timeoutMs: 20000 });
+            lastKbResult = { action, recordId, dryRun: args?.dryRun !== false, timestampUtc: new Date().toISOString(), ...res };
+            await store.appendOperatorAudit('kb_promote', recordId.slice(0, 40), `dryRun=${args?.dryRun !== false};ok=${res.ok}`);
+            return lastKbResult;
           }
 
           if (action === 'recall') {

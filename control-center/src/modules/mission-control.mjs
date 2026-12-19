@@ -29,6 +29,40 @@ async function readTemplateInboxSummary(v2Root) {
   return { configured: true, pendingCount, acceptedCount, rejectedCount };
 }
 
+async function findBinaryOnPath(name) {
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
+  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${name}${ext}`);
+      try {
+        await fs.access(candidate);
+        return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+async function detectSupplyChainStatus() {
+  const [trivy, syft] = await Promise.all([findBinaryOnPath('trivy'), findBinaryOnPath('syft')]);
+  let trivyDbPresent = false;
+  let trivyDbUpdatedAtUtc = null;
+  let trivyDbSizeMb = null;
+  if (process.env.LOCALAPPDATA) {
+    const dbPath = path.join(process.env.LOCALAPPDATA, 'trivy', 'db', 'trivy.db');
+    try {
+      const st = await fs.stat(dbPath);
+      if (st.isFile() && st.size > 0) {
+        trivyDbPresent = true;
+        trivyDbUpdatedAtUtc = st.mtime.toISOString();
+        trivyDbSizeMb = Number((st.size / (1024 * 1024)).toFixed(1));
+      }
+    } catch {}
+  }
+  return { trivy, syft, trivyDbPresent, trivyDbUpdatedAtUtc, trivyDbSizeMb };
+}
+
 export function createMissionControlModule() {
   let cachedDoctor = null;
 
@@ -312,6 +346,7 @@ export function createMissionControlModule() {
         ? await ctx.getProjectViewerStatus()
         : (ctx.projectViewer ? await ctx.projectViewer.getStatus({ fetchLive: false }) : null);
       const templateInbox = await readTemplateInboxSummary(ctx.roots?.v2Root);
+      const supplyChain = await detectSupplyChainStatus();
       const alerts = [];
       if (ctx.controlConfig.queuePaused) {
         alerts.push({
@@ -348,6 +383,7 @@ export function createMissionControlModule() {
           lastDoctor: cachedDoctor,
           projectViewer,
           templateInbox,
+          supplyChain,
         },
       };
     },

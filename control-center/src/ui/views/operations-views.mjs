@@ -925,9 +925,14 @@ registerView({
           <div class="kpi-sub">V2 + Knowledge_Base (CI Green & CLEAN)</div>
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="backup-handover">
-          <div class="kpi-label"><span>Сохранность и Бэкапы</span></div>
+          <div class="kpi-label"><span>Сохранность и Бэкапы</span>${latestZip?.mtimeUtc ? `<span class="pill ${(Date.now() - Date.parse(latestZip.mtimeUtc)) > 48 * 3600000 ? 'pill-warn' : 'pill-ok'}">${fmtElapsed(latestZip.mtimeUtc)}</span>` : ''}</div>
           <div class="kpi-value">${(backups.archives || []).length} <span class="section-sub">арх.</span></div>
           <div class="kpi-sub">${latestZip ? esc(latestZip.name) : 'Архивы не найдены'}</div>
+        </div>
+        <div class="kpi-card interactive" data-action="switch-tab" data-tab="spec-gate-security">
+          <div class="kpi-label"><span>Supply-Chain (CVE)</span><span class="pill ${mc.supplyChain?.trivyDbPresent ? 'pill-ok' : 'pill-warn'}">${mc.supplyChain?.trivyDbPresent ? 'DB OK' : 'NO DB'}</span></div>
+          <div class="kpi-value">${mc.supplyChain?.trivy ? 'Trivy' : '—'} <span class="section-sub">+ ${mc.supplyChain?.syft ? 'Syft' : '—'}</span></div>
+          <div class="kpi-sub">${mc.supplyChain?.trivyDbPresent ? `Оффлайн-БД: ${mc.supplyChain.trivyDbSizeMb ?? '?'} МБ` : 'Trivy БД не загружена'}</div>
         </div>
       </div>
 

@@ -164,6 +164,7 @@ registerView({
             <div class="sub-box">
               <strong>Deps Audit & SBOM (CycloneDX 1.5)</strong>
               <div class="section-sub">Проверка пиннинга версий, lock-файлов, карантина пакетов и генерация PURL SBOM.</div>
+              <label class="inline-actions section-sub" style="margin-top:6px;"><input type="checkbox" id="spec-trivy-chk" ${state.specScanVulns ? 'checked' : ''} /> CVE (Trivy offline)</label>
               <div class="inline-actions" style="margin-top:auto;">
                 <button class="btn btn-sm btn-primary" data-action="eng-check" data-check="deps_audit">▶ Deps Audit</button>
                 <button class="btn btn-sm" data-action="eng-check" data-check="deps_sbom">📦 Собрать SBOM</button>
@@ -226,6 +227,11 @@ registerView({
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${sharedConnected && (state.kbIncShared ?? true) ? 'checked' : ''} ${sharedConnected ? '' : 'disabled'} /> + Общая БЗ</label>
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-drafts" ${state.kbIncDrafts ? 'checked' : ''} /> + Черновики</label>
             <button class="btn btn-sm btn-primary" data-action="kb-cmd" data-cmd="recall">🔎 Найти</button>
+          </div>
+          <div class="inline-actions" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
+            <input class="input mono" style="flex:1;min-width:200px;" id="kb-promote-id" placeholder="ID принятой записи KB2 для promote..." value="${esc(state.kbPromoteId || '')}" />
+            <button class="btn btn-sm" data-action="kb-promote" data-dryrun="1" ${sharedConnected ? '' : 'disabled'}>Предпросмотр Promote</button>
+            <button class="btn btn-sm btn-ok" data-action="kb-promote" data-dryrun="0" ${sharedConnected ? '' : 'disabled'}>↗ Отправить в inbox</button>
           </div>
           ${renderStructuredResult(kb.lastKbResult)}
         </div>
