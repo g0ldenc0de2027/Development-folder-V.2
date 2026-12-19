@@ -187,14 +187,17 @@ registerView({
   },
 });
 
+import { renderSharedKbLocationCard } from './shared-kb-gate.mjs';
 registerView({
   id: 'knowledge-base',
   render(state) {
     const kb = state.dashboard.summaries['knowledge-base'] || {};
     const loc = kb.localKb || {};
     const sh = kb.sharedKb || {};
+    const sharedConnected = sh.vaultStatus === 'connected';
 
     return `
+      ${renderSharedKbLocationCard(sh)}
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label">Локальная KB2 (V2)</div>
@@ -204,7 +207,7 @@ registerView({
         <div class="kpi-card">
           <div class="kpi-label">Общая Knowledge_Base</div>
           <div class="kpi-value">${fmtNum(sh.recordsCount)} <span class="section-sub">записей</span></div>
-          <div class="kpi-sub">${sh.configured ? `Входящих в inbox: ${fmtNum(sh.inboxPendingCount)}` : 'Репозиторий не обнаружен'}</div>
+          <div class="kpi-sub">${sharedConnected ? `Входящих в inbox: ${fmtNum(sh.inboxPendingCount)}` : 'Общая БЗ не подключена'}</div>
         </div>
       </div>
 
@@ -219,7 +222,7 @@ registerView({
         <div class="panel-body">
           <div class="inline-actions">
             <input class="input" style="flex:1;min-width:220px;" id="kb-query-input" placeholder="Поисковый запрос по правилам, архитектуре, опыту..." value="${esc(state.kbQuery || '')}" />
-            <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${(state.kbIncShared ?? Boolean(sh.configured)) ? 'checked' : ''} /> + Общая БЗ</label>
+            <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${sharedConnected && (state.kbIncShared ?? true) ? 'checked' : ''} ${sharedConnected ? '' : 'disabled'} /> + Общая БЗ</label>
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-drafts" ${state.kbIncDrafts ? 'checked' : ''} /> + Черновики</label>
             <button class="btn btn-sm btn-primary" data-action="kb-cmd" data-cmd="recall">🔎 Найти</button>
           </div>

@@ -1,8 +1,12 @@
 import { renderCommandPaletteModal } from '../command-palette.mjs';
 import { esc } from '../components.mjs';
+import { renderSharedKbGateModal, shouldShowSharedKbGate } from './shared-kb-gate.mjs';
 export function renderAppModals(state) {
   if (state.cmdPaletteOpen) {
     return renderCommandPaletteModal(state);
+  }
+  if (shouldShowSharedKbGate(state)) {
+    return renderSharedKbGateModal(state);
   }
   if (state.pricingModal) {
     const pm = state.pricingModal;
