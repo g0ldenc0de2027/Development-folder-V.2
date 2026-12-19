@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
@@ -73,15 +73,52 @@ function isRecord(value) {
     Object.getPrototypeOf(value) === Object.prototype;
 }
 
+const MAX_JSON_CONFIG_BYTES = 2 * 1024 * 1024;
+const MAX_CATALOG_BYTES = 25 * 1024 * 1024;
+
+function validateSafeLocalFile(filePath) {
+  checkDataPath(filePath);
+  const lst = lstatSync(filePath);
+  if (lst.isSymbolicLink() || !lst.isFile()) return '';
+  const canonical = realpathSync.native(filePath);
+  checkDataPath(canonical);
+  return canonical;
+}
+
+function validateSafeLocalDir(dirPath) {
+  checkDataPath(dirPath);
+  const lst = lstatSync(dirPath);
+  if (lst.isSymbolicLink() || !lst.isDirectory()) return '';
+  const canonical = realpathSync.native(dirPath);
+  checkDataPath(canonical);
+  return canonical;
+}
+
+function readBoundedJsonSync(filePath, maxBytes = MAX_JSON_CONFIG_BYTES) {
+  const canonical = validateSafeLocalFile(filePath);
+  if (!canonical) return null;
+  const st = statSync(canonical);
+  if (st.size > maxBytes) return null;
+  return JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
+}
+
 function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
   const candidates = [];
   if (arbiterDbPath) candidates.push(arbiterDbPath);
   if (dataRoot) candidates.push(path.join(dataRoot, 'runtime.sqlite'));
   for (const dbFile of candidates) {
-    if (!dbFile || !existsSync(dbFile)) continue;
+    if (!dbFile) continue;
+    let safeDb = '';
+    try {
+      if (!existsSync(dbFile)) continue;
+      safeDb = validateSafeLocalFile(dbFile);
+    } catch {
+      return { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0 };
+    }
+    if (!safeDb) continue;
     let db = null;
     try {
-      db = new DatabaseSync(dbFile, { readOnly: true });
+      db = new DatabaseSync(safeDb, { readOnly: true });
       const hasTasks = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").get());
       const hasRuns = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get());
       const hasWaves = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='waves'").get());
@@ -143,12 +180,15 @@ function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
   return { source: 'none', events: [] };
 }
 
-export function renderFallbackShellHtml({ arbiter = null, dataRootName = '' } = {}) {
+export function renderFallbackShellHtml({ arbiter = null, dataRootName = '', sharedKbStatus = 'disconnected' } = {}) {
   const statusLabel = arbiter?.status || 'not_initialized';
   const badgeText = statusLabel === 'ready' ? 'ARBITER Ready' : `ARBITER: ${statusLabel}`;
   const safeName = String(dataRootName || 'DF-Studio-Desktop').replace(/[<>&"']/g, '');
   const tasksCount = Number(arbiter?.tasks || 0);
   const activeRuns = Number(arbiter?.activeRuns || 0);
+  const kbLine = sharedKbStatus === 'connected'
+    ? '<li><code>kb:search</code> — активен поверх проверенного переносного vault (<code>.kb-vault.json</code>)</li>'
+    : '<li><code>kb:search</code> — <code>501 KB_SEARCH_NOT_IMPLEMENTED</code>, пока общая БЗ не подключена в <code>workspace-roots.json</code></li>';
 
   return [
     '<!doctype html>',
@@ -173,7 +213,7 @@ export function renderFallbackShellHtml({ arbiter = null, dataRootName = '' } = 
     '</section>',
     '<section class="card"><h2>Доступные каналы моста</h2><ul>',
     '<li><code>cockpit:status</code>, <code>arbiter:summary</code>, <code>telemetry:read</code>, <code>control:ping</code> — активны (Bearer auth)</li>',
-    '<li><code>kb:search</code> — <code>501 KB_SEARCH_NOT_IMPLEMENTED</code> (используйте <code>df kb search</code> или Control Center UI)</li>',
+    kbLine,
     '<li><code>GET /api/health</code>, <code>GET /api/diagnostics</code> — диагностика состояния и целостности</li>',
     '</ul></section>',
     '<section class="card"><h2>Подключение полного Control Center UI</h2>',
@@ -182,7 +222,7 @@ export function renderFallbackShellHtml({ arbiter = null, dataRootName = '' } = 
   ].join('');
 }
 
-function resolveDesktopUiBundle(uiBundlePath = '', { dataRoot = '', arbiterDbPath = '' } = {}) {
+function resolveDesktopUiBundle(uiBundlePath = '', { dataRoot = '', arbiterDbPath = '', sharedKbStatus = 'disconnected' } = {}) {
   const candidates = [];
   if (uiBundlePath) candidates.push(uiBundlePath);
   if (process.env.DF_DESKTOP_UI_BUNDLE) candidates.push(process.env.DF_DESKTOP_UI_BUNDLE);
@@ -203,7 +243,7 @@ function resolveDesktopUiBundle(uiBundlePath = '', { dataRoot = '', arbiterDbPat
   }
   const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
   return {
-    html: renderFallbackShellHtml({ arbiter, dataRootName: dataRoot ? path.basename(dataRoot) : '' }),
+    html: renderFallbackShellHtml({ arbiter, dataRootName: dataRoot ? path.basename(dataRoot) : '', sharedKbStatus }),
     uiBundled: false,
     edition: 'shell-only',
     bundleSource: 'built-in-fallback',
@@ -214,76 +254,104 @@ const SEARCH_UNAVAILABLE = Object.freeze({
   ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED',
 });
 
-function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '' } = {}) {
+function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeCatalog = false } = {}) {
   let candidate = String(sharedKbRoot || '').trim();
-  if (!candidate && dataRoot) {
+  let expectedProjectId = '';
+  if (dataRoot) {
     try {
       const wrPath = path.join(dataRoot, 'workspace-roots.json');
       if (existsSync(wrPath)) {
-        const wr = JSON.parse(readFileSync(wrPath, 'utf8').replace(/^\uFEFF/, ''));
-        if (typeof wr?.kbRoot === 'string' && wr.kbRoot.trim()) candidate = wr.kbRoot.trim();
+        const wr = readBoundedJsonSync(wrPath, MAX_JSON_CONFIG_BYTES);
+        if (!candidate && typeof wr?.kbRoot === 'string' && wr.kbRoot.trim()) {
+          candidate = wr.kbRoot.trim();
+        }
+        if (typeof wr?.sharedKbAnchor?.expectedProjectId === 'string' && wr.sharedKbAnchor.expectedProjectId.trim()) {
+          expectedProjectId = wr.sharedKbAnchor.expectedProjectId.trim();
+        }
       }
     } catch {}
   }
-  if (!candidate) return { configured: false, status: 'disconnected', path: '', vaultProjectId: '', recordsCount: 0 };
+  if (!candidate) return { configured: false, status: 'disconnected', path: '', vaultProjectId: '', recordsCount: 0, catalog: null };
   try {
-    const full = path.resolve(candidate);
+    const full = validateSafeLocalDir(path.resolve(candidate));
+    if (!full) {
+      return { configured: true, status: 'invalid', path: candidate, vaultProjectId: '', recordsCount: 0, catalog: null };
+    }
     const manifestPath = path.join(full, '.kb-vault.json');
     const catalogPath = path.join(full, 'knowledge', 'catalog.json');
     if (!existsSync(manifestPath) || !existsSync(catalogPath)) {
-      return { configured: true, status: 'invalid', path: full, vaultProjectId: '', recordsCount: 0 };
+      return { configured: true, status: 'invalid', path: full, vaultProjectId: '', recordsCount: 0, catalog: null };
     }
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
-    if (manifest?.vaultRole !== 'unified-kb-obsidian' || !String(manifest?.projectId || '').trim()) {
-      return { configured: true, status: 'invalid', path: full, vaultProjectId: '', recordsCount: 0 };
+    const manifest = readBoundedJsonSync(manifestPath, MAX_JSON_CONFIG_BYTES);
+    if (manifest?.vaultRole !== 'unified-kb-obsidian' || typeof manifest?.projectId !== 'string' || !manifest.projectId.trim()) {
+      return { configured: true, status: 'invalid', path: full, vaultProjectId: '', recordsCount: 0, catalog: null };
     }
-    const catalog = JSON.parse(readFileSync(catalogPath, 'utf8').replace(/^\uFEFF/, ''));
+    const vaultProjectId = manifest.projectId.trim();
+    if (!sharedKbRoot && expectedProjectId && vaultProjectId !== expectedProjectId) {
+      return { configured: true, status: 'vault_id_mismatch', path: full, vaultProjectId, recordsCount: 0, catalog: null };
+    }
+    const catalog = readBoundedJsonSync(catalogPath, MAX_CATALOG_BYTES);
     if (!Array.isArray(catalog?.records)) {
-      return { configured: true, status: 'invalid', path: full, vaultProjectId: String(manifest.projectId), recordsCount: 0 };
+      return { configured: true, status: 'invalid', path: full, vaultProjectId, recordsCount: 0, catalog: null };
     }
     return {
       configured: true,
       status: 'connected',
       path: full,
-      vaultProjectId: String(manifest.projectId),
+      vaultProjectId,
       recordsCount: catalog.records.length,
+      catalog: includeCatalog ? catalog : null,
     };
   } catch {
-    return { configured: true, status: 'invalid', path: candidate, vaultProjectId: '', recordsCount: 0 };
+    return { configured: true, status: 'invalid', path: candidate, vaultProjectId: '', recordsCount: 0, catalog: null };
   }
 }
 
+function normalizeSearchText(value) {
+  return String(value || '').toLowerCase().replace(/ё/g, 'е');
+}
+
 function searchDesktopSharedKb(kbInfo, query) {
-  const catalogPath = path.join(kbInfo.path, 'knowledge', 'catalog.json');
-  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8').replace(/^\uFEFF/, ''));
-  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
+  const catalog = kbInfo.catalog || readBoundedJsonSync(path.join(kbInfo.path, 'knowledge', 'catalog.json'), MAX_CATALOG_BYTES);
+  if (!Array.isArray(catalog?.records)) return SEARCH_UNAVAILABLE;
+  const tokens = normalizeSearchText(query).split(/[^\p{L}\p{N}_-]+/u).filter(Boolean).slice(0, 12);
   const hits = [];
+  let totalMatches = 0;
   for (const rec of catalog.records) {
     if (!rec || typeof rec !== 'object') continue;
-    const hay = [
-      rec.id || '',
-      rec.title || '',
-      rec.summary || '',
-      rec.kind || '',
-      ...(Array.isArray(rec.tags) ? rec.tags : []),
-    ].join(' ').toLowerCase();
-    if (!tokens.every((tok) => hay.includes(tok))) continue;
-    hits.push({
-      id: String(rec.id || ''),
-      title: String(rec.title || ''),
-      kind: String(rec.kind || ''),
-      status: String(rec.status || ''),
-      summary: String(rec.summary || '').slice(0, 280),
-      source: 'shared_kb',
-    });
-    if (hits.length >= 20) break;
+    const status = String(rec.status || '').trim().toLowerCase();
+    if (status && status !== 'accepted' && status !== 'reviewed') continue;
+    const cls = String(rec.classification || '').trim().toLowerCase();
+    if (cls === 'restricted') continue;
+    const hay = normalizeSearchText([
+      typeof rec.id === 'string' ? rec.id : '',
+      typeof rec.title === 'string' ? rec.title : '',
+      typeof rec.summary === 'string' ? rec.summary : '',
+      typeof rec.kind === 'string' ? rec.kind : '',
+      ...(Array.isArray(rec.tags) ? rec.tags.filter((t) => typeof t === 'string') : []),
+    ].join(' '));
+    if (tokens.length === 0 || !tokens.every((tok) => hay.includes(tok))) continue;
+    totalMatches += 1;
+    if (hits.length < 20) {
+      hits.push({
+        id: typeof rec.id === 'string' ? rec.id : '',
+        title: typeof rec.title === 'string' ? rec.title : '',
+        kind: typeof rec.kind === 'string' ? rec.kind : '',
+        status,
+        summary: (typeof rec.summary === 'string' ? rec.summary : '').slice(0, 280),
+        source: 'shared_kb',
+        recordTrust: 'untrusted',
+      });
+    }
   }
   return {
     ok: true,
     channel: 'kb:search',
     payload: {
       vaultProjectId: kbInfo.vaultProjectId,
-      totalMatches: hits.length,
+      recordTrust: 'untrusted',
+      totalMatches,
+      truncated: totalMatches > hits.length,
       hits,
     },
   };
@@ -300,7 +368,7 @@ export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataR
         !payload.query.trim() || payload.query.length > 4096) {
       throw new Error('INVALID_BRIDGE_PAYLOAD');
     }
-    const kbInfo = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+    const kbInfo = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot, includeCatalog: true });
     if (kbInfo.status !== 'connected') {
       return SEARCH_UNAVAILABLE;
     }
@@ -444,110 +512,120 @@ export function createDesktopServer({
   }
 
   const server = createServer(async (request, response) => {
-    let pathname;
     try {
-      pathname = routePath(request.url);
-    } catch {
-      // Authentication still applies to malformed request targets.
-    }
-
-    if (allowLan && pathname &&
-        lifecyclePrefixes.some((prefix) => pathname.toLowerCase().startsWith(prefix))) {
-      sendJson(response, 403, { error: 'LAN_LIFECYCLE_FORBIDDEN' });
-      return;
-    }
-
-    const authStatus = authenticate(request);
-    if (authStatus !== 200) {
-      sendJson(response, authStatus, {
-        error: authStatus === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED',
-      });
-      return;
-    }
-
-    if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-      const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
-      response.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'self' 'unsafe-inline'",
-      });
-      response.end(bundle.html);
-      return;
-    }
-
-    if (request.method === 'GET' && pathname === '/api/health') {
-      const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
-      const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
-      const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
-      sendJson(response, 200, {
-        ok: true,
-        bridgeChannels: BRIDGE_CHANNELS,
-        unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
-        dataRootConfigured: true,
-        dataRootName: path.basename(dataRoot),
-        allowLan,
-        edition: bundle.edition,
-        uiBundled: bundle.uiBundled,
-        arbiterStatus: arbiter.status,
-        sharedKbStatus: sharedKb.status,
-      });
-      return;
-    }
-
-    if (request.method === 'GET' && pathname === '/api/diagnostics') {
-      const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
-      const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
-      const telemetry = readBoundedTelemetryEvents(dataRoot);
-      const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
-      sendJson(response, 200, {
-        ok: true,
-        schemaVersion: 1,
-        nodeVersion: process.version,
-        platform: process.platform,
-        uptimeSeconds: Math.floor(process.uptime()),
-        memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
-        edition: bundle.edition,
-        uiBundled: bundle.uiBundled,
-        bundleSource: bundle.bundleSource,
-        dataRootName: path.basename(dataRoot),
-        allowLan,
-        arbiter,
-        sharedKb: {
-          configured: sharedKb.configured,
-          status: sharedKb.status,
-          vaultProjectId: sharedKb.vaultProjectId,
-          recordsCount: sharedKb.recordsCount,
-        },
-        telemetry: { source: telemetry.source, eventsCount: telemetry.events.length },
-        bridgeChannels: BRIDGE_CHANNELS,
-        unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
-      });
-      return;
-    }
-
-    if (request.method === 'POST' && pathname === '/api/bridge') {
+      let pathname;
       try {
-        const body = await readBridgeRequest(request);
-        if (!isRecord(body)) throw new Error('INVALID_BRIDGE_PAYLOAD');
-        const { channel, payload } = body;
-        const result = invokeBridgeChannel({ channel, payload, dataRoot, arbiterDbPath, uiBundlePath, sharedKbRoot });
-        sendJson(response, result.error === SEARCH_UNAVAILABLE.error ? 501 : 200, result);
-      } catch (error) {
-        if (response.destroyed) return;
-        const statuses = new Map([
-          ['FORBIDDEN_BRIDGE_CHANNEL', 403],
-          ['INVALID_BRIDGE_PAYLOAD', 400],
-          ['BRIDGE_BODY_TOO_LARGE', 413],
-        ]);
-        const status = statuses.get(error.message);
-        sendJson(response, status ?? 400, { error: status ? error.message : 'INVALID_BRIDGE_REQUEST' });
+        pathname = routePath(request.url);
+      } catch {
+        // Authentication still applies to malformed request targets.
       }
-      return;
-    }
 
-    sendJson(response, 404, { error: 'NOT_FOUND' });
+      if (allowLan && pathname &&
+          lifecyclePrefixes.some((prefix) => pathname.toLowerCase().startsWith(prefix))) {
+        sendJson(response, 403, { error: 'LAN_LIFECYCLE_FORBIDDEN' });
+        return;
+      }
+
+      const authStatus = authenticate(request);
+      if (authStatus !== 200) {
+        sendJson(response, authStatus, {
+          error: authStatus === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED',
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+        const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
+        const csp = bundle.uiBundled
+          ? "default-src 'self' 'unsafe-inline'"
+          : "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': csp,
+        });
+        response.end(bundle.html);
+        return;
+      }
+
+      if (request.method === 'GET' && pathname === '/api/health') {
+        const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
+        const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+        sendJson(response, 200, {
+          ok: true,
+          bridgeChannels: BRIDGE_CHANNELS,
+          unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
+          dataRootConfigured: true,
+          dataRootName: path.basename(dataRoot),
+          allowLan,
+          edition: bundle.edition,
+          uiBundled: bundle.uiBundled,
+          arbiterStatus: arbiter.status,
+          sharedKbStatus: sharedKb.status,
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && pathname === '/api/diagnostics') {
+        const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
+        const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+        const telemetry = readBoundedTelemetryEvents(dataRoot);
+        sendJson(response, 200, {
+          ok: true,
+          schemaVersion: 1,
+          nodeVersion: process.version,
+          platform: process.platform,
+          uptimeSeconds: Math.floor(process.uptime()),
+          memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+          edition: bundle.edition,
+          uiBundled: bundle.uiBundled,
+          bundleSource: bundle.bundleSource,
+          dataRootName: path.basename(dataRoot),
+          allowLan,
+          arbiter,
+          sharedKb: {
+            configured: sharedKb.configured,
+            status: sharedKb.status,
+            vaultProjectId: sharedKb.vaultProjectId,
+            recordsCount: sharedKb.recordsCount,
+          },
+          telemetry: { source: telemetry.source, eventsCount: telemetry.events.length },
+          bridgeChannels: BRIDGE_CHANNELS,
+          unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
+        });
+        return;
+      }
+
+      if (request.method === 'POST' && pathname === '/api/bridge') {
+        try {
+          const body = await readBridgeRequest(request);
+          if (!isRecord(body)) throw new Error('INVALID_BRIDGE_PAYLOAD');
+          const { channel, payload } = body;
+          const result = invokeBridgeChannel({ channel, payload, dataRoot, arbiterDbPath, uiBundlePath, sharedKbRoot });
+          sendJson(response, result.error === SEARCH_UNAVAILABLE.error ? 501 : 200, result);
+        } catch (error) {
+          if (response.destroyed) return;
+          const statuses = new Map([
+            ['FORBIDDEN_BRIDGE_CHANNEL', 403],
+            ['INVALID_BRIDGE_PAYLOAD', 400],
+            ['BRIDGE_BODY_TOO_LARGE', 413],
+          ]);
+          const status = statuses.get(error.message);
+          sendJson(response, status ?? 400, { error: status ? error.message : 'INVALID_BRIDGE_REQUEST' });
+        }
+        return;
+      }
+
+      sendJson(response, 404, { error: 'NOT_FOUND' });
+    } catch {
+      if (!response.headersSent && !response.destroyed) {
+        sendJson(response, 500, { error: 'INTERNAL_ERROR' });
+      }
+    }
   });
 
   return {
@@ -583,6 +661,7 @@ export function createDesktopServer({
     },
     close() {
       return new Promise((resolve, reject) => {
+        server.closeIdleConnections?.();
         server.close((error) => {
           if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
           else resolve();

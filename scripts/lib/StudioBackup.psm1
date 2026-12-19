@@ -7,7 +7,6 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
-Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1')
 Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
 
 $script:BackupUtf8 = [Text.UTF8Encoding]::new($false, $true)

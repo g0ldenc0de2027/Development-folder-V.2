@@ -1,10 +1,7 @@
 import crypto from 'node:crypto';
 import {
   ACTIVE_TASK_STATES,
-  ALLOWED_TRANSITIONS,
   CHANNELS,
-  RUN_STATES,
-  TASK_STATES
 } from './schema.mjs';
 import {
   ArbiterError,
@@ -16,7 +13,6 @@ import {
 } from './db.mjs';
 import {
   getModelTelemetryStats,
-  recordRunTelemetry,
   updateCliFreshness,
   upsertProviderHealth
 } from './telemetry-store.mjs';
@@ -29,8 +25,7 @@ import {
   releaseReservationNoEffectInTx,
   reserveBudgetInTx,
   setProjectBudget,
-  settleReservationInTx,
-  validateOptionalCostUsd
+  settleReservationInTx
 } from './budget-tx.mjs';
 import { recordPilotSubmission } from './pilot-parser.mjs';
 
@@ -42,8 +37,6 @@ import {
   writeSetsOverlap,
   parseJsonArray,
   addSecondsIso,
-  defaultIsProcessAlive,
-  defaultCheckWorktreeEffect,
 } from './state-machine-helpers.mjs';
 export { computeCurrentBootId, normalizeRelPath, writeSetsOverlap };
 import { attachArbiterLifecycleMethods } from './state-machine-lifecycle.mjs';
@@ -639,6 +632,10 @@ export class ArbiterLedger {
         SET status = 'SUPERSEDED', finished_at_utc = COALESCE(finished_at_utc, ?)
         WHERE task_id = ? AND status IN ('CREATED', 'ACTIVE')
       `).run(nowUtc, taskId);
+      this.db.prepare(`
+        UPDATE reviews SET verdict = 'SUPERSEDED'
+        WHERE task_id = ? AND verdict = 'APPROVE'
+      `).run(taskId);
 
       const priorCountRow = this.db
         .prepare('SELECT COUNT(*) AS cnt FROM assignments WHERE task_id = ?')
@@ -1261,6 +1258,10 @@ export class ArbiterLedger {
         SET status = 'SUPERSEDED', finished_at_utc = COALESCE(finished_at_utc, ?)
         WHERE task_id = ? AND status IN ('CREATED', 'ACTIVE')
       `).run(nowUtc, taskId);
+      this.db.prepare(`
+        UPDATE reviews SET verdict = 'SUPERSEDED'
+        WHERE task_id = ? AND verdict = 'APPROVE'
+      `).run(taskId);
       this.db.prepare(`
         UPDATE reviews
         SET verdict = 'SUPERSEDED'

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -1376,7 +1376,7 @@ function Export-DfTemplateFeedbackBundle {
             Write-TfAtomicUtf8Lf -Path "$outFull.sha256.json" -Content ($sidecar | ConvertTo-Json -Depth 4)
 
             if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
-                Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Force
+                Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global -Force
                 $sigRes = New-DfArtifactSignature -ArtifactPath $outFull -PrivateKeyPath $SigningKeyPath -Signer $Signer
                 $script:LastBundleSig = $sigRes
             } else {

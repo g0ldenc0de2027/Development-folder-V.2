@@ -5,8 +5,8 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
 

@@ -252,7 +252,8 @@ export function inspectSharedKbVault(candidatePath, { expectedProjectId = '', de
   const policyLockPresent = Boolean(policyLockObj);
   if (!policyLockPresent) warnings.push('MISSING_OR_INVALID_POLICY_LOCK');
 
-  const rebindScriptPresent = fsSync.existsSync(path.join(fullPath, 'REBIND_VAULT.cmd'));
+  const rebindPs1 = path.join(fullPath, 'scripts', 'rebind-vault.ps1');
+  const rebindScriptPresent = fsSync.existsSync(rebindPs1) && !fsSync.lstatSync(rebindPs1).isSymbolicLink();
   const accessMode = checkDirectoryWritable(fullPath);
   if (accessMode === 'read-only') warnings.push('READ_ONLY_VAULT');
 
@@ -286,7 +287,8 @@ export function inspectSharedKbVault(candidatePath, { expectedProjectId = '', de
 export function readWorkspaceRootsSync({ dataDir = '', pluginRoot = '' } = {}) {
   const target = dataDir ? path.join(dataDir, 'workspace-roots.json') : (pluginRoot ? path.join(pluginRoot, 'workspace-roots.json') : '');
   const runtimePath = pluginRoot ? path.join(pluginRoot, 'runtime-roots.json') : '';
-  const fromData = target ? readJsonSyncSafe(target) : null;
+  const raw = readJsonSyncSafe(target, MAX_MANIFEST_BYTES);
+  const fromData = target ? raw : null;
   const fromRuntime = runtimePath ? readJsonSyncSafe(runtimePath) : null;
   return {
     filePath: target || runtimePath,
@@ -397,9 +399,9 @@ export async function saveSharedKbBinding({
   const merged = {
     ...existing,
     schemaVersion: 1,
-    hubRoot: existing.hubRoot ?? preserveExistingRoots.hubRoot ?? '',
-    v2Root: existing.v2Root ?? preserveExistingRoots.v2Root ?? '',
-    devFolderRoot: existing.devFolderRoot ?? preserveExistingRoots.devFolderRoot ?? devFolderRoot ?? '',
+    hubRoot: existing.hubRoot || preserveExistingRoots.hubRoot || '',
+    v2Root: existing.v2Root || preserveExistingRoots.v2Root || '',
+    devFolderRoot: existing.devFolderRoot || preserveExistingRoots.devFolderRoot || devFolderRoot || '',
     kbRoot: inspected.path,
     sharedKbAnchor: anchor,
     recentSharedKbs,
@@ -409,7 +411,7 @@ export async function saveSharedKbBinding({
   return {
     ...inspected,
     anchor,
-    envOverrideActive: Boolean(process.env.DF_CONTROL_KB_ROOT),
+    envOverrideActive: Boolean(String(process.env.DF_CONTROL_KB_ROOT || '').trim()),
     switchedProjectId: Boolean(expectedProjectId && expectedProjectId !== inspected.vault.projectId),
     savedTo: filePath,
     recentSharedKbs,

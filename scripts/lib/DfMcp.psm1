@@ -1,18 +1,18 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'StudioProfile.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'DepsAudit.psm1') -Global -Force
+Import-Module (Join-Path $PSScriptRoot 'StudioProfile.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'ProjectHandover.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioBackup.psm1') -Global -Force
-Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ProjectFactory.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'KbIngest.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'SpecEngine.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'StudioWorkflow.psm1') -Global -Force
-Import-Module (Join-Path $PSScriptRoot 'TaskCard.psm1')
+Import-Module (Join-Path $PSScriptRoot 'TaskCard.psm1') -Global
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:McpServerVersion = '1.0.0-v3.27'

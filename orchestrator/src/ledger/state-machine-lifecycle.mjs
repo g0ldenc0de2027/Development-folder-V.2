@@ -54,10 +54,17 @@ export function attachArbiterLifecycleMethods(proto) {
 
       return withImmediateTx(this.db, () => {
         const existingEvent = this.db
-          .prepare('SELECT seq, event_hash FROM events WHERE event_id = ?')
+          .prepare('SELECT seq, task_id, run_id, event_type FROM events WHERE event_id = ?')
           .get(eventId);
         if (existingEvent) {
           const currentRun = this.getRun(runId);
+          if (
+            existingEvent.event_type !== 'RUN_COMPLETED'
+            || existingEvent.run_id !== runId
+            || (currentRun && existingEvent.task_id !== currentRun.task_id)
+          ) {
+            throw new ArbiterError('ERR_IDEMPOTENCY_CONFLICT', 409, `Event "${eventId}" conflicts with existing record.`);
+          }
           const currentTask = currentRun ? this.getTask(currentRun.task_id) : null;
           return {
             duplicate: true,
@@ -354,11 +361,11 @@ export function attachArbiterLifecycleMethods(proto) {
      * Canonical validator for whether an APPROVE review certifies the current task revision and assignment.
      */
     evaluateReviewValidity(task, latestAssignment, review, { contextIsolated = true } = {}) {
-      const threshold = (task?.confidentiality_level === 'C3' || task?.routing_mode === 'LEAD_HYBRID') ? 0.85 : 0.65;
+      const threshold = (task?.tier === 'C3' || task?.owner_role === 'LEAD_HYBRID' || task?.data_class === 'RESTRICTED') ? 0.85 : 0.65;
       if (!review || review.verdict !== 'APPROVE') {
         return { valid: false, reason: 'NOT_APPROVED', threshold };
       }
-      if (!latestAssignment || review.assignment_id !== latestAssignment.assignment_id || latestAssignment.status === 'EXPIRED') {
+      if (!latestAssignment || review.assignment_id !== latestAssignment.assignment_id || ['EXPIRED', 'SUPERSEDED'].includes(latestAssignment.status)) {
         return { valid: false, reason: 'STALE_OR_EXPIRED_ASSIGNMENT', threshold };
       }
       if (!task?.head_sha || !review.head_sha || review.head_sha !== task.head_sha) {
@@ -699,14 +706,16 @@ export function attachArbiterLifecycleMethods(proto) {
           const finalState = effect.noEffectProven ? 'QUEUED' : 'NEEDS_OWNER';
           const finalEffectState = effect.noEffectProven ? 'NO_EFFECT_PROVEN' : 'UNCONFIRMED_EFFECT';
 
-          this.db.prepare(`
-            UPDATE tasks
-            SET lifecycle_state = ?,
-                effect_state = ?,
-                expected_version = expected_version + 1,
-                updated_at_utc = ?
-            WHERE task_id = ?
-          `).run(finalState, finalEffectState, nowUtc, run.task_id);
+          if (task && ['LEASED', 'RUNNING', 'RECONCILING_UNKNOWN'].includes(task.lifecycle_state)) {
+            this.db.prepare(`
+              UPDATE tasks
+              SET lifecycle_state = ?,
+                  effect_state = ?,
+                  expected_version = expected_version + 1,
+                  updated_at_utc = ?
+              WHERE task_id = ?
+            `).run(finalState, finalEffectState, nowUtc, run.task_id);
+          }
 
           const outbox = this.getOutboxByRun(run.run_id);
           if (outbox) {

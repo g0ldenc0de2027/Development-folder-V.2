@@ -73,9 +73,10 @@ switch ($commandKey) {
                     if (-not $parsed.Values.Contains('Query')) { Fail 'DF_KB_QUERY_REQUIRED' }
                     $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                     $strictShared = [bool]$parsed.Switches['RequireSharedKb'] -or ([Environment]::GetEnvironmentVariable('DF_REQUIRE_SHARED_KB') -ceq '1')
+                    $resolvedStrictRoot = $null
                     if ($strictShared) {
                         $explicitSr = if ($parsed.Values.Contains('SharedRoot')) { [string]$parsed.Values['SharedRoot'] } else { '' }
-                        $null = Assert-KbSharedRequired -ProjectRoot $ctx.ProjectRoot -SharedRoot $explicitSr
+                        $resolvedStrictRoot = Assert-KbSharedRequired -ProjectRoot $ctx.ProjectRoot -SharedRoot $explicitSr
                     }
                     $sArgs = @{
                         ProjectRoot = $ctx.ProjectRoot
@@ -91,9 +92,13 @@ switch ($commandKey) {
                     if ($parsed.Switches['AllowRestricted']) { $sArgs['AllowRestricted'] = $true }
                     if ($parsed.Switches['IncludeWithdrawn']) { $sArgs['IncludeWithdrawn'] = $true }
                     if ($parsed.Switches['IncludeDrafts']) { $sArgs['IncludeDrafts'] = $true }
-                    if ($parsed.Switches['IncludeShared'] -or $parsed.Values.Contains('SharedRoot')) {
-                        if ($parsed.Switches['IncludeShared']) { $sArgs['IncludeShared'] = $true }
-                        if ($parsed.Values.Contains('SharedRoot')) { $sArgs['SharedRoot'] = [string]$parsed.Values['SharedRoot'] }
+                    if ($strictShared -or $parsed.Switches['IncludeShared'] -or $parsed.Values.Contains('SharedRoot')) {
+                        if ($strictShared -or $parsed.Switches['IncludeShared']) { $sArgs['IncludeShared'] = $true }
+                        if ($parsed.Values.Contains('SharedRoot')) {
+                            $sArgs['SharedRoot'] = [string]$parsed.Values['SharedRoot']
+                        } elseif (-not [string]::IsNullOrWhiteSpace($resolvedStrictRoot)) {
+                            $sArgs['SharedRoot'] = $resolvedStrictRoot
+                        }
                         $res = Search-KbFederated @sArgs
                     } else {
                         $res = Search-KbIndex @sArgs
@@ -170,6 +175,10 @@ switch ($commandKey) {
                     if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                     if (-not $parsed.Values.Contains('RecordId')) { Fail 'DF_KB_PROMOTE_RECORD_REQUIRED' }
                     $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    if ([Environment]::GetEnvironmentVariable('DF_REQUIRE_SHARED_KB') -ceq '1') {
+                        $explicitSr = if ($parsed.Values.Contains('SharedRoot')) { [string]$parsed.Values['SharedRoot'] } else { '' }
+                        $null = Assert-KbSharedRequired -ProjectRoot $ctx.ProjectRoot -SharedRoot $explicitSr
+                    }
                     $pArgs = @{
                         ProjectRoot = $ctx.ProjectRoot
                         RecordId    = [string]$parsed.Values['RecordId']
@@ -281,9 +290,21 @@ switch ($commandKey) {
             }
             $docObj = $rawDoc.StdOut | ConvertFrom-Json -AsHashtable
             Import-Module (Join-Path $dfScriptsRoot 'lib/KbIndex.psm1') -Force
-            $sharedRootPath = Resolve-KbSharedRoot -ProjectRoot $kbWorkRoot
+            $strictDoc = ([Environment]::GetEnvironmentVariable('DF_REQUIRE_SHARED_KB') -ceq '1')
+            $sharedRootPath = $null
+            $sharedResolveError = $false
+            try {
+                if ($strictDoc) {
+                    $sharedRootPath = Assert-KbSharedRequired -ProjectRoot $kbWorkRoot
+                } else {
+                    $sharedRootPath = Resolve-KbSharedRoot -ProjectRoot $kbWorkRoot
+                }
+            } catch {
+                if ($strictDoc) { throw }
+                $sharedResolveError = $true
+            }
             $sharedAvailable = $false
-            $sharedIntegrity = 'not_configured'
+            $sharedIntegrity = if ($sharedResolveError) { 'unavailable' } else { 'not_configured' }
             $sharedRecords = 0
             $sharedProjectId = $null
             if (-not [string]::IsNullOrWhiteSpace($sharedRootPath)) {

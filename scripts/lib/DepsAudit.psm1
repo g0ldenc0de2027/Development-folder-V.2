@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
 . (Join-Path $PSScriptRoot 'DepsVulnScanner.ps1')
 
 $script:DepsUtf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -746,21 +746,28 @@ function Get-DepsAudit {
         Invoke-OptionalTrivyScan -ProjectRoot $root
     } else {
         [ordered]@{
-            source     = $null
-            dbVersion  = $null
-            snapshotAt = $null
-            status     = 'NOT_COVERED'
+            source        = $null
+            dbVersion     = $null
+            snapshotAt    = $null
+            status        = 'NOT_COVERED'
+            reason        = 'SCAN_NOT_REQUESTED'
+            counts        = [ordered]@{ critical = 0; high = 0; medium = 0; low = 0 }
+            totalFindings = 0
+            truncated     = $false
+            findings      = @()
         }
     }
     if ($ScanVulnerabilities -and $vulnReport.status -ceq 'FAIL') {
         foreach ($vf in @($vulnReport.findings | Where-Object { $_['severity'] -in @('CRITICAL', 'HIGH') })) {
-            Add-DepsFinding -Findings $findings -Severity 'error' -Code ('DEPS_VULN_' + [string]$vf['severity']) -Stack 'trivy' -File ([string]$vf['target']) -Message ("$($vf['id']) in $($vf['package']) $($vf['installedVersion']) (fix: $($vf['fixedVersion']))")
+            $fixSuffix = if ([string]::IsNullOrWhiteSpace([string]$vf['fixedVersion'])) { '' } else { " (fix: $($vf['fixedVersion']))" }
+            Add-DepsFinding -Findings $findings -Severity 'error' -Code ('DEPS_VULN_' + [string]$vf['severity']) -Stack 'trivy' -File ([string]$vf['target']) -Message ("$($vf['id']) in $($vf['package']) $($vf['installedVersion'])$fixSuffix")
         }
     }
     $errCount = @($findings | Where-Object { $_['severity'] -ceq 'error' }).Count
     $warnCount = @($findings | Where-Object { $_['severity'] -ceq 'warning' }).Count
     $infoCount = @($findings | Where-Object { $_['severity'] -ceq 'info' }).Count
-    $status = if ($errCount -gt 0) { 'fail' } elseif ($ScanVulnerabilities -and $vulnReport.status -ceq 'PASS' -and $resolutionComplete) { 'pass' } else { 'NOT_COVERED' }
+    $vulnFailed = ($ScanVulnerabilities -and $vulnReport.status -ceq 'FAIL')
+    $status = if ($errCount -gt 0 -or $vulnFailed) { 'fail' } elseif ($ScanVulnerabilities -and $vulnReport.status -ceq 'PASS' -and $resolutionComplete) { 'pass' } else { 'NOT_COVERED' }
 
     return [pscustomobject][ordered]@{
         schemaVersion  = 1

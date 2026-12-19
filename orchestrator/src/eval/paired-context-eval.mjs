@@ -16,9 +16,14 @@ function normalizeArm(arm, runId, armName) {
   }
   const costUsd = toFiniteNumber(arm.costUsd, `${runId}.${armName}.costUsd`);
   const humanReworkMinutes = toFiniteNumber(arm.humanReworkMinutes, `${runId}.${armName}.humanReworkMinutes`);
+  if (costUsd < 0) throw new RangeError(`PAIRED_EVAL_NEGATIVE_COST: ${runId}.${armName}.costUsd`);
+  if (humanReworkMinutes < 0) throw new RangeError(`PAIRED_EVAL_NEGATIVE_REWORK: ${runId}.${armName}.humanReworkMinutes`);
   const substrateScore = arm.substrateScore === undefined
     ? null
     : toFiniteNumber(arm.substrateScore, `${runId}.${armName}.substrateScore`);
+  if (substrateScore !== null && (substrateScore < 0 || substrateScore > 1)) {
+    throw new RangeError(`PAIRED_EVAL_INVALID_SUBSTRATE: ${runId}.${armName}.substrateScore`);
+  }
   return {
     passed: Boolean(arm.passed),
     constraintsKept,
@@ -80,7 +85,7 @@ export function evaluatePairedContextRuns(runs, options = {}) {
     costDeltaUsd += run.candidate.costUsd - run.baseline.costUsd;
     humanReworkDeltaMinutes += run.candidate.humanReworkMinutes - run.baseline.humanReworkMinutes;
 
-    const sVal = run.candidate.substrateScore ?? run.baseline.substrateScore;
+    const sVal = run.candidate.substrateScore;
     if (sVal !== null) substrateValues.push(sVal);
 
     const baselinePerfect = run.baseline.constraintsKept === run.baseline.constraintsTotal;

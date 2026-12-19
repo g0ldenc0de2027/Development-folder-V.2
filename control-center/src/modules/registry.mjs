@@ -134,7 +134,14 @@ const ALWAYS_MUTATING_TOOLS = new Set([
 function isMutatingInvocation(name, args) {
   if (ALWAYS_MUTATING_TOOLS.has(name)) return true;
   if (name === 'app_backup_action') return args.action === 'backup_run';
-  if (name === 'app_kb_action') return args.action === 'rebuild_index';
+  if (name === 'app_kb_action') {
+    const a = args?.action;
+    if (['rebuild_index', 'vault_connect', 'vault_disconnect', 'vault_rebind', 'inbox_triage', 'vault_pick_folder'].includes(a)) {
+      return true;
+    }
+    if (a === 'promote' && args?.dryRun !== true) return true;
+    return false;
+  }
   if (name === 'app_df_task_action') return args.action === 'task_new_create' || args.action === 'task_sync';
   if (name === 'app_factory_action') return args.action === 'scaffold_create' || args.action === 'agents_sync_apply';
   if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
@@ -150,6 +157,10 @@ function isMutatingInvocation(name, args) {
 
 async function requiresExplicitConfirmation(name, args, ctx) {
   if (name === 'app_backup_action') return args.action === 'backup_run';
+  if (name === 'app_kb_action') {
+    return ['vault_rebind', 'vault_disconnect'].includes(args?.action)
+      || (args?.action === 'promote' && args?.dryRun === false);
+  }
   if (
     name === 'app_rebuild_panel' ||
     name === 'app_register_extension' ||

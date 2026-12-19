@@ -10,6 +10,7 @@ import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-anal
 import './views/engineering-views.mjs';
 import './views/design-system-view.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
+import { shouldShowSharedKbGate } from './views/shared-kb-gate.mjs';
 import { OPERATOR_SCREENS, renderOperatorWorkbench } from './views/operator-desk-view.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
@@ -243,7 +244,8 @@ function hasOpenFormModal() {
     || state.newV2TaskModal
     || state.addExtensionModal
     || state.todoImportModal
-    || state.projectPlanModal,
+    || state.projectPlanModal
+    || shouldShowSharedKbGate(state),
   );
 }
 
@@ -677,7 +679,8 @@ function hasOpenModal() {
     || state.todoImportModal
     || state.projectPlanModal
     || state.artifactModal
-    || state.confirmModal,
+    || state.confirmModal
+    || shouldShowSharedKbGate(state),
   );
 }
 
@@ -975,6 +978,7 @@ document.addEventListener('keydown', (ev) => {
       if (state.createAiTicketModal) { state.createAiTicketModal = false; return render(); }
       if (state.addProviderModal) { state.addProviderModal = false; return render(); }
       if (state.pricingModal) { state.pricingModal = null; return render(); }
+      if (shouldShowSharedKbGate(state)) { state.sharedKbModalOpen = false; state.sharedKbDismissed = true; return render(); }
       if (state.signalsDrawerOpen) { state.signalsDrawerOpen = false; return render(); }
       if (state.selectedTicketId) { state.selectedTicketId = null; return render(); }
       if (state.activeTab === 'todo-planner' && state.todo.selectedTaskId) {
@@ -1240,6 +1244,9 @@ document.addEventListener('input', (ev) => {
   else if (id === 'todo-edit-list-name') {
     state.todo.editListName = ev.target.value;
   }
+  else if (id === 'kb-query-input') state.kbQuery = ev.target.value;
+  else if (id === 'kb-promote-id') state.kbPromoteId = ev.target.value;
+  else if (id === 'shared-kb-path-input') state.sharedKbPathDraft = ev.target.value;
   else if (id === 'todo-search-input') {
     state.todo.search = ev.target.value;
     const mySeq = ++todoSearchSeq;

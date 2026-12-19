@@ -352,3 +352,52 @@ test('T-440: desktop kb:search searches validated portable Shared KB without lea
   const badRes = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'vault' }, dataRoot, sharedKbRoot: badVault });
   assert.deepEqual(badRes, unavailableSearch);
 });
+
+test('T-444: desktop kb:search enforces expectedProjectId, filters draft/restricted, adds recordTrust, and handles ё/е + fallback HTML', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-kb-sec-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const dataRoot = path.join(tmp, 'data');
+  const vaultRoot = path.join(tmp, 'vault');
+  await fs.mkdir(path.join(vaultRoot, 'knowledge'), { recursive: true });
+  await fs.mkdir(dataRoot, { recursive: true });
+
+  await fs.writeFile(path.join(vaultRoot, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1,
+    vaultRole: 'unified-kb-obsidian',
+    projectId: 'vault-id-1',
+  }), 'utf8');
+  await fs.writeFile(path.join(vaultRoot, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2,
+    records: [
+      { id: 'acc-1', title: 'Учёт времени', kind: 'decision', status: 'accepted', summary: 'Принято', tags: ['time'] },
+      { id: 'drf-1', title: 'Учёт черновик', kind: 'note', status: 'draft', summary: 'Скрыть', tags: ['time'] },
+      { id: 'rst-1', title: 'Учёт секрет', kind: 'fact', status: 'accepted', classification: 'restricted', summary: 'Скрыть', tags: ['time'] },
+    ],
+  }), 'utf8');
+
+  // Mismatched expectedProjectId in workspace-roots.json blocks access
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
+    kbRoot: vaultRoot,
+    sharedKbAnchor: { expectedProjectId: 'expected-other-id' },
+  }), 'utf8');
+  assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'учет' }, dataRoot }), unavailableSearch);
+
+  // Matching expectedProjectId returns only accepted non-restricted record, with ё->е normalization & recordTrust: untrusted
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
+    kbRoot: vaultRoot,
+    sharedKbAnchor: { expectedProjectId: 'vault-id-1' },
+  }), 'utf8');
+  const res = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'учет' }, dataRoot });
+  assert.equal(res.ok, true);
+  assert.equal(res.payload.recordTrust, 'untrusted');
+  assert.equal(res.payload.totalMatches, 1);
+  assert.equal(res.payload.truncated, false);
+  assert.equal(res.payload.hits[0].id, 'acc-1');
+  assert.equal(res.payload.hits[0].recordTrust, 'untrusted');
+
+  // Fallback shell reflects live connected status instead of hardcoded 501
+  const htmlConnected = renderFallbackShellHtml({ sharedKbStatus: 'connected' });
+  assert.equal(htmlConnected.includes('501 KB_SEARCH_NOT_IMPLEMENTED'), false);
+  assert.ok(htmlConnected.includes('переносного vault'));
+});

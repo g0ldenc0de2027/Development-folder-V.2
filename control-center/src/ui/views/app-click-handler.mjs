@@ -988,12 +988,25 @@ export function registerAppClickHandler({
       }
       if (action === 'kb-promote') {
         const recordId = String(document.getElementById('kb-promote-id')?.value || '').trim();
+        if (!recordId) return addToast('Укажите ID принятой записи KB2', 'err');
         state.kbPromoteId = recordId;
         const dryRun = btn.dataset.dryrun !== '0';
-        const res = await transport.callTool('app_kb_action', { action: 'promote', recordId, dryRun });
-        const sc = res?.structuredContent || res;
-        await refreshDashboard(true);
-        return addToast(sc?.ok ? `Promote (${dryRun ? 'dry-run' : 'inbox'}): ${recordId}` : (sc?.error || 'Ошибка promote'), sc?.ok ? 'ok' : 'err');
+        const execPromote = async () => {
+          const res = await transport.callTool('app_kb_action', { action: 'promote', recordId, dryRun, ...(dryRun ? {} : { confirmAction: true }) });
+          const sc = res?.structuredContent || res;
+          await refreshDashboard(true);
+          const errDetail = sc?.error || sc?.stderr || sc?.gateStatus || 'Ошибка promote';
+          return addToast(sc?.ok ? `Promote (${dryRun ? 'dry-run' : 'inbox'}): ${recordId}` : String(errDetail).slice(0, 140), sc?.ok ? 'ok' : 'err');
+        };
+        if (!dryRun) {
+          state.confirmModal = {
+            title: `Отправить запись «${recordId}» в inbox общей БЗ?`,
+            message: 'Будет создан proposal-файл в data/knowledge/inbox общей БЗ.',
+            onConfirm: execPromote,
+          };
+          return render();
+        }
+        return await execPromote();
       }
       if (action === 'kb-cmd') {
         const q = document.getElementById('kb-query-input')?.value || '';
@@ -1126,19 +1139,33 @@ export function registerAppClickHandler({
         return addToast(sc.envOverrideActive ? 'Сохранено (но активна DF_CONTROL_KB_ROOT)' : `Общая БЗ подключена (${sc.vault?.recordsCount || 0} зап.)`);
       }
       if (action === 'shared-kb-disconnect') {
-        await transport.callTool('app_kb_action', { action: 'vault_disconnect' });
-        state.sharedKbPreview = null;
-        state.sharedKbPathDraft = '';
-        state.sharedKbModalOpen = false;
-        state.sharedKbDismissed = true;
-        await refreshDashboard(true);
-        return addToast('Общая БЗ отключена');
+        state.confirmModal = {
+          title: 'Отключить общую Базу знаний?',
+          message: 'Привязка к переносному vault будет сброшена; федеративный поиск и inbox станут недоступны до повторного подключения.',
+          onConfirm: async () => {
+            await transport.callTool('app_kb_action', { action: 'vault_disconnect', confirmAction: true });
+            state.sharedKbPreview = null;
+            state.sharedKbPathDraft = '';
+            state.sharedKbModalOpen = false;
+            state.sharedKbDismissed = true;
+            await refreshDashboard(true);
+            addToast('Общая БЗ отключена');
+          },
+        };
+        return render();
       }
       if (action === 'shared-kb-rebind') {
-        const res = await transport.callTool('app_kb_action', { action: 'vault_rebind' });
-        const sc = res?.structuredContent || res;
-        await refreshDashboard(true);
-        return addToast(sc?.ok ? 'Vault успешно перепривязан (rebind-vault.ps1)' : (sc?.error || 'Не удалось перепривязать vault'), sc?.ok ? 'ok' : 'err');
+        state.confirmModal = {
+          title: 'Перепривязать общий vault (rebind-vault.ps1)?',
+          message: 'Будет выполнен локальный скрипт scripts/rebind-vault.ps1 внутри подключённого vault (обновит указатель MCP-лаунчера и индекс).',
+          onConfirm: async () => {
+            const res = await transport.callTool('app_kb_action', { action: 'vault_rebind', confirmAction: true });
+            const sc = res?.structuredContent || res;
+            await refreshDashboard(true);
+            addToast(sc?.ok ? 'Vault успешно перепривязан (rebind-vault.ps1)' : (sc?.error || 'Не удалось перепривязать vault'), sc?.ok ? 'ok' : 'err');
+          },
+        };
+        return render();
       }
       if (action === 'shared-kb-inbox-triage') {
         const id = btn.dataset.id || '';

@@ -521,18 +521,18 @@ function Resolve-KbSharedRoot {
         }
     }
 
-    $envPath = [Environment]::GetEnvironmentVariable('ETALON_KNOWLEDGE_BASE')
-    if (-not [string]::IsNullOrWhiteSpace($envPath)) {
-        return (& $validateShared $envPath '')
-    }
-
     $rootsFile = [Environment]::GetEnvironmentVariable('DF_WORKSPACE_ROOTS_PATH')
-    if (-not [string]::IsNullOrWhiteSpace($rootsFile) -and (Test-Path -LiteralPath $rootsFile -PathType Leaf)) {
+    if (-not [string]::IsNullOrWhiteSpace($rootsFile)) {
+        if (-not (Test-Path -LiteralPath $rootsFile -PathType Leaf)) {
+            throw 'KB_SHARED_UNAVAILABLE'
+        }
         try {
-            $rootsObj = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes((Assert-KbLocalPath -Path $rootsFile -MustExist $true))).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
-            if ($rootsObj -is [Collections.IDictionary] -and $rootsObj.Contains('kbRoot') -and -not [string]::IsNullOrWhiteSpace([string]$rootsObj['kbRoot'])) {
+            $safeRootsFile = Assert-KbLocalPath -Path $rootsFile -MustExist $true
+            if ((Get-Item -LiteralPath $safeRootsFile).Length -gt 2097152) { throw 'KB_SHARED_UNAVAILABLE' }
+            $rootsObj = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($safeRootsFile)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
+            if ($rootsObj -is [Collections.IDictionary] -and $rootsObj.Contains('kbRoot') -and $rootsObj['kbRoot'] -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$rootsObj['kbRoot'])) {
                 $expId = ''
-                if ($rootsObj.Contains('sharedKbAnchor') -and $rootsObj['sharedKbAnchor'] -is [Collections.IDictionary]) {
+                if ($rootsObj.Contains('sharedKbAnchor') -and $rootsObj['sharedKbAnchor'] -is [Collections.IDictionary] -and $rootsObj['sharedKbAnchor']['expectedProjectId'] -is [string]) {
                     $expId = [string]$rootsObj['sharedKbAnchor']['expectedProjectId']
                 }
                 return (& $validateShared ([string]$rootsObj['kbRoot']) $expId)
@@ -540,6 +540,11 @@ function Resolve-KbSharedRoot {
         } catch {
             throw 'KB_SHARED_UNAVAILABLE'
         }
+    }
+
+    $envPath = [Environment]::GetEnvironmentVariable('ETALON_KNOWLEDGE_BASE')
+    if (-not [string]::IsNullOrWhiteSpace($envPath)) {
+        return (& $validateShared $envPath '')
     }
 
     $fullProj = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
