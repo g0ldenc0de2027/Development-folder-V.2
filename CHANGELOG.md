@@ -25,6 +25,16 @@
 - **`DF Control Center` — полный парк 19 ИИ (🟢/🔴, модели, `IDE/API/CLI`, Lead-запись, SVG-аналитика и мост `ARBITER`, `T-272`, Фаза B):** встроенный каталог расширен до `19` провайдеров (`3` Главных + `16` Рабочих, включая `Genspark`, `Devin`, `Zed`, `Cursor`, `Manus`, `Perplexity` и `ZCode` `2+` слота); добавлены строгий индикатор готовности `🟢 Готов / 🔴 Выкл или Проблема`, мгновенный 1-клик тумблер включения, переключатель каналов `IDE | API | CLI`, настройка `Lead может писать код (LEAD_HYBRID)`, потолок волны до `32` слотов, read-only мост `arbiter-bridge.mjs` к `.work/arbiter/runtime.sqlite`, а также `SVG Model Leaderboard`, `Channel Donut SVG`, матрица `Провайдер × Домен` и сортируемая таблица моделей.
 - **Фундамент ARBITER (`T-271`, Фаза A):** добавлен локальный транзакционный SQLite WAL ledger (`orchestrator/` на Node.js ESM + встроенный `node:sqlite`, zero external deps) с машиной состояний `Task / Assignment / Run`, `write_set` проверкой коллизий, `fencing_token`, CAS `expected_version`, SHA-256 hash-chain событий, таблицей телеметрии `model_telemetry_stats` (строгая фильтрация `enabled + GREEN`), 5 хаос-тестами (`npm test`), командой `df orch` (`18` команд CLI) и CI-шагом в `quality-gate.yml`.
 
+## 1.0.0-v3.25 — 2026-12-19
+
+### Волны 9–10, фикс CAS/CI/Dependabot и чистота архитектуры (`T-433..T-436`, PR `#380..#384`)
+- **Волна 10 и фикс Dependabot merge check (`T-435`, PR `#383`):**
+  - 5 около-пороговых монолитов выведены строго ниже `1500` LOC и удалены из `monolithRatchetMaxLines` в [architecture-budget.json](config/architecture-budget.json) (`16 → 11` храповиков, `189` файлов): `todo-store.mjs` (`1565 → 1480` → `todo-exporters.mjs`), `project-viewer.ps1` (`1624 → 1380` → `ViewerStudioStatus.psm1`), `ide-providers.mjs` (`1688 → 1379` → `ide-cursor.mjs`), `ProjectFactory.psm1` (`1776 → 1276` → `ProjectFactoryTemplates.ps1`), `operations-views.mjs` (`1791 → 1393` → `operations-telemetry-panels.mjs`).
+  - [merge-reviewed-pr.ps1](scripts/github/merge-reviewed-pr.ps1) допускает `49699333+dependabot[bot]@users.noreply.github.com` строго для PR с ветки `dependabot/(github_actions|npm_and_yarn)/*` от `dependabot[bot]` / `app/dependabot` (+ позитивная и spoof-негативная регрессии в `tests/github-merge-regressions.ps1`).
+- **Волна 9 (`T-434`, PR `#382`):** декомпозиция 4 крупных PowerShell-модулей — `TemplateFeedback.psm1` (`TemplateUpgrade.ps1`), `SpecEngine.psm1` (`SpecScaffold.ps1`), `OperatorDesk.psm1` (`OperatorDeskLifecycle.ps1`), `ProjectHandover.psm1` (`HandoverGuards.ps1`).
+- **Фикс `NEW-09` Windows NTFS lock contention и параллельный CI (`T-433`, PR `#381`):** `cache-engine.mjs` повторяет `wx`-захват/удаление блокировки при `EPERM`/`EBUSY`/`EACCES` (устранён флейк в `control-center`), а `.github/workflows/quality-gate.yml` предгенерирует `design-system/dist` и запускает `Control Center CI` параллельно (`~9m25s` hosted, `~6m47s` local).
+- **Dependabot (`#380`):** обновлён `@modelcontextprotocol/ext-apps` `2.0.4 → 2.1.0`.
+
 ## 1.0.0-v3.24 — 2026-12-19
 
 ### Волны 7–8, инсталлятор, CI и готовность `v2.0` (`T-425..T-432`)

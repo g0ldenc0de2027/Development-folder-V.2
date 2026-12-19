@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $cliArgs = @($args)
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$cliVersion = '1.0.0-v3.24'
+$cliVersion = '1.0.0-v3.25'
 $dfCommandNames = @('help', 'version', 'doctor', 'task', 'kb', 'gate', 'spec', 'pr', 'viewer', 'mcp', 'agents', 'new', 'handover', 'backup', 'deps', 'profile', 'template', 'orch', 'design', 'desk', 'ask', 'approve')
 Import-Module (Join-Path $PSScriptRoot 'lib/DfCliHelpers.psm1') -Force -DisableNameChecking -ErrorAction Stop
 
