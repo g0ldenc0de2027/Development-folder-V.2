@@ -27,7 +27,7 @@
 
 ## Приёмка
 
-- `quality-gate.yml` разнесён на два параллельных job (`quality-gate` и `control-center-ci`) с SHA-pinned `actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830` (`v4.3.0`, SHA-256 архива PowerShell по-прежнему проверяется перед распаковкой); удалена дублирующая проверка viewer JS-синтаксиса; в `scripts/quality-gate.ps1` обновлены порядок LPT (35/35 наборов сохранены) и сообщение `NOT COVERED`.
+- `quality-gate.yml` разнесён на два параллельных job (`quality-gate` и `control-center-ci`) с сохранением строгой политики `allowed_actions: selected` (только `actions/checkout@*`); удалена дублирующая проверка viewer JS-синтаксиса; в `scripts/quality-gate.ps1` обновлены порядок LPT (35/35 наборов сохранены) и сообщение `NOT COVERED`.
 - Блок `task` вынесен из `scripts/df.ps1` (`1482 → 784` LOC) в `scripts/lib/DfCliTask.ps1` (`703` LOC); `tests/df-docs-and-gc-regressions.ps1` проверяет кэш patch-id в `DfCliTask.ps1`.
 - В `control-center/scripts/build-ui.mjs` лимит `22 KiB` проверяется по минифицированному `df-tokens.css` (запас `~2.7 KiB`); в `scripts/verify-studio-registry.ps1` удалён мёртвый `$dfMatch`; в `scripts/lib/StudioBackup.psm1` добавлен пропуск `.lock` (чтобы `catalog.json.lock` не попадал в бэкапы).
 - Синхронизированы живые счётчики и описания (`22` CLI, `34` MCP, `31` локальных / `59` общих записей KB Schema 2, `35` параллельных наборов CI, `17` представлений Control Center, `6/10/15` проверок `df doctor`, `kb:search`, `-RequireSharedKb`, `-ScanVulnerabilities`, `Shared KB Gate`, `workspace-roots.json`) в `config/capability-map.json`, `scripts/df.ps1` help, `docs/handoff.md`, `README.md`, `spec/СОСТОЯНИЕ.md`, `spec/ТЗ.md`, `docs/studio-v3-guide.{ru,en}.md` и `control-center/README.md`.

@@ -35,12 +35,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Cache pinned PowerShell archive
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/PowerShell-*-win-x64.zip
-          key: ${{ runner.os }}-pwsh-${{ hashFiles('config/runtime-support.json') }}
-
       - name: Install and verify pinned PowerShell
         id: install_pwsh
         shell: pwsh
@@ -65,20 +59,8 @@ jobs:
 
           $archivePath = Join-Path $env:RUNNER_TEMP $ciPowerShell.asset
           $installPath = Join-Path $env:RUNNER_TEMP "pwsh-$($ciPowerShell.version)-x64"
-          $cacheHitValid = $false
-          if (Test-Path -LiteralPath $archivePath -PathType Leaf) {
-            $cachedHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-            if ($cachedHash -ieq $ciPowerShell.sha256) {
-              $cacheHitValid = $true
-              Write-Output 'Using cached pinned PowerShell archive (SHA-256 verified)'
-            } else {
-              Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
-            }
-          }
-          if (-not $cacheHitValid) {
-            # One budget covers headers, body and retry delays; only a verified archive is published.
-            & ./scripts/github/download-ci-powershell.ps1 -Uri $ciPowerShell.downloadUrl -Destination $archivePath -Sha256 $ciPowerShell.sha256
-          }
+          # One budget covers headers, body and retry delays; only a verified archive is published.
+          & ./scripts/github/download-ci-powershell.ps1 -Uri $ciPowerShell.downloadUrl -Destination $archivePath -Sha256 $ciPowerShell.sha256
           Expand-Archive -LiteralPath $archivePath -DestinationPath $installPath -Force
           $pwshExecutable = Join-Path $installPath 'pwsh.exe'
           if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
@@ -220,14 +202,6 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
-
-      - name: Cache npm downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ~/AppData/Local/npm-cache
-          key: ${{ runner.os }}-cc-npm-${{ hashFiles('control-center/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-cc-npm-
 
       - name: Verify Control Center build, design system, and tests
         shell: pwsh
