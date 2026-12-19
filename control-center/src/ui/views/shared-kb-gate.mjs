@@ -130,6 +130,7 @@ export function renderSharedKbGateModal(state = {}) {
 
 export function renderSharedKbLocationCard(sh = {}) {
   const isConnected = sh.vaultStatus === 'connected';
+  const canRebind = isConnected && Boolean(sh.vault?.rebindScriptPresent);
   return `
     <div class="panel" id="shared-kb-location-panel" style="margin-bottom:12px;">
       <div class="panel-head">
@@ -137,7 +138,8 @@ export function renderSharedKbLocationCard(sh = {}) {
           <div class="panel-title">◈ Местоположение общей БЗ</div>
           ${formatSharedKbStatusPill(sh.vaultStatus)}
         </div>
-        <div class="inline-actions" style="gap:6px;">
+        <div class="inline-actions" style="gap:6px;flex-wrap:wrap;">
+          ${canRebind ? '<button type="button" class="btn btn-sm" data-action="shared-kb-rebind" title="Запустить scripts/rebind-vault.ps1 для текущего vault">⟳ Перепривязать vault</button>' : ''}
           <button type="button" class="btn btn-sm" data-action="shared-kb-open-gate">${isConnected ? 'Сменить / Проверить' : 'Подключить общую БЗ'}</button>
         </div>
       </div>
@@ -145,6 +147,40 @@ export function renderSharedKbLocationCard(sh = {}) {
         <div class="mono" style="font-size:12px;">${sh.path ? esc(sh.path) : 'Путь не выбран (операции с общей БЗ заблокированы fail-closed)'}</div>
         ${sh.vault?.projectId ? `<div class="section-sub mono" style="margin-top:4px;">projectId: ${esc(sh.vault.projectId)} · Schema v${esc(sh.vault.schemaVersion || 2)} · ${esc(sh.vault.accessMode || 'read-write')}${sh.anchor?.volumeLabel ? ` · Том: ${esc(sh.anchor.volumeLabel)}` : ''}</div>` : ''}
         ${!isConnected && sh.unavailableReason ? `<div class="section-sub" style="margin-top:4px;color:var(--warn);">⚠ ${esc(REASON_LABELS[sh.unavailableReason] || sh.unavailableReason)}</div>` : ''}
+      </div>
+    </div>`;
+}
+
+export function renderSharedKbInboxCard(sh = {}) {
+  const isConnected = sh.vaultStatus === 'connected';
+  if (!isConnected) return '';
+  const items = Array.isArray(sh.inboxItems) ? sh.inboxItems : [];
+  return `
+    <div class="panel" id="shared-kb-inbox-panel" style="margin-bottom:12px;">
+      <div class="panel-head">
+        <div class="inline-actions" style="gap:8px;flex-wrap:wrap;">
+          <div class="panel-title">📥 Входящие общей БЗ (inbox)</div>
+          <span class="pill ${items.length > 0 ? 'pill-warn' : 'pill-ok'}">${fmtNum(items.length)} ожид.</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        ${items.length === 0
+          ? '<div class="section-sub">Очередь входящих черновиков пуста.</div>'
+          : items.map((it) => `
+            <div class="sub-box" style="margin-bottom:8px;">
+              <div class="inline-actions" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong>${esc(it.title)}</strong>
+                  <span class="pill" style="margin-left:6px;">${esc(it.kind)}</span>
+                </div>
+                <div class="inline-actions" style="gap:6px;">
+                  <button type="button" class="btn btn-sm btn-ok" data-action="shared-kb-inbox-triage" data-id="${esc(it.id)}" data-decision="accept">Принять</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-action="shared-kb-inbox-triage" data-id="${esc(it.id)}" data-decision="reject">Отклонить</button>
+                </div>
+              </div>
+              <div class="section-sub mono" style="margin-top:4px;">${esc(it.id)} · автор: ${esc(it.author)}${it.createdAt ? ` · ${esc(it.createdAt)}` : ''}${it.sourceProjectId ? ` · проект: ${esc(it.sourceProjectId)}` : ''}</div>
+              ${it.excerpt ? `<div class="section-sub" style="margin-top:4px;">${esc(it.excerpt)}</div>` : ''}
+            </div>`).join('')}
       </div>
     </div>`;
 }

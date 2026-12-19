@@ -573,6 +573,30 @@ function Resolve-KbSharedRoot {
     return $null
 }
 
+function Assert-KbSharedRequired {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ProjectRoot, [string]$SharedRoot = '')
+    if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
+        try {
+            $full = Assert-KbLocalPath -Path $SharedRoot -MustExist $true
+            if (-not [IO.Directory]::Exists($full)) { throw 'KB_SHARED_REQUIRED_UNAVAILABLE' }
+            $null = Resolve-KbRelFile -Root $full -RelativePath 'knowledge/catalog.json'
+            return $full
+        } catch {
+            throw 'KB_SHARED_REQUIRED_UNAVAILABLE'
+        }
+    }
+    try {
+        $resolved = Resolve-KbSharedRoot -ProjectRoot $ProjectRoot
+    } catch {
+        throw 'KB_SHARED_REQUIRED_UNAVAILABLE'
+    }
+    if ([string]::IsNullOrWhiteSpace($resolved)) {
+        throw 'KB_SHARED_REQUIRED_UNAVAILABLE'
+    }
+    return $resolved
+}
+
 function Search-KbFederated {
     [CmdletBinding()]
     param(

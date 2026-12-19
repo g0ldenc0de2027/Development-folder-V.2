@@ -1301,11 +1301,12 @@ switch ($commandKey) {
         Import-Module (Join-Path $PSScriptRoot 'lib/DepsAudit.psm1') -Force
         switch ($sub) {
             'audit' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Tier', 'SarifOutPath', 'ControlPlanePolicyPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'ScanVulnerabilities') -ValueFlags @('ProjectRoot', 'Tier', 'SarifOutPath', 'ControlPlanePolicyPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $auditArgs = @{ ProjectRoot = (Get-DepsProjectRoot $parsed.Values) }
                 if ($parsed.Values.Contains('Tier')) { $auditArgs['Tier'] = [string]$parsed.Values['Tier'] }
                 if ($parsed.Values.Contains('ControlPlanePolicyPath')) { $auditArgs['ControlPlanePolicyPath'] = [string]$parsed.Values['ControlPlanePolicyPath'] }
+                if ($parsed.Switches['ScanVulnerabilities']) { $auditArgs['ScanVulnerabilities'] = $true }
                 $res = Invoke-DfDepsAudit @auditArgs
                 if ($parsed.Values.Contains('SarifOutPath')) {
                     $sarifRes = ConvertTo-DfSarifReport -AuditResult $res -OutPath ([string]$parsed.Values['SarifOutPath'])

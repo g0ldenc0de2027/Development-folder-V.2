@@ -382,6 +382,16 @@ try {
     [IO.File]::WriteAllText((Join-Path $npmG02Dir '.npmrc'), "minimum-release-age=10080`nsave-exact=true`n", $utf8)
     $npmG02Fail = Invoke-DfDepsAudit -ProjectRoot $npmG02Dir -Tier 'C3'
     Assert-That (@($npmG02Fail.findings | Where-Object { $_['code'] -ceq 'DEPS_NPMRC_QUARANTINE_MISSING' }).Count -eq 1) 'G02: npm package-lock.json rejects deprecated minimum-release-age=10080 without min-release-age'
+
+    # T-440: Optional Trivy vulnerability scan returns honest PASS/FAIL/NOT_COVERED schema
+    $vulnAudit = Invoke-DfDepsAudit -ProjectRoot $npmG02Dir -Tier 'C2' -ScanVulnerabilities
+    Assert-That (
+        $vulnAudit.vulnerabilities.status -cin @('PASS', 'FAIL', 'NOT_COVERED') -and
+        ($vulnAudit.vulnerabilities.Contains('source'))
+    ) 'T-440: Invoke-DfDepsAudit -ScanVulnerabilities returns honest vulnerability status schema'
+    if ($vulnAudit.vulnerabilities.status -ceq 'NOT_COVERED') {
+        Assert-That ($vulnAudit.status -cne 'pass') 'T-440: NOT_COVERED vulnerability scan never reports overall pass'
+    }
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

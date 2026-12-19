@@ -68,10 +68,15 @@ switch ($commandKey) {
                     break
                 }
                 'recall' {
-                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeWithdrawn', 'IncludeDrafts', 'IncludeShared', 'Json') -ValueFlags @('Query', 'SharedRoot', 'AsOf', 'CallerProjectId', 'CallerRole', 'EntityId', 'Limit', 'MaxOutputBytes', 'ProjectRoot', 'IndexPath')
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeWithdrawn', 'IncludeDrafts', 'IncludeShared', 'RequireSharedKb', 'Json') -ValueFlags @('Query', 'SharedRoot', 'AsOf', 'CallerProjectId', 'CallerRole', 'EntityId', 'Limit', 'MaxOutputBytes', 'ProjectRoot', 'IndexPath')
                     if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                     if (-not $parsed.Values.Contains('Query')) { Fail 'DF_KB_QUERY_REQUIRED' }
                     $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $strictShared = [bool]$parsed.Switches['RequireSharedKb'] -or ([Environment]::GetEnvironmentVariable('DF_REQUIRE_SHARED_KB') -ceq '1')
+                    if ($strictShared) {
+                        $explicitSr = if ($parsed.Values.Contains('SharedRoot')) { [string]$parsed.Values['SharedRoot'] } else { '' }
+                        $null = Assert-KbSharedRequired -ProjectRoot $ctx.ProjectRoot -SharedRoot $explicitSr
+                    }
                     $sArgs = @{
                         ProjectRoot = $ctx.ProjectRoot
                         Query       = [string]$parsed.Values['Query']

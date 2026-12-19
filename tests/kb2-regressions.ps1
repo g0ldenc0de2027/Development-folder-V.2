@@ -897,6 +897,33 @@ try {
     $k04Err = $false
     try { $null = Search-KbIndex -ProjectRoot $w5Dir -IndexPath $w5Index -Query 'AlphaToken' -CallerProjectId $w5ProjId -CallerRole 'role:owner' } catch { $k04Err = ($_.Exception.Message -ceq 'KB2_HASH_MISMATCH') }
     Assert-That $k04Err 'K04: Ensure-FreshKbIndex detects equal-length+mtime tamper in warm cache with KB2_HASH_MISMATCH'
+
+    # T-440: Assert-KbSharedRequired and strict DF_REQUIRE_SHARED_KB fail closed when shared KB is unavailable
+    $savedKbRootEnv = [Environment]::GetEnvironmentVariable('DF_CONTROL_KB_ROOT')
+    $savedWrPathEnv = [Environment]::GetEnvironmentVariable('DF_WORKSPACE_ROOTS_PATH')
+    $savedEtalonKbEnv = [Environment]::GetEnvironmentVariable('ETALON_KNOWLEDGE_BASE')
+    try {
+        $env:DF_CONTROL_KB_ROOT = ''
+        $env:DF_WORKSPACE_ROOTS_PATH = ''
+        $env:ETALON_KNOWLEDGE_BASE = ''
+        $strictMissingErr = $false
+        try { $null = Assert-KbSharedRequired -ProjectRoot $w5Dir } catch { $strictMissingErr = ($_.Exception.Message -ceq 'KB_SHARED_REQUIRED_UNAVAILABLE') }
+        Assert-That $strictMissingErr 'T-440: Assert-KbSharedRequired throws KB_SHARED_REQUIRED_UNAVAILABLE when unconfigured'
+
+        $strictBadErr = $false
+        try { $null = Assert-KbSharedRequired -ProjectRoot $w5Dir -SharedRoot (Join-Path $fixtureRoot 'nonexistent-kb') } catch { $strictBadErr = ($_.Exception.Message -ceq 'KB_SHARED_REQUIRED_UNAVAILABLE') }
+        Assert-That $strictBadErr 'T-440: Assert-KbSharedRequired rejects missing explicit SharedRoot'
+
+        $strictOk = Assert-KbSharedRequired -ProjectRoot $w5Dir -SharedRoot $corpusDir
+        Assert-That (-not [string]::IsNullOrWhiteSpace($strictOk)) 'T-440: Assert-KbSharedRequired accepts valid SharedRoot with catalog.json'
+    } finally {
+        [Environment]::SetEnvironmentVariable('DF_CONTROL_KB_ROOT', $savedKbRootEnv)
+        [Environment]::SetEnvironmentVariable('DF_WORKSPACE_ROOTS_PATH', $savedWrPathEnv)
+        [Environment]::SetEnvironmentVariable('ETALON_KNOWLEDGE_BASE', $savedEtalonKbEnv)
+    }
+
+    $cliStrict = Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $w5Dir, '-Query', 'AlphaToken', '-RequireSharedKb', '-SharedRoot', (Join-Path $fixtureRoot 'nonexistent-kb'), '-Json')
+    Assert-That ($cliStrict.ExitCode -ne 0 -and ($cliStrict.StdOut + $cliStrict.StdErr) -match 'KB_SHARED_REQUIRED_UNAVAILABLE') 'T-440: df kb recall -RequireSharedKb fails closed with KB_SHARED_REQUIRED_UNAVAILABLE'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

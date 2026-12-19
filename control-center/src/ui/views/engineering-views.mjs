@@ -187,7 +187,7 @@ registerView({
   },
 });
 
-import { renderSharedKbLocationCard } from './shared-kb-gate.mjs';
+import { renderSharedKbInboxCard, renderSharedKbLocationCard } from './shared-kb-gate.mjs';
 registerView({
   id: 'knowledge-base',
   render(state) {
@@ -198,6 +198,7 @@ registerView({
 
     return `
       ${renderSharedKbLocationCard(sh)}
+      ${renderSharedKbInboxCard(sh)}
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label">Локальная KB2 (V2)</div>

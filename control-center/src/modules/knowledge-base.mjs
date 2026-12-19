@@ -9,6 +9,11 @@ import {
   pickFolderNativeWindows,
   saveSharedKbBinding,
 } from '../core/shared-kb-vault.mjs';
+import {
+  listSharedKbInboxItems,
+  runSharedKbRebind,
+  triageSharedKbInboxItem,
+} from '../core/shared-kb-inbox.mjs';
 
 async function countFilesInDir(dirPath, extFilter = '') {
   if (!dirPath) return 0;
@@ -44,6 +49,9 @@ export function createKnowledgeBaseModule() {
                 'vault_disconnect',
                 'vault_pick_folder',
                 'vault_discover',
+                'vault_rebind',
+                'inbox_list',
+                'inbox_triage',
               ],
             },
             query: { type: 'string' },
@@ -51,6 +59,9 @@ export function createKnowledgeBaseModule() {
             includeShared: { type: 'boolean' },
             limit: { type: 'integer', minimum: 1, maximum: 30 },
             path: { type: 'string' },
+            id: { type: 'string' },
+            decision: { type: 'string', enum: ['accept', 'reject'] },
+            reason: { type: 'string' },
             allowProjectSwitch: { type: 'boolean' },
           },
           required: ['action'],
@@ -143,6 +154,43 @@ export function createKnowledgeBaseModule() {
             return cleared;
           }
 
+          if (action === 'vault_rebind') {
+            if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
+              throw new Error('KB_SHARED_UNAVAILABLE');
+            }
+            const res = await runSharedKbRebind(roots.kbRoot);
+            await store.appendOperatorAudit('kb_vault_rebind', roots.kbVault?.projectId?.slice(0, 12) || 'shared_kb', 'ok=true');
+            lastKbResult = { action, timestampUtc: new Date().toISOString(), ...res };
+            return res;
+          }
+
+          if (action === 'inbox_list') {
+            if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
+              return { ok: true, items: [] };
+            }
+            const items = await listSharedKbInboxItems(roots.kbRoot, { limit: Number(args?.limit) || 50 });
+            return { ok: true, items };
+          }
+
+          if (action === 'inbox_triage') {
+            if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
+              throw new Error('KB_SHARED_UNAVAILABLE');
+            }
+            const res = await triageSharedKbInboxItem({
+              kbRoot: roots.kbRoot,
+              id: args?.id,
+              decision: args?.decision,
+              reason: args?.reason || '',
+            });
+            const remaining = await listSharedKbInboxItems(roots.kbRoot, { limit: 100 });
+            if (roots.kbVault) {
+              roots.kbVault.inboxPendingCount = remaining.length;
+            }
+            await store.appendOperatorAudit('kb_inbox_triage', String(res.id).slice(0, 40), `status=${res.status}`);
+            lastKbResult = { action, timestampUtc: new Date().toISOString(), ...res };
+            return { ...res, inboxPendingCount: remaining.length };
+          }
+
           if (action === 'recall') {
             const q = String(args?.query || '').trim();
             if (!q) throw new Error('KB_QUERY_REQUIRED');
@@ -188,13 +236,18 @@ export function createKnowledgeBaseModule() {
       const draftCount = localRecords.filter((r) => r.status === 'draft').length;
 
       const vault = roots.kbVault || null;
+      const vaultStatus = roots.kbVaultStatus || (roots.kbRoot ? 'connected' : 'disconnected');
+      const inboxItems = vaultStatus === 'connected' && roots.kbRoot
+        ? await listSharedKbInboxItems(roots.kbRoot, { limit: 50 })
+        : [];
       const sharedRecordsCount = vault?.recordsCount ?? (roots.kbRoot
         ? await countFilesInDir(path.join(roots.kbRoot, 'knowledge', 'records'), '.md')
         : 0);
-      const sharedInboxCount = vault?.inboxPendingCount ?? (roots.kbRoot
-        ? await countFilesInDir(path.join(roots.kbRoot, 'data', 'knowledge', 'inbox'), '.json')
-        : 0);
-      const vaultStatus = roots.kbVaultStatus || (roots.kbRoot ? 'connected' : 'disconnected');
+      const sharedInboxCount = vaultStatus === 'connected' && roots.kbRoot
+        ? inboxItems.length
+        : (vault?.inboxPendingCount ?? (roots.kbRoot
+          ? await countFilesInDir(path.join(roots.kbRoot, 'data', 'knowledge', 'inbox'), '.json')
+          : 0));
 
       return {
         descriptor: {
@@ -236,6 +289,7 @@ export function createKnowledgeBaseModule() {
             envOverrideActive: Boolean(process.env.DF_CONTROL_KB_ROOT),
             recordsCount: sharedRecordsCount,
             inboxPendingCount: sharedInboxCount,
+            inboxItems,
           },
           lastKbResult,
         },
