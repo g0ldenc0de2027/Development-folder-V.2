@@ -12,7 +12,12 @@ import {
   settleReservationInTx,
   validateOptionalCostUsd,
 } from './budget-tx.mjs';
-import { defaultCheckWorktreeEffect, defaultIsProcessAlive } from './state-machine-helpers.mjs';
+import {
+  defaultCheckWorktreeEffect,
+  defaultIsProcessAlive,
+  defaultVerifyPidStartTime,
+  findUnresolvedEffectsForTask,
+} from './state-machine-helpers.mjs';
 
 // Extracted from state-machine.mjs (Wave 12 / T-438): completion, transition, review, reconcile, and derived status.
 export function attachArbiterLifecycleMethods(proto) {
@@ -53,36 +58,57 @@ export function attachArbiterLifecycleMethods(proto) {
       }
 
       return withImmediateTx(this.db, () => {
+        const validatedActualUsd = validateOptionalCostUsd(costUsdActual, 'costUsdActual');
         const existingEvent = this.db
-          .prepare('SELECT seq, task_id, run_id, event_type FROM events WHERE event_id = ?')
+          .prepare('SELECT seq, task_id, run_id, event_type, payload_json FROM events WHERE event_id = ?')
           .get(eventId);
         if (existingEvent) {
           const currentRun = this.getRun(runId);
-          if (
+          let prevPayload = {};
+          try {
+            prevPayload = JSON.parse(existingEvent.payload_json || '{}') || {};
+          } catch {
+            prevPayload = {};
+          }
+          const payloadConflict =
             existingEvent.event_type !== 'RUN_COMPLETED'
             || existingEvent.run_id !== runId
             || (currentRun && existingEvent.task_id !== currentRun.task_id)
-          ) {
+            || ('outcome' in prevPayload && prevPayload.outcome !== outcome)
+            || ('costUsdActual' in prevPayload && prevPayload.costUsdActual !== validatedActualUsd)
+            || ('headSha' in prevPayload && (prevPayload.headSha ?? null) !== (headSha ?? null))
+            || ('errorCode' in prevPayload && (prevPayload.errorCode ?? null) !== (errorCode ?? null))
+            || ('acceptedOutcome' in prevPayload && Boolean(prevPayload.acceptedOutcome) !== Boolean(acceptedOutcome));
+          if (payloadConflict) {
             throw new ArbiterError('ERR_IDEMPOTENCY_CONFLICT', 409, `Event "${eventId}" conflicts with existing record.`);
           }
           const currentTask = currentRun ? this.getTask(currentRun.task_id) : null;
           return {
             duplicate: true,
             applied: false,
+            lateAfterCancel: Boolean(prevPayload.lateAfterCancel),
+            taskMutated: prevPayload.lateAfterCancel ? false : undefined,
             run: currentRun,
             task: currentTask,
             eventSeq: existingEvent.seq
           };
         }
 
-        const validatedActualUsd = validateOptionalCostUsd(costUsdActual, 'costUsdActual');
+        if (acceptedOutcome && ['FAILED', 'KILLED', 'UNKNOWN_PROCESS'].includes(outcome)) {
+          throw new ArbiterError(
+            'ERR_INVALID_ACCEPTED_OUTCOME',
+            400,
+            `acceptedOutcome cannot be true for run outcome "${outcome}".`,
+            { runId, outcome }
+          );
+        }
 
         const run = this.getRun(runId);
         if (!run) {
           throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
         }
         const assignment = this.getAssignment(run.assignment_id);
-        if (!assignment || assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
+        if (!assignment || assignment.fencing_token !== fencingToken) {
           throw new ArbiterError(
             'ERR_STALE_FENCING_TOKEN',
             409,
@@ -93,6 +119,164 @@ export function attachArbiterLifecycleMethods(proto) {
         const task = this.getTask(run.task_id);
         if (!task) {
           throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${run.task_id}" not found.`);
+        }
+
+        const outbox = this.getOutboxByRun(runId);
+        const isCancelledOrStopped =
+          task.lifecycle_state === 'CANCELLED'
+          || task.cancel_intent === 'STOPPED'
+          || (outbox && Number(task.cancel_epoch) > Number(outbox.stop_epoch));
+
+        if (isCancelledOrStopped) {
+          if (!['ACTIVE', 'SUPERSEDED'].includes(assignment.status)) {
+            throw new ArbiterError(
+              'ERR_STALE_FENCING_TOKEN',
+              409,
+              'Stale or inactive fencing token on late completeRun after cancel.',
+              { runId, assignmentStatus: assignment.status }
+            );
+          }
+
+          this.db.prepare(`
+            UPDATE runs
+            SET state = 'KILLED',
+                tokens_in = ?,
+                tokens_cached = ?,
+                tokens_out = ?,
+                quota_units = ?,
+                cost_usd_actual = ?,
+                cost_usd_estimated = ?,
+                cache_savings_usd = ?,
+                duration_sec = ?,
+                loc_added = ?,
+                loc_deleted = ?,
+                waste_ratio = ?,
+                waste_signals_json = ?,
+                error_code = ?,
+                result_json = ?,
+                finished_at_utc = ?
+            WHERE run_id = ?
+          `).run(
+            Math.max(0, Number(tokensIn) || 0),
+            Math.max(0, Number(tokensCached) || 0),
+            Math.max(0, Number(tokensOut) || 0),
+            Math.max(0, Number(quotaUnits) || 0),
+            validatedActualUsd,
+            Math.max(0, Number(costUsdEstimated) || 0),
+            Math.max(0, Number(cacheSavingsUsd) || 0),
+            Math.max(0, Number(durationSec) || 0),
+            Math.max(0, Number(locAdded) || 0),
+            Math.max(0, Number(locDeleted) || 0),
+            Math.max(0, Number(wasteRatio) || 0),
+            JSON.stringify(Array.isArray(wasteSignals) ? wasteSignals : []),
+            errorCode || 'LATE_COMPLETION_AFTER_CANCEL',
+            resultPayload ? JSON.stringify(resultPayload) : null,
+            nowUtc,
+            runId
+          );
+
+          if (assignment.status === 'ACTIVE') {
+            this.db.prepare(`
+              UPDATE assignments SET status = 'SUPERSEDED', finished_at_utc = COALESCE(finished_at_utc, ?) WHERE assignment_id = ?
+            `).run(nowUtc, assignment.assignment_id);
+          }
+
+          const lateEffectiveCost = validatedActualUsd !== null
+            ? validatedActualUsd
+            : (Number(costUsdEstimated) || 0);
+
+          if (outbox?.reservation_id) {
+            settleReservationInTx(this.db, {
+              reservationId: outbox.reservation_id,
+              actualUsd: validatedActualUsd,
+              usageUnknown: validatedActualUsd === null,
+              acceptedOutcome: false,
+              syncDerivedTotals: false,
+              nowUtc
+            });
+            this.db.prepare(`
+              UPDATE dispatch_outbox
+              SET cancel_state = 'STOPPED',
+                  status = 'LATE_SETTLED_AFTER_CANCEL',
+                  updated_at_utc = ?
+              WHERE outbox_id = ?
+            `).run(nowUtc, outbox.outbox_id);
+          }
+
+          if (task.wave_id && lateEffectiveCost > 0) {
+            this.db.prepare(`
+              UPDATE waves SET spent_usd = ROUND(spent_usd + ?, 6), updated_at_utc = ? WHERE wave_id = ?
+            `).run(lateEffectiveCost, nowUtc, task.wave_id);
+          }
+
+          const effectiveEffort = effortLevel || run.effort_level || 'default';
+          if (effortLevel) {
+            this.db.prepare('UPDATE runs SET effort_level = ? WHERE run_id = ?').run(effectiveEffort, runId);
+          }
+          const statsRow = recordRunTelemetry(this.db, {
+            providerId: run.provider_id,
+            modelId: run.model_id,
+            channel: run.channel,
+            effortLevel: effectiveEffort,
+            succeeded: false,
+            firstPass: false,
+            rework: false,
+            scopeViolation: Boolean(scopeViolation),
+            oracleFailure: Boolean(oracleFailure),
+            timeoutOrCrash: false,
+            tokensIn,
+            tokensCached,
+            tokensOut,
+            costUsd: lateEffectiveCost,
+            cacheSavingsUsd,
+            durationSec,
+            wasteRatio,
+            domain,
+            domainScore,
+            nowUtc
+          });
+
+          const evt = appendEvent(this.db, {
+            eventId,
+            correlationId: task.wave_id || task.task_id,
+            taskId: task.task_id,
+            runId,
+            eventType: 'RUN_COMPLETED',
+            payload: {
+              outcome,
+              costUsdActual: validatedActualUsd,
+              headSha: headSha ?? null,
+              errorCode: errorCode ?? null,
+              acceptedOutcome: false,
+              lateAfterCancel: true,
+              taskMutated: false,
+              nextTaskState: task.lifecycle_state,
+              providerId: run.provider_id,
+              modelId: run.model_id,
+              channel: run.channel,
+              effectiveCost: lateEffectiveCost
+            }
+          });
+
+          return {
+            duplicate: false,
+            applied: false,
+            lateAfterCancel: true,
+            taskMutated: false,
+            run: this.getRun(runId),
+            task: this.getTask(task.task_id),
+            stats: statsRow,
+            eventSeq: evt.seq
+          };
+        }
+
+        if (assignment.status !== 'ACTIVE') {
+          throw new ArbiterError(
+            'ERR_STALE_FENCING_TOKEN',
+            409,
+            'Stale or inactive fencing token on completeRun.',
+            { runId, assignmentStatus: assignment.status }
+          );
         }
 
         const succeeded = outcome === 'SUCCEEDED';
@@ -113,6 +297,22 @@ export function attachArbiterLifecycleMethods(proto) {
           nextTaskState = Number(task.revision_count) + 1 >= Number(task.max_revisions)
             ? 'NEEDS_OWNER'
             : 'REWORK';
+          const priorPending = findUnresolvedEffectsForTask(this.db, task.task_id);
+          if (priorPending.length === 0) {
+            nextEffectState = 'NONE';
+          }
+        }
+
+        if (
+          !['LEASED', 'RUNNING'].includes(task.lifecycle_state)
+          && !(ALLOWED_TRANSITIONS[task.lifecycle_state] || []).includes(nextTaskState)
+        ) {
+          throw new ArbiterError(
+            'ERR_INVALID_TRANSITION',
+            409,
+            `Cannot complete run "${runId}" into state "${nextTaskState}" from task state "${task.lifecycle_state}".`,
+            { runId, taskId: task.task_id, currentState: task.lifecycle_state, targetState: nextTaskState }
+          );
         }
 
         this.db.prepare(`
@@ -180,7 +380,6 @@ export function attachArbiterLifecycleMethods(proto) {
           ? validatedActualUsd
           : (Number(costUsdEstimated) || 0);
 
-        const outbox = this.getOutboxByRun(runId);
         if (outbox?.reservation_id) {
           const hasActual = validatedActualUsd !== null;
           settleReservationInTx(this.db, {
@@ -188,6 +387,7 @@ export function attachArbiterLifecycleMethods(proto) {
             actualUsd: validatedActualUsd,
             usageUnknown: !hasActual,
             acceptedOutcome: Boolean(acceptedOutcome),
+            syncDerivedTotals: false,
             nowUtc
           });
           this.db.prepare(`
@@ -244,6 +444,11 @@ export function attachArbiterLifecycleMethods(proto) {
           eventType: 'RUN_COMPLETED',
           payload: {
             outcome,
+            costUsdActual: validatedActualUsd,
+            headSha: headSha ?? null,
+            errorCode: errorCode ?? null,
+            acceptedOutcome: Boolean(acceptedOutcome),
+            lateAfterCancel: false,
             nextTaskState,
             providerId: run.provider_id,
             modelId: run.model_id,
@@ -315,9 +520,32 @@ export function attachArbiterLifecycleMethods(proto) {
           );
         }
 
-        const nextCancelEpoch = cancelIntent && cancelIntent !== 'NONE' && cancelIntent !== task.cancel_intent
-          ? Number(task.cancel_epoch) + 1
-          : Number(task.cancel_epoch);
+        if (toState === 'TRAIN_QUEUED') {
+          const latestAssignment = this.db
+            .prepare('SELECT * FROM assignments WHERE task_id = ? ORDER BY attempt_no DESC LIMIT 1')
+            .get(taskId) ?? null;
+          const latestReview = this.db
+            .prepare('SELECT * FROM reviews WHERE task_id = ? ORDER BY created_at_utc DESC, rowid DESC LIMIT 1')
+            .get(taskId) ?? null;
+          const reviewEval = this.evaluateReviewValidity(task, latestAssignment, latestReview);
+          if (!reviewEval.valid) {
+            throw new ArbiterError(
+              'ERR_REVIEW_REQUIRED_FOR_TRAIN',
+              409,
+              `Cannot transition task "${taskId}" to TRAIN_QUEUED without a valid APPROVE review (${reviewEval.reason}).`,
+              { taskId, reason: reviewEval.reason, threshold: reviewEval.threshold }
+            );
+          }
+        }
+
+        const effectiveCancelIntent = toState === 'CANCELLED'
+          ? (cancelIntent || (task.cancel_intent !== 'NONE' ? task.cancel_intent : 'STOPPED'))
+          : cancelIntent;
+        const nextCancelEpoch = toState === 'CANCELLED'
+          ? Math.max(Number(task.cancel_epoch) + 1, 1)
+          : (effectiveCancelIntent && effectiveCancelIntent !== 'NONE' && effectiveCancelIntent !== task.cancel_intent
+            ? Number(task.cancel_epoch) + 1
+            : Number(task.cancel_epoch));
 
         this.db.prepare(`
           UPDATE tasks
@@ -332,13 +560,21 @@ export function attachArbiterLifecycleMethods(proto) {
         `).run(
           toState,
           effectState,
-          cancelIntent,
+          effectiveCancelIntent,
           nextCancelEpoch,
           headSha,
           nowUtc,
           taskId,
           task.expected_version
         );
+
+        if (toState === 'CANCELLED') {
+          this.db.prepare(`
+            UPDATE dispatch_outbox
+            SET cancel_state = ?, stop_epoch = ?, updated_at_utc = ?
+            WHERE task_id = ? AND status IN ('PENDING_DISPATCH', 'DISPATCHED', 'PAUSED')
+          `).run(effectiveCancelIntent || 'STOPPED', nextCancelEpoch, nowUtc, taskId);
+        }
 
         const evt = appendEvent(this.db, {
           eventId,
@@ -367,6 +603,12 @@ export function attachArbiterLifecycleMethods(proto) {
       }
       if (!latestAssignment || review.assignment_id !== latestAssignment.assignment_id || ['EXPIRED', 'SUPERSEDED'].includes(latestAssignment.status)) {
         return { valid: false, reason: 'STALE_OR_EXPIRED_ASSIGNMENT', threshold };
+      }
+      if (Number(latestAssignment.revision_no) !== Number(task?.revision_count)) {
+        return { valid: false, reason: 'REVISION_MISMATCH', threshold };
+      }
+      if (review.spec_epoch && task?.spec_epoch && review.spec_epoch !== task.spec_epoch) {
+        return { valid: false, reason: 'SPEC_EPOCH_MISMATCH', threshold };
       }
       if (!task?.head_sha || !review.head_sha || review.head_sha !== task.head_sha) {
         return { valid: false, reason: 'HEAD_SHA_MISMATCH', threshold };
@@ -538,6 +780,7 @@ export function attachArbiterLifecycleMethods(proto) {
             assignment_id: assignmentId,
             head_sha: headSha,
             base_sha: storedBaseSha,
+            spec_epoch: task.spec_epoch,
             diff_digest: diffDigest,
             reviewer_vendor_family: reviewerVendorFamily,
             author_vendor_family: authorVendorFamily,
@@ -558,12 +801,12 @@ export function attachArbiterLifecycleMethods(proto) {
           INSERT INTO reviews (
             review_id, task_id, assignment_id, reviewer_provider_id, reviewer_model_id,
             reviewer_vendor_family, author_vendor_family, independence_score, head_sha,
-            base_sha, diff_digest, verdict, findings_json, disagreement_notes, created_at_utc
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            base_sha, spec_epoch, diff_digest, verdict, findings_json, disagreement_notes, created_at_utc
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           reviewId, taskId, assignmentId, reviewerProviderId, reviewerModelId,
           reviewerVendorFamily, authorVendorFamily, Number.isFinite(numericScore) ? numericScore : 0, headSha,
-          storedBaseSha, diffDigest, verdict, JSON.stringify(findings), disagreementNotes, nowUtc
+          storedBaseSha, task.spec_epoch, diffDigest, verdict, JSON.stringify(findings), disagreementNotes, nowUtc
         );
 
         let nextState;
@@ -622,6 +865,9 @@ export function attachArbiterLifecycleMethods(proto) {
       checkWorktreeEffectFn = defaultCheckWorktreeEffect,
       nowUtc = new Date().toISOString()
     } = {}) {
+      const effectiveVerifyPidStartTime = verifyPidStartTimeFn === null && isProcessAliveFn === defaultIsProcessAlive
+        ? defaultVerifyPidStartTime
+        : verifyPidStartTimeFn;
       return withImmediateTx(this.db, () => {
         const orphanedRuns = this.db
           .prepare("SELECT * FROM runs WHERE state IN ('STARTING', 'RUNNING') ORDER BY created_at_utc ASC")
@@ -640,7 +886,7 @@ export function attachArbiterLifecycleMethods(proto) {
           let pidReused = false;
           if (!preSpawnCrash && !rebooted) {
             alive = Boolean(isProcessAliveFn(run));
-            if (alive && typeof verifyPidStartTimeFn === 'function' && !verifyPidStartTimeFn(run)) {
+            if (alive && typeof effectiveVerifyPidStartTime === 'function' && !effectiveVerifyPidStartTime(run)) {
               alive = false;
               pidReused = true;
             }
@@ -794,18 +1040,30 @@ export function attachArbiterLifecycleMethods(proto) {
         .prepare("SELECT * FROM merge_train WHERE task_id = ? AND status != 'SUPERSEDED' ORDER BY position DESC LIMIT 1")
         .get(taskId) ?? null;
 
-      const reviewEval = latestReview ? this.evaluateReviewValidity(task, latestAssignment, latestReview) : null;
+      const reviewEval = latestReview
+        ? this.evaluateReviewValidity(task, latestAssignment, latestReview)
+        : { valid: false, reason: 'NOT_APPROVED', threshold: null };
       let derivedState = task.lifecycle_state;
       if (latestTrain) {
         if (latestTrain.status === 'MERGED') derivedState = 'MERGED';
         else if (latestTrain.status === 'READY_FOR_OWNER') derivedState = 'READY_FOR_OWNER';
         else if (latestTrain.status === 'FAILED_BISECTED') derivedState = 'REWORK';
-        else if (['WAITING', 'TESTING', 'PASSED'].includes(latestTrain.status)) derivedState = 'TRAIN_QUEUED';
+        else if (['WAITING', 'TESTING', 'PASSED'].includes(latestTrain.status)) {
+          derivedState = (
+            latestTrain.head_sha === task.head_sha
+            && latestTrain.spec_epoch === task.spec_epoch
+            && reviewEval.valid
+          )
+            ? 'TRAIN_QUEUED'
+            : 'IN_REVIEW';
+        }
       } else if (latestReview && latestReview.verdict !== 'SUPERSEDED' && (!latestAssignment || latestReview.assignment_id === latestAssignment.assignment_id)) {
         if (latestReview.verdict === 'APPROVE') {
-          if (reviewEval?.valid) derivedState = 'TRAIN_QUEUED';
+          derivedState = reviewEval.valid ? 'TRAIN_QUEUED' : 'IN_REVIEW';
         } else if (latestReview.verdict === 'CHANGES_REQUESTED') derivedState = 'REWORK';
         else if (latestReview.verdict === 'REJECT') derivedState = 'NEEDS_OWNER';
+      } else if (task.lifecycle_state === 'TRAIN_QUEUED' && !reviewEval.valid) {
+        derivedState = 'IN_REVIEW';
       } else if (latestRun && (!latestAssignment || latestRun.assignment_id === latestAssignment.assignment_id)) {
         if (latestRun.state === 'STARTING' || latestRun.state === 'RUNNING') {
           derivedState = 'RUNNING';
@@ -834,6 +1092,202 @@ export function attachArbiterLifecycleMethods(proto) {
         latestReviewInvalidReason: reviewEval && !reviewEval.valid ? reviewEval.reason : null,
         latestTrainStatus: latestTrain?.status ?? null
       };
-    }
+    },
+
+    /**
+     * Resolves an INDETERMINATE / RECONCILING_UNKNOWN external effect via read-back evidence.
+     * Decouples effect resolution from cost settlement (Audit A3 O05) and strictly binds taskId/runId/outboxId.
+     */
+    resolveEffectReadBack({
+      taskId,
+      runId = null,
+      outboxId = null,
+      noEffectProven,
+      evidence = '',
+      ownerWaiver = false,
+      eventId = `readback-${taskId}-${crypto.randomUUID().slice(0, 8)}`,
+      nowUtc = new Date().toISOString()
+    }) {
+      return withImmediateTx(this.db, () => {
+        const existingEvent = this.db
+          .prepare('SELECT seq, task_id, run_id, payload_json FROM events WHERE event_id = ?')
+          .get(eventId);
+        if (existingEvent) {
+          let prevPayload = {};
+          try {
+            prevPayload = JSON.parse(existingEvent.payload_json || '{}') || {};
+          } catch {
+            prevPayload = {};
+          }
+          const conflict =
+            existingEvent.task_id !== taskId
+            || (runId && existingEvent.run_id && existingEvent.run_id !== runId)
+            || ('noEffectProven' in prevPayload && Boolean(prevPayload.noEffectProven) !== Boolean(noEffectProven))
+            || ('ownerWaiver' in prevPayload && Boolean(prevPayload.ownerWaiver) !== Boolean(ownerWaiver))
+            || (outboxId && 'outboxId' in prevPayload && prevPayload.outboxId !== outboxId);
+          if (conflict) {
+            throw new ArbiterError('ERR_IDEMPOTENCY_CONFLICT', 409, `Event "${eventId}" conflicts with prior effect read-back.`);
+          }
+          return { duplicate: true, task: this.getTask(taskId) };
+        }
+
+        const task = this.getTask(taskId);
+        if (!task) {
+          throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${taskId}" not found.`);
+        }
+        const pendingEffects = findUnresolvedEffectsForTask(this.db, taskId);
+        if (
+          !['RECONCILING_UNKNOWN', 'NEEDS_OWNER', 'RUNNING'].includes(task.lifecycle_state)
+          && pendingEffects.length === 0
+        ) {
+          throw new ArbiterError(
+            'ERR_INVALID_TRANSITION',
+            409,
+            `Cannot resolve effect read-back for task "${taskId}" in state "${task.lifecycle_state}".`
+          );
+        }
+
+        let outbox = null;
+        if (outboxId) {
+          outbox = this.getDispatchOutbox(outboxId);
+          if (!outbox) {
+            throw new ArbiterError('ERR_OUTBOX_NOT_FOUND', 404, `Outbox "${outboxId}" not found.`);
+          }
+          if (outbox.task_id !== taskId) {
+            throw new ArbiterError('ERR_RUN_TASK_MISMATCH', 409, `Outbox "${outboxId}" belongs to task "${outbox.task_id}", not "${taskId}".`);
+          }
+          if (runId && outbox.run_id !== runId) {
+            throw new ArbiterError('ERR_RUN_OUTBOX_MISMATCH', 409, `Outbox "${outboxId}" is bound to run "${outbox.run_id}", not "${runId}".`);
+          }
+        } else if (runId) {
+          outbox = this.getOutboxByRun(runId);
+          if (!outbox) {
+            throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `No dispatch_outbox record found for run "${runId}".`);
+          }
+          if (outbox.task_id !== taskId) {
+            throw new ArbiterError('ERR_RUN_TASK_MISMATCH', 409, `Run "${runId}" belongs to task "${outbox.task_id}", not "${taskId}".`);
+          }
+        } else {
+          outbox = this.db.prepare(
+            "SELECT * FROM dispatch_outbox WHERE task_id = ? AND effect_axis = 'INDETERMINATE' ORDER BY created_at_utc DESC LIMIT 1"
+          ).get(taskId) ?? this.db.prepare(
+            'SELECT * FROM dispatch_outbox WHERE task_id = ? ORDER BY created_at_utc DESC LIMIT 1'
+          ).get(taskId) ?? null;
+        }
+
+        const resolvedStatuses = new Set(['RESOLVED_NO_EFFECT', 'RESOLVED_APPLIED_NEEDS_OWNER', 'RESOLVED_OWNER_WAIVED']);
+        if (outbox && resolvedStatuses.has(outbox.status)) {
+          const sameDecision =
+            (noEffectProven && outbox.status === 'RESOLVED_NO_EFFECT')
+            || (ownerWaiver && outbox.status === 'RESOLVED_OWNER_WAIVED')
+            || (!noEffectProven && !ownerWaiver && outbox.status === 'RESOLVED_APPLIED_NEEDS_OWNER');
+          if (!sameDecision) {
+            throw new ArbiterError(
+              'ERR_EFFECT_ALREADY_RESOLVED',
+              409,
+              `Outbox "${outbox.outbox_id}" is already resolved as "${outbox.status}".`
+            );
+          }
+          return {
+            duplicate: true,
+            alreadyResolved: true,
+            noEffectProven: Boolean(noEffectProven),
+            task: this.getTask(taskId),
+            outbox
+          };
+        }
+
+        const nextOutboxStatus = noEffectProven
+          ? 'RESOLVED_NO_EFFECT'
+          : (ownerWaiver ? 'RESOLVED_OWNER_WAIVED' : 'RESOLVED_APPLIED_NEEDS_OWNER');
+        const finalAxis = noEffectProven ? 'NONE' : 'APPLIED';
+        let costAlreadySettled = false;
+        let settledUsd = null;
+
+        if (outbox) {
+          this.db.prepare(`
+            UPDATE dispatch_outbox
+            SET effect_axis = ?,
+                status = ?,
+                updated_at_utc = ?
+            WHERE outbox_id = ?
+          `).run(finalAxis, nextOutboxStatus, nowUtc, outbox.outbox_id);
+
+          if (outbox.reservation_id) {
+            const resRow = this.db.prepare('SELECT state, settled_usd FROM reservations WHERE reservation_id = ?').get(outbox.reservation_id);
+            if (noEffectProven) {
+              if (resRow && ['ACTIVE', 'UNRESOLVED'].includes(resRow.state)) {
+                releaseReservationNoEffectInTx(this.db, {
+                  reservationId: outbox.reservation_id,
+                  nowUtc
+                });
+              } else if (resRow && resRow.state === 'SETTLED') {
+                // Cost was already finalized (e.g. $0 or $1.25); keep immutable spend and still resolve the effect.
+                costAlreadySettled = true;
+                settledUsd = Number(resRow.settled_usd);
+              }
+            } else if (resRow && resRow.state === 'ACTIVE') {
+              settleReservationInTx(this.db, { reservationId: outbox.reservation_id, usageUnknown: true, nowUtc });
+            }
+          }
+        }
+
+        const remainingUnresolved = findUnresolvedEffectsForTask(this.db, taskId);
+        let finalState;
+        let finalEffectState;
+        if (noEffectProven || ownerWaiver) {
+          if (remainingUnresolved.length > 0) {
+            finalState = 'RECONCILING_UNKNOWN';
+            finalEffectState = 'INDETERMINATE';
+          } else {
+            finalState = 'QUEUED';
+            finalEffectState = noEffectProven ? 'NO_EFFECT_PROVEN' : 'APPLIED';
+          }
+        } else {
+          finalState = 'NEEDS_OWNER';
+          finalEffectState = 'APPLIED';
+        }
+
+        this.db.prepare(`
+          UPDATE tasks
+          SET lifecycle_state = ?,
+              effect_state = ?,
+              expected_version = expected_version + 1,
+              updated_at_utc = ?
+          WHERE task_id = ?
+        `).run(finalState, finalEffectState, nowUtc, taskId);
+
+        appendEvent(this.db, {
+          eventId,
+          correlationId: task.wave_id || taskId,
+          taskId,
+          runId: runId || outbox?.run_id || null,
+          eventType: noEffectProven ? 'EFFECT_NO_EFFECT_PROVEN' : 'EFFECT_APPLIED_REQUIRES_OWNER',
+          payload: {
+            outboxId: outbox?.outbox_id ?? null,
+            noEffectProven: Boolean(noEffectProven),
+            ownerWaiver: Boolean(ownerWaiver),
+            finalState,
+            finalEffectState,
+            costAlreadySettled,
+            settledUsd,
+            remainingUnresolvedCount: remainingUnresolved.length,
+            evidence
+          }
+        });
+
+        return {
+          duplicate: false,
+          noEffectProven: Boolean(noEffectProven),
+          ownerWaiver: Boolean(ownerWaiver),
+          costAlreadySettled,
+          settledUsd,
+          remainingUnresolvedCount: remainingUnresolved.length,
+          task: this.getTask(taskId),
+          outbox: outbox ? this.getDispatchOutbox(outbox.outbox_id) : null
+        };
+      });
+    },
+
   });
 }

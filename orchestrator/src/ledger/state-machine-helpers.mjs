@@ -1,5 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 // Extracted from state-machine.mjs (Wave 8 / T-431): pure path/write-set/boot/process helpers.
 /**
@@ -113,4 +114,113 @@ export function defaultCheckWorktreeEffect(_task, run) {
     return { noEffectProven: true, reason: 'CRASH_BEFORE_PROCESS_SPAWN' };
   }
   return { noEffectProven: false, reason: 'SPAWNED_RUN_REQUIRES_EFFECT_AUDIT' };
+}
+
+/**
+ * Finds unresolved INDETERMINATE external effects in dispatch_outbox for a task,
+ * independent of task revision lifecycle (Audit A3 O01).
+ */
+export function findUnresolvedEffectsForTask(db, taskId) {
+  return db.prepare(`
+    SELECT outbox_id, operation_key, task_id, assignment_id, run_id, reservation_id, effect_axis, status
+    FROM dispatch_outbox
+    WHERE task_id = ?
+      AND effect_axis = 'INDETERMINATE'
+      AND status NOT IN ('RESOLVED_NO_EFFECT', 'RESOLVED_APPLIED_NEEDS_OWNER', 'RESOLVED_OWNER_WAIVED', 'RESUMED_SUPERSEDED')
+    ORDER BY created_at_utc ASC
+  `).all(taskId);
+}
+
+/**
+ * Computes approximate OS LastBootUpTimeUtc from monotonic uptime.
+ * @returns {string}
+ */
+export function computeLastBootUpTimeUtc() {
+  return new Date(Date.now() - Math.round(os.uptime() * 1000)).toISOString();
+}
+
+/**
+ * Queries OS process creation time (UTC ISO string) for PID reuse verification.
+ * Returns null if the process does not exist or its creation time cannot be read.
+ * @param {number} pid
+ * @returns {string | null}
+ */
+export function getProcessStartTimeUtc(pid) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0) {
+    return null;
+  }
+  if (numPid === process.pid) {
+    return new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
+  }
+  try {
+    if (process.platform === 'win32') {
+      const cmd = `$p = Get-Process -Id ${numPid} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`;
+      let out = '';
+      try {
+        out = execFileSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', cmd], {
+          encoding: 'utf8',
+          timeout: 3000,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore']
+        });
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          out = execFileSync('powershell', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', cmd], {
+            encoding: 'utf8',
+            timeout: 3000,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore']
+          });
+        } else {
+          return null;
+        }
+      }
+      const trimmed = String(out || '').trim();
+      if (!trimmed) return null;
+      const ms = Date.parse(trimmed);
+      return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+    }
+    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(numPid)], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const trimmed = String(out || '').trim();
+    if (!trimmed) return null;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies that a live OS PID still belongs to the recorded run start timestamp (fail-closed on mismatch/unverifiable).
+ */
+export function defaultVerifyPidStartTime(run, getStartTimeFn = getProcessStartTimeUtc) {
+  if (!run?.os_pid || !run?.os_pid_start_utc) {
+    return false;
+  }
+  const recordedMs = Date.parse(run.os_pid_start_utc);
+  if (!Number.isFinite(recordedMs)) {
+    return false;
+  }
+  const actualIso = getStartTimeFn(run.os_pid);
+  if (!actualIso) {
+    return false;
+  }
+  const actualMs = Date.parse(actualIso);
+  if (!Number.isFinite(actualMs)) {
+    return false;
+  }
+  // PID reused by a newer process created after the run was recorded
+  if (actualMs > recordedMs + 5_000) {
+    return false;
+  }
+  // Recorded timestamp claims the run started long after the process was actually created (impossible / forged / reused)
+  if (recordedMs - actualMs > 120_000) {
+    return false;
+  }
+  return true;
 }

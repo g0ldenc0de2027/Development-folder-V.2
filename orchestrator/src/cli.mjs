@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ArbiterError, assertSafeLedgerPath } from './ledger/db.mjs';
-import { ArbiterLedger, computeCurrentBootId } from './ledger/state-machine.mjs';
+import {
+  ArbiterLedger,
+  computeCurrentBootId,
+  computeLastBootUpTimeUtc,
+  defaultVerifyPidStartTime,
+} from './ledger/state-machine.mjs';
 import { importLegacyScoreboard } from './ledger/telemetry-store.mjs';
 
 import { runArbiterDiagnostics } from './ledger/diagnostics.mjs';
@@ -178,13 +183,19 @@ export function runCli(argv = process.argv.slice(2)) {
       }
       case 'reconcile': {
         const bootId = flags['boot-id'] || computeCurrentBootId();
-        const result = ledger.reconcileOnBoot({ currentBootId: bootId });
+        const lastBootUpTimeUtc = flags['last-boot-utc'] || computeLastBootUpTimeUtc();
+        const result = ledger.reconcileOnBoot({
+          currentBootId: bootId,
+          lastBootUpTimeUtc,
+          verifyPidStartTimeFn: defaultVerifyPidStartTime,
+        });
         return {
           exitCode: 0,
           data: {
             command: 'reconcile',
             dbPath: ledger.dbPath,
             bootId,
+            lastBootUpTimeUtc,
             ...result
           }
         };

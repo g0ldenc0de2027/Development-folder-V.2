@@ -229,6 +229,8 @@ export function updateCliFreshness(db, {
  *   nowUtc?: string
  * }} delta
  */
+export const DEFAULT_TIMEOUT_RED_THRESHOLD = 1;
+
 export function recordRunTelemetry(db, delta) {
   const {
     providerId,
@@ -252,6 +254,7 @@ export function recordRunTelemetry(db, delta) {
     domainScore = null,
     healthLight = null,
     healthReason = null,
+    timeoutRedThreshold = DEFAULT_TIMEOUT_RED_THRESHOLD,
     cliVersion = null,
     cliLatestVersion = null,
     cliFreshnessStatus = null,
@@ -312,12 +315,25 @@ export function recordRunTelemetry(db, delta) {
     }
 
     const enabled = existing ? Number(existing.enabled) : 1;
-    const nextLight = enabled === 0
-      ? 'RED'
-      : (healthLight ?? (existing ? existing.health_light : 'GREEN'));
-    const nextReason = enabled === 0
-      ? (existing?.health_reason || 'DISABLED_BY_USER')
-      : (healthReason ?? (existing ? existing.health_reason : (timeoutOrCrash ? 'RUN_TIMEOUT_OR_CRASH' : 'READY')));
+    const effectiveRedThreshold = Math.max(1, Number(timeoutRedThreshold) || DEFAULT_TIMEOUT_RED_THRESHOLD);
+    let nextLight;
+    let nextReason;
+    if (enabled === 0) {
+      nextLight = 'RED';
+      nextReason = existing?.health_reason || 'DISABLED_BY_USER';
+    } else if (healthLight !== null) {
+      nextLight = healthLight;
+      nextReason = healthReason ?? (existing ? existing.health_reason : 'READY');
+    } else if (timeoutOrCrash && nextTimeouts >= effectiveRedThreshold) {
+      nextLight = 'RED';
+      nextReason = healthReason ?? 'RUN_TIMEOUT_OR_CRASH';
+    } else if (succeeded && !timeoutOrCrash && existing?.health_reason === 'RUN_TIMEOUT_OR_CRASH') {
+      nextLight = 'GREEN';
+      nextReason = healthReason ?? 'READY';
+    } else {
+      nextLight = existing ? existing.health_light : 'GREEN';
+      nextReason = healthReason ?? (existing ? existing.health_reason : 'READY');
+    }
     const nextEffort = normalizeEffort(effortLevel, existing?.effort_level || 'default');
     const nextCliVer = cliVersion ?? existing?.cli_version ?? null;
     const nextCliLatest = cliLatestVersion ?? existing?.cli_latest_version ?? null;
@@ -432,7 +448,10 @@ export function getModelTelemetryStats(db, {
     cliLatestVersion: row.cli_latest_version ?? null,
     cliFreshnessStatus: row.cli_freshness_status || 'NOT_CHECKED',
     cliLastCheckedUtc: row.cli_last_checked_utc ?? null,
-    domainScores: safeParseJsonObject(row.domain_scores_json, {})
+    domainScores: safeParseJsonObject(row.domain_scores_json, {}),
+    lastFailureReason: (Number(row.timeouts_or_crashes) > 0 || row.health_light === 'RED')
+      ? (row.health_reason || 'RUN_TIMEOUT_OR_CRASH')
+      : null
   }));
 
   let totalRuns = 0;
@@ -475,7 +494,8 @@ export function getModelTelemetryStats(db, {
       totalTokensCached,
       totalTokensOut,
       totalCostUsd: Number(totalCostUsd.toFixed(6)),
-      totalCacheSavingsUsd: Number(totalCacheSavingsUsd.toFixed(6))
+      totalCacheSavingsUsd: Number(totalCacheSavingsUsd.toFixed(6)),
+      healthPolicy: { timeoutRedThreshold: DEFAULT_TIMEOUT_RED_THRESHOLD }
     }
   };
 }

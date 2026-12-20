@@ -33,12 +33,21 @@ const LEASE_EXTEND_DRIFT_MS = 30_000;
 
 import {
   computeCurrentBootId,
+  computeLastBootUpTimeUtc,
+  defaultVerifyPidStartTime,
+  findUnresolvedEffectsForTask,
   normalizeRelPath,
   writeSetsOverlap,
   parseJsonArray,
   addSecondsIso,
 } from './state-machine-helpers.mjs';
-export { computeCurrentBootId, normalizeRelPath, writeSetsOverlap };
+export {
+  computeCurrentBootId,
+  computeLastBootUpTimeUtc,
+  defaultVerifyPidStartTime,
+  normalizeRelPath,
+  writeSetsOverlap,
+};
 import { attachArbiterLifecycleMethods } from './state-machine-lifecycle.mjs';
 
 
@@ -548,12 +557,28 @@ export class ArbiterLedger {
         }
       }
 
-      if (['INDETERMINATE', 'UNCONFIRMED_EFFECT'].includes(task.effect_state) || task.lifecycle_state === 'RECONCILING_UNKNOWN') {
+      const unresolvedEffects = findUnresolvedEffectsForTask(this.db, taskId);
+      if (
+        unresolvedEffects.length > 0
+        || ['UNKNOWN_PENDING', 'INDETERMINATE', 'UNCONFIRMED_EFFECT'].includes(task.effect_state)
+        || task.lifecycle_state === 'RECONCILING_UNKNOWN'
+      ) {
         throw new ArbiterError(
           'ERR_INDETERMINATE_EFFECT_BLOCKS_RETRY',
           409,
-          `Task "${taskId}" has unresolved effect_state "${task.effect_state}" and cannot retry until no_effect_proven.`,
-          { taskId, effectState: task.effect_state, lifecycleState: task.lifecycle_state }
+          `Task "${taskId}" has unresolved external effect debt (effect_state="${task.effect_state}", pending=${unresolvedEffects.length}) and cannot retry until resolved.`,
+          {
+            taskId,
+            effectState: task.effect_state,
+            lifecycleState: task.lifecycle_state,
+            unresolvedEffects: unresolvedEffects.map((e) => ({
+              outboxId: e.outbox_id,
+              operationKey: e.operation_key,
+              runId: e.run_id,
+              effectAxis: e.effect_axis,
+              status: e.status
+            }))
+          }
         );
       }
 
@@ -1023,100 +1048,8 @@ export class ArbiterLedger {
   }
 
   /**
-   * Resolves an INDETERMINATE / RECONCILING_UNKNOWN task via external read-back evidence.
-   */
-  resolveEffectReadBack({
-    taskId,
-    runId = null,
-    noEffectProven,
-    evidence = '',
-    eventId = `readback-${taskId}-${crypto.randomUUID().slice(0, 8)}`,
-    nowUtc = new Date().toISOString()
-  }) {
-    return withImmediateTx(this.db, () => {
-      const existingEvent = this.db.prepare('SELECT seq FROM events WHERE event_id = ?').get(eventId);
-      if (existingEvent) {
-        return { duplicate: true, task: this.getTask(taskId) };
-      }
-
-      const task = this.getTask(taskId);
-      if (!task) {
-        throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${taskId}" not found.`);
-      }
-      if (!['RECONCILING_UNKNOWN', 'NEEDS_OWNER', 'RUNNING'].includes(task.lifecycle_state)) {
-        throw new ArbiterError(
-          'ERR_INVALID_TRANSITION',
-          409,
-          `Cannot resolve effect read-back for task "${taskId}" in state "${task.lifecycle_state}".`
-        );
-      }
-
-      const outbox = runId ? this.getOutboxByRun(runId) : this.db.prepare(
-        'SELECT * FROM dispatch_outbox WHERE task_id = ? ORDER BY created_at_utc DESC LIMIT 1'
-      ).get(taskId);
-      if (runId && outbox && outbox.task_id !== taskId) {
-        throw new ArbiterError(
-          'ERR_RUN_TASK_MISMATCH',
-          409,
-          `Run "${runId}" belongs to task "${outbox.task_id}", not "${taskId}".`
-        );
-      }
-
-      const finalState = noEffectProven ? 'QUEUED' : 'NEEDS_OWNER';
-      const finalEffectState = noEffectProven ? 'NO_EFFECT_PROVEN' : 'APPLIED';
-      const finalAxis = noEffectProven ? 'NONE' : 'APPLIED';
-
-      this.db.prepare(`
-        UPDATE tasks
-        SET lifecycle_state = ?,
-            effect_state = ?,
-            expected_version = expected_version + 1,
-            updated_at_utc = ?
-        WHERE task_id = ?
-      `).run(finalState, finalEffectState, nowUtc, taskId);
-
-      if (outbox) {
-        this.db.prepare(`
-          UPDATE dispatch_outbox
-          SET effect_axis = ?,
-              status = ?,
-              updated_at_utc = ?
-          WHERE outbox_id = ?
-        `).run(finalAxis, noEffectProven ? 'RESOLVED_NO_EFFECT' : 'RESOLVED_APPLIED_NEEDS_OWNER', nowUtc, outbox.outbox_id);
-
-        if (noEffectProven && outbox.reservation_id) {
-          releaseReservationNoEffectInTx(this.db, {
-            reservationId: outbox.reservation_id,
-            nowUtc
-          });
-        } else if (!noEffectProven && outbox.reservation_id) {
-          const resRow = this.db.prepare('SELECT state FROM reservations WHERE reservation_id = ?').get(outbox.reservation_id);
-          if (resRow && resRow.state === 'ACTIVE') {
-            settleReservationInTx(this.db, { reservationId: outbox.reservation_id, usageUnknown: true, nowUtc });
-          }
-        }
-      }
-
-      appendEvent(this.db, {
-        eventId,
-        correlationId: task.wave_id || taskId,
-        taskId,
-        runId: runId || outbox?.run_id || null,
-        eventType: noEffectProven ? 'EFFECT_NO_EFFECT_PROVEN' : 'EFFECT_APPLIED_REQUIRES_OWNER',
-        payload: { finalState, finalEffectState, evidence }
-      });
-
-      return {
-        duplicate: false,
-        noEffectProven: Boolean(noEffectProven),
-        task: this.getTask(taskId),
-        outbox: outbox ? this.getDispatchOutbox(outbox.outbox_id) : null
-      };
-    });
-  }
-
-  /**
    * Opens a new Revision (separate from Attempt) when goal, acceptance criteria, or spec_epoch change.
+   * Preserves unresolved external effect debt (Audit A3 O01) across revisions.
    */
   openRevision({
     taskId,
@@ -1143,6 +1076,8 @@ export class ArbiterLedger {
       const oldSpecEpoch = task.spec_epoch;
       const targetEpoch = newSpecEpoch || oldSpecEpoch;
       const nextRevision = Number(task.revision_count) + 1;
+      const unresolvedEffects = findUnresolvedEffectsForTask(this.db, taskId);
+      const unresolvedAssignmentIds = new Set(unresolvedEffects.map((e) => e.assignment_id));
 
       this.db.prepare(`
         UPDATE runs
@@ -1150,11 +1085,21 @@ export class ArbiterLedger {
         WHERE task_id = ? AND state IN ('STARTING', 'RUNNING', 'PAUSED')
       `).run(nowUtc, taskId);
 
-      this.db.prepare(`
-        UPDATE assignments
-        SET status = 'SUPERSEDED', finished_at_utc = COALESCE(finished_at_utc, ?)
+      // Preserve RECONCILING assignments that still carry unresolved external effect debt.
+      const candidateAssignments = this.db.prepare(`
+        SELECT assignment_id, status FROM assignments
         WHERE task_id = ? AND status IN ('CREATED', 'ACTIVE', 'RECONCILING')
-      `).run(nowUtc, taskId);
+      `).all(taskId);
+      for (const asgn of candidateAssignments) {
+        if (asgn.status === 'RECONCILING' && unresolvedAssignmentIds.has(asgn.assignment_id)) {
+          continue;
+        }
+        this.db.prepare(`
+          UPDATE assignments
+          SET status = 'SUPERSEDED', finished_at_utc = COALESCE(finished_at_utc, ?)
+          WHERE assignment_id = ?
+        `).run(nowUtc, asgn.assignment_id);
+      }
 
       invalidateReservationsOnSpecEpochChange(this.db, {
         projectId: task.project_id,
@@ -1187,7 +1132,14 @@ export class ArbiterLedger {
         correlationId: task.wave_id || taskId,
         taskId,
         eventType: 'TASK_REVISION_OPENED',
-        payload: { oldSpecEpoch, newSpecEpoch: targetEpoch, revisionNo: nextRevision, reason }
+        payload: {
+          oldSpecEpoch,
+          newSpecEpoch: targetEpoch,
+          revisionNo: nextRevision,
+          reason,
+          unresolvedEffectCount: unresolvedEffects.length,
+          unresolvedOperationKeys: unresolvedEffects.map((e) => e.operation_key)
+        }
       });
 
       return this.getTask(taskId);
@@ -1219,6 +1171,23 @@ export class ArbiterLedger {
       const task = this.getTask(taskId);
       if (!task) {
         throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${taskId}" not found.`);
+      }
+      const unresolvedLease = findUnresolvedEffectsForTask(this.db, taskId);
+      if (
+        unresolvedLease.length > 0
+        || ['UNKNOWN_PENDING', 'INDETERMINATE', 'UNCONFIRMED_EFFECT'].includes(task.effect_state)
+        || task.lifecycle_state === 'RECONCILING_UNKNOWN'
+      ) {
+        throw new ArbiterError(
+          'ERR_INDETERMINATE_EFFECT_BLOCKS_RETRY',
+          409,
+          `Task "${taskId}" has unresolved external effect debt and cannot be leased until resolved.`,
+          {
+            taskId,
+            effectState: task.effect_state,
+            unresolvedCount: unresolvedLease.length
+          }
+        );
       }
       if (!['QUEUED', 'REWORK'].includes(task.lifecycle_state)) {
         throw new ArbiterError(

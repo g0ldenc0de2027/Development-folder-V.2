@@ -44,15 +44,14 @@ function assertScopedBudgetCapInTx(db, {
   const committedRow = db.prepare(`
     SELECT COALESCE(SUM(
       CASE
-        WHEN state = 'ACTIVE' THEN cap_usd
+        WHEN state = 'ACTIVE' THEN MAX(cap_usd, settled_usd)
         WHEN state = 'UNRESOLVED' THEN settled_usd + unresolved_usd
-        WHEN state = 'SETTLED' THEN settled_usd
-        ELSE 0
+        ELSE settled_usd
       END
     ), 0) AS committed_usd
     FROM reservations
-    WHERE ${idColumn} = ? AND spec_epoch = ?
-  `).get(idValue, specEpoch);
+    WHERE ${idColumn} = ?
+  `).get(idValue);
   const committedScopeUsd = roundUsd(committedRow?.committed_usd ?? 0);
   const projectedScopeUsd = roundUsd(committedScopeUsd + cap);
   if (projectedScopeUsd > scopeCap + EPSILON) {
@@ -79,20 +78,36 @@ function assertScopedBudgetCapInTx(db, {
 export function setProjectBudget(db, {
   projectId,
   specEpoch = 'v1',
-  approvedCapUsd,
-  maxConcurrentRuns = 32,
+  approvedCapUsd = undefined,
+  maxConcurrentRuns = undefined,
+  replacePolicy = false,
   nowUtc = new Date().toISOString()
 }) {
   if (!projectId) {
     throw new ArbiterError('ERR_INVALID_BUDGET_ARGS', 400, 'projectId is required.');
   }
-  const cap = Number(approvedCapUsd);
-  if (!Number.isFinite(cap) || cap < 0) {
-    throw new ArbiterError('ERR_INVALID_BUDGET_CAP', 400, 'approvedCapUsd must be a non-negative number.');
-  }
-  const maxConc = Math.max(1, Math.min(64, Number(maxConcurrentRuns) || 32));
 
   return withImmediateTx(db, () => {
+    const existing = db
+      .prepare('SELECT approved_cap_usd, max_concurrent_runs FROM project_budgets WHERE project_id = ? AND spec_epoch = ?')
+      .get(projectId, specEpoch);
+
+    const rawCap = (approvedCapUsd === undefined && existing && !replacePolicy)
+      ? Number(existing.approved_cap_usd)
+      : Number(approvedCapUsd);
+    if (!Number.isFinite(rawCap) || rawCap < 0) {
+      throw new ArbiterError('ERR_INVALID_BUDGET_CAP', 400, 'approvedCapUsd must be a non-negative number.');
+    }
+
+    let maxConc;
+    if (maxConcurrentRuns !== undefined && maxConcurrentRuns !== null) {
+      maxConc = Math.max(1, Math.min(64, Number(maxConcurrentRuns) || 32));
+    } else if (existing && !replacePolicy) {
+      maxConc = Math.max(1, Math.min(64, Number(existing.max_concurrent_runs) || 32));
+    } else {
+      maxConc = 32;
+    }
+
     db.prepare(`
       INSERT INTO project_budgets (
         project_id, spec_epoch, approved_cap_usd, max_concurrent_runs, updated_at_utc
@@ -101,7 +116,7 @@ export function setProjectBudget(db, {
         approved_cap_usd = excluded.approved_cap_usd,
         max_concurrent_runs = excluded.max_concurrent_runs,
         updated_at_utc = excluded.updated_at_utc
-    `).run(projectId, specEpoch, roundUsd(cap), maxConc, nowUtc);
+    `).run(projectId, specEpoch, roundUsd(rawCap), maxConc, nowUtc);
 
     return getBudgetSnapshot(db, { projectId, specEpoch });
   });
@@ -134,6 +149,7 @@ export function getBudgetSnapshot(db, { projectId, specEpoch = 'v1' }) {
   const totalSpendWithReworkUsd = roundUsd(budget.total_spend_with_rework_usd);
   const cpaoUsd = acceptedOutcomes > 0 ? roundUsd(totalSpendWithReworkUsd / acceptedOutcomes) : null;
 
+  const overBudget = remainingUsd < -EPSILON;
   return {
     projectId,
     specEpoch,
@@ -143,6 +159,8 @@ export function getBudgetSnapshot(db, { projectId, specEpoch = 'v1' }) {
     activeReservationsUsd,
     committedTotalUsd,
     remainingUsd,
+    overBudget,
+    overBudgetUsd: overBudget ? roundUsd(-remainingUsd) : 0,
     acceptedOutcomes,
     totalSpendWithReworkUsd,
     cpaoUsd,
@@ -363,6 +381,7 @@ export function settleReservationInTx(db, {
   usageUnknown = false,
   worstCaseUsd = null,
   acceptedOutcome = false,
+  syncDerivedTotals = true,
   nowUtc = new Date().toISOString()
 }) {
   const validatedActual = validateOptionalCostUsd(actualUsd, 'actualUsd');
@@ -461,6 +480,38 @@ export function settleReservationInTx(db, {
       res.project_id,
       res.spec_epoch
     );
+
+    if (syncDerivedTotals) {
+      let derivedDelta = deltaSettled;
+      if (res.run_id) {
+        const runRow = db.prepare(
+          'SELECT run_id, provider_id, model_id, channel, cost_usd_actual, cost_usd_estimated FROM runs WHERE run_id = ?'
+        ).get(res.run_id);
+        if (runRow) {
+          const priorRunCost = runRow.cost_usd_actual !== null
+            ? roundUsd(runRow.cost_usd_actual)
+            : roundUsd(runRow.cost_usd_estimated || 0);
+          derivedDelta = roundUsd(totalActual - priorRunCost);
+          db.prepare('UPDATE runs SET cost_usd_actual = ? WHERE run_id = ?').run(totalActual, res.run_id);
+          if (derivedDelta !== 0) {
+            db.prepare(`
+              UPDATE model_telemetry_stats
+              SET cost_usd_total = ROUND(MAX(0, cost_usd_total + ?), 6),
+                  updated_at_utc = ?
+              WHERE provider_id = ? AND model_id = ? AND channel = ?
+            `).run(derivedDelta, nowUtc, runRow.provider_id, runRow.model_id, runRow.channel);
+          }
+        }
+      }
+      if (res.wave_id && derivedDelta !== 0) {
+        db.prepare(`
+          UPDATE waves
+          SET spent_usd = ROUND(MAX(0, spent_usd + ?), 6),
+              updated_at_utc = ?
+          WHERE wave_id = ?
+        `).run(derivedDelta, nowUtc, res.wave_id);
+      }
+    }
 
     return {
       duplicate: false,
