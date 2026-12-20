@@ -37,7 +37,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
                 [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' },
                 [ordered]@{ name = 'orch'; summary = 'Manage ARBITER multi-agent SQLite WAL ledger, telemetry stats, hash-chain audit, and crash recovery (init, status, events, verify-chain, stats, reconcile, lease-info)' },
-                [ordered]@{ name = 'design'; summary = 'Run DF Design Engine v3.0 (tokens, synthesize, compile-dna, registry, component, add, audit, fix, visual-gate, themes, catalog)' },
+                [ordered]@{ name = 'design'; summary = 'Run DF Design Engine v3.0 (tokens, synthesize, compile-dna, registry, component, add, audit, fix, visual-gate, import-variables, study, themes, catalog)' },
                 [ordered]@{ name = 'desk'; summary = 'Manage DF Studio Desk file-first threads, AI roster, Dual-KB recall, Exchange bridge, approvals, git export, and 90d TTL purge (init, roster, new, list, read, ask, dispatch, collect, synthesize, approve, export, purge, status)' },
                 [ordered]@{ name = 'ask'; summary = 'Record an operator question or message in a Studio Desk thread (read-only question default without worktree/permit)' },
                 [ordered]@{ name = 'approve'; summary = 'Record an idempotent operator gate decision (DISPATCH, G4_SPEC, G7_MERGE, G9_RELEASE, G10_UAT, POLICY_ADMIN, KILL_SWITCH)' }
@@ -862,6 +862,29 @@ switch ($commandKey) {
                 $res = Invoke-DfDesignVisualGate @vgArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 if ($res.exitCode -ne 0) { Fail "DF_DESIGN_VISUAL_GATE_EXIT:$($res.exitCode)" }
+                break
+            }
+            'import-variables' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'DryRun') -ValueFlags @('InPath', 'BasePath', 'OutPath', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('InPath')) { Fail 'DF_DESIGN_MISSING:InPath' }
+                $impArgs = @{ ControlPlaneRoot = $cpRoot; InPath = [string]$parsed.Values['InPath'] }
+                if ($parsed.Values.Contains('BasePath')) { $impArgs['BasePath'] = [string]$parsed.Values['BasePath'] }
+                if ($parsed.Values.Contains('OutPath')) { $impArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
+                if ($parsed.Switches['DryRun']) { $impArgs['DryRun'] = $true }
+                $res = Invoke-DfDesignImportVariables @impArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                if (-not $res.ok) { Fail 'DF_DESIGN_IMPORT_VARIABLES_CONTRAST_FAILED' }
+                break
+            }
+            'study' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('TargetPath', 'ProjectId', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('TargetPath')) { Fail 'DF_DESIGN_MISSING:TargetPath' }
+                $stArgs = @{ ControlPlaneRoot = $cpRoot; TargetPath = [string]$parsed.Values['TargetPath'] }
+                if ($parsed.Values.Contains('ProjectId')) { $stArgs['ProjectId'] = [string]$parsed.Values['ProjectId'] }
+                $res = Invoke-DfDesignStudy @stArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_DESIGN_SUBCOMMAND:$sub" }

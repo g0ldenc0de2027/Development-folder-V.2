@@ -14,7 +14,7 @@ Use this skill whenever designing, generating, reviewing, or refactoring user in
 3. **`design_compile_tokens_preview`** — verify bespoke `OKLCH` + `WCAG 2.2 AA` (unrounded) + `APCA Lc` tokens compile cleanly before writing component styles.
 4. **`design_registry_list` & `design_registry_get`** — pick only registered components/particles (`stable` or `candidate`) and fetch their copyable source templates, FSM helpers, and `df-stroke-24` icon sprites. In CLI, install directly into a project via `df design add -Component <id> [-DryRun] [-Force]`. Never invent ad-hoc `CustomButton` or `Modal2` bypasses.
 5. **`design_validate_uispec`** — run the 7-pass AST validator on the screen spec (`nav_depth <= 3`, `card_nesting_depth <= 2`, `primary_cta_count <= 1`, mandatory data states, RTL `ar`, DNA lock).
-6. **`design_audit`** — run Anti-Slop linter & T0 token integrity check before completing the task (`0` blockers required).
+6. **`design_audit`** — run Anti-Slop Linter v2 (`DS-SLOP-01..35` + independent 8-axis rubric) & T0 token integrity check before completing the task (`0` blockers required). Use `df design fix [-DryRun]` for safe deterministic CSS codemods, `df design visual-gate` for `design.evidence.v1` receipts (honest `NOT_COVERED` when Playwright absent), `df design import-variables` for fail-closed DTCG imports, and `df design study` for offline clean-room snapshot DNA analysis.
 
 ## Craft Verbs Lifecycle
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listIcons } from '../../design-system/icons.mjs';
 import { searchDesignCatalog, synthesizeConcepts } from '../../design-system/synthesizer.mjs';
 import { loadPortfolioFingerprints } from '../../design-system/portfolio-registry.mjs';
 import { validateUiSpec } from '../../design-system/uispec-validator.mjs';
@@ -51,8 +52,11 @@ export function createDesignSystemModule() {
                 'validate_uispec',
                 'lint_snippet',
                 'set_preferences',
+                'set_advisor_decision',
               ],
             },
+            findingId: { type: 'string', pattern: '^[a-zA-Z0-9._-]{2,64}$', maxLength: 64 },
+            decision: { type: 'string', enum: ['accepted', 'deferred', 'dismissed'] },
             query: { type: 'string', maxLength: 160 },
             domain: { type: 'string', maxLength: 160 },
             projectId: { type: 'string', maxLength: 80 },
@@ -167,6 +171,22 @@ export function createDesignSystemModule() {
             return { action, doesNotDo: DOES_NOT_DO, preferences: updated.designSystem };
           }
 
+          if (action === 'set_advisor_decision') {
+            if (!ctx?.store) throw new Error('CONFIG_STORE_UNAVAILABLE');
+            const fid = String(args?.findingId || '').trim();
+            const dec = String(args?.decision || '').trim();
+            if (!/^[a-z0-9._-]{2,64}$/i.test(fid)) throw new Error('INVALID_ADVISOR_FINDING_ID');
+            if (!['accepted', 'deferred', 'dismissed'].includes(dec)) throw new Error('INVALID_ADVISOR_DECISION');
+            const updated = await ctx.store.mutateControlConfig((cfg) => {
+              const prev = cfg.designSystem || { enabled: true, theme: 'auto', density: 'comfortable', accentId: 'blue', previewRtl: false, advisorDecisions: {} };
+              const nextDecisions = { ...(prev.advisorDecisions || {}), [fid]: dec };
+              cfg.designSystem = { ...prev, advisorDecisions: nextDecisions };
+              return cfg;
+            });
+            await ctx.store.appendOperatorAudit('design_advisor_decision', fid, `decision=${dec}`);
+            return { action, doesNotDo: DOES_NOT_DO, findingId: fid, decision: dec, advisorDecisions: updated.designSystem.advisorDecisions };
+          }
+
           throw new Error(`UNSUPPORTED_DESIGN_SYSTEM_ACTION:${action}`);
         },
       },
@@ -174,13 +194,18 @@ export function createDesignSystemModule() {
 
     async getSummary(ctx) {
       const cfg = ctx?.controlConfig || (ctx?.store ? await ctx.store.readControlConfig() : null);
-      const prefs = cfg?.designSystem || { enabled: true, theme: 'auto', density: 'comfortable', previewRtl: false };
-      const [manifest, contrast, listing, themes18, registry] = await Promise.all([
+      const prefs = cfg?.designSystem || { enabled: true, theme: 'auto', density: 'comfortable', previewRtl: false, advisorDecisions: {} };
+      const decisions = prefs.advisorDecisions || {};
+      const [manifest, contrast, listing, themes18, registry, archCat, fontCat, dvCat, motionCat] = await Promise.all([
         readJsonFile(path.join(DS_DIST_DIR, 'tokens.manifest.json')),
         readJsonFile(path.join(DS_DIST_DIR, 'contrast-report.json')),
         readJsonFile(path.join(DS_DIST_DIR, 'tokens.listing.json')),
         readJsonFile(path.join(DS_DIST_DIR, 'themes-18.json')),
         readJsonFile(path.join(DS_ROOT, 'registry.json')),
+        readJsonFile(path.join(DS_ROOT, 'archetypes.json')),
+        readJsonFile(path.join(DS_ROOT, 'font-pairings.json')),
+        readJsonFile(path.join(DS_ROOT, 'dataviz-palettes.json')),
+        readJsonFile(path.join(DS_ROOT, 'motion-presets.json')),
       ]);
 
       const stats = manifest?.stats || { staticTokens: 0, semanticTokens: 0, componentTokens: 0, contrastPairs: 0, cssBytes: 0 };
@@ -188,13 +213,62 @@ export function createDesignSystemModule() {
       const allPassed = contrast?.summary
         ? Object.values(contrast.summary).every((s) => s.failed === 0 && s.total > 0)
         : false;
+      const allIcons = listIcons();
+      const catalogV3 = {
+        archetypesCount: archCat?.archetypes?.length || 0,
+        fontPairings: (fontCat?.pairings || []).map((p) => ({
+          id: p.id, title: p.title, display: p.display, mono: p.mono, variable: Boolean(p.variable), license: p.license,
+        })),
+        datavizPalettes: (dvCat?.palettes || []).map((p) => ({
+          id: p.id, title: p.title, kind: p.kind, stops: p.stops?.length || 0, cvdSafe: Boolean(p.cvdSafe),
+        })),
+        motionEasings: (motionCat?.easings || []).map((e) => e.id),
+        motionRecipes: (motionCat?.recipes || []).map((r) => ({ id: r.id, title: r.title, feature: r.feature })),
+        iconsCount: allIcons.length,
+        iconsSample: allIcons.slice(0, 16).map((i) => i.id),
+      };
+      const rawFindings = [
+        {
+          id: 'ds-playwright-visual-gate',
+          axis: 'Надёжность и A11y',
+          title: 'Подключить Playwright для живых скриншотов и axe-core',
+          found: 'Visual Gate сейчас работает в режиме фикстур / честного NOT_COVERED.',
+          effect: 'Автоматический контроль overflow, touch-target и WCAG 2.2 AA на реальном рендере 320/768/1440.',
+          costRisk: 'Dev-зависимость в целевом проекте; ноль влияния на рантайм бандл.',
+        },
+        {
+          id: 'ds-icon-sprite-adoption',
+          axis: 'UI/UX Craft',
+          title: 'Перевести UI-иконки на спрайт df-stroke-24',
+          found: `В движке доступно ${allIcons.length} безопасных SVG-иконок с RTL-флагами.`,
+          effect: 'Единый штрих 1.5–1.75px без системных emoji и разнобоя SVG.',
+          costRisk: 'Минимальная; замена по мере касания экранов.',
+        },
+        {
+          id: 'ds-css-light-dark-verified',
+          axis: 'Производительность',
+          title: 'Применить light-dark() + Display-P3 в дочерних продуктах',
+          found: `df-tokens.css сжат до ${stats.cssBytes || 0} B (порог 22 KiB).`,
+          effect: 'Меньше дублирования тем, плавный Display-P3 и 1px specular highlight в dark-режиме.',
+          costRisk: 'Нулевая в современных Chromium/WebView2/Safari.',
+        },
+        {
+          id: 'ds-cross-platform-full-sync',
+          axis: 'Архитектура и DX',
+          title: 'Пересобрать мобильные таргеты (Flutter/XAML/SwiftUI/Compose)',
+          found: 'Все 8 таргетов теперь компилируют полный набор токенов без обрезки .slice(0,24).',
+          effect: '100% паритет цветов, радиусов, отступов и 18 схем между вебом и нативными клиентами.',
+          costRisk: 'Низкая; выполняется командой df design tokens -Target all.',
+        },
+      ];
+      const upgradeFindings = rawFindings.map((f) => ({ ...f, decision: decisions[f.id] || 'pending' }));
 
       const cssOut = manifest?.outputs?.['df-tokens.css'];
       return {
         descriptor: {
           id: 'design-system',
           group: 'system',
-          title: 'Дизайн-система (DF Design OS v2.0)',
+          title: 'Дизайн-система (DF Design Engine v3.0)',
           shortTitle: 'Дизайн',
           icon: '◈',
           order: 95,
@@ -203,7 +277,7 @@ export function createDesignSystemModule() {
         },
         alerts: [],
         data: {
-          schemaVersion: 2,
+          schemaVersion: 3,
           enabled: prefs.enabled,
           preferences: prefs,
           stats,
@@ -214,6 +288,8 @@ export function createDesignSystemModule() {
           contrastRows: contrast?.themes || {},
           themes18: themes18?.schemes || [],
           registryComponents: registry?.components || [],
+          catalogV3,
+          upgradeFindings,
           tokenListingCount: listing?.count || 0,
           tokensSample: (listing?.tokens || []).filter((t) => t.layer !== 'primitive'),
           doesNotDo: DOES_NOT_DO,

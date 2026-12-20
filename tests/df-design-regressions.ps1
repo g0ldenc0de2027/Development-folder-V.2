@@ -61,7 +61,7 @@ try {
     $targetsOut = Join-Path $tmpRoot 'targets'
     $tokAll = Invoke-DfJson @('design', 'tokens', '-Target', 'all', '-OutDir', $targetsOut, '-Json')
     Assert-That ($tokAll.ExitCode -eq 0) 'df design tokens -Target all failed'
-    foreach ($f in @('df-theme.tailwind.css', 'df-tokens.ts', 'df_tokens.g.dart', 'DfTokens.g.xaml', 'df-cli-theme.json', 'df-variables.dtcg.json')) {
+    foreach ($f in @('df-theme.tailwind.css', 'df-tokens.ts', 'df_tokens.g.dart', 'DfTokens.g.xaml', 'DfTokens.swift', 'DfTokens.kt', 'df-cli-theme.json', 'df-variables.dtcg.json')) {
         Assert-That (Test-Path -LiteralPath (Join-Path $targetsOut $f) -PathType Leaf) "missing compiled target $f"
     }
 
@@ -159,6 +159,17 @@ try {
     $vgFix = Invoke-DfJson @('design', 'visual-gate', '-ProjectRoot', $projDir, '-FixturePath', $vgFixturePath, '-Json')
     $vgFixObj = $vgFix.StdOut | ConvertFrom-Json
     Assert-That ($vgFix.ExitCode -eq 0 -and $vgFixObj.overallStatus -ceq 'PASS' -and $vgFixObj.receipts.Count -eq 3) 'df design visual-gate -FixturePath passes with 3 evidence receipts'
+
+    # 10. Wave 4 (T-449): import-variables (-DryRun round-trip + fail-closed) & study mode
+    $varsPath = Join-Path $targetsOut 'df-variables.dtcg.json'
+    $impOk = Invoke-DfJson @('design', 'import-variables', '-InPath', $varsPath, '-DryRun', '-Json')
+    Assert-That ($impOk.ExitCode -eq 0 -and ($impOk.StdOut | ConvertFrom-Json).ok -eq $true) 'df design import-variables round-trips df-variables.dtcg.json'
+
+    $studyCss = Join-Path $tmpRoot 'study-sample.css'
+    [IO.File]::WriteAllText($studyCss, ":root { font-family: `"Inter Variable`", sans-serif; } .box { padding: 8px; gap: 4px; color: #1B52BE; }`n", [Text.UTF8Encoding]::new($false))
+    $studyRes = Invoke-DfJson @('design', 'study', '-TargetPath', $studyCss, '-ProjectId', 'reg-study', '-Json')
+    $studyObj = $studyRes.StdOut | ConvertFrom-Json
+    Assert-That ($studyRes.ExitCode -eq 0 -and $studyObj.cleanRoom -eq $true -and $studyObj.signals.estimatedDensity -ceq 'compact') 'df design study extracts clean-room DNA signals'
 
     Write-Output 'DF-DESIGN-REGRESSIONS=PASS'
 } finally {

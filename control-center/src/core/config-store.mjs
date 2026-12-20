@@ -254,6 +254,7 @@ export function createDefaultControlConfig() {
       density: 'comfortable',
       accentId: 'blue',
       previewRtl: false,
+      advisorDecisions: {},
     },
     agents: {
       antigravity: normalizeAgentEntry({}, {
@@ -379,12 +380,21 @@ export function normalizeControlConfig(raw) {
       const theme = ['auto', 'light', 'dark', 'high-contrast'].includes(ds.theme) ? ds.theme : 'auto';
       const density = ['compact', 'comfortable', 'spacious'].includes(ds.density) ? ds.density : 'comfortable';
       const accentId = ['blue', 'indigo', 'purple', 'pink', 'red', 'orange', 'amber', 'green', 'teal'].includes(ds.accentId) ? ds.accentId : 'blue';
+      const advisorDecisions = {};
+      if (ds.advisorDecisions && typeof ds.advisorDecisions === 'object' && !Array.isArray(ds.advisorDecisions)) {
+        for (const [k, v] of Object.entries(ds.advisorDecisions).slice(0, 64)) {
+          if (/^[a-z0-9._-]{2,64}$/i.test(k) && ['accepted', 'deferred', 'dismissed'].includes(v)) {
+            advisorDecisions[k] = v;
+          }
+        }
+      }
       return {
         enabled: ds.enabled === undefined ? true : Boolean(ds.enabled),
         theme,
         density,
         accentId,
         previewRtl: Boolean(ds.previewRtl),
+        advisorDecisions,
       };
     })(),
     agents: { ...base.agents },

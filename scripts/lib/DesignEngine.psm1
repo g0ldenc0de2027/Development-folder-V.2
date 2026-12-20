@@ -67,7 +67,7 @@ function Invoke-DfDesignTokens {
         [Parameter(Mandatory)][string]$ControlPlaneRoot,
         [ValidateSet('build', 'check')][string]$Mode = 'check',
         [string]$TokensPath = '',
-        [ValidateSet('', 'tailwind-v4', 'ts', 'flutter', 'xaml', 'cli', 'variables', 'all')][string]$Target = '',
+        [ValidateSet('', 'tailwind-v4', 'ts', 'flutter', 'xaml', 'swiftui', 'compose', 'cli', 'variables', 'all')][string]$Target = '',
         [string]$OutDir = ''
     )
     $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
@@ -440,6 +440,53 @@ function Invoke-DfDesignVisualGate {
     return ($res.StdOut | ConvertFrom-Json)
 }
 
+function Invoke-DfDesignImportVariables {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [Parameter(Mandatory)][string]$InPath,
+        [string]$BasePath = '',
+        [string]$OutPath = '',
+        [switch]$DryRun
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $scriptPath = Join-Path $engineDir 'variables-importer.mjs'
+    $argsList = [Collections.Generic.List[string]]::new()
+    $argsList.Add('--in')
+    $argsList.Add($InPath)
+    $argsList.Add('--json')
+    if (-not [string]::IsNullOrWhiteSpace($BasePath)) {
+        $argsList.Add('--base')
+        $argsList.Add($BasePath)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
+        $argsList.Add('--out')
+        $argsList.Add($OutPath)
+    }
+    if ($DryRun) { $argsList.Add('--dry-run') }
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @($argsList) -WorkingDirectory $ControlPlaneRoot
+    if ([string]::IsNullOrWhiteSpace($res.StdOut)) {
+        throw "DESIGN_IMPORT_VARIABLES_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
+function Invoke-DfDesignStudy {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [Parameter(Mandatory)][string]$TargetPath,
+        [string]$ProjectId = 'studied-product'
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $scriptPath = Join-Path $engineDir 'study.mjs'
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @('--in', $TargetPath, '--project', $ProjectId, '--json') -WorkingDirectory $ControlPlaneRoot
+    if ($res.ExitCode -ne 0) {
+        throw "DESIGN_STUDY_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
 Export-ModuleMember -Function @(
     'Invoke-DfDesignTokens',
     'Invoke-DfDesignSynthesize',
@@ -452,5 +499,7 @@ Export-ModuleMember -Function @(
     'Get-DfDesignThemes',
     'Invoke-DfDesignAudit',
     'Invoke-DfDesignFix',
-    'Invoke-DfDesignVisualGate'
+    'Invoke-DfDesignVisualGate',
+    'Invoke-DfDesignImportVariables',
+    'Invoke-DfDesignStudy'
 )

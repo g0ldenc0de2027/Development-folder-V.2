@@ -329,6 +329,21 @@ export function registerAppClickHandler({
         state.dsLintResult = res?.report || null;
         return render();
       }
+      if (action === 'ds-advisor-open') {
+        state.dsAdvisorModalOpen = true;
+        return render();
+      }
+      if (action === 'ds-advisor-close') {
+        state.dsAdvisorModalOpen = false;
+        return render();
+      }
+      if (action === 'ds-advisor-decide') {
+        const findingId = btn.dataset.findingId || '';
+        const decision = btn.dataset.decision || 'deferred';
+        await transport.callTool('app_design_system_action', { action: 'set_advisor_decision', findingId, decision });
+        await refreshDashboard(true);
+        return;
+      }
 
       if (action === 'open-project-analytics') {
         state.selectedAnalyticsProjectId = btn.dataset.project || '';
