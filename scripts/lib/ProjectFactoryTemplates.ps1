@@ -338,6 +338,35 @@ describe('ts-web + py-api pilot contract', () => {
                 }
             }
             $files['components.json'] = (($componentsCfg | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
+            $iconsScriptPath = Join-Path $ControlPlaneRoot 'control-center\design-system\icons.mjs'
+            if ($null -ne $nodeCmd -and (Test-Path -LiteralPath $iconsScriptPath -PathType Leaf)) {
+                $icPsi = [Diagnostics.ProcessStartInfo]::new()
+                $icPsi.FileName = $nodeCmd.Source
+                $icPsi.WorkingDirectory = $ControlPlaneRoot
+                $icPsi.RedirectStandardOutput = $true
+                $icPsi.RedirectStandardError = $true
+                $icPsi.UseShellExecute = $false
+                $icPsi.CreateNoWindow = $true
+                $icPsi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+                foreach ($a in @($iconsScriptPath, '--sprite', '--ids', 'home,search,settings,check,alert-triangle,close,sun,moon,globe,command,sparkles,refresh')) {
+                    $icPsi.ArgumentList.Add($a)
+                }
+                $icProc = [Diagnostics.Process]::Start($icPsi)
+                try {
+                    $icOut = $icProc.StandardOutput.ReadToEndAsync()
+                    $icErr = $icProc.StandardError.ReadToEndAsync()
+                    if ($icProc.WaitForExit(15000)) {
+                        [Threading.Tasks.Task]::WaitAll(@($icOut, $icErr))
+                        if ($icProc.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($icOut.Result)) {
+                            $files['assets/icons/df-core-icons.svg'] = ($icOut.Result -replace "`r`n", "`n")
+                        }
+                    } else {
+                        try { $icProc.Kill($true) } catch {}
+                    }
+                } finally {
+                    $icProc.Dispose()
+                }
+            }
             $files['src/design-shell.ts'] = @'
 export type UiDataState =
   | 'loading'

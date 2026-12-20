@@ -309,11 +309,57 @@ function Invoke-DfDesignValidateUiSpec {
     return ($res.StdOut | ConvertFrom-Json)
 }
 
+function Get-DfDesignComponent {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [Parameter(Mandatory)][string]$ComponentId,
+        [ValidateSet('web', 'webview2', 'flutter')][string]$Platform = 'web'
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $scriptPath = Join-Path $engineDir 'registry-templates.mjs'
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @('--get', $ComponentId, '--platform', $Platform) -WorkingDirectory $ControlPlaneRoot
+    if ($res.ExitCode -ne 0) {
+        throw "DESIGN_COMPONENT_GET_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
+function Install-DfDesignComponent {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [Parameter(Mandatory)][string]$ComponentId,
+        [ValidateSet('web', 'webview2', 'flutter')][string]$Platform = 'web',
+        [switch]$DryRun,
+        [switch]$Force
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $scriptPath = Join-Path $engineDir 'registry-templates.mjs'
+    $argsList = [Collections.Generic.List[string]]::new()
+    $argsList.Add('--add')
+    $argsList.Add($ComponentId)
+    $argsList.Add('--project')
+    $argsList.Add($ProjectRoot)
+    $argsList.Add('--platform')
+    $argsList.Add($Platform)
+    if ($DryRun) { $argsList.Add('--dry-run') }
+    if ($Force) { $argsList.Add('--force') }
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @($argsList) -WorkingDirectory $ControlPlaneRoot
+    if ($res.ExitCode -ne 0) {
+        throw "DESIGN_COMPONENT_ADD_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
 Export-ModuleMember -Function @(
     'Invoke-DfDesignTokens',
     'Invoke-DfDesignSynthesize',
     'Invoke-DfDesignCompileDna',
     'Get-DfDesignRegistry',
+    'Get-DfDesignComponent',
+    'Install-DfDesignComponent',
     'Invoke-DfDesignValidateUiSpec',
     'Search-DfDesignCatalog',
     'Get-DfDesignThemes',

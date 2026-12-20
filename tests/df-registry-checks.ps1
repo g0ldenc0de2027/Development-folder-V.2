@@ -19,11 +19,11 @@ $regJson = ($regRaw -join "`n") | ConvertFrom-Json
 Assert-That (
     $regJson.status -ceq 'pass' -and
     [int]$regJson.cliCount -eq 22 -and
-    [int]$regJson.mcpCount -eq 40 -and
+    [int]$regJson.mcpCount -eq 41 -and
     [int]$regJson.profileCount -eq 9 -and
     [int]$regJson.tierCount -eq 3 -and
     [int]$regJson.ndaCount -eq 3
-) 'Studio registry matches live CLI (22), MCP (40), profiles (9), tiers (3), and NDA levels (3)'
+) 'Studio registry matches live CLI (22), MCP (41), profiles (9), tiers (3), and NDA levels (3)'
 
 # 2. Fail-closed drift detection on mutated fixture
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-reg-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
