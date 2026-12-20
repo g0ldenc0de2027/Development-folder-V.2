@@ -1,0 +1,34 @@
+// Exercise previously reviewed, hash-pinned offline kits. No input scripts run on the host.
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { validate, digest } from './offline.mjs'
+
+const [root, file, pin, filter] = process.argv.slice(2)
+const bytes=readFileSync(file)
+if(createHash('sha256').update(bytes).digest('hex')!==pin) throw Error('MATRIX_APPROVAL')
+const matrix=JSON.parse(bytes)
+const catalog=JSON.parse(readFileSync(new URL('../../config/project-profiles.json',import.meta.url))).profiles
+const suite=catalog.filter(p=>!filter || filter===p.id)
+if(!suite.length) throw Error('PROFILE')
+for(const {id} of suite) for(const mode of ['bootstrap','release']) {
+  for(const phase of ['good','bad','good']) {
+    const key=[id,mode,phase].join('-')
+    const manifest=join(root,key+'.json')
+    if(digest(manifest)!==matrix[key]) throw Error('KIT_APPROVAL')
+    const m=JSON.parse(readFileSync(manifest))
+    validate(m)
+    if(m.mode!==mode || m.profiles.length!==1 || m.profiles[0]!==id) throw Error('PROFILE')
+    const result=spawnSync(process.execPath,[join(import.meta.dirname,'offline.mjs'),'run',
+      join(root,'store'),manifest,matrix[key]],{encoding:'utf8',timeout:390000})
+    const outcome=JSON.parse(result.stdout)
+    const expected=phase==='good'?'PASS':id==='dotnet-api'?'BLOCKED':'FAIL'
+    const fromEnd={'ts-web':1,'rust-service':1}
+    const step=expected==='FAIL'?m.steps.length-(fromEnd[id]??0):undefined
+    const ok=(expected!=='BLOCKED' || outcome.reason==='VERSION_MISMATCH') && outcome.failedStep===step && outcome.approval===matrix[key] && outcome.status===expected &&
+      result.status===(expected==='PASS'?0:1)
+    console.log(JSON.stringify({key,expected,status:outcome.status,reason:outcome.reason,failedStep:outcome.failedStep,ok,approval:matrix[key]}))
+    if(!ok) process.exitCode=1
+  }
+}
