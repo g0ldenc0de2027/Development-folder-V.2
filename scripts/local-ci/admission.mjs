@@ -45,7 +45,8 @@ export function verify(policy, reports, checks) {
 }
 
 export function afterMerge(policy, actual) {
-  if(!revision(policy.tree) || !revision(policy.head) || !revision(actual.sha) ||
+  if(typeof policy.repository!=='string' || !policy.repository || actual.repository!==policy.repository ||
+    !revision(policy.tree) || !revision(policy.head) || !revision(actual.sha) ||
     actual.tree!==policy.tree || actual.checkedSha!==actual.sha || actual.ci!=='success' ||
     !revision(policy.base) || actual.parent!==policy.base) return 'INCIDENT'
   return actual.branch===policy.head && actual.inUse===false?'CLEANUP_ELIGIBLE':'KEEP_BRANCH'

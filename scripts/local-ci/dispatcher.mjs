@@ -126,7 +126,7 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         return project;
       });
     },
-    submit(input, approved, request, parent = null) {
+    submit(input, approved, request, parent = null, revision = null) {
       const {plan,digest} = compilePlan(input,allowed);
       check(digest === approved, 'PLAN_CHANGED');
       id(request);
@@ -141,6 +141,7 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         write('INSERT OR IGNORE INTO plans VALUES(?,?,?)',digest,plan.project,JSON.stringify(plan));
         let last = get('SELECT * FROM runs WHERE plan=? ORDER BY attempt DESC LIMIT 1',digest);
         if (parent !== null) {
+          if(revision!==null) check(get('SELECT max(seq) AS n FROM events WHERE run=?',parent).n===revision,'STALE_RUN');
           check(last && last.id === parent && ['failed','interrupted','blocked'].includes(last.state),'NOT_RETRYABLE');
         }
         let run = last?.id;
@@ -205,22 +206,24 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
       return tx(()=>({
         projects:db.prepare('SELECT id FROM projects ORDER BY id').all(),
         runs:db.prepare(`SELECT r.id,r.state,r.attempt,r.plan,p.project,p.body,
-          l.expires,NOT EXISTS(SELECT 1 FROM runs n WHERE n.parent=r.id) AS latest
+          l.expires,(SELECT max(seq) FROM events WHERE run=r.id) AS revision,NOT EXISTS(SELECT 1 FROM runs n WHERE n.parent=r.id) AS latest
           FROM runs r JOIN plans p ON r.plan=p.digest LEFT JOIN leases l ON l.run=r.id
           ORDER BY r.rowid DESC LIMIT 500`).all(),
         events:db.prepare(`SELECT e.seq,e.run,e.kind,e.at FROM events e
           ORDER BY seq DESC LIMIT 2000`).all()
       }));
     },
-    control(run,action) {
+    control(run,action,revision) {
+      check(Number.isSafeInteger(revision) && revision>0,'STALE_RUN');
       id(run);
       if(action==='retry') {
         const row=get('SELECT p.body,r.plan FROM runs r JOIN plans p ON r.plan=p.digest WHERE r.id=?',run);
         check(row,'UNKNOWN_RUN');
         const {version,...input}=JSON.parse(row.body);
-        return this.submit(input,row.plan,randomUUID(),run);
+        return this.submit(input,row.plan,randomUUID(),run,revision);
       }
       return tx(()=>{
+        check(get('SELECT max(seq) AS n FROM events WHERE run=?',run).n===revision,'STALE_RUN');
         check(['hold','resume'].includes(action),'BAD_ACTION');
         const [from,to]=action==='hold'?['queued','held']:['held','queued'];
         check(write('UPDATE runs SET state=? WHERE id=? AND state=?',to,run,from).changes===1,'STALE_RUN');

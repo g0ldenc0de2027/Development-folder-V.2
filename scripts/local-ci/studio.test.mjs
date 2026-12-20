@@ -46,7 +46,8 @@ test('R22–24 changed base, revoked decision, lost response and newer branch',a
   assert.equal(writes,0)
   for(let i=0;i<2;i++) assert.equal(await reconcile(input,consent,adapter),'APPLIED')
   assert.equal(writes,1)
-  const main={sha:p.merge,checkedSha:p.merge,ci:'success',tree:p.tree,parent:p.base,branch:p.head,inUse:false}
+  const main={repository:p.repository,sha:p.merge,checkedSha:p.merge,ci:'success',tree:p.tree,parent:p.base,branch:p.head,inUse:false}
+  for(const repository of [undefined,'team/other']) assert.equal(afterMerge(p,{...main,repository}),'INCIDENT')
   assert.equal(afterMerge(p,main),'CLEANUP_ELIGIBLE')
   assert.equal(afterMerge(p,{...main,tree:p.head}),'INCIDENT')
   assert.equal(afterMerge(p,{...main,branch:p.tree}),'KEEP_BRANCH')
@@ -74,18 +75,21 @@ test('R25 R27 HTTP and CLI parity, origin checks, hold across restart and retry'
   const key=html.match(/nonce="([0-9a-f]+)"/)[1]
   const post=url=>fetch(origin+'/'+url,{method:'POST',headers:{origin,'x-studio':key}})
   assert.equal((await fetch(origin+'/hold/'+run,{method:'POST'})).status,403)
+  const rev=()=>db.history(run).at(-1).seq
+  const stale=cli('show').runs[0].revision
   for(let i=0;i<10;i++){
-    const state=await (await post((i%2?'resume/':'hold/')+run)).json()
+    const state=await (await post((i%2?'resume/':'hold/')+run+'/'+rev())).json()
     assert.deepEqual(state.runs,cli('show').runs)
   }
-  db.control(run,'hold')
+  assert.equal((await post('hold/'+run+'/'+stale)).status,409)
+  db.control(run,'hold',rev())
   db.close()
   db=open()
   assert.equal(db.claim(),null)
-  db.control(run,'resume')
+  db.control(run,'resume',rev())
   const lease=db.claim()
-  assert.throws(()=>db.control(run,'hold'))
+  assert.throws(()=>db.control(run,'hold',rev()))
   db.finish(lease,[{id:'check',code:1},{id:'test',code:1}])
-  assert.notEqual(db.control(run,'retry'),run)
-  assert.throws(()=>db.control(run,'retry'))
+  assert.notEqual(db.control(run,'retry',rev()),run)
+  assert.throws(()=>db.control(run,'retry',rev()))
 })

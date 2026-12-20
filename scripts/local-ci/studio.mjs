@@ -38,9 +38,9 @@ export function serve(db,view) {
       return res.writeHead(403).end()
     try {
       if(req.url!=='/status') {
-        const action=req.url.match(/^\/(hold|resume|retry)\/([a-z0-9.-]+)$/)
+        const action=req.url.match(/^\/(hold|resume|retry)\/([a-z0-9.-]+)\/([0-9]+)$/)
         if(!action) return res.writeHead(404).end()
-        db.control(action[2],action[1])
+        db.control(action[2],action[1],Number(action[3]))
       }
       res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(view()))
     } catch { res.writeHead(409).end() }

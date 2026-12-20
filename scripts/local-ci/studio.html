@@ -61,7 +61,7 @@ function draw(){
    if(r.reason!==r.state)add(card,'p',t(r.reason))
    if(r.expires)add(card,'p',t('until')+' '+new Date(r.expires).toLocaleTimeString())
    for(const j of r.jobs)add(card,'p',j.platform+' / '+j.id+' · '+t('needs')+' '+(j.needs.join(', ')||'—'))
-   for(const action of r.actions)add(card,'button',t(action),()=>load('/'+action+'/'+r.id))
+   for(const action of r.actions)add(card,'button',t(action),()=>load('/'+action+'/'+r.id+'/'+r.revision))
  }
  if(!main.children.length)add(main,'article',t('empty'))
  add(main,'small',t('limit'))
