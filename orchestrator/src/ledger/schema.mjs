@@ -257,6 +257,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     independence_score      REAL NOT NULL,
     head_sha                TEXT NOT NULL,
     base_sha                TEXT,
+    spec_epoch              TEXT,
     diff_digest             TEXT NOT NULL,
     verdict                 TEXT NOT NULL CHECK (verdict IN ('APPROVE','CHANGES_REQUESTED','REJECT','SUPERSEDED')),
     findings_json           TEXT NOT NULL,

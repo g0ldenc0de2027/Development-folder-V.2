@@ -132,6 +132,7 @@ function migrateLegacyLedgerIfNeeded(db) {
   const permitNeedsWriteScopeDigest = permitCols.length > 0 && !permitCols.includes('write_scope_digest');
   const reviewCols = db.prepare('PRAGMA table_info(reviews)').all().map((c) => c.name);
   const reviewNeedsBaseSha = reviewCols.length > 0 && !reviewCols.includes('base_sha');
+  const reviewNeedsSpecEpoch = reviewCols.length > 0 && !reviewCols.includes('spec_epoch');
 
   const runsNeedsRebuild =
     runsMaster &&
@@ -148,7 +149,7 @@ function migrateLegacyLedgerIfNeeded(db) {
     ['cli_last_checked_utc', 'TEXT']
   ].filter(([col]) => !statsCols.includes(col));
 
-  if (!runsNeedsRebuild && statsMissingCols.length === 0 && !permitNeedsWriteScopeDigest && !reviewNeedsBaseSha && userVer >= SCHEMA_VERSION) {
+  if (!runsNeedsRebuild && statsMissingCols.length === 0 && !permitNeedsWriteScopeDigest && !reviewNeedsBaseSha && !reviewNeedsSpecEpoch && userVer >= SCHEMA_VERSION) {
     return;
   }
 
@@ -243,6 +244,12 @@ function migrateLegacyLedgerIfNeeded(db) {
   if (reviewNeedsBaseSha) {
     withImmediateTx(db, () => {
       db.exec('ALTER TABLE reviews ADD COLUMN base_sha TEXT;');
+    });
+  }
+
+  if (reviewNeedsSpecEpoch) {
+    withImmediateTx(db, () => {
+      db.exec('ALTER TABLE reviews ADD COLUMN spec_epoch TEXT;');
     });
   }
 

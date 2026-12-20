@@ -382,6 +382,103 @@ try {
     Assert-ThrowsCode { Approve-DfTemplateInboxItem -TemplateRoot $tplRoot -Id '../evil' } 'TEMPLATE_FEEDBACK_INVALID_ID' 'Approve rejects traversal id fail-closed'
     Assert-ThrowsCode { Deny-DfTemplateInboxItem -TemplateRoot $tplRoot -Id '../evil' -Reason 'bad' } 'TEMPLATE_FEEDBACK_INVALID_ID' 'Deny rejects traversal id fail-closed'
 
+    # 13. Audit A3 R05: removeConflicts must never report up_to_date
+    $r05Tpl = Join-Path $scratchRoot 'r05-tpl'
+    $r05Proj = Join-Path $scratchRoot 'r05-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $r05Tpl 'scripts'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $r05Tpl 'config'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/template-feedback.json'), (Join-Path $r05Tpl 'config/template-feedback.json'))
+    [IO.File]::Copy((Join-Path $repoRoot 'AGENTS.md'), (Join-Path $r05Tpl 'AGENTS.md'))
+    [IO.File]::WriteAllText((Join-Path $r05Tpl 'scripts/df.ps1'), "`$cliVersion = '1.0.0-v1'`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r05Tpl 'scripts/rem.ps1'), "Write-Output 'base'`n", $utf8)
+    $null = Copy-DfTemplateClone -SourceRoot $r05Tpl -Destination $r05Proj -LinkTemplate
+    [IO.File]::WriteAllText((Join-Path $r05Proj 'scripts/rem.ps1'), "Write-Output 'local-edit'`n", $utf8)
+    [IO.File]::Delete((Join-Path $r05Tpl 'scripts/rem.ps1'))
+    $r05Chk = (Invoke-DfCli -Arguments @('template', 'check-updates', '-ProjectRoot', $r05Proj, '-Json')).StdOut | ConvertFrom-Json
+    Assert-That (
+        $r05Chk.status -ceq 'manual_resolution_required' -and
+        $r05Chk.manualResolutionRequired -eq $true -and
+        $r05Chk.hasRemoveConflicts -eq $true -and
+        (@($r05Chk.removeConflicts) -ccontains 'scripts/rem.ps1')
+    ) 'R05: check-updates surfaces manual_resolution_required on removeConflicts'
+    $r05UpgNoPrune = Invoke-DfTemplateUpgrade -ProjectRoot $r05Proj
+    Assert-That (
+        $r05UpgNoPrune.status -ceq 'manual_resolution_required' -and
+        $r05UpgNoPrune.manualResolutionRequired -eq $true -and
+        (@($r05UpgNoPrune.removeConflicts) -ccontains 'scripts/rem.ps1')
+    ) 'R05: upgrade without -PruneRemoved returns manual_resolution_required instead of up_to_date'
+    Assert-ThrowsCode { Invoke-DfTemplateUpgrade -ProjectRoot $r05Proj -PruneRemoved -DryRun } 'TEMPLATE_UPGRADE_CONFLICTS' 'R05: upgrade -PruneRemoved -DryRun stays fail-closed'
+
+    # 14. Audit A3 R04: atomic compensation on locked upgrade/rollback + lineage check
+    $r04Tpl = Join-Path $scratchRoot 'r04-tpl'
+    $r04Proj = Join-Path $scratchRoot 'r04-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $r04Tpl 'scripts'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $r04Tpl 'config'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/template-feedback.json'), (Join-Path $r04Tpl 'config/template-feedback.json'))
+    [IO.File]::Copy((Join-Path $repoRoot 'AGENTS.md'), (Join-Path $r04Tpl 'AGENTS.md'))
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/df.ps1'), "`$cliVersion = '1.0.0-v1'`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/a.ps1'), "1`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/z.ps1'), "1`n", $utf8)
+    $null = Copy-DfTemplateClone -SourceRoot $r04Tpl -Destination $r04Proj -LinkTemplate
+    [void][IO.Directory]::CreateDirectory((Join-Path $r04Proj 'src'))
+    [IO.File]::WriteAllText((Join-Path $r04Proj 'src/user-local.txt'), "keep-me`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/df.ps1'), "`$cliVersion = '1.0.0-v2'`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/a.ps1'), "2`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/z.ps1'), "2`n", $utf8)
+
+    # Case A: hold lock on scripts/z.ps1 during upgrade -> disk must compensate cleanly back to 1,1
+    $lockZ = [IO.File]::Open((Join-Path $r04Proj 'scripts/z.ps1'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $upgFailed = $false
+    try {
+        try { $null = Invoke-DfTemplateUpgrade -ProjectRoot $r04Proj } catch { $upgFailed = $true }
+    } finally {
+        $lockZ.Dispose()
+    }
+    Assert-That (
+        $upgFailed -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/a.ps1'), $utf8).Trim() -ceq '1') -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/z.ps1'), $utf8).Trim() -ceq '1') -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'src/user-local.txt'), $utf8).Trim() -ceq 'keep-me')
+    ) 'R04-A: failed upgrade on locked z.ps1 compensates a.ps1 back to 1 without touching user file'
+
+    $r04Upg1 = Invoke-DfTemplateUpgrade -ProjectRoot $r04Proj
+    Assert-That (
+        $r04Upg1.status -ceq 'upgraded' -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/a.ps1'), $utf8).Trim() -ceq '2') -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/z.ps1'), $utf8).Trim() -ceq '2')
+    ) 'R04-A: retry upgrade after lock release reaches clean 2,2 state'
+
+    # Case B: hold lock on scripts/z.ps1 during rollback -> disk must compensate cleanly back to 2,2
+    $lockZ2 = [IO.File]::Open((Join-Path $r04Proj 'scripts/z.ps1'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $rbFailed = $false
+    try {
+        try { $null = Restore-DfTemplateRollback -ProjectRoot $r04Proj -BackupId $r04Upg1.backupId } catch { $rbFailed = $true }
+    } finally {
+        $lockZ2.Dispose()
+    }
+    Assert-That (
+        $rbFailed -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/a.ps1'), $utf8).Trim() -ceq '2') -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/z.ps1'), $utf8).Trim() -ceq '2')
+    ) 'R04-B: failed rollback on locked z.ps1 compensates a.ps1 back to 2'
+
+    # Case C: upgrade v2 -> v3 adding b.ps1; reject direct rollback to UPG-1 even with -Force; LIFO succeeds
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/df.ps1'), "`$cliVersion = '1.0.0-v3'`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r04Tpl 'scripts/b.ps1'), "3`n", $utf8)
+    $r04Upg2 = Invoke-DfTemplateUpgrade -ProjectRoot $r04Proj
+    Assert-ThrowsCode { Restore-DfTemplateRollback -ProjectRoot $r04Proj -BackupId $r04Upg1.backupId } 'TEMPLATE_ROLLBACK_LINEAGE_MISMATCH' 'R04-C: direct rollback to older backup rejected'
+    Assert-ThrowsCode { Restore-DfTemplateRollback -ProjectRoot $r04Proj -BackupId $r04Upg1.backupId -Force } 'TEMPLATE_ROLLBACK_LINEAGE_MISMATCH' 'R04-C: lineage check enforced even with -Force'
+    $r04Rb2 = Restore-DfTemplateRollback -ProjectRoot $r04Proj -BackupId $r04Upg2.backupId
+    $r04Rb1 = Restore-DfTemplateRollback -ProjectRoot $r04Proj -BackupId $r04Upg1.backupId
+    Assert-That (
+        $r04Rb2.status -ceq 'rolled_back' -and
+        $r04Rb1.status -ceq 'rolled_back' -and
+        (-not (Test-Path -LiteralPath (Join-Path $r04Proj 'scripts/b.ps1'))) -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/a.ps1'), $utf8).Trim() -ceq '1') -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'scripts/z.ps1'), $utf8).Trim() -ceq '1') -and
+        ([IO.File]::ReadAllText((Join-Path $r04Proj 'src/user-local.txt'), $utf8).Trim() -ceq 'keep-me')
+    ) 'R04-C: LIFO rollback restores clean v1 state and removes b.ps1'
+
     Write-Output "DF-TEMPLATE-FEEDBACK-REGRESSIONS: $passed passed, 0 failed"
 } finally {
     if (Test-Path -LiteralPath $scratchRoot) {
