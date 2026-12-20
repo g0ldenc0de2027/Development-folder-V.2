@@ -6,6 +6,7 @@ Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
 
 . (Join-Path $PSScriptRoot 'ProjectFactoryTemplates.ps1')
+. (Join-Path $PSScriptRoot 'FactoryCi.ps1')
 $script:FactoryUtf8 = [Text.UTF8Encoding]::new($false, $true)
 
 function Read-ProjectProfilesCatalog {
@@ -100,7 +101,7 @@ function Get-FactoryTemplateSha {
         if ($ProfileBlob -cnotmatch '^[0-9a-f]{40}$') { return $unknown }
         $profileAtHead = Invoke-FactoryGit -WorkingDirectory $root -Arguments @('rev-parse', '--verify', ($sha + ':config/project-profiles.json'))
         if ($ProfileBlob -cne $profileAtHead) { return $unknown }
-        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/ProjectFactoryTemplates.ps1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/KbIndexStorage.ps1', 'scripts/lib/KbIndexFederation.ps1', 'scripts/lib/KbIndexInbox.ps1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1')
+        $inputs = @('scripts/df.ps1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/ProjectFactoryTemplates.ps1', 'scripts/lib/FactoryCi.ps1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/KbIndexStorage.ps1', 'scripts/lib/KbIndexFederation.ps1', 'scripts/lib/KbIndexInbox.ps1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1')
         $objects = foreach ($file in $inputs) { $sha + ':' + $file }
         $expected = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('rev-parse') + $objects)
         $actual = Invoke-FactoryGit -WorkingDirectory $root -Arguments (@('hash-object', '--no-filters', '--') + $inputs)
@@ -303,23 +304,12 @@ function New-DfProject {
         source             = 'df-new-baseline'
     }
 
-    $miseTools = [ordered]@{}
+    $bundle = New-FactoryCiBundle -Name $Name -Selected $selectedProfiles.ToArray() -CiMode $CiMode
+    $miseTools = $bundle.plan.tools
     $extensions = [Collections.Generic.List[string]]::new()
-    $ciSteps = [Collections.Generic.List[string]]::new()
     foreach ($sp in $selectedProfiles) {
-        foreach ($tk in $sp['miseTools'].Keys) { $miseTools[$tk] = [string]$sp['miseTools'][$tk] }
         foreach ($ext in @($sp['devcontainerExtensions'])) {
-            if (-not $extensions.Contains([string]$ext)) { $extensions.Add([string]$ext) }
-        }
-        $selectedCmds = if ($CiMode -ceq 'release' -and $sp.ContainsKey('releaseCiCommands') -and @($sp['releaseCiCommands']).Count -gt 0) {
-            @($sp['releaseCiCommands'])
-        } elseif ($sp.ContainsKey('bootstrapCiCommands') -and @($sp['bootstrapCiCommands']).Count -gt 0) {
-            @($sp['bootstrapCiCommands'])
-        } else {
-            @($sp['ciCommands'])
-        }
-        foreach ($cmd in $selectedCmds) {
-            if (-not $ciSteps.Contains("      - run: $cmd")) { $ciSteps.Add("      - run: $cmd") }
+            if (!$extensions.Contains([string]$ext)) { $extensions.Add([string]$ext) }
         }
     }
 
@@ -928,68 +918,7 @@ function New-DfProject {
     $files['CLAUDE.md'] = "See AGENTS.md (``tier=$Tier``, ``risk=$RiskProfile``, ``nda=$NdaLevel``)."
     $files['GEMINI.md'] = "See AGENTS.md (``tier=$Tier``, ``risk=$RiskProfile``, ``nda=$NdaLevel``)."
 
-    $ciLines = [Collections.Generic.List[string]]::new()
-    $ciLines.Add("name: ci-$Name")
-    $ciLines.Add('')
-    $ciLines.Add('on:')
-    $ciLines.Add('  pull_request:')
-    $ciLines.Add('  push:')
-    $ciLines.Add('    branches: [main]')
-    $ciLines.Add('')
-    $ciLines.Add('permissions:')
-    $ciLines.Add('  contents: read')
-    $ciLines.Add('')
-    $ciLines.Add('jobs:')
-    $ciLines.Add('  verify:')
-    $ciLines.Add('    runs-on: ubuntu-latest')
-    $ciLines.Add('    timeout-minutes: 20')
-    $ciLines.Add('    steps:')
-    $ciLines.Add('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1')
-    $ciLines.Add('      - name: Walking Skeleton Spec Check')
-    $ciLines.Add('        run: test -f spec/spec.md && test -f plan/lifecycle-state.json')
-    if ($seenProf.Contains('ts-web') -or $seenProf.Contains('flutter-app')) {
-        $ciLines.Add('      - name: Design System Artifacts Check')
-        $ciLines.Add('        run: test -f design/design-brief.json && test -f design/design-dna.json && test -f design/ux-states.json')
-    }
-    if ($miseTools.Count -gt 0) {
-        $ciLines.Add('      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2')
-    }
-    if ($seenProf.Contains('flutter-app')) {
-        $ciLines.Add('      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2')
-    }
-    foreach ($s in $ciSteps) { $ciLines.Add($s) }
-    $files['.github/workflows/ci.yml'] = ($ciLines -join "`n")
-    # Local CI shares the resolved commands and ordering with the hosted workflow.
-    $localSteps = @($ciLines | Where-Object { $_ -match '^ +(- )?run: ' } | ForEach-Object { $_ -replace '^ +(- )?run: ', '' })
-    if ($localSteps.Count -lt 2) { throw 'FACTORY_LOCAL_CI_EMPTY' }
-    $files['scripts/local-ci.sh'] = (@(
-        '#!/usr/bin/env bash',
-        'set -euo pipefail',
-        'umask 077',
-        'cd "$(dirname "$0")/.."',
-        'sha=$(git rev-parse --verify HEAD)',
-        '[[ $# == 1 && "$1" == "$sha" ]] || { echo "Expected approved HEAD" >&2; exit 2; }',
-        'git diff --quiet HEAD -- scripts/local-ci.sh || exit 3',
-        'git ls-files --error-unmatch scripts/local-ci.sh >/dev/null',
-        'reports=$(git rev-parse --absolute-git-dir)/local-ci',
-        'mkdir -p "$reports"',
-        'report=$(mktemp "$reports/$sha.XXXXXXXX")',
-        'echo "Report $report"',
-        'work=$(mktemp -d)',
-        'trap ''rm -rf -- "$work"'' EXIT',
-        'git clone -q --no-local --no-checkout --single-branch -- . "$work/repo"',
-        'git -C "$work/repo" remote remove origin',
-        'git -C "$work/repo" checkout -q --detach "$sha"',
-        '(',
-        'cd "$work/repo"',
-        'echo "revision=$sha"',
-        ('echo "profiles=' + ($Profiles -join ',') + ' mode=' + $CiMode + '"')
-    ) + @($localSteps | ForEach-Object { '( ' + $_ + ' )' }) + @(
-        ') 2>&1 | tee "$report"',
-        '[[ $(git rev-parse HEAD) == "$sha" ]] || exit 4',
-        'echo "PASS $sha" | tee -a "$report"'
-    )) -join "`n"
-
+    foreach ($rel in $bundle.files.Keys) { $files[$rel] = $bundle.files[$rel] }
 
     Add-FactoryStackTemplates -files $files -Name $Name -seenProf $seenProf -ControlPlaneRoot $ControlPlaneRoot -Tier $Tier -NdaLevel $NdaLevel -IdentityMode $IdentityMode -PaletteMode $PaletteMode -DesignArchetype $DesignArchetype
     if ($seenProf.Contains('docker-infra')) {
@@ -1331,6 +1260,7 @@ function Test-DfStackCompatibility {
 Export-ModuleMember -Function @(
     'Get-DfProjectProfiles',
     'New-DfProject',
+    'Invoke-DfCiProject',
     'Get-DfStackProfileContract',
     'Test-DfStackCompatibility'
 )
