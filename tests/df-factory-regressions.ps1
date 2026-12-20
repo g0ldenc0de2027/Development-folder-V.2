@@ -80,6 +80,7 @@ try {
     # 3. Multi-stack C3 project creation (all 9 profiles, Full risk profile SDD)
     $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack') -Tier 'C3' -RiskProfile 'Full' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
     $projDir = $created.targetDir
+    . (Join-Path $PSScriptRoot 'df-factory-ci-checks.ps1')
     $localRunner = [IO.File]::ReadAllText((Join-Path $projDir 'scripts/local-ci.sh'))
     $workflow = Get-Content -LiteralPath (Join-Path $projDir '.github/workflows/ci.yml')
     $steps = @($workflow | Where-Object { $_ -match '^ +(- )?run: ' } | ForEach-Object { $_ -replace '^ +(- )?run: ', '' })
@@ -191,7 +192,7 @@ try {
             return $child.StandardOutput.ReadToEnd().Trim()
         } finally { $child.Dispose() }
     }
-    $sourceInputs = @('scripts/df.ps1', 'scripts/lib/DfCliHelpers.psm1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/ProjectFactoryTemplates.ps1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/KbIndexStorage.ps1', 'scripts/lib/KbIndexFederation.ps1', 'scripts/lib/KbIndexInbox.ps1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1', 'config/git-empty.config', 'config/project-profiles.json')
+    $sourceInputs = @('scripts/df.ps1', 'scripts/lib/DfCliHelpers.psm1', 'scripts/lib/ProjectFactory.psm1', 'scripts/lib/ProjectFactoryTemplates.ps1', 'scripts/lib/FactoryCi.ps1', 'scripts/lib/KbIndex.psm1', 'scripts/lib/KbIndexStorage.ps1', 'scripts/lib/KbIndexFederation.ps1', 'scripts/lib/KbIndexInbox.ps1', 'scripts/lib/TempGuard.psm1', 'scripts/lib/GitIdentity.psm1', 'config/git-empty.config', 'config/project-profiles.json')
     if (Test-Path -LiteralPath (Join-Path $repoRoot '.git')) {
         $templateSha = Invoke-OriginTestGit $repoRoot @('rev-parse', '--verify', 'HEAD^{commit}')
         $pending = Invoke-OriginTestGit $repoRoot (@('diff', '--no-ext-diff', '--name-only', 'HEAD', '--') + $sourceInputs)
