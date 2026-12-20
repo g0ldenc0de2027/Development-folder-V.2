@@ -21,6 +21,16 @@ async function build() {
     minify: true,
     legalComments: 'none',
     treeShaking: true,
+    plugins: [{
+      name: 'compact-ui-html-templates',
+      setup(b) {
+        b.onLoad({ filter: /[\\/]src[\\/]ui[\\/].*\.mjs$/ }, async (args) => {
+          const raw = await fs.readFile(args.path, 'utf8');
+          const contents = raw.replace(/(?<!=)>\r?\n[ \t]+(?=<\/?[a-zA-Z])/g, '>');
+          return { contents, loader: 'js' };
+        });
+      },
+    }],
   });
 
   const jsCode = bundled.outputFiles[0].text;
@@ -47,7 +57,8 @@ async function build() {
 
   const html = template
     .replace('/*__INLINE_CSS__*/', () => cssCode)
-    .replace('/*__INLINE_JS__*/', () => jsCode.replace(/<\/script/gi, '<\\/script'));
+    .replace('/*__INLINE_JS__*/', () => jsCode.replace(/<\/script/gi, '<\\/script'))
+    .replace(/\r\n/g, '\n');
 
   if (Buffer.byteLength(html, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('BUNDLE_TOO_LARGE_EXCEEDS_2MIB');
