@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -481,8 +481,10 @@ try {
 
     # 2f. T-230 intake_audit, contract_audit, and spec_scaffold_tests_preview MCP tools
     [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'contracts'))
-    [IO.File]::WriteAllText((Join-Path $projRoot 'intake/protocol.md'), "# Protocol`n| # | Fact | Interpretation | ASM- |`n|---|---|---|---|`n| 1 | Need auth | Token endpoint | ASM-001 |`n", $utf8)
-    [IO.File]::WriteAllText((Join-Path $projRoot 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n| Q-001 | B01 | Ok? | NORMAL | owner | RESOLVED | Yes |`n", $utf8)
+    $mcpTraps = (1..12 | ForEach-Object { "- [x] B$('{0:D2}' -f $_) Trap $_" }) -join "`n"
+    $mcpQuestions = (1..12 | ForEach-Object { "| Q-$('{0:D3}' -f $_) | B$('{0:D2}' -f $_) | Check $($_)? | NORMAL | owner | RESOLVED | Confirmed |" }) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $projRoot 'intake/protocol.md'), "# Protocol`n| # | Fact | Interpretation | ASM- |`n|---|---|---|---|`n| 1 | Need auth | Token endpoint | ASM-001 |`n`n$mcpTraps`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $projRoot 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n$mcpQuestions`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $projRoot 'contracts/openapi.yaml'), "openapi: 3.1.0`ninfo:`n  title: MCP API`n  version: 1.0.0`npaths:`n  /health:`n    get:`n      responses:`n        '200':`n          description: OK`n        'default':`n          description: Error`n          content:`n            application/problem+json:`n              schema:`n                `$ref: '#/components/schemas/ProblemDetails'`ncomponents:`n  schemas:`n    ProblemDetails:`n      type: object`n      properties:`n        type: { type: string }`n        title: { type: string }`n        status: { type: integer }`n", $utf8)
 
     $iaOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"intake_audit","arguments":{"riskProfile":"Standard"}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json

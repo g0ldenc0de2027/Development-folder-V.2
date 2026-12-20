@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -29,18 +29,24 @@ function New-DfUatScript {
     $unsupportedSyntax = [Collections.Generic.List[string]]::new()
     $reqSummaries = @{}
 
+    $reqIdRegex = '((?:FR|US|NFR|SR|DR|CR|REQ|IR|UI)-\d+)'
     if (-not [string]::IsNullOrWhiteSpace($specPath)) {
-        $specLines = ([IO.File]::ReadAllText($specPath, $script:HandoverUtf8) -replace "`r`n", "`n") -split "`n"
-        foreach ($ln in $specLines) {
-            $ms = [regex]::Matches($ln, '\b((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})\b')
-            foreach ($m in $ms) {
-                $rid = $m.Groups[1].Value.ToUpperInvariant()
-                if ($reqSet.Add($rid)) {
-                    $reqIds.Add($rid)
-                    $cleanLn = (($ln -replace '^[#>*`\-\s]+', '') -replace '\|', ' ' -replace '\s+', ' ').Trim()
-                    if ($cleanLn.Length -gt 120) { $cleanLn = $cleanLn.Substring(0, 117) + '...' }
-                    $reqSummaries[$rid] = $cleanLn
+        $specRaw = [IO.File]::ReadAllText($specPath, $script:HandoverUtf8)
+        $parsedSpec = Get-DfSpecRequirements -Content $specRaw
+        foreach ($r in @($parsedSpec.Requirements)) {
+            $rid = ([string]$r.id).ToUpperInvariant()
+            if ($reqSet.Add($rid)) {
+                $reqIds.Add($rid)
+                $summaryText = if (-not [string]::IsNullOrWhiteSpace([string]$r.title)) {
+                    [string]$r.title
+                } elseif (-not [string]::IsNullOrWhiteSpace([string]$r.description)) {
+                    [string]$r.description
+                } else {
+                    $rid
                 }
+                $cleanLn = ($summaryText -replace '\|', ' ' -replace '\s+', ' ').Trim()
+                if ($cleanLn.Length -gt 120) { $cleanLn = $cleanLn.Substring(0, 117) + '...' }
+                $reqSummaries[$rid] = $cleanLn
             }
         }
     }
@@ -81,21 +87,24 @@ function New-DfUatScript {
                     $title = $Matches[2].Trim()
                     $scenReqRefs = [Collections.Generic.List[string]]::new()
                     foreach ($tg in $pendingTags) {
-                        if ($tg -match '^((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})$') {
+                        if ($tg -match "^$reqIdRegex$") {
                             $up = $Matches[1].ToUpperInvariant()
                             if ($scenReqRefs -cnotcontains $up) { $scenReqRefs.Add($up) }
                         }
                     }
                     if ($scenReqRefs.Count -eq 0) {
                         foreach ($ft in $featureTags) {
-                            if ($ft -match '^((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})$') {
+                            if ($ft -match "^$reqIdRegex$") {
                                 $up = $Matches[1].ToUpperInvariant()
                                 if ($scenReqRefs -cnotcontains $up) { $scenReqRefs.Add($up) }
                             }
                         }
                     }
-                    if ($scenReqRefs.Count -eq 0 -and $title -match '\b((?:FR|NFR|SR|DR|IR|UI)-\d{3,4})\b') {
-                        $scenReqRefs.Add($Matches[1].ToUpperInvariant())
+                    if ($scenReqRefs.Count -eq 0) {
+                        foreach ($tm in [regex]::Matches($title, "\b$reqIdRegex\b", 'IgnoreCase')) {
+                            $up = $tm.Groups[1].Value.ToUpperInvariant()
+                            if ($scenReqRefs -cnotcontains $up) { $scenReqRefs.Add($up) }
+                        }
                     }
                     $effectiveTags = [Collections.Generic.List[string]]::new()
                     foreach ($ft in $featureTags) { if ($effectiveTags -cnotcontains $ft) { $effectiveTags.Add($ft) } }
@@ -107,7 +116,7 @@ function New-DfUatScript {
                             [void]$unknownReqSet.Add($rr)
                         }
                     }
-                    $reqRef = if ($scenReqRefs.Count -gt 0) { $scenReqRefs[0] } else { 'GENERAL' }
+                    $reqRef = if ($scenReqRefs.Count -gt 0) { ($scenReqRefs -join ', ') } else { 'GENERAL' }
                     $current = [ordered]@{
                         id       = ''
                         reqId    = $reqRef
@@ -247,6 +256,18 @@ function New-DfUatScript {
         [IO.File]::WriteAllBytes($writtenAct, $script:HandoverUtf8.GetBytes($actMd))
     }
 
+    $linkedReqIdsList = @($reqIds | Where-Object { $linkedReqSet.Contains($_) })
+    $emittedReqSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($sc in $scenarios) {
+        foreach ($rr in @($sc.reqIds)) {
+            if ($reqSet.Contains([string]$rr)) { [void]$emittedReqSet.Add([string]$rr) }
+        }
+    }
+    $parityVerified = ($emittedReqSet.Count -eq $linkedReqIdsList.Count)
+    foreach ($lid in $linkedReqIdsList) {
+        if (-not $emittedReqSet.Contains([string]$lid)) { $parityVerified = $false }
+    }
+
     return [pscustomobject][ordered]@{
         status                = 'ok'
         projectName           = $projName
@@ -255,8 +276,11 @@ function New-DfUatScript {
         requirementsLinked    = $linkedKnownCount
         requirementsExecuted  = 0
         requirementsAccepted  = 0
+        specRequirementIds    = @($reqIds)
+        linkedRequirementIds  = @($linkedReqIdsList)
         unlinkedRequirements  = @($unlinkedRequirements)
         unknownRequirements   = @($unknownReqList)
+        parityVerified        = $parityVerified
         unsupportedSyntax     = @($unsupportedSyntax)
         scenarioCount         = $scenarios.Count
         requirementIds        = @($reqIds)
