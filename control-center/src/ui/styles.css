@@ -1570,6 +1570,35 @@ textarea:focus-visible,
   outline: var(--df-c-focus-width, 2px) solid var(--df-focus-ring, var(--accent));
   outline-offset: var(--df-c-focus-gap, 2px);
 }
+.ds-rubric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  margin-block: 8px;
+}
+.ds-rubric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border: 1px solid var(--df-border-subtle, var(--border-1));
+  border-radius: var(--df-c-card-radius, 12px);
+  background: var(--df-surface-panel, var(--bg-2));
+}
+.ds-rubric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--df-type-caption, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.ds-rubric-meter {
+  inline-size: 100%;
+  block-size: 8px;
+  accent-color: var(--df-action-primary, var(--accent));
+}
 @media (prefers-reduced-motion: reduce) {
   .ds-scheme-card { transition: none; }
 }
