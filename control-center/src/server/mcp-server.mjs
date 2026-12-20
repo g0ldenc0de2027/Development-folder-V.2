@@ -193,6 +193,7 @@ const READ_ONLY_SUBACTIONS = new Map([
     'synthesize_concepts',
     'validate_uispec',
     'lint_snippet',
+    'fix_snippet',
   ].includes(args?.action)],
   ['app_token_craft_guard_config', (args) => args?.action === 'get'],
 ]);

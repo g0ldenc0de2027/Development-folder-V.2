@@ -28,11 +28,21 @@ The summary counts every task received for the project. Details cover the first 
 ## Prerequisites & Commands
 
 - **Runtime:** `Node >= 22.13.0`, `npm >= 10.0.0` (verified against `config/runtime-support.json` by `df doctor -Release`), `PowerShell >= 7.6.10`.
-- **Install & Verify:**
+- **Install & Verify (fresh clone):**
 
 ```powershell
 cd control-center
 npm ci
+npm run setup:dev
+```
+
+Equivalent explicit pipeline (`ds:generate` must run before `build`; CI runs `ds:check` independently to catch token drift):
+
+```powershell
+cd control-center
+npm ci
+npm run ds:generate
+npm run ds:check
 npm run build
 npm test
 ```
@@ -58,7 +68,7 @@ pwsh -NoProfile -File scripts/install-control-center.ps1 -PluginDir "<plugin-ins
 - **Tool Input & AuthZ:** Control Center checks arguments with its own `validateToolArgs` helper. For module tools, [`invokeTool`](src/modules/registry.mjs) checks the supported subset of each tool’s `inputSchema`. The [built-in dashboard tools](src/server/mcp-server.mjs) call the same helper directly. Write authorization and any required confirmation are separate server-side checks.
 - **CTRL-03 Protected Paths:** Paths are normalized with `path.posix.normalize` before protected-path checks (`ctrl03Safe` computed from explicit `writeSet`, `testCommand` restricted by allowlist).
 - **CSRF & Secret Hygiene:** CSRF tokens are sent only over loopback/HTTPS origins; `redaction.mjs` strips AWS/Google keys, bearer tokens, bare JWTs, lowercase passwords, and connection strings.
-- **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run build && npm test`).
+- **Supply Chain:** `control-center/package-lock.json` is tracked under `.github/dependabot.yml` (`npm` ecosystem) and scanned by `df deps audit` + hosted CI (`npm ci && npm run ds:check && npm run build && npm test`).
 
 ## Configuration lock recovery
 

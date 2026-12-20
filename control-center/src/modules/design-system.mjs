@@ -5,7 +5,7 @@ import { listIcons } from '../../design-system/icons.mjs';
 import { searchDesignCatalog, synthesizeConcepts } from '../../design-system/synthesizer.mjs';
 import { loadPortfolioFingerprints } from '../../design-system/portfolio-registry.mjs';
 import { validateUiSpec } from '../../design-system/uispec-validator.mjs';
-import { lintSource } from '../../design-system/validate.mjs';
+import { applySafeCodemods, computeIndependentRubric, lintSource } from '../../design-system/validate.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DS_ROOT = path.resolve(THIS_DIR, '..', '..', 'design-system');
@@ -51,6 +51,7 @@ export function createDesignSystemModule() {
                 'synthesize_concepts',
                 'validate_uispec',
                 'lint_snippet',
+                'fix_snippet',
                 'set_preferences',
                 'set_advisor_decision',
               ],
@@ -146,8 +147,22 @@ export function createDesignSystemModule() {
             const snippet = typeof args?.snippet === 'string' ? args.snippet : '';
             if (!snippet.trim()) throw new Error('DESIGN_SYSTEM_EMPTY_SNIPPET');
             const fileName = String(args?.fileName || 'snippet.html').trim() || 'snippet.html';
-            const report = lintSource(snippet, fileName);
-            return { action, doesNotDo: DOES_NOT_DO, report };
+            const rawReport = lintSource(snippet, fileName);
+            const rubric = computeIndependentRubric(rawReport.findings || [], { contrastPass: true });
+            const report = { ...rawReport, rubric };
+            return { action, doesNotDo: DOES_NOT_DO, report, rubric };
+          }
+
+          if (action === 'fix_snippet') {
+            const snippet = typeof args?.snippet === 'string' ? args.snippet : '';
+            if (!snippet.trim()) throw new Error('DESIGN_SYSTEM_EMPTY_SNIPPET');
+            const explicitName = String(args?.fileName || '').trim();
+            const fileName = explicitName || (/<\s*[a-z]/i.test(snippet) ? 'snippet.html' : 'snippet.css');
+            const fixed = applySafeCodemods(snippet, fileName);
+            const rawReport = lintSource(fixed.content, fileName);
+            const rubric = computeIndependentRubric(rawReport.findings || [], { contrastPass: true });
+            const report = { ...rawReport, rubric };
+            return { action, doesNotDo: DOES_NOT_DO, fixed, report, rubric };
           }
 
           if (action === 'set_preferences') {

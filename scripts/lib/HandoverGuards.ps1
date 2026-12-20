@@ -203,26 +203,71 @@ function Test-DfDeliveryClaimsGuard {
     if (-not [string]::IsNullOrWhiteSpace($PolicyManifestPath)) {
         try {
             $policyObj = Read-HandoverJsonObjectFile -Path $PolicyManifestPath -ErrorCode 'CLAIMS_POLICY_MANIFEST_INVALID'
-            $policyBound = $true
+            $policyValid = $true
+            if ($policyObj.Count -eq 0) {
+                Add-ClaimError 'CLAIMS_POLICY_MANIFEST_EMPTY' 'policyManifestPath' 'Protected policy manifest cannot be an empty object {}.'
+                $policyValid = $false
+            }
+            if ($policyObj.Contains('schemaVersion')) {
+                $pVer = $policyObj['schemaVersion']
+                if (($pVer -isnot [int] -and $pVer -isnot [long]) -or ($pVer -notin @(1, 2))) {
+                    Add-ClaimError 'CLAIMS_POLICY_SCHEMA_VERSION_INVALID' 'schemaVersion' 'Protected policy manifest schemaVersion must be integer 1 or 2.'
+                    $policyValid = $false
+                }
+            }
             if ($policyObj.Contains('expectedCommitSha') -and ($policyObj['expectedCommitSha'] -is [string]) -and -not [string]::IsNullOrWhiteSpace($policyObj['expectedCommitSha'])) {
                 if ([string]$policyObj['expectedCommitSha'] -cne [string]$ExpectedCommitSha) {
                     Add-ClaimError 'CLAIMS_POLICY_COMMIT_MISMATCH' 'expectedCommitSha' 'Expected commit SHA does not match the protected policy manifest.'
                 }
+            } elseif ($ClientContour) {
+                $hasCommitExemption = $policyObj.Contains('allowUnpinnedCommitReason') -and
+                    ($policyObj['allowUnpinnedCommitReason'] -is [string]) -and
+                    -not [string]::IsNullOrWhiteSpace($policyObj['allowUnpinnedCommitReason'])
+                if (-not $hasCommitExemption) {
+                    Add-ClaimError 'CLAIMS_POLICY_COMMIT_REQUIRED' 'expectedCommitSha' 'ClientContour policy manifest must pin expectedCommitSha (or provide allowUnpinnedCommitReason).'
+                    $policyValid = $false
+                }
             }
+            $hasEmptyCheckExemption = $policyObj.Contains('allowEmptyRequiredCheckIds') -and
+                ($policyObj['allowEmptyRequiredCheckIds'] -is [bool]) -and
+                $policyObj['allowEmptyRequiredCheckIds'] -and
+                $policyObj.Contains('waiverReason') -and
+                ($policyObj['waiverReason'] -is [string]) -and
+                -not [string]::IsNullOrWhiteSpace($policyObj['waiverReason'])
             if ($policyObj.Contains('requiredCheckIds')) {
                 if ($policyObj['requiredCheckIds'] -isnot [array] -or $policyObj['requiredCheckIds'].Count -eq 0) {
-                    Add-ClaimError 'CLAIMS_POLICY_MANIFEST_INVALID' 'requiredCheckIds' 'Protected policy manifest must define a nonempty requiredCheckIds array.'
+                    if (-not $hasEmptyCheckExemption) {
+                        Add-ClaimError 'CLAIMS_POLICY_MANIFEST_INVALID' 'requiredCheckIds' 'Protected policy manifest must define a nonempty requiredCheckIds array.'
+                        $policyValid = $false
+                    }
                 } else {
                     foreach ($pidItem in $policyObj['requiredCheckIds']) {
                         if ($pidItem -is [string] -and -not [string]::IsNullOrWhiteSpace($pidItem)) {
                             $policyRequiredCheckIds.Add($pidItem)
+                        } else {
+                            Add-ClaimError 'CLAIMS_POLICY_MANIFEST_INVALID' 'requiredCheckIds' 'Each requiredCheckId in the policy manifest must be a nonempty string.'
+                            $policyValid = $false
                         }
                     }
                 }
+            } elseif (-not $hasEmptyCheckExemption) {
+                Add-ClaimError 'CLAIMS_POLICY_REQUIRED_CHECKS_MISSING' 'requiredCheckIds' 'Protected policy manifest must define nonempty requiredCheckIds (or explicit allowEmptyRequiredCheckIds with waiverReason).'
+                $policyValid = $false
             }
-            if ($policyObj.Contains('requireSignedApprovals') -and ($policyObj['requireSignedApprovals'] -is [bool]) -and $policyObj['requireSignedApprovals']) {
-                $RequireSignedApprovals = $true
+            if ($policyObj.Contains('requireSignedApprovals') -and ($policyObj['requireSignedApprovals'] -is [bool])) {
+                if ($policyObj['requireSignedApprovals']) {
+                    $RequireSignedApprovals = $true
+                } elseif ($ClientContour) {
+                    $hasSigExemption = $policyObj.Contains('signedApprovalExemptionReason') -and
+                        ($policyObj['signedApprovalExemptionReason'] -is [string]) -and
+                        -not [string]::IsNullOrWhiteSpace($policyObj['signedApprovalExemptionReason'])
+                    if (-not $hasSigExemption) {
+                        Add-ClaimError 'CLAIMS_POLICY_SIGNED_APPROVALS_REQUIRED' 'requireSignedApprovals' 'ClientContour policy cannot disable requireSignedApprovals without signedApprovalExemptionReason.'
+                        $policyValid = $false
+                    }
+                }
             }
+            $policyBound = $policyValid
         } catch {
             Add-ClaimError 'CLAIMS_POLICY_MANIFEST_INVALID' 'policyManifestPath' 'Protected policy manifest could not be read or is invalid JSON.'
         }
@@ -278,6 +323,12 @@ function Test-DfDeliveryClaimsGuard {
         if ($ClientContour -and -not $g9SigVerified) {
             Add-ClaimError 'CLAIMS_G9_REQUIRED_BEFORE_G10' 'G9' 'G10 customer acceptance requires a verified G9 Release Authorization on the same archive.'
         }
+    }
+    if (-not $g9Confirmed -and $g9SigVerified) {
+        Add-ClaimError 'CLAIMS_G9_DECISION_CONFLICT' 'G9' 'ReleaseAuthorizedG9 is false while a valid signed G9 approval artifact was supplied.'
+    }
+    if (-not $g10Confirmed -and $g10SigVerified) {
+        Add-ClaimError 'CLAIMS_G10_DECISION_CONFLICT' 'G10' 'CustomerAcceptedG10 is false while a valid signed G10 approval artifact was supplied.'
     }
     $signedGatesVerified = if ($needG9Sig -or $needG10Sig) {
         ((-not $needG9Sig) -or $g9SigVerified) -and ((-not $needG10Sig) -or $g10SigVerified)
@@ -372,8 +423,8 @@ function Test-DfDeliveryClaimsGuard {
     }
 
     $diagPass = ($findings.Count -eq 0)
-    $releaseEligible = $diagPass -and $archiveChecked -and $policyBound -and $g9SigVerified
-    $customerAccepted = $releaseEligible -and $g10SigVerified
+    $releaseEligible = $diagPass -and $archiveChecked -and $policyBound -and $g7Confirmed -and $g9Confirmed -and $g9SigVerified
+    $customerAccepted = $releaseEligible -and $g10Confirmed -and $g10SigVerified
     $nextRequiredGate = if ($customerAccepted) {
         'NONE'
     } elseif ($releaseEligible) {

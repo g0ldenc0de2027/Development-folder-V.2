@@ -464,6 +464,82 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     } catch { $missingUiOk = $false }
     $afterZipBytes = [IO.File]::ReadAllBytes((Join-Path $v1Out $v2Man.artifacts[0].path))
     Assert-That ((-not $missingUiOk) -and ([Convert]::ToBase64String($prevZipBytes) -ceq [Convert]::ToBase64String($afterZipBytes))) 'NEW-03: failed build leaves previously published ZIP and manifest intact'
+
+    # Audit A3 Wave D (T-454) D02: locked ui/app.html rolls back atomically, retry succeeds without manual cleanup, and mid-switch journal recovers cleanly
+    $d02Inst = Join-Path $tmpRoot 'd02-install'
+    $d02Data = Join-Path $tmpRoot 'd02-data'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $v1ZipUnpack 'install.ps1') -InstallDir $d02Inst -DataRoot $d02Data
+    if ($LASTEXITCODE -ne 0) { throw 'D02 initial install failed' }
+    [IO.File]::WriteAllText((Join-Path $d02Data 'runtime.sqlite'), 'D02_USER_DB')
+    $origMainHash = (Get-FileHash -LiteralPath (Join-Path $d02Inst 'src/main.mjs') -Algorithm SHA256).Hash
+    $origUiHash = (Get-FileHash -LiteralPath (Join-Path $d02Inst 'ui/app.html') -Algorithm SHA256).Hash
+
+    $candUnpack = Join-Path $tmpRoot 'd02-cand'
+    Copy-Item -LiteralPath $v1ZipUnpack -Destination $candUnpack -Recurse -Force
+    $candMainPath = Join-Path $candUnpack 'src/main.mjs'
+    [IO.File]::AppendAllText($candMainPath, "`n// D02 upgrade marker`n")
+    $candUiPath = Join-Path $candUnpack 'ui/app.html'
+    [IO.File]::AppendAllText($candUiPath, "`n<!-- D02 ui upgrade -->`n")
+    $candMainHash = (Get-FileHash -LiteralPath $candMainPath -Algorithm SHA256).Hash
+
+    $uiLock = [IO.File]::Open((Join-Path $d02Inst 'ui/app.html'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $lockFailOut = @(& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $candUnpack 'install.ps1') -InstallDir $d02Inst -DataRoot $d02Data 2>&1)
+        $lockFailExit = $LASTEXITCODE
+    } finally {
+        $uiLock.Dispose()
+    }
+    Assert-That (
+        $lockFailExit -ne 0 -and
+        ($lockFailOut -join ' ') -match 'DESKTOP_UPGRADE_ROLLED_BACK' -and
+        (Get-FileHash -LiteralPath (Join-Path $d02Inst 'src/main.mjs') -Algorithm SHA256).Hash -ieq $origMainHash -and
+        (Get-FileHash -LiteralPath (Join-Path $d02Inst 'ui/app.html') -Algorithm SHA256).Hash -ieq $origUiHash -and
+        [IO.File]::ReadAllText((Join-Path $d02Data 'runtime.sqlite')) -ceq 'D02_USER_DB' -and
+        -not [IO.File]::Exists((Join-Path $d02Inst '.df-install-journal.json'))
+    ) 'D02: upgrade blocked by locked ui/app.html rolls back atomically and preserves prior version and user DB'
+
+    $retryOut = @(& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $candUnpack 'install.ps1') -InstallDir $d02Inst -DataRoot $d02Data 2>&1)
+    Assert-That (
+        $LASTEXITCODE -eq 0 -and
+        ($retryOut -join ' ') -match '"status":"installed"' -and
+        (Get-FileHash -LiteralPath (Join-Path $d02Inst 'src/main.mjs') -Algorithm SHA256).Hash -ieq $candMainHash -and
+        [IO.File]::ReadAllText((Join-Path $d02Data 'runtime.sqlite')) -ceq 'D02_USER_DB'
+    ) 'D02: retrying upgrade after releasing lock succeeds cleanly without manual deletion'
+
+    # Simulate interrupted mid-switch journal (partial write on src/main.mjs) and verify recovery restores valid previous slot
+    $slotDirs = @(Get-ChildItem -LiteralPath (Join-Path $d02Inst '.versions') -Directory -Force | Sort-Object LastWriteTimeUtc)
+    $prevSlotDir = $slotDirs[0]
+    $prevCfgText = [IO.File]::ReadAllText((Join-Path $prevSlotDir.FullName 'desktop-config.json'))
+    $prevCfgObj = $prevCfgText | ConvertFrom-Json -AsHashtable
+    $curCfgObj = [IO.File]::ReadAllText((Join-Path $d02Inst 'desktop-config.json')) | ConvertFrom-Json -AsHashtable
+    $fakeJournal = [ordered]@{
+        schemaVersion  = 1
+        state          = 'switching'
+        installationId = $curCfgObj.installationId
+        dataRoot       = $d02Data
+        previousSlot   = [ordered]@{ slotId = $prevSlotDir.Name; programSha256 = $prevCfgObj.programSha256; configJson = $prevCfgText }
+        targetSlot     = [ordered]@{ slotId = '000000000000000000000000'; programSha256 = $curCfgObj.programSha256; configJson = '' }
+    }
+    [IO.File]::WriteAllText((Join-Path $d02Inst '.df-install-journal.json'), ($fakeJournal | ConvertTo-Json -Depth 6 -Compress))
+    [IO.File]::WriteAllText((Join-Path $d02Inst 'src/main.mjs'), 'PARTIAL_CRASH_WRITE')
+    $recoverOut = @(& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $candUnpack 'install.ps1') -InstallDir $d02Inst -DataRoot $d02Data 2>&1)
+    Assert-That (
+        $LASTEXITCODE -eq 0 -and
+        -not [IO.File]::Exists((Join-Path $d02Inst '.df-install-journal.json')) -and
+        (Get-FileHash -LiteralPath (Join-Path $d02Inst 'src/main.mjs') -Algorithm SHA256).Hash -ieq $candMainHash
+    ) 'D02: interrupted switching journal recovers cleanly and completes retry upgrade'
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $candUnpack 'uninstall.ps1') -InstallDir $d02Inst -DataRoot $d02Data
+    Assert-That ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $d02Inst) -and [IO.File]::Exists((Join-Path $d02Data 'runtime.sqlite'))) 'D02: uninstall removes version slots and preserves user data'
+
+    # Audit A3 Wave D (T-454) D04: control-center package.json exposes setup:dev and README documents ds:generate before build
+    $ccPkg = [IO.File]::ReadAllText((Join-Path $repoRoot 'control-center/package.json')) | ConvertFrom-Json
+    $ccReadme = [IO.File]::ReadAllText((Join-Path $repoRoot 'control-center/README.md'))
+    Assert-That (
+        $ccPkg.scripts.'setup:dev' -match 'ds:generate.*ds:check.*build.*test' -and
+        $ccReadme.IndexOf('npm run ds:generate') -gt 0 -and
+        $ccReadme.IndexOf('npm run ds:generate') -lt $ccReadme.IndexOf('npm run build')
+    ) 'D04: setup:dev script and README match CI sequence (ds:generate -> ds:check -> build -> test)'
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -217,23 +217,64 @@ function renderRegistrySubtab(ds, state) {
   `;
 }
 
+const RUBRIC_LABELS = [
+  ['specificity', 'Специфичность'],
+  ['hierarchy', 'Иерархия'],
+  ['consistency', 'Консистентность'],
+  ['originality', 'Оригинальность'],
+  ['craft', 'Крафт'],
+  ['accessibility', 'Доступность (A11y)'],
+  ['truthfulness', 'Честность'],
+  ['practicality', 'Практичность'],
+];
+
+function renderRubricGrid(rubric) {
+  if (!rubric || typeof rubric !== 'object') return '';
+  return `
+    <div class="ds-rubric-grid" aria-label="Независимая 8-осевая рубрика 0..4">
+      ${RUBRIC_LABELS.map(([key, label]) => {
+        const val = Math.max(0, Math.min(4, Number(rubric[key] ?? 4)));
+        const pillCls = val >= 4 ? 'pill-ok' : val >= 2 ? 'pill-warn' : 'pill-danger';
+        return `
+          <div class="ds-rubric-card">
+            <div class="ds-rubric-head">
+              <span>${esc(label)}</span>
+              <span class="pill ${pillCls}">${fmtNum(val)}/4</span>
+            </div>
+            <progress class="ds-rubric-meter" max="4" value="${fmtNum(val)}" aria-label="${esc(label)}: ${fmtNum(val)} из 4"></progress>
+          </div>`;
+      }).join('')}
+    </div>`;
+}
+
 function renderLinterSubtab(state) {
   const rep = state.dsLintResult;
+  const fix = state.dsFixResult;
+  const appliedRules = fix ? [...new Set((fix.edits || []).map((e) => e.rule).filter(Boolean))] : [];
   return `
     <div class="panel">
-      <div class="panel-head"><div class="panel-title">Интерактивный Anti-Slop Линтер (DS-SLOP-01..20)</div></div>
+      <div class="panel-head"><div class="panel-title">Интерактивный Anti-Slop Линтер (DS-SLOP-01..35 · v3.0)</div></div>
       <div class="panel-body ds-studio-panel">
         <textarea class="input ds-snippet-box" id="ds-lint-snippet" aria-label="Фрагмент HTML или CSS для проверки" placeholder="Вставьте фрагмент HTML/CSS для проверки на нейрослоп...">${esc(state.dsLintSnippet || '<section class="panel" dir="auto"><button class="btn btn-primary" type="button">Сохранить отчёт</button></section>')}</textarea>
         <div class="inline-actions">
           <button type="button" class="btn btn-sm btn-primary" data-action="ds-run-lint">Проверить фрагмент</button>
+          <button type="button" class="btn btn-sm" data-action="ds-fix-lint">Авто-исправить (--fix)</button>
           <button type="button" class="btn btn-sm" data-action="ds-lint-preset" data-preset="clean">Чистый эталон</button>
           <button type="button" class="btn btn-sm" data-action="ds-lint-preset" data-preset="slop">Тест на нейрослоп</button>
         </div>
+        ${fix ? `
+          <div class="sub-box">
+            <strong>${fix.totalEdits > 0
+              ? `Авто-исправление (--fix): применено ${fmtNum(fix.totalEdits)} безопасных правок`
+              : 'Авто-исправление (--fix): безопасных авто-правок не требуется'}</strong>
+            ${appliedRules.length > 0 ? `<div class="section-sub mono">Исправленные правила: ${esc(appliedRules.join(', '))}</div>` : ''}
+          </div>` : ''}
         ${rep ? `
           <div class="sub-box">
             <strong>Вердикт: <span class="pill ${rep.verdict === 'FAIL' ? 'pill-danger' : 'pill-ok'}">${esc(rep.verdict)}</span> · Оценка: ${esc(rep.score)}/10 · Блокеры: ${esc(rep.blockerCount)}</strong>
+            ${renderRubricGrid(rep.rubric)}
             ${(rep.findings || []).length === 0
-              ? '<div class="section-sub">Нарушений DS-SLOP-01..20 не обнаружено. Код соответствует канону DF Design OS v2.0.</div>'
+              ? '<div class="section-sub">Нарушений DS-SLOP-01..35 не обнаружено. Код соответствует канону DF Design Engine v3.0.</div>'
               : (rep.findings || []).map((f) => `
               <div class="section-sub">[${esc(f.rule)}] (${f.blocker ? 'BLOCKER' : 'WARN'}) ${esc(f.title)} → ${esc(f.fix)}</div>
             `).join('')}

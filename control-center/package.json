@@ -13,6 +13,8 @@
     "ds:generate": "node design-system/generate.mjs",
     "ds:check": "node design-system/generate.mjs --check",
     "build": "node scripts/build-ui.mjs",
+    "setup:dev": "npm run ds:generate && npm run ds:check && npm run build && npm test",
+    "verify": "npm run ds:check && npm run build && npm test",
     "test": "node --test test/control-center.test.mjs test/cross-ide-handoff.test.mjs test/todo-planner.test.mjs test/design-system.test.mjs test/audit-wave4-regressions.test.mjs test/operator-desk-wave2.test.mjs test/shared-kb-vault.test.mjs"
   },
   "dependencies": {
