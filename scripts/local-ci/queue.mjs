@@ -10,6 +10,8 @@ export function openQueue(path){
       attempt INTEGER NOT NULL DEFAULT 0, ticket TEXT, changed TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(sha,os,config));
     CREATE UNIQUE INDEX IF NOT EXISTS single_worker ON jobs(state) WHERE state='running';
+    CREATE TABLE IF NOT EXISTS receipts(sha TEXT,os TEXT,folder TEXT,digest TEXT NOT NULL,counts TEXT NOT NULL,
+      PRIMARY KEY(sha,os,folder));
     CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, job INTEGER NOT NULL,
       attempt INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`);
   function transaction(fn){
@@ -43,11 +45,14 @@ export function openQueue(path){
         return event(row,'started');
       });
     },
-    finish(job,pass,detail){
+    receipt:(sha,os,folder)=>db.prepare('SELECT digest,counts FROM receipts WHERE sha=? AND os=? AND folder=?').get(sha,os,folder),
+    finish(job,pass,detail,proof){
       return transaction(()=>{
         const row=db.prepare(`UPDATE jobs SET state=?,ticket=NULL,changed=CURRENT_TIMESTAMP
           WHERE id=? AND state='running' AND ticket=? RETURNING *`).get(pass?'passed':'failed',job.id,job.ticket);
         if(!row)throw Error('STALE_WORKER');
+        if(pass&&proof)db.prepare('INSERT INTO receipts VALUES(?,?,?,?,?)').run(
+          row.sha,row.os,detail,proof.digest,JSON.stringify(proof.counts));
         return event(row,detail);
       });
     },

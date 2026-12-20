@@ -5,7 +5,7 @@ import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {openQueue} from './queue.mjs';
-import {profile,loadRun,verify} from './evidence.mjs';
+import {profile,verifyStored,runDirs} from './evidence.mjs';
 const home=fileURLToPath(new URL('.',import.meta.url));
 const root=join(home,'../../..'),key=randomBytes(24).toString('hex');
 const db=openQueue(join(home,'queue.sqlite'));
@@ -50,7 +50,7 @@ function sync(){
 function state(){
   const sha=git(),p=profile(sha);
   const runs=[];
-  for(const f of readdirSync(join(home,'runs'),{withFileTypes:true})){
+  for(const f of runDirs(home)){
     if(!f.isDirectory()||!f.name.startsWith(sha.slice(0,12)+'-')||!/^\w{12}-[a-f0-9]{8}$/.test(f.name))continue;
     const dir=join(home,'runs',f.name);
     if(!existsSync(join(dir,'summary.json')))continue;
@@ -60,10 +60,10 @@ function state(){
       os=summary.isolation||summary.platform;at=summary.finished;
       if(summary.result!=='LOCAL_PASS')status=summary.result+' · '+summary.stage;
       else{
-        const result=verify(p,summary.platform==='Unix'?'linux':'win32',loadRun(dir));
+        const result=verifyStored(p,summary.platform==='Unix'?'linux':'win32',dir,db);
         status='LOCAL_PASS';coverage=result.percent;
       }
-    }catch{status='INVALID';}
+    }catch(e){status=e.message==='UNCONFIRMED_RUN'?'UNCONFIRMED':'INVALID';}
     runs.push({id:f.name,os,at,status,coverage});
   }
   const builds=join(home,'builds',sha);

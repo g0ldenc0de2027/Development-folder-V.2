@@ -1,5 +1,5 @@
 import {openQueue} from './queue.mjs';
-import {loadRun,profile,verify} from './evidence.mjs';
+import {loadRun,profile,verify,verifyStored,readCounts,reportHash} from './evidence.mjs';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -21,7 +21,7 @@ function run(){
   const runner=os==='linux'?'ubuntu-run.ps1':'verify.ps1';
   if(command==='verify'){
     if(!/^[-a-z0-9]+$/.test(option))throw Error('BAD_RUN_NAME');
-    return verify(p,os,loadRun(join(home,'runs',option)));
+    return verifyStored(p,os,join(home,'runs',option),queue);
   }
   if(process.argv.slice(4).some(v=>!['--retry','--ubuntu'].includes(v)))throw Error('BAD_OPTION');
   const digest=createHash('sha256').update(p.lock);
@@ -41,20 +41,14 @@ function run(){
       throw Error(child.error?.code||'RUN_FAILED');
     }
     if(!folder.startsWith(sha.slice(0,12)+'-'))throw Error('UNEXPECTED_REPORT');
-    const counts={};
-    for(const key of ['tests','pass','fail','skipped','cancelled','todo']){
-      const matches=[...child.stdout.matchAll(new RegExp('^.*? '+key+' +(\\d+) *$','gm'))];
-      if(matches.length!==1)throw Error('MISSING_COUNTS');
-      counts[key]=Number(matches[0][1]);
-    }
-    if(!counts.tests||counts.pass!==counts.tests||counts.fail||counts.skipped||counts.cancelled||counts.todo)
-      throw Error('INCOMPLETE_TESTS');
-    result={folder,counts,...verify(profile(sha),os,loadRun(join(home,'runs',folder)))};
+    const counts=readCounts(child.stdout);
+    const data=loadRun(join(home,'runs',folder));
+    result={folder,counts,digest:reportHash(data),...verify(profile(sha),os,data)};
   }catch(e){
     queue.finish(job,false,/^[A-Z_]+$/.test(e.message)?e.message:'RUN_ERROR');
     throw e;
   }
-  queue.finish(job,true,result.folder);
+  queue.finish(job,true,result.folder,result);
   return result;
 }
 try{console.log(JSON.stringify(run(),null,2));}

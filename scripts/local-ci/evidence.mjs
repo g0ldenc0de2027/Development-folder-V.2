@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {readFileSync,readdirSync} from 'node:fs';
+import {join,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
@@ -15,6 +15,35 @@ export function profile(sha){
     matrix:hash(content('plan/traceability.csv')),lock:hash(content('package-lock.json')),
     files:git('ls-tree','-r','--name-only','-z',sha,'--','src','desktop').split('\0')
       .filter(f=>/\.(?:mjs|cjs|js)$/.test(f)).sort()};
+}
+export function readCounts(output){
+  const counts={};
+  for(const key of ['tests','pass','fail','skipped','cancelled','todo']){
+    const matches=[...output.matchAll(new RegExp('^.*? '+key+' +(\\d+) *$','gm'))];
+    check(matches.length===1,'MISSING_COUNTS');
+    counts[key]=Number(matches[0][1]);
+  }
+  validateCounts(counts);
+  return counts;
+}
+function validateCounts(c){
+  check(c&&Number.isSafeInteger(c.tests)&&c.tests>0&&c.pass===c.tests&&
+    c.fail===0&&c.skipped===0&&c.cancelled===0&&c.todo===0,'INCOMPLETE_TESTS');
+}
+export function reportHash(data){
+  return createHash('sha256').update(JSON.stringify(data)).digest('hex');
+}
+export function verifyStored(p,os,dir,queue){
+  const data=loadRun(dir);
+  const receipt=queue.receipt(p.sha,os,basename(dir));
+  check(receipt&&receipt.digest===reportHash(data),'UNCONFIRMED_RUN');
+  const counts=JSON.parse(receipt.counts);
+  validateCounts(counts);
+  return {counts,...verify(p,os,data)};
+}
+export function runDirs(home){
+  try{return readdirSync(join(home,'runs'),{withFileTypes:true});}
+  catch(e){if(e.code==='ENOENT')return [];throw e;}
 }
 export function loadRun(dir){
   const load=name=>JSON.parse(readFileSync(join(dir,name+'.json'),'utf8'));
