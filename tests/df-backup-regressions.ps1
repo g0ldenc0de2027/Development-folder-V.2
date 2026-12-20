@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -562,29 +562,39 @@ try {
     }
     Assert-That ($r01Blocked -and [IO.File]::ReadAllText((Join-Path $r01Target 'studio/AGENTS.md'), $utf8) -ceq 'local') 'T-450 R01: non-Force restore never overwrites concurrent file'
 
-    # Also test R01 with empty dir + concurrent writer spawned in parallel
+    # Force the second writer to finish after inventory but before publication.
     $r01Empty = Join-Path $fixtureRoot 'r01-empty-race'
-    $r01Job = Start-ThreadJob -ScriptBlock {
-        param($tDir, $utf8Enc)
-        Start-Sleep -Milliseconds 120
-        [void][IO.Directory]::CreateDirectory((Join-Path $tDir 'studio'))
-        [IO.File]::WriteAllText((Join-Path $tDir 'studio/AGENTS.md'), 'writer-two', $utf8Enc)
-    } -ArgumentList $r01Empty, $utf8
+    [void][IO.Directory]::CreateDirectory($r01Empty)
+    $backupModule = (Get-Command Restore-DfBackupArchive).Module
+    & $backupModule {
+        $script:originalR01Lock = ${function:Enter-BackupTargetLock}
+        function script:Enter-BackupTargetLock {
+            param($ParentDir, $DestTrimmed)
+            $writer = Start-ThreadJob -ArgumentList $DestTrimmed -ScriptBlock {
+                param($target)
+                [void][IO.Directory]::CreateDirectory((Join-Path $target 'studio'))
+                [IO.File]::WriteAllText((Join-Path $target 'studio/AGENTS.md'), 'writer-two')
+            }
+            try {
+                if (-not (Wait-Job $writer -Timeout 30)) { throw 'R01_WRITER_TIMEOUT' }
+                Receive-Job $writer -ErrorAction Stop
+            } finally { Remove-Job $writer -Force }
+            & $script:originalR01Lock @PSBoundParameters
+        }
+    }
     $r01RaceErr = ''
     try {
         $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $r01Empty
     } catch {
         $r01RaceErr = $_.Exception.Message
+    } finally {
+        & $backupModule {
+            Set-Item Function:script:Enter-BackupTargetLock $script:originalR01Lock
+            Remove-Variable originalR01Lock -Scope Script
+        }
     }
-    $null = Wait-Job -Job $r01Job
-    Remove-Job -Job $r01Job
-    $r01WinnerText = if ([IO.File]::Exists((Join-Path $r01Empty 'studio/AGENTS.md'))) {
-        [IO.File]::ReadAllText((Join-Path $r01Empty 'studio/AGENTS.md'), $utf8)
-    } else { '' }
-    Assert-That ($r01RaceErr -ne '' -or $r01WinnerText -ceq 'writer-two' -or $r01WinnerText -ceq "# Cyr Studio`n") 'T-450 R01: concurrent empty-dir race stays consistent'
-    if ($r01RaceErr -ne '') {
-        Assert-That ($r01WinnerText -ceq 'writer-two') 'T-450 R01: when concurrent writer wins, its bytes remain intact'
-    }
+    Assert-That ($r01RaceErr -ceq 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY') "T-450 R01: concurrent writer blocks restore ($r01RaceErr)"
+    Assert-That ([IO.File]::ReadAllText((Join-Path $r01Empty 'studio/AGENTS.md'), $utf8) -ceq 'writer-two') 'T-450 R01: when concurrent writer wins, its bytes remain intact'
 
     # Wave A (T-450) R02: Test-BackupPublishedTree detects equal-length tampering & foreign additions
     $r02Dir = Join-Path $fixtureRoot 'r02-verify-tree'

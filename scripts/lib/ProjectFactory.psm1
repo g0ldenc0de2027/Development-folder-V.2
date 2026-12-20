@@ -959,6 +959,37 @@ function New-DfProject {
     }
     foreach ($s in $ciSteps) { $ciLines.Add($s) }
     $files['.github/workflows/ci.yml'] = ($ciLines -join "`n")
+    # Local CI shares the resolved commands and ordering with the hosted workflow.
+    $localSteps = @($ciLines | Where-Object { $_ -match '^ +(- )?run: ' } | ForEach-Object { $_ -replace '^ +(- )?run: ', '' })
+    if ($localSteps.Count -lt 2) { throw 'FACTORY_LOCAL_CI_EMPTY' }
+    $files['scripts/local-ci.sh'] = (@(
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'umask 077',
+        'cd "$(dirname "$0")/.."',
+        'sha=$(git rev-parse --verify HEAD)',
+        '[[ $# == 1 && "$1" == "$sha" ]] || { echo "Expected approved HEAD" >&2; exit 2; }',
+        'git diff --quiet HEAD -- scripts/local-ci.sh || exit 3',
+        'git ls-files --error-unmatch scripts/local-ci.sh >/dev/null',
+        'reports=$(git rev-parse --absolute-git-dir)/local-ci',
+        'mkdir -p "$reports"',
+        'report=$(mktemp "$reports/$sha.XXXXXXXX")',
+        'echo "Report $report"',
+        'work=$(mktemp -d)',
+        'trap ''rm -rf -- "$work"'' EXIT',
+        'git clone -q --no-local --no-checkout --single-branch -- . "$work/repo"',
+        'git -C "$work/repo" remote remove origin',
+        'git -C "$work/repo" checkout -q --detach "$sha"',
+        '(',
+        'cd "$work/repo"',
+        'echo "revision=$sha"',
+        ('echo "profiles=' + ($Profiles -join ',') + ' mode=' + $CiMode + '"')
+    ) + @($localSteps | ForEach-Object { '( ' + $_ + ' )' }) + @(
+        ') 2>&1 | tee "$report"',
+        '[[ $(git rev-parse HEAD) == "$sha" ]] || exit 4',
+        'echo "PASS $sha" | tee -a "$report"'
+    )) -join "`n"
+
 
     Add-FactoryStackTemplates -files $files -Name $Name -seenProf $seenProf -ControlPlaneRoot $ControlPlaneRoot -Tier $Tier -NdaLevel $NdaLevel -IdentityMode $IdentityMode -PaletteMode $PaletteMode -DesignArchetype $DesignArchetype
     if ($seenProf.Contains('docker-infra')) {

@@ -367,6 +367,34 @@ test('Audit A3 Wave D (T-454) K02: inspectSharedKbVault rejects mismatched/missi
   assert.equal(futRes.reason, 'UNSUPPORTED_VAULT_SCHEMA');
 });
 
+test('T-452 recovery after decision close publishes one archive for the same event', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-k03-close-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const vault = await makeTempVault(tmp, 'race-vault', { records: 1 });
+  const inbox = path.join(vault, 'data', 'knowledge', 'inbox');
+  const item = JSON.parse(await fs.readFile(path.join(inbox, 'pending-1.json'), 'utf8'));
+  const original = fs.open;
+  let repaired = 0;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await original(...args);
+    if (args[1] === 'wx' && path.basename(path.dirname(args[0])) === '_decisions') {
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        repaired += (await recoverStaleInboxClaims(vault)).finalized;
+      };
+    }
+    return handle;
+  });
+  await triageSharedKbInboxItem({kbRoot:vault,id:item.id,decision:'accept'});
+  assert.equal(repaired, 1);
+  const dir = path.join(inbox, '_triaged', 'accepted');
+  assert.deepEqual(await fs.readdir(dir), ['pending-1.json']);
+  const archive = JSON.parse(await fs.readFile(path.join(dir, 'pending-1.json'), 'utf8'));
+  const decision = JSON.parse(await fs.readFile(path.join(inbox, '_triaged', '_decisions', item.id+'.json'), 'utf8'));
+  assert.equal(archive.triageEventId, decision.eventId);
+});
+
 test('Audit A3 Wave D (T-454) K03: 100 two-process races yield 1 outcome, idempotency, 409 conflict, and crash recovery', async (t) => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-k03-'));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));
