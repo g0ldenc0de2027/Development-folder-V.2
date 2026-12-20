@@ -2,7 +2,7 @@
 
 - **Версия:** `1.0.0-phase0-t405`
 - **Дата:** `2026-12-17`
-- **Статус:** Фаза 0 + Фаза 0.5 + Волна 1 v3.0 (`T-446`: `DNA -> Tokens`, `Portfolio Fingerprint`, 6 `df-studio` MCP-инструментов, KB `ui-ux-modern-craft-canon`, skill `df-design-craft`, `df new` компиляция токенов) — `READY` / Волны 2–4 (`DRAFT / PLANNED`)
+- **Статус:** Фаза 0 + Фаза 0.5 + Волны 1–2 v3.0 (`T-446`: `DNA -> Tokens`, `Portfolio Fingerprint`, 6 `df-studio` MCP, KB canon, skill, `df new`; `T-447`: Code-Ownership Registry 28 шаблонов + `df design add` + `design_registry_get`, 14 FSM, `df-stroke-24` 67 SVG иконок) — `READY` / Волны 3–4 (`DRAFT / PLANNED`)
 - **Нормативная основа:** `RULES 0.6.0` (Правила 6, 7, 14, 15, 16, 17, 19, 20), `ui-ux-modern-craft-canon` (`2026-12-10`)
 - **Контекст:** `7. ДИЗАЙН - СИСТЕМА / 2026-12-17_Antigravity_Gemini-4-Neon-High_МАСТЕР-СИНТЕЗ-v2.0_Дизайн-система-DF-V2-и-доноры-GitHub.md` (внешний каталог документации студии)
 

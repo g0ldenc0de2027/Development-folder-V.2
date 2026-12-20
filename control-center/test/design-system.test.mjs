@@ -9,11 +9,24 @@ import { fileURLToPath } from 'node:url';
 
 import { generate18MultiAccentThemes, solveAccentForTheme } from '../design-system/contrast-solver.mjs';
 import {
+  FSM_REGISTRY,
+  createAccordionMachine,
+  createApprovalMachine,
+  createButtonMachine,
   createComboboxMachine,
   createDialogMachine,
+  createDrawerMachine,
+  createInputMachine,
+  createMenuMachine,
+  createSplitterMachine,
+  createStreamMachine,
+  createTableMachine,
   createTabsMachine,
   createToastQueueMachine,
+  createTooltipMachine,
 } from '../design-system/fsm.mjs';
+import { DF_STROKE_24_ICONS, buildIconSpriteSvg, listIcons, renderIconSvg } from '../design-system/icons.mjs';
+import { getComponentPackage, installComponentToProject } from '../design-system/registry-templates.mjs';
 import {
   apcaContrastLc,
   buildTokens,
@@ -364,7 +377,7 @@ test('AT-DS-09 & AT-DS-10: MCP action contract (all 10 actions), strict schema r
     const summaryBefore = await mod.getSummary(ctx);
     assert.equal(summaryBefore.descriptor.id, 'design-system');
     assert.equal(summaryBefore.data.themes18.length, 18);
-    assert.equal(summaryBefore.data.registryComponents.length, 24);
+    assert.equal(summaryBefore.data.registryComponents.length, 28);
 
     const themesRes = await mod.tools[0].handler({ action: 'get_themes_18' }, ctx);
     assert.equal(themesRes.themes18.totalCombinations, 18);
@@ -480,6 +493,132 @@ test('Wave 1 (T-446): Portfolio fingerprint registry persists atomically, shifts
 
     const entries = await fs.readdir(tmpDir);
     assert.equal(entries.some((f) => f.endsWith('.tmp')), false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2 (T-447): All 14 accessible RTL-aware FSMs enforce keyboard, permission, and state invariants', () => {
+  assert.equal(Object.keys(FSM_REGISTRY).length, 14);
+  for (const factory of Object.values(FSM_REGISTRY)) assert.equal(typeof factory, 'function');
+
+  // splitter-fsm RTL reversal
+  const spLtr = createSplitterMachine({ initial: 50, step: 10, dir: 'ltr' });
+  assert.equal(spLtr.send({ type: 'ARROW_RIGHT' }).position, 60);
+  const spRtl = createSplitterMachine({ initial: 50, step: 10, dir: 'rtl' });
+  assert.equal(spRtl.send({ type: 'ARROW_RIGHT' }).position, 40);
+
+  // button-fsm blocks activation when loading or disabled
+  const btn = createButtonMachine({ loading: true });
+  btn.send({ type: 'PRESS_START' });
+  assert.equal(btn.send({ type: 'PRESS_END' }).activations, 0);
+  btn.send({ type: 'SET_LOADING', value: false });
+  assert.equal(btn.send({ type: 'ACTIVATE' }).activations, 1);
+
+  // input-fsm validation
+  const inp = createInputMachine({ required: true });
+  assert.equal(inp.send({ type: 'SUBMIT' }).status, 'error');
+  inp.send({ type: 'CHANGE', value: 'hello' });
+  assert.equal(inp.getState().error, null);
+
+  // table-fsm sort/filter/select
+  const tbl = createTableMachine({ rows: [{ id: 1, name: 'B' }, { id: 2, name: 'A' }] });
+  assert.equal(tbl.send({ type: 'SORT', column: 'name' }).visibleRows[0].id, 2);
+  assert.equal(tbl.send({ type: 'FILTER', query: 'B' }).totalRows, 1);
+  assert.deepEqual(tbl.send({ type: 'SELECT_ROW', id: 1 }).selectedIds, [1]);
+
+  // stream-fsm chunk & abort
+  const st = createStreamMachine();
+  assert.equal(st.send({ type: 'START' }).status, 'loading');
+  assert.equal(st.send({ type: 'CHUNK', data: 'ok' }).status, 'partial');
+  assert.equal(st.send({ type: 'ABORT' }).aborted, true);
+  assert.equal(st.send({ type: 'COMPLETE' }).status, 'partial');
+
+  // approval-fsm permission gate & optimistic commit
+  const ap = createApprovalMachine({ hasPermission: false });
+  assert.equal(ap.send({ type: 'APPROVE' }).status, 'no-permission');
+  ap.send({ type: 'SET_PERMISSION', value: true });
+  assert.equal(ap.send({ type: 'APPROVE', optimistic: true }).status, 'optimistic');
+  assert.equal(ap.send({ type: 'COMMIT' }).status, 'success');
+
+  // menu-fsm skips disabled items
+  const mn = createMenuMachine({ items: [{ id: 'a' }, { id: 'b', disabled: true }, { id: 'c' }] });
+  assert.equal(mn.send({ type: 'OPEN' }).activeId, 'a');
+  assert.equal(mn.send({ type: 'ARROW_DOWN' }).activeId, 'c');
+
+  // accordion-fsm single-expanded invariant
+  const ac = createAccordionMachine({ items: ['s1', 's2'], multiple: false });
+  assert.deepEqual(ac.send({ type: 'OPEN', id: 's1' }).openIds, ['s1']);
+  assert.deepEqual(ac.send({ type: 'OPEN', id: 's2' }).openIds, ['s2']);
+
+  // tooltip-fsm keyboard instant open vs hover delay
+  const tt = createTooltipMachine({ delayMs: 200 });
+  assert.equal(tt.send({ type: 'POINTER_ENTER' }).open, false);
+  assert.equal(tt.send({ type: 'TIMER_FIRE' }).open, true);
+  assert.equal(tt.send({ type: 'ESCAPE' }).open, false);
+  assert.equal(tt.send({ type: 'FOCUS' }).open, true);
+
+  // drawer-fsm logical sides
+  const dr = createDrawerMachine({ side: 'start' });
+  assert.equal(dr.send({ type: 'OPEN', triggerId: 'btn-1' }).open, true);
+  assert.equal(dr.send({ type: 'SET_SIDE', side: 'end' }).side, 'end');
+  assert.equal(dr.send({ type: 'ESCAPE' }).open, false);
+});
+
+test('Wave 2 (T-447): df-stroke-24 icon library has 60+ safe SVG icons with RTL mirror flags and sprite export', () => {
+  const all = listIcons();
+  assert.ok(all.length >= 60, `Expected >= 60 icons, got ${all.length}`);
+  for (const meta of all) {
+    const svg = renderIconSvg(meta.id, { dir: 'ltr' });
+    assert.ok(svg.includes('viewBox="0 0 24 24"'), meta.id);
+    assert.equal(/<script|\son[a-z]+=|javascript:|#[0-9a-f]{3,8}/i.test(svg), false, `Unsafe SVG in ${meta.id}`);
+  }
+  assert.equal(DF_STROKE_24_ICONS['arrow-right'].mirrorRtl, true);
+  assert.ok(renderIconSvg('arrow-right', { dir: 'rtl' }).includes('df-icon-rtl-flip'));
+  assert.equal(DF_STROKE_24_ICONS.check.mirrorRtl, false);
+  assert.equal(renderIconSvg('check', { dir: 'rtl' }).includes('df-icon-rtl-flip'), false);
+
+  const sprite = buildIconSpriteSvg(['home', 'search', 'arrow-right']);
+  assert.ok(sprite.includes('<symbol id="df-icon-home"') && sprite.includes('data-rtl-mirror="true"'));
+});
+
+test('Wave 2 (T-447): All 28 registry templates pass Anti-Slop linter (0 blockers) and install safely with DryRun/skip/force', async () => {
+  const reg = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'registry.json'), 'utf8'));
+  assert.equal(reg.components.length, 28);
+  for (const comp of reg.components) {
+    const pkg = getComponentPackage(comp.id, { platform: 'web' });
+    assert.equal(pkg.ok, true, comp.id);
+    assert.ok(pkg.files.length >= 2, `Expected CSS+TS for ${comp.id}`);
+    for (const f of pkg.files) {
+      if (f.path.endsWith('.css') || f.path.endsWith('.ts')) {
+        const rep = lintSource(f.content, path.basename(f.path));
+        assert.equal(rep.blockerCount, 0, `${comp.id}/${f.path} had blockers: ${JSON.stringify(rep.findings)}`);
+      }
+    }
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-add-'));
+  try {
+    await fs.writeFile(path.join(tmpDir, 'components.json'), JSON.stringify({ aliases: { ui: '@/src/ui', lib: '@/src/lib' } }), 'utf8');
+    const dry = installComponentToProject('native-dialog', { projectRoot: tmpDir, dryRun: true });
+    assert.equal(dry.status, 'dry_run');
+    assert.equal((await fs.readdir(tmpDir)).length, 1, 'DryRun must leave disk untouched');
+
+    const inst1 = installComponentToProject('native-dialog', { projectRoot: tmpDir });
+    assert.equal(inst1.status, 'installed');
+    assert.ok(inst1.created.some((p) => p === 'src/ui/native-dialog.css'));
+    assert.ok(inst1.created.some((p) => p === 'src/lib/fsm/dialog-fsm.mjs'));
+
+    const inst2 = installComponentToProject('native-dialog', { projectRoot: tmpDir });
+    assert.equal(inst2.created.length, 0);
+    assert.ok(inst2.skippedExisting.length >= 2);
+
+    const inst3 = installComponentToProject('native-dialog', { projectRoot: tmpDir, force: true });
+    assert.ok(inst3.overwritten.length >= 2);
+
+    // Reject path traversal in components.json aliases
+    await fs.writeFile(path.join(tmpDir, 'components.json'), JSON.stringify({ aliases: { ui: '../../evil' } }), 'utf8');
+    assert.throws(() => installComponentToProject('primary-button', { projectRoot: tmpDir }), /UNSAFE_COMPONENT_ALIAS/);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

@@ -884,6 +884,20 @@ function Invoke-McpToolCall {
                 break
             }
 
+            'design_registry_get' {
+                if (-not $argsDict.Contains('componentId') -or [string]::IsNullOrWhiteSpace([string]$argsDict['componentId'])) {
+                    throw 'MCP_DESIGN_COMPONENT_REQUIRED'
+                }
+                $plat = 'web'
+                if ($argsDict.Contains('platform') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['platform'])) {
+                    $plat = [string]$argsDict['platform']
+                    if ($plat -cnotin @('web', 'webview2', 'flutter')) { throw 'MCP_INVALID_DESIGN_PLATFORM' }
+                }
+                $cpRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+                Get-DfDesignComponent -ControlPlaneRoot $cpRoot -ComponentId ([string]$argsDict['componentId']) -Platform $plat
+                break
+            }
+
             'design_validate_uispec' {
                 if (-not $argsDict.Contains('uiSpecJson') -or [string]::IsNullOrWhiteSpace([string]$argsDict['uiSpecJson'])) {
                     throw 'MCP_DESIGN_UISPEC_REQUIRED'

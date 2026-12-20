@@ -102,6 +102,7 @@ $script:McpToolEgressClass = @{
     'design_compile_tokens_preview'= 'local-only'
     'design_catalog_search'        = 'local-only'
     'design_registry_list'         = 'local-only'
+    'design_registry_get'          = 'local-only'
     'design_validate_uispec'       = 'local-only'
     'design_audit'                 = 'local-only'
 }
@@ -703,6 +704,19 @@ function Get-McpToolDefinitions {
                 properties = [ordered]@{
                     category = [ordered]@{ type = 'string'; enum = @('foundation', 'input', 'feedback', 'navigation', 'data', 'ai-native') }
                     maturity = [ordered]@{ type = 'string'; enum = @('draft', 'experimental', 'candidate', 'stable', 'deprecated') }
+                }
+            }
+        }
+        [ordered]@{
+            name        = 'design_registry_get'
+            description = 'Read-only retrieval of copyable Code-Ownership component templates, FSM helper, and df-stroke-24 icon sprite by ID.'
+            inputSchema = [ordered]@{
+                type       = 'object'
+                additionalProperties = $false
+                required   = @('componentId')
+                properties = [ordered]@{
+                    componentId = [ordered]@{ type = 'string'; minLength = 1; maxLength = 64 }
+                    platform    = [ordered]@{ type = 'string'; enum = @('web', 'webview2', 'flutter') }
                 }
             }
         }

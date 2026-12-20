@@ -12,7 +12,7 @@ Use this skill whenever designing, generating, reviewing, or refactoring user in
 1. **`design_catalog_search`** — locate the closest domain archetype and playbook offline.
 2. **`design_synthesize`** — generate up to 3 contrasting `design.dna.v1` concepts checked against studio portfolio fingerprints (`max_similarity < 0.35` for `bespoke`).
 3. **`design_compile_tokens_preview`** — verify bespoke `OKLCH` + `WCAG 2.2 AA` (unrounded) + `APCA Lc` tokens compile cleanly before writing component styles.
-4. **`design_registry_list`** — pick only registered components (`stable` or `candidate`). Never invent ad-hoc `CustomButton` or `Modal2` bypasses.
+4. **`design_registry_list` & `design_registry_get`** — pick only registered components/particles (`stable` or `candidate`) and fetch their copyable source templates, FSM helpers, and `df-stroke-24` icon sprites. In CLI, install directly into a project via `df design add -Component <id> [-DryRun] [-Force]`. Never invent ad-hoc `CustomButton` or `Modal2` bypasses.
 5. **`design_validate_uispec`** — run the 7-pass AST validator on the screen spec (`nav_depth <= 3`, `card_nesting_depth <= 2`, `primary_cta_count <= 1`, mandatory data states, RTL `ar`, DNA lock).
 6. **`design_audit`** — run Anti-Slop linter & T0 token integrity check before completing the task (`0` blockers required).
 

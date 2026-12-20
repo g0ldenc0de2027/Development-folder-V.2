@@ -312,7 +312,7 @@ $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
 Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
 $smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
-Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.27' -and $smokeObj.toolCount -eq 40) 'df mcp smoke -Json verifies live stdio MCP server'
+Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.27' -and $smokeObj.toolCount -eq 41) 'df mcp smoke -Json verifies live stdio MCP server'
 
 # Run the real CLI in a disposable copy with only a synthetic cleanup lock added.
 $cleanupFixture = Join-Path ([IO.Path]::GetTempPath()) ('df-lock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -372,7 +372,7 @@ try {
 
 $quickRes = Invoke-DfProcess -Arguments @('gate', '-Quick', '-Json')
 $quickObj = $quickRes.StdOut | ConvertFrom-Json
-Assert-That ($quickRes.ExitCode -eq 0 -and $quickObj.mode -ceq 'quick' -and $quickObj.status -ceq 'pass' -and $quickObj.parsedFiles -ge 70 -and $quickObj.parsedJson -ge 5 -and $quickObj.kbCheck -ceq 'pass' -and $quickObj.mcpSmoke -ceq 'pass' -and $quickObj.mcpTools -eq 40 -and $quickObj.elapsedMs -lt 30000) 'df gate -Quick -Json verifies AST, JSON, KB, and MCP smoke rapidly'
+Assert-That ($quickRes.ExitCode -eq 0 -and $quickObj.mode -ceq 'quick' -and $quickObj.status -ceq 'pass' -and $quickObj.parsedFiles -ge 70 -and $quickObj.parsedJson -ge 5 -and $quickObj.kbCheck -ceq 'pass' -and $quickObj.mcpSmoke -ceq 'pass' -and $quickObj.mcpTools -eq 41 -and $quickObj.elapsedMs -lt 30000) 'df gate -Quick -Json verifies AST, JSON, KB, and MCP smoke rapidly'
 $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
 $agData = $agDry.StdOut | ConvertFrom-Json
 Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'

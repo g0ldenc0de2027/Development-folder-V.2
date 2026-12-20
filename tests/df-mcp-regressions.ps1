@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -225,7 +225,7 @@ try {
 
     $listOut = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -Context $ctx) | ConvertFrom-Json
     $toolNames = @($listOut.result.tools | ForEach-Object name)
-    Assert-That ($toolNames.Count -eq 40 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom,handover_cleanroom_verify,intake_audit,contract_audit,spec_scaffold_tests_preview,orch_status,orch_tasks,orch_budget,orch_telemetry,design_synthesize,design_compile_tokens_preview,design_catalog_search,design_registry_list,design_validate_uispec,design_audit') 'MCP tools/list exposes all 40 Control Plane tools'
+    Assert-That ($toolNames.Count -eq 41 -and ($toolNames -join ',') -ceq 'project_brief,kb_recall,kb_graph,kb_capture_draft,task_get_context,gate_run,task_list,deps_audit,profile_list,handover_preview,doctor_report,backup_verify,profiles_catalog,project_scaffold_preview,task_gc_preview,agents_sync_preview,deps_sbom,kb_promote_preview,artifact_verify_signature,kb_ingest_capabilities,spec_lint,spec_converge,lifecycle_status,task_packet_preview,test_oracle_audit,agentic_sbom,handover_cleanroom_verify,intake_audit,contract_audit,spec_scaffold_tests_preview,orch_status,orch_tasks,orch_budget,orch_telemetry,design_synthesize,design_compile_tokens_preview,design_catalog_search,design_registry_list,design_registry_get,design_validate_uispec,design_audit') 'MCP tools/list exposes all 41 Control Plane tools'
 
     $orchStCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"orch_status","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
     $orchStPayload = $orchStCall.result.content[0].text | ConvertFrom-Json
@@ -450,7 +450,7 @@ try {
     $orOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"test_oracle_audit","arguments":{}}}' -Context $ctx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $asOut = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"agentic_sbom","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
     $pkMiss = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"task_packet_preview","arguments":{}}}' -Context $ctx) | ConvertFrom-Json
-    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'NOT_COVERED' -and $orOut.scannedFiles -eq 0 -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 40 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
+    Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'NOT_COVERED' -and $orOut.scannedFiles -eq 0 -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 41 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
 
     # 2e-bis. T-446 Wave 1 Design Engine MCP tools (read-only / zero-write)
     $dsCatCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":210,"method":"tools/call","params":{"name":"design_catalog_search","arguments":{"query":"devtools ide"}}}' -Context $repoCtx) | ConvertFrom-Json
@@ -465,14 +465,19 @@ try {
     $dsValOut = $dsValCall.result.content[0].text | ConvertFrom-Json
     $dsAudCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":215,"method":"tools/call","params":{"name":"design_audit","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json
     $dsAudOut = $dsAudCall.result.content[0].text | ConvertFrom-Json
+    $dsGetCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":216,"method":"tools/call","params":{"name":"design_registry_get","arguments":{"componentId":"command-palette"}}}' -Context $repoCtx) | ConvertFrom-Json
+    $dsGetOut = $dsGetCall.result.content[0].text | ConvertFrom-Json
+    $dsGetBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":217,"method":"tools/call","params":{"name":"design_registry_get","arguments":{"componentId":"does-not-exist"}}}' -Context $repoCtx) | ConvertFrom-Json
     Assert-That (
         -not $dsCatCall.result.isError -and $dsCatOut.results[0].id -ceq 'industrial-precision' -and
         -not $dsRegCall.result.isError -and $dsRegOut.filtered -eq 4 -and
         -not $dsSynCall.result.isError -and $dsSynOut.conceptCount -eq 3 -and
         -not $dsCmpCall.result.isError -and $dsCmpOut.contrastAllPassed -eq $true -and
         -not $dsValCall.result.isError -and $dsValOut.pass -eq $true -and
-        -not $dsAudCall.result.isError -and $dsAudOut.status -ceq 'pass'
-    ) 'MCP design_* tools (6 tools) execute read-only/zero-write Design Engine v3.0 operations cleanly'
+        -not $dsAudCall.result.isError -and $dsAudOut.status -ceq 'pass' -and
+        -not $dsGetCall.result.isError -and $dsGetOut.files.Count -ge 3 -and
+        $dsGetBad.result.isError
+    ) 'MCP design_* tools (7 tools) execute read-only/zero-write Design Engine v3.0 operations cleanly'
 
     # 2f. T-230 intake_audit, contract_audit, and spec_scaffold_tests_preview MCP tools
     [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'contracts'))
@@ -637,7 +642,7 @@ try {
     $driftCtx = @{ ProjectRoot = $projRoot; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; ExpectedCatalogSha256 = ('0' * 64) }
     $driftCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":703,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}' -Context $driftCtx) | ConvertFrom-Json
     Assert-That (
-        $pinInfo.toolCount -eq 40 -and
+        $pinInfo.toolCount -eq 41 -and
         $pinInfo.catalogSha256 -match '^[0-9a-f]{64}$' -and
         $pinOk.passed -and
         $pinOk.status -ceq 'PASS' -and

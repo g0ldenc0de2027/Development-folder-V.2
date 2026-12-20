@@ -30,6 +30,22 @@
           "a11y_roles": {
             "type": "array",
             "items": { "type": "string" }
+          },
+          "kind": { "type": "string", "enum": ["primitive", "particle"] },
+          "platforms": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["web", "webview2", "flutter"] },
+            "uniqueItems": true
+          },
+          "icons": {
+            "type": "array",
+            "items": { "type": "string" },
+            "uniqueItems": true
+          },
+          "dependencies": {
+            "type": "array",
+            "items": { "type": "string" },
+            "uniqueItems": true
           }
         }
       }

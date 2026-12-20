@@ -806,6 +806,36 @@ switch ($commandKey) {
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
+            'component' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('Component', 'Platform', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('Component')) { Fail 'DF_DESIGN_MISSING:Component' }
+                $cmpArgs = @{
+                    ControlPlaneRoot = $cpRoot
+                    ComponentId      = [string]$parsed.Values['Component']
+                }
+                if ($parsed.Values.Contains('Platform')) { $cmpArgs['Platform'] = [string]$parsed.Values['Platform'] }
+                $res = Get-DfDesignComponent @cmpArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'add' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'DryRun', 'Force') -ValueFlags @('Component', 'Platform', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('Component')) { Fail 'DF_DESIGN_MISSING:Component' }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $addArgs = @{
+                    ControlPlaneRoot = $cpRoot
+                    ProjectRoot      = $ctx.ProjectRoot
+                    ComponentId      = [string]$parsed.Values['Component']
+                }
+                if ($parsed.Values.Contains('Platform')) { $addArgs['Platform'] = [string]$parsed.Values['Platform'] }
+                if ($parsed.Switches['DryRun']) { $addArgs['DryRun'] = $true }
+                if ($parsed.Switches['Force']) { $addArgs['Force'] = $true }
+                $res = Install-DfDesignComponent @addArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
             default { Fail "DF_UNKNOWN_DESIGN_SUBCOMMAND:$sub" }
         }
         break

@@ -122,6 +122,21 @@ try {
     Assert-That ($flRes.ExitCode -eq 0) ("df new flutter failed: " + $flRes.StdErr)
     Assert-That (Test-Path -LiteralPath (Join-Path $projOut 'ds-smoke-fl\lib\theme\df_tokens.g.dart') -PathType Leaf) 'df new flutter-app emits lib/theme/df_tokens.g.dart'
 
+    # 8. Wave 2 (T-447): df design component, df design add (DryRun/install/skip), core icon sprite in df new
+    Assert-That (Test-Path -LiteralPath (Join-Path $projDir 'assets/icons/df-core-icons.svg') -PathType Leaf) 'df new ts-web emits assets/icons/df-core-icons.svg'
+
+    $compGet = Invoke-DfJson @('design', 'component', '-Component', 'command-palette', '-Json')
+    Assert-That ($compGet.ExitCode -eq 0 -and ($compGet.StdOut | ConvertFrom-Json).files.Count -ge 3) 'df design component returns command-palette package with FSM and icons'
+
+    $addDry = Invoke-DfJson @('design', 'add', '-Component', 'native-dialog', '-ProjectRoot', $projDir, '-DryRun', '-Json')
+    Assert-That ($addDry.ExitCode -eq 0 -and ($addDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath (Join-Path $projDir 'components/ui/native-dialog.css'))) 'df design add -DryRun writes zero files'
+
+    $addReal = Invoke-DfJson @('design', 'add', '-Component', 'native-dialog', '-ProjectRoot', $projDir, '-Json')
+    Assert-That ($addReal.ExitCode -eq 0 -and ($addReal.StdOut | ConvertFrom-Json).created.Count -ge 3 -and (Test-Path -LiteralPath (Join-Path $projDir 'components/ui/native-dialog.css'))) 'df design add installs component, FSM, and icon sprite'
+
+    $addSkip = Invoke-DfJson @('design', 'add', '-Component', 'native-dialog', '-ProjectRoot', $projDir, '-Json')
+    Assert-That ($addSkip.ExitCode -eq 0 -and ($addSkip.StdOut | ConvertFrom-Json).skippedExisting.Count -ge 3) 'df design add protects existing files without -Force'
+
     Write-Output 'DF-DESIGN-REGRESSIONS=PASS'
 } finally {
     if (Test-Path -LiteralPath $tmpRoot) {
