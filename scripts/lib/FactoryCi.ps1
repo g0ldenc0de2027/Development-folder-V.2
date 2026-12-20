@@ -197,6 +197,7 @@ function Invoke-DfCiProject {
         if (![IO.File]::Exists((Resolve-FactoryCiPath $root $file))) { $issues.Add("MISSING:$file") }
     }
     $mise = Read-FactoryCiText $root 'mise.toml'
+    $rawVersions = [ordered]@{}
     $versions = [ordered]@{}
     $availability = [ordered]@{}
     $required = [ordered]@{ git=''; bash='' }
@@ -220,6 +221,7 @@ function Invoke-DfCiProject {
         $exe = switch($tool){'rust' {'cargo'} 'docker-compose' {'docker'} default {$tool}}
         $availability[$tool] = [bool](Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue)
         $actual = [string]$ToolVersions[$tool]
+        $rawVersions[$tool] = $actual
         $versions[$tool] = if (!$availability[$tool] -and !$actual) { 'missing' } elseif (!$actual) { 'unknown' } elseif ($actual -cmatch $pattern) { 'compatible' } else { 'incompatible' }
         if ($versions[$tool] -ne 'compatible') { $issues.Add("TOOL_$($versions[$tool]):$tool") }
     }
@@ -228,24 +230,33 @@ function Invoke-DfCiProject {
     $alternateMode = if ($CiMode -eq 'release') { 'bootstrap' } else { 'release' }
     $alternate = New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $alternateMode
     $changes = [Collections.Generic.List[object]]::new()
+    $inputHashes = [ordered]@{}
+    $sources = @($needed) + @($markers.Values) + @('package.json','pyproject.toml','mise.toml','.node-version','.python-version') +
+        @($dotnet | ForEach-Object { [IO.Path]::GetFileName($_) })
+    foreach ($src in ($sources | Sort-Object -Unique -CaseSensitive)) {
+        $sourcePath = Resolve-FactoryCiPath $root $src
+        $inputHashes[$src] = if ([IO.File]::Exists($sourcePath)) { (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash } else { '' }
+    }
     foreach ($rel in $bundle.files.Keys) {
         $current = Read-FactoryCiText $root $rel
         $before = if ($null -ne $current) { Get-FactoryCiHash $current } else { '' }
+        $targetPath = Resolve-FactoryCiPath $root $rel
+        $rawBefore = if ($before) { (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash } else { '' }
         $after = Get-FactoryCiHash $bundle.files[$rel]
         $action = if ($before -ceq $after) { 'same' } elseif (!$before) { 'create' }
-            elseif ($current -ceq $alternate.files[$rel]) { 'update' } else { 'conflict' }
+            elseif ([string]::Equals($current,$alternate.files[$rel],[StringComparison]::Ordinal)) { 'update' } else { 'conflict' }
         $enabled = $IncludeWorkflow.IsPresent -or $rel -ne '.github/workflows/ci.yml'
-        $changes.Add([ordered]@{path=$rel;action=$action;enabled=$enabled;before=$before;after=$after})
+        $changes.Add([ordered]@{path=$rel;action=$action;enabled=$enabled;before=$before;rawBefore=$rawBefore;after=$after})
         if ($action -ne 'same') { $issues.Add("DRIFT:$rel") }
     }
-    $token = Get-FactoryCiHash (ConvertTo-Json -InputObject @($root,$changes,$issues,$versions,$detected) -Depth 8 -Compress)
+    $token = Get-FactoryCiHash (ConvertTo-Json -InputObject @($root,$changes,$issues,$rawVersions,$availability,$detected,$inputHashes) -Depth 8 -Compress)
     $pending = @($changes | Where-Object { $_.enabled -and $_.action -ne 'same' })
     $result = [ordered]@{name=$Name; mode=$CiMode; profiles=$bundle.plan.profiles; detected=$detected
         tools=$versions; onPath=$availability; issues=$issues; changes=$changes; digest=$token; ready=($issues.Count -eq 0)
         status='preview'; graph=$bundle.plan.jobs}
     if ($ShowContent) { $result['proposed']=$bundle.files }
     if ($PSBoundParameters.ContainsKey('ApplyDigest')) {
-        if ($token -cne $ApplyDigest) { throw 'CI_STALE_PREVIEW' }
+        if (![string]::Equals($token,$ApplyDigest,[StringComparison]::Ordinal)) { throw 'CI_STALE_PREVIEW' }
         if (@($pending | ForEach-Object { $_.action }) -contains 'conflict') { throw 'CI_LOCAL_CHANGES' }
         if ($pending.Count) { Install-FactoryCiFiles $root $pending $bundle.files }
         $result.status = if ($pending.Count) { 'applied-recheck' } else { 'unchanged' }
@@ -276,7 +287,8 @@ function Install-FactoryCiFiles($Root,$Pending,$Contents) {
             if ($change.action -eq 'update') {
                 [IO.File]::Move($target,$entry.backup)
                 $previous = [IO.File]::ReadAllText($entry.backup,$script:FactoryUtf8).Replace("`r`n","`n")
-                if ((Get-FactoryCiHash $previous) -cne $change.before) { throw 'CI_STALE_PREVIEW' }
+                if ((Get-FactoryCiHash $previous) -cne $change.before -or
+                    (Get-FileHash -LiteralPath $entry.backup -Algorithm SHA256).Hash -cne $change.rawBefore) { throw 'CI_STALE_PREVIEW' }
             }
             [IO.File]::Move($entry.temp,$target)
             $entry.published=$true

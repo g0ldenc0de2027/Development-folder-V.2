@@ -11,6 +11,28 @@ $next = Invoke-DfCiProject -ProjectRoot $ciSample
 $again = Invoke-DfCiProject -ProjectRoot $ciSample -ApplyDigest $next.digest
 Assert-That ($again.status -eq 'unchanged') 'P2: idempotent repeat'
 $releasePreview = Invoke-DfCiProject -ProjectRoot $ciSample -CiMode release
+$probeScript = Join-Path $ciSample 'scripts/local-ci.sh'
+$cleanScript = [IO.File]::ReadAllBytes($probeScript)
+try {
+    foreach ($hidden in 0x00ad,0) {
+        [IO.File]::WriteAllText($probeScript, $utf8.GetString($cleanScript).Insert(8,[char]$hidden),$utf8)
+        $originalHash = (Get-FileHash -LiteralPath $probeScript).Hash
+        $probe = Invoke-DfCiProject -ProjectRoot $ciSample -CiMode release
+        $denied = $false
+        try { $null = Invoke-DfCiProject -ProjectRoot $ciSample -CiMode release -ApplyDigest $probe.digest }
+        catch { $denied = $_.Exception.Message -eq 'CI_LOCAL_CHANGES' }
+        Assert-That ($denied -and (Get-FileHash -LiteralPath $probeScript).Hash -ceq $originalHash) "P2: ordinal comparison preserves invisible character $hidden"
+    }
+} finally { [IO.File]::WriteAllBytes($probeScript,$cleanScript) }
+$v1 = Invoke-DfCiProject -ProjectRoot $ciSample -ToolVersions @{git='2.44'}
+$v2 = Invoke-DfCiProject -ProjectRoot $ciSample -ToolVersions @{git='2.45'}
+Assert-That ($v1.digest -cne $v2.digest) 'P2: compatible tool change invalidates preview'
+$manifest = Join-Path $ciSample 'compose.data.yaml'
+[IO.File]::WriteAllText($manifest,'services: {} # modified',$utf8)
+try {
+    $modified = Invoke-DfCiProject -ProjectRoot $ciSample -CiMode release
+    Assert-That ($modified.digest -cne $releasePreview.digest) 'P2: changed input invalidates preview'
+} finally { [IO.File]::WriteAllText($manifest,'services: {}',$utf8) }
 $upgrade = Invoke-DfCiProject -ProjectRoot $ciSample -CiMode release -ApplyDigest $releasePreview.digest
 Assert-That ($upgrade.status -eq 'applied-recheck' -and (Invoke-DfCiProject -ProjectRoot $ciSample).mode -eq 'release') 'P2: exact previous rendering upgrades safely'
 $scriptFile = Join-Path $ciSample 'scripts/local-ci.sh'
