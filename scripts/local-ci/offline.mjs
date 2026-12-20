@@ -141,18 +141,65 @@ function verifiedCopy(source, dest, sha) {
     fs.renameSync(tmp,dest)
   } finally { if(regular(tmp)) fs.unlinkSync(tmp) }
 }
-export function cache(root, m, source) {
-  for(const sha of new Set(Object.values(m.files))) {
-    const primary = path.join(root,sha), backup = primary+'.mirror'
-    const valid = p => regular(p) && digest(p)===sha
-    if(!valid(primary)) {
-      const key = Object.keys(m.files).find(k=>m.files[k]===sha)
-      const src = valid(backup) ? backup : source && path.join(source,key)
-      check(src && valid(src),'MISSING_OR_CORRUPT')
-      verifiedCopy(src,primary,sha)
-    }
-    if(!valid(backup)) verifiedCopy(primary,backup,sha)
+const cacheLimit=20*GiB
+
+function occupied(root) {
+  let bytes=0
+  for(const file of fs.readdirSync(root)) {
+    const item=path.join(root,file)
+    const stat=fs.lstatSync(item,{throwIfNoEntry:false})
+    if(!stat) continue
+    check(stat.isDirectory() || stat.isFile(),'CACHE_ENTRY')
+    bytes+=stat.isDirectory()?occupied(item):stat.size
   }
+  return bytes
+}
+
+// Serialize admission and materialization only. Guest execution stays parallel.
+function admitted(root,operation) {
+  const gate=path.join(root,'.admission')
+  const until=Date.now()+60000
+  for(;;) {
+    try { fs.mkdirSync(gate); break }
+    catch(e) {
+      if(e.code!=='EEXIST' || Date.now()>=until) throw e
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100)
+    }
+  }
+  try { return operation() }
+  finally { fs.rmdirSync(gate) }
+}
+
+function budget(root,extra,limit) {
+  const {bavail,bsize}=fs.statfsSync(root)
+  check(occupied(root)+extra<=limit,'CACHE_LIMIT')
+  check(extra+GiB<=bavail*bsize,'DISK')
+}
+
+export function cache(root,m,source,limit=cacheLimit) {
+  return admitted(root,()=>{
+    const writes=[]
+    const entries=Object.entries(m.files)
+    const valid=(p,sha)=>regular(p) && digest(p)===sha
+    let extra=0
+    for(const sha of new Set(Object.values(m.files))) {
+      check(typeof sha==='string' && hex.test(sha),'OBJECT')
+      const primary=path.join(root,sha), backup=primary+'.mirror'
+      const missing=[primary,backup].filter(p=>!valid(p,sha))
+      if(!missing.length) continue
+      const key=entries.find(([,value])=>value===sha)[0]
+      check(name.test(key),'OBJECT')
+      const src=missing.length===2 ? source && path.join(source,key) :
+        missing[0]===primary ? backup : primary
+      check(src && valid(src,sha),'MISSING_OR_CORRUPT')
+      // The temporary copy becomes the final file by rename. Count old bytes
+      // until replacement, even when both damaged replicas already exist.
+      extra+=fs.statSync(src).size*missing.length
+      for(const dest of missing) writes.push({src,dest,sha})
+    }
+    budget(root,extra,Math.min(limit,cacheLimit))
+    for(const {src,dest,sha} of writes) verifiedCopy(src,dest,sha)
+  })
 }
 
 export function linuxArgs(kit,image) {
@@ -185,10 +232,20 @@ async function run(root,m) {
   check(lock,'CAPACITY')
   const kit=path.join(lock,randomUUID())
   try {
-    fs.mkdirSync(kit)
-    for(const sha of new Set(Object.values(m.files))) verifiedCopy(path.join(root,sha),path.join(kit,sha),sha)
-    fs.writeFileSync(path.join(kit,'manifest.json'),JSON.stringify(m))
-    for(const file of ['offline-tools.mjs','offline-guest.mjs']) fs.copyFileSync(new URL(file,import.meta.url),path.join(kit,file))
+    admitted(root,()=>{
+      const files=['offline-tools.mjs','offline-guest.mjs']
+      const payload=JSON.stringify(m)
+      const objects=[...new Set(Object.values(m.files))]
+      const bytes=objects.reduce((s,sha)=>s+fs.lstatSync(path.join(root,sha)).size,0)
+      const runner=files.reduce((s,f)=>s+fs.statSync(new URL(f,import.meta.url)).size,0)
+      const windows=m.os==='windows'?fs.statSync(process.execPath).size+65536:0
+      budget(root,bytes+runner+Buffer.byteLength(payload)+windows,cacheLimit)
+      fs.mkdirSync(kit)
+      for(const sha of objects) verifiedCopy(path.join(root,sha),path.join(kit,sha),sha)
+      fs.writeFileSync(path.join(kit,'manifest.json'),payload)
+      for(const file of files) fs.copyFileSync(new URL(file,import.meta.url),path.join(kit,file))
+      if(m.os==='windows') fs.copyFileSync(process.execPath,path.join(kit,'node.exe'))
+    })
     if(m.os==='ubuntu') {
       check(!process.env.DOCKER_HOST,'REMOTE')
       const ctx=spawnSync('docker',['context','inspect','--format','{{.Endpoints.docker.Host}}'],
@@ -202,7 +259,6 @@ async function run(root,m) {
     check(process.platform==='win32','WINDOWS')
     const out=path.join(lock,randomUUID()), config=path.join(lock,'run.wsb')
     fs.mkdirSync(out)
-    fs.copyFileSync(process.execPath,path.join(kit,'node.exe'))
     fs.writeFileSync(config,sandbox(kit,out))
     const exe=path.join(process.env.SystemRoot,'System32','WindowsSandbox.exe')
     check(regular(exe),'SANDBOX')

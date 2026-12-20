@@ -88,3 +88,22 @@ test('seeded split marker cannot enter published result on rejected kit',t=>{
   assert.equal(JSON.parse(r.stdout).reason,'PLAN')
   for(const part of [marker.slice(0,10),marker.slice(10)]) assert.ok(!(r.stdout+r.stderr).includes(part))
 })
+
+test('budget includes existing objects, replicas, deduplication and repair staging',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-limit-'))
+  t.after(()=>fs.rmSync(root,{recursive:true}))
+  const src=path.join(root,'a')
+  fs.writeFileSync(src,'12345')
+  const sha=digest(src)
+  const m={files:{a:sha,b:sha}}
+  assert.throws(()=>cache(root,m,root,14),/CACHE_LIMIT/)
+  assert.deepEqual(fs.readdirSync(root),['a'])
+  cache(root,m,root,15)
+  cache(root,m,null,15)
+  const bad=path.join(root,sha)
+  fs.writeFileSync(bad,'1234x')
+  assert.throws(()=>cache(root,m,null,19),/CACHE_LIMIT/)
+  assert.equal(fs.readFileSync(bad,'utf8'),'1234x')
+  cache(root,m,null,20)
+  assert.equal(digest(bad),sha)
+})
