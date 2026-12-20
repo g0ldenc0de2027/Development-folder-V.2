@@ -201,6 +201,33 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         end(lease.run,results.every(r=>r.code===0) ? 'verifying' : 'failed');
       });
     },
+    board() {
+      return tx(()=>({
+        projects:db.prepare('SELECT id FROM projects ORDER BY id').all(),
+        runs:db.prepare(`SELECT r.id,r.state,r.attempt,r.plan,p.project,p.body,
+          l.expires,NOT EXISTS(SELECT 1 FROM runs n WHERE n.parent=r.id) AS latest
+          FROM runs r JOIN plans p ON r.plan=p.digest LEFT JOIN leases l ON l.run=r.id
+          ORDER BY r.rowid DESC LIMIT 500`).all(),
+        events:db.prepare(`SELECT e.seq,e.run,e.kind,e.at FROM events e
+          ORDER BY seq DESC LIMIT 2000`).all()
+      }));
+    },
+    control(run,action) {
+      id(run);
+      if(action==='retry') {
+        const row=get('SELECT p.body,r.plan FROM runs r JOIN plans p ON r.plan=p.digest WHERE r.id=?',run);
+        check(row,'UNKNOWN_RUN');
+        const {version,...input}=JSON.parse(row.body);
+        return this.submit(input,row.plan,randomUUID(),run);
+      }
+      return tx(()=>{
+        check(['hold','resume'].includes(action),'BAD_ACTION');
+        const [from,to]=action==='hold'?['queued','held']:['held','queued'];
+        check(write('UPDATE runs SET state=? WHERE id=? AND state=?',to,run,from).changes===1,'STALE_RUN');
+        event(run,to);
+        return run;
+      });
+    },
     results: run => db.prepare('SELECT job,code FROM results WHERE run=? ORDER BY job').all(run),
     active: () => get('SELECT run,epoch,expires FROM leases WHERE run IS NOT NULL'),
     history: run => db.prepare('SELECT * FROM events WHERE run=? ORDER BY seq').all(run),

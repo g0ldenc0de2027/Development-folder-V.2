@@ -8,7 +8,7 @@ Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectFactory.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/SpecEngine.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/StudioWorkflow.psm1') -Force
 
-node --test (Join-Path $repoRoot 'scripts/local-ci/offline.test.mjs')
+node --test (Join-Path $repoRoot 'scripts/local-ci/offline.test.mjs') (Join-Path $repoRoot 'scripts/local-ci/studio.test.mjs') (Join-Path $repoRoot 'scripts/local-ci/dispatcher.test.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'Offline runner regression' }
 
 function Assert-That([bool]$Condition, [string]$Name) {

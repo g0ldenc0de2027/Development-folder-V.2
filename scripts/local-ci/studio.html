@@ -1,0 +1,86 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DF · Local CI</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1150px;padding:4vw;background:#101925;color:#ecf4ff;font:16px/1.55 system-ui}
+header,nav,.line{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}
+button,select{font:inherit;color:inherit;padding:.55em .9em;background:#23344a;border:1px solid #53677e;border-radius:9px;cursor:pointer;max-width:100%}
+button:hover,button[aria-pressed=true]{background:#82efd1;color:#10242b}
+:focus-visible{outline:3px solid #ffca77;outline-offset:3px}h1{font-size:clamp(24px,4vw,38px)}strong{color:#82efd1}
+article{border:1px solid #354861;background:#172536;padding:18px;border-radius:14px;margin:12px 0;overflow-wrap:anywhere}
+small{display:block;color:#bacce1}#message{color:#ffcf8b}main{margin-top:25px}p{margin:.4em 0}
+</style>
+<header><strong>DF　/　LOCAL CI</strong><button id="lang">English</button></header>
+<h1></h1><div class="line"><select id="project"></select><button id="refresh"></button></div>
+<p id="message" role="status"></p><nav></nav><main tabindex="-1"></main>
+<script nonce="__KEY__">
+const $=s=>document.querySelector(s)
+const labels={title:['Центр проверок','Check center'],all:['Все проекты','All projects'],refresh:['Обновить','Refresh'],
+queue:['Очередь','Queue'],workers:['Исполнители','Workers'],resources:['Ресурсы','Resources'],alerts:['Уведомления','Notifications'],events:['Журнал','Log'],review:['Экспертиза','Review'],
+hold:['Приостановить','Hold'],resume:['Вернуть в очередь','Resume'],retry:['Повторить','Retry'],empty:['Нет данных','No records'],
+error:['Состояние изменилось или нет связи. Обновите данные.','State changed or offline. Refresh the data.'],
+ready:['Снимок обновлён','Snapshot updated'],cpu:['Логические процессоры','Logical CPUs'],ram:['Свободная память','Free memory'],disk:['Свободно на диске','Disk free'],
+needs:['Зависимости','Dependencies'],attempt:['Попытка','Attempt'],queued:['В очереди','Queued'],running:['Выполняется','Running'],held:['Приостановлено','Held'],failed:['Ошибка','Failed'],verifying:['Ожидает проверки','Awaiting verification'],interrupted:['Прервано','Interrupted'],blocked:['Заблокировано','Blocked'],until:['Аренда до','Lease until'],limit:['Последние 500 запусков и 2000 событий','Latest 500 runs and 2000 events'],independent:['Отдельный комплект доказательств','Separate evidence bundle']}
+let en=0,tab='queue',data,selected='',busy=false
+const t=k=>Object.hasOwn(labels,k)?labels[k][en]:k
+function add(parent,tag,text,fn){
+ const el=document.createElement(tag);el.textContent=text
+ if(fn) el.onclick=fn
+ parent.append(el);return el
+}
+function draw(){
+ document.documentElement.lang=en?'en':'ru'
+ $('#lang').textContent=en?'Русский':'English'
+ $('h1').textContent=t('title')
+ $('#refresh').textContent=t('refresh')
+ const filter=$('#project');filter.setAttribute('aria-label',t('all'));filter.replaceChildren()
+ for(const id of ['',...(data?.projects||[])]) add(filter,'option',id||t('all')).value=id
+ filter.value=selected
+ $('nav').replaceChildren()
+ for(const k of ['queue','workers','resources','alerts','events','review']){
+   const btn=add($('nav'),'button',t(k),()=>{tab=k;draw();$('main').focus()})
+   btn.setAttribute('aria-pressed',String(k===tab))
+ }
+ const main=$('main');main.replaceChildren()
+ if(!data) return
+ const runs=data.runs.filter(r=>!selected||r.project===selected)
+ if(tab==='resources') {
+   for(const [k,v] of Object.entries(data.resources))add(main,'article',t(k==='free'?'ram':k)+' · '+(k==='cpu'?v:(v/2**30).toFixed(1)+' GiB'))
+ }else if(tab==='review'){
+   const r=data.review
+   add(main,'article',t('independent')+' · '+(r?[r.result,r.repository,r.head,r.basis,r.digest].filter(Boolean).join(' · '):t('empty')))
+ }else if(['events','alerts'].includes(tab)){
+   for(const e of data[tab].filter(e=>!selected||runs.some(r=>r.id===e.run))){
+     const card=add(main,'article',t(e.kind)+(e.count?' × '+e.count:''))
+     add(card,'small',new Date(e.at).toLocaleString(en?'en':'ru')+' · '+e.run)
+   }
+ }else for(const r of runs){
+   if(tab==='workers'&&!r.expires)continue
+   const card=add(main,'article','')
+   add(card,'strong',r.project+' · '+t(r.state))
+   add(card,'small',r.id+' · '+r.head.slice(0,12)+' · '+t('attempt')+' '+r.attempt)
+   if(r.reason!==r.state)add(card,'p',t(r.reason))
+   if(r.expires)add(card,'p',t('until')+' '+new Date(r.expires).toLocaleTimeString())
+   for(const j of r.jobs)add(card,'p',j.platform+' / '+j.id+' · '+t('needs')+' '+(j.needs.join(', ')||'—'))
+   for(const action of r.actions)add(card,'button',t(action),()=>load('/'+action+'/'+r.id))
+ }
+ if(!main.children.length)add(main,'article',t('empty'))
+ add(main,'small',t('limit'))
+}
+async function load(url='/status'){
+ if(busy)return
+ busy=true
+ try{
+   const response=await fetch(url,{method:'POST',headers:{'x-studio':'__KEY__'}})
+   if(!response.ok)throw Error()
+   data=await response.json()
+   draw();$('#message').textContent=t('ready')
+   if(url!=='/status')$('main').focus()
+ }catch{data=null;draw();$('#message').textContent=t('error')}
+ finally{busy=false}
+}
+$('#lang').onclick=()=>{en=1-en;draw();$('#message').textContent=t(data?'ready':'error')}
+$('#project').onchange=e=>{selected=e.target.value;draw()}
+$('#refresh').onclick=()=>load()
+draw();load()
+setInterval(()=>{if(document.activeElement===document.body&&!document.hidden)load()},15000)
+</script></html>
