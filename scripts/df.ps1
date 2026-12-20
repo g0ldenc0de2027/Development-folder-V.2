@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -37,7 +37,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
                 [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' },
                 [ordered]@{ name = 'orch'; summary = 'Manage ARBITER multi-agent SQLite WAL ledger, telemetry stats, hash-chain audit, and crash recovery (init, status, events, verify-chain, stats, reconcile, lease-info)' },
-                [ordered]@{ name = 'design'; summary = 'Run DF Design Engine v2.0 (tokens check/build/targets, synthesize 3 G4 concepts, audit DS-SLOP + SARIF, themes 18 schemes, catalog BM25 search)' },
+                [ordered]@{ name = 'design'; summary = 'Run DF Design Engine v3.0 (tokens, synthesize, compile-dna, registry, component, add, audit, fix, visual-gate, themes, catalog)' },
                 [ordered]@{ name = 'desk'; summary = 'Manage DF Studio Desk file-first threads, AI roster, Dual-KB recall, Exchange bridge, approvals, git export, and 90d TTL purge (init, roster, new, list, read, ask, dispatch, collect, synthesize, approve, export, purge, status)' },
                 [ordered]@{ name = 'ask'; summary = 'Record an operator question or message in a Studio Desk thread (read-only question default without worktree/permit)' },
                 [ordered]@{ name = 'approve'; summary = 'Record an idempotent operator gate decision (DISPATCH, G4_SPEC, G7_MERGE, G9_RELEASE, G10_UAT, POLICY_ADMIN, KILL_SWITCH)' }
@@ -834,6 +834,34 @@ switch ($commandKey) {
                 if ($parsed.Switches['Force']) { $addArgs['Force'] = $true }
                 $res = Install-DfDesignComponent @addArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'fix' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'DryRun') -ValueFlags @('TargetPath', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $fixArgs = @{ ControlPlaneRoot = $cpRoot; ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('TargetPath')) { $fixArgs['TargetPath'] = [string]$parsed.Values['TargetPath'] }
+                if ($parsed.Switches['DryRun']) { $fixArgs['DryRun'] = $true }
+                $res = Invoke-DfDesignFix @fixArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'visual-gate' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'RequireBrowser') -ValueFlags @('Url', 'HtmlPath', 'FixturePath', 'Matrix', 'OutPath', 'BriefRev', 'ProjectRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                $vgArgs = @{ ControlPlaneRoot = $cpRoot; ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('Url')) { $vgArgs['Url'] = [string]$parsed.Values['Url'] }
+                if ($parsed.Values.Contains('HtmlPath')) { $vgArgs['HtmlPath'] = [string]$parsed.Values['HtmlPath'] }
+                if ($parsed.Values.Contains('FixturePath')) { $vgArgs['FixturePath'] = [string]$parsed.Values['FixturePath'] }
+                if ($parsed.Values.Contains('Matrix')) { $vgArgs['Matrix'] = [string]$parsed.Values['Matrix'] }
+                if ($parsed.Values.Contains('OutPath')) { $vgArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
+                if ($parsed.Values.Contains('BriefRev')) { $vgArgs['BriefRev'] = [string]$parsed.Values['BriefRev'] }
+                if ($parsed.Switches['RequireBrowser']) { $vgArgs['RequireBrowser'] = $true }
+                $res = Invoke-DfDesignVisualGate @vgArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                if ($res.exitCode -ne 0) { Fail "DF_DESIGN_VISUAL_GATE_EXIT:$($res.exitCode)" }
                 break
             }
             default { Fail "DF_UNKNOWN_DESIGN_SUBCOMMAND:$sub" }

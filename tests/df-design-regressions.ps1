@@ -137,6 +137,29 @@ try {
     $addSkip = Invoke-DfJson @('design', 'add', '-Component', 'native-dialog', '-ProjectRoot', $projDir, '-Json')
     Assert-That ($addSkip.ExitCode -eq 0 -and ($addSkip.StdOut | ConvertFrom-Json).skippedExisting.Count -ge 3) 'df design add protects existing files without -Force'
 
+    # 9. Wave 3 (T-448): df design fix (-DryRun/apply/idempotent) & df design visual-gate (honest NOT_COVERED + fixture PASS)
+    $fixFile = Join-Path $tmpRoot 'legacy.css'
+    [IO.File]::WriteAllText($fixFile, ".box { margin-left: 8px; text-align: left; color: #151A21; transition: all 0.2s ease; }`n", [Text.UTF8Encoding]::new($false))
+    $fixDry = Invoke-DfJson @('design', 'fix', '-ProjectRoot', $projDir, '-TargetPath', $fixFile, '-DryRun', '-Json')
+    Assert-That ($fixDry.ExitCode -eq 0 -and ($fixDry.StdOut | ConvertFrom-Json).filesChanged -eq 1) 'df design fix -DryRun reports 1 changed file'
+    Assert-That (([IO.File]::ReadAllText($fixFile)) -match 'margin-left:') 'df design fix -DryRun leaves file untouched'
+
+    $fixRun = Invoke-DfJson @('design', 'fix', '-ProjectRoot', $projDir, '-TargetPath', $fixFile, '-Json')
+    Assert-That ($fixRun.ExitCode -eq 0 -and ($fixRun.StdOut | ConvertFrom-Json).filesChanged -eq 1) 'df design fix applies safe codemods'
+    Assert-That (([IO.File]::ReadAllText($fixFile)) -match 'margin-inline-start:' -and ([IO.File]::ReadAllText($fixFile)) -match 'var\(--df-text-primary\)') 'df design fix rewrites physical CSS and semantic hex'
+
+    $fixIdem = Invoke-DfJson @('design', 'fix', '-ProjectRoot', $projDir, '-TargetPath', $fixFile, '-Json')
+    Assert-That ($fixIdem.ExitCode -eq 0 -and ($fixIdem.StdOut | ConvertFrom-Json).filesChanged -eq 0) 'df design fix is idempotent'
+
+    $vgUncov = Invoke-DfJson @('design', 'visual-gate', '-ProjectRoot', $projDir, '-Json')
+    Assert-That ($vgUncov.ExitCode -eq 0 -and ($vgUncov.StdOut | ConvertFrom-Json).overallStatus -ceq 'NOT_COVERED') 'df design visual-gate emits honest NOT_COVERED without Playwright'
+
+    $vgFixturePath = Join-Path $tmpRoot 'vg-fixture.html'
+    [IO.File]::WriteAllText($vgFixturePath, '<main dir="auto"><button type="button">Export CSV</button></main>' + "`n", [Text.UTF8Encoding]::new($false))
+    $vgFix = Invoke-DfJson @('design', 'visual-gate', '-ProjectRoot', $projDir, '-FixturePath', $vgFixturePath, '-Json')
+    $vgFixObj = $vgFix.StdOut | ConvertFrom-Json
+    Assert-That ($vgFix.ExitCode -eq 0 -and $vgFixObj.overallStatus -ceq 'PASS' -and $vgFixObj.receipts.Count -eq 3) 'df design visual-gate -FixturePath passes with 3 evidence receipts'
+
     Write-Output 'DF-DESIGN-REGRESSIONS=PASS'
 } finally {
     if (Test-Path -LiteralPath $tmpRoot) {

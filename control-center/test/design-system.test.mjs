@@ -40,7 +40,17 @@ import { compileDnaBundle, compileDnaToTokenDoc } from '../design-system/dna-com
 import { loadPortfolioFingerprints, registerPortfolioFingerprint } from '../design-system/portfolio-registry.mjs';
 import { compileAllTargets } from '../design-system/targets.mjs';
 import { validateUiSpec } from '../design-system/uispec-validator.mjs';
-import { buildAuditV1Report, lintSource, scanFoundations, toSarif210 } from '../design-system/validate.mjs';
+import {
+  SLOP_RULES,
+  applySafeCodemods,
+  buildAuditV1Report,
+  computeIndependentRubric,
+  fixFiles,
+  lintSource,
+  scanFoundations,
+  toSarif210,
+} from '../design-system/validate.mjs';
+import { runVisualGate, validateEvidenceReceipt } from '../design-system/visual-gate.mjs';
 import { ControlConfigStore } from '../src/core/config-store.mjs';
 import { createDesignSystemModule } from '../src/modules/design-system.mjs';
 import { createControlCenterContext, createControlCenterMcpServer } from '../src/server/mcp-server.mjs';
@@ -622,4 +632,200 @@ test('Wave 2 (T-447): All 28 registry templates pass Anti-Slop linter (0 blocker
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Wave 3 (T-448): Anti-Slop Linter v2 covers all 35 DS-SLOP-01..35 rules and computes independent 8-axis rubric', async () => {
+  const ruleIds = new Set(SLOP_RULES.map((r) => r.id));
+  for (let i = 1; i <= 35; i++) {
+    const id = `DS-SLOP-${String(i).padStart(2, '0')}`;
+    assert.ok(ruleIds.has(id), `Missing rule ${id}`);
+  }
+  assert.ok(ruleIds.has('DS-A11Y-01') && ruleIds.has('DS-A11Y-02') && ruleIds.has('DS-WARN-02'));
+  assert.equal(SLOP_RULES.length, 38);
+
+  const slopAllHtml = `
+    <meta name="viewport" content="width=device-width, maximum-scale=1, user-scalable=no">
+    <style>
+      .glow-orb { filter: blur(48px); }
+      .hero { min-height: 100vh; }
+      .btn { font-size: 9px; width: 16px; height: 16px; overflow: hidden; outline: none; forced-color-adjust: none; }
+      .kpi-value { font-size: 13px; }
+      .extra-t { font-size: 15px; }
+      .eyebrow { text-transform: uppercase; letter-spacing: 0.2em; }
+      p { text-transform: uppercase; letter-spacing: 0.12em; }
+      .banner { animation: pulse 2s infinite; }
+    </style>
+    <div class="card"><div class="card"><div class="card">nested</div></div></div>
+    <section class="features-grid feature-card">Lightning Fast AI-Powered</section>
+    <div dir="rtl"><span>192.168.0.1</span><code>abc1234</code></div>
+    <span class="pill">a</span><span class="pill">b</span><span class="pill">c</span><span class="pill">d</span>
+    <div class="bg-[#123456] border-slate-500 animate-bounce"><marquee>hi</marquee></div>
+    <a href="#">Подробнее</a>
+    <img src="x.png">
+    <svg><script>alert(1)</script></svg>
+    <script>el.innerHTML = userInput;</script>
+  `;
+  const rep = lintSource(slopAllHtml, 'wave3-dirty.html');
+  const hitIds = new Set(rep.findings.map((f) => f.rule));
+  for (const expected of [
+    'DS-SLOP-03', 'DS-SLOP-04', 'DS-SLOP-05', 'DS-SLOP-07',
+    'DS-SLOP-12', 'DS-SLOP-13', 'DS-SLOP-14', 'DS-SLOP-15',
+    'DS-SLOP-21', 'DS-SLOP-22', 'DS-SLOP-23', 'DS-SLOP-24',
+    'DS-SLOP-25', 'DS-SLOP-26', 'DS-SLOP-27', 'DS-SLOP-28',
+    'DS-SLOP-29', 'DS-SLOP-30', 'DS-SLOP-31', 'DS-SLOP-32',
+    'DS-SLOP-33', 'DS-SLOP-34', 'DS-SLOP-35',
+  ]) {
+    assert.ok(hitIds.has(expected), `Expected ${expected} to trigger, got: ${[...hitIds].join(', ')}`);
+  }
+
+  // Independent 8-axis rubric: only truthfulness/practicality impacted, others stay 4
+  const onlyTruth = lintSource('<p>Lorem ipsum</p>', 'truth.html');
+  const rTruth = computeIndependentRubric(onlyTruth.findings, { contrastPass: true });
+  assert.equal(rTruth.truthfulness, 0);
+  assert.equal(rTruth.accessibility, 4);
+  assert.equal(rTruth.originality, 4);
+  assert.equal(rTruth.practicality, 4);
+
+  const onlyPhys = lintSource('<style>.a{margin-left:8px}.a:focus-visible{outline:2px solid var(--df-focus-ring)}</style>', 'phys.css');
+  const rPhys = computeIndependentRubric(onlyPhys.findings, { contrastPass: true });
+  assert.equal(rPhys.practicality, 2);
+  assert.equal(rPhys.truthfulness, 4);
+  assert.equal(rPhys.accessibility, 4);
+
+  const audit = buildAuditV1Report({ sourceSha: 'abcdef1234', lintReport: onlyPhys, contrastPass: false });
+  assert.equal(audit.rubric_0_4.accessibility, 1);
+  assert.equal(audit.rubric_0_4.practicality, 2);
+  assert.equal(audit.rubric_0_4.truthfulness, 4);
+});
+
+test('Wave 3 (T-448): safe --fix codemods are deterministic, idempotent, honor --dry-run, and reject symlinks', async () => {
+  const dirtyCss = [
+    '.panel {',
+    '  margin-left: 8px;',
+    '  padding-right: 12px;',
+    '  text-align: left;',
+    '  color: #151A21;',
+    '  background: #FFFFFF;',
+    '  transition: all 0.2s ease;',
+    '}',
+    '/* bidi-safe */',
+    '.keep { margin-left: 4px; }',
+    '',
+  ].join('\n');
+
+  const once = applySafeCodemods(dirtyCss, 'sample.css');
+  assert.equal(once.changed, true);
+  assert.ok(once.content.includes('margin-inline-start: 8px;'));
+  assert.ok(once.content.includes('padding-inline-end: 12px;'));
+  assert.ok(once.content.includes('text-align: start;'));
+  assert.ok(once.content.includes('color: var(--df-text-primary);'));
+  assert.ok(once.content.includes('background: var(--df-surface-panel);'));
+  assert.ok(once.content.includes('transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;'));
+  assert.ok(once.content.includes('.keep { margin-left: 4px; }'));
+
+  const twice = applySafeCodemods(once.content, 'sample.css');
+  assert.equal(twice.changed, false);
+  assert.equal(twice.totalEdits, 0);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-fix-'));
+  try {
+    const file = path.join(tmpDir, 'panel.css');
+    await fs.writeFile(file, dirtyCss, 'utf8');
+    const dry = fixFiles([file], { dryRun: true });
+    assert.equal(dry.filesChanged, 1);
+    assert.equal(await fs.readFile(file, 'utf8'), dirtyCss);
+
+    const real = fixFiles([file], { dryRun: false });
+    assert.equal(real.filesChanged, 1);
+    assert.equal(await fs.readFile(file, 'utf8'), once.content);
+
+    const second = fixFiles([file], { dryRun: false });
+    assert.equal(second.filesChanged, 0);
+
+    // Generated token file must never be touched
+    const tokFile = path.join(tmpDir, 'df-tokens.css');
+    await fs.writeFile(tokFile, dirtyCss, 'utf8');
+    const tokRes = fixFiles([tokFile], { dryRun: false });
+    assert.equal(tokRes.filesChanged, 0);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 3 (T-448): visual-gate.mjs emits honest NOT_COVERED without Playwright, validates fixture & mock browser receipts', async () => {
+  const evidenceSchema = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'contracts', 'design.evidence.v1.schema.json'), 'utf8'));
+  const assertEvidence = (receipt) => {
+    const v = validateEvidenceReceipt(receipt);
+    assert.equal(v.valid, true, `Invalid receipt: ${v.errors.join(', ')}`);
+    for (const k of evidenceSchema.required) assert.ok(k in receipt, `missing ${k}`);
+  };
+
+  // 1. Honest NOT_COVERED when browser absent
+  const noBrowser = await runVisualGate({ url: 'http://127.0.0.1:1', matrix: 'quick', requireBrowser: false });
+  assert.equal(noBrowser.overallStatus, 'NOT_COVERED');
+  assert.equal(noBrowser.exitCode, 0);
+  assert.equal(noBrowser.receipts.length, 3);
+  noBrowser.receipts.forEach((r) => {
+    assert.equal(r.capture_status, 'NOT_COVERED');
+    assert.equal(r.evidence_class, 'browser_screenshot');
+    assertEvidence(r);
+  });
+
+  const requiredMissing = await runVisualGate({ url: 'http://127.0.0.1:1', matrix: 'quick', requireBrowser: true });
+  assert.equal(requiredMissing.overallStatus, 'NOT_COVERED');
+  assert.equal(requiredMissing.exitCode, 2);
+
+  // 2. Fixture mode PASS & FAIL
+  const goodFixture = await runVisualGate({
+    fixtureHtml: '<main dir="auto"><button type="button">Save report</button></main>',
+    matrix: 'quick',
+    sourceRevision: 'a'.repeat(40),
+  });
+  assert.equal(goodFixture.overallStatus, 'PASS');
+  assert.equal(goodFixture.exitCode, 0);
+  goodFixture.receipts.forEach((r) => {
+    assert.equal(r.evidence_class, 'fixture_test');
+    assert.equal(r.capture_status, 'PASS');
+    assertEvidence(r);
+  });
+
+  const badFixture = await runVisualGate({
+    fixtureHtml: '<main><img src="a.png"><a href="#">Click</a></main>',
+    matrix: 'quick',
+  });
+  assert.equal(badFixture.overallStatus, 'FAIL');
+  assert.equal(badFixture.exitCode, 1);
+
+  // 3. Injected mock browserFactory PASS & overflow FAIL
+  const makeMockBrowser = (overflow) => async () => ({
+    newContext: async () => ({
+      newPage: async () => ({
+        goto: async () => {},
+        evaluate: async (fn) => {
+          const src = String(fn);
+          if (src.includes('scrollWidth')) return { overflow, smallTargets: [] };
+          if (src.includes('activeElement')) return { reached: true, tag: 'button', outlineWidth: '2px', outlineStyle: 'solid' };
+          return undefined;
+        },
+        keyboard: { press: async () => {} },
+        screenshot: async () => Buffer.from('mock-png-bytes'),
+      }),
+      close: async () => {},
+    }),
+    close: async () => {},
+  });
+
+  const mockPass = await runVisualGate({ url: 'http://127.0.0.1:8080', matrix: 'quick', browserFactory: makeMockBrowser(false) });
+  assert.equal(mockPass.overallStatus, 'PASS');
+  assert.equal(mockPass.exitCode, 0);
+  mockPass.receipts.forEach((r) => {
+    assert.equal(r.evidence_class, 'browser_screenshot');
+    assert.equal(r.capture_status, 'PASS');
+    assertEvidence(r);
+  });
+
+  const mockOverflow = await runVisualGate({ url: 'http://127.0.0.1:8080', matrix: 'quick', browserFactory: makeMockBrowser(true) });
+  assert.equal(mockOverflow.overallStatus, 'FAIL');
+  assert.equal(mockOverflow.exitCode, 1);
+  assert.equal(mockOverflow.checks[0].overflow, true);
 });

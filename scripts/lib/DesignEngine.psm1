@@ -353,6 +353,93 @@ function Install-DfDesignComponent {
     return ($res.StdOut | ConvertFrom-Json)
 }
 
+function Invoke-DfDesignFix {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$TargetPath = '',
+        [switch]$DryRun
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $validatePath = Join-Path $engineDir 'validate.mjs'
+    $argsList = [Collections.Generic.List[string]]::new()
+    $argsList.Add('--fix')
+    if ($DryRun) { $argsList.Add('--dry-run') }
+    $argsList.Add('--json')
+
+    $resolvedTarget = if ([string]::IsNullOrWhiteSpace($TargetPath)) { $ProjectRoot } else { $TargetPath }
+    if (Test-Path -LiteralPath $resolvedTarget -PathType Container) {
+        $argsList.Add('--scan')
+        $argsList.Add($resolvedTarget)
+    } else {
+        $argsList.Add($resolvedTarget)
+    }
+
+    $res = Invoke-DfDesignNodeScript -ScriptPath $validatePath -Arguments @($argsList) -WorkingDirectory $ProjectRoot
+    if ($res.ExitCode -ne 0) {
+        throw "DESIGN_FIX_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
+function Invoke-DfDesignVisualGate {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControlPlaneRoot,
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [string]$Url = '',
+        [string]$HtmlPath = '',
+        [string]$FixturePath = '',
+        [ValidateSet('quick', 'full')][string]$Matrix = 'quick',
+        [string]$OutPath = '',
+        [string]$BriefRev = 'brief-v1',
+        [switch]$RequireBrowser
+    )
+    $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
+    $scriptPath = Join-Path $engineDir 'visual-gate.mjs'
+    $argsList = [Collections.Generic.List[string]]::new()
+    $argsList.Add('--json')
+    $argsList.Add('--matrix')
+    $argsList.Add($Matrix)
+    $argsList.Add('--brief-rev')
+    $argsList.Add($BriefRev)
+
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($gitCmd) {
+        $sha = (& $gitCmd.Source -C $ProjectRoot rev-parse --verify HEAD 2>$null)
+        if ($LASTEXITCODE -eq 0 -and ($sha -join '').Trim() -cmatch '^[0-9a-f]{40,64}$') {
+            $argsList.Add('--source-rev')
+            $argsList.Add(($sha -join '').Trim())
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Url)) {
+        $argsList.Add('--url')
+        $argsList.Add($Url)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($HtmlPath)) {
+        $argsList.Add('--html')
+        $argsList.Add($HtmlPath)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($FixturePath)) {
+        $argsList.Add('--fixture')
+        $argsList.Add($FixturePath)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
+        $argsList.Add('--out')
+        $argsList.Add($OutPath)
+    }
+    if ($RequireBrowser) {
+        $argsList.Add('--require-browser')
+    }
+
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @($argsList) -WorkingDirectory $ProjectRoot
+    if ([string]::IsNullOrWhiteSpace($res.StdOut)) {
+        throw "DESIGN_VISUAL_GATE_FAILED:$($res.StdErr.Trim())"
+    }
+    return ($res.StdOut | ConvertFrom-Json)
+}
+
 Export-ModuleMember -Function @(
     'Invoke-DfDesignTokens',
     'Invoke-DfDesignSynthesize',
@@ -363,5 +450,7 @@ Export-ModuleMember -Function @(
     'Invoke-DfDesignValidateUiSpec',
     'Search-DfDesignCatalog',
     'Get-DfDesignThemes',
-    'Invoke-DfDesignAudit'
+    'Invoke-DfDesignAudit',
+    'Invoke-DfDesignFix',
+    'Invoke-DfDesignVisualGate'
 )
