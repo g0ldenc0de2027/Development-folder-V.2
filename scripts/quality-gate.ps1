@@ -735,6 +735,51 @@ try {
         $gateChecks.Add(@{ name = 'node-runtime-suites'; status = 'PASS'; required = $true })
     }
 
+    $dsValidate = Join-Path $repoRoot 'control-center/design-system/validate.mjs'
+    if (Test-Path -LiteralPath $dsValidate -PathType Leaf) {
+        $nodeDsCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $nodeDsCmd) {
+            throw 'QUALITY-GATE: Node.js is required for Design Engine self-gate'
+        }
+        Write-Output 'QUALITY-GATE: verifying Design Engine tokens & Anti-Slop self-audit'
+        $dsSelfScript = @'
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const root = process.argv[1];
+const dsDir = path.join(root, 'control-center', 'design-system');
+const { buildTokens } = await import(pathToFileURL(path.join(dsDir, 'generate.mjs')).href);
+const { lintSource } = await import(pathToFileURL(path.join(dsDir, 'validate.mjs')).href);
+const { getComponentPackage } = await import(pathToFileURL(path.join(dsDir, 'registry-templates.mjs')).href);
+const built = buildTokens();
+if (built.errors.length > 0) throw new Error('TOKENS_BUILD_ERRORS:' + built.errors.join(';'));
+const cssBytes = Buffer.byteLength(built.files['df-tokens.css'], 'utf8');
+if (cssBytes > 22 * 1024) throw new Error('TOKENS_CSS_TOO_LARGE:' + cssBytes);
+if (built.manifest.stats.multiAccentSchemes !== 18) throw new Error('SCHEMES_COUNT:' + built.manifest.stats.multiAccentSchemes);
+const manifestPath = path.join(dsDir, 'dist', 'tokens.manifest.json');
+if (fs.existsSync(manifestPath)) {
+  const onDisk = fs.readFileSync(manifestPath, 'utf8');
+  if (onDisk !== built.files['tokens.manifest.json']) throw new Error('TOKENS_MANIFEST_DRIFT');
+}
+const viewPath = path.join(root, 'control-center', 'src', 'ui', 'views', 'design-system-view.mjs');
+const viewLint = lintSource(fs.readFileSync(viewPath, 'utf8'), viewPath);
+if (viewLint.blockerCount > 0) throw new Error('VIEW_SLOP_BLOCKERS:' + JSON.stringify(viewLint.findings));
+const reg = JSON.parse(fs.readFileSync(path.join(dsDir, 'registry.json'), 'utf8'));
+for (const comp of reg.components) {
+  const pkg = getComponentPackage(comp.id, { platform: 'web' });
+  for (const f of pkg.files) {
+    if (f.path.endsWith('.css') || f.path.endsWith('.ts')) {
+      const r = lintSource(f.content, path.basename(f.path));
+      if (r.blockerCount > 0) throw new Error(`TEMPLATE_BLOCKER:${comp.id}/${f.path}`);
+    }
+  }
+}
+console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templates=${reg.components.length}`);
+'@
+        Invoke-NativeChecked -Executable $nodeDsCmd.Source -Arguments @('--input-type=module', '-e', $dsSelfScript, $repoRoot) -Label 'Design Engine self-gate'
+        $gateChecks.Add(@{ name = 'design-engine-self-gate'; status = 'PASS'; required = $true })
+    }
+
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
     Write-Output 'PASS: actionlint'
