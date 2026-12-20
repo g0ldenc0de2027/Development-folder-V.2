@@ -37,7 +37,12 @@ import {
 } from '../design-system/generate.mjs';
 import { computePortfolioSimilarity, searchDesignCatalog, synthesizeConcepts } from '../design-system/synthesizer.mjs';
 import { compileDnaBundle, compileDnaToTokenDoc } from '../design-system/dna-compiler.mjs';
-import { loadPortfolioFingerprints, registerPortfolioFingerprint } from '../design-system/portfolio-registry.mjs';
+import {
+  MAX_PORTFOLIO_BYTES,
+  loadPortfolioFingerprints,
+  readPortfolioRegistryStrict,
+  registerPortfolioFingerprint,
+} from '../design-system/portfolio-registry.mjs';
 import { compileAllTargets } from '../design-system/targets.mjs';
 import { validateUiSpec } from '../design-system/uispec-validator.mjs';
 import {
@@ -925,6 +930,72 @@ test('Wave 4 (T-449): Level 2 Upgrade Advisor persists decisions in control-conf
     assert.ok(htmlModal.includes('Да, модернизировать'));
     assert.ok(htmlModal.includes('Каталог v3: 18 архетипов'));
     assert.equal(/\sstyle=/.test(htmlModal), false, 'Catalog v3 & Advisor modal must have zero inline style=');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave A (T-450) P01 & P02: portfolio registry refuses corrupt/unsupported/oversized overwrites and serializes concurrent writes', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-p01-'));
+  try {
+    const regPath = path.join(tmpDir, 'fingerprints.json');
+    const sampleDna = (id) => ({
+      schema_id: 'design.dna.v1',
+      project_id: id,
+      archetype: 'editorial-swiss',
+      axes: { grid: { system: 'asymmetric-12' }, density: 'compact', typography: { display_family: 'Inter' }, color: { accent_hue: 200 }, surfaces: { elevation_model: 'tonal-plus-hairline' } },
+      portfolio_fingerprint: { vector_hash: 'b'.repeat(64), max_similarity: 0.1 },
+    });
+
+    // P01a: corrupt JSON must NEVER be overwritten
+    const corruptContent = '{broken-json';
+    await fs.writeFile(regPath, corruptContent, 'utf8');
+    assert.throws(() => registerPortfolioFingerprint(sampleDna('new-p'), regPath), /PORTFOLIO_CORRUPT_REGISTRY/);
+    assert.equal(await fs.readFile(regPath, 'utf8'), corruptContent);
+
+    // P01b: unsupported schemaVersion must NEVER be overwritten
+    const futureSchema = JSON.stringify({ schemaVersion: 99, entries: [] });
+    await fs.writeFile(regPath, futureSchema, 'utf8');
+    assert.throws(() => registerPortfolioFingerprint(sampleDna('new-p'), regPath), /PORTFOLIO_UNSUPPORTED_SCHEMA/);
+    assert.equal(await fs.readFile(regPath, 'utf8'), futureSchema);
+
+    // P01c: oversized file (> MAX_PORTFOLIO_BYTES) must NEVER be wiped
+    const oversized = JSON.stringify({ schemaVersion: 1, entries: [{ project_id: 'x', archetype: 'a' }], pad: 'я'.repeat(Math.ceil(MAX_PORTFOLIO_BYTES / 2) + 16) });
+    await fs.writeFile(regPath, oversized, 'utf8');
+    assert.throws(() => readPortfolioRegistryStrict(regPath), /PORTFOLIO_SIZE_LIMIT_EXCEEDED/);
+    assert.throws(() => registerPortfolioFingerprint(sampleDna('new-p'), regPath), /PORTFOLIO_SIZE_LIMIT_EXCEEDED/);
+    assert.equal((await fs.stat(regPath)).size, Buffer.byteLength(oversized, 'utf8'));
+
+    // P01d: serialized payload exceeding MAX_PORTFOLIO_BYTES rejected before rename
+    const nearLimitEntries = [];
+    for (let i = 0; i < 2380; i++) {
+      nearLimitEntries.push(sampleDna(`proj-${String(i).padStart(4, '0')}`));
+    }
+    const nearLimitRaw = JSON.stringify({ schemaVersion: 1, entries: nearLimitEntries });
+    assert.ok(Buffer.byteLength(nearLimitRaw, 'utf8') < MAX_PORTFOLIO_BYTES);
+    await fs.writeFile(regPath, nearLimitRaw, 'utf8');
+    assert.throws(() => registerPortfolioFingerprint(sampleDna('overflow-проект'), regPath), /PORTFOLIO_SIZE_LIMIT_EXCEEDED/);
+    assert.equal(readPortfolioRegistryStrict(regPath).entries.length, 2380);
+
+    // P02: 10 concurrent OS child processes writing to the same registry lose 0 confirmed entries
+    const concPath = path.join(tmpDir, 'concurrent.json');
+    registerPortfolioFingerprint(sampleDna('seed-0'), concPath);
+    const synthPath = path.join(CC_ROOT, 'design-system', 'synthesizer.mjs');
+    const { spawn } = await import('node:child_process');
+    const runChild = (id) => new Promise((resolve) => {
+      const p = spawn(process.execPath, [synthPath, '--register', '--registry', concPath, '--project', id, '--domain', 'devtools ide'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let err = '';
+      p.stderr.on('data', (d) => { err += d; });
+      p.on('close', (code) => resolve({ id, code, err }));
+    });
+    const results = await Promise.all(Array.from({ length: 10 }, (_, i) => runChild(`conc-${i}`)));
+    const okIds = results.filter((r) => r.code === 0).map((r) => r.id);
+    assert.equal(okIds.length, 10, `Some concurrent writers failed: ${JSON.stringify(results.filter((r) => r.code !== 0))}`);
+    const finalIds = new Set(readPortfolioRegistryStrict(concPath).entries.map((e) => e.project_id));
+    for (const id of okIds) {
+      assert.ok(finalIds.has(id), `Lost confirmed concurrent registration: ${id}`);
+    }
+    assert.equal(finalIds.size, 11);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

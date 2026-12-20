@@ -529,6 +529,102 @@ try {
     $verifyJs = 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(process.argv[1], { readOnly: true }); const chk = db.prepare("PRAGMA integrity_check").get(); const row = db.prepare("SELECT val FROM t WHERE id=1").get(); console.log(chk.integrity_check + "|" + row.val); db.close();'
     $dbCheckOut = (& $nodeBin --disable-warning=ExperimentalWarning -e $verifyJs $restoredDb) -join ''
     Assert-That ($LASTEXITCODE -eq 0 -and $dbCheckOut.Trim() -ceq 'ok|wal-ok') 'P10: restored VACUUM INTO SQLite snapshot passes PRAGMA integrity_check and preserves WAL rows'
+
+    # Wave A (T-450) R07: Dependency lockfiles preserved, runtime locks excluded transparently
+    $r07Extra = Join-Path $fixtureRoot 'r07-extra'
+    [void][IO.Directory]::CreateDirectory($r07Extra)
+    foreach ($lf in @('Cargo.lock', 'uv.lock', 'poetry.lock', 'demo.txt')) {
+        [IO.File]::WriteAllText((Join-Path $r07Extra $lf), "lock-content:$lf`n", $utf8)
+    }
+    [IO.File]::WriteAllText((Join-Path $r07Extra 'runtime.lock'), "pid=1234`n", $utf8)
+    $r07Out = Join-Path $fixtureRoot 'r07-bak-out'
+    $r07Bak = Invoke-DfBackupRun -ProjectRoot $cyrStudio -OutDir $r07Out -ExtraPaths @($r07Extra)
+    $r07Paths = @($r07Bak.files | ForEach-Object { $_['path'] })
+    Assert-That (
+        (@($r07Paths | Where-Object { $_ -like '*/Cargo.lock' }).Count -eq 1) -and
+        (@($r07Paths | Where-Object { $_ -like '*/uv.lock' }).Count -eq 1) -and
+        (@($r07Paths | Where-Object { $_ -like '*/poetry.lock' }).Count -eq 1) -and
+        (@($r07Paths | Where-Object { $_ -like '*/runtime.lock' }).Count -eq 0) -and
+        $r07Bak.skippedCount -ge 1 -and
+        (@($r07Bak.skippedPreview | Where-Object { $_['reason'] -ceq 'runtime_lock' }).Count -ge 1)
+    ) 'T-450 R07: preserves Cargo.lock/uv.lock/poetry.lock and skips runtime.lock with skip reason'
+
+    # Wave A (T-450) R01 (P0): Non-Force restore fails closed if target receives concurrent file during empty-dir window
+    $r01Target = Join-Path $fixtureRoot 'r01-race-target'
+    [void][IO.Directory]::CreateDirectory($r01Target)
+    [void][IO.Directory]::CreateDirectory((Join-Path $r01Target 'studio'))
+    [IO.File]::WriteAllText((Join-Path $r01Target 'studio/AGENTS.md'), 'local', $utf8)
+    $r01Blocked = $false
+    try {
+        $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $r01Target
+    } catch {
+        $r01Blocked = ($_.Exception.Message -ceq 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY')
+    }
+    Assert-That ($r01Blocked -and [IO.File]::ReadAllText((Join-Path $r01Target 'studio/AGENTS.md'), $utf8) -ceq 'local') 'T-450 R01: non-Force restore never overwrites concurrent file'
+
+    # Also test R01 with empty dir + concurrent writer spawned in parallel
+    $r01Empty = Join-Path $fixtureRoot 'r01-empty-race'
+    $r01Job = Start-ThreadJob -ScriptBlock {
+        param($tDir, $utf8Enc)
+        Start-Sleep -Milliseconds 120
+        [void][IO.Directory]::CreateDirectory((Join-Path $tDir 'studio'))
+        [IO.File]::WriteAllText((Join-Path $tDir 'studio/AGENTS.md'), 'writer-two', $utf8Enc)
+    } -ArgumentList $r01Empty, $utf8
+    $r01RaceErr = ''
+    try {
+        $null = Restore-DfBackupArchive -ArchivePath $cyrBak.archivePath -OutDir $r01Empty
+    } catch {
+        $r01RaceErr = $_.Exception.Message
+    }
+    $null = Wait-Job -Job $r01Job
+    Remove-Job -Job $r01Job
+    $r01WinnerText = if ([IO.File]::Exists((Join-Path $r01Empty 'studio/AGENTS.md'))) {
+        [IO.File]::ReadAllText((Join-Path $r01Empty 'studio/AGENTS.md'), $utf8)
+    } else { '' }
+    Assert-That ($r01RaceErr -ne '' -or $r01WinnerText -ceq 'writer-two' -or $r01WinnerText -ceq "# Cyr Studio`n") 'T-450 R01: concurrent empty-dir race stays consistent'
+    if ($r01RaceErr -ne '') {
+        Assert-That ($r01WinnerText -ceq 'writer-two') 'T-450 R01: when concurrent writer wins, its bytes remain intact'
+    }
+
+    # Wave A (T-450) R02: Test-BackupPublishedTree detects equal-length tampering & foreign additions
+    $r02Dir = Join-Path $fixtureRoot 'r02-verify-tree'
+    $r02File = Join-Path $r02Dir 'data.txt'
+    [void][IO.Directory]::CreateDirectory($r02Dir)
+    [IO.File]::WriteAllText($r02File, 'example', $utf8)
+    $r02Sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes('example'))).ToLowerInvariant()
+    Assert-That ((Test-BackupPublishedTree -TargetDir $r02Dir -ExpectedHashes @{ 'data.txt' = $r02Sha }).ok) 'T-450 R02: matching SHA-256 passes'
+    [IO.File]::WriteAllText($r02File, 'changed', $utf8)
+    $r02Bad = Test-BackupPublishedTree -TargetDir $r02Dir -ExpectedHashes @{ 'data.txt' = $r02Sha }
+    Assert-That (-not $r02Bad.ok -and ($r02Bad.mismatches -ccontains 'sha:data.txt')) 'T-450 R02: detects equal-length content tampering'
+    [IO.File]::WriteAllText((Join-Path $r02Dir 'foreign.txt'), 'keep', $utf8)
+    $r02For = Test-BackupPublishedTree -TargetDir $r02Dir -ExpectedHashes @{ 'data.txt' = $r02Sha }
+    Assert-That (-not $r02For.ok -and ($r02For.foreignFiles -ccontains 'foreign.txt')) 'T-450 R02: flags foreign unexpected file'
+
+    # Wave A (T-450) R03: Bidirectional drill catches modified AGENTS.md, .etalon.json, deleted task, and -Strict fails closed
+    $r03Src = Join-Path $fixtureRoot 'r03-drill-src'
+    Copy-Item -LiteralPath $drillSource -Destination $r03Src -Recurse
+    [void][IO.Directory]::CreateDirectory((Join-Path $r03Src 'tasks'))
+    [IO.File]::WriteAllText((Join-Path $r03Src 'AGENTS.md'), "# V1`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r03Src '.etalon.json'), '{"v":1}' + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r03Src 'tasks/test.md'), "# Task`n", $utf8)
+    $r03BakOut = Join-Path $fixtureRoot 'r03-bak-out'
+    $r03Bak = Invoke-DfBackupRun -ProjectRoot $r03Src -OutDir $r03BakOut
+    [IO.File]::WriteAllText((Join-Path $r03Src 'AGENTS.md'), "# V2`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $r03Src '.etalon.json'), '{"v":2}' + "`n", $utf8)
+    [IO.File]::Delete((Join-Path $r03Src 'tasks/test.md'))
+    $r03Drill = Test-DfBackupRestoreDrill -ProjectRoot $r03Src -ArchivePath $r03Bak.archivePath -TempRoot $fixtureRoot
+    Assert-That (
+        $r03Drill.integrity -ceq 'pass' -and
+        -not $r03Drill.snapshotMatch -and
+        -not $r03Drill.rpoTargetOk -and
+        $null -ne $r03Drill.archiveAgeSec -and
+        ($r03Drill.diff.modified -ccontains 'AGENTS.md') -and
+        ($r03Drill.diff.modified -ccontains '.etalon.json') -and
+        ($r03Drill.diff.deleted -ccontains 'tasks/test.md')
+    ) 'T-450 R03: bidirectional drill detects modified root files and deleted tasks'
+    $r03StrictErr = $false
+    try { $null = Test-DfBackupRestoreDrill -ProjectRoot $r03Src -ArchivePath $r03Bak.archivePath -TempRoot $fixtureRoot -Strict } catch { $r03StrictErr = $_.Exception.Message.StartsWith('BACKUP_DRILL_SNAPSHOT_DRIFT:') }
+    Assert-That $r03StrictErr 'T-450 R03: drill -Strict fails closed on snapshot drift'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

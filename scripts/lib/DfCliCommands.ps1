@@ -870,7 +870,7 @@ switch ($commandKey) {
                 break
             }
             'drill' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('RequirePinnedKey', 'Json') -ValueFlags @('ProjectRoot', 'ArchivePath', 'PublicKeyPath', 'ExpectedKeyFingerprint', 'TempRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('RequirePinnedKey', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'ArchivePath', 'PublicKeyPath', 'ExpectedKeyFingerprint', 'TempRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $dfScriptsRoot '..')).Path }
                 $drillArgs = @{ ProjectRoot = $srcRoot }
@@ -878,6 +878,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('PublicKeyPath')) { $drillArgs['PublicKeyPath'] = [string]$parsed.Values['PublicKeyPath'] }
                 if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $drillArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
                 if ($parsed.Switches['RequirePinnedKey']) { $drillArgs['RequirePinnedKey'] = $true }
+                if ($parsed.Switches['Strict']) { $drillArgs['Strict'] = $true }
                 if ($parsed.Values.Contains('TempRoot')) { $drillArgs['TempRoot'] = [string]$parsed.Values['TempRoot'] }
                 $res = Test-DfBackupRestoreDrill @drillArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])

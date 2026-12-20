@@ -8,6 +8,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Import-Module (Join-Path $PSScriptRoot 'StudioSigning.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
 Import-Module (Join-Path $PSScriptRoot 'TempGuard.psm1') -ErrorAction Stop
+. (Join-Path $PSScriptRoot 'StudioBackupHelpers.ps1')
 
 $script:BackupUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:BackupZipUtf8 = [Text.UTF8Encoding]::new($false)
@@ -16,40 +17,9 @@ $script:BackupMaxEntries = 20000
 $script:BackupMaxCompressionRatio = 100
 [long]$script:BackupRatioCheckMinBytes = 65536
 
-$script:BackupSkipDirs = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.git', '.index', '.worktrees', 'node_modules', '.venv', '__pycache__', '.vs', 'temp'),
-    [System.StringComparer]::OrdinalIgnoreCase
-)
-
-$script:BackupSkipExtensions = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('.sqlite', '.sqlite3', '.lock', '.key', '.pem', '.p12', '.pfx', '.jks', '.kdbx'),
-    [System.StringComparer]::OrdinalIgnoreCase
-)
-
 function Get-BackupSha256Hex {
     param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
-}
-
-function Test-BackupSkippedPath {
-    param([Parameter(Mandatory)][string]$RelPath)
-
-    $norm = $RelPath.Replace('\', '/')
-    $segments = $norm.Split('/')
-    for ($i = 0; $i -lt ($segments.Length - 1); $i++) {
-        if ($script:BackupSkipDirs.Contains($segments[$i])) { return $true }
-    }
-    $leaf = $segments[-1]
-    if ($leaf.Equals('.env', [StringComparison]::OrdinalIgnoreCase) -or
-        $leaf.StartsWith('.env.', [StringComparison]::OrdinalIgnoreCase)) {
-        return $true
-    }
-    if ($leaf.Contains('.sqlite', [StringComparison]::OrdinalIgnoreCase)) { return $true }
-    $ext = [IO.Path]::GetExtension($leaf)
-    if (-not [string]::IsNullOrEmpty($ext) -and $script:BackupSkipExtensions.Contains($ext)) {
-        return $true
-    }
-    return $false
 }
 
 function Add-BackupFileItem {
@@ -206,7 +176,8 @@ function Invoke-DfBackupRun {
         [string]$Signer = 'operator',
         [switch]$IncludeInbox,
         [switch]$DryRun,
-        [hashtable]$SqliteDbSnapshots = @{}
+        [hashtable]$SqliteDbSnapshots = @{},
+        [int]$SqliteSnapshotTimeoutMs = 30000
     )
 
     $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
@@ -220,52 +191,15 @@ function Invoke-DfBackupRun {
     }
 
     $items = [Collections.Generic.List[object]]::new()
+    $skippedEntries = [Collections.Generic.List[object]]::new()
     $seenArchivePaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-    foreach ($dirName in @('rules', 'config', 'knowledge', 'spec', 'tasks')) {
-        $dirPath = Join-Path $srcRoot $dirName
-        if (-not [IO.Directory]::Exists($dirPath)) { continue }
-        $subAttr = [IO.File]::GetAttributes($dirPath)
-        if (($subAttr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $dirPath -Recurse -File -Force)) {
-            if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-            $relFromSrc = [IO.Path]::GetRelativePath($srcRoot, $f.FullName).Replace('\', '/')
-            if (Test-BackupSkippedPath -RelPath $relFromSrc) { continue }
-            $archPath = "studio/$relFromSrc"
-            if ($seenArchivePaths.Add($archPath)) {
-                Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $f.FullName -List $items
-            }
-        }
-    }
-
-    if ($IncludeInbox) {
-        $inboxDir = Join-Path $srcRoot 'data/knowledge/inbox'
-        if ([IO.Directory]::Exists($inboxDir)) {
-            $inboxAttr = [IO.File]::GetAttributes($inboxDir)
-            if (($inboxAttr -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-                $safeInbox = Assert-KbLocalPath -Path $inboxDir -MustExist $true
-                foreach ($f in @(Get-ChildItem -LiteralPath $safeInbox -Recurse -File -Force)) {
-                    if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-                    if ($f.Extension -ieq '.part') { continue }
-                    $relFromSrc = [IO.Path]::GetRelativePath($srcRoot, $f.FullName).Replace('\', '/')
-                    if (Test-BackupSkippedPath -RelPath $relFromSrc) { continue }
-                    $archPath = "studio/$relFromSrc"
-                    if ($seenArchivePaths.Add($archPath)) {
-                        Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $f.FullName -List $items
-                    }
-                }
-            }
-        }
-    }
-
-    foreach ($fileName in @('AGENTS.md', '.etalon.json')) {
-        $filePath = Join-Path $srcRoot $fileName
-        if (-not [IO.File]::Exists($filePath)) { continue }
-        $attr = [IO.File]::GetAttributes($filePath)
-        if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-        $archPath = "studio/$fileName"
+    $studioInv = Get-DfBackupStudioInventory -SourceRoot $srcRoot -IncludeInbox:$IncludeInbox
+    foreach ($sk in $studioInv.skipped) { $skippedEntries.Add($sk) }
+    foreach ($entry in $studioInv.items) {
+        $archPath = "studio/$($entry.relPath)"
         if ($seenArchivePaths.Add($archPath)) {
-            Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $filePath -List $items
+            Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $entry.fullPath -List $items
         }
     }
 
@@ -285,14 +219,21 @@ function Invoke-DfBackupRun {
             foreach ($f in @(Get-ChildItem -LiteralPath $safeExtra -Recurse -File -Force)) {
                 if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                 $rel = [IO.Path]::GetRelativePath($safeExtra, $f.FullName).Replace('\', '/')
-                if (Test-BackupSkippedPath -RelPath $rel) { continue }
+                $skipReason = Get-BackupSkipReason -RelPath $rel
+                if ($null -ne $skipReason) {
+                    $skippedEntries.Add([ordered]@{ path = "extra/$extraIndex-$leaf/$rel"; reason = $skipReason })
+                    continue
+                }
                 $archPath = "extra/$extraIndex-$leaf/$rel"
                 if ($seenArchivePaths.Add($archPath)) {
                     Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $f.FullName -List $items
                 }
             }
         } elseif ([IO.File]::Exists($safeExtra)) {
-            if (-not (Test-BackupSkippedPath -RelPath $leaf)) {
+            $skipReason = Get-BackupSkipReason -RelPath $leaf
+            if ($null -ne $skipReason) {
+                $skippedEntries.Add([ordered]@{ path = "extra/$extraIndex-$leaf"; reason = $skipReason })
+            } else {
                 $archPath = "extra/$extraIndex-$leaf"
                 if ($seenArchivePaths.Add($archPath)) {
                     Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $safeExtra -List $items
@@ -340,10 +281,15 @@ function Invoke-DfBackupRun {
                     $psiSnap.ArgumentList.Add($nodeCode)
                     $procSnap = [Diagnostics.Process]::Start($psiSnap)
                     try {
-                        $snapErr = $procSnap.StandardError.ReadToEnd()
-                        [void]$procSnap.StandardOutput.ReadToEnd()
-                        $null = $procSnap.WaitForExit(30000)
-                        if (-not $procSnap.HasExited) { $procSnap.Kill($true); throw "BACKUP_SQLITE_SNAPSHOT_FAILED:$keyStr" }
+                        $outTask = $procSnap.StandardOutput.ReadToEndAsync()
+                        $errTask = $procSnap.StandardError.ReadToEndAsync()
+                        $timeoutMs = [Math]::Max(500, $SqliteSnapshotTimeoutMs)
+                        if (-not $procSnap.WaitForExit($timeoutMs)) {
+                            try { $procSnap.Kill($true) } catch {}
+                            throw "BACKUP_SQLITE_SNAPSHOT_TIMEOUT:$keyStr"
+                        }
+                        [void][Threading.Tasks.Task]::WaitAll(@($outTask, $errTask), 5000)
+                        $snapErr = if ($errTask.IsCompletedSuccessfully) { $errTask.Result } else { '' }
                         if ($procSnap.ExitCode -ne 0 -or -not [IO.File]::Exists($snapOut)) {
                             throw ("BACKUP_SQLITE_SNAPSHOT_FAILED:{0}:{1}" -f $keyStr, $snapErr.Trim())
                         }
@@ -524,6 +470,8 @@ function Invoke-DfBackupRun {
         keyFingerprintSha256 = $keyFingerprint
         fileCount            = $manifestFiles.Count
         totalBytes           = $totalBytes
+        skippedCount         = $skippedEntries.Count
+        skippedPreview       = @($skippedEntries | Select-Object -First 50)
         files                = $manifestFiles
     }
     } catch {
@@ -684,16 +632,18 @@ function Invoke-BackupArchiveVerification {
         if (-not $manifest.ContainsKey('files')) { throw 'BACKUP_MANIFEST_INVALID' }
 
         $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $expectedHashes = @{}
         $verifiedFiles = 0
         [long]$totalBytes = 0
 
         foreach ($rec in @($manifest['files'])) {
             $rel = ([string]$rec['path']).Replace('\', '/')
-            $expectedSha = [string]$rec['sha256']
+            $expectedSha = ([string]$rec['sha256']).ToLowerInvariant()
             if ($rel.StartsWith('/') -or ($rel.Split('/') -contains '..') -or $rel.Contains(':')) {
                 throw 'BACKUP_ZIP_SLIP_DETECTED'
             }
             $null = $expectedSet.Add($rel)
+            $expectedHashes[$rel] = $expectedSha
             $full = [IO.Path]::GetFullPath([IO.Path]::Combine($tempDir, $rel))
             if (-not $full.StartsWith($tempNorm, [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'BACKUP_ZIP_SLIP_DETECTED'
@@ -733,6 +683,9 @@ function Invoke-BackupArchiveVerification {
             keyFingerprintSha256 = $sigFingerprint
             verifiedFiles        = $verifiedFiles
             totalBytes           = $totalBytes
+            includeInbox         = ($manifest.ContainsKey('includeInbox') -and [bool]$manifest['includeInbox'])
+            createdAtUtc         = if ($manifest.ContainsKey('createdAtUtc')) { [string]$manifest['createdAtUtc'] } else { $null }
+            expectedHashes       = $expectedHashes
         }
     } catch {
         $operationError = $_
@@ -836,9 +789,10 @@ function Restore-DfBackupArchive {
         throw 'BACKUP_RESTORE_ARCHIVE_INSIDE_OUTDIR'
     }
 
-    if ([IO.Directory]::Exists($destDir) -and -not $Force) {
-        $hasEntries = $null -ne (Get-ChildItem -LiteralPath $destDir -Force | Select-Object -First 1)
-        if ($hasEntries) { throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY' }
+    $initialTarget = Get-BackupTargetInventory -TargetDir $destDir
+    $initialExists = [bool]$initialTarget.exists
+    if (-not $Force -and $initialTarget.relSet.Count -gt 0) {
+        throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY'
     }
 
     $destParent = Split-Path -Parent $destDir
@@ -891,7 +845,6 @@ function Restore-DfBackupArchive {
             $archiveHandle.Dispose()
         }
 
-        $initialTarget = Get-BackupTargetInventory -TargetDir $destDir
         $archiveRelSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         $extractedEntries = @(Get-ChildItem -LiteralPath $restored -Recurse -File -Force)
         foreach ($entry in $extractedEntries) {
@@ -967,109 +920,133 @@ function Restore-DfBackupArchive {
                 throw 'BACKUP_RESTORE_STAGE_COUNT_MISMATCH'
             }
 
-            $preSwapTarget = Get-BackupTargetInventory -TargetDir $destDir
-            if ($preSwapTarget.exists -ne $initialTarget.exists -or $preSwapTarget.planHash -cne $initialTarget.planHash) {
-                throw 'BACKUP_RESTORE_TARGET_CHANGED'
-            }
+            $targetLock = Enter-BackupTargetLock -ParentDir $destParentChecked -DestTrimmed $destTrimmed
+            try {
+                $preSwapTarget = Get-BackupTargetInventory -TargetDir $destDir
+                if (-not $Force) {
+                    if ($preSwapTarget.relSet.Count -gt 0) {
+                        throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY'
+                    }
+                    if ((-not $initialExists) -and $preSwapTarget.exists) {
+                        throw 'BACKUP_RESTORE_TARGET_CHANGED'
+                    }
+                } elseif ($preSwapTarget.exists -ne $initialTarget.exists -or $preSwapTarget.planHash -cne $initialTarget.planHash) {
+                    throw 'BACKUP_RESTORE_TARGET_CHANGED'
+                }
 
-            if (-not [IO.Directory]::Exists($destDir)) {
-                [IO.Directory]::Move($siblingChecked, $destDir)
-                $siblingNew = $null
-                $postCount = 0
-                $postBytes = [long]0
-                foreach ($pf in @(Get-ChildItem -LiteralPath $destDir -Recurse -File -Force)) {
-                    $pRel = ([IO.Path]::GetRelativePath($destDir, $pf.FullName)).Replace('\', '/')
-                    if ($pRel -cne 'BACKUP-MANIFEST.json') {
-                        $postCount++
-                        $postBytes += $pf.Length
-                    }
-                }
-                if ($postCount -ne [int]$verified.verifiedFiles -or $postBytes -ne [long]$verified.totalBytes) {
-                    Remove-Item -LiteralPath $destDir -Recurse -Force -ErrorAction SilentlyContinue
-                    throw 'BACKUP_RESTORE_POST_VERIFY_FAILED'
-                }
-            } else {
-                $siblingPrev = Join-Path $destParentChecked ('.df-restore-prev-' + [guid]::NewGuid().ToString('N'))
-                $journalPath = Join-Path $destParentChecked ('.df-restore-journal-' + [guid]::NewGuid().ToString('N') + '.json')
-                $journalDoc = [ordered]@{
-                    schemaVersion = 1
-                    state         = 'swapping'
-                    destDir       = $destDir
-                    prevDir       = $siblingPrev
-                    newDir        = $siblingChecked
-                    archivePath   = $zip
-                    planHash      = $initialTarget.planHash
-                    startedAtUtc  = [DateTime]::UtcNow.ToString('o')
-                }
-                [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
-                $movedOld = $false
-                try {
-                    try {
-                        [IO.Directory]::Move($destDir, $siblingPrev)
-                        $movedOld = $true
-                    } catch {
-                        throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:" + $_.Exception.Message), $_.Exception)
-                    }
-                    try {
+                if (-not $Force) {
+                    if ($preSwapTarget.exists) {
+                        $siblingEmpty = Join-Path $destParentChecked ('.df-restore-empty-' + [guid]::NewGuid().ToString('N'))
+                        [IO.Directory]::Move($destDir, $siblingEmpty)
+                        $emptyCheck = Get-BackupTargetInventory -TargetDir $siblingEmpty
+                        if ($emptyCheck.relSet.Count -gt 0) {
+                            try { [IO.Directory]::Move($siblingEmpty, $destDir) } catch {}
+                            throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY'
+                        }
+                        try {
+                            [IO.Directory]::Move($siblingChecked, $destDir)
+                            $siblingNew = $null
+                        } catch {
+                            try { [IO.Directory]::Move($siblingEmpty, $destDir) } catch {}
+                            throw
+                        }
+                        Remove-Item -LiteralPath $siblingEmpty -Recurse -Force -ErrorAction SilentlyContinue
+                    } else {
                         [IO.Directory]::Move($siblingChecked, $destDir)
                         $siblingNew = $null
+                    }
+                    $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                    if (-not $postVerify.ok) {
+                        Remove-BackupOwnedFilesOnly -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                        throw ('BACKUP_RESTORE_POST_VERIFY_FAILED:' + ($postVerify.mismatches -join ','))
+                    }
+                } elseif (-not [IO.Directory]::Exists($destDir)) {
+                    [IO.Directory]::Move($siblingChecked, $destDir)
+                    $siblingNew = $null
+                    $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                    if (-not $postVerify.ok) {
+                        Remove-BackupOwnedFilesOnly -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                        throw ('BACKUP_RESTORE_POST_VERIFY_FAILED:' + ($postVerify.mismatches -join ','))
+                    }
+                } else {
+                    $siblingPrev = Join-Path $destParentChecked ('.df-restore-prev-' + [guid]::NewGuid().ToString('N'))
+                    $journalPath = Join-Path $destParentChecked ('.df-restore-journal-' + [guid]::NewGuid().ToString('N') + '.json')
+                    $journalDoc = [ordered]@{
+                        schemaVersion = 1
+                        state         = 'swapping'
+                        destDir       = $destDir
+                        prevDir       = $siblingPrev
+                        newDir        = $siblingChecked
+                        archivePath   = $zip
+                        planHash      = $initialTarget.planHash
+                        startedAtUtc  = [DateTime]::UtcNow.ToString('o')
+                    }
+                    [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                    $movedOld = $false
+                    try {
+                        try {
+                            [IO.Directory]::Move($destDir, $siblingPrev)
+                            $movedOld = $true
+                        } catch {
+                            throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:" + $_.Exception.Message), $_.Exception)
+                        }
+                        try {
+                            [IO.Directory]::Move($siblingChecked, $destDir)
+                            $siblingNew = $null
+                        } catch {
+                            $switchErr = $_.Exception.Message
+                            try {
+                                [IO.Directory]::Move($siblingPrev, $destDir)
+                                $movedOld = $false
+                            } catch {
+                                $journalDoc['state'] = 'rollback_required'
+                                $journalDoc['error'] = $switchErr
+                                $journalDoc['rollbackError'] = $_.Exception.Message
+                                [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                                throw [IO.IOException]::new(("BACKUP_RESTORE_ROLLBACK_REQUIRED:$siblingPrev ($switchErr)"), $_.Exception)
+                            }
+                            throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:$switchErr"), $_.Exception)
+                        }
+
+                        $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                        if (-not $postVerify.ok) {
+                            $siblingFailed = Join-Path $destParentChecked ('.df-restore-failed-' + [guid]::NewGuid().ToString('N'))
+                            try {
+                                [IO.Directory]::Move($destDir, $siblingFailed)
+                                [IO.Directory]::Move($siblingPrev, $destDir)
+                                $movedOld = $false
+                                if ($postVerify.foreignFiles.Count -eq 0) {
+                                    Remove-Item -LiteralPath $siblingFailed -Recurse -Force -ErrorAction SilentlyContinue
+                                }
+                            } catch {
+                                $journalDoc['state'] = 'rollback_required'
+                                $journalDoc['error'] = 'BACKUP_RESTORE_POST_VERIFY_FAILED'
+                                $journalDoc['rollbackError'] = $_.Exception.Message
+                                [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                                throw [IO.IOException]::new(("BACKUP_RESTORE_ROLLBACK_REQUIRED:$siblingPrev (post_verify_failed)"), $_.Exception)
+                            }
+                            throw ('BACKUP_RESTORE_POST_VERIFY_FAILED:' + ($postVerify.mismatches -join ','))
+                        }
+
+                        if ($movedOld -and [IO.Directory]::Exists($siblingPrev)) {
+                            if ($KeepPrevious) {
+                                $keptPreviousDir = $siblingPrev
+                            } else {
+                                Remove-Item -LiteralPath $siblingPrev -Recurse -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+                        if ([IO.File]::Exists($journalPath)) {
+                            [IO.File]::Delete($journalPath)
+                        }
                     } catch {
-                        $switchErr = $_.Exception.Message
-                        try {
-                            [IO.Directory]::Move($siblingPrev, $destDir)
-                            $movedOld = $false
-                        } catch {
-                            $journalDoc['state'] = 'rollback_required'
-                            $journalDoc['error'] = $switchErr
-                            $journalDoc['rollbackError'] = $_.Exception.Message
-                            [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
-                            throw [IO.IOException]::new(("BACKUP_RESTORE_ROLLBACK_REQUIRED:$siblingPrev ($switchErr)"), $_.Exception)
+                        if (-not $movedOld -and [IO.File]::Exists($journalPath)) {
+                            [IO.File]::Delete($journalPath)
                         }
-                        throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:$switchErr"), $_.Exception)
+                        throw
                     }
-
-                    $postCount = 0
-                    $postBytes = [long]0
-                    foreach ($pf in @(Get-ChildItem -LiteralPath $destDir -Recurse -File -Force)) {
-                        $pRel = ([IO.Path]::GetRelativePath($destDir, $pf.FullName)).Replace('\', '/')
-                        if ($pRel -cne 'BACKUP-MANIFEST.json') {
-                            $postCount++
-                            $postBytes += $pf.Length
-                        }
-                    }
-                    if ($postCount -ne [int]$verified.verifiedFiles -or $postBytes -ne [long]$verified.totalBytes) {
-                        $siblingFailed = Join-Path $destParentChecked ('.df-restore-failed-' + [guid]::NewGuid().ToString('N'))
-                        try {
-                            [IO.Directory]::Move($destDir, $siblingFailed)
-                            [IO.Directory]::Move($siblingPrev, $destDir)
-                            $movedOld = $false
-                            Remove-Item -LiteralPath $siblingFailed -Recurse -Force -ErrorAction SilentlyContinue
-                        } catch {
-                            $journalDoc['state'] = 'rollback_required'
-                            $journalDoc['error'] = 'BACKUP_RESTORE_POST_VERIFY_FAILED'
-                            $journalDoc['rollbackError'] = $_.Exception.Message
-                            [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
-                            throw [IO.IOException]::new(("BACKUP_RESTORE_ROLLBACK_REQUIRED:$siblingPrev (post_verify_failed)"), $_.Exception)
-                        }
-                        throw 'BACKUP_RESTORE_POST_VERIFY_FAILED'
-                    }
-
-                    if ($movedOld -and [IO.Directory]::Exists($siblingPrev)) {
-                        if ($KeepPrevious) {
-                            $keptPreviousDir = $siblingPrev
-                        } else {
-                            Remove-Item -LiteralPath $siblingPrev -Recurse -Force -ErrorAction SilentlyContinue
-                        }
-                    }
-                    if ([IO.File]::Exists($journalPath)) {
-                        [IO.File]::Delete($journalPath)
-                    }
-                } catch {
-                    if (-not $movedOld -and [IO.File]::Exists($journalPath)) {
-                        [IO.File]::Delete($journalPath)
-                    }
-                    throw
                 }
+            } finally {
+                Exit-BackupTargetLock -LockHandle $targetLock
             }
         }
 
@@ -1112,7 +1089,8 @@ function Test-DfBackupRestoreDrill {
         [string]$ArchivePath,
         [string]$PublicKeyPath,
         [string]$ExpectedKeyFingerprint,
-        [switch]$RequirePinnedKey
+        [switch]$RequirePinnedKey,
+        [switch]$Strict
     )
 
     $source = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
@@ -1126,16 +1104,6 @@ function Test-DfBackupRestoreDrill {
 
     $liveCatalog = Assert-KbLocalPath -Path (Join-Path $source 'knowledge/catalog.json') -MustExist $true
     $sourceSha = Get-BackupFileSha256Hex -FilePath $liveCatalog
-    $expectedStudioHashes = @{}
-    foreach ($dirName in @('rules', 'config', 'knowledge', 'spec', 'tasks')) {
-        $dirPath = Join-Path $source $dirName
-        if (-not [IO.Directory]::Exists($dirPath)) { continue }
-        foreach ($f in @(Get-ChildItem -LiteralPath $dirPath -Recurse -File -Force)) {
-            $relFromStudio = [IO.Path]::GetRelativePath($source, $f.FullName).Replace('\', '/')
-            if (Test-BackupSkippedPath -RelPath $relFromStudio) { continue }
-            $expectedStudioHashes[$relFromStudio] = Get-BackupFileSha256Hex -FilePath $f.FullName
-        }
-    }
     $staging = New-DfOwnedTempDirectory -Prefix 'df-drill' -Parent $temp
     $stage = $staging.Payload
     $operationError = $null
@@ -1167,16 +1135,25 @@ function Test-DfBackupRestoreDrill {
         }
         $restoredStudio = Join-Path $restored 'studio'
         [void][IO.Directory]::CreateDirectory((Join-Path $restoredStudio 'knowledge/records'))
+        $sourceInv = Get-DfBackupStudioInventory -SourceRoot $source -IncludeInbox:$verified.includeInbox -IncludeHashes
+        $restoredInv = Get-DfBackupStudioInventory -SourceRoot $restoredStudio -IncludeInbox:$verified.includeInbox -IncludeHashes
+        $added = [Collections.Generic.List[string]]::new()
+        $modified = [Collections.Generic.List[string]]::new()
+        $deleted = [Collections.Generic.List[string]]::new()
         $rpoMismatchPaths = [Collections.Generic.List[string]]::new()
-        foreach ($expRel in @($expectedStudioHashes.Keys | Sort-Object)) {
-            $restoredFile = Join-Path $restoredStudio $expRel
-            if (-not [IO.File]::Exists($restoredFile)) {
+        foreach ($expRel in @($sourceInv.hashes.Keys | Sort-Object)) {
+            if (-not $restoredInv.hashes.ContainsKey($expRel)) {
+                $added.Add($expRel)
                 $rpoMismatchPaths.Add("missing:$expRel")
-            } else {
-                $restSha = Get-BackupFileSha256Hex -FilePath $restoredFile
-                if ($restSha -cne $expectedStudioHashes[$expRel]) {
-                    $rpoMismatchPaths.Add("hash:$expRel")
-                }
+            } elseif ($restoredInv.hashes[$expRel] -cne $sourceInv.hashes[$expRel]) {
+                $modified.Add($expRel)
+                $rpoMismatchPaths.Add("hash:$expRel")
+            }
+        }
+        foreach ($restRel in @($restoredInv.hashes.Keys | Sort-Object)) {
+            if (-not $sourceInv.hashes.ContainsKey($restRel)) {
+                $deleted.Add($restRel)
+                $rpoMismatchPaths.Add("deleted:$restRel")
             }
         }
         $pwsh = Join-Path $PSHOME 'pwsh.exe'
@@ -1187,10 +1164,27 @@ function Test-DfBackupRestoreDrill {
         $check = ($checkOutput -join "`n") | ConvertFrom-Json -AsHashtable
         if ($check['result']['integrity'] -cne 'pass') { throw 'BACKUP_DRILL_KB_CHECK_FAILED' }
         $timer.Stop()
+        $snapshotMatch = (($check['result']['catalogSha256'] -ceq $sourceSha) -and ($rpoMismatchPaths.Count -eq 0))
+        $archiveAgeSec = $null
+        $createdDto = [DateTimeOffset]::MinValue
+        if (-not [string]::IsNullOrWhiteSpace($verified.createdAtUtc) -and
+            [DateTimeOffset]::TryParse($verified.createdAtUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$createdDto)) {
+            $archiveAgeSec = [Math]::Max(0, [int][Math]::Round(([DateTimeOffset]::UtcNow - $createdDto).TotalSeconds))
+        }
+        if ($Strict -and -not $snapshotMatch) {
+            throw ('BACKUP_DRILL_SNAPSHOT_DRIFT:' + ($rpoMismatchPaths -join ','))
+        }
         $result = [pscustomobject][ordered]@{
             integrity         = 'pass'
-            rpoTargetOk       = (($check['result']['catalogSha256'] -ceq $sourceSha) -and ($rpoMismatchPaths.Count -eq 0))
+            snapshotMatch     = $snapshotMatch
+            rpoTargetOk       = $snapshotMatch
+            archiveAgeSec     = $archiveAgeSec
             rpoMismatchPaths  = @($rpoMismatchPaths)
+            diff              = [ordered]@{
+                added    = @($added)
+                modified = @($modified)
+                deleted  = @($deleted)
+            }
             rtoMs             = $timer.ElapsedMilliseconds
             restoredFileCount = $verified.verifiedFiles
         }
@@ -1209,5 +1203,7 @@ Export-ModuleMember -Function @(
     'Invoke-DfBackupRun',
     'Test-DfBackupArchive',
     'Restore-DfBackupArchive',
-    'Test-DfBackupRestoreDrill'
+    'Test-DfBackupRestoreDrill',
+    'Get-BackupSkipReason',
+    'Test-BackupPublishedTree'
 )
