@@ -208,6 +208,14 @@ async function writeArchiveFileAtomic(kbRoot, inboxDir, nextStatus, origName, pa
   let dstName = origName;
   let dstPath = path.join(archiveDir, dstName);
   if (fsSync.existsSync(dstPath)) {
+    // Recovery may already have published this exact decision while the
+    // winning writer was waiting for its decision file to close.
+    const info = await fs.lstat(dstPath);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error('INVALID_ARCHIVE_TARGET');
+    const expected = JSON.stringify(payloadObj, null, 2) + '\n';
+    if (info.size === Buffer.byteLength(expected) && (await fs.readFile(dstPath, 'utf8')) === expected) {
+      return path.relative(kbRoot, dstPath).split(path.sep).join('/');
+    }
     const ext = path.extname(dstName);
     const stem = dstName.slice(0, dstName.length - ext.length);
     dstName = `${stem}-${randomBytes(4).toString('hex')}${ext}`;
