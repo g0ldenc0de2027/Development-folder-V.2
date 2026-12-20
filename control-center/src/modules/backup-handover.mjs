@@ -71,6 +71,9 @@ export function createBackupHandoverModule() {
             const timestampUtc = new Date().toISOString();
             lastDrillResult = {
               status: drillData?.integrity || (res.ok ? 'pass' : 'fail'),
+              snapshotMatch: typeof drillData?.snapshotMatch === 'boolean' ? drillData.snapshotMatch : null,
+              archiveAgeSec: typeof drillData?.archiveAgeSec === 'number' ? drillData.archiveAgeSec : null,
+              rpoMismatchCount: Array.isArray(drillData?.rpoMismatchPaths) ? drillData.rpoMismatchPaths.length : null,
               rtoMs: typeof drillData?.rtoMs === 'number' ? drillData.rtoMs : null,
               rpoTargetOk: typeof drillData?.rpoTargetOk === 'boolean' ? drillData.rpoTargetOk : null,
               restoredFileCount: typeof drillData?.restoredFileCount === 'number' ? drillData.restoredFileCount : null,
@@ -120,6 +123,9 @@ export function createBackupHandoverModule() {
           targets,
           lastBackupResult,
           lastDrillStatus: lastDrillResult?.status ?? null,
+          snapshotMatch: lastDrillResult?.snapshotMatch ?? null,
+          archiveAgeSec: lastDrillResult?.archiveAgeSec ?? null,
+          rpoMismatchCount: lastDrillResult?.rpoMismatchCount ?? null,
           lastRtoMs: lastDrillResult?.rtoMs ?? null,
           lastDrillAtUtc: lastDrillResult?.timestampUtc ?? null,
           rpoTargetOk: lastDrillResult?.rpoTargetOk ?? null,

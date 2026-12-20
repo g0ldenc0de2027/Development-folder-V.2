@@ -142,14 +142,15 @@ function renderLiveScreen(dashboard) {
   const bh = dashboard?.summaries?.['backup-handover'] || {};
   const lastDrill = bh.lastDrillStatus || bh.integrity || null;
   const rtoMs = bh.lastRtoMs ?? null;
+  const snapTxt = bh.snapshotMatch === false ? ` · Расхожд.: ${bh.rpoMismatchCount ?? '?'}` : (bh.snapshotMatch === true ? ' · Снимок: ok' : '');
   return `
     <div class="panel" data-operator-panel="live">
       <div class="panel-head"><div class="panel-title">После выпуска и восстановление</div></div>
       <div class="panel-body">
         <div class="kpi-grid">
           <div class="kpi-card"><div class="kpi-label">Версия среды</div><div class="kpi-value">${esc(dashboard?.version || 'Не измерено')}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Последнее учение DR</div><div class="kpi-value">${esc(lastDrill || 'Не проводилось')}</div><div class="kpi-sub">RTO: ${esc(rtoMs != null ? `${rtoMs} мс` : 'Не измерено')}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Следующий шаг</div><div class="kpi-sub">${lastDrill === 'pass' ? 'Регулярная сверка по расписанию' : 'Выполнить df backup drill в изолированном каталоге'}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Последнее учение DR</div><div class="kpi-value">${esc(lastDrill || 'Не проводилось')}</div><div class="kpi-sub">RTO: ${esc(rtoMs != null ? `${rtoMs} мс` : 'Не измерено')}${esc(snapTxt)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Следующий шаг</div><div class="kpi-sub">${lastDrill === 'pass' && bh.snapshotMatch !== false ? 'Регулярная сверка по расписанию' : 'Выполнить df backup drill в изолированном каталоге'}</div></div>
         </div>
       </div>
     </div>`;
