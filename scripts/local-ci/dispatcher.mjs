@@ -141,7 +141,7 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         write('INSERT OR IGNORE INTO plans VALUES(?,?,?)',digest,plan.project,JSON.stringify(plan));
         let last = get('SELECT * FROM runs WHERE plan=? ORDER BY attempt DESC LIMIT 1',digest);
         if (parent !== null) {
-          check(last && last.id === parent && ['failed','interrupted'].includes(last.state),'NOT_RETRYABLE');
+          check(last && last.id === parent && ['failed','interrupted','blocked'].includes(last.state),'NOT_RETRYABLE');
         }
         let run = last?.id;
         if (!last || parent !== null) {
@@ -155,10 +155,25 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
     },
     claim() {
       return tx(() => {
-        const row = get("SELECT * FROM runs WHERE state='queued' ORDER BY rowid LIMIT 1");
-        if (!row || get('SELECT 1 FROM leases WHERE run IS NOT NULL')) return null;
-        const plan = JSON.parse(get('SELECT body FROM plans WHERE digest=?',row.plan).body);
-        check(hash(plan) === row.plan && plan.jobs.every(j=>allowed.has(j.action)), 'PLAN_CHANGED');
+        if (get('SELECT 1 FROM leases WHERE run IS NOT NULL')) return null;
+        let row, plan;
+        while (true) {
+          row = get("SELECT * FROM runs WHERE state='queued' ORDER BY rowid LIMIT 1");
+          if (!row) return null;
+          const record = get('SELECT body FROM plans WHERE digest=?',row.plan);
+          let reason = 'invalid_plan';
+          try {
+            plan = JSON.parse(record.body);
+            if (hash(plan) === row.plan && plan.version === 1 && Array.isArray(plan.jobs)) {
+              if (plan.jobs.every(j=>allowed.has(j.action))) break;
+              reason = 'action_unavailable';
+            }
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+          }
+          write("UPDATE runs SET state='blocked' WHERE id=?",row.id);
+          event(row.id,reason);
+        }
         write("UPDATE runs SET state='running' WHERE id=?",row.id);
         const lease = get("UPDATE leases SET epoch=epoch+1,run=?,token=?,expires=? WHERE resource='local' RETURNING *",
           row.id,randomUUID(),clock()+60000);

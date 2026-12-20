@@ -126,3 +126,29 @@ test('abrupt process exit after commit requires confirmed recovery',t=>{
     assert.equal(q.active(),undefined);
   } finally {q.close();}
 });
+
+test('retired action blocks only its own plan after restart',t=>{
+  const dir=fixture(t), file=join(dir,'change.sqlite');
+  const before=openDispatcher(file,{actions});
+  const next={...plan,jobs:[step('check')]};
+  let first,second;
+  try {
+    before.register('demo','repo',dir);
+    first=before.submit(plan,approved,'first');
+    second=before.submit(next,compilePlan(next,actions).digest,'second');
+  } finally { before.close(); }
+  const after=openDispatcher(file,{actions:['check']});
+  try {
+    const lease=after.claim();
+    assert.equal(lease.run,second);
+    assert.equal(after.history(first).at(-1).kind,'action_unavailable');
+    after.finish(lease,[{id:'check',code:0}]);
+    assert.equal(after.claim(),null);
+  } finally { after.close(); }
+  const restored=openDispatcher(file,{actions});
+  try {
+    assert.equal(restored.claim(),null);
+    const retry=restored.submit(plan,approved,'explicit',first);
+    assert.equal(restored.claim().run,retry);
+  } finally { restored.close(); }
+});
