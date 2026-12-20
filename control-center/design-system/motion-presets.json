@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "description": "CSS 2026 motion, spring, anchor positioning, and specular surface craft presets (DF Design Engine v3.0).",
+  "reducedMotionFallback": "@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }",
+  "easings": [
+    { "id": "spring-snappy", "label": "Linear Spring (Snappy)", "css": "linear(0, 0.24 12%, 0.69 29%, 0.99 48%, 1.03 62%, 1.0 100%)", "durationMs": 220, "reducedFallback": "0.01ms linear" },
+    { "id": "spring-gentle", "label": "Linear Spring (Gentle)", "css": "linear(0, 0.14 10%, 0.48 25%, 0.78 44%, 0.95 66%, 1.0 100%)", "durationMs": 320, "reducedFallback": "0.01ms linear" },
+    { "id": "spring-drawer", "label": "Linear Spring (Sheet/Drawer)", "css": "linear(0, 0.35 16%, 0.72 34%, 0.92 56%, 0.99 78%, 1.0 100%)", "durationMs": 280, "reducedFallback": "0.01ms linear" },
+    { "id": "ease-standard", "label": "Standard Decelerate", "css": "cubic-bezier(0.2, 0, 0, 1)", "durationMs": 180, "reducedFallback": "0.01ms linear" },
+    { "id": "ease-exit", "label": "Swift Exit", "css": "cubic-bezier(0.4, 0, 1, 1)", "durationMs": 140, "reducedFallback": "0.01ms linear" }
+  ],
+  "recipes": [
+    {
+      "id": "popover-enter",
+      "title": "@starting-style Popover Enter",
+      "feature": "@starting-style",
+      "css": ".df-popover { opacity: 1; transform: translateY(0); transition: opacity 160ms var(--df-motion-ease-standard), transform 180ms linear(0, 0.24 12%, 0.69 29%, 0.99 48%, 1.0 100%), display 160ms allow-discrete; } @starting-style { .df-popover:popover-open { opacity: 0; transform: translateY(-4px); } }",
+      "reducedMotionFallback": "@media (prefers-reduced-motion: reduce) { .df-popover { transition: none; transform: none; } }"
+    },
+    {
+      "id": "dialog-enter",
+      "title": "@starting-style Native Dialog",
+      "feature": "@starting-style",
+      "css": "dialog.df-dialog[open] { opacity: 1; transform: scale(1); transition: opacity 180ms ease-out, transform 220ms linear(0, 0.24 12%, 0.69 29%, 0.99 48%, 1.0 100%); } @starting-style { dialog.df-dialog[open] { opacity: 0; transform: scale(0.97); } }",
+      "reducedMotionFallback": "@media (prefers-reduced-motion: reduce) { dialog.df-dialog[open] { transition: none; transform: none; } }"
+    },
+    {
+      "id": "accordion-interpolate-size",
+      "title": "interpolate-size Height Reveal",
+      "feature": "interpolate-size: allow-keywords",
+      "css": ":root { interpolate-size: allow-keywords; } details.df-accordion::details-content { block-size: 0; overflow: clip; transition: block-size 220ms cubic-bezier(0.2, 0, 0, 1); } details.df-accordion[open]::details-content { block-size: auto; }",
+      "reducedMotionFallback": "@media (prefers-reduced-motion: reduce) { details.df-accordion::details-content { transition: none; } }"
+    },
+    {
+      "id": "anchor-positioning",
+      "title": "CSS Anchor Positioning Popover",
+      "feature": "position-anchor",
+      "css": ".df-anchor-trigger { anchor-name: --df-trigger; } .df-anchor-popover { position: fixed; position-anchor: --df-trigger; top: anchor(bottom); inset-inline-start: anchor(start); position-try-fallbacks: flip-block, flip-inline; }",
+      "reducedMotionFallback": "@media (prefers-reduced-motion: reduce) { .df-anchor-popover { transition: none; } }"
+    },
+    {
+      "id": "dark-specular-hairline",
+      "title": "1px Dark-Mode Specular Highlight",
+      "feature": "light-dark() + oklch()",
+      "css": ".df-panel-specular { box-shadow: inset 0 1px 0 var(--df-surface-specular); }",
+      "reducedMotionFallback": "@media (prefers-contrast: more) { .df-panel-specular { box-shadow: none; border-color: var(--df-border-control); } }"
+    }
+  ]
+}

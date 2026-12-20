@@ -1548,6 +1548,28 @@ textarea:focus-visible,
   outline: var(--df-c-focus-width, 2px) solid var(--df-focus-ring, var(--accent));
   outline-offset: var(--df-c-focus-gap, 2px);
 }
+.ds-advisor-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--df-surface-overlay, var(--bg-1));
+}
+.ds-advisor-modal {
+  inline-size: min(640px, 100%);
+  max-block-size: 84vh;
+  overflow-y: auto;
+  border: 1px solid var(--df-border-subtle, var(--border-1));
+  border-radius: var(--df-c-card-radius, 12px);
+  background: var(--df-surface-panel, var(--bg-2));
+}
+.ds-advisor-modal :focus-visible {
+  outline: var(--df-c-focus-width, 2px) solid var(--df-focus-ring, var(--accent));
+  outline-offset: var(--df-c-focus-gap, 2px);
+}
 @media (prefers-reduced-motion: reduce) {
   .ds-scheme-card { transition: none; }
 }

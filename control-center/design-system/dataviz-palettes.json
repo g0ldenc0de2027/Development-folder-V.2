@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "description": "Colorblind-safe OKLCH + hex DataViz palettes with non-color pattern hints (DF Design Engine v3.0).",
+  "palettes": [
+    {
+      "id": "okabe-ito-8",
+      "title": "Okabe-Ito Categorical (8)",
+      "kind": "categorical",
+      "cvdSafe": true,
+      "stops": [
+        { "name": "orange", "oklch": [0.72, 0.16, 62], "hex": "#E69F00", "patternDash": "none" },
+        { "name": "sky", "oklch": [0.74, 0.12, 232], "hex": "#56B4E9", "patternDash": "6 2" },
+        { "name": "bluish-green", "oklch": [0.62, 0.13, 165], "hex": "#009E73", "patternDash": "2 2" },
+        { "name": "yellow", "oklch": [0.89, 0.16, 98], "hex": "#F0E442", "patternDash": "8 2 2 2" },
+        { "name": "blue", "oklch": [0.54, 0.13, 245], "hex": "#0072B2", "patternDash": "4 2" },
+        { "name": "vermilion", "oklch": [0.59, 0.18, 38], "hex": "#D55E00", "patternDash": "10 3" },
+        { "name": "reddish-purple", "oklch": [0.64, 0.13, 338], "hex": "#CC79A7", "patternDash": "1 3" },
+        { "name": "ink", "oklch": [0.22, 0.01, 250], "hex": "#1B2028", "patternDash": "3 1 1 1" }
+      ]
+    },
+    {
+      "id": "paul-tol-bright-7",
+      "title": "Paul Tol Bright (7)",
+      "kind": "categorical",
+      "cvdSafe": true,
+      "stops": [
+        { "name": "blue", "oklch": [0.53, 0.14, 258], "hex": "#4477AA", "patternDash": "none" },
+        { "name": "cyan", "oklch": [0.76, 0.11, 215], "hex": "#66CCEE", "patternDash": "6 2" },
+        { "name": "green", "oklch": [0.57, 0.14, 148], "hex": "#228833", "patternDash": "2 2" },
+        { "name": "yellow", "oklch": [0.79, 0.13, 88], "hex": "#CCBB44", "patternDash": "8 2 2 2" },
+        { "name": "red", "oklch": [0.62, 0.15, 16], "hex": "#EE6677", "patternDash": "4 2" },
+        { "name": "purple", "oklch": [0.47, 0.13, 322], "hex": "#AA3377", "patternDash": "10 3" },
+        { "name": "grey", "oklch": [0.78, 0.0, 0], "hex": "#BBBBBB", "patternDash": "1 3" }
+      ]
+    },
+    {
+      "id": "paul-tol-muted-9",
+      "title": "Paul Tol Muted (9)",
+      "kind": "categorical",
+      "cvdSafe": true,
+      "stops": [
+        { "name": "indigo", "oklch": [0.34, 0.11, 272], "hex": "#332288", "patternDash": "none" },
+        { "name": "cyan", "oklch": [0.78, 0.08, 200], "hex": "#88CCEE", "patternDash": "6 2" },
+        { "name": "teal", "oklch": [0.64, 0.09, 175], "hex": "#44AA99", "patternDash": "2 2" },
+        { "name": "green", "oklch": [0.51, 0.11, 146], "hex": "#117733", "patternDash": "8 2 2 2" },
+        { "name": "olive", "oklch": [0.67, 0.1, 108], "hex": "#999933", "patternDash": "4 2" },
+        { "name": "sand", "oklch": [0.81, 0.09, 86], "hex": "#DDCC77", "patternDash": "10 3" },
+        { "name": "rose", "oklch": [0.6, 0.12, 12], "hex": "#CC6677", "patternDash": "1 3" },
+        { "name": "wine", "oklch": [0.39, 0.11, 355], "hex": "#882255", "patternDash": "3 1 1 1" },
+        { "name": "purple", "oklch": [0.51, 0.13, 326], "hex": "#AA4499", "patternDash": "5 3" }
+      ]
+    },
+    {
+      "id": "sequential-cobalt-7",
+      "title": "Sequential Cobalt Ramp (7)",
+      "kind": "sequential",
+      "cvdSafe": true,
+      "stops": [
+        { "name": "s1", "oklch": [0.95, 0.02, 250], "hex": "#EAF1FC" },
+        { "name": "s2", "oklch": [0.87, 0.05, 250], "hex": "#C5D9F8" },
+        { "name": "s3", "oklch": [0.76, 0.09, 250], "hex": "#8FB5F0" },
+        { "name": "s4", "oklch": [0.64, 0.13, 250], "hex": "#548BE0" },
+        { "name": "s5", "oklch": [0.51, 0.15, 250], "hex": "#2864C4" },
+        { "name": "s6", "oklch": [0.4, 0.14, 250], "hex": "#1B4894" },
+        { "name": "s7", "oklch": [0.29, 0.1, 250], "hex": "#132E60" }
+      ]
+    },
+    {
+      "id": "sequential-emerald-7",
+      "title": "Sequential Emerald Ramp (7)",
+      "kind": "sequential",
+      "cvdSafe": true,
+      "stops": [
+        { "name": "s1", "oklch": [0.95, 0.025, 160], "hex": "#E7F7F0" },
+        { "name": "s2", "oklch": [0.86, 0.06, 160], "hex": "#B7E7D3" },
+        { "name": "s3", "oklch": [0.75, 0.1, 160], "hex": "#72CFA9" },
+        { "name": "s4", "oklch": [0.62, 0.12, 160], "hex": "#2EA67B" },
+        { "name": "s5", "oklch": [0.5, 0.11, 160], "hex": "#1B7E5B" },
+        { "name": "s6", "oklch": [0.39, 0.09, 160], "hex": "#145B42" },
+        { "name": "s7", "oklch": [0.28, 0.065, 160], "hex": "#0F3C2C" }
+      ]
+    },
+    {
+      "id": "diverging-teal-amber-7",
+      "title": "Diverging Teal-Neutral-Amber (7)",
+      "kind": "diverging",
+      "cvdSafe": true,
+      "stops": [
+        { "name": "neg3", "oklch": [0.44, 0.11, 195], "hex": "#0B6673" },
+        { "name": "neg2", "oklch": [0.61, 0.1, 195], "hex": "#3B9AA6" },
+        { "name": "neg1", "oklch": [0.8, 0.06, 195], "hex": "#9AD0D6" },
+        { "name": "mid", "oklch": [0.94, 0.005, 90], "hex": "#EAEAE6" },
+        { "name": "pos1", "oklch": [0.83, 0.09, 78], "hex": "#ECC784" },
+        { "name": "pos2", "oklch": [0.69, 0.14, 65], "hex": "#D48E2B" },
+        { "name": "pos3", "oklch": [0.52, 0.14, 48], "hex": "#9A520B" }
+      ]
+    },
+    {
+      "id": "status-semantic-4",
+      "title": "Semantic Status (4)",
+      "kind": "semantic",
+      "cvdSafe": true,
+      "stops": [
+        { "name": "ok", "oklch": [0.52, 0.12, 155], "hex": "#1F7A4D", "patternDash": "none" },
+        { "name": "info", "oklch": [0.5, 0.13, 240], "hex": "#1E66A8", "patternDash": "6 2" },
+        { "name": "warn", "oklch": [0.62, 0.14, 72], "hex": "#B56F0A", "patternDash": "2 2" },
+        { "name": "danger", "oklch": [0.52, 0.18, 22], "hex": "#B92C3A", "patternDash": "4 2" }
+      ]
+    }
+  ]
+}

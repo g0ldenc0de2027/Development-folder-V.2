@@ -4,7 +4,7 @@
   "$extensions": {
     "com.df.design": {
       "name": "DF DESIGN OS",
-      "version": "2.0.0",
+      "version": "3.0.0",
       "date": "2026-12-17",
       "author": "Antigravity (Gemini 4 Neon High) + DF V2 Synthesis",
       "defaultTheme": "light",
@@ -2676,6 +2676,19 @@
         "$type": "dimension",
         "$value": "calc(10px * var(--df-density-scale))"
       }
+    },
+    "radius": {
+      "xs": { "$type": "dimension", "$value": "{primitive.radius.xs}" },
+      "sm": { "$type": "dimension", "$value": "{primitive.radius.sm}" },
+      "md": { "$type": "dimension", "$value": "{primitive.radius.md}" },
+      "lg": { "$type": "dimension", "$value": "{primitive.radius.lg}" },
+      "xl": { "$type": "dimension", "$value": "{primitive.radius.xl}" },
+      "full": { "$type": "dimension", "$value": "{primitive.radius.full}" }
+    },
+    "font": {
+      "sans": { "$type": "fontFamily", "$value": "{primitive.font.sans}" },
+      "display": { "$type": "fontFamily", "$value": "{primitive.font.display}" },
+      "mono": { "$type": "fontFamily", "$value": "{primitive.font.mono}" }
     }
   },
   "component": {

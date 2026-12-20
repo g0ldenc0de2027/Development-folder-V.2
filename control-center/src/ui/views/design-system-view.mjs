@@ -243,6 +243,85 @@ function renderLinterSubtab(state) {
   `;
 }
 
+function renderCatalogSubtab(ds) {
+  const cat = ds.catalogV3 || {};
+  const pairings = (cat.fontPairings || []).slice(0, 10);
+  const palettes = cat.datavizPalettes || [];
+  const recipes = cat.motionRecipes || [];
+  const iconIds = cat.iconsSample || [];
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Каталог v3: ${fmtNum(cat.archetypesCount || 18)} архетипов · ${fmtNum((cat.fontPairings || []).length)} шрифтовых пар · ${fmtNum(cat.iconsCount || 0)} иконок</div>
+      </div>
+      <div class="panel-body ds-studio-panel">
+        <div class="sub-box">
+          <strong>Шрифтовые пары с кириллицей и 10 локалями (self-hosted / OFL)</strong>
+          <div class="table-wrap">
+            <table class="cc-table">
+              <thead><tr><th>Пара</th><th>Display</th><th>Mono</th><th>Лицензия</th></tr></thead>
+              <tbody>
+                ${pairings.map((p) => `<tr><td class="mono">${esc(p.id)}</td><td>${esc(p.display)}</td><td class="mono">${esc(p.mono)}</td><td>${esc(p.license)}</td></tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="sub-box">
+          <strong>Colorblind-safe палитры DataViz (OKLCH)</strong>
+          <div class="inline-actions">
+            ${palettes.map((p) => `<span class="pill pill-info">${esc(p.id)} (${fmtNum(p.stops)})</span>`).join('')}
+          </div>
+        </div>
+        <div class="sub-box">
+          <strong>Motion &amp; CSS 2026 пресеты (@starting-style, linear(), Anchor)</strong>
+          <div class="inline-actions">
+            ${recipes.map((r) => `<span class="pill">${esc(r.title)}</span>`).join('')}
+          </div>
+        </div>
+        <div class="sub-box">
+          <strong>Библиотека df-stroke-24 (${fmtNum(cat.iconsCount || 0)} безопасных SVG-иконок с RTL-флагами)</strong>
+          <div class="inline-actions">
+            ${iconIds.map((id) => `<span class="pill mono">${esc(id)}</span>`).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAdvisorModal(findings, isOpen) {
+  if (!isOpen) return '';
+  return `
+    <div class="ds-advisor-backdrop" role="dialog" aria-modal="true" aria-label="Радар модернизации DF Design Engine">
+      <div class="ds-advisor-modal">
+        <div class="panel-head">
+          <div class="panel-title">Радар модернизации (решения сохраняются локально)</div>
+          <button type="button" class="btn btn-sm" data-action="ds-advisor-close">Закрыть</button>
+        </div>
+        <div class="panel-body ds-studio-panel">
+          ${findings.map((f) => `
+            <div class="sub-box">
+              <div class="inline-actions">
+                <strong>${esc(f.title)}</strong>
+                <span class="pill pill-info">${esc(f.axis)}</span>
+                <span class="pill ${f.decision === 'accepted' ? 'pill-ok' : f.decision === 'dismissed' ? 'pill-danger' : 'pill-warn'}">${esc(f.decision)}</span>
+              </div>
+              <div class="section-sub">Нашли: ${esc(f.found)}</div>
+              <div class="section-sub">Эффект: ${esc(f.effect)}</div>
+              <div class="section-sub">Цена/риск: ${esc(f.costRisk)}</div>
+              <div class="inline-actions">
+                <button type="button" class="btn btn-sm btn-primary" data-action="ds-advisor-decide" data-finding-id="${esc(f.id)}" data-decision="accepted">Да, модернизировать</button>
+                <button type="button" class="btn btn-sm" data-action="ds-advisor-decide" data-finding-id="${esc(f.id)}" data-decision="deferred">Отложить</button>
+                <button type="button" class="btn btn-sm" data-action="ds-advisor-decide" data-finding-id="${esc(f.id)}" data-decision="dismissed">Нет, скрыть</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 registerView({
   id: 'design-system',
   render(state) {
@@ -257,16 +336,19 @@ registerView({
     const isRtl = Boolean(state.dsPreviewRtl ?? prefs.previewRtl);
     const subtab = state.dsSubtab || 'tokens';
     const doesNotDo = ds.doesNotDo || [];
+    const findings = ds.upgradeFindings || [];
+    const pendingCount = findings.filter((f) => f.decision === 'pending').length;
 
     return `
       <div class="alert-item">
         <div>
           <strong>Synthetic preview (fixture-only · read-only)</strong>
           <div class="section-sub">
-            DF Design OS v2.0 работает по сгенерированным токенам (${esc(ds.contrastStandard || 'WCAG 2.2 AA + APCA Lc')}), без сетевых запросов и без прямого доступа к хосту.
+            DF Design Engine v3.0 работает по сгенерированным токенам (${esc(ds.contrastStandard || 'WCAG 2.2 AA + APCA Lc')}), без сетевых запросов и без прямого доступа к хосту.
           </div>
         </div>
         <div class="inline-actions">
+          ${findings.length > 0 ? `<button type="button" class="btn btn-sm ${pendingCount > 0 ? 'btn-primary' : ''}" data-action="ds-advisor-open">Радар модернизации (${fmtNum(pendingCount)})</button>` : ''}
           <button type="button" class="btn btn-sm ${enabled ? 'btn-danger' : 'btn-ok'}" data-action="ds-toggle-enabled" data-enabled="${enabled ? '0' : '1'}" aria-pressed="${enabled ? 'true' : 'false'}">
             ${enabled ? 'Откат AC-13: отключить слой DS' : 'Включить слой DS'}
           </button>
@@ -308,6 +390,7 @@ registerView({
           { id: 'tokens', label: 'Токены и 18 тем' },
           { id: 'synthesizer', label: 'Синтезатор G4 (3 концепта)' },
           { id: 'registry', label: 'Реестр и 15 состояний' },
+          { id: 'catalog', label: 'Каталог v3' },
           { id: 'linter', label: 'Анти-слоп Линтер' },
         ].map((tab) => `
           <button type="button" role="tab" aria-selected="${subtab === tab.id ? 'true' : 'false'}" class="btn btn-sm ${subtab === tab.id ? 'btn-primary' : ''}" data-action="ds-subtab" data-subtab="${esc(tab.id)}">${esc(tab.label)}</button>
@@ -317,12 +400,14 @@ registerView({
       ${subtab === 'tokens' ? renderTokensSubtab(ds, state, activeTheme, activeDensity, activeAccent, isRtl) : ''}
       ${subtab === 'synthesizer' ? renderSynthesizerSubtab(state) : ''}
       ${subtab === 'registry' ? renderRegistrySubtab(ds, state) : ''}
+      ${subtab === 'catalog' ? renderCatalogSubtab(ds) : ''}
       ${subtab === 'linter' ? renderLinterSubtab(state) : ''}
 
       <div class="sub-box">
         <strong>Граница полномочий модуля («Не делает»):</strong>
         ${doesNotDo.map((line) => `<div class="section-sub">• ${esc(line)}</div>`).join('')}
-      </div>`}
+      </div>
+      ${renderAdvisorModal(findings, Boolean(state.dsAdvisorModalOpen))}`}
     `;
   },
 });

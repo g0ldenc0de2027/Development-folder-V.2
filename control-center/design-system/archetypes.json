@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "archetypes": [
     {
       "id": "editorial-swiss",
@@ -96,16 +96,137 @@
       "color": { "neutral_hue": 210, "neutral_chroma": 0.006, "accent_hue": 156, "accent_chroma": 0.145 },
       "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 1 },
       "completeness": { "table": "stream-row-monospace", "form": "command-bar-flags", "empty": "ready-prompt-cursor", "error": "exit-code-trace-box", "mobile": "scrollable-code-bdi", "dark": "terminal-slate-975", "reducedMotion": "instant-cursor" }
+    },
+    {
+      "id": "clinical-calm",
+      "title": "Clinical Calm Healthcare",
+      "domains": ["healthcare", "ehr", "medical", "diagnostics", "telemedicine", "clinic"],
+      "domainMood": ["calm", "trustworthy", "legible"],
+      "grid": { "system": "patient-chart-three-pane", "columns_desktop": 12, "max_nav_depth": 3 },
+      "density": "comfortable",
+      "typography": { "display_family": "Source Sans 3 Variable", "ui_family": "IBM Plex Sans", "mono_family": "IBM Plex Mono", "tabular_nums": true, "scale_ratio": 1.2 },
+      "color": { "neutral_hue": 205, "neutral_chroma": 0.006, "accent_hue": 176, "accent_chroma": 0.13 },
+      "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 2 },
+      "completeness": { "table": "clinical-vitals-grid", "form": "accessible-chart-entry", "empty": "patient-ready-summary", "error": "critical-value-banner", "mobile": "triage-card-stack", "dark": "soft-slate-night", "reducedMotion": "opacity-only" }
+    },
+    {
+      "id": "ai-agent-workbench",
+      "title": "AI Agent & Prompt Workbench",
+      "domains": ["ai-copilot", "agent-ops", "llm-eval", "prompt-studio", "workflow-canvas"],
+      "domainMood": ["transparent", "auditable", "responsive"],
+      "grid": { "system": "stream-canvas-plus-trace-rail", "columns_desktop": 12, "max_nav_depth": 3 },
+      "density": "compact",
+      "typography": { "display_family": "Geist Variable", "ui_family": "IBM Plex Sans", "mono_family": "JetBrains Mono", "tabular_nums": true, "scale_ratio": 1.15 },
+      "color": { "neutral_hue": 262, "neutral_chroma": 0.007, "accent_hue": 274, "accent_chroma": 0.155 },
+      "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 2 },
+      "completeness": { "table": "eval-run-comparison-matrix", "form": "composer-with-human-gate", "empty": "task-template-starter", "error": "citation-grounded-fallback", "mobile": "collapsible-trace-sheet", "dark": "obsidian-indigo-tint", "reducedMotion": "instant-stream-text" }
+    },
+    {
+      "id": "geospatial-command",
+      "title": "Geospatial Fleet & Dispatch Command",
+      "domains": ["maps", "gis", "logistics", "fleet-tracking", "dispatch", "dispatch-ops"],
+      "domainMood": ["situational", "crisp", "high-visibility"],
+      "grid": { "system": "full-bleed-map-plus-floating-rail", "columns_desktop": 16, "max_nav_depth": 2 },
+      "density": "compact",
+      "typography": { "display_family": "Manrope Variable", "ui_family": "IBM Plex Sans", "mono_family": "JetBrains Mono", "tabular_nums": true, "scale_ratio": 1.125 },
+      "color": { "neutral_hue": 230, "neutral_chroma": 0.009, "accent_hue": 202, "accent_chroma": 0.14 },
+      "surfaces": { "elevation_model": "translucent-chrome", "glass_chrome": "nav-only-with-opaque-fallback", "max_card_nesting_depth": 1 },
+      "completeness": { "table": "compact-route-manifest", "form": "waypoint-filter-drawer", "empty": "map-bounds-reset-cta", "error": "gps-stale-indicator", "mobile": "bottom-sheet-manifest", "dark": "night-cockpit-navy", "reducedMotion": "snap-markers-only" }
+    },
+    {
+      "id": "cyber-soc-forensics",
+      "title": "Cyber SOC & Incident Forensics",
+      "domains": ["siem", "soc", "threat-intel", "incident-response", "secops", "forensics"],
+      "domainMood": ["alert", "forensic", "uncompromising"],
+      "grid": { "system": "timeline-plus-evidence-split", "columns_desktop": 16, "max_nav_depth": 3 },
+      "density": "compact",
+      "typography": { "display_family": "IBM Plex Sans", "ui_family": "IBM Plex Sans", "mono_family": "IBM Plex Mono", "tabular_nums": true, "scale_ratio": 1.125 },
+      "color": { "neutral_hue": 248, "neutral_chroma": 0.006, "accent_hue": 14, "accent_chroma": 0.165 },
+      "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 1 },
+      "completeness": { "table": "ioc-hash-ledger-bdi", "form": "query-filter-builder", "empty": "zero-open-incidents-signed", "error": "feed-degraded-alert", "mobile": "severity-sorted-feed", "dark": "matte-carbon-975", "reducedMotion": "zero-motion" }
+    },
+    {
+      "id": "commerce-editorial-luxury",
+      "title": "Editorial Luxury Retail",
+      "domains": ["luxury-retail", "fashion", "boutique", "lookbook", "showroom"],
+      "domainMood": ["refined", "restrained", "tactile"],
+      "grid": { "system": "editorial-gallery-asymmetric", "columns_desktop": 12, "max_nav_depth": 2 },
+      "density": "spacious",
+      "typography": { "display_family": "Cormorant Garamond", "ui_family": "DM Sans", "mono_family": "IBM Plex Mono", "tabular_nums": true, "scale_ratio": 1.333 },
+      "color": { "neutral_hue": 52, "neutral_chroma": 0.007, "accent_hue": 36, "accent_chroma": 0.11 },
+      "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 1 },
+      "completeness": { "table": "spec-sheet-hairline", "form": "minimal-underline-checkout", "empty": "curated-collection-prompt", "error": "polite-inline-notice", "mobile": "single-gallery-column", "dark": "velvet-obsidian", "reducedMotion": "gentle-fade" }
+    },
+    {
+      "id": "creator-audio-daw",
+      "title": "Creator Audio & Timeline DAW",
+      "domains": ["daw", "synth", "audio-mixing", "timeline", "broadcast", "podcast"],
+      "domainMood": ["studio", "low-glare", "tactile"],
+      "grid": { "system": "transport-bar-plus-track-timeline", "columns_desktop": 16, "max_nav_depth": 2 },
+      "density": "compact",
+      "typography": { "display_family": "Sora Variable", "ui_family": "IBM Plex Sans", "mono_family": "JetBrains Mono", "tabular_nums": true, "scale_ratio": 1.15 },
+      "color": { "neutral_hue": 235, "neutral_chroma": 0.01, "accent_hue": 48, "accent_chroma": 0.14 },
+      "surfaces": { "elevation_model": "layered-tonal", "glass_chrome": "none", "max_card_nesting_depth": 2 },
+      "completeness": { "table": "channel-strip-rack", "form": "numeric-knob-readouts", "empty": "drop-audio-clip-zone", "error": "buffer-underrun-indicator", "mobile": "transport-plus-mixer-tabs", "dark": "studio-graphite-950", "reducedMotion": "meter-hold-only" }
+    },
+    {
+      "id": "biotech-lab-notebook",
+      "title": "Biotech & Scientific Lab Notebook",
+      "domains": ["lims", "genomics", "chemistry", "scientific-computing", "lab-data"],
+      "domainMood": ["methodical", "precise", "transparent"],
+      "grid": { "system": "notebook-document-plus-data-panel", "columns_desktop": 12, "max_nav_depth": 3 },
+      "density": "comfortable",
+      "typography": { "display_family": "Spectral", "ui_family": "IBM Plex Sans", "mono_family": "IBM Plex Mono", "tabular_nums": true, "scale_ratio": 1.2 },
+      "color": { "neutral_hue": 180, "neutral_chroma": 0.005, "accent_hue": 144, "accent_chroma": 0.13 },
+      "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 2 },
+      "completeness": { "table": "plate-matrix-tabular", "form": "structured-protocol-steps", "empty": "new-experiment-template", "error": "calibration-warning-banner", "mobile": "protocol-checklist-view", "dark": "cool-slate-lab", "reducedMotion": "instant-swap" }
+    },
+    {
+      "id": "civic-gov-accessible",
+      "title": "Civic & GovTech Accessibility AAA",
+      "domains": ["govtech", "public-services", "forms-portal", "accessibility-aaa", "municipal"],
+      "domainMood": ["clear", "inclusive", "dependable"],
+      "grid": { "system": "centered-reading-measure-single", "columns_desktop": 12, "max_nav_depth": 2 },
+      "density": "spacious",
+      "typography": { "display_family": "Noto Sans", "ui_family": "Noto Sans", "mono_family": "JetBrains Mono", "tabular_nums": true, "scale_ratio": 1.25 },
+      "color": { "neutral_hue": 225, "neutral_chroma": 0.004, "accent_hue": 228, "accent_chroma": 0.165 },
+      "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 1 },
+      "completeness": { "table": "summary-list-key-value", "form": "one-question-per-step", "empty": "plain-language-guide", "error": "top-summary-error-links", "mobile": "full-width-48px-buttons", "dark": "high-contrast-navy", "reducedMotion": "zero-motion" }
+    },
+    {
+      "id": "mobile-fintech-neobank",
+      "title": "Mobile Neobank & Payments",
+      "domains": ["neobank", "payments", "wallet", "personal-finance", "p2p-transfer"],
+      "domainMood": ["confident", "fast", "clear"],
+      "grid": { "system": "balance-hero-plus-ledger-feed", "columns_desktop": 12, "max_nav_depth": 2 },
+      "density": "comfortable",
+      "typography": { "display_family": "Onest Variable", "ui_family": "Onest Variable", "mono_family": "JetBrains Mono", "tabular_nums": true, "scale_ratio": 1.25 },
+      "color": { "neutral_hue": 240, "neutral_chroma": 0.008, "accent_hue": 162, "accent_chroma": 0.145 },
+      "surfaces": { "elevation_model": "layered-tonal", "glass_chrome": "none", "max_card_nesting_depth": 2 },
+      "completeness": { "table": "transaction-timeline-tabular", "form": "numeric-keypad-amount-entry", "empty": "first-transfer-prompt", "error": "clear-decline-recovery", "mobile": "thumb-zone-bottom-nav", "dark": "deep-midnight-card", "reducedMotion": "opacity-only" }
+    },
+    {
+      "id": "industrial-scada-hmi",
+      "title": "Industrial SCADA & Energy HMI",
+      "domains": ["iot", "scada", "manufacturing", "plc", "energy-grid", "telemetry-hmi"],
+      "domainMood": ["unambiguous", "resilient", "situational"],
+      "grid": { "system": "high-contrast-grid-synoptic", "columns_desktop": 16, "max_nav_depth": 2 },
+      "density": "compact",
+      "typography": { "display_family": "Roboto Flex", "ui_family": "IBM Plex Sans", "mono_family": "JetBrains Mono", "tabular_nums": true, "scale_ratio": 1.15 },
+      "color": { "neutral_hue": 215, "neutral_chroma": 0.005, "accent_hue": 82, "accent_chroma": 0.135 },
+      "surfaces": { "elevation_model": "tonal-plus-hairline", "glass_chrome": "none", "max_card_nesting_depth": 1 },
+      "completeness": { "table": "alarm-ledger-pinned-ack", "form": "two-step-interlock-confirm", "empty": "all-systems-nominal-bar", "error": "persistent-ack-alarm", "mobile": "operator-round-list", "dark": "control-room-neutral-950", "reducedMotion": "zero-motion" }
     }
   ],
   "playbooks": [
     { "id": "saas-dashboard", "title": "SaaS Control & Analytics Dashboard", "recommendedArchetypes": ["industrial-precision", "telemetry-finops"], "primaryActionLimit": 1 },
     { "id": "editorial-landing", "title": "Editorial & Brand Landing Page", "recommendedArchetypes": ["editorial-swiss", "expressive-consumer"], "primaryActionLimit": 1 },
     { "id": "master-detail", "title": "Master-Detail Workbench (>= 56rem split)", "recommendedArchetypes": ["industrial-precision", "neo-utilitarian-console"], "primaryActionLimit": 1 },
-    { "id": "ai-assistant", "title": "AI-Native Co-Pilot & Review Bench", "recommendedArchetypes": ["industrial-precision", "tactile-warmth"], "primaryActionLimit": 1 },
-    { "id": "guided-flow", "title": "Multi-Step Wizard / Onboarding", "recommendedArchetypes": ["tactile-warmth", "expressive-consumer"], "primaryActionLimit": 1 },
+    { "id": "ai-assistant", "title": "AI-Native Co-Pilot & Review Bench", "recommendedArchetypes": ["ai-agent-workbench", "industrial-precision"], "primaryActionLimit": 1 },
+    { "id": "guided-flow", "title": "Multi-Step Wizard / Onboarding", "recommendedArchetypes": ["tactile-warmth", "civic-gov-accessible"], "primaryActionLimit": 1 },
     { "id": "docs-kb", "title": "Documentation & Dual-KB Explorer", "recommendedArchetypes": ["editorial-swiss", "architectural-monochrome"], "primaryActionLimit": 1 },
-    { "id": "commerce-catalog", "title": "Catalog & Transactional Checkout", "recommendedArchetypes": ["expressive-consumer", "tactile-warmth"], "primaryActionLimit": 1 }
+    { "id": "commerce-catalog", "title": "Catalog & Transactional Checkout", "recommendedArchetypes": ["expressive-consumer", "commerce-editorial-luxury"], "primaryActionLimit": 1 },
+    { "id": "operations-center", "title": "Operations, SOC & Fleet Command", "recommendedArchetypes": ["cyber-soc-forensics", "geospatial-command", "industrial-scada-hmi"], "primaryActionLimit": 1 }
   ],
   "locales10": ["ru", "en", "zh-Hans", "hi", "es", "ar", "fr", "bn", "pt-BR", "de"]
 }

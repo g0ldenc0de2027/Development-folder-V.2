@@ -51,6 +51,8 @@ import {
   toSarif210,
 } from '../design-system/validate.mjs';
 import { runVisualGate, validateEvidenceReceipt } from '../design-system/visual-gate.mjs';
+import { importVariablesToTokenDoc } from '../design-system/variables-importer.mjs';
+import { studyDesignSnapshot } from '../design-system/study.mjs';
 import { ControlConfigStore } from '../src/core/config-store.mjs';
 import { createDesignSystemModule } from '../src/modules/design-system.mjs';
 import { createControlCenterContext, createControlCenterMcpServer } from '../src/server/mcp-server.mjs';
@@ -190,10 +192,14 @@ test('Wave 1: 18 multi-accent themes pass WCAG+APCA solver and 6 cross-platform 
 
   const built = buildTokens();
   const targets = compileAllTargets(built);
-  assert.ok(targets['df-theme.tailwind.css'].includes('@theme {'));
+  assert.ok(targets['df-theme.tailwind.css'].includes('@theme inline {'));
+  assert.ok(targets['df-theme.tailwind.css'].includes('@custom-variant dark'));
+  assert.ok(targets['df-theme.tailwind.css'].includes('@layer tokens, base, components;'));
   assert.ok(targets['df-tokens.ts'].includes('export const DF_TOKENS'));
   assert.ok(targets['df_tokens.g.dart'].includes('ThemeExtension<DfTokens>') && targets['df_tokens.g.dart'].includes('EdgeInsetsDirectional'));
   assert.ok(targets['DfTokens.g.xaml'].includes('ThemeDictionaries') && targets['DfTokens.g.xaml'].includes('HighContrast'));
+  assert.ok(targets['DfTokens.swift'].includes('struct DfTokens: Sendable') && targets['DfTokens.swift'].includes('EnvironmentKey'));
+  assert.ok(targets['DfTokens.kt'].includes('data class DfTokens') && targets['DfTokens.kt'].includes('staticCompositionLocalOf'));
   assert.ok(JSON.parse(targets['df-cli-theme.json']).respectsNoColor === true);
   assert.ok(JSON.parse(targets['df-variables.dtcg.json']).semantic);
 });
@@ -473,7 +479,7 @@ test('Wave 1 (T-446): DNA -> Tokens compiler builds contrast-verified bespoke to
     const bundle = compileDnaBundle(dna, { targets: ['tailwind-v4', 'ts', 'variables'] });
     assert.equal(bundle.ok, true);
     assert.equal(bundle.contrastAllPassed, true);
-    assert.ok(bundle.files['df-theme.tailwind.css'].includes('@theme {'));
+    assert.ok(bundle.files['df-theme.tailwind.css'].includes('@theme inline {'));
     assert.ok(bundle.files['df-tokens.ts'].includes('export const DF_TOKENS'));
     assert.ok(bundle.files['df-variables.dtcg.json'].includes('com.df.modes'));
     seenCss.add(bundle.files['df-theme.tailwind.css']);
@@ -828,4 +834,98 @@ test('Wave 3 (T-448): visual-gate.mjs emits honest NOT_COVERED without Playwrigh
   assert.equal(mockOverflow.overallStatus, 'FAIL');
   assert.equal(mockOverflow.exitCode, 1);
   assert.equal(mockOverflow.checks[0].overflow, true);
+});
+
+test('Wave 4 (T-449): Catalog v3 (18 archetypes, 20 font pairs, CVD palettes, CSS 2026 motion) and light-dark() CSS compression', async () => {
+  const archCat = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'archetypes.json'), 'utf8'));
+  const fontCat = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'font-pairings.json'), 'utf8'));
+  const dvCat = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'dataviz-palettes.json'), 'utf8'));
+  const motionCat = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'motion-presets.json'), 'utf8'));
+
+  assert.ok(archCat.archetypes.length >= 18, `Expected >= 18 archetypes, got ${archCat.archetypes.length}`);
+  assert.ok(fontCat.pairings.length >= 20, `Expected >= 20 font pairings, got ${fontCat.pairings.length}`);
+  assert.ok(fontCat.pairings.every((p) => p.cyrillicSupport === true));
+  assert.ok(dvCat.palettes.length >= 7 && dvCat.palettes.every((p) => p.cvdSafe === true));
+  assert.ok(motionCat.easings.some((e) => e.css.includes('linear(')));
+  assert.ok(motionCat.recipes.some((r) => r.feature.includes('@starting-style')));
+  assert.ok(motionCat.recipes.some((r) => r.feature.includes('interpolate-size')));
+  assert.ok(motionCat.recipes.some((r) => r.feature.includes('position-anchor')));
+
+  const built = buildTokens();
+  const css = built.files['df-tokens.css'];
+  assert.ok(css.includes('light-dark('), 'df-tokens.css must emit light-dark() tokens');
+  assert.ok(css.includes('--df-radius-md:'), 'semantic --df-radius-md must exist');
+  assert.ok(css.includes('--df-font-sans:'), 'semantic --df-font-sans must exist');
+  assert.ok(css.includes('--df-surface-specular:'), '1px dark specular highlight must exist');
+  assert.ok(Buffer.byteLength(css, 'utf8') < 19 * 1024, `Expected light-dark() CSS < 19 KiB, got ${Buffer.byteLength(css, 'utf8')}`);
+
+  // All 8 targets compile without .slice(0,24) truncation
+  const targets = compileAllTargets(built);
+  assert.equal(Object.keys(targets).length, 8);
+  const semColorCount = built.listing.tokens.filter((t) => t.layer === 'semantic' && t.type === 'color').length;
+  assert.ok(semColorCount > 40);
+  const dartTokensBlock = targets['df_tokens.g.dart'].split('class DfTokens')[1] || '';
+  const dartFields = (dartTokensBlock.match(/^\s+final Color /gm) || []).length;
+  assert.equal(dartFields, semColorCount, 'Flutter target must emit ALL semantic color tokens without truncation');
+  const xamlLightColors = (targets['DfTokens.g.xaml'].split('x:Key="Dark"')[0].match(/<Color x:Key="Df/g) || []).length;
+  assert.equal(xamlLightColors, semColorCount, 'XAML target must emit ALL semantic color tokens without truncation');
+  assert.ok(targets['df_tokens.g.dart'].includes('dfSchemes18'));
+});
+
+test('Wave 4 (T-449): bidirectional variables-importer (fail-closed T0) and offline clean-room study mode', async () => {
+  const built = buildTokens();
+  const baseDoc = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'tokens', 'df.tokens.json'), 'utf8'));
+  const exported = JSON.parse(compileAllTargets(built)['df-variables.dtcg.json']);
+
+  const okImport = importVariablesToTokenDoc(exported, baseDoc);
+  assert.equal(okImport.ok, true, `Round-trip import failed: ${okImport.errors.join('; ')}`);
+  assert.ok(okImport.importedCount > 40);
+
+  // Fail-closed contrast rejection when low-contrast text color is imported
+  const badVars = JSON.parse(JSON.stringify(exported));
+  badVars.semantic['text.primary'].$extensions['com.df.modes'].light = '#EAEAEA';
+  const badImport = importVariablesToTokenDoc(badVars, baseDoc);
+  assert.equal(badImport.ok, false);
+  assert.ok(badImport.errors.some((e) => e.includes('CONTRAST_WCAG_FAIL')));
+
+  // Offline clean-room study extractor
+  const sampleCss = ':root { font-family: "Inter Variable", sans-serif; } .card { padding: 8px; gap: 4px; border-radius: 8px; color: #1B52BE; }';
+  const studyRes = studyDesignSnapshot({ source: sampleCss, fileName: 'sample.css', projectId: 'study-demo' });
+  assert.equal(studyRes.cleanRoom, true);
+  assert.equal(studyRes.signals.estimatedDensity, 'compact');
+  assert.ok(studyRes.signals.fontFamilies.includes('Inter Variable'));
+  assert.equal(studyRes.dnaCandidate.schema_id, 'design.dna.v1');
+  assert.match(studyRes.dnaCandidate.portfolio_fingerprint.vector_hash, /^[0-9a-f]{64}$/);
+});
+
+test('Wave 4 (T-449): Level 2 Upgrade Advisor persists decisions in control-config.json and renders Catalog v3 & modal', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-radar-'));
+  try {
+    const roots = { pluginRoot: CC_ROOT, dataDir: tmpDir, v2Root: REPO_ROOT, configured: true };
+    const store = new ControlConfigStore({ roots });
+    const mod = createDesignSystemModule();
+    const ctx = { roots, store };
+
+    const res = await mod.tools[0].handler({ action: 'set_advisor_decision', findingId: 'ds-playwright-visual-gate', decision: 'accepted' }, ctx);
+    assert.equal(res.decision, 'accepted');
+    const summary = await mod.getSummary(ctx);
+    assert.equal(summary.data.catalogV3.archetypesCount, 18);
+    assert.equal(summary.data.catalogV3.fontPairings.length, 20);
+    assert.equal(summary.data.catalogV3.iconsCount, 67);
+    const saved = summary.data.upgradeFindings.find((f) => f.id === 'ds-playwright-visual-gate');
+    assert.equal(saved.decision, 'accepted');
+
+    const view = getView('design-system');
+    const htmlModal = view.render({
+      dsSubtab: 'catalog',
+      dsAdvisorModalOpen: true,
+      dashboard: { summaries: { 'design-system': summary.data } },
+    });
+    assert.ok(htmlModal.includes('Радар модернизации'));
+    assert.ok(htmlModal.includes('Да, модернизировать'));
+    assert.ok(htmlModal.includes('Каталог v3: 18 архетипов'));
+    assert.equal(/\sstyle=/.test(htmlModal), false, 'Catalog v3 & Advisor modal must have zero inline style=');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });
