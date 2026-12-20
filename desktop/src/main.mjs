@@ -102,7 +102,12 @@ function readBoundedJsonSync(filePath, maxBytes = MAX_JSON_CONFIG_BYTES) {
   return JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
 }
 
-function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
+const ALLOWED_KB_STATUSES = new Set(['accepted', 'reviewed']);
+const BLOCKED_KB_CLASSIFICATIONS = new Set(['restricted', 'secret', 'private']);
+const SESSION_COOKIE_NAME = 'df_desktop_sid';
+const LAUNCH_CODE_TTL_MS = 120_000;
+
+function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '') {
   const candidates = [];
   if (arbiterDbPath) candidates.push(arbiterDbPath);
   if (dataRoot) candidates.push(path.join(dataRoot, 'runtime.sqlite'));
@@ -113,7 +118,7 @@ function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
       if (!existsSync(dbFile)) continue;
       safeDb = validateSafeLocalFile(dbFile);
     } catch {
-      return { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0 };
+      return { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
     }
     if (!safeDb) continue;
     let db = null;
@@ -123,19 +128,71 @@ function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
       const hasRuns = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get());
       const hasWaves = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='waves'").get());
       if (!hasTasks && !hasRuns && !hasWaves) {
-        return { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0 };
+        return { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
       }
+      const cols = (table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => String(r.name)));
       const tasks = hasTasks ? Number(db.prepare('SELECT COUNT(*) AS c FROM tasks').get()?.c || 0) : 0;
       const activeRuns = hasRuns ? Number(db.prepare("SELECT COUNT(*) AS c FROM runs WHERE state IN ('STARTING', 'RUNNING')").get()?.c || 0) : 0;
       const waves = hasWaves ? Number(db.prepare('SELECT COUNT(*) AS c FROM waves').get()?.c || 0) : 0;
-      return { status: 'ready', dbPresent: true, activeRuns, tasks, waves };
+      let taskRows = [];
+      if (hasTasks) {
+        const tc = cols('tasks');
+        const sel = ['task_id'];
+        for (const c of ['project_id', 'title', 'state', 'status', 'wave_id', 'updated_at', 'priority']) {
+          if (tc.has(c)) sel.push(c);
+        }
+        taskRows = db.prepare(`SELECT ${sel.join(', ')} FROM tasks LIMIT 200`).all().map((r) => ({
+          id: String(r.task_id || ''),
+          projectId: String(r.project_id || 'default'),
+          title: String(r.title || r.task_id || ''),
+          state: String(r.state || r.status || 'OPEN'),
+          waveId: String(r.wave_id || ''),
+          priority: String(r.priority || 'P2'),
+          updatedAt: String(r.updated_at || ''),
+        }));
+      }
+      let runRows = [];
+      if (hasRuns) {
+        const rc = cols('runs');
+        const sel = ['run_id', 'state'];
+        for (const c of ['task_id', 'started_at']) {
+          if (rc.has(c)) sel.push(c);
+        }
+        runRows = db.prepare(`SELECT ${sel.join(', ')} FROM runs LIMIT 100`).all().map((r) => ({
+          id: String(r.run_id || ''),
+          taskId: String(r.task_id || ''),
+          state: String(r.state || ''),
+          startedAt: String(r.started_at || ''),
+        }));
+      }
+      const projMap = new Map();
+      for (const t of taskRows) {
+        if (!projMap.has(t.projectId)) projMap.set(t.projectId, { id: t.projectId, name: t.projectId, tasks: [] });
+        projMap.get(t.projectId).tasks.push(t);
+      }
+      const projects = Array.from(projMap.values()).map((p) => {
+        const done = p.tasks.filter((t) => /^(DONE|SUCCEEDED|COMPLETED|CLOSED)$/i.test(t.state)).length;
+        const pct = p.tasks.length > 0 ? Math.round((done / p.tasks.length) * 100) : 0;
+        return {
+          id: p.id,
+          name: p.name,
+          weightedProgress: { percent: pct, completed: done, total: p.tasks.length },
+          tasks: p.tasks.map((t) => ({ id: t.id, title: t.title, status: t.state, priority: t.priority, waveId: t.waveId })),
+        };
+      });
+      return { status: 'ready', dbPresent: true, activeRuns, tasks, waves, taskRows, runRows, projects };
     } catch {
-      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0 };
+      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
     } finally {
       try { db?.close(); } catch {}
     }
   }
-  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0 };
+  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
+}
+
+function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
+  const { status, dbPresent, activeRuns, tasks, waves } = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
+  return { status, dbPresent, activeRuns, tasks, waves };
 }
 
 function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
@@ -283,22 +340,29 @@ function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeC
       return { configured: true, status: 'invalid', path: full, vaultProjectId: '', recordsCount: 0, catalog: null };
     }
     const manifest = readBoundedJsonSync(manifestPath, MAX_JSON_CONFIG_BYTES);
-    if (manifest?.vaultRole !== 'unified-kb-obsidian' || typeof manifest?.projectId !== 'string' || !manifest.projectId.trim()) {
+    if (manifest?.schemaVersion !== 1 || manifest?.vaultRole !== 'unified-kb-obsidian' ||
+        typeof manifest?.projectId !== 'string' || !manifest.projectId.trim()) {
       return { configured: true, status: 'invalid', path: full, vaultProjectId: '', recordsCount: 0, catalog: null };
     }
     const vaultProjectId = manifest.projectId.trim();
-    if (!sharedKbRoot && expectedProjectId && vaultProjectId !== expectedProjectId) {
+    if (expectedProjectId && vaultProjectId !== expectedProjectId) {
       return { configured: true, status: 'vault_id_mismatch', path: full, vaultProjectId, recordsCount: 0, catalog: null };
     }
     const catalog = readBoundedJsonSync(catalogPath, MAX_CATALOG_BYTES);
-    if (!Array.isArray(catalog?.records)) {
+    if (!isRecord(catalog) || !Number.isInteger(catalog.schemaVersion) ||
+        (catalog.schemaVersion !== 1 && catalog.schemaVersion !== 2) || !Array.isArray(catalog.records)) {
       return { configured: true, status: 'invalid', path: full, vaultProjectId, recordsCount: 0, catalog: null };
+    }
+    const catalogProjectId = String(catalog.collectionId || catalog.projectId || '').trim();
+    if (!catalogProjectId || catalogProjectId !== vaultProjectId) {
+      return { configured: true, status: 'vault_id_mismatch', path: full, vaultProjectId, recordsCount: 0, catalog: null };
     }
     return {
       configured: true,
       status: 'connected',
       path: full,
       vaultProjectId,
+      schemaVersion: catalog.schemaVersion,
       recordsCount: catalog.records.length,
       catalog: includeCatalog ? catalog : null,
     };
@@ -313,19 +377,34 @@ function normalizeSearchText(value) {
 
 function searchDesktopSharedKb(kbInfo, query) {
   const catalog = kbInfo.catalog || readBoundedJsonSync(path.join(kbInfo.path, 'knowledge', 'catalog.json'), MAX_CATALOG_BYTES);
-  if (!Array.isArray(catalog?.records)) return SEARCH_UNAVAILABLE;
+  if (!isRecord(catalog) || !Number.isInteger(catalog.schemaVersion) ||
+      (catalog.schemaVersion !== 1 && catalog.schemaVersion !== 2) || !Array.isArray(catalog.records)) {
+    return SEARCH_UNAVAILABLE;
+  }
+  const catalogProjectId = String(catalog.collectionId || catalog.projectId || '').trim();
+  if (!catalogProjectId || catalogProjectId !== kbInfo.vaultProjectId) {
+    return SEARCH_UNAVAILABLE;
+  }
   const tokens = normalizeSearchText(query).split(/[^\p{L}\p{N}_-]+/u).filter(Boolean).slice(0, 12);
   const hits = [];
   let totalMatches = 0;
   for (const rec of catalog.records) {
-    if (!rec || typeof rec !== 'object') continue;
-    const status = String(rec.status || '').trim().toLowerCase();
-    if (status && status !== 'accepted' && status !== 'reviewed') continue;
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    const recId = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const recTitle = typeof rec.title === 'string' ? rec.title.trim() : '';
+    if (!recId || !recTitle) continue;
+    const status = String(rec.status ?? '').trim().toLowerCase();
+    if (!ALLOWED_KB_STATUSES.has(status)) continue;
     const cls = String(rec.classification || '').trim().toLowerCase();
-    if (cls === 'restricted') continue;
+    if (BLOCKED_KB_CLASSIFICATIONS.has(cls)) continue;
+    if (String(rec.scope || '').trim().toLowerCase() === 'local' &&
+        typeof rec.originProjectId === 'string' && rec.originProjectId.trim() &&
+        rec.originProjectId.trim() !== kbInfo.vaultProjectId) {
+      continue;
+    }
     const hay = normalizeSearchText([
-      typeof rec.id === 'string' ? rec.id : '',
-      typeof rec.title === 'string' ? rec.title : '',
+      recId,
+      recTitle,
       typeof rec.summary === 'string' ? rec.summary : '',
       typeof rec.kind === 'string' ? rec.kind : '',
       ...(Array.isArray(rec.tags) ? rec.tags.filter((t) => typeof t === 'string') : []),
@@ -334,8 +413,8 @@ function searchDesktopSharedKb(kbInfo, query) {
     totalMatches += 1;
     if (hits.length < 20) {
       hits.push({
-        id: typeof rec.id === 'string' ? rec.id : '',
-        title: typeof rec.title === 'string' ? rec.title : '',
+        id: recId,
+        title: recTitle,
         kind: typeof rec.kind === 'string' ? rec.kind : '',
         status,
         summary: (typeof rec.summary === 'string' ? rec.summary : '').slice(0, 280),
@@ -443,6 +522,146 @@ function hash(value) {
   return createHash('sha256').update(value).digest();
 }
 
+function parseCookieValue(cookieHeader, name) {
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) return part.slice(idx + 1).trim();
+  }
+  return '';
+}
+
+function injectDesktopRuntimeMeta(html, csrfToken) {
+  const tags = `<meta name="df-desktop-runtime" content="1"><meta name="df-desktop-csrf" content="${csrfToken}">`;
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (m) => `${m}${tags}`);
+  }
+  return `${tags}${html}`;
+}
+
+function readDesktopConfigProjects(dataRoot, arbiterProjects) {
+  if (Array.isArray(arbiterProjects) && arbiterProjects.length > 0) return arbiterProjects;
+  if (!dataRoot) return [];
+  try {
+    const cfgPath = path.join(dataRoot, 'config', 'projects.json');
+    if (existsSync(cfgPath)) {
+      const parsed = readBoundedJsonSync(cfgPath, MAX_JSON_CONFIG_BYTES);
+      if (Array.isArray(parsed?.projects)) {
+        return parsed.projects.filter((p) => isRecord(p) && typeof p.id === 'string' && p.id.trim()).map((p) => ({
+          id: p.id.trim(),
+          name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : p.id.trim(),
+          weightedProgress: isRecord(p.weightedProgress) ? p.weightedProgress : { percent: 0, completed: 0, total: 0 },
+          tasks: Array.isArray(p.tasks) ? p.tasks : [],
+        }));
+      }
+    }
+  } catch {}
+  return [];
+}
+
+function readSafeDesktopLogFile(dataRoot, sourceName) {
+  const clean = String(sourceName || '').trim();
+  if (!dataRoot || !/^[A-Za-z0-9._-]{1,120}\.(log|jsonl|txt)$/i.test(clean)) return null;
+  const logsDir = path.join(dataRoot, 'logs');
+  const candidate = path.join(logsDir, clean);
+  if (!existsSync(candidate)) return null;
+  const safePath = validateSafeLocalFile(candidate);
+  if (!safePath || path.dirname(safePath).toLowerCase() !== path.resolve(logsDir).toLowerCase()) return null;
+  const st = statSync(safePath);
+  const readSize = Math.min(st.size, 32 * 1024);
+  const buf = Buffer.allocUnsafe(readSize);
+  const fd = openSync(safePath, 'r');
+  try {
+    const bytesRead = readSync(fd, buf, 0, readSize, Math.max(0, st.size - readSize));
+    return { name: clean, sizeBytes: st.size, content: buf.subarray(0, bytesRead).toString('utf8') };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopState }) {
+  const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
+  const telemetry = readBoundedTelemetryEvents(dataRoot);
+  const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+  const projects = readDesktopConfigProjects(dataRoot, arbiter.projects);
+  if (!desktopState.selectedProjectId && projects.length > 0) {
+    desktopState.selectedProjectId = projects[0].id;
+  }
+  const activeProj = projects.find((p) => p.id === desktopState.selectedProjectId) || projects[0] || null;
+  const tickets = arbiter.taskRows.map((t) => ({
+    id: t.id,
+    ticketId: t.id,
+    projectId: t.projectId,
+    title: t.title,
+    status: t.state,
+    priority: t.priority,
+    waveId: t.waveId,
+  }));
+  const modules = [
+    { id: 'mission-control', group: 'projects', title: 'Обзор студии', shortTitle: 'Обзор', icon: '◉', order: 10, status: 'active' },
+    { id: 'project-progress', group: 'projects', title: 'Ход разработки', shortTitle: 'Прогресс', icon: '▣', order: 20, status: 'active' },
+    { id: 'queue-workbenches', group: 'delivery', title: 'Очередь и задачи', shortTitle: 'Задачи', icon: '▤', order: 30, status: 'active', badge: tickets.length ? String(tickets.length) : '' },
+    { id: 'logs-scoreboard', group: 'engineering', title: 'Логи и телеметрия', shortTitle: 'Логи', icon: '≡', order: 40, status: 'active' },
+    { id: 'knowledge-base', group: 'engineering', title: 'База Знаний', shortTitle: 'БЗ', icon: '◈', order: 50, status: 'active', badge: sharedKb.status === 'connected' ? `${sharedKb.recordsCount} зап.` : '⚠' },
+    { id: 'extensions-system', group: 'system', title: 'Состояние Desktop', shortTitle: 'Desktop', icon: '⚙', order: 60, status: 'active' },
+  ];
+  const groups = [
+    { id: 'projects', title: 'Проекты', shortTitle: 'Проекты', icon: '◉' },
+    { id: 'delivery', title: 'Задачи', shortTitle: 'Задачи', icon: '▤' },
+    { id: 'engineering', title: 'Инженерия', shortTitle: 'Инженерия', icon: '◈' },
+    { id: 'system', title: 'Система', shortTitle: 'Система', icon: '⚙' },
+  ];
+  return {
+    version: 'desktop-shell-1.0',
+    hostMode: 'desktop',
+    groups,
+    modules,
+    summaries: {
+      'mission-control': {
+        queuePaused: false,
+        activeJobs: arbiter.runRows.filter((r) => /^(STARTING|RUNNING)$/i.test(r.state)),
+        alerts: arbiter.status === 'ready' ? [] : [{ severity: 'warn', code: arbiter.status, title: `ARBITER: ${arbiter.status}`, message: 'Локальная база runtime.sqlite ещё не инициализирована.' }],
+        arbiter: { status: arbiter.status, tasks: arbiter.tasks, activeRuns: arbiter.activeRuns, waves: arbiter.waves },
+      },
+      'project-analytics': {
+        configured: projects.length > 0,
+        selectedProjectId: activeProj?.id || '',
+        projects,
+      },
+      'queue-workbenches': { tickets, collisions: [], manifests: [], arbiterEvents: telemetry.events },
+      'logs-scoreboard': {
+        sources: telemetry.source !== 'none' ? [{ id: telemetry.source, name: telemetry.source, path: telemetry.source }] : [],
+        recentEvents: telemetry.events,
+      },
+      'knowledge-base': {
+        localKb: { configured: false, schemaVersion: 1, totalRecords: 0, acceptedCount: 0, draftCount: 0 },
+        sharedKb: {
+          configured: sharedKb.configured,
+          status: sharedKb.status === 'connected' ? 'connected' : 'unavailable',
+          vaultStatus: sharedKb.status,
+          unavailableReason: sharedKb.status === 'connected' ? '' : (sharedKb.status === 'vault_id_mismatch' ? 'VAULT_PROJECT_ID_MISMATCH' : 'KB_ROOT_NOT_CONFIGURED'),
+          path: sharedKb.status === 'connected' ? path.basename(sharedKb.path) : '',
+          vault: sharedKb.status === 'connected' ? { projectId: sharedKb.vaultProjectId, schemaVersion: sharedKb.schemaVersion || 2, recordsCount: sharedKb.recordsCount, accessMode: 'read-only' } : null,
+          recordsCount: sharedKb.recordsCount,
+          inboxPendingCount: 0,
+          inboxItems: [],
+          candidates: [],
+          recent: [],
+        },
+        lastKbResult: desktopState.lastKbResult,
+      },
+      'extensions-system': {
+        mode: 'desktop',
+        dataRootName: path.basename(dataRoot),
+        bridgeChannels: BRIDGE_CHANNELS,
+        unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
+      },
+    },
+  };
+}
+
 export function createDesktopServer({
   dataRoot, host = '127.0.0.1', port = 0, allowLan = false,
   launchToken = generateLaunchToken(), maxAuthFailures = 3, lockoutMs = 60000,
@@ -463,37 +682,35 @@ export function createDesktopServer({
   }
 
   const expectedHash = hash(launchToken);
+  const sessionCookieValue = randomBytes(32).toString('hex');
+  const expectedSessionHash = hash(sessionCookieValue);
+  const csrfToken = randomBytes(32).toString('hex');
+  const expectedCsrfHash = hash(csrfToken);
+  const launchCode = randomBytes(32).toString('hex');
+  const expectedLaunchHash = hash(launchCode);
+  const launchCodeExpiresAt = Date.now() + LAUNCH_CODE_TTL_MS;
+  let launchCodeUsed = false;
+  const desktopState = { lastKbResult: null, selectedProjectId: '' };
   const failures = new Map();
   let nextSweep = 0;
 
-  function authenticate(request) {
+  function sweepAndGetFailureEntry(source) {
     const now = Date.now();
     if (now >= nextSweep) {
-      for (const [source, entry] of failures) {
-        if (entry.expiresAt <= now) failures.delete(source);
+      for (const [key, item] of failures) {
+        if (item.expiresAt <= now) failures.delete(key);
       }
       nextSweep = now + lockoutMs;
     }
-    const source = request.socket?.remoteAddress || 'unknown';
     let entry = failures.get(source);
     if (entry?.expiresAt <= now) {
       failures.delete(source);
       entry = undefined;
     }
+    return { now, entry };
+  }
 
-    const loopback = isLoopbackAddress(source);
-    if (!loopback && entry?.count >= maxAuthFailures) {
-      return 429;
-    }
-
-    const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? '');
-    const matches = timingSafeEqual(expectedHash, hash(bearer?.[1] ?? ''));
-    if (bearer && matches) {
-      failures.delete(source);
-      return 200;
-    }
-    if (entry?.count >= maxAuthFailures) return 429;
-
+  function recordAuthFailure(source, now, entry) {
     if (!failures.has(source) && failures.size >= maxAuthFailureSources) {
       for (const [key, item] of failures) {
         if (item.expiresAt <= now) failures.delete(key);
@@ -503,7 +720,6 @@ export function createDesktopServer({
         if (oldestKey !== undefined) failures.delete(oldestKey);
       }
     }
-
     entry ??= { count: 0, expiresAt: now + lockoutMs };
     entry.count += 1;
     if (entry.count >= maxAuthFailures) entry.expiresAt = now + lockoutMs;
@@ -511,10 +727,40 @@ export function createDesktopServer({
     return entry.count >= maxAuthFailures ? 429 : 401;
   }
 
+  function authenticate(request) {
+    const source = request.socket?.remoteAddress || 'unknown';
+    const { now, entry } = sweepAndGetFailureEntry(source);
+    const loopback = isLoopbackAddress(source);
+    if (!loopback && entry?.count >= maxAuthFailures) {
+      return { status: 429, via: 'none' };
+    }
+
+    const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? '');
+    if (bearer && timingSafeEqual(expectedHash, hash(bearer[1]))) {
+      failures.delete(source);
+      return { status: 200, via: 'bearer' };
+    }
+    const sid = parseCookieValue(request.headers.cookie, SESSION_COOKIE_NAME);
+    if (sid && timingSafeEqual(expectedSessionHash, hash(sid))) {
+      failures.delete(source);
+      return { status: 200, via: 'cookie' };
+    }
+    if (entry?.count >= maxAuthFailures) return { status: 429, via: 'none' };
+    return { status: recordAuthFailure(source, now, entry), via: 'none' };
+  }
+
+  function checkCsrf(request, authVia) {
+    if (authVia !== 'cookie' || request.method === 'GET' || request.method === 'HEAD') return true;
+    const supplied = String(request.headers['x-df-csrf'] || '');
+    return Boolean(supplied) && timingSafeEqual(expectedCsrfHash, hash(supplied));
+  }
+
   const server = createServer(async (request, response) => {
     try {
       let pathname;
+      let parsedUrl = null;
       try {
+        parsedUrl = new URL(request.url, 'http://localhost');
         pathname = routePath(request.url);
       } catch {
         // Authentication still applies to malformed request targets.
@@ -526,11 +772,44 @@ export function createDesktopServer({
         return;
       }
 
-      const authStatus = authenticate(request);
-      if (authStatus !== 200) {
-        sendJson(response, authStatus, {
-          error: authStatus === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED',
+      if (request.method === 'GET' && pathname === '/auth/launch') {
+        const source = request.socket?.remoteAddress || 'unknown';
+        const { now, entry } = sweepAndGetFailureEntry(source);
+        if (!isLoopbackAddress(source) && entry?.count >= maxAuthFailures) {
+          sendJson(response, 429, { error: 'SOURCE_LOCKED_OUT' });
+          return;
+        }
+        const suppliedCode = String(parsedUrl?.searchParams.get('code') || '');
+        const validCode = suppliedCode && !launchCodeUsed && now <= launchCodeExpiresAt &&
+          timingSafeEqual(expectedLaunchHash, hash(suppliedCode));
+        if (!validCode) {
+          const code = entry?.count >= maxAuthFailures ? 429 : recordAuthFailure(source, now, entry);
+          sendJson(response, code, { error: code === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED' });
+          return;
+        }
+        launchCodeUsed = true;
+        failures.delete(source);
+        response.writeHead(303, {
+          Location: '/',
+          'Set-Cookie': `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`,
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
         });
+        response.end();
+        return;
+      }
+
+      const auth = authenticate(request);
+      if (auth.status !== 200) {
+        sendJson(response, auth.status, {
+          error: auth.status === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED',
+        });
+        return;
+      }
+
+      if (!checkCsrf(request, auth.via)) {
+        sendJson(response, 403, { error: 'CSRF_TOKEN_INVALID' });
         return;
       }
 
@@ -538,15 +817,21 @@ export function createDesktopServer({
         const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
         const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
         const csp = bundle.uiBundled
-          ? "default-src 'self' 'unsafe-inline'"
+          ? "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'"
           : "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-        response.writeHead(200, {
+        const headers = {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': csp,
-        });
-        response.end(bundle.html);
+        };
+        let html = bundle.html;
+        if (bundle.uiBundled) {
+          html = injectDesktopRuntimeMeta(html, csrfToken);
+          headers['Set-Cookie'] = `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`;
+        }
+        response.writeHead(200, headers);
+        response.end(html);
         return;
       }
 
@@ -600,6 +885,84 @@ export function createDesktopServer({
         return;
       }
 
+      if (request.method === 'POST' && pathname === '/api/ui/tool') {
+        try {
+          const body = await readBridgeRequest(request);
+          if (!isRecord(body) || typeof body.name !== 'string' || !body.name.trim()) {
+            sendJson(response, 400, { ok: false, error: 'INVALID_TOOL_REQUEST' });
+            return;
+          }
+          const toolName = body.name.trim();
+          const args = isRecord(body.arguments) ? body.arguments : {};
+          if (toolName === 'app_get_dashboard') {
+            const dashboard = buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopState });
+            sendJson(response, 200, { ok: true, structuredContent: { ...dashboard, sessionToken: csrfToken } });
+            return;
+          }
+          if (toolName === 'app_project_analytics_query') {
+            if (typeof args.projectId === 'string' && args.projectId.trim()) {
+              desktopState.selectedProjectId = args.projectId.trim();
+            }
+            const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
+            const projects = readDesktopConfigProjects(dataRoot, arbiter.projects);
+            const project = projects.find((p) => p.id === desktopState.selectedProjectId) || projects[0] || null;
+            sendJson(response, 200, { ok: true, structuredContent: { ok: true, project, projects } });
+            return;
+          }
+          if (toolName === 'app_kb_action') {
+            const action = String(args.action || '').trim();
+            if (action === 'vault_inspect') {
+              const info = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+              sendJson(response, 200, { ok: true, structuredContent: { ok: info.status === 'connected', status: info.status, vaultProjectId: info.vaultProjectId, recordsCount: info.recordsCount } });
+              return;
+            }
+            if (action === 'recall') {
+              const query = typeof args.query === 'string' ? args.query.trim() : '';
+              if (!query || query.length > 4096) {
+                sendJson(response, 400, { ok: false, isError: true, error: 'KB_QUERY_REQUIRED' });
+                return;
+              }
+              const res = invokeBridgeChannel({ channel: 'kb:search', payload: { query }, dataRoot, sharedKbRoot });
+              if (!res.ok) {
+                sendJson(response, 501, { ok: false, isError: true, error: res.error, structuredContent: res });
+                return;
+              }
+              desktopState.lastKbResult = {
+                action: 'recall',
+                query,
+                ok: true,
+                exitCode: 0,
+                stdout: JSON.stringify(res.payload, null, 2),
+                timestampUtc: new Date().toISOString(),
+                ...res.payload,
+              };
+              sendJson(response, 200, { ok: true, structuredContent: desktopState.lastKbResult });
+              return;
+            }
+            sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_KB_ACTION_NOT_ALLOWED:${action}` });
+            return;
+          }
+          if (toolName === 'app_read_log') {
+            const log = readSafeDesktopLogFile(dataRoot, args.source || args.name);
+            if (!log) {
+              sendJson(response, 404, { ok: false, isError: true, error: 'LOG_NOT_FOUND' });
+              return;
+            }
+            sendJson(response, 200, { ok: true, structuredContent: { ok: true, ...log } });
+            return;
+          }
+          if (toolName === 'app_check_cli_freshness' || toolName === 'app_scan_free_models') {
+            sendJson(response, 200, { ok: true, structuredContent: { skipped: true, reason: 'DESKTOP_MODE_UNAVAILABLE' } });
+            return;
+          }
+          sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_TOOL_NOT_ALLOWED:${toolName}` });
+        } catch (error) {
+          if (response.destroyed) return;
+          sendJson(response, error.message === 'BRIDGE_BODY_TOO_LARGE' ? 413 : 400, { ok: false, error: 'INVALID_TOOL_REQUEST' });
+        }
+        return;
+      }
+
       if (request.method === 'POST' && pathname === '/api/bridge') {
         try {
           const body = await readBridgeRequest(request);
@@ -635,6 +998,11 @@ export function createDesktopServer({
       return server.address()?.port ?? port;
     },
     token: launchToken,
+    csrfToken,
+    launchCode,
+    get launchUrl() {
+      return `http://${host}:${server.address()?.port ?? port}/auth/launch?code=${launchCode}`;
+    },
     dataRoot,
     listen() {
       return new Promise((resolve, reject) => {
@@ -678,7 +1046,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       launchToken: process.env.DF_DESKTOP_LAUNCH_TOKEN,
     });
     await runtime.listen();
-    process.send?.({ host: runtime.host, port: runtime.port, token: runtime.token });
+    process.send?.({
+      host: runtime.host,
+      port: runtime.port,
+      token: runtime.token,
+      launchCode: runtime.launchCode,
+      launchUrl: runtime.launchUrl,
+    });
     console.log('Desktop server listening on http://' + runtime.host + ':' + runtime.port);
   } catch (error) {
     console.error(error.code ?? error.message);

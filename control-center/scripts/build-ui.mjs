@@ -19,6 +19,18 @@ async function build() {
     platform: 'browser',
     target: ['es2022'],
     minify: true,
+    legalComments: 'none',
+    treeShaking: true,
+    plugins: [{
+      name: 'compact-ui-html-templates',
+      setup(b) {
+        b.onLoad({ filter: /[\\/]src[\\/]ui[\\/].*\.mjs$/ }, async (args) => {
+          const raw = await fs.readFile(args.path, 'utf8');
+          const contents = raw.replace(/(?<!=)>\r?\n[ \t]+(?=<\/?[a-zA-Z])/g, '>');
+          return { contents, loader: 'js' };
+        });
+      },
+    }],
   });
 
   const jsCode = bundled.outputFiles[0].text;
@@ -37,13 +49,16 @@ async function build() {
   const cssTransformed = await esbuild.transform(`${dsCss}\n${stylesCss}`, {
     loader: 'css',
     minify: true,
+    legalComments: 'none',
   });
   const cssCode = cssTransformed.code;
-  const template = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
+  const templateRaw = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
+  const template = templateRaw.replace(/>\s+</g, '><').trim();
 
   const html = template
     .replace('/*__INLINE_CSS__*/', () => cssCode)
-    .replace('/*__INLINE_JS__*/', () => jsCode.replace(/<\/script/gi, '<\\/script'));
+    .replace('/*__INLINE_JS__*/', () => jsCode.replace(/<\/script/gi, '<\\/script'))
+    .replace(/\r\n/g, '\n');
 
   if (Buffer.byteLength(html, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('BUNDLE_TOO_LARGE_EXCEEDS_2MIB');

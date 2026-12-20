@@ -4,11 +4,135 @@ import { z } from 'zod';
 const ToggleAuxPaneSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
 /**
- * Transport abstraction decoupling UI views from the host runtime.
- * Default transport uses @modelcontextprotocol/ext-apps; future Project Viewer V2
- * can swap in an HTTP fetch transport with zero changes to UI view modules.
+ * Detects whether the UI bundle runs inside the standalone Desktop HTTP shell
+ * or inside an IDE MCP App host (@modelcontextprotocol/ext-apps).
  */
-export function createAntigravityTransport() {
+export function detectRuntimeMode(doc = typeof document !== 'undefined' ? document : null) {
+  if (globalThis.__DF_DESKTOP_RUNTIME__ === true) return 'desktop';
+  const meta = doc?.querySelector?.('meta[name="df-desktop-runtime"]');
+  if (meta?.getAttribute?.('content') === '1' || meta?.content === '1') return 'desktop';
+  return 'ide';
+}
+
+function readDesktopCsrfMeta(doc = typeof document !== 'undefined' ? document : null) {
+  const meta = doc?.querySelector?.('meta[name="df-desktop-csrf"]');
+  return String(meta?.getAttribute?.('content') || meta?.content || '').trim();
+}
+
+/**
+ * Desktop HTTP transport using same-origin HttpOnly session cookie + X-DF-CSRF header.
+ * Keeps strict server-side authorization intact without weakening Desktop auth.
+ */
+export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThis.fetch } = {}) {
+  const normalizedBase = String(baseUrl || '').replace(/\/+$/, '');
+  let connected = false;
+  let csrfToken = readDesktopCsrfMeta();
+  let hostContext = {};
+  const listeners = { input: [], result: [], theme: [] };
+
+  const requestJson = async (urlPath, options = {}) => {
+    const res = await fetchImpl(`${normalizedBase}${urlPath}`, {
+      credentials: 'same-origin',
+      ...options,
+      headers: {
+        ...(csrfToken ? { 'X-DF-CSRF': csrfToken } : {}),
+        ...(options.headers || {}),
+      },
+    });
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { error: `INVALID_JSON_RESPONSE:${res.status}` };
+      }
+    }
+    if (!res.ok || data?.isError) {
+      const msg = data?.error || data?.structuredContent?.error || data?.content?.[0]?.text || `HTTP_${res.status}`;
+      throw new Error(msg);
+    }
+    return data;
+  };
+
+  return {
+    mode: 'desktop',
+    async init() {
+      if (connected) return this.getHostInfo();
+      const health = await requestJson('/api/health', { method: 'GET' });
+      hostContext = { health };
+      connected = true;
+      return this.getHostInfo();
+    },
+
+    getHostInfo() {
+      return {
+        hostMode: 'desktop',
+        capabilities: { openLinks: true, message: false, desktopBridge: true },
+        context: hostContext,
+      };
+    },
+
+    onToolInput(cb) {
+      listeners.input.push(cb);
+    },
+
+    onToolResult(cb) {
+      listeners.result.push(cb);
+    },
+
+    onThemeChange(cb) {
+      listeners.theme.push(cb);
+    },
+
+    async callTool(name, args = {}) {
+      const data = await requestJson('/api/ui/tool', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, arguments: args && typeof args === 'object' ? args : {} }),
+      });
+      const sc = data?.structuredContent ?? data ?? null;
+      if (name === 'app_get_dashboard' && typeof sc?.sessionToken === 'string' && sc.sessionToken) {
+        csrfToken = sc.sessionToken;
+      }
+      for (const cb of listeners.result) cb(data);
+      return sc;
+    },
+
+    async callBridge(channel, payload) {
+      return requestJson('/api/bridge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload === undefined ? { channel } : { channel, payload }),
+      });
+    },
+
+    async openExternalLink(url) {
+      try {
+        const parsed = new URL(String(url || ''));
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        if (typeof window !== 'undefined' && typeof window.open === 'function') {
+          window.open(parsed.href, '_blank', 'noopener,noreferrer');
+          return true;
+        }
+      } catch {}
+      return false;
+    },
+
+    async openWorkspaceFile() {
+      return false;
+    },
+
+    async sendCoordinatorMessage() {
+      return false;
+    },
+  };
+}
+
+/**
+ * IDE MCP App transport backed by @modelcontextprotocol/ext-apps.
+ */
+export function createIdeExtAppsTransport() {
   const app = new App({ name: 'DF Control Center', version: '1.0.0' }, {});
   let connected = false;
   let sessionToken = '';
@@ -35,6 +159,7 @@ export function createAntigravityTransport() {
   };
 
   return {
+    mode: 'ide',
     async init() {
       if (connected) return this.getHostInfo();
       await app.connect();
@@ -47,6 +172,7 @@ export function createAntigravityTransport() {
 
     getHostInfo() {
       return {
+        hostMode: 'ide',
         capabilities: app.getHostCapabilities() || {},
         context: app.getHostContext() || {},
       };
@@ -122,4 +248,14 @@ export function createAntigravityTransport() {
       return true;
     },
   };
+}
+
+/**
+ * Transport factory selecting the explicit Desktop HTTP adapter when running
+ * inside the standalone Desktop shell, or the IDE ext-apps adapter otherwise.
+ */
+export function createAntigravityTransport() {
+  return detectRuntimeMode() === 'desktop'
+    ? createDesktopHttpTransport()
+    : createIdeExtAppsTransport();
 }

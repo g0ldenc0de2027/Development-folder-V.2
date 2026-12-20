@@ -13,7 +13,9 @@ import { resolveWorkspaceRoots } from '../src/core/config-store.mjs';
 import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { ModuleRegistry } from '../src/modules/registry.mjs';
 import { renderSharedKbGateModal, renderSharedKbInboxCard, renderSharedKbLocationCard, shouldShowSharedKbGate } from '../src/ui/views/shared-kb-gate.mjs';
-import { listSharedKbInboxItems, runSharedKbRebind, triageSharedKbInboxItem } from '../src/core/shared-kb-inbox.mjs';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { listSharedKbInboxItems, listSharedKbInboxPage, recoverStaleInboxClaims, runSharedKbRebind, triageSharedKbInboxItem } from '../src/core/shared-kb-inbox.mjs';
 
 async function makeTempVault(rootDir, name, { projectId = '7c85d01f-3de1-4fe6-b090-960e41c20cf1', role = 'unified-kb-obsidian', withManifest = true, records = 3, withPolicyLock = true } = {}) {
   const dir = path.join(rootDir, name);
@@ -30,6 +32,7 @@ async function makeTempVault(rootDir, name, { projectId = '7c85d01f-3de1-4fe6-b0
   const recs = Array.from({ length: records }, (_, i) => ({ id: `kb-${i + 1}`, status: 'accepted' }));
   await fs.writeFile(path.join(dir, 'knowledge', 'catalog.json'), JSON.stringify({
     schemaVersion: 2,
+    projectId,
     records: recs,
   }), 'utf8');
   await fs.writeFile(path.join(dir, 'data', 'knowledge', 'inbox', 'pending-1.json'), '{"id":"pending-1"}', 'utf8');
@@ -327,4 +330,165 @@ test('T-444: registry enforces _appToken auth and confirmAction on mutating/exec
     () => registry.invokeTool('app_kb_action', { action: 'promote', recordId: 'r1', dryRun: false, _appToken: 'secret-token-value' }, ctx),
     /CONFIRMATION_REQUIRED/,
   );
+});
+
+test('Audit A3 Wave D (T-454) K02: inspectSharedKbVault rejects mismatched/missing catalog.projectId and unsupported schema', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-k02-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const mismatchDir = await makeTempVault(tmp, 'cat-mismatch', { projectId: 'demoA' });
+  await fs.writeFile(path.join(mismatchDir, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2,
+    projectId: 'demoB',
+    records: [],
+  }), 'utf8');
+  const mmRes = inspectSharedKbVault(mismatchDir);
+  assert.equal(mmRes.ok, false);
+  assert.equal(mmRes.status, 'vault_id_mismatch');
+  assert.equal(mmRes.reason, 'CATALOG_PROJECT_ID_MISMATCH');
+
+  const noIdDir = await makeTempVault(tmp, 'cat-noid', { projectId: 'demoA' });
+  await fs.writeFile(path.join(noIdDir, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2,
+    records: [],
+  }), 'utf8');
+  const noIdRes = inspectSharedKbVault(noIdDir);
+  assert.equal(noIdRes.ok, false);
+  assert.equal(noIdRes.reason, 'CATALOG_PROJECT_ID_MISMATCH');
+
+  const futureDir = await makeTempVault(tmp, 'cat-v99', { projectId: 'demoA' });
+  await fs.writeFile(path.join(futureDir, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 99,
+    projectId: 'demoA',
+    records: [],
+  }), 'utf8');
+  const futRes = inspectSharedKbVault(futureDir);
+  assert.equal(futRes.ok, false);
+  assert.equal(futRes.reason, 'UNSUPPORTED_VAULT_SCHEMA');
+});
+
+test('Audit A3 Wave D (T-454) K03: 100 two-process races yield 1 outcome, idempotency, 409 conflict, and crash recovery', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-k03-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const vault = await makeTempVault(tmp, 'race-vault', { records: 1 });
+  const inboxDir = path.join(vault, 'data', 'knowledge', 'inbox');
+  await fs.unlink(path.join(inboxDir, 'pending-1.json'));
+
+  const inboxModUrl = pathToFileURL(path.resolve('src/core/shared-kb-inbox.mjs')).href;
+  const workerScript = `
+    import { triageSharedKbInboxItem } from ${JSON.stringify(inboxModUrl)};
+    const [kbRoot, id, decision] = process.argv.slice(2);
+    try {
+      const res = await triageSharedKbInboxItem({ kbRoot, id, decision });
+      console.log(JSON.stringify({ ok: true, res }));
+    } catch (err) {
+      console.log(JSON.stringify({ ok: false, code: err.code || '', message: err.message }));
+    }
+  `;
+  const workerPath = path.join(tmp, 'race-worker.mjs');
+  await fs.writeFile(workerPath, workerScript, 'utf8');
+
+  const runWorker = (id, decision) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [workerPath, vault, id, decision], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`worker exit ${code}: ${err}`));
+      resolve(JSON.parse(out.trim()));
+    });
+  });
+
+  // 100 parallel 2-process races
+  for (let i = 0; i < 100; i++) {
+    const id = `race-${String(i).padStart(3, '0')}`;
+    await fs.writeFile(path.join(inboxDir, `${id}.json`), JSON.stringify({ id, title: id, status: 'draft' }), 'utf8');
+    const [r1, r2] = await Promise.all([
+      runWorker(id, i % 2 === 0 ? 'accept' : 'reject'),
+      runWorker(id, i % 2 === 0 ? 'reject' : 'accept'),
+    ]);
+    const oks = [r1, r2].filter((r) => r.ok);
+    const conflicts = [r1, r2].filter((r) => !r.ok);
+    assert.equal(oks.length, 1, `iteration ${i}: expected 1 winner, got ${JSON.stringify([r1, r2])}`);
+    assert.equal(conflicts.length, 1, `iteration ${i}: expected 1 conflict, got ${JSON.stringify([r1, r2])}`);
+    assert.equal(conflicts[0].code, 'INBOX_TRIAGE_CONFLICT', `iteration ${i}: ${JSON.stringify(conflicts[0])}`);
+  }
+
+  const accFiles = (await fs.readdir(path.join(inboxDir, '_triaged', 'accepted'))).filter((f) => f.endsWith('.json'));
+  const rejFiles = (await fs.readdir(path.join(inboxDir, '_triaged', 'rejected'))).filter((f) => f.endsWith('.json'));
+  const allArchived = [...accFiles, ...rejFiles];
+  assert.equal(allArchived.length, 100);
+  assert.equal(new Set(allArchived).size, 100, 'No item may appear in both accepted and rejected');
+
+  const journalLines = (await fs.readFile(path.join(inboxDir, '_triaged', 'triage-journal.jsonl'), 'utf8')).trim().split('\n');
+  assert.equal(journalLines.length, 100, 'Journal must record exactly 1 transition per item');
+
+  // Idempotent repeat of winning decision & 409 conflict for opposite decision
+  const firstEntry = JSON.parse(journalLines[0]);
+  const idem = await triageSharedKbInboxItem({ kbRoot: vault, id: firstEntry.id, decision: firstEntry.decision });
+  assert.equal(idem.ok, true);
+  assert.equal(idem.idempotent, true);
+  const opposite = firstEntry.decision === 'accept' ? 'reject' : 'accept';
+  await assert.rejects(
+    () => triageSharedKbInboxItem({ kbRoot: vault, id: firstEntry.id, decision: opposite }),
+    (err) => err.code === 'INBOX_TRIAGE_CONFLICT' && err.statusCode === 409,
+  );
+
+  // Stale claim recovery returns stranded item back to inbox
+  const claimDir = path.join(inboxDir, '_claiming');
+  await fs.mkdir(claimDir, { recursive: true });
+  const strandedPath = path.join(claimDir, 'stranded-1.json');
+  await fs.writeFile(strandedPath, JSON.stringify({ id: 'stranded-1', title: 'Stranded', status: 'draft' }), 'utf8');
+  const oldTime = new Date(Date.now() - 60_000);
+  await fs.utimes(strandedPath, oldTime, oldTime);
+  const rec = await recoverStaleInboxClaims(vault, { staleMs: 5_000 });
+  assert.equal(rec.recovered, 1);
+  const restored = await listSharedKbInboxItems(vault, { limit: 10 });
+  assert.ok(restored.some((x) => x.id === 'stranded-1'));
+});
+
+test('Audit A3 Wave D (T-454) K04: unified inbox counting and cursor pagination across 101 pending + completed + invalid', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-k04-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const vault = await makeTempVault(tmp, 'page-vault', { records: 2 });
+  const inboxDir = path.join(vault, 'data', 'knowledge', 'inbox');
+  await fs.unlink(path.join(inboxDir, 'pending-1.json'));
+
+  for (let i = 0; i < 101; i++) {
+    const id = `item-${String(i).padStart(3, '0')}`;
+    await fs.writeFile(path.join(inboxDir, `${id}.json`), JSON.stringify({
+      id,
+      title: `Item ${i}`,
+      status: i % 2 === 0 ? 'draft' : 'pending',
+      createdAt: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+    }), 'utf8');
+  }
+  await fs.writeFile(path.join(inboxDir, 'done-1.json'), JSON.stringify({ id: 'done-1', title: 'Done', status: 'accepted' }), 'utf8');
+  await fs.writeFile(path.join(inboxDir, 'broken.json'), '{not-json', 'utf8');
+
+  const inspected = inspectSharedKbVault(vault);
+  assert.equal(inspected.ok, true);
+  assert.equal(inspected.vault.inboxPendingCount, 101);
+
+  const p1 = await listSharedKbInboxPage(vault, { limit: 50 });
+  assert.equal(p1.totalMatching, 101);
+  assert.equal(p1.displayedCount, 50);
+  assert.equal(p1.nextCursor, '50');
+  assert.equal(p1.completedSkippedCount, 1);
+  assert.equal(p1.invalidSkippedCount, 1);
+
+  const p2 = await listSharedKbInboxPage(vault, { limit: 50, cursor: p1.nextCursor });
+  assert.equal(p2.displayedCount, 50);
+  assert.equal(p2.nextCursor, '100');
+
+  const p3 = await listSharedKbInboxPage(vault, { limit: 50, cursor: p2.nextCursor });
+  assert.equal(p3.displayedCount, 1);
+  assert.equal(p3.nextCursor, null);
+
+  const seenIds = new Set([...p1.items, ...p2.items, ...p3.items].map((x) => x.id));
+  assert.equal(seenIds.size, 101);
 });

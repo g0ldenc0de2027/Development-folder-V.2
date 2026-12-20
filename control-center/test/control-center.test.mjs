@@ -7875,3 +7875,55 @@ test('T-418 (F12 / A22): zero limits return empty lists, missing exit_code stays
   assert.equal(acBrokenRes.schemaComplete, false);
   assert.ok(acBrokenRes.incompleteReasons.some((r) => r.includes('query_failed')));
 });
+
+test('Audit A3 Wave D (T-454) D01: detectRuntimeMode and createDesktopHttpTransport enforce Desktop HTTP contract', async () => {
+  const { createDesktopHttpTransport, detectRuntimeMode } = await import('../src/ui/transport.mjs');
+  const prevFlag = globalThis.__DF_DESKTOP_RUNTIME__;
+  try {
+    delete globalThis.__DF_DESKTOP_RUNTIME__;
+    assert.equal(detectRuntimeMode({ querySelector: () => null }), 'ide');
+    assert.equal(detectRuntimeMode({
+      querySelector: (sel) => (sel.includes('df-desktop-runtime') ? { content: '1' } : null),
+    }), 'desktop');
+    globalThis.__DF_DESKTOP_RUNTIME__ = true;
+    assert.equal(detectRuntimeMode({ querySelector: () => null }), 'desktop');
+  } finally {
+    if (prevFlag === undefined) delete globalThis.__DF_DESKTOP_RUNTIME__;
+    else globalThis.__DF_DESKTOP_RUNTIME__ = prevFlag;
+  }
+
+  const calls = [];
+  const mockFetch = async (url, opts = {}) => {
+    calls.push({ url, method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body || '' });
+    if (url.endsWith('/api/health')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, edition: 'full-with-ui' }) };
+    }
+    if (url.endsWith('/api/ui/tool')) {
+      const req = JSON.parse(opts.body);
+      if (req.name === 'app_get_dashboard') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ ok: true, structuredContent: { sessionToken: 'csrf-from-dash', dashboard: { modules: [] } } }),
+        };
+      }
+      if (req.name === 'fail_tool') {
+        return { ok: false, status: 403, text: async () => JSON.stringify({ error: 'DESKTOP_TOOL_NOT_ALLOWED:fail_tool' }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, structuredContent: { echoed: req.arguments } }) };
+    }
+    return { ok: false, status: 404, text: async () => '{}' };
+  };
+
+  const tr = createDesktopHttpTransport({ baseUrl: 'http://127.0.0.1:9999', fetchImpl: mockFetch });
+  const hostInfo = await tr.init();
+  assert.equal(hostInfo.hostMode, 'desktop');
+  assert.equal(hostInfo.capabilities.desktopBridge, true);
+  await tr.callTool('app_get_dashboard', { skipPrFetch: true });
+  const echo = await tr.callTool('app_kb_action', { action: 'recall', query: 'abc' });
+  assert.deepEqual(echo, { echoed: { action: 'recall', query: 'abc' } });
+  assert.equal(calls[2].headers['X-DF-CSRF'], 'csrf-from-dash');
+  await assert.rejects(() => tr.callTool('fail_tool', {}), /DESKTOP_TOOL_NOT_ALLOWED:fail_tool/);
+  assert.equal(await tr.openWorkspaceFile('C:/x'), false);
+  assert.equal(await tr.sendCoordinatorMessage('hi'), false);
+});

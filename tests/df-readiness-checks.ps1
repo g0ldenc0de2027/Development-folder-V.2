@@ -13,17 +13,37 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $readinessScript = Join-Path $repoRoot 'scripts/studio-readiness.ps1'
 
 # 1. Live repository readiness scorecard passes (ready or attention) and leaks zero host paths
+$hasUiBundle = [IO.File]::Exists((Join-Path $repoRoot 'control-center/dist/app.html'))
 $liveOut = @(& $readinessScript -ProjectRoot $repoRoot -Json)
 $liveJsonText = $liveOut -join "`n"
 $liveObj = $liveJsonText | ConvertFrom-Json
-Assert-That (
-    $liveObj.schemaVersion -eq 1 -and
-    ($liveObj.overallStatus -cin @('ready', 'attention')) -and
-    $liveObj.pillars.runtime.status -ceq 'pass' -and
-    $liveObj.pillars.knowledge.status -ceq 'pass' -and
-    $liveObj.pillars.supplyChain.status -ceq 'pass' -and
-    ($liveJsonText -notmatch '[A-Za-z]:\\')
-) "Wave 4: studio-readiness.ps1 reports live scorecard (overall=$($liveObj.overallStatus)) without leaking host drive paths"
+if ($hasUiBundle) {
+    Assert-That (
+        $liveObj.schemaVersion -eq 1 -and
+        $liveObj.profile -ceq 'full-with-ui' -and
+        ($liveObj.overallStatus -cin @('ready', 'attention')) -and
+        $liveObj.pillars.runtime.status -ceq 'pass' -and
+        $liveObj.pillars.knowledge.status -ceq 'pass' -and
+        $liveObj.pillars.supplyChain.status -ceq 'pass' -and
+        $liveObj.pillars.packaging.transportCheck -ceq 'pass' -and
+        ($liveJsonText -notmatch '[A-Za-z]:\\')
+    ) "Wave 4 / D03: studio-readiness.ps1 reports live scorecard (overall=$($liveObj.overallStatus)) with Desktop transport smoke pass and zero drive paths"
+} else {
+    Assert-That (
+        $liveObj.schemaVersion -eq 1 -and
+        $liveObj.profile -ceq 'shell-only' -and
+        $liveObj.overallStatus -ceq 'attention' -and
+        $liveObj.pillars.runtime.status -ceq 'pass' -and
+        $liveObj.pillars.knowledge.status -ceq 'pass' -and
+        $liveObj.pillars.supplyChain.status -ceq 'pass' -and
+        ($liveJsonText -notmatch '[A-Za-z]:\\')
+    ) "Wave 4 / D03: studio-readiness.ps1 reports shell-only attention when UI bundle is not built and zero drive paths"
+    $PSNativeCommandUseErrorActionPreference = $false
+    $reqFullOut = @(& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $repoRoot -Profile full-with-ui -Json 2>&1)
+    $reqFullExit = $LASTEXITCODE
+    $reqFullObj = ($reqFullOut -join "`n") | ConvertFrom-Json
+    Assert-That ($reqFullExit -eq 1 -and $reqFullObj.overallStatus -ceq 'blocked' -and $reqFullObj.pillars.packaging.status -ceq 'fail') 'D03: explicit -Profile full-with-ui blocks when UI bundle is missing'
+}
 
 # 2. Corrupt ARBITER ledger inside isolated fixture blocks readiness fail-closed (exit 1)
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-ready-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -68,6 +88,46 @@ raw.close();
         $blkObj.pillars.arbiter.status -ceq 'fail' -and
         $blkObj.pillars.arbiter.state -ceq 'corrupt'
     ) 'Wave 4: studio-readiness.ps1 fails closed (overall=blocked) when ARBITER hash-chain is corrupt'
+
+    # 3. Audit A3 Wave D (T-454) D03: empty dir with 0-byte app.html is BLOCKED, corrupt app.html is BLOCKED, explicit -Profile minimal passes
+    $emptyRoot = Join-Path $tmp 'empty-shell'
+    [void][IO.Directory]::CreateDirectory((Join-Path $emptyRoot 'control-center/dist'))
+    [IO.File]::WriteAllBytes((Join-Path $emptyRoot 'control-center/dist/app.html'), [byte[]]@())
+    $PSNativeCommandUseErrorActionPreference = $false
+    $empOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Json 2>&1)
+    $empExit = $LASTEXITCODE
+    $empObj = ($empOut -join "`n") | ConvertFrom-Json
+    Assert-That (
+        $empExit -eq 1 -and
+        $empObj.overallStatus -ceq 'blocked' -and
+        $empObj.profile -ceq 'full-with-ui' -and
+        $empObj.pillars.packaging.status -ceq 'fail' -and
+        $empObj.pillars.packaging.uiReason -ceq 'empty_or_truncated' -and
+        $empObj.pillars.supplyChain.status -ceq 'fail'
+    ) 'D03: empty dir with 0-byte app.html is blocked fail-closed'
+
+    [IO.File]::WriteAllText((Join-Path $emptyRoot 'control-center/dist/app.html'), ('x' * 2048))
+    $badOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Json 2>&1)
+    $badExit = $LASTEXITCODE
+    $badObj = ($badOut -join "`n") | ConvertFrom-Json
+    Assert-That (
+        $badExit -eq 1 -and
+        $badObj.overallStatus -ceq 'blocked' -and
+        $badObj.pillars.packaging.uiReason -ceq 'invalid_bundle_markup'
+    ) 'D03: corrupt app.html markup is blocked fail-closed'
+
+    $minOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Profile minimal -Json 2>&1)
+    $minExit = $LASTEXITCODE
+    $minText = $minOut -join "`n"
+    $minObj = $minText | ConvertFrom-Json
+    Assert-That (
+        $minExit -eq 0 -and
+        $minObj.overallStatus -ceq 'ready' -and
+        $minObj.profile -ceq 'minimal' -and
+        ($minText -match '"requiredPillars"\s*:\s*\[') -and
+        @($minObj.requiredPillars).Count -eq 1 -and
+        @($minObj.requiredPillars)[0] -ceq 'runtime'
+    ) 'D03: explicit -Profile minimal evaluates only runtime pillar and passes'
 } finally {
     Remove-GitFixtureTempDirectory $tmp
 }

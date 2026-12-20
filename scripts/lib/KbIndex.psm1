@@ -1242,12 +1242,108 @@ ORDER BY ranked.score DESC, ranked.id;
     return $response
 }
 
+function Get-KbCatalogSchemaInfo {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ProjectRoot
+    )
+    $fullRoot = [IO.Path]::GetFullPath($ProjectRoot)
+    $catalogPath = Join-Path $fullRoot 'knowledge/catalog.json'
+    if (-not [IO.File]::Exists($catalogPath)) {
+        return [pscustomobject][ordered]@{
+            exists        = $false
+            schemaVersion = $null
+            schemaState   = 'missing'
+            supported     = $false
+            recordCount   = $null
+            reason        = 'CATALOG_FILE_MISSING'
+        }
+    }
+    try {
+        $item = Get-Item -LiteralPath $catalogPath -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return [pscustomobject][ordered]@{
+                exists        = $true
+                schemaVersion = $null
+                schemaState   = 'corrupt'
+                supported     = $false
+                recordCount   = $null
+                reason        = 'CATALOG_UNSAFE_FILE'
+            }
+        }
+        if ($item.Length -gt 26214400) {
+            return [pscustomobject][ordered]@{
+                exists        = $true
+                schemaVersion = $null
+                schemaState   = 'corrupt'
+                supported     = $false
+                recordCount   = $null
+                reason        = 'CATALOG_SIZE_EXCEEDED'
+            }
+        }
+        $raw = [IO.File]::ReadAllText($catalogPath, $script:Kb2Utf8).TrimStart([char]0xFEFF)
+        $doc = ConvertFrom-Json -InputObject $raw -AsHashtable -NoEnumerate -ErrorAction Stop
+    } catch {
+        return [pscustomobject][ordered]@{
+            exists        = $true
+            schemaVersion = $null
+            schemaState   = 'corrupt'
+            supported     = $false
+            recordCount   = $null
+            reason        = 'CATALOG_JSON_INVALID'
+        }
+    }
+    if ($doc -isnot [Collections.IDictionary] -or -not $doc.ContainsKey('schemaVersion') -or -not $doc.ContainsKey('records') -or $doc['records'] -isnot [array]) {
+        return [pscustomobject][ordered]@{
+            exists        = $true
+            schemaVersion = $null
+            schemaState   = 'corrupt'
+            supported     = $false
+            recordCount   = $null
+            reason        = 'CATALOG_SCHEMA_FIELDS_INVALID'
+        }
+    }
+    $svRaw = $doc['schemaVersion']
+    if (($svRaw -isnot [int]) -and ($svRaw -isnot [long])) {
+        return [pscustomobject][ordered]@{
+            exists        = $true
+            schemaVersion = $null
+            schemaState   = 'unsupported_schema'
+            supported     = $false
+            recordCount   = $null
+            reason        = 'CATALOG_SCHEMA_VERSION_INVALID'
+        }
+    }
+    $sv = [int]$svRaw
+    $count = $doc['records'].Count
+    if ($sv -ne 1 -and $sv -ne 2) {
+        return [pscustomobject][ordered]@{
+            exists        = $true
+            schemaVersion = $sv
+            schemaState   = 'unsupported_schema'
+            supported     = $false
+            recordCount   = $null
+            reason        = "CATALOG_SCHEMA_VERSION_UNSUPPORTED:$sv"
+        }
+    }
+    $state = if ($count -eq 0) { 'empty' } elseif ($sv -eq 1) { 'schema_1' } else { 'schema_2' }
+    return [pscustomobject][ordered]@{
+        exists        = $true
+        schemaVersion = $sv
+        schemaState   = $state
+        supported     = $true
+        recordCount   = $count
+        reason        = ''
+    }
+}
+
 . (Join-Path $PSScriptRoot 'KbIndexFederation.ps1')
 
 Export-ModuleMember -Function @(
     'Assert-KbLocalPath',
     'Resolve-KbSharedRoot',
     'Assert-KbSharedRequired',
+    'Get-KbCatalogSchemaInfo',
     'Build-KbIndex',
     'Clear-KbIndexFreshnessCache',
     'Test-KbIndexCorpus',

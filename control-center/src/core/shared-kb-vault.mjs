@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { scanSharedKbInboxSync } from './shared-kb-inbox.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -206,9 +207,10 @@ export function inspectSharedKbVault(candidatePath, { expectedProjectId = '', de
     };
   }
 
+  const manifestSchema = manifest.schemaVersion;
   const vaultRole = String(manifest.vaultRole || '').trim();
   const projectId = String(manifest.projectId || '').trim();
-  if (vaultRole !== SHARED_VAULT_ROLE || !projectId) {
+  if (manifestSchema !== 1 || vaultRole !== SHARED_VAULT_ROLE || !projectId) {
     return {
       ok: false,
       status: 'invalid',
@@ -247,6 +249,31 @@ export function inspectSharedKbVault(candidatePath, { expectedProjectId = '', de
     };
   }
 
+  if (!Number.isInteger(catalog.schemaVersion) || (catalog.schemaVersion !== 1 && catalog.schemaVersion !== 2)) {
+    return {
+      ok: false,
+      status: 'invalid',
+      reason: 'UNSUPPORTED_VAULT_SCHEMA',
+      path: fullPath,
+      warnings,
+      vault: { vaultRole, projectId, engineRepo: String(manifest.engineRepo || '') },
+      anchor: null,
+    };
+  }
+
+  const catalogProjectId = String(catalog.collectionId || catalog.projectId || '').trim();
+  if (!catalogProjectId || catalogProjectId !== projectId) {
+    return {
+      ok: false,
+      status: 'vault_id_mismatch',
+      reason: 'CATALOG_PROJECT_ID_MISMATCH',
+      path: fullPath,
+      warnings,
+      vault: { vaultRole, projectId, catalogProjectId, engineRepo: String(manifest.engineRepo || '') },
+      anchor: null,
+    };
+  }
+
   const policyLockPath = path.join(fullPath, 'rules', 'policy-lock.json');
   const policyLockObj = readJsonSyncSafe(policyLockPath, MAX_MANIFEST_BYTES);
   const policyLockPresent = Boolean(policyLockObj);
@@ -257,9 +284,7 @@ export function inspectSharedKbVault(candidatePath, { expectedProjectId = '', de
   const accessMode = checkDirectoryWritable(fullPath);
   if (accessMode === 'read-only') warnings.push('READ_ONLY_VAULT');
 
-  const inboxDirA = path.join(fullPath, 'data', 'knowledge', 'inbox');
-  const inboxDirB = path.join(fullPath, 'knowledge', 'inbox');
-  const inboxPendingCount = countDirFilesSync(fsSync.existsSync(inboxDirA) ? inboxDirA : inboxDirB, '.json');
+  const inboxPendingCount = scanSharedKbInboxSync(fullPath).totalMatching;
 
   const vault = {
     vaultRole,
