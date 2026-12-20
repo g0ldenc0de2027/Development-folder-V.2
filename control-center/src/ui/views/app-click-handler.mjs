@@ -315,9 +315,10 @@ export function registerAppClickHandler({
       if (action === 'ds-lint-preset') {
         const preset = btn.dataset.preset === 'slop' ? 'slop' : 'clean';
         const snippet = preset === 'slop'
-          ? '<div class="box" style="color: #8b5cf6; margin-left: 12px; transition: all .2s;">🚀 Lorem ipsum $1,234/mo</div>'
+          ? '<style>.box { color: #151A21; background: #FFFFFF; margin-left: 12px; transition: all .2s; }</style><div class="box">🚀 Lorem ipsum $1,234/mo</div>'
           : '<section class="panel" dir="auto"><button class="btn btn-primary" type="button">Сохранить отчёт</button></section>';
         state.dsLintSnippet = snippet;
+        state.dsFixResult = null;
         const res = await transport.callTool('app_design_system_action', { action: 'lint_snippet', snippet });
         state.dsLintResult = res?.report || null;
         return render();
@@ -325,8 +326,19 @@ export function registerAppClickHandler({
       if (action === 'ds-run-lint') {
         const snippet = document.getElementById('ds-lint-snippet')?.value || state.dsLintSnippet || '';
         state.dsLintSnippet = snippet;
+        state.dsFixResult = null;
         const res = await transport.callTool('app_design_system_action', { action: 'lint_snippet', snippet });
         state.dsLintResult = res?.report || null;
+        return render();
+      }
+      if (action === 'ds-fix-lint') {
+        const snippet = document.getElementById('ds-lint-snippet')?.value || state.dsLintSnippet || '';
+        const res = await transport.callTool('app_design_system_action', { action: 'fix_snippet', snippet });
+        state.dsLintSnippet = res?.fixed?.content ?? snippet;
+        state.dsFixResult = res?.fixed || null;
+        state.dsLintResult = res?.report || null;
+        const editsCount = Number(res?.fixed?.totalEdits || 0);
+        addToast(editsCount > 0 ? `Авто-исправлено: ${editsCount} правок (--fix)` : 'Безопасных авто-правок не требуется');
         return render();
       }
       if (action === 'ds-advisor-open') {
