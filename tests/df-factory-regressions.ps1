@@ -80,6 +80,13 @@ try {
     # 3. Multi-stack C3 project creation (all 9 profiles, Full risk profile SDD)
     $created = New-DfProject -ControlPlaneRoot $repoRoot -Name 'client-aurora' -Destination $fixtureRoot -Profiles @('ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack') -Tier 'C3' -RiskProfile 'Full' -NdaLevel 'strict-local-only' -ClientName 'AuroraClient'
     $projDir = $created.targetDir
+    $localRunner = [IO.File]::ReadAllText((Join-Path $projDir 'scripts/local-ci.sh'))
+    $workflow = Get-Content -LiteralPath (Join-Path $projDir '.github/workflows/ci.yml')
+    $steps = @($workflow | Where-Object { $_ -match '^ +(- )?run: ' } | ForEach-Object { $_ -replace '^ +(- )?run: ', '' })
+    $guardedSteps = @($steps | ForEach-Object { '( ' + $_ + ' )' })
+    Assert-That ($localRunner.Contains('( test -f spec/spec.md && test -f plan/lifecycle-state.json )')) 'A missing spec must fail the whole step even before &&'
+    Assert-That ($steps.Count -gt 10 -and $localRunner.Contains(($guardedSteps -join "`n"))) 'Local CI preserves all nine profiles and order'
+    Assert-That ($localRunner.Contains('set -euo pipefail') -and $localRunner.Contains('Expected approved HEAD')) 'Local CI requires pinned revision and propagates failures'
     Assert-That ($created.status -ceq 'created' -and $created.riskProfile -ceq 'Full' -and (Test-Path -LiteralPath $projDir -PathType Container)) 'df new creates composite 9-profile C3 repository with Full risk profile'
 
     # Verify separation: NO V2 control plane clutter copied into generated product repo
