@@ -3,6 +3,7 @@
 param(
     [string]$ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path,
     [string]$BackupsDir = '',
+    [ValidateSet('auto', 'full-with-ui', 'shell-only', 'minimal')][string]$Profile = 'auto',
     [switch]$Json
 )
 
@@ -14,28 +15,65 @@ $root = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $projectName = Split-Path -Leaf $root
 $pwsh = (Get-Process -Id $PID).Path
 
+$uiBundlePath = Join-Path $root 'control-center/dist/app.html'
+$ccPkgPath = Join-Path $root 'control-center/package.json'
+$desktopMainPath = Join-Path $root 'desktop/src/main.mjs'
+$resolvedProfile = if ($Profile -ne 'auto') {
+    $Profile
+} elseif ([IO.File]::Exists($uiBundlePath)) {
+    'full-with-ui'
+} elseif ([IO.File]::Exists($desktopMainPath)) {
+    'shell-only'
+} else {
+    'full-with-ui'
+}
+$isMinimal = ($resolvedProfile -ceq 'minimal')
+if ($isMinimal) {
+    $requiredPillars = @('runtime')
+} else {
+    $requiredPillars = @('runtime', 'worktrees', 'knowledge', 'supplyChain', 'packaging', 'arbiter')
+}
+
 $pillars = [ordered]@{}
+$provenance = [ordered]@{
+    profileRequested = $Profile
+    profileResolved  = $resolvedProfile
+    runtimePolicy    = 'missing'
+    capabilityMap    = 'missing'
+    uiBundle         = if ([IO.File]::Exists($uiBundlePath)) { 'control-center/dist/app.html' } else { 'missing' }
+}
 
 # 1. Runtime pillar
 $rtMinPs = [version]'7.6.10'
 $rtMinNode = [version]'22.13.0'
 $rtPolicyPath = Join-Path $root 'config/runtime-support.json'
+$rtPolicyOk = $false
 if ([IO.File]::Exists($rtPolicyPath)) {
     try {
         $rtCfg = [IO.File]::ReadAllText($rtPolicyPath, $utf8) | ConvertFrom-Json
-        if ($rtCfg.powershell.minimumVersion) { $rtMinPs = [version]$rtCfg.powershell.minimumVersion }
-        if ($rtCfg.node.minimumVersion) { $rtMinNode = [version]$rtCfg.node.minimumVersion }
-    } catch {}
+        if ($rtCfg.powershell.minimumVersion -and $rtCfg.node.minimumVersion) {
+            $rtMinPs = [version]$rtCfg.powershell.minimumVersion
+            $rtMinNode = [version]$rtCfg.node.minimumVersion
+            $rtPolicyOk = $true
+            $provenance['runtimePolicy'] = 'config/runtime-support.json'
+        } else {
+            $provenance['runtimePolicy'] = 'invalid'
+        }
+    } catch {
+        $provenance['runtimePolicy'] = 'invalid'
+    }
 }
 $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $nodeVerStr = if ($nodeCmd) { (((& $nodeCmd.Source --version) -join '').Trim() -replace '^v', '') } else { '' }
 $nodeOk = ($nodeVerStr -match '\A\d+\.\d+\.\d+\z' -and ([version]$nodeVerStr -ge $rtMinNode))
 $psVer = $PSVersionTable.PSVersion
 $psOk = ([version]("$($psVer.Major).$($psVer.Minor).$($psVer.Patch)") -ge $rtMinPs)
+$runtimePass = $psOk -and $nodeOk -and ($isMinimal -or $rtPolicyOk)
 $pillars['runtime'] = [ordered]@{
-    status            = if ($psOk -and $nodeOk) { 'pass' } else { 'fail' }
+    status            = if ($runtimePass) { 'pass' } else { 'fail' }
     powershellVersion = $psVer.ToString()
     nodeVersion       = $nodeVerStr
+    policySource      = $provenance['runtimePolicy']
 }
 
 # 2. Worktree governance audit
@@ -56,7 +94,7 @@ if ([IO.File]::Exists($wtScript)) {
 $kbScript = Join-Path $root 'scripts/kb.ps1'
 if ([IO.File]::Exists($kbScript)) {
     $PSNativeCommandUseErrorActionPreference = $false
-    $kbRaw = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $kbScript check -ProjectRoot $root 2>&1)
+    $kbRaw = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $kbScript check -ProjectRoot $root -AllowSchema2 2>&1)
     $kbExit = $LASTEXITCODE
     $kbJson = try { ($kbRaw -join "`n") | ConvertFrom-Json -AsHashtable } catch { $null }
     $kbInt = if ($kbJson -and $kbJson['result']) { [string]$kbJson['result']['integrity'] } else { 'unknown' }
@@ -74,40 +112,165 @@ $lockScript = Join-Path $root 'scripts/verify-npm-lockfiles.ps1'
 $quarScript = Join-Path $root 'scripts/verify-npm-quarantine.ps1'
 $scPkgs = @(@('desktop', 'orchestrator', 'control-center') | ForEach-Object { Join-Path $root $_ } | Where-Object { [IO.Directory]::Exists($_) })
 $scOk = $true
+$scMissing = [Collections.Generic.List[string]]::new()
 $quarMode = 'unknown'
 if ([IO.File]::Exists($lockScript)) {
     $PSNativeCommandUseErrorActionPreference = $false
     $null = @(& $pwsh -NoLogo -NoProfile -NonInteractive -File $lockScript -ProjectRoot $root 2>&1)
     if ($LASTEXITCODE -ne 0) { $scOk = $false }
+} else {
+    $scMissing.Add('verify-npm-lockfiles.ps1')
+    if (-not $isMinimal) { $scOk = $false }
 }
-if ($scOk -and [IO.File]::Exists($quarScript) -and $scPkgs.Count -gt 0) {
-    try {
-        $qOut = @(& $quarScript -PackageRoot $scPkgs)
-        $qText = $qOut -join "`n"
-        if ($qText -match 'mode=live_npm_config|npm release age is') { $quarMode = 'live_npm_config' }
-        elseif ($qText -match 'mode=static_npmrc_only|static policy check') { $quarMode = 'static_npmrc_only' }
-    } catch {
-        $scOk = $false
+if ([IO.File]::Exists($quarScript)) {
+    if ($scPkgs.Count -gt 0) {
+        try {
+            $qOut = @(& $quarScript -PackageRoot $scPkgs)
+            $qText = $qOut -join "`n"
+            if ($qText -match 'mode=live_npm_config|npm release age is') { $quarMode = 'live_npm_config' }
+            elseif ($qText -match 'mode=static_npmrc_only|static policy check') { $quarMode = 'static_npmrc_only' }
+        } catch {
+            $scOk = $false
+        }
+    } else {
+        if (-not $isMinimal) { $scOk = $false }
     }
+} else {
+    $scMissing.Add('verify-npm-quarantine.ps1')
+    if (-not $isMinimal) { $scOk = $false }
+}
+if (-not $isMinimal -and ($scPkgs.Count -eq 0 -or $quarMode -ceq 'unknown')) {
+    $scOk = $false
 }
 $pillars['supplyChain'] = [ordered]@{
     status         = if ($scOk) { 'pass' } else { 'fail' }
     quarantineMode = $quarMode
     packagesCount  = $scPkgs.Count
+    missingChecks  = $scMissing.ToArray()
 }
 
-# 5. Packaging & UI bundle edition
+# 5. Packaging & UI bundle edition + Desktop transport smoke
 $capPath = Join-Path $root 'config/capability-map.json'
 $prodVer = 'unknown'
 if ([IO.File]::Exists($capPath)) {
-    try { $prodVer = [string](([IO.File]::ReadAllText($capPath, $utf8) | ConvertFrom-Json).productVersion) } catch {}
+    try {
+        $v = [string](([IO.File]::ReadAllText($capPath, $utf8) | ConvertFrom-Json).productVersion)
+        if (-not [string]::IsNullOrWhiteSpace($v)) {
+            $prodVer = $v.Trim()
+            $provenance['capabilityMap'] = 'config/capability-map.json'
+        } else {
+            $provenance['capabilityMap'] = 'invalid'
+        }
+    } catch {
+        $provenance['capabilityMap'] = 'invalid'
+    }
 }
-$uiBundled = [IO.File]::Exists((Join-Path $root 'control-center/dist/app.html'))
+$uiBundled = [IO.File]::Exists($uiBundlePath)
+$uiValid = $false
+$uiReason = 'missing'
+$tokensManifestPath = Join-Path $root 'control-center/design-system/dist/tokens.manifest.json'
+$tokensManifestOk = $false
+if ([IO.File]::Exists($tokensManifestPath)) {
+    try {
+        $tm = [IO.File]::ReadAllText($tokensManifestPath, $utf8) | ConvertFrom-Json
+        $tokensManifestOk = ($null -ne $tm -and $null -ne $tm.outputs -and $null -ne $tm.outputs.'df-tokens.css')
+    } catch {
+        $tokensManifestOk = $false
+    }
+}
+if ($uiBundled) {
+    $uiInfo = Get-Item -LiteralPath $uiBundlePath -Force
+    if ($uiInfo.Length -lt 1024) {
+        $uiReason = 'empty_or_truncated'
+    } else {
+        $uiText = [IO.File]::ReadAllText($uiBundlePath, $utf8)
+        $hasDoctype = $uiText -match '(?i)<!doctype\s+html'
+        $hasRoot = $uiText.Contains('id="app-root"')
+        $hasCsp = $uiText.Contains('http-equiv="Content-Security-Policy"')
+        $hasScript = $uiText -match '(?i)<script\s+type="module"'
+        $hasPlaceholders = $uiText.Contains('/*__INLINE_JS__*/') -or $uiText.Contains('/*__INLINE_CSS__*/')
+        if (-not ($hasDoctype -and $hasRoot -and $hasCsp -and $hasScript) -or $hasPlaceholders) {
+            $uiReason = 'invalid_bundle_markup'
+        } elseif (-not $tokensManifestOk) {
+            $uiReason = 'missing_or_invalid_tokens_manifest'
+        } else {
+            $uiValid = $true
+            $uiReason = 'valid'
+        }
+    }
+}
+
+$transportCheck = 'not_applicable'
+if ($resolvedProfile -ceq 'full-with-ui' -and $uiValid -and $nodeCmd -and [IO.File]::Exists($desktopMainPath)) {
+    $smokeDir = Join-Path ([IO.Path]::GetTempPath()) ('df-rdy-smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    [void][IO.Directory]::CreateDirectory($smokeDir)
+    try {
+        $smokeJs = @'
+import { pathToFileURL } from 'node:url';
+const [mainPath, bundlePath, dataDir] = process.argv.slice(2);
+const mod = await import(pathToFileURL(mainPath).href);
+const srv = mod.createDesktopServer({ dataRoot: dataDir, uiBundlePath: bundlePath });
+await srv.listen();
+try {
+  const base = `http://${srv.host}:${srv.port}`;
+  const unauth = await fetch(base + '/');
+  if (unauth.status !== 401) throw new Error('UNAUTH_' + unauth.status);
+  const launch = await fetch(srv.launchUrl, { redirect: 'manual' });
+  if (launch.status !== 303) throw new Error('LAUNCH_' + launch.status);
+  const cookie = (launch.headers.get('set-cookie') || '').split(';')[0];
+  if (!cookie.startsWith('df_desktop_sid=')) throw new Error('COOKIE_MISSING');
+  const page = await fetch(base + '/', { headers: { Cookie: cookie } });
+  if (page.status !== 200) throw new Error('PAGE_' + page.status);
+  const html = await page.text();
+  if (!html.includes('name="df-desktop-runtime"')) throw new Error('META_MISSING');
+  const m = html.match(/name="df-desktop-csrf"\s+content="([^"]+)"/i);
+  if (!m) throw new Error('CSRF_MISSING');
+  const tool = await fetch(base + '/api/ui/tool', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'X-DF-CSRF': m[1], 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'app_get_dashboard', arguments: { skipPrFetch: true } }),
+  });
+  if (tool.status !== 200) throw new Error('TOOL_' + tool.status);
+  const payload = await tool.json();
+  const mods = payload?.structuredContent?.modules || payload?.structuredContent?.dashboard?.modules;
+  if (!Array.isArray(mods) || mods.length === 0) throw new Error('DASHBOARD_EMPTY');
+  console.log('TRANSPORT_SMOKE=PASS');
+} finally {
+  await srv.close();
+}
+'@
+        $smokeFile = Join-Path $smokeDir 'smoke.mjs'
+        [IO.File]::WriteAllText($smokeFile, $smokeJs, $utf8)
+        $PSNativeCommandUseErrorActionPreference = $false
+        $smokeOut = @(& $nodeCmd.Source --disable-warning=ExperimentalWarning $smokeFile $desktopMainPath $uiBundlePath $smokeDir 2>&1)
+        if ($LASTEXITCODE -eq 0 -and ($smokeOut -join "`n") -match 'TRANSPORT_SMOKE=PASS') {
+            $transportCheck = 'pass'
+        } else {
+            $transportCheck = 'fail'
+        }
+    } catch {
+        $transportCheck = 'fail'
+    } finally {
+        Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$verOk = ($prodVer -cne 'unknown' -and -not [string]::IsNullOrWhiteSpace($prodVer))
+$pkgStatus = if ($isMinimal) {
+    'pass'
+} elseif ($resolvedProfile -ceq 'full-with-ui') {
+    if ($verOk -and $uiValid -and ($transportCheck -cne 'fail')) { 'pass' } else { 'fail' }
+} else {
+    if (-not $verOk) { 'fail' } elseif ($uiValid) { 'pass' } else { 'warn' }
+}
 $pillars['packaging'] = [ordered]@{
-    status         = if ($uiBundled) { 'pass' } else { 'warn' }
+    status         = $pkgStatus
     productVersion = $prodVer
-    edition        = if ($uiBundled) { 'full-with-ui' } else { 'shell-only' }
+    edition        = if ($uiValid) { 'full-with-ui' } elseif ($uiBundled) { 'invalid-ui' } else { 'shell-only' }
     uiBundled      = $uiBundled
+    uiValid        = $uiValid
+    uiReason       = $uiReason
+    transportCheck = $transportCheck
 }
 
 # 6. ARBITER ledger doctor
@@ -120,7 +283,7 @@ if ($nodeCmd -and [IO.File]::Exists($orchCli)) {
     $docState = if ($docObj -and $docObj.ContainsKey('status')) { [string]$docObj['status'] } else { 'error' }
     $pStatus = switch ($docState) {
         'healthy'         { 'pass' }
-        'not_initialized' { 'not_applicable' }
+        'not_initialized' { 'warn' }
         'degraded'        { 'warn' }
         default           { 'fail' }
     }
@@ -145,27 +308,38 @@ if (-not [string]::IsNullOrWhiteSpace($BackupsDir) -and [IO.Directory]::Exists($
     }
 }
 
-$statuses = @($pillars.Values | ForEach-Object { [string]$_['status'] })
-$overallStatus = if ($statuses -ccontains 'fail') {
+$hasBlock = $false
+$hasWarn = $false
+foreach ($pKey in $pillars.Keys) {
+    $st = [string]$pillars[$pKey]['status']
+    $isReq = $requiredPillars -ccontains $pKey
+    if ($st -ceq 'fail' -and ($isReq -or -not $isMinimal)) { $hasBlock = $true }
+    elseif ($isReq -and $st -ceq 'not_applicable') { $hasBlock = $true }
+    elseif ($isReq -and $st -ceq 'warn') { $hasWarn = $true }
+}
+$overallStatus = if ($hasBlock) {
     'blocked'
-} elseif ($statuses -ccontains 'warn') {
+} elseif ($hasWarn) {
     'attention'
 } else {
     'ready'
 }
 
 $report = [pscustomobject][ordered]@{
-    schemaVersion = 1
-    projectName   = $projectName
-    overallStatus = $overallStatus
-    pillars       = $pillars
-    backups       = $backupSummary
+    schemaVersion   = 1
+    projectName     = $projectName
+    profile         = $resolvedProfile
+    requiredPillars = @($requiredPillars)
+    overallStatus   = $overallStatus
+    provenance      = $provenance
+    pillars         = $pillars
+    backups         = $backupSummary
 }
 
 if ($Json) {
     $report | ConvertTo-Json -Depth 6
 } else {
-    Write-Output ("STUDIO-READINESS: project={0} overall={1}" -f $projectName, $overallStatus)
+    Write-Output ("STUDIO-READINESS: project={0} profile={1} overall={2}" -f $projectName, $resolvedProfile, $overallStatus)
     foreach ($k in $pillars.Keys) {
         Write-Output ("  - {0}: {1}" -f $k, $pillars[$k]['status'])
     }

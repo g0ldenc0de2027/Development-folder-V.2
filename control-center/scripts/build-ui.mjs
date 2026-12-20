@@ -19,6 +19,8 @@ async function build() {
     platform: 'browser',
     target: ['es2022'],
     minify: true,
+    legalComments: 'none',
+    treeShaking: true,
   });
 
   const jsCode = bundled.outputFiles[0].text;
@@ -37,9 +39,11 @@ async function build() {
   const cssTransformed = await esbuild.transform(`${dsCss}\n${stylesCss}`, {
     loader: 'css',
     minify: true,
+    legalComments: 'none',
   });
   const cssCode = cssTransformed.code;
-  const template = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
+  const templateRaw = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
+  const template = templateRaw.replace(/>\s+</g, '><').trim();
 
   const html = template
     .replace('/*__INLINE_CSS__*/', () => cssCode)

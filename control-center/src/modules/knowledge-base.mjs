@@ -10,7 +10,7 @@ import {
   saveSharedKbBinding,
 } from '../core/shared-kb-vault.mjs';
 import {
-  listSharedKbInboxItems,
+  listSharedKbInboxPage,
   runSharedKbRebind,
   triageSharedKbInboxItem,
 } from '../core/shared-kb-inbox.mjs';
@@ -169,10 +169,13 @@ export function createKnowledgeBaseModule() {
 
           if (action === 'inbox_list') {
             if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
-              return { ok: true, items: [] };
+              return { ok: true, items: [], totalMatching: 0, displayedCount: 0, nextCursor: null, completedSkippedCount: 0, invalidSkippedCount: 0 };
             }
-            const items = await listSharedKbInboxItems(roots.kbRoot, { limit: Number(args?.limit) || 50 });
-            return { ok: true, items };
+            const page = await listSharedKbInboxPage(roots.kbRoot, {
+              limit: Number(args?.limit) || 50,
+              cursor: typeof args?.cursor === 'string' ? args.cursor : '',
+            });
+            return { ok: true, ...page };
           }
 
           if (action === 'inbox_triage') {
@@ -185,13 +188,13 @@ export function createKnowledgeBaseModule() {
               decision: args?.decision,
               reason: args?.reason || '',
             });
-            const remaining = await listSharedKbInboxItems(roots.kbRoot, { limit: 100 });
+            const remainingPage = await listSharedKbInboxPage(roots.kbRoot, { limit: 100 });
             if (roots.kbVault) {
-              roots.kbVault.inboxPendingCount = remaining.length;
+              roots.kbVault.inboxPendingCount = remainingPage.totalMatching;
             }
             await store.appendOperatorAudit('kb_inbox_triage', String(res.id).slice(0, 40), `status=${res.status}`);
             lastKbResult = { action, timestampUtc: new Date().toISOString(), ...res };
-            return { ...res, inboxPendingCount: remaining.length };
+            return { ...res, inboxPendingCount: remainingPage.totalMatching };
           }
 
           if (action === 'promote') {
@@ -256,17 +259,15 @@ export function createKnowledgeBaseModule() {
 
       const vault = roots.kbVault || null;
       const vaultStatus = roots.kbVaultStatus || (roots.kbRoot ? 'connected' : 'disconnected');
-      const inboxItems = vaultStatus === 'connected' && roots.kbRoot
-        ? await listSharedKbInboxItems(roots.kbRoot, { limit: 50 })
-        : [];
+      const inboxPage = vaultStatus === 'connected' && roots.kbRoot
+        ? await listSharedKbInboxPage(roots.kbRoot, { limit: 50 })
+        : { items: [], totalMatching: 0, displayedCount: 0, nextCursor: null, completedSkippedCount: 0, invalidSkippedCount: 0 };
       const sharedRecordsCount = vault?.recordsCount ?? (roots.kbRoot
         ? await countFilesInDir(path.join(roots.kbRoot, 'knowledge', 'records'), '.md')
         : 0);
       const sharedInboxCount = vaultStatus === 'connected' && roots.kbRoot
-        ? inboxItems.length
-        : (vault?.inboxPendingCount ?? (roots.kbRoot
-          ? await countFilesInDir(path.join(roots.kbRoot, 'data', 'knowledge', 'inbox'), '.json')
-          : 0));
+        ? inboxPage.totalMatching
+        : (vault?.inboxPendingCount ?? 0);
 
       return {
         descriptor: {
@@ -308,7 +309,9 @@ export function createKnowledgeBaseModule() {
             envOverrideActive: Boolean(process.env.DF_CONTROL_KB_ROOT),
             recordsCount: sharedRecordsCount,
             inboxPendingCount: sharedInboxCount,
-            inboxItems,
+            inboxDisplayedCount: inboxPage.displayedCount,
+            inboxNextCursor: inboxPage.nextCursor,
+            inboxItems: inboxPage.items,
           },
           lastKbResult,
         },

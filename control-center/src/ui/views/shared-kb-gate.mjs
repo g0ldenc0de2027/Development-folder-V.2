@@ -6,6 +6,8 @@ const REASON_LABELS = {
   MISSING_VAULT_MANIFEST: 'В папке нет паспорта .kb-vault.json — это не переносная общая БЗ.',
   INVALID_VAULT_MANIFEST: 'Паспорт .kb-vault.json повреждён или имеет неверный vaultRole.',
   VAULT_PROJECT_ID_MISMATCH: 'Найден другой экземпляр общей БЗ (не совпал projectId).',
+  CATALOG_PROJECT_ID_MISMATCH: 'Каталог knowledge/catalog.json принадлежит другому projectId, чем паспорт .kb-vault.json.',
+  UNSUPPORTED_VAULT_SCHEMA: 'Неподдерживаемая версия схемы knowledge/catalog.json (поддерживаются схемы 1 и 2).',
   MISSING_VAULT_CATALOG: 'В папке отсутствует корректный knowledge/catalog.json.',
   KB_PATH_NOT_DIRECTORY: 'Указанный путь ведёт к файлу, а не к папке.',
   KB_PATH_UNREADABLE: 'Нет доступа на чтение папки.',
@@ -155,12 +157,16 @@ export function renderSharedKbInboxCard(sh = {}) {
   const isConnected = sh.vaultStatus === 'connected';
   if (!isConnected) return '';
   const items = Array.isArray(sh.inboxItems) ? sh.inboxItems : [];
+  const total = Number.isFinite(Number(sh.inboxPendingCount)) ? Number(sh.inboxPendingCount) : items.length;
+  const countLabel = total > items.length
+    ? `${fmtNum(total)} ожид. (показано ${fmtNum(items.length)} из ${fmtNum(total)})`
+    : `${fmtNum(total)} ожид.`;
   return `
     <div class="panel" id="shared-kb-inbox-panel" style="margin-bottom:12px;">
       <div class="panel-head">
         <div class="inline-actions" style="gap:8px;flex-wrap:wrap;">
           <div class="panel-title">📥 Входящие общей БЗ (inbox)</div>
-          <span class="pill ${items.length > 0 ? 'pill-warn' : 'pill-ok'}">${fmtNum(items.length)} ожид.</span>
+          <span class="pill ${total > 0 ? 'pill-warn' : 'pill-ok'}">${countLabel}</span>
         </div>
       </div>
       <div class="panel-body">

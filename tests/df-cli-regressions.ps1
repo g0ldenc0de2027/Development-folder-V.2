@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -721,6 +721,64 @@ try {
         [IO.File]::Exists($ranMarkerPath) -and
         ([IO.File]::ReadAllText($ranMarkerPath).Trim() -ieq (Resolve-Path -LiteralPath $gateProjRoot).Path)
     ) 'P2-07: df gate -Full executes quality-gate.ps1 in resolved ProjectRoot'
+
+    # Audit A3 Wave D (T-454) K01: df kb doctor uses unified schema detection and passes -AllowSchema2
+    $k01Root = Join-Path $cliHardRoot 'k01-shared'
+    $k01Proj = Join-Path $cliHardRoot 'k01-proj'
+    $k01Guid = '11111111-2222-3333-4444-555555555555'
+    foreach ($d in @((Join-Path $k01Root 'knowledge/records'), (Join-Path $k01Proj 'knowledge'))) {
+        [void][IO.Directory]::CreateDirectory($d)
+    }
+    Copy-Item -Path (Join-Path $repoRoot 'rules') -Destination (Join-Path $k01Root 'rules') -Recurse -Force
+    [IO.File]::WriteAllText((Join-Path $k01Proj 'knowledge/catalog.json'), ('{"schemaVersion":1,"projectId":"' + $k01Guid + '","records":[]}'), $utf8)
+    $prevSharedEnv = $env:ETALON_KNOWLEDGE_BASE
+    $prevRootsPathEnv = $env:DF_WORKSPACE_ROOTS_PATH
+    try {
+        Remove-Item Env:DF_WORKSPACE_ROOTS_PATH -ErrorAction SilentlyContinue
+        $env:ETALON_KNOWLEDGE_BASE = $k01Root
+        # Empty schema 1
+        [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), ('{"schemaVersion":1,"projectId":"' + $k01Guid + '","records":[]}'), $utf8)
+        $rEmpty = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
+        $oEmpty = ($rEmpty.StdOut | ConvertFrom-Json).result.federation
+        Assert-That ($rEmpty.ExitCode -eq 0 -and $oEmpty.sharedIntegrity -ceq 'pass' -and $oEmpty.sharedSchemaState -ceq 'empty' -and $oEmpty.sharedRecords -eq 0) 'K01: df kb doctor handles empty shared catalog cleanly'
+
+        # Compatible schema 2 with 1 record
+        $recBody = "# K01 Test`n`nValid schema-2 record.`n"
+        $recBytes = $utf8.GetBytes($recBody)
+        [IO.File]::WriteAllBytes((Join-Path $k01Root 'knowledge/records/k01-rec.md'), $recBytes)
+        $recHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($recBytes)).ToLowerInvariant()
+        $s2Cat = @{
+            schemaVersion = 2
+            projectId = $k01Guid
+            records = @(@{
+                id = 'k01-rec'
+                kind = 'decision'
+                title = 'K01 Schema 2 Decision'
+                status = 'accepted'
+                path = 'knowledge/records/k01-rec.md'
+                contentSha256 = $recHash
+            })
+        } | ConvertTo-Json -Depth 6
+        [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), $s2Cat, $utf8)
+        $rS2 = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
+        $oS2 = ($rS2.StdOut | ConvertFrom-Json).result.federation
+        Assert-That ($rS2.ExitCode -eq 0 -and $oS2.sharedIntegrity -ceq 'pass' -and $oS2.sharedSchemaState -ceq 'schema_2' -and $oS2.sharedRecords -eq 1 -and $oS2.trustNote -ceq 'integrity_verified_not_truth_or_identity') 'K01: df kb doctor verifies schema-2 shared KB with -AllowSchema2'
+
+        # Unsupported future schema 99 -> null count
+        [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), ('{"schemaVersion":99,"projectId":"' + $k01Guid + '","records":[]}'), $utf8)
+        $rFut = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
+        $oFut = ($rFut.StdOut | ConvertFrom-Json).result.federation
+        Assert-That ($rFut.ExitCode -eq 0 -and $oFut.sharedSchemaState -ceq 'unsupported_schema' -and $null -eq $oFut.sharedRecords -and $oFut.sharedReason -match 'UNSUPPORTED:99') 'K01: df kb doctor reports null count for unsupported future schema 99'
+
+        # Corrupt JSON -> null count
+        [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), '{corrupt', $utf8)
+        $rBad = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
+        $oBad = ($rBad.StdOut | ConvertFrom-Json).result.federation
+        Assert-That ($rBad.ExitCode -eq 0 -and $oBad.sharedSchemaState -ceq 'corrupt' -and $null -eq $oBad.sharedRecords -and $oBad.sharedReason -ceq 'CATALOG_JSON_INVALID') 'K01: df kb doctor reports null count for corrupt shared catalog'
+    } finally {
+        if ($null -eq $prevSharedEnv) { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue } else { $env:ETALON_KNOWLEDGE_BASE = $prevSharedEnv }
+        if ($null -eq $prevRootsPathEnv) { Remove-Item Env:DF_WORKSPACE_ROOTS_PATH -ErrorAction SilentlyContinue } else { $env:DF_WORKSPACE_ROOTS_PATH = $prevRootsPathEnv }
+    }
 } finally {
     Remove-GitFixtureTempDirectory $cliHardRoot
 }

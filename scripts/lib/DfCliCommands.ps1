@@ -305,33 +305,54 @@ switch ($commandKey) {
             }
             $sharedAvailable = $false
             $sharedIntegrity = if ($sharedResolveError) { 'unavailable' } else { 'not_configured' }
-            $sharedRecords = 0
+            $sharedRecords = $null
             $sharedProjectId = $null
+            $sharedReason = if ($sharedResolveError) { 'SHARED_ROOT_RESOLVE_FAILED' } else { $null }
+            $sharedSchemaVersion = $null
+            $sharedSchemaState = if ($sharedResolveError) { 'unavailable' } else { 'not_configured' }
             if (-not [string]::IsNullOrWhiteSpace($sharedRootPath)) {
                 $sharedAvailable = $true
-                $shChk = Invoke-PwshScript -ScriptPath $kbScript -ScriptArgs @('check', '-ProjectRoot', $sharedRootPath) -WorkingDirectory $sharedRootPath
-                if ($shChk.ExitCode -eq 0) {
-                    try {
-                        $shObj = $shChk.StdOut | ConvertFrom-Json
-                        $sharedIntegrity = [string]$shObj.result.integrity
-                        $sharedRecords = [int]$shObj.result.records
-                        $sharedProjectId = [string]$shObj.result.projectId
-                    } catch {
-                        $sharedIntegrity = 'error'
-                    }
+                $schemaInfo = Get-KbCatalogSchemaInfo -ProjectRoot $sharedRootPath
+                $sharedSchemaVersion = $schemaInfo.schemaVersion
+                $sharedSchemaState = $schemaInfo.schemaState
+                if (-not $schemaInfo.supported) {
+                    $sharedIntegrity = $schemaInfo.schemaState
+                    $sharedRecords = $null
+                    $sharedReason = $schemaInfo.reason
                 } else {
-                    $sharedIntegrity = 'unavailable'
+                    $shChk = Invoke-PwshScript -ScriptPath $kbScript -ScriptArgs @('check', '-ProjectRoot', $sharedRootPath, '-AllowSchema2') -WorkingDirectory $sharedRootPath
+                    if ($shChk.ExitCode -eq 0) {
+                        try {
+                            $shObj = $shChk.StdOut | ConvertFrom-Json
+                            $sharedIntegrity = [string]$shObj.result.integrity
+                            $sharedRecords = [int]$shObj.result.records
+                            $sharedProjectId = [string]$shObj.result.projectId
+                            $sharedReason = $null
+                        } catch {
+                            $sharedIntegrity = 'error'
+                            $sharedRecords = $null
+                            $sharedReason = 'KB_CHECK_PARSE_ERROR'
+                        }
+                    } else {
+                        $sharedIntegrity = 'unavailable'
+                        $sharedRecords = $null
+                        $sharedReason = 'KB_CHECK_FAILED'
+                    }
                 }
             }
             $docObj['result']['federation'] = [ordered]@{
-                engine          = 'KbIndex.psm1'
-                recallSupported = $true
-                promoteSupported = $true
-                sharedRoot      = $sharedRootPath
-                sharedAvailable = $sharedAvailable
-                sharedIntegrity = $sharedIntegrity
-                sharedRecords   = $sharedRecords
-                sharedProjectId = $sharedProjectId
+                engine              = 'KbIndex.psm1'
+                recallSupported     = $true
+                promoteSupported    = $true
+                sharedRoot          = $sharedRootPath
+                sharedAvailable     = $sharedAvailable
+                sharedIntegrity     = $sharedIntegrity
+                sharedRecords       = $sharedRecords
+                sharedProjectId     = $sharedProjectId
+                sharedSchemaVersion = $sharedSchemaVersion
+                sharedSchemaState   = $sharedSchemaState
+                sharedReason        = $sharedReason
+                trustNote           = 'integrity_verified_not_truth_or_identity'
             }
             $outJson = (($docObj | ConvertTo-Json -Depth 12) -replace "`r`n", "`n").TrimEnd() + "`n"
             Write-Utf8Stdout $outJson

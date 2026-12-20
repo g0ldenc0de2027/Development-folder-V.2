@@ -306,6 +306,7 @@ test('T-440: desktop kb:search searches validated portable Shared KB without lea
   }), 'utf8');
   await fs.writeFile(path.join(vaultRoot, 'knowledge', 'catalog.json'), JSON.stringify({
     schemaVersion: 2,
+    projectId,
     records: [
       { id: 'r-1', title: 'Архитектура переносной БЗ', kind: 'decision', status: 'accepted', summary: 'Использует .kb-vault.json', tags: ['vault', 'kb'] },
       { id: 'r-2', title: 'Unrelated item', kind: 'note', status: 'accepted', summary: 'Other topic', tags: ['misc'] },
@@ -369,6 +370,7 @@ test('T-444: desktop kb:search enforces expectedProjectId, filters draft/restric
   }), 'utf8');
   await fs.writeFile(path.join(vaultRoot, 'knowledge', 'catalog.json'), JSON.stringify({
     schemaVersion: 2,
+    projectId: 'vault-id-1',
     records: [
       { id: 'acc-1', title: 'Учёт времени', kind: 'decision', status: 'accepted', summary: 'Принято', tags: ['time'] },
       { id: 'drf-1', title: 'Учёт черновик', kind: 'note', status: 'draft', summary: 'Скрыть', tags: ['time'] },
@@ -400,4 +402,196 @@ test('T-444: desktop kb:search enforces expectedProjectId, filters draft/restric
   const htmlConnected = renderFallbackShellHtml({ sharedKbStatus: 'connected' });
   assert.equal(htmlConnected.includes('501 KB_SEARCH_NOT_IMPLEMENTED'), false);
   assert.ok(htmlConnected.includes('переносного vault'));
+});
+
+test('Audit A3 Wave D (T-454) D01: one-time /auth/launch handoff, cookie+CSRF enforcement, and /api/ui/tool flow', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-d01-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const dataRoot = path.join(tmp, 'data');
+  const vaultRoot = path.join(tmp, 'vault');
+  await fs.mkdir(path.join(dataRoot, 'logs'), { recursive: true });
+  await fs.mkdir(path.join(vaultRoot, 'knowledge'), { recursive: true });
+  await fs.writeFile(path.join(vaultRoot, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1,
+    vaultRole: 'unified-kb-obsidian',
+    projectId: 'proj-d01',
+  }), 'utf8');
+  await fs.writeFile(path.join(vaultRoot, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2,
+    projectId: 'proj-d01',
+    records: [
+      { id: 'k-1', title: 'Calibration guide', kind: 'decision', status: 'accepted', summary: 'Standalone Desktop recall check' },
+    ],
+  }), 'utf8');
+  await fs.writeFile(path.join(dataRoot, 'logs', 'telemetry.jsonl'), JSON.stringify({ event: 'boot', ok: true }) + '\n', 'utf8');
+
+  const dbPath = path.join(dataRoot, 'runtime.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE tasks (task_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, state TEXT);
+    CREATE TABLE runs (run_id TEXT PRIMARY KEY, state TEXT NOT NULL);
+    INSERT INTO tasks VALUES ('T-1', 'alpha', 'Build desktop bridge', 'OPEN'), ('T-2', 'beta', 'Verify UI', 'DONE');
+    INSERT INTO runs VALUES ('R-1', 'RUNNING');
+  `);
+  db.close();
+
+  const uiPath = path.join(tmp, 'app.html');
+  await fs.writeFile(uiPath, '<!doctype html><html><head><title>CC</title></head><body><div id="app-root"></div></body></html>', 'utf8');
+
+  const srv = createDesktopServer({ dataRoot, uiBundlePath: uiPath, sharedKbRoot: vaultRoot });
+  await srv.listen();
+  t.after(() => srv.close());
+  const base = `http://${srv.host}:${srv.port}`;
+
+  // Unauthenticated access remains strictly 401
+  assert.equal((await fetch(`${base}/`)).status, 401);
+  assert.equal((await fetch(`${base}/auth/launch?code=wrong`)).status, 401);
+
+  // Valid single-use launch code redirects 303 with HttpOnly SameSite=Strict cookie
+  const launchRes = await fetch(srv.launchUrl, { redirect: 'manual' });
+  assert.equal(launchRes.status, 303);
+  assert.equal(launchRes.headers.get('location'), '/');
+  assert.equal(launchRes.headers.get('referrer-policy'), 'no-referrer');
+  const setCookie = launchRes.headers.get('set-cookie') || '';
+  assert.match(setCookie, /df_desktop_sid=/);
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /SameSite=Strict/i);
+  const cookie = setCookie.split(';')[0];
+
+  // Replay of single-use launch code is rejected
+  const replayRes = await fetch(srv.launchUrl, { redirect: 'manual' });
+  assert.equal(replayRes.status, 401);
+
+  // Cookie GET / injects desktop runtime & csrf meta tags
+  const pageRes = await fetch(`${base}/`, { headers: { Cookie: cookie } });
+  assert.equal(pageRes.status, 200);
+  const html = await pageRes.text();
+  assert.ok(html.includes('name="df-desktop-runtime" content="1"'));
+  const csrfMatch = html.match(/name="df-desktop-csrf"\s+content="([^"]+)"/i);
+  assert.ok(csrfMatch && csrfMatch[1].length >= 32);
+  const csrf = csrfMatch[1];
+
+  // POST without X-DF-CSRF is blocked 403
+  const noCsrf = await fetch(`${base}/api/ui/tool`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'app_get_dashboard', arguments: {} }),
+  });
+  assert.equal(noCsrf.status, 403);
+
+  // Dashboard, project selection, KB search, log read, and disallowed tool
+  const postTool = (name, args = {}) => fetch(`${base}/api/ui/tool`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'X-DF-CSRF': csrf, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, arguments: args }),
+  });
+
+  const dashRes = await postTool('app_get_dashboard', { skipPrFetch: true });
+  assert.equal(dashRes.status, 200);
+  const dash = (await dashRes.json()).structuredContent;
+  assert.equal(dash.hostMode, 'desktop');
+  assert.ok(dash.sessionToken && dash.sessionToken.length >= 32);
+  assert.ok(dash.modules.length >= 6);
+  assert.equal(dash.summaries['project-analytics'].projects.length, 2);
+  assert.equal(dash.summaries['queue-workbenches'].tickets.length, 2);
+
+  const projRes = await postTool('app_project_analytics_query', { projectId: 'beta' });
+  assert.equal(projRes.status, 200);
+  assert.equal((await projRes.json()).structuredContent.project.id, 'beta');
+
+  const kbRes = await postTool('app_kb_action', { action: 'recall', query: 'calibration' });
+  assert.equal(kbRes.status, 200);
+  const kbJson = (await kbRes.json()).structuredContent;
+  assert.equal(kbJson.totalMatches, 1);
+  assert.equal(kbJson.hits[0].id, 'k-1');
+
+  const logRes = await postTool('app_read_log', { source: 'telemetry.jsonl' });
+  assert.equal(logRes.status, 200);
+  assert.ok((await logRes.json()).structuredContent.content.includes('"boot"'));
+
+  const badLog = await postTool('app_read_log', { source: '../runtime.sqlite' });
+  assert.equal(badLog.status, 404);
+
+  const denied = await postTool('app_run_shell', {});
+  assert.equal(denied.status, 403);
+});
+
+test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion check, and allowlisted status matrix', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-k02-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const dataRoot = path.join(tmp, 'data');
+  await fs.mkdir(dataRoot, { recursive: true });
+
+  const makeVault = async (name, manifest, catalog) => {
+    const dir = path.join(tmp, name);
+    await fs.mkdir(path.join(dir, 'knowledge'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.kb-vault.json'), JSON.stringify(manifest), 'utf8');
+    await fs.writeFile(path.join(dir, 'knowledge', 'catalog.json'), JSON.stringify(catalog), 'utf8');
+    return dir;
+  };
+
+  // demoA manifest vs demoB catalog -> MUST NOT return results under demoA
+  const mismatchVault = await makeVault(
+    'mismatch',
+    { schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demoA' },
+    { schemaVersion: 2, projectId: 'demoB', records: [{ id: 'x-1', title: 'calibration', status: 'accepted' }] },
+  );
+  assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: mismatchVault }), unavailableSearch);
+
+  // Missing catalog projectId -> rejected
+  const noCatIdVault = await makeVault(
+    'no-cat-id',
+    { schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demoA' },
+    { schemaVersion: 2, records: [{ id: 'x-1', title: 'calibration', status: 'accepted' }] },
+  );
+  assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: noCatIdVault }), unavailableSearch);
+
+  // Unsupported future schemaVersion 99 -> rejected
+  const futureVault = await makeVault(
+    'future-schema',
+    { schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demoA' },
+    { schemaVersion: 99, projectId: 'demoA', records: [{ id: 'x-1', title: 'calibration', status: 'accepted' }] },
+  );
+  assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: futureVault }), unavailableSearch);
+
+  // Invalid vaultRole -> rejected
+  const badRoleVault = await makeVault(
+    'bad-role',
+    { schemaVersion: 1, vaultRole: 'other-role', projectId: 'demoA' },
+    { schemaVersion: 2, projectId: 'demoA', records: [{ id: 'x-1', title: 'calibration', status: 'accepted' }] },
+  );
+  assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: badRoleVault }), unavailableSearch);
+
+  // Allowlisted statuses: ONLY accepted and reviewed pass; missing/empty/draft/superseded/withdrawn/restricted excluded
+  const matrixVault = await makeVault(
+    'matrix',
+    { schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demoA' },
+    {
+      schemaVersion: 2,
+      projectId: 'demoA',
+      records: [
+        { id: 'ok-acc', title: 'calibration accepted', status: 'accepted' },
+        { id: 'ok-rev', title: 'calibration reviewed', status: 'reviewed' },
+        { id: 'no-missing', title: 'calibration missing status' },
+        { id: 'no-empty', title: 'calibration empty status', status: '' },
+        { id: 'no-draft', title: 'calibration draft', status: 'draft' },
+        { id: 'no-sup', title: 'calibration superseded', status: 'superseded' },
+        { id: 'no-wd', title: 'calibration withdrawn', status: 'withdrawn' },
+        { id: 'no-priv', title: 'calibration private', status: 'accepted', classification: 'private' },
+        { id: 'no-sec', title: 'calibration secret', status: 'accepted', classification: 'secret' },
+      ],
+    },
+  );
+  const res = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: matrixVault });
+  assert.equal(res.ok, true);
+  assert.equal(res.payload.totalMatches, 2);
+  assert.deepEqual(res.payload.hits.map((h) => h.id).sort(), ['ok-acc', 'ok-rev']);
+
+  // expectedProjectId in workspace-roots.json enforced even when sharedKbRoot is passed explicitly
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
+    sharedKbAnchor: { expectedProjectId: 'expected-other' },
+  }), 'utf8');
+  assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: matrixVault }), unavailableSearch);
 });
