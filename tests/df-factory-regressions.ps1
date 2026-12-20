@@ -691,6 +691,29 @@ try {
         $badDateFailed = ($_.Exception.Message -ceq 'FACTORY_INVALID_START_DATE')
     }
     Assert-That $badDateFailed 'T-270 New-DfProject fails closed on invalid calendar StartDate'
+
+    # Audit A3 C05: unified gate model across client contour (G4/G7/G9/G10) and internal contour (G4/G7/G6)
+    $c05Client = New-DfProject -ControlPlaneRoot $repoRoot -Name 'c05-client' -Destination $fixtureRoot -Profiles @('ts-web') -Tier 'C2' -RiskProfile 'Standard' -ClientContour
+    $c05ClientContrib = [IO.File]::ReadAllText((Join-Path $c05Client.targetDir 'CONTRIBUTING.md'), $utf8)
+    $c05ClientAgents = [IO.File]::ReadAllText((Join-Path $c05Client.targetDir 'AGENTS.md'), $utf8)
+    $c05ClientSow = [IO.File]::ReadAllText((Join-Path $c05Client.targetDir 'client/SOW.md'), $utf8)
+    $c05ClientLc = [IO.File]::ReadAllText((Join-Path $c05Client.targetDir 'plan/lifecycle-state.json'), $utf8) | ConvertFrom-Json
+    Assert-That (
+        $c05ClientContrib.Contains('G9') -and $c05ClientContrib.Contains('G10') -and -not $c05ClientContrib.Contains('G6') -and
+        $c05ClientAgents.Contains('G9') -and $c05ClientAgents.Contains('G10') -and -not $c05ClientAgents.Contains('G6') -and
+        $c05ClientSow.Contains('G4') -and $c05ClientSow.Contains('G7') -and $c05ClientSow.Contains('G9') -and $c05ClientSow.Contains('G10') -and
+        $c05ClientLc.gateProfile -ceq 'client' -and (@($c05ClientLc.requiredGates) -join ',') -ceq 'G4,G7,G9,G10'
+    ) 'Audit A3 C05: client contour aligns CONTRIBUTING, AGENTS, SOW, and lifecycle-state on G4/G7/G9/G10'
+
+    $c05Internal = New-DfProject -ControlPlaneRoot $repoRoot -Name 'c05-internal' -Destination $fixtureRoot -Profiles @('ts-web') -Tier 'C2' -RiskProfile 'Standard'
+    $c05IntContrib = [IO.File]::ReadAllText((Join-Path $c05Internal.targetDir 'CONTRIBUTING.md'), $utf8)
+    $c05IntAgents = [IO.File]::ReadAllText((Join-Path $c05Internal.targetDir 'AGENTS.md'), $utf8)
+    $c05IntLc = [IO.File]::ReadAllText((Join-Path $c05Internal.targetDir 'plan/lifecycle-state.json'), $utf8) | ConvertFrom-Json
+    Assert-That (
+        $c05IntContrib.Contains('G6') -and -not $c05IntContrib.Contains('G10') -and
+        $c05IntAgents.Contains('G6') -and -not $c05IntAgents.Contains('G10') -and
+        $c05IntLc.gateProfile -ceq 'internal' -and (@($c05IntLc.requiredGates) -join ',') -ceq 'G4,G7,G6'
+    ) 'Audit A3 C05: internal contour aligns CONTRIBUTING, AGENTS, and lifecycle-state on G4/G7/G6 without G10'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

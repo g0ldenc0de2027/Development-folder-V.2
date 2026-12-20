@@ -564,6 +564,110 @@ try {
         $go1Txt.Contains('func TestApiV1Scenario1(') -and
         $go2Txt.Contains('func TestApiV12Scenario1(')
     ) 'P3-05: New-DfGherkinTestScaffold escapes Go %/\ literals and avoids stem collision overwrites'
+
+    # Audit A3 C02: single flat EV-001.json must NOT satisfy 3 distinct tests; batch results[] with exact req_id/test_id/test_sha256 passes
+    $c02Dir = Join-Path $fixtureRoot 'c02-multi-ev'
+    foreach ($sub in @('spec', 'plan', 'tests', 'evidence')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $c02Dir $sub))
+    }
+    $c02Spec = "# Spec`n### FR-001 — One`n- **Priority:** Must`n### FR-002 — Two`n- **Priority:** Must`n### FR-003 — Three`n- **Priority:** Must`n"
+    [IO.File]::WriteAllText((Join-Path $c02Dir 'spec/spec.md'), $c02Spec, $utf8)
+    [IO.File]::WriteAllText((Join-Path $c02Dir 'tests/t1.ps1'), "Write-Output 1`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $c02Dir 'tests/t2.ps1'), "Write-Output 2`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $c02Dir 'tests/t3.ps1'), "Write-Output 3`n", $utf8)
+    $null = Invoke-SpecTestGit -Dir $c02Dir -Args @('init', '--initial-branch=main') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $c02Dir -Args @('config', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $c02Dir -Args @('config', 'user.email', '351911852+g0ldenc0de2027@users.noreply.github.com') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $c02Dir -Args @('add', 'spec/spec.md', 'tests/t1.ps1', 'tests/t2.ps1', 'tests/t3.ps1') -EmptyCfg $emptyCfg
+    $null = Invoke-SpecTestGit -Dir $c02Dir -Args @('commit', '-m', 'seed c02') -EmptyCfg $emptyCfg
+    $c02Sha = Invoke-SpecTestGit -Dir $c02Dir -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
+    $c02Rep = Join-Path $c02Dir 'evidence/EV-001.json'
+    [IO.File]::WriteAllText($c02Rep, (@{ ev_id = 'EV-001'; req_id = 'FR-001'; test_id = 'tests/t1.ps1'; status = 'PASS'; commit_sha = $c02Sha } | ConvertTo-Json -Compress) + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $c02Dir 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/t1.ps1,EV-001,$c02Sha,PASS,done`nFR-002,tests/t2.ps1,EV-001,$c02Sha,PASS,done`nFR-003,tests/t3.ps1,EV-001,$c02Sha,PASS,done`n", $utf8)
+    $c02FlatFail = Invoke-DfSpecConverge -ProjectRoot $c02Dir -RequireEvidenceReports -Strict
+    Assert-SpecThat (
+        $c02FlatFail.status -ceq 'fail' -and
+        $c02FlatFail.verifiedEvidenceReports -eq 0 -and
+        (@($c02FlatFail.items | ForEach-Object evidenceIssue) -contains 'EVIDENCE_SHARED_REPORT_WITHOUT_ENTRIES')
+    ) 'Audit A3 C02: single flat EV-001.json cannot close 3 distinct tests'
+
+    $h1 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $c02Dir 'tests/t1.ps1')))).ToLowerInvariant()
+    $h2 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $c02Dir 'tests/t2.ps1')))).ToLowerInvariant()
+    $h3 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $c02Dir 'tests/t3.ps1')))).ToLowerInvariant()
+    $batchObj = @{
+        ev_id      = 'EV-001'
+        commit_sha = $c02Sha
+        results    = @(
+            @{ req_id = 'FR-001'; test_id = 'tests/t1.ps1'; status = 'PASS'; test_sha256 = $h1 },
+            @{ req_id = 'FR-002'; test_id = 'tests/t2.ps1'; status = 'PASS'; test_sha256 = $h2 },
+            @{ req_id = 'FR-003'; test_id = 'tests/t3.ps1'; status = 'PASS'; test_sha256 = $h3 }
+        )
+    }
+    [IO.File]::WriteAllText($c02Rep, ($batchObj | ConvertTo-Json -Depth 5 -Compress) + "`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $c02Dir 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,status`nFR-001,tests/t1.ps1,EV-001,$c02Sha,PASS,done`nFR-002,tests/t2.ps1,EV-001,$c02Sha,PASS,done`nFR-003,tests/t3.ps1,EV-001,$c02Sha,PASS,done`n", $utf8)
+    $c02BatchPass = Invoke-DfSpecConverge -ProjectRoot $c02Dir -RequireEvidenceReports
+    Assert-SpecThat ($c02BatchPass.status -ceq 'pass' -and $c02BatchPass.verifiedEvidenceReports -eq 3) 'Audit A3 C02: batch EV-001.json with per-test req_id/test_id/test_sha256 passes 3/3'
+
+    $swappedBatch = @{
+        ev_id      = 'EV-001'
+        commit_sha = $c02Sha
+        results    = @(
+            @{ req_id = 'FR-002'; test_id = 'tests/t1.ps1'; status = 'PASS'; test_sha256 = $h1 },
+            @{ req_id = 'FR-001'; test_id = 'tests/t2.ps1'; status = 'PASS'; test_sha256 = $h2 },
+            @{ req_id = 'FR-003'; test_id = 'tests/t3.ps1'; status = 'PASS'; test_sha256 = '0' * 64 }
+        )
+    }
+    [IO.File]::WriteAllText($c02Rep, ($swappedBatch | ConvertTo-Json -Depth 5 -Compress) + "`n", $utf8)
+    $c02SwapFail = Invoke-DfSpecConverge -ProjectRoot $c02Dir -RequireEvidenceReports -Strict
+    Assert-SpecThat (
+        $c02SwapFail.status -ceq 'fail' -and
+        $c02SwapFail.verifiedEvidenceReports -eq 0 -and
+        (@($c02SwapFail.items | ForEach-Object evidenceIssue) -ccontains 'EVIDENCE_ENTRY_MISSING') -and
+        (@($c02SwapFail.items | ForEach-Object evidenceIssue) -ccontains 'EVIDENCE_TEST_HASH_MISMATCH')
+    ) 'Audit A3 C02: swapped req_id and tampered test_sha256 in batch report fail closed'
+
+    # Audit A3 C03: profile-driven mandatory B01-B12, empty questions.md, and placeholder answers fail closed
+    $c03Dir = Join-Path $fixtureRoot 'c03-intake-strict'
+    foreach ($sub in @('intake', 'spec')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $c03Dir $sub))
+    }
+    $c03Traps = (1..12 | ForEach-Object { "- [x] B$('{0:D2}' -f $_) Category $_" }) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'intake/protocol.md'), "# Protocol`n| # | Факт | Интерпретация | Догадка |`n|---|---|---|---|`n| 1 | Real quote | Real mapping | ASM-001 |`n`n$c03Traps`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'intake/assumptions.md'), "### ASM-001`n- owner: owner`n- verify_by: 2026-12-20`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'spec/glossary.md'), "# Glossary`n| Term | Definition | Owner |`n|---|---|---|`n| Job | Async unit | owner |`n", $utf8)
+
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n", $utf8)
+    $c03Empty = Invoke-DfIntakeAudit -ProjectRoot $c03Dir -RiskProfile 'Standard' -Strict
+    Assert-SpecThat ($c03Empty.status -ceq 'fail' -and (@($c03Empty.findings | ForEach-Object code) -ccontains 'INTAKE_QUESTIONS_EMPTY')) 'Audit A3 C03: empty questions.md fails Standard intake audit'
+
+    $c03PendingRows = (1..12 | ForEach-Object { "| Q-$('{0:D3}' -f $_) | B$('{0:D2}' -f $_) | Question $($_)? | NORMAL | owner | RESOLVED | Pending |" }) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n$c03PendingRows`n", $utf8)
+    $c03Pending = Invoke-DfIntakeAudit -ProjectRoot $c03Dir -RiskProfile 'Standard' -Strict
+    Assert-SpecThat ($c03Pending.status -ceq 'fail' -and (@($c03Pending.findings | ForEach-Object code) -ccontains 'INTAKE_PLACEHOLDER_ANSWER')) 'Audit A3 C03: RESOLVED questions with Pending answers fail closed'
+
+    $c03GoodRows = (1..12 | ForEach-Object {
+        if ($_ -eq 3) {
+            "| Q-003 | B03 | Data PII? | NORMAL | owner | N/A (no PII stored) | Stateless CLI |"
+        } else {
+            "| Q-$('{0:D3}' -f $_) | B$('{0:D2}' -f $_) | Question $($_)? | NORMAL | owner | RESOLVED | Confirmed requirement $_ |"
+        }
+    }) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n$c03GoodRows`n", $utf8)
+    $c03Good = Invoke-DfIntakeAudit -ProjectRoot $c03Dir -RiskProfile 'Standard' -Strict
+    Assert-SpecThat ($c03Good.status -ceq 'pass' -and $c03Good.questionsCount -eq 12) 'Audit A3 C03: complete B01-B12 with substantive answers and justified N/A passes Strict Standard'
+
+    # Deleting B03 / Q-003 fails Strict Standard
+    $c03NoB03 = (1..12 | Where-Object { $_ -ne 3 } | ForEach-Object { "| Q-$('{0:D3}' -f $_) | B$('{0:D2}' -f $_) | Question $($_)? | NORMAL | owner | RESOLVED | Confirmed requirement $_ |" }) -join "`n"
+    $c03TrapsNoB03 = (1..12 | Where-Object { $_ -ne 3 } | ForEach-Object { "- [x] B$('{0:D2}' -f $_) Category $_" }) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'intake/protocol.md'), "# Protocol`n| # | Факт | Интерпретация | Догадка |`n|---|---|---|---|`n| 1 | Real quote | Real mapping | ASM-001 |`n`n$c03TrapsNoB03`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $c03Dir 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n$c03NoB03`n", $utf8)
+    $c03MissingB03 = Invoke-DfIntakeAudit -ProjectRoot $c03Dir -RiskProfile 'Standard' -Strict
+    Assert-SpecThat (
+        $c03MissingB03.status -ceq 'fail' -and
+        (@($c03MissingB03.findings | ForEach-Object code) -ccontains 'INTAKE_TRAP_GALLERY_MISSING_IDS') -and
+        (@($c03MissingB03.findings | ForEach-Object code) -ccontains 'INTAKE_QUESTIONS_MISSING_TRAP_IDS') -and
+        (@($c03MissingB03.missingProtocolTrapIds) -ccontains 'B03')
+    ) 'Audit A3 C03: deleting B03 fails Strict Standard intake audit'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

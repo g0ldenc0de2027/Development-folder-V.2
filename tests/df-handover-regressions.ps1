@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param([string]$TempRoot)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -614,7 +614,7 @@ try {
     $crFailSrc = Join-Path $fixtureRoot 'cr-fail-src'
     [void][IO.Directory]::CreateDirectory((Join-Path $crFailSrc 'spec'))
     $syntheticDriveLeak = 'C' + ':\local\host\path'
-    [IO.File]::WriteAllText((Join-Path $crFailSrc 'spec/spec.md'), "- FR-001 MUST NOT leak $syntheticDriveLeak into UAT.`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $crFailSrc 'spec/spec.md'), "### FR-001 — MUST NOT leak $syntheticDriveLeak into UAT.`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $crFailSrc 'README.md'), "# CR Fail Fixture`n", $utf8)
     $crFailOut = Join-Path $fixtureRoot 'handover-cr-fail-out'
     $crExportFailed = $false
@@ -1116,6 +1116,89 @@ try {
         [IO.File]::WriteAllText($bakManJson, '{"fileCount":3}' + "`n", $utf8)
         $decommPass = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson
         Assert-That ($decommPass.status -ceq 'pass' -and $decommPass.readyForDecommission -and $decommPass.uncheckedItems -eq 0) 'P10: Test-DfDecommissioningReadiness passes when checklist, cleanroom, and backup are verified'
+
+        # Audit A3 C01: reject empty policy {}, missing requiredCheckIds, and decision-vs-signature conflicts
+        $emptyPolicyPath = Join-Path $fixtureRoot 'empty-policy.json'
+        [IO.File]::WriteAllText($emptyPolicyPath, "{}`n", $utf8)
+        $emptyPolRes = Test-DfDeliveryClaimsGuard @boundClaims -ArchivePath $archive -PolicyManifestPath $emptyPolicyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        Assert-That (
+            $emptyPolRes.status -ceq 'fail' -and
+            $emptyPolRes.policyBound -eq $false -and
+            $emptyPolRes.deliveryReadiness.releaseEligible -eq $false -and
+            ($emptyPolRes.findings.code -ccontains 'CLAIMS_POLICY_MANIFEST_EMPTY')
+        ) 'Audit A3 C01: empty policy manifest {} fails closed with policyBound=false'
+
+        $noChecksPolicyPath = Join-Path $fixtureRoot 'no-checks-policy.json'
+        [IO.File]::WriteAllText($noChecksPolicyPath, (@{ schemaVersion = 1; expectedCommitSha = $commit; requireSignedApprovals = $true } | ConvertTo-Json -Compress) + "`n", $utf8)
+        $noChecksPolRes = Test-DfDeliveryClaimsGuard @boundClaims -ArchivePath $archive -PolicyManifestPath $noChecksPolicyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        Assert-That (
+            $noChecksPolRes.status -ceq 'fail' -and
+            $noChecksPolRes.policyBound -eq $false -and
+            ($noChecksPolRes.findings.code -ccontains 'CLAIMS_POLICY_REQUIRED_CHECKS_MISSING')
+        ) 'Audit A3 C01: policy manifest without requiredCheckIds fails closed'
+
+        $waivedPolicyPath = Join-Path $fixtureRoot 'waived-policy.json'
+        [IO.File]::WriteAllText($waivedPolicyPath, (@{ schemaVersion = 1; expectedCommitSha = $commit; allowEmptyRequiredCheckIds = $true; waiverReason = 'Docs-only milestone' } | ConvertTo-Json -Compress) + "`n", $utf8)
+        $waivedPolRes = Test-DfDeliveryClaimsGuard @boundClaims -ArchivePath $archive -PolicyManifestPath $waivedPolicyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        Assert-That ($waivedPolRes.policyBound -eq $true -and $waivedPolRes.status -ceq 'pass') 'Audit A3 C01: explicit policy exemption with waiverReason binds policy cleanly'
+
+        $g10ConflictClaims = $boundClaims.Clone()
+        $g10ConflictClaims.customerAcceptedG10 = $false
+        $g10ConflictRes = Test-DfDeliveryClaimsGuard @g10ConflictClaims -ArchivePath $archive -PolicyManifestPath $policyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        $g9ConflictClaims = $boundClaims.Clone()
+        $g9ConflictClaims.releaseAuthorizedG9 = $false
+        $g9ConflictRes = Test-DfDeliveryClaimsGuard @g9ConflictClaims -ArchivePath $archive -PolicyManifestPath $policyPath -G9ApprovalPath $g9AppPath -G10ApprovalPath $g10AppPath -TrustedApprovalKeysPath $trustedMapPath -AsOfUtc $asOfUtc -ClientContour
+        Assert-That (
+            $g10ConflictRes.status -ceq 'fail' -and
+            $g10ConflictRes.deliveryReadiness.customerAccepted -eq $false -and
+            $g10ConflictRes.deliveryReadiness.releaseEligible -eq $false -and
+            ($g10ConflictRes.findings.code -ccontains 'CLAIMS_G10_DECISION_CONFLICT') -and
+            $g9ConflictRes.status -ceq 'fail' -and
+            ($g9ConflictRes.findings.code -ccontains 'CLAIMS_G9_DECISION_CONFLICT')
+        ) 'Audit A3 C01: conflict between false G9/G10 flags and signed approvals fails closed'
+
+        # Audit A3 C04: multi-tag Gherkin scenario + all ID prefixes from SpecEngine while excluding Supersedes
+        $c04Dir = Join-Path $fixtureRoot 'c04-uat-parity'
+        [void][IO.Directory]::CreateDirectory((Join-Path $c04Dir 'spec/acceptance'))
+        [IO.File]::WriteAllText((Join-Path $c04Dir '.etalon.json'), '{"schemaVersion":1,"name":"C04Parity"}' + "`n", $utf8)
+        $c04Spec = @(
+            '# Spec',
+            '### FR-001 — First',
+            '- **Priority:** Must',
+            '- **Supersedes:** FR-999',
+            '### FR-002 — Second',
+            '- **Priority:** Must',
+            '### US-001 — Story',
+            '- **Priority:** Should',
+            '### CR-002 — Change',
+            '- **Priority:** Should',
+            '### REQ-003 — Req',
+            '- **Priority:** Should',
+            '### FR-00001 — Long',
+            '- **Priority:** Should',
+            '### FR-1 — Short',
+            '- **Priority:** Should',
+            '### DR-001 — Data',
+            '- **Priority:** Should'
+        ) -join "`n"
+        [IO.File]::WriteAllText((Join-Path $c04Dir 'spec/spec.md'), "$c04Spec`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $c04Dir 'spec/acceptance/multi.feature'), "@FR-001 @FR-002`nFeature: Multi`n  Scenario: Verify both`n    Given ready`n    When executed`n    Then both pass`n", $utf8)
+        $c04Uat = New-DfUatScript -ProjectRoot $c04Dir
+        Assert-That (
+            $c04Uat.requirementsDefined -eq 8 -and
+            $c04Uat.requirementsLinked -eq 2 -and
+            $c04Uat.parityVerified -eq $true -and
+            $c04Uat.uatMarkdown.Contains('[FR-001, FR-002]') -and
+            $c04Uat.acceptanceActMarkdown.Contains('| FR-001, FR-002 |') -and
+            ($c04Uat.specRequirementIds -ccontains 'US-001') -and
+            ($c04Uat.specRequirementIds -ccontains 'CR-002') -and
+            ($c04Uat.specRequirementIds -ccontains 'REQ-003') -and
+            ($c04Uat.specRequirementIds -ccontains 'FR-00001') -and
+            ($c04Uat.specRequirementIds -ccontains 'FR-1') -and
+            ($c04Uat.specRequirementIds -ccontains 'DR-001') -and
+            -not $c04Uat.uatMarkdown.Contains('FR-999') -and
+            -not $c04Uat.acceptanceActMarkdown.Contains('FR-999')
+        ) 'Audit A3 C04: UAT & Act preserve multi-tag scenarios, all active ID prefixes, and exclude Supersedes FR-999'
     } finally {
         $g9SignerKey.Dispose()
         $g10SignerKey.Dispose()

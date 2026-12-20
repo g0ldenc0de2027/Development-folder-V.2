@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -25,6 +25,16 @@ function Invoke-DfIntakeAudit {
 
     $findings = [Collections.Generic.List[object]]::new()
     $requireIntake = ($RiskProfile -in @('Standard', 'Full'))
+    $requiredTrapIds = if ($requireIntake) {
+        @('B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B09', 'B10', 'B11', 'B12')
+    } else {
+        @('B01', 'B02')
+    }
+    $seenProtocolTraps = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $coveredQuestionTraps = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $seenQuestionIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $placeholderAnswerPattern = '(?i)^(?:pending|tbd|todo|n/?a|none|\.\.\.|-|—|\?+|unknown|later|wip|placeholder)$'
+    $questionsCount = 0
     $protocolFactsCount = 0
     $trapChecked = 0
     $trapTotal = 0
@@ -70,13 +80,23 @@ function Invoke-DfIntakeAudit {
                 $inTable = $false
                 $headerSeen = $false
             }
-            if ($tr -match '^[-*]\s+\[([ xX])\]\s+B\d{2}\b') {
+            if ($tr -match '^[-*]\s+\[([ xX])\]\s+(B\d{2})\b') {
+                $trapId = $Matches[2].ToUpperInvariant()
+                $isChecked = ($Matches[1] -cne ' ')
                 $trapTotal++
-                if ($Matches[1] -cne ' ') { $trapChecked++ }
+                if ($isChecked) { $trapChecked++ }
+                if (-not $seenProtocolTraps.Add($trapId)) {
+                    $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_DUPLICATE_TRAP_ID' -ReqId $trapId -Message "Duplicate trap gallery ID $trapId in $($protoLoc.RelPath)."))
+                }
             }
         }
+        $missingProtocolTraps = @($requiredTrapIds | Where-Object { -not $seenProtocolTraps.Contains($_) })
         if ($requireIntake -and $protocolFactsCount -eq 0) {
             $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_PROTOCOL_EMPTY' -Message "Protocol $($protoLoc.RelPath) contains no populated Fact/Interpretation rows (only placeholders)."))
+        }
+        if ($requireIntake -and $missingProtocolTraps.Count -gt 0) {
+            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_TRAP_GALLERY_MISSING_IDS' -Message "Protocol $($protoLoc.RelPath) is missing required trap categories: $($missingProtocolTraps -join ', ')."))
         }
         if ($trapTotal -gt 0 -and $trapChecked -lt $trapTotal) {
             $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
@@ -84,6 +104,7 @@ function Invoke-DfIntakeAudit {
         }
     }
 
+    $missingProtocolTraps = @($requiredTrapIds | Where-Object { -not $seenProtocolTraps.Contains($_) })
     if (-not [IO.File]::Exists($questLoc.FullPath)) {
         if ($requireIntake) {
             $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_QUESTIONS_MISSING' -Message "Trap gallery questions file not found: $($questLoc.RelPath)"))
@@ -96,24 +117,56 @@ function Invoke-DfIntakeAudit {
             if ($tr -match '^\|.*\|$') {
                 $cells = @($tr.Trim('|').Split('|') | ForEach-Object { $_.Trim() })
                 if ($cells.Count -ge 6 -and $cells[0] -match '^Q-\d+$') {
+                    $questionsCount++
                     $qid = $cells[0].ToUpperInvariant()
+                    if (-not $seenQuestionIds.Add($qid)) {
+                        $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_DUPLICATE_QUESTION_ID' -ReqId $qid -Message "Duplicate discovery question ID $qid in $($questLoc.RelPath)."))
+                    }
+                    foreach ($bm in [regex]::Matches($cells[1], '\b(B\d{2})\b', 'IgnoreCase')) {
+                        [void]$coveredQuestionTraps.Add($bm.Groups[1].Value.ToUpperInvariant())
+                    }
                     $severityCol = $cells[3].ToUpperInvariant()
-                    $statusCol = $cells[5].ToUpperInvariant()
+                    $ownerCol = $cells[4].Trim()
+                    $statusRaw = $cells[5].Trim()
+                    $statusCol = $statusRaw.ToUpperInvariant()
+                    $answerCol = if ($cells.Count -ge 7) { $cells[6].Trim() } else { '' }
                     $isResolved = ($statusCol -match '^(?:RESOLVED|CLOSED|DONE|VERIFIED|N/A(?:\b|\s*\())')
                     if (-not $isResolved) {
                         if ($severityCol -match 'BLOCKER|CRITICAL|P0') {
                             $openBlockers++
-                            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_OPEN_BLOCKER' -ReqId $qid -Message "Blocker discovery question $qid remains unresolved (status='$($cells[5])')."))
+                            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_OPEN_BLOCKER' -ReqId $qid -Message "Blocker discovery question $qid remains unresolved (status='$statusRaw')."))
                         } else {
                             $openQuestions++
                             $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
-                            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_OPEN_QUESTION' -ReqId $qid -Message "Discovery question $qid is open (status='$($cells[5])')."))
+                            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_OPEN_QUESTION' -ReqId $qid -Message "Discovery question $qid is open (status='$statusRaw')."))
+                        }
+                    } else {
+                        if ($statusCol -match '^N/A') {
+                            $hasInlineReason = ($statusRaw -match 'N/A\s*\([^)]{3,}\)' -or $statusRaw -match '(?i)(?:reason|rationale|причина|обоснование)\s*:\s*\S{3,}')
+                            $hasAnswerReason = (-not [string]::IsNullOrWhiteSpace($answerCol) -and $answerCol -notmatch $placeholderAnswerPattern -and $answerCol.Length -ge 4)
+                            if (-not $hasInlineReason -and -not $hasAnswerReason) {
+                                $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_NA_REASON_MISSING' -ReqId $qid -Message "Discovery question $qid marked N/A without explicit rationale."))
+                            }
+                        } elseif ([string]::IsNullOrWhiteSpace($answerCol) -or $answerCol -match $placeholderAnswerPattern) {
+                            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_PLACEHOLDER_ANSWER' -ReqId $qid -Message "Resolved discovery question $qid has empty or placeholder answer ('$answerCol')."))
+                        }
+                        if ($Strict -and ([string]::IsNullOrWhiteSpace($ownerCol) -or $ownerCol -match '^(?:-|—|TBD|\.\.\.)$')) {
+                            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_QUESTION_OWNER_MISSING' -ReqId $qid -Message "Resolved discovery question $qid is missing an owner."))
                         }
                     }
                 }
             }
         }
+        if ($requireIntake -and $questionsCount -eq 0) {
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_QUESTIONS_EMPTY' -Message "Discovery questions file $($questLoc.RelPath) contains zero Q-NNN rows for $RiskProfile risk profile."))
+        }
+        $missingQuestionTraps = @($requiredTrapIds | Where-Object { -not $coveredQuestionTraps.Contains($_) })
+        if ($requireIntake -and $missingQuestionTraps.Count -gt 0) {
+            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
+            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_QUESTIONS_MISSING_TRAP_IDS' -Message "Discovery questions $($questLoc.RelPath) are missing required trap categories: $($missingQuestionTraps -join ', ')."))
+        }
     }
+    $missingQuestionTraps = @($requiredTrapIds | Where-Object { -not $coveredQuestionTraps.Contains($_) })
 
     if (-not [IO.File]::Exists($asmLoc.FullPath)) {
         if ($requireIntake) {
@@ -187,10 +240,14 @@ function Invoke-DfIntakeAudit {
         status             = $status
         riskProfile        = $RiskProfile
         strict             = [bool]$Strict
-        protocolFactsCount = $protocolFactsCount
-        trapGalleryChecked = $trapChecked
-        trapGalleryTotal   = $trapTotal
-        openBlockers       = $openBlockers
+        protocolFactsCount       = $protocolFactsCount
+        trapGalleryChecked       = $trapChecked
+        trapGalleryTotal         = $trapTotal
+        requiredTrapGalleryCount = $requiredTrapIds.Count
+        missingProtocolTrapIds   = @($missingProtocolTraps)
+        questionsCount           = $questionsCount
+        missingQuestionTrapIds   = @($missingQuestionTraps)
+        openBlockers             = $openBlockers
         openQuestions      = $openQuestions
         assumptionsCount   = $assumptionsCount
         glossaryTermsCount = $glossaryTermsCount

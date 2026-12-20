@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -503,7 +503,32 @@ function New-DfProject {
     }
     $files['spec/spec.md'] = ($specSections -join "`n")
 
-    $files['plan/lifecycle-state.json'] = "{`"schemaVersion`":1,`"currentState`":`"INTAKE`",`"riskProfile`":`"$RiskProfile`",`"humanOverrides`":[]}"
+    $gateModel = if ($ClientContour) {
+        [ordered]@{
+            profile          = 'client'
+            gates            = @('G4', 'G7', 'G9', 'G10')
+            contributingLine = '3. Human decisions follow ADR-04 client delivery: **G4** (spec baseline), **G7** (Merge after green CI, SpecConverge, and independent review), **G9** (Release Authorization), and **G10** (Customer Acceptance Act on exact package SHA-256).'
+            agentsLine       = '- Human gates (ADR-04 client contour): G4 (Spec approval), G7 (Merge), G9 (Release Authorization), and G10 (Customer Acceptance Act).'
+            sowGateLine      = '- **Gate Model (ADR-04):** `G4` (Spec baseline) -> `G7` (Merge) -> `G9` (Release Authorization) -> `G10` (Customer Acceptance Act on exact package SHA-256).'
+        }
+    } else {
+        [ordered]@{
+            profile          = 'internal'
+            gates            = @('G4', 'G7', 'G6')
+            contributingLine = '3. Human decisions (internal profile) are required at **G4** (spec baseline), **G7** (Merge after green CI, SpecConverge, and independent review), and **G6** (internal UAT signoff).'
+            agentsLine       = '- Human gates (internal profile): G4 (Spec approval), G7 (Merge), and G6 (internal UAT verification).'
+            sowGateLine      = ''
+        }
+    }
+
+    $files['plan/lifecycle-state.json'] = ([ordered]@{
+        schemaVersion  = 1
+        currentState   = 'INTAKE'
+        riskProfile    = $RiskProfile
+        gateProfile    = $gateModel.profile
+        requiredGates  = @($gateModel.gates)
+        humanOverrides = @()
+    } | ConvertTo-Json -Compress)
 
     if ($RiskProfile -in @('Standard', 'Full')) {
         $featLines = [Collections.Generic.List[string]]::new()
@@ -657,7 +682,7 @@ function New-DfProject {
             '',
             '1. Branch from updated `main` using an isolated task card (`tasks/T-NNN-*.md`) declaring `req_id` and `TaskPacket` bounds.',
             '2. Keep changes within declared paths, preserve LF line endings and UTF-8 without BOM, and follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`).',
-            '3. Human decisions are required only at **G4** (spec baseline), **Merge** (after green CI, SpecConverge, and independent review), and **G6** (UAT signoff).'
+            $gateModel.contributingLine
         ) -join "`n"
 
         $files['SECURITY.md'] = @(
@@ -896,7 +921,7 @@ function New-DfProject {
         "- **Risk Profile:** $RiskProfile",
         "- **NDA Level:** $NdaLevel",
         '- Read `spec/spec.md`, `plan/traceability.csv`, and active `tasks/T-NNN*.md` before edits.',
-        '- Human gates are limited to G4 (Spec approval), Merge, and G6 (UAT acceptance).',
+        $gateModel.agentsLine,
         '- Keep all changes inside the active `tasks/T-NNN*.md` `Зона файлов`.',
         '- Preserve UTF-8 without BOM, LF line endings, and never commit secrets or local host paths.'
     ) -join "`n"
@@ -1106,7 +1131,7 @@ public static class HealthServiceTests
             "- **Client:** $ClientName",
             "- **Project ID:** ``$projectUuid``",
             "- **Tier / Risk Profile / NDA:** ``$Tier`` / ``$RiskProfile`` / ``$NdaLevel``",
-            '- **Gate Model (ADR-04):** `G7` (Merge) -> `G9` (Release Authorization) -> `G10` (Customer Acceptance Act on exact package SHA-256).',
+            $gateModel.sowGateLine,
             '',
             '## Scope & Deliverables',
             '',

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -281,7 +281,7 @@ function Parse-SpecRequirements {
     $i = 0
     while ($i -lt $lines.Count) {
         $line = $lines[$i]
-        if ($line -match '^\s*#{2,4}\s+((?:FR|US|NFR|SR|DR|CR|REQ)-\d+)\b(?:\s*(?:—|–|-|:)\s*(.+))?$') {
+        if ($line -match '^\s*#{2,4}\s+((?:FR|US|NFR|SR|DR|CR|REQ|IR|UI)-\d+)\b(?:\s*(?:(?:—|–|-|:)\s*)?(.+))?$') {
             $reqId = $Matches[1].ToUpperInvariant()
             $title = if ($Matches[2]) { $Matches[2].Trim() } else { '' }
             $i++
@@ -373,7 +373,7 @@ function Parse-SpecRequirements {
                 $cells = @($lines[$i].Trim().Trim('|').Split('|') | ForEach-Object { $_.Trim() })
                 if ($idCol -ge 0 -and $idCol -lt $cells.Count) {
                     $cellId = $cells[$idCol]
-                    if ($cellId -match '^((?:FR|US|NFR|SR|DR|CR|REQ)-\d+)$') {
+                    if ($cellId -match '^((?:FR|US|NFR|SR|DR|CR|REQ|IR|UI)-\d+)$') {
                         $reqId = $Matches[1].ToUpperInvariant()
                         $rawPrio = if ($prioCol -ge 0 -and $prioCol -lt $cells.Count) { $cells[$prioCol] } else { '' }
                         $descVal = if ($descCol -ge 0 -and $descCol -lt $cells.Count) { $cells[$descCol] } else { '' }
@@ -510,7 +510,7 @@ function Parse-SpecAcceptanceDirectory {
         $featureFiles = $files.Count
         foreach ($f in $files) {
             $raw = ([IO.File]::ReadAllText($f.FullName, $script:SpecUtf8)) -replace "`r`n", "`n"
-            foreach ($tm in [regex]::Matches($raw, '@((?:FR|US|NFR|SR|DR|CR|REQ)-\d+)\b', 'IgnoreCase')) {
+            foreach ($tm in [regex]::Matches($raw, '@((?:FR|US|NFR|SR|DR|CR|REQ|IR|UI)-\d+)\b', 'IgnoreCase')) {
                 $null = $tags.Add($tm.Groups[1].Value.ToUpperInvariant())
             }
             $lines = $raw -split "`n"
@@ -758,6 +758,12 @@ function Invoke-DfSpecLint {
     }
 }
 
+function Normalize-SpecTestId {
+    param([AllowEmptyString()][string]$TestId)
+    if ([string]::IsNullOrWhiteSpace($TestId)) { return '' }
+    return (($TestId.Trim().Replace('\', '/')) -replace '^\./', '')
+}
+
 function Invoke-DfSpecConverge {
     <#
     .SYNOPSIS
@@ -853,12 +859,28 @@ function Invoke-DfSpecConverge {
     if ([IO.Directory]::Exists($testsLoc.FullPath)) {
         foreach ($tf in @(Get-ChildItem -LiteralPath $testsLoc.FullPath -Recurse -File | Where-Object { $_.Extension -in @('.ps1', '.py', '.ts', '.js', '.cs', '.go', '.rs', '.feature', '.md') -and $_.Length -le 1048576 })) {
             $txt = [IO.File]::ReadAllText($tf.FullName, $script:SpecUtf8)
-            foreach ($m in [regex]::Matches($txt, '\b((?:FR|US|NFR|SR|DR|CR|REQ)-\d+)\b', 'IgnoreCase')) {
+            foreach ($m in [regex]::Matches($txt, '\b((?:FR|US|NFR|SR|DR|CR|REQ|IR|UI)-\d+)\b', 'IgnoreCase')) {
                 $null = $testRefIds.Add($m.Groups[1].Value.ToUpperInvariant())
             }
         }
     }
     $accInfo = Parse-SpecAcceptanceDirectory -FullDir $accLoc.FullPath
+
+    $reportUsageCount = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($preReq in $reqs) {
+        $preRow = if ($traceById.ContainsKey($preReq.id)) { $traceById[$preReq.id] } else { $null }
+        if ($null -eq $preRow) { continue }
+        $preProps = @($preRow.PSObject.Properties.Name)
+        $preEvId = if ($preProps -contains 'ev_id' -and $null -ne $preRow.ev_id) { ([string]$preRow.ev_id).Trim() } else { '' }
+        $preEvRep = if ($preProps -contains 'ev_report' -and $null -ne $preRow.ev_report) { ([string]$preRow.ev_report).Trim() } else { '' }
+        if ($preEvId -in @('', 'PENDING', 'NOT_RUN')) { continue }
+        $preRel = if (-not [string]::IsNullOrWhiteSpace($preEvRep)) { $preEvRep } else { "$($evDirLoc.RelPath)/$preEvId.json" }
+        try {
+            $preLoc = Resolve-SpecScopedPath -ProjectRoot $rootFull -RelativePath $preRel
+            $curCnt = if ($reportUsageCount.ContainsKey($preLoc.RelPath)) { $reportUsageCount[$preLoc.RelPath] } else { 0 }
+            $reportUsageCount[$preLoc.RelPath] = $curCnt + 1
+        } catch {}
+    }
 
     $diffCache = @{}
     $items = [Collections.Generic.List[object]]::new()
@@ -936,10 +958,69 @@ function Invoke-DfSpecConverge {
                                 $repStatus = if ($repJson.Contains('status')) { ([string]$repJson['status']).Trim().ToUpperInvariant() } elseif ($repJson.Contains('result')) { ([string]$repJson['result']).Trim().ToUpperInvariant() } else { '' }
                                 $repSha = if ($repJson.Contains('commit_sha')) { ([string]$repJson['commit_sha']).Trim() } elseif ($repJson.Contains('commitSha')) { ([string]$repJson['commitSha']).Trim() } else { '' }
                                 $repTestSha = if ($repJson.Contains('test_sha256')) { ([string]$repJson['test_sha256']).Trim().ToLowerInvariant() } elseif ($repJson.Contains('testSha256')) { ([string]$repJson['testSha256']).Trim().ToLowerInvariant() } else { '' }
-                                if ([bool]$RequireEvidenceReports -and [string]::IsNullOrWhiteSpace($repSha)) {
+                                $repReqId = if ($repJson.Contains('req_id')) { ([string]$repJson['req_id']).Trim() } elseif ($repJson.Contains('reqId')) { ([string]$repJson['reqId']).Trim() } else { '' }
+                                $repTestId = if ($repJson.Contains('test_id')) { ([string]$repJson['test_id']).Trim() } elseif ($repJson.Contains('testId')) { ([string]$repJson['testId']).Trim() } else { '' }
+                                $batchEntries = $null
+                                foreach ($bk in @('results', 'entries', 'tests')) {
+                                    if ($repJson.Contains($bk) -and ($repJson[$bk] -is [Collections.IList])) {
+                                        $batchEntries = @($repJson[$bk])
+                                        break
+                                    }
+                                }
+                                $normRowTestId = Normalize-SpecTestId -TestId $testId
+                                if ($null -ne $batchEntries) {
+                                    if ([bool]$RequireEvidenceReports -and [string]::IsNullOrWhiteSpace($repSha)) {
+                                        $evidenceIssue = 'EVIDENCE_REPORT_MISSING_COMMIT_SHA'
+                                    } elseif ($repEvId -cne $evId -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
+                                        $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                                    } else {
+                                        $matchedEntriesList = [Collections.Generic.List[object]]::new()
+                                        foreach ($cand in $batchEntries) {
+                                            if ($cand -isnot [Collections.IDictionary]) { continue }
+                                            $cReq = if ($cand.Contains('req_id')) { ([string]$cand['req_id']).Trim() } elseif ($cand.Contains('reqId')) { ([string]$cand['reqId']).Trim() } else { '' }
+                                            $cTest = if ($cand.Contains('test_id')) { [string]$cand['test_id'] } elseif ($cand.Contains('testId')) { [string]$cand['testId'] } else { '' }
+                                            if (($cReq -ieq $rid) -and ((Normalize-SpecTestId -TestId $cTest) -ieq $normRowTestId)) {
+                                                $matchedEntriesList.Add($cand)
+                                            }
+                                        }
+                                        $matchedEntries = @($matchedEntriesList)
+                                        if ($matchedEntries.Count -eq 0) {
+                                            $evidenceIssue = 'EVIDENCE_ENTRY_MISSING'
+                                        } elseif ($matchedEntries.Count -gt 1) {
+                                            $evidenceIssue = 'EVIDENCE_ENTRY_DUPLICATE'
+                                        } else {
+                                            $ent = $matchedEntries[0]
+                                            $entStatus = if ($ent.Contains('status')) { ([string]$ent['status']).Trim().ToUpperInvariant() } elseif ($ent.Contains('result')) { ([string]$ent['result']).Trim().ToUpperInvariant() } else { '' }
+                                            $entSha = if ($ent.Contains('commit_sha')) { ([string]$ent['commit_sha']).Trim() } elseif ($ent.Contains('commitSha')) { ([string]$ent['commitSha']).Trim() } else { '' }
+                                            $entTestSha = if ($ent.Contains('test_sha256')) { ([string]$ent['test_sha256']).Trim().ToLowerInvariant() } elseif ($ent.Contains('testSha256')) { ([string]$ent['testSha256']).Trim().ToLowerInvariant() } else { '' }
+                                            if ($entStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($entSha) -and $entSha -ine $evSha)) {
+                                                $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                                            } elseif (-not [string]::IsNullOrWhiteSpace($entTestSha) -and $testExists) {
+                                                $actualTestSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($testLoc.FullPath))).ToLowerInvariant()
+                                                if ($actualTestSha -cne $entTestSha) {
+                                                    $evidenceIssue = 'EVIDENCE_TEST_HASH_MISMATCH'
+                                                } else {
+                                                    $evidenceReportVerified = $true
+                                                    $verifiedEvidenceReports++
+                                                }
+                                            } elseif ($Strict -and $RequireEvidenceReports -and $testExists -and [string]::IsNullOrWhiteSpace($entTestSha)) {
+                                                $evidenceIssue = 'EVIDENCE_TEST_HASH_MISSING'
+                                            } else {
+                                                $evidenceReportVerified = $true
+                                                $verifiedEvidenceReports++
+                                            }
+                                        }
+                                    }
+                                } elseif ([bool]$RequireEvidenceReports -and [string]::IsNullOrWhiteSpace($repSha)) {
                                     $evidenceIssue = 'EVIDENCE_REPORT_MISSING_COMMIT_SHA'
                                 } elseif ($repEvId -cne $evId -or $repStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
                                     $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                                } elseif ($reportUsageCount.ContainsKey($repLoc.RelPath) -and $reportUsageCount[$repLoc.RelPath] -gt 1) {
+                                    $evidenceIssue = 'EVIDENCE_SHARED_REPORT_WITHOUT_ENTRIES'
+                                } elseif (-not [string]::IsNullOrWhiteSpace($repReqId) -and $repReqId -ine $rid) {
+                                    $evidenceIssue = 'EVIDENCE_REQ_ID_MISMATCH'
+                                } elseif (-not [string]::IsNullOrWhiteSpace($repTestId) -and (Normalize-SpecTestId -TestId $repTestId) -ine $normRowTestId) {
+                                    $evidenceIssue = 'EVIDENCE_TEST_ID_MISMATCH'
                                 } elseif (-not [string]::IsNullOrWhiteSpace($repTestSha) -and $testExists) {
                                     $actualTestSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($testLoc.FullPath))).ToLowerInvariant()
                                     if ($actualTestSha -cne $repTestSha) {
@@ -948,6 +1029,8 @@ function Invoke-DfSpecConverge {
                                         $evidenceReportVerified = $true
                                         $verifiedEvidenceReports++
                                     }
+                                } elseif ($Strict -and $RequireEvidenceReports -and $testExists -and [string]::IsNullOrWhiteSpace($repTestSha)) {
+                                    $evidenceIssue = 'EVIDENCE_TEST_HASH_MISSING'
                                 } else {
                                     $evidenceReportVerified = $true
                                     $verifiedEvidenceReports++
@@ -1275,6 +1358,11 @@ function Get-DfLifecycleStatus {
 
 . (Join-Path $PSScriptRoot 'SpecIntakeContract.ps1')
 
+function Get-DfSpecRequirements {
+    param([Parameter(Mandatory)][string]$Content)
+    return (Parse-SpecRequirements -Content $Content)
+}
+
 Export-ModuleMember -Function @(
     'Get-DfLifecycleStates',
     'Invoke-DfSpecLint',
@@ -1284,5 +1372,6 @@ Export-ModuleMember -Function @(
     'Invoke-DfContractAudit',
     'New-DfGherkinTestScaffold',
     'Test-DfS2AutoBreaker',
-    'New-DfContextBudgetManifest'
+    'New-DfContextBudgetManifest',
+    'Get-DfSpecRequirements'
 )
