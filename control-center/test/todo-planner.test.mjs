@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -353,7 +354,7 @@ test('T-400 UI Modal & Drawer Click Propagation: no inline onclick handlers swal
   assert.match(appSrc, /btn\.classList\.contains\('backdrop'\)\s*&&\s*ev\.target\s*!==\s*btn/);
 });
 
-test('T-401 Regressions: undo preserves steps (ON CONFLICT UPSERT), Markdown protects inline code, 29.02 resolves, and PS1 time regex ignores bare numbers', async (t) => {
+test('T-401 Regressions: undo preserves steps (ON CONFLICT UPSERT), Markdown protects inline code, and 29.02 resolves', async (t) => {
   const { dir, dbPath } = await makeTempDbDir();
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
@@ -408,21 +409,41 @@ test('T-401 Regressions: undo preserves steps (ON CONFLICT UPSERT), Markdown pro
     },
   });
   assert.doesNotMatch(previewHtml, /data-action="todo-save-notes"/);
+});
 
-  // PowerShell Get-TodoNlpChips time regex must NOT match "Купить 2 яблока" and MUST match full "15:00" (P0-4)
-  if (process.platform === 'win32') {
-    const ps1Path = path.resolve('scripts', 'win-quick-capture.ps1').replace(/'/g, "''");
-    const cmd = [
-      `$raw = Get-Content -LiteralPath '${ps1Path}' -Raw`,
-      "$m = [regex]::Match($raw, 'function Get-TodoNlpChips\\s*\\{[\\s\\S]*?^\\}', 'Multiline')",
-      'Invoke-Expression $m.Value',
-      "$a = @(Get-TodoNlpChips -Text 'Купить 2 яблока')",
-      "$b = @(Get-TodoNlpChips -Text 'Созвон в 15:00')",
-      '[PSCustomObject]@{ a = $a; b = $b } | ConvertTo-Json -Compress -Depth 4',
-    ].join('; ');
-    const out = await execFileAsync('pwsh', ['-NoProfile', '-Command', cmd]);
-    const parsedOut = JSON.parse(out.stdout);
-    assert.equal(parsedOut.a.length, 0);
-    assert.equal(parsedOut.b[0].Label, '⏰ 15:00');
+test('T-401/T-463 Quick Capture preserves Unicode labels across Windows code pages', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  // Load only the chip parser. Starting the WPF overlay would register a global hotkey.
+  const source = new URL('../scripts/win-quick-capture.ps1', import.meta.url);
+  for (const codePage of [866, 1251, 65001]) {
+    const cmd = `
+      $ErrorActionPreference = 'Stop'
+      $original = [Console]::OutputEncoding
+      try {
+        [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(${codePage})
+        $tokens = $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile($env:DF_TEST_CAPTURE, [ref]$tokens, [ref]$errors)
+        $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-TodoNlpChips' }, $false)
+        if ($errors.Count -or !$fn) { throw 'Quick Capture parser unavailable' }
+        Set-Item Function:Get-TodoNlpChips -Value $fn.Body.GetScriptBlock()
+        $none = @(Get-TodoNlpChips -Text 'Купить 2 яблока')
+        $timeOnly = @(Get-TodoNlpChips -Text 'Созвон в 15:00')
+        $chips = @(Get-TodoNlpChips -Text 'Созвон завтра в 15:00 #Команда #東京 #مرحبا')
+        if ($chips[1].Label -cne '⏰ 15:00') { throw 'In-memory time label mismatch' }
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        [PSCustomObject]@{ empty = $none; timeOnly = @($timeOnly.Label); labels = @($chips.Label) } | ConvertTo-Json -Compress
+      } finally { [Console]::OutputEncoding = $original }
+    `;
+    const { stdout } = await execFileAsync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', cmd], {
+      env: { ...process.env, DF_TEST_CAPTURE: fileURLToPath(source) },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    assert.deepEqual(JSON.parse(stdout), {
+      empty: [],
+      timeOnly: ['⏰ 15:00'],
+      labels: ['📅 завтра', '⏰ 15:00', '#команда', '#東京', '#مرحبا'],
+    }, `PowerShell output with initial code page ${codePage}`);
   }
 });
