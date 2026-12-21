@@ -355,7 +355,7 @@ try {
         $stderr = $outcome.StdErr -replace '\r?\n[ \t]*', ''
         Assert-That ($remaining.Count -eq 1 -and $outcome.ExitCode -ne 0 -and !$outcome.StdOut.Trim() -and
             $stderr.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
-            $stderr.Contains($remaining[0].FullName)) "CLI returns failure and the exact retained path for $($scenario.Key)"
+            $stderr.Contains("'$($remaining[0].FullName)'", [StringComparison]::OrdinalIgnoreCase)) "CLI returns failure and the exact retained path for $($scenario.Key)"
         $root = $remaining[0].FullName
         $token = [IO.File]::ReadAllText((Join-Path $root '.df-temp-owner'))
         Remove-DfOwnedTempDirectory -Directory ([pscustomobject]@{
@@ -444,6 +444,9 @@ try {
 # Unknown command fails closed
 $bogusRes = Invoke-DfProcess -Arguments @('bogus')
 Assert-That ($bogusRes.ExitCode -ne 0) 'df bogus fails closed'
+
+$missingKb = Invoke-DfProcess -Arguments @('kb', 'get', '-Id', 't460-absent-fixture')
+Assert-That ($missingKb.ExitCode -eq 1 -and $missingKb.StdErr.Contains('KB_NOT_FOUND')) 'T-460 df kb get preserves missing record exit and diagnostic'
 
 # df kb check delegates cleanly
 $kbRes = Invoke-DfProcess -Arguments @('kb', 'check')
@@ -779,6 +782,9 @@ try {
         if ($null -eq $prevSharedEnv) { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue } else { $env:ETALON_KNOWLEDGE_BASE = $prevSharedEnv }
         if ($null -eq $prevRootsPathEnv) { Remove-Item Env:DF_WORKSPACE_ROOTS_PATH -ErrorAction SilentlyContinue } else { $env:DF_WORKSPACE_ROOTS_PATH = $prevRootsPathEnv }
     }
+    [IO.File]::WriteAllText((Join-Path $gateProjRoot 'scripts/quality-gate.ps1'), 'exit 37')
+    $failedGate = Invoke-DfProcess -Arguments @('gate', '-Full', '-ProjectRoot', $gateProjRoot)
+    Assert-That ($failedGate.ExitCode -eq 37) 'T-460 df gate -Full preserves specific child exit after Pop-Location'
 } finally {
     Remove-GitFixtureTempDirectory $cliHardRoot
 }
