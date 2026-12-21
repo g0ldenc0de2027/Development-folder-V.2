@@ -1097,3 +1097,49 @@ test('T-469 import rejects invalid, ambiguous and conflicting paths before apply
     assert.deepEqual(base, original);
   }
 });
+
+test('T-469 preview reports actual writes by theme, skipped tokens and semantic replacements without writing', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-preview-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const input = path.join(dir, 'input.json');
+  const out = path.join(dir, 'kept.json');
+  const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
+  const themes = base.$extensions['com.df.design'].themes;
+  const color = JSON.parse(compileAllTargets(buildTokens())['df-variables.dtcg.json']).semantic['text.primary'].$value;
+  themes.light['text.primary'] = color;
+  const basePath = path.join(dir, 'base.json');
+  await fs.writeFile(basePath, JSON.stringify(base));
+  const doc = {
+    'text.primary': { $type: 'color', $value: color, $extensions: { 'com.df.modes': { light: color } } },
+    'demo.new': { $value: '#AABBCC' },
+    invalid: { $value: 'not-a-color' },
+    gap: { $type: 'dimension', $value: { unit: 'px', value: 4 } },
+  };
+  await fs.writeFile(input, JSON.stringify(doc));
+  await fs.writeFile(out, 'kept');
+  const run = (...args) => spawnSync(process.execPath, [
+    path.join(CC_ROOT, 'design-system/variables-importer.mjs'), '--in', input, '--base', basePath, '--out', out, '--json', ...args,
+  ], { encoding: 'utf8', timeout: 15000 });
+  const plain = JSON.parse(run('--dry-run').stdout);
+  assert.equal(Object.hasOwn(plain, 'preview'), false);
+  const child = run('--preview-changes');
+  assert.equal(child.status, 0);
+  assert.equal(await fs.readFile(out, 'utf8'), 'kept');
+  const { preview, ...rest } = JSON.parse(child.stdout);
+  assert.deepEqual(rest, plain);
+  assert.deepEqual(preview.skipped, ['invalid']);
+  assert.deepEqual(preview.themes.filter(row => row.key === 'text.primary'), [
+    { theme: 'light', key: 'text.primary', status: 'unchanged', before: color, after: color },
+  ]);
+  assert.equal(preview.themes.filter(row => row.status === 'added').length, 3);
+  assert.equal(preview.semantic.find(row => row.key === 'text.primary').status, 'changed');
+  assert.deepEqual(preview.semantic.find(row => row.key === 'gap').after.$value, doc.gap.$value);
+  doc['text.primary'].$extensions['com.df.modes'].light = '#EAEAEA';
+  await fs.writeFile(input, JSON.stringify(doc));
+  const rejected = run('--preview-changes');
+  assert.equal(rejected.status, 1);
+  const changed = JSON.parse(rejected.stdout).preview.themes[0];
+  assert.equal(changed.status, 'changed');
+  assert.equal(changed.after, '#EAEAEA');
+  assert.equal(await fs.readFile(out, 'utf8'), 'kept');
+});

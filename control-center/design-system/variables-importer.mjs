@@ -8,9 +8,10 @@
  * zero bytes are written to disk and exit code is 1.
  *
  * CLI:
- *   node variables-importer.mjs --in <vars.json> [--base <df.tokens.json>] [--out <merged.json>] [--dry-run] [--json]
+ *   node variables-importer.mjs --in <vars.json> [--base <df.tokens.json>] [--out <merged.json>] [--dry-run] [--preview-changes] [--json]
  */
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTokensFromDoc } from './generate.mjs';
@@ -66,7 +67,12 @@ function validateEntries(entries, semantic) {
   }
 }
 
-function setNested(root, dottedKey, value) {
+function change(key, before, after) {
+  const status = before === undefined ? 'added' : isDeepStrictEqual(before, after) ? 'unchanged' : 'changed';
+  return { key, status, before: before ?? null, after };
+}
+
+function setNested(root, dottedKey, value, preview) {
   const parts = dottedKey.split('.');
   let cur = root;
   for (let i = 0; i < parts.length - 1; i++) {
@@ -74,7 +80,9 @@ function setNested(root, dottedKey, value) {
     if (!Object.hasOwn(cur, k)) cur[k] = {};
     cur = cur[k];
   }
-  cur[parts[parts.length - 1]] = value;
+  const leaf = parts.at(-1);
+  if (preview) preview.semantic.push(change(dottedKey, Object.hasOwn(cur, leaf) ? cur[leaf] : undefined, value));
+  cur[leaf] = value;
 }
 
 function extractColorHex(raw) {
@@ -100,7 +108,7 @@ function flattenImportedSemantic(node, prefix = '', out = []) {
   return out;
 }
 
-export function importVariablesToTokenDoc(variablesJson, baseDoc) {
+export function importVariablesToTokenDoc(variablesJson, baseDoc, { previewChanges = false } = {}) {
   if (!isRecord(variablesJson)) {
     throw new ImportInputError('VARIABLES_IMPORT_INVALID_JSON');
   }
@@ -119,6 +127,16 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
 
   const importedKeys = [];
   const skippedKeys = [];
+  const preview = previewChanges ? { themes: [], semantic: [], skipped: skippedKeys } : null;
+
+  function setTheme(theme, key, hex) {
+    const colors = ext.themes[theme];
+    if (preview) {
+      const before = Object.hasOwn(colors, key) ? colors[key] : undefined;
+      preview.themes.push({ theme, ...change(key, before, hex) });
+    }
+    colors[key] = hex;
+  }
 
   for (const [key, tokenNode] of entries) {
     const type = String(tokenNode.$type || 'color').toLowerCase();
@@ -129,7 +147,7 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
         for (const [modeName, modeVal] of Object.entries(modes)) {
           const hex = extractColorHex(modeVal);
           if (hex && Object.hasOwn(ext.themes, modeName) && isRecord(ext.themes[modeName])) {
-            ext.themes[modeName][key] = hex;
+            setTheme(modeName, key, hex);
             applied = true;
           }
         }
@@ -137,7 +155,7 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
         const hex = extractColorHex(tokenNode.$value);
         if (hex) {
           for (const themeName of Object.keys(ext.themes)) {
-            ext.themes[themeName][key] = hex;
+            setTheme(themeName, key, hex);
           }
           applied = true;
         }
@@ -145,13 +163,13 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
       if (applied) {
         importedKeys.push(key);
         if (typeof tokenNode.$value === 'string' && HEX_RE.test(tokenNode.$value)) {
-          setNested(merged.semantic, key, { $type: 'color', $value: tokenNode.$value.toUpperCase() });
+          setNested(merged.semantic, key, { $type: 'color', $value: tokenNode.$value.toUpperCase() }, preview);
         }
       } else {
         skippedKeys.push(key);
       }
     } else if (tokenNode.$value !== undefined) {
-      setNested(merged.semantic, key, { $type: type, $value: deepClone(tokenNode.$value) });
+      setNested(merged.semantic, key, { $type: type, $value: deepClone(tokenNode.$value) }, preview);
       importedKeys.push(key);
     } else {
       skippedKeys.push(key);
@@ -169,6 +187,7 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
     errors: built.errors,
     stats: built.manifest.stats,
     mergedDoc: merged,
+    ...(preview ? { preview } : {}),
   };
 }
 
@@ -186,6 +205,7 @@ export function importVariablesFile({
   baseTokensPath = DEFAULT_BASE_TOKENS,
   outPath = '',
   dryRun = false,
+  previewChanges = false,
 } = {}) {
   const absIn = path.resolve(inputPath);
   const inStat = fs.lstatSync(absIn);
@@ -199,9 +219,10 @@ export function importVariablesFile({
   }
   const baseDoc = JSON.parse(fs.readFileSync(path.resolve(baseTokensPath), 'utf8').replace(/^\uFEFF/, ''));
 
-  const result = importVariablesToTokenDoc(varsDoc, baseDoc);
+  const result = importVariablesToTokenDoc(varsDoc, baseDoc, { previewChanges });
+  const readOnly = Boolean(dryRun || previewChanges);
   let writtenPath = null;
-  if (result.ok && !dryRun && outPath) {
+  if (result.ok && !readOnly && outPath) {
     const absOut = path.resolve(outPath);
     if (fs.existsSync(absOut) && fs.lstatSync(absOut).isSymbolicLink()) {
       throw new Error(`SYMLINK_REJECTED:${absOut}`);
@@ -211,12 +232,13 @@ export function importVariablesFile({
   return {
     schema: 'df-design-os/variables-import/v1.0',
     ok: result.ok,
-    dryRun: Boolean(dryRun),
+    dryRun: readOnly,
     importedCount: result.importedCount,
     skippedCount: result.skippedCount,
     errors: result.errors,
     stats: result.stats,
     writtenPath,
+    ...(previewChanges ? { preview: result.preview } : {}),
   };
 }
 
@@ -231,11 +253,12 @@ function main() {
   const inputPath = parseFlag(args, '--in');
   const baseTokensPath = parseFlag(args, '--base') || DEFAULT_BASE_TOKENS;
   const outPath = parseFlag(args, '--out');
-  const dryRun = args.includes('--dry-run');
+  const previewChanges = args.includes('--preview-changes');
+  const dryRun = previewChanges || args.includes('--dry-run');
   const jsonOut = args.includes('--json');
 
   if (!inputPath) {
-    console.error('Usage: node variables-importer.mjs --in <vars.json> [--base <df.tokens.json>] [--out <merged.json>] [--dry-run] [--json]');
+    console.error('Usage: node variables-importer.mjs --in <vars.json> [--base <df.tokens.json>] [--out <merged.json>] [--dry-run] [--preview-changes] [--json]');
     process.exit(2);
   }
   if (!fs.existsSync(inputPath)) {
@@ -245,7 +268,7 @@ function main() {
 
   let res;
   try {
-    res = importVariablesFile({ inputPath, baseTokensPath, outPath, dryRun });
+    res = importVariablesFile({ inputPath, baseTokensPath, outPath, dryRun, previewChanges });
   } catch (error) {
     if (!(error instanceof ImportInputError)) throw error;
     res = {
@@ -259,6 +282,7 @@ function main() {
     console.log(
       `DF Design Engine v3.0 Variables Import — ${res.ok ? 'PASS' : 'FAIL'} (imported: ${res.importedCount}, skipped: ${res.skippedCount}, errors: ${res.errors.length})`,
     );
+    if (res.preview) console.log(JSON.stringify(res.preview, null, 2));
     for (const err of res.errors) console.error(`  - ${err}`);
   }
   process.exit(res.ok ? 0 : 1);

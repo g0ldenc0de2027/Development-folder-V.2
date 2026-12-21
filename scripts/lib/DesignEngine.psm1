@@ -447,7 +447,8 @@ function Invoke-DfDesignImportVariables {
         [Parameter(Mandatory)][string]$InPath,
         [string]$BasePath = '',
         [string]$OutPath = '',
-        [switch]$DryRun
+        [switch]$DryRun,
+        [switch]$PreviewChanges
     )
     $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
     $scriptPath = Join-Path $engineDir 'variables-importer.mjs'
@@ -463,11 +464,13 @@ function Invoke-DfDesignImportVariables {
         $argsList.Add('--out')
         $argsList.Add($OutPath)
     }
-    if ($DryRun) { $argsList.Add('--dry-run') }
+    if ($DryRun -or $PreviewChanges) { $argsList.Add('--dry-run') }
+    if ($PreviewChanges) { $argsList.Add('--preview-changes') }
     $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @($argsList) -WorkingDirectory $ControlPlaneRoot
     if ([string]::IsNullOrWhiteSpace($res.StdOut)) {
         throw "DESIGN_IMPORT_VARIABLES_FAILED:$($res.StdErr.Trim())"
     }
+    if ($PreviewChanges) { return ($res.StdOut | ConvertFrom-Json -DateKind String -AsHashtable) }
     return ($res.StdOut | ConvertFrom-Json)
 }
 

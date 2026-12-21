@@ -169,6 +169,14 @@ try {
     $keptOutput = Join-Path $tmpRoot 'preserved.json'
     [IO.File]::WriteAllText($invalidVars, '{"semantic":{"sample..gap":{"$type":"number","$value":2}}}')
     [IO.File]::WriteAllText($keptOutput, '{"original":true}')
+    $preview = Invoke-DfJson @('design', 'import-variables', '-InPath', $varsPath, '-OutPath', $keptOutput, '-PreviewChanges', '-Json')
+    $previewDoc = $preview.StdOut | ConvertFrom-Json
+    Assert-That ($preview.ExitCode -eq 0 -and $previewDoc.dryRun -eq $true -and
+        $null -eq $previewDoc.writtenPath -and $previewDoc.preview.themes.Count -gt 0 -and
+        $previewDoc.preview.semantic.Count -gt 0 -and
+        $previewDoc.preview.skipped.Count -eq $previewDoc.skippedCount -and
+        [IO.File]::ReadAllText($keptOutput) -ceq '{"original":true}') 'T-469 preview implies dry run even with OutPath'
+    Assert-That (($impOk.StdOut | ConvertFrom-Json).PSObject.Properties.Name -cnotcontains 'preview') 'T-469 original JSON stays compact'
     $invalidImport = Invoke-DfJson @('design', 'import-variables', '-InPath', $invalidVars, '-OutPath', $keptOutput, '-Json')
     Assert-That ($invalidImport.ExitCode -eq 1) 'T-469 invalid path fails the CLI'
     $invalidResult = $invalidImport.StdOut | ConvertFrom-Json
