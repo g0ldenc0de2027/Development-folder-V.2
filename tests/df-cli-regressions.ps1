@@ -370,8 +370,10 @@ try {
     Remove-GitFixtureTempDirectory $cleanupFixture
 }
 
+. (Join-Path $PSScriptRoot 'df-json-contracts.ps1')
+Test-DfJsonContracts
 $quickRes = Invoke-DfProcess -Arguments @('gate', '-Quick', '-Json')
-$quickObj = $quickRes.StdOut | ConvertFrom-Json
+$quickObj = Read-DfContract $quickRes quick
 Assert-That ($quickRes.ExitCode -eq 0 -and $quickObj.mode -ceq 'quick' -and $quickObj.status -ceq 'pass' -and $quickObj.parsedFiles -ge 70 -and $quickObj.parsedJson -ge 5 -and $quickObj.kbCheck -ceq 'pass' -and $quickObj.mcpSmoke -ceq 'pass' -and $quickObj.mcpTools -eq 41 -and $quickObj.elapsedMs -lt 30000) 'df gate -Quick -Json verifies AST, JSON, KB, and MCP smoke rapidly'
 $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
 $agData = $agDry.StdOut | ConvertFrom-Json
@@ -380,7 +382,7 @@ $profRes = Invoke-DfProcess -Arguments @('new', '-ListProfiles', '-Json')
 Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 9) 'df new -ListProfiles lists all 9 stack profiles'
 
 $kbDocRes = Invoke-DfProcess -Arguments @('kb', 'doctor')
-$kbDocObj = $kbDocRes.StdOut | ConvertFrom-Json
+$kbDocObj = Read-DfContract $kbDocRes doctor
 Assert-That ($kbDocRes.ExitCode -eq 0 -and $kbDocObj.result.federation.engine -ceq 'KbIndex.psm1' -and $kbDocObj.result.federation.recallSupported -and $kbDocObj.result.federation.promoteSupported) 'df kb doctor exposes KbIndex.psm1 federation status while preserving kb.ps1 result'
 
 # df handover -DryRun and df backup run -DryRun
@@ -450,7 +452,7 @@ Assert-That ($missingKb.ExitCode -eq 1 -and $missingKb.StdErr.Contains('KB_NOT_F
 
 # df kb check delegates cleanly
 $kbRes = Invoke-DfProcess -Arguments @('kb', 'check')
-Assert-That ($kbRes.ExitCode -eq 0 -and ($kbRes.StdOut | ConvertFrom-Json).result.integrity -ceq 'pass') 'df kb check delegates and passes'
+Assert-That ($kbRes.ExitCode -eq 0 -and (Read-DfContract $kbRes check).result.integrity -ceq 'pass') 'df kb check delegates and passes'
 
 # df doctor -Json
 $statusClean = [string]::IsNullOrWhiteSpace((Invoke-TestGit -Dir $repoRoot -Args @('status', '--porcelain') -EmptyCfg $emptyCfg))
@@ -628,14 +630,14 @@ try {
     $null = Invoke-TestGit -Dir $auditMain -Args @('config', '--worktree', 'core.bare', 'false') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditMain -Args @('config', '--worktree', 'core.autocrlf', 'false') -EmptyCfg $emptyCfg
     $staleAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')
-    $staleAudObj = try { $staleAud.StdOut | ConvertFrom-Json } catch { $null }
+    $staleAudObj = Read-DfContract $staleAud audit stale
     Assert-That ($staleAud.ExitCode -ne 0 -and $staleAud.StdErr.Contains('DF_TASK_AUDIT_STALE_CARDS') -and $null -ne $staleAudObj -and $staleAudObj.worktreeAuditOk -eq $true -and $staleAudObj.staleCount -eq 1 -and ($staleAudObj.staleCards -ccontains 'T-004')) 'df task audit detects merged in_progress cards on main and fails closed'
 
     [IO.File]::WriteAllText((Join-Path $auditMain 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n~~~md`nСтатус: in_progress`n~~~`n**Статус:** done`n", $utf8)
     $null = Invoke-TestGit -Dir $auditMain -Args @('add', 'tasks/T-004-code.md') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditMain -Args @('-c', 'user.name=g0ldenc0de2027', '-c', 'user.email=351911852+g0ldenc0de2027@users.noreply.github.com', 'commit', '-m', 'close T-004 card to done') -EmptyCfg $emptyCfg
     $cleanAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')
-    $cleanAudObj = $cleanAud.StdOut | ConvertFrom-Json
+    $cleanAudObj = Read-DfContract $cleanAud audit
     Assert-That ($cleanAud.ExitCode -eq 0 -and $cleanAudObj.status -ceq 'pass' -and $cleanAudObj.worktreeAuditOk -eq $true -and $cleanAudObj.staleCount -eq 0) 'df task audit passes once merged cards are closed'
     Assert-That ($cleanAudObj.missingAcceptanceCount -eq 2 -and
         ($cleanAudObj.missingAcceptanceCards -join ',') -ceq 'T-004,T-007') 'REQ-12 audit reports missing and empty acceptance and accepts qualified headings'
