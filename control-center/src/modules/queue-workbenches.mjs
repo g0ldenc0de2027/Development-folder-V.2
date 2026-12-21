@@ -442,6 +442,12 @@ export function createQueueWorkbenchesModule() {
               }
             }
 
+            if (shouldRunImmediately) {
+              const runner = path.join(roots.hubRoot, 'Invoke-AutoOrchestrator.ps1');
+              const stat = await fs.stat(runner).catch(() => null);
+              if (!stat?.isFile()) throw new Error('Скрипт запуска недоступен. Задание не создано. (TICKET_RUNNER_UNAVAILABLE)');
+            }
+
             const newTicket = {
               id,
               repo: args?.repo === 'KB' ? 'KB' : 'V2',
@@ -463,7 +469,11 @@ export function createQueueWorkbenchesModule() {
             await writeJsonAtomic(manifestPath, manifest);
             return { newTicket, shouldRunImmediately, launchAgent };
           }, 'TICKET_MANIFEST');
-          await store.appendOperatorAudit('create_ai_ticket', id, `manifest=${manifestName}, files=${writeSet.length}`);
+          try {
+            await store.appendOperatorAudit('create_ai_ticket', id, `manifest=${manifestName}, files=${writeSet.length}`);
+          } catch (cause) {
+            throw new Error(`Задание ${id} сохранено. Запись в журнал не подтверждена. Не создавайте задание повторно. (TICKET_SAVED_AUDIT_UNCONFIRMED)`, { cause });
+          }
 
           let launchedJob = null;
           if (shouldRunImmediately) {
@@ -477,16 +487,21 @@ export function createQueueWorkbenchesModule() {
             ];
             if (args?.model) jobArgs.push('-Model', String(args.model).trim());
             if (args?.reasoningEffort) jobArgs.push('-ReasoningEffort', String(args.reasoningEffort).trim());
-            launchedJob = supervisor.launchPowershellJob({
-              kind: 'run_ticket',
-              ticketId: id,
-              agent: launchAgent,
-              model: String(args?.model || 'default'),
-              reasoningEffort: String(args?.reasoningEffort || 'default'),
-              cwd: roots.hubRoot,
-              scriptPath: orchScript,
-              args: jobArgs,
-            });
+            try {
+              launchedJob = supervisor.launchPowershellJob({
+                kind: 'run_ticket',
+                ticketId: id,
+                agent: launchAgent,
+                model: String(args?.model || 'default'),
+                reasoningEffort: String(args?.reasoningEffort || 'default'),
+                cwd: roots.hubRoot,
+                scriptPath: orchScript,
+                args: jobArgs,
+              });
+              if (!launchedJob?.jobId || !Number.isInteger(launchedJob.pid) || launchedJob.pid <= 0) throw new Error('NO_PROCESS');
+            } catch (cause) {
+              throw new Error(`Задание ${id} сохранено. Запуск не подтверждён. Проверьте очередь перед повтором. (TICKET_SAVED_LAUNCH_UNCONFIRMED)`, { cause });
+            }
           }
 
           return { ok: true, manifestName, ticket: newTicket, job: launchedJob };
@@ -525,7 +540,11 @@ export function createQueueWorkbenchesModule() {
 
             await writeJsonAtomic(manifestPath, manifest);
           }, 'TICKET_MANIFEST');
-          await store.appendOperatorAudit('delete_ai_ticket', ticketId, `manifest=${manifestName}`);
+          try {
+            await store.appendOperatorAudit('delete_ai_ticket', ticketId, `manifest=${manifestName}`);
+          } catch (cause) {
+            throw new Error('Задание удалено. Запись в журнал не подтверждена. (TICKET_REMOVED_AUDIT_UNCONFIRMED)', { cause });
+          }
           return { ok: true, ticketId, manifestName };
         },
       },

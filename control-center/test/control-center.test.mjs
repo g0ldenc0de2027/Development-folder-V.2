@@ -7974,6 +7974,7 @@ test('T-473: independent clients preserve mixed edits, metadata and operator ins
 
 test('T-473: launch receives a readable manifest with exact instructions, never shell arguments', async t => {
   const fx = await ticketFixture473(t);
+  await fs.writeFile(path.join(fx.ctx.roots.hubRoot, 'Invoke-AutoOrchestrator.ps1'), '# fixture');
   const acceptance = ['Задание', '[DF · skill-demo]', 'Проверить пример №1'];
   let snapshot;
   fx.ctx.supervisor.launchPowershellJob = job => {
@@ -7982,11 +7983,55 @@ test('T-473: launch receives a readable manifest with exact instructions, never 
     const file = job.args[job.args.indexOf('-ManifestPath') + 1];
     assert.equal(file, fx.file);
     snapshot = fs.readFile(file, 'utf8');
-    return { jobId: 'fixture' };
+    return { jobId: 'fixture', pid: 123 };
   };
   const result = await fx.call('app_create_ai_ticket', {
     id: 'DEMO', title: 'Example', writeSet: ['src/example.mjs'], acceptance, runImmediately: true, confirmAction: true,
   });
   assert.equal(result.job.jobId, 'fixture');
   assert.deepEqual(JSON.parse(await snapshot).tickets[0].acceptance, acceptance);
+});
+
+test('T-473: missing runner fails before commit and audit errors report an already saved ticket', async t => {
+  const fx = await ticketFixture473(t);
+  const args = { id: 'DEMO', title: 'Demo', writeSet: ['src/example.mjs'], runImmediately: true, confirmAction: true };
+  const create = () => fx.call('app_create_ai_ticket', args);
+  await assert.rejects(create(), /TICKET_RUNNER_UNAVAILABLE/);
+  await assert.rejects(fs.stat(fx.file), { code: 'ENOENT' });
+  assert.equal(fx.audit.length, 0);
+  await fs.writeFile(path.join(fx.ctx.roots.hubRoot, 'Invoke-AutoOrchestrator.ps1'), '# fixture');
+  fx.ctx.store.appendOperatorAudit = async () => { throw new Error('internal diagnostics'); };
+  await assert.rejects(create(), /TICKET_SAVED_AUDIT_UNCONFIRMED/);
+  assert.equal(JSON.parse(await fs.readFile(fx.file, 'utf8')).tickets.length, 1);
+  await assert.rejects(fx.remove('DEMO'), /TICKET_REMOVED_AUDIT_UNCONFIRMED/);
+  assert.deepEqual(JSON.parse(await fs.readFile(fx.file, 'utf8')).tickets, []);
+  fx.ctx.store.appendOperatorAudit = async () => {};
+  fx.ctx.supervisor.launchPowershellJob = () => { throw new Error('spawn failed'); };
+  await assert.rejects(create(), /TICKET_SAVED_LAUNCH_UNCONFIRMED/);
+  assert.equal(JSON.parse(await fs.readFile(fx.file, 'utf8')).tickets[0].id, 'DEMO');
+  await fx.remove('DEMO');
+  fx.ctx.supervisor.launchPowershellJob = () => ({ jobId: 'no-child', pid: null });
+  await assert.rejects(create(), /TICKET_SAVED_LAUNCH_UNCONFIRMED/);
+});
+
+test('T-473: actual PowerShell child reads the selected ticket and Unicode instructions', async t => {
+  const fx = await ticketFixture473(t);
+  const hub = fx.ctx.roots.hubRoot;
+  fx.ctx.store.controlConfigPath = path.join(hub, 'fixture.json');
+  fx.ctx.supervisor = new ProcessSupervisor();
+  await fs.writeFile(path.join(hub, 'Invoke-AutoOrchestrator.ps1'), [
+    'param($Action,$TicketId,$ManifestPath,$Agent,$ControlConfigPath)',
+    '$ErrorActionPreference = "Stop"',
+    'if ($Action -cne "RunTicket") { throw "action" }',
+    '$ticket = (Get-Content -LiteralPath $ManifestPath -Raw -Encoding utf8 | ConvertFrom-Json).tickets | Where-Object id -CEQ $TicketId',
+    '[IO.File]::WriteAllText((Join-Path $PSScriptRoot "receipt.json"), (ConvertTo-Json -InputObject $ticket.acceptance))',
+  ].join('\n'));
+  const acceptance = ['Проверить шаг №1', 'Use fixture data only'];
+  const { job } = await fx.call('app_create_ai_ticket', {
+    id: 'DEMO', title: 'Demo', writeSet: ['src/example.mjs'], acceptance, runImmediately: true, confirmAction: true,
+  });
+  const record = fx.ctx.supervisor.jobs.get(job.jobId);
+  if (record.status === 'running') await new Promise(resolve => record.child.once('close', resolve));
+  assert.equal(record.status, 'completed', record.output);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(hub, 'receipt.json'), 'utf8')), acceptance);
 });
