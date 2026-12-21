@@ -1064,3 +1064,36 @@ test('T-455: Linter subtab exposes --fix autofix action (read-only codemods) and
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('T-469 import isolates composite values in both directions and preserves flat/nested parity', async () => {
+  const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
+  const original = structuredClone(base);
+  const size = { $type: 'dimension', $value: { value: 4, unit: 'px' } };
+  const flat = importVariablesToTokenDoc({ 'sample.gap': size }, base);
+  const nested = importVariablesToTokenDoc({ semantic: { sample: { gap: size } } }, base);
+  assert.equal(flat.ok, true);
+  assert.deepEqual(flat.importedKeys, ['sample.gap']);
+  assert.deepEqual(flat.mergedDoc, nested.mergedDoc);
+  size.$value.value = 8;
+  assert.equal(flat.mergedDoc.semantic.sample.gap.$value.value, 4);
+  flat.mergedDoc.semantic.sample.gap.$value.value = 12;
+  assert.equal(size.$value.value, 8);
+  assert.equal(nested.mergedDoc.semantic.sample.gap.$value.value, 4);
+  assert.deepEqual(base, original);
+});
+
+test('T-469 import rejects invalid, ambiguous and conflicting paths before applying changes', async () => {
+  const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
+  const original = structuredClone(base);
+  const item = { $type: 'number', $value: 2 };
+  for (const doc of [
+    [], { semantic: [] }, { semantic: null }, { 'sample..gap': item }, { '.gap': item },
+    { 'sample.gap': item, sample: { gap: item } }, { sample: item, 'sample.gap': item },
+    { 'sample.gap': item, sample: item }, { text: item }, { 'text.primary.size': item },
+    { 'sample.constructor': item }, { prototype: { gap: item } },
+    { sample: { $value: '#123456', $extensions: { 'com.df.modes': { constructor: '#123456' } } } },
+  ]) {
+    assert.throws(() => importVariablesToTokenDoc(doc, base), /VARIABLES_IMPORT_/);
+    assert.deepEqual(base, original);
+  }
+});

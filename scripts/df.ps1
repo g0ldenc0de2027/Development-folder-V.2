@@ -874,7 +874,10 @@ switch ($commandKey) {
                 if ($parsed.Switches['DryRun']) { $impArgs['DryRun'] = $true }
                 $res = Invoke-DfDesignImportVariables @impArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
-                if (-not $res.ok) { Fail 'DF_DESIGN_IMPORT_VARIABLES_CONTRAST_FAILED' }
+                if (-not $res.ok) {
+                    if ($res.errors -match '^VARIABLES_IMPORT_') { Fail 'DF_DESIGN_IMPORT_VARIABLES_INVALID_INPUT' }
+                    Fail 'DF_DESIGN_IMPORT_VARIABLES_CONTRAST_FAILED'
+                }
                 break
             }
             'study' {

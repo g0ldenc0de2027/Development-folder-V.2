@@ -165,6 +165,26 @@ try {
     $impOk = Invoke-DfJson @('design', 'import-variables', '-InPath', $varsPath, '-DryRun', '-Json')
     Assert-That ($impOk.ExitCode -eq 0 -and ($impOk.StdOut | ConvertFrom-Json).ok -eq $true) 'df design import-variables round-trips df-variables.dtcg.json'
 
+    $invalidVars = Join-Path $tmpRoot 'ошибка-токена.json'
+    $keptOutput = Join-Path $tmpRoot 'preserved.json'
+    [IO.File]::WriteAllText($invalidVars, '{"semantic":{"sample..gap":{"$type":"number","$value":2}}}')
+    [IO.File]::WriteAllText($keptOutput, '{"original":true}')
+    $invalidImport = Invoke-DfJson @('design', 'import-variables', '-InPath', $invalidVars, '-OutPath', $keptOutput, '-Json')
+    Assert-That ($invalidImport.ExitCode -eq 1) 'T-469 invalid path fails the CLI'
+    $invalidResult = $invalidImport.StdOut | ConvertFrom-Json
+    Assert-That ($invalidResult.ok -eq $false -and $null -eq $invalidResult.writtenPath -and
+        $invalidResult.errors[0] -ceq 'VARIABLES_IMPORT_INVALID_PATH' -and
+        $invalidImport.StdErr.Contains('DF_DESIGN_IMPORT_VARIABLES_INVALID_INPUT')) 'T-469 invalid input has a distinct diagnostic'
+    Assert-That ([IO.File]::ReadAllText($keptOutput) -ceq '{"original":true}') 'T-469 invalid input preserves existing output'
+
+    [IO.File]::WriteAllText($invalidVars, '{"semantic": "fixture-private-value"')
+    $malformed = Invoke-DfJson @('design', 'import-variables', '-InPath', $invalidVars, '-OutPath', $keptOutput, '-Json')
+    Assert-That ($malformed.ExitCode -eq 1 -and $malformed.StdOut.Length -gt 0 -and
+        ($malformed.StdOut | ConvertFrom-Json).errors[0] -ceq 'VARIABLES_IMPORT_INVALID_JSON' -and
+        $malformed.StdErr.Contains('DF_DESIGN_IMPORT_VARIABLES_INVALID_INPUT') -and
+        -not ($malformed.StdOut + $malformed.StdErr).Contains('fixture-private-value') -and
+        [IO.File]::ReadAllText($keptOutput) -ceq '{"original":true}') 'T-469 malformed document returns a safe JSON error without writes'
+
     $studyCss = Join-Path $tmpRoot 'study-sample.css'
     [IO.File]::WriteAllText($studyCss, ":root { font-family: `"Inter Variable`", sans-serif; } .box { padding: 8px; gap: 4px; color: #1B52BE; }`n", [Text.UTF8Encoding]::new($false))
     $studyRes = Invoke-DfJson @('design', 'study', '-TargetPath', $studyCss, '-ProjectId', 'reg-study', '-Json')

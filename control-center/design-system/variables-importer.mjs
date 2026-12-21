@@ -23,13 +23,55 @@ function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+class ImportInputError extends Error {}
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const reserved = new Set(['__proto__', 'constructor', 'prototype']);
+
+function checkSegment(part) {
+  if (!part.trim() || part.startsWith('$') || reserved.has(part)) {
+    throw new ImportInputError('VARIABLES_IMPORT_INVALID_PATH');
+  }
+}
+
+// Exported files use dotted names. Nested files must resolve to the same
+// unique leaves without turning an existing group into a token or vice versa.
+function validateEntries(entries, semantic) {
+  const leaves = new Set();
+  const groups = new Set();
+  for (const [key, token] of entries) {
+    let prefix = '';
+    let current = semantic;
+    const parts = key.split('.');
+    for (const [i, part] of parts.entries()) {
+      const last = i === parts.length - 1;
+      prefix = prefix ? `${prefix}.${part}` : part;
+      if (leaves.has(prefix) || (last && groups.has(prefix))) {
+        throw new ImportInputError('VARIABLES_IMPORT_PATH_CONFLICT');
+      }
+      (last ? leaves : groups).add(prefix);
+      if (current && Object.hasOwn(current, part)) {
+        current = current[part];
+        if (!isRecord(current) || Object.hasOwn(current, '$value') !== last) {
+          throw new ImportInputError('VARIABLES_IMPORT_PATH_CONFLICT');
+        }
+      } else {
+        current = undefined;
+      }
+    }
+    const modes = token.$extensions?.['com.df.modes'];
+    if (modes !== undefined) {
+      if (!isRecord(modes)) throw new ImportInputError('VARIABLES_IMPORT_INVALID_MODES');
+      for (const mode of Object.keys(modes)) checkSegment(mode);
+    }
+  }
+}
+
 function setNested(root, dottedKey, value) {
-  const parts = String(dottedKey || '').split('.').filter(Boolean);
-  if (parts.length === 0) return;
+  const parts = dottedKey.split('.');
   let cur = root;
   for (let i = 0; i < parts.length - 1; i++) {
     const k = parts[i];
-    if (!cur[k] || typeof cur[k] !== 'object') cur[k] = {};
+    if (!Object.hasOwn(cur, k)) cur[k] = {};
     cur = cur[k];
   }
   cur[parts[parts.length - 1]] = value;
@@ -47,6 +89,7 @@ function flattenImportedSemantic(node, prefix = '', out = []) {
   if (!node || typeof node !== 'object' || Array.isArray(node)) return out;
   for (const [k, v] of Object.entries(node)) {
     if (k.startsWith('$')) continue;
+    for (const segment of k.split('.')) checkSegment(segment);
     const key = prefix ? `${prefix}.${k}` : k;
     if (v && typeof v === 'object' && !Array.isArray(v) && Object.prototype.hasOwnProperty.call(v, '$value')) {
       out.push([key, v]);
@@ -58,8 +101,8 @@ function flattenImportedSemantic(node, prefix = '', out = []) {
 }
 
 export function importVariablesToTokenDoc(variablesJson, baseDoc) {
-  if (!variablesJson || typeof variablesJson !== 'object') {
-    throw new Error('VARIABLES_IMPORT_INVALID_JSON');
+  if (!isRecord(variablesJson)) {
+    throw new ImportInputError('VARIABLES_IMPORT_INVALID_JSON');
   }
   const merged = deepClone(baseDoc);
   const ext = merged.$extensions?.['com.df.design'];
@@ -68,10 +111,11 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
   }
   ext.themes = ext.themes || { light: {}, dark: {}, 'high-contrast': {} };
 
-  const semSource = variablesJson.semantic && typeof variablesJson.semantic === 'object'
-    ? variablesJson.semantic
-    : variablesJson;
+  const semSource = Object.hasOwn(variablesJson, 'semantic') ? variablesJson.semantic : variablesJson;
+  if (!isRecord(semSource)) throw new ImportInputError('VARIABLES_IMPORT_INVALID_JSON');
+  if (!isRecord(merged.semantic)) throw new Error('BASE_TOKENS_MISSING_SEMANTIC');
   const entries = flattenImportedSemantic(semSource);
+  validateEntries(entries, merged.semantic);
 
   const importedKeys = [];
   const skippedKeys = [];
@@ -84,7 +128,7 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
       if (modes && typeof modes === 'object') {
         for (const [modeName, modeVal] of Object.entries(modes)) {
           const hex = extractColorHex(modeVal);
-          if (hex && ext.themes[modeName]) {
+          if (hex && Object.hasOwn(ext.themes, modeName) && isRecord(ext.themes[modeName])) {
             ext.themes[modeName][key] = hex;
             applied = true;
           }
@@ -107,7 +151,7 @@ export function importVariablesToTokenDoc(variablesJson, baseDoc) {
         skippedKeys.push(key);
       }
     } else if (tokenNode.$value !== undefined) {
-      setNested(merged.semantic, key, { $type: type, $value: tokenNode.$value });
+      setNested(merged.semantic, key, { $type: type, $value: deepClone(tokenNode.$value) });
       importedKeys.push(key);
     } else {
       skippedKeys.push(key);
@@ -146,7 +190,13 @@ export function importVariablesFile({
   const absIn = path.resolve(inputPath);
   const inStat = fs.lstatSync(absIn);
   if (inStat.isSymbolicLink()) throw new Error(`SYMLINK_REJECTED:${absIn}`);
-  const varsDoc = JSON.parse(fs.readFileSync(absIn, 'utf8').replace(/^\uFEFF/, ''));
+  let varsDoc;
+  try {
+    varsDoc = JSON.parse(fs.readFileSync(absIn, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new ImportInputError('VARIABLES_IMPORT_INVALID_JSON');
+  }
   const baseDoc = JSON.parse(fs.readFileSync(path.resolve(baseTokensPath), 'utf8').replace(/^\uFEFF/, ''));
 
   const result = importVariablesToTokenDoc(varsDoc, baseDoc);
@@ -193,7 +243,16 @@ function main() {
     process.exit(2);
   }
 
-  const res = importVariablesFile({ inputPath, baseTokensPath, outPath, dryRun });
+  let res;
+  try {
+    res = importVariablesFile({ inputPath, baseTokensPath, outPath, dryRun });
+  } catch (error) {
+    if (!(error instanceof ImportInputError)) throw error;
+    res = {
+      schema: 'df-design-os/variables-import/v1.0', ok: false, dryRun,
+      importedCount: 0, skippedCount: 0, errors: [error.message], stats: null, writtenPath: null,
+    };
+  }
   if (jsonOut) {
     console.log(JSON.stringify(res, null, 2));
   } else {
