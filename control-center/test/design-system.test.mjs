@@ -1001,70 +1001,6 @@ test('Wave A (T-450) P01 & P02: portfolio registry refuses corrupt/unsupported/o
   }
 });
 
-test('T-455: Linter subtab exposes --fix autofix action (read-only codemods) and 8-axis 0..4 rubric', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-fix-ui-'));
-  try {
-    const roots = { pluginRoot: CC_ROOT, dataDir: tmpDir, v2Root: REPO_ROOT, configured: true };
-    const store = new ControlConfigStore({ roots });
-    const mod = createDesignSystemModule();
-    const ctx = { roots, store };
-
-    const slopSnippet = '<style>.box { color: #151A21; background: #FFFFFF; margin-left: 12px; transition: all .2s; }</style><div class="box">🚀 Lorem ipsum $1,234/mo</div>';
-    const lintRes = await mod.tools[0].handler({ action: 'lint_snippet', snippet: slopSnippet }, ctx);
-    assert.ok(lintRes.report.rubric && Object.keys(lintRes.report.rubric).length === 8);
-    for (const v of Object.values(lintRes.report.rubric)) {
-      assert.ok(Number.isInteger(v) && v >= 0 && v <= 4);
-    }
-    assert.equal(lintRes.report.rubric.truthfulness, 0);
-
-    const fixRes = await mod.tools[0].handler({ action: 'fix_snippet', snippet: slopSnippet }, ctx);
-    assert.equal(fixRes.fixed.changed, true);
-    assert.ok(fixRes.fixed.totalEdits >= 3);
-    assert.ok(fixRes.fixed.content.includes('margin-inline-start: 12px'));
-    assert.ok(fixRes.fixed.content.includes('var(--df-'));
-    assert.equal(/transition\s*:\s*all\b/i.test(fixRes.fixed.content), false);
-    assert.ok(fixRes.report.rubric && Object.keys(fixRes.report.rubric).length === 8);
-
-    // Idempotent on repeat
-    const fixAgain = await mod.tools[0].handler({ action: 'fix_snippet', snippet: fixRes.fixed.content }, ctx);
-    assert.equal(fixAgain.fixed.changed, false);
-    assert.equal(fixAgain.fixed.totalEdits, 0);
-
-    // Verified read-only in MCP server (no write token or confirmation required)
-    const mcpCtx = createControlCenterContext(roots);
-    const mcpServer = createControlCenterMcpServer(mcpCtx);
-    const callHandler = mcpServer._requestHandlers.get('tools/call');
-    assert.ok(callHandler);
-    const roRes = await callHandler({
-      method: 'tools/call',
-      params: { name: 'app_design_system_action', arguments: { action: 'fix_snippet', snippet: slopSnippet } },
-    });
-    assert.equal(Boolean(roRes?.isError), false);
-    assert.ok(roRes.structuredContent.fixed.totalEdits >= 3);
-
-    // View renders --fix button, 8 Russian rubric axes, applied fix summary, zero inline styles
-    const view = getView('design-system');
-    const html = view.render({
-      dsSubtab: 'linter',
-      dsLintSnippet: fixRes.fixed.content,
-      dsFixResult: fixRes.fixed,
-      dsLintResult: fixRes.report,
-      dashboard: { summaries: { 'design-system': (await mod.getSummary(ctx)).data } },
-    });
-    assert.ok(html.includes('Авто-исправить (--fix)'));
-    assert.ok(html.includes('data-action="ds-fix-lint"'));
-    assert.ok(html.includes('ds-rubric-grid'));
-    for (const label of ['Специфичность', 'Иерархия', 'Консистентность', 'Оригинальность', 'Крафт', 'Доступность (A11y)', 'Честность', 'Практичность']) {
-      assert.ok(html.includes(label), `Missing rubric axis label: ${label}`);
-    }
-    assert.ok(html.includes('/4'));
-    assert.ok(html.includes('Авто-исправление (--fix): применено'));
-    assert.equal(/\sstyle=/.test(html), false, 'Linter subtab must have zero inline style= attributes');
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
-});
-
 test('T-469 import isolates composite values in both directions and preserves flat/nested parity', async () => {
   const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
   const original = structuredClone(base);
@@ -1142,4 +1078,68 @@ test('T-469 preview reports actual writes by theme, skipped tokens and semantic 
   assert.equal(changed.status, 'changed');
   assert.equal(changed.after, '#EAEAEA');
   assert.equal(await fs.readFile(out, 'utf8'), 'kept');
+});
+
+test('T-455: Linter subtab exposes --fix autofix action (read-only codemods) and 8-axis 0..4 rubric', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-fix-ui-'));
+  try {
+    const roots = { pluginRoot: CC_ROOT, dataDir: tmpDir, v2Root: REPO_ROOT, configured: true };
+    const store = new ControlConfigStore({ roots });
+    const mod = createDesignSystemModule();
+    const ctx = { roots, store };
+
+    const slopSnippet = '<style>.box { color: #151A21; background: #FFFFFF; margin-left: 12px; transition: all .2s; }</style><div class="box">🚀 Lorem ipsum $1,234/mo</div>';
+    const lintRes = await mod.tools[0].handler({ action: 'lint_snippet', snippet: slopSnippet }, ctx);
+    assert.ok(lintRes.report.rubric && Object.keys(lintRes.report.rubric).length === 8);
+    for (const v of Object.values(lintRes.report.rubric)) {
+      assert.ok(Number.isInteger(v) && v >= 0 && v <= 4);
+    }
+    assert.equal(lintRes.report.rubric.truthfulness, 0);
+
+    const fixRes = await mod.tools[0].handler({ action: 'fix_snippet', snippet: slopSnippet }, ctx);
+    assert.equal(fixRes.fixed.changed, true);
+    assert.ok(fixRes.fixed.totalEdits >= 3);
+    assert.ok(fixRes.fixed.content.includes('margin-inline-start: 12px'));
+    assert.ok(fixRes.fixed.content.includes('var(--df-'));
+    assert.equal(/transition\s*:\s*all\b/i.test(fixRes.fixed.content), false);
+    assert.ok(fixRes.report.rubric && Object.keys(fixRes.report.rubric).length === 8);
+
+    // Idempotent on repeat
+    const fixAgain = await mod.tools[0].handler({ action: 'fix_snippet', snippet: fixRes.fixed.content }, ctx);
+    assert.equal(fixAgain.fixed.changed, false);
+    assert.equal(fixAgain.fixed.totalEdits, 0);
+
+    // Verified read-only in MCP server (no write token or confirmation required)
+    const mcpCtx = createControlCenterContext(roots);
+    const mcpServer = createControlCenterMcpServer(mcpCtx);
+    const callHandler = mcpServer._requestHandlers.get('tools/call');
+    assert.ok(callHandler);
+    const roRes = await callHandler({
+      method: 'tools/call',
+      params: { name: 'app_design_system_action', arguments: { action: 'fix_snippet', snippet: slopSnippet } },
+    });
+    assert.equal(Boolean(roRes?.isError), false);
+    assert.ok(roRes.structuredContent.fixed.totalEdits >= 3);
+
+    // View renders --fix button, 8 Russian rubric axes, applied fix summary, zero inline styles
+    const view = getView('design-system');
+    const html = view.render({
+      dsSubtab: 'linter',
+      dsLintSnippet: fixRes.fixed.content,
+      dsFixResult: fixRes.fixed,
+      dsLintResult: fixRes.report,
+      dashboard: { summaries: { 'design-system': (await mod.getSummary(ctx)).data } },
+    });
+    assert.ok(html.includes('Авто-исправить (--fix)'));
+    assert.ok(html.includes('data-action="ds-fix-lint"'));
+    assert.ok(html.includes('ds-rubric-grid'));
+    for (const label of ['Специфичность', 'Иерархия', 'Консистентность', 'Оригинальность', 'Крафт', 'Доступность (A11y)', 'Честность', 'Практичность']) {
+      assert.ok(html.includes(label), `Missing rubric axis label: ${label}`);
+    }
+    assert.ok(html.includes('/4'));
+    assert.ok(html.includes('Авто-исправление (--fix): применено'));
+    assert.equal(/\sstyle=/.test(html), false, 'Linter subtab must have zero inline style= attributes');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });
