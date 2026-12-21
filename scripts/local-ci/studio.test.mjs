@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {once} from 'node:events'
@@ -51,6 +51,46 @@ test('R22–24 changed base, revoked decision, lost response and newer branch',a
   assert.equal(afterMerge(p,main),'CLEANUP_ELIGIBLE')
   assert.equal(afterMerge(p,{...main,tree:p.head}),'INCIDENT')
   assert.equal(afterMerge(p,{...main,branch:p.tree}),'KEEP_BRANCH')
+})
+test('T-466 invalid merge records return INCIDENT without invoking accessors',()=>{
+  const {policy:p}=bundle()
+  const actual={repository:p.repository,sha:p.merge,checkedSha:p.merge,ci:'success',tree:p.tree,parent:p.base,branch:p.head,inUse:false}
+  let reads=0
+  for(const [value,run,fields] of [
+    [p,policy=>afterMerge(policy,actual),['repository','tree','head','base']],
+    [actual,result=>afterMerge(p,result),Object.keys(actual)]
+  ]){
+    for(const bad of [null,undefined,false,0,'',{},Object.assign([],value),Object.create(value),
+      new Proxy(value,{getPrototypeOf(){throw Error('unavailable')}})]){
+      assert.equal(run(bad),'INCIDENT')
+    }
+    for(const key of fields){
+      const copy={...value}
+      delete copy[key]
+      const optional=['branch','inUse'].includes(key)
+      assert.equal(run(copy),optional?'KEEP_BRANCH':'INCIDENT',key)
+      Object.defineProperty(copy,key,{get(){reads++;throw Error('adapter')}})
+      assert.equal(run(copy),'INCIDENT',key)
+    }
+    assert.equal(run(Object.assign(Object.create(null),value)),'CLEANUP_ELIGIBLE')
+  }
+  assert.equal(reads,0)
+  assert.equal(afterMerge(p,{...actual,inUse:true}),'KEEP_BRANCH')
+})
+test('T-466 studio show distinguishes omitted actual from malformed merge evidence',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'studio-проверка-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=join(dir,'db.sqlite'), report=join(dir,'report.json')
+  const input=bundle(), p=input.policy
+  const main={repository:p.repository,sha:p.merge,checkedSha:p.merge,ci:'success',tree:p.tree,parent:p.base,branch:p.head,inUse:false}
+  for(const [actual,expected] of [[undefined,'VERIFIED'],[null,'INCIDENT'],[false,'INCIDENT'],[0,'INCIDENT'],
+    ['','INCIDENT'],[[],'INCIDENT'],[main,'CLEANUP_ELIGIBLE'],[{...main,inUse:true},'KEEP_BRANCH']]){
+    writeFileSync(report,JSON.stringify({...input,actual}))
+    const child=spawnSync(process.execPath,[join(import.meta.dirname,'studio.mjs'),'show',file,report],
+      {encoding:'utf8',timeout:15000})
+    assert.equal(child.status,0,child.error?.message)
+    assert.equal(JSON.parse(child.stdout).review.result,expected,JSON.stringify(actual))
+  }
 })
 test('R26 group 100 events without dropping recovery',()=>{
   const events=Array.from({length:100},()=>({run:'a',kind:'blocked'}))

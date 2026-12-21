@@ -44,7 +44,28 @@ export function verify(policy, reports, checks) {
   return {basis:billing?'LOCAL_BILLING':'CLOUD',digest:fingerprint([policy,checks])}
 }
 
+// Snapshot just the fields used below. Adapter records can contain getters or
+// throw during reflection. Missing branch metadata must leave the branch intact.
+function mergeFields(record,keys) {
+  if(record===null || typeof record!=='object' || Array.isArray(record)) return null
+  try {
+    const proto=Object.getPrototypeOf(record)
+    if(proto!==null && proto!==Object.prototype) return null
+    const fields=Object.create(null)
+    for(const key of keys) {
+      const field=Object.getOwnPropertyDescriptor(record,key)
+      if(!field) continue
+      if(!Object.hasOwn(field,'value')) return null
+      fields[key]=field.value
+    }
+    return fields
+  } catch { return null }
+}
+
 export function afterMerge(policy, actual) {
+  policy=mergeFields(policy,['repository','tree','head','base'])
+  actual=mergeFields(actual,['repository','sha','tree','checkedSha','ci','parent','branch','inUse'])
+  if(!policy || !actual) return 'INCIDENT'
   if(typeof policy.repository!=='string' || !policy.repository || actual.repository!==policy.repository ||
     !revision(policy.tree) || !revision(policy.head) || !revision(actual.sha) ||
     actual.tree!==policy.tree || actual.checkedSha!==actual.sha || actual.ci!=='success' ||

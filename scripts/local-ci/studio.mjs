@@ -65,10 +65,11 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     data.resources={cpu:os.availableParallelism(),free:os.freemem(),disk:disk.bavail*disk.bsize}
     if(report) {
       try {
-        const {policy,reports,checks,actual}=JSON.parse(readFileSync(report,'utf8'))
+        const input=JSON.parse(readFileSync(report,'utf8'))
+        const {policy,reports,checks}=input
         const proof=verify(policy,reports,checks)
         data.review={...proof,repository:policy.repository,head:policy.head,
-          result:actual?afterMerge(policy,actual):'VERIFIED'}
+          result:Object.hasOwn(input,'actual')?afterMerge(policy,input.actual):'VERIFIED'}
       } catch { data.review={result:'BLOCKED'} }
     }
     return data
