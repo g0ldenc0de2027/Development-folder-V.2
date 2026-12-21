@@ -1001,6 +1001,44 @@ test('Wave A (T-450) P01 & P02: portfolio registry refuses corrupt/unsupported/o
   }
 });
 
+test('T-469 portfolio lock retries Windows sharing errors and preserves a live lock', async t => {
+  const io = (await import('node:fs')).default;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-lock-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'sample.json');
+  const lock = target + '.lock';
+  const register = () => registerPortfolioFingerprint({ project_id: 'demo', archetype: 'editorial-swiss' }, target);
+  const open = io.openSync;
+  let tries = 0;
+  let mode = 'sharing';
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  t.mock.method(io, 'openSync', (file, flags, ...rest) => {
+    if (file === lock && flags === 'wx') {
+      tries++;
+      if (mode === 'sharing' && tries === 1 && process.platform === 'win32') fail('EPERM');
+      if (mode === 'occupied' && tries === 2) {
+        assert.ok(io.existsSync(lock), 'live holder lost its lock');
+        fail('EACCES');
+      }
+    }
+    return open(file, flags, ...rest);
+  });
+  register();
+  assert.equal(tries, process.platform === 'win32' ? 2 : 1);
+  const before = await fs.readFile(target);
+  const write = t.mock.method(io, 'writeSync', () => fail('EPERM'));
+  try { assert.throws(register, /EPERM/); } finally { write.mock.restore(); }
+  assert.equal(io.existsSync(lock), false);
+  assert.deepEqual(await fs.readFile(target), before);
+  const owner = JSON.stringify({ pid: process.pid, createdAtMs: Date.now() - 60000 });
+  await fs.writeFile(lock, owner, { flag: 'wx' });
+  mode = 'occupied';
+  tries = 0;
+  assert.throws(register, /EACCES/);
+  assert.equal(await fs.readFile(lock, 'utf8'), owner);
+  assert.deepEqual(await fs.readFile(target), before);
+});
+
 test('T-469 import isolates composite values in both directions and preserves flat/nested parity', async () => {
   const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
   const original = structuredClone(base);
