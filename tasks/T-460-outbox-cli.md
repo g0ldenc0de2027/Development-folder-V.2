@@ -14,7 +14,11 @@
 - `scripts/lib/OperatorDeskLifecycle.ps1`
 - `tests/df-desk-checks.ps1`
 
+- `tests/df-readiness-checks.ps1`
+
 ## Приёмка
+
+- KIMI-03. Проверять статус повреждённой фикстуры отдельно от readiness. Предупреждения npm в stderr не должны мешать разбору JSON из stdout.
 
 - KIMI-01. Сохранить массив ID при передаче в Node независимо от режима аргументов PowerShell.
 - CLI-01. Передать код дочернего процесса при отказе, сохранить успешные вызовы и диагностику.
