@@ -26,6 +26,8 @@ async function readJsonFile(filePath) {
   }
 }
 
+const FINDING_ID = /^[a-zA-Z0-9._-]{2,64}$/u;
+
 export function createDesignSystemModule() {
   return {
     id: 'design-system',
@@ -56,7 +58,7 @@ export function createDesignSystemModule() {
                 'set_advisor_decision',
               ],
             },
-            findingId: { type: 'string', pattern: '^[a-zA-Z0-9._-]{2,64}$', maxLength: 64 },
+            findingId: { type: 'string', pattern: FINDING_ID.source, maxLength: 64 },
             decision: { type: 'string', enum: ['accepted', 'deferred', 'dismissed'] },
             query: { type: 'string', maxLength: 160 },
             domain: { type: 'string', maxLength: 160 },
@@ -188,9 +190,9 @@ export function createDesignSystemModule() {
 
           if (action === 'set_advisor_decision') {
             if (!ctx?.store) throw new Error('CONFIG_STORE_UNAVAILABLE');
-            const fid = String(args?.findingId || '').trim();
+            const fid = args?.findingId;
             const dec = String(args?.decision || '').trim();
-            if (!/^[a-z0-9._-]{2,64}$/i.test(fid)) throw new Error('INVALID_ADVISOR_FINDING_ID');
+            if (typeof fid !== 'string' || !FINDING_ID.test(fid)) throw new Error('INVALID_ADVISOR_FINDING_ID');
             if (!['accepted', 'deferred', 'dismissed'].includes(dec)) throw new Error('INVALID_ADVISOR_DECISION');
             const updated = await ctx.store.mutateControlConfig((cfg) => {
               const prev = cfg.designSystem || { enabled: true, theme: 'auto', density: 'comfortable', accentId: 'blue', previewRtl: false, advisorDecisions: {} };
