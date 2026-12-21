@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { isCtrl03ProtectedPath, readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import { isCtrl03ProtectedPath, readJsonSafe, readJsonStrict, withFileLock, writeJsonAtomic } from '../core/config-store.mjs';
 import { runDfCli } from '../core/df-runner.mjs';
 import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
 import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
@@ -168,6 +168,27 @@ async function collectCanonicalV2Tasks(v2Root) {
     items: parsedCards.slice(0, 80),
     worktrees,
   };
+}
+
+async function readTicketManifest(file) {
+  const missing = Symbol('missing');
+  let data;
+  try {
+    data = await readJsonStrict(file, missing);
+  } catch (cause) {
+    throw new Error('INVALID_TICKET_MANIFEST:READ_FAILED', { cause });
+  }
+  if (data === missing) return null;
+  if (!Array.isArray(data?.tickets)) throw new Error('INVALID_TICKET_MANIFEST:SHAPE');
+  const ids = new Set();
+  for (const ticket of data.tickets) {
+    const id = ticket?.id;
+    if (typeof id !== 'string' || !id.trim() || ids.has(id.trim().toUpperCase())) {
+      throw new Error('INVALID_TICKET_MANIFEST:ID');
+    }
+    ids.add(id.trim().toUpperCase());
+  }
+  return data;
 }
 
 export function createQueueWorkbenchesModule() {
@@ -381,65 +402,67 @@ export function createQueueWorkbenchesModule() {
           }
 
           const manifestPath = path.join(roots.hubRoot, manifestName);
-          let manifest = await readJsonSafe(manifestPath, null);
-          if (!manifest || typeof manifest !== 'object') {
-            manifest = {
-              schemaVersion: 1,
-              releaseTarget: '1.0.0-v3.27',
-              wave: manifestName.replace(/\.json$/i, ''),
-              repositories: {
-                V2: roots.v2Root || '',
-                KB: roots.kbRoot || '',
-              },
-              tickets: [],
-            };
-          }
-          if (!Array.isArray(manifest.tickets)) manifest.tickets = [];
-          if (manifest.tickets.some((t) => t.id === id)) {
-            throw new Error(`DUPLICATE_TICKET_ID:${id}`);
-          }
-
-          const pwsh = resolvePwshExecutable();
-          const defaultTest = (args?.repo || 'V2') === 'KB'
-            ? `& '${pwsh}' -NoLogo -NoProfile -File scripts/kb.ps1 check`
-            : `& '${pwsh}' -NoLogo -NoProfile -File tests/df-cli-regressions.ps1`;
-
-          const shouldRunImmediately = Boolean(args?.runImmediately && !cfg.queuePaused);
-          const launchAgent = String(args?.agent || 'auto').trim().toLowerCase();
-          if (shouldRunImmediately) {
-            if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(launchAgent)) {
-              throw new Error('INVALID_AGENT_ID');
+          const { newTicket, shouldRunImmediately, launchAgent } = await withFileLock(manifestPath + '.lock', async () => {
+            let manifest = await readTicketManifest(manifestPath);
+            if (!manifest) {
+              manifest = {
+                schemaVersion: 1,
+                releaseTarget: '1.0.0-v3.27',
+                wave: manifestName.replace(/\.json$/i, ''),
+                repositories: {
+                  V2: roots.v2Root || '',
+                  KB: roots.kbRoot || '',
+                },
+                tickets: [],
+              };
             }
-            const runningIds = supervisor.listJobs().filter((j) => j.status === 'running' && j.ticketId).map((j) => j.ticketId);
-            const candidateSet = new Set(writeSet.map((p) => p.toLowerCase()));
-            for (const otherId of runningIds) {
-              const other = manifest.tickets.find((t) => t.id === otherId);
-              const overlap = (other?.writeSet || []).some((p) => candidateSet.has(normalizeRepoPath(p).toLowerCase()));
-              if (overlap) {
-                throw new Error(`WRITESET_COLLISION_WITH_RUNNING:${otherId}`);
+            if (manifest.tickets.some((t) => t.id.trim().toUpperCase() === id)) {
+              throw new Error(`DUPLICATE_TICKET_ID:${id}`);
+            }
+
+            const pwsh = resolvePwshExecutable();
+            const defaultTest = (args?.repo || 'V2') === 'KB'
+              ? `& '${pwsh}' -NoLogo -NoProfile -File scripts/kb.ps1 check`
+              : `& '${pwsh}' -NoLogo -NoProfile -File tests/df-cli-regressions.ps1`;
+
+            const shouldRunImmediately = Boolean(args?.runImmediately && !cfg.queuePaused);
+            const launchAgent = String(args?.agent || 'auto').trim().toLowerCase();
+            if (shouldRunImmediately) {
+              if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(launchAgent)) {
+                throw new Error('INVALID_AGENT_ID');
+              }
+              const runningIds = supervisor.listJobs().filter((j) => j.status === 'running' && j.ticketId).map((j) => j.ticketId);
+              const candidateSet = new Set(writeSet.map((p) => p.toLowerCase()));
+              for (const otherId of runningIds) {
+                const other = manifest.tickets.find((t) => t.id === otherId);
+                const overlap = (other?.writeSet || []).some((p) => candidateSet.has(normalizeRepoPath(p).toLowerCase()));
+                if (overlap) {
+                  throw new Error(`WRITESET_COLLISION_WITH_RUNNING:${otherId}`);
+                }
               }
             }
-          }
 
-          const newTicket = {
-            id,
-            repo: args?.repo === 'KB' ? 'KB' : 'V2',
-            taskId: String(args?.taskId || 'T-999').trim(),
-            slug: String(args?.slug || id.toLowerCase()).trim().replace(/[^a-z0-9-]/g, '-'),
-            title,
-            priority: ['P0', 'P1', 'P2'].includes(args?.priority) ? args.priority : 'P1',
-            riskProfile: ['Lite', 'Standard', 'Full'].includes(args?.riskProfile) ? args.riskProfile : 'Standard',
-            recommendedAgents: ['Chat GPT', 'Antigravity', 'Claude Code'],
-            findings: [],
-            writeSet,
-            acceptance: Array.isArray(args?.acceptance) && args.acceptance.length > 0
-              ? args.acceptance.map((s) => String(s).trim()).filter(Boolean)
-              : [title],
-            testCommand: validatedCustomTestCmd || defaultTest,
-          };
+            const newTicket = {
+              id,
+              repo: args?.repo === 'KB' ? 'KB' : 'V2',
+              taskId: String(args?.taskId || 'T-999').trim(),
+              slug: String(args?.slug || id.toLowerCase()).trim().replace(/[^a-z0-9-]/g, '-'),
+              title,
+              priority: ['P0', 'P1', 'P2'].includes(args?.priority) ? args.priority : 'P1',
+              riskProfile: ['Lite', 'Standard', 'Full'].includes(args?.riskProfile) ? args.riskProfile : 'Standard',
+              recommendedAgents: ['Chat GPT', 'Antigravity', 'Claude Code'],
+              findings: [],
+              writeSet,
+              acceptance: Array.isArray(args?.acceptance) && args.acceptance.length > 0
+                ? args.acceptance.map((s) => String(s).trim()).filter(Boolean)
+                : [title],
+              testCommand: validatedCustomTestCmd || defaultTest,
+            };
 
-          manifest.tickets.push(newTicket);
-          await writeJsonAtomic(manifestPath, manifest);
+            manifest.tickets.push(newTicket);
+            await writeJsonAtomic(manifestPath, manifest);
+            return { newTicket, shouldRunImmediately, launchAgent };
+          }, 'TICKET_MANIFEST');
           await store.appendOperatorAudit('create_ai_ticket', id, `manifest=${manifestName}, files=${writeSet.length}`);
 
           let launchedJob = null;
@@ -489,17 +512,19 @@ export function createQueueWorkbenchesModule() {
           const manifestName = String(args?.manifestName || '').trim();
           if (!/^tickets[a-zA-Z0-9._-]*\.json$/.test(manifestName)) throw new Error('INVALID_MANIFEST_NAME');
 
-          const isRunning = supervisor.listJobs().some((j) => j.status === 'running' && j.ticketId === ticketId);
-          if (isRunning) throw new Error('CANNOT_DELETE_RUNNING_TICKET');
-
           const manifestPath = path.join(roots.hubRoot, manifestName);
-          const manifest = await readJsonSafe(manifestPath, null);
-          if (!manifest || !Array.isArray(manifest.tickets)) throw new Error('MANIFEST_NOT_FOUND');
-          const before = manifest.tickets.length;
-          manifest.tickets = manifest.tickets.filter((t) => t.id !== ticketId);
-          if (manifest.tickets.length === before) throw new Error(`TICKET_NOT_FOUND:${ticketId}`);
+          await withFileLock(manifestPath + '.lock', async () => {
+            const isRunning = supervisor.listJobs().some((j) => j.status === 'running' && j.ticketId === ticketId);
+            if (isRunning) throw new Error('CANNOT_DELETE_RUNNING_TICKET');
 
-          await writeJsonAtomic(manifestPath, manifest);
+            const manifest = await readTicketManifest(manifestPath);
+            if (!manifest) throw new Error('MANIFEST_NOT_FOUND');
+            const before = manifest.tickets.length;
+            manifest.tickets = manifest.tickets.filter((t) => t.id !== ticketId);
+            if (manifest.tickets.length === before) throw new Error(`TICKET_NOT_FOUND:${ticketId}`);
+
+            await writeJsonAtomic(manifestPath, manifest);
+          }, 'TICKET_MANIFEST');
           await store.appendOperatorAudit('delete_ai_ticket', ticketId, `manifest=${manifestName}`);
           return { ok: true, ticketId, manifestName };
         },

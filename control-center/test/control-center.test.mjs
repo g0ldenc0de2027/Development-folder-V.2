@@ -7927,3 +7927,66 @@ test('Audit A3 Wave D (T-454) D01: detectRuntimeMode and createDesktopHttpTransp
   assert.equal(await tr.openWorkspaceFile('C:/x'), false);
   assert.equal(await tr.sendCoordinatorMessage('hi'), false);
 });
+
+async function ticketFixture473(t) {
+  const hubRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t473-'));
+  t.after(() => fs.rm(hubRoot, { recursive: true, force: true }));
+  const manifestName = 'tickets-fixture.json';
+  const audit = [];
+  const ctx = {
+    roots: { hubRoot }, supervisor: { listJobs: () => [] },
+    store: { readControlConfig: async () => ({ ctrl03ProtectedPaths: [] }), appendOperatorAudit: async (...args) => audit.push(args) },
+  };
+  const call = (name, args) => createQueueWorkbenchesModule().tools.find(tool => tool.name === name).handler({ manifestName, ...args }, ctx);
+  return {
+    file: path.join(hubRoot, manifestName), audit, call, ctx,
+    create: id => call('app_create_ai_ticket', { id, title: id, writeSet: ['src/example.mjs'], acceptance: ['Проверка ' + id] }),
+    remove: ticketId => call('app_delete_ai_ticket', { ticketId, confirmAction: true }),
+  };
+}
+
+test('T-473: corrupt or ambiguous manifests are preserved on create and delete', async t => {
+  const fx = await ticketFixture473(t);
+  for (const text of ['{"tickets":', 'null', '[]', '{}', '{"tickets":{}}', '{"tickets":[null]}',
+    '{"tickets":[{"id":"ONE"},{"id":"ONE"}]}']) {
+    await fs.writeFile(fx.file, text);
+    for (const change of [fx.create, fx.remove]) {
+      await assert.rejects(change('ONE'), /INVALID_TICKET_MANIFEST/);
+      assert.equal(await fs.readFile(fx.file, 'utf8'), text);
+    }
+  }
+  assert.equal(fx.audit.length, 0);
+});
+
+test('T-473: independent clients preserve mixed edits, metadata and operator instructions', async t => {
+  const fx = await ticketFixture473(t);
+  await fs.writeFile(fx.file, '\uFEFF' + JSON.stringify({ extra: 42, tickets: [{ id: 'OLD' }] }));
+  await Promise.all([fx.create('ONE'), fx.create('TWO'), fx.remove('OLD')]);
+  const results = await Promise.allSettled([fx.create('THREE'), fx.create('THREE')]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.match(results.find(r => r.status === 'rejected').reason.message, /DUPLICATE_TICKET_ID/);
+  const doc = JSON.parse(await fs.readFile(fx.file, 'utf8'));
+  assert.equal(doc.extra, 42);
+  assert.deepEqual(doc.tickets.map(x => x.id).sort(), ['ONE', 'THREE', 'TWO']);
+  for (const ticket of doc.tickets) assert.deepEqual(ticket.acceptance, ['Проверка ' + ticket.id]);
+  assert.equal(fx.audit.length, 4);
+});
+
+test('T-473: launch receives a readable manifest with exact instructions, never shell arguments', async t => {
+  const fx = await ticketFixture473(t);
+  const acceptance = ['Задание', '[DF · skill-demo]', 'Проверить пример №1'];
+  let snapshot;
+  fx.ctx.supervisor.launchPowershellJob = job => {
+    assert.equal(job.ticketId, 'DEMO');
+    assert.ok(!job.args.some(arg => acceptance.includes(arg)));
+    const file = job.args[job.args.indexOf('-ManifestPath') + 1];
+    assert.equal(file, fx.file);
+    snapshot = fs.readFile(file, 'utf8');
+    return { jobId: 'fixture' };
+  };
+  const result = await fx.call('app_create_ai_ticket', {
+    id: 'DEMO', title: 'Example', writeSet: ['src/example.mjs'], acceptance, runImmediately: true, confirmAction: true,
+  });
+  assert.equal(result.job.jobId, 'fixture');
+  assert.deepEqual(JSON.parse(await snapshot).tickets[0].acceptance, acceptance);
+});
