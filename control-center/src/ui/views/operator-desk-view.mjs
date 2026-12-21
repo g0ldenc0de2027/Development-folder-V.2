@@ -80,6 +80,7 @@ function renderTaskScreen(dashboard, state) {
           <label class="section-sub" for="operator-task-draft">Черновик задачи (сохраняется при переключении вкладок и рестарте)</label>
           <textarea id="operator-task-draft" class="input" rows="5" style="width:100%;margin-top:6px;" data-action="operator-draft-input" placeholder="Опишите ожидаемый результат своими словами...">${esc(draft)}</textarea>
           ${taskContextHtml(state)}
+          <button type="button" class="btn btn-primary" data-action="prepare-operator-ticket">Подготовить задание для ИИ</button>
           <div class="inline-actions" style="margin-top:8px;">
             <button type="button" class="btn btn-sm btn-primary" data-action="set-operator-screen" data-screen="decision">Перейти к выбору решения</button>
           </div>

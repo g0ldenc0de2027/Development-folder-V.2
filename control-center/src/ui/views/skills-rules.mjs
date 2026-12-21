@@ -77,6 +77,13 @@ export function taskContext(state, catalog = bundled, storage) {
   });
 }
 
+export function prepareOperatorTicket(state, catalog = bundled, storage) {
+  const draft = (state.operatorDraft || '').trim();
+  if (!draft) return null;
+  const items = taskContext(state, catalog, storage);
+  return { title: draft.split(/\r?\n/)[0], packet: [draft, ...items.map(i => i.text)].join('\n\n'), count: items.length };
+}
+
 export function taskContextHtml(state, catalog = bundled, storage) {
   const items = taskContext(state, catalog, storage);
   return `<details class="sr-panel"><summary>SKILLS and RULES · включено ${items.length}</summary>

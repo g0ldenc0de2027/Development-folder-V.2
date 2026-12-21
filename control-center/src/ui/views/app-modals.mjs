@@ -63,6 +63,7 @@ export function renderAppModals(state) {
       </div>`;
   }
   if (state.createAiTicketModal) {
+    const prepared = state.createAiTicketModal === true ? null : state.createAiTicketModal;
     const fleet = state.dashboard?.summaries?.['fleet-models'] || {};
     const allProviders = [...(fleet.primary || []), ...(fleet.extended || [])];
     const manifests = state.dashboard?.summaries?.['queue-workbenches']?.manifests || [];
@@ -76,14 +77,15 @@ export function renderAppModals(state) {
               <div class="field"><label>Task ID (карточка)</label><input class="input mono" id="nt-taskid" placeholder="T-254" /></div>
               <div class="field"><label>Репо</label><select class="select" id="nt-repo"><option value="V2">Development folder V.2</option><option value="KB">Knowledge_Base</option></select></div>
             </div>
-            <div class="field"><label>Заголовок задачи</label><input class="input" id="nt-title" placeholder="Что нужно реализовать или исправить..." /></div>
+            <div class="field"><label>Заголовок задачи</label><input class="input" id="nt-title" value="${esc(prepared?.title || '')}" placeholder="Что нужно реализовать или исправить..." /></div>
             <div class="field-row">
               <div class="field"><label>Приоритет</label><select class="select" id="nt-prio"><option value="P0">P0 (Critical)</option><option value="P1" selected>P1 (Standard)</option><option value="P2">P2 (Normal)</option></select></div>
               <div class="field"><label>Risk Profile</label><select class="select" id="nt-risk"><option value="Lite">Lite</option><option value="Standard" selected>Standard</option><option value="Full">Full</option></select></div>
               <div class="field"><label>Манифест</label><input class="input mono" id="nt-manifest" value="${esc(state.selectedManifest || manifests[0] || 'tickets-custom.json')}" /></div>
             </div>
             <div class="field"><label>Зона файлов WriteSet (по одному пути на строку, кроме защищённых CTRL-03)</label><textarea class="input mono" rows="3" id="nt-writeset" placeholder="scripts/lib/MyModule.psm1&#10;tests/my-regressions.ps1&#10;tasks/T-254-my-fix.md"></textarea></div>
-            <div class="field"><label>Критерии приёмки / ТЗ для ИИ (по одному пункту на строку)</label><textarea class="input" rows="3" id="nt-acc" placeholder="1. Добавить тест...&#10;2. Реализовать функцию..."></textarea></div>
+            <div class="field"><label>Критерии приёмки / ТЗ для ИИ (по одному пункту на строку)</label><textarea class="input" rows="${prepared ? 10 : 3}" id="nt-acc" placeholder="1. Добавить тест...&#10;2. Реализовать функцию...">${esc(prepared?.packet || '')}</textarea>
+              ${prepared ? `<p class="section-sub">SKILLS and RULES · ${prepared.count} инструкций. Проверьте текст перед созданием. Запуск ИИ по умолчанию выключен.</p>` : ''}</div>
             <div class="field"><label>Команда проверки тестов (опционально)</label><input class="input mono" id="nt-testcmd" placeholder="Оставьте пустым для дефолтного прогона" /></div>
             <div class="field-row">
               <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="nt-run-now" /> <span>Сразу подготовить воркбенч и запустить ИИ</span></label>

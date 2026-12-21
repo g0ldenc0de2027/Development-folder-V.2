@@ -216,3 +216,25 @@ test('T-472: switches select saved versions, deletion requires confirmation and 
   assert.ok(!enabled().includes(key));
   assert.ok(!renderSkillsRules({}, catalog, store).includes('New rule'));
 });
+
+import { prepareOperatorTicket } from '../src/ui/views/skills-rules.mjs';
+import { renderAppModals } from '../src/ui/views/app-modals.mjs';
+
+test('T-472: ticket preview freezes selected instructions and does not enable execution', async () => {
+  const catalog = await buildSkillsRules(loadCatalogFile);
+  const store = catalogStorage();
+  const state = { dashboard: { summaries: {} }, operatorDraft: '  ' };
+  assert.equal(prepareOperatorTicket(state, catalog, store), null);
+  state.operatorDraft = 'Example "title"\n</textarea><script>bad()</script>';
+  handleSkillsRules('sr-toggle', 'rule-1', state, catalog, store);
+  state.createAiTicketModal = prepareOperatorTicket(state, catalog, store);
+  handleSkillsRules('sr-toggle', 'rule-1', state, catalog, store);
+  assert.equal(prepareOperatorTicket(state, catalog, store).count, 0);
+  const html = renderAppModals(state);
+  assert.match(html, /id="nt-title" value="Example &quot;title&quot;"/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /· rule-1\]/);
+  assert.doesNotMatch(html, /· rule-2\]|<script>|id="nt-run-now"[^>]*checked/);
+  state.createAiTicketModal = true;
+  assert.doesNotMatch(renderAppModals(state), /Example|· rule-1\]/);
+});
