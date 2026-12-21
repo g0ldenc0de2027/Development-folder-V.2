@@ -8,6 +8,19 @@ button:hover,button[aria-pressed=true]{background:#82efd1;color:#10242b}
 :focus-visible{outline:3px solid #ffca77;outline-offset:3px}h1{font-size:clamp(24px,4vw,38px)}strong{color:#82efd1}
 article{border:1px solid #354861;background:#172536;padding:18px;border-radius:14px;margin:12px 0;overflow-wrap:anywhere}
 small{display:block;color:#bacce1}#message{color:#ffcf8b}main{margin-top:25px}p{margin:.4em 0}
+.review{--accent:#82efd1;padding:clamp(16px,3vw,32px);border-top:3px solid var(--accent)}
+.review[data-tone=warning]{--accent:#ffcf8b}.review[data-tone=error]{--accent:#ffaca9}
+.review[data-tone=neutral]{--accent:#b7d4ff}
+.review .line{justify-content:space-between;color:#bacce1;font-size:.9rem}
+.review code{color:var(--accent);font:600 .84rem/1.5 Consolas,monospace;letter-spacing:.03em}
+.review h2{font-size:clamp(1.35rem,3vw,1.9rem);line-height:1.2;margin:1rem 0 .6rem}
+.review p{max-width:70ch}.review aside{margin:1.3rem 0;padding:.9rem 1rem;border-left:3px solid var(--accent);background:#101c2a;border-radius:0 8px 8px 0}
+.review aside strong{color:var(--accent);font-size:.9rem}
+.review details{margin-top:.85rem}
+.review summary{padding:.8rem 0;color:#cfe4ff;cursor:pointer;width:fit-content}
+.review dl{display:grid;grid-template-columns:minmax(8em,auto) minmax(0,1fr);gap:.7rem 1.4rem;margin:.3rem 0 1rem}
+.review dt{color:#bacce1}.review dd{margin:0;font:.92rem/1.6 Consolas,monospace;user-select:all}
+@media(max-width:640px){.review dl{grid-template-columns:minmax(0,1fr);gap:.2rem}.review dd{margin-bottom:.55rem}}
 </style>
 <header><strong>DF　/　LOCAL CI</strong><button id="lang">English</button></header>
 <h1></h1><div class="line"><select id="project"></select><button id="refresh"></button></div>
@@ -26,6 +39,53 @@ function add(parent,tag,text,fn){
  const el=document.createElement(tag);el.textContent=text
  if(fn) el.onclick=fn
  parent.append(el);return el
+}
+const outcomes={
+ VERIFIED:['neutral',['Комплект проверен','Bundle verified'],
+   ['Проверка комплекта прошла. Слияние ещё не подтверждено.','The bundle passed verification. The merge is still unconfirmed.'],
+   ['После слияния добавьте данные основной ветки и повторите сверку.','After merging, add the main branch results and check again.']],
+ INCIDENT:['error',['Слияние не подтверждено','Merge not confirmed'],
+   ['Данные о слиянии неполны или расходятся с ожидаемым результатом.','Merge data is incomplete or differs from the expected result.'],
+   ['Сохраните ветку. Сверьте репозиторий, коммит, дерево файлов и результат CI с основной веткой.','Keep the branch. Compare the repository, commit, file tree and CI result against the main branch.']],
+ KEEP_BRANCH:['warning',['Сохраните ветку','Keep the branch'],
+   ['Комплект подтверждает слияние. Условия удаления ветки не подтверждены.','The bundle confirms the merge. Branch cleanup conditions remain unconfirmed.'],
+   ['Проверьте, не появились ли новые коммиты и свободна ли ветка.','Check for new commits and confirm that the branch is no longer in use.']],
+ CLEANUP_ELIGIBLE:['ok',['Условия очистки выполнены','Cleanup conditions met'],
+   ['По данным комплекта слияние прошло проверку, ветка свободна и не изменилась.','The bundle indicates a verified merge and an unchanged branch that is no longer in use.'],
+   ['Перед удалением повторно проверьте состояние ветки в Git и полномочия на удаление.','Recheck the branch in Git and confirm authorization before deleting it.']],
+ BLOCKED:['error',['Проверка заблокирована','Verification blocked'],
+   ['Комплект не удалось прочитать или подтвердить.','The bundle could not be read or verified.'],
+   ['Проверьте файл, состав отчётов и источник данных. Затем обновите снимок.','Check the file, report set and data source. Then refresh the snapshot.']],
+ EMPTY:['neutral',['Комплект не выбран','No bundle selected'],
+   ['Здесь появится результат проверки отдельного файла отчётов.','This view displays the result for a separate report file.'],
+   ['При запуске Studio укажите путь к JSON после пути к базе SQLite.','Start Studio with the JSON path after the SQLite database path.']]
+}
+let reviewExpanded=false
+function drawReview(main,r){
+ const state=!r?'EMPTY':Object.hasOwn(outcomes,r.result)?r.result:'BLOCKED'
+ const [tone,title,description,next]=outcomes[state]
+ const card=add(main,'article','')
+ card.className='review';card.dataset.tone=tone
+ const header=add(card,'div','');header.className='line'
+ add(header,'span',t('independent'))
+ if(r)add(header,'code',state)
+ add(card,'h2',title[en])
+ add(card,'p',description[en])
+ const action=add(card,'aside','')
+ add(action,'strong',en?'Next step':'Следующий шаг')
+ add(action,'p',next[en])
+ add(card,'small',en?'Simulation only. This view cannot authorize or perform a branch deletion.':'Режим моделирования. Эта оценка не разрешает удаление ветки. Панель не удаляет ветки.')
+ const fields=[['repository','Репозиторий','Repository'],['head','Коммит PR','PR head'],['basis','Основание','Basis'],['digest','Хеш проверки','Review digest']]
+ if(!r||!fields.some(([key])=>r[key]))return
+ const details=add(card,'details','')
+ add(details,'summary',en?'Verification details':'Детали проверки')
+ const list=add(details,'dl','')
+ for(const [key,ru,english] of fields)if(r[key]){
+   add(list,'dt',en?english:ru)
+   add(list,'dd',r[key])
+ }
+ details.open=reviewExpanded
+ details.ontoggle=()=>{if(details.isConnected)reviewExpanded=details.open}
 }
 function draw(){
  document.documentElement.lang=en?'en':'ru'
@@ -46,8 +106,8 @@ function draw(){
  if(tab==='resources') {
    for(const [k,v] of Object.entries(data.resources))add(main,'article',t(k==='free'?'ram':k)+' · '+(k==='cpu'?v:(v/2**30).toFixed(1)+' GiB'))
  }else if(tab==='review'){
-   const r=data.review
-   add(main,'article',t('independent')+' · '+(r?[r.result,r.repository,r.head,r.basis,r.digest].filter(Boolean).join(' · '):t('empty')))
+   drawReview(main,data.review)
+   return
  }else if(['events','alerts'].includes(tab)){
    for(const e of data[tab].filter(e=>!selected||runs.some(r=>r.id===e.run))){
      const card=add(main,'article',t(e.kind)+(e.count?' × '+e.count:''))
