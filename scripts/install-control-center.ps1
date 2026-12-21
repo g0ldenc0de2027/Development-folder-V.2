@@ -33,7 +33,7 @@ function Get-ControlCenterSourceRevision {
     $head = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('rev-parse', '--verify', 'HEAD')
     if ($head.ExitCode -ne 0 -or $head.StdOut.Trim() -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') { return $revision }
 
-    $changes = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('status', '--porcelain=v1', '--untracked-files=all', '--', 'control-center', 'config/control-center/extensions.json', 'scripts/install-control-center.ps1', 'rules', 'SKILLS and RULES/skills.json')
+    $changes = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('status', '--porcelain=v1', '--untracked-files=all', '--', 'control-center', 'config/control-center/extensions.json', 'scripts/install-control-center.ps1', 'rules', 'skills-and-rules/skills.json')
     if ($changes.ExitCode -ne 0) { return $revision }
     $revision.commit = $head.StdOut.Trim()
     $revision.state = if ([string]::IsNullOrWhiteSpace($changes.StdOut)) { 'clean' } else { 'modified' }

@@ -7,7 +7,7 @@ const limit = 32000;
 export function entries(catalog) {
   return [
     ...catalog.skills.map(s => ({
-      key: 'skill-' + s.id, group: 'Навык', title: s.title, source: 'SKILLS and RULES/skills.json · ' + s.id,
+      key: 'skill-' + s.id, group: 'Навык', title: s.title, source: 'skills-and-rules/skills.json · ' + s.id,
       text: [s.title, 'Когда применять\n' + s.when, 'Порядок работы\n' + s.steps,
         'Результат\n' + s.result, 'Правила DF · ' + s.rules.join(', ')].join('\n\n'),
     })),

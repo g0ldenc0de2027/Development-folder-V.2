@@ -13,7 +13,7 @@
 - `control-center/src/ui/views/skills-rules.mjs`
 - `control-center/test/operator-desk-wave2.test.mjs`
 - `scripts/install-control-center.ps1`
-- `SKILLS and RULES/skills.json`
+- `skills-and-rules/skills.json`
 - `tasks/T-472-skills-rules.md`
 
 ## Приёмка

@@ -14,7 +14,7 @@ const read = readCatalogFrom(fileURLToPath(new URL('../../', import.meta.url)));
 // Only the checked-in DF snapshot is part of the UI. Never crawl host skill directories.
 export async function buildSkillsRules(load = read) {
   const lock = JSON.parse(await load('rules/policy-lock.json'));
-  const catalog = JSON.parse(await load('SKILLS and RULES/skills.json'));
+  const catalog = JSON.parse(await load('skills-and-rules/skills.json'));
   const rules = [];
   const paths = new Set();
   if (lock.packageId !== 'development-folder-rules' || lock.schemaVersion !== 2 || lock.files.length !== 8) {
