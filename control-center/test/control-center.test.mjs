@@ -6913,6 +6913,32 @@ test('T-333: do not publish a profile-only edit if a binding appeared while wait
   await assert.rejects(fs.stat(api.store.operatorAuditPath), { code: 'ENOENT' });
 });
 
+test('T-471: a committed version wins even while its writer still holds the lock', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  await api.save('linked', 9, version);
+  const lock = path.join(path.dirname(api.linked), '.project-plan.lock');
+  const file = path.join(api.linked, 'project-plan.json');
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+  const before = await savedBytes(api.store, file, lock);
+  await assert.rejects(api.save('linked', 12, version), /PLAN_CONFLICT/);
+  assert.deepEqual(await savedBytes(api.store, file, lock), before);
+});
+
+test('T-471: invalid data cannot prove a version conflict after a lock timeout', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  const lock = path.join(path.dirname(api.linked), '.project-plan.lock');
+  const file = path.join(api.linked, 'project-plan.json');
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+  await fs.writeFile(file, '{"plannedHours":');
+  const before = await savedBytes(api.store, file, lock);
+  await assert.rejects(api.save('linked', 12, version), /PLAN_LOCK_UNAVAILABLE/);
+  assert.deepEqual(await savedBytes(api.store, file, lock), before);
+});
+
 test('T-333: a busy project fails closed and keeps the other writer’s lock', async (t) => {
   const api = await planTransport(t);
   await api.save('linked', 6);
