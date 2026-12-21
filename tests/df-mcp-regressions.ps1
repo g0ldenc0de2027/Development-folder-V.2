@@ -13,6 +13,65 @@ function Assert-That([bool]$Condition, [string]$Name) {
     Write-Host "PASS: $Name"
 }
 
+# Decode the envelope before inspecting fields. Never include arbitrary payloads in CI logs.
+function Read-ToolResult([string]$Tool, [object]$Response) {
+    $prefix = "MCP_CONTRACT $Tool"
+    try {
+        $result = $Response.result
+        if ($result.isError -isnot [bool] -or $result.content[0].type -cne 'text') { throw 'invalid' }
+        $payload = ConvertFrom-Json -InputObject $result.content[0].text -AsHashtable -NoEnumerate
+        if ($payload -isnot [Collections.IDictionary]) { throw 'invalid' }
+    } catch { throw "$prefix invalid result envelope or JSON" }
+    if ($result.isError) {
+        $code = [string]$payload['error']
+        if ($code -cnotmatch '\AMCP_[A-Z0-9_]{1,64}\z') { $code = 'TOOL_ERROR' }
+        throw "$prefix isError=true code=$code"
+    }
+    return $payload
+}
+
+function Assert-ToolField([string]$Tool, [object]$Payload, [string]$Field, $Expected, [switch]$Minimum) {
+    $value = $Payload
+    $key = "$Tool.$Field"
+    foreach ($part in $Field.Split('.')) {
+        if ($value -is [Collections.IDictionary] -and $value.Contains($part)) {
+            $value = $value[$part]
+        } elseif ($value -is [array] -and $part -ceq '0' -and $value.Length -gt 0) {
+            $value = $value[0]
+        } elseif ($value -is [array] -and $part -ceq 'Count') {
+            $value = $value.Length
+        } else {
+            throw "MCP_CONTRACT $key expected=$Expected actual=missing"
+        }
+    }
+    $numeric = $value -is [long] -or $value -is [int] -or $value -is [double]
+    $ok = if ($Expected -is [string]) {
+        $value -is [string] -and $value -ceq $Expected
+    } elseif ($Expected -is [bool]) {
+        $value -is [bool] -and $value -eq $Expected
+    } elseif ($Minimum) {
+        $numeric -and $value -ge $Expected
+    } else {
+        $numeric -and $value -eq $Expected
+    }
+    $actual = if ($null -eq $value) { 'null' } elseif ($ok -or $numeric -or $value -is [bool]) { $value } else { $value.GetType().Name }
+    $op = if ($Minimum) { '>=' } else { '=' }
+    Assert-That $ok "MCP_CONTRACT $key expected$op$Expected actual=$actual"
+}
+
+$failure = ''
+try {
+    $synthetic = [pscustomobject]@{ result = @{ isError = $true; content = @(@{type='text'; text='{"error":"MCP_ORCH_QUERY_TIMEOUT","detail":"private-fixture"}'}) } }
+    $null = Read-ToolResult 'orch_status' $synthetic
+} catch { $failure = $_.Exception.Message }
+Assert-That ($failure -ceq 'MCP_CONTRACT orch_status isError=true code=MCP_ORCH_QUERY_TIMEOUT') 'T-462: tool failure retains code without payload'
+$failure = ''
+try { Assert-ToolField 'orch_status' @{} 'activeRuns' 1 } catch { $failure = $_.Exception.Message }
+Assert-That ($failure -ceq 'MCP_CONTRACT orch_status.activeRuns expected=1 actual=missing') 'T-462: missing field reports tool and expectation'
+$failure = ''
+try { Assert-ToolField 'orch_status' @{ activeRuns = '1' } 'activeRuns' 1 } catch { $failure = $_.Exception.Message }
+Assert-That ($failure -ceq 'FAIL: MCP_CONTRACT orch_status.activeRuns expected=1 actual=String') 'T-462: string counts cannot pass as numbers'
+
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-mcp-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot
@@ -453,31 +512,22 @@ try {
     Assert-That ($pkOut.status -ceq 'fail' -and ($pkOut.findings[0].code -ceq 'PACKET_NDA_PROVIDER_BLOCKED') -and $orOut.status -ceq 'NOT_COVERED' -and $orOut.scannedFiles -eq 0 -and $asOut.processCatalog.workflowCount -eq 12 -and $asOut.mcpSummary.toolCount -eq 41 -and $pkMiss.result.isError -and ($pkMiss.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_MISSING_TASK_ID') 'MCP task_packet_preview, test_oracle_audit, and agentic_sbom enforce NDA controls and return Agentic SBOM cleanly'
 
     # 2e-bis. T-446 Wave 1 Design Engine MCP tools (read-only / zero-write)
-    $dsCatCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":210,"method":"tools/call","params":{"name":"design_catalog_search","arguments":{"query":"devtools ide"}}}' -Context $repoCtx) | ConvertFrom-Json
-    $dsCatOut = $dsCatCall.result.content[0].text | ConvertFrom-Json
-    $dsRegCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":211,"method":"tools/call","params":{"name":"design_registry_list","arguments":{"category":"ai-native"}}}' -Context $repoCtx) | ConvertFrom-Json
-    $dsRegOut = $dsRegCall.result.content[0].text | ConvertFrom-Json
-    $dsSynCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":212,"method":"tools/call","params":{"name":"design_synthesize","arguments":{"projectId":"mcp-test","domain":"fintech analytics","identityMode":"bespoke"}}}' -Context $repoCtx) | ConvertFrom-Json
-    $dsSynOut = $dsSynCall.result.content[0].text | ConvertFrom-Json
-    $dsCmpCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":213,"method":"tools/call","params":{"name":"design_compile_tokens_preview","arguments":{"archetype":"editorial-swiss","projectId":"mcp-ed","targets":"tailwind-v4,ts"}}}' -Context $repoCtx) | ConvertFrom-Json
-    $dsCmpOut = $dsCmpCall.result.content[0].text | ConvertFrom-Json
-    $dsValCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":214,"method":"tools/call","params":{"name":"design_validate_uispec","arguments":{"uiSpecJson":"{\"schema_id\":\"design.uispec.v1\",\"routes\":[{\"nav_depth\":2,\"card_nesting_depth\":1,\"zones\":[{\"primary_cta_count\":1,\"primary_cta_label\":\"Save report\",\"components\":[\"primary-button\"]}]}],\"declared_states\":[\"default\",\"loading\",\"empty\",\"error\"],\"locales\":[\"ru\",\"en\",\"ar\"]}"}}}' -Context $repoCtx) | ConvertFrom-Json
-    $dsValOut = $dsValCall.result.content[0].text | ConvertFrom-Json
-    $dsAudCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":215,"method":"tools/call","params":{"name":"design_audit","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json
-    $dsAudOut = $dsAudCall.result.content[0].text | ConvertFrom-Json
-    $dsGetCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":216,"method":"tools/call","params":{"name":"design_registry_get","arguments":{"componentId":"command-palette"}}}' -Context $repoCtx) | ConvertFrom-Json
-    $dsGetOut = $dsGetCall.result.content[0].text | ConvertFrom-Json
+    $dsCatCall = Read-ToolResult design_catalog_search ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":210,"method":"tools/call","params":{"name":"design_catalog_search","arguments":{"query":"devtools ide"}}}' -Context $repoCtx) | ConvertFrom-Json)
+    Assert-ToolField design_catalog_search $dsCatCall results.0.id 'industrial-precision'
+    $dsRegCall = Read-ToolResult design_registry_list ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":211,"method":"tools/call","params":{"name":"design_registry_list","arguments":{"category":"ai-native"}}}' -Context $repoCtx) | ConvertFrom-Json)
+    Assert-ToolField design_registry_list $dsRegCall filtered 4
+    $dsSynCall = Read-ToolResult design_synthesize ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":212,"method":"tools/call","params":{"name":"design_synthesize","arguments":{"projectId":"mcp-test","domain":"fintech analytics","identityMode":"bespoke"}}}' -Context $repoCtx) | ConvertFrom-Json)
+    Assert-ToolField design_synthesize $dsSynCall conceptCount 3
+    $dsCmpCall = Read-ToolResult design_compile_tokens_preview ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":213,"method":"tools/call","params":{"name":"design_compile_tokens_preview","arguments":{"archetype":"editorial-swiss","projectId":"mcp-ed","targets":"tailwind-v4,ts"}}}' -Context $repoCtx) | ConvertFrom-Json)
+    Assert-ToolField design_compile_tokens_preview $dsCmpCall contrastAllPassed $true
+    $dsValCall = Read-ToolResult design_validate_uispec ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":214,"method":"tools/call","params":{"name":"design_validate_uispec","arguments":{"uiSpecJson":"{\"schema_id\":\"design.uispec.v1\",\"routes\":[{\"nav_depth\":2,\"card_nesting_depth\":1,\"zones\":[{\"primary_cta_count\":1,\"primary_cta_label\":\"Save report\",\"components\":[\"primary-button\"]}]}],\"declared_states\":[\"default\",\"loading\",\"empty\",\"error\"],\"locales\":[\"ru\",\"en\",\"ar\"]}"}}}' -Context $repoCtx) | ConvertFrom-Json)
+    Assert-ToolField design_validate_uispec $dsValCall pass $true
+    $dsAudCall = Read-ToolResult design_audit ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":215,"method":"tools/call","params":{"name":"design_audit","arguments":{}}}' -Context $repoCtx) | ConvertFrom-Json)
+    Assert-ToolField design_audit $dsAudCall status 'pass'
+    $dsGetCall = Read-ToolResult design_registry_get ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":216,"method":"tools/call","params":{"name":"design_registry_get","arguments":{"componentId":"command-palette"}}}' -Context $repoCtx) | ConvertFrom-Json)
+    Assert-ToolField design_registry_get $dsGetCall files.Count 3 -Minimum
     $dsGetBad = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":217,"method":"tools/call","params":{"name":"design_registry_get","arguments":{"componentId":"does-not-exist"}}}' -Context $repoCtx) | ConvertFrom-Json
-    Assert-That (
-        -not $dsCatCall.result.isError -and $dsCatOut.results[0].id -ceq 'industrial-precision' -and
-        -not $dsRegCall.result.isError -and $dsRegOut.filtered -eq 4 -and
-        -not $dsSynCall.result.isError -and $dsSynOut.conceptCount -eq 3 -and
-        -not $dsCmpCall.result.isError -and $dsCmpOut.contrastAllPassed -eq $true -and
-        -not $dsValCall.result.isError -and $dsValOut.pass -eq $true -and
-        -not $dsAudCall.result.isError -and $dsAudOut.status -ceq 'pass' -and
-        -not $dsGetCall.result.isError -and $dsGetOut.files.Count -ge 3 -and
-        $dsGetBad.result.isError
-    ) 'MCP design_* tools (7 tools) execute read-only/zero-write Design Engine v3.0 operations cleanly'
+    Assert-That ($dsGetBad.result.isError -is [bool] -and $dsGetBad.result.isError) 'MCP design_registry_get rejects unknown component'
 
     # 2f. T-230 intake_audit, contract_audit, and spec_scaffold_tests_preview MCP tools
     [void][IO.Directory]::CreateDirectory((Join-Path $projRoot 'contracts'))
@@ -667,7 +717,7 @@ try {
     Assert-That ($badShaResp.result.isError -and (($badShaResp.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TOOL_CATALOG_DRIFT')) 'df-mcp.ps1 enforces -ExpectedCatalogSha256 fail-closed'
 
     # T-257 V319-RELEASE-01: lifecycle_status MCP forwards trustedApprovalKeysPath
-    $lcMcpProj = Join-Path $fixtureRoot 'mcp-lc-proj'
+    $lcMcpProj = Join-Path $fixtureRoot "mcp-lc-проект O'Brien"
     [void][IO.Directory]::CreateDirectory((Join-Path $lcMcpProj 'plan'))
     $gitExe = (Get-Command git -CommandType Application | Select-Object -First 1).Source
     $emptyCfg = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'config/git-empty.config')).Path
@@ -743,23 +793,23 @@ try {
         ) -join ' '
         $seedJs = @"
 import { DatabaseSync } from 'node:sqlite';
-const db = new DatabaseSync('$arbDb');
+const db = new DatabaseSync(process.argv[2]);
 db.exec($(ConvertTo-Json $seedSql -Compress));
 db.close();
 "@
         $nodeExe = (Get-Command node -CommandType Application | Select-Object -First 1).Source
-        $seedJs | & $nodeExe --input-type=module -
+        $seedPath = Join-Path $fixtureRoot 'seed-arbiter.mjs'
+        [IO.File]::WriteAllText($seedPath, $seedJs, $utf8)
+        & $nodeExe --disable-warning=ExperimentalWarning $seedPath $arbDb
         if ($LASTEXITCODE -ne 0) { throw "SEED_ARBITER_DB_FAILED:$LASTEXITCODE" }
         $arbCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId }
-        $oSt = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":706,"method":"tools/call","params":{"name":"orch_status","arguments":{}}}' -Context $arbCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
-        $oTk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":707,"method":"tools/call","params":{"name":"orch_tasks","arguments":{"limit":10}}}' -Context $arbCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
-        $oBg = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":708,"method":"tools/call","params":{"name":"orch_budget","arguments":{}}}' -Context $arbCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
-        Assert-That (
-            $oSt.activeRuns -eq 1 -and
-            $oTk.items[0].latestAssignmentStatus -ceq 'ACTIVE' -and
-            $oBg.cpao.acceptedOutcomes -eq 5 -and
-            $oBg.cpao.costPerAcceptedOutcomeUsd -eq 2.5
-        ) 'A3-14: orch_status returns activeRuns, orch_tasks returns latestAssignmentStatus, and orch_budget returns cpao'
+        $oSt = Read-ToolResult orch_status ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":706,"method":"tools/call","params":{"name":"orch_status","arguments":{}}}' -Context $arbCtx) | ConvertFrom-Json)
+        Assert-ToolField orch_status $oSt activeRuns 1
+        $oTk = Read-ToolResult orch_tasks ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":707,"method":"tools/call","params":{"name":"orch_tasks","arguments":{"limit":10}}}' -Context $arbCtx) | ConvertFrom-Json)
+        Assert-ToolField orch_tasks $oTk items.0.latestAssignmentStatus 'ACTIVE'
+        $oBg = Read-ToolResult orch_budget ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":708,"method":"tools/call","params":{"name":"orch_budget","arguments":{}}}' -Context $arbCtx) | ConvertFrom-Json)
+        Assert-ToolField orch_budget $oBg cpao.acceptedOutcomes 5
+        Assert-ToolField orch_budget $oBg cpao.costPerAcceptedOutcomeUsd 2.5
 
         # P2-09: orch_telemetry degrades cleanly on v1 model_telemetry_stats without v2 effort/cli columns
         $v1ArbDir = Join-Path $fixtureRoot 'arb-v1-proj/.work/arbiter'
