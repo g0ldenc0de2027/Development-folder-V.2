@@ -1,20 +1,13 @@
 #Requires -Version 7.6
 # Shared by the real CLI process tests. Never include captured payloads in failures.
-function Read-DfContract {
+function Read-DfJsonObject {
     param(
-        [Parameter(Mandatory)]$Run,
-        [ValidateSet('check','doctor','get','quick','audit')][string]$Command,
-        [ValidateSet('success','rejected','stale')][string]$Expected = 'success'
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Text,
+        [Parameter(Mandatory)][string]$Command,
+        [switch]$AsHashtable
     )
-    $code = if ($Expected -eq 'success') { 0 } else { 1 }
-    if ($Run.ExitCode -ne $code) { throw "CLI_JSON_EXIT $Command expected $code got $($Run.ExitCode)" }
-    if ($code -and [string]::IsNullOrWhiteSpace($Run.StdErr)) { throw "CLI_JSON_DIAGNOSTIC $Command" }
-    if ($Expected -eq 'rejected') {
-        if ($Run.StdOut.Length) { throw "CLI_JSON_UNEXPECTED_OUTPUT $Command" }
-        return
-    }
     try {
-        $doc = [Text.Json.JsonDocument]::Parse([string]$Run.StdOut, [Text.Json.JsonDocumentOptions]::new())
+        $doc = [Text.Json.JsonDocument]::Parse($Text, [Text.Json.JsonDocumentOptions]::new())
     } catch { throw "CLI_JSON_SYNTAX $Command" }
     try {
         if ($doc.RootElement.ValueKind -ne 'Object') { throw "CLI_JSON_ROOT $Command" }
@@ -35,7 +28,25 @@ function Read-DfContract {
         }
     } finally { $doc.Dispose() }
 
-    $obj = ConvertFrom-Json -InputObject $Run.StdOut -DateKind String -AsHashtable
+    try {
+        ConvertFrom-Json -InputObject $Text -DateKind String -AsHashtable:$AsHashtable
+    } catch { throw "CLI_JSON_CONVERSION $Command" }
+}
+
+function Read-DfContract {
+    param(
+        [Parameter(Mandatory)]$Run,
+        [ValidateSet('check','doctor','get','quick','audit')][string]$Command,
+        [ValidateSet('success','rejected','stale')][string]$Expected = 'success'
+    )
+    $code = if ($Expected -eq 'success') { 0 } else { 1 }
+    if ($Run.ExitCode -ne $code) { throw "CLI_JSON_EXIT $Command expected $code got $($Run.ExitCode)" }
+    if ($code -and [string]::IsNullOrWhiteSpace($Run.StdErr)) { throw "CLI_JSON_DIAGNOSTIC $Command" }
+    if ($Expected -eq 'rejected') {
+        if ($Run.StdOut.Length) { throw "CLI_JSON_UNEXPECTED_OUTPUT $Command" }
+        return
+    }
+    $obj = Read-DfJsonObject $Run.StdOut $Command -AsHashtable
     $ok = switch ($Command) {
         'quick' {
             $obj.mode -is [string] -and $obj.mode -ceq 'quick' -and
@@ -85,12 +96,24 @@ function Test-DfJsonContracts {
     $valid = '{"schemaVersion":1,"command":"check","result":{"integrity":"pass"}}'
     $sample = @{ ExitCode = 0; StdErr = 'предупреждение'; StdOut = $valid }
     $null = Read-DfContract $sample check
-    foreach ($bad in @("warning`n$valid", "$valid`n$valid", "[$valid]", $valid.Replace('1','"1"'),
-        $valid.Replace('"pass"', '"fail","integrity":"pass"'), $valid.Replace('"pass"', '"fail"'))) {
+    foreach ($bad in @($valid.Replace('1','"1"'),
+        $valid.Replace('"pass"', '"fail"'))) {
         $sample.StdOut = $bad
         try { $null = Read-DfContract $sample check }
         catch { if ($_.Exception.Message -like 'CLI_JSON_*') { continue }; throw }
         throw 'CLI_JSON_ORACLE accepted invalid data'
+    }
+    # Test the parser directly so an unrelated schema failure cannot hide a permissive parser.
+    foreach ($probe in @(
+        @{ Text = '{"a":1,}'; Error = 'CLI_JSON_SYNTAX' }
+        @{ Text = "warning`n$valid"; Error = 'CLI_JSON_SYNTAX' }
+        @{ Text = "$valid`n$valid"; Error = 'CLI_JSON_SYNTAX' }
+        @{ Text = "[$valid]"; Error = 'CLI_JSON_ROOT' }
+        @{ Text = '{"nested":[{"status":0,"Status":1}]}'; Error = 'CLI_JSON_DUPLICATE' }
+    )) {
+        try { $null = Read-DfJsonObject $probe.Text probe }
+        catch { if ($_.Exception.Message -ceq "$($probe.Error) probe") { continue }; throw }
+        throw "CLI_JSON_ORACLE missed $($probe.Error)"
     }
     foreach ($case in @(
         @{ Command = 'check'; Args = @('kb','check','-InvalidT464') }
