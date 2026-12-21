@@ -503,19 +503,59 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $wsRoot 'orchestrator/data'))
     [IO.File]::WriteAllText((Join-Path $wsRoot 'rules/r.md'), "# Rule`n", $utf8)
     $liveDb = Join-Path $wsRoot 'orchestrator/data/arbiter-ledger.sqlite'
-    $seedJs = 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(process.argv[1]); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT); INSERT INTO t VALUES (1, ''wal-ok'');"); db.close();'
+    # Keep committed data in the WAL, then hold a second transaction open through VACUUM INTO.
     $nodeBin = (Get-Command node -CommandType Application | Select-Object -First 1).Source
-    & $nodeBin --disable-warning=ExperimentalWarning -e $seedJs $liveDb
-    if ($LASTEXITCODE -ne 0) { throw 'Failed seeding WAL SQLite fixture for P10 test' }
+    $seedPath = Join-Path $fixtureRoot 'seed live WAL.mjs'
+    $seedJs = @"
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2]);
+try {
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+  db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT); PRAGMA wal_checkpoint(TRUNCATE);");
+  db.exec("INSERT INTO t VALUES (1, 'wal-ok'); BEGIN IMMEDIATE; INSERT INTO t VALUES (2, 'pending');");
+  console.log('READY');
+  for await (const chunk of process.stdin) { break; }
+  db.exec('ROLLBACK');
+} finally {
+  db.close();
+}
+"@
+    [IO.File]::WriteAllText($seedPath, $seedJs, $utf8)
+    $start = [Diagnostics.ProcessStartInfo]::new($nodeBin)
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    foreach ($arg in @('--disable-warning=ExperimentalWarning', $seedPath, $liveDb)) {
+        $start.ArgumentList.Add($arg)
+    }
+    $writer = [Diagnostics.Process]::Start($start)
+    try {
+        $ready = $writer.StandardOutput.ReadLineAsync()
+        Assert-That ($ready.Wait(15000) -and $ready.Result -ceq 'READY' -and
+            (Get-Item -LiteralPath "$liveDb-wal").Length -gt 32) 'P10: live writer has committed WAL frames and an open transaction'
+        $wsMap = Get-DfWorkspaceBackupMap -ProjectRoot $wsRoot
+        Assert-That (
+            ($wsMap.included -ccontains 'rules/') -and
+            (@($wsMap.sqliteSources | Where-Object { $_.exists -and $_.backupMethod -ceq 'VACUUM_INTO' }).Count -ge 1)
+        ) 'P10: Get-DfWorkspaceBackupMap classifies included dirs and detects WAL SQLite sources needing VACUUM INTO'
 
-    $wsMap = Get-DfWorkspaceBackupMap -ProjectRoot $wsRoot
-    Assert-That (
-        ($wsMap.included -ccontains 'rules/') -and
-        (@($wsMap.sqliteSources | Where-Object { $_.exists -and $_.backupMethod -ceq 'VACUUM_INTO' }).Count -ge 1)
-    ) 'P10: Get-DfWorkspaceBackupMap classifies included dirs and detects WAL SQLite sources needing VACUUM INTO'
-
-    $snapBakDir = Join-Path $fixtureRoot 'p10-sqlite-bak-out'
-    $snapBak = Invoke-DfBackupRun -ProjectRoot $wsRoot -OutDir $snapBakDir -SqliteDbSnapshots @{ arbiter = $liveDb }
+        $snapBakDir = Join-Path $fixtureRoot 'p10-sqlite-bak-out'
+        $snapBak = Invoke-DfBackupRun -ProjectRoot $wsRoot -OutDir $snapBakDir -SqliteDbSnapshots @{ arbiter = $liveDb }
+        Assert-That (!$writer.HasExited) 'P10: writer remained connected during snapshot'
+    } finally {
+        try {
+            $writer.StandardInput.Close()
+            if (!$writer.WaitForExit(5000)) {
+                $writer.Kill($true)
+                $null = $writer.WaitForExit(5000)
+                throw 'P10 writer shutdown timeout'
+            }
+            $writerExit = $writer.ExitCode
+        } finally {
+            $writer.Dispose()
+        }
+    }
+    Assert-That ($writerExit -eq 0) 'P10: fixture rolled back the uncommitted row and closed cleanly'
     $snapVer = Test-DfBackupArchive -ArchivePath $snapBak.archivePath
     Assert-That (
         $snapBak.sqliteSnapshotCount -eq 1 -and
@@ -526,9 +566,22 @@ try {
     $snapExtract = Join-Path $fixtureRoot 'p10-sqlite-extract'
     $null = Restore-DfBackupArchive -ArchivePath $snapBak.archivePath -OutDir $snapExtract
     $restoredDb = Join-Path $snapExtract 'sqlite-snapshots/arbiter.sqlite'
-    $verifyJs = 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(process.argv[1], { readOnly: true }); const chk = db.prepare("PRAGMA integrity_check").get(); const row = db.prepare("SELECT val FROM t WHERE id=1").get(); console.log(chk.integrity_check + "|" + row.val); db.close();'
-    $dbCheckOut = (& $nodeBin --disable-warning=ExperimentalWarning -e $verifyJs $restoredDb) -join ''
-    Assert-That ($LASTEXITCODE -eq 0 -and $dbCheckOut.Trim() -ceq 'ok|wal-ok') 'P10: restored VACUUM INTO SQLite snapshot passes PRAGMA integrity_check and preserves WAL rows'
+    $verifyPath = Join-Path $fixtureRoot 'verify snapshot.mjs'
+    $verifyJs = @"
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2], { readOnly: true });
+try {
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  const rows = db.prepare('SELECT id, val FROM t ORDER BY id').all();
+  assert.deepEqual(rows.map(row => [row.id, row.val]), [[1, 'wal-ok']]);
+} finally {
+  db.close();
+}
+"@
+    [IO.File]::WriteAllText($verifyPath, $verifyJs, $utf8)
+    & $nodeBin --disable-warning=ExperimentalWarning $verifyPath $restoredDb
+    Assert-That ($LASTEXITCODE -eq 0) 'P10: restored VACUUM INTO SQLite snapshot passes PRAGMA integrity_check and preserves WAL rows, excluding uncommitted data'
 
     # Wave A (T-450) R07: Dependency lockfiles preserved, runtime locks excluded transparently
     $r07Extra = Join-Path $fixtureRoot 'r07-extra'
