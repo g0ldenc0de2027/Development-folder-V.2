@@ -5,7 +5,8 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {once} from 'node:events'
 import {spawnSync} from 'node:child_process'
-import {openDispatcher} from './dispatcher.mjs'
+import {DatabaseSync} from 'node:sqlite'
+import {openDispatcher,compilePlan} from './dispatcher.mjs'
 import {snapshot,serve} from './studio.mjs'
 import {afterMerge,verify,fingerprint,reconcile} from './admission.mjs'
 
@@ -92,4 +93,73 @@ test('R25 R27 HTTP and CLI parity, origin checks, hold across restart and retry'
   db.finish(lease,[{id:'check',code:1},{id:'test',code:1}])
   assert.notEqual(db.control(run,'retry',rev()),run)
   assert.throws(()=>db.control(run,'retry',rev()))
+})
+
+test('T-474: only trusted evidence for this run can finish verification, including after restart', t=>{
+  const dir=mkdtempSync(join(tmpdir(),'admit-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=join(dir,'runs.db'), actions=['check','test']
+  const packet=bundle()
+  const {hashes,...rules}=packet.policy
+  const input={project:'demo',head:rules.head,base:rules.base,tree:rules.tree,policy:fingerprint(rules),
+    environment:'1'.repeat(64),profile:'2'.repeat(64),
+    jobs:rules.jobs.map(({id,platform})=>({id,platform,action:'test',needs:[],timeoutSec:30}))}
+  const approved=compilePlan(input,new Set(actions)).digest
+  const a=openDispatcher(file,{actions})
+  let b
+  try {
+    a.register('demo',rules.repository,dir)
+    const run=a.submit(input,approved,'initial')
+    const lease=a.claim()
+    a.finish(lease,input.jobs.map(({id})=>({id,code:0})))
+    const revision=a.history(run).at(-1).seq
+    assert.throws(()=>a.admit(run,revision),/NO_ADMISSION_SOURCE/)
+    const evidence={...packet,run,plan:approved}
+    let current=evidence
+    const resolveAdmission=()=>current
+    b=openDispatcher(file,{actions,resolveAdmission})
+    const admit=()=>b.admit(run,revision)
+    for(const bad of [{run:'other'},{plan:'0'.repeat(64)},{reports:packet.reports.slice(1)},
+      {checks:[]},{policy:{...packet.policy,minCoverage:0}},{policy:{...packet.policy,hashes:{}}}]) {
+      current={...evidence,...bad}
+      assert.throws(admit)
+      assert.equal(a.history(run).at(-1).kind,'verifying')
+      assert.equal(a.receipt(run),undefined)
+    }
+    current=evidence
+    assert.throws(()=>b.admit(run,revision-1),/STALE_RUN/)
+    const faults=new DatabaseSync(file)
+    try {
+      faults.exec("CREATE TRIGGER reject_pass BEFORE UPDATE OF state ON runs WHEN NEW.state='passed' BEGIN SELECT RAISE(ABORT,'TEST_ABORT'); END")
+      assert.throws(admit,/TEST_ABORT/)
+      assert.equal(a.receipt(run),undefined)
+      assert.equal(a.history(run).at(-1).seq,revision)
+      assert.equal(a.board().runs[0].state,'verifying')
+      faults.exec('DROP TRIGGER reject_pass')
+    } finally { faults.close() }
+    const receipt=admit()
+    assert.equal(receipt.basis,'LOCAL_BILLING')
+    assert.equal(a.history(run).at(-1).kind,'passed')
+    assert.equal(snapshot(a.board()).runs[0].state,'passed')
+    assert.throws(admit,/STALE_RUN/)
+    b.close()
+    b=openDispatcher(file,{actions,resolveAdmission})
+    assert.deepEqual(b.receipt(run),receipt)
+    assert.equal(b.history(run).filter(e=>e.kind==='passed').length,1)
+    for (const [name,patch,code,reason] of [
+      ['head',{head:'e'.repeat(40)},0,/POLICY_MISMATCH/],
+      ['platform',{jobs:input.jobs.map(j=>({...j,platform:'linux'}))},0,/JOB_MISMATCH/],
+      ['failure',{environment:'9'.repeat(64)},1,/STALE_RUN/],
+    ]) {
+      const changed={...input,...patch}
+      const digest=compilePlan(changed,new Set(actions)).digest
+      const next=b.submit(changed,digest,name)
+      const token=b.claim()
+      b.finish(token,changed.jobs.map(({id})=>({id,code})))
+      current={...evidence,run:next,plan:digest}
+      assert.throws(()=>b.admit(next,b.history(next).at(-1).seq),reason)
+      assert.equal(b.receipt(next),undefined)
+      assert.equal(b.history(next).at(-1).kind,code?'failed':'verifying')
+    }
+  } finally { a.close(); b?.close() }
 })
