@@ -178,31 +178,6 @@ function redactDashboardForModel(dashboard) {
   return nextSummaries ? { ...dashboard, summaries: nextSummaries } : dashboard;
 }
 
-const READ_ONLY_SUBACTIONS = new Map([
-  ['app_read_artifact', () => true],
-  ['app_todo_action', (args) => ['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args?.action)],
-  ['app_kb_action', (args) => ['recall', 'vault_inspect', 'vault_discover', 'inbox_list'].includes(args?.action) || (args?.action === 'promote' && args?.dryRun === true)],
-  ['app_project_viewer_action', (args) => args?.action === 'status'],
-  ['app_design_system_action', (args) => [
-    'get_catalog',
-    'get_contrast_report',
-    'get_token_listing',
-    'get_themes_18',
-    'get_registry',
-    'search_catalog',
-    'synthesize_concepts',
-    'validate_uispec',
-    'lint_snippet',
-    'fix_snippet',
-  ].includes(args?.action)],
-  ['app_token_craft_guard_config', (args) => args?.action === 'get'],
-]);
-
-function isKnownReadOnlyTool(name, args) {
-  const fn = READ_ONLY_SUBACTIONS.get(name);
-  return fn ? fn(args) : false;
-}
-
 export function createControlCenterMcpServer(ctx) {
   const STATUS_CACHE_TTL_MS = 10_000;
   // A local-only request and one that includes external PRs are distinct
@@ -447,7 +422,10 @@ export function createControlCenterMcpServer(ctx) {
 
       if (ctx.registry.hasTool(name)) {
         const result = await ctx.registry.invokeTool(name, args, ctx);
-        if (!isKnownReadOnlyTool(name, args)) {
+        const isReadOnly = typeof ctx.registry.isReadOnlyInvocation === 'function'
+          ? ctx.registry.isReadOnlyInvocation(name, args)
+          : false;
+        if (!isReadOnly) {
           invalidateDashboardCache();
         }
         return {
