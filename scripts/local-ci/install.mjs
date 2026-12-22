@@ -11,11 +11,11 @@ const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHi
 if(realpathSync(git('rev-parse','--show-toplevel'))!==root)throw Error('Expected project root');
 const sub='2. INFO/Улучшения/Local-CI';
 const files=["queue.mjs","evidence.mjs","control.mjs","controller.test.mjs","center.mjs","center.html","build.ps1","sandbox.ps1","guest.ps1","ubuntu/Dockerfile","ubuntu-run.ps1","verify.ps1"];
-files.push('ubuntu-inputs.mjs');
 const checks=['check','check:hygiene','check:coverage','verify:kb-contract'];
 const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
 if(!checks.every(k=>typeof pkg.scripts?.[k]==='string')||!['.node-version','package-lock.json','spec/spec.md','plan/traceability.csv'].every(k=>existsSync(join(root,k))))throw Error('Unsupported pilot contract');
 if(git('ls-files','--',sub)||!git('check-ignore','--',sub+'/queue.sqlite'))throw Error('Expected private runtime directory');
+files.push('ubuntu-inputs.mjs');
 const writes=[];
 for(const file of files){
   const to=join(root,sub,file),data=readFileSync(join(src,file));
