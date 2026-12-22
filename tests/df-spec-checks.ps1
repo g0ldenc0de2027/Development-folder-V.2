@@ -155,11 +155,11 @@ try {
     try {
         [IO.File]::WriteAllText($traceFile, $validTrace.Replace('tests/auth.ps1', 'tests/missing.ps1'), $utf8)
         $missingTest = Invoke-DfSpecConverge -ProjectRoot $cleanProj
-        Assert-SpecThat ($missingTest.status -ceq 'fail' -and $missingTest.implemented -eq 0) 'SpecConverge rejects nonexistent test files despite PASS evidence'
+        Assert-SpecThat ($missingTest.status -ceq 'fail' -and $missingTest.implemented -eq 0 -and $missingTest.verifiedEvidenceReports -eq 0) 'SpecConverge rejects nonexistent test files despite PASS evidence'
         [IO.File]::WriteAllText((Join-Path $cleanProj 'tests/empty.ps1'), ' ', $utf8)
         [IO.File]::WriteAllText($traceFile, $validTrace.Replace('tests/auth.ps1', 'tests/empty.ps1'), $utf8)
         $emptyTest = Invoke-DfSpecConverge -ProjectRoot $cleanProj
-        Assert-SpecThat ($emptyTest.status -ceq 'fail' -and $emptyTest.implemented -eq 0) 'SpecConverge rejects empty test files'
+        Assert-SpecThat ($emptyTest.status -ceq 'fail' -and $emptyTest.implemented -eq 0 -and $emptyTest.verifiedEvidenceReports -eq 0) 'SpecConverge rejects empty test files'
 
         [IO.File]::WriteAllText($traceFile, $validTrace.Replace("EV-001,$exactSha", 'PENDING,NOT_RUN'), $utf8)
         $pending = Invoke-DfSpecConverge -ProjectRoot $cleanProj -Strict
@@ -343,9 +343,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $intakeClean 'intake/assumptions.md'), "### ASM-001`n- owner: owner`n- verify_by: 2026-12-20`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $intakeClean 'spec/glossary.md'), "# Glossary`n| Term | Definition | Owner |`n|---|---|---|`n| Token | Signed auth payload | owner |`n", $utf8)
 
-    $inWarn = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Full'
+    $inNoStrictFail = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Full'
     $inStrictFail = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Full' -Strict
-    Assert-SpecThat ($inWarn.status -ceq 'warn' -and $inWarn.protocolFactsCount -eq 1 -and $inWarn.trapGalleryTotal -eq 2 -and $inWarn.trapGalleryChecked -eq 1 -and $inStrictFail.status -ceq 'fail') 'Invoke-DfIntakeAudit warns on unchecked trap gallery and fails under -Strict'
+    Assert-SpecThat ($inNoStrictFail.status -ceq 'fail' -and $inNoStrictFail.protocolFactsCount -eq 1 -and $inNoStrictFail.trapGalleryTotal -eq 2 -and $inNoStrictFail.trapGalleryChecked -eq 1 -and $inStrictFail.status -ceq 'fail') 'Invoke-DfIntakeAudit fails on missing mandatory traps even without -Strict (C03 ERROR)'
 
     [IO.File]::WriteAllText((Join-Path $intakeClean 'intake/questions.md'), "# Questions`n| ID | Category | Question | Severity | Owner | Status | Answer |`n|---|---|---|---|---|---|---|`n| Q-002 | B06 | Auth method? | BLOCKER | owner | OPEN | TBD |`n", $utf8)
     $inBlocker = Invoke-DfIntakeAudit -ProjectRoot $intakeClean -RiskProfile 'Standard'
@@ -501,7 +501,7 @@ try {
     $evHeadSha = Invoke-SpecTestGit -Dir $evProj -Args @('rev-parse', 'HEAD') -EmptyCfg $emptyCfg
 
     $repPath = Join-Path $evProj 'evidence/EV-001.json'
-    $repContent = (@{ ev_id = 'EV-001'; status = 'PASS'; commit_sha = $evHeadSha } | ConvertTo-Json -Compress) + "`n"
+    $repContent = (@{ ev_id = 'EV-001'; req_id = 'FR-001'; test_id = 'tests/fr001.test.ps1'; status = 'PASS'; commit_sha = $evHeadSha } | ConvertTo-Json -Compress) + "`n"
     [IO.File]::WriteAllText($repPath, $repContent, $utf8)
     $repDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$repDigest,done`n", $utf8)
@@ -510,20 +510,20 @@ try {
     $evStrictCli = Invoke-SpecDf -Arguments @('gate', '-SpecConverge', '-ProjectRoot', $evProj, '-RequireEvidenceReports', '-Strict', '-Json')
     Assert-SpecThat ($evDrift.verifiedEvidenceReports -eq 1 -and $evDrift.status -ceq 'drift' -and $evStrictCli.ExitCode -ne 0 -and ($evStrictCli.StdOut | ConvertFrom-Json).status -ceq 'fail') 'SpecConverge verifies EV-ID report digest and fails CLI under -Strict when Should requirement drifts'
 
-    [IO.File]::WriteAllText($repPath, '{"ev_id":"EV-001","status":"PASS"}' + "`n", $utf8)
+    [IO.File]::WriteAllText($repPath, '{"ev_id":"EV-001","req_id":"FR-001","test_id":"tests/fr001.test.ps1","status":"PASS"}' + "`n", $utf8)
     $evTamper = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports -Strict
     Assert-SpecThat ($evTamper.status -ceq 'fail' -and $evTamper.items[0].evidenceIssue -ceq 'EVIDENCE_REPORT_DIGEST_MISMATCH') 'SpecConverge fails closed on EV-ID report SHA-256 mismatch'
 
     # G03: Uncommitted test edit without HEAD change triggers TEST_MODIFIED_UNCOMMITTED; RequireEvidenceReports enforces commit_sha and test_sha256
     $testShaBefore = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $evProj 'tests/fr001.test.ps1')))).ToLowerInvariant()
-    $badTestShaRep = (@{ ev_id = 'EV-001'; status = 'PASS'; commit_sha = $evHeadSha; test_sha256 = ('0' * 64) } | ConvertTo-Json -Compress) + "`n"
+    $badTestShaRep = (@{ ev_id = 'EV-001'; req_id = 'FR-001'; test_id = 'tests/fr001.test.ps1'; status = 'PASS'; commit_sha = $evHeadSha; test_sha256 = ('0' * 64) } | ConvertTo-Json -Compress) + "`n"
     [IO.File]::WriteAllText($repPath, $badTestShaRep, $utf8)
     $badTestDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$badTestDigest,done`n", $utf8)
     $g03TestSha = Invoke-DfSpecConverge -ProjectRoot $evProj -RequireEvidenceReports -Strict
     Assert-SpecThat ($g03TestSha.status -ceq 'fail' -and $g03TestSha.items[0].evidenceIssue -ceq 'EVIDENCE_TEST_HASH_MISMATCH') 'G03: SpecConverge detects test_sha256 mismatch in EV-ID report'
 
-    $goodTestShaRep = (@{ ev_id = 'EV-001'; status = 'PASS'; commit_sha = $evHeadSha; test_sha256 = $testShaBefore } | ConvertTo-Json -Compress) + "`n"
+    $goodTestShaRep = (@{ ev_id = 'EV-001'; req_id = 'FR-001'; test_id = 'tests/fr001.test.ps1'; status = 'PASS'; commit_sha = $evHeadSha; test_sha256 = $testShaBefore } | ConvertTo-Json -Compress) + "`n"
     [IO.File]::WriteAllText($repPath, $goodTestShaRep, $utf8)
     $goodTestDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$goodTestDigest,done`n", $utf8)
@@ -535,7 +535,7 @@ try {
         $g03Dirty.items[0].staleReason -ceq 'TEST_MODIFIED_UNCOMMITTED'
     ) 'G03: SpecConverge -Strict detects uncommitted test edits without HEAD change'
 
-    $missingShaRep = (@{ ev_id = 'EV-001'; status = 'PASS' } | ConvertTo-Json -Compress) + "`n"
+    $missingShaRep = (@{ ev_id = 'EV-001'; req_id = 'FR-001'; test_id = 'tests/fr001.test.ps1'; status = 'PASS' } | ConvertTo-Json -Compress) + "`n"
     [IO.File]::WriteAllText($repPath, $missingShaRep, $utf8)
     $missingShaDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($repPath))).ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $evProj 'plan/traceability.csv'), "req_id,test_id,ev_id,ev_sha,ev_status,ev_digest,status`nFR-001,tests/fr001.test.ps1,EV-001,$evHeadSha,PASS,$missingShaDigest,done`n", $utf8)
@@ -596,6 +596,7 @@ try {
     $h3 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $c02Dir 'tests/t3.ps1')))).ToLowerInvariant()
     $batchObj = @{
         ev_id      = 'EV-001'
+        status     = 'PASS'
         commit_sha = $c02Sha
         results    = @(
             @{ req_id = 'FR-001'; test_id = 'tests/t1.ps1'; status = 'PASS'; test_sha256 = $h1 },

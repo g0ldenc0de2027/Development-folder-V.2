@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -342,7 +342,9 @@ function New-DfProject {
         'target/',
         'bin/',
         'obj/',
-        '*.log'
+        '*.log',
+        'data/',
+        '*.db'
     ) -join "`n"
 
     $miseLines = [Collections.Generic.List[string]]::new()
@@ -430,10 +432,10 @@ function New-DfProject {
         'dotnet-api'   = [ordered]@{ expectation = 'GET /health returns HTTP 200 and JSON status ok'; checkId = 'tests/HealthServiceTests.cs'; startCommand = 'dotnet run --no-restore' }
         'ts-web'       = [ordered]@{ expectation = 'the web status function returns ok'; checkId = 'tests/index.test.ts'; startCommand = $null }
         'flutter-app'  = [ordered]@{ expectation = 'the Flutter app renders ready status'; checkId = 'test/main_test.dart'; startCommand = $null }
-        'rust-service' = [ordered]@{ expectation = 'the CLI prints ok and exits successfully'; checkId = 'src/main.rs'; startCommand = $null }
+        'rust-service' = [ordered]@{ expectation = 'the CLI prints ok and exits successfully'; checkId = 'tests/health.rs'; startCommand = $null }
         'py-data'      = [ordered]@{ expectation = 'the pipeline returns the count and sum of integer inputs'; checkId = 'tests/test_pipeline.py'; startCommand = $null }
-        'docker-infra' = [ordered]@{ expectation = 'the Compose configuration declares an app service with a local build context'; checkId = 'docker compose -f compose.dev.yaml config'; startCommand = $null }
-        'db-stack'     = [ordered]@{ expectation = 'the Compose configuration declares PostgreSQL and Redis'; checkId = 'POSTGRES_PASSWORD=ci-placeholder docker compose -f compose.data.yaml config --quiet'; startCommand = $null }
+        'docker-infra' = [ordered]@{ expectation = 'the Compose configuration declares an app service with a local build context'; checkId = 'tests/test_compose.ps1'; startCommand = $null }
+        'db-stack'     = [ordered]@{ expectation = 'the Compose configuration declares PostgreSQL and Redis'; checkId = 'tests/test_data_compose.ps1'; startCommand = $null }
     }
     $starterProfile = @($starterChecks.Keys | Where-Object { $seenProf.Contains($_) })[0]
     $hasHttp = $seenProf.Contains('py-api') -or $seenProf.Contains('go-service') -or $seenProf.Contains('dotnet-api')
@@ -732,7 +734,9 @@ function New-DfProject {
     }
 
     if ($hasHttp) {
-        $files['contracts/openapi.yaml'] = @(
+        $orgParam = "          - in: header`n            name: X-Org-Id`n            required: true`n            schema: { type: string }"
+        $problemRef = "          `$ref: '#/components/responses/Problem'"
+        $oaLines = [Collections.Generic.List[string]]@(
             'openapi: 3.1.0',
             'info:',
             "  title: $Name API",
@@ -751,6 +755,55 @@ function New-DfProject {
             '                required: [status]',
             '                properties:',
             '                  status: { const: ok }',
+            '        default:',
+            $problemRef,
+            '  /api/requests:',
+            '    get:',
+            '      summary: List organization requests',
+            '      parameters:',
+            $orgParam,
+            '      responses:',
+            "        '200':",
+            '          description: Organization requests',
+            '        default:',
+            $problemRef,
+            '    post:',
+            '      summary: Create an organization request',
+            '      parameters:',
+            $orgParam,
+            '          - in: header',
+            '            name: Idempotency-Key',
+            '            required: false',
+            '            schema: { type: string }',
+            '      requestBody:',
+            '        required: true',
+            '        content:',
+            '          application/json:',
+            '            schema:',
+            '              type: object',
+            '              required: [title, amount, created_date]',
+            '              properties:',
+            '                title: { type: string }',
+            '                amount: { type: number }',
+            '                created_date: { type: string }',
+            '      responses:',
+            "        '200':",
+            '          description: Created or idempotently replayed request',
+            '        default:',
+            $problemRef,
+            '  /api/requests/export:',
+            '    get:',
+            '      summary: Export organization requests as CSV',
+            '      parameters:',
+            $orgParam,
+            '      responses:',
+            "        '200':",
+            '          description: CSV export',
+            '          content:',
+            '            text/csv:',
+            '              schema: { type: string }',
+            '        default:',
+            $problemRef,
             'components:',
             '  responses:',
             '    Problem:',
@@ -769,7 +822,8 @@ function New-DfProject {
             '        status: { type: integer }',
             '        detail: { type: string }',
             '        instance: { type: string }'
-        ) -join "`n"
+        )
+        $files['contracts/openapi.yaml'] = ($oaLines -join "`n")
     }
 
     if ($RiskProfile -ceq 'Full') {
@@ -947,6 +1001,14 @@ function New-DfProject {
             '    build: .',
             '    restart: unless-stopped'
         ) -join "`n"
+        $files['tests/test_compose.ps1'] = @(
+            '$ErrorActionPreference = ''Stop'''
+            'Push-Location (Split-Path $PSScriptRoot -Parent)'
+            'try {'
+            '    docker compose -f compose.dev.yaml config | Out-Null'
+            '    if ($LASTEXITCODE -ne 0) { throw "compose.dev.yaml validation failed: $LASTEXITCODE" }'
+            '} finally { Pop-Location }'
+        ) -join "`n"
     }
     if ($seenProf.Contains('rust-service')) {
         $crateName = $Name.Replace('-', '_')
@@ -958,6 +1020,23 @@ function New-DfProject {
             '',
             '[dependencies]',
             '# Add pinned dependencies here'
+        ) -join "`n"
+        $files['Cargo.lock'] = @(
+            'version = 3',
+            '',
+            '[[package]]',
+            "name = `"$crateName`"",
+            'version = "0.1.0"'
+        ) -join "`n"
+        $files['tests/health.rs'] = @(
+            'use std::process::Command;',
+            '',
+            '#[test]',
+            'fn health_cli_prints_ok() {',
+            "    let output = Command::new(env!(`"CARGO_BIN_EXE_$crateName`")).output().expect(`"run service binary`");",
+            '    assert!(output.status.success());',
+            '    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");',
+            '}'
         ) -join "`n"
         $files['src/main.rs'] = @(
             'pub fn health() -> &''static str {',
@@ -1072,6 +1151,15 @@ public static class HealthServiceTests
             '    image: redis:7.4-alpine',
             '    ports:',
             '      - "127.0.0.1:6379:6379"'
+        ) -join "`n"
+        $files['tests/test_data_compose.ps1'] = @(
+            '$ErrorActionPreference = ''Stop'''
+            '$env:POSTGRES_PASSWORD = ''ci-placeholder'''
+            'Push-Location (Split-Path $PSScriptRoot -Parent)'
+            'try {'
+            '    docker compose -f compose.data.yaml config --quiet'
+            '    if ($LASTEXITCODE -ne 0) { throw "compose.data.yaml validation failed: $LASTEXITCODE" }'
+            '} finally { Pop-Location }'
         ) -join "`n"
         $files['migrations/001_init.sql'] = @(
             '-- Initial schema baseline',

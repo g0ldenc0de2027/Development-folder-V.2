@@ -75,10 +75,15 @@ function Test-HandoverSignedGateApproval {
         [Parameter(Mandatory)][string]$ExpectedCommitSha,
         [Parameter(Mandatory)][string]$ExpectedArtifactSha256,
         [Parameter(Mandatory)][datetimeoffset]$AsOfUtc,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$TrustedKeys
+        [Parameter(Mandatory)][System.Collections.IDictionary]$TrustedKeys,
+        [hashtable]$VerifiedActors = @{}
     )
 
-    $obj = Read-HandoverJsonObjectFile -Path $ApprovalPath -ErrorCode "CLAIMS_${ExpectedGate}_SIGNATURE_INVALID"
+    try {
+        $obj = Read-HandoverJsonObjectFile -Path $ApprovalPath -ErrorCode "CLAIMS_${ExpectedGate}_SIGNATURE_INVALID"
+    } catch {
+        return $false
+    }
     $payload = [ordered]@{}
     foreach ($field in @('gate', 'approvedBy', 'role', 'commitSha', 'artifactSha256', 'expiresAt')) {
         $v = Get-HandoverClaimField -Item $obj -Names @($field)
@@ -88,7 +93,9 @@ function Test-HandoverSignedGateApproval {
     $sigB64 = Get-HandoverClaimField -Item $obj -Names @('signatureBase64')
     if ($sigB64 -isnot [string] -or [string]::IsNullOrWhiteSpace($sigB64)) { return $false }
 
-    $allowedRoles = if ($ExpectedGate -ceq 'G9') { @('owner', 'release-authority') } else { @('customer', 'client-approver', 'owner') }
+    $allowedRoles = if ($ExpectedGate -ceq 'G9') { @('owner', 'release-authority') } else { @('customer', 'client-approver') }
+    $actor = $payload.approvedBy.Trim()
+    if ($ExpectedGate -ceq 'G10' -and $actor -in @('owner', 'developer', $VerifiedActors['G9'])) { return $false }
     if ($payload.gate -cne $ExpectedGate -or
         $payload.role -cnotin $allowedRoles -or
         $payload.commitSha -cne $ExpectedCommitSha -or
@@ -113,7 +120,16 @@ function Test-HandoverSignedGateApproval {
         if ($ec.KeySize -ne 256 -or $oid -cne '1.2.840.10045.3.1.7') { return $false }
         $sigBytes = [Convert]::FromBase64String($sigB64)
         $msgBytes = $script:HandoverUtf8.GetBytes(($payload | ConvertTo-Json -Compress))
-        return $ec.VerifyData($msgBytes, $sigBytes, [Security.Cryptography.HashAlgorithmName]::SHA256)
+        if (-not $ec.VerifyData($msgBytes, $sigBytes, [Security.Cryptography.HashAlgorithmName]::SHA256)) { return $false }
+        if ($ExpectedGate -ceq 'G10') {
+            foreach ($role in @('owner', 'developer', 'release-authority')) {
+                if (-not $TrustedKeys.Contains($role)) { continue }
+                $ec.ImportFromPem([string]$TrustedKeys[$role])
+                if ($ec.VerifyData($msgBytes, $sigBytes, [Security.Cryptography.HashAlgorithmName]::SHA256)) { return $false }
+            }
+        }
+        $VerifiedActors[$ExpectedGate] = $actor
+        return $true
     } catch {
         return $false
     } finally {
@@ -165,8 +181,9 @@ function Test-DfDeliveryClaimsGuard {
         Add-ClaimError 'CLAIMS_SCHEMA_VERSION' 'schemaVersion' 'Strict delivery claims require integer schemaVersion 2.'
     }
 
-    if ($ExpectedCommitSha -isnot [string] -or $ExpectedCommitSha -cnotmatch '\A[0-9a-f]{40}\z' -or
-        $ReportedCommitSha -isnot [string] -or $ExpectedCommitSha -cne $ReportedCommitSha) {
+    $commitMatches = $ExpectedCommitSha -is [string] -and $ExpectedCommitSha -cmatch '\A[0-9a-f]{40}\z' -and
+        $ReportedCommitSha -is [string] -and $ExpectedCommitSha -ceq $ReportedCommitSha
+    if (-not $commitMatches) {
         Add-ClaimError 'CLAIMS_COMMIT_SHA_MISMATCH' 'commit_sha' 'Expected and reported commits must have the same 40-character lowercase hexadecimal SHA.'
     }
     if ($TestedPackageSha256 -isnot [string] -or $TestedPackageSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
@@ -203,7 +220,7 @@ function Test-DfDeliveryClaimsGuard {
     if (-not [string]::IsNullOrWhiteSpace($PolicyManifestPath)) {
         try {
             $policyObj = Read-HandoverJsonObjectFile -Path $PolicyManifestPath -ErrorCode 'CLAIMS_POLICY_MANIFEST_INVALID'
-            $policyValid = $true
+            $policyValid = $commitMatches
             if ($policyObj.Count -eq 0) {
                 Add-ClaimError 'CLAIMS_POLICY_MANIFEST_EMPTY' 'policyManifestPath' 'Protected policy manifest cannot be an empty object {}.'
                 $policyValid = $false
@@ -217,6 +234,7 @@ function Test-DfDeliveryClaimsGuard {
             }
             if ($policyObj.Contains('expectedCommitSha') -and ($policyObj['expectedCommitSha'] -is [string]) -and -not [string]::IsNullOrWhiteSpace($policyObj['expectedCommitSha'])) {
                 if ([string]$policyObj['expectedCommitSha'] -cne [string]$ExpectedCommitSha) {
+                    $policyValid = $false
                     Add-ClaimError 'CLAIMS_POLICY_COMMIT_MISMATCH' 'expectedCommitSha' 'Expected commit SHA does not match the protected policy manifest.'
                 }
             } elseif ($ClientContour) {
@@ -266,6 +284,8 @@ function Test-DfDeliveryClaimsGuard {
                         $policyValid = $false
                     }
                 }
+            } elseif ($ClientContour) {
+                $RequireSignedApprovals = $true
             }
             $policyBound = $policyValid
         } catch {
@@ -303,11 +323,12 @@ function Test-DfDeliveryClaimsGuard {
 
     $needG9Sig = [bool]$RequireSignedApprovals -or -not [string]::IsNullOrWhiteSpace($G9ApprovalPath)
     $needG10Sig = (-not [string]::IsNullOrWhiteSpace($G10ApprovalPath)) -or ([bool]$RequireSignedApprovals -and $g10Confirmed)
+    $verifiedActors = @{}
     $g9SigVerified = $false
     $g10SigVerified = $false
     if ($needG9Sig) {
         if ($keysError -or [string]::IsNullOrWhiteSpace($G9ApprovalPath) -or
-            -not (Test-HandoverSignedGateApproval -ApprovalPath $G9ApprovalPath -ExpectedGate 'G9' -ExpectedCommitSha ([string]$ExpectedCommitSha) -ExpectedArtifactSha256 ([string]$ArtifactPackageSha256) -AsOfUtc $AsOfUtc -TrustedKeys $trustedKeysMap)) {
+            -not (Test-HandoverSignedGateApproval -ApprovalPath $G9ApprovalPath -ExpectedGate 'G9' -ExpectedCommitSha ([string]$ExpectedCommitSha) -ExpectedArtifactSha256 ([string]$ArtifactPackageSha256) -AsOfUtc $AsOfUtc -VerifiedActors $verifiedActors -TrustedKeys $trustedKeysMap)) {
             Add-ClaimError 'CLAIMS_G9_SIGNATURE_INVALID' 'G9' 'Signed G9 Release Authorization artifact is missing or failed ECDSA P-256 verification.'
         } else {
             $g9SigVerified = $true
@@ -315,7 +336,7 @@ function Test-DfDeliveryClaimsGuard {
     }
     if ($needG10Sig) {
         if ($keysError -or [string]::IsNullOrWhiteSpace($G10ApprovalPath) -or
-            -not (Test-HandoverSignedGateApproval -ApprovalPath $G10ApprovalPath -ExpectedGate 'G10' -ExpectedCommitSha ([string]$ExpectedCommitSha) -ExpectedArtifactSha256 ([string]$ArtifactPackageSha256) -AsOfUtc $AsOfUtc -TrustedKeys $trustedKeysMap)) {
+            -not (Test-HandoverSignedGateApproval -ApprovalPath $G10ApprovalPath -ExpectedGate 'G10' -ExpectedCommitSha ([string]$ExpectedCommitSha) -ExpectedArtifactSha256 ([string]$ArtifactPackageSha256) -AsOfUtc $AsOfUtc -VerifiedActors $verifiedActors -TrustedKeys $trustedKeysMap)) {
             Add-ClaimError 'CLAIMS_G10_SIGNATURE_INVALID' 'G10' 'Signed G10 Customer Acceptance Act artifact is missing or failed ECDSA P-256 verification.'
         } else {
             $g10SigVerified = $true

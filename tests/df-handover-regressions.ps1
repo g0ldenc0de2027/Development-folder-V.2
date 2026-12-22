@@ -1206,3 +1206,6 @@ try {
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
+
+& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'df-t491-sdd-handover-factory-kbi-checks.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'T491_CHECKS_FAILED' }
