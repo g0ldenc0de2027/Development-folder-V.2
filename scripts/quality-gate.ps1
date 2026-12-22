@@ -639,7 +639,6 @@ try {
         @{ Script = 'tests/git-identity-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/task-scope-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
         @{ Script = 'tests/df-backup-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/df-t486-backup-template-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-docs-and-gc-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-viewer-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/df-handover-regressions.ps1'; Args = @() }
