@@ -9,7 +9,6 @@ const GiB = 2 ** 30
 const check = (ok, message) => { if (!ok) throw new Error(message) }
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const hex = /^[0-9a-f]{64}$/
-const name = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,100}$/
 const regular = file => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()
 export function digest(file) {
   check(regular(file), 'FILE')
@@ -39,7 +38,7 @@ function resources(root) {
   return { cpu, load, free, disk, slots: capacity(cpu,free,disk,load) }
 }
 
-import { commands, version } from './offline-tools.mjs'
+import { commands, version, checkLayout, sourceFile } from './offline-tools.mjs'
 function catalog() { return read(new URL('../../config/project-profiles.json',import.meta.url)).profiles }
 export function requirements(profiles) {
   const tools = {}
@@ -68,6 +67,15 @@ function doctor(root) {
     windows:process.platform==='win32' && fs.existsSync(path.join(process.env.SystemRoot,'System32','WindowsSandbox.exe')) }
 }
 
+// Each selected profile keeps its own manifest, SDK pins and guest.
+export function selectProfiles(filter){
+  const available=catalog()
+  if(filter===undefined)return available
+  const ids=filter.split(',')
+  check(ids.length===new Set(ids).size && ids.every(id=>available.some(p=>p.id===id)),'PROFILE')
+  return ids.map(id=>available.find(p=>p.id===id))
+}
+
 // Translate a closed set of P2 catalog commands to argv. Never evaluate shell text.
 export function plan(id,mode,negative=false) {
   const entry=catalog().find(p=>p.id===id)
@@ -89,7 +97,7 @@ export function plan(id,mode,negative=false) {
         steps.push(['docker-compose','-f','compose.data.yaml','config','--quiet']); break
       case 'flutter pub get --enforce-lockfile': steps.push(['flutter','pub','get','--offline','--enforce-lockfile']); break
       case 'flutter analyze': steps.push(['flutter','analyze','--no-pub']); break
-      case 'flutter test': steps.push(['flutter','test','--no-pub','probe_test.dart']); break
+      case 'flutter test': steps.push(['flutter','test','--no-pub']); break
       case 'cargo fmt --check':
         if(mode==='bootstrap') steps.push(['rust','generate-lockfile','--offline'])
         steps.push(['rust','fmt','--check'])
@@ -108,23 +116,29 @@ export function plan(id,mode,negative=false) {
   return steps
 }
 
+function legacyProbe(m){
+  return m.profiles[0]==='flutter-app' && m.steps.some(step=>step[3]==='probe_test.dart') &&
+    m.files && Object.hasOwn(m.files,'probe_test.dart') &&
+    Object.keys(m.files).every(key=>!key.includes('/'))
+}
+
 export function validate(m) {
   check(m.schema===1 && ['bootstrap','release'].includes(m.mode),'MODE')
   check(m.os==='windows' || (m.os==='ubuntu' && typeof m.image==='string' && /^sha256:[a-f0-9]{64}$/.test(m.image)), 'ISOLATION')
   check(Array.isArray(m.profiles) && m.profiles.every(id=>typeof id==='string') && compatible(requirements(m.profiles),m.versions),'VERSION')
   check(Array.isArray(m.steps) && m.steps.length && m.steps.length<=64 && m.steps.every(s=>Array.isArray(s) &&
     Object.hasOwn(commands,s[0]) && Object.hasOwn(m.versions,s[0]) && s.every(v=>typeof v==='string')), 'STEP')
-  check(m.profiles.length===1 && [false,true].some(negative=>
-    JSON.stringify(plan(m.profiles[0],m.mode,negative))===JSON.stringify(m.steps)),'PLAN')
+  check(m.profiles.length===1 && [false,true].some(negative=>{
+    const expected=plan(m.profiles[0],m.mode,negative)
+    if(legacyProbe(m))expected.find(step=>step[1]==='test').push('probe_test.dart')
+    return JSON.stringify(expected)===JSON.stringify(m.steps)
+  }),'PLAN')
   check(Object.keys(m.versions).every(k=>Object.hasOwn(commands,k)), 'TOOL')
   check(m.files && !Array.isArray(m.files) && typeof m.files==='object','FILES')
-  const names = new Set()
-  for(const [key,value] of Object.entries(m.files)) {
-    check(name.test(key) && !key.endsWith('.') && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(key)
-      && !names.has(key.toLowerCase()) && hex.test(value) && typeof value==='string','OBJECT')
-    names.add(key.toLowerCase())
-  }
-  check(names.size>0,'EMPTY')
+  const keys=Object.keys(m.files)
+  check(keys.length>0,'EMPTY')
+  checkLayout(keys)
+  for(const value of Object.values(m.files))check(typeof value==='string' && hex.test(value),'OBJECT')
   const locks={'py-api':'uv.lock','py-data':'uv.lock','ts-web':'pnpm-lock.yaml',
     'flutter-app':'pubspec.lock','rust-service':'Cargo.lock','dotnet-api':'packages.lock.json'}
   if(m.mode==='release') for(const id of m.profiles) {
@@ -188,8 +202,8 @@ export function cache(root,m,source,limit=cacheLimit) {
       const missing=[primary,backup].filter(p=>!valid(p,sha))
       if(!missing.length) continue
       const key=entries.find(([,value])=>value===sha)[0]
-      check(name.test(key),'OBJECT')
-      const src=missing.length===2 ? source && path.join(source,key) :
+      checkLayout([key])
+      const src=missing.length===2 ? source && sourceFile(source,key) :
         missing[0]===primary ? backup : primary
       check(src && valid(src,sha),'MISSING_OR_CORRUPT')
       // The temporary copy becomes the final file by rename. Count old bytes
@@ -299,6 +313,7 @@ async function main([action,folder,file,approval,source]) {
   cache(root,m,action==='prepare'?source:null)
   const outcome=action==='prepare'?'PREPARED':await run(root,m)
   return {approval,profiles:m.profiles,mode:m.mode,os:m.os,
+    ...(m.profiles[0]==='flutter-app'?{testScope:legacyProbe(m)?'legacy-probe':'suite'}:{}),
     ...(typeof outcome==='string'?{status:outcome}:outcome)}
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {

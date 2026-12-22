@@ -75,6 +75,78 @@ test('release refuses a missing lock and partial plans',()=>{
   assert.throws(()=>validate({...m,profiles:['unknown']}),/PROFILE/)
 })
 
+test('LCI-06 matrix selects complete distinct profiles in requested order',async()=>{
+  const {selectProfiles}=await import('./offline.mjs')
+  assert.deepEqual(selectProfiles().map(p=>p.id),profiles.map(p=>p.id))
+  assert.deepEqual(selectProfiles('flutter-app,ts-web').map(p=>p.id),['flutter-app','ts-web'])
+  for(const filter of ['','ts-web,','go-service,go-service','ts-web,missing'])
+    assert.throws(()=>selectProfiles(filter),/PROFILE/)
+})
+
+test('LCI-06 matrix checks the last manifest before starting any guest', t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'df-matrix-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const matrix={}
+  for(const id of ['db-stack','docker-infra'])for(const mode of ['bootstrap','release'])for(const phase of ['good','bad']){
+    const key=[id,mode,phase].join('-')
+    const manifest=path.join(dir,key+'.json')
+    const m={schema:1,profiles:[id],mode,os:'ubuntu',image,files,
+      versions:{'docker-compose':'2.39.4'},steps:plan(id,mode)}
+    validate(m)
+    fs.writeFileSync(manifest,JSON.stringify(m))
+    matrix[key]=digest(manifest)
+  }
+  matrix['docker-infra-release-bad']='0'.repeat(64)
+  const file=path.join(dir,'matrix.json')
+  fs.writeFileSync(file,JSON.stringify(matrix))
+  const result=spawnSync(process.execPath,[path.join(import.meta.dirname,'offline-matrix.mjs'),
+    dir,file,digest(file),'db-stack,docker-infra'],{encoding:'utf8'})
+  assert.notEqual(result.status,0)
+  assert.match(result.stderr,/KIT_APPROVAL/)
+  assert.equal(result.stdout,'')
+})
+
+test('LCI-06 Flutter plans select the suite without silently downgrading to a probe',()=>{
+  const steps=plan('flutter-app','release')
+  assert.deepEqual(steps.at(-1),['flutter','test','--no-pub'])
+  const fixture={schema:1,profiles:['flutter-app'],mode:'release',os:'ubuntu',image,
+    versions:{flutter:'3.38.0'},steps,files:{...files,'test/ui/screen_test.dart':files['demo.txt']}}
+  validate(fixture)
+  const legacy=steps.map(s=>s[1]==='test'?[...s,'probe_test.dart']:s)
+  const flat={...fixture,steps:legacy,files:{...files,'probe_test.dart':files['demo.txt']}}
+  validate(flat)
+  assert.throws(()=>validate({...flat,files:{...flat.files,...fixture.files}}),/PLAN/)
+})
+
+test('LCI-06 nested project files round trip through prepare and guest copy',async t=>{
+  const {copyProjectFile}=await import('./offline-tools.mjs')
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'df-layout-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const key='test/Экраны !/screen_test.dart'
+  const src=path.join(dir,'src'), store=path.join(dir,'store'), project=path.join(dir,'project')
+  for(const p of [store,project,path.dirname(path.join(src,key))])fs.mkdirSync(p,{recursive:true})
+  fs.writeFileSync(path.join(src,key),'сценарий\n')
+  const sha=digest(path.join(src,key))
+  const m={schema:1,profiles:['flutter-app'],mode:'bootstrap',os:'ubuntu',image,
+    versions:{flutter:'3.38.0'},steps:plan('flutter-app','bootstrap'),files:{[key]:sha}}
+  const file=path.join(dir,'kit.json')
+  fs.writeFileSync(file,JSON.stringify(m))
+  const r=spawnSync(process.execPath,[path.join(import.meta.dirname,'offline.mjs'),'prepare',store,file,digest(file),src],{encoding:'utf8'})
+  assert.equal(r.status,0,r.stdout)
+  copyProjectFile(project,key,path.join(store,sha))
+  assert.equal(digest(path.join(project,key)),sha)
+  assert.throws(()=>copyProjectFile(project,key,path.join(store,sha)),/EEXIST/)
+  for(const bad of ['../file','test//x','/root','C:/file','test\\bad','test/../x','lib/aux.txt','a./b','bin/a:1','test/.git/x','test/COM1/x']){
+    assert.throws(()=>validate({...m,files:{[bad]:sha}}),/OBJECT/,bad)
+  }
+  for(const pair of [['a','a/b'],['a/b','a'],['lib/X','LIB/x'],['Test/a','test/b']]){
+    assert.throws(()=>validate({...m,files:{[pair[0]]:sha,[pair[1]]:sha}}),/OBJECT/)
+  }
+  const link=path.join(src,'link')
+  fs.symlinkSync(store,link,process.platform==='win32'?'junction':'dir')
+  assert.throws(()=>cache(store,{files:{'link/x':'b'.repeat(64)}},src),/OBJECT/)
+})
+
 test('seeded split marker cannot enter published result on rejected kit',t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-marker-'))
   t.after(()=>fs.rmSync(root,{recursive:true}))

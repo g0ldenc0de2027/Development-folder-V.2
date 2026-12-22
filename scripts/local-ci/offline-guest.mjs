@@ -1,4 +1,4 @@
-import { commands, version } from './offline-tools.mjs'
+import { commands, version, copyProjectFile } from './offline-tools.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -26,7 +26,7 @@ try {
     const h=createHash('sha256')
     for await (const chunk of fs.createReadStream(input)) h.update(chunk)
     if(h.digest('hex')!==sha) throw Error()
-    if(file.endsWith('.tar.gz') || file.endsWith('.tar.xz') || (win && file.endsWith('.zip'))) {
+    if(!file.includes('/') && (file.endsWith('.tar.gz') || file.endsWith('.tar.xz') || (win && file.endsWith('.zip')))) {
       const staging=fs.mkdtempSync(path.join(dir,'extract-'))
       const unpack=spawnSync('tar',['-xf',input],{cwd:staging,stdio:'ignore'})
       if(unpack.status!==0) throw Error()
@@ -38,9 +38,10 @@ try {
       }
     } else {
       const tool=file===(win?'docker-compose.exe':'docker-compose')
-      const target=tool?file:path.join('project',file)
-      fs.copyFileSync(input,target,fs.constants.COPYFILE_EXCL)
-      if(tool && !win) fs.chmodSync(target,0o700)
+      if(tool){
+        fs.copyFileSync(input,file,fs.constants.COPYFILE_EXCL)
+        if(!win) fs.chmodSync(file,0o700)
+      }else copyProjectFile('project',file,input)
     }
   }
   if(!win && m.versions.rust) {
