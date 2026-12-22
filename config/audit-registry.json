@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "updatedAtUtc": "2026-12-22T16:50:00Z",
+  "updatedAtUtc": "2026-12-22T20:50:00Z",
   "pilotStartCommit": "3b98600",
   "preflight": {
     "checkedAtUtc": "2026-12-22T16:39:00Z",
     "repoCommits": 370,
     "shallow": false,
-    "worktreeCount": 39,
+    "worktreeCount": 46,
     "volumeI": "NTFS Fixed local (345 GB free; not subst, not SMB, not OneDrive)",
     "nodeVersion": "v24.24.0",
     "npmVersion": "12.2.1",
@@ -21,7 +21,7 @@
       "quality-gate",
       "control-center-ci"
     ],
-    "mergeGroupTriggerPresentInMain": false
+    "mergeGroupTriggerPresentInMain": true
   },
   "taxonomy": [
     {
@@ -117,9 +117,9 @@
       "severity": "P0",
       "origin": "legacy",
       "module": "orchestrator/ledger",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null
+      "regressionProof": "fixture",
+      "regressionTestId": "orchestrator/test/bug-outbox-publication.test.mjs",
+      "guardId": "G-04"
     },
     {
       "defectId": "O02",
@@ -132,9 +132,9 @@
       "severity": "P0",
       "origin": "legacy",
       "module": "orchestrator/ledger",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null
+      "regressionProof": "fixture",
+      "regressionTestId": "orchestrator/test/arbiter-ledger.test.mjs",
+      "guardId": "G-04"
     },
     {
       "defectId": "O03",
@@ -147,9 +147,9 @@
       "severity": "P0",
       "origin": "legacy",
       "module": "orchestrator/merge-train",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null
+      "regressionProof": "fixture",
+      "regressionTestId": "orchestrator/test/review-oracle-and-merge-train.test.mjs",
+      "guardId": "G-04"
     },
     {
       "defectId": "O05",
@@ -412,9 +412,9 @@
       "severity": "P0",
       "origin": "legacy",
       "module": "control-center/modules",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null
+      "regressionProof": "fixture",
+      "regressionTestId": "control-center/test/runtime-default-deny-auth.test.mjs",
+      "guardId": "G-01-AUTH"
     },
     {
       "defectId": "P01",
@@ -544,9 +544,9 @@
       "severity": "P0",
       "origin": "legacy",
       "module": "github/rulesets",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-layer-boundary-checks.ps1",
+      "guardId": "G-01"
     }
   ],
   "legacyKnownP0": [

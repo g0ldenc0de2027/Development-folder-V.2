@@ -97,7 +97,7 @@ foreach ($d in $defects) {
     }
     if ($hasTestId) {
         $relTest = ([string]$d.regressionTestId).Replace('\','/')
-        if ($relTest.StartsWith('/') -or $relTest.Contains(':') -or $relTest -match '(^|/)\.\.?(/|$)' -or $relTest -notmatch '^(?:tests/|control-center/test/).+\.(?:ps1|mjs|js|ts)$') {
+        if ($relTest.StartsWith('/') -or $relTest.Contains(':') -or $relTest -match '(^|/)\.\.?(/|$)' -or $relTest -notmatch '^(?:tests/|control-center/test/|orchestrator/test/|desktop/test/).+\.(?:ps1|mjs|js|ts)$') {
             $errors.Add("INVALID_TEST_PATH: '$did' -> '$relTest'")
         } else {
             $fullTest = Join-Path $RepoRoot $relTest
@@ -154,6 +154,20 @@ foreach ($e in $exceptions) {
             $errors.Add("EXCEPTION_EXPIRED: '$eid' expired at $($exp.ToString('o'))")
         } elseif (($exp - $nowUtc).TotalDays -le 7) {
             $warnings.Add("EXCEPTION_EXPIRING_SOON: '$eid' expires at $($exp.ToString('o'))")
+        }
+    }
+}
+
+# 4b. Preflight drift guard: verify mergeGroupTriggerPresentInMain matches actual workflow when present
+$qgWfPath = Join-Path $RepoRoot '.github/workflows/quality-gate.yml'
+if ($null -ne $reg.preflight -and (Test-Path -LiteralPath $qgWfPath -PathType Leaf)) {
+    $qgText = [IO.File]::ReadAllText($qgWfPath, $utf8Strict)
+    $actualMergeGroup = [bool]($qgText -match '(?m)^\s*merge_group:\s*$')
+    $claimedProp = $reg.preflight.PSObject.Properties['mergeGroupTriggerPresentInMain']
+    if ($null -ne $claimedProp) {
+        $claimedMergeGroup = [bool]$claimedProp.Value
+        if ($claimedMergeGroup -ne $actualMergeGroup) {
+            $errors.Add("PREFLIGHT_MERGE_GROUP_DRIFT: registry=$claimedMergeGroup actual=$actualMergeGroup")
         }
     }
 }
