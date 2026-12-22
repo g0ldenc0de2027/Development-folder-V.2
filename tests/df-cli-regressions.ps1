@@ -805,19 +805,26 @@ try {
     # T-504 (WBD-001): df pr safeguards reports honest degraded/warn instead of fake pass when gh is unavailable
     $prevPathEnv = $env:PATH
     try {
-        $pwshDir = Split-Path -Parent (Get-Process -Id $PID).Path
-        $gitExeDir = Split-Path -Parent (Get-Command git -CommandType Application -ErrorAction Stop).Source
-        $env:PATH = "$pwshDir;$gitExeDir"
+        $ghCmdObj = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $ghCmdObj) {
+            $ghDirNorm = (Split-Path -Parent $ghCmdObj.Source).TrimEnd('\', '/')
+            $filteredPath = @($prevPathEnv -split ';' | Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_) -and
+                $_.Trim().TrimEnd('\', '/') -ine $ghDirNorm
+            })
+            $env:PATH = ($filteredPath -join ';')
+        }
         $rSgNoGh = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $repoRoot, '-Json')
-        $oSgNoGh = $rSgNoGh.StdOut | ConvertFrom-Json
-        Assert-That ($rSgNoGh.ExitCode -eq 0 -and $oSgNoGh.status -ceq 'degraded' -and $oSgNoGh.emailSafeguards.githubEmailApiScope -ceq 'gh_unavailable') 'T-504 WBD-001: df pr safeguards reports degraded when gh is unavailable'
+        $oSgNoGh = if ($rSgNoGh.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($rSgNoGh.StdOut)) { $rSgNoGh.StdOut | ConvertFrom-Json } else { $null }
+        $sgDiag = if ($null -ne $oSgNoGh) { "rc=$($rSgNoGh.ExitCode) status=$($oSgNoGh.status) scope=$($oSgNoGh.emailSafeguards.githubEmailApiScope)" } else { "rc=$($rSgNoGh.ExitCode) err=$($rSgNoGh.StdErr.Trim())" }
+        Assert-That ($rSgNoGh.ExitCode -eq 0 -and $null -ne $oSgNoGh -and $oSgNoGh.status -ceq 'degraded' -and $oSgNoGh.emailSafeguards.githubEmailApiScope -ceq 'gh_unavailable') "T-504 WBD-001: df pr safeguards reports degraded when gh is unavailable ($sgDiag)"
 
         $badSgProj = Join-Path $cliHardRoot 'bad-sg-proj'
         [void][IO.Directory]::CreateDirectory((Join-Path $badSgProj 'config/github'))
         Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $badSgProj 'config/github/repository.json') -Force
         $rSgWarn = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $badSgProj, '-Json')
-        $oSgWarn = $rSgWarn.StdOut | ConvertFrom-Json
-        Assert-That ($rSgWarn.ExitCode -eq 0 -and $oSgWarn.status -ceq 'warn') 'T-504 WBD-001: df pr safeguards reports warn when local safeguards fail'
+        $oSgWarn = if ($rSgWarn.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($rSgWarn.StdOut)) { $rSgWarn.StdOut | ConvertFrom-Json } else { $null }
+        Assert-That ($rSgWarn.ExitCode -eq 0 -and $null -ne $oSgWarn -and $oSgWarn.status -ceq 'warn') "T-504 WBD-001: df pr safeguards reports warn when local safeguards fail (rc=$($rSgWarn.ExitCode))"
     } finally {
         $env:PATH = $prevPathEnv
     }
