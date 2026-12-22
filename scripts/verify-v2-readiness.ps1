@@ -36,6 +36,11 @@ if (-not $conformanceText.Contains('SEVEN_CONFORMANCE_FIXTURES') -or -not $confo
     throw 'V2_READINESS_CONFORMANCE_GATE_MISSING'
 }
 
+$pairedEvalText = [IO.File]::ReadAllText($pairedEvalPath, $utf8)
+if (-not $pairedEvalText.Contains('export function evaluatePairedContextRuns')) {
+    throw 'V2_READINESS_PAIRED_EVAL_MISSING'
+}
+
 $tcText = [IO.File]::ReadAllText($tokenCraftPath, $utf8)
 if (-not $tcText.Contains("'missing'") -or -not $tcText.Contains("'unreadable'")) {
     throw 'V2_READINESS_TOKEN_CRAFT_TRISTATE_MISSING'
@@ -58,7 +63,7 @@ if (-not [string]::IsNullOrWhiteSpace($BaselinePath)) {
     if (-not [IO.File]::Exists($resolvedBaseline)) {
         throw "V2_READINESS_BASELINE_MISSING:$resolvedBaseline"
     }
-    $b = [IO.File]::ReadAllText($resolvedBaseline, $utf8).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable
+    $b = [IO.File]::ReadAllText($resolvedBaseline, $utf8).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String -NoEnumerate
     if ($b -isnot [Collections.IDictionary]) {
         throw 'V2_READINESS_INVALID_BASELINE_JSON'
     }
@@ -66,48 +71,66 @@ if (-not [string]::IsNullOrWhiteSpace($BaselinePath)) {
     if ($b.Contains('samples') -and $null -ne $b['samples']) {
         $samples = @($b['samples'])
     }
-    if ($samples.Count -gt 0) {
-        $sum = 0.0
-        foreach ($s in $samples) {
-            if ($s -isnot [Collections.IDictionary] -or -not $s.Contains('substrateScore')) {
-                throw 'V2_READINESS_INVALID_SAMPLE'
-            }
-            $val = [double]$s['substrateScore']
-            if (-not [double]::IsFinite($val) -or $val -lt 0.0 -or $val -gt 1.0) {
-                throw 'V2_READINESS_INVALID_SUBSTRATE_SCORE'
-            }
-            $sum += $val
+    $evalState.baselineProvided = $true
+    $evalState.rawSampleCount = $samples.Count
+    $evalState.syntheticExcludedCount = 0
+    $evalState.duplicateTaskRefCount = 0
+    $evalState.missingProvenanceCount = 0
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $sum = 0.0
+    foreach ($s in $samples) {
+        if ($s -isnot [Collections.IDictionary]) {
+            throw 'V2_READINESS_INVALID_SAMPLE'
         }
-        $n = $samples.Count
-        $mean = [math]::Round(($sum / $n), 4)
-        $evalState.baselineProvided = $true
-        $evalState.realSampleSize = $n
-        $evalState.meanSubstrateScore = $mean
-        if ($n -lt $evalState.requiredCalibrating) {
-            $evalState.status = 'CALIBRATING'
-            $evalState.decision = 'HOLD_CALIBRATING'
-            $evalState.autonomyEligible = $false
-        } elseif ($n -lt $evalState.requiredPromotion) {
-            $evalState.status = 'INSUFFICIENT_FOR_AUTONOMY'
+        if (($s.Contains('synthetic') -and $s['synthetic'] -is [bool] -and $s['synthetic']) -or
+            ($s.Contains('provenance') -and $s['provenance'] -is [string] -and $s['provenance'] -match '^(?i)(synthetic|mock|fixture)$')) {
+            $evalState.syntheticExcludedCount++
+            continue
+        }
+
+        $val = $s['substrateScore']
+        if ($null -eq $val -or $val.GetType() -notin @([byte], [int16], [int32], [int64], [single], [double], [decimal]) -or
+            -not [double]::IsFinite($val) -or $val -lt 0.0 -or $val -gt 1.0) {
+            throw 'V2_READINESS_INVALID_SUBSTRATE_SCORE'
+        }
+        $ref = $s['taskRef']
+        if ($ref -isnot [string] -or $ref -cnotmatch '\A[A-Za-z0-9._-]{1,64}\z') {
+            throw 'V2_READINESS_INVALID_TASK_REF'
+        }
+        $timestamp = [DateTimeOffset]::MinValue
+        $recorded = $s['recordedAtUtc']
+        if ($recorded -isnot [string] -or $recorded -cnotmatch '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z' -or
+            -not [DateTimeOffset]::TryParse($recorded, [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind, [ref]$timestamp)) {
+            $evalState.missingProvenanceCount++
+        }
+        if (-not $seen.Add($ref)) {
+            $evalState.duplicateTaskRefCount++
+            continue
+        }
+        $sum += $val
+    }
+
+    $n = $seen.Count
+    $rawMean = if ($n -gt 0) { $sum / $n } else { $null }
+    $mean = if ($null -ne $rawMean) { [math]::Round($rawMean, 4) } else { $null }
+    $evalState.realSampleSize = $n
+    $evalState.meanSubstrateScore = $mean
+    # A baseline alone never authorizes autonomy. Below calibration, keep the initial hold.
+    if ($n -ge $evalState.requiredCalibrating) {
+        $evalState.status = 'INSUFFICIENT_FOR_AUTONOMY'
+        if ($n -lt $evalState.requiredPromotion) {
             $evalState.decision = 'HOLD_INSUFFICIENT_SAMPLES'
-            $evalState.autonomyEligible = $false
-        } elseif ($mean -lt $evalState.minSubstrateScore) {
-            $evalState.status = 'INSUFFICIENT_FOR_AUTONOMY'
+        } elseif ($evalState.duplicateTaskRefCount -gt 0) {
+            $evalState.decision = 'HOLD_DUPLICATE_TASK_REFS'
+        } elseif ($evalState.missingProvenanceCount -gt 0) {
+            $evalState.decision = 'HOLD_MISSING_PROVENANCE'
+        } elseif ($rawMean -lt $evalState.minSubstrateScore) {
             $evalState.decision = 'HOLD_LOW_SUBSTRATE'
-            $evalState.autonomyEligible = $false
         } else {
-            # Recomputed from samples; never blindly trust a pre-computed autonomyEligible flag without A23 paired checks.
             $evalState.status = 'READY_FOR_OWNER_REVIEW'
             $evalState.decision = 'ELIGIBLE_FOR_REVIEW'
-            $evalState.autonomyEligible = $false
         }
-    } elseif ($b.Contains('liveEval') -and $b['liveEval'] -is [Collections.IDictionary]) {
-        $evalState.baselineProvided = $true
-        $evalState.status = 'CALIBRATING'
-        $evalState.decision = 'HOLD_CALIBRATING'
-        $evalState.autonomyEligible = $false
-        $evalState.realSampleSize = 0
-        $evalState.meanSubstrateScore = $null
     }
 }
 
