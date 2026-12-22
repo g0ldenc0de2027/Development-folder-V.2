@@ -107,3 +107,29 @@ test('budget includes existing objects, replicas, deduplication and repair stagi
   cache(root,m,null,20)
   assert.equal(digest(bad),sha)
 })
+
+test('Ubuntu verifies every external archive before extraction or installation', () => {
+  const file = fs.readFileSync(new URL('./ubuntu/Dockerfile', import.meta.url), 'utf8').replaceAll('\r', '')
+  const policy = JSON.parse(fs.readFileSync(new URL('../../config/runtime-support.json', import.meta.url)))
+  const version = policy.ci.powerShell.version
+  assert.match(file, /^RUN set -eu;/m)
+  assert.doesNotMatch(file, /packages-microsoft-prod|linux_signing_key|apt-key|^ARG /m)
+  assert.match(file, /sha256sum --check --strict -;/)
+  assert.equal(file.match(/\bcurl -/g)?.length, 1)
+  const downloads = [...file.matchAll(/^ +fetch (https:\/\/\S+) (\/tmp\/\S+) ([a-f0-9]{64});/gm)]
+  assert.deepEqual(downloads.map(m => m[2]), ['/tmp/node.tar.xz', '/tmp/powershell.deb', '/tmp/chrome.deb'])
+  assert.equal(new Set(downloads.map(m => m[3])).size, 3)
+  assert.equal(downloads[1][1], `https://github.com/PowerShell/PowerShell/releases/download/v${version}/powershell_${version}-1.deb_amd64.deb`)
+  const chrome = downloads[2][1].match(/google-chrome-stable_([0-9.]+-1)_amd64\.deb$/)[1]
+  let last = downloads.at(-1).index
+  for (const step of [
+    `verify_deb /tmp/powershell.deb powershell ${version}-1.deb;`,
+    `verify_deb /tmp/chrome.deb google-chrome-stable ${chrome};`,
+    'tar -xJf /tmp/node.tar.xz',
+    'apt-get install -y --no-install-recommends /tmp/powershell.deb /tmp/chrome.deb',
+    'USER ubuntu'
+  ]) {
+    assert.ok(file.indexOf(step) > last, step)
+    last = file.indexOf(step)
+  }
+})
