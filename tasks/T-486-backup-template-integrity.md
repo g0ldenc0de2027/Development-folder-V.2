@@ -8,6 +8,7 @@
 - `scripts/lib/StudioBackup.psm1`
 - `scripts/lib/TemplateUpgrade.ps1`
 - `tests/df-t486-backup-template-regressions.ps1`
+- `scripts/quality-gate.ps1`
 - `tasks/T-486-backup-template-integrity.md`
 
 ## Приёмка
