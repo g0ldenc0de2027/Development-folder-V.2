@@ -3,6 +3,8 @@
 param(
     [string]$RepoRoot,
     [string[]]$TargetPaths = @(),
+    [string]$TargetListFile,
+    [switch]$ScanRepoDefaults,
     [ValidateSet('Shadow','Block')][string]$Mode = 'Shadow',
     [switch]$SelfTest,
     [switch]$Json
@@ -120,8 +122,55 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 }
 
 $allFindings = [Collections.Generic.List[object]]::new()
-$scannedCount = 0
+$effectiveTargets = [Collections.Generic.List[string]]::new()
+$seenTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+function Add-EffectiveTarget([string]$RelPath) {
+    $norm = $RelPath.Trim().Replace('\', '/').TrimStart('/')
+    if ([string]::IsNullOrWhiteSpace($norm)) { return }
+    if ($seenTargets.Add($norm)) {
+        $effectiveTargets.Add($norm)
+    }
+}
+
 foreach ($rel in $TargetPaths) {
+    if (-not [string]::IsNullOrWhiteSpace($rel)) { Add-EffectiveTarget $rel }
+}
+
+if ($ScanRepoDefaults) {
+    $wfDir = Join-Path $RepoRoot '.github/workflows'
+    $wfFiles = @()
+    if (Test-Path -LiteralPath $wfDir -PathType Container) {
+        $wfFiles = @(Get-ChildItem -LiteralPath $wfDir -File | Where-Object { $_.Extension -in @('.yml', '.yaml') } | Sort-Object Name)
+    }
+    if ($wfFiles.Count -eq 0) {
+        $allFindings.Add([pscustomobject]@{ ruleId = 'G05-NO-REPO-WORKFLOWS'; file = '.github/workflows'; message = 'No repository workflow YAML files found for -ScanRepoDefaults (fail-closed)' })
+    } else {
+        foreach ($wf in $wfFiles) {
+            Add-EffectiveTarget ('.github/workflows/' + $wf.Name)
+        }
+    }
+}
+
+if (-not [string]::IsNullOrWhiteSpace($TargetListFile)) {
+    $listFull = if ([IO.Path]::IsPathRooted($TargetListFile)) { $TargetListFile } else { Join-Path $RepoRoot $TargetListFile }
+    if (-not (Test-Path -LiteralPath $listFull -PathType Leaf)) {
+        $allFindings.Add([pscustomobject]@{ ruleId = 'G05-MISSING-TARGET-LIST'; file = $TargetListFile; message = 'Requested -TargetListFile does not exist (fail-closed)' })
+    } else {
+        foreach ($rawLine in [IO.File]::ReadAllLines($listFull, $utf8)) {
+            $trimmed = $rawLine.Trim()
+            if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
+            Add-EffectiveTarget $trimmed
+        }
+    }
+}
+
+if ($effectiveTargets.Count -eq 0 -and $allFindings.Count -eq 0) {
+    $allFindings.Add([pscustomobject]@{ ruleId = 'G05-NO-TARGETS'; file = ''; message = 'Empty effective target set (fail-closed in both Shadow and Block modes)' })
+}
+
+$scannedCount = 0
+foreach ($rel in $effectiveTargets) {
     $full = Join-Path $RepoRoot $rel
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         $allFindings.Add([pscustomobject]@{ ruleId = 'G05-MISSING-TARGET'; file = $rel; message = 'Requested target file does not exist (fail-closed)' })
@@ -135,11 +184,13 @@ foreach ($rel in $TargetPaths) {
     }
 }
 
-$status = if ($allFindings.Count -gt 0 -and $Mode -eq 'Block') { 'fail' } else { 'pass' }
+$hasEmptyTargetFailure = @($allFindings | Where-Object { $_.ruleId -in @('G05-NO-TARGETS', 'G05-NO-REPO-WORKFLOWS', 'G05-MISSING-TARGET-LIST', 'G05-MISSING-TARGET') }).Count -gt 0
+$status = if ($hasEmptyTargetFailure -or ($allFindings.Count -gt 0 -and $Mode -eq 'Block')) { 'fail' } else { 'pass' }
 $out = [ordered]@{
     status = $status
     mode = $Mode
     scannedFiles = $scannedCount
+    targets = @($effectiveTargets)
     findingCount = $allFindings.Count
     findings = @($allFindings)
 }
@@ -149,3 +200,4 @@ if ($Json) {
     Write-Output ("ANTI-FAKE-GREEN={0} (mode={1}; scanned={2}; findings={3})" -f $status.ToUpperInvariant(), $Mode, $scannedCount, $allFindings.Count)
 }
 if ($status -eq 'fail') { exit 1 }
+exit 0

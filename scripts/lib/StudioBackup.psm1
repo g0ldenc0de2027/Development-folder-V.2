@@ -527,6 +527,7 @@ function Invoke-BackupArchiveVerification {
 
     $sigVerified = $false
     $sigFingerprint = $null
+    $keyPinned = $false
     $sigPath = "$zipPath.sig.json"
     $hasKeyPin = (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) -or
                  (-not [string]::IsNullOrWhiteSpace($ExpectedKeyFingerprint)) -or
@@ -545,6 +546,7 @@ function Invoke-BackupArchiveVerification {
         $sigCheck = Test-DfArtifactSignature @vArgs
         $sigVerified = $true
         $sigFingerprint = $sigCheck.keyFingerprintSha256
+        $keyPinned = (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) -or (-not [string]::IsNullOrWhiteSpace($ExpectedKeyFingerprint))
     } elseif ($hasKeyPin) {
         throw 'BACKUP_SIGNATURE_MISSING'
     }
@@ -681,6 +683,8 @@ function Invoke-BackupArchiveVerification {
             archiveSha256        = $actualZipSha
             signatureVerified    = $sigVerified
             keyFingerprintSha256 = $sigFingerprint
+            keyPinned            = $keyPinned
+            signatureTrust       = if ($sigVerified) { if ($keyPinned) { 'PINNED_TRUSTED' } else { 'CRYPTO_VALID_UNPINNED' } } else { 'UNSIGNED' }
             verifiedFiles        = $verifiedFiles
             totalBytes           = $totalBytes
             includeInbox         = ($manifest.ContainsKey('includeInbox') -and [bool]$manifest['includeInbox'])
@@ -696,6 +700,20 @@ function Invoke-BackupArchiveVerification {
         }
     }
     return $result
+}
+
+function Write-BackupRestoreJournal {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)]$Document
+    )
+    $tmpPath = $Path + '.tmp-' + [guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllText($tmpPath, (($Document | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+        [IO.File]::Move($tmpPath, $Path, $true)
+    } finally {
+        if ([IO.File]::Exists($tmpPath)) { [IO.File]::Delete($tmpPath) }
+    }
 }
 
 function Assert-BackupPathOutsideGit {
@@ -815,6 +833,7 @@ function Restore-DfBackupArchive {
                 if ($_.Exception.Message.StartsWith('BACKUP_RESTORE_PENDING_JOURNAL:', [StringComparison]::Ordinal)) {
                     throw
                 }
+                throw ("BACKUP_RESTORE_JOURNAL_CORRUPT:" + $jFile.Name)
             }
         }
     }
@@ -981,7 +1000,7 @@ function Restore-DfBackupArchive {
                         planHash      = $initialTarget.planHash
                         startedAtUtc  = [DateTime]::UtcNow.ToString('o')
                     }
-                    [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                    Write-BackupRestoreJournal -Path $journalPath -Document $journalDoc
                     $movedOld = $false
                     try {
                         try {
@@ -1002,7 +1021,7 @@ function Restore-DfBackupArchive {
                                 $journalDoc['state'] = 'rollback_required'
                                 $journalDoc['error'] = $switchErr
                                 $journalDoc['rollbackError'] = $_.Exception.Message
-                                [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                                Write-BackupRestoreJournal -Path $journalPath -Document $journalDoc
                                 throw [IO.IOException]::new(("BACKUP_RESTORE_ROLLBACK_REQUIRED:$siblingPrev ($switchErr)"), $_.Exception)
                             }
                             throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:$switchErr"), $_.Exception)
@@ -1022,7 +1041,7 @@ function Restore-DfBackupArchive {
                                 $journalDoc['state'] = 'rollback_required'
                                 $journalDoc['error'] = 'BACKUP_RESTORE_POST_VERIFY_FAILED'
                                 $journalDoc['rollbackError'] = $_.Exception.Message
-                                [IO.File]::WriteAllText($journalPath, (($journalDoc | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"), $script:BackupUtf8)
+                                Write-BackupRestoreJournal -Path $journalPath -Document $journalDoc
                                 throw [IO.IOException]::new(("BACKUP_RESTORE_ROLLBACK_REQUIRED:$siblingPrev (post_verify_failed)"), $_.Exception)
                             }
                             throw ('BACKUP_RESTORE_POST_VERIFY_FAILED:' + ($postVerify.mismatches -join ','))
@@ -1057,6 +1076,8 @@ function Restore-DfBackupArchive {
             archiveSha256        = $verified.archiveSha256
             signatureVerified    = $verified.signatureVerified
             keyFingerprintSha256 = $verified.keyFingerprintSha256
+            keyPinned            = [bool]$verified.keyPinned
+            signatureTrust       = [string]$verified.signatureTrust
             restoredFiles        = $verified.verifiedFiles
             totalBytes           = $verified.totalBytes
             previousBackupDir    = $keptPreviousDir

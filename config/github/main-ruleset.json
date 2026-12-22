@@ -15,6 +15,9 @@
     "blockForcePush": true,
     "requiredStatusChecks": {
       "context": "quality-gate",
+      "additionalContexts": [
+        "control-center-ci"
+      ],
       "strict": true,
       "state": "enforced",
       "integrationId": 15368
@@ -26,5 +29,5 @@
     "requireExtraApprovalForUnattributedChanges": true
   },
   "mergeMethod": "squash",
-  "verifiedAt": "2026-12-06"
+  "verifiedAt": "2026-12-22"
 }
