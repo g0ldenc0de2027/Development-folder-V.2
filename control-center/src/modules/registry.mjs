@@ -1,6 +1,12 @@
-import crypto from 'node:crypto';
 import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
+import {
+  normalizeToolName,
+  requiresAppToken,
+  resolveToolAuthClass,
+  timingSafeTokenMatch,
+  validateToolAuthPolicyDeclaration,
+} from '../core/tool-auth-policy.mjs';
 
 function validateSchemaValue(toolName, schema, value, propPath = '') {
   if (!schema || typeof schema !== 'object' || value === undefined) return;
@@ -104,16 +110,6 @@ export function validateToolArgs(toolName, schema, rawArgs = {}) {
   return cleanArgs;
 }
 
-function timingSafeTokenMatch(expectedToken, providedToken) {
-  if (typeof expectedToken !== 'string' || !expectedToken || typeof providedToken !== 'string' || !providedToken) {
-    return false;
-  }
-  const a = Buffer.from(expectedToken, 'utf8');
-  const b = Buffer.from(providedToken, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
 const ALWAYS_MUTATING_TOOLS = new Set([
   'app_rebuild_panel',
   'app_register_extension',
@@ -200,7 +196,9 @@ export class ModuleRegistry {
     this.modules = [];
     this.modulesById = new Map();
     this.toolToHandler = new Map();
+    this.toolNamesNormalized = new Set();
     this.toolDefinitions = [];
+    this.auditUnclassifiedCalls = 0;
 
     for (const mod of modules) {
       this.register(mod);
@@ -214,21 +212,34 @@ export class ModuleRegistry {
     if (this.modulesById.has(mod.id)) {
       throw new Error(`DUPLICATE_MODULE_ID:${mod.id}`);
     }
-    this.modules.push(mod);
-    this.modulesById.set(mod.id, mod);
-
     const tools = Array.isArray(mod.tools) ? mod.tools : [];
+    // Validate ALL tools in a pre-pass so a rejected module never leaves partial state.
+    const stagedEntries = [];
+    const batchNamesNorm = new Set();
     for (const tool of tools) {
       if (!tool?.name || typeof tool.handler !== 'function') {
         throw new Error(`INVALID_TOOL_IN_MODULE:${mod.id}`);
       }
-      if (this.toolToHandler.has(tool.name)) {
+      const normName = normalizeToolName(tool.name);
+      if (this.toolToHandler.has(tool.name) || this.toolNamesNormalized.has(normName) || batchNamesNorm.has(normName)) {
         throw new Error(`DUPLICATE_TOOL_NAME:${tool.name}`);
       }
+      const declaredAuthPolicy = tool.authPolicy !== undefined
+        ? validateToolAuthPolicyDeclaration(tool.name, tool.authPolicy)
+        : null;
+      batchNamesNorm.add(normName);
+      stagedEntries.push({ tool, normName, declaredAuthPolicy });
+    }
+
+    this.modules.push(mod);
+    this.modulesById.set(mod.id, mod);
+    for (const { tool, normName, declaredAuthPolicy } of stagedEntries) {
+      this.toolNamesNormalized.add(normName);
       this.toolToHandler.set(tool.name, {
         module: mod,
         handler: tool.handler,
         inputSchema: tool.inputSchema || { type: 'object', properties: {} },
+        authPolicy: declaredAuthPolicy,
       });
       this.toolDefinitions.push({
         moduleId: mod.id,
@@ -249,17 +260,44 @@ export class ModuleRegistry {
     return this.toolToHandler.has(name);
   }
 
+  getAuthCoverageReport() {
+    const unclassifiedTools = [];
+    let manifestCovered = 0;
+    let moduleCovered = 0;
+    for (const def of this.toolDefinitions) {
+      const entry = this.toolToHandler.get(def.name);
+      const res = resolveToolAuthClass(def.name, {}, entry?.authPolicy || null);
+      if (!res.classified) unclassifiedTools.push(def.name);
+      else if (res.source === 'module') moduleCovered++;
+      else if (res.source === 'manifest') manifestCovered++;
+      else unclassifiedTools.push(def.name);
+    }
+    return {
+      totalTools: this.toolDefinitions.length,
+      moduleCovered,
+      manifestCovered,
+      unclassifiedTools,
+      coveragePct: this.toolDefinitions.length === 0 ? 100 : Math.round(((moduleCovered + manifestCovered) / this.toolDefinitions.length) * 1000) / 10,
+      auditUnclassifiedCalls: this.auditUnclassifiedCalls,
+    };
+  }
+
   async invokeTool(name, args = {}, ctx = {}) {
     const entry = this.toolToHandler.get(name);
     if (!entry) {
       throw new Error(`UNKNOWN_TOOL:${name}`);
     }
     const cleanArgs = validateToolArgs(name, entry.inputSchema, args);
-    if (isMutatingInvocation(name, cleanArgs)) {
+    const decision = resolveToolAuthClass(name, cleanArgs, entry.authPolicy || null);
+    if (!decision.classified) {
+      this.auditUnclassifiedCalls++;
+    }
+    const mustAuth = requiresAppToken(decision.authClass) || isMutatingInvocation(name, cleanArgs);
+    if (mustAuth) {
       if (!timingSafeTokenMatch(ctx?.sessionToken, args?._appToken)) {
         throw new Error(`WRITE_ACTION_UNAUTHORIZED:${name}`);
       }
-      if (await requiresExplicitConfirmation(name, cleanArgs, ctx)) {
+      if (decision.authClass === 'confirmed-write' || (await requiresExplicitConfirmation(name, cleanArgs, ctx))) {
         if (args?.confirmAction !== true) {
           throw new Error(`CONFIRMATION_REQUIRED:${name}`);
         }
