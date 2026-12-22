@@ -635,6 +635,27 @@ try {
     $r03StrictErr = $false
     try { $null = Test-DfBackupRestoreDrill -ProjectRoot $r03Src -ArchivePath $r03Bak.archivePath -TempRoot $fixtureRoot -Strict } catch { $r03StrictErr = $_.Exception.Message.StartsWith('BACKUP_DRILL_SNAPSHOT_DRIFT:') }
     Assert-That $r03StrictErr 'T-450 R03: drill -Strict fails closed on snapshot drift'
+    # T-504 (KMI-004/KMI-005): keyPinned/signatureTrust fields and corrupt restore journal fail-closed
+    Assert-That ($verRes.PSObject.Properties.Name -contains 'keyPinned' -and -not $verRes.keyPinned -and $verRes.signatureTrust -ceq 'UNSIGNED') 'T-504 KMI-004: unsigned verify reports keyPinned=false and signatureTrust=UNSIGNED'
+    $kmiRestoreDir = Join-Path $fixtureRoot 'kmi504-restore'
+    $kmiRest = Restore-DfBackupArchive -ArchivePath $bakRes.archivePath -OutDir $kmiRestoreDir
+    Assert-That ($kmiRest.PSObject.Properties.Name -contains 'keyPinned' -and $kmiRest.signatureTrust -ceq 'UNSIGNED') 'T-504 KMI-004: restore result exposes keyPinned and signatureTrust'
+
+    Import-Module (Join-Path $repoRoot 'scripts/lib/StudioSigning.psm1') -Force
+    $kmiKeys = New-DfSigningKeyPair -OutDir (Join-Path $fixtureRoot 'kmi504-keys')
+    $null = New-DfArtifactSignature -ArtifactPath $bakRes.archivePath -PrivateKeyPath $kmiKeys.privateKeyPath
+    $unpinnedVer = Test-DfBackupArchive -ArchivePath $bakRes.archivePath
+    Assert-That ($unpinnedVer.signatureVerified -and -not $unpinnedVer.keyPinned -and $unpinnedVer.signatureTrust -ceq 'CRYPTO_VALID_UNPINNED') 'T-504 KMI-004: valid unpinned signature reports CRYPTO_VALID_UNPINNED'
+    $pinnedVer = Test-DfBackupArchive -ArchivePath $bakRes.archivePath -PublicKeyPath $kmiKeys.publicKeyPath
+    Assert-That ($pinnedVer.signatureVerified -and $pinnedVer.keyPinned -and $pinnedVer.signatureTrust -ceq 'PINNED_TRUSTED') 'T-504 KMI-004: pinned signature reports PINNED_TRUSTED'
+
+    $jParent = Join-Path $fixtureRoot 'kmi504-jparent'
+    $jDest = Join-Path $jParent 'target'
+    [void][IO.Directory]::CreateDirectory($jParent)
+    [IO.File]::WriteAllText((Join-Path $jParent '.df-restore-journal-corrupt.json'), '{broken-json', $utf8)
+    $jErr = $false
+    try { $null = Restore-DfBackupArchive -ArchivePath $bakRes.archivePath -OutDir $jDest } catch { $jErr = $_.Exception.Message.StartsWith('BACKUP_RESTORE_JOURNAL_CORRUPT:') }
+    Assert-That $jErr 'T-504 KMI-005: corrupt .df-restore-journal-*.json blocks restore with BACKUP_RESTORE_JOURNAL_CORRUPT'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -557,7 +557,7 @@ try {
     $fPsi.RedirectStandardError = $true
     $fPsi.StandardOutputEncoding = $utf8
     $fPsi.StandardErrorEncoding = $utf8
-    foreach ($a in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $faultMcpScripts 'df-mcp.ps1'), '-ProjectRoot', $projRoot)) { $fPsi.ArgumentList.Add($a) }
+    foreach ($a in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $faultMcpScripts 'df-mcp.ps1'), '-ProjectRoot', $projRoot, '-ExpectedCatalogSha256', ('0' * 64))) { $fPsi.ArgumentList.Add($a) }
     $fProc = [Diagnostics.Process]::Start($fPsi)
     try {
         $fWriter = [IO.StreamWriter]::new($fProc.StandardInput.BaseStream, $utf8)
@@ -851,6 +851,44 @@ db.close();
     } finally {
         $lcKey.Dispose()
     }
+    # T-504 (QDR-10): corrupt capability-map.json fails closed with clear error instead of empty ExpectedCatalogSha256
+    $isoRoot = Join-Path $fixtureRoot 'mcp-iso'
+    [void][IO.Directory]::CreateDirectory((Join-Path $isoRoot 'scripts'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $isoRoot 'config'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/df-mcp.ps1') -Destination (Join-Path $isoRoot 'scripts/df-mcp.ps1')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/lib') -Destination (Join-Path $isoRoot 'scripts/lib') -Recurse
+    [IO.File]::WriteAllText((Join-Path $isoRoot 'config/capability-map.json'), '{corrupt-json', $utf8)
+    $invokeIsoMcp = {
+        $pwshExe = (Get-Process -Id $PID).Path
+        $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        foreach ($a in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $isoRoot 'scripts/df-mcp.ps1'))) { $psi.ArgumentList.Add($a) }
+        $p = [Diagnostics.Process]::Start($psi)
+        try {
+            $p.StandardInput.Close()
+            $outTask = $p.StandardOutput.ReadToEndAsync()
+            $errTask = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(60000)) {
+                try { $p.Kill($true) } catch {}
+                throw 'Isolated df-mcp.ps1 timed out'
+            }
+            $null = [Threading.Tasks.Task]::WaitAll(@([Threading.Tasks.Task]$outTask, [Threading.Tasks.Task]$errTask), 5000)
+            return [pscustomobject]@{
+                ExitCode = $p.ExitCode
+                Output   = ($errTask.Result + $outTask.Result)
+            }
+        } finally {
+            $p.Dispose()
+        }
+    }
+    $corruptRes = & $invokeIsoMcp
+    Assert-That ($corruptRes.ExitCode -ne 0 -and $corruptRes.Output -match 'MCP_CAPABILITY_MAP_INVALID') 'T-504 QDR-10: df-mcp.ps1 fails closed with MCP_CAPABILITY_MAP_INVALID on corrupt capability-map.json'
+    Remove-Item -LiteralPath (Join-Path $isoRoot 'config/capability-map.json') -Force
+    $missingRes = & $invokeIsoMcp
+    Assert-That ($missingRes.ExitCode -ne 0 -and $missingRes.Output -match 'MCP_CAPABILITY_MAP_INVALID') 'T-504 QDR-10: df-mcp.ps1 fails closed with MCP_CAPABILITY_MAP_INVALID when capability-map.json is missing'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

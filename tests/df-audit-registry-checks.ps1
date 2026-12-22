@@ -30,8 +30,10 @@ Assert-That (
     $codeowners.Contains('/.github/workflows/**') -and
     $codeowners.Contains('/scripts/quality-gate.ps1') -and
     $codeowners.Contains('/control-center/src/modules/registry.mjs') -and
+    $codeowners.Contains('/control-center/src/core/kernel-primitives.mjs') -and
+    $codeowners.Contains('/control-center/src/core/platform-adapters.mjs') -and
     $codeowners.Contains('/.gitattributes')
-) 'CODEOWNERS protects guard, CI, registry, auth and .gitattributes paths'
+) 'CODEOWNERS protects guard, CI, registry, auth, v2.1 core and .gitattributes paths'
 
 # 3. Negative expected-failure fixtures
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('df-audit-reg-chk-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -57,6 +59,7 @@ try {
     Test-Mutated 'glob-tier1-bypass' { param($r) $r.riskMap.tier1Allowlist = @($r.riskMap.tier1Allowlist) + '**/*.ps1' } 'UNSAFE_TIER1_PATTERN'
     Test-Mutated 'proof-without-test' { param($r) $r.defects[0].regressionProof = 'fixture'; $r.defects[0].regressionTestId = $null } 'MISSING_REQUIRED_TEST_FOR_PROOF'
     Test-Mutated 'fake-test-readme' { param($r) $r.defects[0].regressionProof = 'fixture'; $r.defects[0].regressionTestId = 'README.md' } 'INVALID_TEST_PATH'
+    Test-Mutated 'merge-group-drift' { param($r) $r.preflight.mergeGroupTriggerPresentInMain = $false } 'PREFLIGHT_MERGE_GROUP_DRIFT'
     Test-Mutated 'ratchet-exceeded' {
         param($r)
         $r.exceptionsRatchetCap = 0

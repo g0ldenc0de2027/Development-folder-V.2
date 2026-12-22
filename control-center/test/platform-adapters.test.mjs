@@ -266,3 +266,72 @@ test('SqliteIdempotencyStore enforces WAL, STRICT, schema handshake, 2-phase fen
     rmSafe(dir);
   }
 });
+
+test('T-503 regressions: expanded IPv6/NAT64/6to4/multicast SSRF blocked, sensitive headers stripped, control chars & db traversal rejected', async () => {
+  const blockedAddresses = [
+    '0:0:0:0:0:0:0:1',
+    '0:0:0:0:0:ffff:127.0.0.1',
+    '0:0:0:0:0:ffff:7f00:1',
+    '64:ff9b::127.0.0.1',
+    '64:ff9b:1::10.0.0.1',
+    '2002:7f00:0001::',
+    '224.0.0.1',
+    '240.0.0.1',
+    '192.0.0.1',
+    '198.18.0.1',
+    '2001:db8::1',
+    '100::1',
+  ];
+  for (const addr of blockedAddresses) {
+    assert.equal(isBlockedSsrfAddress(addr), true, `Expected SSRF block for ${addr}`);
+  }
+  assert.equal(isBlockedSsrfAddress('93.184.216.34'), false);
+  assert.equal(isBlockedSsrfAddress('2606:2800:220:1:248:1893:25c8:1946'), false);
+
+  // Control chars in SafePathIo
+  const dir = makeTmpDir('df-t503-');
+  try {
+    assert.throws(() => resolveContainedPath(dir, 'ok\nname.txt'), /SAFE_PATH_CONTROL_CHAR/);
+    assert.throws(() => resolveContainedPath(dir, 'ok\rname.txt'), /SAFE_PATH_CONTROL_CHAR/);
+    assert.throws(() => new SqliteIdempotencyStore(`${dir}${path.sep}..${path.sep}escape.sqlite`), /SQLITE_DB_PATH_TRAVERSAL_REJECTED/);
+    assert.throws(() => new SqliteIdempotencyStore('\\\\evil\\share\\a.sqlite'), /SQLITE_DB_PATH_UNC_REJECTED/);
+    assert.throws(() => new SqliteIdempotencyStore('bad\n.sqlite'), /SQLITE_DB_PATH_INVALID_CONTROL_CHAR/);
+  } finally {
+    rmSafe(dir);
+  }
+
+  // safeFetch strips x-api-key / x-auth-token on cross-origin redirect and defaults Accept-Encoding: identity
+  let receivedHeaders = {};
+  const targetServer = http.createServer((req, res) => {
+    receivedHeaders = req.headers;
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+  });
+  await new Promise((r) => targetServer.listen(0, '127.0.0.1', r));
+  const targetPort = targetServer.address().port;
+
+  const originServer = http.createServer((req, res) => {
+    res.writeHead(307, { Location: `http://127.0.0.1:${targetPort}/dest` });
+    res.end();
+  });
+  await new Promise((r) => originServer.listen(0, '127.0.0.1', r));
+  const originPort = originServer.address().port;
+  try {
+    const res = await safeFetch(`http://127.0.0.1:${originPort}/start`, {
+      method: 'POST',
+      body: 'payload',
+      headers: { 'X-API-Key': 'k-secret', 'X-Auth-Token': 't-secret', 'X-Custom': 'keep' },
+      idempotencyKey: 'ik-t503',
+      allowLoopbackForTest: true,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(receivedHeaders['x-api-key'], undefined);
+    assert.equal(receivedHeaders['x-auth-token'], undefined);
+    assert.equal(receivedHeaders['idempotency-key'], undefined);
+    assert.equal(receivedHeaders['accept-encoding'], 'identity');
+    assert.equal(receivedHeaders['x-custom'], 'keep');
+  } finally {
+    await new Promise((r) => originServer.close(r));
+    await new Promise((r) => targetServer.close(r));
+  }
+});

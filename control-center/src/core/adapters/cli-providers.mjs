@@ -1,3 +1,4 @@
+import { safeFetch } from '../platform-adapters.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -1177,9 +1178,12 @@ export async function discoverDeepSeekHarnessCatalog(spec = {}, options = {}) {
       apiKeyError = cached.apiKeyError;
     } else {
       try {
-        const res = await fetch('https://api.deepseek.com/models', {
+        const res = await safeFetch('https://api.deepseek.com/models', {
           headers: { Authorization: `Bearer ${rawApiKey}` },
-          signal: AbortSignal.timeout(1500),
+          allowedHosts: ['api.deepseek.com'],
+          timeoutMs: 1500,
+          maxResponseBytes: 512 * 1024,
+          maxRetries: 0,
         });
         if (res.ok) {
           apiKeyValid = true;
