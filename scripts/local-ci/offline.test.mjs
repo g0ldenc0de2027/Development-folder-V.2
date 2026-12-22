@@ -48,6 +48,22 @@ test('repair either replica, block loss and reject unapproved manifest', t=>{
   assert.match(r.stdout,/APPROVAL/)
   assert.doesNotMatch(r.stdout,/original/)
 })
+test('isolation boundaries and resource pressure',()=>{
+  const args=linuxArgs('/tmp/kit',image)
+  assert.equal(args[args.indexOf('--network')+1],'none')
+  assert.ok(args.includes('--read-only') && args.includes('ALL') && args.includes('no-new-privileges'))
+  assert.throws(()=>linuxArgs('/tmp/kit,rw',image))
+  const xml=sandbox('I:\\kit','I:\\out')
+  assert.match(xml,/<Networking>Disable/)
+  assert.match(xml,/<ClipboardRedirection>Disable/)
+  assert.throws(()=>sandbox('I:\\kit<','I:\\out'))
+  const g=2**30
+  assert.equal(capacity(16,32*g,32*g,1),4)
+  assert.equal(capacity(16,6*g,32*g,1),1)
+  assert.equal(capacity(16,32*g,g,1),0)
+  assert.equal(capacity(16,32*g,32*g,15),0)
+})
+
 test('LCI-06 accepts Unicode and ! without interpreting XML markup',()=>{
   const xml=sandbox('I:\\!!_РАЗРАБОТКА 2\\тест','I:\\вывод!')
   assert.ok(xml.includes('!!_РАЗРАБОТКА 2'))
@@ -142,22 +158,6 @@ test('LCI-06 Docker cleanup uses exact ownership and verifies removal',async()=>
     assert.equal(stopContainer(token,()=>({status:0,stdout})),false)
   }
   assert.equal(stopContainer(token,()=>({status:1,stdout:''})),false)
-})
-
-test('isolation boundaries and resource pressure',()=>{
-  const args=linuxArgs('/tmp/kit',image)
-  assert.equal(args[args.indexOf('--network')+1],'none')
-  assert.ok(args.includes('--read-only') && args.includes('ALL') && args.includes('no-new-privileges'))
-  assert.throws(()=>linuxArgs('/tmp/kit,rw',image))
-  const xml=sandbox('I:\\kit','I:\\out')
-  assert.match(xml,/<Networking>Disable/)
-  assert.match(xml,/<ClipboardRedirection>Disable/)
-  assert.throws(()=>sandbox('I:\\kit<','I:\\out'))
-  const g=2**30
-  assert.equal(capacity(16,32*g,32*g,1),4)
-  assert.equal(capacity(16,6*g,32*g,1),1)
-  assert.equal(capacity(16,32*g,g,1),0)
-  assert.equal(capacity(16,32*g,32*g,15),0)
 })
 
 test('release refuses a missing lock and partial plans',()=>{
