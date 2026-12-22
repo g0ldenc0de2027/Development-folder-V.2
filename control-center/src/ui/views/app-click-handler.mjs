@@ -3,6 +3,7 @@ import { getProjectLifecycle, getSelectedAnalyticsProject } from './analytics-vi
 import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../../modules/fleet-cockpit.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './fleet-analytics.mjs';
 import { OPERATOR_SCREENS } from './operator-desk-view.mjs';
+import { handleFleetEconomicsAction } from './fleet-economics-panel.mjs';
 
 // Extracted from app.mjs (Wave 12 / T-438): delegated click action handler.
 export function registerAppClickHandler({
@@ -558,6 +559,9 @@ export function registerAppClickHandler({
       if (action === 'set-usage-period') {
         state.usagePeriod = btn.dataset.period;
         return render();
+      }
+      if (await handleFleetEconomicsAction(action, btn, { state, transport, refreshDashboard, render, addToast })) {
+        return;
       }
       if (action === 'set-leaderboard-metric') {
         state.leaderboardMetric = btn.dataset.metric || 'tokens';

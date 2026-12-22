@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeStoredProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
+import { normalizeFleetAccountsList } from './multi-account-telemetry.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(THIS_DIR, '..', '..');
@@ -247,6 +248,7 @@ export function createDefaultControlConfig() {
     customModels: {},
     customPricing: {},
     customExtensions: [],
+    fleetAccounts: [],
     projectPlans: {},
     designSystem: {
       enabled: true,
@@ -364,6 +366,7 @@ export function normalizeControlConfig(raw) {
     customModels,
     customPricing,
     customExtensions,
+    fleetAccounts: normalizeFleetAccountsList(raw.fleetAccounts),
     projectPlans: (() => {
       const out = {};
       if (raw.projectPlans && typeof raw.projectPlans === 'object') {
