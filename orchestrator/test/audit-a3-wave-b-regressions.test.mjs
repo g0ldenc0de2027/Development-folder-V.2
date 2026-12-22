@@ -218,6 +218,9 @@ test('Audit A3 O04: immutable settled spend survives openRevision spec_epoch cha
     // Open revision to v2: unused $0.2 is released, spent $2.8 MUST remain counted against task cap $5
     ledger.openRevision({ taskId: 'T-O04', newSpecEpoch: 'v2', reason: 'Epoch bump after $2.8 spent' });
 
+    // Audit A3 O01 now escalates active POSSIBLE effects on openRevision; resolve read-back before retry
+    ledger.resolveEffectReadBack({ taskId: 'T-O04', noEffectProven: true, evidence: 'verified no overlap', eventId: 'evt-o04-rb' });
+
     ledger.issuePermit({ permitId: 'prm-o04-2', operationKey: 'op-o04-2', projectId: 'P-O04', taskId: 'T-O04', specEpoch: 'v2' });
     assert.throws(
       () => ledger.dispatchTaskWithPermit({

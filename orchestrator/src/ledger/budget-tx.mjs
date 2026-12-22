@@ -92,18 +92,23 @@ export function setProjectBudget(db, {
       .prepare('SELECT approved_cap_usd, max_concurrent_runs FROM project_budgets WHERE project_id = ? AND spec_epoch = ?')
       .get(projectId, specEpoch);
 
-    const rawCap = (approvedCapUsd === undefined && existing && !replacePolicy)
-      ? Number(existing.approved_cap_usd)
-      : Number(approvedCapUsd);
-    if (!Number.isFinite(rawCap) || rawCap < 0) {
-      throw new ArbiterError('ERR_INVALID_BUDGET_CAP', 400, 'approvedCapUsd must be a non-negative number.');
+    if (approvedCapUsd !== undefined) {
+      if (approvedCapUsd === null || typeof approvedCapUsd !== 'number' || !Number.isFinite(approvedCapUsd) || approvedCapUsd < 0) {
+        throw new ArbiterError('ERR_INVALID_BUDGET_CAP', 400, 'approvedCapUsd must be a non-negative finite number.');
+      }
+    } else if (!existing || replacePolicy) {
+      throw new ArbiterError('ERR_INVALID_BUDGET_CAP', 400, 'approvedCapUsd must be a non-negative finite number.');
     }
+    const rawCap = approvedCapUsd !== undefined ? approvedCapUsd : Number(existing.approved_cap_usd);
 
     let maxConc;
-    if (maxConcurrentRuns !== undefined && maxConcurrentRuns !== null) {
-      maxConc = Math.max(1, Math.min(64, Number(maxConcurrentRuns) || 32));
+    if (maxConcurrentRuns !== undefined) {
+      if (maxConcurrentRuns === null || typeof maxConcurrentRuns !== 'number' || !Number.isInteger(maxConcurrentRuns) || maxConcurrentRuns < 1 || maxConcurrentRuns > 64) {
+        throw new ArbiterError('ERR_INVALID_MAX_CONCURRENT_RUNS', 400, 'maxConcurrentRuns must be an integer between 1 and 64.');
+      }
+      maxConc = maxConcurrentRuns;
     } else if (existing && !replacePolicy) {
-      maxConc = Math.max(1, Math.min(64, Number(existing.max_concurrent_runs) || 32));
+      maxConc = existing.max_concurrent_runs;
     } else {
       maxConc = 32;
     }
@@ -393,9 +398,17 @@ export function settleReservationInTx(db, {
       throw new ArbiterError('ERR_RESERVATION_NOT_FOUND', 404, `Reservation "${reservationId}" not found.`);
     }
     if (res.state === 'SETTLED' || res.state === 'RELEASED') {
+      if (res.state === 'SETTLED' && validatedActual !== null && Math.abs(validatedActual - Number(res.settled_usd)) > EPSILON) {
+        throw new ArbiterError(
+          'ERR_RESERVATION_ALREADY_SETTLED',
+          409,
+          `Reservation "${reservationId}" is already SETTLED with actual ${res.settled_usd}; cannot re-settle with ${validatedActual}.`
+        );
+      }
       return {
         duplicate: true,
         applied: false,
+        additionalSettledUsd: 0,
         reservation: res,
         snapshot: getBudgetSnapshot(db, { projectId: res.project_id, specEpoch: res.spec_epoch })
       };
