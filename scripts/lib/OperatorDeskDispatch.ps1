@@ -42,6 +42,20 @@ function Invoke-DfDeskKbRecall {
     $stalePins = [Collections.Generic.List[object]]::new()
 
     if ($proj.hasLocalKb) {
+        $localCatalog = Join-Path $proj.projectRoot 'knowledge/catalog.json'
+        if ([IO.File]::GetAttributes($localCatalog) -band [IO.FileAttributes]::ReparsePoint) {
+            throw "DESK_KB_REPARSE_POINT:$localCatalog"
+        }
+        # Also guard cached KB searches, which re-read record bytes to check freshness.
+        $recordsDir = Join-Path $proj.projectRoot 'knowledge/records'
+        if ([IO.Directory]::Exists($recordsDir)) {
+            Assert-DfDeskPlainDirectoryChain -Path $recordsDir -ErrorCodePrefix 'DESK_KB'
+            foreach ($file in [IO.Directory]::EnumerateFiles($recordsDir, '*.md')) {
+                if ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) {
+                    throw "DESK_KB_REPARSE_POINT:$file"
+                }
+            }
+        }
         if ($IncludeShared) {
             $fedArgs = @{
                 ProjectRoot     = $proj.projectRoot
@@ -117,9 +131,6 @@ function Invoke-DfDeskKbRecall {
         $scope = if ($rec.PSObject.Properties['origin'] -and [string]$rec.origin -ceq 'shared') { 'shared' } else { 'local' }
         $classification = if ($rec.PSObject.Properties['classification'] -and $rec.classification) { [string]$rec.classification } else { 'internal' }
         $recId = [string]$rec.id
-        if ($scope -ceq 'shared' -and -not [string]::IsNullOrWhiteSpace($recId)) {
-            [void]$seenSharedIds.Add($recId)
-        }
 
         # Fail-closed project isolation check for project-confidential/restricted local records.
         if ($scope -eq 'local' -and $classification -cin @('project-confidential', 'restricted') -and
@@ -143,12 +154,14 @@ function Invoke-DfDeskKbRecall {
         $revSha = if ($rec.PSObject.Properties['contentSha256'] -and $rec.contentSha256) { [string]$rec.contentSha256 } else { $null }
         $rawStatus = if ($rec.PSObject.Properties['status'] -and $rec.status) { [string]$rec.status } else { 'accepted' }
         $isStaleFlag = ($rec.PSObject.Properties['isStale'] -and [bool]$rec.isStale)
-        $pinMismatch = ($PinnedSharedHashes.ContainsKey($recId) -and $null -ne $revSha -and [string]$PinnedSharedHashes[$recId] -cne $revSha)
+        if ($scope -ceq 'shared') { [void]$seenSharedIds.Add($recId) }
+        $invalidPin = $PinnedSharedHashes.ContainsKey($recId) -and [string]::IsNullOrWhiteSpace($PinnedSharedHashes[$recId])
+        $pinMismatch = $invalidPin -or ($PinnedSharedHashes.ContainsKey($recId) -and [string]$PinnedSharedHashes[$recId] -cne $revSha)
 
         $refStatus = if ($scope -eq 'shared' -and ($isStaleFlag -or $pinMismatch -or $rawStatus -cin @('withdrawn', 'superseded'))) {
             $stalePins.Add([ordered]@{
                 record_id = $recId
-                reason    = if ($pinMismatch) { 'PINNED_SHA_CHANGED' } else { 'SHARED_ENTRY_STALE_OR_SUPERSEDED' }
+                reason    = if ($invalidPin) { 'PINNED_HASH_INVALID' } elseif ($pinMismatch) { 'PINNED_SHA_CHANGED' } else { 'SHARED_ENTRY_STALE_OR_SUPERSEDED' }
                 rev_sha256 = $revSha
             })
             'stale_pin'
@@ -205,7 +218,7 @@ function Invoke-DfDeskKbRecall {
             $shCatPath = Join-Path $effSharedRoot 'knowledge/catalog.json'
             if ([IO.File]::Exists($shCatPath)) {
                 try {
-                    $shCatObj = ([IO.File]::ReadAllText($shCatPath, $script:DeskUtf8) | ConvertFrom-Json -AsHashtable)
+                    $shCatObj = Read-DfDeskJsonStrict -Path $shCatPath
                     foreach ($cRec in @($shCatObj['records'])) {
                         if ($null -ne $cRec -and $cRec.Contains('id')) {
                             $sharedCatalogMap[[string]$cRec['id']] = $cRec
@@ -221,6 +234,10 @@ function Invoke-DfDeskKbRecall {
             $pinKey = [string]$pinId
             if ($seenSharedIds.Contains($pinKey)) { continue }
             $expectedSha = [string]$PinnedSharedHashes[$pinId]
+            if ([string]::IsNullOrWhiteSpace($expectedSha)) {
+                $stalePins.Add([ordered]@{ record_id = $pinKey; reason = 'PINNED_HASH_INVALID'; rev_sha256 = $null })
+                continue
+            }
             if (-not $IncludeShared -or $sharedStatus -ceq 'KB_SHARED_UNAVAILABLE' -or -not $sharedCatalogLoaded) {
                 $stalePins.Add([ordered]@{
                     record_id  = $pinKey
@@ -246,7 +263,7 @@ function Invoke-DfDeskKbRecall {
                     reason     = 'SHARED_ENTRY_STALE_OR_SUPERSEDED'
                     rev_sha256 = $cSha
                 })
-            } elseif (-not [string]::IsNullOrWhiteSpace($expectedSha) -and $cSha -cne $expectedSha) {
+            } elseif ($cSha -cne $expectedSha) {
                 $stalePins.Add([ordered]@{
                     record_id  = $pinKey
                     reason     = 'PINNED_SHA_CHANGED'
@@ -334,13 +351,18 @@ function Invoke-DfDeskDispatch {
         ($meta.Contains('cancel_intent') -and [string]$meta['cancel_intent'] -ceq 'IMMEDIATE')) {
         throw "DESK_THREAD_STOPPED_BY_KILL_SWITCH:$ThreadId"
     }
-    if ([string]$meta['intent'] -ceq 'task_dispatch' -and $meta['gates'].Contains('DISPATCH')) {
+    if ([string]$meta['intent'] -ceq 'task_dispatch') {
+        if (-not $meta['gates'] -or -not $meta['gates'].Contains('DISPATCH')) {
+            throw "DESK_DISPATCH_APPROVAL_REQUIRED:$ThreadId"
+        }
         $dispGate = $meta['gates']['DISPATCH']
         if ([string]$dispGate['decision'] -cne 'APPROVED') {
             throw "DESK_DISPATCH_PERMIT_REVOKED:$ThreadId"
         }
         $dispPermit = [string]$dispGate['permit_id']
-        if (-not [string]::IsNullOrWhiteSpace($dispPermit) -and $meta['permits'].Contains($dispPermit) -and
+        if ([string]::IsNullOrWhiteSpace($dispPermit) -or -not $meta['permits'] -or
+            -not $meta['permits'].Contains($dispPermit) -or
+            [string]$meta['permits'][$dispPermit]['gate_type'] -cne 'DISPATCH' -or
             [string]$meta['permits'][$dispPermit]['status'] -cne 'ISSUED') {
             throw "DESK_DISPATCH_PERMIT_REVOKED:$dispPermit"
         }
@@ -371,6 +393,10 @@ function Invoke-DfDeskDispatch {
 
     # D04: Validate EXCHANGE transport channel requirements BEFORE dispatch/state changes.
     foreach ($ag in $selectedAgents) {
+        if ($proj.ndaLevel -eq 'strict-local-only' -and
+            [string]$ag['vendor_family'] -in @('openai', 'anthropic', 'google', 'moonshot', 'alibaba', 'deepseek', 'zhipu', 'xiaomi', 'xai')) {
+            throw "DESK_STRICT_LOCAL_BLOCKS_CLOUD:$($ag['agent_id'])"
+        }
         if ([string]$ag['transport'] -ceq 'EXCHANGE') {
             if ([string]::IsNullOrWhiteSpace($ExchangeRoot)) {
                 throw "DESK_EXCHANGE_ROOT_REQUIRED:$($ag['agent_id'])"
@@ -652,6 +678,19 @@ function Invoke-DfDeskDispatch {
     })
 }
 
+function Resolve-DfDeskDispatchManifest {
+    param([string]$ThreadDir, [string]$DispatchId)
+    if ($DispatchId -cnotmatch '\ADSP-[0-9A-Za-z][0-9A-Za-z_-]{0,63}\z') {
+        throw "DESK_INVALID_DISPATCH_ID:$DispatchId"
+    }
+    $root = [IO.Path]::GetFullPath((Join-Path $ThreadDir 'dispatches')).TrimEnd('\') + '\'
+    $path = [IO.Path]::GetFullPath((Join-Path $root $DispatchId))
+    if (-not $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "DESK_PATH_TRAVERSAL:$DispatchId"
+    }
+    return "$path.json"
+}
+
 function Invoke-DfDeskCollectResponse {
     [CmdletBinding()]
     param(
@@ -665,6 +704,7 @@ function Invoke-DfDeskCollectResponse {
         [string]$ExpectedSha256
     )
 
+    $dispatchSpecified = $PSBoundParameters.ContainsKey('DispatchId')
     $safeRoot = Resolve-DfDeskDataRoot -DataRoot $DataRoot -Create
     $null = Get-DfDeskThreadDir -SafeDataRoot $safeRoot -ThreadId $ThreadId
 
@@ -677,7 +717,7 @@ function Invoke-DfDeskCollectResponse {
     if ($agent.Count -eq 0) { throw "DESK_ROSTER_AGENT_NOT_FOUND:$AgentId" }
     if (-not [bool]$agent[0]['enabled_global']) { throw "DESK_AGENT_DISABLED:$AgentId" }
 
-    $targetDispatchId = if (-not [string]::IsNullOrWhiteSpace($DispatchId)) {
+    $targetDispatchId = if ($dispatchSpecified) {
         $DispatchId
     } elseif (@($meta['dispatches']).Count -gt 0) {
         [string]$meta['dispatches'][-1]['dispatch_id']
@@ -685,7 +725,7 @@ function Invoke-DfDeskCollectResponse {
         throw "DESK_NO_DISPATCH_FOUND:$ThreadId"
     }
 
-    $manifestPath = Join-Path $loaded.dir ("dispatches/$targetDispatchId.json")
+    $manifestPath = Resolve-DfDeskDispatchManifest -ThreadDir $loaded.dir -DispatchId $targetDispatchId
     if (-not [IO.File]::Exists($manifestPath)) { throw "DESK_DISPATCH_NOT_FOUND:$targetDispatchId" }
     $manifest = Read-DfDeskJsonStrict -Path $manifestPath
 
@@ -825,7 +865,7 @@ function Invoke-DfDeskSynthesize {
         throw "DESK_NO_DISPATCH_FOUND:$ThreadId"
     }
 
-    $manifestPath = Join-Path $loaded.dir ("dispatches/$targetDispatchId.json")
+    $manifestPath = Resolve-DfDeskDispatchManifest -ThreadDir $loaded.dir -DispatchId $targetDispatchId
     $manifest = Read-DfDeskJsonStrict -Path $manifestPath
     $rawResponses = @($manifest['responses'])
     $uniqueMap = [ordered]@{}

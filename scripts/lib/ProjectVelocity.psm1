@@ -1,4 +1,4 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:GitWorklogCache = @{}
@@ -569,12 +569,23 @@ function Read-ProjectWorklog {
             if ($entry['note'] -isnot [string]) { throw 'VELOCITY_INVALID_WORKLOG_ENTRY' }
             $entry['note']
         } else { $null }
-        $entries.Add(@{
+        $wlEntry = @{
             startUtc = $startUtc
             endUtc = $endUtc
             taskId = $taskId
             note = $note
-        })
+        }
+        if ($entry.Contains('ownerMinutes') -and $null -ne $entry['ownerMinutes']) {
+            $rawOm = $entry['ownerMinutes']
+            if ($rawOm -is [byte] -or $rawOm -is [int16] -or $rawOm -is [int] -or $rawOm -is [long] -or
+                $rawOm -is [single] -or $rawOm -is [double] -or $rawOm -is [decimal]) {
+                $omVal = [double]$rawOm
+                if (-not [double]::IsNaN($omVal) -and -not [double]::IsInfinity($omVal) -and $omVal -ge 0) {
+                    $wlEntry['ownerMinutes'] = $omVal
+                }
+            }
+        }
+        $entries.Add($wlEntry)
     }
 
     return @{
@@ -1189,7 +1200,7 @@ function Get-ProjectVelocityReport {
             $ownerMinutesList.Add([double]$we.ownerMinutes)
         }
     }
-    $oarMedian = Get-Percentile -Values $ownerMinutesList.ToArray() -P 0.50
+    $oarMedian = Get-Percentile -Values $ownerMinutesList.ToArray() -Percentile 50
     $oarStatus = if ($null -eq $oarMedian) { 'UNAVAILABLE' } elseif ($oarMedian -le 8.0) { 'TARGET' } elseif ($oarMedian -le 20.0) { 'WATCH' } else { 'ALERT' }
 
     return @{

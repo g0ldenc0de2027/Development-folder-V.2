@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 # Extracted from OperatorDesk.psm1 (Wave 9 / T-434): git export, TTL purge, and desk status.
 function Export-DfDeskThreadToGit {
     [CmdletBinding()]
@@ -12,8 +12,20 @@ function Export-DfDeskThreadToGit {
     )
 
     $safeRoot = Resolve-DfDeskDataRoot -DataRoot $DataRoot -Create
+    $null = Get-DfDeskThreadDir -SafeDataRoot $safeRoot -ThreadId $ThreadId
+    return (Invoke-DfDeskWithLock -SafeDataRoot $safeRoot -LockName ("thread-$ThreadId") -ScriptBlock {
     $loaded = Read-DfDeskThreadMeta -SafeDataRoot $safeRoot -ThreadId $ThreadId
     $meta = $loaded.meta
+    $blockedStates = @('STOPPED', 'KILLED', 'CANCELLED')
+    if ($meta['status'] -in $blockedStates -or $meta['state'] -in $blockedStates -or
+        $meta['cancel_intent'] -in @('IMMEDIATE', 'STOPPED')) {
+        throw "DESK_EXPORT_BLOCKED_KILL_SWITCH:$ThreadId"
+    }
+    foreach ($entry in $meta['decisions']) {
+        if ('KILL_SWITCH' -in @($entry['gate_type'], $entry['decision'], $entry['action'])) {
+            throw "DESK_EXPORT_BLOCKED_KILL_SWITCH:$ThreadId"
+        }
+    }
     # D02: Verify thread belongs to requested ProjectRoot / matching .etalon.json projectId
     $proj = Assert-DfDeskThreadProjectBinding -Meta $meta -ProjectRoot $ProjectRoot
 
@@ -121,6 +133,7 @@ function Export-DfDeskThreadToGit {
         taskId   = $effectiveTaskId
         sha256   = Get-DfDeskTextSha256 ($md + "`n")
     }
+    })
 }
 
 function Invoke-DfDeskPurge {
@@ -164,6 +177,8 @@ function Invoke-DfDeskPurge {
     $pendingPurgeRoot = $null
     $sqliteRowsRemoved = 0
 
+    $cleanupStarted = $false
+    try {
     if ([IO.Directory]::Exists($threadsRoot)) {
         foreach ($dir in @(Get-ChildItem -LiteralPath $threadsRoot -Directory | Sort-Object Name)) {
             $metaPath = Join-Path $dir.FullName 'thread.meta.json'
@@ -218,7 +233,6 @@ function Invoke-DfDeskPurge {
     }
 
     if (-not $DryRun -and $purgedIds.Count -gt 0) {
-        try {
             $dbCandidates = [Collections.Generic.List[string]]::new()
             if (-not [string]::IsNullOrWhiteSpace($IndexDbPath)) {
                 $dbCandidates.Add($IndexDbPath)
@@ -231,6 +245,7 @@ function Invoke-DfDeskPurge {
             foreach ($dbPath in $dbCandidates) {
                 if ([IO.File]::Exists($dbPath)) {
                     $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($null -eq $nodeCmd) { throw 'DESK_PURGE_SQLITE_FAILED:node_missing' }
                     if ($null -ne $nodeCmd) {
                         $idsJson = ConvertTo-Json -InputObject @($purgedIds) -Compress
                         $js = @"
@@ -240,18 +255,23 @@ const parsedIds = JSON.parse(process.argv[3]);
 const ids = [parsedIds].flat(Infinity).map((x) => String(x));
 const db = new DatabaseSync(dbPath);
 let deleted = 0;
+let checkpointBusy = false;
 try {
+  db.exec('BEGIN IMMEDIATE');
   const hasTable = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
   for (const tid of ids) {
     if (hasTable('operator_decisions')) { deleted += db.prepare('DELETE FROM operator_decisions WHERE thread_id = ?').run(tid).changes; }
     if (hasTable('operator_messages')) { deleted += db.prepare('DELETE FROM operator_messages WHERE thread_id = ?').run(tid).changes; }
     if (hasTable('operator_threads')) { deleted += db.prepare('DELETE FROM operator_threads WHERE thread_id = ?').run(tid).changes; }
   }
-  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+  db.exec('COMMIT');
+  // SQLite owns sidecar lifetime; report busy checkpoint honestly without rolling back files after a committed DB delete.
+  const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+  checkpointBusy = Boolean(checkpoint && checkpoint.busy);
 } finally {
   db.close();
 }
-console.log(JSON.stringify({ deleted }));
+console.log(JSON.stringify({ deleted, checkpointBusy }));
 "@
                         $tmpJs = Join-Path $safeRoot ('dialog/cache/.purge-' + [guid]::NewGuid().ToString('N') + '.mjs')
                         if (-not [IO.Directory]::Exists((Split-Path -Parent $tmpJs))) {
@@ -272,35 +292,38 @@ console.log(JSON.stringify({ deleted }));
                         }
                     }
                 }
-                foreach ($suffix in @('-wal', '-shm')) {
-                    $sidecar = $dbPath + $suffix
-                    if ([IO.File]::Exists($sidecar)) {
-                        Remove-Item -LiteralPath $sidecar -Force
-                        $removedSidecars.Add($sidecar)
-                    }
-                }
             }
 
             if ([IO.Directory]::Exists($cacheRoot)) {
                 foreach ($cf in @(Get-ChildItem -LiteralPath $cacheRoot -Force)) {
-                    Remove-Item -LiteralPath $cf.FullName -Recurse -Force
+                    if ($cf.Name -match '-(wal|shm)$') { continue }
+                    Remove-Item -LiteralPath $cf.FullName -Recurse -Force -ErrorAction Stop
                     $removedSidecars.Add($cf.FullName)
                 }
             }
             if ($null -ne $pendingPurgeRoot -and [IO.Directory]::Exists($pendingPurgeRoot)) {
-                Remove-Item -LiteralPath $pendingPurgeRoot -Recurse -Force
+                $cleanupStarted = $true
+                Remove-Item -LiteralPath $pendingPurgeRoot -Recurse -Force -ErrorAction Stop
             }
-        } catch {
-            foreach ($mv in $stagedMoves) {
-                if ([IO.Directory]::Exists($mv.staged) -and -not [IO.Directory]::Exists($mv.src)) {
-                    [IO.Directory]::Move($mv.staged, $mv.src)
-                }
-            }
-            if ($null -ne $pendingPurgeRoot -and [IO.Directory]::Exists($pendingPurgeRoot)) {
-                Remove-Item -LiteralPath $pendingPurgeRoot -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            throw
+    }
+    } catch {
+        $failure = $_.Exception.Message
+        if ($cleanupStarted) {
+            throw "DESK_PURGE_CLEANUP_FAILED:${pendingPurgeRoot}:$failure"
         }
+        $rollbackErrors = [Collections.Generic.List[string]]::new()
+        foreach ($mv in $stagedMoves) {
+            try { [IO.Directory]::Move($mv.staged, $mv.src) }
+            catch { $rollbackErrors.Add($_.Exception.Message) }
+        }
+        if ($pendingPurgeRoot -and [IO.Directory]::Exists($pendingPurgeRoot)) {
+            try { [IO.Directory]::Delete($pendingPurgeRoot, $false) }
+            catch { $rollbackErrors.Add($_.Exception.Message) }
+        }
+        if ($rollbackErrors.Count) {
+            throw "DESK_PURGE_ROLLBACK_FAILED:${pendingPurgeRoot}:${failure}:$($rollbackErrors -join ' | ')"
+        }
+        throw
     }
 
     return [ordered]@{

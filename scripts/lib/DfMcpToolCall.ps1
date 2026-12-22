@@ -2,6 +2,19 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function ConvertTo-McpStrictBool {
+    param(
+        [Parameter(Position = 0, Mandatory = $true)][AllowNull()]$Value,
+        [Parameter(Position = 1, Mandatory = $true)][string]$Name
+    )
+    if ($Value -is [bool]) { return [bool]$Value }
+    if ($Value -is [string]) {
+        if ($Value -ieq 'true') { return $true }
+        if ($Value -ieq 'false') { return $false }
+    }
+    throw ('MCP_INVALID_BOOL:' + $Name)
+}
+
 function Invoke-McpToolCall {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -47,7 +60,7 @@ function Invoke-McpToolCall {
         $egressClass = Get-McpToolEgressClass -ToolName $Name -Registry $toolRegistry
         $serverRequiresCloudEgress = ($egressClass -cne 'local-only')
         # Client cloudEgress=true may only tighten (never relax) server-side egress policy.
-        $clientDeclaredCloudEgress = $argsDict.Contains('cloudEgress') -and $argsDict['cloudEgress'] -eq $true
+        $clientDeclaredCloudEgress = $argsDict.Contains('cloudEgress') -and (ConvertTo-McpStrictBool -Value $argsDict['cloudEgress'] -Name 'cloudEgress')
         $cloudEgress = $serverRequiresCloudEgress -or $clientDeclaredCloudEgress
         $requiresFullBinding = $cloudEgress -or $Name -cin @(
             'kb_recall', 'kb_graph', 'kb_capture_draft', 'profile_list',
@@ -59,6 +72,10 @@ function Invoke-McpToolCall {
             throw 'MCP_SESSION_UNBOUND'
         }
         if ($Name -ceq 'project_brief' -and [string]::IsNullOrWhiteSpace($callerRole)) {
+            throw 'MCP_SESSION_UNBOUND'
+        }
+        if (($Name -clike 'orch_*' -or $Name -clike 'design_*') -and
+            [string]::IsNullOrWhiteSpace($callerProject) -and [string]::IsNullOrWhiteSpace($callerRole)) {
             throw 'MCP_SESSION_UNBOUND'
         }
 
@@ -118,12 +135,12 @@ function Invoke-McpToolCall {
                 if ($callerProject) { $sArgs['CallerProjectId'] = $callerProject }
                 if ($argsDict.Contains('asOf') -and $argsDict['asOf']) { $sArgs['AsOf'] = [string]$argsDict['asOf'] }
                 if ($argsDict.Contains('entityId') -and $argsDict['entityId']) { $sArgs['EntityId'] = [string]$argsDict['entityId'] }
-                if ($argsDict.Contains('allowRestricted') -and [bool]$argsDict['allowRestricted']) {
+                if ($argsDict.Contains('allowRestricted') -and (ConvertTo-McpStrictBool -Value $argsDict['allowRestricted'] -Name 'allowRestricted')) {
                     if ($callerRole.Trim() -cne 'role:owner') { throw 'MCP_RESTRICTED_FORBIDDEN' }
                     $sArgs['AllowRestricted'] = $true
                 }
-                if ($argsDict.Contains('includeWithdrawn') -and $argsDict['includeWithdrawn']) { $sArgs['IncludeWithdrawn'] = $true }
-                if ($argsDict.Contains('includeDrafts') -and $argsDict['includeDrafts']) { $sArgs['IncludeDrafts'] = $true }
+                if ($argsDict.Contains('includeWithdrawn') -and (ConvertTo-McpStrictBool -Value $argsDict['includeWithdrawn'] -Name 'includeWithdrawn')) { $sArgs['IncludeWithdrawn'] = $true }
+                if ($argsDict.Contains('includeDrafts') -and (ConvertTo-McpStrictBool -Value $argsDict['includeDrafts'] -Name 'includeDrafts')) { $sArgs['IncludeDrafts'] = $true }
                 if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) {
                     $rawLim = $argsDict['limit']
                     if ($rawLim -isnot [int] -and $rawLim -isnot [long]) { throw 'MCP_INVALID_ARG:limit' }
@@ -138,7 +155,7 @@ function Invoke-McpToolCall {
                     if ($mobVal -lt 512 -or $mobVal -gt 131072) { throw 'MCP_INVALID_ARG:maxOutputBytes' }
                     $sArgs['MaxOutputBytes'] = $mobVal
                 }
-                if ($argsDict.Contains('includeShared') -and [bool]$argsDict['includeShared']) {
+                if ($argsDict.Contains('includeShared') -and (ConvertTo-McpStrictBool -Value $argsDict['includeShared'] -Name 'includeShared')) {
                     $sArgs['IncludeShared'] = $true
                     Search-KbFederated @sArgs
                 } else {
@@ -284,7 +301,7 @@ function Invoke-McpToolCall {
                                     $kbPass = $false
                                     break
                                 }
-                                $recFull = Assert-KbLocalPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -MustExist $true
+                                $recFull = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -ProjectRoot $projectRoot -MustExist $true
                                 if (-not [string]::IsNullOrWhiteSpace([string]$rec['contentSha256'])) {
                                     $recSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($recFull))).ToLowerInvariant()
                                     if ($recSha -cne ([string]$rec['contentSha256']).ToLowerInvariant()) {
@@ -316,7 +333,7 @@ function Invoke-McpToolCall {
                                         $policyLockValid = $false
                                         break
                                     }
-                                    $targetRule = Assert-KbLocalPath -Path (Join-Path $projectRoot ([string]$entry['path'])) -MustExist $true
+                                    $targetRule = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$entry['path'])) -ProjectRoot $projectRoot -MustExist $true
                                     $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($targetRule))).ToLowerInvariant()
                                     $expectedHash = ([string]$entry['sha256']).ToLowerInvariant()
                                     if ($actualHash -cne $expectedHash) { $policyLockValid = $false }
@@ -437,9 +454,9 @@ function Invoke-McpToolCall {
                     if ($dm -cnotin @('CodeTransfer', 'SaaS')) { throw 'MCP_INVALID_DELIVERY_MODE' }
                     $hoArgs['DeliveryMode'] = $dm
                 }
-                if ($argsDict.Contains('includeUat') -and [bool]$argsDict['includeUat']) { $hoArgs['IncludeUat'] = $true }
-                if ($argsDict.Contains('includeReleaseNotes') -and [bool]$argsDict['includeReleaseNotes']) { $hoArgs['IncludeReleaseNotes'] = $true }
-                if ($argsDict.Contains('includeRetiredChecklist') -and [bool]$argsDict['includeRetiredChecklist']) { $hoArgs['IncludeRetiredChecklist'] = $true }
+                if ($argsDict.Contains('includeUat') -and (ConvertTo-McpStrictBool -Value $argsDict['includeUat'] -Name 'includeUat')) { $hoArgs['IncludeUat'] = $true }
+                if ($argsDict.Contains('includeReleaseNotes') -and (ConvertTo-McpStrictBool -Value $argsDict['includeReleaseNotes'] -Name 'includeReleaseNotes')) { $hoArgs['IncludeReleaseNotes'] = $true }
+                if ($argsDict.Contains('includeRetiredChecklist') -and (ConvertTo-McpStrictBool -Value $argsDict['includeRetiredChecklist'] -Name 'includeRetiredChecklist')) { $hoArgs['IncludeRetiredChecklist'] = $true }
                 $pack = Export-DfHandoverPack @hoArgs
                 [ordered]@{
                     status               = $pack.status
@@ -545,7 +562,7 @@ function Invoke-McpToolCall {
 
             'task_gc_preview' {
                 $gcArgs = @('task', 'gc', '-DryRun', '-Json', '-ProjectRoot', $projectRoot)
-                if ($argsDict.Contains('includeMergedWorktrees') -and [bool]$argsDict['includeMergedWorktrees']) {
+                if ($argsDict.Contains('includeMergedWorktrees') -and (ConvertTo-McpStrictBool -Value $argsDict['includeMergedWorktrees'] -Name 'includeMergedWorktrees')) {
                     $gcArgs += '-IncludeMergedWorktrees'
                 }
                 Invoke-McpDfJson -DfArguments $gcArgs -TimeoutErrorCode 'MCP_TASK_GC_TIMEOUT' -InvalidOutputErrorCode 'MCP_TASK_GC_FAILED' -RequireZeroExit
@@ -628,7 +645,7 @@ function Invoke-McpToolCall {
                     if ($rp -cnotin @('Lite', 'Standard', 'Full')) { throw 'MCP_INVALID_RISK_PROFILE' }
                     $spArgs['RiskProfile'] = $rp
                 }
-                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) {
+                if ($argsDict.Contains('strict') -and (ConvertTo-McpStrictBool -Value $argsDict['strict'] -Name 'strict')) {
                     $spArgs['Strict'] = $true
                 }
                 Invoke-DfSpecLint @spArgs
@@ -694,7 +711,7 @@ function Invoke-McpToolCall {
                     $tpList = @($argsDict['targetPaths'] | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                     if ($tpList.Count -gt 0) { $orArgs['TargetPaths'] = $tpList }
                 }
-                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) {
+                if ($argsDict.Contains('strict') -and (ConvertTo-McpStrictBool -Value $argsDict['strict'] -Name 'strict')) {
                     $orArgs['Strict'] = $true
                 }
                 Invoke-DfTestOracleAudit @orArgs
@@ -721,9 +738,9 @@ function Invoke-McpToolCall {
                     if ($dm -cnotin @('CodeTransfer', 'SaaS')) { throw 'MCP_INVALID_DELIVERY_MODE' }
                     $crArgs['DeliveryMode'] = $dm
                 }
-                if ($argsDict.Contains('requireSbom') -and [bool]$argsDict['requireSbom']) { $crArgs['RequireSbom'] = $true }
-                if ($argsDict.Contains('requireUat') -and [bool]$argsDict['requireUat']) { $crArgs['RequireUat'] = $true }
-                if ($argsDict.Contains('requireRunbooks') -and [bool]$argsDict['requireRunbooks']) { $crArgs['RequireRunbooks'] = $true }
+                if ($argsDict.Contains('requireSbom') -and (ConvertTo-McpStrictBool -Value $argsDict['requireSbom'] -Name 'requireSbom')) { $crArgs['RequireSbom'] = $true }
+                if ($argsDict.Contains('requireUat') -and (ConvertTo-McpStrictBool -Value $argsDict['requireUat'] -Name 'requireUat')) { $crArgs['RequireUat'] = $true }
+                if ($argsDict.Contains('requireRunbooks') -and (ConvertTo-McpStrictBool -Value $argsDict['requireRunbooks'] -Name 'requireRunbooks')) { $crArgs['RequireRunbooks'] = $true }
                 Test-DfCleanRoomHandover @crArgs
                 break
             }
@@ -741,7 +758,7 @@ function Invoke-McpToolCall {
                     if ($rp -cnotin @('Lite', 'Standard', 'Full')) { throw 'MCP_INVALID_RISK_PROFILE' }
                     $inArgs['RiskProfile'] = $rp
                 }
-                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) { $inArgs['Strict'] = $true }
+                if ($argsDict.Contains('strict') -and (ConvertTo-McpStrictBool -Value $argsDict['strict'] -Name 'strict')) { $inArgs['Strict'] = $true }
                 Invoke-DfIntakeAudit @inArgs
                 break
             }
@@ -751,7 +768,7 @@ function Invoke-McpToolCall {
                 if ($argsDict.Contains('contractPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['contractPath'])) {
                     $ctArgs['ContractPath'] = [string]$argsDict['contractPath']
                 }
-                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) { $ctArgs['Strict'] = $true }
+                if ($argsDict.Contains('strict') -and (ConvertTo-McpStrictBool -Value $argsDict['strict'] -Name 'strict')) { $ctArgs['Strict'] = $true }
                 Invoke-DfContractAudit @ctArgs
                 break
             }
@@ -920,7 +937,7 @@ function Invoke-McpToolCall {
                     ControlPlaneRoot = $cpRoot
                     ProjectRoot      = $projectRoot
                 }
-                if ($argsDict.Contains('strict') -and [bool]$argsDict['strict']) { $audArgs['Strict'] = $true }
+                if ($argsDict.Contains('strict') -and (ConvertTo-McpStrictBool -Value $argsDict['strict'] -Name 'strict')) { $audArgs['Strict'] = $true }
                 Invoke-DfDesignAudit @audArgs
                 break
             }

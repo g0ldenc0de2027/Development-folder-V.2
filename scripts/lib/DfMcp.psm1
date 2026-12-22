@@ -182,6 +182,24 @@ function Assert-McpAllowedPath {
     throw 'MCP_PATH_OUTSIDE_ALLOWED_ROOTS'
 }
 
+function Assert-McpProjectContainedPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [bool]$MustExist = $true
+    )
+
+    $full = Assert-KbLocalPath -Path $Path -MustExist $MustExist
+    $rootFull = Assert-KbLocalPath -Path $ProjectRoot -MustExist $false
+    $normRoot = $rootFull.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $prefix = $normRoot + [IO.Path]::DirectorySeparatorChar
+    if (-not ($full.Equals($normRoot, [StringComparison]::OrdinalIgnoreCase) -or
+              $full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase))) {
+        throw 'MCP_PATH_OUTSIDE_ROOT'
+    }
+    return $full
+}
+
 function Invoke-McpCleanGit {
     param(
         [Parameter(Mandatory)][string]$WorkingDirectory,
@@ -250,7 +268,16 @@ function Write-McpAuditEntry {
         errorCode     = $ErrorCode
     }
     $line = ($record | ConvertTo-Json -Compress) + "`n"
-    [IO.File]::AppendAllText($resolved, $line, $script:McpUtf8)
+    $maxAttempts = 6
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            [IO.File]::AppendAllText($resolved, $line, $script:McpUtf8)
+            break
+        } catch [IO.IOException] {
+            if ($attempt -ge $maxAttempts) { throw }
+            Start-Sleep -Milliseconds (25 * $attempt)
+        }
+    }
 }
 
 function Get-McpToolDefinitions {
@@ -963,7 +990,7 @@ function Invoke-McpRequest {
             error   = [ordered]@{ code = -32700; message = 'Parse error' }
         } | ConvertTo-Json -Depth 8 -Compress)
     }
-    if ($req -isnot [Collections.IDictionary] -or -not $req.Contains('jsonrpc') -or ([string]$req['jsonrpc']) -cne '2.0' -or -not $req.Contains('method') -or ($req['method'] -isnot [string]) -or [string]::IsNullOrWhiteSpace([string]$req['method'])) {
+    if ($req -isnot [Collections.IDictionary] -or -not $req.Contains('jsonrpc') -or ($req['jsonrpc'] -isnot [string]) -or ($req['jsonrpc'] -cne '2.0') -or -not $req.Contains('method') -or ($req['method'] -isnot [string]) -or [string]::IsNullOrWhiteSpace([string]$req['method'])) {
         return ([ordered]@{
             jsonrpc = '2.0'
             id      = $null
@@ -986,6 +1013,22 @@ function Invoke-McpRequest {
 
     if (-not $hasId) {
         return $null
+    }
+
+    if ($method -cin @('initialize', 'tools/list') -and $Context.ContainsKey('ExpectedCatalogSha256') -and -not [string]::IsNullOrWhiteSpace([string]$Context['ExpectedCatalogSha256'])) {
+        $pinOk = $false
+        try {
+            $pinOk = [bool](Test-McpToolCatalogPin -ExpectedCatalogSha256 ([string]$Context['ExpectedCatalogSha256'])).passed
+        } catch {
+            $pinOk = $false
+        }
+        if (-not $pinOk) {
+            return ([ordered]@{
+                jsonrpc = '2.0'
+                id      = $id
+                error   = [ordered]@{ code = -32000; message = 'MCP_TOOL_CATALOG_DRIFT' }
+            } | ConvertTo-Json -Depth 8 -Compress)
+        }
     }
 
     $response = switch ($method) {
@@ -1317,6 +1360,7 @@ Export-ModuleMember -Function @(
     'Get-McpToolDefinitions',
     'Get-McpToolCatalogPin',
     'Test-McpToolCatalogPin',
+    'ConvertTo-McpStrictBool',
     'Invoke-McpToolCall',
     'Invoke-McpRequest',
     'Invoke-DfAgentsSync'
