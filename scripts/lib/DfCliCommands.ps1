@@ -286,7 +286,7 @@ switch ($commandKey) {
             $rawDoc = Invoke-PwshScript -ScriptPath $kbScript -ScriptArgs $kbArgs -WorkingDirectory $kbWorkRoot
             if ($rawDoc.ExitCode -ne 0) {
                 if (-not [string]::IsNullOrWhiteSpace($rawDoc.StdErr)) { [Console]::Error.Write($rawDoc.StdErr) }
-                exit $rawDoc.ExitCode
+                $dfHandlerExit = $rawDoc.ExitCode; return
             }
             $docObj = $rawDoc.StdOut | ConvertFrom-Json -AsHashtable
             Import-Module (Join-Path $dfScriptsRoot 'lib/KbIndex.psm1') -Force
@@ -359,7 +359,7 @@ switch ($commandKey) {
             break
         }
         & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $kbScript @kbArgs
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
         break
     }
 
@@ -376,7 +376,7 @@ switch ($commandKey) {
             Push-Location -LiteralPath $ctx.ProjectRoot
             try {
                 & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
             } finally {
                 Pop-Location
             }
@@ -388,7 +388,7 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('MaxTotalBytes')) { $psArgs['MaxTotalBytes'] = [long]$parsed.Values['MaxTotalBytes'] }
             if ($parsed.Switches['Json']) { $psArgs['Json'] = $true }
             & (Join-Path $dfScriptsRoot 'verify-push-size.ps1') @psArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
         } elseif ($parsed.Switches['Spec']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/SpecEngine.psm1') -Force
             $spArgs = @{ ProjectRoot = $ctx.ProjectRoot }
@@ -657,7 +657,7 @@ switch ($commandKey) {
                 } else {
                     & gh pr list -R $repoSlug --state open --limit 50
                 }
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
                 break
             }
             'preflight' {
@@ -672,7 +672,7 @@ switch ($commandKey) {
                     -BaseSha ([string]$parsed.Values['BaseSha']) `
                     -MergeResultSha ([string]$parsed.Values['MergeResultSha']) `
                     -RunId ([string]$parsed.Values['RunId'])
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
                 break
             }
             'safeguards' {
