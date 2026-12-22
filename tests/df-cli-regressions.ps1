@@ -779,6 +779,21 @@ try {
         if ($null -eq $prevSharedEnv) { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue } else { $env:ETALON_KNOWLEDGE_BASE = $prevSharedEnv }
         if ($null -eq $prevRootsPathEnv) { Remove-Item Env:DF_WORKSPACE_ROOTS_PATH -ErrorAction SilentlyContinue } else { $env:DF_WORKSPACE_ROOTS_PATH = $prevRootsPathEnv }
     }
+    # T-504 (WBD-002): df --help / -h normalize to help; help accepts -h/--help
+    $rHelpDash = Invoke-DfProcess -Arguments @('--help', '-Json')
+    $oHelpDash = $rHelpDash.StdOut | ConvertFrom-Json
+    Assert-That ($rHelpDash.ExitCode -eq 0 -and $null -ne $oHelpDash.commands -and $oHelpDash.commands.Count -gt 10) 'T-504 WBD-002: df --help -Json exits 0 and returns valid JSON catalog'
+    $rHelpH = Invoke-DfProcess -Arguments @('-h', '-Json')
+    $oHelpH = $rHelpH.StdOut | ConvertFrom-Json
+    Assert-That ($rHelpH.ExitCode -eq 0 -and $null -ne $oHelpH.commands) 'T-504 WBD-002: df -h -Json exits 0 and returns valid JSON catalog'
+    $rHelpSub = Invoke-DfProcess -Arguments @('help', '--help')
+    Assert-That ($rHelpSub.ExitCode -eq 0 -and $rHelpSub.StdOut -match 'help') 'T-504 WBD-002: df help --help exits 0'
+    $rHelpSubH = Invoke-DfProcess -Arguments @('help', '-h')
+    Assert-That ($rHelpSubH.ExitCode -eq 0 -and $rHelpSubH.StdOut -match 'help') 'T-504 WBD-002: df help -h exits 0'
+
+    # T-504 (KMI-001): sandbox root points at repository root and verifies git toplevel
+    $sandboxSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/local-ci/sandbox.ps1'))
+    Assert-That ($sandboxSrc.Contains("'../..'") -and $sandboxSrc.Contains('rev-parse --show-toplevel')) 'T-504 KMI-001: sandbox.ps1 resolves ../.. root and checks git rev-parse --show-toplevel'
 } finally {
     Remove-GitFixtureTempDirectory $cliHardRoot
 }
