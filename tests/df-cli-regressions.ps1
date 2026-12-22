@@ -814,9 +814,23 @@ try {
             })
             $env:PATH = ($filteredPath -join ';')
         }
-        $rSgNoGh = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $repoRoot, '-Json')
+        $goodSgProj = Join-Path $cliHardRoot 'good-sg-proj'
+        foreach ($d in @('config/github', 'scripts', '.githooks', '.github/workflows', 'rules', 'docs')) {
+            [void][IO.Directory]::CreateDirectory((Join-Path $goodSgProj $d))
+        }
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $goodSgProj 'config/github/repository.json') -Force
+        [IO.File]::WriteAllText((Join-Path $goodSgProj 'scripts/verify-push-size.ps1'), "# fixture`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj '.githooks/pre-push'), "#!/bin/sh`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj '.github/workflows/quality-gate.yml'), "name: quality-gate`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj 'rules/policy-lock.json'), "{}`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj 'docs/github-workflow.md'), "Владелец является корнем доверия.`n", $utf8)
+        $null = Invoke-TestGit -Dir $goodSgProj -Args @('init', '-b', 'main') -EmptyCfg $emptyCfg
+        $null = Invoke-TestGit -Dir $goodSgProj -Args @('config', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+        $null = Invoke-TestGit -Dir $goodSgProj -Args @('config', 'user.email', ('351911852+g0ldenc0de2027@' + 'users.noreply.github.com')) -EmptyCfg $emptyCfg
+
+        $rSgNoGh = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $goodSgProj, '-Json')
         $oSgNoGh = if ($rSgNoGh.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($rSgNoGh.StdOut)) { $rSgNoGh.StdOut | ConvertFrom-Json } else { $null }
-        $sgDiag = if ($null -ne $oSgNoGh) { "rc=$($rSgNoGh.ExitCode) status=$($oSgNoGh.status) scope=$($oSgNoGh.emailSafeguards.githubEmailApiScope)" } else { "rc=$($rSgNoGh.ExitCode) err=$($rSgNoGh.StdErr.Trim())" }
+        $sgDiag = if ($null -ne $oSgNoGh) { "rc=$($rSgNoGh.ExitCode) status=$($oSgNoGh.status) scope=$($oSgNoGh.emailSafeguards.githubEmailApiScope) noreply=$($oSgNoGh.account.noreplyEmailConfigured) squash=$($oSgNoGh.mergeSafeguards.squashOnlyConfigured)" } else { "rc=$($rSgNoGh.ExitCode) err=$($rSgNoGh.StdErr.Trim())" }
         Assert-That ($rSgNoGh.ExitCode -eq 0 -and $null -ne $oSgNoGh -and $oSgNoGh.status -ceq 'degraded' -and $oSgNoGh.emailSafeguards.githubEmailApiScope -ceq 'gh_unavailable') "T-504 WBD-001: df pr safeguards reports degraded when gh is unavailable ($sgDiag)"
 
         $badSgProj = Join-Path $cliHardRoot 'bad-sg-proj'
