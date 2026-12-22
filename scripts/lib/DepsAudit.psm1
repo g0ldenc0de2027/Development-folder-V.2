@@ -552,20 +552,49 @@ function Get-DepsAudit {
         $detectedStacks.Add('docker-infra')
         $dockLines = ($script:DepsUtf8.GetString([IO.File]::ReadAllBytes($dockPath)) -replace "`r`n", "`n") -split "`n"
         $stageAliases = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $globalArgs = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+        $stageVars = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+        $inStage = $false
         $lastUser = ''
 
         foreach ($rawLine in $dockLines) {
             $line = ($rawLine -replace '#.*$', '').Trim()
             if ([string]::IsNullOrEmpty($line)) { continue }
+            $argMatch = [regex]::Match($line, '^(?i)ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$')
+            if ($argMatch.Success) {
+                $argName = $argMatch.Groups[1].Value
+                $argVal = $argMatch.Groups[2].Value.Trim()
+                if ($argVal.Length -ge 2 -and (($argVal.StartsWith('"') -and $argVal.EndsWith('"')) -or ($argVal.StartsWith("'") -and $argVal.EndsWith("'")))) {
+                    $argVal = $argVal.Substring(1, $argVal.Length - 2)
+                }
+                if (-not $inStage) {
+                    $globalArgs[$argName] = if ($argMatch.Groups[2].Success) { $argVal } else { '' }
+                } else {
+                    $stageVars[$argName] = if ($argMatch.Groups[2].Success) { $argVal } elseif ($globalArgs.ContainsKey($argName)) { $globalArgs[$argName] } else { '' }
+                }
+                continue
+            }
+            $envMatch = [regex]::Match($line, '^(?i)ENV\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(.*)|\s+(.*))$')
+            if ($envMatch.Success -and $inStage) {
+                $ev = (if ($envMatch.Groups[2].Success) { $envMatch.Groups[2].Value } else { $envMatch.Groups[3].Value }).Trim()
+                if ($ev.Length -ge 2 -and (($ev.StartsWith('"') -and $ev.EndsWith('"')) -or ($ev.StartsWith("'") -and $ev.EndsWith("'")))) {
+                    $ev = $ev.Substring(1, $ev.Length - 2)
+                }
+                $stageVars[$envMatch.Groups[1].Value] = $ev
+                continue
+            }
             $fromMatch = [regex]::Match($line, '^(?i)FROM\s+(?:--\S+\s+)*([^\s]+)(?:\s+(?i)AS\s+([^\s]+))?')
             if ($fromMatch.Success) {
+                $inStage = $true
+                $stageVars.Clear()
                 $lastUser = ''
-                $img = $fromMatch.Groups[1].Value
+                $img = Expand-DepsDockerArgValue -Value $fromMatch.Groups[1].Value -ArgDefs $globalArgs
                 $alias = $fromMatch.Groups[2].Value
                 $leafImg = ($img -split '/')[-1]
-                if (-not ($img.Equals('scratch', [StringComparison]::OrdinalIgnoreCase)) -and
-                    -not $stageAliases.Contains($img) -and
-                    -not $img.StartsWith('${')) {
+                if ($img -match '(?<!\$)\$\{?[A-Za-z_][A-Za-z0-9_]*') {
+                    Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DOCKER_UNRESOLVED_BASE_IMAGE' -Stack 'docker-infra' -File 'Dockerfile' -Message "Unresolved ARG placeholder in FROM base image '$img'."
+                } elseif (-not ($img.Equals('scratch', [StringComparison]::OrdinalIgnoreCase)) -and
+                    -not $stageAliases.Contains($img)) {
                     if ($leafImg -match ':latest$' -or ($leafImg -notmatch '[:@]')) {
                         Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DOCKER_FLOATING_TAG' -Stack 'docker-infra' -File 'Dockerfile' -Message "Floating or untagged base image '$img' is forbidden."
                     }
@@ -577,11 +606,14 @@ function Get-DepsAudit {
             }
             $userMatch = [regex]::Match($line, '^(?i)USER\s+([^\s]+)')
             if ($userMatch.Success) {
-                $lastUser = $userMatch.Groups[1].Value
+                $lastUser = Expand-DepsDockerArgValue -Value $userMatch.Groups[1].Value -ArgDefs $stageVars
             }
         }
 
-        if ([string]::IsNullOrWhiteSpace($lastUser) -or ($lastUser -match '^(?i)(root|0)(:.*)?$')) {
+        $lastUid = if ([string]::IsNullOrWhiteSpace($lastUser)) { '' } else { ($lastUser -split ':', 2)[0] }
+        [bigint]$parsedUid = 0
+        $isZeroUid = ($lastUid -match '^[+-]?[0-9]+$' -and [bigint]::TryParse($lastUid, [Globalization.NumberStyles]::AllowLeadingSign, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsedUid) -and $parsedUid -eq 0)
+        if ([string]::IsNullOrWhiteSpace($lastUser) -or $lastUser -match '(?<!\$)\$\{?[A-Za-z_][A-Za-z0-9_]*' -or $lastUid -match '^(?i)root$' -or $isZeroUid) {
             Add-DepsFinding -Findings $findings -Severity 'error' -Code 'DEPS_DOCKER_ROOT_USER' -Stack 'docker-infra' -File 'Dockerfile' -Message 'Dockerfile must drop privileges to a non-root USER.'
         }
         if (-not [IO.File]::Exists((Join-Path $root '.dockerignore'))) {
@@ -800,6 +832,40 @@ function Get-DepsAudit {
     }
 }
 
+function Expand-DepsDockerArgValue {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Value,
+        [Parameter(Mandatory)][Collections.Generic.Dictionary[string, string]]$ArgDefs
+    )
+    $current = $Value
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    for ($pass = 0; $pass -lt 8; $pass++) {
+        if (-not $seen.Add($current)) { return $Value }
+        $changed = $false
+        $sb = [Text.StringBuilder]::new()
+        $pos = 0
+        foreach ($m in [regex]::Matches($current, '(?<!\$)(?:\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*))')) {
+            $null = $sb.Append($current, $pos, $m.Index - $pos)
+            $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[3].Value }
+            $val = if ($ArgDefs.ContainsKey($name)) { [string]$ArgDefs[$name] } else { $null }
+            if ([string]::IsNullOrEmpty($val) -and $m.Groups[2].Success) { $val = $m.Groups[2].Value }
+            if ([string]::IsNullOrEmpty($val)) {
+                $null = $sb.Append($m.Value)
+            } else {
+                $null = $sb.Append($val)
+                $changed = $true
+            }
+            if ($sb.Length -gt 4096) { return $Value }
+            $pos = $m.Index + $m.Length
+        }
+        $null = $sb.Append($current, $pos, $current.Length - $pos)
+        if ($sb.Length -gt 4096) { return $Value }
+        $current = $sb.ToString()
+        if (-not $changed) { break }
+    }
+    return $current
+}
+
 function ConvertTo-SbomCleanVersion {
     param([string]$Raw)
     if ([string]::IsNullOrWhiteSpace($Raw)) { return '0.0.0' }
@@ -894,6 +960,7 @@ function New-DfSbom {
     }
     $components = [Collections.Generic.List[object]]::new()
     $seenKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $unresolvedDockerBases = [Collections.Generic.List[string]]::new()
     $complete = $Mode -eq 'resolved-lock' -and $auditRes.resolution.complete
 
     if ($Mode -eq 'resolved-lock') {
@@ -978,28 +1045,56 @@ function New-DfSbom {
         if ([IO.File]::Exists($dockPath)) {
             $dockLines = ([IO.File]::ReadAllText($dockPath, $script:DepsUtf8) -replace "`r`n", "`n") -split "`n"
             $aliases = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $sbomDockerArgs = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+            $sbomInStage = $false
             foreach ($dl in $dockLines) {
                 $cl = ($dl -replace '#.*$', '').Trim()
+                if ([string]::IsNullOrEmpty($cl)) { continue }
+                $am = [regex]::Match($cl, '^(?i)ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$')
+                if ($am.Success) {
+                    if (-not $sbomInStage) {
+                        $av = $am.Groups[2].Value.Trim()
+                        if ($av.Length -ge 2 -and (($av.StartsWith('"') -and $av.EndsWith('"')) -or ($av.StartsWith("'") -and $av.EndsWith("'")))) {
+                            $av = $av.Substring(1, $av.Length - 2)
+                        }
+                        $sbomDockerArgs[$am.Groups[1].Value] = if ($am.Groups[2].Success) { $av } else { '' }
+                    }
+                    continue
+                }
                 $fm = [regex]::Match($cl, '^(?i)FROM\s+(?:--\S+\s+)*([^\s]+)(?:\s+(?i)AS\s+([^\s]+))?')
                 if ($fm.Success) {
-                    $img = $fm.Groups[1].Value
+                    $sbomInStage = $true
+                    $img = Expand-DepsDockerArgValue -Value $fm.Groups[1].Value -ArgDefs $sbomDockerArgs
                     $al = $fm.Groups[2].Value
-                    if (-not $img.Equals('scratch', [StringComparison]::OrdinalIgnoreCase) -and -not $aliases.Contains($img) -and -not $img.StartsWith('${')) {
-                        $imgName = $img
-                        $imgTag = 'latest'
-                        $lastSlash = $img.LastIndexOf('/')
-                        $colonIdx = $img.IndexOf(':', [Math]::Max(0, $lastSlash))
-                        if ($colonIdx -gt 0) {
-                            $imgName = $img.Substring(0, $colonIdx)
-                            $imgTag = $img.Substring($colonIdx + 1)
+                    if (-not $img.Equals('scratch', [StringComparison]::OrdinalIgnoreCase) -and -not $aliases.Contains($img)) {
+                        if ($img -match '(?<!\$)\$\{?[A-Za-z_][A-Za-z0-9_]*') {
+                            $unresolvedDockerBases.Add($img)
+                            $leaf = ((($img -split '/')[-1]) -replace '[^A-Za-z0-9._-]', '_')
+                            Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $img -Version 'unresolved' -Purl "pkg:oci/$leaf@unresolved" -Stack 'docker-infra' -SourceFile 'Dockerfile'
+                        } else {
+                            $imgName = $img
+                            $imgTag = 'latest'
+                            $atIdx = $img.IndexOf('@')
+                            if ($atIdx -gt 0) {
+                                $imgName = $img.Substring(0, $atIdx)
+                                $imgTag = $img.Substring($atIdx + 1)
+                            } else {
+                                $lastSlash = $img.LastIndexOf('/')
+                                $colonIdx = $img.IndexOf(':', [Math]::Max(0, $lastSlash))
+                                if ($colonIdx -gt 0) {
+                                    $imgName = $img.Substring(0, $colonIdx)
+                                    $imgTag = $img.Substring($colonIdx + 1)
+                                }
+                            }
+                            $leaf = ($imgName -split '/')[-1]
+                            $purl = "pkg:oci/$leaf@$imgTag"
+                            Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $imgName -Version $imgTag -Purl $purl -Stack 'docker-infra' -SourceFile 'Dockerfile'
                         }
-                        $leaf = ($imgName -split '/')[-1]
-                        $purl = "pkg:oci/$leaf@$imgTag"
-                        Add-SbomComponent -Components $components -SeenKeys $seenKeys -Type 'container' -Name $imgName -Version $imgTag -Purl $purl -Stack 'docker-infra' -SourceFile 'Dockerfile'
                     }
                     if (-not [string]::IsNullOrWhiteSpace($al)) { $null = $aliases.Add($al) }
                 }
             }
+            if ($unresolvedDockerBases.Count -gt 0) { $complete = $false }
         }
 
         # 6. rust-service
@@ -1108,12 +1203,16 @@ function New-DfSbom {
                 foreach ($a in @('-C', $root, 'log', '-1', '--format=%cI', 'HEAD')) { $psiGit.ArgumentList.Add($a) }
                 $procGit = [Diagnostics.Process]::Start($psiGit)
                 try {
-                    $gOut = $procGit.StandardOutput.ReadToEnd()
-                    $null = $procGit.StandardError.ReadToEnd()
+                    $gOutTask = $procGit.StandardOutput.ReadToEndAsync()
+                    $gErrTask = $procGit.StandardError.ReadToEndAsync()
                     if ($procGit.WaitForExit(10000) -and $procGit.ExitCode -eq 0) {
-                        $parsedDt = [DateTimeOffset]::MinValue
-                        if ([DateTimeOffset]::TryParse($gOut.Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedDt)) {
-                            $resolvedGitTs = $parsedDt.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+                        if ([Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($gOutTask, $gErrTask), 2000)) {
+                            $gOut = $gOutTask.Result
+                            $null = $gErrTask.Result
+                            $parsedDt = [DateTimeOffset]::MinValue
+                            if ([DateTimeOffset]::TryParse($gOut.Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedDt)) {
+                                $resolvedGitTs = $parsedDt.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+                            }
                         }
                     } else {
                         try { if (-not $procGit.HasExited) { $procGit.Kill($true) } } catch {}
@@ -1130,6 +1229,13 @@ function New-DfSbom {
         }
     }
 
+    $sbomProps = [Collections.Generic.List[object]]::new()
+    $sbomProps.Add([ordered]@{ name = 'studio:sbom-mode'; value = $Mode })
+    $sbomProps.Add([ordered]@{ name = 'studio:resolution-complete'; value = $complete.ToString().ToLowerInvariant() })
+    $sbomProps.Add([ordered]@{ name = 'studio:spdx-license-guard'; value = $auditRes.spdxLicenseGuard.status })
+    if ($unresolvedDockerBases.Count -gt 0) {
+        $sbomProps.Add([ordered]@{ name = 'studio:docker-unresolved-base-image'; value = (@($unresolvedDockerBases | Select-Object -Unique) -join ',') })
+    }
     $bom = [ordered]@{
         bomFormat    = 'CycloneDX'
         specVersion  = '1.5'
@@ -1137,11 +1243,7 @@ function New-DfSbom {
         version      = 1
         metadata     = [ordered]@{
             timestamp = $ts
-            properties = @(
-                [ordered]@{ name = 'studio:sbom-mode'; value = $Mode }
-                [ordered]@{ name = 'studio:resolution-complete'; value = $complete.ToString().ToLowerInvariant() }
-                [ordered]@{ name = 'studio:spdx-license-guard'; value = $auditRes.spdxLicenseGuard.status }
-            )
+            properties = @($sbomProps)
             component = [ordered]@{
                 type      = 'application'
                 name      = $appName

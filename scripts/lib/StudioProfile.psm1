@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force
+$script:ProfileKbIndex = Import-Module (Join-Path $PSScriptRoot 'KbIndex.psm1') -Global -Force -PassThru
 
 $script:ProfileUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:ValidProviders = @('github', 'gitlab', 'bitbucket', 'custom')
@@ -128,11 +128,34 @@ function Assert-SingleLineProfileValue {
     if ($Value -match "[\r\n]") { throw "PROFILE_INVALID_MULTILINE:$Field" }
 }
 
+# Acquire-KbIndexLock is private to KbIndex.
+function Enter-ProfileLock {
+    param([string]$Path)
+    & $script:ProfileKbIndex {
+        param($Target)
+        Acquire-KbIndexLock -TargetPath $Target -TimeoutMs 10000
+    } $Path
+}
+
+function Read-ProfileSnapshot {
+    param([string]$VaultPath)
+    $path = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))) {
+        return Read-ProfileVault -VaultPath $path
+    }
+    $lock = Enter-ProfileLock -Path $path
+    try {
+        return Read-ProfileVault -VaultPath $path
+    } finally {
+        $lock.Dispose()
+    }
+}
+
 function Get-DfStudioProfiles {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$VaultPath)
 
-    $vault = Read-ProfileVault -VaultPath $VaultPath
+    $vault = Read-ProfileSnapshot -VaultPath $VaultPath
     $safePath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
     return [pscustomobject][ordered]@{
         schemaVersion = 1
@@ -180,25 +203,32 @@ function Add-DfStudioProfile {
     if ($NdaLevel -cnotin $script:ValidNdaLevels) { throw 'PROFILE_INVALID_NDA_LEVEL' }
     if ($DefaultTier -cnotin $script:ValidTiers) { throw 'PROFILE_INVALID_TIER' }
 
-    $vault = Read-ProfileVault -VaultPath $VaultPath
-    foreach ($existing in $vault['profiles']) {
-        if ([string]$existing['id'] -ceq $Id) {
-            throw 'PROFILE_ALREADY_EXISTS'
+    $VaultPath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($VaultPath))
+    $lock = Enter-ProfileLock -Path $VaultPath
+    try {
+        $vault = Read-ProfileVault -VaultPath $VaultPath
+        foreach ($existing in $vault['profiles']) {
+            if ([string]$existing['id'] -ceq $Id) {
+                throw 'PROFILE_ALREADY_EXISTS'
+            }
         }
-    }
 
-    $entry = [ordered]@{
-        id             = $Id
-        clientName     = $ClientName.Trim()
-        provider       = $provNorm
-        gitAuthorName  = $GitAuthorName.Trim()
-        gitAuthorEmail = $GitAuthorEmail.Trim()
-        signingKeyRef  = $SigningKeyRef.Trim()
-        ndaLevel       = $NdaLevel
-        defaultTier    = $DefaultTier
+        $entry = [ordered]@{
+            id             = $Id
+            clientName     = $ClientName.Trim()
+            provider       = $provNorm
+            gitAuthorName  = $GitAuthorName.Trim()
+            gitAuthorEmail = $GitAuthorEmail.Trim()
+            signingKeyRef  = $SigningKeyRef.Trim()
+            ndaLevel       = $NdaLevel
+            defaultTier    = $DefaultTier
+        }
+        $vault['profiles'].Add($entry)
+        Write-ProfileVaultAtomic -VaultPath $VaultPath -VaultData $vault
+    } finally {
+        $lock.Dispose()
     }
-    $vault['profiles'].Add($entry)
-    Write-ProfileVaultAtomic -VaultPath $VaultPath -VaultData $vault
 
     return [pscustomobject][ordered]@{
         status  = 'added'
@@ -213,19 +243,28 @@ function Remove-DfStudioProfile {
         [Parameter(Mandatory)][string]$Id
     )
 
-    $vault = Read-ProfileVault -VaultPath $VaultPath
-    $kept = [Collections.Generic.List[object]]::new()
-    $removed = $false
-    foreach ($p in $vault['profiles']) {
-        if ([string]$p['id'] -ceq $Id) {
-            $removed = $true
-        } else {
-            $kept.Add($p)
-        }
+    $VaultPath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($VaultPath))) {
+        throw "PROFILE_NOT_FOUND:$Id"
     }
-    if (-not $removed) { throw "PROFILE_NOT_FOUND:$Id" }
-    $vault['profiles'] = $kept
-    Write-ProfileVaultAtomic -VaultPath $VaultPath -VaultData $vault
+    $lock = Enter-ProfileLock -Path $VaultPath
+    try {
+        $vault = Read-ProfileVault -VaultPath $VaultPath
+        $kept = [Collections.Generic.List[object]]::new()
+        $removed = $false
+        foreach ($p in $vault['profiles']) {
+            if ([string]$p['id'] -ceq $Id) {
+                $removed = $true
+            } else {
+                $kept.Add($p)
+            }
+        }
+        if (-not $removed) { throw "PROFILE_NOT_FOUND:$Id" }
+        $vault['profiles'] = $kept
+        Write-ProfileVaultAtomic -VaultPath $VaultPath -VaultData $vault
+    } finally {
+        $lock.Dispose()
+    }
     return [pscustomobject][ordered]@{
         status    = 'removed'
         profileId = $Id
@@ -240,14 +279,13 @@ function Set-ProfileRepositoryFiles {
         [System.Collections.IDictionary]$Profile
     )
 
-    $lockPath = "$ConfigPath.lock"
-    $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     $transactionId = [guid]::NewGuid().ToString('N')
     $stagedConfig = "$ConfigPath.profile-$transactionId"
     $originalConfig = "$stagedConfig.original"
     $stagedEtalon = "$EtalonPath.tmp-$transactionId"
     $configPublished = $false
     $keepBackup = $false
+    $lock = Enter-ProfileLock -Path $ConfigPath
     try {
         $hasEtalon = $true
         try {
@@ -317,7 +355,6 @@ function Set-ProfileRepositoryFiles {
             if (-not $keepBackup) { [IO.File]::Delete($originalConfig) }
         } finally {
             $lock.Dispose()
-            [IO.File]::Delete($lockPath)
         }
     }
 }
@@ -334,7 +371,7 @@ function Invoke-DfProfileApply {
     $repo = Assert-KbLocalPath -Path $RepoPath -MustExist $true
     if (-not [IO.Directory]::Exists($repo)) { throw 'PROFILE_REPO_NOT_DIR' }
 
-    $vault = Read-ProfileVault -VaultPath $VaultPath
+    $vault = Read-ProfileSnapshot -VaultPath $VaultPath
     $targetProfile = $null
     foreach ($p in $vault['profiles']) {
         if ([string]$p['id'] -ceq $ProfileId) {
