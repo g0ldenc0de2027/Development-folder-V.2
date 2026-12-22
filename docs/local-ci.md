@@ -8,6 +8,8 @@
 
 ## Профиль RadarScout
 
+Для воспроизведения GitHub CI самой DF выберите версию из корневого `.node-version` и запустите `node scripts/verify-ci-node.mjs target`. Минимум задан в `config/runtime-support.json` полем `node.minimumVersion`. На этой версии запустите `node scripts/verify-ci-node.mjs minimum`. Для обоих профилей выполните `node --test "scripts/local-ci/*.test.mjs"`. Проверка SQLite создаёт базу в памяти. Версия прикладного проекта проверяется отдельно.
+
 Владелец согласовал пилот 20.12.2026. Исходники общей очереди и профиль RadarScout Pro хранятся в scripts/local-ci. Пилот применяется только к совместимым проектам с Node 24, контрактами RadarScout и исключённым из Git локальным каталогом. Новые профили требуют адаптации. Серверный quality gate DF не заменяется.
 
 ## Подтверждение результатов
