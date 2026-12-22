@@ -588,6 +588,8 @@ function Test-DfDecommissioningReadiness {
                 Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room report failed JSON parse.'
             }
         }
+    } else {
+        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room report path was not provided.'
     }
 
     if (-not [string]::IsNullOrWhiteSpace($BackupManifestPath)) {
@@ -605,6 +607,8 @@ function Test-DfDecommissioningReadiness {
                 Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest failed JSON parse.'
             }
         }
+    } else {
+        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest path was not provided.'
     }
 
     $lcPath = Join-Path $root 'plan/lifecycle-state.json'

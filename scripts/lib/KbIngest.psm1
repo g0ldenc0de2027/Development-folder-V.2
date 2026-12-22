@@ -41,7 +41,7 @@ function Get-KbIngestCapabilities {
 function Assert-KbIngestNoSecret {
     param([Parameter(Mandatory)][string]$Text)
 
-    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S{8,})|(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
+    $pattern = '(?:-----BEGIN [A-Z ]*PRIVATE KEY|(?i:[''"]?(?:api[_-]?key|password|secret|token)[''"]?\s*[:=]\s*(?:"[^"\r\n]{8,}"|''[^''\r\n]{8,}''|\S{8,}))|(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}))'
     if ($Text -match $pattern) {
         throw 'KB2_POSSIBLE_SECRET'
     }

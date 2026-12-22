@@ -236,7 +236,8 @@ function Invoke-DfDeskPurge {
                         $js = @"
 import { DatabaseSync } from 'node:sqlite';
 const dbPath = process.argv[2];
-const parsedIds = JSON.parse(process.argv[3]);
+import { readFileSync } from 'node:fs';
+const parsedIds = JSON.parse(readFileSync(0, 'utf8'));
 const ids = [parsedIds].flat(Infinity).map((x) => String(x));
 const db = new DatabaseSync(dbPath);
 let deleted = 0;
@@ -259,7 +260,9 @@ console.log(JSON.stringify({ deleted }));
                         }
                         try {
                             [IO.File]::WriteAllText($tmpJs, ($js -replace "`r`n", "`n"), $script:DeskUtf8)
-                            $out = & $nodeCmd.Source --disable-warning=ExperimentalWarning $tmpJs $dbPath $idsJson 2>&1
+                            # Native Legacy argument passing strips the quotes from JSON arrays.
+                            $OutputEncoding = [Text.UTF8Encoding]::new($false)
+                            $out = $idsJson | & $nodeCmd.Source --disable-warning=ExperimentalWarning $tmpJs $dbPath 2>&1
                             if ($LASTEXITCODE -ne 0) {
                                 throw ("DESK_PURGE_SQLITE_FAILED:" + ($out -join ' '))
                             }

@@ -44,6 +44,7 @@ function validateRawPathInput(rawPath) {
     throw new Error('SAFE_PATH_EMPTY');
   }
   if (rawPath.includes('\0')) throw new Error('SAFE_PATH_NULL_BYTE');
+  if (/[\u0000-\u001f\u007f]/.test(rawPath)) throw new Error('SAFE_PATH_CONTROL_CHAR');
   if (typeof rawPath.isWellFormed === 'function' && !rawPath.isWellFormed()) {
     throw new Error('SAFE_PATH_LONE_SURROGATE');
   }
@@ -229,7 +230,10 @@ function killProcessTree(child) {
   if (!child || !child.pid) return;
   if (process.platform === 'win32') {
     try {
-      const res = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+      const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+      const taskkillExe = path.join(sysRoot, 'System32', 'taskkill.exe');
+      const bin = fs.existsSync(taskkillExe) ? taskkillExe : 'taskkill';
+      const res = spawnSync(bin, ['/PID', String(child.pid), '/T', '/F'], {
         stdio: 'ignore',
         timeout: 5000,
         windowsHide: true,
@@ -259,6 +263,9 @@ export async function safeExec(binPath, argv, options = {}) {
   const cleanArgs = argv.map((arg) => {
     if (typeof arg !== 'string') throw new TypeError('SAFE_EXEC_NON_STRING_ARG');
     if (arg.includes('\0')) throw new TypeError('SAFE_EXEC_NULL_BYTE_ARG');
+    if (isCmdShim && /[\r\n]/.test(arg)) {
+      throw new Error('SAFE_EXEC_CMD_NEWLINE_REJECTED');
+    }
     if (isCmdShim && CMD_META_RE.test(arg)) {
       throw new Error(`SAFE_EXEC_CMD_METACHAR_REJECTED:${arg}`);
     }
@@ -435,7 +442,7 @@ function parseIpv4Flexible(host) {
 }
 
 function isBlockedIpv4(octets) {
-  const [a, b] = octets;
+  const [a, b, c] = octets;
   return (
     a === 0 ||
     a === 127 ||
@@ -443,8 +450,74 @@ function isBlockedIpv4(octets) {
     a === 10 ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
   );
+}
+
+function parseIpv6ToBigInt(raw) {
+  const h = raw.split('%')[0].toLowerCase();
+  if (!h.includes(':')) return null;
+  let working = h;
+  const lastColon = working.lastIndexOf(':');
+  const tail = working.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const v4 = parseIpv4Flexible(tail);
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = working.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 2 && missing < 0) return null;
+  const groups = halves.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left;
+  if (groups.length !== 8) return null;
+  let val = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    val = (val << 16n) | BigInt(Number.parseInt(g, 16));
+  }
+  return val;
+}
+
+function isIpv6InCidr(addr, base, prefixLen) {
+  const shift = BigInt(128 - prefixLen);
+  return (addr >> shift) === (base >> shift);
+}
+
+function isBlockedIpv6BigInt(addr) {
+  if (addr === 0n || addr === 1n) return true; // :: and ::1
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
+  if (isIpv6InCidr(addr, 0xffff00000000n, 96)) {
+    const v4 = Number(addr & 0xffffffffn);
+    return isBlockedIpv4([(v4 >>> 24) & 255, (v4 >>> 16) & 255, (v4 >>> 8) & 255, v4 & 255]);
+  }
+  // 64:ff9b::/96 (NAT64 well-known prefix)
+  if (isIpv6InCidr(addr, 0x0064ff9b000000000000000000000000n, 96)) {
+    return true;
+  }
+  // 64:ff9b:1::/48 (NAT64 local-use)
+  if (isIpv6InCidr(addr, 0x0064ff9b000100000000000000000000n, 48)) {
+    return true;
+  }
+  // 2002::/16 (6to4 tunneling)
+  if (isIpv6InCidr(addr, 0x20020000000000000000000000000000n, 16)) {
+    return true;
+  }
+  // fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast), 100::/64 (discard), 2001:db8::/32 (doc)
+  if (isIpv6InCidr(addr, 0xfc000000000000000000000000000000n, 7)) return true;
+  if (isIpv6InCidr(addr, 0xfe800000000000000000000000000000n, 10)) return true;
+  if (isIpv6InCidr(addr, 0xff000000000000000000000000000000n, 8)) return true;
+  if (isIpv6InCidr(addr, 0x01000000000000000000000000000000n, 64)) return true;
+  if (isIpv6InCidr(addr, 0x20010db8000000000000000000000000n, 32)) return true;
+  return false;
 }
 
 export function isBlockedSsrfAddress(hostOrIp) {
@@ -455,15 +528,8 @@ export function isBlockedSsrfAddress(hostOrIp) {
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
   if (h.endsWith('.nip.io') || h.endsWith('.sslip.io') || h.endsWith('.xip.io')) return true;
   if (h.includes(':')) {
-    if (h === '::' || h === '::1') return true;
-    const mapped = h.match(/^::ffff:(.+)$/);
-    if (mapped) {
-      const v4 = parseIpv4Flexible(mapped[1]);
-      return v4 ? isBlockedIpv4(v4) : true;
-    }
-    if (/^(?:fc|fd)[0-9a-f]{0,2}:/.test(h)) return true;
-    if (/^fe[89ab][0-9a-f]?:/.test(h)) return true;
-    return false;
+    const v6 = parseIpv6ToBigInt(h);
+    return v6 === null ? true : isBlockedIpv6BigInt(v6);
   }
   const v4 = parseIpv4Flexible(h);
   return v4 ? isBlockedIpv4(v4) : false;
@@ -521,6 +587,12 @@ function pinnedRequest(urlObj, pinnedIp, { method, headers, body, signal, maxRes
   const reqHeaders = { ...headers };
   const hasHostHeader = Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'host');
   if (!hasHostHeader) reqHeaders.Host = urlObj.host;
+  const hasAcceptEnc = Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'accept-encoding');
+  if (!hasAcceptEnc) reqHeaders['Accept-Encoding'] = 'identity';
+  const bareTlsHost = urlObj.hostname.startsWith('[') && urlObj.hostname.endsWith(']')
+    ? urlObj.hostname.slice(1, -1)
+    : urlObj.hostname;
+  const useSni = isHttps && net.isIP(bareTlsHost) === 0;
   const bodyBuf = body === undefined || body === null
     ? null
     : (Buffer.isBuffer(body) ? body : Buffer.from(String(body)));
@@ -544,8 +616,8 @@ function pinnedRequest(urlObj, pinnedIp, { method, headers, body, signal, maxRes
         path: `${urlObj.pathname}${urlObj.search}`,
         method,
         headers: reqHeaders,
-        // Preserve TLS SNI & certificate hostname check against original hostname
-        ...(isHttps ? { servername: urlObj.hostname, rejectUnauthorized: true } : {}),
+        // Preserve TLS SNI & certificate hostname check against original DNS hostname (omit SNI for IP literals per RFC 6066)
+        ...(isHttps ? { ...(useSni ? { servername: bareTlsHost } : {}), rejectUnauthorized: true } : {}),
         // Bypass HTTP(S)_PROXY env vars completely (never route pinned socket through proxy)
         agent: false,
       },
@@ -605,7 +677,16 @@ function pinnedRequest(urlObj, pinnedIp, { method, headers, body, signal, maxRes
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'idempotency-key']);
+const SENSITIVE_REDIRECT_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'idempotency-key',
+  'x-api-key',
+  'api-key',
+  'x-auth-token',
+  'x-csrf-token',
+]);
 
 function stripSensitiveHeadersForCrossOrigin(headersObj) {
   const clean = {};
@@ -642,12 +723,18 @@ export async function safeFetch(urlStr, options = {}) {
 
   let currentUrl = new URL(urlStr);
   let redirects = 0;
+  const overallDeadlineMs = Date.now() + timeoutMs * (maxRedirects + maxRetries + 1);
 
   for (let attempt = 0; ; attempt++) {
+    const remainingMs = overallDeadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error('SAFE_HTTP_TIMEOUT');
+    }
     const pinnedIp = await assertSafeOutboundUrl(currentUrl, { allowLoopbackForTest, allowedHosts });
-    const canRetry = IDEMPOTENT_METHODS.has(currentMethod) || hasIdempKey;
+    const hasCurrentIdempKey = Object.keys(currentHeaders).some((k) => k.toLowerCase() === 'idempotency-key' && String(currentHeaders[k] || '').trim().length > 0);
+    const canRetry = IDEMPOTENT_METHODS.has(currentMethod) || hasCurrentIdempKey;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, remainingMs));
     timer.unref?.();
 
     try {
@@ -702,8 +789,9 @@ export async function safeFetch(urlStr, options = {}) {
 
       if ((response.status === 429 || response.status === 503) && canRetry && attempt < maxRetries) {
         const waitMs = parseRetryAfterMs(response.headers['retry-after'], maxRetryAfterMs);
-        if (waitMs > 0) {
-          await new Promise((r) => setTimeout(r, waitMs));
+        const cappedWaitMs = Math.min(waitMs, Math.max(0, overallDeadlineMs - Date.now()));
+        if (cappedWaitMs > 0) {
+          await new Promise((r) => setTimeout(r, cappedWaitMs));
         }
         continue;
       }
@@ -734,6 +822,18 @@ export class SqliteIdempotencyStore {
   constructor(dbPath, { expectedMaxSchemaVersion = IDEMPOTENCY_SCHEMA_VERSION, busyTimeoutMs = 5000, synchronous = 'FULL' } = {}) {
     if (typeof dbPath !== 'string' || !dbPath.trim()) {
       throw new Error('SQLITE_DB_PATH_REQUIRED');
+    }
+    if (dbPath !== ':memory:') {
+      if (/[\u0000-\u001f\u007f]/.test(dbPath)) {
+        throw new Error('SQLITE_DB_PATH_INVALID_CONTROL_CHAR');
+      }
+      if (/^\\\\/.test(dbPath) || /^\/\//.test(dbPath)) {
+        throw new Error('SQLITE_DB_PATH_UNC_REJECTED');
+      }
+      const normSegs = dbPath.replace(/\\/g, '/').split('/');
+      if (normSegs.includes('..')) {
+        throw new Error('SQLITE_DB_PATH_TRAVERSAL_REJECTED');
+      }
     }
     const syncUpper = String(synchronous).toUpperCase();
     if (!['FULL', 'NORMAL', 'EXTRA'].includes(syncUpper)) {
