@@ -520,3 +520,71 @@ test('Audit A3 Wave D (T-454) K04: unified inbox counting and cursor pagination 
   const seenIds = new Set([...p1.items, ...p2.items, ...p3.items].map((x) => x.id));
   assert.equal(seenIds.size, 101);
 });
+
+test('K04: app_kb_action inbox_list pagination schema, validation, paging, and renderSharedKbInboxCard controls', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-kb-k04-ui-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const kbMod = createKnowledgeBaseModule();
+  const actionTool = kbMod.tools.find((x) => x.name === 'app_kb_action');
+  assert.equal(actionTool.inputSchema.properties.limit.maximum, 100);
+  assert.equal(actionTool.inputSchema.properties.cursor.pattern, '^\\d{0,10}$');
+
+  const vault = await makeTempVault(tmp, 'k04-vault', { records: 1 });
+  const inboxDir = path.join(vault, 'data', 'knowledge', 'inbox');
+  await fs.unlink(path.join(inboxDir, 'pending-1.json'));
+  for (let i = 0; i < 120; i++) {
+    const id = `k04-${String(i).padStart(3, '0')}`;
+    await fs.writeFile(path.join(inboxDir, `${id}.json`), JSON.stringify({ id, title: `Title ${i}`, status: 'draft' }), 'utf8');
+  }
+
+  const ctx = {
+    roots: { dataDir: tmp, pluginRoot: tmp, v2Root: tmp, kbRoot: vault, kbStatus: 'connected', kbVaultStatus: 'connected' },
+    store: { appendOperatorAudit: async () => {} },
+    sessionToken: 'tok',
+  };
+  const registry = new ModuleRegistry([kbMod]);
+  const p1 = await registry.invokeTool('app_kb_action', { action: 'inbox_list', limit: 100, cursor: '' }, ctx);
+  assert.equal(p1.displayedCount, 100);
+  assert.equal(p1.totalMatching, 120);
+  assert.equal(p1.nextCursor, '100');
+
+  assert.ok(new RegExp(actionTool.inputSchema.properties.cursor.pattern).test(''));
+  assert.ok(new RegExp(actionTool.inputSchema.properties.cursor.pattern).test('1234567890'));
+  assert.ok(!new RegExp(actionTool.inputSchema.properties.cursor.pattern).test('12345678901'));
+  await assert.rejects(() => registry.invokeTool('app_kb_action', { action: 'inbox_list', cursor: 'abc' }, ctx), /INVALID_INBOX_CURSOR/);
+  await assert.rejects(() => registry.invokeTool('app_kb_action', { action: 'inbox_list', cursor: '12345678901' }, ctx), /INVALID_INBOX_CURSOR/);
+  await assert.rejects(() => registry.invokeTool('app_kb_action', { action: 'inbox_list', limit: 101 }, ctx), /INVALID_TOOL_ARGS/);
+  await assert.rejects(() => actionTool.handler({ action: 'inbox_list', cursor: '-1' }, ctx), /INVALID_INBOX_CURSOR/);
+  await assert.rejects(() => actionTool.handler({ action: 'inbox_list', limit: 0 }, ctx), /INVALID_INBOX_LIMIT/);
+  await assert.rejects(() => actionTool.handler({ action: 'recall', query: 'rules', limit: 31 }, ctx), /INVALID_KB_RECALL_LIMIT/);
+
+  const p2 = await actionTool.handler({ action: 'inbox_list', cursor: p1.nextCursor }, ctx);
+  assert.equal(p2.items.length, 20);
+  assert.equal(p2.nextCursor, null);
+  const ids = new Set([...p1.items, ...p2.items].map((x) => x.id));
+  assert.equal(ids.size, 120);
+
+  const base = { vaultStatus: 'connected', inboxPendingCount: 120, inboxTotalMatching: 120 };
+  const page50 = Array.from({ length: 50 }, (_, i) => ({ id: `i${i}`, title: `T${i}`, kind: 'draft', author: 'a' }));
+  const firstHtml = renderSharedKbInboxCard({ ...base, inboxItems: page50, inboxDisplayedCount: 50, inboxNextCursor: '50', inboxOffset: 0 });
+  assert.match(firstHtml, /1–50 из 120/);
+  assert.match(firstHtml, /data-action="shared-kb-inbox-page" data-dir="prev" disabled/);
+  assert.match(firstHtml, /data-action="shared-kb-inbox-page" data-dir="next">/);
+
+  const midHtml = renderSharedKbInboxCard({ ...base, inboxItems: page50, inboxDisplayedCount: 50, inboxNextCursor: '100', inboxOffset: 50 });
+  assert.match(midHtml, /51–100 из 120/);
+  assert.match(midHtml, /data-dir="prev">/);
+  assert.match(midHtml, /data-dir="next">/);
+
+  const lastHtml = renderSharedKbInboxCard({ ...base, inboxItems: page50.slice(0, 20), inboxDisplayedCount: 20, inboxNextCursor: null, inboxOffset: 100 });
+  assert.match(lastHtml, /101–120 из 120/);
+  assert.match(lastHtml, /data-dir="next" disabled/);
+
+  const loadingHtml = renderSharedKbInboxCard({ ...base, inboxItems: page50, inboxDisplayedCount: 50, inboxNextCursor: '50', inboxOffset: 50, inboxLoading: true });
+  assert.match(loadingHtml, /data-dir="prev" disabled/);
+  assert.match(loadingHtml, /data-dir="next" disabled/);
+
+  const smallHtml = renderSharedKbInboxCard({ vaultStatus: 'connected', inboxPendingCount: 2, inboxItems: page50.slice(0, 2) });
+  assert.doesNotMatch(smallHtml, /data-action="shared-kb-inbox-page"/);
+});

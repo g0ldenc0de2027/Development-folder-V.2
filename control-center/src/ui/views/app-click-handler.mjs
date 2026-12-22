@@ -1162,6 +1162,7 @@ export function registerAppClickHandler({
         }
         state.sharedKbModalOpen = false;
         state.sharedKbDismissed = false;
+        state.inboxCursorHistory = ['']; state.inboxPageIdx = 0; state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1;
         await refreshDashboard(true);
         return addToast(sc.envOverrideActive ? 'Сохранено (но активна DF_CONTROL_KB_ROOT)' : `Общая БЗ подключена (${sc.vault?.recordsCount || 0} зап.)`);
       }
@@ -1175,6 +1176,7 @@ export function registerAppClickHandler({
             state.sharedKbPathDraft = '';
             state.sharedKbModalOpen = false;
             state.sharedKbDismissed = true;
+            state.inboxCursorHistory = ['']; state.inboxPageIdx = 0; state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1;
             await refreshDashboard(true);
             addToast('Общая БЗ отключена');
           },
@@ -1194,11 +1196,41 @@ export function registerAppClickHandler({
         };
         return render();
       }
+      if (action === 'shared-kb-inbox-page') {
+        const dashRef = state.dashboard;
+        const sh = dashRef?.summaries?.['knowledge-base']?.sharedKb;
+        if (sh) {
+          const hist = Array.isArray(state.inboxCursorHistory) ? [...state.inboxCursorHistory] : [''];
+          let pageIdx = Number(state.inboxPageIdx) || 0;
+          if (btn.dataset.dir === 'prev' && pageIdx > 0) pageIdx -= 1;
+          else if (btn.dataset.dir === 'next' && sh.inboxNextCursor) { hist[pageIdx + 1] = sh.inboxNextCursor; pageIdx += 1; }
+          const cursor = hist[pageIdx] || '';
+          const reqGen = (state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1);
+          sh.inboxLoading = true; render();
+          try {
+            const res = await transport.callTool('app_kb_action', { action: 'inbox_list', limit: 50, cursor });
+            const sc = res?.structuredContent || res;
+            if (state.dashboard === dashRef && state.inboxPageReqGen === reqGen) {
+              if (sc?.ok) {
+                Object.assign(sh, { inboxItems: sc.items, inboxNextCursor: sc.nextCursor, inboxTotalMatching: sc.totalMatching, inboxDisplayedCount: sc.displayedCount, inboxPendingCount: sc.totalMatching, inboxOffset: Number(cursor) || 0 });
+                state.inboxCursorHistory = hist; state.inboxPageIdx = pageIdx;
+              } else { addToast(sc?.error || 'Ошибка загрузки inbox', 'err'); }
+            }
+          } catch (err) {
+            if (state.dashboard === dashRef && state.inboxPageReqGen === reqGen) addToast(err?.message || 'Ошибка загрузки inbox', 'err');
+          } finally {
+            sh.inboxLoading = false;
+            if (state.dashboard === dashRef) render();
+          }
+        }
+        return;
+      }
       if (action === 'shared-kb-inbox-triage') {
         const id = btn.dataset.id || '';
         const decision = btn.dataset.decision || '';
         const res = await transport.callTool('app_kb_action', { action: 'inbox_triage', id, decision });
         const sc = res?.structuredContent || res;
+        state.inboxCursorHistory = ['']; state.inboxPageIdx = 0; state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1;
         await refreshDashboard(true);
         return addToast(
           sc?.ok

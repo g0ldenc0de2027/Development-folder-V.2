@@ -58,7 +58,8 @@ export function createKnowledgeBaseModule() {
             query: { type: 'string' },
             includeDrafts: { type: 'boolean' },
             includeShared: { type: 'boolean' },
-            limit: { type: 'integer', minimum: 1, maximum: 30 },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+            cursor: { type: 'string', pattern: '^\\d{0,10}$' },
             path: { type: 'string' },
             id: { type: 'string' },
             recordId: { type: 'string' },
@@ -171,10 +172,13 @@ export function createKnowledgeBaseModule() {
             if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
               return { ok: true, items: [], totalMatching: 0, displayedCount: 0, nextCursor: null, completedSkippedCount: 0, invalidSkippedCount: 0 };
             }
-            const page = await listSharedKbInboxPage(roots.kbRoot, {
-              limit: Number(args?.limit) || 50,
-              cursor: typeof args?.cursor === 'string' ? args.cursor : '',
-            });
+            const cursor = args?.cursor;
+            if (cursor !== undefined && cursor !== '' && (typeof cursor !== 'string' || !/^\d{1,10}$/.test(cursor))) {
+              throw new Error('INVALID_INBOX_CURSOR');
+            }
+            const limit = args?.limit === undefined ? 50 : args.limit;
+            if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('INVALID_INBOX_LIMIT');
+            const page = await listSharedKbInboxPage(roots.kbRoot, { limit, cursor: cursor || '' });
             return { ok: true, ...page };
           }
 
@@ -216,6 +220,7 @@ export function createKnowledgeBaseModule() {
           if (action === 'recall') {
             const q = String(args?.query || '').trim();
             if (!q) throw new Error('KB_QUERY_REQUIRED');
+            if (args?.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 30)) throw new Error('INVALID_KB_RECALL_LIMIT');
             const cliArgs = ['kb', 'recall', '-Query', q, '-Limit', String(args?.limit || 10), '-Json'];
             if (args?.includeDrafts) cliArgs.push('-IncludeDrafts');
             if (args?.includeShared) {
@@ -310,6 +315,8 @@ export function createKnowledgeBaseModule() {
             recordsCount: sharedRecordsCount,
             inboxPendingCount: sharedInboxCount,
             inboxDisplayedCount: inboxPage.displayedCount,
+            inboxTotalMatching: inboxPage.totalMatching,
+            inboxOffset: 0,
             inboxNextCursor: inboxPage.nextCursor,
             inboxItems: inboxPage.items,
           },
