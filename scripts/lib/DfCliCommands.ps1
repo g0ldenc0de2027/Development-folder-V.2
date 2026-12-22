@@ -734,11 +734,28 @@ switch ($commandKey) {
                 Import-Module (Join-Path $dfScriptsRoot 'lib/DfMcp.psm1') -Force
                 $htSafeguard = Test-DfHighTrustChange -RepositoryRoot $projRoot
                 $mcpPinSafeguard = Get-McpToolCatalogPin
-                $safeguardsPassed = ($noreplyConfigured -and $pushSizeWired -and $policyLockIntact -and $noAppTrustDoc)
+                $squashOnlyConfigured = ((@($repoCfg.mergeMethods) -join ',') -ceq 'squash')
+                $localSafeguardsPassed = ($noreplyConfigured -and $pushSizeWired -and $policyLockIntact -and $noAppTrustDoc -and $squashOnlyConfigured)
+                $safeguardsStatus = if (-not $localSafeguardsPassed) {
+                    'warn'
+                } elseif (-not $ghAvailable -or $null -eq $ghLogin) {
+                    'degraded'
+                } elseif (
+                    -not $ghLoginMatches -or
+                    -not $publicProfileEmailHidden -or
+                    ($githubEmailApiScope -ceq 'granted' -and $allEmailsVerified -ne $true) -or
+                    ($null -ne $rulesetCount -and $rulesetCount -lt 1)
+                ) {
+                    'warn'
+                } elseif ($githubEmailApiScope -cne 'granted' -or $null -eq $rulesetCount) {
+                    'degraded'
+                } else {
+                    'pass'
+                }
                 $sgReport = [ordered]@{
                     schemaVersion   = 1
                     command         = 'pr safeguards'
-                    status          = if ($safeguardsPassed) { 'pass' } else { 'warn' }
+                    status          = $safeguardsStatus
                     repository      = $repoSlug
                     account         = [ordered]@{
                         gitUserName            = if ($gitName) { $gitName.Trim() } else { $null }
@@ -758,7 +775,7 @@ switch ($commandKey) {
                         pushSizeGateWired         = $pushSizeWired
                         policyLockIntact          = $policyLockIntact
                         noAppTrustRootDocumented  = $noAppTrustDoc
-                        squashOnlyConfigured      = ((@($repoCfg.mergeMethods) -join ',') -ceq 'squash')
+                        squashOnlyConfigured      = $squashOnlyConfigured
                         activeRulesetCount        = $rulesetCount
                     }
                     highTrustChange = $htSafeguard

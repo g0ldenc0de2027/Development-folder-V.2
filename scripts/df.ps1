@@ -11,10 +11,11 @@ Import-Module (Join-Path $PSScriptRoot 'lib/DfCliHelpers.psm1') -Force -DisableN
 $command = if ($cliArgs.Count -gt 0) { [string]$cliArgs[0] } else { 'help' }
 $rest = @(if ($cliArgs.Count -gt 1) { $cliArgs[1..($cliArgs.Count - 1)] })
 $commandKey = $command.Trim().ToLowerInvariant()
+if ($commandKey -in @('--help', '-h')) { $commandKey = 'help' }
 
 switch ($commandKey) {
     'help' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json', 'h', 'help')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $catalog = [ordered]@{
             cliVersion = $cliVersion

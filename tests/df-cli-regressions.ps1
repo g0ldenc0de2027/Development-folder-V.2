@@ -785,6 +785,63 @@ try {
     [IO.File]::WriteAllText((Join-Path $gateProjRoot 'scripts/quality-gate.ps1'), 'exit 37')
     $failedGate = Invoke-DfProcess -Arguments @('gate', '-Full', '-ProjectRoot', $gateProjRoot)
     Assert-That ($failedGate.ExitCode -eq 37) 'T-460 df gate -Full preserves specific child exit after Pop-Location'
+
+    # T-504 (WBD-002): df --help / -h normalize to help; help accepts -h/--help
+    $rHelpDash = Invoke-DfProcess -Arguments @('--help', '-Json')
+    $oHelpDash = $rHelpDash.StdOut | ConvertFrom-Json
+    Assert-That ($rHelpDash.ExitCode -eq 0 -and $null -ne $oHelpDash.commands -and $oHelpDash.commands.Count -gt 10) 'T-504 WBD-002: df --help -Json exits 0 and returns valid JSON catalog'
+    $rHelpH = Invoke-DfProcess -Arguments @('-h', '-Json')
+    $oHelpH = $rHelpH.StdOut | ConvertFrom-Json
+    Assert-That ($rHelpH.ExitCode -eq 0 -and $null -ne $oHelpH.commands) 'T-504 WBD-002: df -h -Json exits 0 and returns valid JSON catalog'
+    $rHelpSub = Invoke-DfProcess -Arguments @('help', '--help')
+    Assert-That ($rHelpSub.ExitCode -eq 0 -and $rHelpSub.StdOut -match 'help') 'T-504 WBD-002: df help --help exits 0'
+    $rHelpSubH = Invoke-DfProcess -Arguments @('help', '-h')
+    Assert-That ($rHelpSubH.ExitCode -eq 0 -and $rHelpSubH.StdOut -match 'help') 'T-504 WBD-002: df help -h exits 0'
+
+    # T-504 (KMI-001): sandbox root points at repository root and verifies git toplevel
+    $sandboxSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/local-ci/sandbox.ps1'))
+    Assert-That ($sandboxSrc.Contains("'../..'") -and $sandboxSrc.Contains('rev-parse --show-toplevel')) 'T-504 KMI-001: sandbox.ps1 resolves ../.. root and checks git rev-parse --show-toplevel'
+
+    # T-504 (WBD-001): df pr safeguards reports honest degraded/warn instead of fake pass when gh is unavailable
+    $prevPathEnv = $env:PATH
+    try {
+        $ghCmdObj = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $ghCmdObj) {
+            $ghDirNorm = (Split-Path -Parent $ghCmdObj.Source).TrimEnd('\', '/')
+            $filteredPath = @($prevPathEnv -split ';' | Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_) -and
+                $_.Trim().TrimEnd('\', '/') -ine $ghDirNorm
+            })
+            $env:PATH = ($filteredPath -join ';')
+        }
+        $goodSgProj = Join-Path $cliHardRoot 'good-sg-proj'
+        foreach ($d in @('config/github', 'scripts', '.githooks', '.github/workflows', 'rules', 'docs')) {
+            [void][IO.Directory]::CreateDirectory((Join-Path $goodSgProj $d))
+        }
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $goodSgProj 'config/github/repository.json') -Force
+        [IO.File]::WriteAllText((Join-Path $goodSgProj 'scripts/verify-push-size.ps1'), "# fixture`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj '.githooks/pre-push'), "#!/bin/sh`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj '.github/workflows/quality-gate.yml'), "name: quality-gate`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj 'rules/policy-lock.json'), "{}`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $goodSgProj 'docs/github-workflow.md'), "Владелец является корнем доверия.`n", $utf8)
+        $null = Invoke-TestGit -Dir $goodSgProj -Args @('init', '-b', 'main') -EmptyCfg $emptyCfg
+        $null = Invoke-TestGit -Dir $goodSgProj -Args @('config', 'user.name', 'g0ldenc0de2027') -EmptyCfg $emptyCfg
+        $null = Invoke-TestGit -Dir $goodSgProj -Args @('config', 'user.email', ('351911852+g0ldenc0de2027@' + 'users.noreply.github.com')) -EmptyCfg $emptyCfg
+
+        $rSgNoGh = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $goodSgProj, '-Json')
+        $oSgNoGh = if ($rSgNoGh.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($rSgNoGh.StdOut)) { $rSgNoGh.StdOut | ConvertFrom-Json } else { $null }
+        $sgDiag = if ($null -ne $oSgNoGh) { "rc=$($rSgNoGh.ExitCode) status=$($oSgNoGh.status) scope=$($oSgNoGh.emailSafeguards.githubEmailApiScope) noreply=$($oSgNoGh.account.noreplyEmailConfigured) squash=$($oSgNoGh.mergeSafeguards.squashOnlyConfigured)" } else { "rc=$($rSgNoGh.ExitCode) err=$($rSgNoGh.StdErr.Trim())" }
+        Assert-That ($rSgNoGh.ExitCode -eq 0 -and $null -ne $oSgNoGh -and $oSgNoGh.status -ceq 'degraded' -and $oSgNoGh.emailSafeguards.githubEmailApiScope -ceq 'gh_unavailable') "T-504 WBD-001: df pr safeguards reports degraded when gh is unavailable ($sgDiag)"
+
+        $badSgProj = Join-Path $cliHardRoot 'bad-sg-proj'
+        [void][IO.Directory]::CreateDirectory((Join-Path $badSgProj 'config/github'))
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $badSgProj 'config/github/repository.json') -Force
+        $rSgWarn = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $badSgProj, '-Json')
+        $oSgWarn = if ($rSgWarn.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($rSgWarn.StdOut)) { $rSgWarn.StdOut | ConvertFrom-Json } else { $null }
+        Assert-That ($rSgWarn.ExitCode -eq 0 -and $null -ne $oSgWarn -and $oSgWarn.status -ceq 'warn') "T-504 WBD-001: df pr safeguards reports warn when local safeguards fail (rc=$($rSgWarn.ExitCode))"
+    } finally {
+        $env:PATH = $prevPathEnv
+    }
 } finally {
     Remove-GitFixtureTempDirectory $cliHardRoot
 }
