@@ -277,7 +277,23 @@ try {
     } else {
         $expectedCheck = $rulesConfig.rules.requiredStatusChecks
         if ($expectedCheck.strict -isnot [bool]) { throw 'Required status check strict policy must be a boolean' }
-        $checkCount = 0
+        $expectedContexts = [Collections.Generic.List[string]]::new()
+        $primaryContext = [string]$expectedCheck.context
+        if ([string]::IsNullOrWhiteSpace($primaryContext)) { throw 'Required status check context is missing' }
+        $expectedContexts.Add($primaryContext)
+        $additionalProp = $expectedCheck.PSObject.Properties['additionalContexts']
+        if ($additionalProp -and $null -ne $additionalProp.Value) {
+            if ($additionalProp.Value -isnot [array]) { throw 'Required status check additionalContexts must be an array' }
+            foreach ($extraCtx in $additionalProp.Value) {
+                $extraName = [string]$extraCtx
+                if ([string]::IsNullOrWhiteSpace($extraName)) { throw 'Required status check additionalContexts contains an empty entry' }
+                if ($expectedContexts.Contains($extraName)) { throw "Duplicate required status check context in manifest: $extraName" }
+                $expectedContexts.Add($extraName)
+            }
+        }
+        $expectedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($ctx in $expectedContexts) { [void]$expectedSet.Add($ctx) }
+        $actualSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($rule in $statusRules) {
             $parameters = $rule.PSObject.Properties['parameters']
             if (-not $parameters -or $null -eq $parameters.Value) { throw 'Invalid required status check parameters' }
@@ -291,16 +307,26 @@ try {
                 if ($null -eq $check) { throw 'Invalid required status check' }
                 $context = $check.PSObject.Properties['context']
                 $source = $check.PSObject.Properties['integration_id']
-                if (-not $context -or $context.Value -cne $expectedCheck.context -or
+                if (-not $context -or [string]::IsNullOrWhiteSpace([string]$context.Value) -or
                     -not $source -or ($source.Value -isnot [int] -and $source.Value -isnot [long]) -or
                     $source.Value -ne $expectedCheck.integrationId) {
                     throw 'Unexpected required status check context or source'
                 }
-                $checkCount++
+                $actualName = [string]$context.Value
+                if (-not $actualSet.Add($actualName)) {
+                    throw "Duplicate live required status check context: $actualName"
+                }
+                if (-not $expectedSet.Contains($actualName)) {
+                    throw "Unexpected required status check context: $actualName"
+                }
             }
         }
-        if ($checkCount -ne 1) { throw 'Expected exactly one required status check' }
-        Write-Output ('PASS: required status context {0}' -f $expectedCheck.context)
+        foreach ($expectedCtx in $expectedContexts) {
+            if (-not $actualSet.Contains($expectedCtx)) {
+                throw "Missing required status check context: $expectedCtx"
+            }
+        }
+        Write-Output ('PASS: required status contexts {0}' -f ($expectedContexts -join ', '))
     }
 
     if ($ActiveMainRulesOnly) {

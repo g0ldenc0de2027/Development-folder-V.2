@@ -44,7 +44,12 @@ function gh {
         $pr.statusCheckRollup += @{ context = 'legacy-status'; state = 'SUCCESS'; targetUrl = 'https://checks.invalid/result' }
     }
 
-    $checks = @(@{ context = 'quality-gate'; integration_id = $script:fixturePolicy.rules.requiredStatusChecks.integrationId })
+    $checks = @(@{ context = $script:fixturePolicy.rules.requiredStatusChecks.context; integration_id = $script:fixturePolicy.rules.requiredStatusChecks.integrationId })
+    if ($script:fixturePolicy.rules.requiredStatusChecks.additionalContexts) {
+        foreach ($extraCtx in @($script:fixturePolicy.rules.requiredStatusChecks.additionalContexts)) {
+            $checks += @{ context = $extraCtx; integration_id = $script:fixturePolicy.rules.requiredStatusChecks.integrationId }
+        }
+    }
     if ($script:fixtureMock.ExtraCheck) { $checks += @{ context = 'quality-gate'; integration_id = 9 } }
     $strictPolicy = if ($null -ne $script:fixtureMock.StrictRequiredChecks) { $script:fixtureMock.StrictRequiredChecks } else { $true }
     $statusRule = @{ type = 'required_status_checks'; parameters = @{
