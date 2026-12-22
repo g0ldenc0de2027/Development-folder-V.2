@@ -15,6 +15,7 @@
 - `tests/df-spec-checks.ps1`
 - `tests/df-handover-regressions.ps1`
 - `tests/df-factory-regressions.ps1`
+- `tests/df-mcp-regressions.ps1`
 - `tasks/T-491-sdd-handover-factory-kbi.md`
 
 ## Приёмка
