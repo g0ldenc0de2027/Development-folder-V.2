@@ -1,14 +1,14 @@
 import {createServer} from 'node:http';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {lookup,project,runWorker} from './center-runtime.mjs';
 import {openQueue} from './queue.mjs';
 import {profile,verifyStored,runDirs} from './evidence.mjs';
 const home=fileURLToPath(new URL('.',import.meta.url));
 const root=join(home,'../../..'),key=randomBytes(24).toString('hex');
-import {project,lookup,runWorker} from './center-runtime.mjs';
 const db=openQueue(join(home,'queue.sqlite'));
 const git=()=>execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8',windowsHide:true}).trim();
 const approved=new Set(process.argv.slice(2));
@@ -37,7 +37,7 @@ function launch(os,sha,retry){
   runWorker(home,args,result=>{
     last=os+' · '+sha.slice(0,10)+' · '+result;
     active=null;
-  });
+  },spawn);
 }
 function sync(){
   remote=null;
