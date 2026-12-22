@@ -2,6 +2,29 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
+import { recordRunTelemetry } from './telemetry-store.mjs';
+
+export function hasFailureTelemetry(db, runId) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM events WHERE run_id = ?
+      AND event_type IN ('RUN_INTERRUPTED', 'RUN_TIMEOUT_INDETERMINATE', 'RUN_CRASH_DETECTED')
+    LIMIT 1
+  `).get(runId));
+}
+
+export function recordFailureTelemetry(db, run, timeoutOrCrash, nowUtc) {
+  if (hasFailureTelemetry(db, run.run_id)) return;
+  recordRunTelemetry(db, {
+    providerId: run.provider_id,
+    modelId: run.model_id,
+    channel: run.channel,
+    effortLevel: run.effort_level || 'default',
+    succeeded: false,
+    timeoutOrCrash,
+    nowUtc
+  });
+}
+
 // Extracted from state-machine.mjs (Wave 8 / T-431): pure path/write-set/boot/process helpers.
 /**
  * Computes a deterministic host boot identifier aligned with CLI reconcile buckets (60s granularity).
@@ -155,7 +178,7 @@ export function getProcessStartTimeUtc(pid) {
   }
   try {
     if (process.platform === 'win32') {
-      const cmd = `$p = Get-Process -Id ${numPid} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`;
+      const cmd = `$ErrorActionPreference = 'Stop'; $p = Get-Process -Id ${numPid}; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`;
       let out = '';
       try {
         out = execFileSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', cmd], {
@@ -215,7 +238,7 @@ export function defaultVerifyPidStartTime(run, getStartTimeFn = getProcessStartT
     return false;
   }
   // PID reused by a newer process created after the run was recorded
-  if (actualMs > recordedMs + 5_000) {
+  if (actualMs > recordedMs + 2_000) {
     return false;
   }
   // Recorded timestamp claims the run started long after the process was actually created (impossible / forged / reused)
