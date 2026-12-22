@@ -16,6 +16,8 @@ import {
   defaultCheckWorktreeEffect,
   defaultIsProcessAlive,
   defaultVerifyPidStartTime,
+  hasFailureTelemetry,
+  recordFailureTelemetry,
   findUnresolvedEffectsForTask,
 } from './state-machine-helpers.mjs';
 
@@ -78,7 +80,7 @@ export function attachArbiterLifecycleMethods(proto) {
             || ('costUsdActual' in prevPayload && prevPayload.costUsdActual !== validatedActualUsd)
             || ('headSha' in prevPayload && (prevPayload.headSha ?? null) !== (headSha ?? null))
             || ('errorCode' in prevPayload && (prevPayload.errorCode ?? null) !== (errorCode ?? null))
-            || ('acceptedOutcome' in prevPayload && Boolean(prevPayload.acceptedOutcome) !== Boolean(acceptedOutcome));
+            || ('acceptedOutcome' in prevPayload && Boolean(prevPayload.requestedAcceptedOutcome ?? prevPayload.acceptedOutcome) !== Boolean(acceptedOutcome));
           if (payloadConflict) {
             throw new ArbiterError('ERR_IDEMPOTENCY_CONFLICT', 409, `Event "${eventId}" conflicts with existing record.`);
           }
@@ -94,7 +96,7 @@ export function attachArbiterLifecycleMethods(proto) {
           };
         }
 
-        if (acceptedOutcome && ['FAILED', 'KILLED', 'UNKNOWN_PROCESS'].includes(outcome)) {
+        if (acceptedOutcome && outcome !== 'SUCCEEDED') {
           throw new ArbiterError(
             'ERR_INVALID_ACCEPTED_OUTCOME',
             400,
@@ -128,7 +130,14 @@ export function attachArbiterLifecycleMethods(proto) {
           || (outbox && Number(task.cancel_epoch) > Number(outbox.stop_epoch));
 
         if (isCancelledOrStopped) {
-          if (!['ACTIVE', 'SUPERSEDED'].includes(assignment.status)) {
+          if (outbox?.status === 'LATE_SETTLED_AFTER_CANCEL'
+            || (run.state === 'KILLED' && run.finished_at_utc != null
+              && (!outbox?.reservation_id || this.db.prepare(
+                "SELECT 1 FROM reservations WHERE reservation_id = ? AND state = 'SETTLED'"
+              ).get(outbox.reservation_id)))) {
+            throw new ArbiterError('ERR_RUN_ALREADY_SETTLED', 409, `Run "${runId}" already settled.`);
+          }
+          if (!['ACTIVE', 'SUPERSEDED', 'RECONCILING'].includes(assignment.status)) {
             throw new ArbiterError(
               'ERR_STALE_FENCING_TOKEN',
               409,
@@ -185,8 +194,9 @@ export function attachArbiterLifecycleMethods(proto) {
             ? validatedActualUsd
             : (Number(costUsdEstimated) || 0);
 
+          let waveDelta = lateEffectiveCost;
           if (outbox?.reservation_id) {
-            settleReservationInTx(this.db, {
+            const settlement = settleReservationInTx(this.db, {
               reservationId: outbox.reservation_id,
               actualUsd: validatedActualUsd,
               usageUnknown: validatedActualUsd === null,
@@ -194,6 +204,7 @@ export function attachArbiterLifecycleMethods(proto) {
               syncDerivedTotals: false,
               nowUtc
             });
+            waveDelta = settlement?.additionalSettledUsd ?? 0;
             this.db.prepare(`
               UPDATE dispatch_outbox
               SET cancel_state = 'STOPPED',
@@ -203,17 +214,17 @@ export function attachArbiterLifecycleMethods(proto) {
             `).run(nowUtc, outbox.outbox_id);
           }
 
-          if (task.wave_id && lateEffectiveCost > 0) {
+          if (task.wave_id && waveDelta > 0) {
             this.db.prepare(`
               UPDATE waves SET spent_usd = ROUND(spent_usd + ?, 6), updated_at_utc = ? WHERE wave_id = ?
-            `).run(lateEffectiveCost, nowUtc, task.wave_id);
+            `).run(waveDelta, nowUtc, task.wave_id);
           }
 
           const effectiveEffort = effortLevel || run.effort_level || 'default';
           if (effortLevel) {
             this.db.prepare('UPDATE runs SET effort_level = ? WHERE run_id = ?').run(effectiveEffort, runId);
           }
-          const statsRow = recordRunTelemetry(this.db, {
+          const statsRow = hasFailureTelemetry(this.db, runId) ? null : recordRunTelemetry(this.db, {
             providerId: run.provider_id,
             modelId: run.model_id,
             channel: run.channel,
@@ -248,6 +259,7 @@ export function attachArbiterLifecycleMethods(proto) {
               headSha: headSha ?? null,
               errorCode: errorCode ?? null,
               acceptedOutcome: false,
+              requestedAcceptedOutcome: Boolean(acceptedOutcome),
               lateAfterCancel: true,
               taskMutated: false,
               nextTaskState: task.lifecycle_state,
@@ -448,6 +460,7 @@ export function attachArbiterLifecycleMethods(proto) {
             headSha: headSha ?? null,
             errorCode: errorCode ?? null,
             acceptedOutcome: Boolean(acceptedOutcome),
+            requestedAcceptedOutcome: Boolean(acceptedOutcome),
             lateAfterCancel: false,
             nextTaskState,
             providerId: run.provider_id,
@@ -520,19 +533,20 @@ export function attachArbiterLifecycleMethods(proto) {
           );
         }
 
-        if (toState === 'TRAIN_QUEUED') {
+        if (['TRAIN_QUEUED', 'READY_FOR_OWNER', 'MERGED'].includes(toState)) {
           const latestAssignment = this.db
             .prepare('SELECT * FROM assignments WHERE task_id = ? ORDER BY attempt_no DESC LIMIT 1')
             .get(taskId) ?? null;
           const latestReview = this.db
             .prepare('SELECT * FROM reviews WHERE task_id = ? ORDER BY created_at_utc DESC, rowid DESC LIMIT 1')
             .get(taskId) ?? null;
-          const reviewEval = this.evaluateReviewValidity(task, latestAssignment, latestReview);
+          const effectiveTask = { ...task, head_sha: headSha ?? task.head_sha };
+          const reviewEval = this.evaluateReviewValidity(effectiveTask, latestAssignment, latestReview);
           if (!reviewEval.valid) {
             throw new ArbiterError(
               'ERR_REVIEW_REQUIRED_FOR_TRAIN',
               409,
-              `Cannot transition task "${taskId}" to TRAIN_QUEUED without a valid APPROVE review (${reviewEval.reason}).`,
+              `Cannot transition task "${taskId}" to ${toState} without a valid APPROVE review (${reviewEval.reason}).`,
               { taskId, reason: reviewEval.reason, threshold: reviewEval.threshold }
             );
           }
@@ -923,6 +937,7 @@ export function attachArbiterLifecycleMethods(proto) {
             `).run(nowUtc, task.task_id);
           }
 
+          recordFailureTelemetry(this.db, run, true, nowUtc);
           appendEvent(this.db, {
             eventId: `reconcile-detect-${run.run_id}`,
             correlationId: task?.wave_id || run.task_id,
@@ -1025,6 +1040,33 @@ export function attachArbiterLifecycleMethods(proto) {
       const task = this.getTask(taskId);
       if (!task) {
         throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${taskId}" not found.`);
+      }
+
+      if (task.lifecycle_state === 'CANCELLED') {
+        const latestAssignment = this.db
+          .prepare('SELECT status FROM assignments WHERE task_id = ? ORDER BY attempt_no DESC LIMIT 1')
+          .get(taskId) ?? null;
+        const latestRun = this.db
+          .prepare('SELECT state FROM runs WHERE task_id = ? ORDER BY created_at_utc DESC LIMIT 1')
+          .get(taskId) ?? null;
+        const latestReview = this.db
+          .prepare('SELECT verdict FROM reviews WHERE task_id = ? ORDER BY created_at_utc DESC, rowid DESC LIMIT 1')
+          .get(taskId) ?? null;
+        const latestTrain = this.db
+          .prepare("SELECT status FROM merge_train WHERE task_id = ? AND status != 'SUPERSEDED' ORDER BY position DESC LIMIT 1")
+          .get(taskId) ?? null;
+        return {
+          taskId,
+          persistedState: 'CANCELLED',
+          derivedState: 'CANCELLED',
+          driftDetected: false,
+          latestAssignmentStatus: latestAssignment?.status ?? null,
+          latestRunState: latestRun?.state ?? null,
+          latestReviewVerdict: latestReview?.verdict ?? null,
+          latestReviewValid: null,
+          latestReviewInvalidReason: null,
+          latestTrainStatus: latestTrain?.status ?? null
+        };
       }
 
       const latestAssignment = this.db
@@ -1135,16 +1177,8 @@ export function attachArbiterLifecycleMethods(proto) {
         if (!task) {
           throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${taskId}" not found.`);
         }
-        const pendingEffects = findUnresolvedEffectsForTask(this.db, taskId);
-        if (
-          !['RECONCILING_UNKNOWN', 'NEEDS_OWNER', 'RUNNING'].includes(task.lifecycle_state)
-          && pendingEffects.length === 0
-        ) {
-          throw new ArbiterError(
-            'ERR_INVALID_TRANSITION',
-            409,
-            `Cannot resolve effect read-back for task "${taskId}" in state "${task.lifecycle_state}".`
-          );
+        if (['CANCELLED', 'MERGED'].includes(task.lifecycle_state)) {
+          throw new ArbiterError('ERR_TERMINAL_TASK', 409, `Cannot resolve effects for terminal task "${taskId}".`);
         }
 
         let outbox = null;
@@ -1173,6 +1207,24 @@ export function attachArbiterLifecycleMethods(proto) {
           ).get(taskId) ?? this.db.prepare(
             'SELECT * FROM dispatch_outbox WHERE task_id = ? ORDER BY created_at_utc DESC LIMIT 1'
           ).get(taskId) ?? null;
+        }
+
+        const targetRunId = outbox?.run_id ?? runId;
+        const targetRun = targetRunId ? this.getRun(targetRunId) : null;
+        if (targetRun && ['STARTING', 'RUNNING', 'PAUSED'].includes(targetRun.state)) {
+          throw new ArbiterError('ERR_RUN_STILL_ACTIVE', 409, `Run "${targetRunId}" is still active.`);
+        }
+
+        const pendingEffects = findUnresolvedEffectsForTask(this.db, taskId);
+        if (
+          !['RECONCILING_UNKNOWN', 'NEEDS_OWNER', 'RUNNING'].includes(task.lifecycle_state)
+          && pendingEffects.length === 0
+        ) {
+          throw new ArbiterError(
+            'ERR_INVALID_TRANSITION',
+            409,
+            `Cannot resolve effect read-back for task "${taskId}" in state "${task.lifecycle_state}".`
+          );
         }
 
         const resolvedStatuses = new Set(['RESOLVED_NO_EFFECT', 'RESOLVED_APPLIED_NEEDS_OWNER', 'RESOLVED_OWNER_WAIVED']);

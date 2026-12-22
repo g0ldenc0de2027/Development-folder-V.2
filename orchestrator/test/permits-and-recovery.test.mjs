@@ -646,7 +646,8 @@ test('T-387 #3: P1-13 durable EXPIRED permits, durable REJECTED pilot logs, INDE
     const rejEvt = ledger.db.prepare("SELECT event_type FROM events WHERE event_id = 'pilot-rejected-sub-bad-387'").get();
     assert.equal(rejEvt?.event_type, 'PILOT_SUBMISSION_REJECTED');
 
-    // 4. completeRun TIMED_OUT sets dispatch_outbox.effect_axis='INDETERMINATE' and usageUnknown increments acceptedOutcomes once
+    // 4. completeRun TIMED_OUT rejects acceptedOutcome=true (Audit A3 O07), sets INDETERMINATE with acceptedOutcome=false,
+    //    and usageUnknown settlement increments acceptedOutcomes once when explicitly accepted at reservation level.
     ledger.enqueueTask({
       taskId: 'T-387-TO', projectId: 'P-387', waveId: 'W-387', title: 'Timeout outbox task',
       writeSet: ['src/to.mjs'], specEpoch: 'v1', baseSha: 'dddd'.repeat(10), budgetCapUsd: 5
@@ -662,13 +663,23 @@ test('T-387 #3: P1-13 durable EXPIRED permits, durable REJECTED pilot logs, INDE
       estimatedCapUsd: 5, providerId: 'codex', modelId: 'gpt-5.3-codex', channel: 'CLI',
       expectedVersion: 1, stdoutLogPath: path.join(dir, 'to.out'), stderrLogPath: path.join(dir, 'to.err')
     });
+    assert.throws(
+      () => ledger.completeRun({
+        runId: dispTo.run.run_id, fencingToken: dispTo.fencingToken, eventId: 'evt-to-387-bad',
+        outcome: 'TIMED_OUT', acceptedOutcome: true
+      }),
+      (e) => e instanceof ArbiterError && e.code === 'ERR_INVALID_ACCEPTED_OUTCOME'
+    );
     ledger.completeRun({
       runId: dispTo.run.run_id, fencingToken: dispTo.fencingToken, eventId: 'evt-to-387',
-      outcome: 'TIMED_OUT', acceptedOutcome: true
+      outcome: 'TIMED_OUT', acceptedOutcome: false
     });
     const outboxAfterTo = ledger.getOutboxByRun(dispTo.run.run_id);
     assert.equal(outboxAfterTo.effect_axis, 'INDETERMINATE');
 
+    settleReservationInTx(ledger.db, {
+      reservationId: 'res-to', usageUnknown: true, acceptedOutcome: true
+    });
     const repeatUnresolved = settleReservationInTx(ledger.db, {
       reservationId: 'res-to', usageUnknown: true, acceptedOutcome: true
     });
