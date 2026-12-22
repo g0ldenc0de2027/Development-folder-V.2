@@ -91,76 +91,126 @@ const LOGICAL_PROP_MAP = Object.freeze({
 });
 
 function transformCssBlock(cssText, tokenHexMap, edits) {
-  // Split preserving /* ... */ comments verbatim so we never rewrite comments or bidi-safe lines.
-  const parts = cssText.split(/(\/\*[\s\S]*?\*\/)/g);
-  let skipNextBidiSafe = false;
+  const output = [];
+  let start = 0;
+  let depth = 0;
+  let colon = -1;
+  let skip = false;
+  let complex = false;
+  let urlDepth = 0;
+  const groups = [];
+  const hashes = [];
 
-  const out = parts.map((chunk) => {
-    if (chunk.startsWith('/*')) {
-      skipNextBidiSafe = /bidi-safe/i.test(chunk);
-      return chunk;
+  function declaration(end) {
+    const raw = cssText.slice(start, end);
+    if (skip || depth === 0 || colon < start) return raw;
+    const head = cssText.slice(start, colon);
+    const match = /^(?:\s|\/\*[\s\S]*?\*\/)*([\w-]+)\s*$/.exec(head);
+    if (!match) return raw;
+    const prop = match[1];
+    const key = prop.toLowerCase();
+    let prefix = head;
+    if (Object.hasOwn(LOGICAL_PROP_MAP, key)) {
+      const to = LOGICAL_PROP_MAP[key];
+      edits.push({ rule: 'DS-SLOP-10', from: prop, to });
+      prefix = head.replace(/[\w-]+(?=\s*$)/, to);
     }
-    let text = chunk;
 
-    const lines = text.split('\n');
-    const fixedLines = lines.map((line) => {
-      if (skipNextBidiSafe && line.trim() !== '') {
-        skipNextBidiSafe = false;
-        return line;
+    let value = '';
+    let cursor = colon + 1;
+    for (const [index, hex] of hashes) {
+      const to = tokenHexMap?.get(hex.toUpperCase());
+      if (!to) continue;
+      edits.push({ rule: 'DS-SLOP-01', from: hex, to });
+      value += cssText.slice(cursor, index) + to;
+      cursor = index + hex.length;
+    }
+    value += cssText.slice(cursor, end);
+    if (key === 'text-align') {
+      value = value.replace(/^(\s*)(left|right)(?=\s|!|$)/i, (_, space, dir) => {
+        const to = dir.toLowerCase() === 'left' ? 'start' : 'end';
+        edits.push({ rule: 'DS-SLOP-10', from: `text-align: ${dir}`, to: `text-align: ${to}` });
+        return space + to;
+      });
+    }
+    if (key === 'transition' && !complex) {
+      // Priority belongs to the entire declaration, including all comma-separated items.
+      const timing = /^(\s*)all\s+([^!]*?\S)(\s*!\s*important)?(\s*)$/i.exec(value);
+      if (timing && !timing[2].includes('!')) {
+        const [, space, t, priority = '', tail] = timing;
+        const to = `${space}background-color ${t}, border-color ${t}, color ${t}${priority}${tail}`;
+        edits.push({ rule: 'DS-SLOP-19', from: `${prop}:${value}`.trim(), to: `${prop}:${to}`.trim() });
+        value = to;
       }
-      if (/bidi-safe/i.test(line)) return line;
-      let cur = line;
+    }
+    return prefix + ':' + value;
+  }
 
-      // 1. DS-SLOP-10: physical CSS properties -> logical inline-start/inline-end
-      cur = cur.replace(
-        /(^|[;{\s])(margin-left|margin-right|padding-left|padding-right|border-left(?:-color|-width)?|border-right(?:-color|-width)?)(\s*:)/gi,
-        (full, lead, prop, colon) => {
-          const next = LOGICAL_PROP_MAP[prop.toLowerCase()];
-          if (!next) return full;
-          edits.push({ rule: 'DS-SLOP-10', from: prop, to: next });
-          return `${lead}${next}${colon}`;
-        },
-      );
-
-      cur = cur.replace(
-        /(text-align\s*:\s*)(left|right)\b/gi,
-        (full, prefix, dir) => {
-          const next = dir.toLowerCase() === 'left' ? 'start' : 'end';
-          edits.push({ rule: 'DS-SLOP-10', from: `text-align: ${dir}`, to: `text-align: ${next}` });
-          return `${prefix}${next}`;
-        },
-      );
-
-      // 2. DS-SLOP-19: transition: all <timing> -> explicit properties
-      cur = cur.replace(
-        /(transition\s*:\s*)all(\s+[^;}\n]+)/gi,
-        (full, prefix, timing) => {
-          const t = timing.trim();
-          const replacement = `${prefix}background-color ${t}, border-color ${t}, color ${t}`;
-          edits.push({ rule: 'DS-SLOP-19', from: full.trim(), to: replacement.trim() });
-          return replacement;
-        },
-      );
-
-      // 3. DS-SLOP-01: exact unambiguous semantic #hex in declaration value -> var(--df-*)
-      if (tokenHexMap && tokenHexMap.size > 0) {
-        cur = cur.replace(/(:\s*[^;}\n]+)/g, (declVal) =>
-          declVal.replace(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g, (hexMatch) => {
-            const upper = hexMatch.toUpperCase();
-            const tokenVar = tokenHexMap.get(upper);
-            if (!tokenVar) return hexMatch;
-            edits.push({ rule: 'DS-SLOP-01', from: hexMatch, to: tokenVar });
-            return tokenVar;
-          }),
-        );
+  // Delay edits until a delimiter distinguishes a declaration from a nested selector.
+  for (let i = 0; i < cssText.length; i++) {
+    const ch = cssText[i];
+    if (ch === '/' && cssText[i + 1] === '*') {
+      const close = cssText.indexOf('*/', i + 2);
+      if (close < 0) break;
+      if (/bidi-safe/i.test(cssText.slice(i, close))) {
+        const trailing = cssText[start - 1] === ';' && /^[ \t]*$/.test(cssText.slice(start, i))
+          && /^[ \t]*(?:\n|$)/.test(cssText.slice(close + 2));
+        if (!trailing) skip = true;
       }
-
-      return cur;
-    });
-    return fixedLines.join('\n');
-  });
-
-  return out.join('');
+      if (colon >= 0) complex = true;
+      i = close + 1;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      complex = true;
+      while (++i < cssText.length && cssText[i] !== ch) {
+        if (cssText[i] === '\\') i++;
+      }
+      continue;
+    }
+    if (ch === '(' || ch === '[') {
+      groups.push(ch === '(' ? ')' : ']');
+      if (!urlDepth && ch === '(' && cssText.slice(i - 3, i).toLowerCase() === 'url') {
+        urlDepth = groups.length;
+        complex = true;
+      }
+      continue;
+    }
+    if (ch === groups.at(-1)) {
+      if (urlDepth === groups.length) urlDepth = 0;
+      groups.pop();
+      continue;
+    }
+    if (ch === '#' && colon >= 0 && !urlDepth) {
+      const hex = /^#(?:[\da-f]{6}|[\da-f]{3})(?![\w\\-]|[^\x00-\x7f])/i.exec(cssText.slice(i, i + 8));
+      if (hex) hashes.push([i, hex[0]]);
+    }
+    if (groups.length) continue;
+    if (ch === ':' && colon < 0) colon = i;
+    if (ch === ',') complex = true;
+    if (ch !== '{' && ch !== '}' && ch !== ';') continue;
+    if (ch === '{') {
+      depth++;
+      output.push(cssText.slice(start, i));
+    } else {
+      // A trailing marker on this line also protects the preceding declaration.
+      if (ch === ';' && /^[ \t]*\/\*[ \t]*bidi-safe[ \t]*\*\/[ \t]*(?:\n|$)/i.test(cssText.slice(i + 1))) skip = true;
+      output.push(declaration(i));
+      if (ch === '}') depth = Math.max(0, depth - 1);
+      skip = false;
+    }
+    output.push(ch);
+    start = i + 1;
+    colon = -1;
+    complex = false;
+    hashes.length = 0;
+  }
+  output.push(cssText.slice(start));
+  return output.join('');
 }
 
 export function applySafeCodemods(source, filePath = 'snippet.css', { tokenHexMap } = {}) {
@@ -199,7 +249,28 @@ function writeAtomicLf(targetPath, content) {
   fs.renameSync(tmpPath, targetPath);
 }
 
-export function fixFiles(targetPaths, { dryRun = false, tokensPath = DEFAULT_TOKENS_PATH } = {}) {
+function assertNoSymlinkInChain(absPath, rootLimit = '') {
+  let current = absPath;
+  for (;;) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) throw new Error(`SYMLINK_REJECTED:${current}`);
+    const parent = path.dirname(current);
+    if (current === rootLimit || parent === current) break;
+    current = parent;
+  }
+}
+
+function assertContained(target, root, absPath) {
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  if (target !== root && !target.startsWith(prefix)) {
+    throw new Error(`PATH_OUTSIDE_ALLOWED_ROOT:${absPath}`);
+  }
+}
+
+export function fixFiles(targetPaths, { dryRun = false, tokensPath = DEFAULT_TOKENS_PATH, allowedRoot = '' } = {}) {
+  const root = allowedRoot ? path.resolve(allowedRoot) : '';
+  if (root) assertNoSymlinkInChain(root);
+  const rootResolved = root && fs.realpathSync.native(root);
   const hexMap = buildSemanticHexMap(tokensPath);
   const results = [];
   let filesChanged = 0;
@@ -207,10 +278,10 @@ export function fixFiles(targetPaths, { dryRun = false, tokensPath = DEFAULT_TOK
 
   for (const rawPath of targetPaths) {
     const absPath = path.resolve(rawPath);
+    if (root) assertContained(absPath, root, absPath);
+    assertNoSymlinkInChain(absPath, root);
+    if (root) assertContained(fs.realpathSync.native(absPath), rootResolved, absPath);
     const stat = fs.lstatSync(absPath);
-    if (stat.isSymbolicLink()) {
-      throw new Error(`SYMLINK_REJECTED:${absPath}`);
-    }
     if (!stat.isFile()) continue;
 
     const src = fs.readFileSync(absPath, 'utf8');

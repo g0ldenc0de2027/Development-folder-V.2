@@ -138,7 +138,7 @@ try {
     Assert-That ($addSkip.ExitCode -eq 0 -and ($addSkip.StdOut | ConvertFrom-Json).skippedExisting.Count -ge 3) 'df design add protects existing files without -Force'
 
     # 9. Wave 3 (T-448): df design fix (-DryRun/apply/idempotent) & df design visual-gate (honest NOT_COVERED + fixture PASS)
-    $fixFile = Join-Path $tmpRoot 'legacy.css'
+    $fixFile = Join-Path $projDir 'legacy.css'
     [IO.File]::WriteAllText($fixFile, ".box { margin-left: 8px; text-align: left; color: #151A21; transition: all 0.2s ease; }`n", [Text.UTF8Encoding]::new($false))
     $fixDry = Invoke-DfJson @('design', 'fix', '-ProjectRoot', $projDir, '-TargetPath', $fixFile, '-DryRun', '-Json')
     Assert-That ($fixDry.ExitCode -eq 0 -and ($fixDry.StdOut | ConvertFrom-Json).filesChanged -eq 1) 'df design fix -DryRun reports 1 changed file'
@@ -170,6 +170,10 @@ try {
     $studyRes = Invoke-DfJson @('design', 'study', '-TargetPath', $studyCss, '-ProjectId', 'reg-study', '-Json')
     $studyObj = $studyRes.StdOut | ConvertFrom-Json
     Assert-That ($studyRes.ExitCode -eq 0 -and $studyObj.cleanRoom -eq $true -and $studyObj.signals.estimatedDensity -ceq 'compact') 'df design study extracts clean-room DNA signals'
+
+    # 11. Wave 5B (T-490): DS-02..05 & DS-P2-1..6 hardening checks
+    & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'df-t490-design-system-checks.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'df-t490-design-system-checks.ps1 failed'
 
     Write-Output 'DF-DESIGN-REGRESSIONS=PASS'
 } finally {

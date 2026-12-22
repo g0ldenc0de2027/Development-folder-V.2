@@ -112,7 +112,9 @@ function buildWebTs(comp) {
   const fsmExport = comp.fsm_spec && comp.fsm_spec !== 'none'
     ? `create${toPascal(comp.fsm_spec.replace(/-fsm$/, '').replace(/^toast$/, 'toast-queue'))}Machine`
     : '';
-  const stateUnion = (comp.supported_states || ['default']).map((s) => `'${s}'`).join(' | ');
+  const states = Array.isArray(comp.supported_states) && comp.supported_states.length ? comp.supported_states : ['default'];
+  const defaultState = states.includes('default') ? 'default' : states[0];
+  const stateUnion = states.map((s) => `'${s}'`).join(' | ');
   const lines = [
     `/* DF Design Engine v3.0 — Code-Ownership Template: ${comp.id} */`,
     `export type ${pascal}State = ${stateUnion};`,
@@ -140,7 +142,7 @@ function buildWebTs(comp) {
     lines.push('');
   }
   lines.push(`export function get${pascal}Attrs(opts: ${pascal}Options = {}): Record<string, string> {`);
-  lines.push('  const state = opts.state ?? "default";');
+  lines.push(`  const state = opts.state ?? "${defaultState}";`);
   lines.push('  const attrs: Record<string, string> = {');
   lines.push(`    class: "df-${comp.id}",`);
   lines.push(`    role: "${role}",`);
@@ -148,8 +150,14 @@ function buildWebTs(comp) {
   lines.push('    dir: opts.dir ?? "auto",');
   lines.push('  };');
   lines.push('  if (opts.label) attrs["aria-label"] = opts.label;');
-  lines.push('  if (opts.disabled || state === "disabled") attrs["aria-disabled"] = "true";');
-  lines.push('  if (state === "loading") attrs["aria-busy"] = "true";');
+  if (states.includes('disabled')) {
+    lines.push('  if (opts.disabled || state === "disabled") attrs["aria-disabled"] = "true";');
+  } else {
+    lines.push('  if (opts.disabled) attrs["aria-disabled"] = "true";');
+  }
+  if (states.includes('loading')) {
+    lines.push('  if (state === "loading") attrs["aria-busy"] = "true";');
+  }
   lines.push('  return attrs;');
   lines.push('}');
   return lines.join('\n') + '\n';

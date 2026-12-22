@@ -17,25 +17,67 @@ function toPascal(dotted) {
   return c.charAt(0).toUpperCase() + c.slice(1);
 }
 
-function normalizeHex6(hex) {
-  const clean = String(hex || '').trim().replace(/^#/, '');
-  if (/^[0-9a-f]{6}$/i.test(clean)) return clean.toUpperCase();
-  if (/^[0-9a-f]{3}$/i.test(clean)) {
-    return clean.split('').map((ch) => ch + ch).join('').toUpperCase();
+import { oklchToSrgbGamutMapped, parseColorRgba, srgbToHex } from './color-math.mjs';
+
+function parseColorSpec(value) {
+  const raw = String(value || '').trim();
+  const oklch = /^oklch\(\s*([+-]?(?:\d+\.?\d*|\.\d+)%?)\s+([+-]?(?:\d+\.?\d*|\.\d+)%?)\s+([+-]?(?:\d+\.?\d*|\.\d+))(?:deg)?(?:\s*\/\s*([+-]?(?:\d+\.?\d*|\.\d+)%?))?\s*\)$/i.exec(raw);
+  if (oklch) {
+    const L = oklch[1].endsWith('%') ? parseFloat(oklch[1]) / 100 : parseFloat(oklch[1]);
+    const C = oklch[2].endsWith('%') ? (parseFloat(oklch[2]) / 100) * 0.4 : parseFloat(oklch[2]);
+    const H = parseFloat(oklch[3]);
+    const alpha = oklch[4] === undefined
+      ? 1
+      : (oklch[4].endsWith('%') ? parseFloat(oklch[4]) / 100 : parseFloat(oklch[4]));
+    if (!Number.isFinite(L) || !Number.isFinite(C) || !Number.isFinite(H) || !Number.isFinite(alpha)) {
+      throw new RangeError('NON_FINITE_OKLCH');
+    }
+    const rgbHex = srgbToHex(oklchToSrgbGamutMapped(L, Math.max(0, C), H));
+    const rgba = parseColorRgba(rgbHex);
+    return { rgb: rgba.slice(0, 3), alpha: Math.min(1, Math.max(0, alpha)) };
   }
-  return '000000';
+  const rgba = parseColorRgba(raw);
+  return { rgb: rgba.slice(0, 3), alpha: rgba[3] };
 }
 
-function hexToDartColor(hex) {
-  return `Color(0xFF${normalizeHex6(hex)})`;
+function toByteHex(n) {
+  return n.toString(16).padStart(2, '0').toUpperCase();
 }
 
-function hexToSwiftColor(hex) {
-  const h = normalizeHex6(hex);
-  const r = (parseInt(h.slice(0, 2), 16) / 255).toFixed(4);
-  const g = (parseInt(h.slice(2, 4), 16) / 255).toFixed(4);
-  const b = (parseInt(h.slice(4, 6), 16) / 255).toFixed(4);
-  return `Color(red: ${r}, green: ${g}, blue: ${b})`;
+function toAlphaHex(alpha) {
+  return toByteHex(Math.max(0, Math.min(255, Math.round(alpha * 255))));
+}
+
+function normalizeHex6(value) {
+  try {
+    const { rgb } = parseColorSpec(value);
+    return rgb.map(toByteHex).join('');
+  } catch {
+    return '000000';
+  }
+}
+
+function hexToDartColor(value) {
+  try {
+    const { rgb, alpha } = parseColorSpec(value);
+    return `Color(0x${toAlphaHex(alpha)}${rgb.map(toByteHex).join('')})`;
+  } catch {
+    return 'Color(0xFF000000)';
+  }
+}
+
+function hexToSwiftColor(value) {
+  let parsed;
+  try {
+    parsed = parseColorSpec(value);
+  } catch {
+    parsed = { rgb: [0, 0, 0], alpha: 1 };
+  }
+  const [r, g, b] = parsed.rgb.map((v) => (v / 255).toFixed(4));
+  const opacity = `, opacity: ${parsed.alpha.toFixed(4)}`;
+  return parsed.alpha < 1
+    ? `Color(red: ${r}, green: ${g}, blue: ${b}${opacity})`
+    : `Color(red: ${r}, green: ${g}, blue: ${b})`;
 }
 
 function parsePxNumber(val, fallback = 8) {
@@ -218,7 +260,12 @@ export function compileXaml(built) {
 
   const emitDict = (themeKey, xKey) => {
     const entries = colorTokens
-      .map((t) => `      <Color x:Key="Df${toPascal(t.id)}">#FF${normalizeHex6(t.themes?.[themeKey] || t.themes?.light)}</Color>`)
+      .map((t) => {
+        const v = t.themes?.[themeKey] || t.themes?.light;
+        let a = 'FF';
+        try { a = toAlphaHex(parseColorSpec(v).alpha); } catch { /* keep FF */ }
+        return `      <Color x:Key="Df${toPascal(t.id)}">#${a}${normalizeHex6(v)}</Color>`;
+      })
       .join('\n');
     return `    <ResourceDictionary x:Key="${xKey}">\n${entries}\n    </ResourceDictionary>`;
   };
@@ -249,8 +296,8 @@ export function compileSwiftUI(built) {
   const fields = colorTokens.map((t) => `    public let ${toCamel(t.id)}: Color`).join('\n');
   const emitPreset = (name, themeKey) => {
     const vals = colorTokens
-      .map((t) => `        ${toCamel(t.id)}: ${hexToSwiftColor(t.themes?.[themeKey] || t.themes?.light)},`)
-      .join('\n');
+      .map((t) => `        ${toCamel(t.id)}: ${hexToSwiftColor(t.themes?.[themeKey] || t.themes?.light)}`)
+      .join(',\n');
     return `    public static let ${name} = DfTokens(\n${vals}\n    )`;
   };
   const rSm = getStaticNumber(built, 'primitive.radius.sm', 4);
@@ -302,7 +349,7 @@ export function compileCompose(built) {
   const fields = colorTokens.map((t) => `    val ${toCamel(t.id)}: Color,`).join('\n');
   const emitPreset = (name, themeKey) => {
     const vals = colorTokens
-      .map((t) => `    ${toCamel(t.id)} = Color(0xFF${normalizeHex6(t.themes?.[themeKey] || t.themes?.light)}),`)
+      .map((t) => `    ${toCamel(t.id)} = ${hexToDartColor(t.themes?.[themeKey] || t.themes?.light)},`)
       .join('\n');
     return `val ${name} = DfTokens(\n${vals}\n)`;
   };

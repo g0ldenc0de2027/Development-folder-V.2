@@ -146,7 +146,8 @@ export function createDesignSystemModule() {
           if (action === 'lint_snippet') {
             const snippet = typeof args?.snippet === 'string' ? args.snippet : '';
             if (!snippet.trim()) throw new Error('DESIGN_SYSTEM_EMPTY_SNIPPET');
-            const fileName = String(args?.fileName || 'snippet.html').trim() || 'snippet.html';
+            const explicitName = String(args?.fileName || '').trim();
+            const fileName = explicitName || (/<\s*[a-z]/i.test(snippet) ? 'snippet.html' : 'snippet.css');
             const rawReport = lintSource(snippet, fileName);
             const rubric = computeIndependentRubric(rawReport.findings || [], { contrastPass: true });
             const report = { ...rawReport, rubric };
