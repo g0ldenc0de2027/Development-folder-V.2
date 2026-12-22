@@ -355,12 +355,18 @@ switch ($commandKey) {
     }
 
     'task' {
+        # Dot-sourced handlers report explicit process exits separately from incidental native calls.
+        $dfHandlerExit = 0
         . (Join-Path $PSScriptRoot 'lib/DfCliTask.ps1')
+        if ($dfHandlerExit -ne 0) { exit $dfHandlerExit }
         break
     }
 
     { $_ -in @('kb', 'gate', 'spec', 'pr', 'handover', 'backup', 'template') } {
+        # Dot-sourced handlers report explicit process exits separately from incidental native calls.
+        $dfHandlerExit = 0
         . (Join-Path $PSScriptRoot 'lib/DfCliCommands.ps1')
+        if ($dfHandlerExit -ne 0) { exit $dfHandlerExit }
         break
     }
 

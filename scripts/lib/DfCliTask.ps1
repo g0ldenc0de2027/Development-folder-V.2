@@ -294,7 +294,7 @@ switch ($sub) {
                 Write-Output 'TASK-CARD-AUDIT=PASS (0 stale merged in_progress cards)'
             }
         }
-        if ($wtAuditExit -ne 0) { exit $wtAuditExit }
+        if ($wtAuditExit -ne 0) { $dfHandlerExit = $wtAuditExit; return }
         if ($staleCards.Count -gt 0) { Fail 'DF_TASK_AUDIT_STALE_CARDS' }
         break
     }

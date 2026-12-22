@@ -355,7 +355,7 @@ try {
         $stderr = $outcome.StdErr -replace '\r?\n[ \t]*', ''
         Assert-That ($remaining.Count -eq 1 -and $outcome.ExitCode -ne 0 -and !$outcome.StdOut.Trim() -and
             $stderr.Contains('TEMP_GUARD_CLEANUP_FAILED') -and
-            $stderr.Contains($remaining[0].FullName)) "CLI returns failure and the exact retained path for $($scenario.Key)"
+            $stderr.Contains("'$($remaining[0].FullName)'", [StringComparison]::OrdinalIgnoreCase)) "CLI returns failure and the exact retained path for $($scenario.Key)"
         $root = $remaining[0].FullName
         $token = [IO.File]::ReadAllText((Join-Path $root '.df-temp-owner'))
         Remove-DfOwnedTempDirectory -Directory ([pscustomobject]@{
@@ -444,6 +444,9 @@ try {
 # Unknown command fails closed
 $bogusRes = Invoke-DfProcess -Arguments @('bogus')
 Assert-That ($bogusRes.ExitCode -ne 0) 'df bogus fails closed'
+
+$missingKb = Invoke-DfProcess -Arguments @('kb', 'get', '-Id', 't460-absent-fixture')
+Assert-That ($missingKb.ExitCode -eq 1 -and $missingKb.StdErr.Contains('KB_NOT_FOUND')) 'T-460 df kb get preserves missing record exit and diagnostic'
 
 # df kb check delegates cleanly
 $kbRes = Invoke-DfProcess -Arguments @('kb', 'check')
@@ -779,6 +782,10 @@ try {
         if ($null -eq $prevSharedEnv) { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue } else { $env:ETALON_KNOWLEDGE_BASE = $prevSharedEnv }
         if ($null -eq $prevRootsPathEnv) { Remove-Item Env:DF_WORKSPACE_ROOTS_PATH -ErrorAction SilentlyContinue } else { $env:DF_WORKSPACE_ROOTS_PATH = $prevRootsPathEnv }
     }
+    [IO.File]::WriteAllText((Join-Path $gateProjRoot 'scripts/quality-gate.ps1'), 'exit 37')
+    $failedGate = Invoke-DfProcess -Arguments @('gate', '-Full', '-ProjectRoot', $gateProjRoot)
+    Assert-That ($failedGate.ExitCode -eq 37) 'T-460 df gate -Full preserves specific child exit after Pop-Location'
+
     # T-504 (WBD-002): df --help / -h normalize to help; help accepts -h/--help
     $rHelpDash = Invoke-DfProcess -Arguments @('--help', '-Json')
     $oHelpDash = $rHelpDash.StdOut | ConvertFrom-Json
@@ -794,6 +801,26 @@ try {
     # T-504 (KMI-001): sandbox root points at repository root and verifies git toplevel
     $sandboxSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/local-ci/sandbox.ps1'))
     Assert-That ($sandboxSrc.Contains("'../..'") -and $sandboxSrc.Contains('rev-parse --show-toplevel')) 'T-504 KMI-001: sandbox.ps1 resolves ../.. root and checks git rev-parse --show-toplevel'
+
+    # T-504 (WBD-001): df pr safeguards reports honest degraded/warn instead of fake pass when gh is unavailable
+    $prevPathEnv = $env:PATH
+    try {
+        $pwshDir = Split-Path -Parent (Get-Process -Id $PID).Path
+        $gitExeDir = Split-Path -Parent (Get-Command git -CommandType Application -ErrorAction Stop).Source
+        $env:PATH = "$pwshDir;$gitExeDir"
+        $rSgNoGh = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $repoRoot, '-Json')
+        $oSgNoGh = $rSgNoGh.StdOut | ConvertFrom-Json
+        Assert-That ($rSgNoGh.ExitCode -eq 0 -and $oSgNoGh.status -ceq 'degraded' -and $oSgNoGh.emailSafeguards.githubEmailApiScope -ceq 'gh_unavailable') 'T-504 WBD-001: df pr safeguards reports degraded when gh is unavailable'
+
+        $badSgProj = Join-Path $cliHardRoot 'bad-sg-proj'
+        [void][IO.Directory]::CreateDirectory((Join-Path $badSgProj 'config/github'))
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'config/github/repository.json') -Destination (Join-Path $badSgProj 'config/github/repository.json') -Force
+        $rSgWarn = Invoke-DfProcess -Arguments @('pr', 'safeguards', '-ProjectRoot', $badSgProj, '-Json')
+        $oSgWarn = $rSgWarn.StdOut | ConvertFrom-Json
+        Assert-That ($rSgWarn.ExitCode -eq 0 -and $oSgWarn.status -ceq 'warn') 'T-504 WBD-001: df pr safeguards reports warn when local safeguards fail'
+    } finally {
+        $env:PATH = $prevPathEnv
+    }
 } finally {
     Remove-GitFixtureTempDirectory $cliHardRoot
 }
