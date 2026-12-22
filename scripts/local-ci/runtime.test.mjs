@@ -38,10 +38,11 @@ test('both hosted jobs select exact Node and control-center also exercises the f
   const jobs = workflow.split(/^  control-center-ci:\s*$/m);
   assert.equal(jobs.length, 2);
   for (const job of jobs) {
-    assert.match(job, /uses: actions\/setup-node@[0-9a-f]{40}\s+with:\s+node-version-file: \.node-version\s+package-manager-cache: false/);
+    assert.ok(job.includes('run: ./scripts/github/select-ci-node.ps1 target'));
+    assert.doesNotMatch(job, /uses: (?!actions\/checkout@)/);
     assert.match(job, /node scripts\/verify-ci-node\.mjs target/);
   }
-  assert.match(jobs[1], /node-version: \$\{\{ steps\.node_floor\.outputs\.version \}\}/);
+  assert.ok(jobs[1].includes('run: ./scripts/github/select-ci-node.ps1 minimum'));
   assert.ok(jobs[1].indexOf('verify-ci-node.mjs minimum') < jobs[1].indexOf('verify-ci-node.mjs target'));
   assert.match(jobs[1], /node scripts\/verify-ci-node\.mjs minimum/);
 });

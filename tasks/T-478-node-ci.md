@@ -4,6 +4,8 @@
 
 ## Зона файлов
 
+- `scripts/github/select-ci-node.ps1`
+
 - `.node-version`
 - `.github/workflows/quality-gate.yml`
 - `scripts/verify-ci-node.mjs`

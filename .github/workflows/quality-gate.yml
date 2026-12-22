@@ -36,10 +36,8 @@ jobs:
           persist-credentials: false
 
       - name: Select project Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
 
       - name: Verify target Node and SQLite
         shell: pwsh
@@ -213,19 +211,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Read minimum Node from runtime policy
-        id: node_floor
-        shell: pwsh
-        run: |
-          $floor = (Get-Content config/runtime-support.json -Raw | ConvertFrom-Json).node.minimumVersion
-          if ($floor -isnot [string] -or $floor -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Invalid Node minimum' }
-          "version=$floor" >> $env:GITHUB_OUTPUT
-
       - name: Select minimum Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: ${{ steps.node_floor.outputs.version }}
-          package-manager-cache: false
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 minimum
 
       - name: Test Local CI on minimum Node
         shell: pwsh
@@ -236,10 +224,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Local CI failed on minimum Node' }
 
       - name: Select project Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
 
       - name: Verify target Node and SQLite
         shell: pwsh
