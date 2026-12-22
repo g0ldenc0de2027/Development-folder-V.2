@@ -12,7 +12,28 @@ small{display:block;color:#bacce1}#message{color:#ffcf8b}main{margin-top:25px}p{
 <header><strong>DF　/　LOCAL CI</strong><button id="lang">English</button></header>
 <h1></h1><div class="line"><select id="project"></select><button id="refresh"></button></div>
 <p id="message" role="status"></p><nav></nav><main tabindex="-1"></main>
-<script nonce="__KEY__">
+<dialog id="login" aria-labelledby="loginTitle" style="background:#172438;color:#f2f6ff;border:1px solid #6981a6;border-radius:16px;padding:24px;max-width:min(85vw,420px)">
+<form id="connect" autocomplete="off">
+<strong id="loginTitle">Вход оператора · Operator access</strong>
+<p>Откройте файл operator.key по пути из терминала. Вставьте ключ ниже.</p>
+<p lang="en">Open the key file listed in the terminal and paste its contents here.</p>
+<label>Ключ · Key <input type="password" id="credential" required autofocus autocomplete="off" maxlength="64" pattern="[a-f0-9]{64}" style="max-width:100%;padding:8px"></label>
+<p role="alert" id="loginError"></p>
+<button type="submit">Войти · Connect</button>
+</form></dialog>
+<script nonce="__NONCE__">
+const login=document.getElementById('login')
+const field=document.getElementById('credential')
+let operatorKey=''
+login.oncancel=e=>e.preventDefault()
+document.getElementById('connect').onsubmit=e=>{
+ e.preventDefault()
+ if(operatorKey)return
+ operatorKey=field.value
+ field.value=''
+ load()
+}
+login.showModal()
 const $=s=>document.querySelector(s)
 const labels={title:['Центр проверок','Check center'],all:['Все проекты','All projects'],refresh:['Обновить','Refresh'],
 queue:['Очередь','Queue'],workers:['Исполнители','Workers'],resources:['Ресурсы','Resources'],alerts:['Уведомления','Notifications'],events:['Журнал','Log'],review:['Экспертиза','Review'],
@@ -67,15 +88,22 @@ function draw(){
  add(main,'small',t('limit'))
 }
 async function load(url='/status'){
- if(busy)return
+ if(busy||!operatorKey)return
  busy=true
  try{
-   const response=await fetch(url,{method:'POST',headers:{'x-studio':'__KEY__'}})
+   const response=await fetch(url,{method:'POST',headers:{'x-studio':operatorKey}})
    if(!response.ok)throw Error()
    data=await response.json()
+   if(login.open)login.close()
    draw();$('#message').textContent=t('ready')
    if(url!=='/status')$('main').focus()
- }catch{data=null;draw();$('#message').textContent=t('error')}
+ }catch{
+ if(login.open){
+   operatorKey=''
+   document.getElementById('loginError').textContent='Проверьте ключ и состояние сервера · Check key and server status'
+   field.focus()
+ }
+ data=null;draw();$('#message').textContent=t('error')}
  finally{busy=false}
 }
 $('#lang').onclick=()=>{en=1-en;draw();$('#message').textContent=t(data?'ready':'error')}

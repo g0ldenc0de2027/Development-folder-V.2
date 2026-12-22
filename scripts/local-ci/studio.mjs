@@ -1,7 +1,7 @@
 import {openDispatcher,compilePlan} from './dispatcher.mjs'
 import {verify,afterMerge} from './admission.mjs'
 import {createServer} from 'node:http'
-import {randomBytes} from 'node:crypto'
+import {nonce,operatorSession} from './operator-session.mjs'
 import {readFileSync,statfsSync} from 'node:fs'
 import {dirname,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -24,17 +24,17 @@ export function snapshot(board) {
     alerts:[...alerts.values()],events:board.events}
 }
 
-export function serve(db,view) {
-  const key=randomBytes(32).toString('hex')
-  const page=readFileSync(new URL('studio.html',import.meta.url),'utf8').replaceAll('__KEY__',key)
+export function serve(db,view,sessionRoot) {
+  const page=readFileSync(new URL('studio.html',import.meta.url),'utf8')
   const server=createServer((req,res)=>{
     const host='127.0.0.1:'+server.address().port
+    const scriptNonce=nonce()
     res.setHeader('Cache-Control','no-store')
-    res.setHeader('Content-Security-Policy',"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-"+key+"'; frame-ancestors 'none'; base-uri 'none'")
+    res.setHeader('Content-Security-Policy',"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-"+scriptNonce+"'; frame-ancestors 'none'; base-uri 'none'")
     res.setHeader('X-Content-Type-Options','nosniff')
     if(req.headers.host!==host) return res.writeHead(403).end()
-    if(req.method==='GET' && req.url==='/') return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(page)
-    if(req.method!=='POST'||req.headers.origin!=='http://'+host||req.headers['x-studio']!==key)
+    if(req.method==='GET' && req.url==='/') return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(page.replaceAll('__NONCE__',scriptNonce))
+    if(req.method!=='POST'||req.headers.origin!=='http://'+host||!authorized(req.headers['x-studio']))
       return res.writeHead(403).end()
     try {
       if(req.url!=='/status') {
@@ -45,6 +45,7 @@ export function serve(db,view) {
       res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(view()))
     } catch { res.writeHead(409).end() }
   })
+  const authorized=operatorSession(server,sessionRoot)
   return server
 }
 

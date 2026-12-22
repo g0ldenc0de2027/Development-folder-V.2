@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,readdirSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {once} from 'node:events'
@@ -66,13 +66,26 @@ test('R25 R27 HTTP and CLI parity, origin checks, hold across restart and retry'
   const run=cli('demo').runs[0].id
   const open=()=>openDispatcher(file,{actions:new Set(['check','test'])})
   let db=open()
-  const server=serve(db,()=>snapshot(db.board()))
-  t.after(()=>{server.close();db.close();rmSync(dir,{recursive:true,force:true})})
+  const server=serve(db,()=>snapshot(db.board()),dir)
+  t.after(async()=>{
+    await new Promise(resolve=>server.close(resolve))
+    db.close()
+    const removed=!readdirSync(dir).some(name=>name.startsWith('.df-local-ci-'))
+    rmSync(dir,{recursive:true,force:true})
+    assert.ok(removed)
+  })
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
   const origin='http://127.0.0.1:'+server.address().port
-  const html=await (await fetch(origin)).text()
-  const key=html.match(/nonce="([0-9a-f]+)"/)[1]
+  const folder=readdirSync(dir).find(name=>name.startsWith('.df-local-ci-'))
+  const key=readFileSync(join(dir,folder,'operator.key'),'utf8')
+  const page=await fetch(origin)
+  const html=await page.text()
+  const nonce=html.match(/nonce="([0-9a-f]+)"/)[1]
+  assert.ok(!html.includes(key)&&!JSON.stringify([...page.headers]).includes(key))
+  assert.ok(page.headers.get('content-security-policy').includes('nonce-'+nonce))
+  assert.ok(!(await (await fetch(origin)).text()).includes(nonce))
+  assert.equal((await fetch(origin+'/status',{method:'POST',headers:{origin,'x-studio':nonce}})).status,403)
   const post=url=>fetch(origin+'/'+url,{method:'POST',headers:{origin,'x-studio':key}})
   assert.equal((await fetch(origin+'/hold/'+run,{method:'POST'})).status,403)
   const rev=()=>db.history(run).at(-1).seq

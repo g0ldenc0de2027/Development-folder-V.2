@@ -1,13 +1,13 @@
 import {createServer} from 'node:http';
 import {execFileSync,spawn} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
+import {nonce,operatorSession} from './operator-session.mjs';
 import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {openQueue} from './queue.mjs';
 import {profile,verifyStored,runDirs} from './evidence.mjs';
 const home=fileURLToPath(new URL('.',import.meta.url));
-const root=join(home,'../../..'),key=randomBytes(24).toString('hex');
+const root=join(home,'../../..');
 const db=openQueue(join(home,'queue.sqlite'));
 const git=()=>execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8',windowsHide:true}).trim();
 const approved=new Set(process.argv.slice(2));
@@ -72,15 +72,16 @@ function state(){
 }
 const server=createServer((req,res)=>{
   const host='127.0.0.1:'+server.address().port;
+  const scriptNonce=nonce();
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'nonce-"+key+"'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'nonce-"+scriptNonce+"'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
   if(req.headers.host!==host){res.writeHead(403);return res.end();}
   if(req.method==='GET'&&req.url==='/'){
     res.setHeader('Content-Type','text/html; charset=utf-8');
-    return res.end(readFileSync(join(home,'center.html'),'utf8').replaceAll('NONCE_TOKEN',key));
+    return res.end(readFileSync(join(home,'center.html'),'utf8').replaceAll('NONCE_TOKEN',scriptNonce));
   }
-  if(req.headers['x-local']!==key||req.method!=='POST'||req.headers.origin!=='http://'+host){res.writeHead(403);return res.end();}
+  if(!authorized(req.headers['x-local'])||req.method!=='POST'||req.headers.origin!=='http://'+host){res.writeHead(403);return res.end();}
   try{
     if(req.url==='/sync')sync();
     else if(['/windows','/ubuntu'].includes(req.url)){
@@ -92,4 +93,5 @@ const server=createServer((req,res)=>{
     res.end(JSON.stringify(state()));
   }catch{res.writeHead(409);res.end('Unavailable');}
 });
+const authorized=operatorSession(server);
 server.listen(0,'127.0.0.1',()=>{console.log('http://127.0.0.1:'+server.address().port);tick();setInterval(tick,10000);});
