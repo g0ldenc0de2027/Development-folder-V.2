@@ -789,8 +789,9 @@ export async function safeFetch(urlStr, options = {}) {
 
       if ((response.status === 429 || response.status === 503) && canRetry && attempt < maxRetries) {
         const waitMs = parseRetryAfterMs(response.headers['retry-after'], maxRetryAfterMs);
-        if (waitMs > 0) {
-          await new Promise((r) => setTimeout(r, waitMs));
+        const cappedWaitMs = Math.min(waitMs, Math.max(0, overallDeadlineMs - Date.now()));
+        if (cappedWaitMs > 0) {
+          await new Promise((r) => setTimeout(r, cappedWaitMs));
         }
         continue;
       }

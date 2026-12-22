@@ -69,6 +69,7 @@ export function isRestrictedIpAddress(ipRaw) {
       if ((addr >> 118n) === 0x3fan) return true; // fe80::/10 link-local
       if ((addr >> 120n) === 0xffn) return true; // ff00::/8 multicast
       if ((addr >> 64n) === 0x0100000000000000n) return true; // 100::/64 discard
+      if ((addr >> 96n) === 0x20010db8n) return true; // 2001:db8::/32 documentation
       return false;
     }
   }
