@@ -13,6 +13,8 @@
 /scripts/verify-*.mjs @g0ldenc0de2027
 /control-center/src/modules/registry.mjs @g0ldenc0de2027
 /control-center/src/core/tool-auth-policy.mjs @g0ldenc0de2027
+/control-center/src/core/kernel-primitives.mjs @g0ldenc0de2027
+/control-center/src/core/platform-adapters.mjs @g0ldenc0de2027
 /control-center/src/server/mcp-server.mjs @g0ldenc0de2027
 **/package.json @g0ldenc0de2027
 **/package-lock.json @g0ldenc0de2027

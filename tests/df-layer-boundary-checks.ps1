@@ -20,9 +20,9 @@ Assert-That ($LASTEXITCODE -eq 0 -and $selfOut.Contains('LAYER-BOUNDARY-SELFTEST
 $canaryOut = (& node $verifier --canary-permission 2>&1) -join "`n"
 Assert-That ($LASTEXITCODE -eq 0 -and $canaryOut.Contains('PERMISSION-CANARY=PASS')) "Node --permission canary passed: $canaryOut"
 
-# 3. Live pure modules in repo pass G-01
+# 3. Live pure modules in repo pass G-01 (all 8 pure L1a modules)
 $liveOut = (& node $verifier --repo-root $repoRoot 2>&1) -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and $liveOut.Contains('LAYER-BOUNDARY=PASS')) "Live pure modules pass G-01: $liveOut"
+Assert-That ($LASTEXITCODE -eq 0 -and $liveOut.Contains('LAYER-BOUNDARY=PASS scanned=8 findings=0')) "Live pure modules pass G-01 (8/8): $liveOut"
 
 # 4. quality-gate.yml has merge_group trigger, contents: read, and no pull_request_target
 $wf = [IO.File]::ReadAllText($wfPath, $utf8)
