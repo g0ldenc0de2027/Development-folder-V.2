@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param([string]$TempRoot = [IO.Path]::GetTempPath(), [string]$V2Root)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -1368,3 +1368,9 @@ CI_HEAD_SHA: $old
 }
 if (Test-Path -LiteralPath $root) { throw 'Cleanup failed' }
 & (Join-Path $PSScriptRoot 'project-velocity-regressions.ps1')
+
+$pwshForT489 = (Get-Command pwsh -ErrorAction Stop).Source
+& $pwshForT489 -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'df-t489-cc-portfolio-viewer-checks.ps1')
+if ($LASTEXITCODE -ne 0) {
+    throw "T-489 CC/portfolio/viewer checks failed with exit code $LASTEXITCODE"
+}

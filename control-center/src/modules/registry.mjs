@@ -132,6 +132,7 @@ const ALWAYS_MUTATING_TOOLS = new Set([
 ]);
 
 function isMutatingInvocation(name, args) {
+  if (name === 'app_design_system_action') return args?.action === 'set_preferences' || args?.action === 'set_advisor_decision';
   if (ALWAYS_MUTATING_TOOLS.has(name)) return true;
   if (name === 'app_backup_action') return args.action === 'backup_run';
   if (name === 'app_kb_action') {

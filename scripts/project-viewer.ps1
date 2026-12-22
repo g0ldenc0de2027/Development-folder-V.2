@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$RegistryPath,
@@ -219,6 +219,19 @@ function Assert-PlainPath([string]$Path, [bool]$Directory) {
         if ($cursor -is [IO.FileInfo]) { $cursor = $cursor.Directory }
         else { $cursor = $cursor.Parent }
     }
+}
+
+function Assert-RelativePathInsideBase([string]$ResolvedPath, [string]$BaseDirectory, [string]$ErrorCode) {
+    $baseFull = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($BaseDirectory))
+    $prefix = if ([IO.Path]::EndsInDirectorySeparator($baseFull)) { $baseFull } else { $baseFull + [IO.Path]::DirectorySeparatorChar }
+    if ($ResolvedPath -ne $baseFull -and
+        !$ResolvedPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw $ErrorCode
+    }
+}
+
+function Assert-ExistingPlainFile([string]$Path) {
+    if ($Path -and (Test-Path -LiteralPath $Path)) { Assert-PlainPath $Path $false }
 }
 
 function Read-TransitionDate([string]$Card, [string]$Label) {
@@ -811,6 +824,7 @@ function Get-VelocityView($Project, $Request, $Response) {
     $telemetryState = 'unconfigured'
     if ($Project.telemetryPath) {
         try {
+            Assert-PlainPath $Project.telemetryPath $false
             $telemetry = Read-ProjectCiTelemetry -Path $Project.telemetryPath -ProjectId $Project.id
             $telemetryState = 'readable'
         } catch {
@@ -822,6 +836,7 @@ function Get-VelocityView($Project, $Request, $Response) {
     $worklogState = 'unconfigured'
     if ($Project.worklogPath) {
         try {
+            Assert-PlainPath $Project.worklogPath $false
             $worklog = Read-ProjectWorklog -Path $Project.worklogPath -ProjectId $Project.id
             $worklogState = 'readable'
         } catch {
@@ -989,9 +1004,11 @@ $queue = $null
 if ($registry.Contains('queue')) {
     $entry = $registry.queue
     if ($entry -isnot [System.Collections.IDictionary] -or $entry.id -cnotmatch '\A[a-z0-9][a-z0-9-]{0,63}\z' -or
-        $entry.path -isnot [string] -or !$entry.path.Trim() -or $entry.path -match '^[\\/]{2}') { throw 'INVALID_QUEUE_REGISTRY' }
+        $entry.path -isnot [string] -or !$entry.path.Trim() -or $entry.path -match '^[\\/]{2}' -or
+        $entry.path -match '(?:^|[\\/])\.\.(?:[\\/]|$)') { throw 'INVALID_QUEUE_REGISTRY' }
     $path = [IO.Path]::GetFullPath($entry.path, $registryFile.DirectoryName)
     if ($path -notmatch '^[A-Za-z]:[\\/]') { throw 'QUEUE_ROOT_MUST_BE_LOCAL' }
+    if (![IO.Path]::IsPathRooted($entry.path)) { Assert-RelativePathInsideBase $path $registryFile.DirectoryName 'INVALID_QUEUE_REGISTRY' }
     $queue = @{ id = $entry.id; path = $path; items = @{}; stale = $true; updated = $null }
 }
 $boundAssignments = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -1023,10 +1040,13 @@ $projects = @(foreach ($entry in $registry.projects) {
         $relative = $entry['decisionsPath']
         $inputProgress = $entry['progress']
         if ($relative -isnot [string] -or !$relative.Trim() -or [IO.Path]::IsPathRooted($relative) -or
+            $relative -match '(?:^|[\\/])\.\.(?:[\\/]|$)' -or
             $inputProgress -isnot [Collections.IDictionary] -or $inputProgress['baselines'] -isnot [array]) {
             throw 'INVALID_PROJECT_DECISION_JOURNAL'
         }
         $decisionsPath = [IO.Path]::GetFullPath($relative, $registryFile.DirectoryName)
+        Assert-RelativePathInsideBase $decisionsPath $registryFile.DirectoryName 'INVALID_PROJECT_DECISION_JOURNAL'
+        Assert-ExistingPlainFile $decisionsPath
         $decisionAsOf = Read-ObservedInstant $inputProgress['asOf']
         if ($decisionsPath -notmatch '^[A-Za-z]:[\\/]' -or $null -eq $decisionAsOf) {
             throw 'INVALID_PROJECT_DECISION_JOURNAL'
@@ -1054,31 +1074,43 @@ $projects = @(foreach ($entry in $registry.projects) {
         cost = Read-ProjectCostSnapshot $entry
         historyPath = if ($entry.Contains('historyPath')) {
             $history = $entry['historyPath']
-            if ($history -isnot [string] -or !$history.Trim() -or [IO.Path]::IsPathRooted($history)) {
+            if ($history -isnot [string] -or !$history.Trim() -or [IO.Path]::IsPathRooted($history) -or
+                $history -match '(?:^|[\\/])\.\.(?:[\\/]|$)') {
                 throw 'INVALID_PROJECT_HISTORY_PATH'
             }
             $resolved = [IO.Path]::GetFullPath($history, $registryFile.DirectoryName)
+            Assert-RelativePathInsideBase $resolved $registryFile.DirectoryName 'INVALID_PROJECT_HISTORY_PATH'
+            Assert-ExistingPlainFile $resolved
             if ($resolved -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_HISTORY_PATH' }
             $resolved
         } else { $null }
         evidencePath = if ($entry.Contains('evidenceSnapshotPath')) {
             $path = $entry['evidenceSnapshotPath']
-            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path)) { throw 'INVALID_PROJECT_EVIDENCE_PATH' }
+            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path) -or
+                $path -match '(?:^|[\\/])\.\.(?:[\\/]|$)') { throw 'INVALID_PROJECT_EVIDENCE_PATH' }
             $resolved = [IO.Path]::GetFullPath($path, $registryFile.DirectoryName)
+            Assert-RelativePathInsideBase $resolved $registryFile.DirectoryName 'INVALID_PROJECT_EVIDENCE_PATH'
+            Assert-ExistingPlainFile $resolved
             if ($resolved -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_EVIDENCE_PATH' }
             $resolved
         }
         telemetryPath = if ($entry.Contains('telemetryPath') -and $null -ne $entry['telemetryPath']) {
             $path = $entry['telemetryPath']
-            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path)) { throw 'INVALID_PROJECT_TELEMETRY_PATH' }
+            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path) -or
+                $path -match '(?:^|[\\/])\.\.(?:[\\/]|$)') { throw 'INVALID_PROJECT_TELEMETRY_PATH' }
             $resolved = [IO.Path]::GetFullPath($path, $registryFile.DirectoryName)
+            Assert-RelativePathInsideBase $resolved $registryFile.DirectoryName 'INVALID_PROJECT_TELEMETRY_PATH'
+            Assert-ExistingPlainFile $resolved
             if ($resolved -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_TELEMETRY_PATH' }
             $resolved
         } else { $null }
         worklogPath = if ($entry.Contains('worklogPath') -and $null -ne $entry['worklogPath']) {
             $path = $entry['worklogPath']
-            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path)) { throw 'INVALID_PROJECT_WORKLOG_PATH' }
+            if ($path -isnot [string] -or !$path.Trim() -or [IO.Path]::IsPathRooted($path) -or
+                $path -match '(?:^|[\\/])\.\.(?:[\\/]|$)') { throw 'INVALID_PROJECT_WORKLOG_PATH' }
             $resolved = [IO.Path]::GetFullPath($path, $registryFile.DirectoryName)
+            Assert-RelativePathInsideBase $resolved $registryFile.DirectoryName 'INVALID_PROJECT_WORKLOG_PATH'
+            Assert-ExistingPlainFile $resolved
             if ($resolved -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_WORKLOG_PATH' }
             $resolved
         } else { $null }
@@ -1090,9 +1122,13 @@ $projects = @(foreach ($entry in $registry.projects) {
         bindings = $bindings
         ownerActions = $ownerActions
         sources = @(foreach ($root in $entry.roots) {
-            if ($root -isnot [string] -or !$root.Trim() -or $root -match '^[\\/]{2}') { throw 'INVALID_PROJECT_ROOT' }
+            if ($root -isnot [string] -or !$root.Trim() -or $root -match '^[\\/]{2}' -or
+                $root -match '(?:^|[\\/])\.\.(?:[\\/]|$)') { throw 'INVALID_PROJECT_ROOT' }
             $path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($root, $registryFile.DirectoryName))
             if ($path -notmatch '^[A-Za-z]:[\\/]') { throw 'INVALID_PROJECT_ROOT' }
+            if (![IO.Path]::IsPathRooted($root)) {
+                Assert-RelativePathInsideBase $path $registryFile.DirectoryName 'INVALID_PROJECT_ROOT'
+            }
             if ($paths.Add($path)) { @{ path = $path; cards = @{}; error = $null; updated = $null } }
         })
     }
@@ -1103,7 +1139,9 @@ if ($projects | Where-Object decisionsPath) {
     Import-Module (Join-Path $PSScriptRoot 'lib/ProjectDecisionJournal.psm1')
     Import-Module (Join-Path $PSScriptRoot 'lib/ProjectDecisionView.psm1')
 }
-$page = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'project-viewer.html'), $utf8)
+$pagePath = Join-Path $PSScriptRoot 'project-viewer.html'
+Assert-PlainPath $pagePath $false
+$page = [IO.File]::ReadAllText($pagePath, $utf8)
 $origin = "http://127.0.0.1:$Port"
 $key = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
 $prefix = "/$key/"
