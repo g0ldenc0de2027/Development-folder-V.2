@@ -6,6 +6,33 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { cache, capacity, plan, digest, linuxArgs, requirements, sandbox, validate } from './offline.mjs'
 
+test('Ubuntu checks the entire npm tree before creating the install volume', async () => {
+  const { validateInputs } = await import('./ubuntu-inputs.mjs')
+  const pkg = {dependencies:{alpha:'1.0.0'}}
+  const entry = {version:'1.0.0',resolved:'https://registry.npmjs.org/alpha/-/alpha-1.0.0.tgz',integrity:'sha512-'+Buffer.alloc(64, 1).toString('base64')}
+  const lock = {lockfileVersion:3,packages:{'':pkg,'node_modules/alpha':entry}}
+  for (const lockfileVersion of [2,3]) validateInputs(pkg,{...lock,lockfileVersion})
+  for (const bad of [{}, {...lock,lockfileVersion:1}, {...lock,lockfileVersion:'3'}, {lockfileVersion:3}, {...lock,packages:[]}, {...lock,packages:{'':pkg}}]) {
+    assert.throws(()=>validateInputs(pkg,bad), /UNEXPECTED_DEPENDENCY/)
+  }
+  for (const change of [{resolved:undefined},{resolved:'file:alpha'},{resolved:'https://example.invalid/alpha.tgz'},
+    {integrity:'sha512-x'},{integrity:undefined},{link:true},{version:'../1'}]) {
+    const packages = {...lock.packages, 'node_modules/alpha/node_modules/alpha':{...entry,...change}}
+    assert.throws(()=>validateInputs(pkg,{...lock,packages}), /UNEXPECTED_DEPENDENCY/)
+  }
+  assert.throws(()=>validateInputs({dependencies:{alpha:'file:../alpha'}},lock), /UNEXPECTED_DEPENDENCY/)
+  const v2 = {...lock, lockfileVersion:2, dependencies:{alpha:entry}}
+  validateInputs({...pkg, overrides:{alpha:{'beta@^1':'~1.0'}}},v2)
+  assert.throws(()=>validateInputs(pkg,{...v2,dependencies:{alpha:{...entry,resolved:'file:x'}}}), /UNEXPECTED_DEPENDENCY/)
+  assert.throws(()=>validateInputs({...pkg,overrides:{alpha:{beta:'file:x'}}},lock), /UNEXPECTED_DEPENDENCY/)
+  validateInputs(pkg,{...lock,packages:{'':pkg,'node_modules/alpha':{...entry,workspaces:['docs']}}})
+  const runner = fs.readFileSync(new URL('./ubuntu-run.ps1',import.meta.url),'utf8')
+  assert.match(runner,/Set-StrictMode -Version Latest/)
+  assert.ok(runner.includes('ubuntu-inputs.mjs') && runner.indexOf('ubuntu-inputs.mjs') < runner.indexOf('volume create'))
+  assert.equal(runner.match(/create @isolation /g)?.length, 2)
+  for(const flag of ['--read-only','--cap-drop','ALL','no-new-privileges','--network none','--user','1000:1000']) assert.ok(runner.includes(flag),flag)
+})
+
 const profiles = JSON.parse(fs.readFileSync(new URL('../../config/project-profiles.json',import.meta.url))).profiles
 const image='sha256:'+'1'.repeat(64)
 const files=Object.fromEntries(['demo.txt','uv.lock','pnpm-lock.yaml','pubspec.lock','Cargo.lock','packages.lock.json'].map(k=>[k,'a'.repeat(64)]))
