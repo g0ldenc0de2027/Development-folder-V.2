@@ -663,6 +663,7 @@ try {
         @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-audit-registry-checks.ps1'; Args = @() }
         @{ Script = 'tests/df-anti-fake-green-checks.ps1'; Args = @() }
+        @{ Script = 'tests/df-layer-boundary-checks.ps1'; Args = @() }
     ) | ForEach-Object {
         [pscustomobject]@{
             Name           = [IO.Path]::GetFileName($_.Script)
