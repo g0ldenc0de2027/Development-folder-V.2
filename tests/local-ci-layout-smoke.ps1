@@ -5,6 +5,9 @@ param(
   [Parameter(Mandatory)][ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$TarImage
 )
 Set-StrictMode -Version Latest
+function Assert-That([bool]$Condition,[string]$Name) {
+    if (-not $Condition) { throw "FAIL: $Name" }
+}
 if($env:DOCKER_HOST -or (docker context show) -cne 'desktop-linux'){throw 'Local desktop-linux required'}
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
@@ -34,14 +37,22 @@ $value|Set-Content "$src/test/ui/b_test.dart"
 node --input-type=module -e "import {plan,digest} from './scripts/local-ci/offline.mjs';import fs from 'node:fs';const dir=process.argv[1];fs.writeFileSync(dir+'/m.json',JSON.stringify({schema:1,profiles:['flutter-app'],os:'ubuntu',mode:'bootstrap',image:process.argv[2],versions:{flutter:'3.38.0'},steps:plan('flutter-app','bootstrap'),files:Object.fromEntries(['sdk.tar.gz','lib/main.dart','test/a_test.dart','test/ui/b_test.dart','pubspec.yaml'].map(k=>[k,digest(dir+'/'+k)]))}))" $src $Image
 if($LASTEXITCODE){throw 'manifest'}
 $pin=(Get-FileHash "$src/m.json").Hash.ToLowerInvariant()
-node scripts/local-ci/offline.mjs prepare "$src/store" "$src/m.json" $pin $src
-if($LASTEXITCODE){throw 'prepare'}
+$prepared=node scripts/local-ci/offline.mjs prepare "$src/store" "$src/m.json" $pin $src
+Assert-That ($LASTEXITCODE -eq 0) 'Prepare completed'
+$receipt=$prepared|ConvertFrom-Json
+Assert-That ($receipt.approval -ceq $pin -and $receipt.status -ceq 'PREPARED') 'Prepared the reviewed manifest'
+$prepared
 $PSNativeCommandUseErrorActionPreference=$false
 $out=node scripts/local-ci/offline.mjs run "$src/store" "$src/m.json" $pin
 $code=$LASTEXITCODE
 $out
 $r=$out|ConvertFrom-Json
-if($r.testScope -ne 'suite' -or ($value -eq 'GOOD' -and ($code -ne 0 -or $r.status -ne 'PASS')) -or ($value -eq 'BAD' -and ($code -ne 1 -or $r.status -ne 'FAIL' -or $r.failedStep -ne 3))){throw 'unexpected outcome'}
+Assert-That ($r.approval -ceq $pin -and $r.testScope -ceq 'suite') 'Ran the reviewed suite'
+if ($value -eq 'GOOD') {
+    Assert-That ($code -eq 0 -and $r.status -ceq 'PASS') 'Both test files passed'
+} else {
+    Assert-That ($code -eq 1 -and $r.status -ceq 'FAIL' -and $r.failedStep -eq 3) 'Nested test failed at step three'
+}
 }
 }finally{if((Split-Path $src -Parent) -eq $env:TEMP -and (Split-Path $src -Leaf) -match '^df-484-Пример ! [a-f0-9]{32}$' -and !(Get-Item -LiteralPath $src).LinkType){Remove-Item -LiteralPath $src -Recurse -Force}}
 } finally { Pop-Location }
