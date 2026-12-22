@@ -17,10 +17,11 @@ const $=s=>document.querySelector(s)
 const labels={title:['Центр проверок','Check center'],all:['Все проекты','All projects'],refresh:['Обновить','Refresh'],
 queue:['Очередь','Queue'],workers:['Исполнители','Workers'],resources:['Ресурсы','Resources'],alerts:['Уведомления','Notifications'],events:['Журнал','Log'],review:['Экспертиза','Review'],
 hold:['Приостановить','Hold'],resume:['Вернуть в очередь','Resume'],retry:['Повторить','Retry'],empty:['Нет данных','No records'],
-error:['Состояние изменилось или нет связи. Обновите данные.','State changed or offline. Refresh the data.'],
+error:['Нет связи или ошибка сервера. Данные сохранены — обновите.','Offline or server error. Last data kept — refresh.'],
+conflict:['Конфликт 409: состояние изменилось. Данные сохранены — обновите.','Conflict 409: state changed. Last data kept — refresh.'],
 ready:['Снимок обновлён','Snapshot updated'],cpu:['Логические процессоры','Logical CPUs'],ram:['Свободная память','Free memory'],disk:['Свободно на диске','Disk free'],
 needs:['Зависимости','Dependencies'],attempt:['Попытка','Attempt'],queued:['В очереди','Queued'],running:['Выполняется','Running'],held:['Приостановлено','Held'],failed:['Ошибка','Failed'],verifying:['Ожидает проверки','Awaiting verification'],interrupted:['Прервано','Interrupted'],blocked:['Заблокировано','Blocked'],until:['Аренда до','Lease until'],limit:['Последние 500 запусков и 2000 событий','Latest 500 runs and 2000 events'],independent:['Отдельный комплект доказательств','Separate evidence bundle']}
-let en=0,tab='queue',data,selected='',busy=false
+let en=0,tab='queue',data,selected='',busy=false,msgKey='ready'
 const t=k=>Object.hasOwn(labels,k)?labels[k][en]:k
 function add(parent,tag,text,fn){
  const el=document.createElement(tag);el.textContent=text
@@ -37,14 +38,14 @@ function draw(){
  filter.value=selected
  $('nav').replaceChildren()
  for(const k of ['queue','workers','resources','alerts','events','review']){
-   const btn=add($('nav'),'button',t(k),()=>{tab=k;draw();$('main').focus()})
+   const btn=add($('nav'),'button',t(k),()=>{tab=k;draw()})
    btn.setAttribute('aria-pressed',String(k===tab))
  }
  const main=$('main');main.replaceChildren()
  if(!data) return
  const runs=data.runs.filter(r=>!selected||r.project===selected)
  if(tab==='resources') {
-   for(const [k,v] of Object.entries(data.resources))add(main,'article',t(k==='free'?'ram':k)+' · '+(k==='cpu'?v:(v/2**30).toFixed(1)+' GiB'))
+   for(const [k,v] of Object.entries(data.resources||{}))add(main,'article',t(k==='free'?'ram':k)+' · '+(Number.isFinite(v)?(k==='cpu'?v:(v/2**30).toFixed(1)+' GiB'):'—'))
  }else if(tab==='review'){
    const r=data.review
    add(main,'article',t('independent')+' · '+(r?[r.result,r.repository,r.head,r.basis,r.digest].filter(Boolean).join(' · '):t('empty')))
@@ -68,19 +69,22 @@ function draw(){
 }
 async function load(url='/status'){
  if(busy)return
- busy=true
+ busy=true;$('#refresh').disabled=true
+ for(const b of document.querySelectorAll('main button'))b.disabled=true
  try{
    const response=await fetch(url,{method:'POST',headers:{'x-studio':'__KEY__'}})
-   if(!response.ok)throw Error()
-   data=await response.json()
-   draw();$('#message').textContent=t('ready')
+   if(!response.ok){const e=Error('HTTP '+response.status);e.status=response.status;throw e}
+   const next=await response.json()
+   if(!next||!Array.isArray(next.runs)||!Array.isArray(next.events)||!Array.isArray(next.alerts))throw Error('INVALID_SNAPSHOT')
+   data=next;msgKey='ready'
+   draw();$('#message').textContent=t(msgKey)
    if(url!=='/status')$('main').focus()
- }catch{data=null;draw();$('#message').textContent=t('error')}
- finally{busy=false}
+ }catch(e){msgKey=e?.status===409?'conflict':'error';draw();$('#message').textContent=t(msgKey)}
+ finally{busy=false;$('#refresh').disabled=false;for(const b of document.querySelectorAll('main button'))b.disabled=false}
 }
-$('#lang').onclick=()=>{en=1-en;draw();$('#message').textContent=t(data?'ready':'error')}
+$('#lang').onclick=()=>{en=1-en;draw();$('#message').textContent=t(msgKey)}
 $('#project').onchange=e=>{selected=e.target.value;draw()}
 $('#refresh').onclick=()=>load()
 draw();load()
-setInterval(()=>{if(document.activeElement===document.body&&!document.hidden)load()},15000)
+setInterval(()=>{const a=document.activeElement;if(!(busy||document.hidden||(a&&a!==document.body&&a!==document.documentElement)))load()},15000)
 </script></html>

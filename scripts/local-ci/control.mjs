@@ -20,7 +20,7 @@ function run(){
   const os=process.argv.includes('--ubuntu')?'linux':process.platform;
   const runner=os==='linux'?'ubuntu-run.ps1':'verify.ps1';
   if(command==='verify'){
-    if(!/^[-a-z0-9]+$/.test(option))throw Error('BAD_RUN_NAME');
+    if(typeof option!=='string'||!/^[-a-z0-9]+$/.test(option))throw Error('BAD_RUN_NAME');
     return verifyStored(p,os,join(home,'runs',option),queue);
   }
   if(process.argv.slice(4).some(v=>!['--retry','--ubuntu'].includes(v)))throw Error('BAD_OPTION');

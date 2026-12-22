@@ -1,6 +1,23 @@
 import {createHash} from 'node:crypto'
 
-export const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+function canonical(value, ancestors=new Set()) {
+  if(value===null || typeof value==='boolean' || typeof value==='string' || Number.isFinite(value))
+    return JSON.stringify(value)
+  if(typeof value!=='object' || ancestors.has(value)) throw TypeError('INVALID_JSON')
+  ancestors.add(value)
+  try {
+    if(Array.isArray(value))
+      return '['+Array.from({length:value.length},(_,i)=>canonical(value[i],ancestors)).join(',')+']'
+    const proto=Object.getPrototypeOf(value)
+    if(proto!==Object.prototype && proto!==null) throw TypeError('INVALID_JSON')
+    return '{'+Object.keys(value).sort().map(key=>
+      JSON.stringify(key)+':'+canonical(value[key],ancestors)).join(',')+'}'
+  } finally { ancestors.delete(value) }
+}
+
+export const fingerprint = value => createHash('sha256').update(canonical(value)).digest('hex')
+const admissionDigest = (policy,checks) => fingerprint([policy,
+  [...checks].sort((a,b)=>a.id < b.id ? -1 : a.id > b.id ? 1 : 0)])
 const requireThat = (condition, code) => { if (!condition) throw Error(code) }
 const revision = s => typeof s==='string' && /^[a-f0-9]{40}$/.test(s)
 const percent = n => Number.isFinite(n) && n>=0 && n<=100
@@ -8,6 +25,7 @@ const percent = n => Number.isFinite(n) && n>=0 && n<=100
 // The expected policy and hashes come from a separate trusted control plane.
 export function verify(policy, reports, checks) {
   const {head,base,merge,tree,jobs,minCoverage,hashes}=policy
+  requireThat(!('targetRef' in policy) || policy.targetRef==='refs/heads/main','TARGET_REF')
   requireThat(typeof policy.repository==='string' && /^[\w.-]+\/[\w.-]+$/.test(policy.repository),'REPOSITORY')
   requireThat([head,base,merge,tree].every(revision) && new Set([head,base,merge]).size===3,'REVISION')
   requireThat(percent(minCoverage) && Array.isArray(jobs) && jobs.length>0 &&
@@ -41,10 +59,11 @@ export function verify(policy, reports, checks) {
   requireThat(checks.every(c=>c.status==='success' && !c.code) ||
     (billing && policy.allowBillingFallback===true && jobs.some(j=>j.platform==='windows') &&
       jobs.some(j=>j.platform==='linux')),'CLOUD')
-  return {basis:billing?'LOCAL_BILLING':'CLOUD',digest:fingerprint([policy,checks])}
+  return {basis:billing?'LOCAL_BILLING':'CLOUD',digest:admissionDigest(policy,checks)}
 }
 
 export function afterMerge(policy, actual) {
+  if(!policy || typeof policy!=='object' || !actual || typeof actual!=='object') return 'INCIDENT'
   if(typeof policy.repository!=='string' || !policy.repository || actual.repository!==policy.repository ||
     !revision(policy.tree) || !revision(policy.head) || !revision(actual.sha) ||
     actual.tree!==policy.tree || actual.checkedSha!==actual.sha || actual.ci!=='success' ||
@@ -66,8 +85,11 @@ export async function reconcile(input, consent, adapter) {
   requireThat(current.repository===policy.repository && current.head===policy.head && current.base===policy.base &&
     current.merge===policy.merge && current.allowed===true && consent?.key===key &&
     consent.revoked===false && Number.isSafeInteger(consent.expires) && consent.expires>Date.now() &&
-    fingerprint([policy,checks])===digest,'STALE_OR_DENIED')
+    admissionDigest(policy,checks)===digest,'STALE_OR_DENIED')
   const request={key,action,expires:consent.expires,repository:policy.repository,head:policy.head,base:policy.base,merge:policy.merge}
   try { return confirm(await adapter.apply(request)) }
-  catch { return confirm(await adapter.lookup(key)) }
+  catch {
+    try { return confirm(await adapter.lookup(key)) }
+    catch { return 'UNKNOWN' }
+  }
 }
