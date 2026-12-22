@@ -62,6 +62,35 @@ function Invoke-McpToolCall {
             throw 'MCP_SESSION_UNBOUND'
         }
 
+        if ($Name -cin @('design_synthesize','design_compile_tokens_preview')) {
+            $limits = if ($Name -ceq 'design_synthesize') {
+                @{ projectId=80; domain=160; identityMode=32 }
+            } else {
+                @{ projectId=80; archetype=64; targets=120; dnaJson=16384 }
+            }
+            foreach ($field in $limits.Keys) {
+                if (!$argsDict.Contains($field)) { continue }
+                $value = $argsDict[$field]
+                if ($value -isnot [string] -or $value.Length -gt $limits[$field]) { throw "MCP_INVALID_ARG:$field" }
+                if ([string]::IsNullOrWhiteSpace($value)) { continue }
+                switch ($field) {
+                    { $_ -in 'projectId','archetype' } {
+                        if ($value -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*\z') { throw "MCP_INVALID_ARG:$field" }
+                    }
+                    'domain' {
+                        if ($value.TrimStart().StartsWith('--') -or $value -match '[\x00-\x1f\x7f]') { throw 'MCP_INVALID_ARG:domain' }
+                    }
+                    'targets' {
+                        foreach ($target in $value.Split(',')) {
+                            if ($target.Trim() -cnotin @('all','tailwind-v4','ts','flutter','xaml','swiftui','compose','cli','variables')) {
+                                throw 'MCP_INVALID_ARG:targets'
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         $passport = Read-ProjectPassport -ProjectRoot $projectRoot
 
         $effectiveNda = $passport.ndaLevel

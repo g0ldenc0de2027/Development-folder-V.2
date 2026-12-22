@@ -52,6 +52,12 @@ try {
     [IO.File]::WriteAllText((Join-Path $projRoot '.etalon.json'), $etalon + "`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $projRoot 'tasks/T-050-sample.md'), "# T-050 — Sample Task`n`nСтатус: in_progress`n`n## Зона файлов`n`n- ``src/main.ts```n", $utf8)
 
+    $previewDir = Join-Path $projRoot 'control-center'
+    [void][IO.Directory]::CreateDirectory($previewDir)
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'control-center/design-system') -Destination $previewDir -Recurse
+    & (Join-Path $PSHOME 'pwsh') -NoProfile -File (Join-Path $PSScriptRoot 'design-preview-contract.ps1') -ProjectRoot $projRoot -AuditFile (Join-Path $fixtureRoot 'preview-audit.jsonl')
+    Assert-That ($LASTEXITCODE -eq 0) 'MCP design preview contract in isolated process'
+
     $auditFile = Join-Path $fixtureRoot 'mcp-audit.jsonl'
     $indexFile = Join-Path $fixtureRoot 'mcp-kb.sqlite'
     $ctx = @{

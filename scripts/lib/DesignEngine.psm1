@@ -116,7 +116,8 @@ function Invoke-DfDesignSynthesize {
     )
     $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
     $scriptPath = Join-Path $engineDir 'synthesizer.mjs'
-    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @('--project', $ProjectId, '--domain', $Domain, '--identity', $IdentityMode) -WorkingDirectory $ControlPlaneRoot
+    $brief = @{ project_id = $ProjectId; domain = $Domain; identity_mode = $IdentityMode } | ConvertTo-Json -Compress
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @('--preview-stdin') -WorkingDirectory $ControlPlaneRoot -StdInText $brief
     if ($res.ExitCode -ne 0) {
         throw "DESIGN_SYNTHESIZE_FAILED:$($res.StdErr.Trim())"
     }
@@ -238,18 +239,14 @@ function Invoke-DfDesignCompileDna {
         $argsList.Add('--stdin')
         $stdinPayload = $DnaJson
     } elseif (-not [string]::IsNullOrWhiteSpace($Archetype)) {
-        $argsList.Add('--archetype')
-        $argsList.Add($Archetype)
-        $argsList.Add('--project')
-        $argsList.Add($ProjectId)
+        $argsList.Add("--archetype=$Archetype")
+        $argsList.Add("--project=$ProjectId")
     } else {
         throw 'DESIGN_DNA_INPUT_REQUIRED'
     }
-    $argsList.Add('--targets')
-    $argsList.Add($Targets)
+    $argsList.Add("--targets=$Targets")
     if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
-        $argsList.Add('--out')
-        $argsList.Add($OutDir)
+        $argsList.Add("--out=$OutDir")
     }
     if ($IncludeFileContents) {
         $argsList.Add('--json-files')
