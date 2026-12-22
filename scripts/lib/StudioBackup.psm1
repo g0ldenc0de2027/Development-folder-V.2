@@ -628,7 +628,9 @@ function Invoke-BackupArchiveVerification {
 
         $manifestPath = Join-Path $tempDir 'BACKUP-MANIFEST.json'
         if (-not [IO.File]::Exists($manifestPath)) { throw 'BACKUP_MANIFEST_MISSING' }
-        $manifest = [IO.File]::ReadAllText($manifestPath, $script:BackupUtf8) | ConvertFrom-Json -AsHashtable
+        $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+        $manifestSha256 = Get-BackupSha256Hex -Bytes $manifestBytes
+        $manifest = $script:BackupUtf8.GetString($manifestBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
         if (-not $manifest.ContainsKey('files')) { throw 'BACKUP_MANIFEST_INVALID' }
 
         $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -684,6 +686,7 @@ function Invoke-BackupArchiveVerification {
             verifiedFiles        = $verifiedFiles
             totalBytes           = $totalBytes
             includeInbox         = ($manifest.ContainsKey('includeInbox') -and [bool]$manifest['includeInbox'])
+            manifestSha256       = $manifestSha256
             createdAtUtc         = if ($manifest.ContainsKey('createdAtUtc')) { [string]$manifest['createdAtUtc'] } else { $null }
             expectedHashes       = $expectedHashes
         }
@@ -791,7 +794,7 @@ function Restore-DfBackupArchive {
 
     $initialTarget = Get-BackupTargetInventory -TargetDir $destDir
     $initialExists = [bool]$initialTarget.exists
-    if (-not $Force -and $initialTarget.relSet.Count -gt 0) {
+    if (-not $Force -and $initialExists -and [Linq.Enumerable]::Any([IO.Directory]::EnumerateFileSystemEntries($destDir))) {
         throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY'
     }
 
@@ -924,7 +927,7 @@ function Restore-DfBackupArchive {
             try {
                 $preSwapTarget = Get-BackupTargetInventory -TargetDir $destDir
                 if (-not $Force) {
-                    if ($preSwapTarget.relSet.Count -gt 0) {
+                    if ($preSwapTarget.exists -and [Linq.Enumerable]::Any([IO.Directory]::EnumerateFileSystemEntries($destDir))) {
                         throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY'
                     }
                     if ((-not $initialExists) -and $preSwapTarget.exists) {
@@ -938,34 +941,37 @@ function Restore-DfBackupArchive {
                     if ($preSwapTarget.exists) {
                         $siblingEmpty = Join-Path $destParentChecked ('.df-restore-empty-' + [guid]::NewGuid().ToString('N'))
                         [IO.Directory]::Move($destDir, $siblingEmpty)
-                        $emptyCheck = Get-BackupTargetInventory -TargetDir $siblingEmpty
-                        if ($emptyCheck.relSet.Count -gt 0) {
-                            try { [IO.Directory]::Move($siblingEmpty, $destDir) } catch {}
-                            throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY'
-                        }
                         try {
+                            if ([Linq.Enumerable]::Any([IO.Directory]::EnumerateFileSystemEntries($siblingEmpty))) {
+                                throw 'BACKUP_RESTORE_OUTDIR_NOT_EMPTY'
+                            }
                             [IO.Directory]::Move($siblingChecked, $destDir)
                             $siblingNew = $null
                         } catch {
-                            try { [IO.Directory]::Move($siblingEmpty, $destDir) } catch {}
+                            $primaryErr = $_
+                            try { [IO.Directory]::Move($siblingEmpty, $destDir) } catch {
+                                $rollbackErr = $_
+                                throw "BACKUP_RESTORE_SWAP_AND_ROLLBACK_FAILED:$($primaryErr.Exception.Message)|$($rollbackErr.Exception.Message)"
+                            }
                             throw
                         }
-                        Remove-Item -LiteralPath $siblingEmpty -Recurse -Force -ErrorAction SilentlyContinue
+                        # Never recursively remove entries added after the check.
+                        try { [IO.Directory]::Delete($siblingEmpty, $false) } catch { Write-Warning "BACKUP_RESTORE_EMPTY_DIR_RETAINED:$siblingEmpty" }
                     } else {
                         [IO.Directory]::Move($siblingChecked, $destDir)
                         $siblingNew = $null
                     }
-                    $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                    $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes -ExpectedManifestSha256 $verified.manifestSha256
                     if (-not $postVerify.ok) {
-                        Remove-BackupOwnedFilesOnly -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                        Remove-BackupOwnedFilesOnly -TargetDir $destDir -ExpectedHashes $verified.expectedHashes -ExpectedManifestSha256 $verified.manifestSha256
                         throw ('BACKUP_RESTORE_POST_VERIFY_FAILED:' + ($postVerify.mismatches -join ','))
                     }
                 } elseif (-not [IO.Directory]::Exists($destDir)) {
                     [IO.Directory]::Move($siblingChecked, $destDir)
                     $siblingNew = $null
-                    $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                    $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes -ExpectedManifestSha256 $verified.manifestSha256
                     if (-not $postVerify.ok) {
-                        Remove-BackupOwnedFilesOnly -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                        Remove-BackupOwnedFilesOnly -TargetDir $destDir -ExpectedHashes $verified.expectedHashes -ExpectedManifestSha256 $verified.manifestSha256
                         throw ('BACKUP_RESTORE_POST_VERIFY_FAILED:' + ($postVerify.mismatches -join ','))
                     }
                 } else {
@@ -1008,7 +1014,7 @@ function Restore-DfBackupArchive {
                             throw [IO.IOException]::new(("BACKUP_RESTORE_SWAP_FAILED:$switchErr"), $_.Exception)
                         }
 
-                        $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes
+                        $postVerify = Test-BackupPublishedTree -TargetDir $destDir -ExpectedHashes $verified.expectedHashes -ExpectedManifestSha256 $verified.manifestSha256
                         if (-not $postVerify.ok) {
                             $siblingFailed = Join-Path $destParentChecked ('.df-restore-failed-' + [guid]::NewGuid().ToString('N'))
                             try {
@@ -1118,6 +1124,7 @@ function Test-DfBackupRestoreDrill {
         # Deny concurrent mutation or replacement of the ZIP between hash and extraction.
         $archiveHandle = [IO.File]::OpenRead($archive)
         try {
+            try { $archiveWriteUtc = [IO.File]::GetLastWriteTimeUtc($archiveHandle.SafeFileHandle) } catch { $archiveWriteUtc = $null }
             $drillVerCall = @{
                 ArchivePath    = $archive
                 PublicKeyPath  = $PublicKeyPath
@@ -1167,9 +1174,18 @@ function Test-DfBackupRestoreDrill {
         $snapshotMatch = (($check['result']['catalogSha256'] -ceq $sourceSha) -and ($rpoMismatchPaths.Count -eq 0))
         $archiveAgeSec = $null
         $createdDto = [DateTimeOffset]::MinValue
-        if (-not [string]::IsNullOrWhiteSpace($verified.createdAtUtc) -and
-            [DateTimeOffset]::TryParse($verified.createdAtUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$createdDto)) {
-            $archiveAgeSec = [Math]::Max(0, [int][Math]::Round(([DateTimeOffset]::UtcNow - $createdDto).TotalSeconds))
+        $createdAtSkewSec = $null
+        $freshnessStatus = 'invalid_timestamp'
+        $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+        $createdAtValid = [DateTimeOffset]::TryParseExact($verified.createdAtUtc, "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+            [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$createdDto)
+        if ($createdAtValid) {
+            $now = [DateTimeOffset]::UtcNow
+            $archiveAgeSec = [long][Math]::Round(($now - $createdDto).TotalSeconds)
+            $freshnessStatus = if ($createdDto -gt $now.AddSeconds(60)) { 'future_timestamp' } else { 'ok' }
+            if ($null -ne $archiveWriteUtc) {
+                $createdAtSkewSec = [long][Math]::Round(($createdDto.UtcDateTime - $archiveWriteUtc).TotalSeconds)
+            }
         }
         if ($Strict -and -not $snapshotMatch) {
             throw ('BACKUP_DRILL_SNAPSHOT_DRIFT:' + ($rpoMismatchPaths -join ','))
@@ -1179,6 +1195,9 @@ function Test-DfBackupRestoreDrill {
             snapshotMatch     = $snapshotMatch
             rpoTargetOk       = $snapshotMatch
             archiveAgeSec     = $archiveAgeSec
+            createdAtValid    = $createdAtValid
+            createdAtSkewSec  = $createdAtSkewSec
+            freshnessStatus   = $freshnessStatus
             rpoMismatchPaths  = @($rpoMismatchPaths)
             diff              = [ordered]@{
                 added    = @($added)
