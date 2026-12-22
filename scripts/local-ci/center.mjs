@@ -1,5 +1,5 @@
 import {createServer} from 'node:http';
-import {execFileSync,spawn} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -8,6 +8,7 @@ import {openQueue} from './queue.mjs';
 import {profile,verifyStored,runDirs} from './evidence.mjs';
 const home=fileURLToPath(new URL('.',import.meta.url));
 const root=join(home,'../../..'),key=randomBytes(24).toString('hex');
+import {project,lookup,runWorker} from './center-runtime.mjs';
 const db=openQueue(join(home,'queue.sqlite'));
 const git=()=>execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8',windowsHide:true}).trim();
 const approved=new Set(process.argv.slice(2));
@@ -33,22 +34,24 @@ function launch(os,sha,retry){
   const args=['control.mjs','run',sha];
   if(os==='ubuntu')args.push('--ubuntu');
   if(retry)args.push('--retry');
-  const child=spawn(process.execPath,args,{cwd:home,windowsHide:true,stdio:['ignore','pipe','pipe']});
-  let log='';
-  for(const stream of [child.stdout,child.stderr])stream.on('data',d=>{log=(log+d).slice(-2000);});
-  child.on('error',()=>{last='Worker error';});
-  child.on('close',code=>{last=os+' · '+sha.slice(0,10)+' · '+(code===0?'PASS':log.trim().slice(-180));active=null;});
+  runWorker(home,args,result=>{
+    last=os+' · '+sha.slice(0,10)+' · '+result;
+    active=null;
+  });
 }
 function sync(){
   remote=null;
-  const data=JSON.parse(execFileSync('gh',['pr','view','--repo','g0ldenc0de2027/OSINT-and-DEEP-RESEARCH-PARSER',
-    ...[execFileSync('git',['branch','--show-current'],{cwd:root,encoding:'utf8'}).trim()],
-    '--json','number,headRefOid,baseRefOid,state,isDraft,statusCheckRollup'],{cwd:root,timeout:20000,encoding:'utf8',windowsHide:true}));
-  remote={number:data.number,head:data.headRefOid,base:data.baseRefOid,state:data.state,draft:data.isDraft,
-    checks:data.statusCheckRollup.map(c=>[c.name||c.context,c.conclusion||c.status||c.state]),at:new Date().toISOString()};
+  try{remote=lookup(root);}
+  catch{last='Нет однозначного открытого PR. Проверьте ветку, origin и доступ к GitHub.';}
 }
 function state(){
   const sha=git(),p=profile(sha);
+  if(remote){
+    try{
+      const current=project(root);
+      if(current.repo!==remote.repo||current.branch!==remote.branch||sha!==remote.sha)remote=null;
+    }catch{remote=null;}
+  }
   const runs=[];
   for(const f of runDirs(home)){
     if(!f.isDirectory()||!f.name.startsWith(sha.slice(0,12)+'-')||!/^\w{12}-[a-f0-9]{8}$/.test(f.name))continue;

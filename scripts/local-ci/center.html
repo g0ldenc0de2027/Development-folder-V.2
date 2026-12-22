@@ -1,5 +1,5 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RadarScout · Локальные проверки</title>
+<title>DF · Локальные проверки</title>
 <style>
 *{box-sizing:border-box}body{background:#101823;color:#eaf2ff;font:16px/1.5 system-ui;margin:4% auto;width:min(94%,1100px)}
 header,section{background:#182534;padding:22px;border:1px solid #33495d;border-radius:14px;margin:16px 0}h1,h2{margin:0 0 12px}h2{font-size:18px}
@@ -7,7 +7,7 @@ small,code{color:#a5c4de;overflow-wrap:anywhere}button,select{border:1px solid #
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.metric{font-size:24px;font-weight:650}section{overflow:auto}
 table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:10px;border-bottom:1px solid #33495d;white-space:nowrap}.ok{color:#65e7bb}.bad{color:#ffbc89}output{display:block;overflow-wrap:anywhere}
 </style>
-<header><small>RADARSCOUT PRO / LOCAL CI</small><h1>Центр проверок</h1><code id="sha"></code>
+<header><small>DF / LOCAL CI</small><h1>Центр проверок</h1><code id="sha"></code>
 <p id="mode"></p><button id="windows">Запустить Windows</button><button id="ubuntu">Запустить Ubuntu</button><button id="sync">Сверить с GitHub</button><output id="info"></output></header>
 <div class="grid" id="cards"></div>
 <section><h2>Проверки GitHub</h2><div id="remote">Запросите сверку с GitHub</div></section>
@@ -49,7 +49,7 @@ async function update(action='status'){
  $('builds').textContent=d.builds.join(' · ')||'Нет проверенных сборок';
  if(d.remote){
  const r=d.remote;
- $('remote').replaceChildren(el('p','PR #'+r.number+' · '+r.state+' · '+(r.head===d.sha?'SHA совпадает':'SHA изменился')+' · '+new Date(r.at).toLocaleString('ru')), ...r.checks.map(c=>el('div',c.join(' · '),c[1]==='SUCCESS'?'ok':'bad')));
+ $('remote').replaceChildren(el('p',r.repo+' · '+r.branch+' · PR #'+r.number+' · '+r.state+' · '+(r.head===d.sha?'SHA совпадает':'SHA изменился')+' · '+new Date(r.at).toLocaleString('ru')), ...r.checks.map(c=>el('div',c.join(' · '),c[1]==='SUCCESS'?'ok':'bad')));
  }else $('remote').textContent='Нет актуальной сверки';
  }catch{$('info').textContent='Запрос не выполнен. Проверьте доступ и состояние контроллера.'}
 }

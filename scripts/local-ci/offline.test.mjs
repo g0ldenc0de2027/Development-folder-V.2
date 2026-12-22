@@ -48,6 +48,35 @@ test('repair either replica, block loss and reject unapproved manifest', t=>{
   assert.match(r.stdout,/APPROVAL/)
   assert.doesNotMatch(r.stdout,/original/)
 })
+test('Center scopes GitHub to the origin and exact branch, including numeric names', async () => {
+  const {lookup}=await import('./center-runtime.mjs')
+  let branch='42', origin='git@github.com:example/project.git', calls=0
+  const run=(bin,args)=>{
+    if(bin==='git') return {remote:origin,branch,'rev-parse':'a'.repeat(40)}[args[0]]
+    calls++
+    assert.equal(args[args.indexOf('--repo')+1],'github.com/example/project')
+    assert.ok(args.includes('--head=42'))
+    return JSON.stringify([{headRefName:branch,isCrossRepository:false,statusCheckRollup:[],number:1}])
+  }
+  assert.equal(lookup('.',run).number,1)
+  for(branch of ['', '--help']) assert.throws(()=>lookup('.',run),/BRANCH_REQUIRED/)
+  branch='42'
+  origin='https://example.invalid/example/project'
+  assert.throws(()=>lookup('.',run),/UNSUPPORTED_ORIGIN/)
+  assert.equal(calls,1)
+})
+
+test('Center releases a failed worker once even if close follows error',async()=>{
+  const {runWorker}=await import('./center-runtime.mjs')
+  const {EventEmitter}=await import('node:events')
+  const worker=new EventEmitter(), events=[]
+  runWorker('.',[],v=>events.push(v),()=>worker)
+  worker.emit('error',new Error('start'))
+  worker.emit('close',0)
+  runWorker('.',[],v=>events.push(v),()=>{throw Error('start')})
+  assert.deepEqual(events,['Worker error','Worker error'])
+})
+
 test('isolation boundaries and resource pressure',()=>{
   const args=linuxArgs('/tmp/kit',image)
   assert.equal(args[args.indexOf('--network')+1],'none')
