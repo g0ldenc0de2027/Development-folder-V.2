@@ -1,7 +1,6 @@
 # T-455 — Design System Linter: кнопка «Авто-исправить (--fix)» и 8-осевая рубрика 0..4
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-455-ds-linter-autofix-rubric.md`

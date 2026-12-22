@@ -1,7 +1,6 @@
 # T-458 — Local CI P3 - isolated offline runners
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-458-offline-runners.md`

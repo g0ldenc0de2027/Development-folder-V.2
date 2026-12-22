@@ -3535,6 +3535,17 @@ test('T-283: GitHub Copilot adapter, JSON-RPC Free/Pro models, SQLite telemetry,
   assert.ok(uiHtml.includes('@testuser'), 'UI should render Copilot login handle');
 });
 
+test('WB-03: provider catalog keeps user paths out and uses the portable ZCode wrapper', async () => {
+  const raw = await fs.readFile(path.join(CC_ROOT, 'providers-catalog.json'), 'utf8');
+  const catalog = JSON.parse(raw, (key, value) => {
+    const personal = /[A-Za-z]:\\Users\\|\/Users\/|\/home\//i;
+    assert.doesNotMatch(key, personal);
+    if (typeof value === 'string') assert.doesNotMatch(value, personal);
+    return value;
+  });
+  assert.equal(catalog.providers.find((p) => p.id === 'zcode').defaultArgs[0], 'scripts/zcode-cli.mjs');
+});
+
 test('T-284: ZCode adapter, rate-limit quota detection, SQLite telemetry, KV envelope, Multi-Slot 2x, and UI gauge work accurately', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-zcode-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

@@ -5,7 +5,9 @@
 
 **Редакция пакета и редакции файлов.** Версия в policy-lock описывает набор закреплённых файлов. Редакция в заголовке описывает конкретный файл: в данном снимке индекс и модуль 06 имеют редакцию 0.6.0, остальные шесть модулей — 0.5.1. Это не требует выравнивания заголовков: целостность подтверждают совпадающие SHA-256 всех восьми файлов. Версию продукта этот пакет не задаёт.
 
-| Правило | Механизм / свидетельство (`KB` и `V2 1.0.0-v3.19`) | Охват и честный пробел |
+**Актуальные счётчики реестра:** `41 MCP`, `32 KB`, `22 CLI`, `9 профилей`.
+
+| Правило | Механизм / свидетельство (`KB` и `V2 1.0.0-v3.27`) | Охват и честный пробел |
 |---|---|---|
 | 1 | `scripts/kb.ps1`, Schema 2 `catalog.json`, `df kb index/recall/graph/promote/inbox/accept`, `kb-lite`/`kb-mcp`/`kb-chunks`/`kb-graph`/`kb-inbox` | Работает локально с FTS5 (`winsqlite3.dll`), темпоральными рёбрами, ACL/audience на уровне записей и федерацией `-IncludeShared` + `data/knowledge/inbox/`. Пробелы: ручной `promote`/`accept`, parser isolation/OCR-ASR для вложений — future `v2.0` scope |
 | 2 | `df task new/index/audit/gc`, карточки `tasks/T-*.md`, ограниченный scope-review | Автоматизирован аудит зависших карточек и branch/worktree гигиена; глубокий смысловой аудит выполняется по триггерам |
@@ -17,7 +19,7 @@
 | 8 | `config/runtime-support.json`, `config/security/tools.json`, `df doctor -Release`, `verify-runtime.ps1` | Жёсткая проверка PowerShell 7.6 LTS, Windows 11/Server 2025, Node и pinned security tools. Не сканирует произвольные внешние глобальные пакеты |
 | 9 *(черновик)* | `AGENTS.md`, `df agents sync --DryRun`, `docs/local-knowledge.md`, локальные skills в `.agents/` / `.gemini/` | Черновой статус сохранён до отдельного утверждения владельцем; автоматической установки/валидации сторонних маркетплейс-плагинов нет |
 | 10 *(черновик)* | `.gitignore`, `.worktrees/`, fail-closed очистка в `df task gc` и `df kb inbox`, запрет age-based удаления | Черновой статус сохранён до отдельного утверждения владельцем; внешние каталоги и `refs/backup/*`/`stash`/`inbox` не удаляются автоматически |
-| 11 *(черновик)* | Версионированные CLI/JSON-контракты (`df`, `kb.ps1`), `df-mcp` (30 инструментов), `Test-CleanJson`, параметризованный SQLite | Черновой статус сохранён; прикладные шаблоны БД/worker-сервисов конкретных стеков подключаются через `df profile` |
+| 11 *(черновик)* | Версионированные CLI/JSON-контракты (`df`, `kb.ps1`), `df-mcp` (41 инструмент), `Test-CleanJson`, параметризованный SQLite | Черновой статус сохранён; прикладные шаблоны БД/worker-сервисов конкретных стеков подключаются через `df profile` |
 | 12 | `.githooks/pre-commit`, `.githooks/pre-push`, `scripts/github/verify-settings.ps1`, `merge-reviewed-pr.ps1`, tag ruleset `v*`, `df backup` + ECDSA P-256 | Активный ruleset для `main` и `v*`, fail-closed squash preflight, подписанный release bundle. Локальный admin остаётся корнем доверия (no-App модель) |
 | 13 | `spec/ТЗ.md`, `spec/СОСТОЯНИЕ.md`, `df task index/audit`, `Project Viewer` DORA/progress/forecast, `df handover preview` | Честное разделение `READY` (`V3`) и `DRAFT / NOT READY` (`v2.0`), детерминированный прогноз без обещаний без evidence |
 | 14 | `gitleaks` all-object stream (`NUL-to-LF`), pinned archive SHA-256, NTFS ACL, PII scanner (`kb-pii.py`), zip-bomb/XXE guards в `kb ingest`, ECDSA P-256 key pinning | Высокое покрытие контрольной плоскости и хранилища знаний. Облачный HSM и автоматический security-watch daemon остаются в backlog (`NOT COVERED`) |

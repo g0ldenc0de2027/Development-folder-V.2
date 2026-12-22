@@ -1,7 +1,6 @@
 # T-451 — Audit A3 Remediation Wave B: Template Upgrade Atomicity (`R04`–`R05`) & ARBITER Ledger Integrity (`O01`–`O08`)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-451-audit-wave-b-template-upgrade-arbiter-o01-o08.md`

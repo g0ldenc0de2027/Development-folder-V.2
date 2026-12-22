@@ -4,7 +4,9 @@
   "scanRoots": [
     "scripts",
     "control-center/src",
-    "orchestrator/src"
+    "orchestrator/src",
+    "desktop/src",
+    "control-center/design-system"
   ],
   "extensions": [
     ".ps1",
