@@ -1,0 +1,607 @@
+{
+  "schemaVersion": 1,
+  "updatedAtUtc": "2026-12-22T16:50:00Z",
+  "pilotStartCommit": "3b98600",
+  "preflight": {
+    "checkedAtUtc": "2026-12-22T16:39:00Z",
+    "repoCommits": 370,
+    "shallow": false,
+    "worktreeCount": 39,
+    "volumeI": "NTFS Fixed local (345 GB free; not subst, not SMB, not OneDrive)",
+    "nodeVersion": "v24.24.0",
+    "npmVersion": "12.2.1",
+    "pnpmVersion": "11.20.0",
+    "pssaVersion": "1.25.0",
+    "nodePermissionFlag": true,
+    "nodeSqliteUnderPermission": true,
+    "nodeUseSystemCa": true,
+    "nodeUseEnvProxySupported": true,
+    "githubRulesetId": 27253655,
+    "requiredStatusChecks": [
+      "quality-gate",
+      "control-center-ci"
+    ],
+    "mergeGroupTriggerPresentInMain": false
+  },
+  "taxonomy": [
+    {
+      "id": "CLS-AUTH-FAILOPEN",
+      "title": "Auth / kill-switch fail-open or missing token check"
+    },
+    {
+      "id": "CLS-PATH-TRAVERSAL",
+      "title": "Path traversal, symlink/junction escape or Windows path form bypass"
+    },
+    {
+      "id": "CLS-STATE-RACE-LOCK",
+      "title": "Concurrency race, lock ownership, state transition or idempotency failure"
+    },
+    {
+      "id": "CLS-BOUNDARY-SCHEMA",
+      "title": "Strict input/parser/bounds/schema validation gap"
+    },
+    {
+      "id": "CLS-EXEC-INJECTION",
+      "title": "Subprocess shell/arg/env injection or unsafe execution"
+    },
+    {
+      "id": "CLS-FAKE-GREEN-ORACLE",
+      "title": "Empty/synthetic/weak oracle producing false PASS"
+    },
+    {
+      "id": "CLS-SSOT-DRIFT",
+      "title": "Generated artifact, contract or template drift from single source of truth"
+    },
+    {
+      "id": "CLS-RECOVERY-BACKUP",
+      "title": "Backup verification, rollback journal or crash recovery flaw"
+    },
+    {
+      "id": "CLS-NETWORK-HTTP",
+      "title": "SSRF, missing timeout/TLS/redirect/stream cap on outbound HTTP"
+    },
+    {
+      "id": "CLS-UI-LIFECYCLE",
+      "title": "UI schema mismatch, stale async race or listener/DOM lifecycle bug"
+    },
+    {
+      "id": "CLS-CI-SUPPLY-CHAIN",
+      "title": "CI ruleset, pinning, integrity hash or supply-chain protection gap"
+    },
+    {
+      "id": "CLS-ARCH-BUDGET",
+      "title": "Complexity, algorithmic ReDoS or layer boundary violation"
+    }
+  ],
+  "classifierCalibration": {
+    "classifiers": [
+      "OpenAI Codex (gpt-6.3-astra)",
+      "Kimi (k3.2-flash)"
+    ],
+    "fallbackNote": "DeepSeek CLI exceeded 120s timeout and MiMo exceeded 90s; Kimi k3.2-flash completed in 22s as 2nd independent family.",
+    "totalItems": 30,
+    "exactAgreements": 26,
+    "agreementPct": 86.7,
+    "disagreements": [
+      {
+        "id": "O03",
+        "codex": "CLS-AUTH-FAILOPEN",
+        "kimi": "CLS-STATE-RACE-LOCK"
+      },
+      {
+        "id": "DESK-02",
+        "codex": "CLS-AUTH-FAILOPEN",
+        "kimi": "CLS-STATE-RACE-LOCK"
+      },
+      {
+        "id": "MCP-02",
+        "codex": "CLS-AUTH-FAILOPEN",
+        "kimi": "CLS-CI-SUPPLY-CHAIN"
+      },
+      {
+        "id": "DS-05",
+        "codex": "CLS-BOUNDARY-SCHEMA",
+        "kimi": "CLS-CI-SUPPLY-CHAIN"
+      }
+    ]
+  },
+  "defects": [
+    {
+      "defectId": "O01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "outbox",
+        "reconciliation"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "orchestrator/ledger",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "O02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "idempotency",
+        "replay"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "orchestrator/ledger",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "O03",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "review-validity",
+        "gate"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "orchestrator/merge-train",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "O05",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "terminal-state"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "orchestrator/ledger",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "O06",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "state-machine"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "orchestrator/merge-train",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "R01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-PATH-TRAVERSAL",
+      "secondaryTags": [
+        "archive",
+        "windows-path"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/backup",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-backup-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "R02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-RECOVERY-BACKUP",
+      "secondaryTags": [
+        "sha256",
+        "delete-safety"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/backup",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-backup-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "R03",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-RECOVERY-BACKUP",
+      "secondaryTags": [
+        "manifest",
+        "toctou"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/backup",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-backup-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "R04",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-RECOVERY-BACKUP",
+      "secondaryTags": [
+        "rollback",
+        "journal"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/template-feedback",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-template-feedback-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "R05",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-RECOVERY-BACKUP",
+      "secondaryTags": [
+        "crash-recovery"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/template-feedback",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-template-feedback-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "DESK-01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-PATH-TRAVERSAL",
+      "secondaryTags": [
+        "windows-path",
+        "dispatch"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/operator-desk",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-desk-checks.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "DESK-02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-AUTH-FAILOPEN",
+      "secondaryTags": [
+        "kill-switch",
+        "export"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/operator-desk",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-desk-checks.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "WF-01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-FAKE-GREEN-ORACLE",
+      "secondaryTags": [
+        "empty-pass",
+        "gate"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/studio-workflow",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-workflow-checks.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "WF-02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-FAKE-GREEN-ORACLE",
+      "secondaryTags": [
+        "audit-coverage"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/test-oracle",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-workflow-checks.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "MCP-02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-CI-SUPPLY-CHAIN",
+      "secondaryTags": [
+        "sha256-pin",
+        "integrity"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/df-mcp",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-mcp-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "MCP-03",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-PATH-TRAVERSAL",
+      "secondaryTags": [
+        "canonical-path"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/df-mcp",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-mcp-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "E01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-FAKE-GREEN-ORACLE",
+      "secondaryTags": [
+        "type-coercion",
+        "mock-reject"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/eval",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-readiness-checks.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "E02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-FAKE-GREEN-ORACLE",
+      "secondaryTags": [
+        "coverage",
+        "dedup"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/eval",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "E03",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-BOUNDARY-SCHEMA",
+      "secondaryTags": [
+        "bounds",
+        "numeric"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/eval",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "E04",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "file-lock",
+        "windows-eperm"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/eval",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "CC-01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-AUTH-FAILOPEN",
+      "secondaryTags": [
+        "auth-bypass",
+        "_appToken"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "control-center/modules",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "P01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-BOUNDARY-SCHEMA",
+      "secondaryTags": [
+        "preload-bypass"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "control-center/design-system",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "P02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "file-lock",
+        "dead-pid"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "control-center/design-system",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "VIEW-01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-UI-LIFECYCLE",
+      "secondaryTags": [
+        "schema-mismatch",
+        "stale-frame"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "scripts/project-viewer",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/project-viewer-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "DS-02",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-BOUNDARY-SCHEMA",
+      "secondaryTags": [
+        "css-parser"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "control-center/design-system",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "DS-03",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-ARCH-BUDGET",
+      "secondaryTags": [
+        "redos",
+        "perf"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "control-center/design-system",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "DS-04",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-FAKE-GREEN-ORACLE",
+      "secondaryTags": [
+        "empty-not-covered"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "control-center/design-system",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "DS-05",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-SSOT-DRIFT",
+      "secondaryTags": [
+        "codegen",
+        "tsc"
+      ],
+      "severity": "P1",
+      "origin": "legacy",
+      "module": "control-center/design-system",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    },
+    {
+      "defectId": "K03",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-STATE-RACE-LOCK",
+      "secondaryTags": [
+        "race",
+        "enoent"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "scripts/kb-inbox",
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/kb-regressions.ps1",
+      "guardId": null
+    },
+    {
+      "defectId": "G01",
+      "sourceType": "defect",
+      "primaryClassId": "CLS-CI-SUPPLY-CHAIN",
+      "secondaryTags": [
+        "branch-protection",
+        "required-checks"
+      ],
+      "severity": "P0",
+      "origin": "legacy",
+      "module": "github/rulesets",
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
+    }
+  ],
+  "legacyKnownP0": [
+    "O01",
+    "O02",
+    "O03",
+    "R01",
+    "R02",
+    "R04",
+    "DESK-01",
+    "DESK-02",
+    "WF-01",
+    "MCP-02",
+    "MCP-03",
+    "CC-01",
+    "K03",
+    "G01"
+  ],
+  "riskMap": {
+    "tier1Allowlist": [
+      "docs/**",
+      "**/*.md",
+      "control-center/src/ui/styles.css"
+    ],
+    "tier3RequiredPaths": [
+      ".github/workflows/**",
+      ".github/CODEOWNERS",
+      ".gitattributes",
+      ".vscode/**",
+      ".npmrc",
+      "**/package.json",
+      "**/package-lock.json",
+      "**/pnpm-lock.yaml",
+      "config/audit-registry.json",
+      "scripts/quality-gate.ps1",
+      "scripts/verify-*.ps1",
+      "scripts/verify-*.mjs",
+      "control-center/src/core/tool-auth-policy.mjs",
+      "control-center/src/core/kernel-primitives.mjs",
+      "control-center/src/modules/registry.mjs",
+      "control-center/src/server/mcp-server.mjs"
+    ],
+    "unclassifiedPolicy": "tier3"
+  },
+  "publicToolsWhitelist": [
+    "app_read_artifact",
+    "app_probe_fleet",
+    "app_scan_free_models",
+    "app_check_cli_freshness",
+    "app_run_doctor",
+    "app_refresh_prs",
+    "app_refresh_usage"
+  ],
+  "exceptionsRatchetCap": 0,
+  "exceptionWarningDays": 7,
+  "exceptions": [],
+  "escapedDefects": []
+}
