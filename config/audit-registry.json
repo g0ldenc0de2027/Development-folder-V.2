@@ -544,9 +544,9 @@
       "severity": "P0",
       "origin": "legacy",
       "module": "github/rulesets",
-      "regressionProof": "fixture",
-      "regressionTestId": "tests/df-layer-boundary-checks.ps1",
-      "guardId": "G-01"
+      "regressionProof": "none",
+      "regressionTestId": null,
+      "guardId": null
     }
   ],
   "legacyKnownP0": [
@@ -586,6 +586,7 @@
       "scripts/verify-*.mjs",
       "control-center/src/core/tool-auth-policy.mjs",
       "control-center/src/core/kernel-primitives.mjs",
+      "control-center/src/core/platform-adapters.mjs",
       "control-center/src/modules/registry.mjs",
       "control-center/src/server/mcp-server.mjs"
     ],

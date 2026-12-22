@@ -158,16 +158,21 @@ foreach ($e in $exceptions) {
     }
 }
 
-# 4b. Preflight drift guard: verify mergeGroupTriggerPresentInMain matches actual workflow when present
+# 4b. Preflight drift guard: verify mergeGroupTriggerPresentInMain matches actual workflow (fail-closed)
 $qgWfPath = Join-Path $RepoRoot '.github/workflows/quality-gate.yml'
-if ($null -ne $reg.preflight -and (Test-Path -LiteralPath $qgWfPath -PathType Leaf)) {
-    $qgText = [IO.File]::ReadAllText($qgWfPath, $utf8Strict)
-    $actualMergeGroup = [bool]($qgText -match '(?m)^\s*merge_group:\s*$')
-    $claimedProp = $reg.preflight.PSObject.Properties['mergeGroupTriggerPresentInMain']
-    if ($null -ne $claimedProp) {
-        $claimedMergeGroup = [bool]$claimedProp.Value
-        if ($claimedMergeGroup -ne $actualMergeGroup) {
-            $errors.Add("PREFLIGHT_MERGE_GROUP_DRIFT: registry=$claimedMergeGroup actual=$actualMergeGroup")
+if ($null -ne $reg.preflight) {
+    if (-not (Test-Path -LiteralPath $qgWfPath -PathType Leaf)) {
+        $errors.Add('PREFLIGHT_WORKFLOW_MISSING: .github/workflows/quality-gate.yml')
+    } else {
+        $qgText = [IO.File]::ReadAllText($qgWfPath, $utf8Strict)
+        $actualMergeGroup = [bool]($qgText -match '(?m)^  merge_group:\s*$|^on:\s*\[[^\]]*\bmerge_group\b')
+        $claimedProp = $reg.preflight.PSObject.Properties['mergeGroupTriggerPresentInMain']
+        if ($null -ne $claimedProp) {
+            if ($claimedProp.Value -isnot [bool]) {
+                $errors.Add("PREFLIGHT_MERGE_GROUP_INVALID_TYPE: expected JSON boolean, got $($claimedProp.Value.GetType().Name)")
+            } elseif ([bool]$claimedProp.Value -ne $actualMergeGroup) {
+                $errors.Add("PREFLIGHT_MERGE_GROUP_DRIFT: registry=$($claimedProp.Value) actual=$actualMergeGroup")
+            }
         }
     }
 }
