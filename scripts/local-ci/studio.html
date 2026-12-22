@@ -21,6 +21,8 @@ error:['Состояние изменилось или нет связи. Обн
 ready:['Снимок обновлён','Snapshot updated'],cpu:['Логические процессоры','Logical CPUs'],ram:['Свободная память','Free memory'],disk:['Свободно на диске','Disk free'],
 needs:['Зависимости','Dependencies'],attempt:['Попытка','Attempt'],queued:['В очереди','Queued'],running:['Выполняется','Running'],held:['Приостановлено','Held'],failed:['Ошибка','Failed'],verifying:['Ожидает проверки','Awaiting verification'],interrupted:['Прервано','Interrupted'],blocked:['Заблокировано','Blocked'],until:['Аренда до','Lease until'],limit:['Последние 500 запусков и 2000 событий','Latest 500 runs and 2000 events'],independent:['Отдельный комплект доказательств','Separate evidence bundle']}
 let en=0,tab='queue',data,selected='',busy=false
+labels.invalid_plan=['План повреждён. Управление заблокировано.','Invalid plan. Controls disabled.']
+labels.preview_limit=['Достигнут лимит просмотра','Preview limit reached']
 const t=k=>Object.hasOwn(labels,k)?labels[k][en]:k
 function add(parent,tag,text,fn){
  const el=document.createElement(tag);el.textContent=text

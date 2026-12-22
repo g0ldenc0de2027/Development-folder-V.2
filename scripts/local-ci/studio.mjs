@@ -1,11 +1,31 @@
-import {openDispatcher,compilePlan} from './dispatcher.mjs'
+import {openDispatcher,compilePlan,storedPlan} from './dispatcher.mjs'
 import {verify,afterMerge} from './admission.mjs'
 import {createServer} from 'node:http'
 import {randomBytes} from 'node:crypto'
 import {readFileSync,statfsSync} from 'node:fs'
 import {dirname,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
+import {lstat,open} from 'node:fs/promises'
 import os from 'node:os'
+
+export async function readBundle(path) {
+  const limit=1024*1024
+  if(!(await lstat(path)).isFile()) throw Error('INVALID_REPORT')
+  const file=await open(path,'r')
+  try {
+    const info=await file.stat()
+    if(!info.isFile() || info.size>limit) throw Error('INVALID_REPORT')
+    const bytes=Buffer.alloc(info.size+1)
+    let used=0
+    while(used<bytes.length) {
+      const {bytesRead}=await file.read(bytes,used,bytes.length-used,null)
+      if(!bytesRead) break
+      used+=bytesRead
+    }
+    if(used!==info.size) throw Error('REPORT_CHANGED')
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,used)))
+  } finally { await file.close() }
+}
 
 export function snapshot(board) {
   const alerts=new Map()
@@ -14,8 +34,11 @@ export function snapshot(board) {
     if(!alerts.has(key)) alerts.set(key,{...event,count:0})
     alerts.get(key).count++
   }
-  const runs=board.runs.map(({body,latest,...run})=>{
-    const {head,jobs}=JSON.parse(body)
+  const runs=board.runs.map(({body,latest,limited,...run})=>{
+    const plan=storedPlan({body,project:run.project,plan:run.plan})
+    if(!plan) return {...run,head:'',jobs:[],actions:[],state:limited?run.state:'blocked',
+      reason:limited?'preview_limit':'invalid_plan'}
+    const {head,jobs}=plan
     const actions=run.state==='queued'?['hold']:run.state==='held'?['resume']:
       latest && ['failed','interrupted','blocked'].includes(run.state)?['retry']:[]
     return {...run,head,jobs,actions,reason:board.events.find(e=>e.run===run.id)?.kind??run.state}
@@ -27,7 +50,9 @@ export function snapshot(board) {
 export function serve(db,view) {
   const key=randomBytes(32).toString('hex')
   const page=readFileSync(new URL('studio.html',import.meta.url),'utf8').replaceAll('__KEY__',key)
-  const server=createServer((req,res)=>{
+  const server=createServer({headersTimeout:10000,requestTimeout:15000},async(req,res)=>{
+    if(req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)!==0)
+      return res.writeHead(413,{Connection:'close'}).end()
     const host='127.0.0.1:'+server.address().port
     res.setHeader('Cache-Control','no-store')
     res.setHeader('Content-Security-Policy',"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-"+key+"'; frame-ancestors 'none'; base-uri 'none'")
@@ -42,7 +67,8 @@ export function serve(db,view) {
         if(!action) return res.writeHead(404).end()
         db.control(action[2],action[1],Number(action[3]))
       }
-      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(view()))
+      const payload=JSON.stringify(await view())
+      res.writeHead(200,{'Content-Type':'application/json'}).end(payload)
     } catch { res.writeHead(409).end() }
   })
   return server
@@ -59,13 +85,13 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       jobs:['check','test'].map((id,i)=>({id,action:id,needs:i?['check']:[],platform:'linux',timeoutSec:60}))}
     db.submit(input,compilePlan(input,new Set(['check','test'])).digest,'demo')
   }
-  function view() {
+  async function view() {
     const disk=statfsSync(dirname(resolve(file)))
     const data=snapshot(db.board())
     data.resources={cpu:os.availableParallelism(),free:os.freemem(),disk:disk.bavail*disk.bsize}
     if(report) {
       try {
-        const {policy,reports,checks,actual}=JSON.parse(readFileSync(report,'utf8'))
+        const {policy,reports,checks,actual}=await readBundle(report)
         const proof=verify(policy,reports,checks)
         data.review={...proof,repository:policy.repository,head:policy.head,
           result:actual?afterMerge(policy,actual):'VERIFIED'}
@@ -77,7 +103,6 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const server=serve(db,view)
     server.listen(0,'127.0.0.1',()=>console.log('http://127.0.0.1:'+server.address().port))
   } else {
-    console.log(JSON.stringify(view()))
-    db.close()
+    try { console.log(JSON.stringify(await view())) } finally { db.close() }
   }
 }

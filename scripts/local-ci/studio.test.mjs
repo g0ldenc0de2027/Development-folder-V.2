@@ -52,6 +52,70 @@ test('R22–24 changed base, revoked decision, lost response and newer branch',a
   assert.equal(afterMerge(p,{...main,tree:p.head}),'INCIDENT')
   assert.equal(afterMerge(p,{...main,branch:p.tree}),'KEEP_BRANCH')
 })
+test('Studio isolates damaged records and refuses control without changing history',async t=>{
+  const {DatabaseSync}=await import('node:sqlite')
+  const {compilePlan}=await import('./dispatcher.mjs')
+  const dir=mkdtempSync(join(tmpdir(),'studio-record-'))
+  const path=join(dir,'db.sqlite')
+  const actions=new Set(['check','test'])
+  const db=openDispatcher(path,{actions})
+  const raw=new DatabaseSync(path)
+  t.after(()=>{raw.close();db.close();rmSync(dir,{recursive:true,force:true})})
+  db.register('example','sample',dir)
+  const submit=head=>{
+    const input={project:'example',head:head.repeat(40),base:'b'.repeat(40),tree:'c'.repeat(40),
+      profile:'1'.repeat(64),policy:'2'.repeat(64),environment:'3'.repeat(64),
+      jobs:[{id:'check',action:'check',needs:[],platform:'linux',timeoutSec:60}]}
+    return db.submit(input,compilePlan(input,actions).digest,head)
+  }
+  const bad=submit('a'),good=submit('d')
+  const history=db.history(bad)
+  const rows=raw.prepare('SELECT body,digest FROM plans ORDER BY rowid').all()
+  for(const body of ['{private','{}',rows[1].body,'x'.repeat(5*1024*1024+1)]) {
+    raw.prepare('UPDATE plans SET body=? WHERE digest=?').run(body,rows[0].digest)
+    const board=db.board()
+    if(body.length>5242880) assert.equal(board.runs.find(r=>r.id===bad).body,null)
+    const view=snapshot(board)
+    const blocked=view.runs.find(r=>r.id===bad)
+    assert.equal(blocked.reason,'invalid_plan')
+    assert.deepEqual(blocked.actions,[])
+    assert.deepEqual(blocked.jobs,[])
+    assert.equal(blocked.head,'')
+    assert.equal(JSON.stringify(view).includes('private'),false)
+    assert.deepEqual(view.runs.find(r=>r.id===good).actions,['hold'])
+    for(const action of ['hold','resume','retry'])
+      assert.throws(()=>db.control(bad,action,blocked.revision),/INVALID_PLAN/)
+    assert.deepEqual(db.history(bad),history)
+  }
+  assert.equal(db.claim().run,good)
+  submit('e')
+  submit('f')
+  raw.exec("UPDATE plans SET body=body || printf('%4500000s','') WHERE digest<>(SELECT digest FROM plans ORDER BY rowid LIMIT 1)")
+  const limited=snapshot(db.board()).runs.find(r=>r.id===good)
+  assert.equal(limited.reason,'preview_limit')
+  assert.equal(limited.state,'running')
+  assert.deepEqual(limited.actions,[])
+})
+
+test('Report size boundary, decoding, closure and blocked CLI fallback',async t=>{
+  const {readBundle}=await import('./studio.mjs')
+  const {writeFileSync}=await import('node:fs')
+  const dir=mkdtempSync(join(tmpdir(),'studio-report-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const path=join(dir,'report.json')
+  const data='{}'.padEnd(1024*1024)
+  writeFileSync(path,data)
+  assert.deepEqual(await readBundle(path),{})
+  writeFileSync(path,data+' ')
+  await assert.rejects(readBundle(path),/INVALID_REPORT/)
+  const result=spawnSync(process.execPath,[join(import.meta.dirname,'studio.mjs'),'demo',join(dir,'pilot.sqlite'),path],{encoding:'utf8'})
+  assert.equal(result.status,0,result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout).review,{result:'BLOCKED'})
+  writeFileSync(path,Buffer.from([34,255,34]))
+  await assert.rejects(readBundle(path),TypeError)
+  await assert.rejects(readBundle(dir),/INVALID_REPORT/)
+})
+
 test('R26 group 100 events without dropping recovery',()=>{
   const events=Array.from({length:100},()=>({run:'a',kind:'blocked'}))
   events.unshift({run:'a',kind:'recovered'})
@@ -77,6 +141,9 @@ test('R25 R27 HTTP and CLI parity, origin checks, hold across restart and retry'
   assert.equal((await fetch(origin+'/hold/'+run,{method:'POST'})).status,403)
   const rev=()=>db.history(run).at(-1).seq
   const stale=cli('show').runs[0].revision
+  const rejected=await fetch(origin+'/hold/'+run+'/'+stale,{method:'POST',headers:{origin,'x-studio':key},body:'unexpected'})
+  assert.equal(rejected.status,413)
+  assert.equal(rev(),stale)
   for(let i=0;i<10;i++){
     const state=await (await post((i%2?'resume/':'hold/')+run+'/'+rev())).json()
     assert.deepEqual(state.runs,cli('show').runs)

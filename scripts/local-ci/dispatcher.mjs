@@ -16,6 +16,21 @@ function fields(value, allowed) {
     Object.keys(value).every(k => allowed.includes(k)), 'BAD_FIELDS');
 }
 
+const maxPlanBytes = 5 * 1024 * 1024;
+const boundedBody = `CASE WHEN length(CAST(body AS BLOB)) <= ${maxPlanBytes} THEN body END AS body`;
+
+export function storedPlan(row) {
+  try {
+    if (typeof row.body !== 'string' || Buffer.byteLength(row.body)>maxPlanBytes) return null;
+    const parsed = JSON.parse(row.body);
+    const {version,...input} = parsed;
+    if (version!==1 || input.project!==row.project || !Array.isArray(input.jobs) || input.jobs.length>256) return null;
+    const compiled = compilePlan(input,new Set(input.jobs.map(job=>job.action)));
+    if (compiled.digest===row.plan && hash(parsed)===row.plan) return compiled.plan;
+  } catch { /* An unreadable record must not hide other runs. */ }
+  return null;
+}
+
 // Compile a declarative graph only. Actions are never evaluated here.
 export function compilePlan(input, actions) {
   fields(input, ['project','head','base','tree','policy','profile','environment','jobs']);
@@ -161,17 +176,10 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         while (true) {
           row = get("SELECT * FROM runs WHERE state='queued' ORDER BY rowid LIMIT 1");
           if (!row) return null;
-          const record = get('SELECT body FROM plans WHERE digest=?',row.plan);
-          let reason = 'invalid_plan';
-          try {
-            plan = JSON.parse(record.body);
-            if (hash(plan) === row.plan && plan.version === 1 && Array.isArray(plan.jobs)) {
-              if (plan.jobs.every(j=>allowed.has(j.action))) break;
-              reason = 'action_unavailable';
-            }
-          } catch (error) {
-            if (!(error instanceof SyntaxError)) throw error;
-          }
+          const record = get(`SELECT ${boundedBody},project FROM plans WHERE digest=?`,row.plan);
+          plan = storedPlan({...record,plan:row.plan});
+          if (plan && plan.jobs.every(j=>allowed.has(j.action))) break;
+          const reason = plan ? 'action_unavailable' : 'invalid_plan';
           write("UPDATE runs SET state='blocked' WHERE id=?",row.id);
           event(row.id,reason);
         }
@@ -203,28 +211,43 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
       });
     },
     board() {
-      return tx(()=>({
+      return tx(()=>{
+        let remaining = 12 * 1024 * 1024;
+        const read = db.prepare(`SELECT ${boundedBody} FROM plans WHERE digest=?`);
+        return {
         projects:db.prepare('SELECT id FROM projects ORDER BY id').all(),
-        runs:db.prepare(`SELECT r.id,r.state,r.attempt,r.plan,p.project,p.body,
+        runs:db.prepare(`SELECT r.id,r.state,r.attempt,r.plan,p.project,length(CAST(p.body AS BLOB)) AS bytes,
           l.expires,(SELECT max(seq) FROM events WHERE run=r.id) AS revision,NOT EXISTS(SELECT 1 FROM runs n WHERE n.parent=r.id) AS latest
           FROM runs r JOIN plans p ON r.plan=p.digest LEFT JOIN leases l ON l.run=r.id
-          ORDER BY r.rowid DESC LIMIT 500`).all(),
+          ORDER BY r.rowid DESC LIMIT 500`).all().map(({bytes,...row})=>{
+            if (bytes>maxPlanBytes) return {...row,body:null};
+            if (bytes>remaining) return {...row,body:null,limited:true};
+            remaining-=bytes;
+            return {...row,body:read.get(row.plan).body};
+          }),
         events:db.prepare(`SELECT e.seq,e.run,e.kind,e.at FROM events e
           ORDER BY seq DESC LIMIT 2000`).all()
-      }));
+        };
+      });
     },
     control(run,action,revision) {
       check(Number.isSafeInteger(revision) && revision>0,'STALE_RUN');
       id(run);
-      if(action==='retry') {
-        const row=get('SELECT p.body,r.plan FROM runs r JOIN plans p ON r.plan=p.digest WHERE r.id=?',run);
+      const validated = ()=>{
+        const row=get(`SELECT ${boundedBody},r.plan,p.project FROM runs r JOIN plans p ON r.plan=p.digest WHERE r.id=?`,run);
         check(row,'UNKNOWN_RUN');
-        const {version,...input}=JSON.parse(row.body);
-        return this.submit(input,row.plan,randomUUID(),run,revision);
+        const plan=storedPlan(row);
+        check(plan,'INVALID_PLAN');
+        return plan;
+      };
+      if(action==='retry') {
+        const {version,...input}=validated();
+        return this.submit(input,hash({version,...input}),randomUUID(),run,revision);
       }
       return tx(()=>{
         check(get('SELECT max(seq) AS n FROM events WHERE run=?',run).n===revision,'STALE_RUN');
         check(['hold','resume'].includes(action),'BAD_ACTION');
+        validated();
         const [from,to]=action==='hold'?['queued','held']:['held','queued'];
         check(write('UPDATE runs SET state=? WHERE id=? AND state=?',to,run,from).changes===1,'STALE_RUN');
         event(run,to);
