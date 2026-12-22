@@ -13,7 +13,10 @@ test('Center keeps operator credentials out of diagnostics and public responses'
   const dir=mkdtempSync(join(tmpdir(),'center-session-'))
   const home=join(dir,'project','local','ci','panel')
   mkdirSync(home,{recursive:true})
-  for(const name of ['center.mjs','center.html','operator-session.mjs','queue.mjs','evidence.mjs'])
+  const files=['center.mjs','center.html','operator-session.mjs','queue.mjs','evidence.mjs']
+  if(readFileSync(join(import.meta.dirname,'center.mjs'),'utf8').includes("'./center-runtime.mjs'"))
+    files.push('center-runtime.mjs')
+  for(const name of files)
     copyFileSync(join(import.meta.dirname,name),join(home,name))
   const child=spawn(process.execPath,['center.mjs'],{cwd:home,windowsHide:true,
     env:{...process.env,HOME:dir,USERPROFILE:dir,GIT_CEILING_DIRECTORIES:dir}})
