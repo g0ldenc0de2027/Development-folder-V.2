@@ -564,7 +564,9 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
   );
   assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: badRoleVault }), unavailableSearch);
 
-  // Allowlisted statuses: ONLY accepted and reviewed pass; missing/empty/draft/superseded/withdrawn/restricted excluded
+  // Allowlisted statuses and classifications: ONLY accepted/reviewed and portfolio-general
+  // (or legacy records without a declared classification) pass; draft/superseded/withdrawn,
+  // confidential/internal/unknown classifications, and non-matching local-scope records excluded.
   const matrixVault = await makeVault(
     'matrix',
     { schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demoA' },
@@ -574,6 +576,9 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
       records: [
         { id: 'ok-acc', title: 'calibration accepted', status: 'accepted' },
         { id: 'ok-rev', title: 'calibration reviewed', status: 'reviewed' },
+        { id: 'ok-portfolio', title: 'calibration portfolio', status: 'accepted', classification: 'portfolio-general' },
+        { id: 'ok-legacy', title: 'calibration legacy', status: 'reviewed', classification: '' },
+        { id: 'ok-local', title: 'calibration local own', status: 'accepted', scope: 'local', originProjectId: 'demoA', classification: 'portfolio-general' },
         { id: 'no-missing', title: 'calibration missing status' },
         { id: 'no-empty', title: 'calibration empty status', status: '' },
         { id: 'no-draft', title: 'calibration draft', status: 'draft' },
@@ -581,13 +586,19 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
         { id: 'no-wd', title: 'calibration withdrawn', status: 'withdrawn' },
         { id: 'no-priv', title: 'calibration private', status: 'accepted', classification: 'private' },
         { id: 'no-sec', title: 'calibration secret', status: 'accepted', classification: 'secret' },
+        { id: 'no-conf', title: 'calibration confidential', status: 'accepted', classification: 'confidential' },
+        { id: 'no-int', title: 'calibration internal', status: 'accepted', classification: 'internal' },
+        { id: 'no-pconf', title: 'calibration project-confidential', status: 'accepted', classification: 'project-confidential' },
+        { id: 'no-unknown', title: 'calibration unknown class', status: 'accepted', classification: 'mystery-class' },
+        { id: 'no-local-no-origin', title: 'calibration local missing origin', status: 'accepted', scope: 'local' },
+        { id: 'no-local-other', title: 'calibration local other', status: 'accepted', scope: 'local', originProjectId: 'other-vault' },
       ],
     },
   );
   const res = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: matrixVault });
   assert.equal(res.ok, true);
-  assert.equal(res.payload.totalMatches, 2);
-  assert.deepEqual(res.payload.hits.map((h) => h.id).sort(), ['ok-acc', 'ok-rev']);
+  assert.equal(res.payload.totalMatches, 5);
+  assert.deepEqual(res.payload.hits.map((h) => h.id).sort(), ['ok-acc', 'ok-legacy', 'ok-local', 'ok-portfolio', 'ok-rev']);
 
   // expectedProjectId in workspace-roots.json enforced even when sharedKbRoot is passed explicitly
   await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
