@@ -48,6 +48,102 @@ test('repair either replica, block loss and reject unapproved manifest', t=>{
   assert.match(r.stdout,/APPROVAL/)
   assert.doesNotMatch(r.stdout,/original/)
 })
+test('LCI-06 accepts Unicode and ! without interpreting XML markup',()=>{
+  const xml=sandbox('I:\\!!_РАЗРАБОТКА 2\\тест','I:\\вывод!')
+  assert.ok(xml.includes('!!_РАЗРАБОТКА 2'))
+  for(const bad of ['I:\\..\\kit','I:\\kit&','I:\\kit<','I:\\kit\n']) assert.throws(()=>sandbox(bad,'I:\\out'))
+})
+
+test('LCI-06 only releases confirmed inactive Sandbox reservations',async t=>{
+  const {sandboxRun,reap}=await import('./offline-lifecycle.mjs')
+  const {EventEmitter}=await import('node:events')
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-slots-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const lock=path.join(root,'slot-0')
+  const run=async(mode,closed)=>{
+    fs.mkdirSync(lock)
+    const child=new EventEmitter()
+    child.unref=()=>{}
+    if(mode!=='error')child.pid=12345
+    return sandboxRun(lock,'unused','unused',path.join(lock,'status'),{
+      launch(){queueMicrotask(()=>child.emit(mode));return child},
+      closed:()=>closed, wait:async()=>{}
+    })
+  }
+  for(let i=0;i<5;i++){
+    const result=await run('error',false)
+    assert.equal(result.cleanup,'CLOSED')
+    fs.rmdirSync(lock)
+  }
+  const pending=await run('exit',false)
+  assert.equal(pending.cleanup,'PENDING')
+  const foreign=path.join(root,'slot-1')
+  fs.mkdirSync(foreign)
+  reap(root,()=>false)
+  assert.ok(fs.existsSync(lock))
+  reap(root,()=>true)
+  assert.ok(!fs.existsSync(lock))
+  assert.ok(fs.existsSync(foreign))
+  assert.equal((await run('exit',true)).cleanup,'CLOSED')
+  const file=path.join(lock,'status')
+  fs.writeFileSync(file,'PASS')
+  const child=new EventEmitter()
+  child.pid=12345
+  child.unref=()=>{}
+  const diagnostic=await sandboxRun(lock,'unused','unused',file,{
+    launch:()=>child, closed:()=>true, wait:async()=>{}
+  })
+  assert.deepEqual(diagnostic,{status:'UNVERIFIED',diagnostic:'PASS',cleanup:'CLOSED'})
+})
+
+test('LCI-06 retained Docker slots require proof on the same endpoint',async t=>{
+  const {reap}=await import('./offline-lifecycle.mjs')
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-pending-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const slot=path.join(root,'slot-0')
+  fs.mkdirSync(slot)
+  fs.writeFileSync(path.join(slot,'.docker-pending'),'df-'+'a'.repeat(32)+'\nunix:///run/example.sock')
+  reap(root,()=>false,()=>false)
+  assert.ok(fs.existsSync(slot))
+  reap(root,()=>false,(id,endpoint)=>endpoint==='unix:///run/example.sock' && id==='df-'+'a'.repeat(32))
+  assert.ok(!fs.existsSync(slot))
+})
+
+test('LCI-06 cache tolerates a disappearing slot without following guest links', t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-occupancy-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const slot=path.join(root,'slot-0')
+  fs.mkdirSync(slot)
+  fs.symlinkSync(root,path.join(slot,'guest-link'),process.platform==='win32'?'junction':'dir')
+  const manifest={files:{}}
+  cache(root,manifest,null,0)
+  const list=fs.readdirSync
+  t.mock.method(fs,'readdirSync',function(dir,...args){
+    if(dir===slot)fs.rmSync(slot,{recursive:true})
+    return list(dir,...args)
+  })
+  cache(root,manifest,null,0)
+  assert.ok(!fs.existsSync(slot))
+})
+
+test('LCI-06 Docker cleanup uses exact ownership and verifies removal',async()=>{
+  const {stopContainer}=await import('./offline-lifecycle.mjs')
+  const id='a'.repeat(64), token='df-'+ 'b'.repeat(32)
+  const calls=[]
+  const execute=args=>{
+    calls.push(args)
+    return {status:0,stdout:calls.length===1?id+'\n':''}
+  }
+  assert.equal(stopContainer(token,execute),true)
+  assert.deepEqual(calls[1],['rm','-f',id])
+  assert.ok(calls[0].includes('label=df.slot='+token))
+  assert.deepEqual(calls[0],calls[2])
+  for(const stdout of [id+'\n'+id,'invalid',id]){
+    assert.equal(stopContainer(token,()=>({status:0,stdout})),false)
+  }
+  assert.equal(stopContainer(token,()=>({status:1,stdout:''})),false)
+})
+
 test('isolation boundaries and resource pressure',()=>{
   const args=linuxArgs('/tmp/kit',image)
   assert.equal(args[args.indexOf('--network')+1],'none')

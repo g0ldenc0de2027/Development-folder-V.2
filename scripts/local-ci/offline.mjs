@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { spawnSync, spawn } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import {reap,sandboxRun,stopContainer} from './offline-lifecycle.mjs'
 import { pathToFileURL } from 'node:url'
 
 const GiB = 2 ** 30
@@ -145,10 +146,14 @@ const cacheLimit=20*GiB
 
 function occupied(root) {
   let bytes=0
-  for(const file of fs.readdirSync(root)) {
+  let entries
+  try{entries=fs.readdirSync(root)}
+  catch(err){if(err.code==='ENOENT')return 0;throw err}
+  for(const file of entries) {
     const item=path.join(root,file)
     const stat=fs.lstatSync(item,{throwIfNoEntry:false})
     if(!stat) continue
+    if(stat.isSymbolicLink())continue // do not traverse guest-created links
     check(stat.isDirectory() || stat.isFile(),'CACHE_ENTRY')
     bytes+=stat.isDirectory()?occupied(item):stat.size
   }
@@ -178,6 +183,7 @@ function budget(root,extra,limit) {
 
 export function cache(root,m,source,limit=cacheLimit) {
   return admitted(root,()=>{
+    reap(root)
     const writes=[]
     const entries=Object.entries(m.files)
     const valid=(p,sha)=>regular(p) && digest(p)===sha
@@ -211,7 +217,8 @@ export function linuxArgs(kit,image) {
     image,'-k','5','300','/usr/local/bin/node','/kit/offline-guest.mjs']
 }
 export function sandbox(kit,out) {
-  check([kit,out].every(v=>/^[A-Za-z]:\\[\w .\\-]+$/.test(v)),'PATH')
+  check([kit,out].every(v=>/^[A-Za-z]:\\[\p{L}\p{M}\p{N}_ !.\\-]+$/u.test(v) &&
+    v.slice(3).split('\\').every(part=>part && !/[. ]$/.test(part))),'PATH')
   const map=(src,dst,ro)=>'<MappedFolder><HostFolder>'+src+'</HostFolder><SandboxFolder>C:\\'+dst+
     '</SandboxFolder><ReadOnly>'+ro+'</ReadOnly></MappedFolder>'
   return '<Configuration><MemoryInMB>4096</MemoryInMB><Networking>Disable</Networking>'+
@@ -251,7 +258,19 @@ async function run(root,m) {
       const ctx=spawnSync('docker',['context','inspect','--format','{{.Endpoints.docker.Host}}'],
         {timeout:10000,encoding:'utf8',windowsHide:true})
       check(ctx.status===0 && /^(npipe|unix):/.test(ctx.stdout.trim()),'REMOTE')
-      const r=spawnSync('docker',linuxArgs(kit,m.image),{stdio:'ignore',timeout:330000,windowsHide:true})
+      const endpoint=ctx.stdout.trim()
+      const token='df-'+randomUUID().replaceAll('-','')
+      const args=linuxArgs(kit,m.image)
+      args.splice(1,0,'--name',token,'--label','df.slot='+token)
+      release=false
+      let r
+      try{
+        r=spawnSync('docker',['--host',endpoint,...args],{stdio:'ignore',timeout:330000,windowsHide:true})
+      }finally{
+        release=stopContainer(token,options=>spawnSync('docker',['--host',endpoint,...options],{encoding:'utf8',timeout:10000,windowsHide:true}))
+        if(!release)fs.writeFileSync(path.join(lock,'.docker-pending'),token+'\n'+endpoint,{flag:'wx'})
+      }
+      if(!release)return {status:'BLOCKED',reason:'DOCKER_CLEANUP',cleanup:'PENDING',container:token}
       if(r.status===13) return {status:'BLOCKED',reason:'VERSION_MISMATCH'}
       if(r.status>20 && r.status<=20+m.steps.length) return {status:'FAIL',failedStep:r.status-20}
       return r.status===0?'PASS':{status:'BLOCKED',reason:r.status===12?'GUEST':'RUNNER'}
@@ -263,27 +282,9 @@ async function run(root,m) {
     const exe=path.join(process.env.SystemRoot,'System32','WindowsSandbox.exe')
     check(regular(exe),'SANDBOX')
     release=false
-    const child=spawn(exe,[config],{stdio:'ignore'})
-    let failed=false
-    child.on('error',()=>{failed=true})
-    child.unref()
-    const file=path.join(out,'status')
-    for(let i=0;i<300 && !failed;i++) {
-      await new Promise(resolve=>setTimeout(resolve,1000))
-      if(regular(file) && fs.statSync(file).size<=8) {
-        const value=fs.readFileSync(file,'ascii')
-        if(['PASS','FAIL','BLOCKED'].includes(value)) {
-          for(let attempt=0;attempt<18 && !release;attempt++) {
-            await new Promise(resolve=>setTimeout(resolve,5000))
-            const active=spawnSync(path.join(process.env.SystemRoot,'System32','tasklist.exe'),
-              ['/FI','IMAGENAME eq WindowsSandboxServer.exe'],{encoding:'utf8',windowsHide:true,timeout:8000})
-            release=active.status===0 && !/WindowsSandboxServer/i.test(active.stdout)
-          }
-          return {status:'UNVERIFIED',diagnostic:value,cleanup:release?'CLOSED':'PENDING'}
-        }
-      }
-    }
-    return 'BLOCKED'
+    const result=await sandboxRun(lock,exe,config,path.join(out,'status'))
+    release=result.cleanup==='CLOSED'
+    return result
   } finally {
     if(release) fs.rmSync(lock,{recursive:true,maxRetries:12,retryDelay:250})
   }

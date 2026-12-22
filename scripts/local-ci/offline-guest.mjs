@@ -12,7 +12,7 @@ const result = 'C:\\result\\status'
 let status = 'BLOCKED', failedStep=0
 try {
   const kit = import.meta.dirname
-  const dir = win ? fs.mkdtempSync(path.join(os.tmpdir(),'offline-')) : '/tmp'
+  const dir = win ? fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'offline-'))) : '/tmp'
   process.chdir(dir)
   const m = JSON.parse(fs.readFileSync(path.join(kit,'manifest.json')))
   if(win) {
@@ -74,7 +74,10 @@ try {
   function resolve(exe) {
     for(const base of search) {
       const target=path.join(base,exe+(win?'.exe':''))
-      if(fs.statSync(target,{throwIfNoEntry:false})?.isFile() && fs.realpathSync(target).startsWith(dir+path.sep)) return target
+      if(!fs.statSync(target,{throwIfNoEntry:false})?.isFile())continue
+      const real=fs.realpathSync.native(target)
+      const rel=path.relative(dir,real)
+      if(rel && rel!=='..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel))return target
     }
     throw Error()
   }

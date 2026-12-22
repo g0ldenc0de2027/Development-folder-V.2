@@ -21,8 +21,10 @@ for(const {id} of suite) for(const mode of ['bootstrap','release']) {
     validate(m)
     if(m.mode!==mode || m.profiles.length!==1 || m.profiles[0]!==id) throw Error('PROFILE')
     const result=spawnSync(process.execPath,[join(import.meta.dirname,'offline.mjs'),'run',
-      join(root,'store'),manifest,matrix[key]],{encoding:'utf8',timeout:390000})
-    const outcome=JSON.parse(result.stdout)
+      join(root,'store'),manifest,matrix[key]],{encoding:'utf8',timeout:720000})
+    let outcome
+    try{outcome=JSON.parse(result.stdout)}
+    catch{outcome={status:'BLOCKED',reason:result.error?.code==='ETIMEDOUT'?'MATRIX_TIMEOUT':'INVALID_RESULT'}}
     const expected=phase==='good'?'PASS':id==='dotnet-api'?'BLOCKED':'FAIL'
     const fromEnd={'ts-web':1,'rust-service':1}
     const step=expected==='FAIL'?m.steps.length-(fromEnd[id]??0):undefined
