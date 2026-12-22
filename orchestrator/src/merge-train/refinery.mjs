@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { ArbiterError } from '../ledger/db.mjs';
 
 export const MAX_PR_FILES_GITHUB_CEILING = 3000;
@@ -10,6 +11,29 @@ export const MAX_PR_FILES_GITHUB_CEILING = 3000;
  * 3) Inspects BOTH `filename` AND `previous_filename` for protected paths (`.github/workflows/`, `rules/`, `contracts/`),
  * 4) Verifies count consistency and `assertPrRevisionMatches` before merge mutation.
  */
+function canonicalizePrPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || /[\x00-\x1f\x7f]/.test(rawPath)) {
+    throw new ArbiterError('ERR_PR_UNSAFE_PATH', 400, 'PR path must be a non-empty string without control characters.');
+  }
+  const slashed = rawPath.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:/.test(slashed)) {
+    throw new ArbiterError('ERR_PR_UNSAFE_PATH', 400, 'PR path must not contain a Windows drive-letter prefix.');
+  }
+  const collapsed = slashed.replace(/\/+/g, '/');
+  if (collapsed === '..' || collapsed.startsWith('../') || collapsed.startsWith('/../')) {
+    throw new ArbiterError('ERR_PR_UNSAFE_PATH', 400, 'PR path contains directory traversal outside repository root.');
+  }
+  const relative = collapsed.replace(/^\/+/, '');
+  let normalized = path.posix.normalize(relative).replace(/^\/+/, '').replace(/^(\.\/)+/, '');
+  if (/^[a-zA-Z]:/.test(normalized)) {
+    throw new ArbiterError('ERR_PR_UNSAFE_PATH', 400, 'PR path must not contain a Windows drive-letter prefix.');
+  }
+  if (normalized === '..' || normalized.startsWith('../') || normalized.split('/').includes('..')) {
+    throw new ArbiterError('ERR_PR_UNSAFE_PATH', 400, 'PR path contains directory traversal outside repository root.');
+  }
+  return normalized.toLowerCase();
+}
+
 export function inspectPullRequestAntiToctou({
   initialPr,
   refetchedPr,
@@ -34,15 +58,20 @@ export function inspectPullRequestAntiToctou({
       `PR exceeds ${MAX_PR_FILES_GITHUB_CEILING} changed-files API ceiling; manual escalation required.`
     );
   }
+  const normalizedProtected = protectedPrefixes.map((p) => canonicalizePrPath(p));
   const seenFiles = new Set();
   for (const f of files) {
-    if (!f || typeof f.filename !== 'string' || !f.filename.trim() || seenFiles.has(f.filename)) {
+    if (!f || typeof f.filename !== 'string' || !f.filename.trim()) {
+      throw new ArbiterError('ERR_PR_MALFORMED_FILE_ENTRY', 409, 'PR file list contains missing or duplicate filename.');
+    }
+    const canonicalName = canonicalizePrPath(f.filename);
+    if (seenFiles.has(canonicalName)) {
       throw new ArbiterError('ERR_PR_MALFORMED_FILE_ENTRY', 409, 'PR file list contains missing or duplicate filename.');
     }
     if (f.status === 'renamed' && (typeof f.previous_filename !== 'string' || !f.previous_filename.trim())) {
       throw new ArbiterError('ERR_PR_RENAMED_MISSING_PREVIOUS', 409, 'Renamed PR entry must include previous_filename.');
     }
-    seenFiles.add(f.filename);
+    seenFiles.add(canonicalName);
   }
   if (files.length !== declaredCount) {
     throw new ArbiterError(
@@ -54,9 +83,9 @@ export function inspectPullRequestAntiToctou({
 
   const protectedHits = [];
   for (const f of files) {
-    const names = [f?.filename, f?.previous_filename].filter(Boolean).map((n) => String(n).replace(/\\/g, '/').toLowerCase());
+    const names = [f?.filename, f?.previous_filename].filter((n) => n !== undefined && n !== null && n !== '').map(canonicalizePrPath);
     for (const name of names) {
-      if (protectedPrefixes.some((p) => name.startsWith(p.toLowerCase()))) {
+      if (normalizedProtected.some((p) => name.startsWith(p))) {
         protectedHits.push({ filename: f.filename, previous_filename: f.previous_filename || null, matchedPath: name });
       }
     }

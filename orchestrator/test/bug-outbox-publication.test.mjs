@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { BugOutbox } from '../src/verify/sealed-vault.mjs';
 
 function registry(t) {
@@ -105,6 +106,32 @@ test('T-336 an unconfirmed result is not replayed when the staged file has moved
   assert.equal(calls, 1);
   expectPublished(persistFile, [{ id, title: 'Labels', severity: 'P2', status: 'NEW',
     ref: `refs/arbiter/state/ledger/bugs/${id}.json` }]);
+});
+
+test('T-460 a legacy empty sidecar excludes another writer before the first snapshot read', (t) => {
+  const { persistFile, writer } = registry(t);
+  const sidecar = persistFile + '.lock.sqlite';
+  fs.writeFileSync(sidecar, '');
+  const read = fs.readFileSync;
+  let checked = false;
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === persistFile) {
+      const peer = new DatabaseSync(sidecar);
+      try {
+        assert.equal(peer.prepare('PRAGMA schema_version').get().schema_version > 0, true);
+        assert.throws(() => peer.exec('BEGIN IMMEDIATE'), { errcode: 5 });
+        checked = true;
+      } finally {
+        peer.close();
+      }
+    }
+    return read(file, ...args);
+  });
+  const bug = writer.createBug({ title: 'First', severity: 'P0' });
+  mock.mock.restore();
+  assert.ok(checked);
+  expectPublished(persistFile, [bug]);
+  assert.ok(writer.isReleaseBlocked());
 });
 
 test('T-336 two processes publish 500 ordinary records each', async (t) => {
