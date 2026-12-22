@@ -116,17 +116,37 @@ export function createMissionControlModule() {
           }
 
           if (action === 'emergency_stop_all') {
-            await store.mutateControlConfig((cfg) => {
-              cfg.queuePaused = true;
-              return cfg;
-            });
-            const res = await supervisor.emergencyStopAll();
-            await store.appendOperatorAudit(
-              'emergency_stop_all',
-              'fleet',
-              `Paused queue; stopped=${res.stoppedCount}, failed=${res.failedCount}`,
-            );
-            return { ok: res.allStopped, ...res, queuePaused: true };
+            let pauseError = null;
+            try {
+              await store.mutateControlConfig((cfg) => {
+                cfg.queuePaused = true;
+                return cfg;
+              });
+            } catch {
+              // Never inspect an arbitrary rejection before attempting the stop.
+              pauseError = 'QUEUE_PAUSE_FAILED';
+            }
+            const pauseSaved = pauseError === null;
+            let res;
+            try {
+              res = await supervisor.emergencyStopAll();
+            } catch {
+              res = { allStopped: false, stoppedCount: 0, failedCount: 1, stopError: 'EMERGENCY_STOP_FAILED' };
+            }
+            let auditError = null;
+            try {
+              await store.appendOperatorAudit(
+                'emergency_stop_all',
+                'fleet',
+                `pauseSaved=${pauseSaved}; stopped=${res.stoppedCount}, failed=${res.failedCount}`,
+              );
+            } catch {
+              auditError = 'OPERATOR_AUDIT_FAILED';
+            }
+            return {
+              ...res, ok: pauseSaved && res.allStopped && !auditError,
+              queuePaused: pauseSaved, pauseSaved, pauseError, auditError,
+            };
           }
 
           if (action === 'run_wave') {
