@@ -9,6 +9,10 @@ const execFileAsync = promisify(execFile);
 const MAX_RING_CHARS = 128 * 1024;
 export const MAX_RETAINED_JOBS = 100;
 
+function needsStop(record) {
+  return record.status === 'running' || record.status === 'stop_failed';
+}
+
 export function resolvePwshExecutable() {
   const envPwsh = String(process.env.DF_PWSH_PATH || '').trim();
   if (envPwsh && fsSync.existsSync(envPwsh)) {
@@ -69,6 +73,8 @@ export class ProcessSupervisor {
 
     child.on('error', (err) => {
       appendOutput(`\n[SUPERVISOR ERROR] ${err.message}\n`);
+      // A failed kill can emit error without terminating the child.
+      if (record.pid) return;
       record.status = 'failed';
       record.endedAtUtc = new Date().toISOString();
       this.pruneCompletedJobs();
@@ -77,7 +83,7 @@ export class ProcessSupervisor {
     child.on('close', (code) => {
       record.exitCode = typeof code === 'number' ? code : -1;
       record.endedAtUtc = new Date().toISOString();
-      if (record.status === 'running') {
+      if (needsStop(record)) {
         record.status = record.exitCode === 0 ? 'completed' : 'failed';
       }
       this.pruneCompletedJobs();
@@ -92,7 +98,7 @@ export class ProcessSupervisor {
     const cap = Math.max(1, Number(maxRetained) || MAX_RETAINED_JOBS);
     if (this.jobs.size <= cap) return 0;
     const completed = [...this.jobs.values()]
-      .filter((r) => r.status !== 'running')
+      .filter((r) => !needsStop(r))
       .sort((a, b) => (a.startedAtUtc < b.startedAtUtc ? -1 : (a.startedAtUtc > b.startedAtUtc ? 1 : 0)));
     let evicted = 0;
     for (const rec of completed) {
@@ -179,12 +185,16 @@ export class ProcessSupervisor {
     if (!rec) {
       return { stopped: false, reason: 'JOB_NOT_FOUND' };
     }
-    if (rec.status !== 'running') {
+    if (!needsStop(rec)) {
       return { stopped: true, method: 'already_exited', job: this.serializeJob(rec) };
     }
     let killResult = { killed: true, method: 'no_pid' };
     if (rec.pid) {
       killResult = await this.killPidTree(rec.pid);
+      // A close event may have confirmed exit during the tree kill.
+      if (!needsStop(rec)) {
+        return { stopped: true, method: 'already_exited', job: this.serializeJob(rec) };
+      }
     }
     try {
       rec.child?.kill('SIGKILL');
@@ -220,7 +230,7 @@ export class ProcessSupervisor {
   }
 
   async emergencyStopAll() {
-    const active = [...this.jobs.values()].filter((r) => r.status === 'running');
+    const active = [...this.jobs.values()].filter((r) => needsStop(r));
     const stoppedIds = [];
     const failedJobs = [];
     for (const rec of active) {

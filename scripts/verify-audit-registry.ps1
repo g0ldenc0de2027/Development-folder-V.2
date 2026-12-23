@@ -97,7 +97,7 @@ foreach ($d in $defects) {
     }
     if ($hasTestId) {
         $relTest = ([string]$d.regressionTestId).Replace('\','/')
-        if ($relTest.StartsWith('/') -or $relTest.Contains(':') -or $relTest -match '(^|/)\.\.?(/|$)' -or $relTest -notmatch '^(?:tests/|control-center/test/).+\.(?:ps1|mjs|js|ts)$') {
+        if ($relTest.StartsWith('/') -or $relTest.Contains(':') -or $relTest -match '(^|/)\.\.?(/|$)' -or $relTest -notmatch '^(?:tests/|control-center/test/|orchestrator/test/|desktop/test/).+\.(?:ps1|mjs|js|ts)$') {
             $errors.Add("INVALID_TEST_PATH: '$did' -> '$relTest'")
         } else {
             $fullTest = Join-Path $RepoRoot $relTest
@@ -154,6 +154,25 @@ foreach ($e in $exceptions) {
             $errors.Add("EXCEPTION_EXPIRED: '$eid' expired at $($exp.ToString('o'))")
         } elseif (($exp - $nowUtc).TotalDays -le 7) {
             $warnings.Add("EXCEPTION_EXPIRING_SOON: '$eid' expires at $($exp.ToString('o'))")
+        }
+    }
+}
+
+# 4b. Preflight drift guard: verify mergeGroupTriggerPresentInMain matches actual workflow (fail-closed)
+$qgWfPath = Join-Path $RepoRoot '.github/workflows/quality-gate.yml'
+if ($null -ne $reg.preflight) {
+    if (-not (Test-Path -LiteralPath $qgWfPath -PathType Leaf)) {
+        $errors.Add('PREFLIGHT_WORKFLOW_MISSING: .github/workflows/quality-gate.yml')
+    } else {
+        $qgText = [IO.File]::ReadAllText($qgWfPath, $utf8Strict)
+        $actualMergeGroup = [bool]($qgText -match '(?m)^  merge_group:\s*$|^on:\s*\[[^\]]*\bmerge_group\b')
+        $claimedProp = $reg.preflight.PSObject.Properties['mergeGroupTriggerPresentInMain']
+        if ($null -ne $claimedProp) {
+            if ($claimedProp.Value -isnot [bool]) {
+                $errors.Add("PREFLIGHT_MERGE_GROUP_INVALID_TYPE: expected JSON boolean, got $($claimedProp.Value.GetType().Name)")
+            } elseif ([bool]$claimedProp.Value -ne $actualMergeGroup) {
+                $errors.Add("PREFLIGHT_MERGE_GROUP_DRIFT: registry=$($claimedProp.Value) actual=$actualMergeGroup")
+            }
         }
     }
 }

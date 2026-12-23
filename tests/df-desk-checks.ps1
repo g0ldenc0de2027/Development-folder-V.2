@@ -520,6 +520,15 @@ console.log(c1 + c2 + c3);
         $remainingRows -eq 0
     ) 'AT-17: 90-day TTL auto purge removes thread files, SQLite rows, WAL/SHM sidecars, and cache cleanly'
 
+    $legacyThread = (Invoke-DeskDf -Arguments @('desk', 'new', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-Title', 'Legacy purge', '-Json')).StdOut | ConvertFrom-Json
+    $null = & $nodeCmd.Source --disable-warning=ExperimentalWarning $seedPath $dbPath $legacyThread.thread_id
+    Assert-DeskThat ($LASTEXITCODE -eq 0) 'T-460: legacy purge fixture seeded'
+    $legacyResult = & {
+        $PSNativeCommandArgumentPassing = 'Legacy'
+        Invoke-DfDeskPurge -DataRoot $cyrDataRoot -Mode manual -ThreadId $legacyThread.thread_id -IndexDbPath $dbPath
+    }
+    Assert-DeskThat ($legacyResult.sqliteRowsRemoved -eq 3 -and $legacyResult.purgedCount -eq 1) 'T-460: purge preserves JSON in Legacy mode'
+
     # 13. Single-thread manual purge -> ConvertTo-Json 1D array SQLite deletion + Mode=auto+ThreadId fail-closed
     $singleThrObj = (Invoke-DeskDf -Arguments @('desk', 'new', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-Title', 'Single Purge Target', '-Json')).StdOut | ConvertFrom-Json
     $singleTid = [string]$singleThrObj.thread_id

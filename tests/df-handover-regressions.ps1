@@ -1116,6 +1116,12 @@ try {
         [IO.File]::WriteAllText($bakManJson, '{"fileCount":3}' + "`n", $utf8)
         $decommPass = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson
         Assert-That ($decommPass.status -ceq 'pass' -and $decommPass.readyForDecommission -and $decommPass.uncheckedItems -eq 0) 'P10: Test-DfDecommissioningReadiness passes when checklist, cleanroom, and backup are verified'
+        $decommNoArgs = Test-DfDecommissioningReadiness -ProjectRoot $decommDir
+        $decommNoCodes = @($decommNoArgs.findings | ForEach-Object { $_['code'] })
+        Assert-That ($decommNoArgs.status -ceq 'fail' -and -not $decommNoArgs.readyForDecommission -and ($decommNoCodes -ccontains 'DECOMM_CLEANROOM_NOT_VERIFIED') -and ($decommNoCodes -ccontains 'DECOMM_BACKUP_MISSING')) 'T-504 KMI-003: decommissioning fails closed with cleanroom and backup ERRORs when paths omitted'
+        $decommOnlyCr = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson
+        $decommOnlyCrCodes = @($decommOnlyCr.findings | ForEach-Object { $_['code'] })
+        Assert-That ($decommOnlyCr.status -ceq 'fail' -and ($decommOnlyCrCodes -ccontains 'DECOMM_BACKUP_MISSING') -and -not ($decommOnlyCrCodes -ccontains 'DECOMM_CLEANROOM_NOT_VERIFIED')) 'T-504 KMI-003: omitting only BackupManifestPath still fails closed'
 
         # Audit A3 C01: reject empty policy {}, missing requiredCheckIds, and decision-vs-signature conflicts
         $emptyPolicyPath = Join-Path $fixtureRoot 'empty-policy.json'

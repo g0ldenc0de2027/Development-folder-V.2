@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -535,11 +535,20 @@ if ($ruleset.bypassActors.Count -ne 0 -or -not $ruleset.rules.pullRequestRequire
 }
 if (
     $ruleset.rules.requiredStatusChecks.context -ne 'quality-gate' -or
+    -not ($ruleset.rules.requiredStatusChecks.additionalContexts -contains 'control-center-ci') -or
     $ruleset.rules.requiredStatusChecks.strict -ne $true -or
     $ruleset.rules.requiredStatusChecks.integrationId -ne 15368 -or
     $ruleset.rules.requiredStatusChecks.state -cne 'enforced'
 ) {
-    throw 'Required status check manifest must require the enforced strict quality-gate'
+    throw 'Required status check manifest must require the enforced strict quality-gate and control-center-ci'
+}
+$verifySettingsSource = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/github/verify-settings.ps1') -Raw
+if ($verifySettingsSource -notmatch 'additionalContexts' -or $verifySettingsSource -notmatch 'Missing required status check context' -or $verifySettingsSource -notmatch 'Duplicate live required status check context') {
+    throw 'verify-settings.ps1 must compare the full required status check set including additionalContexts'
+}
+$qgWorkflowSource = Get-Content -LiteralPath (Join-Path $repoRoot '.github/workflows/quality-gate.yml') -Raw
+if ($qgWorkflowSource -match '(?m)^\s*&\s*npm\s+ci\s*$' -or $qgWorkflowSource -notmatch 'npm\s+ci\s+--ignore-scripts') {
+    throw 'quality-gate.yml must run npm ci --ignore-scripts (QDR-23)'
 }
 $expectedPullRequestRule = @{
     dismissStaleReviewsOnPush = $true
@@ -666,11 +675,14 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '6BA79C113FD59F0B28DAEA191A0DBBBCD085010FACA2402033E02AA86C1CCD08'
+    $expectedGateScriptSha256 = 'F829A732B24141FBF603AC6124C51D1B821B735785271C3D2F8B0F605C82AAFA'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
         throw 'Quality gate script changed; review the complete pinned-download contract and update its fingerprint deliberately'
+    }
+    if ($normalizedGateScript -notmatch 'TIMEOUT DIAGNOSTICS: captured stdoutBytes=' -or $normalizedGateScript -notmatch 'drainCompleted=') {
+        throw 'Invoke-RegressionSuitePool must emit TIMEOUT DIAGNOSTICS with stdoutBytes, stderrBytes, and drainCompleted on timeout (ZCD-09)'
     }
     return $gateAst
 }
@@ -1396,15 +1408,15 @@ if ($privacyMarkdownFiles.Count -eq 0 -or $missingPrivacyPaths.Count -gt 0) {
     throw ('Privacy scan must cover every public Markdown document and all T-003 files; missing: ' + ($missingPrivacyPaths -join ', '))
 }
 
-$emailLocalPartPattern = '[\p{L}\p{N}._%+-]+'
+$emailLocalPartPattern = '[\p{L}\p{N}._%+-]{1,64}'
 $emailDomainLabel = '[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])?'
 $emailTldPattern = '(?:[A-Z]{2,63}|xn--[A-Z0-9-]{2,59}|[\p{L}]{2,63})'
-$emailDomainPattern = "(?:$emailDomainLabel\.)+$emailTldPattern"
+$emailDomainPattern = "(?:$emailDomainLabel\.){1,10}$emailTldPattern"
 $emailPattern = "(?i)(?<![\p{L}\p{N}._%+-])(?<local>$emailLocalPartPattern)@(?<domain>$emailDomainPattern)(?![\p{L}\p{N}-])"
 $emailAtObfuscationPattern = '(?:\[at\]|\(at\)|\{at\}|%40|&#0*64;|&#x0*40;|&commat;|＠|[ \t]+at[ \t]+)'
 $emailDomainSeparator = '(?:[ \t]*\.[ \t]*|[ \t]+dot[ \t]+|[ \t]*\[(?:dot)\][ \t]*|[ \t]*\(dot\)[ \t]*|[ \t]*\{dot\}[ \t]*)'
 $emailObfuscatedTldPattern = '(?:[A-Z]{2,63}|xn--[A-Z0-9-]{2,59}|[\p{L}]{2,63})'
-$emailDomainObfuscationPattern = "(?:$emailDomainLabel(?:$emailDomainSeparator$emailDomainLabel)*$emailDomainSeparator$emailObfuscatedTldPattern)"
+$emailDomainObfuscationPattern = "(?:$emailDomainLabel(?:$emailDomainSeparator$emailDomainLabel){0,8}$emailDomainSeparator$emailObfuscatedTldPattern)"
 $obfuscatedEmailPattern = "(?i)(?<![\p{L}\p{N}._%+-])$emailLocalPartPattern[ \t]*$emailAtObfuscationPattern[ \t]*$emailDomainObfuscationPattern(?![\p{L}\p{N}-])"
 $drivePathPattern = '(?<![A-Z0-9])[A-Z]:[/\x5c][^\s\x60<>]+'
 $uncPathPattern = '(?<!\w)\x5c{2}[^\x5c\s\x60<>]+\x5c[^\x5c\s\x60<>]+(?:\x5c[^\s\x60<>]+)*'
@@ -1416,37 +1428,42 @@ $msysPathPattern = '(?<!\w)(?<!:)(?<!/)/[a-z]/[^\s\x60<>]+'
 $absoluteLocalPathPattern = "(?i)$drivePathPattern|$uncPathPattern|$slashUncPattern|$posixPathPattern|$msysPathPattern"
 $allowedSystemCommitterLocalPart = 'noreply'
 $allowedSystemCommitterDomain = 'github.com'
+$privacyRegexTimeout = [TimeSpan]::FromSeconds(2)
 $findPrivacyFindings = {
-    param([string]$Text)
+    param([string]$Text, [TimeSpan]$RegexTimeout = $privacyRegexTimeout)
     $findings = [System.Collections.Generic.List[string]]::new()
-    foreach ($match in [regex]::Matches($Text, $emailPattern)) {
-        $localPart = $match.Groups['local'].Value
-        $domain = $match.Groups['domain'].Value
-        if ($localPart -ine $allowedSystemCommitterLocalPart -or $domain -ine $allowedSystemCommitterDomain) {
-            $findings.Add('email')
-        }
-    }
-    if ([regex]::IsMatch($Text, $obfuscatedEmailPattern)) {
-        $findings.Add('obfuscated-email')
-    }
-    foreach ($line in ($Text -split '\r?\n')) {
-        $urls = [regex]::Matches($line, '(?i)\bhttps?://[^\s\x60<>]+')
-        foreach ($match in [regex]::Matches($line, $absoluteLocalPathPattern)) {
-            $insideUrl = $false
-            foreach ($url in $urls) {
-                if ($match.Index -ge $url.Index -and $match.Index -lt ($url.Index + $url.Length)) {
-                    $insideUrl = $true
-                    break
-                }
+    try {
+        foreach ($match in [regex]::Matches($Text, $emailPattern, [Text.RegularExpressions.RegexOptions]::None, $RegexTimeout)) {
+            $localPart = $match.Groups['local'].Value
+            $domain = $match.Groups['domain'].Value
+            if ($localPart -ine $allowedSystemCommitterLocalPart -or $domain -ine $allowedSystemCommitterDomain) {
+                $findings.Add('email')
             }
-            if ($insideUrl) { continue }
-            $prefix = $line.Substring(0, $match.Index)
-            if ($prefix -cmatch '(?:^|[\s\x60"''(\[])(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$' -and
-                $match.Value -match '^/[^/]' -and
-                $match.Value -notmatch "(?i)^(?:$msysKnownSystemPathPattern)$") { continue }
-            $findings.Add('absolute-local-path')
-            break
         }
+        if ([regex]::IsMatch($Text, $obfuscatedEmailPattern, [Text.RegularExpressions.RegexOptions]::None, $RegexTimeout)) {
+            $findings.Add('obfuscated-email')
+        }
+        foreach ($line in ($Text -split '\r?\n')) {
+            $urls = [regex]::Matches($line, '(?i)\bhttps?://[^\s\x60<>]+', [Text.RegularExpressions.RegexOptions]::None, $RegexTimeout)
+            foreach ($match in [regex]::Matches($line, $absoluteLocalPathPattern, [Text.RegularExpressions.RegexOptions]::None, $RegexTimeout)) {
+                $insideUrl = $false
+                foreach ($url in $urls) {
+                    if ($match.Index -ge $url.Index -and $match.Index -lt ($url.Index + $url.Length)) {
+                        $insideUrl = $true
+                        break
+                    }
+                }
+                if ($insideUrl) { continue }
+                $prefix = $line.Substring(0, $match.Index)
+                if ($prefix -cmatch '(?:^|[\s\x60"''(\[])(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$' -and
+                    $match.Value -match '^/[^/]' -and
+                    $match.Value -notmatch "(?i)^(?:$msysKnownSystemPathPattern)$") { continue }
+                $findings.Add('absolute-local-path')
+                break
+            }
+        }
+    } catch [Text.RegularExpressions.RegexMatchTimeoutException] {
+        $findings.Add('privacy-regex-timeout')
     }
     return $findings.ToArray()
 }
@@ -1701,6 +1718,11 @@ foreach ($expectation in $scannerExpectations) {
 }
 if ($scannerFailures.Count -gt 0) {
     throw ('Privacy scanner fixture failures (labels only): ' + ($scannerFailures -join ', '))
+}
+$regexTimeoutProbe = ('a' * 50000) + ' ' + ('b' * 50000)
+$regexTimeoutFindings = @(& $findPrivacyFindings $regexTimeoutProbe ([TimeSpan]::FromTicks(1)))
+if ('privacy-regex-timeout' -notin $regexTimeoutFindings) {
+    throw 'Privacy scanner must fail closed with privacy-regex-timeout when regex matching exceeds its timeout (ZCD-06)'
 }
 $unsafePrivacyFixtures = @(
     'GET /user.email == null; This proves private commit email.',

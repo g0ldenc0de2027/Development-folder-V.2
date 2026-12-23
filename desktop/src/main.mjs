@@ -103,7 +103,10 @@ function readBoundedJsonSync(filePath, maxBytes = MAX_JSON_CONFIG_BYTES) {
 }
 
 const ALLOWED_KB_STATUSES = new Set(['accepted', 'reviewed']);
-const BLOCKED_KB_CLASSIFICATIONS = new Set(['restricted', 'secret', 'private']);
+// Only explicitly portfolio-wide records are searchable across projects. Legacy
+// records without a classification field stay compatible; any declared
+// classification must be on the allowlist (internal/confidential/unknown denied).
+const ALLOWED_KB_CLASSIFICATIONS = new Set(['portfolio-general']);
 const SESSION_COOKIE_NAME = 'df_desktop_sid';
 const LAUNCH_CODE_TTL_MS = 120_000;
 
@@ -395,12 +398,11 @@ function searchDesktopSharedKb(kbInfo, query) {
     if (!recId || !recTitle) continue;
     const status = String(rec.status ?? '').trim().toLowerCase();
     if (!ALLOWED_KB_STATUSES.has(status)) continue;
-    const cls = String(rec.classification || '').trim().toLowerCase();
-    if (BLOCKED_KB_CLASSIFICATIONS.has(cls)) continue;
-    if (String(rec.scope || '').trim().toLowerCase() === 'local' &&
-        typeof rec.originProjectId === 'string' && rec.originProjectId.trim() &&
-        rec.originProjectId.trim() !== kbInfo.vaultProjectId) {
-      continue;
+    const cls = String(rec.classification ?? '').trim().toLowerCase();
+    if (cls && !ALLOWED_KB_CLASSIFICATIONS.has(cls)) continue;
+    if (String(rec.scope ?? '').trim().toLowerCase() === 'local') {
+      const origin = typeof rec.originProjectId === 'string' ? rec.originProjectId.trim() : '';
+      if (!origin || origin !== kbInfo.vaultProjectId) continue;
     }
     const hay = normalizeSearchText([
       recId,

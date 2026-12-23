@@ -35,6 +35,7 @@ import {
   computeCurrentBootId,
   computeLastBootUpTimeUtc,
   defaultVerifyPidStartTime,
+  recordFailureTelemetry,
   findUnresolvedEffectsForTask,
   normalizeRelPath,
   writeSetsOverlap,
@@ -888,7 +889,7 @@ export class ArbiterLedger {
 
       this.db.prepare(`
         UPDATE assignments
-        SET status = 'FAILED', finished_at_utc = ?
+        SET status = 'RECONCILING', finished_at_utc = ?
         WHERE assignment_id = ?
       `).run(nowUtc, assignment.assignment_id);
 
@@ -924,6 +925,7 @@ export class ArbiterLedger {
         WHERE run_id = ?
       `).run(nextCancelEpoch, JSON.stringify(classification), nowUtc, runId);
 
+      recordFailureTelemetry(this.db, run, false, nowUtc);
       const withinSla = Number(elapsedMs) <= 5000;
       appendEvent(this.db, {
         eventId,
@@ -1029,6 +1031,7 @@ export class ArbiterLedger {
         });
       }
 
+      recordFailureTelemetry(this.db, run, true, nowUtc);
       appendEvent(this.db, {
         eventId,
         correlationId: task.wave_id || task.task_id,
@@ -1076,6 +1079,26 @@ export class ArbiterLedger {
       const oldSpecEpoch = task.spec_epoch;
       const targetEpoch = newSpecEpoch || oldSpecEpoch;
       const nextRevision = Number(task.revision_count) + 1;
+      const activeEffects = this.db.prepare(`
+        SELECT o.outbox_id, o.reservation_id, r.assignment_id, res.state AS reservation_state
+        FROM runs r JOIN dispatch_outbox o ON o.run_id = r.run_id
+        LEFT JOIN reservations res ON res.reservation_id = o.reservation_id
+        WHERE r.task_id = ? AND r.state IN ('STARTING', 'RUNNING', 'PAUSED')
+          AND o.effect_axis IN ('POSSIBLE', 'INDETERMINATE')
+      `).all(taskId);
+      for (const outbox of activeEffects) {
+        this.db.prepare(`
+          UPDATE dispatch_outbox SET effect_axis = 'INDETERMINATE', status = 'INDETERMINATE',
+            recovery_reason = 'revision_superseded', updated_at_utc = ? WHERE outbox_id = ?
+        `).run(nowUtc, outbox.outbox_id);
+        this.db.prepare(`
+          UPDATE assignments SET status = 'RECONCILING', finished_at_utc = COALESCE(finished_at_utc, ?)
+          WHERE assignment_id = ?
+        `).run(nowUtc, outbox.assignment_id);
+        if (outbox.reservation_id && outbox.reservation_state === 'ACTIVE') {
+          settleReservationInTx(this.db, { reservationId: outbox.reservation_id, usageUnknown: true, nowUtc });
+        }
+      }
       const unresolvedEffects = findUnresolvedEffectsForTask(this.db, taskId);
       const unresolvedAssignmentIds = new Set(unresolvedEffects.map((e) => e.assignment_id));
 

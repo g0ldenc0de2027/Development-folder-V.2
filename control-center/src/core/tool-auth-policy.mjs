@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
 
 /**
- * Pure zero-IO Default-Deny authorization policy for Control Center MCP tools.
+ * Default-Deny authorization policy for Control Center MCP tools.
  * Zero-Audit-Debt v2.1 (PR-A):
  *  - Every policy decision resolves on the `(tool, action)` pair.
  *  - Unknown tools and unknown sub-actions FAIL CLOSED as `authenticated-write`.
  *  - Tool names are normalized case-insensitively to prevent shadowing duplicates.
- *  - Per-tool `tool.authPolicy` declarations take precedence over the built-in manifest.
+ *  - Module policies can strengthen built-in requirements.
  */
 
 export const AUTH_CLASSES = Object.freeze([
@@ -152,7 +152,7 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
   },
   app_mimo_desktop_gateway: (args) => {
     if (CONFIRMED_ACTIONS_BY_TOOL.app_mimo_desktop_gateway.includes(args?.action)) return 'confirmed-write';
-    if (READ_ACTIONS_BY_TOOL.app_mimo_desktop_gateway.includes(args?.action)) return 'public-read';
+    if (READ_ACTIONS_BY_TOOL.app_mimo_desktop_gateway.includes(args?.action)) return 'authenticated-read';
     return 'authenticated-write';
   },
   app_cache_engine_action: (args) => {
@@ -186,6 +186,14 @@ export function resolveToolAuthClass(name, args = {}, declaredPolicy = null) {
   const norm = normalizeToolName(name);
   if (typeof declaredPolicy === 'function') {
     const cls = declaredPolicy(args);
+    // Losing the legacy registry checks must not let a module weaken a built-in.
+    if (Object.hasOwn(BUILTIN_TOOL_AUTH_MANIFEST, norm)) {
+      const minimum = BUILTIN_TOOL_AUTH_MANIFEST[norm](args);
+      const effective = AUTH_CLASSES.includes(cls) ? cls : 'authenticated-write';
+      if (AUTH_CLASSES.indexOf(minimum) > AUTH_CLASSES.indexOf(effective)) {
+        return { authClass: minimum, source: 'manifest', classified: AUTH_CLASSES.includes(cls) };
+      }
+    }
     // Default-Deny if a per-module policy returns an unknown class.
     return {
       authClass: AUTH_CLASSES.includes(cls) ? cls : 'authenticated-write',
@@ -210,6 +218,19 @@ export function resolveToolAuthClass(name, args = {}, declaredPolicy = null) {
     source: 'default-deny',
     classified: false,
   };
+}
+
+export async function requiresExtensionConfirmation(name, args, ctx) {
+  if (normalizeToolName(name) === 'app_run_extension') {
+    const extId = String(args.extensionId || '').trim();
+    if (!ctx?.store) return true;
+    const repoExt = await ctx.store.readRepoExtensions().catch(() => ({ extensions: [] }));
+    const cfg = await ctx.store.readControlConfig().catch(() => ({ customExtensions: [] }));
+    const all = [...(repoExt.extensions || []), ...(cfg.customExtensions || [])];
+    const match = all.find((e) => e?.id === extId);
+    return !match || match.ctrl03Safe !== true;
+  }
+  return false;
 }
 
 export function requiresAppToken(authClass) {

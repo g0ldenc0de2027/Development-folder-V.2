@@ -466,6 +466,11 @@ function Invoke-RegressionSuitePool {
 
                     $elapsed = $slot.Stopwatch.Elapsed.TotalSeconds
                     Write-Output ("=== SUITE {0} ({1:N1}s, exit={2}) ===" -f $slot.Suite.Name, $elapsed, $exitCode)
+                    if ($timedOut) {
+                        $outBytes = if ($slot.OutTask.IsCompletedSuccessfully) { [Text.Encoding]::UTF8.GetByteCount($stdout) } else { -1 }
+                        $errBytes = if ($slot.ErrTask.IsCompletedSuccessfully) { [Text.Encoding]::UTF8.GetByteCount($stderr) } else { -1 }
+                        Write-Output ("TIMEOUT DIAGNOSTICS: captured stdoutBytes={0}; stderrBytes={1} (-1 = stream did not drain); drainCompleted={2}" -f $outBytes, $errBytes, $drained)
+                    }
                     if (-not [string]::IsNullOrWhiteSpace($stdout)) {
                         Write-Output $stdout.TrimEnd("`r", "`n")
                     }

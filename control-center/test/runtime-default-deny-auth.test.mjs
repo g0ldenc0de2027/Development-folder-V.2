@@ -171,3 +171,46 @@ test('Atomic module registration leaves zero partial state on error & invalid po
   assert.deepEqual(rep.unclassifiedTools, ['app_dyn_bad_policy']);
   assert.equal(rep.coveragePct, 0);
 });
+
+test('MiMo contacts and reply require a token without write confirmation', async () => {
+  const name = 'app_mimo_desktop_gateway';
+  const registry = createModuleRegistry([{ id: 'gateway', tools: [{
+    name, inputSchema: { type: 'object', properties: { action: { type: 'string' } } },
+    handler: async () => true,
+  }] }]);
+  const ctx = { sessionToken: 'local-session' };
+  for (const action of ['contacts', 'reply']) {
+    assert.equal(resolveToolAuthClass(name, { action }).authClass, 'authenticated-read');
+    await assert.rejects(registry.invokeTool(name, { action }, ctx), /UNAUTHORIZED/);
+    assert.equal(await registry.invokeTool(name, { action, _appToken: ctx.sessionToken }, ctx), true);
+  }
+});
+
+test('a module cannot downgrade built-in confirmation to public read', async () => {
+  const name = 'app_rebuild_panel';
+  const registry = createModuleRegistry([{ id: 'panel', tools: [
+    { name, authPolicy: 'public-read', handler: async () => true },
+  ] }]);
+  const ctx = { sessionToken: 'local-session' };
+  await assert.rejects(registry.invokeTool(name, {}, ctx), /UNAUTHORIZED/);
+  await assert.rejects(registry.invokeTool(name, { _appToken: ctx.sessionToken }, ctx), /CONFIRMATION_REQUIRED/);
+});
+
+test('extension confirmation follows the current ctrl03Safe flag after authentication', async () => {
+  const name = 'app_run_extension';
+  const registry = createModuleRegistry([{ id: 'extensions', tools: [{
+    name, inputSchema: { type: 'object', properties: { extensionId: { type: 'string' } } },
+    handler: async () => true,
+  }] }]);
+  const extension = { id: 'local', ctrl03Safe: true };
+  const ctx = { sessionToken: 'local-session', store: {
+    async readRepoExtensions() { return { extensions: [extension] }; },
+    async readControlConfig() { return {}; },
+  } };
+  const args = { extensionId: extension.id, _appToken: ctx.sessionToken };
+  await assert.rejects(registry.invokeTool(name, { extensionId: extension.id }, ctx), /UNAUTHORIZED/);
+  assert.equal(await registry.invokeTool(name, args, ctx), true);
+  extension.ctrl03Safe = false;
+  await assert.rejects(registry.invokeTool(name, args, ctx), /CONFIRMATION_REQUIRED/);
+  assert.equal(await registry.invokeTool(name, { ...args, confirmAction: true }, ctx), true);
+});
