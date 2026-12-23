@@ -267,6 +267,24 @@ test('SqliteIdempotencyStore enforces WAL, STRICT, schema handshake, 2-phase fen
   }
 });
 
+test('T-522 CDX-011: safeFetch bounds slow dns.lookup inside total timeout deadline', async () => {
+  const started = Date.now();
+  await assert.rejects(
+    () => safeFetch('https://slow-dns.example.invalid/ping', {
+      timeoutMs: 120,
+      maxRedirects: 0,
+      maxRetries: 0,
+      dnsLookupFn: () => new Promise((resolve) => {
+        const t = setTimeout(() => resolve([{ address: '93.184.216.34' }]), 5000);
+        t.unref?.();
+      }),
+    }),
+    /SAFE_HTTP_TIMEOUT/,
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 600, `Expected DNS timeout under 600ms, got ${elapsed}ms`);
+});
+
 test('T-503 regressions: expanded IPv6/NAT64/6to4/multicast SSRF blocked, sensitive headers stripped, control chars & db traversal rejected', async () => {
   const blockedAddresses = [
     '0:0:0:0:0:0:0:1',

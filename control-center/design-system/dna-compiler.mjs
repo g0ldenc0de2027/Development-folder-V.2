@@ -295,7 +295,7 @@ export function compileDnaBundle(dna, { targets = ['tailwind-v4', 'ts', 'variabl
   };
 }
 
-function buildDnaFromArchetype(archetypeId, projectId = 'df-product') {
+export function buildDnaFromArchetype(archetypeId, projectId = 'df-product') {
   const catalog = loadDesignCatalog();
   const arch = (catalog.archetypes || []).find((a) => a.id === archetypeId);
   if (!arch) throw new Error(`UNKNOWN_ARCHETYPE:${archetypeId}`);

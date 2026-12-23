@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -709,6 +709,38 @@ try {
     $jErr = $false
     try { $null = Restore-DfBackupArchive -ArchivePath $bakRes.archivePath -OutDir $jDest } catch { $jErr = $_.Exception.Message.StartsWith('BACKUP_RESTORE_JOURNAL_CORRUPT:') }
     Assert-That $jErr 'T-504 KMI-005: corrupt .df-restore-journal-*.json blocks restore with BACKUP_RESTORE_JOURNAL_CORRUPT'
+
+    # T-522 KMI-003 / KMI-012: sqliteCovered uses set-difference & recursive discovery, and gates rpoTargetOk
+    $sqlSrc = Join-Path $fixtureRoot 't522-sql-src'
+    Copy-Item -LiteralPath $drillSource -Destination $sqlSrc -Recurse
+    $sqlData = Join-Path $sqlSrc 'data'
+    $sqlSub = Join-Path $sqlData 'sub'
+    [void][IO.Directory]::CreateDirectory($sqlSub)
+    $appDb = Join-Path $sqlData 'app.sqlite'
+    $otherDb = Join-Path $fixtureRoot 'other.sqlite'
+    $nestedDb = Join-Path $sqlSub 'nested.sqlite'
+    $nodeBin = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+    $initSqlCode = 'import { DatabaseSync } from "node:sqlite"; for (const p of process.argv.slice(1)) { const db = new DatabaseSync(p); db.exec("CREATE TABLE IF NOT EXISTS t(id INTEGER PRIMARY KEY)"); db.close(); }'
+    & $nodeBin --disable-warning=ExperimentalWarning -e $initSqlCode $appDb $otherDb $nestedDb
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to create sqlite fixtures for T-522' }
+
+    $sqlBakWrong = Invoke-DfBackupRun -ProjectRoot $sqlSrc -OutDir (Join-Path $fixtureRoot 't522-bak-wrong') -SqliteDbSnapshots @{ other = $otherDb }
+    $drillWrong = Test-DfBackupRestoreDrill -ProjectRoot $sqlSrc -ArchivePath $sqlBakWrong.archivePath -TempRoot $fixtureRoot
+    Assert-That (
+        -not $drillWrong.sqliteCovered -and
+        $drillWrong.excludedSqliteCount -eq 2 -and
+        -not $drillWrong.rpoTargetOk -and
+        (@($drillWrong.missingSqlitePaths) -ccontains 'data/app.sqlite') -and
+        (@($drillWrong.missingSqlitePaths) -ccontains 'data/sub/nested.sqlite')
+    ) 'T-522 KMI-012: sqliteCovered rejects wrong-name snapshot and detects nested data/sub/*.sqlite'
+
+    $sqlBakFull = Invoke-DfBackupRun -ProjectRoot $sqlSrc -OutDir (Join-Path $fixtureRoot 't522-bak-full') -SqliteDbSnapshots @{ app = $appDb; nested = $nestedDb }
+    $drillFull = Test-DfBackupRestoreDrill -ProjectRoot $sqlSrc -ArchivePath $sqlBakFull.archivePath -TempRoot $fixtureRoot
+    Assert-That (
+        $drillFull.sqliteCovered -and
+        $drillFull.excludedSqliteCount -eq 0 -and
+        $drillFull.rpoTargetOk
+    ) 'T-522 KMI-012: sqliteCovered=true and rpoTargetOk=true when all live sqlite DBs are snapshotted'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

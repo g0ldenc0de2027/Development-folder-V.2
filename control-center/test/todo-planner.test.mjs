@@ -465,3 +465,38 @@ test('T-516 CDX-005: TodoStore.undo preserves corrupt snapshot_json row and retu
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('T-522 M2-P1-05: TodoStore.undo rejects incomplete {} snapshots for all 10 action types and unknown action_type without deleting log row', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 't522-undo-'));
+  const store = new TodoStore({ dbPath: path.join(dir, 'todo.sqlite') });
+  try {
+    const actions = [
+      'delete_task', 'restore_task', 'update_task', 'toggle_complete',
+      'restore_list', 'bulk_restore', 'import_rollback',
+      'step_delete', 'step_toggle', 'step_restore',
+    ];
+    for (const actionType of actions) {
+      store.db.prepare('DELETE FROM todo_undo_log').run();
+      store.db
+        .prepare('INSERT INTO todo_undo_log (action_type, label, snapshot_json, created_at) VALUES (?, ?, ?, ?)')
+        .run(actionType, `empty-${actionType}`, '{}', new Date().toISOString());
+      const res = store.undo();
+      assert.equal(res.undone, false, `Expected undone:false for empty snapshot on ${actionType}`);
+      assert.equal(res.error, 'INVALID_UNDO_SNAPSHOT', `Expected INVALID_UNDO_SNAPSHOT for ${actionType}`);
+      const left = store.db.prepare('SELECT COUNT(*) AS cnt FROM todo_undo_log').get().cnt;
+      assert.equal(left, 1, `Undo log row must be preserved on invalid snapshot for ${actionType}`);
+    }
+
+    store.db.prepare('DELETE FROM todo_undo_log').run();
+    store.db
+      .prepare('INSERT INTO todo_undo_log (action_type, label, snapshot_json, created_at) VALUES (?, ?, ?, ?)')
+      .run('bogus_op', 'unknown', '{"taskId":"x"}', new Date().toISOString());
+    const unk = store.undo();
+    assert.equal(unk.undone, false);
+    assert.equal(unk.error, 'UNKNOWN_UNDO_ACTION');
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS cnt FROM todo_undo_log').get().cnt, 1);
+  } finally {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

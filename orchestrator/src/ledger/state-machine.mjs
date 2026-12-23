@@ -416,7 +416,7 @@ export class ArbiterLedger {
     const collisions = [];
     for (const row of rows) {
       if (excludeTaskId && row.task_id === excludeTaskId) continue;
-      const existingWriteSet = parseJsonArrayStrict(row.write_set_json, `tasks(${row.task_id}).write_set_json`);
+      const existingWriteSet = parseJsonArrayStrict(row.write_set_json, `tasks(${row.task_id}).write_set_json`, { required: true });
       const overlappingPaths = writeSetsOverlap(candidateWriteSet, existingWriteSet);
       if (overlappingPaths.length > 0) {
         collisions.push({
@@ -485,7 +485,7 @@ export class ArbiterLedger {
         projectId: task.project_id,
         specEpoch: task.spec_epoch,
         baseSha: task.base_sha,
-        writeSet: parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`)
+        writeSet: parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`, { required: true })
       });
 
       const existingOutbox = this.db
@@ -630,7 +630,7 @@ export class ArbiterLedger {
         );
       }
 
-      const writeSet = parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`);
+      const writeSet = parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`, { required: true });
       const collisionCheck = this.checkWriteSetCollision(task.project_id, writeSet, taskId);
       if (collisionCheck.hasCollision) {
         throw new ArbiterError(
@@ -1243,7 +1243,7 @@ export class ArbiterLedger {
         );
       }
 
-      const writeSet = parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`);
+      const writeSet = parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`, { required: true });
       const collisionCheck = this.checkWriteSetCollision(task.project_id, writeSet, taskId);
       if (collisionCheck.hasCollision) {
         throw new ArbiterError(

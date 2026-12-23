@@ -574,7 +574,8 @@ function Test-DfDecommissioningReadiness {
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$CleanRoomReportPath = '',
-        [string]$BackupManifestPath = ''
+        [string]$BackupManifestPath = '',
+        [string]$BackupArchivePath = ''
     )
 
     $root = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
@@ -629,6 +630,64 @@ function Test-DfDecommissioningReadiness {
                 $hasEntries = ($bakObj -and $bakObj.ContainsKey('files') -and @($bakObj['files']).Count -gt 0) -or ($bakObj -and $bakObj.ContainsKey('entries') -and @($bakObj['entries']).Count -gt 0)
                 if ($fileCnt -le 0 -or (-not $hasValidArchSha -and -not $hasEntries)) {
                     Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest is missing protected files, archiveSha256, or verified entries.'
+                } elseif (-not $hasValidArchSha) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_ARCHIVE_MISSING' -Target 'backup' -Message 'Backup manifest is missing a valid 64-hex archiveSha256 for artifact verification.'
+                } else {
+                    # Resolve and verify actual backup ZIP artifact on disk (KMI-002 / T-522).
+                    $resolvedZip = $null
+                    $bakDir = Split-Path -Parent $safeBak
+                    if (-not [string]::IsNullOrWhiteSpace($BackupArchivePath)) {
+                        $cand = Assert-HandoverLocalPath -Path $BackupArchivePath -MustExist $false
+                        if ([IO.File]::Exists($cand)) { $resolvedZip = $cand }
+                    } else {
+                        $declaredArch = ''
+                        if ($bakObj.ContainsKey('archivePath') -and -not [string]::IsNullOrWhiteSpace([string]$bakObj['archivePath'])) {
+                            $declaredArch = [string]$bakObj['archivePath']
+                        } elseif ($bakObj.ContainsKey('archiveFile') -and -not [string]::IsNullOrWhiteSpace([string]$bakObj['archiveFile'])) {
+                            $declaredArch = [string]$bakObj['archiveFile']
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($declaredArch)) {
+                            $leafName = [IO.Path]::GetFileName($declaredArch)
+                            if ($leafName -ceq $declaredArch -or (-not $declaredArch.Contains('..') -and -not [IO.Path]::IsPathRooted($declaredArch))) {
+                                $cand = Assert-HandoverLocalPath -Path (Join-Path $bakDir $declaredArch) -MustExist $false
+                                if ([IO.File]::Exists($cand)) { $resolvedZip = $cand }
+                            }
+                        }
+                        if ($null -eq $resolvedZip) {
+                            $stem = [IO.Path]::GetFileName($safeBak)
+                            foreach ($suf in @('.sha256.json', '.manifest.json', '.json')) {
+                                if ($stem.EndsWith($suf, [StringComparison]::OrdinalIgnoreCase)) {
+                                    $baseName = $stem.Substring(0, $stem.Length - $suf.Length)
+                                    $candZip = Join-Path $bakDir ($baseName.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase) ? $baseName : "$baseName.zip")
+                                    if ([IO.File]::Exists($candZip)) { $resolvedZip = $candZip; break }
+                                }
+                            }
+                        }
+                    }
+
+                    if ($null -eq $resolvedZip) {
+                        Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_ARCHIVE_MISSING' -Target 'backup' -Message 'Backup ZIP archive referenced by manifest was not found on disk.'
+                    } else {
+                        $actualZipSha = Get-HandoverFileSha256Hex -FilePath $resolvedZip
+                        if ($actualZipSha -cne $archSha.ToLowerInvariant()) {
+                            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_SHA_MISMATCH' -Target 'backup' -Message 'Backup ZIP archive SHA-256 does not match manifest archiveSha256.'
+                        } else {
+                            try {
+                                $zStream = [IO.File]::OpenRead($resolvedZip)
+                                try {
+                                    $zArch = [IO.Compression.ZipArchive]::new($zStream, [IO.Compression.ZipArchiveMode]::Read, $false)
+                                    try {
+                                        $hasBakManEntry = ($null -ne $zArch.GetEntry('BACKUP-MANIFEST.json'))
+                                        if (-not $hasBakManEntry -or $zArch.Entries.Count -eq 0) {
+                                            Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_ARCHIVE_CORRUPT' -Target 'backup' -Message 'Backup ZIP archive is missing BACKUP-MANIFEST.json or has zero entries.'
+                                        }
+                                    } finally { $zArch.Dispose() }
+                                } finally { $zStream.Dispose() }
+                            } catch {
+                                Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_ARCHIVE_CORRUPT' -Target 'backup' -Message 'Backup ZIP archive could not be opened as a valid ZIP archive.'
+                            }
+                        }
+                    }
                 }
             } catch {
                 Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest failed JSON parse.'

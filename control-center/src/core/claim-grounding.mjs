@@ -40,6 +40,17 @@ function clampInputText(text) {
   return s.length > MAX_TEXT_CHARS ? s.slice(0, MAX_TEXT_CHARS) : s;
 }
 
+function splitIntoBoundedWindows(text, maxWin = MAX_LINE_CHARS, overlap = 256) {
+  if (text.length <= maxWin) return [text];
+  const step = Math.max(1, maxWin - overlap);
+  const windows = [];
+  for (let i = 0; i < text.length; i += step) {
+    windows.push(text.slice(i, i + maxWin));
+    if (i + maxWin >= text.length) break;
+  }
+  return windows;
+}
+
 function normalizeUnit(unit) {
   if (/^(?:d|д|сут)/iu.test(unit)) return 'day';
   if (/^(?:h|ч)/iu.test(unit)) return 'hour';
@@ -64,33 +75,36 @@ function extractDeclinedExtensionAmount(afterSlice) {
 export function extractLiteralClaims(text, { evidence = false } = {}) {
   const out = new Set();
   for (const part of clampInputText(text).split(/(?<=[.!?。！？])\s+|[\n;]+/u)) {
-    const line = part.trim().slice(0, MAX_LINE_CHARS);
-    if (!line || /[?？]$/u.test(line)) continue;
+    const trimmedPart = part.trim();
+    if (!trimmedPart || /[?？]$/u.test(trimmedPart)) continue;
+    for (const line of splitIntoBoundedWindows(trimmedPart)) {
+      if (!line) continue;
 
-    for (const m of line.matchAll(DURATION_RE)) {
-      const amount = m[1].replace(',', '.');
-      const kind = normalizeUnit(m[2]);
-      const end = m.index + m[0].length;
-      const key = `duration:${kind}:${amount}`;
-      out.add(isStatedAsDeclined(line, m.index, end) ? `${key}:declined` : key);
-      if (evidence) {
-        const proposed = extractDeclinedExtensionAmount(line.slice(end, Math.min(line.length, end + CONTEXT_AFTER_CHARS)));
-        if (proposed) out.add(`duration:${kind}:${proposed}:declined`);
+      for (const m of line.matchAll(DURATION_RE)) {
+        const amount = m[1].replace(',', '.');
+        const kind = normalizeUnit(m[2]);
+        const end = m.index + m[0].length;
+        const key = `duration:${kind}:${amount}`;
+        out.add(isStatedAsDeclined(line, m.index, end) ? `${key}:declined` : key);
+        if (evidence) {
+          const proposed = extractDeclinedExtensionAmount(line.slice(end, Math.min(line.length, end + CONTEXT_AFTER_CHARS)));
+          if (proposed) out.add(`duration:${kind}:${proposed}:declined`);
+        }
       }
-    }
 
-    if (UNCERTAIN_RE.test(line)) continue;
-    if (NEG_RELEASE_RU_RE.test(line)) out.add('released:negative');
+      if (UNCERTAIN_RE.test(line)) continue;
+      if (NEG_RELEASE_RU_RE.test(line)) out.add('released:negative');
 
-    for (const [kind, pattern] of Object.entries(MODE_PATTERNS)) {
-      pattern.lastIndex = 0;
-      for (const m of line.matchAll(pattern)) {
-        const prefix = line.slice(Math.max(0, m.index - PREFIX_WINDOW_CHARS), m.index);
-        if (kind === 'released' && CONDITIONAL_RELEASE_RE.test(prefix)) continue;
-        const suffix = line.slice(m.index + m[0].length, Math.min(line.length, m.index + m[0].length + SUFFIX_WINDOW_CHARS));
-        const isNeg = NEGATED_PREFIX_RE.test(prefix)
-          || /^\s+(?:не\s+|is not\s+)/iu.test(suffix);
-        out.add(`${kind}:${isNeg ? 'negative' : 'positive'}`);
+      for (const [kind, pattern] of Object.entries(MODE_PATTERNS)) {
+        pattern.lastIndex = 0;
+        for (const m of line.matchAll(pattern)) {
+          const prefix = line.slice(Math.max(0, m.index - PREFIX_WINDOW_CHARS), m.index);
+          if (kind === 'released' && CONDITIONAL_RELEASE_RE.test(prefix)) continue;
+          const suffix = line.slice(m.index + m[0].length, Math.min(line.length, m.index + m[0].length + SUFFIX_WINDOW_CHARS));
+          const isNeg = NEGATED_PREFIX_RE.test(prefix)
+            || /^\s+(?:не\s+|is not\s+)/iu.test(suffix);
+          out.add(`${kind}:${isNeg ? 'negative' : 'positive'}`);
+        }
       }
     }
   }
@@ -117,27 +131,31 @@ export function rescueUncoveredProhibitions(sourceText, summaryText, { maxItems 
 
   for (const raw of clampInputText(sourceText).split(/(?<=[.!?。！？])\s+|\n+/u)) {
     if (rescued.length >= maxItems) break;
-    const line = raw.trim().slice(0, MAX_LINE_CHARS);
-    if (!line || /[?？]$/u.test(line) || seen.has(line)) continue;
+    const trimmedRaw = raw.trim();
+    if (!trimmedRaw || /[?？]$/u.test(trimmedRaw)) continue;
+    for (const line of splitIntoBoundedWindows(trimmedRaw)) {
+      if (rescued.length >= maxItems) break;
+      if (!line || seen.has(line)) continue;
 
-    const isProhibition = PROHIBITION_RE.test(line) && !PAST_NEG_ACTION_RE.test(line);
-    MEASURE_RE.lastIndex = 0;
-    const measures = line.match(MEASURE_RE) || [];
-    if (!isProhibition && measures.length === 0) continue;
+      const isProhibition = PROHIBITION_RE.test(line) && !PAST_NEG_ACTION_RE.test(line);
+      MEASURE_RE.lastIndex = 0;
+      const measures = line.match(MEASURE_RE) || [];
+      if (!isProhibition && measures.length === 0) continue;
 
-    const words = (line.toLowerCase().match(TERM_RE) || []).filter((w) => w.length >= 4 || /^\d/.test(w));
-    if (words.length === 0) continue;
-    const anchors = words.filter((w) => /^\d/.test(w));
-    const anchorsCovered = anchors.every((a) => sumTerms.has(a));
-    const overlap = words.reduce((acc, w) => acc + Number(sumTerms.has(w)), 0);
-    const covered = (!isProhibition || sumHasBan) && anchorsCovered && overlap >= words.length * 0.6;
-    if (covered) continue;
+      const words = (line.toLowerCase().match(TERM_RE) || []).filter((w) => w.length >= 4 || /^\d/.test(w));
+      if (words.length === 0) continue;
+      const anchors = words.filter((w) => /^\d/.test(w));
+      const anchorsCovered = anchors.every((a) => sumTerms.has(a));
+      const overlap = words.reduce((acc, w) => acc + Number(sumTerms.has(w)), 0);
+      const covered = (!isProhibition || sumHasBan) && anchorsCovered && overlap >= words.length * 0.6;
+      if (covered) continue;
 
-    seen.add(line);
-    rescued.push({
-      kind: isProhibition ? 'prohibition' : 'limit',
-      text: line.length > 220 ? `${line.slice(0, 219)}…` : line,
-    });
+      seen.add(line);
+      rescued.push({
+        kind: isProhibition ? 'prohibition' : 'limit',
+        text: line.length > 220 ? `${line.slice(0, 219)}…` : line,
+      });
+    }
   }
   return rescued;
 }
