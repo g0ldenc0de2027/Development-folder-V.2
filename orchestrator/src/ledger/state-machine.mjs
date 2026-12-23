@@ -40,6 +40,7 @@ import {
   normalizeRelPath,
   writeSetsOverlap,
   parseJsonArray,
+  parseJsonArrayStrict,
   addSecondsIso,
 } from './state-machine-helpers.mjs';
 export {
@@ -202,6 +203,7 @@ export class ArbiterLedger {
     pidStartUtc,
     bootId,
     ttlSec = 60,
+    forceTakeover = false,
     nowUtc = new Date().toISOString()
   }) {
     if (!principalId || !bootId) {
@@ -212,6 +214,18 @@ export class ArbiterLedger {
 
     return withImmediateTx(this.db, () => {
       const existing = this.getCoordinatorLease();
+      if (existing && !forceTakeover && existing.principal_id !== principalId) {
+        const existingExpMs = Date.parse(existing.expires_utc);
+        const nowMs = Date.parse(nowUtc);
+        if (!(Number.isFinite(existingExpMs) && Number.isFinite(nowMs)) || existingExpMs > nowMs) {
+          throw new ArbiterError(
+            'ERR_COORDINATOR_LEASE_HELD',
+            409,
+            `Coordinator lease is held by "${existing.principal_id}" until ${existing.expires_utc}.`,
+            { heldBy: existing.principal_id, expiresUtc: existing.expires_utc, leaseEpoch: Number(existing.lease_epoch) }
+          );
+        }
+      }
       const nextEpoch = existing ? Number(existing.lease_epoch) + 1 : 1;
 
       this.db.prepare(`
@@ -402,7 +416,7 @@ export class ArbiterLedger {
     const collisions = [];
     for (const row of rows) {
       if (excludeTaskId && row.task_id === excludeTaskId) continue;
-      const existingWriteSet = parseJsonArray(row.write_set_json);
+      const existingWriteSet = parseJsonArrayStrict(row.write_set_json, `tasks(${row.task_id}).write_set_json`);
       const overlappingPaths = writeSetsOverlap(candidateWriteSet, existingWriteSet);
       if (overlappingPaths.length > 0) {
         collisions.push({
@@ -471,7 +485,7 @@ export class ArbiterLedger {
         projectId: task.project_id,
         specEpoch: task.spec_epoch,
         baseSha: task.base_sha,
-        writeSet: parseJsonArray(task.write_set_json)
+        writeSet: parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`)
       });
 
       const existingOutbox = this.db
@@ -616,7 +630,7 @@ export class ArbiterLedger {
         );
       }
 
-      const writeSet = parseJsonArray(task.write_set_json);
+      const writeSet = parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`);
       const collisionCheck = this.checkWriteSetCollision(task.project_id, writeSet, taskId);
       if (collisionCheck.hasCollision) {
         throw new ArbiterError(
@@ -1229,7 +1243,7 @@ export class ArbiterLedger {
         );
       }
 
-      const writeSet = parseJsonArray(task.write_set_json);
+      const writeSet = parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`);
       const collisionCheck = this.checkWriteSetCollision(task.project_id, writeSet, taskId);
       if (collisionCheck.hasCollision) {
         throw new ArbiterError(

@@ -11,6 +11,26 @@ import { readTaskCardStatus } from '../core/task-card-status.mjs';
 const execFileAsync = promisify(execFile);
 const MAX_ARTIFACT_BYTES = 120 * 1024;
 
+async function readBoundedUtf8(filePath, maxBytes = MAX_ARTIFACT_BYTES, { tail = false } = {}) {
+  const fh = await fs.open(filePath, 'r');
+  try {
+    const st = await fh.stat();
+    const len = Math.min(st.size, maxBytes);
+    if (len <= 0) return '';
+    const offset = tail && st.size > maxBytes ? st.size - maxBytes : 0;
+    const buf = Buffer.allocUnsafe(len);
+    let totalRead = 0;
+    while (totalRead < len) {
+      const { bytesRead } = await fh.read(buf, totalRead, len - totalRead, offset + totalRead);
+      if (bytesRead <= 0) break;
+      totalRead += bytesRead;
+    }
+    return buf.subarray(0, totalRead).toString('utf8');
+  } finally {
+    await fh.close();
+  }
+}
+
 export function validateTicketTestCommand(rawCommand) {
   const cmd = String(rawCommand ?? '').trim();
   if (!cmd) return '';
@@ -576,8 +596,8 @@ export function createQueueWorkbenchesModule() {
             const fileName = String(args?.fileName || '').trim();
             if (!/^T-\d+-[A-Za-z0-9._-]+\.md$/.test(fileName)) throw new Error('INVALID_TASK_CARD_NAME');
             const fullPath = resolveScopedPath(path.join(roots.v2Root, 'tasks'), fileName);
-            const raw = await fs.readFile(fullPath, 'utf8');
-            return { ok: true, title: fileName, filePath: fullPath, content: redactSecrets(raw.slice(0, MAX_ARTIFACT_BYTES)) };
+            const raw = await readBoundedUtf8(fullPath, MAX_ARTIFACT_BYTES);
+            return { ok: true, title: fileName, filePath: fullPath, content: redactSecrets(raw) };
           }
 
           let cliArgs = [];
@@ -640,8 +660,7 @@ export function createQueueWorkbenchesModule() {
               throw new Error('INVALID_LOG_FILENAME');
             }
             const candidate = resolveScopedPath(path.join(roots.hubRoot, 'logs'), logFile);
-            const raw = await fs.readFile(candidate, 'utf8');
-            const trimmed = raw.length > MAX_ARTIFACT_BYTES ? raw.slice(raw.length - MAX_ARTIFACT_BYTES) : raw;
+            const trimmed = await readBoundedUtf8(candidate, MAX_ARTIFACT_BYTES, { tail: true });
             return { kind, title: logFile, content: redactSecrets(trimmed) };
           }
 
@@ -651,12 +670,12 @@ export function createQueueWorkbenchesModule() {
 
           if (kind === 'hand-in-report') {
             const reportPath = resolveScopedPath(wbDir, 'HAND-IN-REPORT.md');
-            const raw = await fs.readFile(reportPath, 'utf8');
+            const raw = await readBoundedUtf8(reportPath, MAX_ARTIFACT_BYTES);
             return {
               kind,
               title: `${ticketId} / HAND-IN-REPORT.md`,
               filePath: reportPath,
-              content: redactSecrets(raw.slice(0, MAX_ARTIFACT_BYTES)),
+              content: redactSecrets(raw),
             };
           }
 

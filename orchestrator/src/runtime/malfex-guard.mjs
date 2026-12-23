@@ -39,7 +39,7 @@ export function validateToolExecution({ toolName, args = {}, permissionLevel = '
   const validLevel = ['P0', 'P1', 'P2', 'P3'].includes(permissionLevel);
   const hasAttestedPolicy = args?.approvedByPolicy === true
     && typeof args?.policySignature === 'string'
-    && args.policySignature.trim().length >= 16;
+    && /^[0-9a-f]{64}$/i.test(args.policySignature.trim());
   const approved = permissionLevel === 'P2' || (permissionLevel === 'P3' && hasAttestedPolicy);
 
   if (!validLevel || typeof toolName !== 'string' || !toolName.trim() ||

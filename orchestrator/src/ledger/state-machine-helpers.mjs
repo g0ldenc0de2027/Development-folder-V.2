@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { recordRunTelemetry } from './telemetry-store.mjs';
+import { ArbiterError } from './db.mjs';
 
 export function hasFailureTelemetry(db, runId) {
   return Boolean(db.prepare(`
@@ -114,6 +115,24 @@ export function parseJsonArray(raw) {
   }
 }
 
+export function parseJsonArrayStrict(raw, fieldName = 'json_array') {
+  if (raw === null || raw === undefined) return [];
+  if (typeof raw !== 'string') {
+    throw new ArbiterError('ERR_CORRUPT_LEDGER_JSON', 500, `Expected JSON string for "${fieldName}".`);
+  }
+  if (raw.trim().length === 0) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ArbiterError('ERR_CORRUPT_LEDGER_JSON', 500, `Corrupt JSON in "${fieldName}".`);
+  }
+  if (!Array.isArray(parsed)) {
+    throw new ArbiterError('ERR_CORRUPT_LEDGER_JSON', 500, `Expected JSON array in "${fieldName}".`);
+  }
+  return parsed;
+}
+
 export function addSecondsIso(isoUtc, seconds) {
   const ms = Date.parse(isoUtc);
   const base = Number.isFinite(ms) ? ms : Date.now();
@@ -133,8 +152,9 @@ export function defaultIsProcessAlive(run) {
 }
 
 export function defaultCheckWorktreeEffect(_task, run) {
+  // Absence of os_pid while STARTING does not prove the child was never spawned before crash (CDX-001).
   if (run?.state === 'STARTING' && !run?.os_pid) {
-    return { noEffectProven: true, reason: 'CRASH_BEFORE_PROCESS_SPAWN' };
+    return { noEffectProven: false, reason: 'STARTING_WITHOUT_PID_REQUIRES_EFFECT_AUDIT' };
   }
   return { noEffectProven: false, reason: 'SPAWNED_RUN_REQUIRES_EFFECT_AUDIT' };
 }

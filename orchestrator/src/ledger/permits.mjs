@@ -5,6 +5,7 @@ import {
   computeCardHash,
   withImmediateTx
 } from './db.mjs';
+import { parseJsonArrayStrict } from './state-machine-helpers.mjs';
 
 function addSecondsIso(isoUtc, seconds) {
   const ms = Date.parse(isoUtc);
@@ -227,10 +228,7 @@ export function consumePermitInTx(db, {
     if (writeScopeDigest && permit.task_id) {
       const taskRow = db.prepare('SELECT write_set_json FROM tasks WHERE task_id = ?').get(permit.task_id);
       if (taskRow) {
-        let parsedSet = [];
-        try {
-          parsedSet = JSON.parse(taskRow.write_set_json || '[]');
-        } catch {}
+        const parsedSet = parseJsonArrayStrict(taskRow.write_set_json, `tasks(${permit.task_id}).write_set_json`);
         const expectedDigest = computeCardHash(parsedSet);
         if (expectedDigest !== writeScopeDigest) {
           throw new ArbiterError(
