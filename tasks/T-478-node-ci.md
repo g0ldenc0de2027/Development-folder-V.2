@@ -1,6 +1,6 @@
 # T-478 — Pin CI Node and verify SQLite and Local CI coverage
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

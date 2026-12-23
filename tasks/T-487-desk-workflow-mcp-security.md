@@ -1,6 +1,6 @@
 # T-487 — Harden OperatorDesk, StudioWorkflow, ProjectVelocity, and df-mcp guards (DESK-01..05, WF-01..03, VEL-01, MCP-02..04, MCP-P2-1)
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

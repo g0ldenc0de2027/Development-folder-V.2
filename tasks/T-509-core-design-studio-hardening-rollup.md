@@ -48,6 +48,10 @@
 - `tests/df-help-parity.ps1`
 - `tests/df-mcp-regressions.ps1`
 
+## Критерии приёмки
+- Все 9 консолидированных PR (`#409`..`#412`, `#415`, `#416`, `#418`, `#424`, `#428`) перенесены без регрессий `T-502..T-508`, `T-472`, `T-496`.
+- Проверки `df-architecture-checks`, `df-docs-and-gc-regressions`, `df-design-regressions`, `df-mcp-regressions` и `control-center` `npm run verify` зелёные.
+
 ## Проверка
 - `tests/df-architecture-checks.ps1`
 - `tests/df-docs-and-gc-regressions.ps1`

@@ -1,6 +1,6 @@
 # T-460 — Fix bug outbox publication and CLI exit status
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

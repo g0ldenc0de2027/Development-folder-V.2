@@ -1,6 +1,6 @@
 # T-484 — Preserve nested project files and run Flutter test suites in offline kits
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

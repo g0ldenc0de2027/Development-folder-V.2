@@ -1,6 +1,6 @@
 # T-472 — SKILLS and RULES — реестр навыков и правил DF
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

@@ -1,6 +1,6 @@
 # T-476 — Separate Local CI operator credentials from public responses
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

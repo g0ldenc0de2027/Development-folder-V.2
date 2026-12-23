@@ -1,7 +1,7 @@
 ---
 id: T-511
 title: Rollup audit remediation waves T-486..T-493 (8 PRs)
-status: in_progress
+status: done
 owner: g0ldenc0de2027
 ---
 

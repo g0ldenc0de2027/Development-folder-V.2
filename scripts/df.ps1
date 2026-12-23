@@ -556,7 +556,18 @@ switch ($commandKey) {
 
     'new' {
         Import-Module (Join-Path $PSScriptRoot 'lib/ProjectFactory.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ListProfiles', 'ClientContour', 'DryRun', 'Json') -ValueFlags @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'CiMode', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot', 'StartDate', 'PlannedTasks', 'PlannedHours', 'HoursPerDay', 'WorkDaysPerWeek', 'RateRub', 'PlannedAiUsd', 'RiskBufferPct', 'IdentityMode', 'PaletteMode', 'DesignArchetype')
+        $newSwitchFlags = @('ListProfiles', 'ClientContour', 'DryRun', 'Json', 'Help', 'h')
+        $newValueFlags = @('Name', 'Destination', 'Profiles', 'Tier', 'RiskProfile', 'NdaLevel', 'CiMode', 'ClientName', 'GitAuthorName', 'GitAuthorEmail', 'ProjectRoot', 'StartDate', 'PlannedTasks', 'PlannedHours', 'HoursPerDay', 'WorkDaysPerWeek', 'RateRub', 'PlannedAiUsd', 'RiskBufferPct', 'IdentityMode', 'PaletteMode', 'DesignArchetype')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags $newSwitchFlags -ValueFlags $newValueFlags
+        if ($parsed.Switches['Help'] -or $parsed.Switches['h']) {
+            $newHelp = [ordered]@{
+                command = 'df new'
+                usage   = 'df new -Name <name> -Destination <dir> -Profiles <csv> [-Tier L1|L2|L3] [-RiskProfile ...] [-ClientContour] [-DryRun] [-Json] | df new -ListProfiles [-Json]'
+                flags   = @($newValueFlags + ($newSwitchFlags | Where-Object { $_ -notin @('Help', 'h') }))
+            }
+            Write-OutputResult -Data $newHelp -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter { param($h) "$($h.usage)`nFlags: $($h.flags -join ', ')" }
+            break
+        }
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {

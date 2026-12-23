@@ -1,6 +1,6 @@
 # T-488 — Harden eval readiness, paired eval, ADR-01 recording, and M1 pilot log (E01-E05)
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

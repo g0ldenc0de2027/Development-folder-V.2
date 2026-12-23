@@ -1,6 +1,6 @@
 # T-479 — Pin and verify Local CI Ubuntu runtime artifacts
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

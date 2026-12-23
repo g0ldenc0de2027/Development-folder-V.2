@@ -1,6 +1,6 @@
 # T-466 — Distinguish missing and invalid Studio merge results
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

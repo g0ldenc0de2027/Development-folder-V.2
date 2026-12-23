@@ -1,6 +1,6 @@
 # T-513 — fleet telemetry executive cockpit
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 
