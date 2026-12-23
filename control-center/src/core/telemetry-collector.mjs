@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import zlib from 'node:zlib';
 import { createExtraTelemetryCollectors } from './telemetry-providers-extra.mjs';
 import { createIdeTelemetryCollectors } from './telemetry-providers-ide.mjs';
+import { buildHourlySeries24 } from './multi-account-telemetry.mjs';
 
 let _sqliteDatabaseSyncPromise = null;
 async function getSqliteDatabaseSync() {
@@ -78,6 +79,7 @@ function createEmptyBucket() {
 
 function createWindowedStats() {
   return {
+    lastHour: createEmptyBucket(),
     today: createEmptyBucket(),
     week: createEmptyBucket(),
     month: createEmptyBucket(),
@@ -95,6 +97,7 @@ function finalizeBucket(b) {
 }
 
 function finalizeWindowed(w) {
+  finalizeBucket(w.lastHour);
   finalizeBucket(w.today);
   finalizeBucket(w.week);
   finalizeBucket(w.month);
@@ -213,6 +216,7 @@ function addUsageToBucket(bucket, usage, estCost, cacheSaved = 0, isNewSession =
 
 function addUsageToWindows(windowed, tsMs, nowMs, todayStartMs, usage, estCost, cacheSaved = 0, isNewSession = false) {
   addUsageToBucket(windowed.allTime, usage, estCost, cacheSaved, isNewSession);
+  if (tsMs >= nowMs - 60 * 60 * 1000 && tsMs <= nowMs + 60_000) addUsageToBucket(windowed.lastHour, usage, estCost, cacheSaved, isNewSession);
   if (tsMs >= todayStartMs) addUsageToBucket(windowed.today, usage, estCost, cacheSaved, isNewSession);
   if (tsMs >= nowMs - 7 * DAY_MS) addUsageToBucket(windowed.week, usage, estCost, cacheSaved, isNewSession);
   if (tsMs >= nowMs - 30 * DAY_MS) addUsageToBucket(windowed.month, usage, estCost, cacheSaved, isNewSession);
@@ -1443,6 +1447,25 @@ export async function collectAllTelemetry({
       return `${a.providerId}:${a.modelId}`.localeCompare(`${b.providerId}:${b.modelId}`);
     });
 
+  const hourlySeries = buildHourlySeries24(allRecords, nowMs);
+  const recentSessionSamples = allRecords
+    .filter((rec) => rec && Number.isFinite(rec.tsMs) && rec.tsMs >= nowMs - 7 * DAY_MS && rec.tsMs <= nowMs + 60_000)
+    .sort((a, b) => b.tsMs - a.tsMs)
+    .slice(0, 500)
+    .map((rec) => ({
+      providerId: rec.providerId,
+      modelId: rec.modelId || 'default',
+      tsMs: rec.tsMs,
+      waveId: rec.waveId || null,
+      taskId: rec.taskId || null,
+      usage: {
+        totalTokens: Number(rec.usage?.totalTokens || 0),
+        uncachedInputTokens: Number(rec.usage?.uncachedInputTokens ?? 0),
+        cachedInputTokens: Number(rec.usage?.cachedInputTokens || 0),
+        outputTokens: Number(rec.usage?.outputTokens || 0),
+      },
+    }));
+
   return {
     collectedAtUtc: new Date(nowMs).toISOString(),
     currency: pricingCatalog?.currency || 'USD',
@@ -1462,7 +1485,9 @@ export async function collectAllTelemetry({
       cursorRaw.partial
     ),
     totals,
+    hourlySeries,
     dailySeries: [...dailyMap.values()],
+    recentSessionSamples,
     byProvider,
     modelsBreakdown,
   };

@@ -12,6 +12,13 @@ import { readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-collector.mjs';
 import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
+import {
+  buildMultiAccountPoolSummary,
+  buildWaveCostBreakdown,
+  MAX_FLEET_ACCOUNTS,
+  normalizeFleetAccount,
+  normalizeFleetAccountsList,
+} from '../core/multi-account-telemetry.mjs';
 
 const STANDARD_DOMAINS = ['architecture', 'backend', 'ui', 'tests', 'security', 'review'];
 
@@ -365,7 +372,8 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
   }
 
   async function buildSnapshot(ctx, force = false) {
-    if (cachedSnapshot && !force && (Date.now() - cachedAtMs) < 8000) return cachedSnapshot;
+    const cacheAgeMs = Date.now() - cachedAtMs;
+    if (cachedSnapshot && !force && cacheAgeMs >= 0 && cacheAgeMs < 8000) return cachedSnapshot;
     const controlConfig = ctx.controlConfig || (await ctx.store.readControlConfig());
     const scoreboard = ctx.scoreboard || (await ctx.store.readScoreboard());
     const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
@@ -399,8 +407,18 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
     });
     const tokenCraft = readTokenCraftSummary({ guardConfigPath: resolveGuardPath(ctx) });
     const autoCalibrate = readAutoCalibrateSummary();
+    const multiAccountPool = buildMultiAccountPoolSummary({
+      byProvider: baseSnap.byProvider || {},
+      customAccounts: controlConfig?.fleetAccounts || [],
+    });
+    const waveTelemetry = buildWaveCostBreakdown({
+      records: baseSnap.recentSessionSamples || [],
+      arbiterLedger,
+    });
     cachedSnapshot = {
       ...baseSnap,
+      multiAccountPool,
+      waveTelemetry,
       pricingMeta: {
         isTemplateEstimate: Boolean(pricingCatalog?.isTemplateEstimate),
         referenceOnly: Boolean(pricingCatalog?.referenceOnly),
@@ -638,6 +656,102 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             return { ok: true, source: res.source, guardConfig: res.config };
           }
           throw new Error(`UNSUPPORTED_GUARD_ACTION:${action}`);
+        },
+      },
+      {
+        name: 'app_fleet_accounts',
+        title: 'Manage Multi-Account AI Fleet Pool',
+        description: 'Lists, upserts, toggles, or removes additional AI accounts (e.g. Antigravity #2, Codex #2, custom providers) for combined token and quota tracking.',
+        authPolicy: (args) => (args?.action === 'list' ? 'public-read' : 'authenticated-write'),
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: ['list', 'upsert', 'toggle', 'remove'] },
+            accountId: { type: 'string', maxLength: 64 },
+            enabled: { type: 'boolean' },
+            account: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                id: { type: 'string', minLength: 1, maxLength: 64 },
+                providerId: { type: 'string', minLength: 1, maxLength: 64 },
+                providerName: { type: 'string', maxLength: 80 },
+                label: { type: 'string', maxLength: 80 },
+                plan: { type: 'string', maxLength: 40 },
+                enabled: { type: 'boolean' },
+                limitPct: { type: 'number', minimum: 0, maximum: 100 },
+                limitNote: { type: 'string', maxLength: 140 },
+                resetIso: { type: 'string', maxLength: 40 },
+                tokens: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    lastHour: { type: 'integer', minimum: 0 },
+                    today: { type: 'integer', minimum: 0 },
+                    week: { type: 'integer', minimum: 0 },
+                    month: { type: 'integer', minimum: 0 },
+                    allTime: { type: 'integer', minimum: 0 },
+                  },
+                },
+              },
+            },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || 'list');
+          if (action === 'list') {
+            const cfg = await ctx.store.readControlConfig();
+            return { ok: true, accounts: normalizeFleetAccountsList(cfg?.fleetAccounts || []) };
+          }
+          if (action === 'upsert') {
+            const norm = normalizeFleetAccount(args?.account);
+            if (!norm) throw new Error('INVALID_FLEET_ACCOUNT');
+            if (norm.id.endsWith('-primary')) throw new Error('RESERVED_FLEET_ACCOUNT_ID');
+            const saved = await ctx.store.mutateControlConfig((cfg) => {
+              const cur = normalizeFleetAccountsList(cfg.fleetAccounts || []);
+              const idx = cur.findIndex((a) => a.id === norm.id);
+              if (idx >= 0) cur[idx] = norm;
+              else {
+                if (cur.length >= MAX_FLEET_ACCOUNTS) throw new Error('FLEET_ACCOUNTS_LIMIT_REACHED');
+                cur.push(norm);
+              }
+              cfg.fleetAccounts = cur;
+            });
+            cachedSnapshot = null;
+            await ctx.store?.appendOperatorAudit?.('upsert_fleet_account', 'fleet_accounts', `${norm.providerId}:${norm.id}`);
+            return { ok: true, account: norm, accounts: normalizeFleetAccountsList(saved?.fleetAccounts || []) };
+          }
+          if (action === 'toggle') {
+            const targetId = String(args?.accountId || '').trim().toLowerCase();
+            if (!targetId) throw new Error('INVALID_FLEET_ACCOUNT_ID');
+            const saved = await ctx.store.mutateControlConfig((cfg) => {
+              const cur = normalizeFleetAccountsList(cfg.fleetAccounts || []);
+              const row = cur.find((a) => a.id === targetId);
+              if (!row) throw new Error(`FLEET_ACCOUNT_NOT_FOUND:${targetId}`);
+              row.enabled = args?.enabled === undefined ? !row.enabled : Boolean(args.enabled);
+              cfg.fleetAccounts = cur;
+            });
+            cachedSnapshot = null;
+            await ctx.store?.appendOperatorAudit?.('toggle_fleet_account', 'fleet_accounts', targetId);
+            return { ok: true, accounts: normalizeFleetAccountsList(saved?.fleetAccounts || []) };
+          }
+          if (action === 'remove') {
+            const targetId = String(args?.accountId || '').trim().toLowerCase();
+            if (!targetId) throw new Error('INVALID_FLEET_ACCOUNT_ID');
+            const saved = await ctx.store.mutateControlConfig((cfg) => {
+              const cur = normalizeFleetAccountsList(cfg.fleetAccounts || []);
+              const next = cur.filter((a) => a.id !== targetId);
+              if (next.length === cur.length) throw new Error(`FLEET_ACCOUNT_NOT_FOUND:${targetId}`);
+              cfg.fleetAccounts = next;
+            });
+            cachedSnapshot = null;
+            await ctx.store?.appendOperatorAudit?.('remove_fleet_account', 'fleet_accounts', targetId);
+            return { ok: true, accounts: normalizeFleetAccountsList(saved?.fleetAccounts || []) };
+          }
+          throw new Error(`UNSUPPORTED_FLEET_ACCOUNTS_ACTION:${action}`);
         },
       },
     ],
