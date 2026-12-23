@@ -367,6 +367,15 @@ function buildCacheAnalytics({ adapters, controlConfig, snap, arbiterLedger, loc
 export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
   let cachedSnapshot = null;
   let cachedAtMs = 0;
+  let snapshotInFlight = null;
+  let snapshotGen = 0;
+
+  function invalidateSnapshot() {
+    snapshotGen += 1;
+    cachedSnapshot = null;
+    cachedAtMs = 0;
+    snapshotInFlight = null;
+  }
 
   function resolveGuardPath(ctx) {
     return String(guardConfigPath || ctx?.tokenCraftGuardPath || '').trim();
@@ -375,6 +384,9 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
   async function buildSnapshot(ctx, force = false) {
     const cacheAgeMs = Date.now() - cachedAtMs;
     if (cachedSnapshot && !force && cacheAgeMs >= 0 && cacheAgeMs < 8000) return cachedSnapshot;
+    if (!force && snapshotInFlight) return snapshotInFlight;
+    const gen = snapshotGen;
+    const run = (async () => {
     const controlConfig = ctx.controlConfig || (await ctx.store.readControlConfig());
     const scoreboard = ctx.scoreboard || (await ctx.store.readScoreboard());
     const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
@@ -418,7 +430,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
     });
     let contextXray = { active: null, sessions: [] };
     try { contextXray = collectLiveContextXray(); } catch { /* fail-soft */ }
-    cachedSnapshot = {
+    const nextSnapshot = {
       ...baseSnap,
       multiAccountPool,
       waveTelemetry,
@@ -442,8 +454,18 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
         failedCount: cachedFreshness?.summary?.failedCount ?? 0,
       },
     };
-    cachedAtMs = Date.now();
-    return cachedSnapshot;
+    if (gen === snapshotGen) {
+      cachedSnapshot = nextSnapshot;
+      cachedAtMs = Date.now();
+    }
+    return nextSnapshot;
+    })();
+    if (!force) snapshotInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (snapshotInFlight === run) snapshotInFlight = null;
+    }
   }
 
   return {
@@ -503,7 +525,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               billingMode,
             };
           });
-          cachedSnapshot = null;
+          invalidateSnapshot();
           await ctx.store.appendOperatorAudit(
             'update_model_pricing',
             modelKey,
@@ -563,7 +585,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               kind: 'prefix_lint',
               lintScore: compiled.lint.score,
             });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             return { ok: true, compiled };
           }
           if (action === 'compress_output') {
@@ -575,7 +597,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               tokensSaved: compressed.tokensSaved,
               usdSaved,
             });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             return { ok: true, compressed };
           }
           if (action === 'cas_put') {
@@ -585,22 +607,22 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               providerId: args.providerId || 'global',
               tokens: args.tokens,
             });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             return res;
           }
           if (action === 'cas_get') {
             const res = await cas.get({ key: String(args.key || ''), providerId: args.providerId || 'global' });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             return { ok: true, ...res };
           }
           if (action === 'cas_prune') {
             const res = await cas.prune();
-            cachedSnapshot = null;
+            invalidateSnapshot();
             return { ok: true, ...res };
           }
           if (action === 'clear_local_cache') {
             const res = await cas.clear();
-            cachedSnapshot = null;
+            invalidateSnapshot();
             await ctx.store.appendOperatorAudit('clear_local_cache', 'cache_engine', 'Cleared local CAS & engine counters');
             return res;
           }
@@ -655,7 +677,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               if (args?.[k] !== undefined) patch[k] = args[k];
             }
             const res = writeTokenCraftGuardConfig(patch, { configPath: cfgPath });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             await ctx.store?.appendOperatorAudit?.('update_tc_guard', 'token_craft_guard', `mode=${res.config.mode}`);
             return { ok: true, source: res.source, guardConfig: res.config };
           }
@@ -724,7 +746,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               }
               cfg.fleetAccounts = cur;
             });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             await ctx.store?.appendOperatorAudit?.('upsert_fleet_account', 'fleet_accounts', `${norm.providerId}:${norm.id}`);
             return { ok: true, account: norm, accounts: normalizeFleetAccountsList(saved?.fleetAccounts || []) };
           }
@@ -738,7 +760,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               row.enabled = args?.enabled === undefined ? !row.enabled : Boolean(args.enabled);
               cfg.fleetAccounts = cur;
             });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             await ctx.store?.appendOperatorAudit?.('toggle_fleet_account', 'fleet_accounts', targetId);
             return { ok: true, accounts: normalizeFleetAccountsList(saved?.fleetAccounts || []) };
           }
@@ -751,7 +773,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
               if (next.length === cur.length) throw new Error(`FLEET_ACCOUNT_NOT_FOUND:${targetId}`);
               cfg.fleetAccounts = next;
             });
-            cachedSnapshot = null;
+            invalidateSnapshot();
             await ctx.store?.appendOperatorAudit?.('remove_fleet_account', 'fleet_accounts', targetId);
             return { ok: true, accounts: normalizeFleetAccountsList(saved?.fleetAccounts || []) };
           }

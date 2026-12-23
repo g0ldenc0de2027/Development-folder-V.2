@@ -82,6 +82,7 @@ const state = {
   autoRefresh: true,
   refreshTimer: null,
   loading: true,
+  loadError: '',
   selectedManifest: '',
   selectedAnalyticsProjectId: '',
   analyticsTaskFilter: 'all',
@@ -239,14 +240,9 @@ function isUserEditingInput() {
 
 function hasOpenFormModal() {
   return Boolean(
-    state.pricingModal
-    || state.addProviderModal
-    || state.createAiTicketModal
-    || state.newV2TaskModal
-    || state.addExtensionModal
-    || state.todoImportModal
-    || state.projectPlanModal
-    || shouldShowSharedKbGate(state),
+    state.pricingModal || state.addProviderModal || state.createAiTicketModal || state.newV2TaskModal
+    || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
+    || state.dsAdvisorModalOpen || shouldShowSharedKbGate(state),
   );
 }
 
@@ -303,10 +299,14 @@ function getViewerPort() {
 
 function setActiveTab(tabId) {
   const modules = state.dashboard?.modules || [];
-  const mod = modules.find((m) => m.id === tabId) || modules[0];
+  const requested = modules.find((m) => m.id === tabId);
+  const mod = requested || modules[0];
   if (!mod) {
     state.activeTab = tabId || 'mission-control';
     return;
+  }
+  if (tabId && !requested) {
+    addToast(`Раздел «${tabId}» недоступен в текущем режиме`, 'info');
   }
   state.activeTab = mod.id;
   state.activeGroup = mod.group || 'projects';
@@ -363,9 +363,10 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
   const seq = ++refreshSeq;
   const run = (async () => {
     try {
-      const data = await transport.callTool('app_get_dashboard', { skipPrFetch });
+      const data = await transport.callTool('app_get_dashboard', { skipPrFetch, ...(background ? { useCache: true } : {}) });
       if (data && seq === refreshSeq) {
         state.dashboard = data;
+        state.loadError = '';
         const todoSummary = data.summaries?.['todo-planner'];
         const hasCustomFilter = Boolean(
           state.todo.listId
@@ -384,7 +385,11 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
         }
       }
     } catch (err) {
-      if (!background && seq === refreshSeq) addToast(err.message || 'Ошибка обновления данных', 'err');
+      if (seq === refreshSeq) {
+        const msg = err?.message || 'Ошибка обновления данных';
+        if (!state.dashboard) state.loadError = msg;
+        if (!background) addToast(msg, 'err');
+      }
     } finally {
       if (refreshInFlight === run) refreshInFlight = null;
       if (seq === refreshSeq) {
@@ -404,10 +409,10 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
 
 let activeAppModalId = '';
 let appModalReturnFocus = null;
-const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal'];
+const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal', 'dsAdvisorModalOpen', 'sharedKbModalOpen'];
 
 function openAppModalKey(s) {
-  return APP_MODAL_KEYS.find((k) => Boolean(s[k])) || '';
+  return APP_MODAL_KEYS.find((k) => Boolean(s[k])) || (shouldShowSharedKbGate(s) ? 'sharedKbGate' : '');
 }
 
 function describeFocusTarget(el) {
@@ -457,6 +462,10 @@ function render() {
   const root = document.getElementById('app-root');
   if (!root) return;
   if (!state.dashboard) {
+    if (state.loadError) {
+      root.innerHTML = `<div class="boot-loader"><div class="panel" style="max-width:460px;width:100%;"><div class="panel-body" style="text-align:center;display:flex;flex-direction:column;gap:10px;"><strong>Не удалось загрузить DF Control Center</strong><div class="section-sub">${esc(state.loadError)}</div><div><button type="button" class="btn btn-primary" data-action="retry-dashboard">↻ Повторить</button></div></div></div></div>`;
+      return;
+    }
     root.innerHTML = `<div class="boot-loader"><div class="boot-spinner"></div><div>Подключение к DF Control Center...</div></div>`;
     return;
   }
@@ -737,17 +746,9 @@ const lastNotesSave = { taskId: '', notes: '', atMs: 0 };
 
 function hasOpenModal() {
   return Boolean(
-    state.cmdPaletteOpen
-    || state.pricingModal
-    || state.addProviderModal
-    || state.createAiTicketModal
-    || state.newV2TaskModal
-    || state.addExtensionModal
-    || state.todoImportModal
-    || state.projectPlanModal
-    || state.artifactModal
-    || state.confirmModal
-    || shouldShowSharedKbGate(state),
+    state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.createAiTicketModal
+    || state.newV2TaskModal || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
+    || state.artifactModal || state.confirmModal || state.dsAdvisorModalOpen || shouldShowSharedKbGate(state),
   );
 }
 
@@ -1038,6 +1039,7 @@ document.addEventListener('keydown', (ev) => {
       if (state.createAiTicketModal) { state.createAiTicketModal = false; return render(); }
       if (state.addProviderModal) { state.addProviderModal = false; return render(); }
       if (state.pricingModal) { state.pricingModal = null; return render(); }
+      if (state.dsAdvisorModalOpen) { state.dsAdvisorModalOpen = false; return render(); }
       if (shouldShowSharedKbGate(state)) { state.sharedKbModalOpen = false; state.sharedKbDismissed = true; return render(); }
       if (state.signalsDrawerOpen) { state.signalsDrawerOpen = false; return render(); }
       if (state.selectedTicketId) { state.selectedTicketId = null; return render(); }

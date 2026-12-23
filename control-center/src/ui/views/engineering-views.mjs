@@ -199,7 +199,7 @@ registerView({
     const sharedConnected = sh.vaultStatus === 'connected';
 
     return `
-      ${renderSharedKbLocationCard(sh)}
+      ${renderSharedKbLocationCard(sh, state.dashboard?.hostCapabilities)}
       ${renderSharedKbInboxCard(sh)}
       <div class="kpi-grid">
         <div class="kpi-card">
@@ -217,25 +217,36 @@ registerView({
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">Поиск и операции Базы Знаний (df kb recall / reflect / radar / brief / index)</div>
-          <div class="inline-actions">
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="radar">📡 Радар свежести</button>
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="brief">🎯 Контекстный бриф</button>
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="reflect">🧠 Срез Reflect</button>
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="rebuild_index">🔄 Пересобрать индекс KB2</button>
-          </div>
+          ${(() => {
+            const kbCaps = Array.isArray(state.dashboard?.hostCapabilities?.kbActions) ? new Set(state.dashboard.hostCapabilities.kbActions) : null;
+            const dis = (cmd) => (kbCaps && !kbCaps.has(cmd) ? ' disabled title="Недоступно в режиме Desktop"' : '');
+            return `<div class="inline-actions">
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="radar"${dis('radar')}>📡 Радар свежести</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="brief"${dis('brief')}>🎯 Контекстный бриф</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="reflect"${dis('reflect')}>🧠 Срез Reflect</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="rebuild_index"${dis('rebuild_index')}>🔄 Пересобрать индекс KB2</button>
+          </div>`;
+          })()}
         </div>
         <div class="panel-body">
-          <div class="inline-actions">
+          ${(() => {
+            const kbCaps = Array.isArray(state.dashboard?.hostCapabilities?.kbActions) ? new Set(state.dashboard.hostCapabilities.kbActions) : null;
+            const canPromote = sharedConnected && (!kbCaps || kbCaps.has('promote'));
+            const promoteTitle = (!kbCaps || kbCaps.has('promote')) ? '' : ' title="Недоступно в режиме Desktop"';
+            const canRecall = !kbCaps || kbCaps.has('recall');
+            const recallTitle = canRecall ? '' : ' title="Недоступно в режиме Desktop"';
+            return `<div class="inline-actions">
             <input class="input" style="flex:1;min-width:220px;" id="kb-query-input" placeholder="Поисковый запрос по правилам, архитектуре, опыту..." value="${esc(state.kbQuery || '')}" />
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${sharedConnected && (state.kbIncShared ?? true) ? 'checked' : ''} ${sharedConnected ? '' : 'disabled'} /> + Общая БЗ</label>
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-drafts" ${state.kbIncDrafts ? 'checked' : ''} /> + Черновики</label>
-            <button class="btn btn-sm btn-primary" data-action="kb-cmd" data-cmd="recall">🔎 Найти</button>
+            <button class="btn btn-sm btn-primary" data-action="kb-cmd" data-cmd="recall"${canRecall ? '' : ' disabled'}${recallTitle}>🔎 Найти</button>
           </div>
           <div class="inline-actions" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
             <input class="input mono" style="flex:1;min-width:200px;" id="kb-promote-id" placeholder="ID принятой записи KB2 для promote..." value="${esc(state.kbPromoteId || '')}" />
-            <button class="btn btn-sm" data-action="kb-promote" data-dryrun="1" ${sharedConnected ? '' : 'disabled'}>Предпросмотр Promote</button>
-            <button class="btn btn-sm btn-ok" data-action="kb-promote" data-dryrun="0" ${sharedConnected ? '' : 'disabled'}>↗ Отправить в inbox</button>
-          </div>
+            <button class="btn btn-sm" data-action="kb-promote" data-dryrun="1"${canPromote ? '' : ' disabled'}${promoteTitle}>Предпросмотр Promote</button>
+            <button class="btn btn-sm btn-ok" data-action="kb-promote" data-dryrun="0"${canPromote ? '' : ' disabled'}${promoteTitle}>↗ Отправить в inbox</button>
+          </div>`;
+          })()}
           ${renderStructuredResult(kb.lastKbResult)}
         </div>
       </div>

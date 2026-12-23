@@ -732,6 +732,34 @@ test('T-512: local KB Second Brain summary enrichment, local_read with backlinks
   await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: 'alpha-doc' }, ctx), /LOCAL_KB_HASH_MISMATCH/);
   await fs.writeFile(path.join(recDir, 'alpha-doc.md'), alphaBody, 'utf8');
 
+  // T-518 (DSK-003): warm sibling body cache must invalidate on disk mutation even with stale catalog SHA
+  const dskTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-t518-dsk003-'));
+  t.after(() => fs.rm(dskTmp, { recursive: true, force: true }));
+  const dskRecDir = path.join(dskTmp, 'knowledge', 'records');
+  await fs.mkdir(dskRecDir, { recursive: true });
+  const recABody = '# Policy A\n\ncache_mode = enabled\n';
+  const recBBody = '# Policy B\n\ncache_mode = disabled\n';
+  await fs.writeFile(path.join(dskRecDir, 'rec-a.md'), recABody, 'utf8');
+  await fs.writeFile(path.join(dskRecDir, 'rec-b.md'), recBBody, 'utf8');
+  const dskCatalog = {
+    schemaVersion: 2,
+    projectId: 'e803282e-a9ab-4da7-8579-519e3602f2fa',
+    records: [
+      { id: 'rec-a', kind: 'decision', title: 'Storage Policy A', status: 'accepted', path: 'knowledge/records/rec-a.md', contentSha256: sha(recABody), entities: [{ id: 'db:pg', type: 'tech', label: 'PostgreSQL' }], relations: [] },
+      { id: 'rec-b', kind: 'decision', title: 'Storage Policy B', status: 'accepted', path: 'knowledge/records/rec-b.md', contentSha256: sha(recBBody), entities: [{ id: 'db:pg', type: 'tech', label: 'PostgreSQL' }], relations: [] },
+    ],
+  };
+  await fs.writeFile(path.join(dskTmp, 'knowledge', 'catalog.json'), JSON.stringify(dskCatalog, null, 2), 'utf8');
+  const dskCtx = { ...ctx, roots: { ...ctx.roots, v2Root: dskTmp } };
+  const warmCheck = await actionTool.handler({ action: 'contradiction_check', recordId: 'rec-a' }, dskCtx);
+  assert.equal(warmCheck.ok, true);
+  assert.ok(warmCheck.count >= 1, 'expected warm contradiction check to detect conflict from rec-b body');
+  // Mutate rec-b on disk while leaving stale catalog contentSha256 untouched
+  await fs.writeFile(path.join(dskRecDir, 'rec-b.md'), `${recBBody}\nTAMPERED\n`, 'utf8');
+  const afterTamper = await actionTool.handler({ action: 'contradiction_check', recordId: 'rec-a' }, dskCtx);
+  assert.equal(afterTamper.ok, true);
+  assert.equal(afterTamper.count, 0, 'tampered sibling body must be evicted from cache and excluded on SHA mismatch');
+
   await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: '../evil' }, ctx), /INVALID_LOCAL_RECORD_ID/);
   await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: 'missing-rec' }, ctx), /LOCAL_KB_RECORD_NOT_FOUND/);
   await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: 'bad-path' }, ctx), /LOCAL_KB_PATH_TRAVERSAL/);

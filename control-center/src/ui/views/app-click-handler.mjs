@@ -356,6 +356,7 @@ export function registerAppClickHandler({
         return render();
       }
       if (action === 'ds-advisor-close') {
+        if (ev.target && ev.target.closest?.('.ds-advisor-modal') && btn.classList?.contains?.('ds-advisor-backdrop')) return;
         state.dsAdvisorModalOpen = false;
         return render();
       }
@@ -475,6 +476,12 @@ export function registerAppClickHandler({
       }
 
       if (action === 'refresh-now') return await refreshDashboard(false);
+      if (action === 'retry-dashboard') {
+        state.loadError = '';
+        state.loading = true;
+        render();
+        return await refreshDashboard(true);
+      }
       if (action === 'probe-fleet') {
         await transport.callTool('app_probe_fleet', {});
         await refreshDashboard(true);

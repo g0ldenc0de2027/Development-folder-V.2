@@ -201,20 +201,38 @@ function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
 function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
   if (!dataRoot) return { source: 'none', events: [] };
   const logsDir = path.join(dataRoot, 'logs');
+  let safeLogsDir = '';
+  try {
+    if (!existsSync(logsDir)) return { source: 'none', events: [] };
+    safeLogsDir = validateSafeLocalDir(logsDir);
+  } catch {
+    return { source: 'unsafe_path_blocked', events: [] };
+  }
+  if (!safeLogsDir) return { source: 'unsafe_path_blocked', events: [] };
+  const baseWithSep = safeLogsDir.endsWith(path.sep) ? safeLogsDir : `${safeLogsDir}${path.sep}`;
   const candidates = [
-    path.join(logsDir, 'telemetry.jsonl'),
-    path.join(logsDir, 'operator-audit.jsonl'),
+    path.join(safeLogsDir, 'telemetry.jsonl'),
+    path.join(safeLogsDir, 'operator-audit.jsonl'),
   ];
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue;
+    let safeFile = '';
+    try {
+      safeFile = validateSafeLocalFile(filePath);
+    } catch {
+      return { source: 'unsafe_path_blocked', events: [] };
+    }
+    if (!safeFile || !safeFile.toLowerCase().startsWith(baseWithSep.toLowerCase())) {
+      return { source: 'unsafe_path_blocked', events: [] };
+    }
     let fd = null;
     try {
-      const st = statSync(filePath);
-      if (st.size <= 0) return { source: path.basename(filePath), events: [] };
+      const st = statSync(safeFile);
+      if (st.size <= 0) return { source: path.basename(safeFile), events: [] };
       const readSize = Math.min(st.size, 64 * 1024);
       const start = Math.max(0, st.size - readSize);
       const buf = Buffer.allocUnsafe(readSize);
-      fd = openSync(filePath, 'r');
+      fd = openSync(safeFile, 'r');
       const bytesRead = readSync(fd, buf, 0, readSize, start);
       let raw = buf.subarray(0, bytesRead).toString('utf8');
       if (start > 0) {
@@ -228,9 +246,9 @@ function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
           events.push(JSON.parse(line));
         } catch {}
       }
-      return { source: path.basename(filePath), events };
+      return { source: path.basename(safeFile), events };
     } catch {
-      return { source: path.basename(filePath), events: [] };
+      return { source: path.basename(safeFile), events: [] };
     } finally {
       if (fd !== null) {
         try { closeSync(fd); } catch {}
@@ -631,6 +649,12 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
   return {
     version: 'desktop-shell-1.0',
     hostMode: 'desktop',
+    hostCapabilities: {
+      kbActions: ['vault_inspect', 'recall'],
+      hasUsageEconomics: false,
+      hasDesignSystem: false,
+      hasLocalKb: false,
+    },
     groups,
     modules,
     summaries: {
