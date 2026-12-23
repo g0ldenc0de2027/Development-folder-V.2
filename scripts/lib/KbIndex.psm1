@@ -1360,5 +1360,7 @@ Export-ModuleMember -Function @(
     'Invoke-KbInboxReject',
     'Select-KbBitemporalSlice',
     'Build-KbOptMemTree',
-    'Invoke-KbFreshnessRadar'
+    'Invoke-KbFreshnessRadar',
+    'Get-KbProjectRadar',
+    'Get-KbContextualBrief'
 )

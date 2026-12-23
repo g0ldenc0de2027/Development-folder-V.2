@@ -924,6 +924,49 @@ try {
 
     $cliStrict = Invoke-DfCli -Arguments @('kb', 'recall', '-ProjectRoot', $w5Dir, '-Query', 'AlphaToken', '-RequireSharedKb', '-SharedRoot', (Join-Path $fixtureRoot 'nonexistent-kb'), '-Json')
     Assert-That ($cliStrict.ExitCode -ne 0 -and ($cliStrict.StdOut + $cliStrict.StdErr) -match 'KB_SHARED_REQUIRED_UNAVAILABLE') 'T-440: df kb recall -RequireSharedKb fails closed with KB_SHARED_REQUIRED_UNAVAILABLE'
+
+    # T-512: Dual-KB 2.0 Second Brain (Get-KbProjectRadar, Get-KbContextualBrief, Build-KbMentalModel priority)
+    $t512Radar = Get-KbProjectRadar -ProjectRoot $repoRoot -AsOf '2026-12-23T00:00:00Z'
+    Assert-That (
+        $t512Radar.totalRecords -eq 40 -and
+        $t512Radar.acceptedCount -eq 40 -and
+        $t512Radar.freshCount -eq 40 -and
+        $t512Radar.staleCount -eq 0 -and
+        $t512Radar.unverifiedCount -eq 0 -and
+        $t512Radar.graphCoveragePct -eq 100 -and
+        $t512Radar.orphanCount -eq 0 -and
+        $t512Radar.entitiesCount -gt 0 -and
+        $t512Radar.relationsCount -gt 0 -and
+        $t512Radar.topEntities.Count -ge 1
+    ) 'T-512: Get-KbProjectRadar reports 40/40 FRESH, 100% graph coverage, and 0 orphans'
+
+    $t512Brief = Get-KbContextualBrief -ProjectRoot $repoRoot -Query 'Control Center' -AsOf '2026-12-23T00:00:00Z' -MaxBytes 4096
+    Assert-That (
+        $t512Brief.recordTrust -ceq 'untrusted' -and
+        $t512Brief.hitsCount -ge 1 -and
+        $t512Brief.byteSize -le 4096 -and
+        -not [string]::IsNullOrWhiteSpace($t512Brief.seedEntityId) -and
+        $t512Brief.briefMarkdown -match 'Контекстный бриф KB2' -and
+        $t512Brief.briefMarkdown -match 'untrusted'
+    ) 'T-512: Get-KbContextualBrief combines BM25 hits, 2-hop graph seed, untrusted marker, and bounded bytes'
+
+    $t512BriefErr = $false
+    try { $null = Get-KbContextualBrief -ProjectRoot $repoRoot -Query '' -EntityId '' } catch { $t512BriefErr = ($_.Exception.Message -ceq 'KB2_BRIEF_QUERY_OR_ENTITY_REQUIRED') }
+    Assert-That $t512BriefErr 'T-512: Get-KbContextualBrief fails closed when both Query and EntityId are empty'
+
+    $t512Mm = Build-KbMentalModel -ProjectRoot $repoRoot -AsOf '2026-12-23T12:00:00Z' -CallerRole 'role:owner'
+    $t512Lines = @($t512Mm.summaryMarkdown -split "`n" | Where-Object { $_ -match '^- \[' })
+    Assert-That ($t512Lines.Count -ge 1 -and $t512Lines[0] -match '^- \[mental-model\]') 'T-512: Build-KbMentalModel prioritizes mental-model records first'
+
+    $cliRadar = Invoke-DfCli -Arguments @('kb', 'radar', '-ProjectRoot', $repoRoot, '-AsOf', '2026-12-23T12:00:00Z', '-Json')
+    Assert-That ($cliRadar.ExitCode -eq 0 -and $cliRadar.StdOut -match '"graphCoveragePct":\s*100') 'T-512: df kb radar CLI returns 100% graph coverage JSON'
+
+    $cliBrief = Invoke-DfCli -Arguments @('kb', 'brief', '-ProjectRoot', $repoRoot, '-Query', 'Dual-KB', '-Json')
+    Assert-That ($cliBrief.ExitCode -eq 0 -and $cliBrief.StdOut -match '"recordTrust":\s*"untrusted"') 'T-512: df kb brief CLI returns untrusted contextual brief JSON'
+
+    $longMultiQuery = ("Dual-KB`n" + ('🚀' * 220))
+    $t512LongBrief = Get-KbContextualBrief -ProjectRoot $repoRoot -Query $longMultiQuery -AsOf '2026-12-23T12:00:00Z' -MaxBytes 512
+    Assert-That ($t512LongBrief.byteSize -le 512 -and ($t512LongBrief.briefMarkdown -notmatch 'Query:.*\n🚀')) 'T-512: Get-KbContextualBrief normalizes newlines, preserves surrogate pairs, and stays <= MaxBytes'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

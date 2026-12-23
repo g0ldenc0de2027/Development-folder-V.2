@@ -189,6 +189,7 @@ registerView({
 });
 
 import { renderSharedKbInboxCard, renderSharedKbLocationCard } from './shared-kb-gate.mjs';
+import { renderLocalKbSecondBrainPanel } from './local-kb-brain.mjs';
 registerView({
   id: 'knowledge-base',
   render(state) {
@@ -215,8 +216,10 @@ registerView({
 
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title">Поиск и операции Базы Знаний (df kb recall / reflect / index)</div>
+          <div class="panel-title">Поиск и операции Базы Знаний (df kb recall / reflect / radar / brief / index)</div>
           <div class="inline-actions">
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="radar">📡 Радар свежести</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="brief">🎯 Контекстный бриф</button>
             <button class="btn btn-sm" data-action="kb-cmd" data-cmd="reflect">🧠 Срез Reflect</button>
             <button class="btn btn-sm" data-action="kb-cmd" data-cmd="rebuild_index">🔄 Пересобрать индекс KB2</button>
           </div>
@@ -236,6 +239,8 @@ registerView({
           ${renderStructuredResult(kb.lastKbResult)}
         </div>
       </div>
+
+      ${renderLocalKbSecondBrainPanel(loc, state)}
     `;
   },
 });

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readJsonSafe } from '../core/config-store.mjs';
@@ -25,6 +27,294 @@ async function countFilesInDir(dirPath, extFilter = '') {
   }
 }
 
+const LOCAL_RECORD_ID_RE = /^[a-z][a-z0-9-]{2,63}$/;
+const LOCAL_RECORD_PATH_RE = /^knowledge\/records\/[a-z0-9][a-z0-9-]*\.md$/;
+const SAFE_ENTITY_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9:._/-]{0,119}$/;
+const MAX_LOCAL_READ_BYTES = 65536;
+const MAX_LOCAL_FILE_BYTES = 2 * 1024 * 1024;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+
+function sliceUtf8Boundary(buf, maxBytes) {
+  if (buf.length <= maxBytes) return buf;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return buf.subarray(0, end);
+}
+
+async function readAndHashLocalRecord(filePath) {
+  const st = await fs.stat(filePath);
+  if (!st.isFile() || st.size > MAX_LOCAL_FILE_BYTES) {
+    throw new Error('LOCAL_KB_RECORD_TOO_LARGE');
+  }
+  const hasher = crypto.createHash('sha256');
+  const previewChunks = [];
+  let previewBytes = 0;
+  let totalBytes = 0;
+  const stream = createReadStream(filePath);
+  for await (const chunk of stream) {
+    totalBytes += chunk.length;
+    if (totalBytes > MAX_LOCAL_FILE_BYTES) {
+      stream.destroy();
+      throw new Error('LOCAL_KB_RECORD_TOO_LARGE');
+    }
+    hasher.update(chunk);
+    if (previewBytes < MAX_LOCAL_READ_BYTES) {
+      const remaining = MAX_LOCAL_READ_BYTES - previewBytes;
+      const take = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining);
+      previewChunks.push(take);
+      previewBytes += take.length;
+    }
+  }
+  const previewBuf = Buffer.concat(previewChunks, previewBytes);
+  const truncated = totalBytes > MAX_LOCAL_READ_BYTES;
+  const safeBuf = truncated ? sliceUtf8Boundary(previewBuf, MAX_LOCAL_READ_BYTES) : previewBuf;
+  return {
+    sha256: hasher.digest('hex'),
+    totalBytes,
+    truncated,
+    content: safeBuf.toString('utf8').replace(/^\uFEFF/, ''),
+  };
+}
+
+function collectRecordEntityIds(rec) {
+  const ids = new Set();
+  for (const e of (Array.isArray(rec?.entities) ? rec.entities : [])) {
+    const eid = String(e?.id || '').trim();
+    if (eid) ids.add(eid);
+  }
+  for (const rel of (Array.isArray(rec?.relations) ? rec.relations : [])) {
+    const f = String(rel?.from || '').trim();
+    const t = String(rel?.to || '').trim();
+    if (f) ids.add(f);
+    if (t) ids.add(t);
+  }
+  return ids;
+}
+const KIND_ORDER = Object.freeze({
+  'mental-model': 0,
+  decision: 1,
+  lesson: 2,
+  reference: 3,
+  research: 4,
+  observation: 5,
+  fact: 6,
+  experience: 7,
+  recipe: 8,
+});
+
+function classifyFreshness(recheckAfter, nowMs = Date.now()) {
+  if (!recheckAfter) return 'unverified';
+  const ts = Date.parse(String(recheckAfter));
+  if (!Number.isFinite(ts)) return 'unverified';
+  return nowMs >= ts ? 'stale' : 'fresh';
+}
+
+function summarizeLocalKbCatalog(localCatalog, nowMs = Date.now()) {
+  const localRecords = Array.isArray(localCatalog?.records) ? localCatalog.records : [];
+  const byKindRaw = {};
+  const entityMeta = new Map();
+  const entityRecords = new Map();
+  const entityRelCount = new Map();
+  let acceptedCount = 0;
+  let draftCount = 0;
+  let freshCount = 0;
+  let staleCount = 0;
+  let unverifiedCount = 0;
+  let connectedCount = 0;
+  let relationsCount = 0;
+  let nextRecheckMs = Infinity;
+  let nextRecheckUtc = null;
+
+  const compactRecords = [];
+  for (const r of localRecords) {
+    if (r?.status === 'accepted') acceptedCount += 1;
+    else if (r?.status === 'draft') draftCount += 1;
+    const kind = String(r?.kind || 'other');
+    byKindRaw[kind] = (byKindRaw[kind] || 0) + 1;
+
+    const ents = Array.isArray(r?.entities) ? r.entities : [];
+    const rels = Array.isArray(r?.relations) ? r.relations : [];
+    relationsCount += rels.length;
+    if (ents.length > 0 || rels.length > 0) connectedCount += 1;
+
+    for (const ent of ents) {
+      const eid = String(ent?.id || '').trim();
+      if (!eid) continue;
+      const eType = String(ent?.type || '');
+      const eLabel = String(ent?.label || eid);
+      if (!entityMeta.has(eid)) {
+        entityMeta.set(eid, { id: eid, type: eType, label: eLabel });
+      } else {
+        const cur = entityMeta.get(eid);
+        if (!cur.type && eType) cur.type = eType;
+        if (cur.label === eid && eLabel && eLabel !== eid) cur.label = eLabel;
+      }
+      if (!entityRecords.has(eid)) entityRecords.set(eid, new Set());
+      entityRecords.get(eid).add(String(r.id || ''));
+    }
+    for (const rel of rels) {
+      for (const end of ['from', 'to']) {
+        const eid = String(rel?.[end] || '').trim();
+        if (!eid) continue;
+        if (!entityMeta.has(eid)) {
+          entityMeta.set(eid, { id: eid, type: '', label: eid });
+        }
+        if (!entityRecords.has(eid)) entityRecords.set(eid, new Set());
+        entityRecords.get(eid).add(String(r.id || ''));
+        entityRelCount.set(eid, (entityRelCount.get(eid) || 0) + 1);
+      }
+    }
+
+    const freshnessStatus = classifyFreshness(r?.recheckAfter, nowMs);
+    if (freshnessStatus === 'fresh') freshCount += 1;
+    else if (freshnessStatus === 'stale') staleCount += 1;
+    else unverifiedCount += 1;
+    if (r?.recheckAfter) {
+      const ms = Date.parse(String(r.recheckAfter));
+      if (Number.isFinite(ms) && ms < nextRecheckMs) {
+        nextRecheckMs = ms;
+        nextRecheckUtc = new Date(ms).toISOString();
+      }
+    }
+
+    compactRecords.push({
+      id: String(r?.id || ''),
+      kind,
+      title: String(r?.title || r?.id || ''),
+      status: String(r?.status || ''),
+      freshnessStatus,
+      recheckAfter: r?.recheckAfter || null,
+      entitiesCount: ents.length,
+      relationsCount: rels.length,
+    });
+  }
+
+  const byKind = {};
+  for (const k of Object.keys(byKindRaw).sort()) byKind[k] = byKindRaw[k];
+
+  const topEntities = [...entityMeta.values()]
+    .map((m) => ({
+      ...m,
+      recordCount: entityRecords.get(m.id)?.size || 0,
+      relationCount: entityRelCount.get(m.id) || 0,
+    }))
+    .sort((a, b) => (b.recordCount - a.recordCount) || (b.relationCount - a.relationCount) || a.id.localeCompare(b.id))
+    .slice(0, 12);
+
+  compactRecords.sort((a, b) => {
+    const ka = KIND_ORDER[a.kind] ?? 99;
+    const kb = KIND_ORDER[b.kind] ?? 99;
+    return (ka - kb) || a.id.localeCompare(b.id);
+  });
+
+  const totalRecords = localRecords.length;
+  const coveragePct = totalRecords === 0 ? 0 : Math.round((connectedCount * 1000) / totalRecords) / 10;
+
+  return {
+    configured: Boolean(localCatalog),
+    schemaVersion: localCatalog?.schemaVersion || 1,
+    totalRecords,
+    acceptedCount,
+    draftCount,
+    byKind,
+    graph: {
+      entitiesCount: entityMeta.size,
+      relationsCount,
+      coveragePct,
+      orphanCount: totalRecords - connectedCount,
+      topEntities,
+    },
+    freshness: {
+      freshCount,
+      staleCount,
+      unverifiedCount,
+      nextRecheckUtc,
+    },
+    records: compactRecords,
+  };
+}
+
+async function readLocalKbRecord(v2Root, recordId) {
+  if (!LOCAL_RECORD_ID_RE.test(recordId)) {
+    throw new Error('INVALID_LOCAL_RECORD_ID');
+  }
+  if (!v2Root) {
+    throw new Error('LOCAL_KB_UNAVAILABLE');
+  }
+  const catalog = await readJsonSafe(path.join(v2Root, 'knowledge', 'catalog.json'), null);
+  const records = Array.isArray(catalog?.records) ? catalog.records : [];
+  const rec = records.find((r) => r?.id === recordId);
+  if (!rec) {
+    throw new Error('LOCAL_KB_RECORD_NOT_FOUND');
+  }
+  const relPath = String(rec.path || '');
+  if (!LOCAL_RECORD_PATH_RE.test(relPath)) {
+    throw new Error('LOCAL_KB_PATH_TRAVERSAL');
+  }
+  const recordsDir = path.join(v2Root, 'knowledge', 'records');
+  const candidate = path.resolve(v2Root, relPath);
+  const realRecordsDir = await fs.realpath(recordsDir);
+  const realCandidate = await fs.realpath(candidate);
+  const normalizedBase = realRecordsDir.endsWith(path.sep) ? realRecordsDir : `${realRecordsDir}${path.sep}`;
+  if (!realCandidate.toLowerCase().startsWith(normalizedBase.toLowerCase())) {
+    throw new Error('LOCAL_KB_PATH_TRAVERSAL');
+  }
+  const expectedSha = String(rec.contentSha256 || '').trim().toLowerCase();
+  const { sha256, totalBytes, truncated, content } = await readAndHashLocalRecord(realCandidate);
+  if (!SHA256_RE.test(expectedSha) || sha256 !== expectedSha) {
+    throw new Error('LOCAL_KB_HASH_MISMATCH');
+  }
+
+  const myEntities = collectRecordEntityIds(rec);
+  const backlinks = [];
+  for (const other of records) {
+    if (!other?.id || other.id === rec.id) continue;
+    const otherEnts = collectRecordEntityIds(other);
+    const sharedSet = new Set();
+    for (const eid of otherEnts) {
+      if (myEntities.has(eid)) sharedSet.add(eid);
+    }
+    const derivedRefs = Array.isArray(other.derivedFrom)
+      ? other.derivedFrom.some((d) => String(d?.recordId || d) === rec.id)
+      : false;
+    if (sharedSet.size > 0 || derivedRefs) {
+      backlinks.push({
+        id: String(other.id),
+        kind: String(other.kind || ''),
+        title: String(other.title || other.id),
+        sharedEntities: [...sharedSet].sort(),
+        derivedFrom: derivedRefs,
+      });
+    }
+  }
+  backlinks.sort((a, b) => (b.derivedFrom - a.derivedFrom) || (b.sharedEntities.length - a.sharedEntities.length) || a.id.localeCompare(b.id));
+
+  return {
+    ok: true,
+    action: 'local_read',
+    recordTrust: 'untrusted',
+    record: {
+      id: String(rec.id),
+      kind: String(rec.kind || ''),
+      title: String(rec.title || rec.id),
+      status: String(rec.status || ''),
+      scope: String(rec.scope || 'project'),
+      classification: String(rec.classification || 'internal'),
+      path: relPath,
+      contentSha256: expectedSha,
+      recheckAfter: rec.recheckAfter || null,
+      freshnessStatus: classifyFreshness(rec.recheckAfter),
+      entities: Array.isArray(rec.entities) ? rec.entities : [],
+      relations: Array.isArray(rec.relations) ? rec.relations : [],
+      derivedFrom: Array.isArray(rec.derivedFrom) ? rec.derivedFrom : [],
+    },
+    content,
+    truncated,
+    bytes: totalBytes,
+    backlinks,
+  };
+}
+
 export function createKnowledgeBaseModule() {
   let lastKbResult = null;
 
@@ -43,6 +333,10 @@ export function createKnowledgeBaseModule() {
               enum: [
                 'recall',
                 'reflect',
+                'local_read',
+                'graph',
+                'radar',
+                'brief',
                 'rebuild_index',
                 'vault_inspect',
                 'vault_connect',
@@ -55,7 +349,9 @@ export function createKnowledgeBaseModule() {
                 'promote',
               ],
             },
-            query: { type: 'string' },
+            query: { type: 'string', maxLength: 500 },
+            entityId: { type: 'string' },
+            maxDepth: { type: 'integer', minimum: 1, maximum: 3 },
             includeDrafts: { type: 'boolean' },
             includeShared: { type: 'boolean' },
             limit: { type: 'integer', minimum: 1, maximum: 100 },
@@ -241,6 +537,49 @@ export function createKnowledgeBaseModule() {
             return lastKbResult;
           }
 
+          if (action === 'local_read') {
+            const recordId = String(args?.recordId || '').trim();
+            return readLocalKbRecord(roots.v2Root, recordId);
+          }
+
+          if (action === 'graph') {
+            const entityId = String(args?.entityId || '').trim();
+            if (!entityId) throw new Error('KB_ENTITY_ID_REQUIRED');
+            if (!SAFE_ENTITY_ID_RE.test(entityId)) throw new Error('INVALID_ENTITY_ID');
+            const maxDepth = args?.maxDepth === undefined ? 2 : args.maxDepth;
+            if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 3) throw new Error('INVALID_MAX_DEPTH');
+            const res = await runDfCli(roots, ['kb', 'graph', '-EntityId', entityId, '-MaxDepth', String(maxDepth), '-Json'], { timeoutMs: 15000 });
+            lastKbResult = { action, entityId, maxDepth, timestampUtc: new Date().toISOString(), ...res };
+            return lastKbResult;
+          }
+
+          if (action === 'radar') {
+            const res = await runDfCli(roots, ['kb', 'radar', '-Json'], { timeoutMs: 20000 });
+            lastKbResult = { action, timestampUtc: new Date().toISOString(), ...res };
+            return lastKbResult;
+          }
+
+          if (action === 'brief') {
+            const q = String(args?.query || '').trim();
+            const entityId = String(args?.entityId || '').trim();
+            if (!q && !entityId) throw new Error('KB_BRIEF_QUERY_OR_ENTITY_REQUIRED');
+            if (entityId && !SAFE_ENTITY_ID_RE.test(entityId)) throw new Error('INVALID_ENTITY_ID');
+            const limit = args?.limit === undefined ? 6 : args.limit;
+            if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error('INVALID_KB_BRIEF_LIMIT');
+            const cliArgs = ['kb', 'brief', '-Limit', String(limit), '-Json'];
+            if (q) cliArgs.push('-Query', q);
+            if (entityId) cliArgs.push('-EntityId', entityId);
+            if (args?.includeShared) {
+              if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
+                throw new Error('KB_SHARED_UNAVAILABLE');
+              }
+              cliArgs.push('-IncludeShared', '-SharedRoot', roots.kbRoot);
+            }
+            const res = await runDfCli(roots, cliArgs, { timeoutMs: 20000 });
+            lastKbResult = { action, query: q, entityId, timestampUtc: new Date().toISOString(), ...res };
+            return lastKbResult;
+          }
+
           if (action === 'rebuild_index') {
             const res = await runDfCli(roots, ['kb', 'index', '-Json'], { timeoutMs: 20000 });
             lastKbResult = { action, timestampUtc: new Date().toISOString(), ...res };
@@ -258,9 +597,8 @@ export function createKnowledgeBaseModule() {
       const localCatalog = roots.v2Root
         ? await readJsonSafe(path.join(roots.v2Root, 'knowledge', 'catalog.json'), null)
         : null;
-      const localRecords = Array.isArray(localCatalog?.records) ? localCatalog.records : [];
-      const acceptedCount = localRecords.filter((r) => r.status === 'accepted').length;
-      const draftCount = localRecords.filter((r) => r.status === 'draft').length;
+      const localKbSummary = summarizeLocalKbCatalog(localCatalog);
+      const acceptedCount = localKbSummary.acceptedCount;
 
       const vault = roots.kbVault || null;
       const vaultStatus = roots.kbVaultStatus || (roots.kbRoot ? 'connected' : 'disconnected');
@@ -294,13 +632,7 @@ export function createKnowledgeBaseModule() {
             message: 'Укажите папку переносного vault (.kb-vault.json), чтобы включить федеративный поиск и inbox.',
           }],
         data: {
-          localKb: {
-            configured: Boolean(localCatalog),
-            schemaVersion: localCatalog?.schemaVersion || 1,
-            totalRecords: localRecords.length,
-            acceptedCount,
-            draftCount,
-          },
+          localKb: localKbSummary,
           sharedKb: {
             configured: Boolean(roots.kbRoot),
             status: roots.kbStatus || (roots.kbRoot ? 'connected' : 'unavailable'),

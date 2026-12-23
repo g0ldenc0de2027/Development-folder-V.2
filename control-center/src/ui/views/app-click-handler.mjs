@@ -5,6 +5,7 @@ import { buildAnalyticsExportRows, formatAnalyticsCsv } from './fleet-analytics.
 import { handleSkillsRules, prepareOperatorTicket } from './skills-rules.mjs';
 import { OPERATOR_SCREENS } from './operator-desk-view.mjs';
 import { handleFleetEconomicsAction } from './fleet-economics-panel.mjs';
+import { bindLocalKbBrainListeners, handleLocalKbBrainAction } from './local-kb-brain.mjs';
 
 // Extracted from app.mjs (Wave 12 / T-438): delegated click action handler.
 export function registerAppClickHandler({
@@ -30,6 +31,7 @@ export function registerAppClickHandler({
   addLocalIsoOffsetDays,
   closeCmdPalette,
 }) {
+  bindLocalKbBrainListeners({ state, render });
   document.addEventListener('click', async (ev) => {
     const btn = ev.target.closest('[data-action]');
     if (!btn) return;
@@ -1052,6 +1054,7 @@ export function registerAppClickHandler({
         }
         return await execPromote();
       }
+      if (await handleLocalKbBrainAction(action, btn, { transport, state, addToast, refreshDashboard, render })) return;
       if (action === 'kb-cmd') {
         const q = document.getElementById('kb-query-input')?.value || '';
         state.kbQuery = q;

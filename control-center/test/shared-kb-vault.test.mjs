@@ -13,6 +13,8 @@ import { resolveWorkspaceRoots } from '../src/core/config-store.mjs';
 import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { ModuleRegistry } from '../src/modules/registry.mjs';
 import { renderSharedKbGateModal, renderSharedKbInboxCard, renderSharedKbLocationCard, shouldShowSharedKbGate } from '../src/ui/views/shared-kb-gate.mjs';
+import { renderLocalKbSecondBrainPanel } from '../src/ui/views/local-kb-brain.mjs';
+import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { listSharedKbInboxItems, listSharedKbInboxPage, recoverStaleInboxClaims, runSharedKbRebind, triageSharedKbInboxItem } from '../src/core/shared-kb-inbox.mjs';
@@ -634,4 +636,115 @@ test('K04: app_kb_action inbox_list pagination schema, validation, paging, and r
 
   const smallHtml = renderSharedKbInboxCard({ vaultStatus: 'connected', inboxPendingCount: 2, inboxItems: page50.slice(0, 2) });
   assert.doesNotMatch(smallHtml, /data-action="shared-kb-inbox-page"/);
+});
+
+test('T-512: local KB Second Brain summary enrichment, local_read with backlinks, auth policy, traversal guard, and XSS-safe panel', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-t512-kb-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const recDir = path.join(tmp, 'knowledge', 'records');
+  await fs.mkdir(recDir, { recursive: true });
+  const cryptoMod = await import('node:crypto');
+  const sha = (s) => cryptoMod.createHash('sha256').update(s, 'utf8').digest('hex');
+  const alphaBody = '# Alpha <script>alert(1)</script>\n\nLinked body.\n';
+  const betaBody = '# Beta Mental Model\n\nDerived from alpha.\n';
+  await fs.writeFile(path.join(recDir, 'alpha-doc.md'), alphaBody, 'utf8');
+  await fs.writeFile(path.join(recDir, 'beta-model.md'), betaBody, 'utf8');
+  const catalog = {
+    schemaVersion: 2,
+    projectId: 'e803282e-a9ab-4da7-8579-519e3602f2fa',
+    records: [
+      {
+        id: 'alpha-doc',
+        kind: 'decision',
+        title: 'Alpha <b>Title</b>',
+        status: 'accepted',
+        path: 'knowledge/records/alpha-doc.md',
+        contentSha256: sha(alphaBody),
+        recheckAfter: '2099-06-30T00:00:00Z',
+        entities: [{ id: 'arch:core', type: 'architecture', label: 'Core <img src=x onerror=alert(1)>' }],
+        relations: [{ from: 'arch:core', rel: 'guides', to: 'repo:v2' }],
+      },
+      {
+        id: 'beta-model',
+        kind: 'mental-model',
+        title: 'Beta Model',
+        status: 'accepted',
+        path: 'knowledge/records/beta-model.md',
+        contentSha256: sha(betaBody),
+        recheckAfter: '2020-01-01T00:00:00Z',
+        entities: [{ id: 'repo:v2', type: 'repository', label: 'Repo V2' }],
+        relations: [],
+        derivedFrom: [{ recordId: 'alpha-doc', contentSha256: sha(alphaBody) }],
+      },
+      {
+        id: 'bad-path',
+        kind: 'reference',
+        title: 'Traversal attempt',
+        status: 'accepted',
+        path: 'knowledge/records/../../secret.md',
+        contentSha256: 'c'.repeat(64),
+        entities: [],
+        relations: [],
+      },
+    ],
+  };
+  await fs.writeFile(path.join(tmp, 'knowledge', 'catalog.json'), JSON.stringify(catalog, null, 2), 'utf8');
+
+  for (const act of ['local_read', 'graph', 'radar', 'brief']) {
+    assert.equal(resolveToolAuthClass('app_kb_action', { action: act }).authClass, 'public-read');
+  }
+
+  const kbMod = createKnowledgeBaseModule();
+  const actionTool = kbMod.tools.find((x) => x.name === 'app_kb_action');
+  const ctx = {
+    roots: { dataDir: tmp, pluginRoot: tmp, v2Root: tmp, kbRoot: '', kbVaultStatus: 'disconnected' },
+    store: { appendOperatorAudit: async () => {} },
+    sessionToken: 'tok',
+  };
+
+  const summary = await kbMod.getSummary(ctx);
+  const loc = summary.data.localKb;
+  assert.equal(loc.totalRecords, 3);
+  assert.equal(loc.acceptedCount, 3);
+  assert.equal(loc.byKind.decision, 1);
+  assert.equal(loc.byKind['mental-model'], 1);
+  assert.equal(loc.graph.orphanCount, 1);
+  assert.equal(loc.graph.coveragePct, 66.7);
+  assert.equal(loc.graph.relationsCount, 1);
+  assert.equal(loc.freshness.freshCount, 1);
+  assert.equal(loc.freshness.staleCount, 1);
+  assert.equal(loc.freshness.unverifiedCount, 1);
+  const repoEnt = loc.graph.topEntities.find((e) => e.id === 'repo:v2');
+  assert.equal(repoEnt.type, 'repository');
+  assert.equal(repoEnt.label, 'Repo V2');
+
+  const readOk = await actionTool.handler({ action: 'local_read', recordId: 'alpha-doc' }, ctx);
+  assert.equal(readOk.ok, true);
+  assert.equal(readOk.recordTrust, 'untrusted');
+  assert.match(readOk.content, /Linked body/);
+  assert.equal(readOk.backlinks.length, 1);
+  assert.equal(readOk.backlinks[0].id, 'beta-model');
+  assert.equal(readOk.backlinks[0].derivedFrom, true);
+  assert.deepEqual(readOk.backlinks[0].sharedEntities, ['repo:v2']);
+
+  await fs.writeFile(path.join(recDir, 'alpha-doc.md'), '# Tampered\n', 'utf8');
+  await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: 'alpha-doc' }, ctx), /LOCAL_KB_HASH_MISMATCH/);
+  await fs.writeFile(path.join(recDir, 'alpha-doc.md'), alphaBody, 'utf8');
+
+  await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: '../evil' }, ctx), /INVALID_LOCAL_RECORD_ID/);
+  await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: 'missing-rec' }, ctx), /LOCAL_KB_RECORD_NOT_FOUND/);
+  await assert.rejects(() => actionTool.handler({ action: 'local_read', recordId: 'bad-path' }, ctx), /LOCAL_KB_PATH_TRAVERSAL/);
+  await assert.rejects(() => actionTool.handler({ action: 'graph', entityId: '' }, ctx), /KB_ENTITY_ID_REQUIRED/);
+  await assert.rejects(() => actionTool.handler({ action: 'graph', entityId: 'bad;rm -rf' }, ctx), /INVALID_ENTITY_ID/);
+  await assert.rejects(() => actionTool.handler({ action: 'brief', query: '', entityId: '' }, ctx), /KB_BRIEF_QUERY_OR_ENTITY_REQUIRED/);
+
+  const html = renderLocalKbSecondBrainPanel(loc, { kbLocalReader: readOk });
+  assert.match(html, /data-kb-brain-panel="local"/);
+  assert.match(html, /data-trust="untrusted"/);
+  assert.match(html, /beta-model/);
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  assert.doesNotMatch(html, /<img src=x onerror=alert\(1\)>/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(html, /&lt;b&gt;Title&lt;\/b&gt;/);
 });

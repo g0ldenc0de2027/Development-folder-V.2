@@ -31,7 +31,11 @@ async function build() {
       setup(b) {
         b.onLoad({ filter: /[\\/]src[\\/]ui[\\/].*\.mjs$/ }, async (args) => {
           const raw = await fs.readFile(args.path, 'utf8');
-          const contents = raw.replace(/(?<!=)>\r?\n[ \t]+(?=<\/?[a-zA-Z])/g, '>');
+          const contents = raw
+            .replace(/(?<!=)>\r?\n[ \t]+(?=<\/?[a-zA-Z]|\$\{)/g, '>')
+            .replace(/\}[ \t]*\r?\n[ \t]+(?=<\/?[a-zA-Z])/g, '}')
+            .replace(/`[ \t]*\r?\n[ \t]+(?=<\/?[a-zA-Z])/g, '`')
+            .replace(/(?<!=)>[ \t]*\r?\n[ \t]+(?=`)/g, '>');
           return { contents, loader: 'js' };
         });
       },

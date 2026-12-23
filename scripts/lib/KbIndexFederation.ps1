@@ -20,12 +20,19 @@ function Build-KbMentalModel {
     $recSql = @"
 SELECT r.id, r.kind, r.title, r.content_sha256, r.recorded_at
 FROM records r
-WHERE r.kind IN ('decision', 'observation', 'fact')
+WHERE r.kind IN ('mental-model', 'decision', 'lesson', 'observation', 'fact')
   AND r.status IN ('accepted', 'reviewed')
   AND (r.valid_from IS NULL OR r.valid_from <= :as_of)
   AND (r.valid_until IS NULL OR r.valid_until > :as_of)
   AND $($script:Kb2AclRecordSql)
-ORDER BY r.recorded_at DESC, r.id ASC
+ORDER BY CASE r.kind
+    WHEN 'mental-model' THEN 0
+    WHEN 'decision' THEN 1
+    WHEN 'lesson' THEN 2
+    WHEN 'observation' THEN 3
+    WHEN 'fact' THEN 4
+    ELSE 5
+END ASC, r.recorded_at DESC, r.id ASC
 LIMIT 30;
 "@
 
