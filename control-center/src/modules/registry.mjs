@@ -9,6 +9,33 @@ import {
   validateToolAuthPolicyDeclaration,
 } from '../core/tool-auth-policy.mjs';
 
+// Only module-owned schemas supply expressions. Never compile tool arguments.
+const patterns = new WeakMap();
+
+function schemaPattern(toolName, schema) {
+  const source = schema.pattern;
+  const cached = patterns.get(schema);
+  if (cached && cached.source === source) return cached.expression;
+  if (typeof source === 'string' && schema.type === 'string') {
+    try {
+      const expression = new RegExp(source, 'u');
+      patterns.set(schema, { source, expression });
+      return expression;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  throw new Error(`INVALID_TOOL_SCHEMA:${toolName}:pattern`);
+}
+
+function checkSchemaPatterns(toolName, schema, seen = new WeakSet()) {
+  if (!schema || typeof schema !== 'object' || seen.has(schema)) return;
+  seen.add(schema);
+  if (Object.hasOwn(schema, 'pattern')) schemaPattern(toolName, schema);
+  for (const child of Object.values(schema.properties ?? {})) checkSchemaPatterns(toolName, child, seen);
+  checkSchemaPatterns(toolName, schema.items, seen);
+}
+
 function validateSchemaValue(toolName, schema, value, propPath = '') {
   if (!schema || typeof schema !== 'object' || value === undefined) return;
   const label = propPath || '<root>';
@@ -48,6 +75,9 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
     const maxLen = typeof schema.maxLength === 'number' ? schema.maxLength : 65536;
     if (value.length > maxLen) {
       throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maxLength`);
+    }
+    if (Object.hasOwn(schema, 'pattern') && !schemaPattern(toolName, schema).test(value)) {
+      throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} does not match pattern`);
     }
   } else if (expectedType === 'boolean') {
     if (typeof value !== 'boolean') {
@@ -130,49 +160,51 @@ export class ModuleRegistry {
   }
 
   register(mod) {
-    if (!mod || !mod.id) {
-      throw new Error('MODULE_MISSING_ID');
-    }
-    if (this.modulesById.has(mod.id)) {
-      throw new Error(`DUPLICATE_MODULE_ID:${mod.id}`);
-    }
-    const tools = Array.isArray(mod.tools) ? mod.tools : [];
-    // Validate ALL tools in a pre-pass so a rejected module never leaves partial state.
-    const stagedEntries = [];
+    const id = mod?.id;
+    if (!id) throw new Error('MODULE_MISSING_ID');
+    if (this.modulesById.has(id)) throw new Error(`DUPLICATE_MODULE_ID:${id}`);
+
+    // Validate ALL tools (authPolicy + schema patterns + normalized duplicates) before publishing any state.
+    const pending = new Map();
     const batchNamesNorm = new Set();
-    for (const tool of tools) {
-      if (!tool?.name || typeof tool.handler !== 'function') {
-        throw new Error(`INVALID_TOOL_IN_MODULE:${mod.id}`);
+    const tools = mod.tools;
+    for (const tool of Array.isArray(tools) ? tools : []) {
+      const name = tool?.name;
+      const handler = tool?.handler;
+      if (!name || typeof handler !== 'function') {
+        throw new Error(`INVALID_TOOL_IN_MODULE:${id}`);
       }
-      const normName = normalizeToolName(tool.name);
-      if (this.toolToHandler.has(tool.name) || this.toolNamesNormalized.has(normName) || batchNamesNorm.has(normName)) {
-        throw new Error(`DUPLICATE_TOOL_NAME:${tool.name}`);
+      const normName = normalizeToolName(name);
+      if (this.toolToHandler.has(name) || this.toolNamesNormalized.has(normName) || batchNamesNorm.has(normName)) {
+        throw new Error(`DUPLICATE_TOOL_NAME:${name}`);
       }
       const declaredAuthPolicy = tool.authPolicy !== undefined
-        ? validateToolAuthPolicyDeclaration(tool.name, tool.authPolicy)
+        ? validateToolAuthPolicyDeclaration(name, tool.authPolicy)
         : null;
+      const inputSchema = tool.inputSchema || { type: 'object', properties: {} };
+      checkSchemaPatterns(name, inputSchema);
+      const visibility = tool.visibility;
       batchNamesNorm.add(normName);
-      stagedEntries.push({ tool, normName, declaredAuthPolicy });
+      pending.set(name, {
+        normName,
+        entry: { module: mod, handler, inputSchema, authPolicy: declaredAuthPolicy },
+        definition: {
+          moduleId: id,
+          name,
+          title: tool.title || name,
+          description: tool.description || '',
+          inputSchema,
+          visibility: Array.isArray(visibility) ? visibility : ['app'],
+        },
+      });
     }
 
     this.modules.push(mod);
-    this.modulesById.set(mod.id, mod);
-    for (const { tool, normName, declaredAuthPolicy } of stagedEntries) {
+    this.modulesById.set(id, mod);
+    for (const [name, { normName, entry, definition }] of pending) {
       this.toolNamesNormalized.add(normName);
-      this.toolToHandler.set(tool.name, {
-        module: mod,
-        handler: tool.handler,
-        inputSchema: tool.inputSchema || { type: 'object', properties: {} },
-        authPolicy: declaredAuthPolicy,
-      });
-      this.toolDefinitions.push({
-        moduleId: mod.id,
-        name: tool.name,
-        title: tool.title || tool.name,
-        description: tool.description || '',
-        inputSchema: tool.inputSchema || { type: 'object', properties: {} },
-        visibility: Array.isArray(tool.visibility) ? tool.visibility : ['app'],
-      });
+      this.toolToHandler.set(name, entry);
+      this.toolDefinitions.push(definition);
     }
   }
 

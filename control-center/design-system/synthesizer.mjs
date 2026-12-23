@@ -250,6 +250,15 @@ export function synthesizeConcepts(brief = {}, existingFingerprints = null, { re
 
 function main() {
   const args = process.argv.slice(2);
+  if (args.includes('--preview-stdin')) {
+    if (args.length !== 1) throw new Error('PREVIEW_OPTIONS_NOT_ALLOWED');
+    const { project_id, domain, identity_mode } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (![project_id, domain, identity_mode].every(value => typeof value === 'string')) {
+      throw new Error('INVALID_PREVIEW_BRIEF');
+    }
+    console.log(JSON.stringify(synthesizeConcepts({ project_id, domain, identity_mode }), null, 2));
+    return;
+  }
   const queryIdx = args.indexOf('--query');
   if (queryIdx >= 0) {
     const q = args[queryIdx + 1] || '';

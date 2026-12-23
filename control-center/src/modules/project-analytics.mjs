@@ -556,6 +556,14 @@ export function createProjectAnalyticsModule() {
             }, 'PLAN');
           } catch (cause) {
             if (!entered) {
+              // A writer can still be publishing its profile after committing the file.
+              // This unlocked snapshot is diagnostic only. Never retry a write from it.
+              if (cause?.message === 'PLAN_LOCK_TIMEOUT' && expected !== undefined) {
+                const snapshot = await readWorkspacePlan(path.join(projectPath, 'plan', 'project-plan.json'));
+                if (snapshot.rawPlan && expected !== planVersion('file', projectPath, pid, snapshot.rawPlan)) {
+                  throw planConflict();
+                }
+              }
               throw new Error('Не удалось заблокировать план для записи. План не сохранён. Проверьте, не занят ли проект. (PLAN_LOCK_UNAVAILABLE)', { cause });
             }
             if (cause.message === 'PLAN_LOCK_RELEASE_FAILED') {

@@ -40,7 +40,7 @@ function isPidAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err?.code === 'EPERM';
+    return err?.code !== 'ESRCH';
   }
 }
 
@@ -50,12 +50,13 @@ function tryCleanupStaleLock(lockPath, staleMs) {
     const info = JSON.parse(raw);
     const ageMs = Date.now() - Number(info?.createdAtMs || 0);
     const pid = Number(info?.pid || 0);
-    if (ageMs > staleMs || (pid > 0 && !isPidAlive(pid))) {
+    if (Number.isSafeInteger(pid) && pid > 0 ? !isPidAlive(pid) : ageMs > staleMs) {
       fs.unlinkSync(lockPath);
       return true;
     }
   } catch (err) {
     if (err?.code === 'ENOENT') return true;
+    if (!(err instanceof SyntaxError)) return false;
     try {
       const st = fs.lstatSync(lockPath);
       if (Date.now() - st.mtimeMs > staleMs) {
@@ -68,7 +69,7 @@ function tryCleanupStaleLock(lockPath, staleMs) {
 }
 
 function withExclusiveFileLock(lockPath, fn, { timeoutMs = 8000, staleMs = 30000 } = {}) {
-  const deadline = Date.now() + Math.max(500, timeoutMs);
+  const deadline = performance.now() + Math.max(500, timeoutMs);
   let acquired = false;
   let attempt = 0;
 
@@ -82,15 +83,21 @@ function withExclusiveFileLock(lockPath, fn, { timeoutMs = 8000, staleMs = 30000
       acquired = true;
     } catch (err) {
       if (fd !== null) {
-        try { fs.closeSync(fd); } catch { /* ignore */ }
+        try { fs.closeSync(fd); } catch { /* preserve initialization error */ }
+        try { fs.unlinkSync(lockPath); } catch { /* preserve initialization error */ }
+        throw err;
       }
-      if (err?.code === 'EEXIST') {
-        if (tryCleanupStaleLock(lockPath, staleMs)) continue;
-        if (Date.now() >= deadline) {
+      const exists = err?.code === 'EEXIST';
+      const sharing = process.platform === 'win32' && err?.code === 'EPERM';
+      if (exists || sharing) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          if (sharing) throw err;
           throw new Error(`PORTFOLIO_LOCK_TIMEOUT:${path.basename(lockPath)}`);
         }
+        if (exists && tryCleanupStaleLock(lockPath, staleMs)) continue;
         attempt++;
-        sleepSyncMs(Math.min(60, 10 + (attempt % 5) * 10));
+        sleepSyncMs(Math.min(remaining, 60, 10 + (attempt % 5) * 10));
         continue;
       }
       throw err;

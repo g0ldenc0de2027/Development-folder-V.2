@@ -1001,6 +1001,123 @@ test('Wave A (T-450) P01 & P02: portfolio registry refuses corrupt/unsupported/o
   }
 });
 
+test('T-469 portfolio lock retries Windows sharing errors and preserves a live lock', async t => {
+  const io = (await import('node:fs')).default;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-lock-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'sample.json');
+  const lock = target + '.lock';
+  const register = () => registerPortfolioFingerprint({ project_id: 'demo', archetype: 'editorial-swiss' }, target);
+  const open = io.openSync;
+  let tries = 0;
+  let mode = 'sharing';
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  t.mock.method(io, 'openSync', (file, flags, ...rest) => {
+    if (file === lock && flags === 'wx') {
+      tries++;
+      if (mode === 'sharing' && tries === 1 && process.platform === 'win32') fail('EPERM');
+      if (mode === 'occupied' && tries === 2) {
+        assert.ok(io.existsSync(lock), 'live holder lost its lock');
+        fail('EACCES');
+      }
+    }
+    return open(file, flags, ...rest);
+  });
+  register();
+  assert.equal(tries, process.platform === 'win32' ? 2 : 1);
+  const before = await fs.readFile(target);
+  const write = t.mock.method(io, 'writeSync', () => fail('EPERM'));
+  try { assert.throws(register, /EPERM/); } finally { write.mock.restore(); }
+  assert.equal(io.existsSync(lock), false);
+  assert.deepEqual(await fs.readFile(target), before);
+  const owner = JSON.stringify({ pid: process.pid, createdAtMs: Date.now() - 60000 });
+  await fs.writeFile(lock, owner, { flag: 'wx' });
+  mode = 'occupied';
+  tries = 0;
+  assert.throws(register, /EACCES/);
+  assert.equal(await fs.readFile(lock, 'utf8'), owner);
+  assert.deepEqual(await fs.readFile(target), before);
+});
+
+test('T-469 import isolates composite values in both directions and preserves flat/nested parity', async () => {
+  const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
+  const original = structuredClone(base);
+  const size = { $type: 'dimension', $value: { value: 4, unit: 'px' } };
+  const flat = importVariablesToTokenDoc({ 'sample.gap': size }, base);
+  const nested = importVariablesToTokenDoc({ semantic: { sample: { gap: size } } }, base);
+  assert.equal(flat.ok, true);
+  assert.deepEqual(flat.importedKeys, ['sample.gap']);
+  assert.deepEqual(flat.mergedDoc, nested.mergedDoc);
+  size.$value.value = 8;
+  assert.equal(flat.mergedDoc.semantic.sample.gap.$value.value, 4);
+  flat.mergedDoc.semantic.sample.gap.$value.value = 12;
+  assert.equal(size.$value.value, 8);
+  assert.equal(nested.mergedDoc.semantic.sample.gap.$value.value, 4);
+  assert.deepEqual(base, original);
+});
+
+test('T-469 import rejects invalid, ambiguous and conflicting paths before applying changes', async () => {
+  const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
+  const original = structuredClone(base);
+  const item = { $type: 'number', $value: 2 };
+  for (const doc of [
+    [], { semantic: [] }, { semantic: null }, { 'sample..gap': item }, { '.gap': item },
+    { 'sample.gap': item, sample: { gap: item } }, { sample: item, 'sample.gap': item },
+    { 'sample.gap': item, sample: item }, { text: item }, { 'text.primary.size': item },
+    { 'sample.constructor': item }, { prototype: { gap: item } },
+    { sample: { $value: '#123456', $extensions: { 'com.df.modes': { constructor: '#123456' } } } },
+  ]) {
+    assert.throws(() => importVariablesToTokenDoc(doc, base), /VARIABLES_IMPORT_/);
+    assert.deepEqual(base, original);
+  }
+});
+
+test('T-469 preview reports actual writes by theme, skipped tokens and semantic replacements without writing', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-preview-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const input = path.join(dir, 'input.json');
+  const out = path.join(dir, 'kept.json');
+  const base = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system/tokens/df.tokens.json'), 'utf8'));
+  const themes = base.$extensions['com.df.design'].themes;
+  const color = JSON.parse(compileAllTargets(buildTokens())['df-variables.dtcg.json']).semantic['text.primary'].$value;
+  themes.light['text.primary'] = color;
+  const basePath = path.join(dir, 'base.json');
+  await fs.writeFile(basePath, JSON.stringify(base));
+  const doc = {
+    'text.primary': { $type: 'color', $value: color, $extensions: { 'com.df.modes': { light: color } } },
+    'demo.new': { $value: '#AABBCC' },
+    invalid: { $value: 'not-a-color' },
+    gap: { $type: 'dimension', $value: { unit: 'px', value: 4 } },
+  };
+  await fs.writeFile(input, JSON.stringify(doc));
+  await fs.writeFile(out, 'kept');
+  const run = (...args) => spawnSync(process.execPath, [
+    path.join(CC_ROOT, 'design-system/variables-importer.mjs'), '--in', input, '--base', basePath, '--out', out, '--json', ...args,
+  ], { encoding: 'utf8', timeout: 15000 });
+  const plain = JSON.parse(run('--dry-run').stdout);
+  assert.equal(Object.hasOwn(plain, 'preview'), false);
+  const child = run('--preview-changes');
+  assert.equal(child.status, 0);
+  assert.equal(await fs.readFile(out, 'utf8'), 'kept');
+  const { preview, ...rest } = JSON.parse(child.stdout);
+  assert.deepEqual(rest, plain);
+  assert.deepEqual(preview.skipped, ['invalid']);
+  assert.deepEqual(preview.themes.filter(row => row.key === 'text.primary'), [
+    { theme: 'light', key: 'text.primary', status: 'unchanged', before: color, after: color },
+  ]);
+  assert.equal(preview.themes.filter(row => row.status === 'added').length, 3);
+  assert.equal(preview.semantic.find(row => row.key === 'text.primary').status, 'changed');
+  assert.deepEqual(preview.semantic.find(row => row.key === 'gap').after.$value, doc.gap.$value);
+  doc['text.primary'].$extensions['com.df.modes'].light = '#EAEAEA';
+  await fs.writeFile(input, JSON.stringify(doc));
+  const rejected = run('--preview-changes');
+  assert.equal(rejected.status, 1);
+  const changed = JSON.parse(rejected.stdout).preview.themes[0];
+  assert.equal(changed.status, 'changed');
+  assert.equal(changed.after, '#EAEAEA');
+  assert.equal(await fs.readFile(out, 'utf8'), 'kept');
+});
+
 test('T-455: Linter subtab exposes --fix autofix action (read-only codemods) and 8-axis 0..4 rubric', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ds-fix-ui-'));
   try {
@@ -1062,5 +1179,69 @@ test('T-455: Linter subtab exposes --fix autofix action (read-only codemods) and
     assert.equal(/\sstyle=/.test(html), false, 'Linter subtab must have zero inline style= attributes');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('T-468 registry checks the published findingId pattern before dispatch', async () => {
+  const { ModuleRegistry, validateToolArgs } = await import('../src/modules/registry.mjs');
+  const mod = createDesignSystemModule();
+  const tool = mod.tools[0];
+  let calls = 0;
+  const registry = new ModuleRegistry([{ ...mod, tools: [{ ...tool, handler: () => ++calls }] }]);
+  const args = findingId => ({ action: 'set_advisor_decision', decision: 'accepted', findingId });
+  for (const id of ['ab', 'A_9.z-', 'x'.repeat(64)]) {
+    assert.deepEqual(validateToolArgs(tool.name, tool.inputSchema, args(id)), args(id));
+  }
+  for (const id of ['', 'x', 'x'.repeat(65), ' a', 'a ', 'aa ', 'a b', 'аа', 'a\nb', 'ab\n', 'ab\r', 'ab\u2028', 'ab\u200b']) {
+    await assert.rejects(registry.invokeTool(tool.name, args(id)), /INVALID_TOOL_ARGS:.*:findingId /);
+    await assert.rejects(tool.handler(args(id), { store: {} }), /INVALID_ADVISOR_FINDING_ID/);
+  }
+  assert.equal(calls, 0);
+});
+
+test('T-468 nested patterns use Unicode search semantics and malformed schemas cannot partially register', async () => {
+  const { ModuleRegistry, validateToolArgs } = await import('../src/modules/registry.mjs');
+  const item = { type: 'string', pattern: '\\p{Letter}\\d', minLength: 2, maxLength: 8 };
+  const schema = { type: 'object', properties: { tags: { type: 'array', maxItems: 2, items: item } } };
+  const check = tags => validateToolArgs('sample', schema, { tags });
+  assert.deepEqual(check(['-Я2-', 'A3']).tags, ['-Я2-', 'A3']);
+  assert.throws(() => check(['A3', '12']), /tags\[1\] does not match pattern/);
+  assert.throws(() => check(['A']), /minLength/);
+  assert.throws(() => check(['A12345678']), /maxLength/);
+  assert.throws(() => check(['A2', 'A3', 'A4']), /maxItems/);
+  for (const pattern of ['[', null, 42]) {
+    item.pattern = pattern;
+    assert.throws(() => check(['A2']), /INVALID_TOOL_SCHEMA:sample/);
+    const registry = new ModuleRegistry();
+    const first = { name: 'first', handler() {} };
+    const second = { name: 'second', inputSchema: schema, handler() {} };
+    assert.throws(() => registry.register({ id: 'test', tools: [first, second] }), /INVALID_TOOL_SCHEMA:second/);
+    assert.deepEqual(registry.listTools(), []);
+    assert.equal(registry.hasTool('first'), false);
+    registry.register({ id: 'test', tools: [first] });
+  }
+});
+
+test('T-468 failed registration leaves the existing catalog intact and permits a corrected retry', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const tool = name => ({ name, authPolicy: 'public-read', handler: () => name });
+  for (const [last, error] of [
+    [tool('existing'), /DUPLICATE_TOOL_NAME:existing/],
+    [tool('first'), /DUPLICATE_TOOL_NAME:first/],
+    [{ name: 'broken' }, /INVALID_TOOL_IN_MODULE:next/],
+    [{ get name() { throw new Error('metadata'); } }, /metadata/],
+    [{ ...tool('second'), get title() { throw new Error('title'); } }, /title/],
+  ]) {
+    const registry = new ModuleRegistry([{ id: 'original', tools: [tool('existing')] }]);
+    const before = registry.listTools();
+    assert.throws(() => registry.register({ id: 'next', tools: [tool('first'), last] }), error);
+    assert.deepEqual(registry.listTools(), before);
+    assert.equal(registry.hasTool('first'), false);
+    assert.equal(registry.hasTool('second'), false);
+    assert.equal(registry.modules.length, 1);
+    assert.equal(await registry.invokeTool('existing'), 'existing');
+    registry.register({ id: 'next', tools: [tool('first'), tool('second')] });
+    assert.deepEqual(registry.listTools().map(t => t.name), ['existing', 'first', 'second']);
+    assert.equal(await registry.invokeTool('second'), 'second');
   }
 });
