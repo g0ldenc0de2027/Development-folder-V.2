@@ -36,7 +36,7 @@ switch ($commandKey) {
             }
             break
         }
-        if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'accept', 'capture', 'promote', 'inbox')) {
+        if ($kbSub -in @('index', 'recall', 'graph', 'reflect', 'radar', 'brief', 'accept', 'capture', 'promote', 'inbox')) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/KbIndex.psm1') -Force
             switch ($kbSub) {
                 'capture' {
@@ -142,6 +142,38 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('IndexPath')) { $rArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     if ($parsed.Switches['AllowRestricted']) { $rArgs['AllowRestricted'] = $true }
                     $res = Build-KbMentalModel @rArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'radar' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('Json') -ValueFlags @('AsOf', 'ProjectRoot', 'IndexPath')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $rdArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                    if ($parsed.Values.Contains('AsOf')) { $rdArgs['AsOf'] = [string]$parsed.Values['AsOf'] }
+                    if ($parsed.Values.Contains('IndexPath')) { $rdArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                    $res = Get-KbProjectRadar @rdArgs
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    break
+                }
+                'brief' {
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeShared', 'Json') -ValueFlags @('Query', 'EntityId', 'AsOf', 'CallerProjectId', 'CallerRole', 'SharedRoot', 'Limit', 'MaxBytes', 'ProjectRoot', 'IndexPath')
+                    if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                    if (-not $parsed.Values.Contains('Query') -and -not $parsed.Values.Contains('EntityId')) { Fail 'DF_KB_BRIEF_QUERY_OR_ENTITY_REQUIRED' }
+                    $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                    $bArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                    if ($parsed.Values.Contains('Query')) { $bArgs['Query'] = [string]$parsed.Values['Query'] }
+                    if ($parsed.Values.Contains('EntityId')) { $bArgs['EntityId'] = [string]$parsed.Values['EntityId'] }
+                    if ($parsed.Values.Contains('AsOf')) { $bArgs['AsOf'] = [string]$parsed.Values['AsOf'] }
+                    if ($parsed.Values.Contains('CallerProjectId')) { $bArgs['CallerProjectId'] = [string]$parsed.Values['CallerProjectId'] }
+                    if ($parsed.Values.Contains('CallerRole')) { $bArgs['CallerRole'] = [string]$parsed.Values['CallerRole'] }
+                    if ($parsed.Values.Contains('SharedRoot')) { $bArgs['SharedRoot'] = [string]$parsed.Values['SharedRoot'] }
+                    if ($parsed.Values.Contains('Limit')) { $bArgs['Limit'] = [int]$parsed.Values['Limit'] }
+                    if ($parsed.Values.Contains('MaxBytes')) { $bArgs['MaxBytes'] = [int]$parsed.Values['MaxBytes'] }
+                    if ($parsed.Values.Contains('IndexPath')) { $bArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
+                    if ($parsed.Switches['AllowRestricted']) { $bArgs['AllowRestricted'] = $true }
+                    if ($parsed.Switches['IncludeShared']) { $bArgs['IncludeShared'] = $true }
+                    $res = Get-KbContextualBrief @bArgs
                     Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
                     break
                 }

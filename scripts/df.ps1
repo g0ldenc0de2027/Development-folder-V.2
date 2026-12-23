@@ -24,7 +24,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'version'; summary = 'Show df CLI, runtime, and repository metadata (-ProjectRoot, -Json)' },
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees, task index, and agent TaskPackets (new, list, scope, audit, sync, gc, packet, index)' },
-                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall [-RequireSharedKb], graph, reflect, accept, capture, promote, inbox, capabilities, ingest)' },
+                [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall [-RequireSharedKb], graph, reflect, radar, brief, accept, capture, promote, inbox, capabilities, ingest)' },
                 [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), design audit (-Design), or SDD/Intake/Contract/AI checks (-Spec, -SpecConverge, -Intake, -Contract, -Lifecycle, -Oracle, -AgenticSbom, -Capabilities, -HighTrust, -Strict)' },
                 [ordered]@{ name = 'spec'; summary = 'Run SDD specification linting, convergence checks, context budget packs, or Gherkin test scaffolding (lint, converge, scaffold-tests, context-pack)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status, verify account/repo merge safeguards, or run preflight checks (status, preflight, safeguards)' },

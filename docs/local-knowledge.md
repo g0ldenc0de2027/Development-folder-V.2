@@ -193,7 +193,7 @@ Backup содержит канон и нужный inbox. Restore не акти�
 - В ответах `kb search`, `kb get`, `kb context`, `df kb recall` и MCP `kb_recall` поле `recordTrust: untrusted` относится к найденным записям. Агент читает их как данные. В `recall` поле `flagged` отмечает шаблоны инструкций в заголовке или возвращённом фрагменте. Оно может сработать на цитате. Все записи сохраняют метку недоверенности при любом значении флага. Тела записей и их контрольные суммы сохраняются, а размер ответа учитывает новые поля. Правила из закреплённого набора `rules` продолжают проверяться по манифесту отдельно.
 - `df kb promote -RecordId <id> [-SharedRoot <dir>] [-Audience portfolio|internal]` проверяет принятый статус `accepted`, SHA-256 контента, отсутствие секретов (`Assert-KbNoSecret`) и локальность пути (`Assert-KbLocalPath`) и записывает предложение Schema 2 в `<SharedRoot>/data/knowledge/inbox/` без автоматической публикации в общий канон.
 - `df kb inbox list|show|validate|reject` просматривает, проверяет, диагностирует `.part` и отклоняет в `rejected/` черновики локальной очереди `data/knowledge/inbox/`.
-- `df kb graph -EntityId <id> [-MaxDepth 1..4] [-MaxPaths <n>]`, `df kb reflect` и `df kb accept -DraftId <id> [-Supersedes <id>]` поддерживают граф сущностей, `Mental Models` (`derivedFrom`) и принятие черновиков с атомарным обновлением `catalog.json`.
+- `df kb graph -EntityId <id> [-MaxDepth 1..4] [-MaxPaths <n>]`, `df kb reflect` (с приоритетом `mental-model -> decision -> lesson -> observation -> fact`), `df kb radar [-AsOf <iso>]` (радар свежести, покрытие графом, сироты, топ сущностей), `df kb brief -Query <text> [-EntityId <id>] [-IncludeShared] [-MaxBytes <n>]` (контекстный бриф BM25 + 2-hop граф с `recordTrust: untrusted`) и `df kb accept -DraftId <id> [-Supersedes <id>]` поддерживают граф сущностей, `Mental Models` (`derivedFrom`) и принятие черновиков с атомарным обновлением `catalog.json`.
 - Полное описание команд V3 см. в [руководстве пользователя](studio-v3-guide.ru.md).
 
 ## Диагностика `df doctor` и типовые отказы
@@ -256,7 +256,7 @@ KB_POLICY_LOCK means a malformed/unsupported package. Restore a reviewed package
 Missing or null knowledge_base is not configured; a non-string location is invalid.
 The coverage map openly lists missing application-stack, translation-validation and security-watch capabilities.
 
-Dual-KB 2.0 (`Schema 2` compatible with `Schema 1`, `.index/kb.sqlite` with Windows `winsqlite3.dll` FTS5) adds federated search via `df kb recall -IncludeShared`, local inbox triage via `df kb inbox list|show|validate|reject`, promotion proposals via `df kb promote`, safe Tier A/B offline document ingest via `df kb capabilities|ingest` (with zip-bomb, XXE, active PDF, and pre-truncation secret guards), and `-IncludeDraft` fail-closed defaults on `search`/`context` plus `-Offset` and `context -Ids`.
+Dual-KB 2.0 (`Schema 2` compatible with `Schema 1`, `.index/kb.sqlite` with Windows `winsqlite3.dll` FTS5) adds federated search via `df kb recall -IncludeShared`, freshness/graph radar via `df kb radar`, bounded BM25 + 2-hop contextual briefs via `df kb brief`, mental-model-first `df kb reflect`, local inbox triage via `df kb inbox list|show|validate|reject`, promotion proposals via `df kb promote`, safe Tier A/B offline document ingest via `df kb capabilities|ingest` (with zip-bomb, XXE, active PDF, and pre-truncation secret guards), and `-IncludeDraft` fail-closed defaults on `search`/`context` plus `-Offset` and `context -Ids`.
 
 ### Collection Pin Verification
 

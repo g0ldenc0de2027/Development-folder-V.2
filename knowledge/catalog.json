@@ -45,7 +45,8 @@
           "rel": "implements",
           "to": "arch:local-first"
         }
-      ]
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
     },
     {
       "id": "project-map",
@@ -53,7 +54,7 @@
       "title": "Карта проекта",
       "status": "accepted",
       "path": "knowledge/records/project-map.md",
-      "contentSha256": "8a6a6fb248c03272c9362c41f02c9e3b1a918ae7d6d2c0f0754643343d3691ec",
+      "contentSha256": "777e25635d999e4d6403fd76bd151ef18b5e0e2eaa3d6a21f6282d791e31a54b",
       "scope": "project",
       "classification": "internal",
       "validFrom": "2026-12-07T08:25:06Z",
@@ -63,23 +64,38 @@
       ],
       "review": {
         "by": "owner",
-        "at": "2026-12-07T08:25:06Z",
-        "contentSha256": "8a6a6fb248c03272c9362c41f02c9e3b1a918ae7d6d2c0f0754643343d3691ec",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "777e25635d999e4d6403fd76bd151ef18b5e0e2eaa3d6a21f6282d791e31a54b",
         "evidence": [
-          "owner-review:T-267",
+          "owner-review:T-512",
           "kb-check:pass"
         ]
       },
       "entities": [
         {
+          "id": "repo:v2",
+          "type": "repository",
+          "label": "Development folder V.2"
+        },
+        {
           "id": "component:df-cli",
           "type": "component",
-          "label": "df CLI"
+          "label": "DF CLI (22 commands)"
+        },
+        {
+          "id": "component:df-mcp",
+          "type": "component",
+          "label": "DF MCP Server (41 tools)"
         },
         {
           "id": "component:control-center",
           "type": "component",
-          "label": "Control Center"
+          "label": "DF Control Center"
+        },
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
         }
       ],
       "relations": [
@@ -91,9 +107,20 @@
         {
           "from": "repo:v2",
           "rel": "exposes",
+          "to": "component:df-mcp"
+        },
+        {
+          "from": "repo:v2",
+          "rel": "exposes",
           "to": "component:control-center"
+        },
+        {
+          "from": "repo:v2",
+          "rel": "implements",
+          "to": "component:dual-kb"
         }
-      ]
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
     },
     {
       "id": "swarm-boundaries",
@@ -131,7 +158,8 @@
           "rel": "governs",
           "to": "component:dual-kb"
         }
-      ]
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
     },
     {
       "id": "task-isolation",
@@ -169,7 +197,8 @@
           "rel": "enforces",
           "to": "component:worktree-audit"
         }
-      ]
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "git-unicode-paths",
@@ -195,7 +224,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:git-identity",
+          "type": "component",
+          "label": "Git Attribution Guard"
+        },
+        {
+          "id": "concept:worktree-isolation",
+          "type": "concept",
+          "label": "Worktree Isolation"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:git-identity",
+          "rel": "guards",
+          "to": "component:df-cli"
+        }
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "git-windows-path-budget",
@@ -220,7 +269,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:worktree-audit",
+          "type": "component",
+          "label": "Worktree Audit Guard"
+        },
+        {
+          "id": "concept:worktree-isolation",
+          "type": "concept",
+          "label": "Worktree Isolation"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:worktree-audit",
+          "rel": "bounds",
+          "to": "concept:worktree-isolation"
+        }
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "git-fixture-config-isolation",
@@ -245,7 +314,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:git-identity",
+          "type": "component",
+          "label": "Git Attribution Guard"
+        },
+        {
+          "id": "component:local-ci",
+          "type": "component",
+          "label": "Local CI & Studio"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:git-identity",
+          "rel": "isolates",
+          "to": "component:local-ci"
+        }
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "git-attribution-worktrees",
@@ -288,7 +377,8 @@
           "rel": "supports",
           "to": "concept:worktree-isolation"
         }
-      ]
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "task-worktree-recovery",
@@ -326,7 +416,8 @@
           "rel": "guards",
           "to": "repo:v2"
         }
-      ]
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "agent-workflow-research",
@@ -373,7 +464,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "concept:second-brain",
+          "type": "concept",
+          "label": "Second Brain & Second Memory"
+        },
+        {
+          "id": "component:studio-workflow",
+          "type": "component",
+          "label": "Studio Workflow (P1-P12)"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:second-brain",
+          "rel": "informs",
+          "to": "component:studio-workflow"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "progress-and-eta-research",
@@ -402,7 +513,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:governance-analytics",
+          "type": "component",
+          "label": "Governance & Telemetry"
+        },
+        {
+          "id": "repo:v2",
+          "type": "repository",
+          "label": "Development folder V.2"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:governance-analytics",
+          "rel": "measures",
+          "to": "repo:v2"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-coordination-research",
@@ -434,7 +565,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:operator-desk",
+          "type": "component",
+          "label": "DF Studio Desk"
+        },
+        {
+          "id": "concept:swarm-boundaries",
+          "type": "concept",
+          "label": "Swarm Knowledge Boundaries"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:swarm-boundaries",
+          "rel": "shapes",
+          "to": "component:operator-desk"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "credential-brokering-research",
@@ -459,7 +610,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "concept:default-deny-auth",
+          "type": "concept",
+          "label": "Default-Deny Auth SSOT"
+        },
+        {
+          "id": "component:arbiter-orch",
+          "type": "component",
+          "label": "ARBITER Orchestrator"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:default-deny-auth",
+          "rel": "protects",
+          "to": "component:arbiter-orch"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "kb-system-architecture-research",
@@ -500,7 +671,8 @@
           "rel": "implements",
           "to": "component:dual-kb"
         }
-      ]
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-workflow-coordination-r1",
@@ -527,7 +699,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:studio-workflow",
+          "type": "component",
+          "label": "Studio Workflow (P1-P12)"
+        },
+        {
+          "id": "component:operator-desk",
+          "type": "component",
+          "label": "DF Studio Desk"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:studio-workflow",
+          "rel": "informs",
+          "to": "component:operator-desk"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-memory-sync-synthesis",
@@ -554,7 +746,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        },
+        {
+          "id": "arch:local-first",
+          "type": "architecture",
+          "label": "Local-First Control Plane"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:dual-kb",
+          "rel": "implements",
+          "to": "arch:local-first"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-workflow-source-ip",
@@ -581,7 +793,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:studio-workflow",
+          "type": "component",
+          "label": "Studio Workflow (P1-P12)"
+        },
+        {
+          "id": "component:governance-analytics",
+          "type": "component",
+          "label": "Governance & Telemetry"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:governance-analytics",
+          "rel": "audits",
+          "to": "component:studio-workflow"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-admission-coordination",
@@ -608,7 +840,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:local-ci",
+          "type": "component",
+          "label": "Local CI & Studio"
+        },
+        {
+          "id": "component:arbiter-orch",
+          "type": "component",
+          "label": "ARBITER Orchestrator"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:local-ci",
+          "rel": "coordinates",
+          "to": "component:arbiter-orch"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-source-review-runtime",
@@ -635,7 +887,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:studio-workflow",
+          "type": "component",
+          "label": "Studio Workflow (P1-P12)"
+        },
+        {
+          "id": "concept:zero-audit-debt",
+          "type": "concept",
+          "label": "Zero-Audit-Debt v2.1"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:studio-workflow",
+          "rel": "enforces",
+          "to": "concept:zero-audit-debt"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-memory-bridge-execution",
@@ -662,7 +934,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        },
+        {
+          "id": "component:control-center",
+          "type": "component",
+          "label": "DF Control Center"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:dual-kb",
+          "rel": "connects",
+          "to": "component:control-center"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "local-kb-file-ingestion",
@@ -702,7 +994,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        },
+        {
+          "id": "component:df-cli",
+          "type": "component",
+          "label": "DF CLI (22 commands)"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:df-cli",
+          "rel": "exposes",
+          "to": "component:dual-kb"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-coordination-solutions",
@@ -734,7 +1046,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:operator-desk",
+          "type": "component",
+          "label": "DF Studio Desk"
+        },
+        {
+          "id": "component:arbiter-orch",
+          "type": "component",
+          "label": "ARBITER Orchestrator"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:operator-desk",
+          "rel": "delegates_to",
+          "to": "component:arbiter-orch"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-memory-sync-patterns",
@@ -761,7 +1093,27 @@
           "owner-review:T-179",
           "kb-check:pass"
         ]
-      }
+      },
+      "entities": [
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        },
+        {
+          "id": "concept:second-brain",
+          "type": "concept",
+          "label": "Second Brain & Second Memory"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:dual-kb",
+          "rel": "powers",
+          "to": "concept:second-brain"
+        }
+      ],
+      "recheckAfter": "2027-12-31T00:00:00Z"
     },
     {
       "id": "agent-orchestration-archive",
@@ -802,7 +1154,8 @@
           "rel": "depends_on",
           "to": "concept:worktree-isolation"
         }
-      ]
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
     },
     {
       "id": "v314-lifecycle-and-dogfooding-lessons",
@@ -842,7 +1195,8 @@
           "rel": "validates",
           "to": "repo:v2"
         }
-      ]
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
     },
     {
       "id": "v315-intake-contract-and-gherkin-scaffold",
@@ -883,7 +1237,8 @@
           "rel": "validates",
           "to": "component:handover-pack"
         }
-      ]
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
     },
     {
       "id": "v317-layer-a-contracts-safeguards-and-governance",
@@ -925,7 +1280,8 @@
           "rel": "governs",
           "to": "component:studio-workflow"
         }
-      ]
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
     },
     {
       "id": "audit-intake-calibration-rule",
@@ -960,7 +1316,27 @@
           "inbox:313579a0-d183-42df-9098-4493c538971d"
         ]
       },
-      "derivedFrom": []
+      "derivedFrom": [],
+      "entities": [
+        {
+          "id": "concept:zero-audit-debt",
+          "type": "concept",
+          "label": "Zero-Audit-Debt v2.1"
+        },
+        {
+          "id": "component:auto-calibrate",
+          "type": "component",
+          "label": "Auto-Calibrate Immune Loop"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:auto-calibrate",
+          "rel": "calibrates",
+          "to": "concept:zero-audit-debt"
+        }
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "review-intake-verify-tracker",
@@ -995,7 +1371,27 @@
           "inbox:feb3c486-6170-4112-b646-a717240b498b"
         ]
       },
-      "derivedFrom": []
+      "derivedFrom": [],
+      "entities": [
+        {
+          "id": "component:governance-analytics",
+          "type": "component",
+          "label": "Governance & Telemetry"
+        },
+        {
+          "id": "concept:zero-audit-debt",
+          "type": "concept",
+          "label": "Zero-Audit-Debt v2.1"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:governance-analytics",
+          "rel": "verifies",
+          "to": "concept:zero-audit-debt"
+        }
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "multi-project-kb-parallel-isolation",
@@ -1030,7 +1426,27 @@
           "inbox:e571bca5-6564-4331-9b3f-1e9609791b4e"
         ]
       },
-      "derivedFrom": []
+      "derivedFrom": [],
+      "entities": [
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        },
+        {
+          "id": "concept:worktree-isolation",
+          "type": "concept",
+          "label": "Worktree Isolation"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:worktree-isolation",
+          "rel": "isolates",
+          "to": "component:dual-kb"
+        }
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "orchestrator-arbitrary-project-kb-routing",
@@ -1065,7 +1481,27 @@
           "inbox:1dc2fd61-4009-4096-9cf3-81917118ac51"
         ]
       },
-      "derivedFrom": []
+      "derivedFrom": [],
+      "entities": [
+        {
+          "id": "component:arbiter-orch",
+          "type": "component",
+          "label": "ARBITER Orchestrator"
+        },
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:arbiter-orch",
+          "rel": "routes_to",
+          "to": "component:dual-kb"
+        }
+      ],
+      "recheckAfter": "2027-09-30T00:00:00Z"
     },
     {
       "id": "ui-ux-modern-craft-canon",
@@ -1107,6 +1543,474 @@
           "from": "system:df-design-engine",
           "rel": "follows",
           "to": "canon:ui-ux-2026"
+        }
+      ],
+      "recheckAfter": "2027-06-30T00:00:00Z"
+    },
+    {
+      "id": "second-brain-moc",
+      "kind": "reference",
+      "title": "Карта содержания Второго мозга (MOC)",
+      "status": "accepted",
+      "path": "knowledge/records/second-brain-moc.md",
+      "contentSha256": "9e7e7b79d6d8ecbfd49403961346c5564809e6d454a3ab496145698af26bfe6b",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-06-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "9e7e7b79d6d8ecbfd49403961346c5564809e6d454a3ab496145698af26bfe6b",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "concept:second-brain",
+          "type": "concept",
+          "label": "Second Brain & Second Memory"
+        },
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        },
+        {
+          "id": "repo:v2",
+          "type": "repository",
+          "label": "Development folder V.2"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:second-brain",
+          "rel": "maps",
+          "to": "repo:v2"
+        },
+        {
+          "from": "component:dual-kb",
+          "rel": "hosts",
+          "to": "concept:second-brain"
+        }
+      ]
+    },
+    {
+      "id": "control-center-architecture-security",
+      "kind": "decision",
+      "title": "ADR: архитектура и безопасность DF Control Center",
+      "status": "accepted",
+      "path": "knowledge/records/control-center-architecture-security.md",
+      "contentSha256": "e03fe804a6c6aaffca41979a294be6b8e2f6c1c0c61c970cbaabb9bafe377abc",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-06-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "e03fe804a6c6aaffca41979a294be6b8e2f6c1c0c61c970cbaabb9bafe377abc",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "component:control-center",
+          "type": "component",
+          "label": "DF Control Center"
+        },
+        {
+          "id": "concept:default-deny-auth",
+          "type": "concept",
+          "label": "Default-Deny Auth SSOT"
+        },
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:control-center",
+          "rel": "enforces",
+          "to": "concept:default-deny-auth"
+        },
+        {
+          "from": "component:control-center",
+          "rel": "integrates",
+          "to": "component:dual-kb"
+        }
+      ]
+    },
+    {
+      "id": "design-system-engine-v3",
+      "kind": "reference",
+      "title": "Design System Engine v3",
+      "status": "accepted",
+      "path": "knowledge/records/design-system-engine-v3.md",
+      "contentSha256": "5a09d9a0d79a3b45d0161cb31e3f671df67168569f6d31fc5578446b109bdfbd",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-06-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "5a09d9a0d79a3b45d0161cb31e3f671df67168569f6d31fc5578446b109bdfbd",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "component:design-engine",
+          "type": "component",
+          "label": "Design System Engine v3"
+        },
+        {
+          "id": "canon:ui-ux-2026",
+          "type": "canon",
+          "label": "UI/UX Modern Craft Canon"
+        },
+        {
+          "id": "component:control-center",
+          "type": "component",
+          "label": "DF Control Center"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:design-engine",
+          "rel": "follows",
+          "to": "canon:ui-ux-2026"
+        },
+        {
+          "from": "component:control-center",
+          "rel": "embeds",
+          "to": "component:design-engine"
+        }
+      ]
+    },
+    {
+      "id": "local-ci-studio-offline-architecture",
+      "kind": "decision",
+      "title": "ADR: архитектура Local CI, Studio и offline-комплектов",
+      "status": "accepted",
+      "path": "knowledge/records/local-ci-studio-offline-architecture.md",
+      "contentSha256": "e9efbd36250d060c694bf9fd9f4f86c47b60f97822154429c9c4bdcc209d9adf",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-06-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "e9efbd36250d060c694bf9fd9f4f86c47b60f97822154429c9c4bdcc209d9adf",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "component:local-ci",
+          "type": "component",
+          "label": "Local CI & Studio"
+        },
+        {
+          "id": "arch:local-first",
+          "type": "architecture",
+          "label": "Local-First Control Plane"
+        },
+        {
+          "id": "concept:zero-audit-debt",
+          "type": "concept",
+          "label": "Zero-Audit-Debt v2.1"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:local-ci",
+          "rel": "implements",
+          "to": "arch:local-first"
+        },
+        {
+          "from": "component:local-ci",
+          "rel": "enforces",
+          "to": "concept:zero-audit-debt"
+        }
+      ]
+    },
+    {
+      "id": "operator-desk-and-multi-ai-fleet",
+      "kind": "reference",
+      "title": "DF Studio Desk и Multi-AI Fleet (Lead Mode)",
+      "status": "accepted",
+      "path": "knowledge/records/operator-desk-and-multi-ai-fleet.md",
+      "contentSha256": "9367d2f899b20712b401522a0c507378f63629d45c9998497c35fdf8665c7b23",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-06-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "9367d2f899b20712b401522a0c507378f63629d45c9998497c35fdf8665c7b23",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "component:operator-desk",
+          "type": "component",
+          "label": "DF Studio Desk"
+        },
+        {
+          "id": "component:studio-workflow",
+          "type": "component",
+          "label": "Studio Workflow (P1-P12)"
+        },
+        {
+          "id": "concept:swarm-boundaries",
+          "type": "concept",
+          "label": "Swarm Knowledge Boundaries"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:operator-desk",
+          "rel": "implements",
+          "to": "concept:swarm-boundaries"
+        },
+        {
+          "from": "component:operator-desk",
+          "rel": "coordinates",
+          "to": "component:studio-workflow"
+        }
+      ]
+    },
+    {
+      "id": "desktop-shell-and-arbiter-runtime",
+      "kind": "reference",
+      "title": "Desktop Shell, установщик и оркестратор ARBITER",
+      "status": "accepted",
+      "path": "knowledge/records/desktop-shell-and-arbiter-runtime.md",
+      "contentSha256": "ff3f41b3a87c46a086cfab49b455ed8d6772022cf333560748cf82bb4912f5b7",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-06-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "ff3f41b3a87c46a086cfab49b455ed8d6772022cf333560748cf82bb4912f5b7",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "component:desktop-shell",
+          "type": "component",
+          "label": "Desktop Shell"
+        },
+        {
+          "id": "component:arbiter-orch",
+          "type": "component",
+          "label": "ARBITER Orchestrator"
+        },
+        {
+          "id": "concept:default-deny-auth",
+          "type": "concept",
+          "label": "Default-Deny Auth SSOT"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:desktop-shell",
+          "rel": "connects",
+          "to": "component:arbiter-orch"
+        },
+        {
+          "from": "component:desktop-shell",
+          "rel": "enforces",
+          "to": "concept:default-deny-auth"
+        }
+      ]
+    },
+    {
+      "id": "zero-audit-debt-and-immune-lessons",
+      "kind": "lesson",
+      "title": "Уроки Zero-Audit-Debt v2.1 и иммунной петли Auto-Calibrate",
+      "status": "accepted",
+      "path": "knowledge/records/zero-audit-debt-and-immune-lessons.md",
+      "contentSha256": "b7ba6e03e4b8e65be3426cdfc066f143d0e21e560c4a6d97666a52e6afeedcbf",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-09-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "b7ba6e03e4b8e65be3426cdfc066f143d0e21e560c4a6d97666a52e6afeedcbf",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "concept:zero-audit-debt",
+          "type": "concept",
+          "label": "Zero-Audit-Debt v2.1"
+        },
+        {
+          "id": "component:auto-calibrate",
+          "type": "component",
+          "label": "Auto-Calibrate Immune Loop"
+        },
+        {
+          "id": "component:worktree-audit",
+          "type": "component",
+          "label": "Worktree Audit Guard"
+        }
+      ],
+      "relations": [
+        {
+          "from": "component:auto-calibrate",
+          "rel": "protects",
+          "to": "concept:zero-audit-debt"
+        },
+        {
+          "from": "component:auto-calibrate",
+          "rel": "reinforces",
+          "to": "component:worktree-audit"
+        }
+      ]
+    },
+    {
+      "id": "second-brain-mental-model-v327",
+      "kind": "mental-model",
+      "title": "Ментальная модель Studio OS V3.27 (Second Brain Synthesis)",
+      "status": "accepted",
+      "path": "knowledge/records/second-brain-mental-model-v327.md",
+      "contentSha256": "3abc5bf44edd8d71329ca43de5d1799c3511a8934293af30d487f910d6b88c8f",
+      "scope": "project",
+      "classification": "internal",
+      "validFrom": "2026-12-23T09:00:44Z",
+      "recheckAfter": "2027-06-30T00:00:00Z",
+      "sources": [
+        "owner:2026-12-23",
+        "task:T-512",
+        "author:Antigravity:lead"
+      ],
+      "review": {
+        "by": "owner",
+        "at": "2026-12-23T09:00:44Z",
+        "contentSha256": "3abc5bf44edd8d71329ca43de5d1799c3511a8934293af30d487f910d6b88c8f",
+        "evidence": [
+          "owner-review:T-512",
+          "kb-check:pass"
+        ]
+      },
+      "entities": [
+        {
+          "id": "concept:second-brain",
+          "type": "concept",
+          "label": "Second Brain & Second Memory"
+        },
+        {
+          "id": "repo:v2",
+          "type": "repository",
+          "label": "Development folder V.2"
+        },
+        {
+          "id": "component:dual-kb",
+          "type": "component",
+          "label": "Dual-KB 2.0 Engine"
+        },
+        {
+          "id": "component:auto-calibrate",
+          "type": "component",
+          "label": "Auto-Calibrate Immune Loop"
+        }
+      ],
+      "relations": [
+        {
+          "from": "concept:second-brain",
+          "rel": "synthesizes",
+          "to": "repo:v2"
+        },
+        {
+          "from": "component:auto-calibrate",
+          "rel": "feeds",
+          "to": "concept:second-brain"
+        }
+      ],
+      "derivedFrom": [
+        {
+          "recordId": "local-first",
+          "contentSha256": "ec7ff8fbe67580d1c93f449e7ecab37e836064b97c97322baea2b761e8b5ea02"
+        },
+        {
+          "recordId": "swarm-boundaries",
+          "contentSha256": "8efc883cde14538e430c7b7bf594b7abe2b79bd3539b393c0f10168e269fbc5c"
+        },
+        {
+          "recordId": "control-center-architecture-security",
+          "contentSha256": "e03fe804a6c6aaffca41979a294be6b8e2f6c1c0c61c970cbaabb9bafe377abc"
+        },
+        {
+          "recordId": "local-ci-studio-offline-architecture",
+          "contentSha256": "e9efbd36250d060c694bf9fd9f4f86c47b60f97822154429c9c4bdcc209d9adf"
+        },
+        {
+          "recordId": "zero-audit-debt-and-immune-lessons",
+          "contentSha256": "b7ba6e03e4b8e65be3426cdfc066f143d0e21e560c4a6d97666a52e6afeedcbf"
         }
       ]
     }
