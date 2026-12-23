@@ -1602,3 +1602,19 @@ textarea:focus-visible,
 @media (prefers-reduced-motion: reduce) {
   .ds-scheme-card { transition: none; }
 }
+
+.sr-panel { padding: 16px; overflow-wrap: anywhere; }
+.sr-grid { display: grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr); gap: 16px; }
+.sr-grid nav { max-height: 58vh; overflow: auto; padding: 4px; }
+.sr-grid nav .btn { display: block; width: 100%; height: auto; white-space: normal; text-align: start; padding: 12px; margin-bottom: 4px; }
+.sr-grid nav small { display: block; font-weight: 400; margin-bottom: 4px; }
+.sr-grid nav [aria-pressed=true] { border-color: currentColor; box-shadow: inset 4px 0 currentColor; }
+.sr-panel .input { display: block; width: 100%; margin-top: 8px; box-sizing: border-box; }
+.sr-panel textarea.input { height: auto; min-height: 16em; resize: vertical; line-height: 1.55; font: inherit; }
+.sr-grid details, .sr-grid .inline-actions { margin: 16px 0; flex-wrap: wrap; }
+.sr-grid summary { cursor: pointer; }
+.sr-grid pre { white-space: pre-wrap; font: inherit; }
+@media (max-width: 700px) {
+  .sr-grid { grid-template-columns: minmax(0, 1fr); }
+  .sr-grid nav { max-height: 22vh; }
+}

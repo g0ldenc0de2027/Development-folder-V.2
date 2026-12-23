@@ -1,3 +1,4 @@
+import { safeFetch } from './platform-adapters.mjs';
 import path from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
 import { writeCliFreshnessToArbiter } from './arbiter-bridge.mjs';
@@ -101,12 +102,15 @@ export async function checkSingleCliFreshness({
       const latest = await fetchRegistry(npmPackage);
       rawLatest = typeof latest === 'string' ? latest : latest?.version;
     } else {
-      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(npmPackage)}/latest`, {
+      const response = await safeFetch(`https://registry.npmjs.org/${encodeURIComponent(npmPackage)}/latest`, {
         headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(timeoutMs),
+        allowedHosts: ['registry.npmjs.org'],
+        timeoutMs,
+        maxResponseBytes: 512 * 1024,
+        maxRetries: 0,
       });
       if (!response.ok) throw new Error(`npm registry returned HTTP ${response.status}`);
-      rawLatest = (await response.json()).version;
+      rawLatest = JSON.parse(response.bodyText).version;
     }
   } catch (err) {
     return { ...result, freshnessStatus: 'CHECK_FAILED', reason: err?.message || 'FETCH_ERROR' };

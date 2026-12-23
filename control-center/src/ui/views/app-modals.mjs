@@ -12,8 +12,8 @@ export function renderAppModals(state) {
     const pm = state.pricingModal;
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal">
-          <div class="modal-head"><strong>Тариф модели: ${esc(pm.modelKey)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title-pricing" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-pricing">Тариф модели: ${esc(pm.modelKey)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
               <div class="field"><label>Input $/1M</label><input class="input" type="number" step="0.001" id="pm-in" value="${esc(pm.inputPer1M)}" /></div>
@@ -38,8 +38,8 @@ export function renderAppModals(state) {
   if (state.addProviderModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal">
-          <div class="modal-head"><strong>Добавить новый ИИ / IDE провайдер</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title-add-provider" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-add-provider">Добавить новый ИИ / IDE провайдер</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
               <div class="field"><label>ID (латиница)</label><input class="input" id="np-id" placeholder="new-ai-ide" /></div>
@@ -63,27 +63,29 @@ export function renderAppModals(state) {
       </div>`;
   }
   if (state.createAiTicketModal) {
+    const prepared = state.createAiTicketModal === true ? null : state.createAiTicketModal;
     const fleet = state.dashboard?.summaries?.['fleet-models'] || {};
     const allProviders = [...(fleet.primary || []), ...(fleet.extended || [])];
     const manifests = state.dashboard?.summaries?.['queue-workbenches']?.manifests || [];
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(620px,100%);">
-          <div class="modal-head"><strong>Поставить новую задачу ИИ-оркестратору</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" style="width:min(620px,100%);" role="dialog" aria-modal="true" aria-labelledby="modal-title-create-ai-ticket" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-create-ai-ticket">Поставить новую задачу ИИ-оркестратору</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
               <div class="field"><label>ID задачи</label><input class="input mono" id="nt-id" placeholder="V2-T254-MY-FIX" /></div>
               <div class="field"><label>Task ID (карточка)</label><input class="input mono" id="nt-taskid" placeholder="T-254" /></div>
               <div class="field"><label>Репо</label><select class="select" id="nt-repo"><option value="V2">Development folder V.2</option><option value="KB">Knowledge_Base</option></select></div>
             </div>
-            <div class="field"><label>Заголовок задачи</label><input class="input" id="nt-title" placeholder="Что нужно реализовать или исправить..." /></div>
+            <div class="field"><label>Заголовок задачи</label><input class="input" id="nt-title" value="${esc(prepared?.title || '')}" placeholder="Что нужно реализовать или исправить..." /></div>
             <div class="field-row">
               <div class="field"><label>Приоритет</label><select class="select" id="nt-prio"><option value="P0">P0 (Critical)</option><option value="P1" selected>P1 (Standard)</option><option value="P2">P2 (Normal)</option></select></div>
               <div class="field"><label>Risk Profile</label><select class="select" id="nt-risk"><option value="Lite">Lite</option><option value="Standard" selected>Standard</option><option value="Full">Full</option></select></div>
               <div class="field"><label>Манифест</label><input class="input mono" id="nt-manifest" value="${esc(state.selectedManifest || manifests[0] || 'tickets-custom.json')}" /></div>
             </div>
             <div class="field"><label>Зона файлов WriteSet (по одному пути на строку, кроме защищённых CTRL-03)</label><textarea class="input mono" rows="3" id="nt-writeset" placeholder="scripts/lib/MyModule.psm1&#10;tests/my-regressions.ps1&#10;tasks/T-254-my-fix.md"></textarea></div>
-            <div class="field"><label>Критерии приёмки / ТЗ для ИИ (по одному пункту на строку)</label><textarea class="input" rows="3" id="nt-acc" placeholder="1. Добавить тест...&#10;2. Реализовать функцию..."></textarea></div>
+            <div class="field"><label>Критерии приёмки / ТЗ для ИИ (по одному пункту на строку)</label><textarea class="input" rows="${prepared ? 10 : 3}" id="nt-acc" placeholder="1. Добавить тест...&#10;2. Реализовать функцию...">${esc(prepared?.packet || '')}</textarea>
+              ${prepared ? `<p class="section-sub">SKILLS and RULES · ${prepared.count} инструкций. Проверьте текст перед созданием. Запуск ИИ по умолчанию выключен.</p>` : ''}</div>
             <div class="field"><label>Команда проверки тестов (опционально)</label><input class="input mono" id="nt-testcmd" placeholder="Оставьте пустым для дефолтного прогона" /></div>
             <div class="field-row">
               <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="nt-run-now" /> <span>Сразу подготовить воркбенч и запустить ИИ</span></label>
@@ -103,8 +105,8 @@ export function renderAppModals(state) {
   if (state.newV2TaskModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal">
-          <div class="modal-head"><strong>Создать канонический Git-ворктри V2 (df task new)</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title-new-v2-task" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-new-v2-task">Создать канонический Git-ворктри V2 (df task new)</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
               <div class="field"><label>TaskId (T-NNN)</label><input class="input mono" id="vt-id" placeholder="T-254" /></div>
@@ -122,8 +124,8 @@ export function renderAppModals(state) {
   if (state.addExtensionModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal">
-          <div class="modal-head"><strong>Добавить команду-расширение Папки разработчика</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title-add-extension" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-add-extension">Добавить команду-расширение Папки разработчика</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
               <div class="field"><label>ID расширения</label><input class="input" id="ne-id" placeholder="df-my-check" /></div>
@@ -145,8 +147,8 @@ export function renderAppModals(state) {
     const pp = state.projectPlanModal;
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(560px,100%);">
-          <div class="modal-head"><strong>Параметры сроков и бюджета: ${esc(pp.name || pp.projectId)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" style="width:min(560px,100%);" role="dialog" aria-modal="true" aria-labelledby="modal-title-project-plan" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-project-plan">Параметры сроков и бюджета: ${esc(pp.name || pp.projectId)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field-row">
               <div class="field"><label>Начало разработки</label><input class="input" type="date" id="pp-start" value="${esc(pp.startDate || '')}" /></div>
@@ -174,8 +176,8 @@ export function renderAppModals(state) {
   if (state.todoImportModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(620px,100%);">
-          <div class="modal-head"><strong>Импорт задач из JSON (экспорт DF To-Do)</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" style="width:min(620px,100%);" role="dialog" aria-modal="true" aria-labelledby="modal-title-todo-import" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-todo-import">Импорт задач из JSON (экспорт DF To-Do)</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body">
             <div class="field">
               <label for="todo-import-json">Вставьте JSON (формат <code>{"lists":[...],"tasks":[...]}</code>)</label>
@@ -192,8 +194,8 @@ export function renderAppModals(state) {
   if (state.artifactModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal" style="width:min(840px,100%);">
-          <div class="modal-head"><strong>${esc(state.artifactModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" style="width:min(840px,100%);" role="dialog" aria-modal="true" aria-labelledby="modal-title-artifact" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-artifact">${esc(state.artifactModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body"><div class="log-viewer">${esc(state.artifactModal.content)}</div></div>
         </div>
       </div>`;
@@ -201,8 +203,8 @@ export function renderAppModals(state) {
   if (state.confirmModal) {
     return `
       <div class="backdrop center" data-action="close-modal">
-        <div class="modal">
-          <div class="modal-head"><strong>${esc(state.confirmModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title-confirm" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-confirm">${esc(state.confirmModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body"><div>${esc(state.confirmModal.message)}</div></div>
           <div class="modal-foot">
             <button class="btn btn-sm" data-action="close-modal">Отмена</button>

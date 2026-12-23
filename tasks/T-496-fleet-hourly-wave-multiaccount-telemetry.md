@@ -8,6 +8,7 @@
 - `control-center/src/core/config-store.mjs`
 - `control-center/src/core/multi-account-telemetry.mjs`
 - `control-center/src/core/telemetry-collector.mjs`
+- `control-center/src/core/tool-auth-policy.mjs`
 - `control-center/src/modules/registry.mjs`
 - `control-center/src/modules/usage-economics.mjs`
 - `control-center/src/ui/views/app-click-handler.mjs`

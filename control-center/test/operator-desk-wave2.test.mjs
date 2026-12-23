@@ -56,8 +56,8 @@ test('T-420 (P08): buildProjectEvidenceReadModel tracks defined/linked/pass, STA
   assert.equal(rm2.counts.staleCount, 2);
 });
 
-test('T-420 (P09 / A18): renderOperatorWorkbench exposes 5 accessible tabs, preserves escaped draft, and forbids generic Approve All', () => {
-  assert.deepEqual(OPERATOR_SCREENS.map((s) => s.id), ['today', 'task', 'decision', 'verify', 'live']);
+test('T-420 (P09 / A18): renderOperatorWorkbench exposes 6 accessible tabs, preserves escaped draft, and forbids generic Approve All', () => {
+  assert.deepEqual(OPERATOR_SCREENS.map((s) => s.id), ['today', 'task', 'decision', 'verify', 'skills-rules', 'live']);
 
   const dash = {
     version: '1.0.0-v3.27',
@@ -96,4 +96,145 @@ test('T-420 (P09 / A18): renderOperatorWorkbench exposes 5 accessible tabs, pres
       assert.ok(html.includes('G10 Заказчик: Ожидает приёмки'));
     }
   }
+});
+
+import { buildSkillsRules, readCatalogFrom } from '../scripts/skills-rules.mjs';
+import { renderSkillsRules, handleSkillsRules, entries, taskContext, taskContextHtml } from '../src/ui/views/skills-rules.mjs';
+import { fileURLToPath } from 'node:url';
+
+const loadCatalogFile = readCatalogFrom(process.env.DF_CONTROL_V2_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
+const catalogStorage = () => {
+  const data = new Map();
+  return {
+    get length() { return data.size; },
+    key: i => [...data.keys()][i],
+    getItem: k => data.get(k) ?? null,
+    setItem: (k, v) => data.set(k, v),
+    removeItem: k => data.delete(k),
+  };
+};
+
+test('T-472: published entries have unique IDs and only valid approved rule references', async () => {
+  const catalog = await buildSkillsRules(loadCatalogFile);
+  assert.deepEqual(catalog.rules.filter(r => r.draft).map(r => r.id), [9, 10, 11]);
+  assert.equal(entries(catalog).length, 20 + catalog.skills.length);
+  await assert.rejects(buildSkillsRules(async f => (await loadCatalogFile(f)) + (f.endsWith('.md') ? '!' : '')), /RULE_DRIFT/);
+  for (const change of [skills => skills.push(skills[0]), skills => skills[0].rules.push(9), skills => skills[0].rules.push(999)]) {
+    await assert.rejects(buildSkillsRules(async f => {
+      const text = await loadCatalogFile(f);
+      if (!f.endsWith('skills.json')) return text;
+      const data = JSON.parse(text);
+      change(data.skills);
+      return JSON.stringify(data);
+    }), /INVALID_SKILL_ENTRY/);
+  }
+});
+
+test('T-472: edits survive switching, local reload and conflict without changing the published text', async () => {
+  const catalog = await buildSkillsRules(loadCatalogFile);
+  const before = JSON.stringify(catalog);
+  const store = catalogStorage();
+  const a = {}, b = {};
+  for (const state of [a, b]) renderSkillsRules(state, catalog, store);
+  const id = 'rule-1';
+  a.srDrafts.set(id, '</textarea><script>bad()</script>');
+  handleSkillsRules('sr-open', 'rule-2', a, catalog, store);
+  handleSkillsRules('sr-open', id, a, catalog, store);
+  assert.match(renderSkillsRules(a, catalog, store), /&lt;script&gt;/);
+  handleSkillsRules('sr-save', id, a, catalog, store);
+  b.srDrafts.set(id, 'Second edit');
+  handleSkillsRules('sr-save', id, b, catalog, store);
+  assert.match(b.srMessage, /Другая вкладка/);
+  assert.equal(b.srDrafts.get(id), 'Second edit');
+  const html = renderSkillsRules({ srSearch: 'bad()' }, catalog, store);
+  assert.match(html, /&lt;script&gt;/);
+  assert.ok(!html.includes('<script>'));
+  assert.equal(JSON.stringify(catalog), before);
+  assert.match(renderSkillsRules({ srSearch: 'absent-query-000' }, catalog, store), /Совпадений нет/);
+});
+
+test('T-472: create and reload both kinds, retain edits when storage fails', async () => {
+  const catalog = await buildSkillsRules(loadCatalogFile);
+  const store = catalogStorage();
+  for (const type of ['skill', 'rule']) {
+    const state = {};
+    handleSkillsRules('sr-create', type, state, catalog, store);
+    renderSkillsRules(state, catalog, store);
+    state.srDrafts.set(state.srEntry, 'Example ' + type);
+    handleSkillsRules('sr-save', state.srEntry, state, catalog, store);
+    assert.ok(renderSkillsRules({}, catalog, store).includes('Example ' + type));
+  }
+  assert.equal(store.length, 2);
+  const state = {};
+  renderSkillsRules(state, catalog, store);
+  const key = entries(catalog)[0].key;
+  store.setItem = () => { throw new Error('quota'); };
+  state.srDrafts.set(key, 'Keep me');
+  handleSkillsRules('sr-save', key, state, catalog, store);
+  assert.match(state.srMessage, /недоступно/);
+  assert.equal(state.srDrafts.get(key), 'Keep me');
+});
+
+test('T-472: switches select saved versions, deletion requires confirmation and undo restores content', async () => {
+  const catalog = await buildSkillsRules(loadCatalogFile);
+  const store = catalogStorage();
+  const state = { operatorDraft: 'My task' };
+  const act = (name, key) => handleSkillsRules('sr-' + name, key, state, catalog, store);
+  const enabled = () => taskContext({}, catalog, store).map(r => r.key);
+  const skill = entries(catalog)[0].key;
+  act('toggle', 'rule-9');
+  assert.deepEqual(enabled(), []);
+  act('toggle', 'rule-1');
+  act('toggle', skill);
+  assert.deepEqual(enabled(), [skill, 'rule-1']);
+  assert.match(taskContextHtml(state, catalog, store), /My task/);
+  act('toggle', 'rule-1');
+  assert.deepEqual(enabled(), [skill]);
+  state.srDrafts.set(skill, 'Edited skill');
+  act('save', skill);
+  assert.deepEqual(enabled(), []);
+  act('toggle', skill);
+  assert.match(taskContextHtml({}, catalog, store), /Edited skill/);
+  act('confirm-delete', skill);
+  assert.deepEqual(enabled(), [skill]);
+  act('delete', skill);
+  act('confirm-delete', skill);
+  assert.deepEqual(enabled(), []);
+  act('undo');
+  assert.deepEqual(enabled(), [skill]);
+  const updated = structuredClone(catalog);
+  updated.skills[0].steps += ' Update';
+  assert.deepEqual(taskContext({}, updated, store), []);
+  act('create', 'rule');
+  const key = state.srEntry;
+  state.srDrafts.set(key, 'New rule');
+  act('save', key);
+  act('toggle', key);
+  assert.ok(enabled().includes(key));
+  act('delete', key);
+  act('confirm-delete', key);
+  assert.ok(!enabled().includes(key));
+  assert.ok(!renderSkillsRules({}, catalog, store).includes('New rule'));
+});
+
+import { prepareOperatorTicket } from '../src/ui/views/skills-rules.mjs';
+import { renderAppModals } from '../src/ui/views/app-modals.mjs';
+
+test('T-472: ticket preview freezes selected instructions and does not enable execution', async () => {
+  const catalog = await buildSkillsRules(loadCatalogFile);
+  const store = catalogStorage();
+  const state = { dashboard: { summaries: {} }, operatorDraft: '  ' };
+  assert.equal(prepareOperatorTicket(state, catalog, store), null);
+  state.operatorDraft = 'Example "title"\n</textarea><script>bad()</script>';
+  handleSkillsRules('sr-toggle', 'rule-1', state, catalog, store);
+  state.createAiTicketModal = prepareOperatorTicket(state, catalog, store);
+  handleSkillsRules('sr-toggle', 'rule-1', state, catalog, store);
+  assert.equal(prepareOperatorTicket(state, catalog, store).count, 0);
+  const html = renderAppModals(state);
+  assert.match(html, /id="nt-title" value="Example &quot;title&quot;"/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /· rule-1\]/);
+  assert.doesNotMatch(html, /· rule-2\]|<script>|id="nt-run-now"[^>]*checked/);
+  state.createAiTicketModal = true;
+  assert.doesNotMatch(renderAppModals(state), /Example|· rule-1\]/);
 });

@@ -96,6 +96,20 @@ test('T-278 #1: CredentialBroker guarantees 0 real keys in child env, <secret-hi
   });
   assert.equal(okRes.allowed, true);
   assert.equal(okRes.injectedAuthHeader, `Bearer ${canarySecret}`);
+
+  // T-503 / WBD-005: expanded IPv4-mapped IPv6, NAT64, 6to4, multicast, reserved IPv4 must be blocked
+  for (const addr of [
+    '0:0:0:0:0:0:0:1',
+    '0:0:0:0:0:ffff:127.0.0.1',
+    '0:0:0:0:0:ffff:7f00:1',
+    '64:ff9b::127.0.0.1',
+    '2002:7f00:0001::',
+    '224.0.0.1',
+    '240.0.0.1',
+  ]) {
+    assert.equal(isRestrictedIpAddress(addr), true, `Expected restricted IP for ${addr}`);
+  }
+  assert.equal(isRestrictedIpAddress('104.18.12.34'), false);
 });
 
 test('T-278 #2: ACP client, confirmation_policy, NDJSON silent error catch, askAside fallback, and 5 contract schemas', async () => {

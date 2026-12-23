@@ -4,15 +4,25 @@ import { ArbiterError } from '../ledger/db.mjs';
  * Computes 5-axis Independence Score for cross-vendor review:
  * 0.30*ProviderFamily + 0.20*Principal + 0.15*Binary + 0.25*ContextIsolation + 0.10*Lineage
  */
+function normId(val) {
+  return typeof val === 'string' ? val.trim().toLowerCase() : '';
+}
+
 export function computeFiveAxisIndependenceScore({
   author = {},
   reviewer = {},
   contextIsolated = false,
   lineageShared = true,
 } = {}) {
-  const providerFamily = author.vendorFamily && reviewer.vendorFamily && author.vendorFamily !== reviewer.vendorFamily ? 1 : 0;
-  const principal = author.providerId && reviewer.providerId && author.providerId !== reviewer.providerId ? 1 : 0;
-  const binary = author.binaryId && reviewer.binaryId && author.binaryId !== reviewer.binaryId ? 1 : 0;
+  const aVendor = normId(author.vendorFamily);
+  const rVendor = normId(reviewer.vendorFamily);
+  const aProvider = normId(author.providerId);
+  const rProvider = normId(reviewer.providerId);
+  const aBinary = normId(author.binaryId);
+  const rBinary = normId(reviewer.binaryId);
+  const providerFamily = aVendor && rVendor && aVendor !== rVendor ? 1 : 0;
+  const principal = aProvider && rProvider && aProvider !== rProvider ? 1 : 0;
+  const binary = aBinary && rBinary && aBinary !== rBinary ? 1 : 0;
   const ctx = contextIsolated === true ? 1 : 0;
   const lineage = lineageShared === false ? 1 : 0;
 
@@ -76,14 +86,14 @@ export function assertCrossVendorReviewEligible({
   lineageShared = false,
   selfReview = false,
 } = {}) {
-  if (selfReview === true || (author.providerId && reviewer.providerId && author.providerId === reviewer.providerId)) {
+  if (selfReview === true || (normId(author.providerId) && normId(author.providerId) === normId(reviewer.providerId))) {
     throw new ArbiterError('ERR_SELF_REVIEW_FORBIDDEN', 403, `Task "${taskId}" cannot enter TRAIN_QUEUED with self_review.`);
   }
   if (contextIsolated !== true) {
     throw new ArbiterError('ERR_REVIEW_CONTEXT_NOT_ISOLATED', 403, `Reviewer context for "${taskId}" must be isolated.`);
   }
   const highTrust = confidentialityLevel === 'C2' || confidentialityLevel === 'C3' || isLeadAuthored;
-  if (highTrust && (!author.vendorFamily || !reviewer.vendorFamily || author.vendorFamily === reviewer.vendorFamily)) {
+  if (highTrust && (!normId(author.vendorFamily) || !normId(reviewer.vendorFamily) || normId(author.vendorFamily) === normId(reviewer.vendorFamily))) {
     throw new ArbiterError(
       'ERR_SAME_VENDOR_FAMILY_FORBIDDEN',
       403,

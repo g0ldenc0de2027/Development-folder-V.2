@@ -2,7 +2,12 @@
 param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Revision)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
-$root=(Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+$root=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$top=@(git -C $root rev-parse --show-toplevel 2>$null)
+if($LASTEXITCODE -ne 0 -or $top.Count -eq 0){throw 'SANDBOX_ROOT_NOT_GIT'}
+$topNorm=([IO.Path]::GetFullPath(([string]$top[0]).Trim())).Replace('\','/').TrimEnd('/')
+$rootNorm=([IO.Path]::GetFullPath($root)).Replace('\','/').TrimEnd('/')
+if($topNorm -cne $rootNorm){throw 'SANDBOX_ROOT_MISMATCH'}
 if((git -C $root rev-parse HEAD) -cne $Revision){throw 'STALE_HEAD'}
 $id=[guid]::NewGuid().ToString('N')
 $work=Join-Path $env:TEMP "radar-wsb-$id"

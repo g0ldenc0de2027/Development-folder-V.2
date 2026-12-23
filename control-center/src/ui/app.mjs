@@ -11,6 +11,7 @@ import './views/engineering-views.mjs';
 import './views/design-system-view.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { shouldShowSharedKbGate } from './views/shared-kb-gate.mjs';
+import { taskContext } from './views/skills-rules.mjs';
 import { OPERATOR_SCREENS, renderOperatorWorkbench } from './views/operator-desk-view.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
@@ -401,12 +402,69 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
   return run;
 }
 
+let activeAppModalId = '';
+let appModalReturnFocus = null;
+const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal'];
+
+function openAppModalKey(s) {
+  return APP_MODAL_KEYS.find((k) => Boolean(s[k])) || '';
+}
+
+function describeFocusTarget(el) {
+  if (!el || el === document.body) return null;
+  const id = el.id || '';
+  const action = el.dataset?.action || el.closest?.('[data-action]')?.dataset?.action || '';
+  const attrs = {};
+  if (el.attributes) {
+    for (const attr of el.attributes) {
+      if (attr.name?.startsWith('data-') && attr.name !== 'action') attrs[attr.name] = attr.value;
+    }
+  }
+  return (id || action || Object.keys(attrs).length) ? { id, action, attrs } : null;
+}
+
+function resolveFocusTarget(desc) {
+  if (!desc) return null;
+  if (desc.id) {
+    const byId = document.getElementById?.(desc.id);
+    if (byId) return byId;
+  }
+  if (desc.action) {
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(desc.action) : String(desc.action).replace(/"/g, '\\"');
+    const sel = `[data-action="${escaped}"]`;
+    if (typeof document.querySelectorAll !== 'function') return document.querySelector?.(sel) || null;
+    const candidates = [...document.querySelectorAll(sel)];
+    const attrs = Object.entries(desc.attrs || {});
+    const matched = attrs.length ? candidates.find((el) => attrs.every(([k, v]) => el.getAttribute?.(k) === v)) : null;
+    return matched || candidates[0] || null;
+  }
+  return null;
+}
+
+function focusFirstInAppModal() {
+  const modal = typeof document.querySelectorAll === 'function'
+    ? [...document.querySelectorAll('.modal[role="dialog"]')].pop()
+    : document.querySelector?.('.modal[role="dialog"]');
+  if (!modal) return;
+  const pick = (sel) => (typeof modal.querySelectorAll === 'function' ? [...modal.querySelectorAll(sel)] : (modal.querySelector?.(sel) ? [modal.querySelector(sel)] : []));
+  const fields = pick('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])');
+  const controls = fields.length ? fields : pick('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+  const target = controls[0] || modal;
+  if (typeof target.focus === 'function') target.focus();
+}
+
 function render() {
   const root = document.getElementById('app-root');
   if (!root) return;
   if (!state.dashboard) {
     root.innerHTML = `<div class="boot-loader"><div class="boot-spinner"></div><div>Подключение к DF Control Center...</div></div>`;
     return;
+  }
+  const nextModalId = openAppModalKey(state);
+  const prevModalId = activeAppModalId;
+  if (nextModalId && !prevModalId) {
+    const opener = describeFocusTarget(document.activeElement);
+    if (opener) appModalReturnFocus = opener;
   }
 
   const prevLogEl = document.getElementById('main-log-viewer');
@@ -502,7 +560,7 @@ function render() {
             <select class="select" style="width:auto;max-width:190px;padding:4px 8px;font-size:11.5px;" id="analytics-project-select" title="Активный проект">
               ${analyticsProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === activeAnalyticsProj?.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
             </select>` : ''}
-          <button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (5 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>
+          <button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (6 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>
           <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${esc(themeLabels[state.themeMode] || '🌓 Auto')}</button>
           <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
           <label class="inline-actions section-sub" style="cursor:pointer;">
@@ -602,6 +660,15 @@ function render() {
   } else {
     restoreFocusAfterCmdk = false;
     lastCmdkFocusDesc = null;
+  }
+  if (nextModalId) {
+    if (nextModalId !== prevModalId) focusFirstInAppModal();
+    activeAppModalId = nextModalId;
+  } else if (prevModalId) {
+    activeAppModalId = '';
+    const target = resolveFocusTarget(appModalReturnFocus);
+    appModalReturnFocus = null;
+    if (typeof target?.focus === 'function') target.focus();
   }
 }
 
@@ -703,7 +770,7 @@ async function callTodo(action, payload = {}, { renderAfter = true } = {}) {
     ...buildTodoFilterArgs(),
     ...payload,
   });
-  if (mySeq !== todoCallSeq && action === 'query') {
+  if (mySeq !== todoCallSeq) {
     return res;
   }
   const hasNarrowFilter = Boolean(
@@ -845,18 +912,19 @@ document.addEventListener('keydown', (ev) => {
   const isKeyQ = ev.code === 'KeyQ' || ev.key.toLowerCase() === 'q';
   const isKeyZ = ev.code === 'KeyZ' || ev.key.toLowerCase() === 'z';
 
+  if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+    ev.preventDefault();
+    const ids = OPERATOR_SCREENS.map((s) => s.id);
+    const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
+    const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
+    state.operatorScreen = ids[nextIdx];
+    render();
+    document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
+    return;
+  }
+
   if ((ev.ctrlKey || ev.metaKey) && isKeyK) {
     ev.preventDefault();
-    if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-      ev.preventDefault();
-      const ids = OPERATOR_SCREENS.map((s) => s.id);
-      const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
-      const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
-      state.operatorScreen = ids[nextIdx];
-      render();
-      document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
-      return;
-    }
     if (state.cmdPaletteOpen) {
       closeCmdPalette({ restoreFocus: true });
       render();
@@ -952,20 +1020,12 @@ document.addEventListener('keydown', (ev) => {
     } else if (ev.key === 'Escape') {
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') && ae.id !== 'cmdk-search-input') {
-        ae.blur();
-        return;
+        if (!hasOpenModal()) {
+          ae.blur();
+          return;
+        }
       }
-      if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-      ev.preventDefault();
-      const ids = OPERATOR_SCREENS.map((s) => s.id);
-      const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
-      const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
-      state.operatorScreen = ids[nextIdx];
-      render();
-      document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
-      return;
-    }
-    if (state.cmdPaletteOpen) {
+      if (state.cmdPaletteOpen) {
         closeCmdPalette({ restoreFocus: true });
         return render();
       }
@@ -1221,16 +1281,16 @@ document.addEventListener('input', (ev) => {
     const kMap = { 'cal-s': 'S', 'cal-m': 'M', 'cal-l': 'L', 'cal-xl': 'XL', 'cal-rate': 'rateRub' };
     renderWithCaretPreserved(() => { state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0); }, id);
   }
-  else if (id === 'v2-task-search') {
-    renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id);
-  }
-  else if (id === 'operator-task-draft') {
+  else if (id === 'v2-task-search') { renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id); }
+  else if (id === 'sr-search') { renderWithCaretPreserved(() => { state.srSearch = ev.target.value; }, id); }
+  else if (id === 'sr-editor') {
+    state.srMessage = ''; state.srDrafts.set(ev.target.dataset.entry, ev.target.value);
+    const status = document.getElementById('sr-status'); if (status) status.textContent = 'Есть несохранённые изменения';
+  } else if (id === 'operator-task-draft') {
     state.operatorDraft = ev.target.value;
-    try {
-      window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft);
-    } catch {}
-  }
-  else if (id === 'cmdk-search-input') {
+    const packet = document.getElementById('sr-package'); if (packet) packet.value = [state.operatorDraft, ...taskContext(state).map(i => i.text)].filter(Boolean).join('\n\n');
+    try { window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft); } catch {}
+  } else if (id === 'cmdk-search-input') {
     renderWithCaretPreserved(() => { state.cmdQuery = ev.target.value; state.cmdSelectedIdx = 0; }, id);
   }
   else if (id === 'todo-capture-input') {

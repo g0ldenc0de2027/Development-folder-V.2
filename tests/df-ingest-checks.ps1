@@ -181,6 +181,22 @@ try {
     $mcpRaw = Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"kb_ingest_capabilities","arguments":{}}}' -Context $mcpCtx | ConvertFrom-Json
     $mcpCaps = $mcpRaw.result.content[0].text | ConvertFrom-Json
     Assert-IngestCheck ((-not $mcpRaw.result.isError) -and $mcpCaps.offlineOnly -and $mcpCaps.policy.xxeProtection -and $mcpCaps.policy.pdfActiveContentRefusal) 'MCP tool kb_ingest_capabilities (#20) returns ingest policy cleanly'
+    # T-504 (KMI-001): quoted JSON/YAML secret keys detected without api_key_name false positive
+    $mod = Get-Module KbIngest
+    $fakeVal = ('AbCdEf' + '1234567890')
+    $jsonSecret = '{"api_key": "' + $fakeVal + '"}'
+    $pwSecret = '{"password": "' + $fakeVal + '"}'
+    $secSecret = '{"secret": "' + $fakeVal + '"}'
+    $tokSecret = '{`"token`": `"' + $fakeVal + '`"}' -replace '`', ''
+    $spacedPwSecret = '{"password":"abc def ghi jkl"}'
+    foreach ($case in @($jsonSecret, $pwSecret, $secSecret, $tokSecret, $spacedPwSecret, "token: $fakeVal")) {
+        $caught = $false
+        try { & $mod { param($t) Assert-KbIngestNoSecret -Text $t } $case } catch { $caught = ($_.Exception.Message -ceq 'KB2_POSSIBLE_SECRET') }
+        Assert-IngestCheck $caught "Quoted/unquoted secret key blocked: $case"
+    }
+    $benignCaught = $false
+    try { & $mod { Assert-KbIngestNoSecret -Text '{"api_key_name": "public"}' } } catch { $benignCaught = $true }
+    Assert-IngestCheck (-not $benignCaught) 'Benign api_key_name: public is not flagged as secret'
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) {
         [IO.Directory]::Delete($fixtureRoot, $true)

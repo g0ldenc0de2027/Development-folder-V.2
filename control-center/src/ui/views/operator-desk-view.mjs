@@ -1,10 +1,13 @@
 import { esc } from '../components.mjs';
 
+import { renderSkillsRules, taskContextHtml } from './skills-rules.mjs';
+
 export const OPERATOR_SCREENS = Object.freeze([
   { id: 'today', label: 'Сегодня', title: 'Сегодня: главный блокер и риски' },
   { id: 'task', label: 'Задача', title: 'Задача: диалог, результат и стоимость' },
   { id: 'decision', label: 'Решение', title: 'Решение: последствия и явные действия' },
   { id: 'verify', label: 'Проверка и сдача', title: 'Проверка и сдача: требования и G6/G9/G10' },
+  { id: 'skills-rules', label: 'SKILLS and RULES', title: 'Навыки и правила DF' },
   { id: 'live', label: 'После выпуска', title: 'После выпуска: версия, бэкап и инциденты' },
 ]);
 
@@ -76,6 +79,8 @@ function renderTaskScreen(dashboard, state) {
         <div>
           <label class="section-sub" for="operator-task-draft">Черновик задачи (сохраняется при переключении вкладок и рестарте)</label>
           <textarea id="operator-task-draft" class="input" rows="5" style="width:100%;margin-top:6px;" data-action="operator-draft-input" placeholder="Опишите ожидаемый результат своими словами...">${esc(draft)}</textarea>
+          ${taskContextHtml(state)}
+          <button type="button" class="btn btn-primary" data-action="prepare-operator-ticket">Подготовить задание для ИИ</button>
           <div class="inline-actions" style="margin-top:8px;">
             <button type="button" class="btn btn-sm btn-primary" data-action="set-operator-screen" data-screen="decision">Перейти к выбору решения</button>
           </div>
@@ -163,6 +168,7 @@ export function renderOperatorWorkbench(dashboard = {}, state = {}) {
   else if (active.id === 'task') body = renderTaskScreen(dashboard, state);
   else if (active.id === 'decision') body = renderDecisionScreen(dashboard, state);
   else if (active.id === 'verify') body = renderVerifyScreen(dashboard, state);
+  else if (active.id === 'skills-rules') body = renderSkillsRules(state);
   else body = renderLiveScreen(dashboard);
 
   return `

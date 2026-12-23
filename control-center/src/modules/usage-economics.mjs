@@ -662,6 +662,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
         name: 'app_fleet_accounts',
         title: 'Manage Multi-Account AI Fleet Pool',
         description: 'Lists, upserts, toggles, or removes additional AI accounts (e.g. Antigravity #2, Codex #2, custom providers) for combined token and quota tracking.',
+        authPolicy: (args) => (args?.action === 'list' ? 'public-read' : 'authenticated-write'),
         inputSchema: {
           type: 'object',
           additionalProperties: false,
