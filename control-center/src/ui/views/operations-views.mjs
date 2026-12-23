@@ -35,7 +35,7 @@ export {
 import { renderExceptionCockpitPanel } from './exception-queue.mjs';
 import { renderSwarmBoardPanel } from './swarm-board.mjs';
 import { renderFleetAnalyticsSummaryBar } from './fleet-analytics.mjs';
-import { renderFleetEconomicsPanel } from './fleet-economics-panel.mjs';
+import { renderFleetEconomicsPanel, renderFleetHeroCard } from './fleet-economics-panel.mjs';
 
 
 function renderCliFreshnessPill(freshness = {}) {
@@ -891,6 +891,8 @@ registerView({
       : '';
 
     return `
+      ${renderFleetHeroCard(usage, state)}
+
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label"><span>Активные воркеры</span><span class="pill pill-info">LIVE</span></div>

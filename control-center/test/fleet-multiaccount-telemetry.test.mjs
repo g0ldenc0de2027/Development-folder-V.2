@@ -4,7 +4,12 @@ import {
   MAX_FLEET_ACCOUNTS, buildHourlySeries24, buildMultiAccountPoolSummary,
   buildWaveCostBreakdown, normalizeFleetAccount, normalizeFleetAccountsList,
 } from '../src/core/multi-account-telemetry.mjs';
-import { renderFleetEconomicsPanel, renderHourlyChartSvg } from '../src/ui/views/fleet-economics-panel.mjs';
+import {
+  handleFleetEconomicsAction,
+  renderFleetEconomicsPanel,
+  renderFleetHeroCard,
+  renderHourlyChartSvg,
+} from '../src/ui/views/fleet-economics-panel.mjs';
 import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
 import { ModuleRegistry } from '../src/modules/registry.mjs';
 
@@ -212,4 +217,93 @@ test('T-496-6: app_fleet_accounts enforces _appToken, strict schema and store pe
   const after = await registry.invokeTool('app_fleet_accounts', { action: 'list' }, { store });
   assert.equal(after.accounts.length, 1);
   assert.equal(after.accounts[0].label, 'Antigravity #2');
+});
+
+test('T-513: executive cockpit per-period breakdown, low-quota danger class, tabs, composition bars, hero card, and actions', async () => {
+  const mk = (t, u, c, o) => ({ totalTokens: t, uncachedInputTokens: u, cachedInputTokens: c, outputTokens: o });
+  const pool = buildMultiAccountPoolSummary({
+    byProvider: {
+      codex: {
+        displayName: 'Codex',
+        windows: {
+          lastHour: mk(1000, 200, 700, 100),
+          today: mk(5000, 1000, 3500, 500),
+          week: mk(12000, 2000, 9000, 1000),
+          month: mk(20000, 4000, 14000, 2000),
+          allTime: mk(50000, 10000, 35000, 5000),
+        },
+        quota: { primary: { remainingPercent: 15, resetsAtIso: '2026-12-23T15:00:00Z' } },
+      },
+      qoder: {
+        displayName: 'Qoder',
+        windows: {
+          lastHour: mk(0, 0, 0, 0),
+          today: mk(2000, 500, 1300, 200),
+          week: mk(2000, 500, 1300, 200),
+          month: mk(2000, 500, 1300, 200),
+          allTime: mk(2000, 500, 1300, 200),
+        },
+        quota: { remainingPercent: 20, lowestQuotaPercent: 80 },
+      },
+    },
+    customAccounts: [
+      { id: 'xss-acc', providerId: 'codex', providerName: XSS, label: XSS, enabled: true, limitPct: 12, tokens: { lastHour: 0, today: 0, week: 0, month: 0, allTime: 0 } },
+      { id: 'custom-only-1', providerId: 'custom-ai', providerName: 'CustomAI', label: 'Custom #1', enabled: true, limitPct: 90, tokens: { lastHour: 100, today: 500, week: 500, month: 500, allTime: 500 } },
+      { id: 'proto-evil', providerId: '__proto__', providerName: 'Evil', label: 'Evil', enabled: true, limitPct: 50, tokens: { lastHour: 0, today: 1, week: 1, month: 1, allTime: 1 } },
+      { id: 'ctor-evil', providerId: 'constructor', providerName: 'Ctor', label: 'Ctor', enabled: true, limitPct: 50, tokens: { lastHour: 0, today: 1, week: 1, month: 1, allTime: 1 } },
+    ],
+  });
+
+  // 1. Per-period breakdown, qoder precedence, custom-only breakdown, and prototype-key safety
+  assert.equal(pool.byProvider.codex.breakdownByPeriod.lastHour.uncached, 200);
+  assert.equal(pool.byProvider.codex.breakdownByPeriod.month.cached, 14000);
+  assert.equal(pool.byProvider.codex.breakdownByPeriod.today.cacheHitPercent, 77.8);
+  assert.equal(pool.byProvider.qoder.avgRemainingPercent, 20);
+  assert.equal(pool.byProvider['custom-ai'].breakdownByPeriod.today.uncached, 500);
+  assert.equal(Object.getPrototypeOf(pool.byProvider), null);
+  assert.equal(Object.hasOwn(pool.byProvider, '__proto__'), false);
+  assert.equal(Object.hasOwn(pool.byProvider, 'constructor'), false);
+  assert.equal(renderHourlyChartSvg(null).includes('<svg'), false);
+
+  const usage = {
+    multiAccountPool: pool,
+    totals: { today: { totalTokens: 7000, cacheHitPercent: 76.2, cacheSavingsUsd: 1.25 } },
+    waveTelemetry: {
+      waves: [{ id: 'T-513', label: 'Cockpit', itemsCount: 2, waveTokens: 7000, avgTokensPerTask: 3500, runs: 2, byProvider: { codex: 5000, qoder: 2000 } }],
+      summary: { avgPerTask: 3500, avgPerWave: 7000, taskCount: 2, totalTokens: 7000 },
+      backgroundDesktopSessions: [],
+    },
+    hourlySeries: Array.from({ length: 24 }, (_, i) => ({ label: `${String(i).padStart(2, '0')}:00`, totalTokens: i === 10 ? 5000 : 0, byProvider: i === 10 ? { codex: 5000 } : {} })),
+  };
+
+  // 2. Low-quota danger classes (never fill-err / pill-err), signature colors, and a11y
+  const panelHtml = renderFleetEconomicsPanel(usage, { usagePeriod: 'today', fleetTab: 'overview', fleetBarMode: 'composition' });
+  assert.ok(panelHtml.includes('fill-danger') && panelHtml.includes('pill-danger'));
+  assert.equal(panelHtml.includes('fill-err') || panelHtml.includes('pill-err'), false);
+  assert.ok(panelHtml.includes('#2563eb') && panelHtml.includes('fc-stack'));
+  assert.ok(panelHtml.includes('role="group"') && panelHtml.includes('aria-pressed="true"'));
+  assert.ok(panelHtml.includes('role="progressbar"') && panelHtml.includes('scope="col"'));
+  assert.ok(/aria-label="Остаток пула лимитов: \d+%"/.test(panelHtml));
+  assert.ok(panelHtml.includes('data-action="export-fleet-pool-json"'));
+  assert.equal(panelHtml.includes(XSS), false);
+
+  // 3. Subtab isolation (waves tab shows wave bars and hides account table)
+  const wavesHtml = renderFleetEconomicsPanel(usage, { fleetTab: 'waves' });
+  assert.ok(wavesHtml.includes('fc-wbar') && !wavesHtml.includes('Мультиаккаунтный пул'));
+
+  // 4. Mission Control Hero Card
+  const heroHtml = renderFleetHeroCard(usage, { usagePeriod: 'today', fleetScale: 'log' });
+  assert.ok(heroHtml.includes('id="fleet-hero-card"') && heroHtml.includes('<svg'));
+  assert.ok(heroHtml.includes('data-action="switch-tab" data-tab="usage-economics"'));
+  assert.ok(heroHtml.includes('#2563eb') && !heroHtml.includes(XSS));
+
+  // 5. New actions in handleFleetEconomicsAction
+  const st = {};
+  let renders = 0;
+  const r = () => { renders += 1; };
+  assert.equal(await handleFleetEconomicsAction('set-fleet-tab', { dataset: { tab: 'limits' } }, { state: st, render: r }), true);
+  assert.equal(st.fleetTab, 'limits');
+  assert.equal(await handleFleetEconomicsAction('set-fleet-bar-mode', { dataset: { mode: 'composition' } }, { state: st, render: r }), true);
+  assert.equal(st.fleetBarMode, 'composition');
+  assert.equal(renders, 2);
 });
