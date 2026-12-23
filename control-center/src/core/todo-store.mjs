@@ -116,7 +116,13 @@ export class TodoStore {
     this.dbPath = dbPath;
     fsSync.mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
-    this._initSchema();
+    try {
+      this._initSchema();
+    } catch (err) {
+      try { this.db.close(); } catch { /* ignore */ }
+      this.db = null;
+      throw err;
+    }
   }
 
   _initSchema() {
@@ -1363,11 +1369,16 @@ export class TodoStore {
         .get();
       if (!entry) return;
 
-      let snap = {};
+      let snap = null;
       try {
         snap = JSON.parse(entry.snapshot_json || '{}');
       } catch {
-        snap = {};
+        outcome = { undone: false, error: 'CORRUPT_UNDO_SNAPSHOT', entryId: entry.id, actionType: entry.action_type };
+        return;
+      }
+      if (!snap || typeof snap !== 'object' || Array.isArray(snap)) {
+        outcome = { undone: false, error: 'CORRUPT_UNDO_SNAPSHOT', entryId: entry.id, actionType: entry.action_type };
+        return;
       }
 
       if (entry.action_type === 'delete_task' && snap.taskId) {

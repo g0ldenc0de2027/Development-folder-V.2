@@ -447,3 +447,21 @@ test('T-401/T-463 Quick Capture preserves Unicode labels across Windows code pag
     }, `PowerShell output with initial code page ${codePage}`);
   }
 });
+
+test('T-516 CDX-005: TodoStore.undo preserves corrupt snapshot_json row and returns undone:false', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 't516-undo-'));
+  const store = new TodoStore({ dbPath: path.join(dir, 'todo.sqlite') });
+  try {
+    store.db
+      .prepare('INSERT INTO todo_undo_log (action_type, label, snapshot_json, created_at) VALUES (?, ?, ?, ?)')
+      .run('restore_task', 'broken', '{not-json', new Date().toISOString());
+    const res = store.undo();
+    assert.equal(res.undone, false);
+    assert.equal(res.error, 'CORRUPT_UNDO_SNAPSHOT');
+    const left = store.db.prepare('SELECT COUNT(*) AS cnt FROM todo_undo_log').get().cnt;
+    assert.equal(left, 1);
+  } finally {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

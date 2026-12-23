@@ -291,7 +291,11 @@ export class BugOutbox {
   isReleaseBlocked() {
     const bugs = this.#persistFile ? readBugSnapshot(this.#persistFile) : this.#bugs;
     for (const bug of bugs.values()) {
-      if (bug.severity === 'P0' && bug.status !== 'VERIFIED_CLOSED') return true;
+      if (bug.severity !== 'P0') continue;
+      const validSha = typeof bug.mergeResultSha === 'string'
+        && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(bug.mergeResultSha)
+        && !/^0+$/.test(bug.mergeResultSha);
+      if (bug.status !== 'VERIFIED_CLOSED' || !validSha) return true;
     }
     return false;
   }

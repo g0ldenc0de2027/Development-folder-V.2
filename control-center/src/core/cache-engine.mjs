@@ -48,7 +48,14 @@ function serializeFileMutation(filePath, fn) {
     while (true) {
       try {
         fd = fs.openSync(lockPath, 'wx');
-        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+        try {
+          fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+        } catch (writeErr) {
+          try { fs.closeSync(fd); } catch { /* ignore */ }
+          fd = null;
+          try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+          throw writeErr;
+        }
         break;
       } catch (err) {
         const code = err?.code;
@@ -60,8 +67,24 @@ function serializeFileMutation(filePath, fn) {
           try {
             const st = fs.statSync(lockPath);
             if (Date.now() - st.mtimeMs > 30_000) {
-              fs.unlinkSync(lockPath);
-              continue;
+              // Only reclaim an aged lock if its recorded owner PID is provably dead (ESRCH) — CDX-006.
+              let ownerAlive = false;
+              try {
+                const rawOwner = fs.readFileSync(lockPath, 'utf8').trim();
+                const ownerPid = Number.parseInt(rawOwner.split(':')[0], 10);
+                if (Number.isInteger(ownerPid) && ownerPid > 0) {
+                  try {
+                    process.kill(ownerPid, 0);
+                    ownerAlive = true;
+                  } catch (sigErr) {
+                    if (sigErr?.code === 'EPERM') ownerAlive = true;
+                  }
+                }
+              } catch { /* unreadable/removed lock handled below */ }
+              if (!ownerAlive) {
+                fs.unlinkSync(lockPath);
+                continue;
+              }
             }
           } catch {
             // Lock removed concurrently; retry immediately.

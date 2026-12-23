@@ -179,8 +179,16 @@ test('RT-05: Anti-MALFEX untrusted markdown quarantine, DANGEROUS_TOOLS gate, an
   validateToolExecution({
     toolName: 'shell_exec',
     permissionLevel: 'P3',
-    args: { approvedByPolicy: true, policySignature: 'sig-v1-sha256-abcdef123456' },
+    args: { approvedByPolicy: true, policySignature: 'a'.repeat(64) },
   });
+  assert.throws(
+    () => validateToolExecution({
+      toolName: 'shell_exec',
+      permissionLevel: 'P3',
+      args: { approvedByPolicy: true, policySignature: 'sig-v1-sha256-abcdef123456' },
+    }),
+    { code: 'ERR_TOOL_PERMISSION_DENIED' },
+  );
 
   validateControlPlanePipePolicy({
     pipeName: '\\\\.\\pipe\\df-control-arbiter',
