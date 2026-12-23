@@ -1,4 +1,4 @@
-import { commands, version } from './offline-tools.mjs'
+import { commands, version, copyProjectFile } from './offline-tools.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -12,7 +12,7 @@ const result = 'C:\\result\\status'
 let status = 'BLOCKED', failedStep=0
 try {
   const kit = import.meta.dirname
-  const dir = win ? fs.mkdtempSync(path.join(os.tmpdir(),'offline-')) : '/tmp'
+  const dir = win ? fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'offline-'))) : '/tmp'
   process.chdir(dir)
   const m = JSON.parse(fs.readFileSync(path.join(kit,'manifest.json')))
   if(win) {
@@ -26,7 +26,7 @@ try {
     const h=createHash('sha256')
     for await (const chunk of fs.createReadStream(input)) h.update(chunk)
     if(h.digest('hex')!==sha) throw Error()
-    if(file.endsWith('.tar.gz') || file.endsWith('.tar.xz') || (win && file.endsWith('.zip'))) {
+    if(!file.includes('/') && (file.endsWith('.tar.gz') || file.endsWith('.tar.xz') || (win && file.endsWith('.zip')))) {
       const staging=fs.mkdtempSync(path.join(dir,'extract-'))
       const unpack=spawnSync('tar',['-xf',input],{cwd:staging,stdio:'ignore'})
       if(unpack.status!==0) throw Error()
@@ -38,9 +38,10 @@ try {
       }
     } else {
       const tool=file===(win?'docker-compose.exe':'docker-compose')
-      const target=tool?file:path.join('project',file)
-      fs.copyFileSync(input,target,fs.constants.COPYFILE_EXCL)
-      if(tool && !win) fs.chmodSync(target,0o700)
+      if(tool){
+        fs.copyFileSync(input,file,fs.constants.COPYFILE_EXCL)
+        if(!win) fs.chmodSync(file,0o700)
+      }else copyProjectFile('project',file,input)
     }
   }
   if(!win && m.versions.rust) {
@@ -74,7 +75,10 @@ try {
   function resolve(exe) {
     for(const base of search) {
       const target=path.join(base,exe+(win?'.exe':''))
-      if(fs.statSync(target,{throwIfNoEntry:false})?.isFile() && fs.realpathSync(target).startsWith(dir+path.sep)) return target
+      if(!fs.statSync(target,{throwIfNoEntry:false})?.isFile())continue
+      const real=fs.realpathSync.native(target)
+      const rel=path.relative(dir,real)
+      if(rel && rel!=='..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel))return target
     }
     throw Error()
   }

@@ -8,24 +8,108 @@ button:hover,button[aria-pressed=true]{background:#82efd1;color:#10242b}
 :focus-visible{outline:3px solid #ffca77;outline-offset:3px}h1{font-size:clamp(24px,4vw,38px)}strong{color:#82efd1}
 article{border:1px solid #354861;background:#172536;padding:18px;border-radius:14px;margin:12px 0;overflow-wrap:anywhere}
 small{display:block;color:#bacce1}#message{color:#ffcf8b}main{margin-top:25px}p{margin:.4em 0}
+.review{--accent:#82efd1;padding:clamp(16px,3vw,32px);border-top:3px solid var(--accent)}
+.review[data-tone=warning]{--accent:#ffcf8b}.review[data-tone=error]{--accent:#ffaca9}
+.review[data-tone=neutral]{--accent:#b7d4ff}
+.review .line{justify-content:space-between;color:#bacce1;font-size:.9rem}
+.review code{color:var(--accent);font:600 .84rem/1.5 Consolas,monospace;letter-spacing:.03em}
+.review h2{font-size:clamp(1.35rem,3vw,1.9rem);line-height:1.2;margin:1rem 0 .6rem}
+.review p{max-width:70ch}.review aside{margin:1.3rem 0;padding:.9rem 1rem;border-left:3px solid var(--accent);background:#101c2a;border-radius:0 8px 8px 0}
+.review aside strong{color:var(--accent);font-size:.9rem}
+.review details{margin-top:.85rem}
+.review summary{padding:.8rem 0;color:#cfe4ff;cursor:pointer;width:fit-content}
+.review dl{display:grid;grid-template-columns:minmax(8em,auto) minmax(0,1fr);gap:.7rem 1.4rem;margin:.3rem 0 1rem}
+.review dt{color:#bacce1}.review dd{margin:0;font:.92rem/1.6 Consolas,monospace;user-select:all}
+@media(max-width:640px){.review dl{grid-template-columns:minmax(0,1fr);gap:.2rem}.review dd{margin-bottom:.55rem}}
 </style>
 <header><strong>DF　/　LOCAL CI</strong><button id="lang">English</button></header>
 <h1></h1><div class="line"><select id="project"></select><button id="refresh"></button></div>
 <p id="message" role="status"></p><nav></nav><main tabindex="-1"></main>
-<script nonce="__KEY__">
+<dialog id="login" aria-labelledby="loginTitle" style="background:#172438;color:#f2f6ff;border:1px solid #6981a6;border-radius:16px;padding:24px;max-width:min(85vw,420px)">
+<form id="connect" autocomplete="off">
+<strong id="loginTitle">Вход оператора · Operator access</strong>
+<p>Откройте файл operator.key по пути из терминала. Вставьте ключ ниже.</p>
+<p lang="en">Open the key file listed in the terminal and paste its contents here.</p>
+<label>Ключ · Key <input type="password" id="credential" required autofocus autocomplete="off" maxlength="64" pattern="[a-f0-9]{64}" style="max-width:100%;padding:8px"></label>
+<p role="alert" id="loginError"></p>
+<button type="submit">Войти · Connect</button>
+</form></dialog>
+<script nonce="__NONCE__">
+const login=document.getElementById('login')
+const field=document.getElementById('credential')
+let operatorKey=''
+login.oncancel=e=>e.preventDefault()
+document.getElementById('connect').onsubmit=e=>{
+ e.preventDefault()
+ if(operatorKey)return
+ operatorKey=field.value
+ field.value=''
+ load()
+}
+login.showModal()
 const $=s=>document.querySelector(s)
 const labels={title:['Центр проверок','Check center'],all:['Все проекты','All projects'],refresh:['Обновить','Refresh'],
 queue:['Очередь','Queue'],workers:['Исполнители','Workers'],resources:['Ресурсы','Resources'],alerts:['Уведомления','Notifications'],events:['Журнал','Log'],review:['Экспертиза','Review'],
 hold:['Приостановить','Hold'],resume:['Вернуть в очередь','Resume'],retry:['Повторить','Retry'],empty:['Нет данных','No records'],
-error:['Состояние изменилось или нет связи. Обновите данные.','State changed or offline. Refresh the data.'],
+error:['Нет связи или ошибка сервера. Данные сохранены — обновите.','Offline or server error. Last data kept — refresh.'],
+conflict:['Конфликт 409: состояние изменилось. Данные сохранены — обновите.','Conflict 409: state changed. Last data kept — refresh.'],
 ready:['Снимок обновлён','Snapshot updated'],cpu:['Логические процессоры','Logical CPUs'],ram:['Свободная память','Free memory'],disk:['Свободно на диске','Disk free'],
-needs:['Зависимости','Dependencies'],attempt:['Попытка','Attempt'],queued:['В очереди','Queued'],running:['Выполняется','Running'],held:['Приостановлено','Held'],failed:['Ошибка','Failed'],verifying:['Ожидает проверки','Awaiting verification'],interrupted:['Прервано','Interrupted'],blocked:['Заблокировано','Blocked'],until:['Аренда до','Lease until'],limit:['Последние 500 запусков и 2000 событий','Latest 500 runs and 2000 events'],independent:['Отдельный комплект доказательств','Separate evidence bundle']}
-let en=0,tab='queue',data,selected='',busy=false
+needs:['Зависимости','Dependencies'],attempt:['Попытка','Attempt'],queued:['В очереди','Queued'],running:['Выполняется','Running'],held:['Приостановлено','Held'],failed:['Ошибка','Failed'],verifying:['Ожидает проверки','Awaiting verification'],passed:['Проверено','Passed'],interrupted:['Прервано','Interrupted'],blocked:['Заблокировано','Blocked'],until:['Аренда до','Lease until'],limit:['Последние 500 запусков и 2000 событий','Latest 500 runs and 2000 events'],independent:['Отдельный комплект доказательств','Separate evidence bundle']}
+let en=0,tab='queue',data,selected='',busy=false,msgKey='ready'
+labels.invalid_plan=['План повреждён. Управление заблокировано.','Invalid plan. Controls disabled.']
+labels.preview_limit=['Достигнут лимит просмотра','Preview limit reached']
 const t=k=>Object.hasOwn(labels,k)?labels[k][en]:k
 function add(parent,tag,text,fn){
  const el=document.createElement(tag);el.textContent=text
  if(fn) el.onclick=fn
  parent.append(el);return el
+}
+const outcomes={
+ VERIFIED:['neutral',['Комплект проверен','Bundle verified'],
+   ['Проверка комплекта прошла. Слияние ещё не подтверждено.','The bundle passed verification. The merge is still unconfirmed.'],
+   ['После слияния добавьте данные основной ветки и повторите сверку.','After merging, add the main branch results and check again.']],
+ INCIDENT:['error',['Слияние не подтверждено','Merge not confirmed'],
+   ['Данные о слиянии неполны или расходятся с ожидаемым результатом.','Merge data is incomplete or differs from the expected result.'],
+   ['Сохраните ветку. Сверьте репозиторий, коммит, дерево файлов и результат CI с основной веткой.','Keep the branch. Compare the repository, commit, file tree and CI result against the main branch.']],
+ KEEP_BRANCH:['warning',['Сохраните ветку','Keep the branch'],
+   ['Комплект подтверждает слияние. Условия удаления ветки не подтверждены.','The bundle confirms the merge. Branch cleanup conditions remain unconfirmed.'],
+   ['Проверьте, не появились ли новые коммиты и свободна ли ветка.','Check for new commits and confirm that the branch is no longer in use.']],
+ CLEANUP_ELIGIBLE:['ok',['Условия очистки выполнены','Cleanup conditions met'],
+   ['По данным комплекта слияние прошло проверку, ветка свободна и не изменилась.','The bundle indicates a verified merge and an unchanged branch that is no longer in use.'],
+   ['Перед удалением повторно проверьте состояние ветки в Git и полномочия на удаление.','Recheck the branch in Git and confirm authorization before deleting it.']],
+ BLOCKED:['error',['Проверка заблокирована','Verification blocked'],
+   ['Комплект не удалось прочитать или подтвердить.','The bundle could not be read or verified.'],
+   ['Проверьте файл, состав отчётов и источник данных. Затем обновите снимок.','Check the file, report set and data source. Then refresh the snapshot.']],
+ EMPTY:['neutral',['Комплект не выбран','No bundle selected'],
+   ['Здесь появится результат проверки отдельного файла отчётов.','This view displays the result for a separate report file.'],
+   ['При запуске Studio укажите путь к JSON после пути к базе SQLite.','Start Studio with the JSON path after the SQLite database path.']]
+}
+let reviewExpanded=false
+function drawReview(main,r){
+ const state=!r?'EMPTY':Object.hasOwn(outcomes,r.result)?r.result:'BLOCKED'
+ const [tone,title,description,next]=outcomes[state]
+ const card=add(main,'article','')
+ card.className='review';card.dataset.tone=tone
+ const header=add(card,'div','');header.className='line'
+ add(header,'span',t('independent'))
+ if(r)add(header,'code',state)
+ add(card,'h2',title[en])
+ add(card,'p',description[en])
+ const action=add(card,'aside','')
+ add(action,'strong',en?'Next step':'Следующий шаг')
+ add(action,'p',next[en])
+ add(card,'small',en?'Simulation only. This view cannot authorize or perform a branch deletion.':'Режим моделирования. Эта оценка не разрешает удаление ветки. Панель не удаляет ветки.')
+ const fields=[['repository','Репозиторий','Repository'],['head','Коммит PR','PR head'],['basis','Основание','Basis'],['digest','Хеш проверки','Review digest']]
+ if(!r||!fields.some(([key])=>r[key]))return
+ const details=add(card,'details','')
+ add(details,'summary',en?'Verification details':'Детали проверки')
+ const list=add(details,'dl','')
+ for(const [key,ru,english] of fields)if(r[key]){
+   add(list,'dt',en?english:ru)
+   add(list,'dd',r[key])
+ }
+ details.open=reviewExpanded
+ details.ontoggle=()=>{if(details.isConnected)reviewExpanded=details.open}
 }
 function draw(){
  document.documentElement.lang=en?'en':'ru'
@@ -37,17 +121,17 @@ function draw(){
  filter.value=selected
  $('nav').replaceChildren()
  for(const k of ['queue','workers','resources','alerts','events','review']){
-   const btn=add($('nav'),'button',t(k),()=>{tab=k;draw();$('main').focus()})
+   const btn=add($('nav'),'button',t(k),()=>{tab=k;draw()})
    btn.setAttribute('aria-pressed',String(k===tab))
  }
  const main=$('main');main.replaceChildren()
  if(!data) return
  const runs=data.runs.filter(r=>!selected||r.project===selected)
  if(tab==='resources') {
-   for(const [k,v] of Object.entries(data.resources))add(main,'article',t(k==='free'?'ram':k)+' · '+(k==='cpu'?v:(v/2**30).toFixed(1)+' GiB'))
+   for(const [k,v] of Object.entries(data.resources||{}))add(main,'article',t(k==='free'?'ram':k)+' · '+(Number.isFinite(v)?(k==='cpu'?v:(v/2**30).toFixed(1)+' GiB'):'—'))
  }else if(tab==='review'){
-   const r=data.review
-   add(main,'article',t('independent')+' · '+(r?[r.result,r.repository,r.head,r.basis,r.digest].filter(Boolean).join(' · '):t('empty')))
+   drawReview(main,data.review)
+   return
  }else if(['events','alerts'].includes(tab)){
    for(const e of data[tab].filter(e=>!selected||runs.some(r=>r.id===e.run))){
      const card=add(main,'article',t(e.kind)+(e.count?' × '+e.count:''))
@@ -67,20 +151,31 @@ function draw(){
  add(main,'small',t('limit'))
 }
 async function load(url='/status'){
- if(busy)return
- busy=true
+ if(busy||!operatorKey)return
+ busy=true;$('#refresh').disabled=true
+ for(const b of document.querySelectorAll('main button'))b.disabled=true
  try{
-   const response=await fetch(url,{method:'POST',headers:{'x-studio':'__KEY__'}})
-   if(!response.ok)throw Error()
-   data=await response.json()
-   draw();$('#message').textContent=t('ready')
+   const response=await fetch(url,{method:'POST',headers:{'x-studio':operatorKey}})
+   if(!response.ok){const e=Error('HTTP '+response.status);e.status=response.status;throw e}
+   const next=await response.json()
+   if(!next||!Array.isArray(next.runs)||!Array.isArray(next.events)||!Array.isArray(next.alerts))throw Error('INVALID_SNAPSHOT')
+   data=next;msgKey='ready'
+   if(login.open)login.close()
+   draw();$('#message').textContent=t(msgKey)
    if(url!=='/status')$('main').focus()
- }catch{data=null;draw();$('#message').textContent=t('error')}
- finally{busy=false}
+ }catch(e){
+ if(login.open){
+   operatorKey=''
+   document.getElementById('loginError').textContent='Проверьте ключ и состояние сервера · Check key and server status'
+   field.focus()
+   data=null
+ }
+ msgKey=e?.status===409?'conflict':'error';draw();$('#message').textContent=t(msgKey)}
+ finally{busy=false;$('#refresh').disabled=false;for(const b of document.querySelectorAll('main button'))b.disabled=false}
 }
-$('#lang').onclick=()=>{en=1-en;draw();$('#message').textContent=t(data?'ready':'error')}
+$('#lang').onclick=()=>{en=1-en;draw();$('#message').textContent=t(msgKey)}
 $('#project').onchange=e=>{selected=e.target.value;draw()}
 $('#refresh').onclick=()=>load()
 draw();load()
-setInterval(()=>{if(document.activeElement===document.body&&!document.hidden)load()},15000)
+setInterval(()=>{const a=document.activeElement;if(!(busy||document.hidden||(a&&a!==document.body&&a!==document.documentElement)))load()},15000)
 </script></html>
