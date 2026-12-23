@@ -26,8 +26,24 @@ async function build() {
     minify: true,
     legalComments: 'none',
     treeShaking: true,
-    plugins: [{
-      name: 'compact-ui-html-templates',
+    plugins: [
+      {
+        name: 'tree-shake-mcp-client',
+        setup(b) {
+          b.onResolve({ filter: /.*/ }, async (args) => {
+            if (args.pluginData?.mcpChecked) return null;
+            const fromClient = args.path.includes('@modelcontextprotocol/client')
+              || args.importer.includes('@modelcontextprotocol\\client')
+              || args.importer.includes('@modelcontextprotocol/client');
+            if (!fromClient) return null;
+            const r = await b.resolve(args.path, { kind: args.kind, resolveDir: args.resolveDir, pluginData: { mcpChecked: true } });
+            if (r.errors.length) return r;
+            return r.path.includes('@modelcontextprotocol') ? { path: r.path, sideEffects: false } : r;
+          });
+        },
+      },
+      {
+        name: 'compact-ui-html-templates',
       setup(b) {
         b.onLoad({ filter: /[\\/]src[\\/]ui[\\/].*\.mjs$/ }, async (args) => {
           const raw = await fs.readFile(args.path, 'utf8');

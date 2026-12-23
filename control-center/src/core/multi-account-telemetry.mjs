@@ -2,6 +2,7 @@ export const MAX_FLEET_ACCOUNTS = 64;
 export const DESKTOP_MONOLITH_THRESHOLD = 100_000_000;
 
 const SAFE_ID_RE = /^[a-z0-9_-]{1,64}$/;
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'tostring', 'valueof']);
 const TOKEN_KEYS = ['lastHour', 'today', 'week', 'month', 'allTime'];
 
 function toSafeInt(val) {
@@ -38,10 +39,10 @@ function toSafeLimitPct(val) {
 export function normalizeFleetAccount(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rawId = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
-  if (!SAFE_ID_RE.test(rawId)) return null;
+  if (!SAFE_ID_RE.test(rawId) || RESERVED_KEYS.has(rawId)) return null;
 
   const rawProvider = typeof raw.providerId === 'string' ? raw.providerId.trim().toLowerCase() : '';
-  const providerId = SAFE_ID_RE.test(rawProvider) ? rawProvider : 'custom';
+  const providerId = SAFE_ID_RE.test(rawProvider) && !RESERVED_KEYS.has(rawProvider) ? rawProvider : 'custom';
   const providerName = toSafeText(raw.providerName, 80, providerId);
   const label = toSafeText(raw.label, 80, rawId);
   const plan = toSafeText(raw.plan, 40, 'Pro');
@@ -300,6 +301,17 @@ export function extractLiveProviderQuota(providerId, provObj = {}) {
     };
   }
 
+  if (pid === 'qoder') {
+    const rem = q?.remainingPercent ?? q?.lowestQuotaPercent;
+    if (rem !== undefined && rem !== null) {
+      return {
+        limitPct: toSafeLimitPct(rem),
+        limitNote: toSafeText(q.planTier || q.source || 'qoder live', 140, 'qoder live'),
+        resetIso: typeof q.resetTime === 'string' ? q.resetTime : null,
+      };
+    }
+  }
+
   if (q && q.lowestQuotaPercent !== undefined && q.lowestQuotaPercent !== null) {
     return {
       limitPct: toSafeLimitPct(q.lowestQuotaPercent),
@@ -334,6 +346,7 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
         providerId: pid,
         displayName: displayName || pid,
         tokens: { lastHour: 0, today: 0, week: 0, month: 0, allTime: 0 },
+        breakdownByPeriod: Object.fromEntries(TOKEN_KEYS.map((k) => [k, { uncached: 0, cacheWrite: 0, cached: 0, output: 0, cacheHitPercent: 0 }])),
         uncached: 0,
         cached: 0,
         output: 0,
@@ -355,7 +368,7 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
   // Primary live accounts discovered by Control Center
   for (const [rawPid, pObj] of Object.entries(byProvider || {})) {
     const pid = String(rawPid || '').trim().toLowerCase();
-    if (!pid || !pObj || typeof pObj !== 'object') continue;
+    if (!pid || RESERVED_KEYS.has(pid) || !pObj || typeof pObj !== 'object') continue;
     const wins = pObj.windows || {};
     const qInfo = extractLiveProviderQuota(pid, pObj);
     const displayName = toSafeText(pObj.displayName, 80, pid);
@@ -384,7 +397,15 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
     const agg = ensureProv(pid, displayName);
     agg.accountCount += 1;
     agg.enabledAccountCount += 1;
-    for (const k of TOKEN_KEYS) agg.tokens[k] += tokens[k];
+    for (const k of TOKEN_KEYS) {
+      agg.tokens[k] += tokens[k];
+      const wk = wins[k] || {};
+      const bd = agg.breakdownByPeriod[k];
+      bd.uncached += toSafeInt(wk.uncachedInputTokens);
+      bd.cacheWrite += toSafeInt(wk.cacheWriteTokens);
+      bd.cached += toSafeInt(wk.cachedInputTokens);
+      bd.output += toSafeInt(wk.outputTokens);
+    }
     agg.uncached += toSafeInt(wins.today?.uncachedInputTokens);
     agg.cached += toSafeInt(wins.today?.cachedInputTokens);
     agg.output += toSafeInt(wins.today?.outputTokens);
@@ -407,7 +428,11 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
     agg.accountCount += 1;
     if (!acc.enabled) continue;
     agg.enabledAccountCount += 1;
-    for (const k of TOKEN_KEYS) agg.tokens[k] += acc.tokens[k];
+    for (const k of TOKEN_KEYS) {
+      agg.tokens[k] += acc.tokens[k];
+      agg.breakdownByPeriod[k].uncached += acc.tokens[k];
+    }
+    agg.uncached += acc.tokens.today;
     if (acc.limitPct !== null) {
       agg._limitSum += acc.limitPct;
       agg._limitCount += 1;
@@ -420,7 +445,7 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
   }
 
   const totals = { lastHour: 0, today: 0, week: 0, month: 0, allTime: 0 };
-  const outByProvider = {};
+  const outByProvider = Object.create(null);
   let poolLimitSum = 0;
   let poolLimitCount = 0;
   let poolLowest = null;
@@ -429,6 +454,11 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
     for (const k of TOKEN_KEYS) totals[k] += agg.tokens[k];
     const promptDenom = agg.uncached + agg.cached;
     agg.cacheHitPercent = promptDenom > 0 ? Math.round((agg.cached / promptDenom) * 1000) / 10 : 0;
+    for (const k of TOKEN_KEYS) {
+      const bd = agg.breakdownByPeriod[k];
+      const denom = bd.uncached + bd.cached;
+      bd.cacheHitPercent = denom > 0 ? Math.round((bd.cached / denom) * 1000) / 10 : 0;
+    }
     if (agg._limitCount > 0) {
       agg.avgRemainingPercent = Math.round((agg._limitSum / agg._limitCount) * 10) / 10;
       poolLimitSum += agg.avgRemainingPercent;
