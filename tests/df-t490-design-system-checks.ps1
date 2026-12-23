@@ -58,7 +58,7 @@ function Invoke-NodeTestSuite {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$nodeExe = (Get-Command node -ErrorAction Stop).Source
+$nodeExe = (Get-Command node -ErrorAction Stop | Select-Object -First 1).Source
 $testFile = Join-Path $repoRoot 'control-center/test/audit-t490.test.mjs'
 $modulePath = Join-Path $repoRoot 'scripts/lib/DesignEngine.psm1'
 $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-t490-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))

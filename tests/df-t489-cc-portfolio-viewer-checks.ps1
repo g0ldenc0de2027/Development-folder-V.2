@@ -4,8 +4,8 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
-$nodeExe = (Get-Command node -ErrorAction Stop).Source
+$pwshExe = (Get-Command pwsh -ErrorAction Stop | Select-Object -First 1).Source
+$nodeExe = (Get-Command node -ErrorAction Stop | Select-Object -First 1).Source
 
 $passed = 0
 $failed = 0

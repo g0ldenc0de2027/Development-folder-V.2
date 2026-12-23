@@ -510,7 +510,7 @@ try {
             $appPy.Contains('_csv_safe(') -and
             $appPy.Contains('\t') -and $appPy.Contains('\r') -and
             $appPy.Contains('=') -and $appPy.Contains('+') -and $appPy.Contains('-') -and $appPy.Contains('@'))
-        $pyCmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
+        $pyCmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch 'WindowsApps[\\/]python(\.exe)?$' } | Select-Object -First 1
         if ($null -eq $pyCmd) {
             return $staticOk
         }

@@ -121,8 +121,8 @@ function New-EvalSample([string]$TaskRef, [bool]$Synthetic, [object]$SubstrateSc
     return $sample
 }
 
-$pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
-$nodeExe = (Get-Command node -ErrorAction Stop).Source
+$pwshExe = (Get-Command pwsh -ErrorAction Stop | Select-Object -First 1).Source
+$nodeExe = (Get-Command node -ErrorAction Stop | Select-Object -First 1).Source
 
 try {
     Invoke-Audit 'E01' {
