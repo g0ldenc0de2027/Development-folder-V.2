@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readJsonSafe } from '../core/config-store.mjs';
 import { runDfCli } from '../core/df-runner.mjs';
+import { computeIdfBacklinks, detectKbContradictions, scanCatalogContradictions } from '../core/kb-contradiction-guard.mjs';
 import {
   clearSharedKbBinding,
   discoverCandidateSharedKbVaults,
@@ -76,20 +77,58 @@ async function readAndHashLocalRecord(filePath) {
   };
 }
 
-function collectRecordEntityIds(rec) {
-  const ids = new Set();
-  for (const e of (Array.isArray(rec?.entities) ? rec.entities : [])) {
-    const eid = String(e?.id || '').trim();
-    if (eid) ids.add(eid);
+const BODY_CACHE_MAX = 128;
+const MAX_BODY_LOAD_RECORDS = 64;
+const localBodyCache = new Map();
+
+async function loadLocalKbBodies(v2Root, records, existingBodies = new Map()) {
+  const out = new Map(existingBodies);
+  if (!v2Root || !Array.isArray(records) || records.length === 0) return out;
+  let realRecordsDir;
+  try {
+    realRecordsDir = await fs.realpath(path.join(v2Root, 'knowledge', 'records'));
+  } catch {
+    return out;
   }
-  for (const rel of (Array.isArray(rec?.relations) ? rec.relations : [])) {
-    const f = String(rel?.from || '').trim();
-    const t = String(rel?.to || '').trim();
-    if (f) ids.add(f);
-    if (t) ids.add(t);
+  const normalizedBase = realRecordsDir.endsWith(path.sep) ? realRecordsDir : `${realRecordsDir}${path.sep}`;
+  const queue = records
+    .filter((r) => r?.id && r.status === 'accepted' && !out.has(r.id))
+    .slice(0, MAX_BODY_LOAD_RECORDS);
+
+  const loadOne = async (r) => {
+    const relPath = String(r.path || '');
+    const expectedSha = String(r.contentSha256 || '').trim().toLowerCase();
+    if (!LOCAL_RECORD_PATH_RE.test(relPath) || !SHA256_RE.test(expectedSha)) return;
+    try {
+      const candidate = path.resolve(v2Root, relPath);
+      const realCandidate = await fs.realpath(candidate);
+      if (!realCandidate.toLowerCase().startsWith(normalizedBase.toLowerCase())) return;
+      const cacheKey = `${realCandidate}|${expectedSha}`;
+      const cached = localBodyCache.get(cacheKey);
+      if (cached !== undefined) {
+        localBodyCache.delete(cacheKey);
+        localBodyCache.set(cacheKey, cached);
+        out.set(r.id, cached);
+        return;
+      }
+      const { sha256, content } = await readAndHashLocalRecord(realCandidate);
+      if (sha256 !== expectedSha) return;
+      if (localBodyCache.size >= BODY_CACHE_MAX) {
+        localBodyCache.delete(localBodyCache.keys().next().value);
+      }
+      localBodyCache.set(cacheKey, content);
+      out.set(r.id, content);
+    } catch {
+      /* skip unreadable or unverified sibling record */
+    }
+  };
+
+  for (let i = 0; i < queue.length; i += 8) {
+    await Promise.all(queue.slice(i, i + 8).map(loadOne));
   }
-  return ids;
+  return out;
 }
+
 const KIND_ORDER = Object.freeze({
   'mental-model': 0,
   decision: 1,
@@ -230,6 +269,7 @@ function summarizeLocalKbCatalog(localCatalog, nowMs = Date.now()) {
       unverifiedCount,
       nextRecheckUtc,
     },
+    contradictions: scanCatalogContradictions(localRecords, { maxPairs: 8 }),
     records: compactRecords,
   };
 }
@@ -265,29 +305,20 @@ async function readLocalKbRecord(v2Root, recordId) {
     throw new Error('LOCAL_KB_HASH_MISMATCH');
   }
 
-  const myEntities = collectRecordEntityIds(rec);
-  const backlinks = [];
-  for (const other of records) {
-    if (!other?.id || other.id === rec.id) continue;
-    const otherEnts = collectRecordEntityIds(other);
-    const sharedSet = new Set();
-    for (const eid of otherEnts) {
-      if (myEntities.has(eid)) sharedSet.add(eid);
-    }
-    const derivedRefs = Array.isArray(other.derivedFrom)
-      ? other.derivedFrom.some((d) => String(d?.recordId || d) === rec.id)
-      : false;
-    if (sharedSet.size > 0 || derivedRefs) {
-      backlinks.push({
-        id: String(other.id),
-        kind: String(other.kind || ''),
-        title: String(other.title || other.id),
-        sharedEntities: [...sharedSet].sort(),
-        derivedFrom: derivedRefs,
-      });
-    }
-  }
-  backlinks.sort((a, b) => (b.derivedFrom - a.derivedFrom) || (b.sharedEntities.length - a.sharedEntities.length) || a.id.localeCompare(b.id));
+  const contentById = await loadLocalKbBodies(v2Root, records, new Map([[rec.id, content]]));
+  const backlinks = computeIdfBacklinks(
+    records,
+    { ...rec, body: content },
+    { contentById },
+  );
+  const allContradictions = detectKbContradictions(
+    records,
+    { ...rec, body: content },
+    { maxFindings: 100, contentById },
+  );
+  const contradictions = allContradictions.slice(0, 10);
+  const contradictionsTotal = allContradictions.length;
+  const contradictionsTruncated = allContradictions.length > contradictions.length;
 
   return {
     ok: true,
@@ -312,6 +343,9 @@ async function readLocalKbRecord(v2Root, recordId) {
     truncated,
     bytes: totalBytes,
     backlinks,
+    contradictions,
+    contradictionsTotal,
+    contradictionsTruncated,
   };
 }
 
@@ -337,6 +371,7 @@ export function createKnowledgeBaseModule() {
                 'graph',
                 'radar',
                 'brief',
+                'contradiction_check',
                 'rebuild_index',
                 'vault_inspect',
                 'vault_connect',
@@ -540,6 +575,40 @@ export function createKnowledgeBaseModule() {
           if (action === 'local_read') {
             const recordId = String(args?.recordId || '').trim();
             return readLocalKbRecord(roots.v2Root, recordId);
+          }
+
+          if (action === 'contradiction_check') {
+            if (!roots.v2Root) throw new Error('LOCAL_KB_UNAVAILABLE');
+            const catalog = await readJsonSafe(path.join(roots.v2Root, 'knowledge', 'catalog.json'), null);
+            const records = Array.isArray(catalog?.records) ? catalog.records : [];
+            const contentById = await loadLocalKbBodies(roots.v2Root, records);
+            const recordId = String(args?.recordId || '').trim();
+            if (recordId) {
+              if (!LOCAL_RECORD_ID_RE.test(recordId)) throw new Error('INVALID_LOCAL_RECORD_ID');
+              const target = records.find((r) => r?.id === recordId);
+              if (!target) throw new Error('LOCAL_KB_RECORD_NOT_FOUND');
+              const allFindings = detectKbContradictions(records, target, { maxFindings: 100, contentById });
+              const findings = allFindings.slice(0, 10);
+              return {
+                ok: true,
+                action,
+                recordId,
+                count: findings.length,
+                total: allFindings.length,
+                truncated: allFindings.length > findings.length,
+                findings,
+              };
+            }
+            const scan = scanCatalogContradictions(records, { contentById });
+            return {
+              ok: true,
+              action,
+              recordId: null,
+              count: scan.count,
+              total: scan.total,
+              truncated: scan.truncated,
+              findings: scan.pairs,
+            };
           }
 
           if (action === 'graph') {

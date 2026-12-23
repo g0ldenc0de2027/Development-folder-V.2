@@ -1,3 +1,5 @@
+import { createClaimGuard, rescueUncoveredProhibitions } from './claim-grounding.mjs';
+
 /**
  * Pure in-memory Cross-IDE Manual Handoff engine (Wave M1: CEM-001, CEM-003, CEM-007, CEM-008).
  * Browser + Node ES2022 compatible (zero node:* imports, zero disk writes, zero network, zero persistent browser storage).
@@ -610,6 +612,7 @@ export function createCrossIdeHandoffSession() {
       const renderedBySection = new Map(SECTION_ORDER.map((k) => [k, []]));
       const pinnedSources = [];
       const sourceRefs = [];
+      const summaryChecks = [];
       let excludedCount = 0;
 
       for (let i = 0; i < request.items.length; i++) {
@@ -661,6 +664,7 @@ export function createCrossIdeHandoffSession() {
             return { ok: false, status: 'BLOCKED', errorCode: screenedSummary.code, itemId, briefText: null };
           }
           renderedBody = `[${L.summaryPrefix}] ${screenedSummary.text.replace(/\r\n/g, '\n').replace(/\n+/g, ' ')}`;
+          summaryChecks.push({ itemId, sourceText: screenedSource.text, summaryText: screenedSummary.text });
         }
 
         let statusBadge = '';
@@ -712,6 +716,21 @@ export function createCrossIdeHandoffSession() {
         };
       }
 
+      const unsupportedClaims = [];
+      const rescuedProhibitions = [];
+      for (const sc of summaryChecks) {
+        const missing = createClaimGuard(sc.sourceText)(sc.summaryText);
+        if (missing.length) unsupportedClaims.push({ itemId: sc.itemId, categories: missing });
+        for (const item of rescueUncoveredProhibitions(sc.sourceText, sc.summaryText)) {
+          rescuedProhibitions.push({ itemId: sc.itemId, ...item });
+        }
+      }
+      const groundingCheck = {
+        clean: unsupportedClaims.length === 0 && rescuedProhibitions.length === 0,
+        unsupportedClaims,
+        rescuedProhibitions,
+      };
+
       const briefSha256 = sha256Hex(briefText);
       pendingPreview = {
         briefText,
@@ -737,6 +756,7 @@ export function createCrossIdeHandoffSession() {
           includedCount: pinnedSources.length,
           excludedCount,
           sourceRefs: sourceRefs.map((r) => ({ ...r })),
+          groundingCheck,
         },
       };
     },

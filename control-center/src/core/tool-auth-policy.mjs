@@ -45,7 +45,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
     'fix_snippet',
   ]),
   app_mimo_desktop_gateway: Object.freeze(['contacts', 'reply']),
-  app_kb_action: Object.freeze(['recall', 'reflect', 'local_read', 'graph', 'radar', 'brief', 'vault_inspect', 'vault_discover', 'inbox_list']),
+  app_kb_action: Object.freeze(['recall', 'reflect', 'local_read', 'graph', 'radar', 'brief', 'contradiction_check', 'vault_inspect', 'vault_discover', 'inbox_list']),
   app_project_viewer_action: Object.freeze(['status', 'refresh_summary']),
   app_project_analytics_query: Object.freeze(['velocity', 'period', 'sdd', 'card']),
   app_factory_action: Object.freeze(['scaffold_preview', 'agents_sync_preview']),
