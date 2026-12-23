@@ -10,7 +10,9 @@ import { buildDnaFromArchetype } from '../design-system/dna-compiler.mjs';
 import { studyDesignSnapshot } from '../design-system/study.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(HERE, '../..');
+const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(HERE, '../..');
 const CONTRACTS_DIR = path.join(REPO_ROOT, 'contracts');
 const ARCHETYPES = JSON.parse(fs.readFileSync(path.join(HERE, '../design-system/archetypes.json'), 'utf8')).archetypes;
 
@@ -103,5 +105,20 @@ test('T-522 KMI-005: validateUiSpec matches AJV design.uispec.v1 on clean spec a
     const valOk = validateUiSpec(sample).pass;
     assert.equal(ajvOk, false, `AJV unexpectedly accepted: ${label}`);
     assert.equal(valOk, false, `validateUiSpec unexpectedly accepted (drift!): ${label}`);
+  }
+});
+
+test('T-524 class guard: control-center tests resolving repo root must honor DF_CONTROL_V2_ROOT', () => {
+  const repoRootPattern = /path\.resolve\([^)]*['"]\.\.\/\.\.['"]\)|new URL\(['"]\.\.\/\.\.\/['"]/;
+  const testFiles = fs.readdirSync(HERE).filter((f) => f.endsWith('.test.mjs')).sort();
+  assert.ok(testFiles.length >= 10, `Expected >=10 test files in ${HERE}`);
+  for (const file of testFiles) {
+    const src = fs.readFileSync(path.join(HERE, file), 'utf8');
+    if (repoRootPattern.test(src)) {
+      assert.ok(
+        src.includes('DF_CONTROL_V2_ROOT'),
+        `${file} resolves repo root via '../..' without honoring DF_CONTROL_V2_ROOT (breaks install-control-center.ps1 staging)`,
+      );
+    }
   }
 });
