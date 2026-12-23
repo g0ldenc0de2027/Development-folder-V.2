@@ -1,7 +1,6 @@
 # T-454 — Audit A3 Remediation Wave D: Desktop, Readiness & Knowledge Base (`D01`–`D04`, `K01`–`K04`)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-454-audit-wave-d-desktop-readiness-kb-d01-k04.md`

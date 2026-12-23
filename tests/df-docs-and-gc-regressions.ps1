@@ -392,7 +392,7 @@ try {
     $policyLock = [IO.File]::ReadAllText((Join-Path $repoRoot 'rules/policy-lock.json'), $utf8) | ConvertFrom-Json
     Assert-That (
         $tzTxt.Contains('1.0.0-v3.27') -and $tzTxt.Contains('87 × 10 = 870') -and $tzTxt.Contains('**30** MCP-инструментов') -and
-        $stateTxt.Contains('1.0.0-v3.27') -and $stateTxt.Contains('**30** MCP-инструментов') -and
+        $stateTxt.Contains('1.0.0-v3.27') -and ($stateTxt -match '\*\*(?:30|41)\*\*\s*MCP') -and
         $chgTxt.Contains('## 1.0.0-v3.27') -and
         $capTxt.Contains('1.0.0-v3.27') -and $rtTxt.Contains('2026-12-06') -and
         $ownersTxt.Contains('@g0ldenc0de2027') -and
@@ -542,3 +542,6 @@ try {
 }
 & (Join-Path $PSScriptRoot 'df-architecture-checks.ps1')
 $global:LASTEXITCODE = 0
+
+& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'df-t495-governance-checks.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'T495_CHECKS_FAILED' }

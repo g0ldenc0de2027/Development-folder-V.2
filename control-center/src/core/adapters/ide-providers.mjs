@@ -808,7 +808,10 @@ export async function discoverZCodeCatalog(spec = {}, options = {}) {
   const bundledCliJs = path.join(zcodePrograms, 'resources', 'glm', 'zcode.cjs');
   const builtinConfigPath = path.join(zcodePrograms, 'resources', 'config', 'provider', 'zcode-builtin.json');
   const desktopExe = path.join(zcodePrograms, 'ZCode.exe');
-  const pluginWrapperJs = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'zcode-cli.mjs');
+  const wrapperOverride = envMap.DF_ZCODE_CLI_PATH;
+  const pluginWrapperJs = wrapperOverride && await fileExists(wrapperOverride)
+    ? path.resolve(wrapperOverride)
+    : fileURLToPath(new URL('../../../scripts/zcode-cli.mjs', import.meta.url));
 
   let detectedBin = '';
   let detectedPath = '';
@@ -1018,7 +1021,7 @@ export async function discoverZCodeCatalog(spec = {}, options = {}) {
     detectedBinary: detectedPath ? detectedBin : '',
     source: builtinJson || v2ConfigJson || sqliteState ? 'zcode_desktop_and_cli' : 'providers_catalog',
     defaultCommand: wrapperExists ? 'node' : (spec.defaultCommand || 'zcode'),
-    defaultArgs: wrapperExists
+    defaultArgs: wrapperExists || spec.defaultArgs?.[0] === 'scripts/zcode-cli.mjs'
       ? [pluginWrapperJs, '-p', '--json', '--mode', 'yolo', '--no-color']
       : (Array.isArray(spec.defaultArgs) && spec.defaultArgs.length > 0 ? spec.defaultArgs : ['-p', '--json']),
     modelFlag: spec.modelFlag || '--model',

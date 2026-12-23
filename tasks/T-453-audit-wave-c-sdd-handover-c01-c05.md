@@ -1,7 +1,6 @@
 # T-453 — Audit A3 Remediation Wave C: SDD, Intake, Evidence & Client Handover (`C01`–`C05`)
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-453-audit-wave-c-sdd-handover-c01-c05.md`

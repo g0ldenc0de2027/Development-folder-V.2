@@ -383,7 +383,7 @@
         "connectHint": "zcode login zai / ZCode Desktop OAuth (или ZAI_API_KEY)"
       },
       "defaultCommand": "node",
-      "defaultArgs": ["C:\\Users\\chris\\.gemini\\config\\plugins\\df-control-center\\scripts\\zcode-cli.mjs", "-p", "--json", "--mode", "yolo", "--no-color"],
+      "defaultArgs": ["scripts/zcode-cli.mjs", "-p", "--json", "--mode", "yolo", "--no-color"],
       "modelFlag": "--model",
       "effortFlag": "--effort",
       "supportsEffort": true,

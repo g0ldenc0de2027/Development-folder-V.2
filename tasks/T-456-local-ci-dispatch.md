@@ -1,7 +1,6 @@
 # T-456 — Local CI P1 - durable dispatcher
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-456-local-ci-dispatch.md`

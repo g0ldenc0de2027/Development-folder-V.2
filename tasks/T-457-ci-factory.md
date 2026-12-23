@@ -1,7 +1,6 @@
 # T-457 — Local CI P2 - unified project factory
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-457-ci-factory.md`

@@ -26,6 +26,11 @@ Assert-That (
 $dfHelpersPath = Join-Path $repoRoot 'scripts/lib/DfCliHelpers.psm1'
 $appModalsPath = Join-Path $repoRoot 'control-center/src/ui/views/app-modals.mjs'
 $budgetCfg = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/architecture-budget.json'), $utf8) | ConvertFrom-Json
+$scanRoots = @($budgetCfg.scanRoots | ForEach-Object { [string]$_ })
+Assert-That (
+    ($scanRoots -ccontains 'desktop/src') -and
+    ($scanRoots -ccontains 'control-center/design-system')
+) 'ARCH-P2-1: config/architecture-budget.json scanRoots includes desktop/src and control-center/design-system'
 function Test-MonolithBelow([string]$RelPath, [int]$MaxExclusive) {
     $prop = $budgetCfg.monolithRatchetMaxLines.PSObject.Properties[$RelPath]
     if ($null -ne $prop) { return [int]$prop.Value -lt $MaxExclusive }
@@ -161,9 +166,11 @@ New-GitFixtureTempDirectory $tmp
 try {
     [void][IO.Directory]::CreateDirectory((Join-Path $tmp 'config'))
     [void][IO.Directory]::CreateDirectory((Join-Path $tmp 'scripts'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $tmp 'desktop/src'))
     Copy-Item -LiteralPath (Join-Path $repoRoot 'config/architecture-budget.json') -Destination (Join-Path $tmp 'config/architecture-budget.json')
     $bloatLines = @('# bloated script') + @(1..1505 | ForEach-Object { "# line $_" })
-    [IO.File]::WriteAllText((Join-Path $tmp 'scripts/bloat.ps1'), (($bloatLines -join "`n") + "`n"), $utf8)
+    $bloatBody = ($bloatLines -join "`n") + "`n"
+    [IO.File]::WriteAllText((Join-Path $tmp 'scripts/bloat.ps1'), $bloatBody, $utf8)
 
     $err = ''
     try { $null = & $verifier -RepoRoot $tmp } catch { $err = [string]$_.Exception.Message }
@@ -171,6 +178,15 @@ try {
         $err.StartsWith('ARCHITECTURE_BUDGET_EXCEEDED:', [StringComparison]::Ordinal) -and
         $err.Contains('scripts/bloat.ps1')
     ) 'Wave 5: verify-architecture-budget fails closed when a new file exceeds 1500 LOC'
+
+    [IO.File]::Delete((Join-Path $tmp 'scripts/bloat.ps1'))
+    [IO.File]::WriteAllText((Join-Path $tmp 'desktop/src/bloat.mjs'), $bloatBody, $utf8)
+    $desktopErr = ''
+    try { $null = & $verifier -RepoRoot $tmp } catch { $desktopErr = [string]$_.Exception.Message }
+    Assert-That (
+        $desktopErr.StartsWith('ARCHITECTURE_BUDGET_EXCEEDED:', [StringComparison]::Ordinal) -and
+        $desktopErr.Contains('desktop/src/bloat.mjs')
+    ) 'ARCH-P2-1: verify-architecture-budget fails closed on desktop/src overflow'
 } finally {
     Remove-GitFixtureTempDirectory $tmp
 }

@@ -29,7 +29,7 @@
 
 ## Приёмка
 
-- Декомпозиция `scripts/df.ps1` (`3656 -> 3111` LOC) с вынесением helper-функций в [scripts/lib/DfCliHelpers.psm1](scripts/lib/DfCliHelpers.psm1) (`574` LOC < `1500`).
-- Декомпозиция `control-center/src/ui/app.mjs` (`3202 -> 2992` LOC) с вынесением рендера модальных окон в [control-center/src/ui/views/app-modals.mjs](control-center/src/ui/views/app-modals.mjs) (`211` LOC < `1500`).
+- Декомпозиция `scripts/df.ps1` (`3656 -> 3111` LOC) с вынесением helper-функций в [scripts/lib/DfCliHelpers.psm1](../scripts/lib/DfCliHelpers.psm1) (`574` LOC < `1500`).
+- Декомпозиция `control-center/src/ui/app.mjs` (`3202 -> 2992` LOC) с вынесением рендера модальных окон в [control-center/src/ui/views/app-modals.mjs](../control-center/src/ui/views/app-modals.mjs) (`211` LOC < `1500`).
 - Потолки в `config/architecture-budget.json` снижены (`3740 -> 3190` и `3290 -> 3075`), что проверено в `tests/df-architecture-checks.ps1` и `scripts/verify-architecture-budget.ps1`.
 - Продуктовая версия `1.0.0-v3.23` синхронизирована во всех компонентах (`df`, `df-mcp`, `DF Control Center`, `build-desktop-installer`, `capability-map`, `CHANGELOG`, `README`, `docs/handoff`, `spec/*`), подтверждена через `df doctor -Release`, `control-center` (`243/243` + `AT-DS-11`), `df-cli-regressions`, `df-docs-and-gc-regressions` и hosted `quality-gate`.

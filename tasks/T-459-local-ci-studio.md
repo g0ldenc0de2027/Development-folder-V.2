@@ -1,7 +1,6 @@
 # T-459 — Local CI P4 P5
 
-Статус: in_progress
-
+Статус: done
 ## Зона файлов
 
 - `tasks/T-459-local-ci-studio.md`
