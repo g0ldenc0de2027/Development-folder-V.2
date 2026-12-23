@@ -1111,9 +1111,16 @@ try {
         Assert-That ($decommFail.status -ceq 'fail' -and -not $decommFail.readyForDecommission -and $decommFail.uncheckedItems -eq 1) 'P10: Test-DfDecommissioningReadiness blocks when RETIRED-CHECKLIST.md has unchecked items'
         [IO.File]::WriteAllText((Join-Path $decommDir 'RETIRED-CHECKLIST.md'), "# Retired Checklist`n- [x] Rotate secrets`n- [x] Export handover`n", $utf8)
         $crReportJson = Join-Path $fixtureRoot 'p10-cr-report.json'
-        [IO.File]::WriteAllText($crReportJson, '{"status":"pass"}' + "`n", $utf8)
+        $crStubJson = Join-Path $fixtureRoot 'p10-cr-stub.json'
         $bakManJson = Join-Path $fixtureRoot 'p10-bak-manifest.json'
-        [IO.File]::WriteAllText($bakManJson, '{"fileCount":3}' + "`n", $utf8)
+        $bakStubJson = Join-Path $fixtureRoot 'p10-bak-stub.json'
+        [IO.File]::WriteAllText($crStubJson, '{"status":"pass"}' + "`n", $utf8)
+        [IO.File]::WriteAllText($bakStubJson, '{"fileCount":3}' + "`n", $utf8)
+        $decommStub = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crStubJson -BackupManifestPath $bakStubJson
+        $decommStubCodes = @($decommStub.findings | ForEach-Object { $_['code'] })
+        Assert-That ($decommStub.status -ceq 'fail' -and ($decommStubCodes -ccontains 'DECOMM_CLEANROOM_NOT_VERIFIED') -and ($decommStubCodes -ccontains 'DECOMM_BACKUP_MISSING')) 'T-517 KMI-002: decommissioning rejects trivial stub JSON reports'
+        [IO.File]::WriteAllText($crReportJson, '{"schemaVersion":1,"status":"pass","errorCount":0,"findings":[]}' + "`n", $utf8)
+        [IO.File]::WriteAllText($bakManJson, ('{"schemaVersion":1,"fileCount":3,"archiveSha256":"' + ('a' * 64) + '"}') + "`n", $utf8)
         $decommPass = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson
         Assert-That ($decommPass.status -ceq 'pass' -and $decommPass.readyForDecommission -and $decommPass.uncheckedItems -eq 0) 'P10: Test-DfDecommissioningReadiness passes when checklist, cleanroom, and backup are verified'
         $decommNoArgs = Test-DfDecommissioningReadiness -ProjectRoot $decommDir

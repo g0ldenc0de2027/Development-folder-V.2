@@ -602,8 +602,11 @@ function Test-DfDecommissioningReadiness {
         } else {
             try {
                 $crObj = [IO.File]::ReadAllText($safeCr, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
-                if (-not $crObj -or [string]$crObj['status'] -cne 'pass') {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room handover verification did not pass.'
+                $crErrCount = if ($crObj -and $crObj.ContainsKey('errorCount')) { [int]$crObj['errorCount'] } else { -1 }
+                $crHasFindings = ($crObj -and $crObj.ContainsKey('findings') -and $null -ne $crObj['findings'])
+                $crHasErrorItem = $crHasFindings -and (@($crObj['findings'] | Where-Object { $_ -and ([string]$_['severity']) -ceq 'ERROR' }).Count -gt 0)
+                if (-not $crObj -or [string]$crObj['status'] -cne 'pass' -or -not $crHasFindings -or $crErrCount -ne 0 -or $crHasErrorItem) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room handover verification report is missing required errorCount/findings fields or did not pass.'
                 }
             } catch {
                 Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room report failed JSON parse.'
@@ -621,8 +624,11 @@ function Test-DfDecommissioningReadiness {
             try {
                 $bakObj = [IO.File]::ReadAllText($safeBak, $script:HandoverUtf8) | ConvertFrom-Json -AsHashtable
                 $fileCnt = if ($bakObj -and $bakObj.ContainsKey('fileCount')) { [int]$bakObj['fileCount'] } else { 0 }
-                if ($fileCnt -le 0) {
-                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest records zero protected files.'
+                $archSha = if ($bakObj -and $bakObj.ContainsKey('archiveSha256')) { [string]$bakObj['archiveSha256'] } else { '' }
+                $hasValidArchSha = ($archSha -cmatch '\A[0-9a-fA-F]{64}\z') -and ($archSha -cnotmatch '\A0+\z')
+                $hasEntries = ($bakObj -and $bakObj.ContainsKey('files') -and @($bakObj['files']).Count -gt 0) -or ($bakObj -and $bakObj.ContainsKey('entries') -and @($bakObj['entries']).Count -gt 0)
+                if ($fileCnt -le 0 -or (-not $hasValidArchSha -and -not $hasEntries)) {
+                    Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest is missing protected files, archiveSha256, or verified entries.'
                 }
             } catch {
                 Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest failed JSON parse.'

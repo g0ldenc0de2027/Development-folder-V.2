@@ -1211,22 +1211,38 @@ function Test-DfBackupRestoreDrill {
         if ($Strict -and -not $snapshotMatch) {
             throw ('BACKUP_DRILL_SNAPSHOT_DRIFT:' + ($rpoMismatchPaths -join ','))
         }
+        $liveSqliteCount = 0
+        foreach ($sqlSub in @('orchestrator/data', 'data')) {
+            $sqlDir = Join-Path $source $sqlSub
+            if ([IO.Directory]::Exists($sqlDir)) {
+                $liveSqliteCount += @(Get-ChildItem -LiteralPath $sqlDir -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue).Count
+            }
+        }
+        $restoredSqlSnapDir = Join-Path $restored 'sqlite-snapshots'
+        $restoredSqlSnapCount = if ([IO.Directory]::Exists($restoredSqlSnapDir)) {
+            @(Get-ChildItem -LiteralPath $restoredSqlSnapDir -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue).Count
+        } else { 0 }
+        $excludedSqliteCount = [Math]::Max(0, $liveSqliteCount - $restoredSqlSnapCount)
+        $sqliteCovered = ($excludedSqliteCount -eq 0)
         $result = [pscustomobject][ordered]@{
-            integrity         = 'pass'
-            snapshotMatch     = $snapshotMatch
-            rpoTargetOk       = $snapshotMatch
-            archiveAgeSec     = $archiveAgeSec
-            createdAtValid    = $createdAtValid
-            createdAtSkewSec  = $createdAtSkewSec
-            freshnessStatus   = $freshnessStatus
-            rpoMismatchPaths  = @($rpoMismatchPaths)
-            diff              = [ordered]@{
+            integrity            = 'pass'
+            snapshotMatch        = $snapshotMatch
+            rpoTargetOk          = $snapshotMatch
+            sqliteCovered        = $sqliteCovered
+            excludedSqliteCount  = $excludedSqliteCount
+            restoredSqliteSnaps  = $restoredSqlSnapCount
+            archiveAgeSec        = $archiveAgeSec
+            createdAtValid       = $createdAtValid
+            createdAtSkewSec     = $createdAtSkewSec
+            freshnessStatus      = $freshnessStatus
+            rpoMismatchPaths     = @($rpoMismatchPaths)
+            diff                 = [ordered]@{
                 added    = @($added)
                 modified = @($modified)
                 deleted  = @($deleted)
             }
-            rtoMs             = $timer.ElapsedMilliseconds
-            restoredFileCount = $verified.verifiedFiles
+            rtoMs                = $timer.ElapsedMilliseconds
+            restoredFileCount    = $verified.verifiedFiles
         }
     } catch {
         $operationError = $_
