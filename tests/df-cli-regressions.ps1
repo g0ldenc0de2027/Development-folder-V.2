@@ -4,6 +4,8 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'git-fixture-temp.ps1')
 
+. (Join-Path $PSScriptRoot 'df-json-contracts.ps1')
+
 function Assert-That([bool]$Condition, [string]$Name) {
     if (-not $Condition) { throw "FAIL: $Name" }
     Write-Host "PASS: $Name"
@@ -186,7 +188,7 @@ try {
     }
     $index = Invoke-DfProcess -Arguments @('task', 'index', '-DryRun', '-Json', '-ProjectRoot', $statusRoot)
     Assert-That ($index.ExitCode -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $tasks 'INDEX.md'))) 'T-339: task index dry run does not write an index'
-    $result = $index.StdOut | ConvertFrom-Json -AsHashtable
+    $result = Read-DfJsonObject $index.StdOut 'task index' -AsHashtable
     Assert-That ($result.status -ceq 'dry_run' -and $null -eq $result.outPath -and $result.totalTasks -eq $cases.Count -and $result.skippedCount -eq 0) 'T-339: dry run covers all cards'
     $wrongRows = for ($i = 0; $i -lt $cases.Count; $i++) {
         $id = 'T-{0:000}' -f ($i + 1)
@@ -231,7 +233,7 @@ try {
         'Start-Sleep -Seconds 60', $utf8)
     try {
         $timeout = Invoke-DfProcess -DfScript $fixtureDf -Arguments @('doctor', '-Release', '-Json', '-ProjectRoot', $projectRoot)
-        $timeoutData = ConvertFrom-Json -InputObject $timeout.StdOut -AsHashtable
+        $timeoutData = Read-DfJsonObject $timeout.StdOut 'doctor timeout' -AsHashtable
         Assert-That ($timeout.ExitCode -ne 0 -and $timeoutData['mode'] -ceq 'release' -and
             $timeoutData['status'] -ceq 'timeout' -and $timeoutData['errorCode'] -ceq 'DF_SUBPROCESS_TIMEOUT' -and
             $timeoutData['stage'] -ceq 'kbDoctor' -and $timeoutData['command'] -ceq 'pwsh -NoLogo -NoProfile -NonInteractive -File kb.ps1' -and
@@ -252,18 +254,18 @@ try {
     [IO.File]::Copy((Join-Path $repoRoot 'config/github/repository.json'), (Join-Path $fixturePolicyDir 'repository.json'))
     [IO.File]::Copy((Join-Path $repoRoot 'config/runtime-support.json'), (Join-Path $configDir 'runtime-support.json'))
     $syncRes = Invoke-DfProcess -Arguments @('task', 'sync', '-ProjectRoot', $projectRoot, '-Json')
-    $syncObj = $syncRes.StdOut | ConvertFrom-Json
+    $syncObj = Read-DfJsonObject $syncRes.StdOut 'task sync'
     Assert-That ($syncRes.ExitCode -eq 0 -and $syncObj.PSObject.Properties.Name -ccontains 'isSynced') 'df task sync -Json reports base sync state'
     $listRes = Invoke-DfProcess -Arguments @('task', 'list', '-ProjectRoot', $projectRoot, '-Json')
     Assert-That ($listRes.ExitCode -eq 0) 'df task list -Json exits 0'
-    $listData = $listRes.StdOut | ConvertFrom-Json
+    $listData = Read-DfJsonObject $listRes.StdOut 'task list'
     Assert-That ($listData.count -ge 1) 'df task list enumerates worktrees'
     Assert-That ($listData.count -eq 1 -and -not $listData.worktrees[0].bare -and
         $listData.worktrees[0].statusChecked) 'df task list keeps the ordinary non-bare primary worktree'
 
     $verRes = Invoke-DfProcess -Arguments @('version', '-ProjectRoot', $projectRoot, '-Json')
     Assert-That ($verRes.ExitCode -eq 0) 'df version -Json exits 0'
-    $ver = $verRes.StdOut | ConvertFrom-Json
+    $ver = Read-DfJsonObject $verRes.StdOut 'version'
     Assert-That ($ver.cliVersion -ceq '1.0.0-v3.27' -and $ver.powerShell -and $ver.repository -ceq 'g0ldenc0de2027/Development-folder-V.2' -and $ver.headSha) 'df version returns structured metadata'
 
     foreach ($branch in 'task/T-456', 'task/T-456-recovery', 'task/T-4560', 'task/T-457-only', 'task/T-457-other', 'task/T-013-old') {
@@ -274,7 +276,7 @@ try {
     [IO.File]::WriteAllText($quarantinePath, '{"schemaVersion":1,"quarantines":[{"branch":"task/T-457-only"}],"readOnlyRecoveryBranches":[{"taskId":"T-456","branchPrefix":"task/T-456","reason":"fixture recovery"}]}', $utf8)
     try {
         $gc = Invoke-DfProcess -Arguments $gcArgs
-        $gcData = ConvertFrom-Json -InputObject $gc.StdOut -AsHashtable
+        $gcData = Read-DfJsonObject $gc.StdOut 'task gc' -AsHashtable
         Assert-That ($gc.ExitCode -eq 0 -and
             ($gcData['skippedQuarantined'] -join ',') -ceq 'task/T-456,task/T-456-recovery,task/T-457-only' -and
             ($gcData['eligible'] -join ',') -ceq 'task/T-013-old,task/T-4560,task/T-457-other') 'CFG-03 df task gc uses exact quarantine branches and configured recovery prefixes'
@@ -293,7 +295,7 @@ try {
     }
     [IO.File]::WriteAllText($quarantinePath, '{"schemaVersion":1,"quarantines":[]}', $utf8)
     $legacyGc = Invoke-DfProcess -Arguments $gcArgs
-    $legacyData = ConvertFrom-Json -InputObject $legacyGc.StdOut -AsHashtable
+    $legacyData = Read-DfJsonObject $legacyGc.StdOut 'task gc' -AsHashtable
     Assert-That ($legacyGc.ExitCode -eq 0 -and ($legacyData['skippedQuarantined'] -ccontains 'task/T-013-old')) 'CFG-03 legacy policy inherits recovery prefixes from the CLI installation config'
     if ($ticketFailures.Count) { throw "T-248 CLI regressions failed: $($ticketFailures -join ', ')" }
 } finally {
@@ -303,15 +305,15 @@ try {
 # df help -Json
 $helpRes = Invoke-DfProcess -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json exits 0'
-$help = $helpRes.StdOut | ConvertFrom-Json
+$help = Read-DfJsonObject $helpRes.StdOut 'help'
 $cmdNames = @($help.commands | ForEach-Object name)
 Assert-That (($cmdNames -join ',') -ceq 'help,version,doctor,task,kb,gate,spec,pr,viewer,mcp,agents,new,handover,backup,deps,profile,template,orch,design,desk,ask,approve') 'df help exposes all 22 commands'
 
 # CLI discovery and Studio smoke
 $mcpMan = Invoke-DfProcess -Arguments @('mcp', 'manifest', '-Json')
-Assert-That ($mcpMan.ExitCode -eq 0 -and ($mcpMan.StdOut | ConvertFrom-Json).mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
+Assert-That ($mcpMan.ExitCode -eq 0 -and (Read-DfJsonObject $mcpMan.StdOut 'mcp manifest').mcpServers.'df-studio'.command -ceq 'pwsh') 'df mcp manifest returns IDE server config'
 $mcpSmoke = Invoke-DfProcess -Arguments @('mcp', 'smoke', '-Json')
-$smokeObj = $mcpSmoke.StdOut | ConvertFrom-Json
+$smokeObj = Read-DfJsonObject $mcpSmoke.StdOut 'mcp smoke'
 Assert-That ($mcpSmoke.ExitCode -eq 0 -and $smokeObj.status -ceq 'pass' -and $smokeObj.serverName -ceq 'df-mcp' -and $smokeObj.serverVersion -ceq '1.0.0-v3.27' -and $smokeObj.toolCount -eq 41) 'df mcp smoke -Json verifies live stdio MCP server'
 
 # Run the real CLI in a disposable copy with only a synthetic cleanup lock added.
@@ -370,17 +372,18 @@ try {
     Remove-GitFixtureTempDirectory $cleanupFixture
 }
 
+Test-DfJsonContracts
 $quickRes = Invoke-DfProcess -Arguments @('gate', '-Quick', '-Json')
-$quickObj = $quickRes.StdOut | ConvertFrom-Json
+$quickObj = Read-DfContract $quickRes quick
 Assert-That ($quickRes.ExitCode -eq 0 -and $quickObj.mode -ceq 'quick' -and $quickObj.status -ceq 'pass' -and $quickObj.parsedFiles -ge 70 -and $quickObj.parsedJson -ge 5 -and $quickObj.kbCheck -ceq 'pass' -and $quickObj.mcpSmoke -ceq 'pass' -and $quickObj.mcpTools -eq 41 -and $quickObj.elapsedMs -lt 30000) 'df gate -Quick -Json verifies AST, JSON, KB, and MCP smoke rapidly'
 $agDry = Invoke-DfProcess -Arguments @('agents', 'sync', '-DryRun', '-Json')
-$agData = $agDry.StdOut | ConvertFrom-Json
+$agData = Read-DfJsonObject $agDry.StdOut 'agents sync'
 Assert-That ($agDry.ExitCode -eq 0 -and $agData.status -ceq 'dry_run' -and $agData.files.Count -eq 4) 'df agents sync -DryRun enumerates 4 adapters'
 $profRes = Invoke-DfProcess -Arguments @('new', '-ListProfiles', '-Json')
-Assert-That ($profRes.ExitCode -eq 0 -and ($profRes.StdOut | ConvertFrom-Json).profiles.Count -eq 9) 'df new -ListProfiles lists all 9 stack profiles'
+Assert-That ($profRes.ExitCode -eq 0 -and (Read-DfJsonObject $profRes.StdOut 'new -ListProfiles').profiles.Count -eq 9) 'df new -ListProfiles lists all 9 stack profiles'
 
 $kbDocRes = Invoke-DfProcess -Arguments @('kb', 'doctor')
-$kbDocObj = $kbDocRes.StdOut | ConvertFrom-Json
+$kbDocObj = Read-DfContract $kbDocRes doctor
 Assert-That ($kbDocRes.ExitCode -eq 0 -and $kbDocObj.result.federation.engine -ceq 'KbIndex.psm1' -and $kbDocObj.result.federation.recallSupported -and $kbDocObj.result.federation.promoteSupported) 'df kb doctor exposes KbIndex.psm1 federation status while preserving kb.ps1 result'
 
 # df handover -DryRun and df backup run -DryRun
@@ -406,12 +409,12 @@ try {
     $null = Invoke-TestGit -Dir $pushRepo -Args @('add', 'README.md') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $pushRepo -Args ($fixtureCommit + @('-m', 'sample')) -EmptyCfg $emptyCfg
     $psCheck = Invoke-DfProcess -Arguments @('gate', '-PushSize', '-BaseRef', 'HEAD~1', '-ProjectRoot', $pushRepo, '-Json')
-    Assert-That ($hDry.ExitCode -eq 0 -and ($hDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $handoverOut)) 'df handover -DryRun succeeds cleanly'
-    Assert-That ($bDry.ExitCode -eq 0 -and ($bDry.StdOut | ConvertFrom-Json).status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $backupOut)) 'df backup run -DryRun succeeds cleanly'
-    $dAudObj = $dAud.StdOut | ConvertFrom-Json
+    Assert-That ($hDry.ExitCode -eq 0 -and (Read-DfJsonObject $hDry.StdOut 'handover').status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $handoverOut)) 'df handover -DryRun succeeds cleanly'
+    Assert-That ($bDry.ExitCode -eq 0 -and (Read-DfJsonObject $bDry.StdOut 'backup run').status -ceq 'dry_run' -and -not (Test-Path -LiteralPath $backupOut)) 'df backup run -DryRun succeeds cleanly'
+    $dAudObj = Read-DfJsonObject $dAud.StdOut 'deps audit'
     Assert-That ($dAud.ExitCode -eq 0 -and $dAudObj.status -ceq 'NOT_COVERED' -and $dAudObj.policy.status -ceq 'NOT_COVERED' -and $dAudObj.vulnerabilities.status -ceq 'NOT_COVERED') 'df deps audit -Json succeeds cleanly with NOT_COVERED on stackless repo'
-    Assert-That ($pLst.ExitCode -eq 0 -and ($pLst.StdOut | ConvertFrom-Json).count -eq 0) 'df profile list -Json succeeds cleanly'
-    Assert-That ($psCheck.ExitCode -eq 0 -and ($psCheck.StdOut | ConvertFrom-Json).status -ceq 'pass') 'df gate -PushSize -Json passes cleanly'
+    Assert-That ($pLst.ExitCode -eq 0 -and (Read-DfJsonObject $pLst.StdOut 'profile list').count -eq 0) 'df profile list -Json succeeds cleanly'
+    Assert-That ($psCheck.ExitCode -eq 0 -and (Read-DfJsonObject $psCheck.StdOut 'gate -PushSize').status -ceq 'pass') 'df gate -PushSize -Json passes cleanly'
 
     # df orch init/status/verify-chain/stats on temp SQLite WAL ledger
     $orchDb = Join-Path $cliDryRoot 'arbiter-runtime.sqlite'
@@ -419,10 +422,10 @@ try {
     $oStatus = Invoke-DfProcess -Arguments @('orch', 'status', '-DbPath', $orchDb, '-Json')
     $oChain = Invoke-DfProcess -Arguments @('orch', 'verify-chain', '-DbPath', $orchDb, '-Json')
     $oStats = Invoke-DfProcess -Arguments @('orch', 'stats', '-DbPath', $orchDb, '-Json')
-    $oInitObj = $oInit.StdOut | ConvertFrom-Json
-    $oStatusObj = $oStatus.StdOut | ConvertFrom-Json
-    $oChainObj = $oChain.StdOut | ConvertFrom-Json
-    $oStatsObj = $oStats.StdOut | ConvertFrom-Json
+    $oInitObj = Read-DfJsonObject $oInit.StdOut 'orch init'
+    $oStatusObj = Read-DfJsonObject $oStatus.StdOut 'orch status'
+    $oChainObj = Read-DfJsonObject $oChain.StdOut 'orch verify-chain'
+    $oStatsObj = Read-DfJsonObject $oStats.StdOut 'orch stats'
     Assert-That (
         $oInit.ExitCode -eq 0 -and $oInitObj.initialized -eq $true -and
         $oStatus.ExitCode -eq 0 -and $oStatusObj.command -ceq 'status' -and
@@ -450,12 +453,12 @@ Assert-That ($missingKb.ExitCode -eq 1 -and $missingKb.StdErr.Contains('KB_NOT_F
 
 # df kb check delegates cleanly
 $kbRes = Invoke-DfProcess -Arguments @('kb', 'check')
-Assert-That ($kbRes.ExitCode -eq 0 -and ($kbRes.StdOut | ConvertFrom-Json).result.integrity -ceq 'pass') 'df kb check delegates and passes'
+Assert-That ($kbRes.ExitCode -eq 0 -and (Read-DfContract $kbRes check).result.integrity -ceq 'pass') 'df kb check delegates and passes'
 
 # df doctor -Json
 $statusClean = [string]::IsNullOrWhiteSpace((Invoke-TestGit -Dir $repoRoot -Args @('status', '--porcelain') -EmptyCfg $emptyCfg))
 $docRes = Invoke-DfProcess -Arguments @('doctor', '-Json')
-$docJson = $docRes.StdOut | ConvertFrom-Json
+$docJson = Read-DfJsonObject $docRes.StdOut 'doctor'
 if ($statusClean) {
     Assert-That ($docRes.ExitCode -eq 0 -and $docJson.status -ceq 'pass' -and
         $docJson.checks.runtime.pass -and $docJson.checks.worktreeAudit.pass -and
@@ -466,7 +469,7 @@ if ($statusClean) {
 }
 
 $deepRes = Invoke-DfProcess -Arguments @('doctor', '-Deep', '-Json')
-$deepJson = $deepRes.StdOut | ConvertFrom-Json
+$deepJson = Read-DfJsonObject $deepRes.StdOut 'doctor -Deep'
 if ($statusClean) {
     Assert-That ($deepRes.ExitCode -eq 0 -and $deepJson.status -ceq 'pass' -and $deepJson.mode -ceq 'deep' -and
         $deepJson.checks.mcpSmoke.pass -and $deepJson.checks.depsAudit.pass -and $deepJson.checks.agentsSync.pass) 'df doctor -Deep -Json passes all 7 Studio subsystems on clean worktree'
@@ -477,7 +480,7 @@ if ($statusClean) {
 }
 
 $relRes = Invoke-DfProcess -Arguments @('doctor', '-Release', '-Json')
-$relJson = $relRes.StdOut | ConvertFrom-Json
+$relJson = Read-DfJsonObject $relRes.StdOut 'doctor -Release'
 $relChecksOk = (
     $relJson.mode -ceq 'release' -and
     $relJson.checks.versionParity.pass -and
@@ -534,7 +537,7 @@ try {
     # 7a. DryRun
     $dryRes = Invoke-DfProcess -Arguments @('task', 'new', '-TaskId', 'T-999', '-Slug', 'demo-cli', '-Title', 'Demo CLI', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-DryRun', '-Json')
     Assert-That ($dryRes.ExitCode -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $adminDir '.worktrees/T-999'))) 'df task new -DryRun leaves disk untouched'
-    $dryObj = $dryRes.StdOut | ConvertFrom-Json
+    $dryObj = Read-DfJsonObject $dryRes.StdOut 'task new'
     Assert-That ($dryObj.status -ceq 'dry_run' -and $dryObj.branch -ceq 'task/T-999-demo-cli') 'df task new -DryRun returns planned tuple'
 
     # 7b. Actual creation + worktreeConfig + LF/no-BOM card
@@ -548,7 +551,7 @@ try {
     Assert-That ($inside -ceq 'true' -and $wtAutocrlf -ceq 'false' -and $wtName -ceq 'g0ldenc0de2027' -and $wtLogin -ceq 'g0ldenc0de2027') 'df task new sets worktreeConfig, core.autocrlf=false, and inside-work-tree'
 
     $fxListRes = Invoke-DfProcess -Arguments @('task', 'list', '-ProjectRoot', $mainWt, '-Json')
-    $fxList = $fxListRes.StdOut | ConvertFrom-Json
+    $fxList = Read-DfJsonObject $fxListRes.StdOut 'task list'
     Assert-That ($fxListRes.ExitCode -eq 0 -and $fxList.count -ge 2 -and
         (@($fxList.worktrees | Where-Object { $_.branch -ceq 'main' }).Count -ge 1) -and
         (@($fxList.worktrees | Where-Object { $_.branch -ceq 'task/T-999-demo-cli' }).Count -eq 1)) 'df task list enumerates main and linked worktrees on bare+worktree fixture'
@@ -584,12 +587,12 @@ try {
 
     # 7e. df task gc -DryRun smoke check
     $gcDryRes = Invoke-DfProcess -Arguments @('task', 'gc', '-BaseRef', 'main', '-ProjectRoot', $mainWt, '-DryRun', '-Json')
-    $gcDryObj = $gcDryRes.StdOut | ConvertFrom-Json
+    $gcDryObj = Read-DfJsonObject $gcDryRes.StdOut 'task gc'
     Assert-That ($gcDryRes.ExitCode -eq 0 -and $gcDryObj.status -ceq 'dry_run' -and (@($gcDryObj.skippedActiveWorktree) -ccontains 'task/T-999-demo-cli')) 'df task gc -DryRun protects active worktree branch'
 
     # 7f. df doctor -Release -Json fails closed on fixture lacking CHANGELOG, guides, and KB
     $relFailRes = Invoke-DfProcess -Arguments @('doctor', '-Release', '-ProjectRoot', $mainWt, '-Json')
-    $relFailObj = $relFailRes.StdOut | ConvertFrom-Json
+    $relFailObj = Read-DfJsonObject $relFailRes.StdOut 'doctor -Release'
     Assert-That ($relFailRes.ExitCode -ne 0 -and $relFailRes.StdErr.Contains('DF_DOCTOR_FAILED') -and
         $relFailObj.mode -ceq 'release' -and $relFailObj.status -ceq 'fail' -and
         -not $relFailObj.checks.changelogEntry.pass -and
@@ -628,14 +631,14 @@ try {
     $null = Invoke-TestGit -Dir $auditMain -Args @('config', '--worktree', 'core.bare', 'false') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditMain -Args @('config', '--worktree', 'core.autocrlf', 'false') -EmptyCfg $emptyCfg
     $staleAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')
-    $staleAudObj = try { $staleAud.StdOut | ConvertFrom-Json } catch { $null }
+    $staleAudObj = Read-DfContract $staleAud audit stale
     Assert-That ($staleAud.ExitCode -ne 0 -and $staleAud.StdErr.Contains('DF_TASK_AUDIT_STALE_CARDS') -and $null -ne $staleAudObj -and $staleAudObj.worktreeAuditOk -eq $true -and $staleAudObj.staleCount -eq 1 -and ($staleAudObj.staleCards -ccontains 'T-004')) 'df task audit detects merged in_progress cards on main and fails closed'
 
     [IO.File]::WriteAllText((Join-Path $auditMain 'tasks/T-004-code.md'), "# T-004 — Merged in_progress test`n`n~~~md`nСтатус: in_progress`n~~~`n**Статус:** done`n", $utf8)
     $null = Invoke-TestGit -Dir $auditMain -Args @('add', 'tasks/T-004-code.md') -EmptyCfg $emptyCfg
     $null = Invoke-TestGit -Dir $auditMain -Args @('-c', 'user.name=g0ldenc0de2027', '-c', 'user.email=351911852+g0ldenc0de2027@users.noreply.github.com', 'commit', '-m', 'close T-004 card to done') -EmptyCfg $emptyCfg
     $cleanAud = Invoke-DfProcess -Arguments @('task', 'audit', '-ProjectRoot', $auditMain, '-Json')
-    $cleanAudObj = $cleanAud.StdOut | ConvertFrom-Json
+    $cleanAudObj = Read-DfContract $cleanAud audit
     Assert-That ($cleanAud.ExitCode -eq 0 -and $cleanAudObj.status -ceq 'pass' -and $cleanAudObj.worktreeAuditOk -eq $true -and $cleanAudObj.staleCount -eq 0) 'df task audit passes once merged cards are closed'
     Assert-That ($cleanAudObj.missingAcceptanceCount -eq 2 -and
         ($cleanAudObj.missingAcceptanceCards -join ',') -ceq 'T-004,T-007') 'REQ-12 audit reports missing and empty acceptance and accepts qualified headings'
@@ -649,7 +652,7 @@ try {
 # scripts/df.cmd invocation and clean EOF exit of df mcp start
 $cmdLauncher = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.cmd')).Path
 $cmdOut = (& cmd.exe /d /c "`"$cmdLauncher`" version -Json") -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and ($cmdOut | ConvertFrom-Json).cliVersion -ceq '1.0.0-v3.27') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
+Assert-That ($LASTEXITCODE -eq 0 -and (Read-DfJsonObject $cmdOut 'df.cmd version').cliVersion -ceq '1.0.0-v3.27') 'scripts/df.cmd forwards to df.ps1 via cmd.exe'
 
 $dfEntryPath = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'scripts/df.ps1')).Path
 $eofOut = "" | & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $dfEntryPath mcp start -ProjectRoot $repoRoot 2>&1
@@ -673,7 +676,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-003-bullet.md'), "# T-003 — Bullet`n`n- **Статус:** merged`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-004-code.md'), "# T-004 — Backtick`n`n**Статус:** ``in_progress```n", $utf8)
     $idxCli = Invoke-DfProcess -Arguments @('task', 'index', '-DryRun', '-Json', '-ProjectRoot', $a01Repo)
-    $idxObj = $idxCli.StdOut | ConvertFrom-Json
+    $idxObj = Read-DfJsonObject $idxCli.StdOut 'task index'
     Assert-That (
         $idxCli.ExitCode -eq 0 -and
         $idxObj.statusCounts.done -eq 1 -and
@@ -701,7 +704,7 @@ try {
     ) 'df doctor -Release exposes honest depsAudit.vulnerabilityStatus=NOT_COVERED, nodeRuntime parity, and detects nested control-center ts-web'
 
     $ccDepsRes = Invoke-DfProcess -Arguments @('deps', 'audit', '-ProjectRoot', (Join-Path $repoRoot 'control-center'), '-Json')
-    $ccDepsObj = $ccDepsRes.StdOut | ConvertFrom-Json
+    $ccDepsObj = Read-DfJsonObject $ccDepsRes.StdOut 'deps audit'
     Assert-That (
         $ccDepsRes.ExitCode -eq 0 -and
         $ccDepsObj.policy.status -ceq 'PASS' -and
@@ -742,7 +745,7 @@ try {
         # Empty schema 1
         [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), ('{"schemaVersion":1,"projectId":"' + $k01Guid + '","records":[]}'), $utf8)
         $rEmpty = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
-        $oEmpty = ($rEmpty.StdOut | ConvertFrom-Json).result.federation
+        $oEmpty = (Read-DfJsonObject $rEmpty.StdOut 'kb doctor').result.federation
         Assert-That ($rEmpty.ExitCode -eq 0 -and $oEmpty.sharedIntegrity -ceq 'pass' -and $oEmpty.sharedSchemaState -ceq 'empty' -and $oEmpty.sharedRecords -eq 0) 'K01: df kb doctor handles empty shared catalog cleanly'
 
         # Compatible schema 2 with 1 record
@@ -764,19 +767,19 @@ try {
         } | ConvertTo-Json -Depth 6
         [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), $s2Cat, $utf8)
         $rS2 = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
-        $oS2 = ($rS2.StdOut | ConvertFrom-Json).result.federation
+        $oS2 = (Read-DfJsonObject $rS2.StdOut 'kb doctor').result.federation
         Assert-That ($rS2.ExitCode -eq 0 -and $oS2.sharedIntegrity -ceq 'pass' -and $oS2.sharedSchemaState -ceq 'schema_2' -and $oS2.sharedRecords -eq 1 -and $oS2.trustNote -ceq 'integrity_verified_not_truth_or_identity') 'K01: df kb doctor verifies schema-2 shared KB with -AllowSchema2'
 
         # Unsupported future schema 99 -> null count
         [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), ('{"schemaVersion":99,"projectId":"' + $k01Guid + '","records":[]}'), $utf8)
         $rFut = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
-        $oFut = ($rFut.StdOut | ConvertFrom-Json).result.federation
+        $oFut = (Read-DfJsonObject $rFut.StdOut 'kb doctor').result.federation
         Assert-That ($rFut.ExitCode -eq 0 -and $oFut.sharedSchemaState -ceq 'unsupported_schema' -and $null -eq $oFut.sharedRecords -and $oFut.sharedReason -match 'UNSUPPORTED:99') 'K01: df kb doctor reports null count for unsupported future schema 99'
 
         # Corrupt JSON -> null count
         [IO.File]::WriteAllText((Join-Path $k01Root 'knowledge/catalog.json'), '{corrupt', $utf8)
         $rBad = Invoke-DfProcess -Arguments @('kb', 'doctor', '-ProjectRoot', $k01Proj)
-        $oBad = ($rBad.StdOut | ConvertFrom-Json).result.federation
+        $oBad = (Read-DfJsonObject $rBad.StdOut 'kb doctor').result.federation
         Assert-That ($rBad.ExitCode -eq 0 -and $oBad.sharedSchemaState -ceq 'corrupt' -and $null -eq $oBad.sharedRecords -and $oBad.sharedReason -ceq 'CATALOG_JSON_INVALID') 'K01: df kb doctor reports null count for corrupt shared catalog'
     } finally {
         if ($null -eq $prevSharedEnv) { Remove-Item Env:ETALON_KNOWLEDGE_BASE -ErrorAction SilentlyContinue } else { $env:ETALON_KNOWLEDGE_BASE = $prevSharedEnv }
