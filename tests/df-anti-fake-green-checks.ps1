@@ -71,8 +71,8 @@ try {
     Remove-GitFixtureTempDirectory $tmp
 }
 
-# 8. Real repository workflows pass -ScanRepoDefaults in Block mode and cover both workflows
+# 8. Real repository workflows and source trees pass -ScanRepoDefaults in Block mode (>150 files)
 $repoWfRes = ((& $verifier -RepoRoot $repoRoot -ScanRepoDefaults -Mode Block -Json) -join "`n") | ConvertFrom-Json
 $repoWfRc = $LASTEXITCODE
 $coveredWf = @($repoWfRes.targets)
-Assert-That ($repoWfRc -eq 0 -and $repoWfRes.status -ceq 'pass' -and ($coveredWf -contains '.github/workflows/quality-gate.yml') -and ($coveredWf -contains '.github/workflows/github-rules-drift.yml')) 'Real repo workflows pass -ScanRepoDefaults Block mode'
+Assert-That ($repoWfRc -eq 0 -and $repoWfRes.status -ceq 'pass' -and [int]$repoWfRes.scannedFiles -gt 150 -and ($coveredWf -contains '.github/workflows/quality-gate.yml') -and ($coveredWf -contains '.github/workflows/github-rules-drift.yml') -and ($coveredWf -contains 'control-center/src/core/df-runner.mjs')) 'Real repo workflows + source trees pass -ScanRepoDefaults Block mode (>150 files)'

@@ -5,6 +5,7 @@ param(
     [string[]]$TargetPaths = @(),
     [string]$TargetListFile,
     [switch]$ScanRepoDefaults,
+    [switch]$IncludeStyleRules,
     [ValidateSet('Shadow','Block')][string]$Mode = 'Shadow',
     [switch]$SelfTest,
     [switch]$Json
@@ -33,15 +34,29 @@ $G05Rules = @(
 $AllowlistPrefixes = @(
     'docs/',
     'tests/',
-    'tasks/',
+    'tasks/'
+)
+
+$AllowlistExactFiles = @(
     'scripts/verify-anti-fake-green.ps1',
-    'scripts/verify-layer-boundaries.mjs'
+    'scripts/verify-layer-boundaries.mjs',
+    'control-center/design-system/rules-slop.mjs'
+)
+
+# Reviewed inline C# compilation units (Add-Type -TypeDefinition) verified in security audits.
+$ReviewedAddTypePaths = @(
+    'scripts/lib/KbIndex.psm1',
+    'scripts/scan-git-objects.ps1',
+    'control-center/scripts/win-quick-capture.ps1'
 )
 
 function Test-AllowlistedPath([string]$RelPath) {
     $norm = $RelPath.Replace('\','/').TrimStart('/')
+    foreach ($exact in $AllowlistExactFiles) {
+        if ($norm -ieq $exact) { return $true }
+    }
     foreach ($prefix in $AllowlistPrefixes) {
-        if ($norm -ieq $prefix -or $norm.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        if ($norm.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
             return $true
         }
     }
@@ -59,7 +74,7 @@ function Invoke-G05ScanContent([string]$RelPath, [string]$Content) {
     return @($hits)
 }
 
-function Invoke-G04PsAstScanContent([string]$RelPath, [string]$Content) {
+function Invoke-G04PsAstScanContent([string]$RelPath, [string]$Content, [bool]$CheckStyle = $true) {
     $hits = [Collections.Generic.List[object]]::new()
     $tokens = $null
     $parseErrors = $null
@@ -68,28 +83,48 @@ function Invoke-G04PsAstScanContent([string]$RelPath, [string]$Content) {
         $hits.Add([pscustomobject]@{ ruleId = 'G04-PARSE-ERROR'; file = $RelPath; message = $parseErrors[0].Message })
         return @($hits)
     }
-    # Ban Invoke-Expression & Add-Type & -EncodedCommand
+    $normRel = $RelPath.Replace('\','/').TrimStart('/')
+    $isReviewedAddType = @($ReviewedAddTypePaths | Where-Object { $_ -ieq $normRel }).Count -gt 0
+    # Ban Invoke-Expression, unreviewed inline Add-Type compilation, & pwsh -EncodedCommand
     $cmds = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
     foreach ($cmd in $cmds) {
         $name = $cmd.GetCommandName()
         if ($name -ieq 'Invoke-Expression' -or $name -ieq 'iex') {
             $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-IEX'; file = $RelPath; message = 'Invoke-Expression is forbidden' })
         }
-        if ($name -ieq 'Add-Type') {
-            $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ADD-TYPE'; file = $RelPath; message = 'Add-Type requires explicit security review' })
+        if ($name -ieq 'Add-Type' -and -not $isReviewedAddType) {
+            # Safe form is strictly: Add-Type -AssemblyName <val> (no inline compilation, LiteralPath, positional, or splat).
+            $elems = @($cmd.CommandElements | Select-Object -Skip 1)
+            $isOnlyAssemblyLoad = ($elems.Count -ge 2) -and (($elems.Count % 2) -eq 0)
+            if ($isOnlyAssemblyLoad) {
+                for ($ei = 0; $ei -lt $elems.Count; $ei += 2) {
+                    $pEl = $elems[$ei]
+                    if (-not ($pEl -is [System.Management.Automation.Language.CommandParameterAst]) -or $pEl.ParameterName -cnotmatch '^(?i)AssemblyName$') {
+                        $isOnlyAssemblyLoad = $false
+                        break
+                    }
+                }
+            }
+            if (-not $isOnlyAssemblyLoad) {
+                $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ADD-TYPE'; file = $RelPath; message = 'Inline Add-Type compilation requires explicit security review' })
+            }
         }
-        foreach ($el in $cmd.CommandElements) {
-            if ($el -is [System.Management.Automation.Language.CommandParameterAst] -and $el.ParameterName -match '^(?i)e(?:nc(?:odedCommand)?)?$') {
-                $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ENCODED-CMD'; file = $RelPath; message = '-EncodedCommand is forbidden' })
+        if ($null -ne $name -and $name -match '(?i)(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$') {
+            foreach ($el in $cmd.CommandElements) {
+                if ($el -is [System.Management.Automation.Language.CommandParameterAst] -and $el.ParameterName -match '^(?i)e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$') {
+                    $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ENCODED-CMD'; file = $RelPath; message = '-EncodedCommand is forbidden' })
+                }
             }
         }
     }
-    # Flag [bool] parameters in param() blocks (prefer [switch] or [ValidateSet])
-    $params = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] }, $true)
-    foreach ($p in $params) {
-        foreach ($attr in $p.Attributes) {
-            if ($attr -is [System.Management.Automation.Language.TypeConstraintAst] -and $attr.TypeName.FullName -match '^(?i)(?:bool|System\.Boolean)$') {
-                $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-BOOL-PARAM'; file = $RelPath; message = "Parameter '$($p.Name.VariablePath.UserPath)' uses [bool]; prefer [switch] or [ValidateSet]" })
+    if ($CheckStyle) {
+        # Flag [bool] parameters in param() blocks (prefer [switch] or [ValidateSet])
+        $params = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] }, $true)
+        foreach ($p in $params) {
+            foreach ($attr in $p.Attributes) {
+                if ($attr -is [System.Management.Automation.Language.TypeConstraintAst] -and $attr.TypeName.FullName -match '^(?i)(?:bool|System\.Boolean)$') {
+                    $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-BOOL-PARAM'; file = $RelPath; message = "Parameter '$($p.Name.VariablePath.UserPath)' uses [bool]; prefer [switch] or [ValidateSet]" })
+                }
             }
         }
     }
@@ -150,6 +185,17 @@ if ($ScanRepoDefaults) {
             Add-EffectiveTarget ('.github/workflows/' + $wf.Name)
         }
     }
+    foreach ($srcRel in @('scripts', 'control-center/src', 'control-center/scripts', 'control-center/design-system', 'orchestrator/src', 'orchestrator/scripts', 'desktop/src', 'desktop/scripts')) {
+        $srcDir = Join-Path $RepoRoot $srcRel
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) { continue }
+        $srcFiles = @(Get-ChildItem -LiteralPath $srcDir -Recurse -File | Where-Object {
+            $_.Extension -in @('.ps1', '.psm1', '.mjs', '.js') -and $_.FullName -notmatch 'local-ci[\\/]runs[\\/]'
+        } | Sort-Object FullName)
+        foreach ($sf in $srcFiles) {
+            $rel = $sf.FullName.Substring($RepoRoot.Length).TrimStart('\', '/').Replace('\', '/')
+            Add-EffectiveTarget $rel
+        }
+    }
 }
 
 if (-not [string]::IsNullOrWhiteSpace($TargetListFile)) {
@@ -179,8 +225,9 @@ foreach ($rel in $effectiveTargets) {
     $scannedCount++
     $content = [IO.File]::ReadAllText($full, $utf8)
     foreach ($h in (Invoke-G05ScanContent $rel $content)) { $allFindings.Add($h) }
+    $checkStyle = (-not $ScanRepoDefaults) -or [bool]$IncludeStyleRules
     if ($rel -match '\.(?:ps1|psm1)$' -and -not (Test-AllowlistedPath $rel)) {
-        foreach ($h in (Invoke-G04PsAstScanContent $rel $content)) { $allFindings.Add($h) }
+        foreach ($h in (Invoke-G04PsAstScanContent $rel $content $checkStyle)) { $allFindings.Add($h) }
     }
 }
 

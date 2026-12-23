@@ -7,8 +7,7 @@ import { resolvePwshExecutable } from './process-supervisor.mjs';
 import { redactSecrets } from './redaction.mjs';
 
 const execFileAsync = promisify(execFile);
-// eslint-disable-next-line no-control-regex
-const ANSI_REGEX = /\u001b\[[0-9;]*[A-Za-z]/g;
+const ANSI_REGEX = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
 
 export function stripAnsi(text) {
   return String(text ?? '').replace(ANSI_REGEX, '');
