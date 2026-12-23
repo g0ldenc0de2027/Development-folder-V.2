@@ -39,6 +39,7 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     { id: 'act:usage', label: 'Команда: Пересчитать токены и стоимость (Сегодня/7д/30д)', meta: 'ИИ-Флот', kind: 'quick-tool', tool: 'app_refresh_usage' },
     { id: 'act:doctor', label: 'Команда: Запустить диагностику среды (df doctor)', meta: 'Проекты', kind: 'quick-tool', tool: 'app_run_doctor' },
     { id: 'act:prs', label: 'Команда: Обновить открытые PR и Hosted CI', meta: 'Конвейер', kind: 'quick-tool', tool: 'app_refresh_prs' },
+    { id: 'act:skills-rules', label: 'Перейти: SKILLS and RULES (навыки и правила DF)', meta: 'Оператор', kind: 'open-skills-rules' },
     { id: 'act:add-ai', label: 'Добавить новый ИИ / IDE провайдер...', meta: 'ИИ-Флот', kind: 'open-add-provider' },
     { id: 'act:add-ext', label: 'Добавить новую команду-расширение Папки разработчика...', meta: 'Эталон', kind: 'open-add-extension' },
   );

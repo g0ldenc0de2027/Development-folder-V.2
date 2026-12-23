@@ -238,3 +238,41 @@ test('T-472: ticket preview freezes selected instructions and does not enable ex
   state.createAiTicketModal = true;
   assert.doesNotMatch(renderAppModals(state), /Example|· rule-1\]/);
 });
+
+test('T-520: SKILLS and RULES direct nav, Engineer tab exits operatorMode, single-line signal ribbon & zcode store', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const ccRoot = path.resolve(import.meta.dirname, '..');
+  const uiDir = path.join(ccRoot, 'src', 'ui');
+  const css = await fs.readFile(path.join(uiDir, 'styles.css'), 'utf8');
+  const appJs = await fs.readFile(path.join(uiDir, 'app.mjs'), 'utf8');
+  const clickJs = await fs.readFile(path.join(uiDir, 'views', 'app-click-handler.mjs'), 'utf8');
+  const cmdkJs = await fs.readFile(path.join(uiDir, 'command-palette.mjs'), 'utf8');
+  const zcodePath = path.join(ccRoot, 'scripts', 'zcode-cli.mjs');
+  const zcodeJs = await fs.readFile(zcodePath, 'utf8');
+
+  // Sticky top chrome dynamic height + single-line ribbon
+  assert.match(css, /--cc-top-chrome-h:\s*84px;/);
+  assert.match(css, /\.cc-sidebar\s*\{[^}]*top:\s*var\(--cc-top-chrome-h\);[^}]*height:\s*calc\(100vh - var\(--cc-top-chrome-h\)\);/);
+  assert.match(css, /\.cc-signal-ribbon\s*\{[^}]*flex-wrap:\s*nowrap;/);
+  assert.match(css, /\.signal-strip\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/);
+
+  // Direct SKILLS and RULES entry points + app.mjs LOC budget
+  assert.match(appJs, /data-action="open-skills-rules"/);
+  assert.match(appJs, /--cc-top-chrome-h/);
+  assert.match(cmdkJs, /kind:\s*'open-skills-rules'/);
+  const lineCount = appJs.replace(/\r?\n$/, '').split(/\r?\n/).length;
+  assert.ok(lineCount <= 1500, `app.mjs exceeds 1500 LOC (${lineCount})`);
+
+  // Clean mode transitions in click handler (closing stale drawers)
+  assert.match(clickJs, /if \(action === 'switch-group'\)\s*\{[^}]*state\.operatorMode = false;/);
+  assert.match(clickJs, /if \(action === 'switch-tab'\)\s*\{[^}]*state\.operatorMode = false;/);
+  assert.match(clickJs, /if \(action === 'open-skills-rules'\)\s*\{[^}]*state\.signalsDrawerOpen = false;[^}]*state\.selectedTicketId = null;[^}]*state\.operatorMode = true;[^}]*state\.operatorScreen = 'skills-rules';/);
+  assert.match(clickJs, /if \(kind === 'open-skills-rules'\)\s*\{[^}]*state\.signalsDrawerOpen = false;[^}]*state\.selectedTicketId = null;[^}]*state\.operatorMode = true;[^}]*state\.operatorScreen = 'skills-rules';/);
+
+  // Upstreamed ZCode atomic credential store patch + syntax check
+  assert.match(zcodeJs, /ensureCliCredentialStore\(env\)/);
+  assert.match(zcodeJs, /flag:\s*'wx'/);
+  assert.match(zcodeJs, /EEXIST/);
+  assert.match(zcodeJs, /ZCODE_CREDENTIAL_SECRET_FILE/);
+  execFileSync(process.execPath, ['--check', zcodePath]);
+});
