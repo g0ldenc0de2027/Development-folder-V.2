@@ -67,21 +67,25 @@ function serializeFileMutation(filePath, fn) {
           try {
             const st = fs.statSync(lockPath);
             if (Date.now() - st.mtimeMs > 30_000) {
-              // Only reclaim an aged lock if its recorded owner PID is provably dead (ESRCH) — CDX-006.
-              let ownerAlive = false;
+              // Tri-state owner check (CDX-006 / T-522): reclaim ONLY on provably DEAD (ESRCH).
+              let ownerState = 'UNKNOWN';
               try {
                 const rawOwner = fs.readFileSync(lockPath, 'utf8').trim();
                 const ownerPid = Number.parseInt(rawOwner.split(':')[0], 10);
                 if (Number.isInteger(ownerPid) && ownerPid > 0) {
                   try {
                     process.kill(ownerPid, 0);
-                    ownerAlive = true;
+                    ownerState = 'ALIVE';
                   } catch (sigErr) {
-                    if (sigErr?.code === 'EPERM') ownerAlive = true;
+                    if (sigErr?.code === 'ESRCH') ownerState = 'DEAD';
+                    else if (sigErr?.code === 'EPERM') ownerState = 'ALIVE';
+                    else ownerState = 'UNKNOWN';
                   }
                 }
-              } catch { /* unreadable/removed lock handled below */ }
-              if (!ownerAlive) {
+              } catch {
+                ownerState = 'UNKNOWN';
+              }
+              if (ownerState === 'DEAD') {
                 fs.unlinkSync(lockPath);
                 continue;
               }

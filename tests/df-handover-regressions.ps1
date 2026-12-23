@@ -1120,9 +1120,36 @@ try {
         $decommStubCodes = @($decommStub.findings | ForEach-Object { $_['code'] })
         Assert-That ($decommStub.status -ceq 'fail' -and ($decommStubCodes -ccontains 'DECOMM_CLEANROOM_NOT_VERIFIED') -and ($decommStubCodes -ccontains 'DECOMM_BACKUP_MISSING')) 'T-517 KMI-002: decommissioning rejects trivial stub JSON reports'
         [IO.File]::WriteAllText($crReportJson, '{"schemaVersion":1,"status":"pass","errorCount":0,"findings":[]}' + "`n", $utf8)
+        # Synthetic 64x'a' WITHOUT a real ZIP archive MUST FAIL (T-522 KMI-002)
         [IO.File]::WriteAllText($bakManJson, ('{"schemaVersion":1,"fileCount":3,"archiveSha256":"' + ('a' * 64) + '"}') + "`n", $utf8)
-        $decommPass = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson
-        Assert-That ($decommPass.status -ceq 'pass' -and $decommPass.readyForDecommission -and $decommPass.uncheckedItems -eq 0) 'P10: Test-DfDecommissioningReadiness passes when checklist, cleanroom, and backup are verified'
+        $decommNoZip = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson
+        $decommNoZipCodes = @($decommNoZip.findings | ForEach-Object { $_['code'] })
+        Assert-That ($decommNoZip.status -ceq 'fail' -and -not $decommNoZip.readyForDecommission -and ($decommNoZipCodes -ccontains 'DECOMM_BACKUP_ARCHIVE_MISSING')) 'T-522 KMI-002: decommissioning rejects synthetic archiveSha256 without real ZIP on disk'
+
+        # Create a real valid backup ZIP with BACKUP-MANIFEST.json
+        $realBakZip = Join-Path $fixtureRoot 'p10-real-backup.zip'
+        $bzFs = [IO.File]::Open($realBakZip, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+        try {
+            $bzZip = [IO.Compression.ZipArchive]::new($bzFs, [IO.Compression.ZipArchiveMode]::Create, $false, $utf8)
+            try {
+                $bmEntry = $bzZip.CreateEntry('BACKUP-MANIFEST.json')
+                $bmSw = [IO.StreamWriter]::new($bmEntry.Open(), $utf8)
+                $bmSw.Write('{"schemaVersion":1,"fileCount":1}' + "`n")
+                $bmSw.Dispose()
+            } finally { $bzZip.Dispose() }
+        } finally { $bzFs.Dispose() }
+        $realBakSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $realBakZip).Hash.ToLowerInvariant()
+
+        # Mismatched SHA-256 against real ZIP MUST FAIL
+        [IO.File]::WriteAllText($bakManJson, ('{"schemaVersion":1,"fileCount":1,"archiveSha256":"' + ('b' * 64) + '"}') + "`n", $utf8)
+        $decommBadSha = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson -BackupArchivePath $realBakZip
+        $decommBadShaCodes = @($decommBadSha.findings | ForEach-Object { $_['code'] })
+        Assert-That ($decommBadSha.status -ceq 'fail' -and ($decommBadShaCodes -ccontains 'DECOMM_BACKUP_SHA_MISMATCH')) 'T-522 KMI-002: decommissioning rejects backup ZIP with mismatched SHA-256'
+
+        # Matching real ZIP + manifest MUST PASS
+        [IO.File]::WriteAllText($bakManJson, ('{"schemaVersion":1,"fileCount":1,"archiveSha256":"' + $realBakSha + '"}') + "`n", $utf8)
+        $decommPass = Test-DfDecommissioningReadiness -ProjectRoot $decommDir -CleanRoomReportPath $crReportJson -BackupManifestPath $bakManJson -BackupArchivePath $realBakZip
+        Assert-That ($decommPass.status -ceq 'pass' -and $decommPass.readyForDecommission -and $decommPass.uncheckedItems -eq 0) 'P10: Test-DfDecommissioningReadiness passes when checklist, cleanroom, and real backup ZIP are verified'
         $decommNoArgs = Test-DfDecommissioningReadiness -ProjectRoot $decommDir
         $decommNoCodes = @($decommNoArgs.findings | ForEach-Object { $_['code'] })
         Assert-That ($decommNoArgs.status -ceq 'fail' -and -not $decommNoArgs.readyForDecommission -and ($decommNoCodes -ccontains 'DECOMM_CLEANROOM_NOT_VERIFIED') -and ($decommNoCodes -ccontains 'DECOMM_BACKUP_MISSING')) 'T-504 KMI-003: decommissioning fails closed with cleanroom and backup ERRORs when paths omitted'

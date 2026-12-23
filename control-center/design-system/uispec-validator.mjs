@@ -9,6 +9,15 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REGISTRY = JSON.parse(fs.readFileSync(path.join(HERE, 'registry.json'), 'utf8'));
 
 const REQUIRED_DATA_STATES = ['default', 'loading', 'empty', 'error'];
+const ALLOWED_DECLARED_STATES = new Set([
+  'default', 'hover', 'active', 'focus-visible', 'disabled',
+  'loading', 'empty', 'error', 'partial', 'success',
+  'no-permission', 'offline', 'stale', 'optimistic', 'rate-limited',
+]);
+const ALLOWED_RIGHTS_STATUS = new Set(['cleared', 'verified', 'local-svg', 'unknown', 'restricted']);
+const ROOT_KEYS = new Set(['$schema', 'schema_id', 'project_id', 'direction_lock_id', 'archetype', 'rights_status', 'locales', 'declared_states', 'routes']);
+const ROUTE_KEYS = new Set(['id', 'path', 'nav_depth', 'card_nesting_depth', 'zones']);
+const ZONE_KEYS = new Set(['zone_id', 'primary_cta_count', 'primary_cta_label', 'components']);
 const STOP_WORDS_RE = /(?:бесшовн|революционн|синерг|next-gen ai-powered|lorem ipsum)/i;
 
 function finding(pass, pathStr, severity, observation, impact, action) {
@@ -19,9 +28,22 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
   const issues = [];
   const regMap = new Map((registry?.components || []).map((c) => [c.id, c]));
 
-  // Pass 1: Schema & structural shape
-  if (!uiSpec || typeof uiSpec !== 'object' || uiSpec.schema_id !== 'design.uispec.v1') {
+  // Pass 1: Schema & structural shape (exact parity with contracts/design.uispec.v1.schema.json)
+  if (!uiSpec || typeof uiSpec !== 'object' || Array.isArray(uiSpec) || uiSpec.schema_id !== 'design.uispec.v1') {
     issues.push(finding(1, '$.schema_id', 'blocker', 'Неверный или отсутствующий schema_id (ожидается design.uispec.v1)', 'Невозможно гарантировать контракт экрана', 'Укажите schema_id: "design.uispec.v1"'));
+  }
+  if (!uiSpec || typeof uiSpec.project_id !== 'string' || uiSpec.project_id.length < 1) {
+    issues.push(finding(1, '$.project_id', 'blocker', 'Отсутствует обязательный project_id', 'Нарушает схему design.uispec.v1', 'Укажите непустую строку project_id'));
+  }
+  if (!uiSpec || typeof uiSpec.direction_lock_id !== 'string' || uiSpec.direction_lock_id.length < 1) {
+    issues.push(finding(1, '$.direction_lock_id', 'blocker', 'Отсутствует обязательный direction_lock_id', 'Нет трассировки к решению G4 (схема design.uispec.v1)', 'Укажите direction_lock_id из design-dna.json'));
+  }
+  if (uiSpec && typeof uiSpec === 'object' && !Array.isArray(uiSpec)) {
+    for (const k of Object.keys(uiSpec)) {
+      if (!ROOT_KEYS.has(k)) {
+        issues.push(finding(1, `$.${k}`, 'blocker', `Неизвестное поле "${k}" в корне UI Spec`, 'Схема design.uispec.v1 запрещает additionalProperties', `Удалите лишнее поле "${k}"`));
+      }
+    }
   }
   if (!Array.isArray(uiSpec?.routes) || uiSpec.routes.length === 0) {
     issues.push(finding(1, '$.routes', 'blocker', 'Отсутствует список маршрутов (routes)', 'Нет экранной структуры для сборки', 'Добавьте минимум один маршрут в routes[]'));
@@ -31,28 +53,55 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
   const routes = Array.isArray(uiSpec?.routes) ? uiSpec.routes : [];
   routes.forEach((route, rIdx) => {
     const rPath = `$.routes[${rIdx}]`;
-    // Pass 3: Composition & IA depth (<= 3 levels)
-    if (typeof route.nav_depth !== 'number' || !Number.isFinite(route.nav_depth) || route.nav_depth < 1 || route.nav_depth > 3) {
-      issues.push(finding(3, `${rPath}.nav_depth`, 'blocker', `Глубина навигации ${route.nav_depth} выходит за лимит 1..3`, 'Нарушает Правило 7 IA (<= 3 уровней)', 'Сократите вложенность навигации до <= 3'));
+    if (route && typeof route === 'object' && !Array.isArray(route)) {
+      for (const k of Object.keys(route)) {
+        if (!ROUTE_KEYS.has(k)) {
+          issues.push(finding(1, `${rPath}.${k}`, 'blocker', `Неизвестное поле "${k}" в маршруте`, 'Схема design.uispec.v1 запрещает additionalProperties', `Удалите лишнее поле "${k}"`));
+        }
+      }
     }
-    if (typeof route.card_nesting_depth === 'number' && (!Number.isFinite(route.card_nesting_depth) || route.card_nesting_depth < 0 || route.card_nesting_depth > 2)) {
-      issues.push(finding(3, `${rPath}.card_nesting_depth`, 'blocker', `Вложенность карточек ${route.card_nesting_depth} выходит за лимит 0..2`, 'Создаёт матрёшку контейнеров (DS-SLOP-04)', 'Замените вложенные рамки тональным сдвигом или 1px разделителем'));
+    if (typeof route?.id !== 'string' || route.id.length < 1) {
+      issues.push(finding(1, `${rPath}.id`, 'blocker', 'Отсутствует обязательный route.id', 'Нарушает схему design.uispec.v1', 'Укажите непустую строку id'));
+    }
+    if (typeof route?.path !== 'string' || route.path.length < 1) {
+      issues.push(finding(1, `${rPath}.path`, 'blocker', 'Отсутствует обязательный route.path', 'Нарушает схему design.uispec.v1', 'Укажите непустую строку path'));
+    }
+    // Pass 3: Composition & IA depth (<= 3 levels, integer)
+    if (typeof route?.nav_depth !== 'number' || !Number.isInteger(route.nav_depth) || route.nav_depth < 1 || route.nav_depth > 3) {
+      issues.push(finding(3, `${rPath}.nav_depth`, 'blocker', `Глубина навигации ${route?.nav_depth} выходит за лимит integer 1..3`, 'Нарушает Правило 7 IA (<= 3 уровней)', 'Укажите целое число от 1 до 3'));
+    }
+    if (route?.card_nesting_depth !== undefined && (typeof route.card_nesting_depth !== 'number' || !Number.isInteger(route.card_nesting_depth) || route.card_nesting_depth < 0 || route.card_nesting_depth > 2)) {
+      issues.push(finding(3, `${rPath}.card_nesting_depth`, 'blocker', `Вложенность карточек ${route.card_nesting_depth} выходит за лимит integer 0..2`, 'Создаёт матрёшку контейнеров (DS-SLOP-04)', 'Укажите целое число от 0 до 2'));
     }
 
-    const zones = Array.isArray(route.zones) ? route.zones : [];
+    const zones = Array.isArray(route?.zones) ? route.zones : [];
     if (zones.length === 0) {
       issues.push(finding(3, `${rPath}.zones`, 'blocker', 'У маршрута отсутствуют зоны (zones)', 'Пустая композиция экрана', 'Объявите хотя бы одну зону в zones[]'));
     }
     zones.forEach((zone, zIdx) => {
       const zPath = `${rPath}.zones[${zIdx}]`;
-      // Pass 4: UX hierarchy (<= 1 primary CTA per zone) + CTA label length
-      if (typeof zone.primary_cta_count !== 'number' || !Number.isFinite(zone.primary_cta_count) || zone.primary_cta_count < 0 || zone.primary_cta_count > 1) {
-        issues.push(finding(4, `${zPath}.primary_cta_count`, 'blocker', `В зоне объявлено ${zone.primary_cta_count} primary CTA (допустимо 0..1)`, 'Пользователь теряет главное действие (Правило 7)', 'Оставьте ровно один primary CTA на зону'));
+      if (zone && typeof zone === 'object' && !Array.isArray(zone)) {
+        for (const k of Object.keys(zone)) {
+          if (!ZONE_KEYS.has(k)) {
+            issues.push(finding(1, `${zPath}.${k}`, 'blocker', `Неизвестное поле "${k}" в зоне`, 'Схема design.uispec.v1 запрещает additionalProperties', `Удалите лишнее поле "${k}"`));
+          }
+        }
       }
-      if (typeof zone.primary_cta_label === 'string' && zone.primary_cta_label.length > 28) {
-        issues.push(finding(4, `${zPath}.primary_cta_label`, 'warn', `Текст кнопки "${zone.primary_cta_label}" длиннее 28 символов`, 'Ломает компактность и расширение текста +35%', 'Сократите до формулы «глагол + объект» (<= 28 симв.)'));
+      if (typeof zone?.zone_id !== 'string' || zone.zone_id.length < 1) {
+        issues.push(finding(1, `${zPath}.zone_id`, 'blocker', 'Отсутствует обязательный zone.zone_id', 'Нарушает схему design.uispec.v1', 'Укажите непустую строку zone_id'));
       }
-      const comps = Array.isArray(zone.components) ? zone.components : [];
+      // Pass 4: UX hierarchy (<= 1 primary CTA per zone, integer) + CTA label length
+      if (typeof zone?.primary_cta_count !== 'number' || !Number.isInteger(zone.primary_cta_count) || zone.primary_cta_count < 0 || zone.primary_cta_count > 1) {
+        issues.push(finding(4, `${zPath}.primary_cta_count`, 'blocker', `В зоне объявлено ${zone?.primary_cta_count} primary CTA (допустимо integer 0..1)`, 'Пользователь теряет главное действие (Правило 7)', 'Оставьте целое 0 или 1 primary CTA на зону'));
+      }
+      if (zone?.primary_cta_label !== undefined) {
+        if (typeof zone.primary_cta_label !== 'string' || zone.primary_cta_label.length < 1 || zone.primary_cta_label.length > 64) {
+          issues.push(finding(4, `${zPath}.primary_cta_label`, 'blocker', 'Текст кнопки primary_cta_label должен быть строкой длиной 1..64', 'Нарушает схему design.uispec.v1', 'Задайте непустой label длиной не более 64 символов'));
+        } else if (zone.primary_cta_label.length > 28) {
+          issues.push(finding(4, `${zPath}.primary_cta_label`, 'warn', `Текст кнопки "${zone.primary_cta_label}" длиннее 28 символов`, 'Ломает компактность и расширение текста +35%', 'Сократите до формулы «глагол + объект» (<= 28 симв.)'));
+        }
+      }
+      const comps = Array.isArray(zone?.components) ? zone.components : [];
       comps.forEach((compId, cIdx) => {
         const comp = regMap.get(compId);
         if (!comp) {
@@ -64,15 +113,29 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
     });
   });
 
-  // Pass 4b & Pass 5: Mandatory states + 10 locales / RTL readiness
-  const declaredStates = new Set(Array.isArray(uiSpec?.declared_states) ? uiSpec.declared_states : []);
+  // Pass 4b & Pass 5: Mandatory states + enum/uniqueness + 10 locales / RTL readiness
+  const declaredArr = Array.isArray(uiSpec?.declared_states) ? uiSpec.declared_states : [];
+  const declaredStates = new Set();
+  for (const st of declaredArr) {
+    if (typeof st !== 'string' || !ALLOWED_DECLARED_STATES.has(st)) {
+      issues.push(finding(4, '$.declared_states', 'blocker', `Недопустимое состояние "${st}" в declared_states`, 'Нарушает enum схемы design.uispec.v1', 'Используйте только допустимые значения declared_states'));
+    } else if (declaredStates.has(st)) {
+      issues.push(finding(4, '$.declared_states', 'blocker', `Дублирующееся состояние "${st}" в declared_states`, 'Схема требует uniqueItems', `Удалите дубликат "${st}"`));
+    }
+    declaredStates.add(st);
+  }
   for (const reqState of REQUIRED_DATA_STATES) {
     if (!declaredStates.has(reqState)) {
       issues.push(finding(4, '$.declared_states', 'blocker', `Не объявлено обязательное состояние "${reqState}"`, 'Нарушает контракт полноты состояний (Правило 7)', `Добавьте "${reqState}" в declared_states`));
     }
   }
-  if (Array.isArray(uiSpec?.locales)) {
-    if (!uiSpec.locales.includes('ar')) {
+  if (uiSpec?.archetype !== undefined && (typeof uiSpec.archetype !== 'string' || uiSpec.archetype.length < 1)) {
+    issues.push(finding(1, '$.archetype', 'blocker', 'Поле archetype должно быть непустой строкой', 'Нарушает схему design.uispec.v1', 'Укажите непустую строку archetype'));
+  }
+  if (uiSpec?.locales !== undefined) {
+    if (!Array.isArray(uiSpec.locales) || !uiSpec.locales.every((l) => typeof l === 'string' && l.length >= 2)) {
+      issues.push(finding(5, '$.locales', 'blocker', 'Поле locales должно быть массивом строк длиной >= 2', 'Нарушает схему design.uispec.v1', 'Укажите коды локалей, например ["ru", "en", "ar"]'));
+    } else if (!uiSpec.locales.includes('ar')) {
       issues.push(finding(5, '$.locales', 'warn', 'В списке локалей отсутствует "ar" (RTL)', 'Требуется архитектура под 10 локалей Правила 15', 'Добавьте поддержку "ar" RTL и <bdi> изоляции'));
     }
   }
@@ -82,14 +145,15 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
     if (uiSpec?.archetype && uiSpec.archetype !== dna.archetype) {
       issues.push(finding(6, '$.archetype', 'blocker', `Нарушен Direction Lock: UI Spec "${uiSpec.archetype}" != DNA "${dna.archetype}"`, 'Экран дрейфует от утверждённого на G4 направления', `Приведите archetype в соответствие с "${dna.archetype}"`));
     }
-    if (!uiSpec?.direction_lock_id) {
-      issues.push(finding(6, '$.direction_lock_id', 'blocker', 'Не привязан direction_lock_id к утверждённому DNA', 'Нет трассировки к решению G4', 'Укажите direction_lock_id из design-dna.json'));
-    }
   }
 
   // Pass 7: Anti-Slop & IP Rights policy
-  if (uiSpec?.rights_status === 'unknown' || uiSpec?.rights_status === 'restricted') {
-    issues.push(finding(7, '$.rights_status', 'blocker', `Неподтверждённые или ограниченные права на ассет (rights_status: ${uiSpec.rights_status})`, 'Блокирует релиз по политике IP', 'Замените на cleared ассет или локальный SVG'));
+  if (uiSpec?.rights_status !== undefined) {
+    if (typeof uiSpec.rights_status !== 'string' || !ALLOWED_RIGHTS_STATUS.has(uiSpec.rights_status)) {
+      issues.push(finding(7, '$.rights_status', 'blocker', `Недопустимый rights_status "${uiSpec.rights_status}"`, 'Нарушает enum схемы design.uispec.v1', 'Укажите cleared, verified или local-svg'));
+    } else if (uiSpec.rights_status === 'unknown' || uiSpec.rights_status === 'restricted') {
+      issues.push(finding(7, '$.rights_status', 'blocker', `Неподтверждённые или ограниченные права на ассет (rights_status: ${uiSpec.rights_status})`, 'Блокирует релиз по политике IP', 'Замените на cleared ассет или локальный SVG'));
+    }
   }
   if (STOP_WORDS_RE.test(JSON.stringify(uiSpec || {}))) {
     issues.push(finding(7, '$', 'warn', 'В UI Spec обнаружены стоп-слова или Lorem Ipsum', 'Снижает доверие и портит UX-копирайт (DS-SLOP-20)', 'Замените клише на конкретные предметные формулировки'));

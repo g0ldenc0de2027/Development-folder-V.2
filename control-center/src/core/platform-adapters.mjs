@@ -532,7 +532,7 @@ export function isBlockedSsrfAddress(hostOrIp) {
   return v4 ? isBlockedIpv4(v4) : false;
 }
 
-async function assertSafeOutboundUrl(urlObj, { allowLoopbackForTest = false, allowedHosts = null } = {}) {
+async function assertSafeOutboundUrl(urlObj, { allowLoopbackForTest = false, allowedHosts = null, deadlineMs = null, dnsLookupFn = dns.lookup } = {}) {
   if (!['http:', 'https:'].includes(urlObj.protocol)) {
     throw new Error(`SAFE_HTTP_PROTOCOL_BLOCKED:${urlObj.protocol}`);
   }
@@ -551,7 +551,25 @@ async function assertSafeOutboundUrl(urlObj, { allowLoopbackForTest = false, all
   }
   const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   if (net.isIP(bareHost) === 0) {
-    const records = await dns.lookup(bareHost, { all: true, verbatim: true });
+    let records;
+    if (Number.isFinite(deadlineMs)) {
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 0) throw new Error('SAFE_HTTP_TIMEOUT');
+      let dnsTimer;
+      try {
+        records = await Promise.race([
+          dnsLookupFn(bareHost, { all: true, verbatim: true }),
+          new Promise((_, reject) => {
+            dnsTimer = setTimeout(() => reject(new Error('SAFE_HTTP_TIMEOUT')), remaining);
+            dnsTimer.unref?.();
+          }),
+        ]);
+      } finally {
+        clearTimeout(dnsTimer);
+      }
+    } else {
+      records = await dnsLookupFn(bareHost, { all: true, verbatim: true });
+    }
     if (!records || records.length === 0) {
       throw new Error(`SAFE_HTTP_DNS_EMPTY:${host}`);
     }
@@ -708,6 +726,7 @@ export async function safeFetch(urlStr, options = {}) {
     idempotencyKey = null,
     allowedHosts = null,
     allowLoopbackForTest = false,
+    dnsLookupFn = dns.lookup,
   } = options;
 
   let currentMethod = String(method).toUpperCase();
@@ -727,7 +746,7 @@ export async function safeFetch(urlStr, options = {}) {
     if (remainingMs <= 0) {
       throw new Error('SAFE_HTTP_TIMEOUT');
     }
-    const pinnedIp = await assertSafeOutboundUrl(currentUrl, { allowLoopbackForTest, allowedHosts });
+    const pinnedIp = await assertSafeOutboundUrl(currentUrl, { allowLoopbackForTest, allowedHosts, deadlineMs: overallDeadlineMs, dnsLookupFn });
     const hasCurrentIdempKey = Object.keys(currentHeaders).some((k) => k.toLowerCase() === 'idempotency-key' && String(currentHeaders[k] || '').trim().length > 0);
     const canRetry = IDEMPOTENT_METHODS.has(currentMethod) || hasCurrentIdempKey;
     const controller = new AbortController();
@@ -753,7 +772,7 @@ export async function safeFetch(urlStr, options = {}) {
         }
         const prevOrigin = currentUrl.origin;
         const nextUrl = new URL(location, currentUrl);
-        await assertSafeOutboundUrl(nextUrl, { allowLoopbackForTest, allowedHosts });
+        await assertSafeOutboundUrl(nextUrl, { allowLoopbackForTest, allowedHosts, deadlineMs: overallDeadlineMs, dnsLookupFn });
         if (nextUrl.origin !== prevOrigin) {
           currentHeaders = stripSensitiveHeadersForCrossOrigin(currentHeaders);
           if (currentMethod !== 'GET' && currentMethod !== 'HEAD') {

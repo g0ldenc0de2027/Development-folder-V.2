@@ -94,3 +94,42 @@ test('unreadable pause error and failed audit cannot mask a successful stop', as
   assert.equal(result.stoppedCount, 1);
   assert.equal(result.failedCount, 0);
 });
+
+test('T-522 CDX-006: cache-engine reclaims aged lock ONLY on provably DEAD PID, preserves UNKNOWN owner lock', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { LocalCasCache } = await import('../src/core/cache-engine.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't522-cas-lock-'));
+  try {
+    const cas = new LocalCasCache({ store: { roots: { dataDir: dir } } });
+    assert.ok(cas.cacheFilePath, 'cacheFilePath must be defined');
+    const lockPath = `${cas.cacheFilePath}.lock`;
+    const oldTime = new Date(Date.now() - 60_000);
+
+    // 1. Confirmed DEAD PID (ESRCH) -> reclaimed cleanly via public API
+    fs.writeFileSync(lockPath, `999999999:${Date.now()}\n`, 'utf8');
+    fs.utimesSync(lockPath, oldTime, oldTime);
+    const putRes = await cas.put({ key: 't522-key', value: 'reclaimed' });
+    assert.equal(putRes.ok, true);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 2. Corrupt/unparseable PID (UNKNOWN) -> NOT reclaimed; times out fail-closed
+    fs.writeFileSync(lockPath, 'not-a-pid\n', 'utf8');
+    fs.utimesSync(lockPath, oldTime, oldTime);
+    const origNow = Date.now;
+    let calls = 0;
+    try {
+      Date.now = () => {
+        calls += 1;
+        return origNow() + (calls > 3 ? 20_000 : 0);
+      };
+      await assert.rejects(() => cas.put({ key: 't522-key-2', value: 'bad' }), { code: 'ERR_CACHE_LOCK_TIMEOUT' });
+    } finally {
+      Date.now = origNow;
+    }
+    assert.equal(fs.existsSync(lockPath), true, 'UNKNOWN owner aged lock must NOT be unlinked');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

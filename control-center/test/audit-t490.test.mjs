@@ -455,10 +455,14 @@ test('DS-P2-4: combobox clamps/resets highlightedIndex when options shrink or be
 test('DS-P2-5: validateUiSpec flags NaN/Infinity numeric fields and rights_status "restricted" as blockers', () => {
   const base = {
     schema_id: 'design.uispec.v1',
+    project_id: 'alpha',
+    direction_lock_id: 'dna-lock-1',
     routes: [
       {
+        id: 'home',
+        path: '/',
         nav_depth: 2,
-        zones: [{ primary_cta_count: 1, components: ['primary-button'] }],
+        zones: [{ zone_id: 'main', primary_cta_count: 1, components: ['primary-button'] }],
       },
     ],
     declared_states: ['default', 'loading', 'empty', 'error'],

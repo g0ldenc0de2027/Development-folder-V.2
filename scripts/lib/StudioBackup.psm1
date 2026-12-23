@@ -244,6 +244,7 @@ function Invoke-DfBackupRun {
 
     $sqliteSnapStage = $null
     $sqliteSnapshotCount = 0
+    $sqliteSources = [Collections.Generic.List[object]]::new()
     $sqlitePrimaryErr = $null
     try {
         if ($null -ne $SqliteDbSnapshots -and $SqliteDbSnapshots.Count -gt 0) {
@@ -264,6 +265,11 @@ function Invoke-DfBackupRun {
                     if ($seenArchivePaths.Add($archPath)) {
                         Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $dbSrc -List $items
                         $sqliteSnapshotCount++
+                        $relSrc = $null
+                        if ($dbSrc.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                            $relSrc = $dbSrc.Substring($srcNorm.Length).Replace('\', '/')
+                        }
+                        $sqliteSources.Add([ordered]@{ key = $keyStr; relPath = $relSrc })
                     }
                 } else {
                     $snapOut = Join-Path $sqliteSnapStage.Payload "$keyStr.sqlite"
@@ -299,6 +305,11 @@ function Invoke-DfBackupRun {
                     if ($seenArchivePaths.Add($archPath)) {
                         Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $snapOut -List $items
                         $sqliteSnapshotCount++
+                        $relSrc = $null
+                        if ($dbSrc.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                            $relSrc = $dbSrc.Substring($srcNorm.Length).Replace('\', '/')
+                        }
+                        $sqliteSources.Add([ordered]@{ key = $keyStr; relPath = $relSrc })
                     }
                 }
             }
@@ -344,6 +355,7 @@ function Invoke-DfBackupRun {
                 createdAtUtc        = [DateTimeOffset]::UtcNow.ToString('o')
                 includeInbox        = [bool]$IncludeInbox
                 sqliteSnapshotCount = $sqliteSnapshotCount
+                sqliteSources       = @($sqliteSources)
                 fileCount           = $manifestFiles.Count
                 totalBytes          = $totalBytes
                 files               = $manifestFiles
@@ -1211,25 +1223,79 @@ function Test-DfBackupRestoreDrill {
         if ($Strict -and -not $snapshotMatch) {
             throw ('BACKUP_DRILL_SNAPSHOT_DRIFT:' + ($rpoMismatchPaths -join ','))
         }
-        $liveSqliteCount = 0
+        # Recursive live SQLite discovery (skipping reparse points) & set-difference coverage (KMI-003 / KMI-012 / T-522)
+        $sourceRootSep = $source.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+        $liveSqlitePaths = [Collections.Generic.List[string]]::new()
         foreach ($sqlSub in @('orchestrator/data', 'data')) {
             $sqlDir = Join-Path $source $sqlSub
-            if ([IO.Directory]::Exists($sqlDir)) {
-                $liveSqliteCount += @(Get-ChildItem -LiteralPath $sqlDir -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue).Count
+            if (-not [IO.Directory]::Exists($sqlDir)) { continue }
+            $stack = [Collections.Generic.Stack[string]]::new()
+            $stack.Push($sqlDir)
+            while ($stack.Count -gt 0) {
+                $curDir = $stack.Pop()
+                $dirInfo = [IO.DirectoryInfo]::new($curDir)
+                if (($dirInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                foreach ($f in $dirInfo.EnumerateFiles('*.sqlite')) {
+                    if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    if ($f.FullName.StartsWith($sourceRootSep, [StringComparison]::OrdinalIgnoreCase)) {
+                        $liveSqlitePaths.Add($f.FullName.Substring($sourceRootSep.Length).Replace('\', '/'))
+                    }
+                }
+                foreach ($sub in $dirInfo.EnumerateDirectories()) {
+                    if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    $stack.Push($sub.FullName)
+                }
             }
         }
         $restoredSqlSnapDir = Join-Path $restored 'sqlite-snapshots'
-        $restoredSqlSnapCount = if ([IO.Directory]::Exists($restoredSqlSnapDir)) {
-            @(Get-ChildItem -LiteralPath $restoredSqlSnapDir -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue).Count
-        } else { 0 }
-        $excludedSqliteCount = [Math]::Max(0, $liveSqliteCount - $restoredSqlSnapCount)
+        $restoredSqlKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $restoredSqlSnapCount = 0
+        if ([IO.Directory]::Exists($restoredSqlSnapDir)) {
+            foreach ($sf in (Get-ChildItem -LiteralPath $restoredSqlSnapDir -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue)) {
+                $restoredSqlSnapCount++
+                $null = $restoredSqlKeys.Add([IO.Path]::GetFileNameWithoutExtension($sf.Name))
+            }
+        }
+        $hasSqliteSources = $false
+        $coveredRelPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $manifestPath = Join-Path $restored 'BACKUP-MANIFEST.json'
+        if ([IO.File]::Exists($manifestPath)) {
+            try {
+                $manObj = [IO.File]::ReadAllText($manifestPath, $script:BackupUtf8) | ConvertFrom-Json -AsHashtable
+                if ($manObj -and $manObj.ContainsKey('sqliteSources') -and $null -ne $manObj['sqliteSources']) {
+                    $hasSqliteSources = $true
+                    foreach ($srcEntry in @($manObj['sqliteSources'])) {
+                        if ($srcEntry -and $srcEntry['key'] -and $restoredSqlKeys.Contains([string]$srcEntry['key']) -and -not [string]::IsNullOrWhiteSpace([string]$srcEntry['relPath'])) {
+                            $null = $coveredRelPaths.Add(([string]$srcEntry['relPath']).Replace('\', '/'))
+                        }
+                    }
+                }
+            } catch {
+                # Unreadable manifest: do not mark any DB covered via sqliteSources.
+            }
+        }
+        $liveStemCounts = @{}
+        foreach ($lp in $liveSqlitePaths) {
+            $st = [IO.Path]::GetFileNameWithoutExtension($lp).ToLowerInvariant()
+            $liveStemCounts[$st] = if ($liveStemCounts.ContainsKey($st)) { [int]$liveStemCounts[$st] + 1 } else { 1 }
+        }
+        $missingSqlitePaths = [Collections.Generic.List[string]]::new()
+        foreach ($lp in $liveSqlitePaths) {
+            if ($coveredRelPaths.Contains($lp)) { continue }
+            $st = [IO.Path]::GetFileNameWithoutExtension($lp).ToLowerInvariant()
+            if (-not $hasSqliteSources -and $liveStemCounts[$st] -eq 1 -and $restoredSqlKeys.Contains($st)) { continue }
+            $missingSqlitePaths.Add($lp)
+        }
+        $excludedSqliteCount = $missingSqlitePaths.Count
         $sqliteCovered = ($excludedSqliteCount -eq 0)
+        $rpoTargetOk = ($snapshotMatch -and $sqliteCovered)
         $result = [pscustomobject][ordered]@{
             integrity            = 'pass'
             snapshotMatch        = $snapshotMatch
-            rpoTargetOk          = $snapshotMatch
+            rpoTargetOk          = $rpoTargetOk
             sqliteCovered        = $sqliteCovered
             excludedSqliteCount  = $excludedSqliteCount
+            missingSqlitePaths   = @($missingSqlitePaths)
             restoredSqliteSnaps  = $restoredSqlSnapCount
             archiveAgeSec        = $archiveAgeSec
             createdAtValid       = $createdAtValid

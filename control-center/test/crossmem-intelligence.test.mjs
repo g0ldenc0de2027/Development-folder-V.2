@@ -418,3 +418,12 @@ test('T-514-8: Hamilton allocation keeps zero-weight media at 0 and UI shows tru
   assert.ok(html.includes('Возможные противоречия (12+):'));
   assert.ok(html.includes('data-action="kb-local-read" data-record-id="b"'));
 });
+
+test('T-522 CDX-012: claim-grounding scans past char 4096 via overlapping sliding windows', () => {
+  const padding = 'абвг '.repeat(1050); // > 5200 chars, no sentence breaks
+  const longSource = `${padding}никогда не удалять резервные копии и таймаут 14 дней`;
+  const claims = extractLiteralClaims(longSource);
+  assert.ok(claims.has('duration:day:14'), `Expected duration:day:14 past char 4096, got ${[...claims]}`);
+  const rescued = rescueUncoveredProhibitions(longSource, 'Всё готово');
+  assert.ok(rescued.some((r) => r.kind === 'prohibition' || r.text.includes('никогда не удалять')), 'Expected prohibition rescue past char 4096');
+});

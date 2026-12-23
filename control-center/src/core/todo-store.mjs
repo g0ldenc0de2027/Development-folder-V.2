@@ -1381,87 +1381,93 @@ export class TodoStore {
         return;
       }
 
-      if (entry.action_type === 'delete_task' && snap.taskId) {
-        this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(snap.taskId);
-        this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(snap.taskId);
-      } else if (entry.action_type === 'restore_task' && snap.taskRow) {
-        this._restoreTaskRowUnlocked(snap.taskRow, snap.stepRows || []);
-      } else if (entry.action_type === 'update_task' && snap.taskRow) {
-        this._restoreTaskRowUnlocked(snap.taskRow, []);
-        if (snap.spawnedTaskId) {
-          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(snap.spawnedTaskId);
-          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(snap.spawnedTaskId);
-        }
-      } else if (entry.action_type === 'toggle_complete' && snap.taskId) {
-        this.db
-          .prepare('UPDATE todo_tasks SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?')
-          .run(snap.prevStatus || 'todo', snap.prevCompletedAt || null, new Date().toISOString(), snap.taskId);
-        if (snap.spawnedTaskId) {
-          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(snap.spawnedTaskId);
-          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(snap.spawnedTaskId);
-        }
-      } else if (entry.action_type === 'restore_list' && snap.listRow) {
-        const l = snap.listRow;
-        this.db
-          .prepare(`
-            INSERT INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-              name = excluded.name,
-              icon = excluded.icon,
-              color = excluded.color,
-              sort_order = excluded.sort_order,
-              created_at = excluded.created_at,
-              updated_at = excluded.updated_at
-          `)
-          .run(l.id, l.name, l.icon, l.color, l.sort_order, l.created_at, new Date().toISOString());
-        for (const tid of snap.taskIds || []) {
-          this.db.prepare('UPDATE todo_tasks SET list_id = ? WHERE id = ?').run(l.id, tid);
-        }
-      } else if (entry.action_type === 'bulk_restore') {
-        const stepsByTask = new Map();
-        for (const s of snap.stepRows || []) {
-          if (!stepsByTask.has(s.task_id)) stepsByTask.set(s.task_id, []);
-          stepsByTask.get(s.task_id).push(s);
-        }
-        for (const r of snap.taskRows || []) {
-          this._restoreTaskRowUnlocked(r, stepsByTask.get(r.id) || []);
-        }
-        for (const spId of snap.spawnedIds || []) {
-          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(spId);
-          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(spId);
-        }
-      } else if (entry.action_type === 'import_rollback') {
-        for (const tid of snap.taskIds || []) {
-          this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(tid);
-          this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(tid);
-        }
-        for (const lid of snap.listIds || []) {
-          this.db.prepare('DELETE FROM todo_lists WHERE id = ?').run(lid);
-        }
-      } else if (entry.action_type === 'step_delete' && snap.stepId) {
-        this.db.prepare('DELETE FROM todo_steps WHERE id = ?').run(snap.stepId);
-        if (snap.taskId) this.syncFts(snap.taskId);
-      } else if (entry.action_type === 'step_toggle' && snap.stepId) {
-        this.db.prepare('UPDATE todo_steps SET completed = ? WHERE id = ?').run(snap.prevCompleted ? 1 : 0, snap.stepId);
-      } else if (entry.action_type === 'step_restore' && snap.stepRow) {
-        const s = snap.stepRow;
-        if (this.db.prepare('SELECT id FROM todo_tasks WHERE id = ?').get(s.task_id)) {
-          this.db
-            .prepare(`
-              INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at)
-              VALUES (?, ?, ?, ?, ?, ?)
-              ON CONFLICT(id) DO UPDATE SET
-                task_id = excluded.task_id,
-                title = excluded.title,
-                completed = excluded.completed,
-                sort_order = excluded.sort_order,
-                created_at = excluded.created_at
-            `)
-            .run(s.id, s.task_id, s.title, s.completed, s.sort_order, s.created_at);
-          this.syncFts(s.task_id);
-        }
+      const isStr = (v) => typeof v === 'string' && v.trim().length > 0;
+      const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+      const isStrList = (v) => Array.isArray(v) && v.length > 0 && v.every(isStr);
+      const delTask = (id) => {
+        this.db.prepare('DELETE FROM todo_fts WHERE task_id = ?').run(id);
+        this.db.prepare('DELETE FROM todo_tasks WHERE id = ?').run(id);
+      };
+      const undoHandlers = {
+        delete_task: { validate: (s) => isStr(s.taskId), apply: (s) => delTask(s.taskId) },
+        restore_task: {
+          validate: (s) => isObj(s.taskRow) && isStr(s.taskRow.id) && (s.stepRows === undefined || Array.isArray(s.stepRows)),
+          apply: (s) => this._restoreTaskRowUnlocked(s.taskRow, Array.isArray(s.stepRows) ? s.stepRows : []),
+        },
+        update_task: {
+          validate: (s) => isObj(s.taskRow) && isStr(s.taskRow.id),
+          apply: (s) => {
+            this._restoreTaskRowUnlocked(s.taskRow, []);
+            if (isStr(s.spawnedTaskId)) delTask(s.spawnedTaskId);
+          },
+        },
+        toggle_complete: {
+          validate: (s) => isStr(s.taskId) && isStr(s.prevStatus),
+          apply: (s) => {
+            this.db.prepare('UPDATE todo_tasks SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?')
+              .run(s.prevStatus, s.prevCompletedAt || null, new Date().toISOString(), s.taskId);
+            if (isStr(s.spawnedTaskId)) delTask(s.spawnedTaskId);
+          },
+        },
+        restore_list: {
+          validate: (s) => isObj(s.listRow) && isStr(s.listRow.id),
+          apply: (s) => {
+            const l = s.listRow;
+            this.db.prepare('INSERT INTO todo_lists (id, name, icon, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon, color = excluded.color, sort_order = excluded.sort_order, created_at = excluded.created_at, updated_at = excluded.updated_at')
+              .run(l.id, l.name, l.icon, l.color, l.sort_order, l.created_at, new Date().toISOString());
+            for (const tid of Array.isArray(s.taskIds) ? s.taskIds : []) {
+              this.db.prepare('UPDATE todo_tasks SET list_id = ? WHERE id = ?').run(l.id, tid);
+            }
+          },
+        },
+        bulk_restore: {
+          validate: (s) => (Array.isArray(s.taskRows) && s.taskRows.length > 0 && s.taskRows.every((r) => isObj(r) && isStr(r.id))) || isStrList(s.spawnedIds),
+          apply: (s) => {
+            const stepsByTask = new Map();
+            for (const st of Array.isArray(s.stepRows) ? s.stepRows : []) {
+              if (!stepsByTask.has(st.task_id)) stepsByTask.set(st.task_id, []);
+              stepsByTask.get(st.task_id).push(st);
+            }
+            for (const r of Array.isArray(s.taskRows) ? s.taskRows : []) this._restoreTaskRowUnlocked(r, stepsByTask.get(r.id) || []);
+            for (const spId of Array.isArray(s.spawnedIds) ? s.spawnedIds : []) delTask(spId);
+          },
+        },
+        import_rollback: {
+          validate: (s) => isStrList(s.taskIds) || isStrList(s.listIds),
+          apply: (s) => {
+            for (const tid of Array.isArray(s.taskIds) ? s.taskIds : []) delTask(tid);
+            for (const lid of Array.isArray(s.listIds) ? s.listIds : []) this.db.prepare('DELETE FROM todo_lists WHERE id = ?').run(lid);
+          },
+        },
+        step_delete: {
+          validate: (s) => isStr(s.stepId),
+          apply: (s) => {
+            this.db.prepare('DELETE FROM todo_steps WHERE id = ?').run(s.stepId);
+            if (isStr(s.taskId)) this.syncFts(s.taskId);
+          },
+        },
+        step_toggle: {
+          validate: (s) => isStr(s.stepId) && (typeof s.prevCompleted === 'boolean' || s.prevCompleted === 0 || s.prevCompleted === 1),
+          apply: (s) => this.db.prepare('UPDATE todo_steps SET completed = ? WHERE id = ?').run(s.prevCompleted ? 1 : 0, s.stepId),
+        },
+        step_restore: {
+          validate: (s) => isObj(s.stepRow) && isStr(s.stepRow.id) && isStr(s.stepRow.task_id),
+          apply: (s) => {
+            const st = s.stepRow;
+            if (!this.db.prepare('SELECT id FROM todo_tasks WHERE id = ?').get(st.task_id)) return;
+            this.db.prepare('INSERT INTO todo_steps (id, task_id, title, completed, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET task_id = excluded.task_id, title = excluded.title, completed = excluded.completed, sort_order = excluded.sort_order, created_at = excluded.created_at')
+              .run(st.id, st.task_id, st.title, st.completed, st.sort_order, st.created_at);
+            this.syncFts(st.task_id);
+          },
+        },
+      };
+
+      const handler = Object.prototype.hasOwnProperty.call(undoHandlers, entry.action_type) ? undoHandlers[entry.action_type] : null;
+      if (!handler || !handler.validate(snap)) {
+        outcome = { undone: false, error: handler ? 'INVALID_UNDO_SNAPSHOT' : 'UNKNOWN_UNDO_ACTION', entryId: entry.id, actionType: entry.action_type };
+        return;
       }
+      handler.apply(snap);
       this.db.prepare('DELETE FROM todo_undo_log WHERE id = ?').run(entry.id);
       outcome = { undone: true, actionType: entry.action_type, label: entry.label };
     });

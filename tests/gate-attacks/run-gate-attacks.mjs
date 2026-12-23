@@ -8,6 +8,8 @@ import { scanPureModuleSource, discoverCoreLayerGraph } from '../../scripts/veri
 import { verifyGuardReachability } from '../../scripts/verify-guard-reachability.mjs';
 import { validateToolExecution, signToolPolicyApproval } from '../../orchestrator/src/runtime/malfex-guard.mjs';
 import { isBlockedSsrfAddress } from '../../control-center/src/core/platform-adapters.mjs';
+import { validateUiSpec } from '../../control-center/design-system/uispec-validator.mjs';
+import { extractLiteralClaims, rescueUncoveredProhibitions } from '../../control-center/src/core/claim-grounding.mjs';
 
 /**
  * Zero-Escape v3.0 — RED Attack Corpus (pure Node 24 built-ins, zero node_modules).
@@ -134,6 +136,26 @@ check('anti-fake-green catches indirect EncodedCommand and unlisted [bool]', () 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// 6. T-522 regressions: uispec-validator rejects float/bogus enum & claim-grounding scans past char 4096
+check('uispec-validator rejects float nav_depth & bogus declared_states', () => {
+  const bad = {
+    schema_id: 'design.uispec.v1',
+    project_id: 'atk',
+    direction_lock_id: 'lock-1',
+    declared_states: ['default', 'loading', 'empty', 'error', 'extra-bogus'],
+    routes: [{ id: 'r1', path: '/', nav_depth: 1.5, zones: [{ zone_id: 'z1', primary_cta_count: 1, components: ['primary-button'] }] }],
+  };
+  const res = validateUiSpec(bad);
+  assert.equal(res.pass, false);
+  assert.ok(res.blockerCount >= 2);
+});
+
+check('claim-grounding rescues prohibition & duration past char 4096', () => {
+  const longLine = `${'абвг '.repeat(1050)}никогда не удалять данные и лимит 14 дней`;
+  assert.ok(extractLiteralClaims(longLine).has('duration:day:14'));
+  assert.ok(rescueUncoveredProhibitions(longLine, 'ок').length >= 1);
 });
 
 console.log(`GATE-ATTACK-CORPUS=PASS vectors=${passed}`);

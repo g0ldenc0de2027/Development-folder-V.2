@@ -115,12 +115,22 @@ export function parseJsonArray(raw) {
   }
 }
 
-export function parseJsonArrayStrict(raw, fieldName = 'json_array') {
-  if (raw === null || raw === undefined) return [];
+export function parseJsonArrayStrict(raw, fieldName = 'json_array', { required = false } = {}) {
+  if (raw === null || raw === undefined) {
+    if (required) {
+      throw new ArbiterError('ERR_CORRUPT_LEDGER_JSON', 500, `Missing required JSON array for "${fieldName}".`);
+    }
+    return [];
+  }
   if (typeof raw !== 'string') {
     throw new ArbiterError('ERR_CORRUPT_LEDGER_JSON', 500, `Expected JSON string for "${fieldName}".`);
   }
-  if (raw.trim().length === 0) return [];
+  if (raw.trim().length === 0) {
+    if (required) {
+      throw new ArbiterError('ERR_CORRUPT_LEDGER_JSON', 500, `Empty required JSON array for "${fieldName}".`);
+    }
+    return [];
+  }
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -239,31 +249,37 @@ export function getProcessStartTimeUtc(pid) {
 }
 
 /**
- * Verifies that a live OS PID still belongs to the recorded run start timestamp (fail-closed on mismatch/unverifiable).
+ * Structured tri-state PID start-time verification (A3-R-001 / T-522):
+ * distinguishes MATCH, MISMATCH (confirmed PID reuse), UNAVAILABLE (probe failure), and INVALID_METADATA.
  */
-export function defaultVerifyPidStartTime(run, getStartTimeFn = getProcessStartTimeUtc) {
+export function verifyPidStartTimeStatus(run, getStartTimeFn = getProcessStartTimeUtc) {
   if (!run?.os_pid || !run?.os_pid_start_utc) {
-    return false;
+    return { status: 'INVALID_METADATA' };
   }
   const recordedMs = Date.parse(run.os_pid_start_utc);
   if (!Number.isFinite(recordedMs)) {
-    return false;
+    return { status: 'INVALID_METADATA' };
   }
   const actualIso = getStartTimeFn(run.os_pid);
   if (!actualIso) {
-    return false;
+    return { status: 'UNAVAILABLE' };
   }
   const actualMs = Date.parse(actualIso);
   if (!Number.isFinite(actualMs)) {
-    return false;
+    return { status: 'UNAVAILABLE' };
   }
-  // PID reused by a newer process created after the run was recorded
   if (actualMs > recordedMs + 2_000) {
-    return false;
+    return { status: 'MISMATCH', actualIso };
   }
-  // Recorded timestamp claims the run started long after the process was actually created (impossible / forged / reused)
   if (recordedMs - actualMs > 120_000) {
-    return false;
+    return { status: 'MISMATCH', actualIso };
   }
-  return true;
+  return { status: 'MATCH', actualIso };
+}
+
+/**
+ * Verifies that a live OS PID still belongs to the recorded run start timestamp (fail-closed on mismatch/unverifiable).
+ */
+export function defaultVerifyPidStartTime(run, getStartTimeFn = getProcessStartTimeUtc) {
+  return verifyPidStartTimeStatus(run, getStartTimeFn).status === 'MATCH';
 }

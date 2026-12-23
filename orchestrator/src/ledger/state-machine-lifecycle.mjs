@@ -16,6 +16,7 @@ import {
   defaultCheckWorktreeEffect,
   defaultIsProcessAlive,
   defaultVerifyPidStartTime,
+  verifyPidStartTimeStatus,
   hasFailureTelemetry,
   recordFailureTelemetry,
   findUnresolvedEffectsForTask,
@@ -879,39 +880,69 @@ export function attachArbiterLifecycleMethods(proto) {
       checkWorktreeEffectFn = defaultCheckWorktreeEffect,
       nowUtc = new Date().toISOString()
     } = {}) {
-      const effectiveVerifyPidStartTime = verifyPidStartTimeFn === null && isProcessAliveFn === defaultIsProcessAlive
-        ? defaultVerifyPidStartTime
+      const useStructuredDefaultVerify = verifyPidStartTimeFn === null && isProcessAliveFn === defaultIsProcessAlive;
+      const effectiveVerifyPidStartTime = useStructuredDefaultVerify
+        ? verifyPidStartTimeStatus
         : verifyPidStartTimeFn;
-      return withImmediateTx(this.db, () => {
-        const orphanedRuns = this.db
-          .prepare("SELECT * FROM runs WHERE state IN ('STARTING', 'RUNNING') ORDER BY created_at_utc ASC")
-          .all();
 
-        const lastBootMs = lastBootUpTimeUtc ? Date.parse(lastBootUpTimeUtc) : NaN;
-        const reconciled = [];
-        for (const run of orphanedRuns) {
-          const preSpawnCrash = run.state === 'STARTING';
-          const bootIdChanged = Boolean(currentBootId && run.boot_id && run.boot_id !== 'boot-local' && run.boot_id !== currentBootId);
-          const pidStartMs = run.os_pid_start_utc ? Date.parse(run.os_pid_start_utc) : NaN;
-          const restartedAfterPid = Number.isFinite(lastBootMs) && Number.isFinite(pidStartMs) && lastBootMs > pidStartMs;
-          const rebooted = bootIdChanged || restartedAfterPid;
+      // Phase 1 (read-only snapshot OUTSIDE write transaction — CDX-010 / T-522)
+      const orphanedRuns = this.db
+        .prepare("SELECT * FROM runs WHERE state IN ('STARTING', 'RUNNING') ORDER BY created_at_utc ASC")
+        .all();
 
-          let alive = false;
-          let pidReused = false;
-          if (!preSpawnCrash && !rebooted) {
-            alive = Boolean(isProcessAliveFn(run));
-            if (alive && typeof effectiveVerifyPidStartTime === 'function' && !effectiveVerifyPidStartTime(run)) {
+      // Phase 2 (external PID & start-time probes OUTSIDE write transaction — CDX-010 / A3-R-001)
+      const lastBootMs = lastBootUpTimeUtc ? Date.parse(lastBootUpTimeUtc) : NaN;
+      const candidates = [];
+      for (const run of orphanedRuns) {
+        const preSpawnCrash = run.state === 'STARTING';
+        const bootIdChanged = Boolean(currentBootId && run.boot_id && run.boot_id !== 'boot-local' && run.boot_id !== currentBootId);
+        const pidStartMs = run.os_pid_start_utc ? Date.parse(run.os_pid_start_utc) : NaN;
+        const restartedAfterPid = Number.isFinite(lastBootMs) && Number.isFinite(pidStartMs) && lastBootMs > pidStartMs;
+        const rebooted = bootIdChanged || restartedAfterPid;
+
+        let alive = false;
+        let pidReused = false;
+        let pidStartStatus = null;
+        if (!preSpawnCrash && !rebooted) {
+          alive = Boolean(isProcessAliveFn(run));
+          if (alive && typeof effectiveVerifyPidStartTime === 'function') {
+            const rawRes = effectiveVerifyPidStartTime(run);
+            if (rawRes && typeof rawRes === 'object' && typeof rawRes.status === 'string') {
+              pidStartStatus = rawRes.status;
+            } else {
+              pidStartStatus = rawRes ? 'MATCH' : 'MISMATCH';
+            }
+            if (pidStartStatus !== 'MATCH') {
               alive = false;
-              pidReused = true;
+              pidReused = pidStartStatus === 'MISMATCH';
             }
           }
-          if (alive) {
+        }
+        if (alive) {
+          continue;
+        }
+        const errCode = preSpawnCrash
+          ? 'PRE_SPAWN_CRASH'
+          : (rebooted
+            ? 'HOST_REBOOT'
+            : (pidReused
+              ? 'PID_REUSED_DEAD'
+              : (pidStartStatus === 'UNAVAILABLE' || pidStartStatus === 'INVALID_METADATA'
+                ? 'PID_START_TIME_UNAVAILABLE'
+                : 'PROCESS_LOST')));
+        candidates.push({ run, preSpawnCrash, rebooted, pidReused, pidStartStatus, errCode });
+      }
+
+      // Phase 3 (short immediate write transaction with stale-snapshot guard)
+      return withImmediateTx(this.db, () => {
+        const reconciled = [];
+        for (const item of candidates) {
+          const { preSpawnCrash, rebooted, pidReused, pidStartStatus, errCode } = item;
+          const freshRun = this.db.prepare('SELECT * FROM runs WHERE run_id = ?').get(item.run.run_id);
+          if (!freshRun || !['STARTING', 'RUNNING'].includes(freshRun.state)) {
             continue;
           }
-
-          const errCode = preSpawnCrash
-            ? 'PRE_SPAWN_CRASH'
-            : (rebooted ? 'HOST_REBOOT' : (pidReused ? 'PID_REUSED_DEAD' : 'PROCESS_LOST'));
+          const run = freshRun;
 
           const task = this.getTask(run.task_id);
           this.db.prepare(`
@@ -944,7 +975,7 @@ export function attachArbiterLifecycleMethods(proto) {
             taskId: run.task_id,
             runId: run.run_id,
             eventType: 'RUN_CRASH_DETECTED',
-            payload: { previousRunState: run.state, preSpawnCrash, rebooted, pidReused, errCode }
+            payload: { previousRunState: run.state, preSpawnCrash, rebooted, pidReused, pidStartStatus, errCode }
           });
 
           const classification = { kind: 'internal', retryable: false };
