@@ -604,6 +604,17 @@ try {
         & (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -RepoRoot $repoRoot
         $gateChecks.Add(@{ name = 'v2-readiness'; status = 'PASS'; required = $true })
     }
+    & node (Join-Path $repoRoot 'scripts/verify-layer-boundaries.mjs') --repo-root $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-layer-boundaries.mjs failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'layer-boundaries'; status = 'PASS'; required = $true })
+    if (Test-Path -LiteralPath (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -PathType Leaf) {
+        & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
+        if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
+        $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })
+    }
+    & (Join-Path $repoRoot 'scripts/verify-anti-fake-green.ps1') -RepoRoot $repoRoot -ScanRepoDefaults -Mode Block
+    if ($LASTEXITCODE -ne 0) { throw "verify-anti-fake-green.ps1 failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'anti-fake-green'; status = 'PASS'; required = $true })
 
     Write-Output 'QUALITY-GATE: running regression checks'
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source

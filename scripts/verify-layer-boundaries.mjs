@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { builtinModules } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -19,18 +20,22 @@ import { fileURLToPath } from 'node:url';
  */
 
 const ALLOWED_PURE_NODE_BUILTINS = new Set(['node:crypto']);
+const NODE_BUILTIN_SET = new Set(
+  builtinModules.flatMap((m) => (m.startsWith('node:') ? [m, m.slice(5)] : [m, `node:${m}`])),
+);
 
 const FORBIDDEN_PATTERNS = [
   { id: 'G01-GET-BUILTIN', re: /\bgetBuiltinModule\b/, msg: 'getBuiltinModule bypasses import restrictions' },
   { id: 'G01-GLOBAL-PROCESS', re: /(^|[^.\w$])process\b/, msg: 'Global process identifier forbidden in pure L1a/L2 module' },
   { id: 'G01-GLOBAL-OBJECT', re: /(^|[^.\w$])(?:globalThis|global|window|self)\b/, msg: 'Global object access forbidden in pure L1a/L2 module' },
-  { id: 'G01-EVAL', re: /(^|[^.\w$])eval\s*\(/, msg: 'eval() is forbidden in pure L1a/L2 module' },
+  { id: 'G01-EVAL', re: /(^|[^.\w$])eval\b/, msg: 'eval identifier is forbidden in pure L1a/L2 module' },
   { id: 'G01-FUNCTION-CTOR', re: /(^|[^.\w$])Function\b/, msg: 'Dynamic Function constructor is forbidden in pure layer' },
-  { id: 'G01-CREATE-REQUIRE', re: /\bcreateRequire\s*\(/, msg: 'createRequire bypasses ESM import restrictions' },
-  { id: 'G01-REFLECT-PROCESS', re: /\bReflect\s*\.\s*(?:get|construct)\s*\(/, msg: 'Reflect.get/construct is forbidden in pure L1a/L2 module' },
-  { id: 'G01-DATE-NOW', re: /\bDate\s*\.\s*now\s*\(/, msg: 'Direct Date.now() forbidden in pure module; inject clock' },
-  { id: 'G01-MATH-RANDOM', re: /\bMath\s*\.\s*random\s*\(/, msg: 'Direct Math.random() forbidden in pure module' },
+  { id: 'G01-CREATE-REQUIRE', re: /\bcreateRequire\b/, msg: 'createRequire bypasses ESM import restrictions' },
+  { id: 'G01-REFLECT-PROCESS', re: /\bReflect\s*(?:\.\s*(?:get|construct)\s*\(|\[)/, msg: 'Reflect.get/construct or computed Reflect access is forbidden in pure L1a/L2 module' },
+  { id: 'G01-DATE-NOW', re: /\bDate\s*(?:\.\s*now\s*\(|\[)/, msg: 'Direct Date.now() or computed Date access forbidden in pure module; inject clock' },
+  { id: 'G01-MATH-RANDOM', re: /\bMath\s*(?:\.\s*random\s*\(|\[)/, msg: 'Direct Math.random() or computed Math access forbidden in pure module' },
   { id: 'G01-DYNAMIC-IMPORT', re: /\bimport\s*\(/, msg: 'Dynamic import() forbidden in pure module' },
+  { id: 'G01-CONSTRUCTOR-ESCAPE', re: /\.\s*constructor\b|\[\s*['"`]constructor['"`]\s*\]/, msg: 'Dynamic constructor property access forbidden in pure L1a/L2 module (Function escape)' },
 ];
 
 const REGEX_PREV_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);
@@ -168,7 +173,7 @@ function stripCommentsLexical(source) {
 
       out += ch;
       if (!/\s/.test(ch)) {
-        canStartRegex = '=([{,;?:!~&|^+-%<>'.includes(ch);
+        canStartRegex = '=([{,;?:!~&|^+-%<>*/'.includes(ch);
       }
       i++;
     }
@@ -220,16 +225,25 @@ function stripCommentsLexical(source) {
   return out;
 }
 
+function decodeUnicodeEscapes(src) {
+  return src
+    .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
 export function scanPureModuleSource(relPath, source, allowBuiltins = ALLOWED_PURE_NODE_BUILTINS) {
   const findings = [];
-  const cleaned = stripCommentsLexical(source);
+  const cleaned = decodeUnicodeEscapes(stripCommentsLexical(source));
 
   // Match static ESM imports & exports anywhere in statement position (fixes Qoder B4)
   const importRe = /(?:^|[;})])\s*(import|export)\b(?!\s+type\b)(?:[^;'"]*?\bfrom\s*)?['"]([^'"]+)['"]/gm;
   let match;
   while ((match = importRe.exec(cleaned))) {
     const spec = match[2];
-    if (spec.startsWith('node:') || ['fs', 'fs/promises', 'child_process', 'net', 'http', 'https', 'dns', 'tls', 'vm', 'worker_threads', 'sqlite', 'os'].includes(spec)) {
+    if (spec.startsWith('node:') || NODE_BUILTIN_SET.has(spec)) {
       const canonical = spec.startsWith('node:') ? spec : `node:${spec}`;
       if (!allowBuiltins.has(canonical)) {
         findings.push({ ruleId: 'G01-NODE-IMPORT', file: relPath, message: `Forbidden built-in import '${spec}'` });
@@ -262,6 +276,16 @@ function runSelfTest() {
     ['comment-in-template', 'const u = `https://example.com`; const ts = Date.now();', 'G01-DATE-NOW'],
     ['nested-template-b1', 'const t = `A${`B//C`}D`; const fs = process.getBuiltinModule(\'node:fs\');', 'G01-GET-BUILTIN'],
     ['regex-charclass-b2', `const ok = (x) /[//]/.test(x); const fs = process.getBuiltinModule('node:fs');`, 'G01-GET-BUILTIN'],
+    ['regex-after-mul-qdr001', `const ok = a * / [//]/.test(x); process.getBuiltinModule('node:fs');`, 'G01-GET-BUILTIN'],
+    ['regex-after-div-qdr001', `const ok = a / / [//]/.test(x); process.getBuiltinModule('node:fs');`, 'G01-GET-BUILTIN'],
+    ['ctor-chain-this-qdr002', `const fn = ''.constructor.constructor('return this')();`, 'G01-CONSTRUCTOR-ESCAPE'],
+    ['flat-ctor-qdr002', `const fn = [].flat.constructor('return 1')();`, 'G01-CONSTRUCTOR-ESCAPE'],
+    ['bracket-ctor-qdr002', `const fn = {}['constructor']['constructor']('return 1')();`, 'G01-CONSTRUCTOR-ESCAPE'],
+    ['unicode-ctor-dsh', `const fn = ({}).\\u0063onstructor;`, 'G01-CONSTRUCTOR-ESCAPE'],
+    ['module-bare-import-dsh', `import { createRequire as cr } from 'module'; const r = cr(import.meta.url);`, 'G01-NODE-IMPORT'],
+    ['eval-alias-dsh', `const e = eval; e('1+1');`, 'G01-EVAL'],
+    ['reflect-bracket-dsh', `const g = Reflect['get']({}, 'x');`, 'G01-REFLECT-PROCESS'],
+    ['date-bracket-dsh', `const t = Date['now']();`, 'G01-DATE-NOW'],
     ['comment-in-regex', `const r = /a\\/\\/b/; const id = Math.random();`, 'G01-MATH-RANDOM'],
     ['global-bracket-destructure', `const { getBuiltinModule } = globalThis['process'];`, 'G01-GET-BUILTIN'],
     ['global-process-concat', `const p = globalThis['pro' + 'cess'];`, 'G01-GLOBAL-OBJECT'],
@@ -352,6 +376,8 @@ export const PURE_L1A_TARGETS = Object.freeze([
   'control-center/src/core/project-lifecycle.mjs',
   'control-center/src/core/todo-exporters.mjs',
   'control-center/src/core/todo-nlp.mjs',
+  'control-center/src/core/claim-grounding.mjs',
+  'control-center/src/core/kb-contradiction-guard.mjs',
 ]);
 
 function main() {
@@ -375,6 +401,7 @@ function main() {
   for (const rel of PURE_L1A_TARGETS) {
     const abs = path.join(repoRoot, rel);
     if (!fs.existsSync(abs)) {
+      allFindings.push({ ruleId: 'G01-MISSING-TARGET', file: rel, message: 'Declared pure L1a target module is missing (fail-closed)' });
       continue;
     }
     scanned++;
