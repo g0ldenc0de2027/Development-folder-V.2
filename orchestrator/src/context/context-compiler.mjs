@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ArbiterError } from '../ledger/db.mjs';
+import { wrapUntrustedMarkdownAsData } from '../runtime/malfex-guard.mjs';
 
 export function estimateTokens(text) {
   return Math.ceil(String(text || '').length / 3.5);
@@ -75,7 +76,12 @@ export function compileContextPack({
       if (reason) {
         dropped.push({ category, id: item.id, tokens, reason });
       } else {
-        kept.push(item);
+        if (item?.untrusted === true && typeof payloadText === 'string') {
+          const sanitized = wrapUntrustedMarkdownAsData(item.sourcePath || item.id || category, payloadText);
+          kept.push({ ...item, text: sanitized.wrapped, injectionFlagged: sanitized.flagged });
+        } else {
+          kept.push(item);
+        }
         usedTokens += tokens;
         totalTokens += tokens;
       }

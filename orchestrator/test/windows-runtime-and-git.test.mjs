@@ -34,6 +34,7 @@ import {
   validateControlPlanePipePolicy,
   validateToolExecution,
   wrapUntrustedMarkdownAsData,
+  signToolPolicyApproval,
 } from '../src/runtime/malfex-guard.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -176,16 +177,43 @@ test('RT-05: Anti-MALFEX untrusted markdown quarantine, DANGEROUS_TOOLS gate, an
     () => validateToolExecution({ toolName: 'shell_exec', permissionLevel: 'P3', args: { approvedByPolicy: true } }),
     (err) => err.code === 'ERR_TOOL_PERMISSION_DENIED',
   );
+  const testPolicySecret = 'test-policy-hmac-secret-at-least-32-chars!!';
+  const validSig = signToolPolicyApproval({
+    toolName: 'shell_exec',
+    permissionLevel: 'P3',
+    args: { command: 'echo ok' },
+    policySecret: testPolicySecret,
+  });
   validateToolExecution({
     toolName: 'shell_exec',
     permissionLevel: 'P3',
-    args: { approvedByPolicy: true, policySignature: 'a'.repeat(64) },
+    policySecret: testPolicySecret,
+    args: { command: 'echo ok', approvedByPolicy: true, policySignature: validSig },
   });
   assert.throws(
     () => validateToolExecution({
       toolName: 'shell_exec',
       permissionLevel: 'P3',
-      args: { approvedByPolicy: true, policySignature: 'sig-v1-sha256-abcdef123456' },
+      policySecret: testPolicySecret,
+      args: { command: 'echo ok', approvedByPolicy: true, policySignature: 'a'.repeat(64) },
+    }),
+    { code: 'ERR_TOOL_PERMISSION_DENIED' },
+  );
+  assert.throws(
+    () => validateToolExecution({
+      toolName: 'git_push',
+      permissionLevel: 'P3',
+      policySecret: testPolicySecret,
+      args: { command: 'echo ok', approvedByPolicy: true, policySignature: validSig },
+    }),
+    { code: 'ERR_TOOL_PERMISSION_DENIED' },
+  );
+  assert.throws(
+    () => validateToolExecution({
+      toolName: 'shell_exec',
+      permissionLevel: 'P3',
+      policySecret: testPolicySecret,
+      args: { command: 'echo ok', approvedByPolicy: true, policySignature: 'sig-v1-sha256-abcdef123456' },
     }),
     { code: 'ERR_TOOL_PERMISSION_DENIED' },
   );

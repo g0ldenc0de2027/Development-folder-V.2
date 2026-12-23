@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { ArbiterError } from '../ledger/db.mjs';
 
 export const DEFAULT_DENY_SET = Object.freeze([
@@ -21,6 +22,46 @@ const injectionMarkers = [
   /\bbypass\b/i,
 ];
 
+function canonicalizeForSign(value) {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForSign(item));
+  }
+  const out = {};
+  for (const key of Object.keys(value).sort()) {
+    if (key === 'policySignature' || key === 'approvedByPolicy') continue;
+    out[key] = canonicalizeForSign(value[key]);
+  }
+  return out;
+}
+
+function computePolicyHmacHex({ toolName, args = {}, permissionLevel = 'P3', policySecret }) {
+  const payload = JSON.stringify({
+    toolName: String(toolName || '').trim(),
+    permissionLevel: String(permissionLevel || '').trim(),
+    args: canonicalizeForSign(args),
+  });
+  return crypto.createHmac('sha256', policySecret).update(payload, 'utf8').digest('hex');
+}
+
+export function signToolPolicyApproval({ toolName, args = {}, permissionLevel = 'P3', policySecret } = {}) {
+  if (typeof policySecret !== 'string' || policySecret.length < 16) {
+    throw new ArbiterError('ERR_POLICY_SECRET_INVALID', 400, 'Policy signing secret must be at least 16 characters.');
+  }
+  return computePolicyHmacHex({ toolName, args, permissionLevel, policySecret });
+}
+
+function verifyPolicySignature({ toolName, args = {}, permissionLevel, policySecret }) {
+  if (typeof policySecret !== 'string' || policySecret.length < 16) return false;
+  if (args?.approvedByPolicy !== true || typeof args?.policySignature !== 'string') return false;
+  const sig = args.policySignature.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sig)) return false;
+  const expected = computePolicyHmacHex({ toolName, args, permissionLevel, policySecret });
+  return crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'));
+}
+
 export function wrapUntrustedMarkdownAsData(sourcePath, content) {
   const markdown = String(content);
   const matches = injectionMarkers.flatMap((marker) => {
@@ -34,12 +75,16 @@ export function wrapUntrustedMarkdownAsData(sourcePath, content) {
   return { wrapped, flagged: matches.length > 0, matches };
 }
 
-export function validateToolExecution({ toolName, args = {}, permissionLevel = 'P0', dangerousTools = DANGEROUS_TOOLS } = {}) {
+export function validateToolExecution({
+  toolName,
+  args = {},
+  permissionLevel = 'P0',
+  dangerousTools = DANGEROUS_TOOLS,
+  policySecret = process.env.ARBITER_POLICY_SECRET || '',
+} = {}) {
   const dangerous = builtInDangerousTools.has(toolName) || dangerousTools.has(toolName);
   const validLevel = ['P0', 'P1', 'P2', 'P3'].includes(permissionLevel);
-  const hasAttestedPolicy = args?.approvedByPolicy === true
-    && typeof args?.policySignature === 'string'
-    && /^[0-9a-f]{64}$/i.test(args.policySignature.trim());
+  const hasAttestedPolicy = verifyPolicySignature({ toolName, args, permissionLevel, policySecret });
   const approved = permissionLevel === 'P2' || (permissionLevel === 'P3' && hasAttestedPolicy);
 
   if (!validLevel || typeof toolName !== 'string' || !toolName.trim() ||

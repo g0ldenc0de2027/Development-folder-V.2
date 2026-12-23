@@ -434,7 +434,11 @@ function isBlockedIpv4(octets) {
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
     (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 0 && c === 2) ||
+    (a === 192 && b === 88 && c === 99) ||
     (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
     (a === 100 && b >= 64 && b <= 127) ||
     a >= 224
   );
@@ -477,6 +481,11 @@ function isIpv6InCidr(addr, base, prefixLen) {
 
 function isBlockedIpv6BigInt(addr) {
   if (addr === 0n || addr === 1n) return true; // :: and ::1
+  // ::/96 (IPv4-compatible IPv6, RFC 4291 deprecated)
+  if (isIpv6InCidr(addr, 0n, 96)) {
+    const v4 = Number(addr & 0xffffffffn);
+    return isBlockedIpv4([(v4 >>> 24) & 255, (v4 >>> 16) & 255, (v4 >>> 8) & 255, v4 & 255]);
+  }
   // ::ffff:0:0/96 (IPv4-mapped IPv6)
   if (isIpv6InCidr(addr, 0xffff00000000n, 96)) {
     const v4 = Number(addr & 0xffffffffn);
@@ -494,9 +503,14 @@ function isBlockedIpv6BigInt(addr) {
   if (isIpv6InCidr(addr, 0x20020000000000000000000000000000n, 16)) {
     return true;
   }
-  // fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast), 100::/64 (discard), 2001:db8::/32 (doc)
+  // 2001::/32 (Teredo tunneling)
+  if (isIpv6InCidr(addr, 0x20010000000000000000000000000000n, 32)) {
+    return true;
+  }
+  // fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast), 100::/64 (discard), 2001:db8::/32 (doc)
   if (isIpv6InCidr(addr, 0xfc000000000000000000000000000000n, 7)) return true;
   if (isIpv6InCidr(addr, 0xfe800000000000000000000000000000n, 10)) return true;
+  if (isIpv6InCidr(addr, 0xfec00000000000000000000000000000n, 10)) return true;
   if (isIpv6InCidr(addr, 0xff000000000000000000000000000000n, 8)) return true;
   if (isIpv6InCidr(addr, 0x01000000000000000000000000000000n, 64)) return true;
   if (isIpv6InCidr(addr, 0x20010db8000000000000000000000000n, 32)) return true;

@@ -20,9 +20,15 @@ Assert-That ($LASTEXITCODE -eq 0 -and $selfOut.Contains('LAYER-BOUNDARY-SELFTEST
 $canaryOut = (& node $verifier --canary-permission 2>&1) -join "`n"
 Assert-That ($LASTEXITCODE -eq 0 -and $canaryOut.Contains('PERMISSION-CANARY=PASS')) "Node --permission canary passed: $canaryOut"
 
-# 3. Live pure modules in repo pass G-01 (all 10 pure L1a modules incl. T-514)
+# 3. Live pure modules in repo pass closed-world G-01 (derived IO modules + completeness)
 $liveOut = (& node $verifier --repo-root $repoRoot 2>&1) -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and $liveOut.Contains('LAYER-BOUNDARY=PASS scanned=10 findings=0')) "Live pure modules pass G-01 (10/10): $liveOut"
+Assert-That ($LASTEXITCODE -eq 0 -and $liveOut -match 'LAYER-BOUNDARY=PASS scanned=\d+ ioModules=\d+ findings=0') "Live pure modules pass closed-world G-01: $liveOut"
+
+# 3b. Production guard reachability & RED attack corpus
+$grOut = (& node (Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs') --repo-root $repoRoot 2>&1) -join "`n"
+Assert-That ($LASTEXITCODE -eq 0 -and $grOut.Contains('GUARD-REACHABILITY=PASS')) "Production guard reachability passed: $grOut"
+$atkOut = (& node (Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs') 2>&1) -join "`n"
+Assert-That ($LASTEXITCODE -eq 0 -and $atkOut.Contains('GATE-ATTACK-CORPUS=PASS')) "Gate attack corpus passed: $atkOut"
 
 # 4. quality-gate.yml has merge_group trigger, contents: read, and no pull_request_target
 $wf = [IO.File]::ReadAllText($wfPath, $utf8)

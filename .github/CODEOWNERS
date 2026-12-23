@@ -6,8 +6,12 @@
 /.github/workflows/** @g0ldenc0de2027
 /.github/CODEOWNERS @g0ldenc0de2027
 /.gitattributes @g0ldenc0de2027
+/.githooks/** @g0ldenc0de2027
 /config/audit-registry.json @g0ldenc0de2027
 /config/architecture-budget.json @g0ldenc0de2027
+/config/gate-policy.json @g0ldenc0de2027
+/config/runtime-support.json @g0ldenc0de2027
+/tests/gate-attacks/** @g0ldenc0de2027
 /scripts/quality-gate.ps1 @g0ldenc0de2027
 /scripts/verify-*.ps1 @g0ldenc0de2027
 /scripts/verify-*.mjs @g0ldenc0de2027

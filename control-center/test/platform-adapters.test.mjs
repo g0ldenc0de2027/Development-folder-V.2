@@ -281,6 +281,18 @@ test('T-503 regressions: expanded IPv6/NAT64/6to4/multicast SSRF blocked, sensit
     '198.18.0.1',
     '2001:db8::1',
     '100::1',
+    '::127.0.0.1',
+    '::7f00:1',
+    '::169.254.169.254',
+    '::a9fe:a9fe',
+    '::10.0.0.1',
+    '::a00:1',
+    '2001::1',
+    'fec0::1',
+    '192.0.2.1',
+    '192.88.99.1',
+    '198.51.100.1',
+    '203.0.113.1',
   ];
   for (const addr of blockedAddresses) {
     assert.equal(isBlockedSsrfAddress(addr), true, `Expected SSRF block for ${addr}`);
