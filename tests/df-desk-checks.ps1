@@ -310,7 +310,6 @@ try {
     $synUnapproved = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $cTid, '-TaskId', 'T-404', '-Json')
     Assert-DeskThat ($synUnapproved.ExitCode -ne 0 -and $synUnapproved.StdErr.Contains('DESK_EXPORT_REQUIRES_APPROVED_SYNTHESIS')) 'D05a: df desk export refuses unapproved synthesis fail-closed'
     $null = Invoke-DeskDf -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $cTid, '-GateType', 'G4_SPEC', '-Decision', 'APPROVED', '-OperationKey', 'op-c-g4', '-TargetSha256', $synCard.body_sha256, '-OwnerDecisionsPath', $ownerDecPath, '-Json')
-    $null = Invoke-DeskDf -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $cTid, '-GateType', 'KILL_SWITCH', '-Decision', 'REJECTED', '-OperationKey', 'op-c-ks', '-TargetSha256', $alphaHead, '-Rationale', 'Post-approval stop', '-Json')
     $expRes = (Invoke-DeskDf -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $cTid, '-TaskId', 'T-404', '-Json')).StdOut | ConvertFrom-Json
     $expTxt = [IO.File]::ReadAllText($expRes.outPath, $utf8)
     Assert-DeskThat (
@@ -327,6 +326,11 @@ try {
     [IO.File]::AppendAllText($synBodyAbs, "`nTampered after G4.`n", $utf8)
     $d05Tampered = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $cTid, '-TaskId', 'T-404', '-Json')
     Assert-DeskThat ($d05Tampered.ExitCode -ne 0 -and $d05Tampered.StdErr.Contains('DESK_EXPORT_SYNTHESIS_TAMPERED')) 'D05c: export detects tampered synthesis file after approval'
+
+    # DESK-02: once KILL_SWITCH is issued, even a previously approved thread must NOT export
+    $null = Invoke-DeskDf -Arguments @('approve', '-DataRoot', $cyrDataRoot, '-ThreadId', $cTid, '-GateType', 'KILL_SWITCH', '-Decision', 'REJECTED', '-OperationKey', 'op-c-ks', '-TargetSha256', $alphaHead, '-Rationale', 'Post-approval stop', '-Json')
+    $desk02Blocked = Invoke-DeskDf -AllowFailure -Arguments @('desk', 'export', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-ThreadId', $cTid, '-TaskId', 'T-404', '-Json')
+    Assert-DeskThat ($desk02Blocked.ExitCode -ne 0 -and $desk02Blocked.StdErr.Contains('DESK_EXPORT_BLOCKED_KILL_SWITCH')) 'DESK-02: KILL_SWITCH revokes export even after prior G4_SPEC approval'
 
     $statusRes = (Invoke-DeskDf -Arguments @('desk', 'status', '-DataRoot', $cyrDataRoot, '-ExchangeRoot', $exchangeRoot, '-HubRoot', $hubRoot, '-OwnerDecisionsPath', $ownerDecPath, '-Json')).StdOut | ConvertFrom-Json
     Assert-DeskThat (
@@ -519,6 +523,15 @@ console.log(c1 + c2 + c3);
         -not (Test-Path -LiteralPath ($dbPath + '-shm')) -and
         $remainingRows -eq 0
     ) 'AT-17: 90-day TTL auto purge removes thread files, SQLite rows, WAL/SHM sidecars, and cache cleanly'
+
+    $legacyThread = (Invoke-DeskDf -Arguments @('desk', 'new', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-Title', 'Legacy purge', '-Json')).StdOut | ConvertFrom-Json
+    $null = & $nodeCmd.Source --disable-warning=ExperimentalWarning $seedPath $dbPath $legacyThread.thread_id
+    Assert-DeskThat ($LASTEXITCODE -eq 0) 'T-460: legacy purge fixture seeded'
+    $legacyResult = & {
+        $PSNativeCommandArgumentPassing = 'Legacy'
+        Invoke-DfDeskPurge -DataRoot $cyrDataRoot -Mode manual -ThreadId $legacyThread.thread_id -IndexDbPath $dbPath
+    }
+    Assert-DeskThat ($legacyResult.sqliteRowsRemoved -eq 3 -and $legacyResult.purgedCount -eq 1) 'T-460: purge preserves JSON in Legacy mode'
 
     # 13. Single-thread manual purge -> ConvertTo-Json 1D array SQLite deletion + Mode=auto+ThreadId fail-closed
     $singleThrObj = (Invoke-DeskDf -Arguments @('desk', 'new', '-DataRoot', $cyrDataRoot, '-ProjectRoot', $projAlpha, '-Title', 'Single Purge Target', '-Json')).StdOut | ConvertFrom-Json

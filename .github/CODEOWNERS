@@ -1,1 +1,21 @@
+# Code ownership for Development Folder V.2
+# Default owner
 * @g0ldenc0de2027
+
+# Zero-Audit-Debt v2.1: guard, CI, registry, auth and repository config protection
+/.github/workflows/** @g0ldenc0de2027
+/.github/CODEOWNERS @g0ldenc0de2027
+/.gitattributes @g0ldenc0de2027
+/config/audit-registry.json @g0ldenc0de2027
+/config/architecture-budget.json @g0ldenc0de2027
+/scripts/quality-gate.ps1 @g0ldenc0de2027
+/scripts/verify-*.ps1 @g0ldenc0de2027
+/scripts/verify-*.mjs @g0ldenc0de2027
+/control-center/src/modules/registry.mjs @g0ldenc0de2027
+/control-center/src/core/tool-auth-policy.mjs @g0ldenc0de2027
+/control-center/src/core/kernel-primitives.mjs @g0ldenc0de2027
+/control-center/src/core/platform-adapters.mjs @g0ldenc0de2027
+/control-center/src/server/mcp-server.mjs @g0ldenc0de2027
+**/package.json @g0ldenc0de2027
+**/package-lock.json @g0ldenc0de2027
+**/pnpm-lock.yaml @g0ldenc0de2027

@@ -659,7 +659,7 @@ function Invoke-DfTestOracleAudit {
     )
 
     $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
-    $testExtensions = @('.ps1', '.py', '.ts', '.js', '.cs', '.go', '.rs', '.dart')
+    $testExtensions = @('.ps1', '.py', '.ts', '.js', '.mjs', '.cjs', '.tsx', '.jsx', '.cs', '.go', '.rs', '.dart')
     $testNamePattern = '(?i)(?:^test[_-]|[._-]tests?\.|tests?\.cs$|test\.dart$|_checks\.ps1$)'
     $filesToScan = [Collections.Generic.List[object]]::new()
     $seenRel = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -700,6 +700,11 @@ function Invoke-DfTestOracleAudit {
         $nonCommentLines = [Collections.Generic.List[string]]::new()
         $weakLineNums = [Collections.Generic.List[int]]::new()
         $strongAssertionCount = 0
+        $hasRealAssertion = $false
+        $isPsFile = $item.RelPath -match '\.(?:ps1|psm1|psd1)$'
+        $isJsFile = $item.RelPath -match '\.(?:mjs|cjs|js|ts|tsx|jsx)$'
+        $psAssertPattern = '(?i)\bAssert-[A-Za-z]+\b|\bShould\b|\.Should\(|throw\b|exit\s+[1-9]'
+        $jsAssertPattern = '\bassert\s*[.(]|expect\s*\(|\.strictEqual\s*\(|\.deepStrictEqual\s*\(|\.throws\s*\(|\.rejects\s*\(|\.match\s*\(|\.ok\s*\('
 
         if ($item.RelPath -match '\.(?:ps1|psm1|psd1)$') {
             $astTokens = $null
@@ -739,8 +744,20 @@ function Invoke-DfTestOracleAudit {
                 continue
             }
 
-            if ($tr -match $assertionPattern) {
+            $lineIsAssert = $false
+            if ($isPsFile) {
+                $isBareWrite = ($tr -match '(?i)^Write-(?:Output|Host)\b') -and ($tr -notmatch $psAssertPattern)
+                if (-not $isBareWrite -and ($tr -match $psAssertPattern)) {
+                    $lineIsAssert = $true
+                }
+            } elseif ($isJsFile) {
+                if ($tr -match $jsAssertPattern) { $lineIsAssert = $true }
+            } elseif ($tr -match $assertionPattern) {
+                $lineIsAssert = $true
+            }
+            if ($lineIsAssert) {
                 $strongAssertionCount++
+                $hasRealAssertion = $true
             }
         }
 
@@ -750,7 +767,7 @@ function Invoke-DfTestOracleAudit {
         }
 
         $joinedCode = $nonCommentLines -join "`n"
-        if (-not ($joinedCode -match $assertionPattern)) {
+        if (-not $hasRealAssertion -and -not ($isPsFile -and $joinedCode -match $psAssertPattern)) {
             $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'ORACLE_EMPTY_TEST_FILE' -ControlId 'CTRL-06' -Target $item.RelPath -Message 'Test file contains no assertions or test cases'))
         }
     }
@@ -1142,10 +1159,23 @@ function Test-DfHighTrustChange {
 
     $matched = [Collections.Generic.List[string]]::new()
     foreach ($p in $pathsToCheck) {
-        $norm = ($p.Trim().Replace('\', '/') -replace '^\./', '')
-        $hit = Test-WorkflowPathMatchesDenyList -CandidatePath $norm -DenyPrefixes $script:WorkflowHighTrustPrefixes
-        if ($null -ne $hit) {
-            $matched.Add($norm)
+        $rawNorm = $p.Trim().Replace('\', '/')
+        while ($rawNorm.Contains('//')) { $rawNorm = $rawNorm.Replace('//', '/') }
+        $rawNorm = $rawNorm.TrimStart('/')
+        $stack = [Collections.Generic.List[string]]::new()
+        $escapedRoot = $false
+        foreach ($seg in ($rawNorm -split '/')) {
+            if ([string]::IsNullOrEmpty($seg) -or $seg -eq '.') { continue }
+            if ($seg -eq '..') {
+                if ($stack.Count -gt 0) { $stack.RemoveAt($stack.Count - 1) } else { $escapedRoot = $true }
+            } else {
+                $stack.Add($seg)
+            }
+        }
+        $norm = ($stack -join '/')
+        $hit = if (-not $escapedRoot) { Test-WorkflowPathMatchesDenyList -CandidatePath $norm -DenyPrefixes $script:WorkflowHighTrustPrefixes } else { $null }
+        if ($escapedRoot -or $null -ne $hit) {
+            $matched.Add($(if ([string]::IsNullOrWhiteSpace($norm)) { $rawNorm } else { $norm }))
         }
     }
     $uniqMatched = @($matched | Select-Object -Unique | Sort-Object)
@@ -1170,6 +1200,18 @@ function Test-DfGateChecksAggregate {
     param(
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Checks
     )
+
+    if (@($Checks).Count -eq 0) {
+        return [pscustomobject][ordered]@{
+            status           = 'NOT_COVERED'
+            passed           = $false
+            total            = 0
+            totalChecks      = 0
+            blockingCount    = 0
+            blockingChecks   = @()
+            normalizedChecks = @()
+        }
+    }
 
     $normalized = [Collections.Generic.List[object]]::new()
     $blocking = [Collections.Generic.List[object]]::new()

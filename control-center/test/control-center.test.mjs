@@ -6924,6 +6924,32 @@ test('T-333: do not publish a profile-only edit if a binding appeared while wait
   await assert.rejects(fs.stat(api.store.operatorAuditPath), { code: 'ENOENT' });
 });
 
+test('T-471: a committed version wins even while its writer still holds the lock', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  await api.save('linked', 9, version);
+  const lock = path.join(path.dirname(api.linked), '.project-plan.lock');
+  const file = path.join(api.linked, 'project-plan.json');
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+  const before = await savedBytes(api.store, file, lock);
+  await assert.rejects(api.save('linked', 12, version), /PLAN_CONFLICT/);
+  assert.deepEqual(await savedBytes(api.store, file, lock), before);
+});
+
+test('T-471: invalid data cannot prove a version conflict after a lock timeout', async (t) => {
+  const api = await planTransport(t);
+  await api.save('linked', 6);
+  const version = (await api.summary()).lifecycleByProject.linked.planVersion;
+  const lock = path.join(path.dirname(api.linked), '.project-plan.lock');
+  const file = path.join(api.linked, 'project-plan.json');
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+  await fs.writeFile(file, '{"plannedHours":');
+  const before = await savedBytes(api.store, file, lock);
+  await assert.rejects(api.save('linked', 12, version), /PLAN_LOCK_UNAVAILABLE/);
+  assert.deepEqual(await savedBytes(api.store, file, lock), before);
+});
+
 test('T-333: a busy project fails closed and keeps the other writer’s lock', async (t) => {
   const api = await planTransport(t);
   await api.save('linked', 6);
@@ -7937,4 +7963,151 @@ test('Audit A3 Wave D (T-454) D01: detectRuntimeMode and createDesktopHttpTransp
   await assert.rejects(() => tr.callTool('fail_tool', {}), /DESKTOP_TOOL_NOT_ALLOWED:fail_tool/);
   assert.equal(await tr.openWorkspaceFile('C:/x'), false);
   assert.equal(await tr.sendCoordinatorMessage('hi'), false);
+});
+
+test('T-507 DSK-UI-01..04: modal a11y, Escape, latest-wins todo, and operator tab arrows', async () => {
+  const { renderAppModals } = await import('../src/ui/views/app-modals.mjs');
+  const modalStates = [
+    { pricingModal: { modelKey: 'demo-model', inputPer1M: 1, cachedInputPer1M: 0, outputPer1M: 2, billingMode: 'api_payg' } },
+    { addProviderModal: true },
+    { createAiTicketModal: true },
+    { newV2TaskModal: true },
+    { addExtensionModal: true },
+    { projectPlanModal: { projectId: 'demo', name: 'Demo' } },
+    { todoImportModal: true },
+    { artifactModal: { title: 'Artifact', content: 'body' } },
+    { confirmModal: { title: 'Confirm', message: 'Proceed?' } },
+  ];
+  const labelledBy = new Set();
+  for (const patch of modalStates) {
+    const html = renderAppModals({ cmdPaletteOpen: false, ...patch });
+    assert.ok(html.includes('role="dialog"'), 'each app modal exposes role=dialog');
+    assert.ok(html.includes('aria-modal="true"'), 'each app modal exposes aria-modal=true');
+    const labelled = html.match(/aria-labelledby="([^"]+)"/);
+    assert.ok(labelled, 'each app modal references its title via aria-labelledby');
+    assert.ok(html.includes(`id="${labelled[1]}"`), 'aria-labelledby points to an existing unique heading id');
+    assert.ok(!labelledBy.has(labelled[1]), 'modal heading ids are unique');
+    labelledBy.add(labelled[1]);
+  }
+  assert.equal(labelledBy.size, 9);
+
+  const appSrc = await fs.readFile(path.join(CC_ROOT, 'src/ui/app.mjs'), 'utf8');
+  assert.ok(appSrc.includes('focusFirstInAppModal') && appSrc.includes('resolveFocusTarget') && appSrc.includes('appModalReturnFocus'),
+    'app.mjs wires modal focus transfer and focus restore');
+  assert.match(appSrc, /if \(!hasOpenModal\(\)\) \{\s*ae\.blur\(\);\s*return;/,
+    'Escape blurs inputs only when no modal is open');
+  assert.match(appSrc, /if \(mySeq !== todoCallSeq\) \{\s*return res;\s*\}/,
+    'callTodo applies snapshots and renders only for the latest sequence');
+  assert.equal((appSrc.match(/ev\.target\?\.getAttribute\?\.\('role'\) === 'tab'/g) || []).length, 1,
+    'operator tab arrow navigation is a single reachable branch');
+  assert.ok(appSrc.indexOf("ev.target?.getAttribute?.('role') === 'tab'") < appSrc.indexOf('if ((ev.ctrlKey || ev.metaKey) && isKeyK)'),
+    'operator tab arrows are handled outside Ctrl+K/Escape branches');
+});
+
+async function ticketFixture473(t) {
+  const hubRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t473-'));
+  t.after(() => fs.rm(hubRoot, { recursive: true, force: true }));
+  const manifestName = 'tickets-fixture.json';
+  const audit = [];
+  const ctx = {
+    roots: { hubRoot }, supervisor: { listJobs: () => [] },
+    store: { readControlConfig: async () => ({ ctrl03ProtectedPaths: [] }), appendOperatorAudit: async (...args) => audit.push(args) },
+  };
+  const call = (name, args) => createQueueWorkbenchesModule().tools.find(tool => tool.name === name).handler({ manifestName, ...args }, ctx);
+  return {
+    file: path.join(hubRoot, manifestName), audit, call, ctx,
+    create: id => call('app_create_ai_ticket', { id, title: id, writeSet: ['src/example.mjs'], acceptance: ['Проверка ' + id] }),
+    remove: ticketId => call('app_delete_ai_ticket', { ticketId, confirmAction: true }),
+  };
+}
+
+test('T-473: corrupt or ambiguous manifests are preserved on create and delete', async t => {
+  const fx = await ticketFixture473(t);
+  for (const text of ['{"tickets":', 'null', '[]', '{}', '{"tickets":{}}', '{"tickets":[null]}',
+    '{"tickets":[{"id":"ONE"},{"id":"ONE"}]}']) {
+    await fs.writeFile(fx.file, text);
+    for (const change of [fx.create, fx.remove]) {
+      await assert.rejects(change('ONE'), /INVALID_TICKET_MANIFEST/);
+      assert.equal(await fs.readFile(fx.file, 'utf8'), text);
+    }
+  }
+  assert.equal(fx.audit.length, 0);
+});
+
+test('T-473: independent clients preserve mixed edits, metadata and operator instructions', async t => {
+  const fx = await ticketFixture473(t);
+  await fs.writeFile(fx.file, '\uFEFF' + JSON.stringify({ extra: 42, tickets: [{ id: 'OLD' }] }));
+  await Promise.all([fx.create('ONE'), fx.create('TWO'), fx.remove('OLD')]);
+  const results = await Promise.allSettled([fx.create('THREE'), fx.create('THREE')]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.match(results.find(r => r.status === 'rejected').reason.message, /DUPLICATE_TICKET_ID/);
+  const doc = JSON.parse(await fs.readFile(fx.file, 'utf8'));
+  assert.equal(doc.extra, 42);
+  assert.deepEqual(doc.tickets.map(x => x.id).sort(), ['ONE', 'THREE', 'TWO']);
+  for (const ticket of doc.tickets) assert.deepEqual(ticket.acceptance, ['Проверка ' + ticket.id]);
+  assert.equal(fx.audit.length, 4);
+});
+
+test('T-473: launch receives a readable manifest with exact instructions, never shell arguments', async t => {
+  const fx = await ticketFixture473(t);
+  await fs.writeFile(path.join(fx.ctx.roots.hubRoot, 'Invoke-AutoOrchestrator.ps1'), '# fixture');
+  const acceptance = ['Задание', '[DF · skill-demo]', 'Проверить пример №1'];
+  let snapshot;
+  fx.ctx.supervisor.launchPowershellJob = job => {
+    assert.equal(job.ticketId, 'DEMO');
+    assert.ok(!job.args.some(arg => acceptance.includes(arg)));
+    const file = job.args[job.args.indexOf('-ManifestPath') + 1];
+    assert.equal(file, fx.file);
+    snapshot = fs.readFile(file, 'utf8');
+    return { jobId: 'fixture', pid: 123 };
+  };
+  const result = await fx.call('app_create_ai_ticket', {
+    id: 'DEMO', title: 'Example', writeSet: ['src/example.mjs'], acceptance, runImmediately: true, confirmAction: true,
+  });
+  assert.equal(result.job.jobId, 'fixture');
+  assert.deepEqual(JSON.parse(await snapshot).tickets[0].acceptance, acceptance);
+});
+
+test('T-473: missing runner fails before commit and audit errors report an already saved ticket', async t => {
+  const fx = await ticketFixture473(t);
+  const args = { id: 'DEMO', title: 'Demo', writeSet: ['src/example.mjs'], runImmediately: true, confirmAction: true };
+  const create = () => fx.call('app_create_ai_ticket', args);
+  await assert.rejects(create(), /TICKET_RUNNER_UNAVAILABLE/);
+  await assert.rejects(fs.stat(fx.file), { code: 'ENOENT' });
+  assert.equal(fx.audit.length, 0);
+  await fs.writeFile(path.join(fx.ctx.roots.hubRoot, 'Invoke-AutoOrchestrator.ps1'), '# fixture');
+  fx.ctx.store.appendOperatorAudit = async () => { throw new Error('internal diagnostics'); };
+  await assert.rejects(create(), /TICKET_SAVED_AUDIT_UNCONFIRMED/);
+  assert.equal(JSON.parse(await fs.readFile(fx.file, 'utf8')).tickets.length, 1);
+  await assert.rejects(fx.remove('DEMO'), /TICKET_REMOVED_AUDIT_UNCONFIRMED/);
+  assert.deepEqual(JSON.parse(await fs.readFile(fx.file, 'utf8')).tickets, []);
+  fx.ctx.store.appendOperatorAudit = async () => {};
+  fx.ctx.supervisor.launchPowershellJob = () => { throw new Error('spawn failed'); };
+  await assert.rejects(create(), /TICKET_SAVED_LAUNCH_UNCONFIRMED/);
+  assert.equal(JSON.parse(await fs.readFile(fx.file, 'utf8')).tickets[0].id, 'DEMO');
+  await fx.remove('DEMO');
+  fx.ctx.supervisor.launchPowershellJob = () => ({ jobId: 'no-child', pid: null });
+  await assert.rejects(create(), /TICKET_SAVED_LAUNCH_UNCONFIRMED/);
+});
+
+test('T-473: actual PowerShell child reads the selected ticket and Unicode instructions', async t => {
+  const fx = await ticketFixture473(t);
+  const hub = fx.ctx.roots.hubRoot;
+  fx.ctx.store.controlConfigPath = path.join(hub, 'fixture.json');
+  fx.ctx.supervisor = new ProcessSupervisor();
+  await fs.writeFile(path.join(hub, 'Invoke-AutoOrchestrator.ps1'), [
+    'param($Action,$TicketId,$ManifestPath,$Agent,$ControlConfigPath)',
+    '$ErrorActionPreference = "Stop"',
+    'if ($Action -cne "RunTicket") { throw "action" }',
+    '$ticket = (Get-Content -LiteralPath $ManifestPath -Raw -Encoding utf8 | ConvertFrom-Json).tickets | Where-Object id -CEQ $TicketId',
+    '[IO.File]::WriteAllText((Join-Path $PSScriptRoot "receipt.json"), (ConvertTo-Json -InputObject $ticket.acceptance))',
+  ].join('\n'));
+  const acceptance = ['Проверить шаг №1', 'Use fixture data only'];
+  const { job } = await fx.call('app_create_ai_ticket', {
+    id: 'DEMO', title: 'Demo', writeSet: ['src/example.mjs'], acceptance, runImmediately: true, confirmAction: true,
+  });
+  const record = fx.ctx.supervisor.jobs.get(job.jobId);
+  if (record.status === 'running') await new Promise(resolve => record.child.once('close', resolve));
+  assert.equal(record.status, 'completed', record.output);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(hub, 'receipt.json'), 'utf8')), acceptance);
 });

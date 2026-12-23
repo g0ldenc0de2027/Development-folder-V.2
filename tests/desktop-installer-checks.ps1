@@ -676,3 +676,6 @@ try {
 } finally {
     Remove-GitFixtureTempDirectory $fixture
 }
+
+& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'df-t493-desktop-readiness-checks.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'T493_CHECKS_FAILED' }

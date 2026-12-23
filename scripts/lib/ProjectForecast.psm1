@@ -115,15 +115,26 @@ function Compare-ProjectDateForecast {
     $comparison
 }
 
+function Assert-ForecastFiniteNonNegative($Value, [string]$Field) {
+    $d = 0.0
+    $ok = [double]::TryParse([string]$Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)
+    if (-not $ok -or -not [double]::IsFinite($d) -or $d -lt 0) {
+        throw "PROJECT_FORECAST_INVALID_INPUT:$Field"
+    }
+}
+
 function Get-ForecastMedianValue {
     param([AllowEmptyCollection()][double[]]$Values = @())
+    foreach ($v in $Values) { Assert-ForecastFiniteNonNegative -Value $v -Field 'Values' }
     $sorted = @($Values | Sort-Object)
     if ($sorted.Count -eq 0) { return $null }
     $mid = [int][Math]::Floor($sorted.Count / 2)
     if (($sorted.Count % 2) -eq 1) {
         return [Math]::Round([double]$sorted[$mid], 2)
     }
-    return [Math]::Round(([double]$sorted[$mid - 1] + [double]$sorted[$mid]) / 2.0, 2)
+    $avg = [double]$sorted[$mid - 1] + (([double]$sorted[$mid] - [double]$sorted[$mid - 1]) / 2.0)
+    if (-not [double]::IsFinite($avg)) { throw 'PROJECT_FORECAST_INVALID_INPUT:Values' }
+    return [Math]::Round($avg, 2)
 }
 
 function Get-ProjectRiskWeightedEstimate {
@@ -251,22 +262,31 @@ function Get-ProjectDoraAiMetrics {
         if ($kind -eq 'deploy') {
             $deployCount++
             $lt = Get-ForecastEventValue $ev 'leadTimeHours'
-            if ($null -ne $lt) { $leadTimes.Add($lt) }
+            if ($null -ne $lt) { Assert-ForecastFiniteNonNegative -Value $lt -Field 'leadTimeHours'; $leadTimes.Add([double]$lt) }
             $rec = Get-ForecastEventValue $ev 'recoveryHours'
-            if ($null -ne $rec) { $recoveries.Add($rec) }
+            if ($null -ne $rec) { Assert-ForecastFiniteNonNegative -Value $rec -Field 'recoveryHours'; $recoveries.Add([double]$rec) }
             if (Get-ForecastEventValue $ev 'failed') { $failedDeploys++ }
             if (Get-ForecastEventValue $ev 'isRework') { $reworkDeploys++ }
         } elseif ($kind -eq 'pr') {
             $lines = Get-ForecastEventValue $ev 'prLines'
             if ($null -ne $lines) {
+                Assert-ForecastFiniteNonNegative -Value $lines -Field 'prLines'
                 $lines = [double]$lines
                 $prSizes.Add($lines)
                 if ($lines -gt 400) { $oversizedPrs++ }
             }
             $gh = Get-ForecastEventValue $ev 'generationHours'
             $vh = Get-ForecastEventValue $ev 'verificationHours'
-            if ($null -ne $gh) { $genTotal += $gh }
-            if ($null -ne $vh) { $verTotal += $vh }
+            if ($null -ne $gh) {
+                Assert-ForecastFiniteNonNegative -Value $gh -Field 'generationHours'
+                $genTotal += [double]$gh
+                if (-not [double]::IsFinite($genTotal)) { throw 'PROJECT_FORECAST_INVALID_INPUT:generationHours' }
+            }
+            if ($null -ne $vh) {
+                Assert-ForecastFiniteNonNegative -Value $vh -Field 'verificationHours'
+                $verTotal += [double]$vh
+                if (-not [double]::IsFinite($verTotal)) { throw 'PROJECT_FORECAST_INVALID_INPUT:verificationHours' }
+            }
             $clean = Get-ForecastEventValue $ev 'firstPassClean'
             if ($clean -is [bool]) {
                 $aiFirstPassTotal++
@@ -281,6 +301,7 @@ function Get-ProjectDoraAiMetrics {
     $cfrPct = if ($deployCount -gt 0) { [Math]::Round(($failedDeploys / [double]$deployCount) * 100.0, 2) } else { $null }
     $reworkPct = if ($deployCount -gt 0) { [Math]::Round(($reworkDeploys / [double]$deployCount) * 100.0, 2) } else { $null }
     $verTax = if ($genTotal -gt 0) { [Math]::Round($verTotal / $genTotal, 2) } else { $null }
+    if ($null -ne $verTax -and -not [double]::IsFinite($verTax)) { throw 'PROJECT_FORECAST_INVALID_INPUT:verificationTaxRatio' }
     $cleanPct = if ($aiFirstPassTotal -gt 0) { [Math]::Round(($aiFirstPassClean / [double]$aiFirstPassTotal) * 100.0, 2) } else { $null }
     $governance = Get-ProjectGovernanceMetrics -Events $inWindow.ToArray()
 
@@ -350,7 +371,7 @@ function Get-ProjectGovernanceMetrics {
         $eventCount++
         $kind = Get-ForecastEventValue $ev 'kind'
         $om = Get-ForecastEventValue $ev 'ownerMinutes'
-        if ($null -ne $om) { $ownerMinutes.Add([double]$om) }
+        if ($null -ne $om) { Assert-ForecastFiniteNonNegative -Value $om -Field 'ownerMinutes'; $ownerMinutes.Add([double]$om) }
 
         if ($kind -in 'review', 'pr') {
             $reviewEligible++

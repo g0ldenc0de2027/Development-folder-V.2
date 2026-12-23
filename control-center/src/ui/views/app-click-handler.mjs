@@ -2,7 +2,9 @@ import { handleTodoClickAction } from './app-todo-actions.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './analytics-views.mjs';
 import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../../modules/fleet-cockpit.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './fleet-analytics.mjs';
+import { handleSkillsRules, prepareOperatorTicket } from './skills-rules.mjs';
 import { OPERATOR_SCREENS } from './operator-desk-view.mjs';
+import { handleFleetEconomicsAction } from './fleet-economics-panel.mjs';
 
 // Extracted from app.mjs (Wave 12 / T-438): delegated click action handler.
 export function registerAppClickHandler({
@@ -224,6 +226,12 @@ export function registerAppClickHandler({
       if (action === 'toggle-operator-mode') {
         state.operatorMode = !state.operatorMode;
         return render();
+      }
+      if (action.startsWith('sr-')) {
+        handleSkillsRules(action, btn.dataset.entry, state);
+        render();
+        document.getElementById(['sr-open', 'sr-create'].includes(action) ? 'sr-editor' : 'sr-status')?.focus();
+        return;
       }
       if (action === 'set-operator-screen') {
         const nextScreen = btn.dataset.screen || 'today';
@@ -559,6 +567,9 @@ export function registerAppClickHandler({
         state.usagePeriod = btn.dataset.period;
         return render();
       }
+      if (await handleFleetEconomicsAction(action, btn, { state, transport, refreshDashboard, render, addToast })) {
+        return;
+      }
       if (action === 'set-leaderboard-metric') {
         state.leaderboardMetric = btn.dataset.metric || 'tokens';
         return render();
@@ -789,6 +800,12 @@ export function registerAppClickHandler({
       }
       if (action === 'set-tasks-mode') {
         state.tasksViewMode = btn.dataset.mode;
+        return render();
+      }
+      if (action === 'prepare-operator-ticket') {
+        const ticket = prepareOperatorTicket(state);
+        if (!ticket) return addToast('Сначала опишите задачу.', 'err');
+        state.createAiTicketModal = ticket;
         return render();
       }
       if (action === 'open-create-ai-ticket') {
@@ -1162,6 +1179,7 @@ export function registerAppClickHandler({
         }
         state.sharedKbModalOpen = false;
         state.sharedKbDismissed = false;
+        state.inboxCursorHistory = ['']; state.inboxPageIdx = 0; state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1;
         await refreshDashboard(true);
         return addToast(sc.envOverrideActive ? 'Сохранено (но активна DF_CONTROL_KB_ROOT)' : `Общая БЗ подключена (${sc.vault?.recordsCount || 0} зап.)`);
       }
@@ -1175,6 +1193,7 @@ export function registerAppClickHandler({
             state.sharedKbPathDraft = '';
             state.sharedKbModalOpen = false;
             state.sharedKbDismissed = true;
+            state.inboxCursorHistory = ['']; state.inboxPageIdx = 0; state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1;
             await refreshDashboard(true);
             addToast('Общая БЗ отключена');
           },
@@ -1194,11 +1213,41 @@ export function registerAppClickHandler({
         };
         return render();
       }
+      if (action === 'shared-kb-inbox-page') {
+        const dashRef = state.dashboard;
+        const sh = dashRef?.summaries?.['knowledge-base']?.sharedKb;
+        if (sh) {
+          const hist = Array.isArray(state.inboxCursorHistory) ? [...state.inboxCursorHistory] : [''];
+          let pageIdx = Number(state.inboxPageIdx) || 0;
+          if (btn.dataset.dir === 'prev' && pageIdx > 0) pageIdx -= 1;
+          else if (btn.dataset.dir === 'next' && sh.inboxNextCursor) { hist[pageIdx + 1] = sh.inboxNextCursor; pageIdx += 1; }
+          const cursor = hist[pageIdx] || '';
+          const reqGen = (state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1);
+          sh.inboxLoading = true; render();
+          try {
+            const res = await transport.callTool('app_kb_action', { action: 'inbox_list', limit: 50, cursor });
+            const sc = res?.structuredContent || res;
+            if (state.dashboard === dashRef && state.inboxPageReqGen === reqGen) {
+              if (sc?.ok) {
+                Object.assign(sh, { inboxItems: sc.items, inboxNextCursor: sc.nextCursor, inboxTotalMatching: sc.totalMatching, inboxDisplayedCount: sc.displayedCount, inboxPendingCount: sc.totalMatching, inboxOffset: Number(cursor) || 0 });
+                state.inboxCursorHistory = hist; state.inboxPageIdx = pageIdx;
+              } else { addToast(sc?.error || 'Ошибка загрузки inbox', 'err'); }
+            }
+          } catch (err) {
+            if (state.dashboard === dashRef && state.inboxPageReqGen === reqGen) addToast(err?.message || 'Ошибка загрузки inbox', 'err');
+          } finally {
+            sh.inboxLoading = false;
+            if (state.dashboard === dashRef) render();
+          }
+        }
+        return;
+      }
       if (action === 'shared-kb-inbox-triage') {
         const id = btn.dataset.id || '';
         const decision = btn.dataset.decision || '';
         const res = await transport.callTool('app_kb_action', { action: 'inbox_triage', id, decision });
         const sc = res?.structuredContent || res;
+        state.inboxCursorHistory = ['']; state.inboxPageIdx = 0; state.inboxPageReqGen = (Number(state.inboxPageReqGen) || 0) + 1;
         await refreshDashboard(true);
         return addToast(
           sc?.ok

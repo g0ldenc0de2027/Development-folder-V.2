@@ -132,10 +132,18 @@ function Invoke-DfCiProject {
         [string[]]$Profiles, [string]$Name,
         [ValidateSet('bootstrap','release')][string]$CiMode,
         [hashtable]$ToolVersions=@{}, [switch]$IncludeWorkflow,
-        [string]$ApplyDigest, [switch]$ShowContent
+        [string]$ApplyDigest, [switch]$ShowContent, [ValidatePattern('\A[a-fA-F0-9]{64}\z')][string]$RecoverDigest
     )
     $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
     if (![IO.Directory]::Exists($root)) { throw 'CI_DIRECTORY_REQUIRED' }
+    if ($PSBoundParameters.ContainsKey('RecoverDigest')) {
+        if ($PSBoundParameters.ContainsKey('ApplyDigest')) { throw 'CI_RECOVERY_EXCLUSIVE' }
+        return Restore-FactoryCiJournal $root $RecoverDigest
+    }
+    $lockPath = Resolve-FactoryCiPath $root '.df-ci-install.lock'
+    if ($PSBoundParameters.ContainsKey('ApplyDigest') -and (Test-Path -LiteralPath $lockPath)) {
+        throw "CI_RECOVERY_REQUIRED:$lockPath"
+    }
     $cfg = Read-ProjectProfilesCatalog -ControlPlaneRoot (Split-Path $PSScriptRoot -Parent | Split-Path -Parent)
     $detected = [ordered]@{}
     $markers = [ordered]@{
@@ -174,7 +182,7 @@ function Invoke-DfCiProject {
     }
     $bundle = New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $CiMode
     $issues = [Collections.Generic.List[string]]::new()
-    if ([IO.File]::Exists((Join-Path $root '.df-ci-install.lock'))) { $issues.Add('RECOVERY_REQUIRED') }
+    if (Test-Path -LiteralPath $lockPath) { $issues.Add('RECOVERY_REQUIRED') }
     if (![IO.Directory]::Exists((Join-Path $root '.git')) -and ![IO.File]::Exists((Join-Path $root '.git'))) { $issues.Add('NO_GIT') }
     if ($package -and 'ts-web' -notin $Profiles) { $issues.Add('REVIEW_PACKAGE_JSON') }
     if ($py -and 'py-api' -notin $Profiles -and 'py-data' -notin $Profiles) { $issues.Add('REVIEW_PYPROJECT') }
@@ -256,6 +264,7 @@ function Invoke-DfCiProject {
         status='preview'; graph=$bundle.plan.jobs}
     if ($ShowContent) { $result['proposed']=$bundle.files }
     if ($PSBoundParameters.ContainsKey('ApplyDigest')) {
+        if (Test-Path -LiteralPath $lockPath) { throw 'CI_RECOVERY_REQUIRED' }
         if (![string]::Equals($token,$ApplyDigest,[StringComparison]::Ordinal)) { throw 'CI_STALE_PREVIEW' }
         if (@($pending | ForEach-Object { $_.action }) -contains 'conflict') { throw 'CI_LOCAL_CHANGES' }
         if ($pending.Count) { Install-FactoryCiFiles $root $pending $bundle.files }
@@ -264,56 +273,139 @@ function Invoke-DfCiProject {
     [pscustomobject]$result
 }
 
+# The exclusive lock doubles as the recovery journal. Only failed rollback
+# entries are replayable. An empty or incomplete lock requires manual inspection.
+function Undo-FactoryCiEntry($Root, $Entry) {
+    $target = Resolve-FactoryCiPath $Root $Entry.path
+    $backup = Resolve-FactoryCiPath $Root ($Entry.path + '.' + $Entry.id + '.previous')
+    $temp = Resolve-FactoryCiPath $Root ($Entry.path + '.' + $Entry.id + '.tmp')
+    if ([IO.Directory]::Exists($target) -or [IO.Directory]::Exists($backup) -or [IO.Directory]::Exists($temp)) {
+        throw 'CI_EXPECTED_FILE'
+    }
+    $restore = $Entry.saved -and [IO.File]::Exists($backup)
+    if ($restore -and (Get-FileHash -LiteralPath $backup -ErrorAction Stop).Hash -ne $Entry.before) {
+        throw 'CI_BACKUP_CHANGED'
+    }
+    if ($Entry.saved -and !$restore) {
+        # A previous recovery may already have completed the rename.
+        if (![IO.File]::Exists($target) -or (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash -ne $Entry.before) {
+            throw 'CI_BACKUP_MISSING'
+        }
+    } elseif ($Entry.published -and [IO.File]::Exists($target)) {
+        if ((Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash -ne $Entry.after) { throw 'CI_CONCURRENT_WRITE' }
+        [IO.File]::Move($target,$temp)
+        if ((Get-FileHash -LiteralPath $temp -ErrorAction Stop).Hash -ne $Entry.after) {
+            [IO.File]::Move($temp,$target)
+            throw 'CI_CONCURRENT_WRITE'
+        }
+    }
+    if ($restore) {
+        [IO.File]::Move($backup,$target)
+    }
+    if ($Entry.staged -and [IO.File]::Exists($temp)) {
+        if ((Get-FileHash -LiteralPath $temp -ErrorAction Stop).Hash -ne $Entry.after) { throw 'CI_TEMP_CHANGED' }
+        [IO.File]::Delete($temp)
+    }
+}
+
+function Restore-FactoryCiJournal($Root, $Digest) {
+    $path = Resolve-FactoryCiPath $Root '.df-ci-install.lock'
+    if ([IO.Directory]::Exists($path)) { throw 'CI_RECOVERY_INVALID' }
+    if (![IO.File]::Exists($path)) { return [pscustomobject]@{status='nothing-to-recover'} }
+    try { $stream = [IO.File]::Open($path,'Open','ReadWrite','None') }
+    catch { throw 'CI_RECOVERY_BUSY' }
+    try {
+        if (!$stream.Length -or $stream.Length -gt 16384) { throw 'CI_RECOVERY_INVALID' }
+        $bytes = [byte[]]::new($stream.Length)
+        $stream.ReadExactly($bytes,0,$bytes.Length)
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ne $Digest) { throw 'CI_RECOVERY_STALE' }
+        try {
+            $log = $script:FactoryUtf8.GetString($bytes) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 5
+            if ($log -isnot [Collections.IDictionary] -or $log.schema -isnot [string] -or
+                $log.root -isnot [string] -or $log.schema -cne 'df-ci-rollback-v1' -or $log.root -cne $Root -or
+                $log.entries -isnot [array] -or $log.entries.Count -notin 1,2,3) { throw 'format' }
+            $seen = @{}
+            foreach ($e in $log.entries) {
+                if ($e -isnot [Collections.IDictionary] -or $e.path -isnot [string] -or $e.path -cnotin '.github/workflows/ci.yml','scripts/local-ci.sh','plan/local-ci.json' -or
+                    $seen.ContainsKey($e.path) -or $e.id -isnot [string] -or $e.id -cnotmatch '\A[a-f0-9]{32}\z' -or
+                    $e.after -isnot [string] -or $e.after -notmatch '\A[a-f0-9]{64}\z' -or
+                    $e.saved -isnot [bool] -or $e.published -isnot [bool] -or $e.staged -isnot [bool] -or
+                    !$e.staged -or ($e.saved -and ($e.before -isnot [string] -or $e.before -notmatch '\A[a-f0-9]{64}\z'))) {
+                    throw 'entry'
+                }
+                $seen[$e.path] = $true
+            }
+        } catch { throw 'CI_RECOVERY_INVALID' }
+        foreach ($e in $log.entries) {
+            try { Undo-FactoryCiEntry $Root $e }
+            catch { throw "CI_RECOVERY_REQUIRED:$($e.path)" }
+        }
+    } finally { $stream.Dispose() }
+    [IO.File]::Delete($path)
+    [pscustomobject]@{status='recovered'; recoveredCount=$log.entries.Count}
+}
+
 function Install-FactoryCiFiles($Root,$Pending,$Contents) {
-    # Exclusive publication. Never replace a file that appeared after preview.
     $journal = [Collections.Generic.List[object]]::new()
-    $lockPath = Join-Path $Root '.df-ci-install.lock'
+    $lockPath = Resolve-FactoryCiPath $Root '.df-ci-install.lock'
     $lock = [IO.File]::Open($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    $release = $false
     try {
         foreach ($change in $Pending) {
             $rel = $change.path
             $target = Resolve-FactoryCiPath $Root $rel
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
             $target = Resolve-FactoryCiPath $Root $rel
-            $entry = @{path=$target; temp=$target+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
-                backup=$target+'.'+[guid]::NewGuid().ToString('N')+'.previous'; published=$false; hash=$change.after}
+            $id = [guid]::NewGuid().ToString('N')
+            $temp = "$target.$id.tmp"
+            $backup = "$target.$id.previous"
+            $entry = @{path=$rel; id=$id; staged=$false; saved=$false; published=$false; before=''; after=$change.after}
             $journal.Add($entry)
-            $stream = [IO.File]::Open($entry.temp,[IO.FileMode]::CreateNew)
+            $stream = [IO.File]::Open($temp,[IO.FileMode]::CreateNew)
+            $entry.staged = $true
             try {
                 $bytes = $script:FactoryUtf8.GetBytes($Contents[$rel])
                 $stream.Write($bytes,0,$bytes.Length)
                 $stream.Flush($true)
             } finally { $stream.Dispose() }
             if ($change.action -eq 'update') {
-                [IO.File]::Move($target,$entry.backup)
-                $previous = [IO.File]::ReadAllText($entry.backup,$script:FactoryUtf8).Replace("`r`n","`n")
-                if ((Get-FactoryCiHash $previous) -cne $change.before -or
-                    (Get-FileHash -LiteralPath $entry.backup -Algorithm SHA256).Hash -cne $change.rawBefore) { throw 'CI_STALE_PREVIEW' }
+                $entry.before = $change.rawBefore
+                [IO.File]::Move($target,$backup)
+                $entry.saved = $true
+                $entry.before = (Get-FileHash -LiteralPath $backup -ErrorAction Stop).Hash
+                $previous = [IO.File]::ReadAllText($backup,$script:FactoryUtf8).Replace("`r`n","`n")
+                if ((Get-FactoryCiHash $previous) -cne $change.before -or $entry.before -cne $change.rawBefore) {
+                    throw 'CI_STALE_PREVIEW'
+                }
             }
-            [IO.File]::Move($entry.temp,$target)
+            [IO.File]::Move($temp,$target)
             $entry.published=$true
         }
+        $release = $true
     } catch {
+        $pendingUndo = [Collections.Generic.List[object]]::new()
         for ($i=$journal.Count-1; $i -ge 0; $i--) {
-            $e=$journal[$i]
-            try {
-                if ($e.published -and [IO.File]::Exists($e.path)) {
-                    [IO.File]::Move($e.path,$e.temp)
-                    if ((Get-FactoryCiHash ([IO.File]::ReadAllText($e.temp,$script:FactoryUtf8))) -cne $e.hash) {
-                        [IO.File]::Move($e.temp,$e.path)
-                        throw 'CI_CONCURRENT_WRITE'
-                    }
-                }
-                if ([IO.File]::Exists($e.backup)) { [IO.File]::Move($e.backup,$e.path) }
-                if ([IO.File]::Exists($e.temp)) { [IO.File]::Delete($e.temp) }
-            } catch { Write-Warning "CI_RECOVERY_REQUIRED: $($e.path)" }
+            try { Undo-FactoryCiEntry $Root $journal[$i] }
+            catch { $pendingUndo.Add($journal[$i]) }
         }
+        if ($pendingUndo.Count) {
+            $log = [ordered]@{schema='df-ci-rollback-v1';root=$Root;entries=$pendingUndo}
+            $bytes = $script:FactoryUtf8.GetBytes(($log | ConvertTo-Json -Depth 5 -Compress))
+            $lock.Write($bytes,0,$bytes.Length)
+            $lock.Flush($true)
+            throw "CI_RECOVERY_REQUIRED:$lockPath"
+        }
+        $release = $true
         throw
     } finally {
         $lock.Dispose()
-        [IO.File]::Delete($lockPath)
+        if ($release) { [IO.File]::Delete($lockPath) }
     }
     foreach ($entry in $journal) {
-        if ([IO.File]::Exists($entry.backup)) { [IO.File]::Delete($entry.backup) }
+        if ($entry.saved) {
+            $backup = Resolve-FactoryCiPath $Root ($entry.path + '.' + $entry.id + '.previous')
+            if ((Get-FileHash -LiteralPath $backup -ErrorAction Stop).Hash -ne $entry.before) { throw 'CI_BACKUP_CHANGED' }
+            [IO.File]::Delete($backup)
+        }
     }
 }

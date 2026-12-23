@@ -286,7 +286,7 @@ switch ($commandKey) {
             $rawDoc = Invoke-PwshScript -ScriptPath $kbScript -ScriptArgs $kbArgs -WorkingDirectory $kbWorkRoot
             if ($rawDoc.ExitCode -ne 0) {
                 if (-not [string]::IsNullOrWhiteSpace($rawDoc.StdErr)) { [Console]::Error.Write($rawDoc.StdErr) }
-                exit $rawDoc.ExitCode
+                $dfHandlerExit = $rawDoc.ExitCode; return
             }
             $docObj = $rawDoc.StdOut | ConvertFrom-Json -AsHashtable
             Import-Module (Join-Path $dfScriptsRoot 'lib/KbIndex.psm1') -Force
@@ -359,7 +359,7 @@ switch ($commandKey) {
             break
         }
         & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $kbScript @kbArgs
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
         break
     }
 
@@ -376,7 +376,7 @@ switch ($commandKey) {
             Push-Location -LiteralPath $ctx.ProjectRoot
             try {
                 & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
             } finally {
                 Pop-Location
             }
@@ -388,7 +388,7 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('MaxTotalBytes')) { $psArgs['MaxTotalBytes'] = [long]$parsed.Values['MaxTotalBytes'] }
             if ($parsed.Switches['Json']) { $psArgs['Json'] = $true }
             & (Join-Path $dfScriptsRoot 'verify-push-size.ps1') @psArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
         } elseif ($parsed.Switches['Spec']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/SpecEngine.psm1') -Force
             $spArgs = @{ ProjectRoot = $ctx.ProjectRoot }
@@ -657,7 +657,7 @@ switch ($commandKey) {
                 } else {
                     & gh pr list -R $repoSlug --state open --limit 50
                 }
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
                 break
             }
             'preflight' {
@@ -672,7 +672,7 @@ switch ($commandKey) {
                     -BaseSha ([string]$parsed.Values['BaseSha']) `
                     -MergeResultSha ([string]$parsed.Values['MergeResultSha']) `
                     -RunId ([string]$parsed.Values['RunId'])
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
                 break
             }
             'safeguards' {
@@ -734,11 +734,28 @@ switch ($commandKey) {
                 Import-Module (Join-Path $dfScriptsRoot 'lib/DfMcp.psm1') -Force
                 $htSafeguard = Test-DfHighTrustChange -RepositoryRoot $projRoot
                 $mcpPinSafeguard = Get-McpToolCatalogPin
-                $safeguardsPassed = ($noreplyConfigured -and $pushSizeWired -and $policyLockIntact -and $noAppTrustDoc)
+                $squashOnlyConfigured = ((@($repoCfg.mergeMethods) -join ',') -ceq 'squash')
+                $localSafeguardsPassed = ($noreplyConfigured -and $pushSizeWired -and $policyLockIntact -and $noAppTrustDoc -and $squashOnlyConfigured)
+                $safeguardsStatus = if (-not $localSafeguardsPassed) {
+                    'warn'
+                } elseif (-not $ghAvailable -or $null -eq $ghLogin) {
+                    'degraded'
+                } elseif (
+                    -not $ghLoginMatches -or
+                    -not $publicProfileEmailHidden -or
+                    ($githubEmailApiScope -ceq 'granted' -and $allEmailsVerified -ne $true) -or
+                    ($null -ne $rulesetCount -and $rulesetCount -lt 1)
+                ) {
+                    'warn'
+                } elseif ($githubEmailApiScope -cne 'granted' -or $null -eq $rulesetCount) {
+                    'degraded'
+                } else {
+                    'pass'
+                }
                 $sgReport = [ordered]@{
                     schemaVersion   = 1
                     command         = 'pr safeguards'
-                    status          = if ($safeguardsPassed) { 'pass' } else { 'warn' }
+                    status          = $safeguardsStatus
                     repository      = $repoSlug
                     account         = [ordered]@{
                         gitUserName            = if ($gitName) { $gitName.Trim() } else { $null }
@@ -758,7 +775,7 @@ switch ($commandKey) {
                         pushSizeGateWired         = $pushSizeWired
                         policyLockIntact          = $policyLockIntact
                         noAppTrustRootDocumented  = $noAppTrustDoc
-                        squashOnlyConfigured      = ((@($repoCfg.mergeMethods) -join ',') -ceq 'squash')
+                        squashOnlyConfigured      = $squashOnlyConfigured
                         activeRulesetCount        = $rulesetCount
                     }
                     highTrustChange = $htSafeguard

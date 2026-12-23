@@ -3,6 +3,8 @@ name: quality-gate
 on:
   pull_request:
     branches: [main]
+  merge_group:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -34,6 +36,14 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
 
       - name: Install and verify pinned PowerShell
         id: install_pwsh
@@ -203,6 +213,26 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Select minimum Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 minimum
+
+      - name: Test Local CI on minimum Node
+        shell: pwsh
+        run: |
+          node scripts/verify-ci-node.mjs minimum
+          if ($LASTEXITCODE -ne 0) { throw 'Minimum Node or SQLite failed' }
+          node --test 'scripts/local-ci/*.test.mjs'
+          if ($LASTEXITCODE -ne 0) { throw 'Local CI failed on minimum Node' }
+
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
+
       - name: Verify Control Center build, design system, and tests
         shell: pwsh
         run: |
@@ -227,8 +257,8 @@ jobs:
           Write-Output ("Control Center CI runtime: node={0} npm={1}" -f $nodeVer, $npmVer)
           Push-Location (Join-Path $env:GITHUB_WORKSPACE 'control-center')
           try {
-            & npm ci
-            if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+            & npm ci --ignore-scripts
+            if ($LASTEXITCODE -ne 0) { throw "npm ci --ignore-scripts failed with exit code $LASTEXITCODE" }
             & npm run ds:generate
             if ($LASTEXITCODE -ne 0) { throw "npm run ds:generate failed with exit code $LASTEXITCODE" }
             & npm run ds:check

@@ -272,7 +272,7 @@ export class ProjectViewerBridge {
     }).catch(() => {});
   }
 
-  async findExternalViewerPids() {
+  async findExternalViewerPids({ includeSelf = false } = {}) {
     if (process.platform !== 'win32') return [];
     const cmd = [
       'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "project-viewer\\.ps1" } |',
@@ -290,7 +290,7 @@ export class ProjectViewerBridge {
       const arr = Array.isArray(parsed) ? parsed : [parsed];
       return arr
         .map((n) => Number(n))
-        .filter((n) => Number.isInteger(n) && n > 0 && n !== this.pid);
+        .filter((n) => Number.isInteger(n) && n > 0 && (includeSelf || n !== this.pid));
     } catch {
       return [];
     }
@@ -323,11 +323,11 @@ export class ProjectViewerBridge {
       this.lastStudio = {
         fetchedAtUtc: new Date().toISOString(),
         studioVersion: rawStudio.studioVersion || null,
-        localRecords: rawStudio.localRecords ?? null,
-        sharedRecords: rawStudio.sharedRecords ?? null,
-        sharedInboxPending: rawStudio.sharedInboxPending ?? null,
-        mcpToolsCount: rawStudio.mcpToolsCount ?? null,
-        specStatus: rawStudio.specStatus || null,
+        localRecords: rawStudio.knowledge?.localRecords ?? rawStudio.localRecords ?? null,
+        sharedRecords: rawStudio.knowledge?.sharedRecords ?? rawStudio.sharedRecords ?? null,
+        sharedInboxPending: rawStudio.knowledge?.sharedInboxPending ?? rawStudio.sharedInboxPending ?? null,
+        mcpToolsCount: rawStudio.releaseReadiness?.mcpToolsCount ?? rawStudio.mcpToolsCount ?? null,
+        specStatus: rawStudio.releaseReadiness?.specStatus || rawStudio.specStatus || null,
       };
     }
     return { summary: this.lastSummary, studio: this.lastStudio };
@@ -413,16 +413,18 @@ export class ProjectViewerBridge {
     return payload;
   }
 
-  async fetchPeriod(projectId, days = 7) {
+  async fetchPeriod(projectId, days = 7, frame = '') {
     if (!this.url || !this.url.startsWith('http://127.0.0.1:')) return null;
     const pid = String(projectId || '').trim();
     const d = [1, 3, 7, 30].includes(Number(days)) ? Number(days) : 7;
+    const cleanFrame = String(frame || '').trim();
     if (!pid) return null;
-    const url = `${this.url}period?project=${encodeURIComponent(pid)}&days=${d}`;
+    const frameQuery = cleanFrame ? `&frame=${encodeURIComponent(cleanFrame)}` : '';
+    const url = `${this.url}period?project=${encodeURIComponent(pid)}&days=${d}${frameQuery}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error(`PROJECT_VIEWER_PERIOD_HTTP_${res.status}`);
     const payload = await res.json();
-    this.lastPeriodByKey[`${pid}:${d}`] = payload;
+    this.lastPeriodByKey[cleanFrame ? `${pid}:${d}:${cleanFrame}` : `${pid}:${d}`] = payload;
     return payload;
   }
 
@@ -438,13 +440,15 @@ export class ProjectViewerBridge {
     return payload;
   }
 
-  async fetchCard(projectId, taskId, version) {
+  async fetchCard(projectId, taskId, version, frame = '') {
     if (!this.url || !this.url.startsWith('http://127.0.0.1:')) return null;
     const pid = String(projectId || '').trim();
     const tid = String(taskId || '').trim();
     const ver = String(version || '').trim();
+    const cleanFrame = String(frame || '').trim();
     if (!pid || !tid || !ver) throw new Error('MISSING_CARD_PARAMS');
-    const url = `${this.url}card?project=${encodeURIComponent(pid)}&task=${encodeURIComponent(tid)}&version=${encodeURIComponent(ver)}`;
+    const frameQuery = cleanFrame ? `&frame=${encodeURIComponent(cleanFrame)}` : '';
+    const url = `${this.url}card?project=${encodeURIComponent(pid)}&task=${encodeURIComponent(tid)}&version=${encodeURIComponent(ver)}${frameQuery}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error(`PROJECT_VIEWER_CARD_HTTP_${res.status}`);
     return await res.json();
@@ -456,7 +460,7 @@ export class ProjectViewerBridge {
       throw new Error('PROJECT_VIEWER_INVALID_PORT');
     }
     await this.hydrateSavedState();
-    if (this.child && isPidAlive(this.pid) && this.port !== cleanPort) {
+    if (isPidAlive(this.pid) && this.port !== cleanPort) {
       await this.stop({ includeExternal: false });
     }
     if (isPidAlive(this.pid) && this.url && this.port === cleanPort) {
@@ -555,7 +559,7 @@ export class ProjectViewerBridge {
     await this.hydrateSavedState();
     const pidsToStop = [];
     const extViewerPids = (process.platform === 'win32' && (includeExternal || (!this.child && isPidAlive(this.pid))))
-      ? await this.findExternalViewerPids()
+      ? await this.findExternalViewerPids({ includeSelf: true })
       : [];
     if (isPidAlive(this.pid)) {
       if ((this.child && this.child.pid === this.pid) || extViewerPids.includes(this.pid)) {

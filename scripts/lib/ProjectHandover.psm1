@@ -139,6 +139,18 @@ function Assert-HandoverLocalPath {
     } catch {
         throw 'KB2_INVALID_PATH'
     }
+    $current = [IO.Path]::GetPathRoot($resolved)
+    foreach ($part in $resolved.Substring($current.Length).Split([IO.Path]::DirectorySeparatorChar)) {
+        $current = [IO.Path]::Combine($current, $part)
+        try {
+            if ([IO.File]::GetAttributes($current) -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'KB2_INVALID_PATH'
+            }
+        } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+            if ($MustExist) { throw 'KB2_PATH_NOT_FOUND' }
+            break
+        }
+    }
     if ($MustExist -and -not (Test-Path -LiteralPath $resolved)) {
         throw 'KB2_PATH_NOT_FOUND'
     }
@@ -601,6 +613,7 @@ function Test-HandoverSnapshotMetaPath {
         'Cargo.toml', 'Cargo.lock', 'Directory.Packages.props', 'packages.lock.json'
     )) { return $true }
     if ($norm.StartsWith('spec/', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($norm -match '^([^/]+/){1,3}package\.json$' -and $norm -notmatch '(^|/)(?:\.git|\.worktrees|node_modules|dist|build|\.index|\.venv|temp|tests?|fixtures|__pycache__)/') { return $true }
     if ($norm -match '^([^/]+/){0,3}[^/]+\.csproj$' -and $norm -notmatch '(^|/)(?:bin|obj|\.git|node_modules|\.worktrees)/') { return $true }
     return $false
 }

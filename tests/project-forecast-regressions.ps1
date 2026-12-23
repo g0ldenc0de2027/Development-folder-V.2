@@ -167,3 +167,9 @@ try {
     $completedWithRemaining = $true
 }
 Assert-That $completedWithRemaining 'V319-VIEWER-01 CompletedAt with positive RemainingWeight throws PROJECT_FORECAST_INVALID_INPUT'
+
+$pwshForT488 = (Get-Command pwsh -ErrorAction Stop).Source
+& $pwshForT488 -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'df-t488-eval-pilot-checks.ps1')
+if ($LASTEXITCODE -ne 0) {
+    throw "T-488 eval/pilot checks failed with exit code $LASTEXITCODE"
+}

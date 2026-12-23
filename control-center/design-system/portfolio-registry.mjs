@@ -40,67 +40,75 @@ function isPidAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err?.code === 'EPERM';
+    return err?.code !== 'ESRCH';
   }
 }
 
 function tryCleanupStaleLock(lockPath, staleMs) {
   try {
+    const stat = fs.lstatSync(lockPath);
+    if (!stat.isFile()) return false;
     const raw = fs.readFileSync(lockPath, 'utf8');
-    const info = JSON.parse(raw);
-    const ageMs = Date.now() - Number(info?.createdAtMs || 0);
-    const pid = Number(info?.pid || 0);
-    if (ageMs > staleMs || (pid > 0 && !isPidAlive(pid))) {
-      fs.unlinkSync(lockPath);
-      return true;
-    }
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { /* abandoned partial write */ }
+    const pid = Number(parsed?.pid);
+    const hasDeadPid = Number.isInteger(pid) && pid > 0 && !isPidAlive(pid);
+    if (isPidAlive(pid)) return false;
+    if (!hasDeadPid && Date.now() - stat.mtimeMs <= staleMs) return false;
+    const current = fs.lstatSync(lockPath);
+    if (current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs) return false;
+    // Compare the entire record, including its token, even for legacy or empty locks.
+    if (fs.readFileSync(lockPath, 'utf8') !== raw) return false;
+    fs.unlinkSync(lockPath);
+    return true;
   } catch (err) {
-    if (err?.code === 'ENOENT') return true;
-    try {
-      const st = fs.lstatSync(lockPath);
-      if (Date.now() - st.mtimeMs > staleMs) {
-        fs.unlinkSync(lockPath);
-        return true;
-      }
-    } catch { /* ignore */ }
+    return err?.code === 'ENOENT';
   }
-  return false;
 }
 
 function withExclusiveFileLock(lockPath, fn, { timeoutMs = 8000, staleMs = 30000 } = {}) {
-  const deadline = Date.now() + Math.max(500, timeoutMs);
-  let acquired = false;
+  const deadline = performance.now() + Math.max(500, timeoutMs);
+  const lockToken = crypto.randomUUID();
+  let fd;
   let attempt = 0;
-
-  while (!acquired) {
-    let fd = null;
+  while (fd === undefined) {
     try {
       fd = fs.openSync(lockPath, 'wx', 0o600);
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, createdAtMs: Date.now() }) + '\n', null, 'utf8');
-      fs.closeSync(fd);
-      fd = null;
-      acquired = true;
     } catch (err) {
-      if (fd !== null) {
-        try { fs.closeSync(fd); } catch { /* ignore */ }
-      }
-      if (err?.code === 'EEXIST') {
-        if (tryCleanupStaleLock(lockPath, staleMs)) continue;
-        if (Date.now() >= deadline) {
-          throw new Error(`PORTFOLIO_LOCK_TIMEOUT:${path.basename(lockPath)}`);
-        }
-        attempt++;
-        sleepSyncMs(Math.min(60, 10 + (attempt % 5) * 10));
-        continue;
-      }
-      throw err;
+      const retryable = err?.code === 'EEXIST' || err?.code === 'EBUSY' || (process.platform === 'win32' && err?.code === 'EPERM');
+      if (!retryable) throw err;
+      const cleaned = err.code === 'EEXIST' && tryCleanupStaleLock(lockPath, staleMs);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error(`PORTFOLIO_LOCK_TIMEOUT:${path.basename(lockPath)}`);
+      if (!cleaned) sleepSyncMs(Math.min(remaining, Math.min(50, 5 * ++attempt) + crypto.randomInt(1, 16)));
     }
   }
 
+  let acquiredIno = null;
+  let initialized = false;
   try {
+    try {
+      acquiredIno = fs.fstatSync(fd).ino;
+      const owner = { pid: process.pid, token: lockToken, createdAtUtc: new Date().toISOString() };
+      fs.writeFileSync(fd, JSON.stringify(owner) + '\n', 'utf8');
+      initialized = true;
+    } finally {
+      fs.closeSync(fd);
+    }
     return fn();
   } finally {
-    try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+    try {
+      if (!initialized) {
+        if (acquiredIno !== null && fs.lstatSync(lockPath).ino === acquiredIno) {
+          fs.unlinkSync(lockPath);
+        }
+      } else {
+        const owner = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        if (owner?.token === lockToken) fs.unlinkSync(lockPath);
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+    }
   }
 }
 

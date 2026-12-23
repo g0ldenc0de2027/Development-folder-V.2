@@ -1,0 +1,247 @@
+import crypto from 'node:crypto';
+
+/**
+ * Default-Deny authorization policy for Control Center MCP tools.
+ * Zero-Audit-Debt v2.1 (PR-A):
+ *  - Every policy decision resolves on the `(tool, action)` pair.
+ *  - Unknown tools and unknown sub-actions FAIL CLOSED as `authenticated-write`.
+ *  - Tool names are normalized case-insensitively to prevent shadowing duplicates.
+ *  - Module policies can strengthen built-in requirements.
+ */
+
+export const AUTH_CLASSES = Object.freeze([
+  'public-read',
+  'authenticated-read',
+  'authenticated-write',
+  'confirmed-write',
+]);
+
+export function normalizeToolName(name) {
+  return String(name ?? '').trim().toLowerCase();
+}
+
+export function timingSafeTokenMatch(expectedToken, providedToken) {
+  if (typeof expectedToken !== 'string' || !expectedToken || typeof providedToken !== 'string' || !providedToken) {
+    return false;
+  }
+  const a = Buffer.from(expectedToken, 'utf8');
+  const b = Buffer.from(providedToken, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+const READ_ACTIONS_BY_TOOL = Object.freeze({
+  app_backup_action: Object.freeze(['verify_archive', 'backup_dryrun', 'backup_drill', 'handover_dryrun']),
+  app_design_system_action: Object.freeze([
+    'get_catalog',
+    'get_contrast_report',
+    'get_token_listing',
+    'get_themes_18',
+    'get_registry',
+    'search_catalog',
+    'synthesize_concepts',
+    'validate_uispec',
+    'lint_snippet',
+    'fix_snippet',
+  ]),
+  app_mimo_desktop_gateway: Object.freeze(['contacts', 'reply']),
+  app_kb_action: Object.freeze(['recall', 'reflect', 'vault_inspect', 'vault_discover', 'inbox_list']),
+  app_project_viewer_action: Object.freeze(['status', 'refresh_summary']),
+  app_project_analytics_query: Object.freeze(['velocity', 'period', 'sdd', 'card']),
+  app_factory_action: Object.freeze(['scaffold_preview', 'agents_sync_preview']),
+  app_df_task_action: Object.freeze(['task_new_dryrun', 'task_audit', 'task_packet', 'read_task_card']),
+  app_engineering_check: Object.freeze(['spec_lint', 'spec_converge', 'deps_audit', 'deps_sbom', 'task_audit']),
+  app_template_action: Object.freeze(['diff', 'check_updates', 'inbox_list', 'upgrade_dryrun']),
+  app_todo_action: Object.freeze(['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status']),
+  app_cache_engine_action: Object.freeze(['status']),
+  app_token_craft_guard_config: Object.freeze(['get']),
+  app_fleet_accounts: Object.freeze(['list']),
+});
+
+const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
+  app_backup_action: Object.freeze(['backup_run']),
+  app_df_task_action: Object.freeze(['task_new_create']),
+  app_factory_action: Object.freeze(['scaffold_create']),
+  app_wave_action: Object.freeze(['run_wave', 'stop_process', 'emergency_stop_all']),
+  app_project_viewer_action: Object.freeze(['start', 'restart', 'stop']),
+  app_template_action: Object.freeze(['upgrade_apply']),
+  app_engineering_check: Object.freeze(['run_quality_gate']),
+  app_mimo_desktop_gateway: Object.freeze(['talk']),
+  app_cache_engine_action: Object.freeze(['clear_local_cache']),
+  app_todo_action: Object.freeze(['send_to_df_kb', 'hotkey_start', 'import_json']),
+});
+
+export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
+  // Always mutating + confirmed
+  app_rebuild_panel: () => 'confirmed-write',
+  app_register_extension: () => 'confirmed-write',
+  app_remove_extension: () => 'confirmed-write',
+  app_delete_ai_ticket: () => 'confirmed-write',
+
+  // Always mutating (conditional confirmation evaluated separately)
+  app_create_ai_ticket: (args) => (args?.runImmediately ? 'confirmed-write' : 'authenticated-write'),
+  app_update_agent_config: () => 'authenticated-write',
+  app_register_provider: () => 'authenticated-write',
+  app_remove_provider: () => 'authenticated-write',
+  app_update_policies: () => 'authenticated-write',
+  app_update_model_pricing: () => 'authenticated-write',
+  app_ticket_action: () => 'authenticated-write',
+  app_run_extension: () => 'authenticated-write',
+  app_save_project_plan: () => 'authenticated-write',
+  app_wave_action: (args) => (CONFIRMED_ACTIONS_BY_TOOL.app_wave_action.includes(args?.action) ? 'confirmed-write' : 'authenticated-write'),
+
+  // Always read-only tools
+  app_read_artifact: () => 'public-read',
+  app_probe_fleet: () => 'public-read',
+  app_scan_free_models: () => 'public-read',
+  app_check_cli_freshness: () => 'public-read',
+  app_run_doctor: () => 'public-read',
+  app_refresh_prs: () => 'public-read',
+  app_refresh_usage: () => 'public-read',
+
+  // Multi-action tools (Default-Deny for ANY unknown action!)
+  app_backup_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_backup_action.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_backup_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_design_system_action: (args) => {
+    // CC-01: set_preferences, set_advisor_decision, and ANY unknown action require _appToken.
+    if (READ_ACTIONS_BY_TOOL.app_design_system_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_kb_action: (args) => {
+    const a = args?.action;
+    if (['vault_rebind', 'vault_disconnect'].includes(a) || (a === 'promote' && args?.dryRun === false)) {
+      return 'confirmed-write';
+    }
+    if (a === 'promote' && args?.dryRun === true) return 'public-read';
+    if (READ_ACTIONS_BY_TOOL.app_kb_action.includes(a)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_df_task_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_df_task_action.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_df_task_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_factory_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_factory_action.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_factory_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_project_viewer_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_project_viewer_action.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_project_viewer_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_template_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_template_action.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_template_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_project_analytics_query: (args) => {
+    if (Boolean(args?.autoStart) || args?.action === 'refresh' || args?.action === 'sync') {
+      return 'authenticated-write';
+    }
+    if (READ_ACTIONS_BY_TOOL.app_project_analytics_query.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_engineering_check: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_engineering_check.includes(args?.check)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_engineering_check.includes(args?.check)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_mimo_desktop_gateway: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_mimo_desktop_gateway.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_mimo_desktop_gateway.includes(args?.action)) return 'authenticated-read';
+    return 'authenticated-write';
+  },
+  app_cache_engine_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_cache_engine_action.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_cache_engine_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_todo_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_todo_action.includes(args?.action)) return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_todo_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_token_craft_guard_config: (args) => {
+    if (READ_ACTIONS_BY_TOOL.app_token_craft_guard_config.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_fleet_accounts: (args) => {
+    if (READ_ACTIONS_BY_TOOL.app_fleet_accounts.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+});
+
+export function validateToolAuthPolicyDeclaration(toolName, authPolicy) {
+  if (typeof authPolicy === 'function') return authPolicy;
+  if (typeof authPolicy === 'string') {
+    if (!AUTH_CLASSES.includes(authPolicy)) {
+      throw new Error(`INVALID_TOOL_AUTH_CLASS:${toolName}:${authPolicy}`);
+    }
+    return () => authPolicy;
+  }
+  throw new Error(`INVALID_TOOL_AUTH_POLICY:${toolName}`);
+}
+
+export function resolveToolAuthClass(name, args = {}, declaredPolicy = null) {
+  const norm = normalizeToolName(name);
+  if (typeof declaredPolicy === 'function') {
+    const cls = declaredPolicy(args);
+    // Losing the legacy registry checks must not let a module weaken a built-in.
+    if (Object.hasOwn(BUILTIN_TOOL_AUTH_MANIFEST, norm)) {
+      const minimum = BUILTIN_TOOL_AUTH_MANIFEST[norm](args);
+      const effective = AUTH_CLASSES.includes(cls) ? cls : 'authenticated-write';
+      if (AUTH_CLASSES.indexOf(minimum) > AUTH_CLASSES.indexOf(effective)) {
+        return { authClass: minimum, source: 'manifest', classified: AUTH_CLASSES.includes(cls) };
+      }
+    }
+    // Default-Deny if a per-module policy returns an unknown class.
+    return {
+      authClass: AUTH_CLASSES.includes(cls) ? cls : 'authenticated-write',
+      source: 'module',
+      classified: AUTH_CLASSES.includes(cls),
+    };
+  }
+  const manifestFn = Object.prototype.hasOwnProperty.call(BUILTIN_TOOL_AUTH_MANIFEST, norm)
+    ? BUILTIN_TOOL_AUTH_MANIFEST[norm]
+    : null;
+  if (manifestFn) {
+    const cls = manifestFn(args);
+    return {
+      authClass: AUTH_CLASSES.includes(cls) ? cls : 'authenticated-write',
+      source: 'manifest',
+      classified: AUTH_CLASSES.includes(cls),
+    };
+  }
+  // Default-Deny: ANY unclassified tool requires authentication!
+  return {
+    authClass: 'authenticated-write',
+    source: 'default-deny',
+    classified: false,
+  };
+}
+
+export async function requiresExtensionConfirmation(name, args, ctx) {
+  if (normalizeToolName(name) === 'app_run_extension') {
+    const extId = String(args.extensionId || '').trim();
+    if (!ctx?.store) return true;
+    const repoExt = await ctx.store.readRepoExtensions().catch(() => ({ extensions: [] }));
+    const cfg = await ctx.store.readControlConfig().catch(() => ({ customExtensions: [] }));
+    const all = [...(repoExt.extensions || []), ...(cfg.customExtensions || [])];
+    const match = all.find((e) => e?.id === extId);
+    return !match || match.ctrl03Safe !== true;
+  }
+  return false;
+}
+
+export function requiresAppToken(authClass) {
+  return authClass !== 'public-read';
+}
+
+export function getAuthManifestKeys() {
+  return Object.keys(BUILTIN_TOOL_AUTH_MANIFEST);
+}

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -564,7 +567,9 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
   );
   assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: badRoleVault }), unavailableSearch);
 
-  // Allowlisted statuses: ONLY accepted and reviewed pass; missing/empty/draft/superseded/withdrawn/restricted excluded
+  // Allowlisted statuses and classifications: ONLY accepted/reviewed and portfolio-general
+  // (or legacy records without a declared classification) pass; draft/superseded/withdrawn,
+  // confidential/internal/unknown classifications, and non-matching local-scope records excluded.
   const matrixVault = await makeVault(
     'matrix',
     { schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demoA' },
@@ -574,6 +579,9 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
       records: [
         { id: 'ok-acc', title: 'calibration accepted', status: 'accepted' },
         { id: 'ok-rev', title: 'calibration reviewed', status: 'reviewed' },
+        { id: 'ok-portfolio', title: 'calibration portfolio', status: 'accepted', classification: 'portfolio-general' },
+        { id: 'ok-legacy', title: 'calibration legacy', status: 'reviewed', classification: '' },
+        { id: 'ok-local', title: 'calibration local own', status: 'accepted', scope: 'local', originProjectId: 'demoA', classification: 'portfolio-general' },
         { id: 'no-missing', title: 'calibration missing status' },
         { id: 'no-empty', title: 'calibration empty status', status: '' },
         { id: 'no-draft', title: 'calibration draft', status: 'draft' },
@@ -581,17 +589,131 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
         { id: 'no-wd', title: 'calibration withdrawn', status: 'withdrawn' },
         { id: 'no-priv', title: 'calibration private', status: 'accepted', classification: 'private' },
         { id: 'no-sec', title: 'calibration secret', status: 'accepted', classification: 'secret' },
+        { id: 'no-conf', title: 'calibration confidential', status: 'accepted', classification: 'confidential' },
+        { id: 'no-int', title: 'calibration internal', status: 'accepted', classification: 'internal' },
+        { id: 'no-pconf', title: 'calibration project-confidential', status: 'accepted', classification: 'project-confidential' },
+        { id: 'no-unknown', title: 'calibration unknown class', status: 'accepted', classification: 'mystery-class' },
+        { id: 'no-local-no-origin', title: 'calibration local missing origin', status: 'accepted', scope: 'local' },
+        { id: 'no-local-other', title: 'calibration local other', status: 'accepted', scope: 'local', originProjectId: 'other-vault' },
       ],
     },
   );
   const res = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: matrixVault });
   assert.equal(res.ok, true);
-  assert.equal(res.payload.totalMatches, 2);
-  assert.deepEqual(res.payload.hits.map((h) => h.id).sort(), ['ok-acc', 'ok-rev']);
+  assert.equal(res.payload.totalMatches, 5);
+  assert.deepEqual(res.payload.hits.map((h) => h.id).sort(), ['ok-acc', 'ok-legacy', 'ok-local', 'ok-portfolio', 'ok-rev']);
 
   // expectedProjectId in workspace-roots.json enforced even when sharedKbRoot is passed explicitly
   await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
     sharedKbAnchor: { expectedProjectId: 'expected-other' },
   }), 'utf8');
   assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: matrixVault }), unavailableSearch);
+});
+
+async function desktopFixture(t) {
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'df-t493-'));
+  t.after(async () => {
+    assert.equal(await fs.realpath(root), root);
+    assert.equal((await fs.lstat(root)).isSymbolicLink(), false);
+    await fs.rm(root, { recursive: true });
+  });
+  return root;
+}
+
+test('D01: standalone stdout provides a launch URL without the persistent token', async (t) => {
+  const root = await desktopFixture(t);
+  const token = 'synthetic-standalone-token-1234567890';
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/main.mjs', import.meta.url)), root], {
+    env: { ...process.env, DF_DESKTOP_LAUNCH_TOKEN: token },
+  });
+  const closed = once(child, 'close');
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    output += chunk;
+    if (output.includes('Desktop server listening') && output.endsWith('\n')) child.kill();
+  });
+  const timer = setTimeout(() => child.kill(), 10000);
+  try { await closed; } finally { clearTimeout(timer); }
+  assert.equal(output.includes(token), false);
+  assert.match(output, /http:\/\/127\.0\.0\.1:\d+\/auth\/launch\?code=[^\s]+/);
+});
+
+test('D01: empty and unsafe UI candidates fall through to the next bundle', async (t) => {
+  const root = await desktopFixture(t);
+  const empty = path.join(root, 'empty.html');
+  const next = path.join(root, 'next.html');
+  const link = path.join(root, 'link.html');
+  await fs.writeFile(empty, '');
+  await fs.writeFile(next, '<html>second candidate</html>');
+  const candidates = [empty, root];
+  try {
+    await fs.symlink(next, link, 'file');
+    candidates.push(link);
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) throw error;
+  }
+  const previous = process.env.DF_DESKTOP_UI_BUNDLE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DF_DESKTOP_UI_BUNDLE;
+    else process.env.DF_DESKTOP_UI_BUNDLE = previous;
+  });
+  process.env.DF_DESKTOP_UI_BUNDLE = next;
+  for (const uiBundlePath of candidates) {
+    const srv = createDesktopServer({ dataRoot: root, uiBundlePath });
+    try {
+      await srv.listen();
+      const response = await fetch('http://' + srv.host + ':' + srv.port + '/api/diagnostics', {
+        headers: { Authorization: 'Bearer ' + srv.token },
+      });
+      assert.equal((await response.json()).bundleSource, 'next.html');
+    } finally { await srv.close(); }
+  }
+});
+
+test('K02: confidential records and unverified project or local origins stay hidden', async (t) => {
+  const root = await desktopFixture(t);
+  const records = [{ id: 'hidden', classification: 'project-confidential' }];
+  for (const scope of ['project', 'local']) {
+    for (const originProjectId of [undefined, ' ', 42, 'foreign', 'demo']) {
+      records.push({ id: scope + '-' + String(originProjectId), scope, originProjectId });
+    }
+  }
+  await writeDesktopVault(root, { projectId: 'demo', records });
+  const result = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'sample' }, sharedKbRoot: root });
+  assert.deepEqual(result.payload.hits.map(hit => hit.id).sort(), ['local-demo', 'project-demo']);
+});
+
+async function writeDesktopVault(root, { records = [{ id: 'one' }], ...ids }) {
+  await fs.mkdir(path.join(root, 'knowledge'), { recursive: true });
+  await fs.writeFile(path.join(root, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demo',
+  }));
+  await fs.writeFile(path.join(root, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2, ...ids, records: records.map(record => ({ title: 'sample', status: 'accepted', ...record })),
+  }));
+}
+
+test('K02: conflicting catalog IDs and corrupt workspace roots disable explicit vault access', async (t) => {
+  const root = await desktopFixture(t);
+  const options = { dataRoot: root, sharedKbRoot: root };
+  const check = async (expected) => {
+    const srv = createDesktopServer(options);
+    try {
+      await srv.listen();
+      const response = await fetch('http://' + srv.host + ':' + srv.port + '/api/health', {
+        headers: { Authorization: 'Bearer ' + srv.token },
+      });
+      assert.equal((await response.json()).sharedKbStatus, expected);
+      assert.deepEqual(invokeBridgeChannel({ ...options, channel: 'kb:search', payload: { query: 'sample' } }), unavailableSearch);
+    } finally { await srv.close(); }
+  };
+  for (const [collectionId, projectId] of [['demo', 'other'], ['other', 'demo'], ['demo', ''], [null, 'demo']]) {
+    await writeDesktopVault(root, { collectionId, projectId });
+    await check('vault_id_mismatch');
+  }
+  await writeDesktopVault(root, { collectionId: 'demo' });
+  for (const contents of ['{', 'null', '[]', '42', '{}'.padEnd(2 * 1024 * 1024 + 1)]) {
+    await fs.writeFile(path.join(root, 'workspace-roots.json'), contents);
+    await check('invalid');
+  }
 });

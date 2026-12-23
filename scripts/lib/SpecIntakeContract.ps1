@@ -2,6 +2,29 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Test-SpecIntakePlaceholder {
+    param([AllowEmptyString()][string]$Value)
+
+    $v = ([string]$Value).Trim()
+    while ($true) {
+        $prev = $v
+        if ($v.Length -ge 2 -and (
+            ($v.StartsWith('_') -and $v.EndsWith('_')) -or
+            ($v.StartsWith('*') -and $v.EndsWith('*')) -or
+            ($v.StartsWith('`') -and $v.EndsWith('`')) -or
+            ($v.StartsWith('"') -and $v.EndsWith('"')) -or
+            ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+            $v = $v.Substring(1, $v.Length - 2).Trim()
+        }
+        $v = $v.TrimEnd([char[]]'.!?;,:').Trim()
+        if ($v -ceq $prev) { break }
+    }
+    if (-not $v) { return $true }
+    if ($v -match '(?i)^(?:pending|tbd|todo|none|unknown|later|wip|placeholder|-|—|\?+|n/?a)$') { return $true }
+    if ($v -match '(?i)^n/?a\s*\(\s*[^\p{L}\p{N}]*\s*\)$') { return $true }
+    return $false
+}
+
 function Invoke-DfIntakeAudit {
     <#
     .SYNOPSIS
@@ -33,7 +56,6 @@ function Invoke-DfIntakeAudit {
     $seenProtocolTraps = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $coveredQuestionTraps = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $seenQuestionIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $placeholderAnswerPattern = '(?i)^(?:pending|tbd|todo|n/?a|none|\.\.\.|-|—|\?+|unknown|later|wip|placeholder)$'
     $questionsCount = 0
     $protocolFactsCount = 0
     $trapChecked = 0
@@ -95,8 +117,7 @@ function Invoke-DfIntakeAudit {
             $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_PROTOCOL_EMPTY' -Message "Protocol $($protoLoc.RelPath) contains no populated Fact/Interpretation rows (only placeholders)."))
         }
         if ($requireIntake -and $missingProtocolTraps.Count -gt 0) {
-            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
-            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_TRAP_GALLERY_MISSING_IDS' -Message "Protocol $($protoLoc.RelPath) is missing required trap categories: $($missingProtocolTraps -join ', ')."))
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_TRAP_GALLERY_MISSING_IDS' -Message "Protocol $($protoLoc.RelPath) is missing required trap categories: $($missingProtocolTraps -join ', ')."))
         }
         if ($trapTotal -gt 0 -and $trapChecked -lt $trapTotal) {
             $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
@@ -142,12 +163,15 @@ function Invoke-DfIntakeAudit {
                         }
                     } else {
                         if ($statusCol -match '^N/A') {
-                            $hasInlineReason = ($statusRaw -match 'N/A\s*\([^)]{3,}\)' -or $statusRaw -match '(?i)(?:reason|rationale|причина|обоснование)\s*:\s*\S{3,}')
-                            $hasAnswerReason = (-not [string]::IsNullOrWhiteSpace($answerCol) -and $answerCol -notmatch $placeholderAnswerPattern -and $answerCol.Length -ge 4)
+                            $inlineNvaReason = if ($statusRaw -match 'N/A\s*\(([^)]*)\)') { $Matches[1].Trim() } else { '' }
+                            $inlineKvReason = if ($statusRaw -match '(?i)(?:reason|rationale|причина|обоснование)\s*:\s*(.+?)\s*$') { $Matches[1].Trim() } else { '' }
+                            $hasInlineReason = (($inlineNvaReason.Length -ge 3 -and -not (Test-SpecIntakePlaceholder -Value $inlineNvaReason)) -or
+                                ($inlineKvReason.Length -ge 3 -and -not (Test-SpecIntakePlaceholder -Value $inlineKvReason)))
+                            $hasAnswerReason = (-not (Test-SpecIntakePlaceholder -Value $answerCol) -and $answerCol.Length -ge 4)
                             if (-not $hasInlineReason -and -not $hasAnswerReason) {
                                 $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_NA_REASON_MISSING' -ReqId $qid -Message "Discovery question $qid marked N/A without explicit rationale."))
                             }
-                        } elseif ([string]::IsNullOrWhiteSpace($answerCol) -or $answerCol -match $placeholderAnswerPattern) {
+                        } elseif (Test-SpecIntakePlaceholder -Value $answerCol) {
                             $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_PLACEHOLDER_ANSWER' -ReqId $qid -Message "Resolved discovery question $qid has empty or placeholder answer ('$answerCol')."))
                         }
                         if ($Strict -and ([string]::IsNullOrWhiteSpace($ownerCol) -or $ownerCol -match '^(?:-|—|TBD|\.\.\.)$')) {
@@ -162,8 +186,7 @@ function Invoke-DfIntakeAudit {
         }
         $missingQuestionTraps = @($requiredTrapIds | Where-Object { -not $coveredQuestionTraps.Contains($_) })
         if ($requireIntake -and $missingQuestionTraps.Count -gt 0) {
-            $sev = if ($Strict) { 'ERROR' } else { 'WARN' }
-            $findings.Add((New-SpecFinding -Severity $sev -Code 'INTAKE_QUESTIONS_MISSING_TRAP_IDS' -Message "Discovery questions $($questLoc.RelPath) are missing required trap categories: $($missingQuestionTraps -join ', ')."))
+            $findings.Add((New-SpecFinding -Severity 'ERROR' -Code 'INTAKE_QUESTIONS_MISSING_TRAP_IDS' -Message "Discovery questions $($questLoc.RelPath) are missing required trap categories: $($missingQuestionTraps -join ', ')."))
         }
     }
     $missingQuestionTraps = @($requiredTrapIds | Where-Object { -not $coveredQuestionTraps.Contains($_) })
@@ -426,6 +449,26 @@ function Test-SpecContractPointer {
     return $null -ne $node
 }
 
+function Resolve-SpecContractPointerNode {
+    param([Collections.IDictionary]$Document, [string]$Reference)
+
+    if ([string]::IsNullOrWhiteSpace($Reference) -or -not $Reference.StartsWith('#/', [StringComparison]::Ordinal)) { return $null }
+    $node = $Document
+    foreach ($encoded in [Uri]::UnescapeDataString($Reference.Substring(2)).Split('/')) {
+        if ($encoded -match '~(?![01])') { return $null }
+        $key = $encoded.Replace('~1', '/').Replace('~0', '~')
+        if ($node -is [Collections.IDictionary] -and $node.Contains($key)) {
+            $node = $node[$key]
+        } elseif ($node -is [array] -and $key -cmatch '^(?:0|[1-9]\d{0,8})$' -and [int]$key -lt $node.Count) {
+            $node = $node[[int]$key]
+        } else {
+            return $null
+        }
+    }
+    if ($null -eq $node) { return $null }
+    return ,$node
+}
+
 function Invoke-DfContractAudit {
     <#
     .SYNOPSIS
@@ -478,7 +521,7 @@ function Invoke-DfContractAudit {
     $hasInfoVersion = $info -is [Collections.IDictionary] -and $info['version'] -is [string] -and -not [string]::IsNullOrWhiteSpace($info['version'])
     $pathCount = 0
     $operationCount = 0
-    $responseMaps = [Collections.Generic.List[object]]::new()
+    $operationResponseMaps = [Collections.Generic.List[object]]::new()
     $paths = $document['paths']
     if ($paths -is [Collections.IDictionary]) {
         foreach ($pathKey in $paths.Keys) {
@@ -488,7 +531,7 @@ function Invoke-DfContractAudit {
                 $operation = $paths[$pathKey][$method]
                 if ($operation -is [Collections.IDictionary]) {
                     $operationCount++
-                    if ($operation['responses'] -is [Collections.IDictionary]) { $responseMaps.Add($operation['responses']) }
+                    if ($operation['responses'] -is [Collections.IDictionary]) { $operationResponseMaps.Add($operation['responses']) }
                 }
             }
         }
@@ -512,7 +555,6 @@ function Invoke-DfContractAudit {
     $components = $document['components']
     $problemProps = $null
     if ($components -is [Collections.IDictionary]) {
-        if ($components['responses'] -is [Collections.IDictionary]) { $responseMaps.Add($components['responses']) }
         $schemas = $components['schemas']
         if ($schemas -is [Collections.IDictionary] -and $schemas['ProblemDetails'] -is [Collections.IDictionary]) {
             $problemProps = $schemas['ProblemDetails']['properties']
@@ -520,10 +562,20 @@ function Invoke-DfContractAudit {
     }
     $internalRefs = @(Get-SpecContractReferences $document)
     $hasProblemMedia = $false
-    foreach ($responses in $responseMaps) {
+    foreach ($responses in $operationResponseMaps) {
         foreach ($response in $responses.Values) {
-            if ($response -is [Collections.IDictionary] -and $response['content'] -is [Collections.IDictionary] -and
-                $response['content']['application/problem+json'] -is [Collections.IDictionary]) {
+            $resolvedResponse = $response
+            $seenResponseRefs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $responseRefDepth = 0
+            while ($resolvedResponse -is [Collections.IDictionary] -and
+                $resolvedResponse.Contains('$ref') -and $resolvedResponse['$ref'] -is [string] -and
+                $resolvedResponse['$ref'].StartsWith('#/components/responses/', [StringComparison]::Ordinal) -and
+                $responseRefDepth -lt 8 -and $seenResponseRefs.Add([string]$resolvedResponse['$ref'])) {
+                $resolvedResponse = Resolve-SpecContractPointerNode -Document $document -Reference ([string]$resolvedResponse['$ref'])
+                $responseRefDepth++
+            }
+            if ($resolvedResponse -is [Collections.IDictionary] -and $resolvedResponse['content'] -is [Collections.IDictionary] -and
+                $resolvedResponse['content']['application/problem+json'] -is [Collections.IDictionary]) {
                 $hasProblemMedia = $true
             }
         }

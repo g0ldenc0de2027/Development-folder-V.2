@@ -35,6 +35,7 @@ export {
 import { renderExceptionCockpitPanel } from './exception-queue.mjs';
 import { renderSwarmBoardPanel } from './swarm-board.mjs';
 import { renderFleetAnalyticsSummaryBar } from './fleet-analytics.mjs';
+import { renderFleetEconomicsPanel } from './fleet-economics-panel.mjs';
 
 
 function renderCliFreshnessPill(freshness = {}) {
@@ -1097,6 +1098,7 @@ registerView({
     const arb = usage.arbiterLedger || {};
     const cliFresh = usage.cliFreshness || {};
     const periods = [
+      { key: 'lastHour', label: '1 час' },
       { key: 'today', label: 'Сегодня' },
       { key: 'week', label: 'Неделя (7 дн.)' },
       { key: 'month', label: 'Месяц (30 дн.)' },
@@ -1136,6 +1138,8 @@ registerView({
       });
 
     return `
+      ${renderFleetEconomicsPanel(usage, state)}
+
       ${renderTokenCraftSummaryPanel(usage, state)}
 
       ${renderAutoCalibratePanel(usage)}

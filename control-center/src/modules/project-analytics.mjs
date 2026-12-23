@@ -408,6 +408,7 @@ export function createProjectAnalyticsModule() {
             days: { type: 'integer', minimum: 1, maximum: 30 },
             taskId: { type: 'string', maxLength: 32 },
             version: { type: 'string', maxLength: 128 },
+            frame: { type: 'string' },
             autoStart: { type: 'boolean' },
             port: { type: 'integer', minimum: 1024, maximum: 65535 },
           },
@@ -433,9 +434,10 @@ export function createProjectAnalyticsModule() {
             const st = await pv.refreshSnapshot();
             const firstId = args?.projectId || st.lastFullProjects?.[0]?.id || '';
             if (firstId && st.running) {
+              const refreshedFrame = st.lastFullProjects?.find((p) => p.id === firstId)?.frame || '';
               const reqWin = args?.window || '24h';
               const calls = [
-                pv.fetchPeriod(firstId, Number(args?.days) || 7),
+                pv.fetchPeriod(firstId, Number(args?.days) || 7, refreshedFrame),
                 pv.fetchProjectSdd(firstId),
                 pv.fetchVelocity(firstId, reqWin),
               ];
@@ -467,7 +469,7 @@ export function createProjectAnalyticsModule() {
             if (targetId && st.running && isViewerProject) {
               const reqWin = args?.window || '24h';
               const calls = [
-                pv.fetchPeriod(targetId, Number(args?.days) || 7),
+                pv.fetchPeriod(targetId, Number(args?.days) || 7, args?.frame || ''),
                 pv.fetchProjectSdd(targetId),
                 pv.fetchVelocity(targetId, reqWin),
               ];
@@ -486,7 +488,7 @@ export function createProjectAnalyticsModule() {
 
           if (action === 'period') {
             const days = Number(args?.days) || 7;
-            const period = targetId && st.running && isViewerProject ? await pv.fetchPeriod(targetId, days) : null;
+            const period = targetId && st.running && isViewerProject ? await pv.fetchPeriod(targetId, days, args?.frame || '') : null;
             return { ok: true, action, projectId: targetId, days, period };
           }
 
@@ -499,7 +501,7 @@ export function createProjectAnalyticsModule() {
             if (!targetId || !args?.taskId || !args?.version) {
               throw new Error('PROJECT_CARD_PARAMS_REQUIRED');
             }
-            const card = await pv.fetchCard(targetId, args.taskId, args.version);
+            const card = await pv.fetchCard(targetId, args.taskId, args.version, args?.frame || '');
             return { ok: true, action, projectId: targetId, taskId: args.taskId, card };
           }
 
@@ -556,6 +558,14 @@ export function createProjectAnalyticsModule() {
             }, 'PLAN');
           } catch (cause) {
             if (!entered) {
+              // A writer can still be publishing its profile after committing the file.
+              // This unlocked snapshot is diagnostic only. Never retry a write from it.
+              if (cause?.message === 'PLAN_LOCK_TIMEOUT' && expected !== undefined) {
+                const snapshot = await readWorkspacePlan(path.join(projectPath, 'plan', 'project-plan.json'));
+                if (snapshot.rawPlan && expected !== planVersion('file', projectPath, pid, snapshot.rawPlan)) {
+                  throw planConflict();
+                }
+              }
               throw new Error('Не удалось заблокировать план для записи. План не сохранён. Проверьте, не занят ли проект. (PLAN_LOCK_UNAVAILABLE)', { cause });
             }
             if (cause.message === 'PLAN_LOCK_RELEASE_FAILED') {

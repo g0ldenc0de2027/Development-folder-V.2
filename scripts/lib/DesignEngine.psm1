@@ -116,7 +116,8 @@ function Invoke-DfDesignSynthesize {
     )
     $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
     $scriptPath = Join-Path $engineDir 'synthesizer.mjs'
-    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @('--project', $ProjectId, '--domain', $Domain, '--identity', $IdentityMode) -WorkingDirectory $ControlPlaneRoot
+    $brief = @{ project_id = $ProjectId; domain = $Domain; identity_mode = $IdentityMode } | ConvertTo-Json -Compress
+    $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @('--preview-stdin') -WorkingDirectory $ControlPlaneRoot -StdInText $brief
     if ($res.ExitCode -ne 0) {
         throw "DESIGN_SYNTHESIZE_FAILED:$($res.StdErr.Trim())"
     }
@@ -238,18 +239,14 @@ function Invoke-DfDesignCompileDna {
         $argsList.Add('--stdin')
         $stdinPayload = $DnaJson
     } elseif (-not [string]::IsNullOrWhiteSpace($Archetype)) {
-        $argsList.Add('--archetype')
-        $argsList.Add($Archetype)
-        $argsList.Add('--project')
-        $argsList.Add($ProjectId)
+        $argsList.Add("--archetype=$Archetype")
+        $argsList.Add("--project=$ProjectId")
     } else {
         throw 'DESIGN_DNA_INPUT_REQUIRED'
     }
-    $argsList.Add('--targets')
-    $argsList.Add($Targets)
+    $argsList.Add("--targets=$Targets")
     if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
-        $argsList.Add('--out')
-        $argsList.Add($OutDir)
+        $argsList.Add("--out=$OutDir")
     }
     if ($IncludeFileContents) {
         $argsList.Add('--json-files')
@@ -368,7 +365,30 @@ function Invoke-DfDesignFix {
     if ($DryRun) { $argsList.Add('--dry-run') }
     $argsList.Add('--json')
 
-    $resolvedTarget = if ([string]::IsNullOrWhiteSpace($TargetPath)) { $ProjectRoot } else { $TargetPath }
+    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProjectRoot)))
+    $resolvedTarget = if ([string]::IsNullOrWhiteSpace($TargetPath)) {
+        $root
+    } else {
+        [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($TargetPath, $root))
+    }
+    $prefix = if ([IO.Path]::EndsInDirectorySeparator($root)) { $root } else { $root + [IO.Path]::DirectorySeparatorChar }
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+    if (-not $resolvedTarget.Equals($root, $comparison) -and -not $resolvedTarget.StartsWith($prefix, $comparison)) {
+        throw "DESIGN_FIX_PATH_TRAVERSAL:$resolvedTarget"
+    }
+
+    $current = $resolvedTarget
+    while ($true) {
+        $entry = [IO.FileInfo]::new($current)
+        $attributes = $entry.Attributes
+        if ($attributes -ne -1 -and ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "DESIGN_FIX_SYMLINK_REJECTED:$current"
+        }
+        if ($current.Equals($root, $comparison)) { break }
+        $current = [IO.Path]::GetDirectoryName($current)
+        if ([string]::IsNullOrEmpty($current)) { break }
+    }
+
     if (Test-Path -LiteralPath $resolvedTarget -PathType Container) {
         $argsList.Add('--scan')
         $argsList.Add($resolvedTarget)
@@ -447,7 +467,8 @@ function Invoke-DfDesignImportVariables {
         [Parameter(Mandatory)][string]$InPath,
         [string]$BasePath = '',
         [string]$OutPath = '',
-        [switch]$DryRun
+        [switch]$DryRun,
+        [switch]$PreviewChanges
     )
     $engineDir = Resolve-DfDesignEngineDir -ControlPlaneRoot $ControlPlaneRoot
     $scriptPath = Join-Path $engineDir 'variables-importer.mjs'
@@ -463,11 +484,13 @@ function Invoke-DfDesignImportVariables {
         $argsList.Add('--out')
         $argsList.Add($OutPath)
     }
-    if ($DryRun) { $argsList.Add('--dry-run') }
+    if ($DryRun -or $PreviewChanges) { $argsList.Add('--dry-run') }
+    if ($PreviewChanges) { $argsList.Add('--preview-changes') }
     $res = Invoke-DfDesignNodeScript -ScriptPath $scriptPath -Arguments @($argsList) -WorkingDirectory $ControlPlaneRoot
     if ([string]::IsNullOrWhiteSpace($res.StdOut)) {
         throw "DESIGN_IMPORT_VARIABLES_FAILED:$($res.StdErr.Trim())"
     }
+    if ($PreviewChanges) { return ($res.StdOut | ConvertFrom-Json -DateKind String -AsHashtable) }
     return ($res.StdOut | ConvertFrom-Json)
 }
 

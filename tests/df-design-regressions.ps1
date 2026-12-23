@@ -138,7 +138,7 @@ try {
     Assert-That ($addSkip.ExitCode -eq 0 -and ($addSkip.StdOut | ConvertFrom-Json).skippedExisting.Count -ge 3) 'df design add protects existing files without -Force'
 
     # 9. Wave 3 (T-448): df design fix (-DryRun/apply/idempotent) & df design visual-gate (honest NOT_COVERED + fixture PASS)
-    $fixFile = Join-Path $tmpRoot 'legacy.css'
+    $fixFile = Join-Path $projDir 'legacy.css'
     [IO.File]::WriteAllText($fixFile, ".box { margin-left: 8px; text-align: left; color: #151A21; transition: all 0.2s ease; }`n", [Text.UTF8Encoding]::new($false))
     $fixDry = Invoke-DfJson @('design', 'fix', '-ProjectRoot', $projDir, '-TargetPath', $fixFile, '-DryRun', '-Json')
     Assert-That ($fixDry.ExitCode -eq 0 -and ($fixDry.StdOut | ConvertFrom-Json).filesChanged -eq 1) 'df design fix -DryRun reports 1 changed file'
@@ -165,11 +165,43 @@ try {
     $impOk = Invoke-DfJson @('design', 'import-variables', '-InPath', $varsPath, '-DryRun', '-Json')
     Assert-That ($impOk.ExitCode -eq 0 -and ($impOk.StdOut | ConvertFrom-Json).ok -eq $true) 'df design import-variables round-trips df-variables.dtcg.json'
 
+    $invalidVars = Join-Path $tmpRoot 'ошибка-токена.json'
+    $keptOutput = Join-Path $tmpRoot 'preserved.json'
+    [IO.File]::WriteAllText($invalidVars, '{"semantic":{"sample..gap":{"$type":"number","$value":2}}}')
+    [IO.File]::WriteAllText($keptOutput, '{"original":true}')
+    $preview = Invoke-DfJson @('design', 'import-variables', '-InPath', $varsPath, '-OutPath', $keptOutput, '-PreviewChanges', '-Json')
+    $previewDoc = $preview.StdOut | ConvertFrom-Json
+    Assert-That ($preview.ExitCode -eq 0 -and $previewDoc.dryRun -eq $true -and
+        $null -eq $previewDoc.writtenPath -and $previewDoc.preview.themes.Count -gt 0 -and
+        $previewDoc.preview.semantic.Count -gt 0 -and
+        $previewDoc.preview.skipped.Count -eq $previewDoc.skippedCount -and
+        [IO.File]::ReadAllText($keptOutput) -ceq '{"original":true}') 'T-469 preview implies dry run even with OutPath'
+    Assert-That (($impOk.StdOut | ConvertFrom-Json).PSObject.Properties.Name -cnotcontains 'preview') 'T-469 original JSON stays compact'
+    $invalidImport = Invoke-DfJson @('design', 'import-variables', '-InPath', $invalidVars, '-OutPath', $keptOutput, '-Json')
+    Assert-That ($invalidImport.ExitCode -eq 1) 'T-469 invalid path fails the CLI'
+    $invalidResult = $invalidImport.StdOut | ConvertFrom-Json
+    Assert-That ($invalidResult.ok -eq $false -and $null -eq $invalidResult.writtenPath -and
+        $invalidResult.errors[0] -ceq 'VARIABLES_IMPORT_INVALID_PATH' -and
+        $invalidImport.StdErr.Contains('DF_DESIGN_IMPORT_VARIABLES_INVALID_INPUT')) 'T-469 invalid input has a distinct diagnostic'
+    Assert-That ([IO.File]::ReadAllText($keptOutput) -ceq '{"original":true}') 'T-469 invalid input preserves existing output'
+
+    [IO.File]::WriteAllText($invalidVars, '{"semantic": "fixture-private-value"')
+    $malformed = Invoke-DfJson @('design', 'import-variables', '-InPath', $invalidVars, '-OutPath', $keptOutput, '-Json')
+    Assert-That ($malformed.ExitCode -eq 1 -and $malformed.StdOut.Length -gt 0 -and
+        ($malformed.StdOut | ConvertFrom-Json).errors[0] -ceq 'VARIABLES_IMPORT_INVALID_JSON' -and
+        $malformed.StdErr.Contains('DF_DESIGN_IMPORT_VARIABLES_INVALID_INPUT') -and
+        -not ($malformed.StdOut + $malformed.StdErr).Contains('fixture-private-value') -and
+        [IO.File]::ReadAllText($keptOutput) -ceq '{"original":true}') 'T-469 malformed document returns a safe JSON error without writes'
+
     $studyCss = Join-Path $tmpRoot 'study-sample.css'
     [IO.File]::WriteAllText($studyCss, ":root { font-family: `"Inter Variable`", sans-serif; } .box { padding: 8px; gap: 4px; color: #1B52BE; }`n", [Text.UTF8Encoding]::new($false))
     $studyRes = Invoke-DfJson @('design', 'study', '-TargetPath', $studyCss, '-ProjectId', 'reg-study', '-Json')
     $studyObj = $studyRes.StdOut | ConvertFrom-Json
     Assert-That ($studyRes.ExitCode -eq 0 -and $studyObj.cleanRoom -eq $true -and $studyObj.signals.estimatedDensity -ceq 'compact') 'df design study extracts clean-room DNA signals'
+
+    # 11. Wave 5B (T-490): DS-02..05 & DS-P2-1..6 hardening checks
+    & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'df-t490-design-system-checks.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'df-t490-design-system-checks.ps1 failed'
 
     Write-Output 'DF-DESIGN-REGRESSIONS=PASS'
 } finally {

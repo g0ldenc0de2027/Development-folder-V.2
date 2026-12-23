@@ -177,11 +177,19 @@ function dnaFromArchetype(projectId, arch, hueShift = 0, existingFingerprints = 
 /**
  * Generates 3 genuinely contrasting concepts for Gate G4 (different archetypes, fonts, grids, hues).
  */
-export function synthesizeConcepts(brief = {}, existingFingerprints = null, { registryPath = '' } = {}) {
+export function synthesizeConcepts(brief = {}, existingFingerprints = null, { registryPath = '', strictPortfolio = true } = {}) {
   const cat = loadDesignCatalog();
-  const fingerprints = Array.isArray(existingFingerprints)
-    ? existingFingerprints
-    : loadPortfolioFingerprints(registryPath);
+  let fingerprints = existingFingerprints;
+  let portfolioWarning;
+  if (!Array.isArray(fingerprints)) {
+    try {
+      fingerprints = loadPortfolioFingerprints(registryPath, { strict: true });
+    } catch (err) {
+      if (strictPortfolio !== false) throw err;
+      fingerprints = [];
+      portfolioWarning = { partial: true, portfolioRegistryError: String(err?.message || err) };
+    }
+  }
   const projectId = String(brief.project_id || 'demo-project').trim();
   const domainQuery = [brief.domain, brief.form_factor, brief.freedom_mode].filter(Boolean).join(' ');
   const identityMode = brief.identity_mode || 'bespoke';
@@ -241,6 +249,7 @@ export function synthesizeConcepts(brief = {}, existingFingerprints = null, { re
   }
 
   return {
+    ...portfolioWarning,
     identityMode,
     concepts: selected.map((s) => s.dna),
     previews: selected.map((s) => s.preview),
@@ -250,6 +259,15 @@ export function synthesizeConcepts(brief = {}, existingFingerprints = null, { re
 
 function main() {
   const args = process.argv.slice(2);
+  if (args.includes('--preview-stdin')) {
+    if (args.length !== 1) throw new Error('PREVIEW_OPTIONS_NOT_ALLOWED');
+    const { project_id, domain, identity_mode } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (![project_id, domain, identity_mode].every(value => typeof value === 'string')) {
+      throw new Error('INVALID_PREVIEW_BRIEF');
+    }
+    console.log(JSON.stringify(synthesizeConcepts({ project_id, domain, identity_mode }), null, 2));
+    return;
+  }
   const queryIdx = args.indexOf('--query');
   if (queryIdx >= 0) {
     const q = args[queryIdx + 1] || '';

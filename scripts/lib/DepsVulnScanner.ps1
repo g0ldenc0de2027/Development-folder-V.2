@@ -15,16 +15,21 @@ function Get-TrivyDbMetadata {
     try {
         $p = [Diagnostics.Process]::Start($psi)
         $outTask = $p.StandardOutput.ReadToEndAsync()
-        if ($p.WaitForExit(5000) -and $p.ExitCode -eq 0) {
-            $obj = ($outTask.GetAwaiter().GetResult()) | ConvertFrom-Json -AsHashtable
-            $vdb = if ($obj -is [Collections.IDictionary]) { $obj['VulnerabilityDB'] } else { $null }
-            if ($vdb -is [Collections.IDictionary]) {
-                $updated = [string]$vdb['UpdatedAt']
-                $meta.dbVersion = "v$($vdb['Version'])"
-                if (-not [string]::IsNullOrWhiteSpace($updated)) { $meta.snapshotAt = $updated }
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(5000)) {
+            try { if (-not $p.HasExited) { $p.Kill($true) } } catch {}
+            try { [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 2000) } catch {}
+        } elseif ($p.ExitCode -eq 0) {
+            if ([Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 2000)) {
+                $null = $errTask.Result
+                $obj = ($outTask.Result) | ConvertFrom-Json -AsHashtable
+                $vdb = if ($obj -is [Collections.IDictionary]) { $obj['VulnerabilityDB'] } else { $null }
+                if ($vdb -is [Collections.IDictionary]) {
+                    $updated = [string]$vdb['UpdatedAt']
+                    $meta.dbVersion = "v$($vdb['Version'])"
+                    if (-not [string]::IsNullOrWhiteSpace($updated)) { $meta.snapshotAt = $updated }
+                }
             }
-        } else {
-            try { if ($p -and -not $p.HasExited) { $p.Kill($true) } } catch {}
         }
     } catch {
         # Best effort metadata lookup

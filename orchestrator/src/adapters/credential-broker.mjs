@@ -33,31 +33,55 @@ const SENSITIVE_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH)
  */
 export function isRestrictedIpAddress(ipRaw) {
   let ip = String(ipRaw || '').trim().toLowerCase();
-  if (ip.startsWith('::ffff:')) {
-    const tail = ip.slice(7);
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-    if (hexMatch) {
-      const hi = Number.parseInt(hexMatch[1], 16);
-      const lo = Number.parseInt(hexMatch[2], 16);
-      ip = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  if (ip.includes(':')) {
+    const clean = ip.split('%')[0];
+    let working = clean;
+    const lastColon = working.lastIndexOf(':');
+    const tail = working.slice(lastColon + 1);
+    if (tail.includes('.') && net.isIPv4(tail)) {
+      const [a, b, c, d] = tail.split('.').map(Number);
+      working = `${working.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+    }
+    const halves = working.split('::');
+    if (halves.length > 2) return true;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (halves.length === 1 && left.length !== 8) return true;
+    if (halves.length === 2 && missing < 0) return true;
+    const groups = halves.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left;
+    if (groups.length !== 8) return true;
+    let addr = 0n;
+    for (const g of groups) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return true;
+      addr = (addr << 16n) | BigInt(Number.parseInt(g, 16));
+    }
+    if (addr === 0n || addr === 1n) return true;
+    if ((addr >> 32n) === 0xffffn) {
+      const v4 = Number(addr & 0xffffffffn);
+      ip = `${(v4 >>> 24) & 255}.${(v4 >>> 16) & 255}.${(v4 >>> 8) & 255}.${v4 & 255}`;
     } else {
-      ip = tail;
+      if ((addr >> 96n) === 0x0064ff9bn) return true; // NAT64 64:ff9b::/96
+      if ((addr >> 80n) === 0x0064ff9b0001n) return true; // NAT64 local-use
+      if ((addr >> 112n) === 0x2002n) return true; // 6to4
+      if ((addr >> 121n) === 0x7en) return true; // fc00::/7 ULA
+      if ((addr >> 118n) === 0x3fan) return true; // fe80::/10 link-local
+      if ((addr >> 120n) === 0xffn) return true; // ff00::/8 multicast
+      if ((addr >> 64n) === 0x0100000000000000n) return true; // 100::/64 discard
+      if ((addr >> 96n) === 0x20010db8n) return true; // 2001:db8::/32 documentation
+      return false;
     }
   }
   if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    if (a === 10 || a === 127 || a === 0) return true;
+    const [a, b, c] = ip.split('.').map(Number);
+    if (a === 10 || a === 127 || a === 0 || a >= 224) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && c === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (net.isIPv6(ip)) {
-    const clean = ip.split('%')[0];
-    if (clean === '::1' || clean === '::' || /^0+(?::0+)*:[01]$/.test(clean)) return true;
-    if (/^(?:fc|fd|ff)/i.test(clean)) return true; // fc00::/7 ULA or ff00::/8 multicast
-    if (/^fe[89ab]/i.test(clean)) return true; // fe80::/10 link-local
     return false;
   }
   return true;

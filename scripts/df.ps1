@@ -11,10 +11,11 @@ Import-Module (Join-Path $PSScriptRoot 'lib/DfCliHelpers.psm1') -Force -DisableN
 $command = if ($cliArgs.Count -gt 0) { [string]$cliArgs[0] } else { 'help' }
 $rest = @(if ($cliArgs.Count -gt 1) { $cliArgs[1..($cliArgs.Count - 1)] })
 $commandKey = $command.Trim().ToLowerInvariant()
+if ($commandKey -in @('--help', '-h')) { $commandKey = 'help' }
 
 switch ($commandKey) {
     'help' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Json', 'h', 'help')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $catalog = [ordered]@{
             cliVersion = $cliVersion
@@ -24,7 +25,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'doctor'; summary = 'Run runtime, worktree audit, KB, deep Studio, or release-readiness diagnostics (-Deep, -Release, -ProjectRoot, -Json)' },
                 [ordered]@{ name = 'task'; summary = 'Manage linked task worktrees, task index, and agent TaskPackets (new, list, scope, audit, sync, gc, packet, index)' },
                 [ordered]@{ name = 'kb'; summary = 'Manage local KB & Dual-KB 2.0 (check, search, get, context, doctor, index, recall [-RequireSharedKb], graph, reflect, accept, capture, promote, inbox, capabilities, ingest)' },
-                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), or SDD/Intake/Contract/AI checks (-Spec, -SpecConverge, -Intake, -Contract, -Lifecycle, -Oracle, -AgenticSbom, -Capabilities, -HighTrust, -Strict)' },
+                [ordered]@{ name = 'gate'; summary = 'Run quick CLI/KB verification (-Quick), push-size guard (-PushSize), full quality gate (-Full), design audit (-Design), or SDD/Intake/Contract/AI checks (-Spec, -SpecConverge, -Intake, -Contract, -Lifecycle, -Oracle, -AgenticSbom, -Capabilities, -HighTrust, -Strict)' },
                 [ordered]@{ name = 'spec'; summary = 'Run SDD specification linting, convergence checks, context budget packs, or Gherkin test scaffolding (lint, converge, scaffold-tests, context-pack)' },
                 [ordered]@{ name = 'pr'; summary = 'Inspect GitHub PR status, verify account/repo merge safeguards, or run preflight checks (status, preflight, safeguards)' },
                 [ordered]@{ name = 'viewer'; summary = 'Start local project-viewer or sync history and CI telemetry (start, sync)' },
@@ -37,7 +38,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'profile'; summary = 'Manage multi-client Git identity and NDA profile vault (list, add, show, apply, remove)' },
                 [ordered]@{ name = 'template'; summary = 'Track, upgrade, rollback, and deliver upstream template improvements between workspaces and the canonical template (clone, stamp, diff, capture, push, export, check-updates, upgrade, rollback, inbox)' },
                 [ordered]@{ name = 'orch'; summary = 'Manage ARBITER multi-agent SQLite WAL ledger, telemetry stats, hash-chain audit, and crash recovery (init, status, events, verify-chain, stats, reconcile, lease-info)' },
-                [ordered]@{ name = 'design'; summary = 'Run DF Design Engine v3.0 (tokens, synthesize, compile-dna, registry, component, add, audit, fix, visual-gate, import-variables, study, themes, catalog)' },
+                [ordered]@{ name = 'design'; summary = 'Run DF Design Engine v3.0 with read-only import preview via -PreviewChanges (tokens, synthesize, compile-dna, registry, component, add, audit, fix, visual-gate, import-variables, study, themes, catalog)' },
                 [ordered]@{ name = 'desk'; summary = 'Manage DF Studio Desk file-first threads, AI roster, Dual-KB recall, Exchange bridge, approvals, git export, and 90d TTL purge (init, roster, new, list, read, ask, dispatch, collect, synthesize, approve, export, purge, status)' },
                 [ordered]@{ name = 'ask'; summary = 'Record an operator question or message in a Studio Desk thread (read-only question default without worktree/permit)' },
                 [ordered]@{ name = 'approve'; summary = 'Record an idempotent operator gate decision (DISPATCH, G4_SPEC, G7_MERGE, G9_RELEASE, G10_UAT, POLICY_ADMIN, KILL_SWITCH)' }
@@ -354,12 +355,18 @@ switch ($commandKey) {
     }
 
     'task' {
+        # Dot-sourced handlers report explicit process exits separately from incidental native calls.
+        $dfHandlerExit = 0
         . (Join-Path $PSScriptRoot 'lib/DfCliTask.ps1')
+        if ($dfHandlerExit -ne 0) { exit $dfHandlerExit }
         break
     }
 
     { $_ -in @('kb', 'gate', 'spec', 'pr', 'handover', 'backup', 'template') } {
+        # Dot-sourced handlers report explicit process exits separately from incidental native calls.
+        $dfHandlerExit = 0
         . (Join-Path $PSScriptRoot 'lib/DfCliCommands.ps1')
+        if ($dfHandlerExit -ne 0) { exit $dfHandlerExit }
         break
     }
 
@@ -865,16 +872,24 @@ switch ($commandKey) {
                 break
             }
             'import-variables' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'DryRun') -ValueFlags @('InPath', 'BasePath', 'OutPath', 'ProjectRoot')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json', 'DryRun', 'PreviewChanges') -ValueFlags @('InPath', 'BasePath', 'OutPath', 'ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('InPath')) { Fail 'DF_DESIGN_MISSING:InPath' }
                 $impArgs = @{ ControlPlaneRoot = $cpRoot; InPath = [string]$parsed.Values['InPath'] }
                 if ($parsed.Values.Contains('BasePath')) { $impArgs['BasePath'] = [string]$parsed.Values['BasePath'] }
                 if ($parsed.Values.Contains('OutPath')) { $impArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
                 if ($parsed.Switches['DryRun']) { $impArgs['DryRun'] = $true }
+                if ($parsed.Switches['PreviewChanges']) { $impArgs['PreviewChanges'] = $true }
                 $res = Invoke-DfDesignImportVariables @impArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
-                if (-not $res.ok) { Fail 'DF_DESIGN_IMPORT_VARIABLES_CONTRAST_FAILED' }
+                if ($parsed.Switches['PreviewChanges']) {
+                    Write-OutputResult -Data $res -AsJson $true -JsonDepth 100
+                } else {
+                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                }
+                if (-not $res.ok) {
+                    if ($res.errors -match '^VARIABLES_IMPORT_') { Fail 'DF_DESIGN_IMPORT_VARIABLES_INVALID_INPUT' }
+                    Fail 'DF_DESIGN_IMPORT_VARIABLES_CONTRAST_FAILED'
+                }
                 break
             }
             'study' {

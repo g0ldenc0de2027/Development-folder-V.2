@@ -1,4 +1,5 @@
 import esbuild from 'esbuild';
+import { buildSkillsRules, readCatalogFrom } from './skills-rules.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,13 +12,17 @@ const OUT_HTML = path.join(DIST_DIR, 'app.html');
 async function build() {
   await fs.mkdir(DIST_DIR, { recursive: true });
 
+  const catalogRoot = process.env.DF_CC_BUILD_CATALOG_ROOT;
+  const catalog = await buildSkillsRules(catalogRoot ? readCatalogFrom(catalogRoot) : undefined);
   const bundled = await esbuild.build({
     entryPoints: [path.join(ROOT_DIR, 'src', 'ui', 'app.mjs')],
     bundle: true,
+    define: { DF_SKILLS_RULES: JSON.stringify(catalog) },
     write: false,
     format: 'esm',
     platform: 'browser',
     target: ['es2022'],
+    charset: 'utf8',
     minify: true,
     legalComments: 'none',
     treeShaking: true,

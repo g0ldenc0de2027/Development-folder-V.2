@@ -103,6 +103,7 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 .studio-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
 .studio-chip { font-size: .82rem; padding: .2rem .55rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--surface); }
 #legacy-viewer-notice { margin-bottom: .75rem; }
+.stale-banner { margin-block: .75rem; padding: .65rem .8rem; border: 1px solid var(--vel-warn); border-radius: .45rem; background: var(--surface); font-weight: 600; }
 </style>
 <header>
 <h1 data-i18n="app.title">Проекты и задачи</h1>
@@ -138,7 +139,7 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 </section>
 </section>
 <section id="project" hidden aria-labelledby="name">
-<button id="back" data-i18n="action.back">Все проекты</button><h2 id="name" tabindex="-1"></h2><ul id="sources"></ul>
+<button id="back" data-i18n="action.back">Все проекты</button><h2 id="name" tabindex="-1"></h2><p id="project-stale-banner" class="stale-banner" role="status" hidden></p><ul id="sources"></ul>
 <section class="dashboard" aria-labelledby="progress-title">
 <h3 id="progress-title" data-i18n="section.progress">Ход разработки</h3>
 <dl id="progress-totals" class="metrics"></dl>
@@ -275,6 +276,14 @@ const node = (tag, text) => {
 };
 function uiLocale() {
   return byId('ui-lang')?.value || document.documentElement.lang || 'ru';
+}
+const STALE_BANNER_I18N = {
+  ru: 'Показан устаревший снимок: часть источников недоступна. Данные могут быть неполными.',
+  en: 'Showing a stale snapshot: some sources are unavailable. Data may be incomplete.',
+};
+function staleSnapshotLabel() {
+  const locale = uiLocale();
+  return STALE_BANNER_I18N[locale] || (String(locale).toLowerCase().startsWith('ru') ? STALE_BANNER_I18N.ru : STALE_BANNER_I18N.en);
 }
 function renderAssignments(assignments, stale) {
   const list = node('ul');
@@ -457,10 +466,14 @@ function render() {
       ? renderAssignments(unlinkedAssignments, queue.stale) : node('p', 'Нет заданий без связи'));
   }
   if (!project) {
+    byId('project-stale-banner').hidden = true;
     renderOwnerQueue();
     return;
   }
   byId('name').textContent = project.name;
+  const staleBanner = byId('project-stale-banner');
+  staleBanner.hidden = project.stale !== true;
+  staleBanner.textContent = project.stale === true ? staleSnapshotLabel() : '';
   renderTimeline(project.timeline);
   renderDateForecast(project.dateForecast);
   renderWeightedProgress(project.weightedProgress);
@@ -1241,6 +1254,7 @@ async function load(refresh) {
     if (refresh && !byId('project').hidden) {
       byId('period-form').requestSubmit();
       loadVelocity();
+      void loadProjectSdd();
     }
     if (focusedTask && !byId('card').open && !focusedTask.isConnected) restoreTaskFocus(focusedTask);
     if (activeCard && byId('card').open) {
@@ -1254,7 +1268,7 @@ async function load(refresh) {
     }
     if (sequence !== refreshSequence) return;
     byId('notice').textContent = projects.some(project =>
-      project.queue?.stale || project.sources.some(source => source.error) ||
+      project.stale === true || project.queue?.stale || project.sources.some(source => source.error) ||
       project.evidence?.state === 'stale' || project.evidence?.state === 'unavailable' ||
       project.journal?.state === 'stale' || project.journal?.state === 'unavailable')
       ? 'Часть источников прочитать не удалось.' : '';
@@ -1495,9 +1509,25 @@ function renderVelocityCharts(project, data) {
   else byId('vel-hour-detail').replaceChildren();
 }
 
+const HEATMAP_LABELS = {
+  ru: { events: 'событий', activeMin: 'акт. мин' },
+  en: { events: 'events', activeMin: 'active min' },
+  'zh-Hans': { events: '次活动', activeMin: '活跃分钟' },
+  hi: { events: 'गतिविधियाँ', activeMin: 'सक्रिय मिनट' },
+  es: { events: 'eventos', activeMin: 'min activos' },
+  ar: { events: 'أحداث', activeMin: 'دقيقة نشطة' },
+  fr: { events: 'événements', activeMin: 'min actives' },
+  bn: { events: 'ইভেন্ট', activeMin: 'সক্রিয় মিনিট' },
+  'pt-BR': { events: 'eventos', activeMin: 'min ativos' },
+  de: { events: 'Ereignisse', activeMin: 'aktive Min.' },
+};
+
 function renderVelocityHeatmap(heatmap) {
   const maxCell = Math.max(1, ...heatmap.rows.flatMap(r => r.cells.map(c => c.count)));
   const wdFmt = new Intl.DateTimeFormat(uiLocale(), { weekday: 'short', timeZone: 'UTC' });
+  const hourFmt = new Intl.NumberFormat(uiLocale(), { minimumIntegerDigits: 2, useGrouping: false });
+  const numFmt = new Intl.NumberFormat(uiLocale());
+  const labels = HEATMAP_LABELS[uiLocale()] || HEATMAP_LABELS.en;
   const table = node('table');
   table.className = 'vel-heatmap';
   const thead = node('thead');
@@ -1506,7 +1536,7 @@ function renderVelocityHeatmap(heatmap) {
   dayTh.scope = 'col';
   hrow.append(dayTh);
   for (const h of heatmap.hours) {
-    const hTh = node('th', String(h).padStart(2, '0'));
+    const hTh = node('th', hourFmt.format(h));
     hTh.scope = 'col';
     hrow.append(hTh);
   }
@@ -1521,16 +1551,19 @@ function renderVelocityHeatmap(heatmap) {
     th.scope = 'row';
     tr.append(th);
     for (const cell of row.cells) {
-      const td = node('td', cell.count ? String(cell.count) : '·');
+      const td = node('td', cell.count ? numFmt.format(cell.count) : '·');
       const level = cell.count === 0 ? 0 : Math.min(4, Math.ceil((cell.count / maxCell) * 4));
       td.className = 'heat-' + level;
-      td.title = `${dayLabel} ${String(cell.hour).padStart(2, '0')}:00 — ${cell.count} событий (${cell.activeMinutes} акт. мин)`;
+      td.title = `${dayLabel} ${hourFmt.format(cell.hour)}:00 — ${numFmt.format(cell.count)} ${labels.events} (${numFmt.format(cell.activeMinutes)} ${labels.activeMin})`;
+      td.setAttribute('aria-label', td.title);
       tr.append(td);
     }
     tbody.append(tr);
   }
   table.append(thead, tbody);
-  byId('vel-heatmap').replaceChildren(table);
+  const host = byId('vel-heatmap');
+  host.setAttribute('aria-label', t('vel.heatmapTitle'));
+  host.replaceChildren(table);
 }
 
 function renderVelocityTables(project, data) {
@@ -1788,10 +1821,12 @@ function renderProjectSdd() {
     return;
   }
   const addSddMetric = (label, ...parts) => {
+    const item = node('div');
     const dt = node('dt', label);
     const dd = node('dd');
     dd.append(...parts);
-    dl.append(dt, dd);
+    item.append(dt, dd);
+    dl.append(item);
   };
   const lc = projectSddSnapshot.lifecycle ?? {};
   const sc = projectSddSnapshot.specConverge ?? {};
@@ -1857,10 +1892,12 @@ function renderStudioPanel() {
   const sc = studioSnapshot.supplyChain ?? {};
   const rr = studioSnapshot.releaseReadiness ?? {};
   const addMetric = (label, ...parts) => {
+    const item = node('div');
     const dt = node('dt', label);
     const dd = node('dd');
     dd.append(...parts);
-    metricsEl.append(dt, dd);
+    item.append(dt, dd);
+    metricsEl.append(item);
   };
   addMetric(t('studio.kbLocal'), node('bdi', String(kb.acceptedRecords ?? 0) + ' / ' + String(kb.localRecords ?? 0)), ' (v', node('bdi', String(kb.schemaVersion ?? 1)), ')');
   const sharedText = kb.sharedAvailable

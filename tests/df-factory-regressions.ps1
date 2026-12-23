@@ -8,7 +8,12 @@ Import-Module (Join-Path $repoRoot 'scripts/lib/ProjectFactory.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/SpecEngine.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts/lib/StudioWorkflow.psm1') -Force
 
-node --test (Join-Path $repoRoot 'scripts/local-ci/offline.test.mjs') (Join-Path $repoRoot 'scripts/local-ci/studio.test.mjs') (Join-Path $repoRoot 'scripts/local-ci/dispatcher.test.mjs')
+$localSuites = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'scripts/local-ci') -File -Filter '*.test.mjs' | Sort-Object Name)
+foreach ($required in 'controller','dispatcher','offline','runtime','studio') {
+    if ($localSuites.Name -cnotcontains "$required.test.mjs") { throw "Missing Local CI suite: $required" }
+}
+$localTests = $localSuites.FullName
+node --test @localTests
 if ($LASTEXITCODE -ne 0) { throw 'Offline runner regression' }
 
 function Assert-That([bool]$Condition, [string]$Name) {
@@ -210,6 +215,8 @@ try {
     $exportRoot = Join-Path $fixtureRoot 'exported-template'
     [void][IO.Directory]::CreateDirectory((Join-Path $exportRoot 'config'))
     [IO.File]::Copy((Join-Path $repoRoot 'config/project-profiles.json'), (Join-Path $exportRoot 'config/project-profiles.json'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $exportRoot 'control-center'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'control-center/design-system') -Destination (Join-Path $exportRoot 'control-center/design-system') -Recurse -Force
     $noGit = New-DfProject -ControlPlaneRoot $exportRoot -Name 'export-demo' -Destination $fixtureRoot -Profiles @('ts-web') -RiskProfile Lite
     $exportManifest = [IO.File]::ReadAllText((Join-Path $noGit.targetDir '.df-template-origin.json'), $utf8) | ConvertFrom-Json -AsHashtable
     Assert-That ($exportManifest['templateCommitState'] -ceq 'unavailable' -and
@@ -233,6 +240,8 @@ try {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copyFile))
         [IO.File]::Copy((Join-Path $repoRoot $rel), $copyFile)
     }
+    [void][IO.Directory]::CreateDirectory((Join-Path $copyRoot 'control-center'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'control-center/design-system') -Destination (Join-Path $copyRoot 'control-center/design-system') -Recurse -Force
     [void][IO.Directory]::CreateDirectory((Join-Path $copyRoot '.git'))
     $copiedCli = Join-Path $copyRoot 'scripts/df.ps1'
     function Assert-GeneratedOrigin([string]$Id, [string]$Selected, [string]$Sha) {
@@ -265,7 +274,7 @@ try {
     # A real commit makes this source authoritative, but not for uncommitted
     # generator inputs. Unrelated notes must not affect the result.
     $null = Invoke-OriginTestGit $copyRoot @('init', '--quiet', '--initial-branch=main')
-    $null = Invoke-OriginTestGit $copyRoot (@('add', '--') + $sourceInputs)
+    $null = Invoke-OriginTestGit $copyRoot (@('add', '--') + $sourceInputs + @('control-center/design-system'))
     $null = Invoke-OriginTestGit $copyRoot @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'test: synthetic source')
     $copySha = Invoke-OriginTestGit $copyRoot @('rev-parse', '--verify', 'HEAD^{commit}')
     [IO.File]::WriteAllText((Join-Path $copyRoot 'notes.txt'), 'Unrelated', $utf8)

@@ -55,20 +55,57 @@ function Assert-DfSigningP256Key {
     }
 }
 
-function Set-DfOwnerOnlyKeyPermissions {
-    param([Parameter(Mandatory)][string]$PrivateKeyPath)
+function Assert-DfNotReparsePoint([string]$Path) {
+    if ([IO.File]::Exists($Path) -and ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'SIGNING_SYMLINK_TARGET'
+    }
+}
+
+function Write-DfKeyPairAtomic {
+    param([string]$PrivatePath, [byte[]]$PrivateBytes, [string]$PublicPath, [byte[]]$PublicBytes, [bool]$Force)
+
+    $id = [guid]::NewGuid().ToString('N')
+    $privStage = "$PrivatePath.$id.tmp"
+    $pubStage = "$PublicPath.$id.tmp"
+    $privBak = "$PrivatePath.$id.bak"
+    $pubBak = "$PublicPath.$id.bak"
+    $privMoved = $false; $pubMoved = $false; $privBacked = $false; $pubBacked = $false
     if ($IsWindows) {
-        $acl = [System.Security.AccessControl.FileSecurity]::new()
+        $acl = [Security.AccessControl.FileSecurity]::new()
         $acl.SetAccessRuleProtection($true, $false)
-        $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-        $systemSid = [System.Security.Principal.SecurityIdentifier]::new([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
-        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($currentSid, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow))
-        if ($null -ne $systemSid -and $systemSid -ne $currentSid) {
-            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($systemSid, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow))
-        }
-        [System.IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($PrivateKeyPath), $acl)
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl.SetOwner($sid)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+        $privStream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($privStage), 'CreateNew', 'Write', 'None', 4096, 'None', $acl)
     } else {
-        [IO.File]::SetUnixFileMode($PrivateKeyPath, ([IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite))
+        $options = [IO.FileStreamOptions]::new()
+        $options.Mode = 'CreateNew'; $options.Access = 'Write'; $options.Share = 'None'
+        $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+        $privStream = [IO.FileStream]::new($privStage, $options)
+    }
+    try {
+        try {
+            if (-not $IsWindows) { [IO.File]::SetUnixFileMode($privStream.SafeFileHandle, $options.UnixCreateMode) }
+            $privStream.Write($PrivateBytes, 0, $PrivateBytes.Length)
+        } finally { $privStream.Dispose() }
+        $pubStream = [IO.File]::Open($pubStage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $pubStream.Write($PublicBytes, 0, $PublicBytes.Length) } finally { $pubStream.Dispose() }
+        Assert-DfNotReparsePoint $PrivatePath
+        Assert-DfNotReparsePoint $PublicPath
+        if ($Force -and [IO.File]::Exists($PrivatePath)) { [IO.File]::Move($PrivatePath, $privBak, $true); $privBacked = $true }
+        if ($Force -and [IO.File]::Exists($PublicPath)) { [IO.File]::Move($PublicPath, $pubBak, $true); $pubBacked = $true }
+        [IO.File]::Move($privStage, $PrivatePath, $false); $privMoved = $true
+        [IO.File]::Move($pubStage, $PublicPath, $false); $pubMoved = $true
+        if ($privBacked) { [IO.File]::Delete($privBak) }
+        if ($pubBacked) { [IO.File]::Delete($pubBak) }
+    } catch {
+        if ($pubMoved) { try { [IO.File]::Delete($PublicPath) } catch {} }
+        if ($privMoved) { try { [IO.File]::Delete($PrivatePath) } catch {} }
+        if ($privBacked -and [IO.File]::Exists($privBak)) { try { [IO.File]::Move($privBak, $PrivatePath, $true) } catch {} }
+        if ($pubBacked -and [IO.File]::Exists($pubBak)) { try { [IO.File]::Move($pubBak, $PublicPath, $true) } catch {} }
+        if ([IO.File]::Exists($privStage)) { try { [IO.File]::Delete($privStage) } catch {} }
+        if ([IO.File]::Exists($pubStage)) { try { [IO.File]::Delete($pubStage) } catch {} }
+        throw
     }
 }
 
@@ -133,9 +170,7 @@ function New-DfSigningKeyPair {
         $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
         $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
 
-        [IO.File]::WriteAllBytes($privPath, $script:SigningUtf8.GetBytes($privPem))
-        Set-DfOwnerOnlyKeyPermissions -PrivateKeyPath $privPath
-        [IO.File]::WriteAllBytes($pubPath, $script:SigningUtf8.GetBytes($pubPem))
+        Write-DfKeyPairAtomic -PrivatePath $privPath -PrivateBytes $script:SigningUtf8.GetBytes($privPem) -PublicPath $pubPath -PublicBytes $script:SigningUtf8.GetBytes($pubPem) -Force $Force.IsPresent
 
         return [pscustomobject][ordered]@{
             status               = 'created'
@@ -280,6 +315,7 @@ function Test-DfArtifactSignature {
 
     $sigJsonRaw = [IO.File]::ReadAllText($sigPath, $script:SigningUtf8)
     $jDoc = $null
+    $sigObj = $null
     try {
         $jDoc = [System.Text.Json.JsonDocument]::Parse($sigJsonRaw)
         $rootEl = $jDoc.RootElement
@@ -297,7 +333,13 @@ function Test-DfArtifactSignature {
     } finally {
         if ($null -ne $jDoc) { $jDoc.Dispose() }
     }
-    if ($null -eq $sigObj -or [string]$sigObj['algorithm'] -cne 'ECDSA-P256-SHA256') {
+    if ($sigObj -isnot [Collections.IDictionary] -or -not $sigObj.Contains('schemaVersion') -or $sigObj['schemaVersion'] -isnot [long] -or $sigObj['schemaVersion'] -ne 1L) {
+        throw 'SIGNING_SIGNATURE_INVALID_JSON'
+    }
+    $payloadVer = if ($sigObj.Contains('payloadVersion')) { $sigObj['payloadVersion'] } else { 1L }
+    if ($payloadVer -isnot [long]) { throw 'SIGNING_SIGNATURE_INVALID_JSON' }
+    if ($payloadVer -ne 1L -and $payloadVer -ne 2L) { throw 'SIGNING_UNSUPPORTED_PAYLOAD_VERSION' }
+    if ([string]$sigObj['algorithm'] -cne 'ECDSA-P256-SHA256') {
         throw 'SIGNING_UNSUPPORTED_ALGORITHM'
     }
 
@@ -358,11 +400,10 @@ function Test-DfArtifactSignature {
             throw 'SIGNING_SIGNATURE_INVALID'
         }
 
-        $payloadVer = if ($sigObj.Contains('payloadVersion')) { [int]$sigObj['payloadVersion'] } else { 1 }
         $signerStr = [string]$sigObj['signer']
         $payloadV2 = "studio-os-v3-sig-v2`n$([string]$sigObj['artifactFile'])`n$([string]$sigObj['artifactSha256'])`n$([long]$sigObj['artifactBytes'])`n$([string]$sigObj['signedAtUtc'])`n$signerStr`n$([string]$sigObj['keyFingerprintSha256'])"
         $payloadV1 = "studio-os-v3-sig-v1`n$([string]$sigObj['artifactFile'])`n$([string]$sigObj['artifactSha256'])`n$([long]$sigObj['artifactBytes'])`n$([string]$sigObj['signedAtUtc'])`n$([string]$sigObj['keyFingerprintSha256'])"
-        $ok = if ($payloadVer -ge 2) {
+        $ok = if ($payloadVer -eq 2) {
             $ec.VerifyData(
                 $script:SigningUtf8.GetBytes($payloadV2),
                 $sigBytes,

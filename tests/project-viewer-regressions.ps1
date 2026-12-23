@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param([string]$TempRoot = [IO.Path]::GetTempPath(), [string]$V2Root)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -1197,6 +1197,14 @@ CI_HEAD_SHA: $old
         [IO.File]::ReadAllText((Join-Path $root 'offline/reports/CASE-READABLE-READABLE.md')) -ceq 'different') 'T-101 read-only stale snapshot'
     Assert-That ($offline[0].stale -and $beforeOffline[0].snapshotAt -and
         $offline[0].snapshotAt -eq $beforeOffline[0].snapshotAt) 'DF-29 refresh retains a timestamped snapshot when the queue goes offline'
+    $staleViewerHtml = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/project-viewer.html'), [Text.UTF8Encoding]::new($false, $true))
+    Assert-That (
+        $staleViewerHtml.Contains('id="project-stale-banner"') -and
+        $staleViewerHtml.Contains('staleSnapshotLabel') -and
+        $staleViewerHtml.Contains('project.stale === true') -and
+        $staleViewerHtml.Contains('Показан устаревший снимок') -and
+        $staleViewerHtml.Contains('Showing a stale snapshot')
+    ) 'DSK-PV-01 stale snapshot shows explicit banner with RU/EN i18n when project.stale is true'
     $wrong = Invoke-WebRequest ($origin + '/summary') -SkipHttpErrorCheck -TimeoutSec 10
     Assert-That ($wrong.StatusCode -eq 404) 'PTR-003 session isolation'
     [IO.File]::AppendAllText($b, ([char]10 + 'Следующее действие: повторить'))
@@ -1368,3 +1376,9 @@ CI_HEAD_SHA: $old
 }
 if (Test-Path -LiteralPath $root) { throw 'Cleanup failed' }
 & (Join-Path $PSScriptRoot 'project-velocity-regressions.ps1')
+
+$pwshForT489 = (Get-Command pwsh -ErrorAction Stop).Source
+& $pwshForT489 -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'df-t489-cc-portfolio-viewer-checks.ps1')
+if ($LASTEXITCODE -ne 0) {
+    throw "T-489 CC/portfolio/viewer checks failed with exit code $LASTEXITCODE"
+}

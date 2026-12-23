@@ -1,5 +1,5 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RadarScout · Локальные проверки</title>
+<title>DF · Локальные проверки</title>
 <style>
 *{box-sizing:border-box}body{background:#101823;color:#eaf2ff;font:16px/1.5 system-ui;margin:4% auto;width:min(94%,1100px)}
 header,section{background:#182534;padding:22px;border:1px solid #33495d;border-radius:14px;margin:16px 0}h1,h2{margin:0 0 12px}h2{font-size:18px}
@@ -7,14 +7,35 @@ small,code{color:#a5c4de;overflow-wrap:anywhere}button,select{border:1px solid #
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.metric{font-size:24px;font-weight:650}section{overflow:auto}
 table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:10px;border-bottom:1px solid #33495d;white-space:nowrap}.ok{color:#65e7bb}.bad{color:#ffbc89}output{display:block;overflow-wrap:anywhere}
 </style>
-<header><small>RADARSCOUT PRO / LOCAL CI</small><h1>Центр проверок</h1><code id="sha"></code>
+<header><small>DF / LOCAL CI</small><h1>Центр проверок</h1><code id="sha"></code>
 <p id="mode"></p><button id="windows">Запустить Windows</button><button id="ubuntu">Запустить Ubuntu</button><button id="sync">Сверить с GitHub</button><output id="info"></output></header>
 <div class="grid" id="cards"></div>
 <section><h2>Проверки GitHub</h2><div id="remote">Запросите сверку с GitHub</div></section>
 <section><h2>Отчёты текущей ревизии</h2><select aria-label="Среда" id="filter"><option value="">Все среды</option><option>Win32NT</option><option>WindowsSandbox</option><option>Unix</option></select><div id="runs"></div></section>
 <section><h2>Очередь SQLite</h2><div id="jobs"></div></section>
 <section><h2>Локальные сборки</h2><div id="builds"></div></section>
+<dialog id="login" aria-labelledby="loginTitle" style="background:#172438;color:#f2f6ff;border:1px solid #6981a6;border-radius:16px;padding:24px;max-width:min(85vw,420px)">
+<form id="connect" autocomplete="off">
+<strong id="loginTitle">Вход оператора · Operator access</strong>
+<p>Откройте файл operator.key по пути из терминала. Вставьте ключ ниже.</p>
+<p lang="en">Open the key file listed in the terminal and paste its contents here.</p>
+<label>Ключ · Key <input type="password" id="credential" required autofocus autocomplete="off" maxlength="64" pattern="[a-f0-9]{64}" style="max-width:100%;padding:8px"></label>
+<p role="alert" id="loginError"></p>
+<button type="submit">Войти · Connect</button>
+</form></dialog>
 <script nonce="NONCE_TOKEN">
+const login=document.getElementById('login')
+const field=document.getElementById('credential')
+let operatorKey=''
+login.oncancel=e=>e.preventDefault()
+document.getElementById('connect').onsubmit=e=>{
+ e.preventDefault()
+ if(operatorKey)return
+ operatorKey=field.value
+ field.value=''
+ update()
+}
+login.showModal()
 const $=id=>document.getElementById(id);
 const el=(tag,value,cls='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=value;return n};
 let current;
@@ -32,10 +53,12 @@ function reports(){
 }
 $('filter').onchange=reports;
 async function update(action='status'){
+ if(!operatorKey)return
  try{
- const response=await fetch('/'+action,{method:'POST',headers:{'X-Local':'NONCE_TOKEN','X-Revision':current?.sha||''}});
+ const response=await fetch('/'+action,{method:'POST',headers:{'X-Local':operatorKey,'X-Revision':current?.sha||''}});
  if(!response.ok)throw Error();
  const d=current=await response.json();
+ if(login.open)login.close()
  $('sha').textContent=d.sha;
  $('mode').textContent=d.auto?'Запуск одобрен для текущего SHA':'Наблюдение • запуск требует одобренного SHA';
  for(const os of ['windows','ubuntu'])$(os).disabled=!d.auto||!!d.active;
@@ -49,9 +72,15 @@ async function update(action='status'){
  $('builds').textContent=d.builds.join(' · ')||'Нет проверенных сборок';
  if(d.remote){
  const r=d.remote;
- $('remote').replaceChildren(el('p','PR #'+r.number+' · '+r.state+' · '+(r.head===d.sha?'SHA совпадает':'SHA изменился')+' · '+new Date(r.at).toLocaleString('ru')), ...r.checks.map(c=>el('div',c.join(' · '),c[1]==='SUCCESS'?'ok':'bad')));
+ $('remote').replaceChildren(el('p',r.repo+' · '+r.branch+' · PR #'+r.number+' · '+r.state+' · '+(r.head===d.sha?'SHA совпадает':'SHA изменился')+' · '+new Date(r.at).toLocaleString('ru')), ...r.checks.map(c=>el('div',c.join(' · '),c[1]==='SUCCESS'?'ok':'bad')));
  }else $('remote').textContent='Нет актуальной сверки';
- }catch{$('info').textContent='Запрос не выполнен. Проверьте доступ и состояние контроллера.'}
+ }catch{
+ if(login.open){
+   operatorKey=''
+   document.getElementById('loginError').textContent='Проверьте ключ и состояние сервера · Check key and server status'
+   field.focus()
+ }
+ $('info').textContent='Запрос не выполнен. Проверьте доступ и состояние контроллера.'}
 }
 for(const id of ['windows','ubuntu','sync'])$(id).onclick=()=>update(id);
 update();setInterval(()=>update(),15000);

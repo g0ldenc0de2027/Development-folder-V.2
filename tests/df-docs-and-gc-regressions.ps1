@@ -148,6 +148,23 @@ foreach ($marker in $versionMarkers) {
 $helpRes = Invoke-FixtureDf -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json runs for guide parity check'
 $helpCmds = @(($helpRes.StdOut | ConvertFrom-Json).commands | ForEach-Object { [string]$_.name })
+. (Join-Path $PSScriptRoot 'df-help-parity.ps1')
+$liveCommands = ($helpRes.StdOut | ConvertFrom-Json).commands
+Assert-DfHelpParity $repoRoot $liveCommands
+Write-Host 'PASS: T-465 live help matches CLI handlers and gate modes'
+foreach ($probe in @(
+    @{ Name = 'gate'; From = '-Design'; To = '-DesignExtra'; Expected = 'HELP_MISSING gate -Design' }
+    @{ Name = 'task'; From = 'index)'; To = 'index, obsolete)'; Expected = 'HELP_OBSOLETE task obsolete' }
+    @{ Name = 'orch'; From = 'events, '; To = ''; Expected = 'HELP_MISSING orch events' }
+)) {
+    $fixture = ($helpRes.StdOut | ConvertFrom-Json).commands
+    $entry = $fixture | Where-Object name -eq $probe.Name
+    $entry.summary = $entry.summary.Replace($probe.From, $probe.To)
+    try { Assert-DfHelpParity $repoRoot $fixture }
+    catch { if ($_.Exception.Message -ceq $probe.Expected) { continue }; throw }
+    throw "T-465 missing diagnostic $($probe.Expected)"
+}
+Write-Host 'PASS: T-465 detects missing, obsolete and prefix-only matches'
 Assert-That ($helpCmds.Count -eq 22) 'df help reports 22 documented commands'
 
 foreach ($docPair in @(
@@ -166,6 +183,40 @@ foreach ($docPair in @(
     foreach ($cmdName in $helpCmds) {
         Assert-That ($txt -match ("df " + [regex]::Escape($cmdName) + "\b")) "Rule 16 guide documents command 'df $cmdName' ($($docPair.label))"
     }
+}
+
+# 1b. Docs SSOT parity guard (MCP toolCount, local KB accepted count, control-center Node engine)
+$capMap = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8))
+$expectedMcpCount = [int]$capMap.layerA.mcp.toolCount
+$kbCat = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $repoRoot 'knowledge/catalog.json'), $utf8))
+$expectedKbAccepted = @($kbCat.records | Where-Object { $_.status -eq 'accepted' }).Count
+$ccPkg = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $repoRoot 'control-center/package.json'), $utf8))
+$expectedNodeMin = (([string]$ccPkg.engines.node) -replace '^[<>=\s]+', '').Trim()
+
+$mcpParityDocs = @(
+    'README.md',
+    'docs/handoff.md',
+    'docs/roadmap.md',
+    'docs/studio-v3-guide.ru.md',
+    'docs/studio-v3-guide.en.md',
+    'spec/СОСТОЯНИЕ.md',
+    'spec/ТЗ.md'
+)
+$mcpCountPattern = "(?i)(?:(?<!\d)" + $expectedMcpCount + "(?!\d)[^\r\n]{0,60}(?:инструмент|tools|hash-pinned|MCP)|(?:инструмент|tools|toolCount)[^\r\n]{0,60}(?<!\d)" + $expectedMcpCount + "(?!\d))"
+$kbCountPattern = "(?i)(?<!\d)" + $expectedKbAccepted + "(?!\d)[^\r\n]{0,30}(?:принят|accepted|локальн|local)"
+foreach ($relDoc in $mcpParityDocs) {
+    $docText = [IO.File]::ReadAllText((Join-Path $repoRoot $relDoc), $utf8)
+    Assert-That ($docText -match $mcpCountPattern) "DOCS-SSOT: $relDoc references live MCP toolCount=$expectedMcpCount in context"
+}
+foreach ($relDoc in @('README.md', 'docs/handoff.md', 'docs/studio-v3-guide.ru.md', 'docs/studio-v3-guide.en.md', 'spec/СОСТОЯНИЕ.md')) {
+    $docText = [IO.File]::ReadAllText((Join-Path $repoRoot $relDoc), $utf8)
+    Assert-That ($docText -match $kbCountPattern) "DOCS-SSOT: $relDoc references live local KB accepted count=$expectedKbAccepted in context"
+}
+$devDocText = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/development.md'), $utf8)
+Assert-That ($devDocText.Contains("Node >= $expectedNodeMin")) "DOCS-SSOT: docs/development.md matches control-center engines.node (>=$expectedNodeMin)"
+foreach ($relDoc in @('docs/studio-v3-guide.ru.md', 'docs/studio-v3-guide.en.md')) {
+    $docText = [IO.File]::ReadAllText((Join-Path $repoRoot $relDoc), $utf8)
+    Assert-That (-not $docText.Contains('capability-map.json#L18')) "DOCS-SSOT: $relDoc does not use stale #L18 anchor"
 }
 
 # 2. Isolated df task gc fixture (eligible merged vs active worktree vs unmerged vs T-013/quarantine)
