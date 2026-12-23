@@ -151,6 +151,7 @@ export async function runSandboxedCommand({
       toolName,
       args: { command, args },
       permissionLevel: perm.effectiveLevel,
+      sandboxVerified: Boolean(sandboxActive && runnerVerified),
     });
   }
 

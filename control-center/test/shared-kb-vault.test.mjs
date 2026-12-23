@@ -776,3 +776,50 @@ test('T-512: local KB Second Brain summary enrichment, local_read with backlinks
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(html, /&lt;b&gt;Title&lt;\/b&gt;/);
 });
+
+test('T-525: runSharedKbRebind verifies SHA-256 pin and legacy archived lookup requires filename stem match', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-t525-kb-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const vault = await makeTempVault(tmp, 'vault-pin');
+  const scriptsDir = path.join(vault, 'scripts');
+  await fs.mkdir(scriptsDir, { recursive: true });
+  const scriptBody = 'Write-Output "rebind-ok"\n';
+  await fs.writeFile(path.join(scriptsDir, 'rebind-vault.ps1'), scriptBody, 'utf8');
+
+  // 1) Invalid / mismatched expectedSha256 must fail before invoking pwsh
+  await assert.rejects(() => runSharedKbRebind(vault, { expectedSha256: 'not-a-sha' }), /REBIND_SCRIPT_INTEGRITY_FAILED/);
+  await assert.rejects(() => runSharedKbRebind(vault, { expectedSha256: 'a'.repeat(64) }), /REBIND_SCRIPT_INTEGRITY_FAILED/);
+
+  // 2) Mismatched manifest rebindScriptSha256 pin must fail closed
+  const manifestPath = path.join(vault, '.kb-vault.json');
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  manifest.rebindScriptSha256 = 'b'.repeat(64);
+  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+  await assert.rejects(() => runSharedKbRebind(vault), /REBIND_SCRIPT_INTEGRITY_FAILED/);
+
+  // 3) Legacy archived file with spoofed JSON id but mismatched filename stem must be ignored
+  const inboxDir = path.join(vault, 'data', 'knowledge', 'inbox');
+  const archivedAcceptedDir = path.join(inboxDir, '_triaged', 'accepted');
+  await fs.mkdir(archivedAcceptedDir, { recursive: true });
+  await fs.writeFile(
+    path.join(archivedAcceptedDir, 'wrong-stem.json'),
+    JSON.stringify({ id: 'target-item', status: 'accepted', decision: 'accept' }),
+    'utf8',
+  );
+  await assert.rejects(
+    () => triageSharedKbInboxItem({ kbRoot: vault, id: 'target-item', decision: 'accept' }),
+    /INBOX_ITEM_NOT_FOUND:target-item/,
+  );
+
+  // Matching filename stem + id is recognized as an idempotent legacy decision
+  await fs.writeFile(
+    path.join(archivedAcceptedDir, 'target-item.json'),
+    JSON.stringify({ id: 'target-item', status: 'accepted', decision: 'accept' }),
+    'utf8',
+  );
+  const res = await triageSharedKbInboxItem({ kbRoot: vault, id: 'target-item', decision: 'accept' });
+  assert.equal(res.ok, true);
+  assert.equal(res.idempotent, true);
+  assert.equal(res.status, 'accepted');
+});
