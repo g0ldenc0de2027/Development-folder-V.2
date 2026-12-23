@@ -174,6 +174,10 @@ function renderContextXrayBar(xr) {
 }
 
 export function renderFleetHeroCard(usage = {}, state = {}) {
+  const hostCaps = state.dashboard?.hostCapabilities;
+  if (state.dashboard?.hostMode === 'desktop' && hostCaps && hostCaps.hasUsageEconomics === false) {
+    return `<div class="panel" id="fleet-hero-card"><div class="panel-body"><div class="fc-hero"><div class="fc-hero-l"><div><div class="panel-title">Флот и токены <span class="pill pill-info">Desktop</span></div><div class="section-sub">Сводка токенов и квот доступна в полной веб-панели DF Control Center.</div></div></div></div></div></div>`;
+  }
   const pool = usage?.multiAccountPool || {};
   const poolSum = pool?.poolSummary || {};
   const waveSum = usage?.waveTelemetry?.summary || {};

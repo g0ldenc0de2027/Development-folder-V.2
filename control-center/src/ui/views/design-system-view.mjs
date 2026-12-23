@@ -333,8 +333,8 @@ function renderCatalogSubtab(ds) {
 function renderAdvisorModal(findings, isOpen) {
   if (!isOpen) return '';
   return `
-    <div class="ds-advisor-backdrop" role="dialog" aria-modal="true" aria-label="Радар модернизации DF Design Engine">
-      <div class="ds-advisor-modal">
+    <div class="ds-advisor-backdrop" data-action="ds-advisor-close">
+      <div class="ds-advisor-modal modal" role="dialog" aria-modal="true" aria-label="Радар модернизации DF Design Engine" tabindex="-1">
         <div class="panel-head">
           <div class="panel-title">Радар модернизации (решения сохраняются локально)</div>
           <button type="button" class="btn btn-sm" data-action="ds-advisor-close">Закрыть</button>

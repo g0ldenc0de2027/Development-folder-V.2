@@ -611,11 +611,15 @@ function Test-DfDeskRosterSchema {
             }
         }
         if ($a.Contains('max_concurrency')) {
-            $mc = [int]$a['max_concurrency']
+            $mcVal = $a['max_concurrency']
+            if ($mcVal -isnot [int] -and $mcVal -isnot [long]) { throw "DESK_ROSTER_SCHEMA_INVALID:max_concurrency:$aid" }
+            $mc = [int]$mcVal
             if ($mc -lt 1 -or $mc -gt 16) { throw "DESK_ROSTER_SCHEMA_INVALID:max_concurrency:$aid" }
         }
         if ($a.Contains('timeout_sec')) {
-            $ts = [int]$a['timeout_sec']
+            $tsVal = $a['timeout_sec']
+            if ($tsVal -isnot [int] -and $tsVal -isnot [long]) { throw "DESK_ROSTER_SCHEMA_INVALID:timeout_sec:$aid" }
+            $ts = [int]$tsVal
             if ($ts -lt 10 -or $ts -gt 3600) { throw "DESK_ROSTER_SCHEMA_INVALID:timeout_sec:$aid" }
         }
     }
@@ -698,7 +702,14 @@ function Test-DfDeskDialogCardSchema {
     if ([string]::IsNullOrWhiteSpace([string]$Card['thread_id'])) { throw 'DESK_CARD_SCHEMA_INVALID:thread_id' }
     if ([string]::IsNullOrWhiteSpace([string]$Card['msg_id'])) { throw 'DESK_CARD_SCHEMA_INVALID:msg_id' }
     if ([string]::IsNullOrWhiteSpace([string]$Card['project_id'])) { throw 'DESK_CARD_SCHEMA_INVALID:project_id' }
-    if ([int]$Card['seq_in_thread'] -lt 1) { throw 'DESK_CARD_SCHEMA_INVALID:seq_in_thread' }
+    $seqVal = $Card['seq_in_thread']
+    if (($seqVal -isnot [int] -and $seqVal -isnot [long]) -or [int]$seqVal -lt 1) { throw 'DESK_CARD_SCHEMA_INVALID:seq_in_thread' }
+    $createdAtRaw = [string]$Card['created_at_utc']
+    $parsedDt = [DateTimeOffset]::MinValue
+    if ($createdAtRaw -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' -or
+        -not [DateTimeOffset]::TryParse($createdAtRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedDt)) {
+        throw 'DESK_CARD_SCHEMA_INVALID:created_at_utc'
+    }
     if ([string]$Card['intent'] -cnotin $script:DeskIntents) { throw 'DESK_CARD_SCHEMA_INVALID:intent' }
     if ([string]$Card['dispatch_mode'] -cnotin $script:DeskDispatchModes) { throw 'DESK_CARD_SCHEMA_INVALID:dispatch_mode' }
     if ([string]$Card['trust_level'] -cnotin $script:DeskTrustLevels) { throw 'DESK_CARD_SCHEMA_INVALID:trust_level' }
@@ -709,10 +720,14 @@ function Test-DfDeskDialogCardSchema {
 
     $author = $Card['author']
     if ($author -isnot [Collections.IDictionary]) { throw 'DESK_CARD_SCHEMA_INVALID:author' }
-    foreach ($ak in @('kind', 'agent_id', 'provider_id', 'model_id', 'channel')) {
+    $authorRequired = @('kind', 'agent_id', 'provider_id', 'model_id', 'channel')
+    foreach ($ak in $authorRequired) {
         if (-not $author.Contains($ak) -or [string]::IsNullOrWhiteSpace([string]$author[$ak])) {
             throw "DESK_CARD_SCHEMA_INVALID:author:$ak"
         }
+    }
+    foreach ($k in $author.Keys) {
+        if ($k -cnotin $authorRequired) { throw "DESK_CARD_SCHEMA_INVALID:author_extra:$k" }
     }
     if ([string]$author['kind'] -cnotin @('HUMAN', 'AI_AGENT', 'SYSTEM_GATE')) { throw 'DESK_CARD_SCHEMA_INVALID:author_kind' }
     if ([string]$author['channel'] -cnotin $script:DeskChannels) { throw 'DESK_CARD_SCHEMA_INVALID:author_channel' }
@@ -721,20 +736,61 @@ function Test-DfDeskDialogCardSchema {
     if ($checks -isnot [Collections.IDictionary] -or [string]$checks['status'] -cnotin @('PASS', 'FAIL', 'NOT_RUN', 'UNKNOWN')) {
         throw 'DESK_CARD_SCHEMA_INVALID:checks'
     }
+    foreach ($ck in $checks.Keys) {
+        if ($ck -cnotin @('status', 'items')) { throw "DESK_CARD_SCHEMA_INVALID:checks_extra:$ck" }
+    }
+    if (-not $checks.Contains('items')) { throw 'DESK_CARD_SCHEMA_INVALID:checks_items' }
+    $checkItems = $checks['items']
+    if ($null -eq $checkItems -or $checkItems -is [string] -or $checkItems -is [Collections.IDictionary] -or $checkItems -isnot [Collections.IList]) {
+        throw 'DESK_CARD_SCHEMA_INVALID:checks_items'
+    }
+    foreach ($ci in $checkItems) {
+        if ($ci -isnot [Collections.IDictionary]) { throw 'DESK_CARD_SCHEMA_INVALID:checks_item' }
+        foreach ($cik in $ci.Keys) {
+            if ($cik -cnotin @('name', 'status', 'details')) { throw "DESK_CARD_SCHEMA_INVALID:checks_item_extra:$cik" }
+        }
+        if (-not $ci.Contains('name') -or [string]::IsNullOrWhiteSpace([string]$ci['name'])) { throw 'DESK_CARD_SCHEMA_INVALID:checks_item_name' }
+        if (-not $ci.Contains('status') -or [string]$ci['status'] -cnotin @('PASS', 'FAIL', 'NOT_RUN', 'UNKNOWN')) { throw 'DESK_CARD_SCHEMA_INVALID:checks_item_status' }
+        if ($ci.Contains('details') -and $null -ne $ci['details'] -and $ci['details'] -isnot [string]) { throw 'DESK_CARD_SCHEMA_INVALID:checks_item_details' }
+    }
 
     $cost = $Card['cost']
     if ($cost -isnot [Collections.IDictionary] -or [string]$cost['mode'] -cnotin @('verified', 'unknown')) {
         throw 'DESK_CARD_SCHEMA_INVALID:cost'
     }
+    foreach ($costKey in $cost.Keys) {
+        if ($costKey -cnotin @('mode', 'usd', 'rub', 'source')) { throw "DESK_CARD_SCHEMA_INVALID:cost_extra:$costKey" }
+    }
+    foreach ($numKey in @('usd', 'rub')) {
+        if ($cost.Contains($numKey) -and $null -ne $cost[$numKey]) {
+            $rawNum = $cost[$numKey]
+            if ($rawNum -isnot [int] -and $rawNum -isnot [long] -and $rawNum -isnot [double] -and $rawNum -isnot [decimal] -and $rawNum -isnot [single]) {
+                throw "DESK_CARD_SCHEMA_INVALID:cost_$numKey"
+            }
+            $numVal = [double]$rawNum
+            if ($numVal -lt 0 -or [double]::IsNaN($numVal) -or [double]::IsInfinity($numVal)) {
+                throw "DESK_CARD_SCHEMA_INVALID:cost_$numKey"
+            }
+        }
+    }
 
+    $allowedEvKinds = @('git_commit', 'file', 'gate', 'permit', 'review', 'kb_entry', 'attachment')
+    $allowedEvKeys = @('kind', 'ref', 'sha256', 'short_ref')
     foreach ($er in @($Card['evidence_refs'])) {
         if ($er -isnot [Collections.IDictionary]) { throw 'DESK_CARD_SCHEMA_INVALID:evidence_ref' }
+        foreach ($ek in $er.Keys) {
+            if ($ek -cnotin $allowedEvKeys) { throw "DESK_CARD_SCHEMA_INVALID:evidence_ref_extra:$ek" }
+        }
         foreach ($erek in @('kind', 'ref', 'sha256')) {
             if (-not $er.Contains($erek) -or [string]::IsNullOrWhiteSpace([string]$er[$erek])) {
                 throw "DESK_CARD_SCHEMA_INVALID:evidence_ref:$erek"
             }
         }
+        if ($er.Contains('short_ref') -and $null -ne $er['short_ref'] -and [string]$er['short_ref'] -cnotmatch '^[0-9a-fA-F]{7,12}$') {
+            throw 'DESK_CARD_SCHEMA_INVALID:evidence_ref:short_ref'
+        }
         $evKind = [string]$er['kind']
+        if ($evKind -cnotin $allowedEvKinds) { throw 'DESK_CARD_SCHEMA_INVALID:evidence_ref:kind' }
         $evSha = [string]$er['sha256']
         if ($evKind -ceq 'git_commit') {
             if ($evSha -cnotmatch '^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$') {

@@ -666,6 +666,48 @@ console.log(c1 + c2 + c3);
         $outboxRetry.journal_sync_status -ceq 'SYNCED' -and
         @($outboxJson.events | Where-Object { $_.eventId -ceq 'op-p08-outbox' }).Count -eq 1
     ) 'P08 (A10): unavailable owner-decisions retries via outbox cleanly with exactly 1 delivered event'
+
+    # T-518 (KMI-007): strict dialog.v1 schema checks reject extra author/cost keys, negative usd, invalid kind/status, float-string seq_in_thread, bad timestamp
+    $kmiBaseCard = @{
+        schema_id = 'dialog.v1'
+        thread_id = 'thr-kmi007'
+        msg_id = 'msg-kmi007'
+        seq_in_thread = 1
+        intent = 'question'
+        dispatch_mode = 'council_blind'
+        project_id = 'proj-alpha'
+        author = @{ kind = 'HUMAN'; agent_id = 'op'; provider_id = 'local'; model_id = 'human'; channel = 'CLI' }
+        trust_level = 'trusted_operator'
+        summary_for_operator = 'ok'
+        checks = @{ status = 'PASS'; items = @(@{ name = 't1'; status = 'PASS' }) }
+        evidence_refs = @(@{ kind = 'file'; ref = 'a.txt'; sha256 = ('b' * 64) })
+        proposed_actions = @()
+        cost = @{ mode = 'verified'; usd = 0.0 }
+        verified_by_df = $true
+        body_sha256 = ('a' * 64)
+        created_at_utc = '2026-12-23T12:00:00Z'
+    }
+    Assert-DeskThat (Test-DfDeskDialogCardSchema -Card $kmiBaseCard) 'T-518 KMI-007: valid baseline dialog.v1 card passes'
+    $kmiCases = @(
+        @{ name = 'author.extra'; mutate = { param($c) $c.author['extra'] = 'x' } },
+        @{ name = 'cost.usd negative'; mutate = { param($c) $c.cost['usd'] = -5 } },
+        @{ name = 'evidence_refs bogus kind'; mutate = { param($c) $c.evidence_refs = @(@{ kind = 'bogus'; ref = 'r'; sha256 = ('b' * 64) }) } },
+        @{ name = 'checks.items bogus status'; mutate = { param($c) $c.checks.items = @(@{ name = 'n'; status = 'BOGUS' }) } },
+        @{ name = 'seq_in_thread string 1.5'; mutate = { param($c) $c['seq_in_thread'] = '1.5' } },
+        @{ name = 'bad created_at_utc'; mutate = { param($c) $c['created_at_utc'] = 'not-a-date' } },
+        @{ name = 'impossible created_at_utc'; mutate = { param($c) $c['created_at_utc'] = '2026-99-99T99:99:99Z' } },
+        @{ name = 'missing checks.items'; mutate = { param($c) $c.checks.Remove('items') } },
+        @{ name = 'cost.usd string'; mutate = { param($c) $c.cost['usd'] = '5' } },
+        @{ name = 'evidence_refs extra key'; mutate = { param($c) $c.evidence_refs[0]['extra'] = 'x' } },
+        @{ name = 'evidence_refs bad short_ref'; mutate = { param($c) $c.evidence_refs[0]['short_ref'] = 'xyz' } }
+    )
+    foreach ($kc in $kmiCases) {
+        $clone = $kmiBaseCard | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
+        & $kc.mutate $clone
+        $rejected = $false
+        try { $null = Test-DfDeskDialogCardSchema -Card $clone } catch { $rejected = $true }
+        Assert-DeskThat $rejected "T-518 KMI-007: rejects $($kc.name)"
+    }
 } finally {
     Remove-GitFixtureTempDirectory $tempBase
 }

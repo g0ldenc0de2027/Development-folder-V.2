@@ -121,7 +121,8 @@ export function compileDnaToTokenDoc(dna, baseDoc) {
   const neutralHue = finiteNumber(colorAxis.neutral_hue, 250, 0, 360);
   const neutralChroma = finiteNumber(colorAxis.neutral_chroma, 0.008, 0, 0.025);
   const accentHue = finiteNumber(colorAxis.accent_hue, 250, 0, 360);
-  const accentChroma = finiteNumber(colorAxis.accent_chroma, 0.155, 0.04, 0.22);
+  const catalogArch = dna.archetype ? (loadDesignCatalog().archetypes || []).find((a) => a.id === dna.archetype) : null;
+  const accentChroma = finiteNumber(colorAxis.accent_chroma ?? catalogArch?.color?.accent_chroma, 0.155, 0.04, 0.22);
 
   // Build bespoke perceptually uniform neutral ramp (preserving T0 contrast headroom)
   const neutralMap = {};
@@ -308,10 +309,11 @@ function buildDnaFromArchetype(archetypeId, projectId = 'df-product') {
       neutral_hue: arch.color.neutral_hue,
       neutral_chroma: arch.color.neutral_chroma,
       accent_hue: arch.color.accent_hue,
-      accent_chroma: arch.color.accent_chroma,
       themes: ['light', 'dark', 'high-contrast'],
     },
     surfaces: arch.surfaces,
+    iconography: arch.iconography || { library: 'lucide', stroke_width_px: 1.5, allow_emoji_in_ui: false },
+    motion: arch.motion || { view_transitions: true, starting_style: true, anchor_positioning: true, reduced_motion_fallback: true },
   };
   const vectorHash = crypto.createHash('sha256').update(JSON.stringify({ archetype: arch.id, axes })).digest('hex');
   return {

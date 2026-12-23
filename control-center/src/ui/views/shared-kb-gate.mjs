@@ -74,10 +74,15 @@ export function renderSharedKbGateModal(state = {}) {
   const recent = Array.isArray(sh.recent) ? sh.recent : [];
   const isConnected = sh.vaultStatus === 'connected';
   const reasonText = REASON_LABELS[sh.unavailableReason] || '';
+  const kbCaps = Array.isArray(state.dashboard?.hostCapabilities?.kbActions) ? new Set(state.dashboard.hostCapabilities.kbActions) : null;
+  const canPick = !kbCaps || kbCaps.has('vault_pick_folder');
+  const canConnect = !kbCaps || kbCaps.has('vault_connect');
+  const canDisconnect = !kbCaps || kbCaps.has('vault_disconnect');
+  const deskDis = (ok) => (ok ? '' : ' disabled title="Недоступно в режиме Desktop"');
 
   return `
-    <div class="backdrop center" data-action="shared-kb-dismiss" role="dialog" aria-modal="true" aria-labelledby="shared-kb-gate-title">
-      <div class="modal" style="width:min(680px,100%);">
+    <div class="backdrop center" data-action="shared-kb-dismiss">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="shared-kb-gate-title" tabindex="-1" style="width:min(680px,100%);">
         <div class="modal-head">
           <div class="inline-actions" style="gap:8px;flex-wrap:wrap;">
             <strong id="shared-kb-gate-title">◈ Подключение переносной общей Базы знаний</strong>
@@ -92,7 +97,7 @@ export function renderSharedKbGateModal(state = {}) {
             <label for="shared-kb-path-input">Путь к папке общей БЗ (содержит <code>.kb-vault.json</code> и <code>knowledge/catalog.json</code>)</label>
             <div class="inline-actions" style="gap:6px;flex-wrap:wrap;">
               <input class="input mono" style="flex:1;min-width:260px;" id="shared-kb-path-input" value="${esc(draftPath)}" placeholder="I:\\...\\0. OBSIDIAN" />
-              <button type="button" class="btn btn-sm" data-action="shared-kb-browse">Обзор…</button>
+              <button type="button" class="btn btn-sm" data-action="shared-kb-browse"${deskDis(canPick)}>Обзор…</button>
               <button type="button" class="btn btn-sm" data-action="shared-kb-inspect">Проверить</button>
             </div>
           </div>
@@ -122,17 +127,19 @@ export function renderSharedKbGateModal(state = {}) {
         <div class="modal-foot" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <div class="inline-actions" style="gap:6px;">
             <button type="button" class="btn btn-sm" data-action="shared-kb-dismiss">Продолжить без общей БЗ</button>
-            ${isConnected ? '<button type="button" class="btn btn-sm btn-danger" data-action="shared-kb-disconnect">Отключить</button>' : ''}
+            ${isConnected ? `<button type="button" class="btn btn-sm btn-danger" data-action="shared-kb-disconnect"${deskDis(canDisconnect)}>Отключить</button>` : ''}
           </div>
-          <button type="button" class="btn btn-sm btn-primary" data-action="shared-kb-connect">Подключить и сохранить</button>
+          <button type="button" class="btn btn-sm btn-primary" data-action="shared-kb-connect"${deskDis(canConnect)}>Подключить и сохранить</button>
         </div>
       </div>
     </div>`;
 }
 
-export function renderSharedKbLocationCard(sh = {}) {
+export function renderSharedKbLocationCard(sh = {}, hostCaps = null) {
   const isConnected = sh.vaultStatus === 'connected';
-  const canRebind = isConnected && Boolean(sh.vault?.rebindScriptPresent);
+  const kbCaps = Array.isArray(hostCaps?.kbActions) ? new Set(hostCaps.kbActions) : null;
+  const canRebind = isConnected && Boolean(sh.vault?.rebindScriptPresent) && (!kbCaps || kbCaps.has('vault_rebind'));
+  const canOpenGate = !kbCaps || kbCaps.has('vault_connect') || kbCaps.has('vault_inspect');
   return `
     <div class="panel" id="shared-kb-location-panel" style="margin-bottom:12px;">
       <div class="panel-head">
@@ -142,7 +149,7 @@ export function renderSharedKbLocationCard(sh = {}) {
         </div>
         <div class="inline-actions" style="gap:6px;flex-wrap:wrap;">
           ${canRebind ? '<button type="button" class="btn btn-sm" data-action="shared-kb-rebind" title="Запустить scripts/rebind-vault.ps1 для текущего vault">⟳ Перепривязать vault</button>' : ''}
-          <button type="button" class="btn btn-sm" data-action="shared-kb-open-gate">${isConnected ? 'Сменить / Проверить' : 'Подключить общую БЗ'}</button>
+          <button type="button" class="btn btn-sm" data-action="shared-kb-open-gate"${canOpenGate ? '' : ' disabled title="Недоступно в режиме Desktop"'}>${isConnected ? 'Сменить / Проверить' : 'Подключить общую БЗ'}</button>
         </div>
       </div>
       <div class="panel-body">

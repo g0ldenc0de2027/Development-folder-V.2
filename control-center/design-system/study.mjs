@@ -137,6 +137,8 @@ function buildStudyReport({
         glass_chrome: hasGlass ? 'nav-only-with-opaque-fallback' : 'none',
         max_card_nesting_depth: arch.surfaces.max_card_nesting_depth,
       },
+      iconography: arch.iconography || { library: 'lucide', stroke_width_px: 1.5, allow_emoji_in_ui: false },
+      motion: arch.motion || { view_transitions: true, starting_style: true, anchor_positioning: true, reduced_motion_fallback: true },
     },
     portfolio_fingerprint: {
       vector_hash: crypto.createHash('sha256').update(`${projectId}|${arch.id}|${density}|${dominantHue ?? 'auto'}`).digest('hex'),

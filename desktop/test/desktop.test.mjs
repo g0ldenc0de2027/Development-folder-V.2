@@ -494,6 +494,10 @@ test('Audit A3 Wave D (T-454) D01: one-time /auth/launch handoff, cookie+CSRF en
   assert.equal(dashRes.status, 200);
   const dash = (await dashRes.json()).structuredContent;
   assert.equal(dash.hostMode, 'desktop');
+  // T-518 (DSK-005): explicit hostCapabilities prevent 403 buttons and dead tabs
+  assert.deepEqual(dash.hostCapabilities?.kbActions, ['vault_inspect', 'recall']);
+  assert.equal(dash.hostCapabilities?.hasUsageEconomics, false);
+  assert.equal(dash.hostCapabilities?.hasDesignSystem, false);
   assert.ok(dash.sessionToken && dash.sessionToken.length >= 32);
   assert.ok(dash.modules.length >= 6);
   assert.equal(dash.summaries['project-analytics'].projects.length, 2);

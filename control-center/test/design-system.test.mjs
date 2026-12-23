@@ -901,6 +901,10 @@ test('Wave 4 (T-449): bidirectional variables-importer (fail-closed T0) and offl
   assert.ok(studyRes.signals.fontFamilies.includes('Inter Variable'));
   assert.equal(studyRes.dnaCandidate.schema_id, 'design.dna.v1');
   assert.match(studyRes.dnaCandidate.portfolio_fingerprint.vector_hash, /^[0-9a-f]{64}$/);
+  // T-518 (KMI-006): study dnaCandidate includes required axes.iconography & axes.motion
+  assert.ok(studyRes.dnaCandidate.axes.iconography && studyRes.dnaCandidate.axes.iconography.allow_emoji_in_ui === false);
+  assert.ok(studyRes.dnaCandidate.axes.motion && studyRes.dnaCandidate.axes.motion.reduced_motion_fallback === true);
+  assert.equal('accent_chroma' in studyRes.dnaCandidate.axes.color, false);
 });
 
 test('Wave 4 (T-449): Level 2 Upgrade Advisor persists decisions in control-config.json and renders Catalog v3 & modal', async () => {

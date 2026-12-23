@@ -103,20 +103,25 @@ async function loadLocalKbBodies(v2Root, records, existingBodies = new Map()) {
       const candidate = path.resolve(v2Root, relPath);
       const realCandidate = await fs.realpath(candidate);
       if (!realCandidate.toLowerCase().startsWith(normalizedBase.toLowerCase())) return;
+      const st = await fs.stat(realCandidate);
+      if (!st.isFile()) return;
       const cacheKey = `${realCandidate}|${expectedSha}`;
       const cached = localBodyCache.get(cacheKey);
-      if (cached !== undefined) {
+      if (cached !== undefined && cached.size === st.size && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.ino === st.ino) {
         localBodyCache.delete(cacheKey);
         localBodyCache.set(cacheKey, cached);
-        out.set(r.id, cached);
+        out.set(r.id, cached.content);
         return;
+      }
+      if (cached !== undefined) {
+        localBodyCache.delete(cacheKey);
       }
       const { sha256, content } = await readAndHashLocalRecord(realCandidate);
       if (sha256 !== expectedSha) return;
       if (localBodyCache.size >= BODY_CACHE_MAX) {
         localBodyCache.delete(localBodyCache.keys().next().value);
       }
-      localBodyCache.set(cacheKey, content);
+      localBodyCache.set(cacheKey, { content, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino });
       out.set(r.id, content);
     } catch {
       /* skip unreadable or unverified sibling record */
