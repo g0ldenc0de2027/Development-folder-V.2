@@ -11,6 +11,7 @@ import './views/engineering-views.mjs';
 import './views/design-system-view.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { shouldShowSharedKbGate } from './views/shared-kb-gate.mjs';
+import { taskContext } from './views/skills-rules.mjs';
 import { OPERATOR_SCREENS, renderOperatorWorkbench } from './views/operator-desk-view.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
@@ -559,7 +560,7 @@ function render() {
             <select class="select" style="width:auto;max-width:190px;padding:4px 8px;font-size:11.5px;" id="analytics-project-select" title="Активный проект">
               ${analyticsProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === activeAnalyticsProj?.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
             </select>` : ''}
-          <button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (5 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>
+          <button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (6 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>
           <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${esc(themeLabels[state.themeMode] || '🌓 Auto')}</button>
           <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
           <label class="inline-actions section-sub" style="cursor:pointer;">
@@ -1280,16 +1281,16 @@ document.addEventListener('input', (ev) => {
     const kMap = { 'cal-s': 'S', 'cal-m': 'M', 'cal-l': 'L', 'cal-xl': 'XL', 'cal-rate': 'rateRub' };
     renderWithCaretPreserved(() => { state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0); }, id);
   }
-  else if (id === 'v2-task-search') {
-    renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id);
-  }
-  else if (id === 'operator-task-draft') {
+  else if (id === 'v2-task-search') { renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id); }
+  else if (id === 'sr-search') { renderWithCaretPreserved(() => { state.srSearch = ev.target.value; }, id); }
+  else if (id === 'sr-editor') {
+    state.srMessage = ''; state.srDrafts.set(ev.target.dataset.entry, ev.target.value);
+    const status = document.getElementById('sr-status'); if (status) status.textContent = 'Есть несохранённые изменения';
+  } else if (id === 'operator-task-draft') {
     state.operatorDraft = ev.target.value;
-    try {
-      window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft);
-    } catch {}
-  }
-  else if (id === 'cmdk-search-input') {
+    const packet = document.getElementById('sr-package'); if (packet) packet.value = [state.operatorDraft, ...taskContext(state).map(i => i.text)].filter(Boolean).join('\n\n');
+    try { window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft); } catch {}
+  } else if (id === 'cmdk-search-input') {
     renderWithCaretPreserved(() => { state.cmdQuery = ev.target.value; state.cmdSelectedIdx = 0; }, id);
   }
   else if (id === 'todo-capture-input') {

@@ -2,6 +2,7 @@ import { handleTodoClickAction } from './app-todo-actions.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './analytics-views.mjs';
 import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../../modules/fleet-cockpit.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './fleet-analytics.mjs';
+import { handleSkillsRules, prepareOperatorTicket } from './skills-rules.mjs';
 import { OPERATOR_SCREENS } from './operator-desk-view.mjs';
 
 // Extracted from app.mjs (Wave 12 / T-438): delegated click action handler.
@@ -224,6 +225,12 @@ export function registerAppClickHandler({
       if (action === 'toggle-operator-mode') {
         state.operatorMode = !state.operatorMode;
         return render();
+      }
+      if (action.startsWith('sr-')) {
+        handleSkillsRules(action, btn.dataset.entry, state);
+        render();
+        document.getElementById(['sr-open', 'sr-create'].includes(action) ? 'sr-editor' : 'sr-status')?.focus();
+        return;
       }
       if (action === 'set-operator-screen') {
         const nextScreen = btn.dataset.screen || 'today';
@@ -789,6 +796,12 @@ export function registerAppClickHandler({
       }
       if (action === 'set-tasks-mode') {
         state.tasksViewMode = btn.dataset.mode;
+        return render();
+      }
+      if (action === 'prepare-operator-ticket') {
+        const ticket = prepareOperatorTicket(state);
+        if (!ticket) return addToast('Сначала опишите задачу.', 'err');
+        state.createAiTicketModal = ticket;
         return render();
       }
       if (action === 'open-create-ai-ticket') {
