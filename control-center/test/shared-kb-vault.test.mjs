@@ -395,6 +395,53 @@ test('T-452 recovery after decision close publishes one archive for the same eve
   assert.equal(archive.triageEventId, decision.eventId);
 });
 
+test('K03: recovery cannot steal a fresh claim on an old draft', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-k03-old-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const vault = await makeTempVault(tmp, 'claim-vault', { records: 1 });
+  const inbox = path.join(vault, 'data', 'knowledge', 'inbox');
+  const src = path.join(inbox, 'pending-1.json');
+  const old = new Date(Date.now() - 86400000);
+  await fs.utimes(src, old, old);
+  const rename = fs.rename;
+  let recovery;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (from === src) recovery = await recoverStaleInboxClaims(vault);
+  });
+  const result = await triageSharedKbInboxItem({ kbRoot: vault, id: 'pending-1', decision: 'accept' });
+  assert.deepEqual(recovery, { recovered: 0, finalized: 0 });
+  assert.equal(result.status, 'accepted');
+  assert.deepEqual(await fs.readdir(path.join(inbox, '_claiming')), []);
+  await assert.rejects(fs.stat(src), { code: 'ENOENT' });
+});
+
+test('K03: recovery followed by another winner resolves a lost claim to 409', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-k03-winner-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const vault = await makeTempVault(tmp, 'resume-vault', { records: 1 });
+  const inbox = path.join(vault, 'data', 'knowledge', 'inbox');
+  const src = path.join(inbox, 'pending-1.json');
+  const rename = fs.rename;
+  const item = { kbRoot: vault, id: 'pending-1' };
+  let interrupted = false;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (from !== src || interrupted) return;
+    interrupted = true;
+    const old = new Date(Date.now() - 86400000);
+    await fs.utimes(path.dirname(to), old, old);
+    assert.equal((await recoverStaleInboxClaims(vault)).recovered, 1);
+    await triageSharedKbInboxItem({ ...item, decision: 'reject' });
+  });
+  await assert.rejects(triageSharedKbInboxItem({ ...item, decision: 'accept' }),
+    err => err.code === 'INBOX_TRIAGE_CONFLICT' && err.statusCode === 409);
+  assert.equal((await triageSharedKbInboxItem({ ...item, decision: 'reject' })).idempotent, true);
+  assert.deepEqual(await fs.readdir(path.join(inbox, '_claiming')), []);
+  const journal = await fs.readFile(path.join(inbox, '_triaged', 'triage-journal.jsonl'), 'utf8');
+  assert.equal(JSON.parse(journal).decision, 'reject');
+});
+
 test('Audit A3 Wave D (T-454) K03: 100 two-process races yield 1 outcome, idempotency, 409 conflict, and crash recovery', async (t) => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-k03-'));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));

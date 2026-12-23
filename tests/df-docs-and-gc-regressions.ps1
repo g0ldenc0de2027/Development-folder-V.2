@@ -148,6 +148,23 @@ foreach ($marker in $versionMarkers) {
 $helpRes = Invoke-FixtureDf -Arguments @('help', '-Json')
 Assert-That ($helpRes.ExitCode -eq 0) 'df help -Json runs for guide parity check'
 $helpCmds = @(($helpRes.StdOut | ConvertFrom-Json).commands | ForEach-Object { [string]$_.name })
+. (Join-Path $PSScriptRoot 'df-help-parity.ps1')
+$liveCommands = ($helpRes.StdOut | ConvertFrom-Json).commands
+Assert-DfHelpParity $repoRoot $liveCommands
+Write-Host 'PASS: T-465 live help matches CLI handlers and gate modes'
+foreach ($probe in @(
+    @{ Name = 'gate'; From = '-Design'; To = '-DesignExtra'; Expected = 'HELP_MISSING gate -Design' }
+    @{ Name = 'task'; From = 'index)'; To = 'index, obsolete)'; Expected = 'HELP_OBSOLETE task obsolete' }
+    @{ Name = 'orch'; From = 'events, '; To = ''; Expected = 'HELP_MISSING orch events' }
+)) {
+    $fixture = ($helpRes.StdOut | ConvertFrom-Json).commands
+    $entry = $fixture | Where-Object name -eq $probe.Name
+    $entry.summary = $entry.summary.Replace($probe.From, $probe.To)
+    try { Assert-DfHelpParity $repoRoot $fixture }
+    catch { if ($_.Exception.Message -ceq $probe.Expected) { continue }; throw }
+    throw "T-465 missing diagnostic $($probe.Expected)"
+}
+Write-Host 'PASS: T-465 detects missing, obsolete and prefix-only matches'
 Assert-That ($helpCmds.Count -eq 22) 'df help reports 22 documented commands'
 
 foreach ($docPair in @(

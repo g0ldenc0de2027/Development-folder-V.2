@@ -254,8 +254,23 @@ export async function recoverStaleInboxClaims(kbRoot, { staleMs = DEFAULT_STALE_
   let recovered = 0;
   let finalized = 0;
   for (const ent of entries) {
-    if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.json')) continue;
-    const claimPath = path.join(claimingDir, ent.name);
+    // Legacy claims are flat. New leases age from acquisition, not draft mtime.
+    let original = ent.name;
+    let leaseDir;
+    let acquiredAt;
+    if (ent.isDirectory() && /^lease-[a-f0-9]{24}$/.test(ent.name)) {
+      leaseDir = path.join(claimingDir, ent.name);
+      const lease = await fs.lstat(leaseDir).catch(() => null);
+      if (!lease?.isDirectory() || lease.isSymbolicLink()) continue;
+      acquiredAt = lease.mtimeMs;
+      const files = await fs.readdir(leaseDir).catch(() => null);
+      if (!files) continue;
+      if (!files.length && now - acquiredAt >= staleMs) await fs.rmdir(leaseDir).catch(() => {});
+      if (files.length !== 1) continue;
+      original = files[0];
+    } else if (!ent.isFile()) continue;
+    if (!original.toLowerCase().endsWith('.json')) continue;
+    const claimPath = path.join(leaseDir || claimingDir, original);
     let lst;
     try {
       lst = await fs.lstat(claimPath);
@@ -267,7 +282,7 @@ export async function recoverStaleInboxClaims(kbRoot, { staleMs = DEFAULT_STALE_
     try {
       obj = JSON.parse((await fs.readFile(claimPath, 'utf8')).replace(/^\uFEFF/, ''));
     } catch {}
-    const objId = obj && typeof obj === 'object' ? String(obj.id || ent.name.replace(/\.json$/i, '')).trim() : '';
+    const objId = obj && typeof obj === 'object' ? String(obj.id || original.replace(/\.json$/i, '')).trim() : '';
     const existing = objId && INBOX_ID_RE.test(objId) ? await readDecisionRecord(inboxDir, objId) : null;
     if (existing) {
       const expectedArchive = existing.archivedPath ? path.join(kbRoot, ...existing.archivedPath.split('/')) : '';
@@ -285,14 +300,16 @@ export async function recoverStaleInboxClaims(kbRoot, { staleMs = DEFAULT_STALE_
         await fs.rename(tmp, expectedArchive).catch(() => fs.unlink(tmp).catch(() => {}));
       }
       await fs.unlink(claimPath).catch(() => {});
+      if (leaseDir) await fs.rmdir(leaseDir).catch(() => {});
       finalized += 1;
       continue;
     }
-    if ((now - lst.mtimeMs) >= staleMs) {
-      const restorePath = path.join(inboxDir, ent.name);
+    if (now - (acquiredAt ?? lst.mtimeMs) >= staleMs) {
+      const restorePath = path.join(inboxDir, original);
       if (!fsSync.existsSync(restorePath)) {
         try {
           await fs.rename(claimPath, restorePath);
+          if (leaseDir) await fs.rmdir(leaseDir).catch(() => {});
           recovered += 1;
         } catch {}
       }
@@ -395,7 +412,18 @@ export async function triageSharedKbInboxItem({ kbRoot, id, decision, reason = '
   await fs.mkdir(claimingDir, { recursive: true });
   assertNoSymlinkChain(kbRoot, [...rel, '_claiming']);
   const origName = path.basename(srcPath);
-  const claimPath = path.join(claimingDir, origName);
+  const leaseDir = path.join(claimingDir, 'lease-' + randomBytes(12).toString('hex'));
+  await fs.mkdir(leaseDir);
+  try {
+    return await finishInboxClaim({ kbRoot, inboxDir, cleanId, cleanDecision, srcPath, origName, leaseDir, rel, reason });
+  } finally {
+    // Never recursively remove an unfinished claim. Recovery needs its payload.
+    await fs.rmdir(leaseDir).catch(() => {});
+  }
+}
+
+async function finishInboxClaim({ kbRoot, inboxDir, cleanId, cleanDecision, srcPath, origName, leaseDir, rel, reason }) {
+  const claimPath = path.join(leaseDir, origName);
 
   let claimed = false;
   try {
@@ -412,7 +440,16 @@ export async function triageSharedKbInboxItem({ kbRoot, id, decision, reason = '
 
   if (!claimed) throw new Error(`INBOX_ITEM_NOT_FOUND:${cleanId}`);
 
-  const raw = JSON.parse((await fs.readFile(claimPath, 'utf8')).replace(/^\uFEFF/, ''));
+  let raw;
+  try {
+    raw = JSON.parse((await fs.readFile(claimPath, 'utf8')).replace(/^\uFEFF/, ''));
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      const resolved = await awaitWinnerDecision(kbRoot, inboxDir, cleanId, cleanDecision);
+      if (resolved) return resolved;
+    }
+    throw err;
+  }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     await fs.rename(claimPath, srcPath).catch(() => {});
     throw new Error('INVALID_INBOX_JSON');
