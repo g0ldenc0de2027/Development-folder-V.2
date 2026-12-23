@@ -197,6 +197,12 @@ try {
     $benignCaught = $false
     try { & $mod { Assert-KbIngestNoSecret -Text '{"api_key_name": "public"}' } } catch { $benignCaught = $true }
     Assert-IngestCheck (-not $benignCaught) 'Benign api_key_name: public is not flagged as secret'
+    # T-517 (KMI-008): invalid UTF-8 / Windows-1251 bytes in Tier A fail closed instead of silent U+FFFD
+    $badUtf8Path = Join-Path $fixtureRoot 'bad-win1251.txt'
+    [IO.File]::WriteAllBytes($badUtf8Path, [byte[]](0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2))
+    $badUtf8Caught = $false
+    try { Invoke-KbSafeIngest -ProjectRoot $projRoot -Path $badUtf8Path -Title 'BadEnc' -DryRun | Out-Null } catch { $badUtf8Caught = ($_.Exception.Message -like 'KB_INGEST_INVALID_UTF8*') }
+    Assert-IngestCheck $badUtf8Caught 'T-517 KMI-008: invalid UTF-8 Tier A file fails closed with KB_INGEST_INVALID_UTF8'
 } finally {
     if (Test-Path -LiteralPath $fixtureRoot) {
         [IO.Directory]::Delete($fixtureRoot, $true)

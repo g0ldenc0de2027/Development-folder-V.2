@@ -407,8 +407,30 @@ switch ($commandKey) {
             $qgPath = if ([IO.File]::Exists($candidateQg)) { $candidateQg } else { Join-Path $dfScriptsRoot 'quality-gate.ps1' }
             Push-Location -LiteralPath $ctx.ProjectRoot
             try {
-                & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
-                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
+                if ($parsed.Switches['Json']) {
+                    $prevEap = $ErrorActionPreference
+                    $prevNativeEap = if (Test-Path Variable:PSNativeCommandUseErrorActionPreference) { $PSNativeCommandUseErrorActionPreference } else { $null }
+                    try {
+                        $ErrorActionPreference = 'Continue'
+                        if ($null -ne $prevNativeEap) { $PSNativeCommandUseErrorActionPreference = $false }
+                        $qgOut = @(& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath 2>&1 | ForEach-Object { [string]$_ })
+                        $qgRc = $LASTEXITCODE
+                    } finally {
+                        $ErrorActionPreference = $prevEap
+                        if ($null -ne $prevNativeEap) { $PSNativeCommandUseErrorActionPreference = $prevNativeEap }
+                    }
+                    Write-OutputResult -Data ([ordered]@{
+                        status   = if ($qgRc -eq 0) { 'pass' } else { 'fail' }
+                        mode     = 'full'
+                        exitCode = $qgRc
+                        gatePath = $qgPath
+                        lines    = @($qgOut)
+                    }) -AsJson $true
+                    if ($qgRc -ne 0) { $dfHandlerExit = $qgRc; return }
+                } else {
+                    & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
+                    if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
+                }
             } finally {
                 Pop-Location
             }
@@ -712,6 +734,13 @@ switch ($commandKey) {
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $projCtx = if ($parsed.Values.Contains('ProjectRoot')) { Resolve-ProjectContext $parsed.Values['ProjectRoot'] } else { $ctx }
                 $projRoot = $projCtx.ProjectRoot
+                $projRepoCfg = if ($parsed.Values.Contains('ProjectRoot')) {
+                    $cfg = Read-JsonIfExists (Join-Path $projRoot 'config/github/repository.json')
+                    if (-not $cfg) { Fail 'DF_REPOSITORY_POLICY_MISSING' }
+                    $cfg
+                } else { $repoCfg }
+                $repoCfg = $projRepoCfg
+                $repoSlug = [string]$repoCfg.repository
                 $emRes = Invoke-CleanGit -WorkingDirectory $projRoot -Arguments @('config', '--get', 'user.email')
                 $nmRes = Invoke-CleanGit -WorkingDirectory $projRoot -Arguments @('config', '--get', 'user.name')
                 $gitEmail = if ($emRes.ExitCode -eq 0) { ($emRes.StdOut -split "`r?`n" | Select-Object -First 1) } else { $null }
@@ -920,7 +949,7 @@ switch ($commandKey) {
         Import-Module (Join-Path $dfScriptsRoot 'lib/StudioSigning.psm1') -Force
         switch ($sub) {
             'run' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'IncludeInbox', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths', 'SigningKeyPath', 'Signer')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'IncludeInbox', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths', 'SqlitePaths', 'SigningKeyPath', 'Signer')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_BACKUP_MISSING:OutDir' }
                 $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $dfScriptsRoot '..')).Path }
@@ -930,6 +959,21 @@ switch ($commandKey) {
                 }
                 if ($parsed.Values.Contains('ExtraPaths') -and -not [string]::IsNullOrWhiteSpace([string]$parsed.Values['ExtraPaths'])) {
                     $bakArgs['ExtraPaths'] = @(([string]$parsed.Values['ExtraPaths']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                }
+                if ($parsed.Values.Contains('SqlitePaths') -and -not [string]::IsNullOrWhiteSpace([string]$parsed.Values['SqlitePaths'])) {
+                    $sqlMap = @{}
+                    foreach ($tok in @(([string]$parsed.Values['SqlitePaths']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                        $eqIdx = $tok.IndexOf('=')
+                        if ($eqIdx -gt 0) {
+                            $k = $tok.Substring(0, $eqIdx).Trim()
+                            $v = $tok.Substring($eqIdx + 1).Trim()
+                        } else {
+                            $v = $tok
+                            $k = [IO.Path]::GetFileNameWithoutExtension($v)
+                        }
+                        if ($k -and $v) { $sqlMap[$k] = $v }
+                    }
+                    if ($sqlMap.Count -gt 0) { $bakArgs['SqliteDbSnapshots'] = $sqlMap }
                 }
                 if ($parsed.Values.Contains('SigningKeyPath')) { $bakArgs['SigningKeyPath'] = [string]$parsed.Values['SigningKeyPath'] }
                 if ($parsed.Values.Contains('Signer')) { $bakArgs['Signer'] = [string]$parsed.Values['Signer'] }

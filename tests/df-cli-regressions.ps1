@@ -798,9 +798,10 @@ try {
     $rHelpSubH = Invoke-DfProcess -Arguments @('help', '-h')
     Assert-That ($rHelpSubH.ExitCode -eq 0 -and $rHelpSubH.StdOut -match 'help') 'T-504 WBD-002: df help -h exits 0'
 
-    # T-504 (KMI-001): sandbox root points at repository root and verifies git toplevel
+    # T-504/T-517 (KMI-001/KMI-004/KMI-010): sandbox resolves git toplevel dynamically for both source and installed layouts
     $sandboxSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/local-ci/sandbox.ps1'))
-    Assert-That ($sandboxSrc.Contains("'../..'") -and $sandboxSrc.Contains('rev-parse --show-toplevel')) 'T-504 KMI-001: sandbox.ps1 resolves ../.. root and checks git rev-parse --show-toplevel'
+    $sandboxCloneLines = @($sandboxSrc -split "`n" | Where-Object { $_ -match '^\s*git\s+clone\b' })
+    Assert-That ($sandboxSrc.Contains('scripts/local-ci') -and $sandboxSrc.Contains('2. INFO/Улучшения/Local-CI') -and $sandboxSrc.Contains('rev-parse --show-toplevel') -and $sandboxCloneLines.Count -eq 1 -and -not $sandboxCloneLines[0].Contains('--single-branch')) 'T-517 KMI-001/004/010: sandbox.ps1 supports source & installed Local-CI layouts, non-default branches, and cleanup'
 
     # T-504 (WBD-001): df pr safeguards reports honest degraded/warn instead of fake pass when gh is unavailable
     $prevPathEnv = $env:PATH

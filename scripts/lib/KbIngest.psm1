@@ -8,6 +8,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $script:KbIngestUtf8 = [Text.UTF8Encoding]::new($false, $false)
+$script:KbIngestUtf8Strict = [Text.UTF8Encoding]::new($false, $true)
 $script:KbIngestMaxFileBytes = 5242880L
 $script:KbIngestMaxExtractedChars = 60000
 $script:KbIngestMaxZipEntries = 500
@@ -349,7 +350,14 @@ function Invoke-KbSafeIngest {
     $rawExtracted = ''
     if ($ext -in $caps.tiers.A) {
         $tier = 'A'
-        $rawExtracted = $script:KbIngestUtf8.GetString($rawBytes).TrimStart([char]0xFEFF)
+        try {
+            $rawExtracted = $script:KbIngestUtf8Strict.GetString($rawBytes).TrimStart([char]0xFEFF)
+        } catch {
+            if ($_.Exception -is [Text.DecoderFallbackException] -or $_.Exception.InnerException -is [Text.DecoderFallbackException]) {
+                throw "KB_INGEST_INVALID_UTF8:$($ext)"
+            }
+            throw
+        }
         if ($ext -in @('.html', '.htm')) {
             $rawExtracted = ConvertFrom-KbHtmlText -Html $rawExtracted
         }
