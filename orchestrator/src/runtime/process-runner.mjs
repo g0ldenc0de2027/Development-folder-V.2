@@ -4,6 +4,7 @@ import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import { ArbiterError } from '../ledger/db.mjs';
 import { killProcessTree, spawnJobBoundProcess } from './job-object.mjs';
+import { validateToolExecution } from './malfex-guard.mjs';
 
 export const PERMISSION_LEVELS = Object.freeze(['P0', 'P1', 'P2', 'P3']);
 const DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
@@ -142,6 +143,15 @@ export async function runSandboxedCommand({
       `Blocked command "${command}": effective permission level is P0 (read-only).`,
       { permissionLevel: perm.effectiveLevel, degradedToReadOnly: perm.degraded }
     );
+  }
+  const baseCmd = path.basename(String(command || '')).toLowerCase();
+  if (/^(?:powershell|pwsh|bash|cmd)(?:\.exe)?$/.test(baseCmd) && !readOnlySafe) {
+    const toolName = baseCmd.startsWith('bash') ? 'bash' : 'powershell';
+    validateToolExecution({
+      toolName,
+      args: { command, args },
+      permissionLevel: perm.effectiveLevel,
+    });
   }
 
   if (typeof command !== 'string' || command.trim().length === 0 || /[&|;><`$()\r\n]/.test(command)) {

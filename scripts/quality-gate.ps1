@@ -592,26 +592,27 @@ try {
     $managedNpmPackages = @('desktop', 'orchestrator', 'control-center') | ForEach-Object { Join-Path $repoRoot $_ }
     & (Join-Path $repoRoot 'scripts/verify-npm-quarantine.ps1') -PackageRoot $managedNpmPackages
     $gateChecks.Add(@{ name = 'npm-quarantine'; status = 'PASS'; required = $true })
-    if (Test-Path -LiteralPath (Join-Path $repoRoot 'config/studio-registry.json') -PathType Leaf) {
-        & (Join-Path $repoRoot 'scripts/verify-studio-registry.ps1') -RepoRoot $repoRoot
-        $gateChecks.Add(@{ name = 'studio-registry'; status = 'PASS'; required = $true })
-    }
-    if (Test-Path -LiteralPath (Join-Path $repoRoot 'config/architecture-budget.json') -PathType Leaf) {
-        & (Join-Path $repoRoot 'scripts/verify-architecture-budget.ps1') -RepoRoot $repoRoot
-        $gateChecks.Add(@{ name = 'architecture-budget'; status = 'PASS'; required = $true })
-    }
-    if (Test-Path -LiteralPath (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -PathType Leaf) {
-        & (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -RepoRoot $repoRoot
-        $gateChecks.Add(@{ name = 'v2-readiness'; status = 'PASS'; required = $true })
-    }
+    & (Join-Path $repoRoot 'scripts/verify-studio-registry.ps1') -RepoRoot $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-studio-registry.ps1 failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'studio-registry'; status = 'PASS'; required = $true })
+    & (Join-Path $repoRoot 'scripts/verify-architecture-budget.ps1') -RepoRoot $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-architecture-budget.ps1 failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'architecture-budget'; status = 'PASS'; required = $true })
+    & (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -RepoRoot $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-v2-readiness.ps1 failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'v2-readiness'; status = 'PASS'; required = $true })
     & node (Join-Path $repoRoot 'scripts/verify-layer-boundaries.mjs') --repo-root $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-layer-boundaries.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'layer-boundaries'; status = 'PASS'; required = $true })
-    if (Test-Path -LiteralPath (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -PathType Leaf) {
-        & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
-        if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
-        $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })
-    }
+    & node (Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs') --repo-root $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-guard-reachability.mjs failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'guard-reachability'; status = 'PASS'; required = $true })
+    & node (Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs')
+    if ($LASTEXITCODE -ne 0) { throw "tests/gate-attacks/run-gate-attacks.mjs failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'gate-attack-corpus'; status = 'PASS'; required = $true })
+    & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })
     & (Join-Path $repoRoot 'scripts/verify-anti-fake-green.ps1') -RepoRoot $repoRoot -ScanRepoDefaults -Mode Block
     if ($LASTEXITCODE -ne 0) { throw "verify-anti-fake-green.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'anti-fake-green'; status = 'PASS'; required = $true })

@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "description": "Zero-Escape Engineering System v3.0 gate policy (SSOT under CODEOWNERS). No silent opt-outs.",
+  "requiredAntiFakeGreenRules": [
+    "G05-PASS-WITH-NO-TESTS",
+    "G05-OR-TRUE",
+    "G05-CONTINUE-ON-ERROR",
+    "G05-IF-FALSE",
+    "G05-NO-VERIFY",
+    "G05-PR-TARGET",
+    "G05-TLS-ENV-DISABLE",
+    "G05-TLS-REJECT-FALSE",
+    "G05-CI-FALSE",
+    "G05-INLINE-ESLINT-DISABLE",
+    "G05-INLINE-DEP-DISABLE",
+    "G05-PS-SUPPRESS",
+    "G04-PARSE-ERROR",
+    "G04-NO-IEX",
+    "G04-NO-ADD-TYPE",
+    "G04-NO-ENCODED-CMD",
+    "G04-NO-BOOL-PARAM"
+  ],
+  "g04BoolParamBaseline": {
+    "scripts/lib/DfCliHelpers.psm1": 2,
+    "scripts/lib/DfMcp.psm1": 3,
+    "scripts/lib/HandoverDocuments.ps1": 4,
+    "scripts/lib/HandoverGuards.ps1": 2,
+    "scripts/lib/KbIndex.psm1": 1,
+    "scripts/lib/KbIndexStorage.ps1": 2,
+    "scripts/lib/OperatorDesk.psm1": 1,
+    "scripts/lib/OperatorDeskDispatch.ps1": 2,
+    "scripts/lib/ProjectHandover.psm1": 4,
+    "scripts/lib/ProjectVelocity.psm1": 1,
+    "scripts/lib/SpecEngine.psm1": 1,
+    "scripts/lib/StudioSigning.psm1": 1,
+    "scripts/lib/StudioWorkflow.psm1": 4,
+    "scripts/lib/TemplateFeedback.psm1": 1,
+    "scripts/project-viewer.ps1": 2,
+    "scripts/update-project-owner-decisions.ps1": 1
+  },
+  "securityGuards": [
+    {
+      "module": "orchestrator/src/runtime/malfex-guard.mjs",
+      "exports": [
+        "DEFAULT_DENY_SET",
+        "validateToolExecution",
+        "wrapUntrustedMarkdownAsData",
+        "validateControlPlanePipePolicy"
+      ],
+      "entrypoints": [
+        "orchestrator/src/cli.mjs",
+        "orchestrator/src/runtime/pull-git.mjs",
+        "orchestrator/src/runtime/process-runner.mjs",
+        "orchestrator/src/context/context-compiler.mjs"
+      ]
+    },
+    {
+      "module": "control-center/src/core/tool-auth-policy.mjs",
+      "exports": [
+        "resolveToolAuthClass",
+        "requiresAppToken",
+        "timingSafeTokenMatch"
+      ],
+      "entrypoints": [
+        "control-center/src/server/mcp-server.mjs"
+      ]
+    },
+    {
+      "module": "control-center/src/core/platform-adapters.mjs",
+      "exports": [
+        "safeFetch"
+      ],
+      "entrypoints": [
+        "control-center/src/server/mcp-server.mjs"
+      ]
+    }
+  ]
+}

@@ -9,8 +9,8 @@ import {
   defaultVerifyPidStartTime,
 } from './ledger/state-machine.mjs';
 import { importLegacyScoreboard } from './ledger/telemetry-store.mjs';
-
 import { runArbiterDiagnostics } from './ledger/diagnostics.mjs';
+import { validateControlPlanePipePolicy } from './runtime/malfex-guard.mjs';
 
 const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor']);
 const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor']);
@@ -84,6 +84,16 @@ export function runCli(argv = process.argv.slice(2)) {
   const { command, flags } = parseArgs(argv);
   if (!KNOWN_COMMANDS.has(command)) {
     throw new ArbiterError('ERR_UNKNOWN_CLI_COMMAND', 400, `Unknown df orch command "${command}".`);
+  }
+  if (flags['pipe-name']) {
+    validateControlPlanePipePolicy({
+      pipeName: String(flags['pipe-name']),
+      ownerSid: String(flags['owner-sid'] || ''),
+      denyLowIntegrity: true,
+      verifyClientPid: true,
+      clientPid: Number(flags['client-pid'] || 0),
+      expectedClientPid: Number(flags['expected-client-pid'] || 0),
+    });
   }
   const dbPath = resolveDbPath(flags);
   const isReadOnly = READ_ONLY_COMMANDS.has(command);

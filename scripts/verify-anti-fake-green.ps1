@@ -6,7 +6,7 @@ param(
     [string]$TargetListFile,
     [switch]$ScanRepoDefaults,
     [switch]$IncludeStyleRules,
-    [ValidateSet('Shadow','Block')][string]$Mode = 'Shadow',
+    [ValidateSet('Shadow','Block')][string]$Mode = 'Block',
     [switch]$SelfTest,
     [switch]$Json
 )
@@ -109,11 +109,30 @@ function Invoke-G04PsAstScanContent([string]$RelPath, [string]$Content, [bool]$C
                 $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ADD-TYPE'; file = $RelPath; message = 'Inline Add-Type compilation requires explicit security review' })
             }
         }
-        if ($null -ne $name -and $name -match '(?i)(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$') {
+        # Catch -EncodedCommand on pwsh/powershell directly, via Start-Process, or via variable invocation (& $ps)
+        $isEncodedTarget = ($null -ne $name -and $name -match '(?i)(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$')
+        if (-not $isEncodedTarget -and $name -ieq 'Start-Process') {
+            $cmdText = $cmd.Extent.Text
+            if ($cmdText -match '(?i)\b(?:pwsh|powershell)(?:\.exe)?\b') {
+                $isEncodedTarget = $true
+            }
+        }
+        if (-not $isEncodedTarget -and $null -eq $name -and $cmd.InvocationOperator -eq [System.Management.Automation.Language.TokenKind]::Ampersand) {
+            $isEncodedTarget = $true
+        }
+        if ($isEncodedTarget) {
+            $encodedFound = $false
             foreach ($el in $cmd.CommandElements) {
                 if ($el -is [System.Management.Automation.Language.CommandParameterAst] -and $el.ParameterName -match '^(?i)e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$') {
-                    $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ENCODED-CMD'; file = $RelPath; message = '-EncodedCommand is forbidden' })
+                    $encodedFound = $true
+                    break
                 }
+            }
+            if (-not $encodedFound -and $cmd.Extent.Text -match '(?i)(?:^|[\s''"])-(?:enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:$|[\s''"=:])') {
+                $encodedFound = $true
+            }
+            if ($encodedFound) {
+                $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ENCODED-CMD'; file = $RelPath; message = '-EncodedCommand is forbidden' })
             }
         }
     }
@@ -185,9 +204,12 @@ if ($ScanRepoDefaults) {
             Add-EffectiveTarget ('.github/workflows/' + $wf.Name)
         }
     }
-    foreach ($srcRel in @('scripts', 'control-center/src', 'control-center/scripts', 'control-center/design-system', 'orchestrator/src', 'orchestrator/scripts', 'desktop/src', 'desktop/scripts')) {
+    foreach ($srcRel in @('scripts', 'control-center/src', 'control-center/scripts', 'control-center/design-system', 'orchestrator/src', 'desktop/src')) {
         $srcDir = Join-Path $RepoRoot $srcRel
-        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) { continue }
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+            $allFindings.Add([pscustomobject]@{ ruleId = 'G05-MISSING-SOURCE-ROOT'; file = $srcRel; message = 'Declared source root directory is missing for -ScanRepoDefaults (fail-closed)' })
+            continue
+        }
         $srcFiles = @(Get-ChildItem -LiteralPath $srcDir -Recurse -File | Where-Object {
             $_.Extension -in @('.ps1', '.psm1', '.mjs', '.js') -and $_.FullName -notmatch 'local-ci[\\/]runs[\\/]'
         } | Sort-Object FullName)
@@ -215,6 +237,29 @@ if ($effectiveTargets.Count -eq 0 -and $allFindings.Count -eq 0) {
     $allFindings.Add([pscustomobject]@{ ruleId = 'G05-NO-TARGETS'; file = ''; message = 'Empty effective target set (fail-closed in both Shadow and Block modes)' })
 }
 
+$policyPath = Join-Path $RepoRoot 'config/gate-policy.json'
+$boolBaseline = @{}
+$policyLoaded = $false
+if (Test-Path -LiteralPath $policyPath -PathType Leaf) {
+    $policyObj = [IO.File]::ReadAllText($policyPath, $utf8) | ConvertFrom-Json -AsHashtable
+    $policyLoaded = $true
+    if ($policyObj -and $policyObj.ContainsKey('g04BoolParamBaseline') -and $policyObj['g04BoolParamBaseline']) {
+        $boolBaseline = $policyObj['g04BoolParamBaseline']
+    }
+} elseif ($ScanRepoDefaults) {
+    $allFindings.Add([pscustomobject]@{ ruleId = 'G05-MISSING-GATE-POLICY'; file = 'config/gate-policy.json'; message = 'Required gate-policy.json is missing for -ScanRepoDefaults (fail-closed)' })
+}
+
+$rulesEvaluated = [Collections.Generic.List[string]]::new()
+foreach ($r in $G05Rules) { $rulesEvaluated.Add([string]$r.Id) }
+$rulesEvaluated.Add('G04-PARSE-ERROR')
+$rulesEvaluated.Add('G04-NO-IEX')
+$rulesEvaluated.Add('G04-NO-ADD-TYPE')
+$rulesEvaluated.Add('G04-NO-ENCODED-CMD')
+$rulesEvaluated.Add('G04-NO-BOOL-PARAM')
+$skippedRules = @()
+
+$boolBaselineUsed = 0
 $scannedCount = 0
 foreach ($rel in $effectiveTargets) {
     $full = Join-Path $RepoRoot $rel
@@ -225,18 +270,35 @@ foreach ($rel in $effectiveTargets) {
     $scannedCount++
     $content = [IO.File]::ReadAllText($full, $utf8)
     foreach ($h in (Invoke-G05ScanContent $rel $content)) { $allFindings.Add($h) }
-    $checkStyle = (-not $ScanRepoDefaults) -or [bool]$IncludeStyleRules
     if ($rel -match '\.(?:ps1|psm1)$' -and -not (Test-AllowlistedPath $rel)) {
-        foreach ($h in (Invoke-G04PsAstScanContent $rel $content $checkStyle)) { $allFindings.Add($h) }
+        $psHits = @(Invoke-G04PsAstScanContent $rel $content $true)
+        $boolHits = @($psHits | Where-Object { $_.ruleId -eq 'G04-NO-BOOL-PARAM' })
+        foreach ($h in $psHits) {
+            if ($h.ruleId -ne 'G04-NO-BOOL-PARAM') { $allFindings.Add($h) }
+        }
+        $allowedBool = 0
+        if ($ScanRepoDefaults -and -not $IncludeStyleRules -and $boolBaseline.ContainsKey($rel)) {
+            $allowedBool = [int]$boolBaseline[$rel]
+        }
+        $boolBaselineUsed += [Math]::Min($boolHits.Count, $allowedBool)
+        if ($boolHits.Count -gt $allowedBool) {
+            foreach ($bh in ($boolHits | Select-Object -Skip $allowedBool)) {
+                $allFindings.Add($bh)
+            }
+        }
     }
 }
 
-$hasEmptyTargetFailure = @($allFindings | Where-Object { $_.ruleId -in @('G05-NO-TARGETS', 'G05-NO-REPO-WORKFLOWS', 'G05-MISSING-TARGET-LIST', 'G05-MISSING-TARGET') }).Count -gt 0
+$hasEmptyTargetFailure = @($allFindings | Where-Object { $_.ruleId -in @('G05-NO-TARGETS', 'G05-NO-REPO-WORKFLOWS', 'G05-MISSING-TARGET-LIST', 'G05-MISSING-TARGET', 'G05-MISSING-SOURCE-ROOT', 'G05-MISSING-GATE-POLICY') }).Count -gt 0
 $status = if ($hasEmptyTargetFailure -or ($allFindings.Count -gt 0 -and $Mode -eq 'Block')) { 'fail' } else { 'pass' }
 $out = [ordered]@{
     status = $status
     mode = $Mode
+    policyLoaded = $policyLoaded
     scannedFiles = $scannedCount
+    rulesEvaluated = @($rulesEvaluated)
+    skippedRules = @($skippedRules)
+    boolBaselineUsed = $boolBaselineUsed
     targets = @($effectiveTargets)
     findingCount = $allFindings.Count
     findings = @($allFindings)
