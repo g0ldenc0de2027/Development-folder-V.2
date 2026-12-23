@@ -7928,6 +7928,45 @@ test('Audit A3 Wave D (T-454) D01: detectRuntimeMode and createDesktopHttpTransp
   assert.equal(await tr.sendCoordinatorMessage('hi'), false);
 });
 
+test('T-507 DSK-UI-01..04: modal a11y, Escape, latest-wins todo, and operator tab arrows', async () => {
+  const { renderAppModals } = await import('../src/ui/views/app-modals.mjs');
+  const modalStates = [
+    { pricingModal: { modelKey: 'demo-model', inputPer1M: 1, cachedInputPer1M: 0, outputPer1M: 2, billingMode: 'api_payg' } },
+    { addProviderModal: true },
+    { createAiTicketModal: true },
+    { newV2TaskModal: true },
+    { addExtensionModal: true },
+    { projectPlanModal: { projectId: 'demo', name: 'Demo' } },
+    { todoImportModal: true },
+    { artifactModal: { title: 'Artifact', content: 'body' } },
+    { confirmModal: { title: 'Confirm', message: 'Proceed?' } },
+  ];
+  const labelledBy = new Set();
+  for (const patch of modalStates) {
+    const html = renderAppModals({ cmdPaletteOpen: false, ...patch });
+    assert.ok(html.includes('role="dialog"'), 'each app modal exposes role=dialog');
+    assert.ok(html.includes('aria-modal="true"'), 'each app modal exposes aria-modal=true');
+    const labelled = html.match(/aria-labelledby="([^"]+)"/);
+    assert.ok(labelled, 'each app modal references its title via aria-labelledby');
+    assert.ok(html.includes(`id="${labelled[1]}"`), 'aria-labelledby points to an existing unique heading id');
+    assert.ok(!labelledBy.has(labelled[1]), 'modal heading ids are unique');
+    labelledBy.add(labelled[1]);
+  }
+  assert.equal(labelledBy.size, 9);
+
+  const appSrc = await fs.readFile(path.join(CC_ROOT, 'src/ui/app.mjs'), 'utf8');
+  assert.ok(appSrc.includes('focusFirstInAppModal') && appSrc.includes('resolveFocusTarget') && appSrc.includes('appModalReturnFocus'),
+    'app.mjs wires modal focus transfer and focus restore');
+  assert.match(appSrc, /if \(!hasOpenModal\(\)\) \{\s*ae\.blur\(\);\s*return;/,
+    'Escape blurs inputs only when no modal is open');
+  assert.match(appSrc, /if \(mySeq !== todoCallSeq\) \{\s*return res;\s*\}/,
+    'callTodo applies snapshots and renders only for the latest sequence');
+  assert.equal((appSrc.match(/ev\.target\?\.getAttribute\?\.\('role'\) === 'tab'/g) || []).length, 1,
+    'operator tab arrow navigation is a single reachable branch');
+  assert.ok(appSrc.indexOf("ev.target?.getAttribute?.('role') === 'tab'") < appSrc.indexOf('if ((ev.ctrlKey || ev.metaKey) && isKeyK)'),
+    'operator tab arrows are handled outside Ctrl+K/Escape branches');
+});
+
 async function ticketFixture473(t) {
   const hubRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t473-'));
   t.after(() => fs.rm(hubRoot, { recursive: true, force: true }));

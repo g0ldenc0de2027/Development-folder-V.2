@@ -103,6 +103,7 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 .studio-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
 .studio-chip { font-size: .82rem; padding: .2rem .55rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--surface); }
 #legacy-viewer-notice { margin-bottom: .75rem; }
+.stale-banner { margin-block: .75rem; padding: .65rem .8rem; border: 1px solid var(--vel-warn); border-radius: .45rem; background: var(--surface); font-weight: 600; }
 </style>
 <header>
 <h1 data-i18n="app.title">Проекты и задачи</h1>
@@ -138,7 +139,7 @@ html[dir="rtl"] .vel-heatmap th, html[dir="rtl"] .vel-heatmap td { text-align: c
 </section>
 </section>
 <section id="project" hidden aria-labelledby="name">
-<button id="back" data-i18n="action.back">Все проекты</button><h2 id="name" tabindex="-1"></h2><ul id="sources"></ul>
+<button id="back" data-i18n="action.back">Все проекты</button><h2 id="name" tabindex="-1"></h2><p id="project-stale-banner" class="stale-banner" role="status" hidden></p><ul id="sources"></ul>
 <section class="dashboard" aria-labelledby="progress-title">
 <h3 id="progress-title" data-i18n="section.progress">Ход разработки</h3>
 <dl id="progress-totals" class="metrics"></dl>
@@ -275,6 +276,14 @@ const node = (tag, text) => {
 };
 function uiLocale() {
   return byId('ui-lang')?.value || document.documentElement.lang || 'ru';
+}
+const STALE_BANNER_I18N = {
+  ru: 'Показан устаревший снимок: часть источников недоступна. Данные могут быть неполными.',
+  en: 'Showing a stale snapshot: some sources are unavailable. Data may be incomplete.',
+};
+function staleSnapshotLabel() {
+  const locale = uiLocale();
+  return STALE_BANNER_I18N[locale] || (String(locale).toLowerCase().startsWith('ru') ? STALE_BANNER_I18N.ru : STALE_BANNER_I18N.en);
 }
 function renderAssignments(assignments, stale) {
   const list = node('ul');
@@ -457,10 +466,14 @@ function render() {
       ? renderAssignments(unlinkedAssignments, queue.stale) : node('p', 'Нет заданий без связи'));
   }
   if (!project) {
+    byId('project-stale-banner').hidden = true;
     renderOwnerQueue();
     return;
   }
   byId('name').textContent = project.name;
+  const staleBanner = byId('project-stale-banner');
+  staleBanner.hidden = project.stale !== true;
+  staleBanner.textContent = project.stale === true ? staleSnapshotLabel() : '';
   renderTimeline(project.timeline);
   renderDateForecast(project.dateForecast);
   renderWeightedProgress(project.weightedProgress);
@@ -1254,7 +1267,7 @@ async function load(refresh) {
     }
     if (sequence !== refreshSequence) return;
     byId('notice').textContent = projects.some(project =>
-      project.queue?.stale || project.sources.some(source => source.error) ||
+      project.stale === true || project.queue?.stale || project.sources.some(source => source.error) ||
       project.evidence?.state === 'stale' || project.evidence?.state === 'unavailable' ||
       project.journal?.state === 'stale' || project.journal?.state === 'unavailable')
       ? 'Часть источников прочитать не удалось.' : '';
