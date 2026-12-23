@@ -1,11 +1,10 @@
 # T-464 — Verify strict JSON contracts for five DF commands
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 
 - `tasks/T-464-cli-json-contract.md`
-
 - `tests/df-cli-regressions.ps1`
 - `tests/df-json-contracts.ps1`
 
