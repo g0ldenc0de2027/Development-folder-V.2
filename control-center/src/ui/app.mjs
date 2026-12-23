@@ -1281,27 +1281,16 @@ document.addEventListener('input', (ev) => {
     const kMap = { 'cal-s': 'S', 'cal-m': 'M', 'cal-l': 'L', 'cal-xl': 'XL', 'cal-rate': 'rateRub' };
     renderWithCaretPreserved(() => { state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0); }, id);
   }
-  else if (id === 'v2-task-search') {
-    renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id);
-  }
-  else if (id === 'sr-search') {
-    renderWithCaretPreserved(() => { state.srSearch = ev.target.value; }, id);
-  }
+  else if (id === 'v2-task-search') { renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id); }
+  else if (id === 'sr-search') { renderWithCaretPreserved(() => { state.srSearch = ev.target.value; }, id); }
   else if (id === 'sr-editor') {
-    state.srMessage = '';
-    state.srDrafts.set(ev.target.dataset.entry, ev.target.value);
-    const status = document.getElementById('sr-status');
-    if (status) status.textContent = 'Есть несохранённые изменения';
-  }
-  else if (id === 'operator-task-draft') {
+    state.srMessage = ''; state.srDrafts.set(ev.target.dataset.entry, ev.target.value);
+    const status = document.getElementById('sr-status'); if (status) status.textContent = 'Есть несохранённые изменения';
+  } else if (id === 'operator-task-draft') {
     state.operatorDraft = ev.target.value;
-    const packet = document.getElementById('sr-package');
-    if (packet) packet.value = [state.operatorDraft, ...taskContext(state).map(i => i.text)].filter(Boolean).join('\n\n');
-    try {
-      window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft);
-    } catch {}
-  }
-  else if (id === 'cmdk-search-input') {
+    const packet = document.getElementById('sr-package'); if (packet) packet.value = [state.operatorDraft, ...taskContext(state).map(i => i.text)].filter(Boolean).join('\n\n');
+    try { window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft); } catch {}
+  } else if (id === 'cmdk-search-input') {
     renderWithCaretPreserved(() => { state.cmdQuery = ev.target.value; state.cmdSelectedIdx = 0; }, id);
   }
   else if (id === 'todo-capture-input') {
