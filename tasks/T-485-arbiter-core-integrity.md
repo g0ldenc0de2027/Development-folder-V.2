@@ -1,6 +1,6 @@
 # T-485 — Harden ARBITER state machine, budget/telemetry, and merge-train guards (O01-O08, ARB-01, ARB-P2-1)
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

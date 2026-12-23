@@ -1,6 +1,6 @@
 # T-489 — Harden Control Center mutation auth, portfolio lock/registry, and Project Viewer (CC-01, P01-P02, VIEW-01, VIEW-P2-1..2)
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

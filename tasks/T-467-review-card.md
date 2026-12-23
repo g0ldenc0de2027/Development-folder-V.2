@@ -1,6 +1,6 @@
 # T-467 — Explain Studio evidence review outcomes and next steps in Russian and English
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

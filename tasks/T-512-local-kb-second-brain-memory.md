@@ -1,6 +1,6 @@
 # T-512 — local kb second brain memory
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

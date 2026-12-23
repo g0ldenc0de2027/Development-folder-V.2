@@ -8,6 +8,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { redactSecrets } from './redaction.mjs';
+import { validateCmdArgv, validateEnvAllowlist } from './kernel-primitives.mjs';
 
 /**
  * Zero-Audit-Debt v2.1 (Wave 5 / T-501): L1b Platform & IO Adapters.
@@ -25,16 +26,6 @@ import { redactSecrets } from './redaction.mjs';
  */
 
 const RESERVED_WINDOWS_BASE_RE = /^(?:con|nul|aux|prn|conin\$|conout\$|clock\$|(?:com|lpt)(?:[1-9]|[¹²³]))$/i;
-const CMD_META_RE = /[&|<>^%!]/;
-const FORBIDDEN_ENV_KEYS = new Set([
-  'node_options',
-  'node_path',
-  'node_extra_ca_certs',
-  'node_tls_reject_unauthorized',
-  'node_use_env_proxy',
-  'electron_run_as_node',
-]);
-
 // ============================================================================
 // 1. SafePathIo (Windows & POSIX path containment)
 // ============================================================================
@@ -216,14 +207,11 @@ export function writeNewFileExclusive(rootDir, relativeInput, content, { encodin
 // ============================================================================
 
 export function buildFilteredEnv(sourceEnv, allowedKeys = []) {
-  const allowedLower = new Set(allowedKeys.map((k) => String(k).toLowerCase()));
-  const env = Object.create(null);
+  const definedOnly = Object.create(null);
   for (const [k, v] of Object.entries(sourceEnv || {})) {
-    const lk = k.toLowerCase();
-    if (FORBIDDEN_ENV_KEYS.has(lk) || !allowedLower.has(lk)) continue;
-    if (v !== undefined) env[k] = String(v);
+    if (v !== undefined) definedOnly[k] = v;
   }
-  return env;
+  return validateEnvAllowlist(definedOnly, allowedKeys).env;
 }
 
 function killProcessTree(child) {
@@ -260,14 +248,9 @@ export async function safeExec(binPath, argv, options = {}) {
   }
   const baseBin = path.basename(binPath);
   const isCmdShim = /\.(?:cmd|bat)$/i.test(binPath) || /^cmd(?:\.exe)?$/i.test(baseBin);
-  const cleanArgs = argv.map((arg) => {
-    if (typeof arg !== 'string') throw new TypeError('SAFE_EXEC_NON_STRING_ARG');
-    if (arg.includes('\0')) throw new TypeError('SAFE_EXEC_NULL_BYTE_ARG');
+  const cleanArgs = argv.length === 0 ? [] : validateCmdArgv(argv, { isCmdShim }).map((arg) => {
     if (isCmdShim && /[\r\n]/.test(arg)) {
       throw new Error('SAFE_EXEC_CMD_NEWLINE_REJECTED');
-    }
-    if (isCmdShim && CMD_META_RE.test(arg)) {
-      throw new Error(`SAFE_EXEC_CMD_METACHAR_REJECTED:${arg}`);
     }
     return arg;
   });

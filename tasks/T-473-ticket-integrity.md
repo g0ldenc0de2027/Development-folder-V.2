@@ -1,6 +1,6 @@
 # T-473 — Preserve AI ticket manifests during failed and concurrent updates
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

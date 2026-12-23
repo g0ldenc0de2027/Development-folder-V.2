@@ -798,6 +798,17 @@ try {
     $rHelpSubH = Invoke-DfProcess -Arguments @('help', '-h')
     Assert-That ($rHelpSubH.ExitCode -eq 0 -and $rHelpSubH.StdOut -match 'help') 'T-504 WBD-002: df help -h exits 0'
 
+    # T-519 (ANT-007 & WBD-004): df new --help works cleanly; YAML frontmatter status fallback works
+    $rNewHelp = Invoke-DfProcess -Arguments @('new', '--help', '-Json')
+    $oNewHelp = $null
+    if ($rNewHelp.ExitCode -eq 0) {
+        try { $oNewHelp = $rNewHelp.StdOut | ConvertFrom-Json } catch { $oNewHelp = $null }
+    }
+    Assert-That ($rNewHelp.ExitCode -eq 0 -and $null -ne $oNewHelp -and $oNewHelp.command -ceq 'df new') 'T-519 ANT-007: df new --help -Json exits 0'
+    Import-Module (Join-Path $repoRoot 'scripts/lib/DfCliHelpers.psm1') -Force -DisableNameChecking
+    Assert-That ((Get-DfTaskCardStatus -RawText "---`nstatus: done`n---`n# T-999`n") -ceq 'done') 'T-519 WBD-004: Get-DfTaskCardStatus parses YAML frontmatter fallback'
+    Assert-That ((Get-DfTaskCardStatus -RawText "---`nstatus: draft`n---`n# T-999`nСтатус: done`n") -ceq 'done') 'T-519 WBD-004: explicit Russian Статус overrides frontmatter'
+
     # T-504/T-517 (KMI-001/KMI-004/KMI-010): sandbox resolves git toplevel dynamically for both source and installed layouts
     $sandboxSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/local-ci/sandbox.ps1'))
     $sandboxCloneLines = @($sandboxSrc -split "`n" | Where-Object { $_ -match '^\s*git\s+clone\b' })

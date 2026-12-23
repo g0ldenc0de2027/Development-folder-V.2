@@ -1,6 +1,6 @@
 # T-470 — Preserve incomplete CI rollback and support explicit recovery
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

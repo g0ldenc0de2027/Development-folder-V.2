@@ -1,6 +1,6 @@
 # T-480 — Validate npm inputs and isolate Ubuntu Local CI workers
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

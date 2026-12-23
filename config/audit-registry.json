@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "updatedAtUtc": "2026-12-22T20:50:00Z",
+  "updatedAtUtc": "2026-12-23T14:31:19Z",
   "pilotStartCommit": "3b98600",
   "preflight": {
-    "checkedAtUtc": "2026-12-22T16:39:00Z",
-    "repoCommits": 370,
+    "checkedAtUtc": "2026-12-23T14:31:19Z",
+    "repoCommits": 400,
     "shallow": false,
-    "worktreeCount": 46,
+    "worktreeCount": 3,
     "volumeI": "NTFS Fixed local (345 GB free; not subst, not SMB, not OneDrive)",
     "nodeVersion": "v24.24.0",
     "npmVersion": "12.2.1",
@@ -296,7 +296,7 @@
       "module": "scripts/studio-workflow",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-workflow-checks.ps1",
-      "guardId": null
+      "guardId": "G-05"
     },
     {
       "defectId": "WF-02",
@@ -310,7 +310,7 @@
       "module": "scripts/test-oracle",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-workflow-checks.ps1",
-      "guardId": null
+      "guardId": "G-05"
     },
     {
       "defectId": "MCP-02",
@@ -354,7 +354,7 @@
       "module": "scripts/eval",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-readiness-checks.ps1",
-      "guardId": null
+      "guardId": "G-05"
     },
     {
       "defectId": "E02",
@@ -369,7 +369,7 @@
       "module": "scripts/eval",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": "G-05"
     },
     {
       "defectId": "E03",
@@ -501,7 +501,7 @@
       "module": "control-center/design-system",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": "G-05"
     },
     {
       "defectId": "DS-05",

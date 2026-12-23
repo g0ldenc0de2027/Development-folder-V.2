@@ -1,6 +1,6 @@
 # T-475 — Bound Local CI Studio inputs and isolate corrupt plans
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

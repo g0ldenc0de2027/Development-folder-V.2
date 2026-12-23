@@ -14,7 +14,14 @@ function Get-DfTaskCardStatus {
     # Ignore code fences so Markdown examples inside cards cannot shadow the real status field.
     $fence = ''
     $afterHeading = $false
-    $reader = [IO.StringReader]::new($RawText)
+    $frontmatterStatus = ''
+    $bodyText = $RawText.TrimStart([char]0xFEFF)
+    if ($bodyText -match '(?s)\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\z)(.*)\z') {
+        $fmMatch = [regex]::Match($Matches[1], '(?m)^status[ \t]*:[ \t]*["'']?([a-z0-9_-]+)["'']?')
+        if ($fmMatch.Success) { $frontmatterStatus = $fmMatch.Groups[1].Value.ToLowerInvariant() }
+        $bodyText = $Matches[2]
+    }
+    $reader = [IO.StringReader]::new($bodyText)
     try {
         while ($null -ne ($line = $reader.ReadLine())) {
             if ($line -cmatch '^ {0,3}(`{3,}|~{3,})(.*)$') {
@@ -40,6 +47,7 @@ function Get-DfTaskCardStatus {
     } finally {
         $reader.Dispose()
     }
+    if ($frontmatterStatus) { return $frontmatterStatus }
     return 'unknown'
 }
 
@@ -296,7 +304,7 @@ function Parse-CliTokens {
                 $i++
                 continue
             }
-            Fail "DF_UNKNOWN_OPTION:$tok"
+            Fail "DF_UNKNOWN_OPTION:$tok (use 'df help')"
         }
         $positionals.Add($tok)
     }

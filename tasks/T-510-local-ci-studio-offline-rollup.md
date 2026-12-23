@@ -1,7 +1,7 @@
 ---
 id: T-510
 title: Rollup Local CI, Studio, offline kits, and CI Node pinning (13 PRs)
-status: in_progress
+status: done
 owner: g0ldenc0de2027
 ---
 

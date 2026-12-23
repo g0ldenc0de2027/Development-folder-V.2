@@ -1,6 +1,6 @@
 # T-483 — Track and reclaim offline worker slots after confirmed termination
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

@@ -1,6 +1,6 @@
 # T-482 — Bind Local CI Center to current GitHub branch and recover worker slots
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

@@ -1,6 +1,6 @@
 # T-474 — Bind Local CI admission to persisted dispatcher runs
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 

@@ -1,6 +1,6 @@
 # T-486 — Harden backup restore/verify and template rollback recovery (R01-R05, R06/R07-P3)
 
-Статус: in_progress
+Статус: done
 
 ## Зона файлов
 
