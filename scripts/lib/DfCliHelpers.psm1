@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -281,6 +281,17 @@ function Parse-CliTokens {
             if ($matchedValue) {
                 if (($i + 1) -ge $tokenList.Count) { Fail "DF_MISSING_OPTION_VALUE:$matchedValue" }
                 if ([string]::IsNullOrWhiteSpace([string]$tokenList[$i + 1])) { Fail "DF_EMPTY_OPTION_VALUE:$matchedValue" }
+                $next = [string]$tokenList[$i + 1]
+                if ($next.StartsWith('-', [StringComparison]::Ordinal)) {
+                    $nextNorm = $next.TrimStart('-')
+                    $isKnownOpt = ($next -ceq '--') -or
+                        ($null -ne ($SwitchFlags | Where-Object { $_ -ieq $nextNorm } | Select-Object -First 1)) -or
+                        ($null -ne ($ValueFlags | Where-Object { $_ -ieq $nextNorm } | Select-Object -First 1))
+                    $isNum = $next -match '^-(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$'
+                    if ($isKnownOpt -or ($matchedValue -ine 'BaseRef' -and -not $isNum)) {
+                        Fail "DF_MISSING_OPTION_VALUE:$matchedValue"
+                    }
+                }
                 $values[$matchedValue] = $tokenList[$i + 1]
                 $i++
                 continue

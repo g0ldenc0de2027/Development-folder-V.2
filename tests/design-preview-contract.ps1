@@ -1,9 +1,9 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$AuditFile)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $ProjectRoot 'scripts/lib/DfMcp.psm1') -Force
-$context = @{ ProjectRoot = $ProjectRoot; AuditLogPath = $AuditFile }
+$context = @{ ProjectRoot = $ProjectRoot; AuditLogPath = $AuditFile; DefaultCallerRole = 'role:lead-ai' }
 function Get-PreviewTree {
     $rows = foreach ($item in Get-ChildItem -LiteralPath $ProjectRoot -Force -Recurse | Sort-Object FullName) {
         $item.Refresh()

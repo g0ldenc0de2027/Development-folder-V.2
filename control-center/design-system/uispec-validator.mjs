@@ -32,11 +32,11 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
   routes.forEach((route, rIdx) => {
     const rPath = `$.routes[${rIdx}]`;
     // Pass 3: Composition & IA depth (<= 3 levels)
-    if (typeof route.nav_depth !== 'number' || route.nav_depth < 1 || route.nav_depth > 3) {
+    if (typeof route.nav_depth !== 'number' || !Number.isFinite(route.nav_depth) || route.nav_depth < 1 || route.nav_depth > 3) {
       issues.push(finding(3, `${rPath}.nav_depth`, 'blocker', `Глубина навигации ${route.nav_depth} выходит за лимит 1..3`, 'Нарушает Правило 7 IA (<= 3 уровней)', 'Сократите вложенность навигации до <= 3'));
     }
-    if (typeof route.card_nesting_depth === 'number' && route.card_nesting_depth > 2) {
-      issues.push(finding(3, `${rPath}.card_nesting_depth`, 'blocker', `Вложенность карточек ${route.card_nesting_depth} > 2`, 'Создаёт матрёшку контейнеров (DS-SLOP-04)', 'Замените вложенные рамки тональным сдвигом или 1px разделителем'));
+    if (typeof route.card_nesting_depth === 'number' && (!Number.isFinite(route.card_nesting_depth) || route.card_nesting_depth < 0 || route.card_nesting_depth > 2)) {
+      issues.push(finding(3, `${rPath}.card_nesting_depth`, 'blocker', `Вложенность карточек ${route.card_nesting_depth} выходит за лимит 0..2`, 'Создаёт матрёшку контейнеров (DS-SLOP-04)', 'Замените вложенные рамки тональным сдвигом или 1px разделителем'));
     }
 
     const zones = Array.isArray(route.zones) ? route.zones : [];
@@ -46,8 +46,8 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
     zones.forEach((zone, zIdx) => {
       const zPath = `${rPath}.zones[${zIdx}]`;
       // Pass 4: UX hierarchy (<= 1 primary CTA per zone) + CTA label length
-      if (typeof zone.primary_cta_count !== 'number' || zone.primary_cta_count > 1) {
-        issues.push(finding(4, `${zPath}.primary_cta_count`, 'blocker', `В зоне объявлено ${zone.primary_cta_count} primary CTA (допустимо <= 1)`, 'Пользователь теряет главное действие (Правило 7)', 'Оставьте ровно один primary CTA на зону'));
+      if (typeof zone.primary_cta_count !== 'number' || !Number.isFinite(zone.primary_cta_count) || zone.primary_cta_count < 0 || zone.primary_cta_count > 1) {
+        issues.push(finding(4, `${zPath}.primary_cta_count`, 'blocker', `В зоне объявлено ${zone.primary_cta_count} primary CTA (допустимо 0..1)`, 'Пользователь теряет главное действие (Правило 7)', 'Оставьте ровно один primary CTA на зону'));
       }
       if (typeof zone.primary_cta_label === 'string' && zone.primary_cta_label.length > 28) {
         issues.push(finding(4, `${zPath}.primary_cta_label`, 'warn', `Текст кнопки "${zone.primary_cta_label}" длиннее 28 символов`, 'Ломает компактность и расширение текста +35%', 'Сократите до формулы «глагол + объект» (<= 28 симв.)'));
@@ -88,8 +88,8 @@ export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY
   }
 
   // Pass 7: Anti-Slop & IP Rights policy
-  if (uiSpec?.rights_status === 'unknown') {
-    issues.push(finding(7, '$.rights_status', 'blocker', 'Неподтверждённые права на ассет (rights_status: unknown)', 'Блокирует релиз по политике IP', 'Замените на cleared ассет или локальный SVG'));
+  if (uiSpec?.rights_status === 'unknown' || uiSpec?.rights_status === 'restricted') {
+    issues.push(finding(7, '$.rights_status', 'blocker', `Неподтверждённые или ограниченные права на ассет (rights_status: ${uiSpec.rights_status})`, 'Блокирует релиз по политике IP', 'Замените на cleared ассет или локальный SVG'));
   }
   if (STOP_WORDS_RE.test(JSON.stringify(uiSpec || {}))) {
     issues.push(finding(7, '$', 'warn', 'В UI Spec обнаружены стоп-слова или Lorem Ipsum', 'Снижает доверие и портит UX-копирайт (DS-SLOP-20)', 'Замените клише на конкретные предметные формулировки'));

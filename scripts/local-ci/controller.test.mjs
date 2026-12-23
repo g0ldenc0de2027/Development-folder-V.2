@@ -74,3 +74,34 @@ test('diagnostic reports, partial inventories and tampering are rejected',()=>{
     assert.throws(()=>verify(p,'win32',run));
   }
 });
+
+test('LCI-P2-2: readCounts anchors Node summary lines and handles CRLF',()=>{
+  const summary=prefix=>['tests 3','pass 3','fail 0','skipped 0','cancelled 0','todo 0'].map(l=>`${prefix} ${l}`);
+  assert.equal(readCounts(['INFO fake tests 999',...summary('#'),'worker pass 10 done'].join('\n')).tests,3);
+  assert.equal(readCounts(['log fail 1',...summary('\u2139')].join('\r\n')).pass,3);
+  assert.throws(()=>readCounts([...summary('#'),'# tests 3'].join('\n')),/MISSING_COUNTS/);
+  assert.throws(()=>readCounts('INFO tests 3\nINFO pass 3\nINFO fail 0\nINFO skipped 0\nINFO cancelled 0\nINFO todo 0'),/MISSING_COUNTS/);
+  assert.throws(()=>readCounts(summary('#').join('\n').replace('fail 0','fail 1')),/INCOMPLETE_TESTS/);
+  assert.throws(()=>readCounts(undefined),/MISSING_COUNTS/);
+});
+
+test('LCI-P2-2: verify bounds WSL clock skew to 5000ms and stays strict on win32',()=>{
+  const base=Date.parse('2026-12-22T12:00:00.000Z');
+  const iso=offset=>new Date(base+offset).toISOString();
+  const makeRun=(os,t0,t1,t2,t3)=>({
+    summary:{platform:os==='linux'?'Unix':'Win32NT',revision:'a'.repeat(40),result:'LOCAL_PASS',stage:'verify',node:'24.22.1',expectedNode:'24.22.1',linePercent:80,started:iso(t0),finished:iso(t3)},
+    trace:{schemaVersion:1,scope:'local',mappingStatus:'PASS',issues:[],revision:'a'.repeat(40),sourceRevision:'a'.repeat(40),specSha256:'s',matrixSha256:'m',timestamp:iso(t1)},
+    coverage:{os,node:'v24.22.1',revision:'a'.repeat(40),job:{scope:'local',sourceRevision:'a'.repeat(40)},timestamp:iso(t2),
+      schemaVersion:1,dirty:false,testExitCode:0,runtimeCoverage:'PASS',threshold:80,browser:{status:'PASS'},
+      files:[{file:'src/a.js',line:{covered:8,total:10}}],totals:{line:{covered:8,total:10,percent:80}}}
+  });
+  const p={sha:'a'.repeat(40),files:['src/a.js'],node:'24.22.1',spec:'s',matrix:'m'};
+  assert.equal(verify(p,'linux',makeRun('linux',0,-2000,1000,3000)).percent,80);
+  assert.equal(verify(p,'linux',makeRun('linux',0,1000,3000,2000)).percent,80);
+  assert.throws(()=>verify(p,'linux',makeRun('linux',0,-5000,6000,1000)),/TIMESTAMPS/);
+  assert.throws(()=>verify(p,'linux',makeRun('linux',0,-10000,1000,3000)),/TIMESTAMPS/);
+  assert.throws(()=>verify(p,'linux',makeRun('linux',0,1000,12000,2000)),/TIMESTAMPS/);
+  assert.throws(()=>verify(p,'linux',makeRun('linux',0,2000,1000,3000)),/TIMESTAMPS/);
+  assert.throws(()=>verify(p,'linux',makeRun('linux',5000,6000,7000,4000)),/TIMESTAMPS/);
+  assert.throws(()=>verify(p,'win32',makeRun('win32',0,-2000,1000,3000)),/TIMESTAMPS/);
+});

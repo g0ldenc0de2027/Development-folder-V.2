@@ -240,20 +240,42 @@ function Restore-TfPendingUpgradeJournal {
                 $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist $false
                 Copy-TfFileAtomic -SourcePath $bakSrc -DestinationPath $dstFile
             }
+            $expectedPostHashes = if ($manifest.Contains('expectedPostHashes') -and $manifest['expectedPostHashes'] -is [Collections.IDictionary]) { $manifest['expectedPostHashes'] } else { @{} }
+            $isForce = ($journal.Contains('force') -and [bool]$journal['force'])
+            $preservedUserFiles = [Collections.Generic.List[string]]::new()
             foreach ($relObj in @($manifest['addedFiles'])) {
                 $rel = [string]$relObj
                 $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist $false
                 if ([IO.File]::Exists($dstFile)) {
-                    [IO.File]::Delete($dstFile)
+                    $curHash = Get-TfFileSha256OrNull -FilePath $dstFile
+                    if ($isForce -or ($expectedPostHashes.Contains($rel) -and $curHash -ceq [string]$expectedPostHashes[$rel])) {
+                        [IO.File]::Delete($dstFile)
+                    } else {
+                        $preservedUserFiles.Add($rel)
+                    }
+                }
+            }
+            $checkedStage = $null
+            if ($stageDir -and [IO.Directory]::Exists($stageDir)) {
+                $checkedStage = Assert-TfLocalPath -Path $stageDir -MustExist $true
+                $stageParentExpected = [IO.Path]::GetFullPath((Join-Path $ProjectRoot 'data/template-feedback')).TrimEnd('\')
+                $stageLeaf = [IO.Path]::GetFileName($checkedStage)
+                if (([IO.Path]::GetDirectoryName($checkedStage).TrimEnd('\') -ine $stageParentExpected) -or ($stageLeaf -cnotmatch '^\.rb-stage-[a-f0-9]{32}$')) {
+                    throw "TEMPLATE_ROLLBACK_STAGE_OUTSIDE_ROOT:$checkedStage"
                 }
             }
             $prevOriginRaw = [IO.File]::ReadAllText($prevOriginPath, $script:TfUtf8NoBom)
             Write-TfAtomicUtf8Lf -Path $originPath -Content $prevOriginRaw
-            $manifest['state'] = 'rolled_back'
+            if ($preservedUserFiles.Count -gt 0) {
+                $manifest['state'] = 'rolled_back_partial'
+                $manifest['preservedUserFiles'] = @($preservedUserFiles)
+            } else {
+                $manifest['state'] = 'rolled_back'
+            }
             Write-TfAtomicUtf8Lf -Path $manifestPath -Content ($manifest | ConvertTo-Json -Depth 6)
             [IO.File]::Delete($journalPath)
-            if ($stageDir -and [IO.Directory]::Exists($stageDir)) {
-                Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+            if ($checkedStage -and [IO.Directory]::Exists($checkedStage)) {
+                Remove-Item -LiteralPath $checkedStage -Recurse -Force -ErrorAction SilentlyContinue
             }
         } else {
             throw "TEMPLATE_UPGRADE_UNKNOWN_JOURNAL_OP:$operation"
@@ -536,9 +558,10 @@ function Restore-DfTemplateRollback {
     $journalPath = Get-TfUpgradeJournalPath -ProjectRoot $projFull
     if (-not $DryRun -and [IO.File]::Exists($journalPath)) {
         $pendingJournal = ([IO.File]::ReadAllText($journalPath, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
-        if ([string]$pendingJournal['backupId'] -cne $BackupId) {
-            Restore-TfPendingUpgradeJournal -ProjectRoot $projFull
+        if ([string]$pendingJournal['backupId'] -ceq $BackupId -and [string]$pendingJournal['operation'] -ceq 'rollback' -and [string]$pendingJournal['state'] -ceq 'failed_partial') {
+            throw ('TEMPLATE_ROLLBACK_RECOVERY_REQUIRED:' + $BackupId)
         }
+        Restore-TfPendingUpgradeJournal -ProjectRoot $projFull
     }
     $backupDir = Assert-TfLocalPath -Path (Join-Path $projFull ("data/template-feedback/upgrade-backups/$BackupId")) -MustExist $true
     $manifestPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'backup-manifest.json') -MustExist $true
@@ -561,15 +584,23 @@ function Restore-DfTemplateRollback {
 
     # Verify upgrade lineage even under -Force so out-of-order rollbacks never orphan newer files.
     $curOriginSha = Get-TfFileSha256OrNull -FilePath $currentOriginPath
-    if ($manifest.Contains('targetOriginSha256') -and -not [string]::IsNullOrWhiteSpace([string]$manifest['targetOriginSha256'])) {
+    $hasTargetOrigin = ($manifest.Contains('targetOriginSha256') -and -not [string]::IsNullOrWhiteSpace([string]$manifest['targetOriginSha256']))
+    if ($hasTargetOrigin) {
         if ($curOriginSha -cne [string]$manifest['targetOriginSha256']) {
             throw "TEMPLATE_ROLLBACK_LINEAGE_MISMATCH:$BackupId"
         }
     }
-    if ($curOrigin -is [Collections.IDictionary] -and $curOrigin.Contains('lastUpgradeBackupId') -and -not [string]::IsNullOrWhiteSpace([string]$curOrigin['lastUpgradeBackupId'])) {
+    $hasLastUpgrade = ($curOrigin -is [Collections.IDictionary] -and $curOrigin.Contains('lastUpgradeBackupId') -and -not [string]::IsNullOrWhiteSpace([string]$curOrigin['lastUpgradeBackupId']))
+    if (-not $hasTargetOrigin -and $manifest.Contains('toVersion') -and $curOrigin -is [Collections.IDictionary] -and $curOrigin.Contains('templateVersion') -and ([string]$curOrigin['templateVersion'] -cne [string]$manifest['toVersion'])) {
+        throw "TEMPLATE_ROLLBACK_LINEAGE_MISMATCH:$BackupId"
+    }
+    if ($hasLastUpgrade) {
         if ([string]$curOrigin['lastUpgradeBackupId'] -cne $BackupId) {
             throw "TEMPLATE_ROLLBACK_LINEAGE_MISMATCH:$BackupId"
         }
+    }
+    if (-not $hasTargetOrigin -and -not $hasLastUpgrade -and -not $Force) {
+        throw "TEMPLATE_ROLLBACK_LEGACY_LINEAGE_UNVERIFIED:$BackupId"
     }
     $preHashes = if ($manifest.Contains('preUpgradeHashes') -and $manifest['preUpgradeHashes'] -is [Collections.IDictionary]) { $manifest['preUpgradeHashes'] } else { @{} }
     $postHashes = if ($manifest.Contains('expectedPostHashes') -and $manifest['expectedPostHashes'] -is [Collections.IDictionary]) { $manifest['expectedPostHashes'] } else { @{} }
@@ -668,6 +699,7 @@ function Restore-DfTemplateRollback {
             backupId      = $BackupId
             backupDir     = $backupDir
             stageDir      = $rbStageDir
+            force         = [bool]$Force
             startedAtUtc  = [DateTime]::UtcNow.ToString('o')
         }
         try {

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -257,59 +257,72 @@ describe('ts-web + py-api pilot contract', () => {
         # Compile bespoke W3C DTCG / Tailwind v4 / TS / Flutter tokens strictly in memory (zero disk writes for -DryRun)
         $dnaCompilerPath = Join-Path $ControlPlaneRoot 'control-center\design-system\dna-compiler.mjs'
         $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-        if ($null -ne $nodeCmd -and (Test-Path -LiteralPath $dnaCompilerPath -PathType Leaf)) {
-            $targetList = if ($seenProf.Contains('ts-web') -and $seenProf.Contains('flutter-app')) {
-                'tailwind-v4,ts,flutter,variables'
-            } elseif ($seenProf.Contains('flutter-app')) {
-                'flutter,variables'
-            } else {
-                'tailwind-v4,ts,variables'
+        if ($null -eq $nodeCmd -or -not (Test-Path -LiteralPath $dnaCompilerPath -PathType Leaf)) {
+            throw 'FACTORY_DNA_COMPILER_UNAVAILABLE'
+        }
+        $targetList = if ($seenProf.Contains('ts-web') -and $seenProf.Contains('flutter-app')) {
+            'tailwind-v4,ts,flutter,variables'
+        } elseif ($seenProf.Contains('flutter-app')) {
+            'flutter,variables'
+        } else {
+            'tailwind-v4,ts,variables'
+        }
+        $psi = [Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $nodeCmd.Source
+        $psi.WorkingDirectory = $ControlPlaneRoot
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+        foreach ($a in @($dnaCompilerPath, '--stdin', '--targets', $targetList, '--json-files')) {
+            $psi.ArgumentList.Add($a)
+        }
+        $proc = [Diagnostics.Process]::Start($psi)
+        try {
+            $inBytes = [Text.UTF8Encoding]::new($false).GetBytes($files['design/design-dna.json'])
+            $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+            $proc.StandardInput.Close()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(30000)) {
+                try { $proc.Kill($true) } catch {}
+                throw 'FACTORY_DNA_COMPILER_TIMEOUT'
             }
-            $psi = [Diagnostics.ProcessStartInfo]::new()
-            $psi.FileName = $nodeCmd.Source
-            $psi.WorkingDirectory = $ControlPlaneRoot
-            $psi.RedirectStandardInput = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-            $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-            foreach ($a in @($dnaCompilerPath, '--stdin', '--targets', $targetList, '--json-files')) {
-                $psi.ArgumentList.Add($a)
+            [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))
+            $errTail = $errTask.Result.Trim()
+            if ($errTail.Length -gt 1000) { $errTail = $errTail.Substring($errTail.Length - 1000) }
+            if ($proc.ExitCode -ne 0) {
+                throw "FACTORY_DNA_COMPILER_FAILED:$($proc.ExitCode)`: $errTail"
             }
-            $proc = [Diagnostics.Process]::Start($psi)
-            try {
-                $inBytes = [Text.UTF8Encoding]::new($false).GetBytes($files['design/design-dna.json'])
-                $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
-                $proc.StandardInput.Close()
-                $outTask = $proc.StandardOutput.ReadToEndAsync()
-                $errTask = $proc.StandardError.ReadToEndAsync()
-                if ($proc.WaitForExit(30000)) {
-                    [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))
-                    if ($proc.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($outTask.Result)) {
-                        $compiled = $outTask.Result | ConvertFrom-Json
-                        if ($seenProf.Contains('ts-web')) {
-                            if ($compiled.files.'df-theme.tailwind.css') {
-                                $files['design/tokens/df-theme.tailwind.css'] = ([string]$compiled.files.'df-theme.tailwind.css' -replace "`r`n", "`n")
-                            }
-                            if ($compiled.files.'df-tokens.ts') {
-                                $files['design/tokens/df-tokens.ts'] = ([string]$compiled.files.'df-tokens.ts' -replace "`r`n", "`n")
-                            }
-                        }
-                        if ($seenProf.Contains('flutter-app') -and $compiled.files.'df_tokens.g.dart') {
-                            $files['lib/theme/df_tokens.g.dart'] = ([string]$compiled.files.'df_tokens.g.dart' -replace "`r`n", "`n")
-                        }
-                        if ($compiled.files.'df-variables.dtcg.json') {
-                            $files['design/tokens/df-variables.dtcg.json'] = ([string]$compiled.files.'df-variables.dtcg.json' -replace "`r`n", "`n")
-                        }
-                    }
-                } else {
-                    try { $proc.Kill($true) } catch {}
+            try { $compiled = $outTask.Result | ConvertFrom-Json -ErrorAction Stop } catch { throw 'FACTORY_DNA_COMPILER_INCOMPLETE' }
+            $requiredTokens = [Collections.Generic.List[string]]::new()
+            $requiredTokens.Add('df-variables.dtcg.json')
+            if ($seenProf.Contains('ts-web')) {
+                $requiredTokens.Add('df-theme.tailwind.css')
+                $requiredTokens.Add('df-tokens.ts')
+            }
+            if ($seenProf.Contains('flutter-app')) { $requiredTokens.Add('df_tokens.g.dart') }
+            $filesProp = $compiled.PSObject.Properties['files']
+            if ($null -eq $filesProp -or $null -eq $filesProp.Value) { throw 'FACTORY_DNA_COMPILER_INCOMPLETE' }
+            foreach ($relName in $requiredTokens) {
+                $prop = $filesProp.Value.PSObject.Properties[$relName]
+                if ($null -eq $prop -or $null -eq $prop.Value -or [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
+                    throw 'FACTORY_DNA_COMPILER_INCOMPLETE'
                 }
-            } finally {
-                $proc.Dispose()
             }
+            if ($seenProf.Contains('ts-web')) {
+                $files['design/tokens/df-theme.tailwind.css'] = ([string]$compiled.files.'df-theme.tailwind.css' -replace "`r`n", "`n")
+                $files['design/tokens/df-tokens.ts'] = ([string]$compiled.files.'df-tokens.ts' -replace "`r`n", "`n")
+            }
+            if ($seenProf.Contains('flutter-app')) {
+                $files['lib/theme/df_tokens.g.dart'] = ([string]$compiled.files.'df_tokens.g.dart' -replace "`r`n", "`n")
+            }
+            $files['design/tokens/df-variables.dtcg.json'] = ([string]$compiled.files.'df-variables.dtcg.json' -replace "`r`n", "`n")
+        } finally {
+            $proc.Dispose()
         }
 
         if ($seenProf.Contains('ts-web')) {
@@ -339,33 +352,38 @@ describe('ts-web + py-api pilot contract', () => {
             }
             $files['components.json'] = (($componentsCfg | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
             $iconsScriptPath = Join-Path $ControlPlaneRoot 'control-center\design-system\icons.mjs'
-            if ($null -ne $nodeCmd -and (Test-Path -LiteralPath $iconsScriptPath -PathType Leaf)) {
-                $icPsi = [Diagnostics.ProcessStartInfo]::new()
-                $icPsi.FileName = $nodeCmd.Source
-                $icPsi.WorkingDirectory = $ControlPlaneRoot
-                $icPsi.RedirectStandardOutput = $true
-                $icPsi.RedirectStandardError = $true
-                $icPsi.UseShellExecute = $false
-                $icPsi.CreateNoWindow = $true
-                $icPsi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-                foreach ($a in @($iconsScriptPath, '--sprite', '--ids', 'home,search,settings,check,alert-triangle,close,sun,moon,globe,command,sparkles,refresh')) {
-                    $icPsi.ArgumentList.Add($a)
+            if ($null -eq $nodeCmd -or -not (Test-Path -LiteralPath $iconsScriptPath -PathType Leaf)) {
+                throw 'FACTORY_ICONS_UNAVAILABLE'
+            }
+            $icPsi = [Diagnostics.ProcessStartInfo]::new()
+            $icPsi.FileName = $nodeCmd.Source
+            $icPsi.WorkingDirectory = $ControlPlaneRoot
+            $icPsi.RedirectStandardOutput = $true
+            $icPsi.RedirectStandardError = $true
+            $icPsi.UseShellExecute = $false
+            $icPsi.CreateNoWindow = $true
+            $icPsi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $icPsi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            foreach ($a in @($iconsScriptPath, '--sprite', '--ids', 'home,search,settings,check,alert-triangle,close,sun,moon,globe,command,sparkles,refresh')) {
+                $icPsi.ArgumentList.Add($a)
+            }
+            $icProc = [Diagnostics.Process]::Start($icPsi)
+            try {
+                $icOut = $icProc.StandardOutput.ReadToEndAsync()
+                $icErr = $icProc.StandardError.ReadToEndAsync()
+                if (-not $icProc.WaitForExit(15000)) {
+                    try { $icProc.Kill($true) } catch {}
+                    throw 'FACTORY_ICONS_TIMEOUT'
                 }
-                $icProc = [Diagnostics.Process]::Start($icPsi)
-                try {
-                    $icOut = $icProc.StandardOutput.ReadToEndAsync()
-                    $icErr = $icProc.StandardError.ReadToEndAsync()
-                    if ($icProc.WaitForExit(15000)) {
-                        [Threading.Tasks.Task]::WaitAll(@($icOut, $icErr))
-                        if ($icProc.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($icOut.Result)) {
-                            $files['assets/icons/df-core-icons.svg'] = ($icOut.Result -replace "`r`n", "`n")
-                        }
-                    } else {
-                        try { $icProc.Kill($true) } catch {}
-                    }
-                } finally {
-                    $icProc.Dispose()
+                [Threading.Tasks.Task]::WaitAll(@($icOut, $icErr))
+                $icErrTail = $icErr.Result.Trim()
+                if ($icErrTail.Length -gt 1000) { $icErrTail = $icErrTail.Substring($icErrTail.Length - 1000) }
+                if ($icProc.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($icOut.Result)) {
+                    throw "FACTORY_ICONS_FAILED:$($icProc.ExitCode)`: $icErrTail"
                 }
+                $files['assets/icons/df-core-icons.svg'] = ($icOut.Result -replace "`r`n", "`n")
+            } finally {
+                $icProc.Dispose()
             }
             $files['src/design-shell.ts'] = @'
 export type UiDataState =
@@ -451,13 +469,59 @@ export function toReadyShellState<T>(data: T | null): DesignShellState<T> {
             $files['src/app.py'] = @'
 import csv
 import io
+import os
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
 from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel
 
 app = FastAPI()
 
-_REQUESTS: list[dict[str, object]] = []
-_IDEMPOTENCY_KEYS: dict[tuple[str, str], dict[str, object]] = {}
+
+def _db_path() -> Path:
+    return Path(os.environ.get("REQUESTS_DB_PATH", "data/requests.db"))
+
+
+def _init_db(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS requests ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "org_id TEXT NOT NULL, "
+        "idempotency_key TEXT, "
+        "title TEXT NOT NULL, "
+        "amount REAL NOT NULL, "
+        "created_date TEXT NOT NULL, "
+        "UNIQUE(org_id, idempotency_key))"
+    )
+
+
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
+    db_path = _db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
+    try:
+        _init_db(conn)
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _row_to_item(row: tuple[object, ...]) -> dict[str, object]:
+    return {
+        "id": f"req-{row[0]}",
+        "org_id": row[1],
+        "title": row[3],
+        "amount": row[4],
+        "created_date": row[5],
+    }
 
 
 class RequestCreate(BaseModel):
@@ -479,12 +543,15 @@ def list_requests(
 ) -> dict[str, object]:
     if not x_org_id:
         raise HTTPException(status_code=403, detail="ORG_HEADER_REQUIRED")
-    items = [
-        item for item in _REQUESTS
-        if item["org_id"] == x_org_id
-        and (not date_from or str(item["created_date"]) >= date_from)
-        and (not date_to or str(item["created_date"]) <= date_to)
-    ]
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, org_id, idempotency_key, title, amount, created_date FROM requests "
+            "WHERE org_id = ? "
+            "AND (? IS NULL OR created_date >= ?) "
+            "AND (? IS NULL OR created_date <= ?) ORDER BY id",
+            (x_org_id, date_from, date_from, date_to, date_to),
+        ).fetchall()
+    items = [_row_to_item(tuple(row)) for row in rows]
     return {"org_id": x_org_id, "items": items}
 
 
@@ -496,19 +563,39 @@ def create_request(
 ) -> dict[str, object]:
     if not x_org_id:
         raise HTTPException(status_code=403, detail="ORG_HEADER_REQUIRED")
-    if idempotency_key and (x_org_id, idempotency_key) in _IDEMPOTENCY_KEYS:
-        return _IDEMPOTENCY_KEYS[(x_org_id, idempotency_key)]
-    item = {
-        "id": f"req-{len(_REQUESTS) + 1}",
+    key = (idempotency_key or "").strip() or None
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if key is not None:
+            existing = conn.execute(
+                "SELECT id, org_id, idempotency_key, title, amount, created_date FROM requests "
+                "WHERE org_id = ? AND idempotency_key = ?",
+                (x_org_id, key),
+            ).fetchone()
+            if existing is not None:
+                return _row_to_item(tuple(existing))
+        cursor = conn.execute(
+            "INSERT INTO requests (org_id, idempotency_key, title, amount, created_date) VALUES (?, ?, ?, ?, ?)",
+            (x_org_id, key, payload.title, payload.amount, payload.created_date),
+        )
+        row_id = cursor.lastrowid
+    return {
+        "id": f"req-{row_id}",
         "org_id": x_org_id,
         "title": payload.title,
         "amount": payload.amount,
         "created_date": payload.created_date,
     }
-    _REQUESTS.append(item)
-    if idempotency_key:
-        _IDEMPOTENCY_KEYS[(x_org_id, idempotency_key)] = item
-    return item
+
+
+def _csv_safe(value: object) -> object:
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if value.startswith(("=", "+", "-", "@", "\t", "\r", "\n", "\v", "\f")) or (
+            stripped and stripped[0] in ("=", "+", "-", "@")
+        ):
+            return "'" + value
+    return value
 
 
 @app.get("/api/requests/export")
@@ -522,10 +609,13 @@ def export_requests(
     writer = csv.writer(buf)
     writer.writerow(["id", "org_id", "title", "amount", "created_date"])
     for item in scoped["items"]:  # type: ignore[index]
-        writer.writerow([item["id"], item["org_id"], item["title"], item["amount"], item["created_date"]])
+        writer.writerow([_csv_safe(item[col]) for col in ("id", "org_id", "title", "amount", "created_date")])
     return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8")
 '@
             $files['tests/test_app.py'] = @'
+import csv
+import io
+
 from fastapi.testclient import TestClient
 
 from src.app import app
@@ -553,6 +643,23 @@ def test_tenant_isolation_idempotent_post_and_cyrillic_export() -> None:
 
         empty_csv = client.get("/api/requests/export?date_from=2099-01-01", headers={"X-Org-Id": "org-a"}).text
         assert empty_csv.strip() == "id,org_id,title,amount,created_date"
+
+
+def test_csv_formula_injection_is_escaped() -> None:
+    payloads = ["=1+1", "+cmd", "-2+3", "@SUM(1)", "\t=1", "\r=1", "Заявка Альфа"]
+    with TestClient(app) as client:
+        for index, title in enumerate(payloads):
+            response = client.post(
+                "/api/requests",
+                json={"title": title, "amount": 10.0, "created_date": "2026-12-11"},
+                headers={"X-Org-Id": "org-csv-injection", "Idempotency-Key": f"csv-{index}"},
+            )
+            assert response.status_code == 200
+        export = client.get("/api/requests/export", headers={"X-Org-Id": "org-csv-injection"})
+    rows = {row[2] for row in csv.reader(io.StringIO(export.text)) if row and row[0] != "id"}
+    for title in payloads[:6]:
+        assert "'" + title in rows
+    assert "Заявка Альфа" in rows
 '@
         } else {
             $files['src/app.py'] = @'

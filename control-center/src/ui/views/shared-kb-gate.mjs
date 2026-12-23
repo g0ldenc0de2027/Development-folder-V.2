@@ -158,15 +158,27 @@ export function renderSharedKbInboxCard(sh = {}) {
   if (!isConnected) return '';
   const items = Array.isArray(sh.inboxItems) ? sh.inboxItems : [];
   const total = Number.isFinite(Number(sh.inboxPendingCount)) ? Number(sh.inboxPendingCount) : items.length;
-  const countLabel = total > items.length
-    ? `${fmtNum(total)} ожид. (показано ${fmtNum(items.length)} из ${fmtNum(total)})`
+  const totalMatching = Number.isFinite(Number(sh.inboxTotalMatching)) ? Number(sh.inboxTotalMatching) : total;
+  const offset = Number(sh.inboxOffset) || 0;
+  const displayedCount = Number.isFinite(Number(sh.inboxDisplayedCount)) ? Number(sh.inboxDisplayedCount) : items.length;
+  const countLabel = totalMatching > items.length || offset > 0
+    ? (items.length > 0 ? `${fmtNum(offset + 1)}–${fmtNum(offset + items.length)} из ${fmtNum(totalMatching)}` : `${fmtNum(total)} ожид.`)
     : `${fmtNum(total)} ожид.`;
+  const showPager = totalMatching > displayedCount || offset > 0 || Boolean(sh.inboxNextCursor);
+  const prevDisabled = offset === 0 || sh.inboxLoading ? ' disabled' : '';
+  const nextDisabled = !sh.inboxNextCursor || sh.inboxLoading ? ' disabled' : '';
+  const pagerHtml = showPager ? `
+          <div class="inline-actions" style="gap:6px;">
+            <button type="button" class="btn btn-sm" data-action="shared-kb-inbox-page" data-dir="prev"${prevDisabled}>← Назад</button>
+            <button type="button" class="btn btn-sm" data-action="shared-kb-inbox-page" data-dir="next"${nextDisabled}>Вперёд →</button>
+          </div>` : '';
   return `
     <div class="panel" id="shared-kb-inbox-panel" style="margin-bottom:12px;">
       <div class="panel-head">
         <div class="inline-actions" style="gap:8px;flex-wrap:wrap;">
           <div class="panel-title">📥 Входящие общей БЗ (inbox)</div>
-          <span class="pill ${total > 0 ? 'pill-warn' : 'pill-ok'}">${countLabel}</span>
+          <span class="pill ${total > 0 ? 'pill-warn' : 'pill-ok'}">${esc(countLabel)}</span>
+          ${pagerHtml}
         </div>
       </div>
       <div class="panel-body">

@@ -485,3 +485,9 @@ try {
         Remove-Item -LiteralPath $scratchRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+
+$t486Checks = Join-Path $PSScriptRoot 'df-t486-backup-template-checks.ps1'
+& (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -File $t486Checks
+if ($LASTEXITCODE -ne 0) {
+    throw "T486_CHECKS_FAILED:exit=$LASTEXITCODE"
+}

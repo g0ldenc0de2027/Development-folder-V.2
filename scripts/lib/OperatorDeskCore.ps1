@@ -61,6 +61,9 @@ function Read-DfDeskJsonStrict {
     if (-not [IO.File]::Exists($Path)) {
         throw "DESK_JSON_NOT_FOUND:$Path"
     }
+    if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "DESK_JSON_REPARSE_POINT:$Path"
+    }
     $raw = [IO.File]::ReadAllText($Path, $script:DeskUtf8).TrimStart([char]0xFEFF)
     $opts = [Text.Json.JsonDocumentOptions]::new()
     $opts.AllowDuplicateProperties = $false
@@ -213,7 +216,8 @@ function Assert-DfDeskSafeDataRoot {
         if ($seg.TrimEnd() -ceq '..') {
             throw 'DESK_UNSAFE_CLOUD_SYNC_OR_UNC_DATA_ROOT:dotdot'
         }
-        if ($cleanSeg -match $script:DeskCloudFolderRegex) {
+        if ($cleanSeg -match $script:DeskCloudFolderRegex -or
+            $cleanSeg -match '^(?:OneDrive - .+|iCloud Drive|Box Sync|Yandex\.Disk|MEGA)$') {
             throw "DESK_UNSAFE_CLOUD_SYNC_OR_UNC_DATA_ROOT:cloud_sync:$cleanSeg"
         }
     }

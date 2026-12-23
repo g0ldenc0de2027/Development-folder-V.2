@@ -290,15 +290,17 @@ function resolveDesktopUiBundle(uiBundlePath = '', { dataRoot = '', arbiterDbPat
   candidates.push(path.resolve(selfDir, '../ui/app.html'));
   candidates.push(path.resolve(selfDir, '../../control-center/dist/app.html'));
   for (const cand of candidates) {
-    if (cand && existsSync(cand)) {
-      try {
-        return {
-          html: readFileSync(cand, 'utf8'),
-          uiBundled: true,
-          edition: 'full-with-ui',
-          bundleSource: path.basename(cand),
-        };
-      } catch {}
+    try {
+      const canonical = validateSafeLocalFile(cand);
+      if (!canonical || statSync(canonical).size === 0) continue;
+      return {
+        html: readFileSync(canonical, 'utf8'),
+        uiBundled: true,
+        edition: 'full-with-ui',
+        bundleSource: path.basename(cand),
+      };
+    } catch {
+      // Try the next bundle or use the built-in shell.
     }
   }
   const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
@@ -314,6 +316,13 @@ const SEARCH_UNAVAILABLE = Object.freeze({
   ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED',
 });
 
+function validateCatalogProjectId(catalog, vaultProjectId) {
+  if (typeof vaultProjectId !== 'string' || !vaultProjectId) return false;
+  const keys = ['collectionId', 'projectId'].filter(key => Object.hasOwn(catalog, key));
+  return keys.length > 0 && keys.every(key =>
+    typeof catalog[key] === 'string' && catalog[key].trim() === vaultProjectId);
+}
+
 function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeCatalog = false } = {}) {
   let candidate = String(sharedKbRoot || '').trim();
   let expectedProjectId = '';
@@ -322,6 +331,9 @@ function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeC
       const wrPath = path.join(dataRoot, 'workspace-roots.json');
       if (existsSync(wrPath)) {
         const wr = readBoundedJsonSync(wrPath, MAX_JSON_CONFIG_BYTES);
+        if (!isRecord(wr)) {
+          return { configured: true, status: 'invalid', path: candidate, vaultProjectId: '', recordsCount: 0, catalog: null };
+        }
         if (!candidate && typeof wr?.kbRoot === 'string' && wr.kbRoot.trim()) {
           candidate = wr.kbRoot.trim();
         }
@@ -329,7 +341,9 @@ function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeC
           expectedProjectId = wr.sharedKbAnchor.expectedProjectId.trim();
         }
       }
-    } catch {}
+    } catch {
+      return { configured: true, status: 'invalid', path: candidate, vaultProjectId: '', recordsCount: 0, catalog: null };
+    }
   }
   if (!candidate) return { configured: false, status: 'disconnected', path: '', vaultProjectId: '', recordsCount: 0, catalog: null };
   try {
@@ -356,8 +370,7 @@ function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeC
         (catalog.schemaVersion !== 1 && catalog.schemaVersion !== 2) || !Array.isArray(catalog.records)) {
       return { configured: true, status: 'invalid', path: full, vaultProjectId, recordsCount: 0, catalog: null };
     }
-    const catalogProjectId = String(catalog.collectionId || catalog.projectId || '').trim();
-    if (!catalogProjectId || catalogProjectId !== vaultProjectId) {
+    if (!validateCatalogProjectId(catalog, vaultProjectId)) {
       return { configured: true, status: 'vault_id_mismatch', path: full, vaultProjectId, recordsCount: 0, catalog: null };
     }
     return {
@@ -384,8 +397,7 @@ function searchDesktopSharedKb(kbInfo, query) {
       (catalog.schemaVersion !== 1 && catalog.schemaVersion !== 2) || !Array.isArray(catalog.records)) {
     return SEARCH_UNAVAILABLE;
   }
-  const catalogProjectId = String(catalog.collectionId || catalog.projectId || '').trim();
-  if (!catalogProjectId || catalogProjectId !== kbInfo.vaultProjectId) {
+  if (!validateCatalogProjectId(catalog, kbInfo.vaultProjectId)) {
     return SEARCH_UNAVAILABLE;
   }
   const tokens = normalizeSearchText(query).split(/[^\p{L}\p{N}_-]+/u).filter(Boolean).slice(0, 12);
@@ -400,7 +412,8 @@ function searchDesktopSharedKb(kbInfo, query) {
     if (!ALLOWED_KB_STATUSES.has(status)) continue;
     const cls = String(rec.classification ?? '').trim().toLowerCase();
     if (cls && !ALLOWED_KB_CLASSIFICATIONS.has(cls)) continue;
-    if (String(rec.scope ?? '').trim().toLowerCase() === 'local') {
+    const scope = String(rec.scope ?? '').trim().toLowerCase();
+    if (scope === 'local' || scope === 'project') {
       const origin = typeof rec.originProjectId === 'string' ? rec.originProjectId.trim() : '';
       if (!origin || origin !== kbInfo.vaultProjectId) continue;
     }
@@ -1055,6 +1068,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       launchCode: runtime.launchCode,
       launchUrl: runtime.launchUrl,
     });
+    if (!process.send) console.log('Desktop launch URL: ' + runtime.launchUrl);
     console.log('Desktop server listening on http://' + runtime.host + ':' + runtime.port);
   } catch (error) {
     console.error(error.code ?? error.message);

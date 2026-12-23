@@ -207,6 +207,7 @@ function Read-DesktopInstallation([string]$InstallRoot) {
     return $config
 }
 
+$managedProgramAllowlist = @('src/main.mjs','package.json','df-studio-desktop.cmd','ui/app.html')
 $programNames = [Collections.Generic.List[string]]::new()
 $programNames.AddRange([string[]]@('src/main.mjs','package.json','df-studio-desktop.cmd'))
 if ([IO.File]::Exists((Join-Path $PSScriptRoot 'ui/app.html'))) {
@@ -217,15 +218,37 @@ function Get-DesktopDigest([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
-function Assert-DesktopPayload([string]$InstallRoot, [Collections.IDictionary]$Config) {
+function Assert-DesktopPayload([string]$InstallRoot, [Collections.IDictionary]$Config, [string[]]$ManagedInventory = $null) {
     # Older packages carried no hashes. Only a matching distribution can identify their files.
     $hasManifest = $Config.Contains('programSha256')
-    if ($hasManifest -and (-not $Config['installationId'] -or
-        $Config['programSha256'] -isnot [Collections.IDictionary] -or
-        $Config['programSha256'].Count -ne $programNames.Count)) {
-        throw 'DESKTOP_PROGRAM_MANIFEST_INVALID'
+    $names = [Collections.Generic.List[string]]::new()
+    if ($hasManifest) {
+        if (-not $Config['installationId'] -or
+            $Config['programSha256'] -isnot [Collections.IDictionary] -or
+            $Config['programSha256'].Count -lt 1) {
+            throw 'DESKTOP_PROGRAM_MANIFEST_INVALID'
+        }
+        foreach ($name in @($Config['programSha256'].Keys)) {
+            if ($name -isnot [string] -or $name -cnotin $managedProgramAllowlist -or $names.Contains($name)) {
+                throw 'DESKTOP_PROGRAM_MANIFEST_INVALID'
+            }
+            $names.Add($name)
+        }
+        foreach ($required in @('src/main.mjs','package.json','df-studio-desktop.cmd')) {
+            if (-not $names.Contains($required)) { throw 'DESKTOP_PROGRAM_MANIFEST_INVALID' }
+        }
+        if ($null -ne $ManagedInventory) {
+            $expectedNames = @($ManagedInventory)
+            if ($expectedNames.Count -ne $names.Count) { throw 'DESKTOP_PROGRAM_MANIFEST_INVALID' }
+            foreach ($name in $expectedNames) {
+                if (-not $names.Contains($name)) { throw 'DESKTOP_PROGRAM_MANIFEST_INVALID' }
+            }
+        }
+    } else {
+        $inventory = if ($null -ne $ManagedInventory) { @($ManagedInventory) } else { @($programNames) }
+        foreach ($name in @($inventory)) { $names.Add([string]$name) }
     }
-    foreach ($name in $programNames) {
+    foreach ($name in $names) {
         $file = Join-Path $InstallRoot $name
         if (-not [IO.File]::Exists($file)) { throw 'DESKTOP_PROGRAM_FILE_CHANGED' }
         $expected = if ($hasManifest) { $Config['programSha256'][$name] } else {
@@ -287,6 +310,21 @@ function Clear-DesktopTempFiles([string]$InstallRoot) {
     }
 }
 
+function Test-DesktopSafeManagedParent([string]$InstallRoot, [string]$Name) {
+    $segments = @($Name -split '/')
+    $cursor = $InstallRoot
+    for ($i = 0; $i -lt $segments.Count - 1; $i++) {
+        $cursor = Join-Path $cursor $segments[$i]
+        if (-not [IO.Directory]::Exists($cursor)) {
+            if ([IO.File]::Exists($cursor)) { return $false }
+            continue
+        }
+        $item = Get-Item -LiteralPath $cursor -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    }
+    return $true
+}
+
 function Remove-DesktopVersionSlot([string]$SlotDir) {
     if (-not [IO.Directory]::Exists($SlotDir)) { return }
     $slotItem = Get-Item -LiteralPath $SlotDir -Force
@@ -312,17 +350,30 @@ function Remove-DesktopVersionSlot([string]$SlotDir) {
     }
 }
 
-function Test-DesktopLiveHashes([string]$InstallRoot, [Collections.IDictionary]$ExpectedHashes) {
-    foreach ($k in $ExpectedHashes.Keys) {
+function Test-DesktopLiveHashes([string]$InstallRoot, [Collections.IDictionary]$ExpectedHashes, [string[]]$ManagedInventory = $null) {
+    if ($null -eq $ManagedInventory) { $ManagedInventory = $managedProgramAllowlist }
+    $expectedNames = [Collections.Generic.List[string]]::new()
+    foreach ($k in @($ExpectedHashes.Keys)) {
+        if ($k -isnot [string] -or $k -cnotin $ManagedInventory -or $expectedNames.Contains($k)) { return $false }
+        if (-not (Test-DesktopSafeManagedParent $InstallRoot $k)) { return $false }
+        $expectedNames.Add($k)
         $p = Join-Path $InstallRoot $k
         if (-not [IO.File]::Exists($p)) { return $false }
         if ((Get-DesktopDigest $p) -ine [string]$ExpectedHashes[$k]) { return $false }
     }
+    foreach ($managedName in @($managedProgramAllowlist)) {
+        if ($expectedNames.Contains($managedName)) { continue }
+        if (-not (Test-DesktopSafeManagedParent $InstallRoot $managedName)) { return $false }
+        $absent = Join-Path $InstallRoot $managedName
+        if ([IO.File]::Exists($absent) -or [IO.Directory]::Exists($absent)) { return $false }
+    }
     return $true
 }
 
-function Restore-DesktopSlot([string]$InstallRoot, [string]$SlotDir, [Collections.IDictionary]$SlotHashes, [string]$ConfigJson) {
-    foreach ($k in $SlotHashes.Keys) {
+function Restore-DesktopSlot([string]$InstallRoot, [string]$SlotDir, [Collections.IDictionary]$SlotHashes, [string]$ConfigJson, [Collections.IDictionary]$TargetHashes = $null) {
+    foreach ($k in @($SlotHashes.Keys)) {
+        if ($k -isnot [string] -or $k -cnotin $managedProgramAllowlist) { throw 'DESKTOP_RECOVERY_JOURNAL_INVALID' }
+        if (-not (Test-DesktopSafeManagedParent $InstallRoot $k)) { throw 'UNSAFE_DESKTOP_PROGRAM_FILE' }
         $src = Join-Path $SlotDir $k
         if (-not [IO.File]::Exists($src)) { throw 'DESKTOP_RECOVERY_SLOT_INCOMPLETE' }
         $bytes = [IO.File]::ReadAllBytes($src)
@@ -334,12 +385,148 @@ function Restore-DesktopSlot([string]$InstallRoot, [string]$SlotDir, [Collection
         }
         Write-DesktopAtomicFile $livePath $bytes $true
     }
+    # Remove managed files created by the failed switch that are absent from the restored inventory.
+    foreach ($name in @($managedProgramAllowlist)) {
+        if ($SlotHashes.Contains($name)) { continue }
+        if (-not (Test-DesktopSafeManagedParent $InstallRoot $name)) { throw 'UNSAFE_DESKTOP_PROGRAM_FILE' }
+        $livePath = Join-Path $InstallRoot $name
+        if ([IO.File]::Exists($livePath)) {
+            $liveItem = Get-Item -LiteralPath $livePath -Force
+            if ($liveItem.PSIsContainer -or ($liveItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
+            }
+            if ($null -ne $TargetHashes) {
+                $expTarget = if ($TargetHashes.Contains($name)) { [string]$TargetHashes[$name] } else { '' }
+                if ($expTarget -notmatch '\A[0-9a-f]{64}\z' -or (Get-DesktopDigest $livePath) -ine $expTarget) {
+                    throw 'DESKTOP_PROGRAM_FILE_CHANGED'
+                }
+            }
+            [IO.File]::Delete($livePath)
+        } elseif ([IO.Directory]::Exists($livePath)) {
+            throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
+        }
+    }
+    foreach ($sub in @('ui','src')) {
+        $subPath = Join-Path $InstallRoot $sub
+        if (-not [IO.Directory]::Exists($subPath)) { continue }
+        $subItem = Get-Item -LiteralPath $subPath -Force
+        if (-not $subItem.PSIsContainer -or ($subItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
+        }
+        if (-not (Get-ChildItem -LiteralPath $subPath -Force | Select-Object -First 1)) {
+            [IO.Directory]::Delete($subPath, $false)
+        }
+    }
     if ($ConfigJson) {
         Write-DesktopAtomicFile (Join-Path $InstallRoot 'desktop-config.json') ([Text.Encoding]::UTF8.GetBytes($ConfigJson)) $true
     }
     if (-not (Test-DesktopLiveHashes $InstallRoot $SlotHashes)) {
         throw 'DESKTOP_RECOVERY_VERIFICATION_FAILED'
     }
+}
+
+function Remove-DesktopObsoleteProgramFiles([string]$InstallRoot, [string[]]$ObsoleteNames, [Collections.IDictionary]$ExpectedHashes) {
+    foreach ($name in @($ObsoleteNames)) {
+        if ($name -isnot [string] -or $name -cnotin $managedProgramAllowlist) { throw 'DESKTOP_PROGRAM_MANIFEST_INVALID' }
+        if (-not (Test-DesktopSafeManagedParent $InstallRoot $name)) { throw 'UNSAFE_DESKTOP_PROGRAM_FILE' }
+        $livePath = Join-Path $InstallRoot $name
+        if (-not [IO.File]::Exists($livePath)) { continue }
+        $liveItem = Get-Item -LiteralPath $livePath -Force
+        if ($liveItem.PSIsContainer -or ($liveItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
+        }
+        $expected = if ($ExpectedHashes.Contains($name)) { [string]$ExpectedHashes[$name] } else { '' }
+        if ($expected -notmatch '\A[0-9a-f]{64}\z' -or (Get-DesktopDigest $livePath) -ine $expected) {
+            throw 'DESKTOP_PROGRAM_FILE_CHANGED'
+        }
+        [IO.File]::Delete($livePath)
+    }
+    foreach ($sub in @('ui','src')) {
+        $subPath = Join-Path $InstallRoot $sub
+        if (-not [IO.Directory]::Exists($subPath)) { continue }
+        $subItem = Get-Item -LiteralPath $subPath -Force
+        if (-not $subItem.PSIsContainer -or ($subItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
+        }
+        if (-not (Get-ChildItem -LiteralPath $subPath -Force | Select-Object -First 1)) {
+            [IO.Directory]::Delete($subPath, $false)
+        }
+    }
+}
+
+function Remove-DesktopFreshInstall([string]$InstallRoot, [Collections.IDictionary]$TargetHashes, [string]$TargetConfigJson, [string]$TargetSlotId) {
+    $clean = $true
+    foreach ($name in @($TargetHashes.Keys)) {
+        if ($name -isnot [string] -or $name -cnotin $managedProgramAllowlist) { $clean = $false; continue }
+        if (-not (Test-DesktopSafeManagedParent $InstallRoot $name)) { $clean = $false; continue }
+        $livePath = Join-Path $InstallRoot $name
+        if (-not [IO.File]::Exists($livePath)) {
+            if ([IO.Directory]::Exists($livePath)) { $clean = $false }
+            continue
+        }
+        try {
+            $liveItem = Get-Item -LiteralPath $livePath -Force
+            if ($liveItem.PSIsContainer -or ($liveItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $clean = $false; continue }
+            if ((Get-DesktopDigest $livePath) -ine [string]$TargetHashes[$name]) { $clean = $false; continue }
+            [IO.File]::Delete($livePath)
+        } catch { $clean = $false }
+    }
+    $cfgPath = Join-Path $InstallRoot 'desktop-config.json'
+    if ([IO.File]::Exists($cfgPath)) {
+        try {
+            $cfgItem = Get-Item -LiteralPath $cfgPath -Force
+            if ($cfgItem.PSIsContainer -or ($cfgItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $clean = $false
+            } elseif ($TargetConfigJson -and [IO.File]::ReadAllText($cfgPath) -ceq $TargetConfigJson) {
+                [IO.File]::Delete($cfgPath)
+            } else {
+                $clean = $false
+            }
+        } catch { $clean = $false }
+    } elseif ([IO.Directory]::Exists($cfgPath)) {
+        $clean = $false
+    }
+    foreach ($sub in @('ui','src')) {
+        $subPath = Join-Path $InstallRoot $sub
+        if ([IO.File]::Exists($subPath)) { $clean = $false; continue }
+        if (-not [IO.Directory]::Exists($subPath)) { continue }
+        try {
+            $subItem = Get-Item -LiteralPath $subPath -Force
+            if (-not $subItem.PSIsContainer -or ($subItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $clean = $false; continue }
+            if (-not (Get-ChildItem -LiteralPath $subPath -Force | Select-Object -First 1)) {
+                [IO.Directory]::Delete($subPath, $false)
+            }
+        } catch { $clean = $false }
+    }
+    if ($TargetSlotId -and $TargetSlotId -cmatch '\A[a-f0-9]{16,32}\z') {
+        $versionsDir = Join-Path $InstallRoot '.versions'
+        $versionsSafe = $true
+        if ([IO.File]::Exists($versionsDir)) { $versionsSafe = $false; $clean = $false }
+        elseif ([IO.Directory]::Exists($versionsDir)) {
+            try {
+                $vdCheck = Get-Item -LiteralPath $versionsDir -Force
+                if (-not $vdCheck.PSIsContainer -or ($vdCheck.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    $versionsSafe = $false; $clean = $false
+                }
+            } catch { $versionsSafe = $false; $clean = $false }
+        }
+        if ($versionsSafe) {
+            $slotDir = Join-Path $versionsDir $TargetSlotId
+            if ([IO.Directory]::Exists($slotDir)) {
+                try { Remove-DesktopVersionSlot $slotDir } catch { $clean = $false }
+            } elseif ([IO.File]::Exists($slotDir)) {
+                $clean = $false
+            }
+            if ([IO.Directory]::Exists($versionsDir)) {
+                try {
+                    if (-not (Get-ChildItem -LiteralPath $versionsDir -Force | Select-Object -First 1)) {
+                        [IO.Directory]::Delete($versionsDir, $false)
+                    }
+                } catch { $clean = $false }
+            }
+        }
+    }
+    return $clean
 }
 
 function Invoke-DesktopJournalRecovery([string]$InstallRoot) {
@@ -351,6 +538,7 @@ function Invoke-DesktopJournalRecovery([string]$InstallRoot) {
         $target = $journal['targetSlot']
         $prev = $journal['previousSlot']
         if ($target -is [Collections.IDictionary] -and $target['programSha256'] -is [Collections.IDictionary] -and
+            $target['programSha256'].Count -gt 0 -and
             (Test-DesktopLiveHashes $InstallRoot $target['programSha256']) -and
             $target['configJson'] -is [string] -and $target['configJson']) {
             $cfgPath = Join-Path $InstallRoot 'desktop-config.json'
@@ -360,9 +548,35 @@ function Invoke-DesktopJournalRecovery([string]$InstallRoot) {
         } elseif ($prev -is [Collections.IDictionary] -and $prev['slotId'] -is [string] -and
             $prev['slotId'] -cmatch '\A[a-f0-9]{16,32}\z' -and $prev['programSha256'] -is [Collections.IDictionary]) {
             $prevDir = Join-Path $versionsDir $prev['slotId']
-            Restore-DesktopSlot $InstallRoot $prevDir $prev['programSha256'] ([string]$prev['configJson'])
+            Restore-DesktopSlot $InstallRoot $prevDir $prev['programSha256'] ([string]$prev['configJson']) $(if ($target -is [Collections.IDictionary] -and $target['programSha256'] -is [Collections.IDictionary]) { $target['programSha256'] } else { $null })
         } else {
             throw 'DESKTOP_RECOVERY_JOURNAL_INVALID'
+        }
+    } elseif ($journal['state'] -ceq 'installing-fresh') {
+        $target = $journal['targetSlot']
+        if ($target -isnot [Collections.IDictionary] -or
+            $target['programSha256'] -isnot [Collections.IDictionary] -or
+            $target['programSha256'].Count -lt 1 -or
+            $target['configJson'] -isnot [string] -or -not $target['configJson']) {
+            throw 'DESKTOP_RECOVERY_JOURNAL_INVALID'
+        }
+        $targetHashes = $target['programSha256']
+        $targetConfigJson = [string]$target['configJson']
+        $targetSlotId = if ($target['slotId'] -is [string]) { [string]$target['slotId'] } else { '' }
+        $cfgPath = Join-Path $InstallRoot 'desktop-config.json'
+        $configMatches = $false
+        if ([IO.File]::Exists($cfgPath)) {
+            try {
+                $cfgItem = Get-Item -LiteralPath $cfgPath -Force
+                if (-not $cfgItem.PSIsContainer -and -not ($cfgItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    $configMatches = ([IO.File]::ReadAllText($cfgPath) -ceq $targetConfigJson)
+                }
+            } catch { $configMatches = $false }
+        }
+        if (-not ($configMatches -and (Test-DesktopLiveHashes $InstallRoot $targetHashes))) {
+            if (-not (Remove-DesktopFreshInstall $InstallRoot $targetHashes $targetConfigJson $targetSlotId)) {
+                throw 'DESKTOP_RECOVERY_FRESH_ROLLBACK_FAILED'
+            }
         }
     }
     Clear-DesktopTempFiles $InstallRoot
@@ -392,14 +606,28 @@ $installationId = [guid]::NewGuid().ToString('N')
 if ((Test-Path -LiteralPath $fullInst -PathType Container) -and
     (Get-ChildItem -LiteralPath $fullInst -Force | Select-Object -First 1)) {
     Invoke-DesktopJournalRecovery $fullInst
-    $previous = Read-DesktopInstallation $fullInst
-    if ($previous['installationId']) { $installationId = $previous['installationId'] }
+    if ((Test-Path -LiteralPath $fullInst -PathType Container) -and
+        (Get-ChildItem -LiteralPath $fullInst -Force | Select-Object -First 1)) {
+        $previous = Read-DesktopInstallation $fullInst
+        if ($previous['installationId']) { $installationId = $previous['installationId'] }
+    }
 }
 $null = @(Get-SafeDesktopProgramFiles $fullInst)
+$prevProgramNames = [Collections.Generic.List[string]]::new()
 if ($null -ne $previous) {
+    if ($previous.Contains('programSha256')) {
+        if ($previous['programSha256'] -is [Collections.IDictionary]) {
+            foreach ($name in @($managedProgramAllowlist)) {
+                if ($previous['programSha256'].Contains($name)) { $prevProgramNames.Add($name) }
+            }
+        }
+    } else {
+        foreach ($name in $programNames) { $prevProgramNames.Add($name) }
+    }
     if ((Get-SafeDesktopPath $previous['dataRoot']) -ine $fullData) { throw 'DESKTOP_DATA_ROOT_MISMATCH' }
-    Assert-DesktopPayload $fullInst $previous
+    Assert-DesktopPayload $fullInst $previous $prevProgramNames.ToArray()
 }
+$obsoleteProgramNames = @($prevProgramNames | Where-Object { $_ -cnotin $programNames })
 
 $claimDataRoot = -not (Test-Path -LiteralPath $fullData -PathType Container) -or
     -not (Get-ChildItem -LiteralPath $fullData -Force | Select-Object -First 1)
@@ -437,13 +665,21 @@ $prevConfigText = ''
 $prevHashes = [ordered]@{}
 if ($null -ne $previous -and [IO.File]::Exists($configPath)) {
     $prevConfigText = [IO.File]::ReadAllText($configPath)
-    foreach ($name in $programNames) {
+    foreach ($name in $prevProgramNames) {
         $prevHashes[$name] = Get-DesktopDigest (Join-Path $fullInst $name)
     }
-    $allSame = ($previous.Contains('programSha256') -and $previous['programSha256'].Count -eq $hashes.Count)
+    $allSame = ($previous.Contains('programSha256') -and
+        $previous['programSha256'] -is [Collections.IDictionary] -and
+        $previous['programSha256'].Count -eq $hashes.Count -and
+        $prevHashes.Count -eq $hashes.Count)
     if ($allSame) {
         foreach ($name in $programNames) {
-            if ($prevHashes[$name] -ine $hashes[$name]) { $allSame = $false; break }
+            if (-not $prevHashes.Contains($name) -or $prevHashes[$name] -ine $hashes[$name]) { $allSame = $false; break }
+        }
+        if ($allSame) {
+            foreach ($name in $prevProgramNames) {
+                if (-not $hashes.Contains($name)) { $allSame = $false; break }
+            }
         }
     }
     if ($allSame) {
@@ -476,7 +712,7 @@ if ($null -ne $previous -and -not $isIdenticalReinstall) {
     $prevSlotId = [guid]::NewGuid().ToString('N').Substring(0, 24)
     $prevDir = Join-Path $versionsDir $prevSlotId
     [void][IO.Directory]::CreateDirectory($prevDir)
-    foreach ($name in $programNames) {
+    foreach ($name in $prevProgramNames) {
         $srcFile = Join-Path $fullInst $name
         $snapBytes = [IO.File]::ReadAllBytes($srcFile)
         $snapPath = Join-Path $prevDir $name
@@ -501,21 +737,49 @@ if ($null -ne $previous -and -not $isIdenticalReinstall) {
 
 if (-not $isIdenticalReinstall) {
     try {
+        if ($null -eq $previous) {
+            $journal = [ordered]@{
+                schemaVersion  = 1
+                state          = 'installing-fresh'
+                installationId = $installationId
+                dataRoot       = $fullData
+                previousSlot   = $null
+                targetSlot     = [ordered]@{ slotId = $targetSlotId; programSha256 = $hashes; configJson = $newConfigText }
+            }
+            Write-DesktopAtomicFile $journalPath ([Text.Encoding]::UTF8.GetBytes(($journal | ConvertTo-Json -Depth 6 -Compress) + [char]10)) $true
+        }
         foreach ($name in $programNames) {
             Write-DesktopAtomicFile (Join-Path $fullInst $name) $payloadBytes[$name] ($null -ne $previous)
         }
         Write-DesktopAtomicFile $configPath $newConfigBytes $true
+        if ($obsoleteProgramNames.Count -gt 0) {
+            Remove-DesktopObsoleteProgramFiles $fullInst $obsoleteProgramNames $prevHashes
+        }
     } catch {
         $switchErr = $_.Exception.Message
-        if ($prevDir -and [IO.Directory]::Exists($prevDir)) {
-            Restore-DesktopSlot $fullInst $prevDir $prevHashes $prevConfigText
+        if ($null -ne $previous) {
+            if ($prevDir -and [IO.Directory]::Exists($prevDir)) {
+                Restore-DesktopSlot $fullInst $prevDir $prevHashes $prevConfigText $hashes
+                Clear-DesktopTempFiles $fullInst
+                if ([IO.File]::Exists($journalPath)) { [IO.File]::Delete($journalPath) }
+                try { Remove-DesktopVersionSlot $targetDir } catch {}
+                throw "DESKTOP_UPGRADE_ROLLED_BACK:$switchErr"
+            }
             Clear-DesktopTempFiles $fullInst
-            if ([IO.File]::Exists($journalPath)) { [IO.File]::Delete($journalPath) }
-            try { Remove-DesktopVersionSlot $targetDir } catch {}
-            throw "DESKTOP_UPGRADE_ROLLED_BACK:$switchErr"
+            throw
+        }
+        if (Remove-DesktopFreshInstall $fullInst $hashes $newConfigText $targetSlotId) {
+            Clear-DesktopTempFiles $fullInst
+            if ([IO.File]::Exists($journalPath)) {
+                try { [IO.File]::Delete($journalPath) } catch {}
+            }
+            if ([IO.File]::Exists($journalPath)) {
+                throw "DESKTOP_FRESH_INSTALL_ROLLBACK_FAILED:$switchErr"
+            }
+            throw "DESKTOP_FRESH_INSTALL_ROLLED_BACK:$switchErr"
         }
         Clear-DesktopTempFiles $fullInst
-        throw
+        throw "DESKTOP_FRESH_INSTALL_ROLLBACK_FAILED:$switchErr"
     }
 }
 if ([IO.File]::Exists($journalPath)) { [IO.File]::Delete($journalPath) }
@@ -677,6 +941,7 @@ Write-Output ([pscustomobject][ordered]@{
             $exeName = "df-studio-desktop-" + $Version + "-setup.exe"
             $stagedExe = Join-Path $pubStageDir $exeName
             $iexSourceDir = $stagingDir
+            $iexPayloadRoot = $stagingDir
             $iexTargetExe = $stagedExe
             if ($stagingDir -match '[^\x00-\x7F]' -or $stagedExe -match '[^\x00-\x7F]') {
                 $asciiBase = if ($env:SystemRoot -and ($env:SystemRoot -notmatch '[^\x00-\x7F]') -and (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Temp') -PathType Container)) {
@@ -688,13 +953,57 @@ Write-Output ([pscustomobject][ordered]@{
                 $asciiStageDir = (New-Item -ItemType Directory -Path (Join-Path $asciiBase ('df-iex-' + [guid]::NewGuid().ToString('N'))) -ErrorAction Stop).FullName
                 Copy-Item -Path (Join-Path $stagingDir '*') -Destination $asciiStageDir -Recurse -Force
                 $iexSourceDir = $asciiStageDir
+                $iexPayloadRoot = $asciiStageDir
                 $iexTargetExe = Join-Path $asciiStageDir $exeName
             }
-            $iexSrcList = [Collections.Generic.List[string]]::new()
-            $iexSrcList.AddRange([string[]]@('package.json=', 'src\main.mjs=', 'df-studio-desktop.cmd=', 'install.ps1=', 'uninstall.ps1='))
-            if ([IO.File]::Exists((Join-Path $iexSourceDir 'ui\app.html'))) {
-                $iexSrcList.Add('ui\app.html=')
+            # IExpress flattens source subdirectories, so package the release tree into one zip with flat bootstrappers.
+            $iexPayloadZip = Join-Path $iexSourceDir 'payload.zip'
+            if ([IO.File]::Exists($iexPayloadZip)) { [IO.File]::Delete($iexPayloadZip) }
+            $iexPayloadTemp = Join-Path $pubStageDir ('payload-' + [guid]::NewGuid().ToString('N') + '.zip')
+            [IO.Compression.ZipFile]::CreateFromDirectory($iexPayloadRoot, $iexPayloadTemp, [IO.Compression.CompressionLevel]::Optimal, $false)
+            try {
+                Copy-Item -LiteralPath $iexPayloadTemp -Destination $iexPayloadZip -Force
+            } finally {
+                if ([IO.File]::Exists($iexPayloadTemp)) { [IO.File]::Delete($iexPayloadTemp) }
             }
+            $bootstrapCmd = @'
+@echo off
+setlocal
+set "PS_EXE=pwsh.exe"
+where pwsh.exe >nul 2>nul || set "PS_EXE=powershell.exe"
+"%PS_EXE%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap.ps1" %*
+exit /b %ERRORLEVEL%
+'@
+            $bootstrapPs1 = @'
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$payloadZip = Join-Path $PSScriptRoot 'payload.zip'
+if (-not [IO.File]::Exists($payloadZip)) { throw 'DESKTOP_SETUP_PAYLOAD_MISSING' }
+$tempDir = Join-Path ([IO.Path]::GetTempPath()) ('df-desktop-setup-' + [guid]::NewGuid().ToString('N'))
+try {
+    [IO.Compression.ZipFile]::ExtractToDirectory($payloadZip, $tempDir)
+    $installScript = Join-Path $tempDir 'install.ps1'
+    if (-not [IO.File]::Exists($installScript)) { throw 'DESKTOP_SETUP_INSTALL_SCRIPT_MISSING' }
+    & $installScript @args
+} finally {
+    if ([IO.Directory]::Exists($tempDir)) {
+        foreach ($entry in @(Get-ChildItem -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
+            try {
+                if ($entry.PSIsContainer) { [IO.Directory]::Delete($entry.FullName, $false) }
+                else { [IO.File]::Delete($entry.FullName) }
+            } catch {}
+        }
+        try { [IO.Directory]::Delete($tempDir, $false) } catch {}
+    }
+}
+'@
+            [IO.File]::WriteAllBytes((Join-Path $iexSourceDir 'bootstrap.cmd'), $utf8.GetBytes(($bootstrapCmd -replace "`r`n", "`n")))
+            [IO.File]::WriteAllBytes((Join-Path $iexSourceDir 'bootstrap.ps1'), $utf8.GetBytes(($bootstrapPs1 -replace "`r`n", "`n")))
+            $iexSrcList = [Collections.Generic.List[string]]::new()
+            $iexSrcList.AddRange([string[]]@('payload.zip=', 'bootstrap.cmd=', 'bootstrap.ps1='))
             $sedPath = Join-Path $iexSourceDir 'installer.sed'
             $sedLines = @(
                 '[Version]',
@@ -714,7 +1023,7 @@ Write-Output ([pscustomobject][ordered]@{
                 'FinishMessage=',
                 "TargetName=$iexTargetExe",
                 'FriendlyName=DF Studio Desktop',
-                'AppLaunched=cmd /c df-studio-desktop.cmd',
+                'AppLaunched=cmd /c bootstrap.cmd',
                 'PostInstallCmd=<None>',
                 'AdminQuietInstCmd=',
                 'UserQuietInstCmd=',
