@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -525,6 +525,19 @@ $prePush = Get-Content -LiteralPath (Join-Path $repoRoot '.githooks/pre-push') -
 if ($prePush -notmatch '(?m)^#!/bin/sh' -or $prePush -notmatch 'exec pwsh .*scripts/quality-gate\.ps1') {
     throw 'Pre-push hook must use a Git for Windows shell wrapper and invoke the full quality gate'
 }
+$gateRootCalls = @($prePush -split "`r?`n" | Where-Object { $_ -match '\$gate_root/scripts/quality-gate\.ps1' })
+if ($gateRootCalls.Count -lt 2) {
+    throw "Expected at least 2 trusted \$gate_root/scripts/quality-gate.ps1 invocations in .githooks/pre-push, found $($gateRootCalls.Count)"
+}
+foreach ($callLine in $gateRootCalls) {
+    if ($callLine -notmatch '-RepositoryRoot\s+"\$repo_root"') {
+        throw "T-523: trusted pre-push invocation must pass -RepositoryRoot `"`$repo_root`": $callLine"
+    }
+}
+$qgHeader = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/quality-gate.ps1') -Raw
+if ($qgHeader -notmatch '(?s)param\s*\([^)]*\[string\]\$RepositoryRoot' -or $qgHeader -notmatch 'Resolve-Path\s+-LiteralPath\s+\$RepositoryRoot') {
+    throw 'T-523: scripts/quality-gate.ps1 must declare [string]$RepositoryRoot in param() and resolve $repoRoot from it'
+}
 $localSetup = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/github/configure-local.ps1') -Raw
 if ($localSetup -notmatch 'remote get-url --all origin' -or $localSetup -notmatch 'remote get-url --push --all origin') {
     throw 'Local Git setup must verify all fetch and push URLs before configuring Git'
@@ -675,7 +688,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '9C604CFB6BDDD8B84AB40460BD4FE12D24835462D8260BA24C424AE3718FA9ED'
+    $expectedGateScriptSha256 = '7799A60D2CBF5FFED10C0C49A0E140B5FEA4DD0975723C4B4CF3A5C42FEFD08B'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

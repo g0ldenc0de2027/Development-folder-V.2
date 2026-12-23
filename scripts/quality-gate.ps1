@@ -1,6 +1,7 @@
 #Requires -Version 7.6
 [CmdletBinding()]
 param(
+    [string]$RepositoryRoot,
     [string]$BaseRef,
     [string]$RemoteName,
     [string]$RemoteUrl,
@@ -14,7 +15,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+    (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+} else {
+    (Resolve-Path -LiteralPath $RepositoryRoot).Path
+}
 $temporaryBaseRoot = [System.IO.Path]::GetFullPath($TemporaryRoot)
 $runId = ([guid]::NewGuid().ToString('N')).Substring(0, 8)
 $temporaryRoot = Join-Path $temporaryBaseRoot ('g-' + $runId)
