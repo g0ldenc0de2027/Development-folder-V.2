@@ -10,6 +10,129 @@ Assert-That ($applied.status -eq 'applied-recheck' -and !(Test-Path (Join-Path $
 $next = Invoke-DfCiProject -ProjectRoot $ciSample
 $again = Invoke-DfCiProject -ProjectRoot $ciSample -ApplyDigest $next.digest
 Assert-That ($again.status -eq 'unchanged') 'P2: idempotent repeat'
+# Publish one update, then simulate a concurrent edit and a second publication failure.
+$recoveryRoot = Join-Path $fixtureRoot 'ci-recovery'
+$null = [IO.Directory]::CreateDirectory((Join-Path $recoveryRoot 'scripts'))
+$target = Join-Path $recoveryRoot 'scripts/local-ci.sh'
+$lockFile = Join-Path $recoveryRoot '.df-ci-install.lock'
+[IO.File]::WriteAllText($target,"before`r`n",$utf8)
+$beforeHash = (Get-FileHash -LiteralPath $target).Hash
+$failed = $false
+try {
+    & (Get-Module ProjectFactory) {
+        param($Root,$Target,$OriginalHash)
+        $second = [pscustomobject]@{ action='create'; after=(Get-FactoryCiHash 'other') }
+        $second | Add-Member ScriptProperty path {
+            [IO.File]::WriteAllText($Target,'concurrent')
+            throw 'SECOND_PUBLICATION_FAILED'
+        }.GetNewClosure()
+        Install-FactoryCiFiles $Root @(
+            @{path='scripts/local-ci.sh';action='update';before=(Get-FactoryCiHash "before`n");rawBefore=$OriginalHash;after=(Get-FactoryCiHash 'after')},
+            $second
+        ) @{'scripts/local-ci.sh'='after'}
+    } $recoveryRoot $target $beforeHash
+} catch { $failed = $_.Exception.Message -like 'CI_RECOVERY_REQUIRED*' }
+Assert-That ($failed -and [IO.File]::Exists($lockFile) -and
+    [IO.File]::ReadAllText($target) -ceq 'concurrent') 'T-470 interrupted rollback retains lock and foreign edit'
+$digest = (Get-FileHash -LiteralPath $lockFile).Hash
+$backup = @(Get-ChildItem -LiteralPath (Split-Path $target) -Filter '*.previous')
+Assert-That ($backup.Count -eq 1 -and (Get-FileHash -LiteralPath $backup[0].FullName).Hash -ceq $beforeHash) 'T-470 exact preimage retained'
+foreach ($attempt in @(('0' * 64), $digest)) {
+    $refused = $false
+    try { $null = Invoke-DfCiProject -ProjectRoot $recoveryRoot -RecoverDigest $attempt }
+    catch { $refused = $_.Exception.Message -match '^CI_RECOVERY_(STALE|REQUIRED)' }
+    Assert-That ($refused -and (Get-FileHash -LiteralPath $lockFile).Hash -ceq $digest -and
+        [IO.File]::ReadAllText($target) -ceq 'concurrent') 'T-470 stale or conflicting recovery preserves evidence'
+}
+$held = [IO.File]::Open($lockFile,'Open','ReadWrite','None')
+try {
+    $busy = $false
+    try { $null = Invoke-DfCiProject -ProjectRoot $recoveryRoot -RecoverDigest $digest }
+    catch { $busy = $_.Exception.Message -eq 'CI_RECOVERY_BUSY' }
+    Assert-That $busy 'T-470 live recovery owns an exclusive handle'
+} finally { $held.Dispose() }
+$copy = [IO.File]::ReadAllBytes($backup[0].FullName)
+[IO.File]::WriteAllText($target,'after',$utf8)
+[IO.File]::WriteAllText($backup[0].FullName,'damaged',$utf8)
+$refused = $false
+try { $null = Invoke-DfCiProject -ProjectRoot $recoveryRoot -RecoverDigest $digest }
+catch { $refused = $_.Exception.Message -like 'CI_RECOVERY_REQUIRED*' }
+Assert-That ($refused -and [IO.File]::ReadAllText($target) -ceq 'after' -and
+    [IO.File]::ReadAllText($backup[0].FullName) -ceq 'damaged' -and
+    (Get-FileHash -LiteralPath $lockFile).Hash -ceq $digest) 'T-470 damaged backup blocks recovery before touching target'
+[IO.File]::WriteAllBytes($backup[0].FullName,$copy)
+[IO.File]::WriteAllText($target,'concurrent',$utf8)
+$conflictingFlags = $false
+try { $null = Invoke-DfCiProject -ProjectRoot $recoveryRoot -RecoverDigest $digest -ApplyDigest $digest }
+catch { $conflictingFlags = $_.Exception.Message -ceq 'CI_RECOVERY_EXCLUSIVE' }
+Assert-That $conflictingFlags 'T-470 recovery cannot also apply'
+
+[IO.File]::Move($target, (Join-Path $recoveryRoot 'operator-copy'))
+foreach ($expected in 'recovered','nothing-to-recover') {
+    $report = & (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $repoRoot 'scripts/project-ci.ps1') -ProjectRoot $recoveryRoot -RecoverDigest $digest | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $report.status -ceq $expected -and
+        !(Test-Path -LiteralPath $lockFile) -and (Get-FileHash -LiteralPath $target).Hash -ceq $beforeHash) "T-470 CLI $expected restores original bytes"
+}
+
+# Two interrupted updates. Recovery succeeds for one, then must resume without
+# touching its restored bytes when the other file becomes available.
+$multiRoot = Join-Path $fixtureRoot 'ci-partial-recovery'
+$multiLock = Join-Path $multiRoot '.df-ci-install.lock'
+$pair = @('scripts/local-ci.sh','plan/local-ci.json')
+foreach ($rel in $pair) {
+    $file = Join-Path $multiRoot $rel
+    $null = [IO.Directory]::CreateDirectory((Split-Path $file))
+    [IO.File]::WriteAllText($file,'old',$utf8)
+}
+$failed = $false
+try {
+    & (Get-Module ProjectFactory) {
+        param($Root,$Paths)
+        $changes = foreach ($rel in $Paths) {
+            @{path=$rel;action='update';before=(Get-FactoryCiHash 'old');after=(Get-FactoryCiHash 'new')
+                rawBefore=(Get-FileHash -LiteralPath (Join-Path $Root $rel)).Hash}
+        }
+        $last = [pscustomobject]@{}
+        $last | Add-Member ScriptProperty path {
+            foreach ($rel in $Paths) { [IO.File]::WriteAllText((Join-Path $Root $rel),'held') }
+            throw 'THIRD_PUBLICATION_FAILED'
+        }.GetNewClosure()
+        Install-FactoryCiFiles $Root ($changes + $last) @{'scripts/local-ci.sh'='new';'plan/local-ci.json'='new'}
+    } $multiRoot $pair
+} catch { $failed = $_.Exception.Message -like 'CI_RECOVERY_REQUIRED*' }
+Assert-That ($failed -and [IO.File]::Exists($multiLock)) 'T-470 two pending updates survive rollback failure'
+$multiDigest = (Get-FileHash -LiteralPath $multiLock).Hash
+$firstUndo = Join-Path $multiRoot $pair[1]
+$lastUndo = Join-Path $multiRoot $pair[0]
+[IO.File]::WriteAllText($firstUndo,'new',$utf8)
+$refused = $false
+try { $null = Invoke-DfCiProject -ProjectRoot $multiRoot -RecoverDigest $multiDigest }
+catch { $refused = $_.Exception.Message -eq 'CI_RECOVERY_REQUIRED:scripts/local-ci.sh' }
+Assert-That ($refused -and [IO.File]::ReadAllText($firstUndo) -ceq 'old' -and
+    [IO.File]::ReadAllText($lastUndo) -ceq 'held' -and (Get-FileHash -LiteralPath $multiLock).Hash -ceq $multiDigest) 'T-470 partial recovery retains the journal'
+$restoredTime = [IO.File]::GetLastWriteTimeUtc($firstUndo)
+[IO.File]::WriteAllText($lastUndo,'new',$utf8)
+$done = Invoke-DfCiProject -ProjectRoot $multiRoot -RecoverDigest $multiDigest
+Assert-That ($done.status -ceq 'recovered' -and $done.recoveredCount -eq 2 -and
+    [IO.File]::ReadAllText($lastUndo) -ceq 'old' -and [IO.File]::GetLastWriteTimeUtc($firstUndo) -eq $restoredTime -and
+    @(Get-ChildItem -LiteralPath $multiRoot -Recurse -File -Force).Count -eq 2) 'T-470 retry completes only outstanding work'
+
+# A lock must block even an otherwise unchanged apply, without consuming a foreign lock.
+$ciLock = Join-Path $ciSample '.df-ci-install.lock'
+[IO.File]::WriteAllText($ciLock,'foreign',$utf8)
+$lockedPreview = Invoke-DfCiProject -ProjectRoot $ciSample
+$refused = $false
+try { $null = Invoke-DfCiProject -ProjectRoot $ciSample -ApplyDigest $lockedPreview.digest }
+catch { $refused = $_.Exception.Message -like 'CI_RECOVERY_REQUIRED*' }
+Assert-That ($refused -and $lockedPreview.issues.Contains('RECOVERY_REQUIRED') -and
+    [IO.File]::ReadAllText($ciLock) -ceq 'foreign') 'T-470 pending recovery blocks even no-op apply'
+$foreignHash = (Get-FileHash -LiteralPath $ciLock).Hash
+$refused = $false
+try { $null = Invoke-DfCiProject -ProjectRoot $ciSample -RecoverDigest $foreignHash }
+catch { $refused = $_.Exception.Message -like 'CI_RECOVERY_INVALID*' }
+Assert-That ($refused -and [IO.File]::ReadAllText($ciLock) -ceq 'foreign') 'T-470 foreign lock remains intact'
+[IO.File]::Delete($ciLock)
+
 $releasePreview = Invoke-DfCiProject -ProjectRoot $ciSample -CiMode release
 $probeScript = Join-Path $ciSample 'scripts/local-ci.sh'
 $cleanScript = [IO.File]::ReadAllBytes($probeScript)

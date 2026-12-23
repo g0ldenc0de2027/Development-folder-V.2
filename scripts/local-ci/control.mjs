@@ -20,13 +20,13 @@ function run(){
   const os=process.argv.includes('--ubuntu')?'linux':process.platform;
   const runner=os==='linux'?'ubuntu-run.ps1':'verify.ps1';
   if(command==='verify'){
-    if(!/^[-a-z0-9]+$/.test(option))throw Error('BAD_RUN_NAME');
+    if(typeof option!=='string'||!/^[-a-z0-9]+$/.test(option))throw Error('BAD_RUN_NAME');
     return verifyStored(p,os,join(home,'runs',option),queue);
   }
   if(process.argv.slice(4).some(v=>!['--retry','--ubuntu'].includes(v)))throw Error('BAD_OPTION');
   const digest=createHash('sha256').update(p.lock);
   for(const file of [runner,'control.mjs','queue.mjs','evidence.mjs'])digest.update(readFileSync(join(home,file)));
-  if(os==='linux')digest.update(readFileSync(join(home,'ubuntu/Dockerfile')));
+  if(os==='linux') for(const file of ['ubuntu/Dockerfile','ubuntu-inputs.mjs']) digest.update(readFileSync(join(home,file)));
   const row=queue.request(sha,os,digest.digest('hex'),process.argv.includes('--retry'));
   if(command==='enqueue')return {id:row.id,state:row.state};
   if(row.state!=='queued')throw Error('JOB_'+row.state.toUpperCase()+' — use status or explicit --retry');

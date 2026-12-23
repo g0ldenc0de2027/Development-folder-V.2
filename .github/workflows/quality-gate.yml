@@ -37,6 +37,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
+
       - name: Install and verify pinned PowerShell
         id: install_pwsh
         shell: pwsh
@@ -204,6 +212,26 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Select minimum Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 minimum
+
+      - name: Test Local CI on minimum Node
+        shell: pwsh
+        run: |
+          node scripts/verify-ci-node.mjs minimum
+          if ($LASTEXITCODE -ne 0) { throw 'Minimum Node or SQLite failed' }
+          node --test 'scripts/local-ci/*.test.mjs'
+          if ($LASTEXITCODE -ne 0) { throw 'Local CI failed on minimum Node' }
+
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
 
       - name: Verify Control Center build, design system, and tests
         shell: pwsh

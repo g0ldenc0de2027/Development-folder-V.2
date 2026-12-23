@@ -1,3 +1,4 @@
+import { verify, fingerprint } from './admission.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
@@ -14,6 +15,21 @@ function id(value) {
 function fields(value, allowed) {
   check(value && Object.getPrototypeOf(value) === Object.prototype &&
     Object.keys(value).every(k => allowed.includes(k)), 'BAD_FIELDS');
+}
+
+const maxPlanBytes = 5 * 1024 * 1024;
+const boundedBody = `CASE WHEN length(CAST(body AS BLOB)) <= ${maxPlanBytes} THEN body END AS body`;
+
+export function storedPlan(row) {
+  try {
+    if (typeof row.body !== 'string' || Buffer.byteLength(row.body)>maxPlanBytes) return null;
+    const parsed = JSON.parse(row.body);
+    const {version,...input} = parsed;
+    if (version!==1 || input.project!==row.project || !Array.isArray(input.jobs) || input.jobs.length>256) return null;
+    const compiled = compilePlan(input,new Set(input.jobs.map(job=>job.action)));
+    if (compiled.digest===row.plan && hash(parsed)===row.plan) return compiled.plan;
+  } catch { /* An unreadable record must not hide other runs. */ }
+  return null;
 }
 
 // Compile a declarative graph only. Actions are never evaluated here.
@@ -75,7 +91,7 @@ CREATE TABLE legacy_events(source TEXT, id INTEGER, job INTEGER, body TEXT NOT N
   PRIMARY KEY(source,id), FOREIGN KEY(source,job) REFERENCES legacy_jobs(source,id));
 PRAGMA user_version=1;`;
 
-export function openDispatcher(file, {actions, clock = Date.now} = {}) {
+export function openDispatcher(file, {actions, clock = Date.now, resolveAdmission} = {}) {
   const allowed = new Set(actions);
   const db = new DatabaseSync(file);
   const get = (sql,...args) => db.prepare(sql).get(...args);
@@ -96,11 +112,15 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         check(!get("SELECT 1 FROM sqlite_schema WHERE type='table'"), 'USE_NEW_DATABASE');
         db.exec(schema);
       }
+      db.exec(`CREATE TABLE IF NOT EXISTS admission_receipts(
+        run TEXT PRIMARY KEY REFERENCES runs, plan TEXT NOT NULL, basis TEXT NOT NULL, digest TEXT NOT NULL)`);
       check(get('SELECT epoch FROM leases WHERE resource=?','local'), 'INVALID_DATABASE');
     });
     if (file !== ':memory:') check(get('PRAGMA journal_mode=WAL').journal_mode === 'wal','WAL_REQUIRED');
     db.exec('PRAGMA synchronous=FULL');
   } catch (e) { db.close(); throw e; }
+  const receipt = run => get('SELECT * FROM admission_receipts WHERE run=?',id(run));
+  const resultsFor = run => db.prepare('SELECT job,code FROM results WHERE run=? ORDER BY job').all(run);
   function event(run,kind) { write('INSERT INTO events(run,kind,at) VALUES(?,?,?)', run,kind,clock()); }
   function current(lease) {
     const row = get("SELECT * FROM leases WHERE resource='local'");
@@ -115,7 +135,9 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
   return {
     close: () => db.close(),
     register(project,repository,root) {
-      id(project); id(repository);
+      id(project);
+      if (typeof repository !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repository)) id(repository);
+      else check(repository.split('/').every(part => part !== '.' && part !== '..'), 'BAD_ID');
       const canonical = realpathSync.native(root);
       check(statSync(canonical).isDirectory(),'NOT_DIRECTORY');
       const path = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
@@ -161,17 +183,10 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         while (true) {
           row = get("SELECT * FROM runs WHERE state='queued' ORDER BY rowid LIMIT 1");
           if (!row) return null;
-          const record = get('SELECT body FROM plans WHERE digest=?',row.plan);
-          let reason = 'invalid_plan';
-          try {
-            plan = JSON.parse(record.body);
-            if (hash(plan) === row.plan && plan.version === 1 && Array.isArray(plan.jobs)) {
-              if (plan.jobs.every(j=>allowed.has(j.action))) break;
-              reason = 'action_unavailable';
-            }
-          } catch (error) {
-            if (!(error instanceof SyntaxError)) throw error;
-          }
+          const record = get(`SELECT ${boundedBody},project FROM plans WHERE digest=?`,row.plan);
+          plan = storedPlan({...record,plan:row.plan});
+          if (plan && plan.jobs.every(j=>allowed.has(j.action))) break;
+          const reason = plan ? 'action_unavailable' : 'invalid_plan';
           write("UPDATE runs SET state='blocked' WHERE id=?",row.id);
           event(row.id,reason);
         }
@@ -202,36 +217,84 @@ export function openDispatcher(file, {actions, clock = Date.now} = {}) {
         end(lease.run,results.every(r=>r.code===0) ? 'verifying' : 'failed');
       });
     },
+    receipt,
+    admit(run,revision) {
+      id(run);
+      check(typeof resolveAdmission === 'function','NO_ADMISSION_SOURCE');
+      const request = get("SELECT plan FROM runs WHERE id=? AND state='verifying'",run);
+      check(request && Number.isSafeInteger(revision) && revision > 0,'STALE_RUN');
+      // Resolve outside the transaction. Only the trusted host supplies this callback.
+      const packet = resolveAdmission({run,plan:request.plan});
+      check(packet?.run===run && packet.plan===request.plan,'WRONG_EVIDENCE');
+      const {policy,reports,checks} = packet;
+      const {hashes,...rules} = policy;
+      const proof = verify(policy,reports,checks);
+      return tx(()=>{
+        const row=get(`SELECT r.plan,p.body,p.project,x.repository FROM runs r
+          JOIN plans p ON r.plan=p.digest JOIN projects x ON p.project=x.id
+          WHERE r.id=? AND r.state='verifying'`,run);
+        check(row && row.plan===request.plan &&
+          get('SELECT max(seq) AS n FROM events WHERE run=?',run).n===revision,'STALE_RUN');
+        const {version,...input}=JSON.parse(row.body);
+        const {plan,digest}=compilePlan(input,allowed);
+        check(version===1 && digest===row.plan && row.project===plan.project,'PLAN_CHANGED');
+        check(row.repository===policy.repository && plan.policy===fingerprint(rules) &&
+          ['head','base','tree'].every(k=>plan[k]===policy[k]),'POLICY_MISMATCH');
+        const results=new Map(resultsFor(run).map(r=>[r.job,r.code]));
+        check(results.size===plan.jobs.length && policy.jobs.length===plan.jobs.length &&
+          plan.jobs.every(j=>results.get(j.id)===0 &&
+            policy.jobs.some(p=>p.id===j.id && p.platform===j.platform)),'JOB_MISMATCH');
+        write('INSERT INTO admission_receipts(run,plan,basis,digest) VALUES(?,?,?,?)',run,row.plan,proof.basis,proof.digest);
+        check(write("UPDATE runs SET state='passed' WHERE id=? AND state='verifying'",run).changes===1,'STALE_RUN');
+        event(run,'passed');
+        return receipt(run);
+      });
+    },
     board() {
-      return tx(()=>({
+      return tx(()=>{
+        let remaining = 12 * 1024 * 1024;
+        const read = db.prepare(`SELECT ${boundedBody} FROM plans WHERE digest=?`);
+        return {
         projects:db.prepare('SELECT id FROM projects ORDER BY id').all(),
-        runs:db.prepare(`SELECT r.id,r.state,r.attempt,r.plan,p.project,p.body,
+        runs:db.prepare(`SELECT r.id,r.state,r.attempt,r.plan,p.project,length(CAST(p.body AS BLOB)) AS bytes,
           l.expires,(SELECT max(seq) FROM events WHERE run=r.id) AS revision,NOT EXISTS(SELECT 1 FROM runs n WHERE n.parent=r.id) AS latest
           FROM runs r JOIN plans p ON r.plan=p.digest LEFT JOIN leases l ON l.run=r.id
-          ORDER BY r.rowid DESC LIMIT 500`).all(),
+          ORDER BY r.rowid DESC LIMIT 500`).all().map(({bytes,...row})=>{
+            if (bytes>maxPlanBytes) return {...row,body:null};
+            if (bytes>remaining) return {...row,body:null,limited:true};
+            remaining-=bytes;
+            return {...row,body:read.get(row.plan).body};
+          }),
         events:db.prepare(`SELECT e.seq,e.run,e.kind,e.at FROM events e
           ORDER BY seq DESC LIMIT 2000`).all()
-      }));
+        };
+      });
     },
     control(run,action,revision) {
       check(Number.isSafeInteger(revision) && revision>0,'STALE_RUN');
       id(run);
-      if(action==='retry') {
-        const row=get('SELECT p.body,r.plan FROM runs r JOIN plans p ON r.plan=p.digest WHERE r.id=?',run);
+      const validated = ()=>{
+        const row=get(`SELECT ${boundedBody},r.plan,p.project FROM runs r JOIN plans p ON r.plan=p.digest WHERE r.id=?`,run);
         check(row,'UNKNOWN_RUN');
-        const {version,...input}=JSON.parse(row.body);
-        return this.submit(input,row.plan,randomUUID(),run,revision);
+        const plan=storedPlan(row);
+        check(plan,'INVALID_PLAN');
+        return plan;
+      };
+      if(action==='retry') {
+        const {version,...input}=validated();
+        return this.submit(input,hash({version,...input}),randomUUID(),run,revision);
       }
       return tx(()=>{
         check(get('SELECT max(seq) AS n FROM events WHERE run=?',run).n===revision,'STALE_RUN');
         check(['hold','resume'].includes(action),'BAD_ACTION');
+        validated();
         const [from,to]=action==='hold'?['queued','held']:['held','queued'];
         check(write('UPDATE runs SET state=? WHERE id=? AND state=?',to,run,from).changes===1,'STALE_RUN');
         event(run,to);
         return run;
       });
     },
-    results: run => db.prepare('SELECT job,code FROM results WHERE run=? ORDER BY job').all(run),
+    results: resultsFor,
     active: () => get('SELECT run,epoch,expires FROM leases WHERE run IS NOT NULL'),
     history: run => db.prepare('SELECT * FROM events WHERE run=? ORDER BY seq').all(run),
     importLegacy(source,path) { return importArchive(db,id(source),path,tx); }

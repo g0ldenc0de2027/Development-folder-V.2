@@ -2,14 +2,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { spawnSync, spawn } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import {reap,sandboxRun,stopContainer} from './offline-lifecycle.mjs'
 import { pathToFileURL } from 'node:url'
 
 const GiB = 2 ** 30
 const check = (ok, message) => { if (!ok) throw new Error(message) }
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const hex = /^[0-9a-f]{64}$/
-const name = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,100}$/
 const regular = file => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()
 export function digest(file) {
   check(regular(file), 'FILE')
@@ -39,7 +39,7 @@ function resources(root) {
   return { cpu, load, free, disk, slots: capacity(cpu,free,disk,load) }
 }
 
-import { commands, version } from './offline-tools.mjs'
+import { commands, version, checkLayout, sourceFile } from './offline-tools.mjs'
 function catalog() { return read(new URL('../../config/project-profiles.json',import.meta.url)).profiles }
 export function requirements(profiles) {
   const tools = {}
@@ -68,6 +68,15 @@ function doctor(root) {
     windows:process.platform==='win32' && fs.existsSync(path.join(process.env.SystemRoot,'System32','WindowsSandbox.exe')) }
 }
 
+// Each selected profile keeps its own manifest, SDK pins and guest.
+export function selectProfiles(filter){
+  const available=catalog()
+  if(filter===undefined)return available
+  const ids=filter.split(',')
+  check(ids.length===new Set(ids).size && ids.every(id=>available.some(p=>p.id===id)),'PROFILE')
+  return ids.map(id=>available.find(p=>p.id===id))
+}
+
 // Translate a closed set of P2 catalog commands to argv. Never evaluate shell text.
 export function plan(id,mode,negative=false) {
   const entry=catalog().find(p=>p.id===id)
@@ -89,7 +98,7 @@ export function plan(id,mode,negative=false) {
         steps.push(['docker-compose','-f','compose.data.yaml','config','--quiet']); break
       case 'flutter pub get --enforce-lockfile': steps.push(['flutter','pub','get','--offline','--enforce-lockfile']); break
       case 'flutter analyze': steps.push(['flutter','analyze','--no-pub']); break
-      case 'flutter test': steps.push(['flutter','test','--no-pub','probe_test.dart']); break
+      case 'flutter test': steps.push(['flutter','test','--no-pub']); break
       case 'cargo fmt --check':
         if(mode==='bootstrap') steps.push(['rust','generate-lockfile','--offline'])
         steps.push(['rust','fmt','--check'])
@@ -108,23 +117,29 @@ export function plan(id,mode,negative=false) {
   return steps
 }
 
+function legacyProbe(m){
+  return m.profiles[0]==='flutter-app' && m.steps.some(step=>step[3]==='probe_test.dart') &&
+    m.files && Object.hasOwn(m.files,'probe_test.dart') &&
+    Object.keys(m.files).every(key=>!key.includes('/'))
+}
+
 export function validate(m) {
   check(m.schema===1 && ['bootstrap','release'].includes(m.mode),'MODE')
   check(m.os==='windows' || (m.os==='ubuntu' && typeof m.image==='string' && /^sha256:[a-f0-9]{64}$/.test(m.image)), 'ISOLATION')
   check(Array.isArray(m.profiles) && m.profiles.every(id=>typeof id==='string') && compatible(requirements(m.profiles),m.versions),'VERSION')
   check(Array.isArray(m.steps) && m.steps.length && m.steps.length<=64 && m.steps.every(s=>Array.isArray(s) &&
     Object.hasOwn(commands,s[0]) && Object.hasOwn(m.versions,s[0]) && s.every(v=>typeof v==='string')), 'STEP')
-  check(m.profiles.length===1 && [false,true].some(negative=>
-    JSON.stringify(plan(m.profiles[0],m.mode,negative))===JSON.stringify(m.steps)),'PLAN')
+  check(m.profiles.length===1 && [false,true].some(negative=>{
+    const expected=plan(m.profiles[0],m.mode,negative)
+    if(legacyProbe(m))expected.find(step=>step[1]==='test').push('probe_test.dart')
+    return JSON.stringify(expected)===JSON.stringify(m.steps)
+  }),'PLAN')
   check(Object.keys(m.versions).every(k=>Object.hasOwn(commands,k)), 'TOOL')
   check(m.files && !Array.isArray(m.files) && typeof m.files==='object','FILES')
-  const names = new Set()
-  for(const [key,value] of Object.entries(m.files)) {
-    check(name.test(key) && !key.endsWith('.') && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(key)
-      && !names.has(key.toLowerCase()) && hex.test(value) && typeof value==='string','OBJECT')
-    names.add(key.toLowerCase())
-  }
-  check(names.size>0,'EMPTY')
+  const keys=Object.keys(m.files)
+  check(keys.length>0,'EMPTY')
+  checkLayout(keys)
+  for(const value of Object.values(m.files))check(typeof value==='string' && hex.test(value),'OBJECT')
   const locks={'py-api':'uv.lock','py-data':'uv.lock','ts-web':'pnpm-lock.yaml',
     'flutter-app':'pubspec.lock','rust-service':'Cargo.lock','dotnet-api':'packages.lock.json'}
   if(m.mode==='release') for(const id of m.profiles) {
@@ -145,10 +160,14 @@ const cacheLimit=20*GiB
 
 function occupied(root) {
   let bytes=0
-  for(const file of fs.readdirSync(root)) {
+  let entries
+  try{entries=fs.readdirSync(root)}
+  catch(err){if(err.code==='ENOENT')return 0;throw err}
+  for(const file of entries) {
     const item=path.join(root,file)
     const stat=fs.lstatSync(item,{throwIfNoEntry:false})
     if(!stat) continue
+    if(stat.isSymbolicLink())continue // do not traverse guest-created links
     check(stat.isDirectory() || stat.isFile(),'CACHE_ENTRY')
     bytes+=stat.isDirectory()?occupied(item):stat.size
   }
@@ -178,6 +197,7 @@ function budget(root,extra,limit) {
 
 export function cache(root,m,source,limit=cacheLimit) {
   return admitted(root,()=>{
+    reap(root)
     const writes=[]
     const entries=Object.entries(m.files)
     const valid=(p,sha)=>regular(p) && digest(p)===sha
@@ -188,8 +208,8 @@ export function cache(root,m,source,limit=cacheLimit) {
       const missing=[primary,backup].filter(p=>!valid(p,sha))
       if(!missing.length) continue
       const key=entries.find(([,value])=>value===sha)[0]
-      check(name.test(key),'OBJECT')
-      const src=missing.length===2 ? source && path.join(source,key) :
+      checkLayout([key])
+      const src=missing.length===2 ? source && sourceFile(source,key) :
         missing[0]===primary ? backup : primary
       check(src && valid(src,sha),'MISSING_OR_CORRUPT')
       // The temporary copy becomes the final file by rename. Count old bytes
@@ -211,7 +231,8 @@ export function linuxArgs(kit,image) {
     image,'-k','5','300','/usr/local/bin/node','/kit/offline-guest.mjs']
 }
 export function sandbox(kit,out) {
-  check([kit,out].every(v=>/^[A-Za-z]:\\[\w .\\-]+$/.test(v)),'PATH')
+  check([kit,out].every(v=>/^[A-Za-z]:\\[\p{L}\p{M}\p{N}_ !.\\-]+$/u.test(v) &&
+    v.slice(3).split('\\').every(part=>part && !/[. ]$/.test(part))),'PATH')
   const map=(src,dst,ro)=>'<MappedFolder><HostFolder>'+src+'</HostFolder><SandboxFolder>C:\\'+dst+
     '</SandboxFolder><ReadOnly>'+ro+'</ReadOnly></MappedFolder>'
   return '<Configuration><MemoryInMB>4096</MemoryInMB><Networking>Disable</Networking>'+
@@ -251,7 +272,19 @@ async function run(root,m) {
       const ctx=spawnSync('docker',['context','inspect','--format','{{.Endpoints.docker.Host}}'],
         {timeout:10000,encoding:'utf8',windowsHide:true})
       check(ctx.status===0 && /^(npipe|unix):/.test(ctx.stdout.trim()),'REMOTE')
-      const r=spawnSync('docker',linuxArgs(kit,m.image),{stdio:'ignore',timeout:330000,windowsHide:true})
+      const endpoint=ctx.stdout.trim()
+      const token='df-'+randomUUID().replaceAll('-','')
+      const args=linuxArgs(kit,m.image)
+      args.splice(1,0,'--name',token,'--label','df.slot='+token)
+      release=false
+      let r
+      try{
+        r=spawnSync('docker',['--host',endpoint,...args],{stdio:'ignore',timeout:330000,windowsHide:true})
+      }finally{
+        release=stopContainer(token,options=>spawnSync('docker',['--host',endpoint,...options],{encoding:'utf8',timeout:10000,windowsHide:true}))
+        if(!release)fs.writeFileSync(path.join(lock,'.docker-pending'),token+'\n'+endpoint,{flag:'wx'})
+      }
+      if(!release)return {status:'BLOCKED',reason:'DOCKER_CLEANUP',cleanup:'PENDING',container:token}
       if(r.status===13) return {status:'BLOCKED',reason:'VERSION_MISMATCH'}
       if(r.status>20 && r.status<=20+m.steps.length) return {status:'FAIL',failedStep:r.status-20}
       return r.status===0?'PASS':{status:'BLOCKED',reason:r.status===12?'GUEST':'RUNNER'}
@@ -263,27 +296,9 @@ async function run(root,m) {
     const exe=path.join(process.env.SystemRoot,'System32','WindowsSandbox.exe')
     check(regular(exe),'SANDBOX')
     release=false
-    const child=spawn(exe,[config],{stdio:'ignore'})
-    let failed=false
-    child.on('error',()=>{failed=true})
-    child.unref()
-    const file=path.join(out,'status')
-    for(let i=0;i<300 && !failed;i++) {
-      await new Promise(resolve=>setTimeout(resolve,1000))
-      if(regular(file) && fs.statSync(file).size<=8) {
-        const value=fs.readFileSync(file,'ascii')
-        if(['PASS','FAIL','BLOCKED'].includes(value)) {
-          for(let attempt=0;attempt<18 && !release;attempt++) {
-            await new Promise(resolve=>setTimeout(resolve,5000))
-            const active=spawnSync(path.join(process.env.SystemRoot,'System32','tasklist.exe'),
-              ['/FI','IMAGENAME eq WindowsSandboxServer.exe'],{encoding:'utf8',windowsHide:true,timeout:8000})
-            release=active.status===0 && !/WindowsSandboxServer/i.test(active.stdout)
-          }
-          return {status:'UNVERIFIED',diagnostic:value,cleanup:release?'CLOSED':'PENDING'}
-        }
-      }
-    }
-    return 'BLOCKED'
+    const result=await sandboxRun(lock,exe,config,path.join(out,'status'))
+    release=result.cleanup==='CLOSED'
+    return result
   } finally {
     if(release) fs.rmSync(lock,{recursive:true,maxRetries:12,retryDelay:250})
   }
@@ -299,6 +314,7 @@ async function main([action,folder,file,approval,source]) {
   cache(root,m,action==='prepare'?source:null)
   const outcome=action==='prepare'?'PREPARED':await run(root,m)
   return {approval,profiles:m.profiles,mode:m.mode,os:m.os,
+    ...(m.profiles[0]==='flutter-app'?{testScope:legacyProbe(m)?'legacy-probe':'suite'}:{}),
     ...(typeof outcome==='string'?{status:outcome}:outcome)}
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
