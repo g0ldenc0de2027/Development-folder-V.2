@@ -231,6 +231,10 @@ test('Wave 2: BM25 search, 3 contrasting Design DNA concepts (<0.35), 7-pass UI 
 
   assert.equal(firstSynth.previews?.length, 3);
   assertSchemaKeys(firstSynth.concepts[0], dnaSchema, 'design.dna.v1');
+  const archetypesData = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'archetypes.json'), 'utf8'));
+  const expectedArchetypeIds = (archetypesData.archetypes || archetypesData).map((a) => a.id).sort();
+  assert.equal(expectedArchetypeIds.length, 18);
+  assert.deepEqual([...dnaSchema.properties.archetype.enum].sort(), expectedArchetypeIds, 'design.dna.v1 archetype enum must match all 18 archetypes.json IDs');
   const regData = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'design-system', 'registry.json'), 'utf8'));
   assertSchemaKeys(regData, regSchema, 'design.registry.v1');
 

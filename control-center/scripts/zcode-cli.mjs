@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,6 +31,25 @@ function stripUnsupportedFlags(args) {
   return cleaned;
 }
 
+function ensureCliCredentialStore(env) {
+  const dataBaseDir = env.ZCODE_DATA_BASE_DIR?.trim() || path.join(os.homedir(), '.zcode-cli-data');
+  env.ZCODE_DATA_BASE_DIR = dataBaseDir;
+
+  if (!env.ZCODE_CREDENTIAL_SECRET && !env.ZCODE_CREDENTIAL_SECRET_FILE) {
+    const secretDir = path.join(dataBaseDir, '.zcode', 'v2');
+    const secretFile = path.join(secretDir, 'credential-secret');
+    if (!fs.existsSync(secretFile)) {
+      fs.mkdirSync(secretDir, { recursive: true });
+      try {
+        fs.writeFileSync(secretFile, crypto.randomBytes(32).toString('hex'), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+      }
+    }
+    env.ZCODE_CREDENTIAL_SECRET_FILE = secretFile;
+  }
+}
+
 const { scriptPath, builtinCfg } = resolveZCodePaths();
 if (!fs.existsSync(scriptPath)) {
   console.error(`ZCode CLI entrypoint not found: ${scriptPath}`);
@@ -41,6 +61,7 @@ if (fs.existsSync(builtinCfg)) {
   env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtinCfg;
   env.ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE = builtinCfg;
 }
+ensureCliCredentialStore(env);
 
 const forwardedArgs = stripUnsupportedFlags(process.argv.slice(2));
 const result = spawnSync(process.execPath, [scriptPath, ...forwardedArgs], {

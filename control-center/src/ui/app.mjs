@@ -553,7 +553,7 @@ function render() {
           <nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
             ${groups.map((g) => {
               const badge = groupBadge(g.id);
-              const isAct = g.id === activeGroupId;
+              const isAct = g.id === activeGroupId && !state.operatorMode;
               return `
                 <button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}">
                   <span>${esc(g.icon || '•')}</span>
@@ -561,6 +561,7 @@ function render() {
                   ${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}
                 </button>`;
             }).join('')}
+            <button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF"><span>📜</span><span>SKILLS &amp; RULES</span></button>
           </nav>
         </div>
 
@@ -601,10 +602,11 @@ function render() {
           <div class="nav-group">
             <div class="nav-group-label">Подразделы (${groupModules.length})</div>
             ${groupModules.map((m) => `
-              <button class="nav-item ${state.activeTab === m.id ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
+              <button class="nav-item ${state.activeTab === m.id && !state.operatorMode ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
                 <span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>
                 ${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}
               </button>`).join('')}
+            <button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">📜</span><span>SKILLS and RULES</span></span></button>
           </div>
 
           <div class="sidebar-foot">
@@ -627,7 +629,7 @@ function render() {
 
           <nav class="cc-compact-nav" aria-label="Подразделы">
             ${groupModules.map((m) => `
-              <button class="btn btn-sm ${state.activeTab === m.id ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
+              <button class="btn btn-sm ${state.activeTab === m.id && !state.operatorMode ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
                 ${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}
               </button>`).join('')}
           </nav>
@@ -642,6 +644,9 @@ function render() {
     <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
   `;
 
+  const syncTopH = () => { const h = root.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); };
+  syncTopH();
+  if (!window.__dfChromeResizeBound) { window.__dfChromeResizeBound = true; const cb = () => { const h = document.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); }; window.addEventListener?.('resize', cb, { passive: true }); if (typeof ResizeObserver === 'function' && root.querySelector?.('.cc-top-chrome')) { new ResizeObserver(cb).observe(root.querySelector('.cc-top-chrome')); } }
   renderToasts();
   const nextLogEl = document.getElementById('main-log-viewer');
   if (nextLogEl && prevLogScroll > 0) nextLogEl.scrollTop = prevLogScroll;

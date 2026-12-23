@@ -26,7 +26,17 @@
         "spatial-glass-chrome",
         "architectural-monochrome",
         "expressive-consumer",
-        "neo-utilitarian-console"
+        "neo-utilitarian-console",
+        "clinical-calm",
+        "ai-agent-workbench",
+        "geospatial-command",
+        "cyber-soc-forensics",
+        "commerce-editorial-luxury",
+        "creator-audio-daw",
+        "biotech-lab-notebook",
+        "civic-gov-accessible",
+        "mobile-fintech-neobank",
+        "industrial-scada-hmi"
       ]
     },
     "direction_lock": { "type": "boolean" },

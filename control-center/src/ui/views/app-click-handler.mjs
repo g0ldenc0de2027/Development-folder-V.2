@@ -120,12 +120,22 @@ export function registerAppClickHandler({
         const kind = btn.dataset.kind;
         closeCmdPalette({ restoreFocus: false });
         if (kind === 'switch-tab') {
+          state.signalsDrawerOpen = false;
+          state.selectedTicketId = null;
+          state.operatorMode = false;
           setActiveTab(btn.dataset.tab);
           render();
           if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
             ensureAnalyticsHydrated();
           }
           return;
+        }
+        if (kind === 'open-skills-rules') {
+          state.signalsDrawerOpen = false;
+          state.selectedTicketId = null;
+          state.operatorMode = true;
+          state.operatorScreen = 'skills-rules';
+          return render();
         }
         if (kind === 'quick-tool') {
           const toolName = btn.dataset.tool;
@@ -146,27 +156,32 @@ export function registerAppClickHandler({
           return addToast(`Выполнено: ${toolName}`);
         }
         if (kind === 'open-add-provider') {
+          state.operatorMode = false;
           setActiveTab('fleet-models');
           state.addProviderModal = true;
           return render();
         }
         if (kind === 'open-add-extension') {
+          state.operatorMode = false;
           setActiveTab('extensions-system');
           state.addExtensionModal = true;
           return render();
         }
         if (kind === 'open-ticket') {
+          state.operatorMode = false;
           setActiveTab('queue-workbenches');
           state.selectedTicketId = btn.dataset.ticket;
           return render();
         }
         if (kind === 'jump-extension') {
+          state.operatorMode = false;
           setActiveTab('extensions-system');
           return render();
         }
         if (kind === 'todo-quick-add') {
           const rawInput = btn.dataset.rawInput || '';
           if (!rawInput) return render();
+          state.operatorMode = false;
           state.todo.listId = null;
           state.todo.smartList = 'my_day';
           state.todo.search = '';
@@ -180,6 +195,7 @@ export function registerAppClickHandler({
         }
         if (kind === 'todo-jump-task') {
           const targetId = btn.dataset.todoId || null;
+          state.operatorMode = false;
           state.todo.selectedTaskId = targetId;
           setActiveTab('todo-planner');
           if (targetId && !(state.todo.data?.tasks || []).some((t) => t.id === targetId)) {
@@ -198,6 +214,7 @@ export function registerAppClickHandler({
       if (action === 'switch-group') {
         state.signalsDrawerOpen = false;
         state.selectedTicketId = null;
+        state.operatorMode = false;
         setActiveGroup(btn.dataset.group);
         render();
         if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
@@ -213,6 +230,7 @@ export function registerAppClickHandler({
       if (action === 'switch-tab') {
         state.signalsDrawerOpen = false;
         state.selectedTicketId = null;
+        state.operatorMode = false;
         setActiveTab(btn.dataset.tab);
         render();
         if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
@@ -223,6 +241,14 @@ export function registerAppClickHandler({
           await refreshDashboard(true);
         }
         return;
+      }
+
+      if (action === 'open-skills-rules') {
+        state.signalsDrawerOpen = false;
+        state.selectedTicketId = null;
+        state.operatorMode = true;
+        state.operatorScreen = 'skills-rules';
+        return render();
       }
 
       if (action === 'toggle-operator-mode') {
@@ -238,6 +264,7 @@ export function registerAppClickHandler({
       if (action === 'set-operator-screen') {
         const nextScreen = btn.dataset.screen || 'today';
         if (OPERATOR_SCREENS.some((s) => s.id === nextScreen)) {
+          state.operatorMode = true;
           state.operatorScreen = nextScreen;
         }
         return render();
