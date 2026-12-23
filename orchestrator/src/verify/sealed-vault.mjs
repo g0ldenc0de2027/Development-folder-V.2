@@ -232,6 +232,9 @@ export class BugOutbox {
     try {
       // Persistent snapshots are flushed before publication, so sustained writers can wait several seconds.
       lock.exec(`PRAGMA busy_timeout = ${BUG_OUTBOX_LOCK_TIMEOUT_MS};`);
+      // Initialize even a legacy zero-byte sidecar before the first snapshot read.
+      // SQLite owns the file lock; the table never stores application data.
+      lock.exec('CREATE TABLE IF NOT EXISTS publication_lock (id INTEGER PRIMARY KEY)');
       return withImmediateTx(lock, () => {
         const bugs = readBugSnapshot(this.#persistFile);
         const result = change(bugs);

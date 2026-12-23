@@ -402,12 +402,69 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
   return run;
 }
 
+let activeAppModalId = '';
+let appModalReturnFocus = null;
+const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal'];
+
+function openAppModalKey(s) {
+  return APP_MODAL_KEYS.find((k) => Boolean(s[k])) || '';
+}
+
+function describeFocusTarget(el) {
+  if (!el || el === document.body) return null;
+  const id = el.id || '';
+  const action = el.dataset?.action || el.closest?.('[data-action]')?.dataset?.action || '';
+  const attrs = {};
+  if (el.attributes) {
+    for (const attr of el.attributes) {
+      if (attr.name?.startsWith('data-') && attr.name !== 'action') attrs[attr.name] = attr.value;
+    }
+  }
+  return (id || action || Object.keys(attrs).length) ? { id, action, attrs } : null;
+}
+
+function resolveFocusTarget(desc) {
+  if (!desc) return null;
+  if (desc.id) {
+    const byId = document.getElementById?.(desc.id);
+    if (byId) return byId;
+  }
+  if (desc.action) {
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(desc.action) : String(desc.action).replace(/"/g, '\\"');
+    const sel = `[data-action="${escaped}"]`;
+    if (typeof document.querySelectorAll !== 'function') return document.querySelector?.(sel) || null;
+    const candidates = [...document.querySelectorAll(sel)];
+    const attrs = Object.entries(desc.attrs || {});
+    const matched = attrs.length ? candidates.find((el) => attrs.every(([k, v]) => el.getAttribute?.(k) === v)) : null;
+    return matched || candidates[0] || null;
+  }
+  return null;
+}
+
+function focusFirstInAppModal() {
+  const modal = typeof document.querySelectorAll === 'function'
+    ? [...document.querySelectorAll('.modal[role="dialog"]')].pop()
+    : document.querySelector?.('.modal[role="dialog"]');
+  if (!modal) return;
+  const pick = (sel) => (typeof modal.querySelectorAll === 'function' ? [...modal.querySelectorAll(sel)] : (modal.querySelector?.(sel) ? [modal.querySelector(sel)] : []));
+  const fields = pick('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])');
+  const controls = fields.length ? fields : pick('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+  const target = controls[0] || modal;
+  if (typeof target.focus === 'function') target.focus();
+}
+
 function render() {
   const root = document.getElementById('app-root');
   if (!root) return;
   if (!state.dashboard) {
     root.innerHTML = `<div class="boot-loader"><div class="boot-spinner"></div><div>Подключение к DF Control Center...</div></div>`;
     return;
+  }
+  const nextModalId = openAppModalKey(state);
+  const prevModalId = activeAppModalId;
+  if (nextModalId && !prevModalId) {
+    const opener = describeFocusTarget(document.activeElement);
+    if (opener) appModalReturnFocus = opener;
   }
 
   const prevLogEl = document.getElementById('main-log-viewer');
@@ -604,6 +661,15 @@ function render() {
     restoreFocusAfterCmdk = false;
     lastCmdkFocusDesc = null;
   }
+  if (nextModalId) {
+    if (nextModalId !== prevModalId) focusFirstInAppModal();
+    activeAppModalId = nextModalId;
+  } else if (prevModalId) {
+    activeAppModalId = '';
+    const target = resolveFocusTarget(appModalReturnFocus);
+    appModalReturnFocus = null;
+    if (typeof target?.focus === 'function') target.focus();
+  }
 }
 
 function syncCardFreeModelHighlight(cardEl) {
@@ -704,7 +770,7 @@ async function callTodo(action, payload = {}, { renderAfter = true } = {}) {
     ...buildTodoFilterArgs(),
     ...payload,
   });
-  if (mySeq !== todoCallSeq && action === 'query') {
+  if (mySeq !== todoCallSeq) {
     return res;
   }
   const hasNarrowFilter = Boolean(
@@ -846,18 +912,19 @@ document.addEventListener('keydown', (ev) => {
   const isKeyQ = ev.code === 'KeyQ' || ev.key.toLowerCase() === 'q';
   const isKeyZ = ev.code === 'KeyZ' || ev.key.toLowerCase() === 'z';
 
+  if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+    ev.preventDefault();
+    const ids = OPERATOR_SCREENS.map((s) => s.id);
+    const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
+    const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
+    state.operatorScreen = ids[nextIdx];
+    render();
+    document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
+    return;
+  }
+
   if ((ev.ctrlKey || ev.metaKey) && isKeyK) {
     ev.preventDefault();
-    if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-      ev.preventDefault();
-      const ids = OPERATOR_SCREENS.map((s) => s.id);
-      const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
-      const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
-      state.operatorScreen = ids[nextIdx];
-      render();
-      document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
-      return;
-    }
     if (state.cmdPaletteOpen) {
       closeCmdPalette({ restoreFocus: true });
       render();
@@ -953,20 +1020,12 @@ document.addEventListener('keydown', (ev) => {
     } else if (ev.key === 'Escape') {
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') && ae.id !== 'cmdk-search-input') {
-        ae.blur();
-        return;
+        if (!hasOpenModal()) {
+          ae.blur();
+          return;
+        }
       }
-      if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-      ev.preventDefault();
-      const ids = OPERATOR_SCREENS.map((s) => s.id);
-      const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
-      const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
-      state.operatorScreen = ids[nextIdx];
-      render();
-      document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
-      return;
-    }
-    if (state.cmdPaletteOpen) {
+      if (state.cmdPaletteOpen) {
         closeCmdPalette({ restoreFocus: true });
         return render();
       }

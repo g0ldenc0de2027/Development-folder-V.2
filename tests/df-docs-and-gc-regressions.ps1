@@ -168,6 +168,40 @@ foreach ($docPair in @(
     }
 }
 
+# 1b. Docs SSOT parity guard (MCP toolCount, local KB accepted count, control-center Node engine)
+$capMap = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8))
+$expectedMcpCount = [int]$capMap.layerA.mcp.toolCount
+$kbCat = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $repoRoot 'knowledge/catalog.json'), $utf8))
+$expectedKbAccepted = @($kbCat.records | Where-Object { $_.status -eq 'accepted' }).Count
+$ccPkg = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $repoRoot 'control-center/package.json'), $utf8))
+$expectedNodeMin = (([string]$ccPkg.engines.node) -replace '^[<>=\s]+', '').Trim()
+
+$mcpParityDocs = @(
+    'README.md',
+    'docs/handoff.md',
+    'docs/roadmap.md',
+    'docs/studio-v3-guide.ru.md',
+    'docs/studio-v3-guide.en.md',
+    'spec/СОСТОЯНИЕ.md',
+    'spec/ТЗ.md'
+)
+$mcpCountPattern = "(?i)(?:(?<!\d)" + $expectedMcpCount + "(?!\d)[^\r\n]{0,60}(?:инструмент|tools|hash-pinned|MCP)|(?:инструмент|tools|toolCount)[^\r\n]{0,60}(?<!\d)" + $expectedMcpCount + "(?!\d))"
+$kbCountPattern = "(?i)(?<!\d)" + $expectedKbAccepted + "(?!\d)[^\r\n]{0,30}(?:принят|accepted|локальн|local)"
+foreach ($relDoc in $mcpParityDocs) {
+    $docText = [IO.File]::ReadAllText((Join-Path $repoRoot $relDoc), $utf8)
+    Assert-That ($docText -match $mcpCountPattern) "DOCS-SSOT: $relDoc references live MCP toolCount=$expectedMcpCount in context"
+}
+foreach ($relDoc in @('README.md', 'docs/handoff.md', 'docs/studio-v3-guide.ru.md', 'docs/studio-v3-guide.en.md', 'spec/СОСТОЯНИЕ.md')) {
+    $docText = [IO.File]::ReadAllText((Join-Path $repoRoot $relDoc), $utf8)
+    Assert-That ($docText -match $kbCountPattern) "DOCS-SSOT: $relDoc references live local KB accepted count=$expectedKbAccepted in context"
+}
+$devDocText = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/development.md'), $utf8)
+Assert-That ($devDocText.Contains("Node >= $expectedNodeMin")) "DOCS-SSOT: docs/development.md matches control-center engines.node (>=$expectedNodeMin)"
+foreach ($relDoc in @('docs/studio-v3-guide.ru.md', 'docs/studio-v3-guide.en.md')) {
+    $docText = [IO.File]::ReadAllText((Join-Path $repoRoot $relDoc), $utf8)
+    Assert-That (-not $docText.Contains('capability-map.json#L18')) "DOCS-SSOT: $relDoc does not use stale #L18 anchor"
+}
+
 # 2. Isolated df task gc fixture (eligible merged vs active worktree vs unmerged vs T-013/quarantine)
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('df-gc-' + [guid]::NewGuid().ToString('N'))
 New-GitFixtureTempDirectory $fixtureRoot

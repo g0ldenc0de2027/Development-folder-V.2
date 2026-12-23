@@ -466,6 +466,11 @@ function Invoke-RegressionSuitePool {
 
                     $elapsed = $slot.Stopwatch.Elapsed.TotalSeconds
                     Write-Output ("=== SUITE {0} ({1:N1}s, exit={2}) ===" -f $slot.Suite.Name, $elapsed, $exitCode)
+                    if ($timedOut) {
+                        $outBytes = if ($slot.OutTask.IsCompletedSuccessfully) { [Text.Encoding]::UTF8.GetByteCount($stdout) } else { -1 }
+                        $errBytes = if ($slot.ErrTask.IsCompletedSuccessfully) { [Text.Encoding]::UTF8.GetByteCount($stderr) } else { -1 }
+                        Write-Output ("TIMEOUT DIAGNOSTICS: captured stdoutBytes={0}; stderrBytes={1} (-1 = stream did not drain); drainCompleted={2}" -f $outBytes, $errBytes, $drained)
+                    }
                     if (-not [string]::IsNullOrWhiteSpace($stdout)) {
                         Write-Output $stdout.TrimEnd("`r", "`n")
                     }
@@ -661,6 +666,9 @@ try {
         @{ Script = 'tests/project-cost-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-progress-regressions.ps1'; Args = @() }
         @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
+        @{ Script = 'tests/df-audit-registry-checks.ps1'; Args = @() }
+        @{ Script = 'tests/df-anti-fake-green-checks.ps1'; Args = @() }
+        @{ Script = 'tests/df-layer-boundary-checks.ps1'; Args = @() }
     ) | ForEach-Object {
         [pscustomobject]@{
             Name           = [IO.Path]::GetFileName($_.Script)

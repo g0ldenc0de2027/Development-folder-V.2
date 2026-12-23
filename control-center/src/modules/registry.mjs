@@ -1,6 +1,13 @@
-import crypto from 'node:crypto';
 import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
+import {
+  normalizeToolName,
+  requiresAppToken,
+  requiresExtensionConfirmation,
+  resolveToolAuthClass,
+  timingSafeTokenMatch,
+  validateToolAuthPolicyDeclaration,
+} from '../core/tool-auth-policy.mjs';
 
 function validateSchemaValue(toolName, schema, value, propPath = '') {
   if (!schema || typeof schema !== 'object' || value === undefined) return;
@@ -104,93 +111,6 @@ export function validateToolArgs(toolName, schema, rawArgs = {}) {
   return cleanArgs;
 }
 
-function timingSafeTokenMatch(expectedToken, providedToken) {
-  if (typeof expectedToken !== 'string' || !expectedToken || typeof providedToken !== 'string' || !providedToken) {
-    return false;
-  }
-  const a = Buffer.from(expectedToken, 'utf8');
-  const b = Buffer.from(providedToken, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
-const ALWAYS_MUTATING_TOOLS = new Set([
-  'app_rebuild_panel',
-  'app_register_extension',
-  'app_remove_extension',
-  'app_delete_ai_ticket',
-  'app_create_ai_ticket',
-  'app_update_agent_config',
-  'app_register_provider',
-  'app_remove_provider',
-  'app_update_policies',
-  'app_update_model_pricing',
-  'app_ticket_action',
-  'app_run_extension',
-  'app_wave_action',
-  'app_save_project_plan',
-]);
-
-function isMutatingInvocation(name, args) {
-  if (ALWAYS_MUTATING_TOOLS.has(name)) return true;
-  if (name === 'app_backup_action') return args.action === 'backup_run';
-  if (name === 'app_kb_action') {
-    const a = args?.action;
-    if (['rebuild_index', 'vault_connect', 'vault_disconnect', 'vault_rebind', 'inbox_triage', 'vault_pick_folder'].includes(a)) {
-      return true;
-    }
-    if (a === 'promote' && args?.dryRun !== true) return true;
-    return false;
-  }
-  if (name === 'app_df_task_action') return args.action === 'task_new_create' || args.action === 'task_sync';
-  if (name === 'app_factory_action') return args.action === 'scaffold_create' || args.action === 'agents_sync_apply';
-  if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
-  if (name === 'app_template_action') return args.action === 'upgrade_apply';
-  if (name === 'app_project_analytics_query') return Boolean(args.autoStart) || args.action === 'refresh' || args.action === 'sync';
-  if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
-  if (name === 'app_mimo_desktop_gateway') return ['talk', 'report_event'].includes(args.action);
-  if (name === 'app_cache_engine_action') return ['cas_get', 'cas_put', 'cas_prune', 'clear_local_cache', 'lint_prefix', 'compress_output'].includes(args.action);
-  if (name === 'app_todo_action') return !['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status'].includes(args.action);
-  if (name === 'app_token_craft_guard_config') return args.action === 'update';
-  return false;
-}
-
-async function requiresExplicitConfirmation(name, args, ctx) {
-  if (name === 'app_backup_action') return args.action === 'backup_run';
-  if (name === 'app_kb_action') {
-    return ['vault_rebind', 'vault_disconnect'].includes(args?.action)
-      || (args?.action === 'promote' && args?.dryRun === false);
-  }
-  if (
-    name === 'app_rebuild_panel' ||
-    name === 'app_register_extension' ||
-    name === 'app_remove_extension' ||
-    name === 'app_delete_ai_ticket'
-  ) {
-    return true;
-  }
-  if (name === 'app_create_ai_ticket') return Boolean(args.runImmediately);
-  if (name === 'app_df_task_action') return args.action === 'task_new_create';
-  if (name === 'app_factory_action') return args.action === 'scaffold_create';
-  if (name === 'app_wave_action') return ['run_wave', 'stop_process', 'emergency_stop_all'].includes(args.action);
-  if (name === 'app_project_viewer_action') return ['start', 'restart', 'stop'].includes(args.action);
-  if (name === 'app_template_action') return args.action === 'upgrade_apply';
-  if (name === 'app_engineering_check') return args.check === 'run_quality_gate';
-  if (name === 'app_mimo_desktop_gateway') return args.action === 'talk';
-  if (name === 'app_cache_engine_action') return args.action === 'clear_local_cache';
-  if (name === 'app_todo_action') return args.action === 'send_to_df_kb' || args.action === 'hotkey_start' || args.action === 'import_json';
-  if (name === 'app_run_extension') {
-    const extId = String(args.extensionId || '').trim();
-    if (!ctx?.store) return true;
-    const repoExt = await ctx.store.readRepoExtensions().catch(() => ({ extensions: [] }));
-    const cfg = await ctx.store.readControlConfig().catch(() => ({ customExtensions: [] }));
-    const all = [...(repoExt.extensions || []), ...(cfg.customExtensions || [])];
-    const match = all.find((e) => e?.id === extId);
-    return !match || match.ctrl03Safe !== true;
-  }
-  return false;
-}
-
 /**
  * Central pluggable module registry for DF Control Center.
  * Adding a new module = implement the ControlModule contract and register it here.
@@ -200,7 +120,9 @@ export class ModuleRegistry {
     this.modules = [];
     this.modulesById = new Map();
     this.toolToHandler = new Map();
+    this.toolNamesNormalized = new Set();
     this.toolDefinitions = [];
+    this.auditUnclassifiedCalls = 0;
 
     for (const mod of modules) {
       this.register(mod);
@@ -214,21 +136,34 @@ export class ModuleRegistry {
     if (this.modulesById.has(mod.id)) {
       throw new Error(`DUPLICATE_MODULE_ID:${mod.id}`);
     }
-    this.modules.push(mod);
-    this.modulesById.set(mod.id, mod);
-
     const tools = Array.isArray(mod.tools) ? mod.tools : [];
+    // Validate ALL tools in a pre-pass so a rejected module never leaves partial state.
+    const stagedEntries = [];
+    const batchNamesNorm = new Set();
     for (const tool of tools) {
       if (!tool?.name || typeof tool.handler !== 'function') {
         throw new Error(`INVALID_TOOL_IN_MODULE:${mod.id}`);
       }
-      if (this.toolToHandler.has(tool.name)) {
+      const normName = normalizeToolName(tool.name);
+      if (this.toolToHandler.has(tool.name) || this.toolNamesNormalized.has(normName) || batchNamesNorm.has(normName)) {
         throw new Error(`DUPLICATE_TOOL_NAME:${tool.name}`);
       }
+      const declaredAuthPolicy = tool.authPolicy !== undefined
+        ? validateToolAuthPolicyDeclaration(tool.name, tool.authPolicy)
+        : null;
+      batchNamesNorm.add(normName);
+      stagedEntries.push({ tool, normName, declaredAuthPolicy });
+    }
+
+    this.modules.push(mod);
+    this.modulesById.set(mod.id, mod);
+    for (const { tool, normName, declaredAuthPolicy } of stagedEntries) {
+      this.toolNamesNormalized.add(normName);
       this.toolToHandler.set(tool.name, {
         module: mod,
         handler: tool.handler,
         inputSchema: tool.inputSchema || { type: 'object', properties: {} },
+        authPolicy: declaredAuthPolicy,
       });
       this.toolDefinitions.push({
         moduleId: mod.id,
@@ -249,17 +184,52 @@ export class ModuleRegistry {
     return this.toolToHandler.has(name);
   }
 
+  getAuthCoverageReport() {
+    const unclassifiedTools = [];
+    let manifestCovered = 0;
+    let moduleCovered = 0;
+    for (const def of this.toolDefinitions) {
+      const entry = this.toolToHandler.get(def.name);
+      const res = resolveToolAuthClass(def.name, {}, entry?.authPolicy || null);
+      if (!res.classified) unclassifiedTools.push(def.name);
+      else if (res.source === 'module') moduleCovered++;
+      else if (res.source === 'manifest') manifestCovered++;
+      else unclassifiedTools.push(def.name);
+    }
+    return {
+      totalTools: this.toolDefinitions.length,
+      moduleCovered,
+      manifestCovered,
+      unclassifiedTools,
+      coveragePct: this.toolDefinitions.length === 0 ? 100 : Math.round(((moduleCovered + manifestCovered) / this.toolDefinitions.length) * 1000) / 10,
+      auditUnclassifiedCalls: this.auditUnclassifiedCalls,
+    };
+  }
+
+  isReadOnlyInvocation(name, args = {}) {
+    const entry = this.toolToHandler.get(name);
+    if (!entry) return false;
+    const cleanArgs = validateToolArgs(name, entry.inputSchema, args);
+    const { authClass } = resolveToolAuthClass(name, cleanArgs, entry.authPolicy);
+    return authClass === 'public-read' || authClass === 'authenticated-read';
+  }
+
   async invokeTool(name, args = {}, ctx = {}) {
     const entry = this.toolToHandler.get(name);
     if (!entry) {
       throw new Error(`UNKNOWN_TOOL:${name}`);
     }
     const cleanArgs = validateToolArgs(name, entry.inputSchema, args);
-    if (isMutatingInvocation(name, cleanArgs)) {
+    const decision = resolveToolAuthClass(name, cleanArgs, entry.authPolicy || null);
+    if (!decision.classified) {
+      this.auditUnclassifiedCalls++;
+    }
+    const mustAuth = requiresAppToken(decision.authClass);
+    if (mustAuth) {
       if (!timingSafeTokenMatch(ctx?.sessionToken, args?._appToken)) {
         throw new Error(`WRITE_ACTION_UNAUTHORIZED:${name}`);
       }
-      if (await requiresExplicitConfirmation(name, cleanArgs, ctx)) {
+      if (decision.authClass === 'confirmed-write' || (await requiresExtensionConfirmation(name, cleanArgs, ctx))) {
         if (args?.confirmAction !== true) {
           throw new Error(`CONFIRMATION_REQUIRED:${name}`);
         }

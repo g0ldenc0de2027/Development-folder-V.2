@@ -12,6 +12,7 @@ function Assert-That([bool]$Condition, [string]$Name) {
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $readinessScript = Join-Path $repoRoot 'scripts/studio-readiness.ps1'
 
+# Only stdout carries the JSON contract. Keep native diagnostics on stderr.
 # 1. Live repository readiness scorecard passes (ready or attention) and leaks zero host paths
 $hasUiBundle = [IO.File]::Exists((Join-Path $repoRoot 'control-center/dist/app.html'))
 $liveOut = @(& $readinessScript -ProjectRoot $repoRoot -Json)
@@ -39,7 +40,7 @@ if ($hasUiBundle) {
         ($liveJsonText -notmatch '[A-Za-z]:\\')
     ) "Wave 4 / D03: studio-readiness.ps1 reports shell-only attention when UI bundle is not built and zero drive paths"
     $PSNativeCommandUseErrorActionPreference = $false
-    $reqFullOut = @(& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $repoRoot -Profile full-with-ui -Json 2>&1)
+    $reqFullOut = @(& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $repoRoot -Profile full-with-ui -Json)
     $reqFullExit = $LASTEXITCODE
     $reqFullObj = ($reqFullOut -join "`n") | ConvertFrom-Json
     Assert-That ($reqFullExit -eq 1 -and $reqFullObj.overallStatus -ceq 'blocked' -and $reqFullObj.pillars.packaging.status -ceq 'fail') 'D03: explicit -Profile full-with-ui blocks when UI bundle is missing'
@@ -62,24 +63,26 @@ try {
     $seedTamperJs = @"
 import { ArbiterLedger } from './orchestrator/src/ledger/state-machine.mjs';
 import { DatabaseSync } from 'node:sqlite';
-const l = new ArbiterLedger(process.argv[1]);
+const l = new ArbiterLedger(process.argv[2]);
 l.enqueueTask({ taskId: 'T-RDY-1', projectId: 'p-rdy', title: 'Tamper check', baseSha: '0'.repeat(40) });
 l.close();
-const raw = new DatabaseSync(process.argv[1]);
+const raw = new DatabaseSync(process.argv[2]);
 raw.prepare("UPDATE events SET payload_json = '{\"bad\":1}' WHERE seq = 1").run();
 raw.close();
 "@
-    Push-Location $tmp
-    try {
-        & $nodeBin --disable-warning=ExperimentalWarning -e $seedTamperJs $dbPath
-        if ($LASTEXITCODE -ne 0) { throw 'Failed seeding tampered ARBITER fixture' }
-    } finally {
-        Pop-Location
-    }
+    $seedPath = Join-Path $tmp 'seed-corrupt-ledger.mjs'
+    [IO.File]::WriteAllText($seedPath, $seedTamperJs, $utf8)
+    & $nodeBin --disable-warning=ExperimentalWarning $seedPath $dbPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed seeding ARBITER fixture (exit=$LASTEXITCODE)" }
+
+    $doctorOut = & $nodeBin --disable-warning=ExperimentalWarning (Join-Path $tmp 'orchestrator/src/cli.mjs') doctor --project-root $tmp --json
+    $doctorExit = $LASTEXITCODE
+    $doctorState = (($doctorOut -join "`n") | ConvertFrom-Json).status
+    Assert-That ($doctorExit -eq 2 -and $doctorState -ceq 'corrupt') "T-460: fixture doctor exit=$doctorExit state=$doctorState"
 
     $pwshExe = (Get-Process -Id $PID).Path
     $PSNativeCommandUseErrorActionPreference = $false
-    $blkOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File (Join-Path $tmp 'scripts/studio-readiness.ps1') -ProjectRoot $tmp -Json 2>&1)
+    $blkOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File (Join-Path $tmp 'scripts/studio-readiness.ps1') -ProjectRoot $tmp -Json)
     $blkExit = $LASTEXITCODE
     $blkObj = ($blkOut -join "`n") | ConvertFrom-Json
     Assert-That (
@@ -87,14 +90,14 @@ raw.close();
         $blkObj.overallStatus -ceq 'blocked' -and
         $blkObj.pillars.arbiter.status -ceq 'fail' -and
         $blkObj.pillars.arbiter.state -ceq 'corrupt'
-    ) 'Wave 4: studio-readiness.ps1 fails closed (overall=blocked) when ARBITER hash-chain is corrupt'
+    ) "Wave 4: corrupt ledger blocks readiness (exit=$blkExit overall=$($blkObj.overallStatus) arbiter=$($blkObj.pillars.arbiter.status) state=$($blkObj.pillars.arbiter.state))"
 
     # 3. Audit A3 Wave D (T-454) D03: empty dir with 0-byte app.html is BLOCKED, corrupt app.html is BLOCKED, explicit -Profile minimal passes
     $emptyRoot = Join-Path $tmp 'empty-shell'
     [void][IO.Directory]::CreateDirectory((Join-Path $emptyRoot 'control-center/dist'))
     [IO.File]::WriteAllBytes((Join-Path $emptyRoot 'control-center/dist/app.html'), [byte[]]@())
     $PSNativeCommandUseErrorActionPreference = $false
-    $empOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Json 2>&1)
+    $empOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Json)
     $empExit = $LASTEXITCODE
     $empObj = ($empOut -join "`n") | ConvertFrom-Json
     Assert-That (
@@ -107,7 +110,7 @@ raw.close();
     ) 'D03: empty dir with 0-byte app.html is blocked fail-closed'
 
     [IO.File]::WriteAllText((Join-Path $emptyRoot 'control-center/dist/app.html'), ('x' * 2048))
-    $badOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Json 2>&1)
+    $badOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Json)
     $badExit = $LASTEXITCODE
     $badObj = ($badOut -join "`n") | ConvertFrom-Json
     Assert-That (
@@ -116,7 +119,7 @@ raw.close();
         $badObj.pillars.packaging.uiReason -ceq 'invalid_bundle_markup'
     ) 'D03: corrupt app.html markup is blocked fail-closed'
 
-    $minOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Profile minimal -Json 2>&1)
+    $minOut = @(& $pwshExe -NoLogo -NoProfile -NonInteractive -File $readinessScript -ProjectRoot $emptyRoot -Profile minimal -Json)
     $minExit = $LASTEXITCODE
     $minText = $minOut -join "`n"
     $minObj = $minText | ConvertFrom-Json
