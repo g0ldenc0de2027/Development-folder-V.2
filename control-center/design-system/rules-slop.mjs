@@ -414,33 +414,240 @@ export const RUBRIC_AXIS_RULES = Object.freeze(
 const RULE_BY_ID = new Map(SLOP_RULES.map((r) => [r.id, r]));
 
 export function computeIndependentRubric(findings = [], { contrastPass = true } = {}) {
+  const list = Array.isArray(findings) ? findings : [];
   const scores = {};
   for (const axis of RUBRIC_AXES) {
     scores[axis] = 4;
   }
   const seenPerAxis = new Map(RUBRIC_AXES.map((a) => [a, new Set()]));
-  for (const f of findings) {
+  for (const f of list) {
+    if (!f || typeof f !== 'object') continue;
     const id = f.rule || f.rule_id;
     const rule = RULE_BY_ID.get(id);
     if (!rule) continue;
     const bucket = seenPerAxis.get(rule.axis);
     if (!bucket || bucket.has(id)) continue;
     bucket.add(id);
-    const isBlocker = Boolean(f.blocker ?? (f.severity === 'blocker') ?? rule.blocker);
+    const isBlocker =
+      typeof f.blocker === 'boolean'
+        ? f.blocker
+        : f.severity !== undefined && f.severity !== null
+          ? f.severity === 'blocker'
+          : rule.blocker === true;
     const penalty = isBlocker ? 2 : 1;
     scores[rule.axis] = Math.max(0, scores[rule.axis] - penalty);
   }
   if (!contrastPass) {
     scores.accessibility = Math.min(scores.accessibility, 1);
   }
-  if (findings.some((f) => (f.rule || f.rule_id) === 'DS-SLOP-08')) {
+  if (list.some((f) => f && (f.rule || f.rule_id) === 'DS-SLOP-08')) {
     scores.truthfulness = 0;
+  }
+  for (const axis of RUBRIC_AXES) {
+    const n = Number(scores[axis]);
+    scores[axis] = Number.isFinite(n) ? Math.max(0, Math.min(4, n)) : 0;
   }
   return scores;
 }
 
 function stripCssComments(s) {
-  return s.replace(/\/\*[\s\S]*?\*\//g, '');
+  return String(s || '').replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+function applyBidiSafeSuppression(rawCss) {
+  const lines = String(rawCss || '').split('\n');
+  const strippedLines = [];
+  const bidiCommentLines = [];
+  let inComment = false;
+  let commentHasBidi = false;
+
+  for (const line of lines) {
+    let out = '';
+    let lineHasBidi = false;
+    let i = 0;
+    while (i < line.length) {
+      if (inComment) {
+        const end = line.indexOf('*/', i);
+        if (end === -1) {
+          if (/bidi-safe/i.test(line.slice(i))) commentHasBidi = true;
+          i = line.length;
+        } else {
+          if (/bidi-safe/i.test(line.slice(i, end))) commentHasBidi = true;
+          inComment = false;
+          if (commentHasBidi) lineHasBidi = true;
+          commentHasBidi = false;
+          out += ' ';
+          i = end + 2;
+        }
+      } else {
+        const start = line.indexOf('/*', i);
+        if (start === -1) {
+          out += line.slice(i);
+          i = line.length;
+        } else {
+          out += line.slice(i, start);
+          inComment = true;
+          i = start + 2;
+        }
+      }
+    }
+    strippedLines.push(out);
+    bidiCommentLines.push(lineHasBidi);
+  }
+
+  const suppressed = new Array(lines.length).fill(false);
+  for (let li = 0; li < lines.length; li++) {
+    if (!bidiCommentLines[li]) continue;
+    if (strippedLines[li].trim() !== '') {
+      // Inline `/* bidi-safe */` suppresses its own declaration line.
+      suppressed[li] = true;
+    } else {
+      // Standalone `/* bidi-safe */` suppresses the next non-empty code line.
+      let next = li + 1;
+      while (next < lines.length && strippedLines[next].trim() === '') next++;
+      if (next < lines.length) suppressed[next] = true;
+    }
+  }
+  return strippedLines.map((line, idx) => (suppressed[idx] ? '' : line)).join('\n');
+}
+
+function extractCssDeclarationValues(cssText) {
+  const text = String(cssText || '');
+  const values = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let quote = '';
+  let inValue = false;
+  let valueStart = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth--;
+      i++;
+      continue;
+    }
+    if (parenDepth === 0) {
+      if (ch === '{') {
+        braceDepth++;
+        inValue = false;
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (inValue && braceDepth > 0) values.push(text.slice(valueStart, i));
+        inValue = false;
+        if (braceDepth > 0) braceDepth--;
+        i++;
+        continue;
+      }
+      if (ch === ':' && braceDepth > 0 && !inValue) {
+        inValue = true;
+        valueStart = i + 1;
+        i++;
+        continue;
+      }
+      if (ch === ';') {
+        if (inValue && braceDepth > 0) values.push(text.slice(valueStart, i));
+        inValue = false;
+        i++;
+        continue;
+      }
+    }
+    i++;
+  }
+  if (inValue && valueStart < text.length) values.push(text.slice(valueStart));
+  return values;
+}
+
+function maskCssFunctionCalls(value, names) {
+  const text = String(value || '');
+  const re = new RegExp(`\\b(?:${names.join('|')})\\s*\\(`, 'gi');
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index;
+    let j = m.index + m[0].length;
+    let depth = 1;
+    while (j < text.length && depth > 0) {
+      if (text[j] === '(') depth++;
+      else if (text[j] === ')') depth--;
+      j++;
+    }
+    out += `${text.slice(last, start)} `;
+    last = j;
+    re.lastIndex = j;
+  }
+  return out + text.slice(last);
+}
+
+function countColorLiteralsInValue(rawValue) {
+  let value = String(rawValue || '').replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ' ');
+  value = maskCssFunctionCalls(value, ['url']);
+  value = stripCssComments(value);
+
+  let count = 0;
+  const fnRe = /\b(?:rgba?|hsla?)\s*\(/gi;
+  let m;
+  while ((m = fnRe.exec(value)) !== null) {
+    const start = m.index + m[0].length;
+    let j = start;
+    let depth = 1;
+    while (j < value.length && depth > 0) {
+      if (value[j] === '(') depth++;
+      else if (value[j] === ')') depth--;
+      j++;
+    }
+    const inner = value.slice(start, depth === 0 ? j - 1 : j);
+    // Skip tokenized color expressions like rgb(var(--df-accent-rgb)).
+    if (!/\bvar\s*\(/i.test(inner)) count++;
+    fnRe.lastIndex = j;
+  }
+
+  const withoutVar = maskCssFunctionCalls(value, ['var']);
+  const hexRe = /#(?:[0-9a-fA-F]{3,8})(?![0-9a-fA-F_-])/g;
+  count += (withoutVar.match(hexRe) || []).length;
+  return count;
+}
+
+function hasEyebrowSpamMarkup(markup) {
+  if (!markup) return false;
+  for (const m of markup.matchAll(/\bclass(?:Name)?\s*=\s*["']([^"']*)["']/gi)) {
+    const cls = m[1] || '';
+    if (/\beyebrow\b/i.test(cls) && /\buppercase\b/i.test(cls) && /\btracking-/i.test(cls)) return true;
+  }
+  return false;
+}
+
+function hasAllCapsBodyMarkup(markup) {
+  if (!markup) return false;
+  for (const m of markup.matchAll(/<(?:p|div)\b[^>]*>/gi)) {
+    const clsMatch = /\bclass(?:Name)?\s*=\s*["']([^"']*)["']/i.exec(m[0]);
+    if (clsMatch && /\buppercase\b/i.test(clsMatch[1]) && /\btracking-widest\b/i.test(clsMatch[1])) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function parseCssBlocks(css) {
@@ -573,7 +780,8 @@ export function extractLintContext(source, file = 'snippet.html') {
   const authoredCss = isHtml
     ? [...source.matchAll(/<style(?![^>]*id="df-tokens")[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n')
     : '';
-  const css = stripCssComments(isCss ? source : authoredCss);
+  const rawCss = isCss ? source : authoredCss;
+  const css = stripCssComments(rawCss);
   const blocks = parseCssBlocks(css);
   const markup = isHtml
     ? source.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<!--[\s\S]*?-->/g, '')
@@ -583,8 +791,8 @@ export function extractLintContext(source, file = 'snippet.html') {
     : [...source.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join('\n');
   const all = [css, markup, jsCode].join('\n');
 
-  const hexMatches = [...css.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0]);
-  const hardcodedHex = hexMatches.length;
+  const declarationValues = extractCssDeclarationValues(css);
+  const hardcodedHex = declarationValues.reduce((sum, val) => sum + countColorLiteralsInValue(val), 0);
 
   const gradientPurple =
     /linear-gradient\([^)]*(?:#(?:8b5cf6|7c3aed|a855f7|9333ea|6d28d9|c026d3|d946ef|e879f9)|violet|purple|fuchsia|indigo)/i.test(all) ||
@@ -618,7 +826,7 @@ export function extractLintContext(source, file = 'snippet.html') {
   const hasReducedTransparency = /prefers-reduced-transparency/i.test(css);
   const unsafeGlass = blurHits > 0 && !hasReducedTransparency ? blurHits : 0;
 
-  const cssSafeBidi = css.replace(/\/\*[^*]*bidi-safe[^*]*\*\/[^\n;]*[;\n]/gi, '');
+  const cssSafeBidi = applyBidiSafeSuppression(rawCss);
   const physicalCss = (cssSafeBidi.match(/(?:^|[;{\s])(?:margin-left|margin-right|padding-left|padding-right|border-left|border-right)\s*:|text-align\s*:\s*(?:left|right)\b/gi) || []).length;
 
   const inlineStyle = (markup.match(/\sstyle\s*=\s*["'][^"']+["']/gi) || []).length;
@@ -648,13 +856,13 @@ export function extractLintContext(source, file = 'snippet.html') {
 
   const eyebrowSpam =
     (blocks.some((b) => /\beyebrow\b/i.test(b.selector) && /text-transform\s*:\s*uppercase/i.test(b.body) && /letter-spacing\s*:\s*(?:0?\.[0-9]+|[1-9])/i.test(b.body)) ||
-      /class(?:Name)?\s*=\s*["'][^"']*\beyebrow\b[^"']*\buppercase\b[^"']*\btracking-/i.test(markup))
+      hasEyebrowSpamMarkup(markup))
       ? 1
       : 0;
 
   const allCapsBody =
     (blocks.some((b) => BODY_SELECTOR_RE.test(b.selector) && /text-transform\s*:\s*uppercase/i.test(b.body) && /letter-spacing\s*:/i.test(b.body)) ||
-      /<(?:p|div)\b[^>]*class(?:Name)?\s*=\s*["'][^"']*\buppercase\b[^"']*\btracking-widest\b/i.test(markup))
+      hasAllCapsBodyMarkup(markup))
       ? 1
       : 0;
 

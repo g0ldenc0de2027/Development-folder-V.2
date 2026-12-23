@@ -123,7 +123,7 @@ export function createDesignSystemModule() {
               project_id: String(args?.projectId || 'studio-product'),
               domain: String(args?.domain || args?.query || 'saas workbench'),
               identity_mode: args?.identityMode || 'bespoke',
-            }, loadPortfolioFingerprints());
+            }, null);
             return { action, doesNotDo: DOES_NOT_DO, ...res };
           }
 
@@ -148,7 +148,8 @@ export function createDesignSystemModule() {
           if (action === 'lint_snippet') {
             const snippet = typeof args?.snippet === 'string' ? args.snippet : '';
             if (!snippet.trim()) throw new Error('DESIGN_SYSTEM_EMPTY_SNIPPET');
-            const fileName = String(args?.fileName || 'snippet.html').trim() || 'snippet.html';
+            const explicitName = String(args?.fileName || '').trim();
+            const fileName = explicitName || (/<\s*[a-z]/i.test(snippet) ? 'snippet.html' : 'snippet.css');
             const rawReport = lintSource(snippet, fileName);
             const rubric = computeIndependentRubric(rawReport.findings || [], { contrastPass: true });
             const report = { ...rawReport, rubric };
@@ -172,6 +173,9 @@ export function createDesignSystemModule() {
             const updated = await ctx.store.mutateControlConfig((cfg) => {
               const prev = cfg.designSystem || { enabled: true, theme: 'auto', density: 'comfortable', accentId: 'blue', previewRtl: false };
               cfg.designSystem = {
+                ...prev,
+                advisorDecisions: prev.advisorDecisions && typeof prev.advisorDecisions === 'object' && !Array.isArray(prev.advisorDecisions)
+                  ? { ...prev.advisorDecisions } : {},
                 enabled: args.enabled === undefined ? prev.enabled : Boolean(args.enabled),
                 theme: args.theme !== undefined ? args.theme : prev.theme,
                 density: args.density !== undefined ? args.density : prev.density,

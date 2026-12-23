@@ -447,7 +447,7 @@ try {
     $pcOut = $pcCall.result.content[0].text | ConvertFrom-Json
     Assert-That (-not $pcCall.result.isError -and $pcOut.profiles.Count -eq 9 -and $pcOut.ndaLevels.Count -eq 3) 'MCP profiles_catalog returns 9 stack profiles and 3 NDA levels'
 
-    $psCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web","py-api"],"tier":"C3","riskProfile":"Full","ndaLevel":"strict-local-only","clientName":"Demo"}}}' -Context $ctx) | ConvertFrom-Json
+    $psCall = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web","py-api"],"tier":"C3","riskProfile":"Full","ndaLevel":"strict-local-only","clientName":"Demo"}}}' -Context $repoCtx) | ConvertFrom-Json
     $psOut = $psCall.result.content[0].text | ConvertFrom-Json
     $psBadRisk = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"project_scaffold_preview","arguments":{"name":"mcp-demo","profiles":["ts-web"],"riskProfile":"Bogus"}}}' -Context $ctx) | ConvertFrom-Json
     Assert-That (-not $psCall.result.isError -and $psOut.status -ceq 'dry_run' -and $psOut.tier -ceq 'C3' -and $psOut.riskProfile -ceq 'Full' -and $psOut.fileCount -ge 25 -and (@($psOut.files) -ccontains 'tests/index.test.ts') -and (@($psOut.files) -ccontains 'contracts/openapi.yaml') -and (@($psOut.files) -ccontains 'runbooks/deploy.md') -and $psBadRisk.result.isError -and ($psBadRisk.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_RISK_PROFILE') 'MCP project_scaffold_preview runs zero-write df new dry-run with riskProfile cleanly'

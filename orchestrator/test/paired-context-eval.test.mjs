@@ -81,3 +81,54 @@ test('P12: n=30 clean runs eligible and keeps USD vs rework minutes strictly sep
   assert.equal(res.humanReworkDeltaMinutes, 90);
   assert.equal(Object.hasOwn(res, 'blendedCost'), false);
 });
+
+function checkHold(runs, decision) {
+  const result = evaluatePairedContextRuns(runs);
+  assert.equal(result.autonomyEligible, false);
+  assert.equal(result.status, 'INSUFFICIENT_FOR_AUTONOMY');
+  assert.equal(result.decision, decision);
+  return result;
+}
+
+test('E02: one scored failure cannot qualify 30 costly failures', () => {
+  const runs = Array.from({ length: 30 }, (_, i) => makeRun(i + 1, {
+    baseline: { passed: false },
+    candidate: { passed: false, costUsd: 1.40, humanReworkMinutes: 605, substrateScore: i ? undefined : 1 },
+  }));
+  const result = checkHold(runs, 'HOLD_INCOMPLETE_SUBSTRATE_COVERAGE');
+  assert.equal(result.substrateScoredCount, 1);
+  assert.equal(result.substrateCoverage, 0.0333);
+  assert.equal(result.costDeltaUsd, 30);
+  assert.equal(result.humanReworkDeltaMinutes, 18000);
+});
+
+test('E02: 29 scored candidates out of 30 are insufficient', () => {
+  const runs = Array.from({ length: 30 }, (_, i) => makeRun(i + 1));
+  delete runs[0].candidate.substrateScore;
+  const result = checkHold(runs, 'HOLD_INCOMPLETE_SUBSTRATE_COVERAGE');
+  assert.equal(result.substrateScoredCount, 29);
+  assert.equal(result.substrateCoverage, 0.9667);
+});
+
+test('E02: duplicate task IDs ignore case and surrounding whitespace', () => {
+  const runs = Array.from({ length: 30 }, (_, i) => makeRun(i + 1));
+  runs[1].taskId = ' t-1 ';
+  assert.equal(checkHold(runs, 'HOLD_DUPLICATE_TASKS').duplicateTaskCount, 1);
+});
+
+test('E02: equal 50% pass rates are too low', () => {
+  const runs = Array.from({ length: 30 }, (_, i) => makeRun(i + 1, {
+    baseline: { passed: i < 15 }, candidate: { passed: i < 15 },
+  }));
+  assert.equal(checkHold(runs, 'HOLD_LOW_PASS_RATE').passRateDelta, 0);
+});
+
+test('E02: total cost increase of USD 0.50 blocks promotion', () => {
+  const runs = Array.from({ length: 30 }, (_, i) => makeRun(i + 1, { candidate: { costUsd: i ? 0.40 : 0.90 } }));
+  assert.equal(checkHold(runs, 'HOLD_COST_REGRESSION').costDeltaUsd, 0.50);
+});
+
+test('E02: six additional rework minutes per run block promotion', () => {
+  const runs = Array.from({ length: 30 }, (_, i) => makeRun(i + 1, { candidate: { humanReworkMinutes: 11 } }));
+  assert.equal(checkHold(runs, 'HOLD_REWORK_REGRESSION').humanReworkDeltaMinutes, 180);
+});

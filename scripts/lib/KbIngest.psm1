@@ -203,48 +203,72 @@ function Extract-KbPdfText {
     if (-not $rawAscii.StartsWith('%PDF-')) {
         throw 'KB_INGEST_PDF_INVALID'
     }
-    $activeContentPattern = '/(?:JavaScript|JS|OpenAction|AA|Launch|RichMedia|EmbeddedFile|XFA|SubmitForm|ImportData)(?=[^A-Za-z0-9]|$)'
+    $activeContentPattern = '/(?:JavaScript|JS|OpenAction|AA|Launch|RichMedia|EmbeddedFile|XFA|AcroForm|URI|SubmitForm|ImportData)(?=[^A-Za-z0-9]|$)'
     $decodedAscii = Expand-KbPdfNameEscapes -PdfText $rawAscii
     if ($decodedAscii -cmatch $activeContentPattern) {
         throw 'KB_INGEST_PDF_ACTIVE_CONTENT'
     }
-    if ($decodedAscii -cmatch '/FlateDecode(?=[^A-Za-z0-9]|$)') {
-        foreach ($sm in [regex]::Matches($rawAscii, '(?s)stream(?:\r\n|\n)(?<body>.*?)endstream')) {
-            $bodyGroup = $sm.Groups['body']
-            if ($bodyGroup.Length -le 0) { continue }
-            $compressed = [byte[]]::new($bodyGroup.Length)
-            [Array]::Copy($RawBytes, $bodyGroup.Index, $compressed, 0, $bodyGroup.Length)
-            $inMem = [IO.MemoryStream]::new($compressed, $false)
-            $outMem = [IO.MemoryStream]::new()
-            $zlib = $null
-            try {
-                try {
-                    $zlib = [IO.Compression.ZLibStream]::new($inMem, [IO.Compression.CompressionMode]::Decompress, $true)
-                    $buf = [byte[]]::new(65536)
-                    $total = 0L
-                    while (($n = $zlib.Read($buf, 0, $buf.Length)) -gt 0) {
-                        $total += $n
-                        if ($total -gt $script:KbIngestMaxFileBytes) {
-                            throw 'KB_INGEST_ZIP_BOMB'
-                        }
-                        $outMem.Write($buf, 0, $n)
-                    }
-                } catch [IO.InvalidDataException] {
-                    continue
-                } finally {
-                    if ($null -ne $zlib) { $zlib.Dispose() }
+    $text = [Text.StringBuilder]::new()
+    $offset = 0
+    $total = 0L
+    foreach ($sm in [regex]::Matches($rawAscii, '\bstream[ \t]*(?:\r?\n|\r)')) {
+        if ($sm.Index -lt $offset) { continue }
+        $header = $rawAscii.Substring($offset, $sm.Index - $offset)
+        $start = $sm.Index + $sm.Length
+        $end = $rawAscii.IndexOf('endstream', $start, [StringComparison]::Ordinal)
+        if ($end -lt 0) { throw 'KB_INGEST_PDF_INVALID' }
+        $offset = $end + 9
+        [void]$text.AppendLine($header)
+        if ([string]::IsNullOrWhiteSpace($header)) { throw 'KB_INGEST_PDF_INVALID' }
+        $dict = Expand-KbPdfNameEscapes -PdfText $header
+        $filters = [regex]::Matches($dict, '/Filter\b')
+        if ($filters.Count -eq 0) {
+            [void]$text.AppendLine($rawAscii.Substring($start, $end - $start))
+            continue
+        }
+        # Only one direct Flate filter is supported. Reject chains and indirect filters.
+        if ($filters.Count -ne 1 -or $dict -cnotmatch '/Filter\s*(?:/(?:FlateDecode|Fl)(?=[\s/>])|\[\s*/(?:FlateDecode|Fl)\s*\])' -or
+            $dict -cmatch '/DecodeParms\b') {
+            throw 'KB_INGEST_PDF_INVALID'
+        }
+        $streamEnd = $end
+        if ($dict -cmatch '/Length\s+(\d+)\b(?!\s+\d+\s+R\b)') {
+            $declaredLen = [int]$Matches[1]
+            if ($declaredLen -gt 0 -and ($start + $declaredLen) -le $RawBytes.Length) {
+                $afterDecl = $rawAscii.Substring($start + $declaredLen)
+                if ($afterDecl -cmatch '^\s*endstream\b') {
+                    $streamEnd = $start + $declaredLen
+                    $offset = $start + $declaredLen + $Matches[0].Length
                 }
-                $streamText = Expand-KbPdfNameEscapes -PdfText ($latin1.GetString($outMem.ToArray()))
-                if ($streamText -cmatch $activeContentPattern) {
-                    throw 'KB_INGEST_PDF_ACTIVE_CONTENT'
-                }
-            } finally {
-                $outMem.Dispose()
-                $inMem.Dispose()
             }
         }
+        # Include the terminator so truncated zlib data cannot silently end at EOF.
+        $inMem = [IO.MemoryStream]::new($RawBytes, $start, [Math]::Min($RawBytes.Length, [Math]::Max($streamEnd + 9, $offset)) - $start, $false)
+        $outMem = [IO.MemoryStream]::new()
+        $zlib = $null
+        try {
+            $zlib = [IO.Compression.ZLibStream]::new($inMem, [IO.Compression.CompressionMode]::Decompress, $true)
+            $buf = [byte[]]::new(65536)
+            while (($n = $zlib.Read($buf, 0, $buf.Length)) -gt 0) {
+                $total += $n
+                if ($total -gt $script:KbIngestMaxFileBytes) { throw 'KB_INGEST_ZIP_BOMB' }
+                $outMem.Write($buf, 0, $n)
+            }
+            $payload = $latin1.GetString($outMem.ToArray())
+            if ($payload.Length -gt 0 -and (Expand-KbPdfNameEscapes -PdfText $payload) -cmatch $activeContentPattern) {
+                throw 'KB_INGEST_PDF_ACTIVE_CONTENT'
+            }
+            [void]$text.AppendLine($payload)
+        } catch [IO.InvalidDataException] {
+            throw 'KB_INGEST_PDF_INVALID'
+        } finally {
+            if ($null -ne $zlib) { $zlib.Dispose() }
+            $outMem.Dispose()
+            $inMem.Dispose()
+        }
     }
-
+    [void]$text.Append($rawAscii.Substring($offset))
+    $rawAscii = $text.ToString()
     $chunks = [Collections.Generic.List[string]]::new()
     $tjMatches = [regex]::Matches($rawAscii, '\(((?:\\.|[^\\()])*)\)\s*Tj\b')
     foreach ($m in $tjMatches) {

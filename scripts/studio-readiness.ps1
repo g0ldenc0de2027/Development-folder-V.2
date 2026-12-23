@@ -168,14 +168,89 @@ if ([IO.File]::Exists($capPath)) {
 $uiBundled = [IO.File]::Exists($uiBundlePath)
 $uiValid = $false
 $uiReason = 'missing'
+function Get-ReadinessFileSha256Lower([string]$FilePath) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $fs = [IO.File]::OpenRead($FilePath)
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $fs.Dispose()
+        $sha.Dispose()
+    }
+}
+
 $tokensManifestPath = Join-Path $root 'control-center/design-system/dist/tokens.manifest.json'
+$dsRootDir = Join-Path $root 'control-center/design-system'
+$dsDistDir = Join-Path $dsRootDir 'dist'
 $tokensManifestOk = $false
+$tokensReason = 'missing_or_invalid_tokens_manifest'
 if ([IO.File]::Exists($tokensManifestPath)) {
     try {
         $tm = [IO.File]::ReadAllText($tokensManifestPath, $utf8) | ConvertFrom-Json
-        $tokensManifestOk = ($null -ne $tm -and $null -ne $tm.outputs -and $null -ne $tm.outputs.'df-tokens.css')
+        if ($null -ne $tm -and $null -ne $tm.outputs -and $null -ne $tm.outputs.'df-tokens.css') {
+            $allOutputsOk = $true
+            $dsDistFull = ([IO.Path]::GetFullPath($dsDistDir)).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+            foreach ($prop in @($tm.outputs.PSObject.Properties)) {
+                $relOut = [string]$prop.Name
+                if ([string]::IsNullOrWhiteSpace($relOut) -or $relOut -match '(^|[\\/])\.\.([\\/]|$)' -or [IO.Path]::IsPathRooted($relOut) -or $relOut.Contains(':')) {
+                    $allOutputsOk = $false; break
+                }
+                $outFull = [IO.Path]::GetFullPath((Join-Path $dsDistDir $relOut))
+                if (-not $outFull.StartsWith($dsDistFull, [StringComparison]::OrdinalIgnoreCase) -or -not [IO.File]::Exists($outFull)) {
+                    $allOutputsOk = $false; $tokensReason = 'missing_design_token_output'; break
+                }
+                $expectedHash = if ($null -ne $prop.Value -and $null -ne $prop.Value.PSObject.Properties['sha256']) { [string]$prop.Value.sha256 } elseif ($null -ne $prop.Value -and $null -ne $prop.Value.PSObject.Properties['hash']) { [string]$prop.Value.hash } else { '' }
+                if ($expectedHash.Trim() -notmatch '\A[0-9a-fA-F]{64}\z') {
+                    $allOutputsOk = $false; $tokensReason = 'missing_or_invalid_tokens_manifest'; break
+                }
+                $actualHash = Get-ReadinessFileSha256Lower $outFull
+                if ($actualHash -ine $expectedHash.Trim()) {
+                    $allOutputsOk = $false; $tokensReason = 'stale_design_tokens'; break
+                }
+            }
+            if ($allOutputsOk -and $null -ne $tm.PSObject.Properties['inputs'] -and $null -ne $tm.inputs) {
+                $dsRootFull = ([IO.Path]::GetFullPath($dsRootDir)).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+                foreach ($inProp in @($tm.inputs.PSObject.Properties)) {
+                    $relIn = [string]$inProp.Name
+                    if ([string]::IsNullOrWhiteSpace($relIn) -or $relIn -match '(^|[\\/])\.\.([\\/]|$)' -or [IO.Path]::IsPathRooted($relIn) -or $relIn.Contains(':')) {
+                        $allOutputsOk = $false; $tokensReason = 'stale_design_tokens'; break
+                    }
+                    $inFull = [IO.Path]::GetFullPath((Join-Path $dsRootDir $relIn))
+                    if (-not $inFull.StartsWith($dsRootFull, [StringComparison]::OrdinalIgnoreCase) -or -not [IO.File]::Exists($inFull)) {
+                        $allOutputsOk = $false; $tokensReason = 'stale_design_tokens'; break
+                    }
+                    $expIn = if ($null -ne $inProp.Value -and $null -ne $inProp.Value.PSObject.Properties['sha256']) { [string]$inProp.Value.sha256 } else { '' }
+                    if ($expIn.Trim() -notmatch '\A[0-9a-fA-F]{64}\z') {
+                        $allOutputsOk = $false; $tokensReason = 'missing_or_invalid_tokens_manifest'; break
+                    }
+                    $actIn = Get-ReadinessFileSha256Lower $inFull
+                    if ($actIn -ine $expIn.Trim()) {
+                        $allOutputsOk = $false; $tokensReason = 'stale_design_tokens'; break
+                    }
+                }
+            }
+            if ($allOutputsOk) {
+                $manifestMtime = (Get-Item -LiteralPath $tokensManifestPath -Force).LastWriteTimeUtc
+                $tokensCssPath = Join-Path $dsDistDir 'df-tokens.css'
+                $refMtime = if ([IO.File]::Exists($tokensCssPath)) {
+                    $cssM = (Get-Item -LiteralPath $tokensCssPath -Force).LastWriteTimeUtc
+                    if ($cssM -lt $manifestMtime) { $cssM } else { $manifestMtime }
+                } else { $manifestMtime }
+                foreach ($srcSub in @('src', 'tokens')) {
+                    $srcDir = Join-Path $dsRootDir $srcSub
+                    if ([IO.Directory]::Exists($srcDir)) {
+                        $newestSrc = Get-ChildItem -LiteralPath $srcDir -Recurse -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+                        if ($null -ne $newestSrc -and $newestSrc.LastWriteTimeUtc -gt $refMtime) {
+                            $allOutputsOk = $false; $tokensReason = 'stale_design_tokens'; break
+                        }
+                    }
+                }
+            }
+            $tokensManifestOk = $allOutputsOk
+        }
     } catch {
         $tokensManifestOk = $false
+        $tokensReason = 'missing_or_invalid_tokens_manifest'
     }
 }
 if ($uiBundled) {
@@ -192,15 +267,42 @@ if ($uiBundled) {
         if (-not ($hasDoctype -and $hasRoot -and $hasCsp -and $hasScript) -or $hasPlaceholders) {
             $uiReason = 'invalid_bundle_markup'
         } elseif (-not $tokensManifestOk) {
-            $uiReason = 'missing_or_invalid_tokens_manifest'
+            $uiReason = $tokensReason
         } else {
-            $uiValid = $true
-            $uiReason = 'valid'
+            $uiStale = $false
+            foreach ($uiSrcRel in @('control-center/src/ui', 'control-center/design-system/tokens', 'control-center/design-system/src')) {
+                $uiSrcDir = Join-Path $root $uiSrcRel
+                if ([IO.Directory]::Exists($uiSrcDir)) {
+                    $newestUi = Get-ChildItem -LiteralPath $uiSrcDir -Recurse -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+                    if ($null -ne $newestUi -and $newestUi.LastWriteTimeUtc -gt $uiInfo.LastWriteTimeUtc) {
+                        $uiStale = $true; break
+                    }
+                }
+            }
+            if ($uiStale) {
+                $uiReason = 'stale_ui_bundle'
+            } else {
+                $uiValid = $true
+                $uiReason = 'valid'
+            }
         }
     }
 }
 
 $transportCheck = 'not_applicable'
+$transportReason = 'not_applicable'
+if ($resolvedProfile -ceq 'full-with-ui') {
+    if (-not $uiValid) {
+        $transportCheck = 'fail'
+        $transportReason = $uiReason
+    } elseif (-not $nodeCmd) {
+        $transportCheck = 'fail'
+        $transportReason = 'node_unavailable'
+    } elseif (-not [IO.File]::Exists($desktopMainPath)) {
+        $transportCheck = 'fail'
+        $transportReason = 'missing_desktop_main'
+    }
+}
 if ($resolvedProfile -ceq 'full-with-ui' -and $uiValid -and $nodeCmd -and [IO.File]::Exists($desktopMainPath)) {
     $smokeDir = Join-Path ([IO.Path]::GetTempPath()) ('df-rdy-smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     [void][IO.Directory]::CreateDirectory($smokeDir)
@@ -245,11 +347,14 @@ try {
         $smokeOut = @(& $nodeCmd.Source --disable-warning=ExperimentalWarning $smokeFile $desktopMainPath $uiBundlePath $smokeDir 2>&1)
         if ($LASTEXITCODE -eq 0 -and ($smokeOut -join "`n") -match 'TRANSPORT_SMOKE=PASS') {
             $transportCheck = 'pass'
+            $transportReason = 'pass'
         } else {
             $transportCheck = 'fail'
+            $transportReason = 'transport_smoke_failed'
         }
     } catch {
         $transportCheck = 'fail'
+        $transportReason = 'transport_smoke_error'
     } finally {
         Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -259,18 +364,19 @@ $verOk = ($prodVer -cne 'unknown' -and -not [string]::IsNullOrWhiteSpace($prodVe
 $pkgStatus = if ($isMinimal) {
     'pass'
 } elseif ($resolvedProfile -ceq 'full-with-ui') {
-    if ($verOk -and $uiValid -and ($transportCheck -cne 'fail')) { 'pass' } else { 'fail' }
+    if ($verOk -and $uiValid -and ($transportCheck -ceq 'pass')) { 'pass' } else { 'fail' }
 } else {
     if (-not $verOk) { 'fail' } elseif ($uiValid) { 'pass' } else { 'warn' }
 }
 $pillars['packaging'] = [ordered]@{
-    status         = $pkgStatus
-    productVersion = $prodVer
-    edition        = if ($uiValid) { 'full-with-ui' } elseif ($uiBundled) { 'invalid-ui' } else { 'shell-only' }
-    uiBundled      = $uiBundled
-    uiValid        = $uiValid
-    uiReason       = $uiReason
-    transportCheck = $transportCheck
+    status          = $pkgStatus
+    productVersion  = $prodVer
+    edition         = if ($uiValid) { 'full-with-ui' } elseif ($uiBundled) { 'invalid-ui' } else { 'shell-only' }
+    uiBundled       = $uiBundled
+    uiValid         = $uiValid
+    uiReason        = $uiReason
+    transportCheck  = $transportCheck
+    transportReason = $transportReason
 }
 
 # 6. ARBITER ledger doctor

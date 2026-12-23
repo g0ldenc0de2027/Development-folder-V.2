@@ -196,3 +196,5 @@ try {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
 & (Join-Path $PSScriptRoot 'df-readiness-checks.ps1')
+& (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'df-t492-ps-hardening-checks.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'T492_CHECKS_FAILED' }

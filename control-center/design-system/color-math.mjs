@@ -3,14 +3,26 @@
  * Zero external dependencies.
  */
 
+function assertFiniteNumbers(name, values) {
+  for (const v of values) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new RangeError(`${name}_NON_FINITE:${String(v)}`);
+    }
+  }
+}
+
+const clampByte = (v) => Math.max(0, Math.min(255, Math.round(v)));
+
 export function linearToSrgbChannel(v) {
-  const clamped = Math.min(1, Math.max(0, Number(v)));
+  assertFiniteNumbers('linearToSrgbChannel', [v]);
+  const clamped = Math.min(1, Math.max(0, v));
   return clamped <= 0.0031308
     ? 12.92 * clamped
     : 1.055 * (clamped ** (1 / 2.4)) - 0.055;
 }
 
 export function oklchToLinearSrgb(L, C, H) {
+  assertFiniteNumbers('oklchToLinearSrgb', [L, C, H]);
   const h = (H * Math.PI) / 180;
   const a = C * Math.cos(h);
   const b = C * Math.sin(h);
@@ -37,6 +49,7 @@ export function isWithinSrgbGamut(L, C, H) {
  * Perceptual chroma binary-search gamut mapping into sRGB (CSS Color 4 style).
  */
 export function oklchToSrgbGamutMapped(L, C, H) {
+  assertFiniteNumbers('oklchToSrgbGamutMapped', [L, C, H]);
   if (C <= 0.0001 || isWithinSrgbGamut(L, C, H)) {
     return oklchToLinearSrgb(L, Math.max(0, C), H).map(linearToSrgbChannel);
   }
@@ -54,8 +67,13 @@ export function oklchToSrgb(L, C, H) {
   return oklchToLinearSrgb(L, C, H).map(linearToSrgbChannel);
 }
 
-export function srgbToHex([r, g, b]) {
-  const f = (v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0');
+export function srgbToHex(rgb) {
+  if (!Array.isArray(rgb) || rgb.length < 3) {
+    throw new TypeError('srgbToHex_REQUIRES_RGB_ARRAY');
+  }
+  assertFiniteNumbers('srgbToHex', rgb.slice(0, 3));
+  const [r, g, b] = rgb;
+  const f = (v) => clampByte(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0');
   return `#${f(r)}${f(g)}${f(b)}`.toUpperCase();
 }
 
@@ -69,15 +87,27 @@ export function parseColorRgba(input) {
   const hex8 = /^#([0-9a-f]{8})$/i.exec(raw);
   if (hex8) {
     const n = parseInt(hex8[1], 16);
-    return [(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, (n & 255) / 255];
+    return [(n >>> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, (n & 255) / 255];
   }
-  const rgba = /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i.exec(raw);
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(raw);
+  if (hex3) {
+    const [r, g, b] = hex3[1].split('').map((ch) => parseInt(ch + ch, 16));
+    return [r, g, b, 1];
+  }
+  const hex4 = /^#([0-9a-f]{4})$/i.exec(raw);
+  if (hex4) {
+    const [r, g, b, a] = hex4[1].split('').map((ch) => parseInt(ch + ch, 16));
+    return [r, g, b, a / 255];
+  }
+  const rgba = /^rgba?\(\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*[,\s]\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*[,\s]\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*[,/]\s*([+-]?(?:\d+\.?\d*|\.\d+)%?))?\s*\)$/i.exec(raw);
   if (rgba) {
     let alpha = 1;
     if (rgba[4] !== undefined) {
       alpha = rgba[4].endsWith('%') ? parseFloat(rgba[4]) / 100 : parseFloat(rgba[4]);
     }
-    return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), Math.min(1, Math.max(0, alpha))];
+    const channels = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])];
+    assertFiniteNumbers('parseColorRgba', [...channels, alpha]);
+    return [...channels.map(clampByte), Math.min(1, Math.max(0, alpha))];
   }
   throw new Error(`INVALID_COLOR:${input}`);
 }
@@ -92,11 +122,13 @@ export function compositeOver(fgInput, bgInput) {
     ? (fgInput.length === 4 ? fgInput : [fgInput[0], fgInput[1], fgInput[2], 1])
     : parseColorRgba(fgInput);
   const [br, bg, bb] = Array.isArray(bgInput) ? bgInput : parseColorRgba(bgInput);
-  const inv = 1 - fa;
+  assertFiniteNumbers('compositeOver', [fr, fg, fb, fa, br, bg, bb]);
+  const a = Math.min(1, Math.max(0, fa));
+  const inv = 1 - a;
   return [
-    Math.round(fr * fa + br * inv),
-    Math.round(fg * fa + bg * inv),
-    Math.round(fb * fa + bb * inv),
+    clampByte(fr * a + br * inv),
+    clampByte(fg * a + bg * inv),
+    clampByte(fb * a + bb * inv),
   ];
 }
 

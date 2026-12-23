@@ -147,7 +147,7 @@ function Enter-BackupTargetLock {
                 path   = $lockPath
                 stream = $fs
             }
-        } catch [IO.IOException] {
+        } catch [IO.IOException], [UnauthorizedAccessException] {
             if ([DateTime]::UtcNow -ge $deadline) {
                 throw "BACKUP_RESTORE_LOCK_TIMEOUT:$lockPath"
             }
@@ -174,9 +174,12 @@ function Exit-BackupTargetLock {
 function Test-BackupPublishedTree {
     param(
         [Parameter(Mandatory)][string]$TargetDir,
-        [Parameter(Mandatory)][hashtable]$ExpectedHashes
+        [Parameter(Mandatory)][hashtable]$ExpectedHashes,
+        [string]$ExpectedManifestSha256 = ''
     )
 
+    $checkManifest = -not [string]::IsNullOrWhiteSpace($ExpectedManifestSha256)
+    $seenManifest = $false
     $mismatches = [Collections.Generic.List[string]]::new()
     $foreignFiles = [Collections.Generic.List[string]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -195,7 +198,13 @@ function Test-BackupPublishedTree {
                 $pending.Push($entry.FullName)
             } else {
                 $rel = ([IO.Path]::GetRelativePath($targetChecked, $entry.FullName)).Replace('\', '/')
-                if ($rel -ceq 'BACKUP-MANIFEST.json') { continue }
+                if ($rel -ceq 'BACKUP-MANIFEST.json') {
+                    $seenManifest = $true
+                    if ($checkManifest -and (Get-BackupFileSha256Hex -FilePath $entry.FullName) -cne $ExpectedManifestSha256) {
+                        $mismatches.Add('sha:BACKUP-MANIFEST.json')
+                    }
+                    continue
+                }
                 [void]$seen.Add($rel)
                 if (-not $ExpectedHashes.ContainsKey($rel)) {
                     $foreignFiles.Add($rel)
@@ -210,6 +219,7 @@ function Test-BackupPublishedTree {
         }
     }
 
+    if ($checkManifest -and -not $seenManifest) { $mismatches.Add('missing:BACKUP-MANIFEST.json') }
     foreach ($expRel in @($ExpectedHashes.Keys | Sort-Object)) {
         if (-not $seen.Contains($expRel)) {
             $mismatches.Add("missing:$expRel")
@@ -226,7 +236,8 @@ function Test-BackupPublishedTree {
 function Remove-BackupOwnedFilesOnly {
     param(
         [Parameter(Mandatory)][string]$TargetDir,
-        [Parameter(Mandatory)][hashtable]$ExpectedHashes
+        [Parameter(Mandatory)][hashtable]$ExpectedHashes,
+        [string]$ExpectedManifestSha256 = ''
     )
 
     if (-not [IO.Directory]::Exists($TargetDir)) { return }
@@ -241,7 +252,18 @@ function Remove-BackupOwnedFilesOnly {
         $cand = [IO.Path]::GetFullPath([IO.Path]::Combine($targetChecked, $rel))
         if (-not $cand.StartsWith($targetNorm, [StringComparison]::OrdinalIgnoreCase)) { continue }
         if ([IO.File]::Exists($cand)) {
-            try { [IO.File]::Delete($cand) } catch {}
+            if ($rel -ceq 'BACKUP-MANIFEST.json') {
+                if ([string]::IsNullOrWhiteSpace($ExpectedManifestSha256)) { continue }
+                $expected = $ExpectedManifestSha256
+            } elseif ($ExpectedHashes.ContainsKey($rel)) {
+                $expected = [string]$ExpectedHashes[$rel]
+            } else { continue }
+            try {
+                $null = Assert-KbLocalPath -Path $cand -MustExist $true
+                if ((Get-BackupFileSha256Hex -FilePath $cand) -ceq $expected) {
+                    [IO.File]::Delete($cand)
+                }
+            } catch { continue }
         }
     }
 

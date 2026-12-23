@@ -134,9 +134,17 @@ function Invoke-TfGit {
 
     $proc = [Diagnostics.Process]::Start($psi)
     try {
-        $stdout = $proc.StandardOutput.ReadToEnd()
-        $stderr = $proc.StandardError.ReadToEnd()
-        $proc.WaitForExit()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(30000)) {
+            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+            throw 'TEMPLATE_GIT_TIMEOUT'
+        }
+        if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 2000)) {
+            throw 'TEMPLATE_GIT_TIMEOUT'
+        }
+        $stdout = $outTask.Result
+        $stderr = $errTask.Result
         if ($AllowedExitCodes -notcontains $proc.ExitCode) {
             throw ("TEMPLATE_GIT_FAILED($($proc.ExitCode)): " + $stderr.Trim())
         }

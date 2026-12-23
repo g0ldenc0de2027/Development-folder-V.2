@@ -365,7 +365,30 @@ function Invoke-DfDesignFix {
     if ($DryRun) { $argsList.Add('--dry-run') }
     $argsList.Add('--json')
 
-    $resolvedTarget = if ([string]::IsNullOrWhiteSpace($TargetPath)) { $ProjectRoot } else { $TargetPath }
+    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProjectRoot)))
+    $resolvedTarget = if ([string]::IsNullOrWhiteSpace($TargetPath)) {
+        $root
+    } else {
+        [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($TargetPath, $root))
+    }
+    $prefix = if ([IO.Path]::EndsInDirectorySeparator($root)) { $root } else { $root + [IO.Path]::DirectorySeparatorChar }
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+    if (-not $resolvedTarget.Equals($root, $comparison) -and -not $resolvedTarget.StartsWith($prefix, $comparison)) {
+        throw "DESIGN_FIX_PATH_TRAVERSAL:$resolvedTarget"
+    }
+
+    $current = $resolvedTarget
+    while ($true) {
+        $entry = [IO.FileInfo]::new($current)
+        $attributes = $entry.Attributes
+        if ($attributes -ne -1 -and ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "DESIGN_FIX_SYMLINK_REJECTED:$current"
+        }
+        if ($current.Equals($root, $comparison)) { break }
+        $current = [IO.Path]::GetDirectoryName($current)
+        if ([string]::IsNullOrEmpty($current)) { break }
+    }
+
     if (Test-Path -LiteralPath $resolvedTarget -PathType Container) {
         $argsList.Add('--scan')
         $argsList.Add($resolvedTarget)

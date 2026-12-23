@@ -8,6 +8,7 @@ const root=fileURLToPath(new URL('../../../',import.meta.url));
 const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true});
 const hash=text=>createHash('sha256').update(text.replace(/\r\n/g,'\n')).digest('hex');
 function check(ok,reason){if(!ok)throw new Error(reason);}
+const MAX_WSL_CLOCK_SKEW_MS=5000;
 export function profile(sha){
   check(/^[0-9a-f]{40}$/.test(sha)&&git('rev-parse','HEAD').trim()===sha,'STALE_HEAD');
   const content=path=>git('show',sha+':'+path);
@@ -17,9 +18,10 @@ export function profile(sha){
       .filter(f=>/\.(?:mjs|cjs|js)$/.test(f)).sort()};
 }
 export function readCounts(output){
-  const counts={};
+  check(typeof output==='string','MISSING_COUNTS');
+  const counts={},text=output.replace(/\r\n/g,'\n').replace(/\r/g,'\n');
   for(const key of ['tests','pass','fail','skipped','cancelled','todo']){
-    const matches=[...output.matchAll(new RegExp('^.*? '+key+' +(\\d+) *$','gm'))];
+    const matches=[...text.matchAll(new RegExp('^(?:\u2139|#) +'+key+' +(\\d+) *$','gm'))];
     check(matches.length===1,'MISSING_COUNTS');
     counts[key]=Number(matches[0][1]);
   }
@@ -70,6 +72,8 @@ export function verify(p,os,{summary:s,trace:t,coverage:c}){
   check(total>0&&hits*100>=80*total&&c.totals.line.covered===hits&&c.totals.line.total===total&&
     c.totals.line.percent===percent&&s.linePercent===percent,'COVERAGE');
   const times=[s.started,t.timestamp,c.timestamp,s.finished].map(Date.parse);
-  check(times.every((v,i)=>Number.isFinite(v)&&(!i||v>=times[i-1])),'TIMESTAMPS');
+  const skew=os==='linux'?MAX_WSL_CLOCK_SKEW_MS:0;
+  check(times.every(Number.isFinite)&&times[2]>=times[1]&&times[3]>=times[0]&&
+    Math.max(-skew,times[2]-times[3])<=Math.min(skew,times[1]-times[0]),'TIMESTAMPS');
   return {os,sha:p.sha,node:s.node,files:p.files.length,hits,total,percent,lock:p.lock};
 }

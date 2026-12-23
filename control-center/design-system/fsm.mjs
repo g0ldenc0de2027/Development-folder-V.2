@@ -59,44 +59,75 @@ export function createTabsMachine({ tabs = [], initialTab = '', dir = 'ltr' } = 
 }
 
 export function createComboboxMachine({ items = [] } = {}) {
+  let currentItems = Array.isArray(items) ? items : [];
   let open = false;
   let query = '';
   let highlightedIndex = -1;
   let selectedId = null;
 
   const filtered = () => {
+    const src = Array.isArray(currentItems) ? currentItems : [];
     const q = query.trim().toLowerCase();
-    return q ? items.filter((it) => String(it.label || it.id).toLowerCase().includes(q)) : items;
+    return q ? src.filter((it) => String(it.label || it.id).toLowerCase().includes(q)) : src;
   };
 
+  const clampIndex = (list, idx) => (list.length === 0 ? -1 : idx < 0 ? -1 : Math.min(idx, list.length - 1));
+
   return {
-    getState: () => ({ open, query, highlightedIndex, selectedId, filteredCount: filtered().length }),
-    send(event) {
+    getState: () => {
       const list = filtered();
-      if (event?.type === 'INPUT') {
-        query = String(event.value || '');
-        open = true;
-        highlightedIndex = list.length > 0 ? 0 : -1;
-      } else if (event?.type === 'OPEN') {
-        open = true;
-        highlightedIndex = list.length > 0 ? Math.max(0, highlightedIndex) : -1;
-      } else if (event?.type === 'CLOSE' || event?.type === 'ESCAPE') {
-        open = false;
-      } else if (event?.type === 'ARROW_DOWN' && list.length > 0) {
-        open = true;
-        highlightedIndex = (highlightedIndex + 1) % list.length;
-      } else if (event?.type === 'ARROW_UP' && list.length > 0) {
-        open = true;
-        highlightedIndex = (highlightedIndex - 1 + list.length) % list.length;
-      } else if (event?.type === 'SELECT') {
-        const chosen = event.id ? list.find((it) => it.id === event.id) : list[highlightedIndex];
-        if (chosen) {
-          selectedId = chosen.id;
-          query = chosen.label || chosen.id;
+      highlightedIndex = clampIndex(list, highlightedIndex);
+      return { open, query, highlightedIndex, selectedId, filteredCount: list.length };
+    },
+    send(event) {
+      if (event?.type === 'SET_OPTIONS' || event?.type === 'SET_ITEMS' || event?.type === 'OPTIONS_CHANGED') {
+        if (Array.isArray(event.items)) {
+          currentItems = event.items;
+        } else if (Array.isArray(event.options)) {
+          currentItems = event.options;
+        }
+        highlightedIndex = clampIndex(filtered(), highlightedIndex);
+      } else {
+        const list = filtered();
+        if (event?.type === 'INPUT') {
+          query = String(event.value || '');
+          open = true;
+          const nextList = filtered();
+          highlightedIndex = nextList.length > 0 ? 0 : -1;
+        } else if (event?.type === 'OPEN') {
+          open = true;
+          highlightedIndex = list.length > 0 ? clampIndex(list, Math.max(0, highlightedIndex)) : -1;
+        } else if (event?.type === 'CLOSE' || event?.type === 'ESCAPE') {
           open = false;
+        } else if (event?.type === 'ARROW_DOWN') {
+          if (list.length > 0) {
+            open = true;
+            const base = clampIndex(list, highlightedIndex);
+            highlightedIndex = (base + 1) % list.length;
+          } else {
+            highlightedIndex = -1;
+          }
+        } else if (event?.type === 'ARROW_UP') {
+          if (list.length > 0) {
+            open = true;
+            const base = highlightedIndex < 0 ? 0 : Math.min(highlightedIndex, list.length - 1);
+            highlightedIndex = (base - 1 + list.length) % list.length;
+          } else {
+            highlightedIndex = -1;
+          }
+        } else if (event?.type === 'SELECT') {
+          highlightedIndex = clampIndex(list, highlightedIndex);
+          const chosen = event.id ? list.find((it) => it.id === event.id) : list[highlightedIndex];
+          if (chosen) {
+            selectedId = chosen.id;
+            query = chosen.label || chosen.id;
+            open = false;
+          }
         }
       }
-      return { open, query, highlightedIndex, selectedId, filteredCount: filtered().length };
+      const after = filtered();
+      highlightedIndex = clampIndex(after, highlightedIndex);
+      return { open, query, highlightedIndex, selectedId, filteredCount: after.length };
     },
   };
 }

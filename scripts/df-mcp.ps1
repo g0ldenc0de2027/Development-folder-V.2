@@ -17,21 +17,23 @@ if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
     $ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 }
 
-if ([string]::IsNullOrWhiteSpace($ExpectedCatalogSha256)) {
-    $capMapPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config/capability-map.json'
-    if (-not (Test-Path -LiteralPath $capMapPath -PathType Leaf)) {
-        throw 'MCP_CAPABILITY_MAP_INVALID: capability-map.json is missing'
-    }
+$explicitPinConfigured = -not [string]::IsNullOrWhiteSpace($ExpectedCatalogSha256)
+$capMapPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config/capability-map.json'
+if (Test-Path -LiteralPath $capMapPath -PathType Leaf) {
     try {
         $capMap = [IO.File]::ReadAllText($capMapPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json -ErrorAction Stop
-        if ($null -ne $capMap.layerA -and $null -ne $capMap.layerA.mcp -and -not [string]::IsNullOrWhiteSpace([string]$capMap.layerA.mcp.catalogSha256)) {
-            $ExpectedCatalogSha256 = [string]$capMap.layerA.mcp.catalogSha256
-        } else {
-            throw 'catalogSha256 is missing in capability-map.json'
+        if (-not $explicitPinConfigured) {
+            if ($null -ne $capMap.layerA -and $null -ne $capMap.layerA.mcp -and -not [string]::IsNullOrWhiteSpace([string]$capMap.layerA.mcp.catalogSha256)) {
+                $ExpectedCatalogSha256 = [string]$capMap.layerA.mcp.catalogSha256
+            } else {
+                throw 'catalogSha256 is missing in capability-map.json'
+            }
         }
     } catch {
-        throw ("MCP_CAPABILITY_MAP_INVALID: " + $_.Exception.Message)
+        throw ('MCP_CAPABILITY_MAP_INVALID: ' + $_.Exception.Message)
     }
+} elseif (-not $explicitPinConfigured) {
+    throw 'MCP_CAPABILITY_MAP_INVALID: capability-map.json is missing'
 }
 
 Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force

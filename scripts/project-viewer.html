@@ -1254,6 +1254,7 @@ async function load(refresh) {
     if (refresh && !byId('project').hidden) {
       byId('period-form').requestSubmit();
       loadVelocity();
+      void loadProjectSdd();
     }
     if (focusedTask && !byId('card').open && !focusedTask.isConnected) restoreTaskFocus(focusedTask);
     if (activeCard && byId('card').open) {
@@ -1508,9 +1509,25 @@ function renderVelocityCharts(project, data) {
   else byId('vel-hour-detail').replaceChildren();
 }
 
+const HEATMAP_LABELS = {
+  ru: { events: 'событий', activeMin: 'акт. мин' },
+  en: { events: 'events', activeMin: 'active min' },
+  'zh-Hans': { events: '次活动', activeMin: '活跃分钟' },
+  hi: { events: 'गतिविधियाँ', activeMin: 'सक्रिय मिनट' },
+  es: { events: 'eventos', activeMin: 'min activos' },
+  ar: { events: 'أحداث', activeMin: 'دقيقة نشطة' },
+  fr: { events: 'événements', activeMin: 'min actives' },
+  bn: { events: 'ইভেন্ট', activeMin: 'সক্রিয় মিনিট' },
+  'pt-BR': { events: 'eventos', activeMin: 'min ativos' },
+  de: { events: 'Ereignisse', activeMin: 'aktive Min.' },
+};
+
 function renderVelocityHeatmap(heatmap) {
   const maxCell = Math.max(1, ...heatmap.rows.flatMap(r => r.cells.map(c => c.count)));
   const wdFmt = new Intl.DateTimeFormat(uiLocale(), { weekday: 'short', timeZone: 'UTC' });
+  const hourFmt = new Intl.NumberFormat(uiLocale(), { minimumIntegerDigits: 2, useGrouping: false });
+  const numFmt = new Intl.NumberFormat(uiLocale());
+  const labels = HEATMAP_LABELS[uiLocale()] || HEATMAP_LABELS.en;
   const table = node('table');
   table.className = 'vel-heatmap';
   const thead = node('thead');
@@ -1519,7 +1536,7 @@ function renderVelocityHeatmap(heatmap) {
   dayTh.scope = 'col';
   hrow.append(dayTh);
   for (const h of heatmap.hours) {
-    const hTh = node('th', String(h).padStart(2, '0'));
+    const hTh = node('th', hourFmt.format(h));
     hTh.scope = 'col';
     hrow.append(hTh);
   }
@@ -1534,16 +1551,19 @@ function renderVelocityHeatmap(heatmap) {
     th.scope = 'row';
     tr.append(th);
     for (const cell of row.cells) {
-      const td = node('td', cell.count ? String(cell.count) : '·');
+      const td = node('td', cell.count ? numFmt.format(cell.count) : '·');
       const level = cell.count === 0 ? 0 : Math.min(4, Math.ceil((cell.count / maxCell) * 4));
       td.className = 'heat-' + level;
-      td.title = `${dayLabel} ${String(cell.hour).padStart(2, '0')}:00 — ${cell.count} событий (${cell.activeMinutes} акт. мин)`;
+      td.title = `${dayLabel} ${hourFmt.format(cell.hour)}:00 — ${numFmt.format(cell.count)} ${labels.events} (${numFmt.format(cell.activeMinutes)} ${labels.activeMin})`;
+      td.setAttribute('aria-label', td.title);
       tr.append(td);
     }
     tbody.append(tr);
   }
   table.append(thead, tbody);
-  byId('vel-heatmap').replaceChildren(table);
+  const host = byId('vel-heatmap');
+  host.setAttribute('aria-label', t('vel.heatmapTitle'));
+  host.replaceChildren(table);
 }
 
 function renderVelocityTables(project, data) {
@@ -1801,10 +1821,12 @@ function renderProjectSdd() {
     return;
   }
   const addSddMetric = (label, ...parts) => {
+    const item = node('div');
     const dt = node('dt', label);
     const dd = node('dd');
     dd.append(...parts);
-    dl.append(dt, dd);
+    item.append(dt, dd);
+    dl.append(item);
   };
   const lc = projectSddSnapshot.lifecycle ?? {};
   const sc = projectSddSnapshot.specConverge ?? {};
@@ -1870,10 +1892,12 @@ function renderStudioPanel() {
   const sc = studioSnapshot.supplyChain ?? {};
   const rr = studioSnapshot.releaseReadiness ?? {};
   const addMetric = (label, ...parts) => {
+    const item = node('div');
     const dt = node('dt', label);
     const dd = node('dd');
     dd.append(...parts);
-    metricsEl.append(dt, dd);
+    item.append(dt, dd);
+    metricsEl.append(item);
   };
   addMetric(t('studio.kbLocal'), node('bdi', String(kb.acceptedRecords ?? 0) + ' / ' + String(kb.localRecords ?? 0)), ' (v', node('bdi', String(kb.schemaVersion ?? 1)), ')');
   const sharedText = kb.sharedAvailable

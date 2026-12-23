@@ -261,6 +261,7 @@ async function runBrowserMatrix({
           tag: active.tagName.toLowerCase(),
           outlineWidth: cs.outlineWidth,
           outlineStyle: cs.outlineStyle,
+          boxShadow: cs.boxShadow,
         };
       });
 
@@ -273,10 +274,21 @@ async function runBrowserMatrix({
       }
 
       const shotBuf = await page.screenshot({ fullPage: false });
+      const hasVisibleOutline =
+        focusInfo?.outlineStyle !== 'none' &&
+        focusInfo?.outlineWidth !== '0px';
+      const shadowRaw = String(focusInfo?.boxShadow || '').trim();
+      const hasVisibleBoxShadow =
+        Boolean(shadowRaw) &&
+        shadowRaw !== 'none' &&
+        !/^(?:transparent|rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\))/i.test(shadowRaw) &&
+        /[1-9]\d*(?:\.\d+)?(?:px|em|rem)\b|\b0\.\d*[1-9]\d*(?:px|em|rem)\b/i.test(shadowRaw);
+      const focusOk = Boolean(focusInfo?.reached) && (hasVisibleOutline || hasVisibleBoxShadow);
       const cellPass =
         !domAudit.overflow &&
         domAudit.smallTargets.length === 0 &&
-        axeViolations.length === 0;
+        axeViolations.length === 0 &&
+        focusOk;
 
       const artifactId = `vg-${cell.viewport.width}x${cell.viewport.height}-${cell.theme}-${cell.locale}`;
       const receipt = makeReceipt({
@@ -301,7 +313,8 @@ async function runBrowserMatrix({
         dir,
         overflow: domAudit.overflow,
         smallTargets: domAudit.smallTargets,
-        focusReached: Boolean(focusInfo.reached),
+        focusReached: Boolean(focusInfo?.reached),
+        focusOk,
         axeCovered,
         axeViolations,
         status: receipt.capture_status,

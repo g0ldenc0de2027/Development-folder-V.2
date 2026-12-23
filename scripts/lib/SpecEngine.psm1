@@ -956,10 +956,12 @@ function Invoke-DfSpecConverge {
                             } else {
                                 $repEvId = if ($repJson.Contains('ev_id')) { [string]$repJson['ev_id'] } elseif ($repJson.Contains('evId')) { [string]$repJson['evId'] } else { '' }
                                 $repStatus = if ($repJson.Contains('status')) { ([string]$repJson['status']).Trim().ToUpperInvariant() } elseif ($repJson.Contains('result')) { ([string]$repJson['result']).Trim().ToUpperInvariant() } else { '' }
+                                $repStatusInvalid = (($repJson.Contains('status') -and ([string]$repJson['status']).Trim().ToUpperInvariant() -cne 'PASS') -or ($repJson.Contains('result') -and ([string]$repJson['result']).Trim().ToUpperInvariant() -cne 'PASS'))
                                 $repSha = if ($repJson.Contains('commit_sha')) { ([string]$repJson['commit_sha']).Trim() } elseif ($repJson.Contains('commitSha')) { ([string]$repJson['commitSha']).Trim() } else { '' }
                                 $repTestSha = if ($repJson.Contains('test_sha256')) { ([string]$repJson['test_sha256']).Trim().ToLowerInvariant() } elseif ($repJson.Contains('testSha256')) { ([string]$repJson['testSha256']).Trim().ToLowerInvariant() } else { '' }
                                 $repReqId = if ($repJson.Contains('req_id')) { ([string]$repJson['req_id']).Trim() } elseif ($repJson.Contains('reqId')) { ([string]$repJson['reqId']).Trim() } else { '' }
                                 $repTestId = if ($repJson.Contains('test_id')) { ([string]$repJson['test_id']).Trim() } elseif ($repJson.Contains('testId')) { ([string]$repJson['testId']).Trim() } else { '' }
+                                $normRepTestId = Normalize-SpecTestId -TestId $repTestId
                                 $batchEntries = $null
                                 foreach ($bk in @('results', 'entries', 'tests')) {
                                     if ($repJson.Contains($bk) -and ($repJson[$bk] -is [Collections.IList])) {
@@ -969,7 +971,9 @@ function Invoke-DfSpecConverge {
                                 }
                                 $normRowTestId = Normalize-SpecTestId -TestId $testId
                                 if ($null -ne $batchEntries) {
-                                    if ([bool]$RequireEvidenceReports -and [string]::IsNullOrWhiteSpace($repSha)) {
+                                    if ($repStatusInvalid) {
+                                        $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                                    } elseif ([bool]$RequireEvidenceReports -and [string]::IsNullOrWhiteSpace($repSha)) {
                                         $evidenceIssue = 'EVIDENCE_REPORT_MISSING_COMMIT_SHA'
                                     } elseif ($repEvId -cne $evId -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
                                         $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
@@ -991,9 +995,10 @@ function Invoke-DfSpecConverge {
                                         } else {
                                             $ent = $matchedEntries[0]
                                             $entStatus = if ($ent.Contains('status')) { ([string]$ent['status']).Trim().ToUpperInvariant() } elseif ($ent.Contains('result')) { ([string]$ent['result']).Trim().ToUpperInvariant() } else { '' }
+                                            $entStatusInvalid = (($ent.Contains('status') -and ([string]$ent['status']).Trim().ToUpperInvariant() -cne 'PASS') -or ($ent.Contains('result') -and ([string]$ent['result']).Trim().ToUpperInvariant() -cne 'PASS'))
                                             $entSha = if ($ent.Contains('commit_sha')) { ([string]$ent['commit_sha']).Trim() } elseif ($ent.Contains('commitSha')) { ([string]$ent['commitSha']).Trim() } else { '' }
                                             $entTestSha = if ($ent.Contains('test_sha256')) { ([string]$ent['test_sha256']).Trim().ToLowerInvariant() } elseif ($ent.Contains('testSha256')) { ([string]$ent['testSha256']).Trim().ToLowerInvariant() } else { '' }
-                                            if ($entStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($entSha) -and $entSha -ine $evSha)) {
+                                            if ($entStatusInvalid -or $entStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($entSha) -and $entSha -ine $evSha)) {
                                                 $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
                                             } elseif (-not [string]::IsNullOrWhiteSpace($entTestSha) -and $testExists) {
                                                 $actualTestSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($testLoc.FullPath))).ToLowerInvariant()
@@ -1001,25 +1006,29 @@ function Invoke-DfSpecConverge {
                                                     $evidenceIssue = 'EVIDENCE_TEST_HASH_MISMATCH'
                                                 } else {
                                                     $evidenceReportVerified = $true
-                                                    $verifiedEvidenceReports++
                                                 }
                                             } elseif ($Strict -and $RequireEvidenceReports -and $testExists -and [string]::IsNullOrWhiteSpace($entTestSha)) {
                                                 $evidenceIssue = 'EVIDENCE_TEST_HASH_MISSING'
+                                            } elseif (-not $testExists) {
+                                                $evidenceIssue = 'EVIDENCE_TEST_MISSING'
                                             } else {
                                                 $evidenceReportVerified = $true
-                                                $verifiedEvidenceReports++
                                             }
                                         }
                                     }
                                 } elseif ([bool]$RequireEvidenceReports -and [string]::IsNullOrWhiteSpace($repSha)) {
                                     $evidenceIssue = 'EVIDENCE_REPORT_MISSING_COMMIT_SHA'
-                                } elseif ($repEvId -cne $evId -or $repStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
+                                } elseif ($repEvId -cne $evId -or $repStatusInvalid -or $repStatus -cne 'PASS' -or (-not [string]::IsNullOrWhiteSpace($repSha) -and $repSha -ine $evSha)) {
                                     $evidenceIssue = 'EVIDENCE_REPORT_INVALID'
+                                } elseif ([string]::IsNullOrWhiteSpace($repReqId)) {
+                                    $evidenceIssue = 'EVIDENCE_REQ_ID_MISSING'
+                                } elseif ([string]::IsNullOrWhiteSpace($normRepTestId)) {
+                                    $evidenceIssue = 'EVIDENCE_TEST_ID_MISSING'
                                 } elseif ($reportUsageCount.ContainsKey($repLoc.RelPath) -and $reportUsageCount[$repLoc.RelPath] -gt 1) {
                                     $evidenceIssue = 'EVIDENCE_SHARED_REPORT_WITHOUT_ENTRIES'
-                                } elseif (-not [string]::IsNullOrWhiteSpace($repReqId) -and $repReqId -ine $rid) {
+                                } elseif ($repReqId -ine $rid) {
                                     $evidenceIssue = 'EVIDENCE_REQ_ID_MISMATCH'
-                                } elseif (-not [string]::IsNullOrWhiteSpace($repTestId) -and (Normalize-SpecTestId -TestId $repTestId) -ine $normRowTestId) {
+                                } elseif ($normRepTestId -ine $normRowTestId) {
                                     $evidenceIssue = 'EVIDENCE_TEST_ID_MISMATCH'
                                 } elseif (-not [string]::IsNullOrWhiteSpace($repTestSha) -and $testExists) {
                                     $actualTestSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($testLoc.FullPath))).ToLowerInvariant()
@@ -1027,13 +1036,13 @@ function Invoke-DfSpecConverge {
                                         $evidenceIssue = 'EVIDENCE_TEST_HASH_MISMATCH'
                                     } else {
                                         $evidenceReportVerified = $true
-                                        $verifiedEvidenceReports++
                                     }
                                 } elseif ($Strict -and $RequireEvidenceReports -and $testExists -and [string]::IsNullOrWhiteSpace($repTestSha)) {
                                     $evidenceIssue = 'EVIDENCE_TEST_HASH_MISSING'
+                                } elseif (-not $testExists) {
+                                    $evidenceIssue = 'EVIDENCE_TEST_MISSING'
                                 } else {
                                     $evidenceReportVerified = $true
-                                    $verifiedEvidenceReports++
                                 }
                             }
                         } catch {
@@ -1042,6 +1051,11 @@ function Invoke-DfSpecConverge {
                     }
                 }
             }
+        }
+        if ($null -ne $evidenceIssue) {
+            $evidenceReportVerified = $false
+        } elseif ($evidenceReportVerified -and $testExists) {
+            $verifiedEvidenceReports++
         }
 
         $staleReason = $null
@@ -1149,7 +1163,9 @@ function Test-SpecLifecycleApproval {
         $payload[$field] = $value
     }
     $role = $payload.role
-    if ($role -cnotin @('owner', 'release-authority') -or $payload.gate -cne $Gate -or
+    $gateMatches = ($payload.gate -ceq $Gate) -or
+        ((($Gate -ceq 'G7') -or ($Gate -ceq 'Merge')) -and (($payload.gate -ceq 'G7') -or ($payload.gate -ceq 'Merge')))
+    if ($role -cnotin @('owner', 'release-authority') -or -not $gateMatches -or
         $payload.fromState -cne $CurrentState -or $payload.targetState -cne $TargetState -or
         $payload.commitSha -cne $CommitSha -or -not $TrustedApprovalKeys.Contains($role)) { return $false }
 
@@ -1243,6 +1259,10 @@ function Get-DfLifecycleStatus {
     $errors = [Collections.Generic.List[string]]::new()
     $overridesCount = 0
     $overrides = @()
+    $gateProfile = $null
+    $requiredGates = @()
+    $gateConfigPresent = $false
+    $gateConfigValid = $true
 
     if ([IO.File]::Exists($stateLoc.FullPath)) {
         $initialized = $true
@@ -1267,6 +1287,44 @@ function Get-DfLifecycleStatus {
             if ($riskProfile -cnotin @('Lite', 'Standard', 'Full')) {
                 $errors.Add('LIFECYCLE_INVALID_RISK_PROFILE')
             }
+            $hasGateProfile = $raw.Contains('gateProfile')
+            $hasRequiredGates = $raw.Contains('requiredGates')
+            $gateConfigPresent = $hasGateProfile -or $hasRequiredGates
+            if ($gateConfigPresent) {
+                if ($hasGateProfile -and $raw['gateProfile'] -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$raw['gateProfile'])) {
+                    $gateProfile = ([string]$raw['gateProfile']).Trim()
+                }
+                if ($gateProfile -cnotin @('internal', 'client')) {
+                    $gateProfile = $null
+                    $gateConfigValid = $false
+                    $errors.Add('LIFECYCLE_INVALID_GATE_PROFILE')
+                }
+                $requiredList = [Collections.Generic.List[string]]::new()
+                $requiredSeen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $gatesMalformed = (-not $hasRequiredGates) -or ($raw['requiredGates'] -is [string]) -or ($raw['requiredGates'] -isnot [Collections.IList])
+                if (-not $gatesMalformed) {
+                    foreach ($gateItem in @($raw['requiredGates'])) {
+                        if ($gateItem -isnot [string] -or [string]::IsNullOrWhiteSpace($gateItem)) { $gatesMalformed = $true; continue }
+                        $gateNorm = $gateItem.Trim()
+                        if ($gateNorm -cnotin @('G4', 'G6', 'G7', 'G9', 'G10') -or -not $requiredSeen.Add($gateNorm)) {
+                            $gatesMalformed = $true
+                            continue
+                        }
+                        $requiredList.Add($gateNorm)
+                    }
+                }
+                $expectedGates = @(if ($gateProfile -ceq 'client') { 'G4', 'G7', 'G9', 'G10' } elseif ($gateProfile -ceq 'internal') { 'G4', 'G7', 'G6' })
+                if (-not $gatesMalformed -and $expectedGates.Count -gt 0 -and
+                    ($requiredList.Count -ne $expectedGates.Count -or @($expectedGates | Where-Object { -not $requiredList.Contains($_) }).Count -gt 0)) {
+                    $gatesMalformed = $true
+                }
+                if ($gatesMalformed) {
+                    $gateConfigValid = $false
+                    $errors.Add('LIFECYCLE_INVALID_REQUIRED_GATES')
+                } else {
+                    $requiredGates = @($requiredList)
+                }
+            }
             if ($raw.Contains('humanOverrides') -and $null -ne $raw['humanOverrides']) {
                 $overrides = @($raw['humanOverrides'])
                 foreach ($ov in $overrides) {
@@ -1288,6 +1346,17 @@ function Get-DfLifecycleStatus {
         }
     }
 
+    $effectiveHumanGates = $model.humanGates
+    if ($gateConfigPresent -and $gateConfigValid) {
+        $gateToTarget = [ordered]@{ G4 = 'SPEC_READY'; G7 = 'VERIFIED'; G6 = 'UAT'; G9 = 'RELEASED'; G10 = 'HANDED_OVER' }
+        $effectiveHumanGates = [ordered]@{}
+        foreach ($gateName in $gateToTarget.Keys) {
+            if ($requiredGates -ccontains $gateName) { $effectiveHumanGates[$gateToTarget[$gateName]] = $gateName }
+        }
+    } elseif ($gateConfigPresent) {
+        $effectiveHumanGates = [ordered]@{}
+    }
+
     $allowedNext = if ($model.transitions.Contains($currentState)) { @($model.transitions[$currentState]) } else { @() }
     $targetNorm = if ([string]::IsNullOrWhiteSpace($TargetState)) { $null } else { $TargetState.Trim().ToUpperInvariant() }
     $transitionAllowed = $null
@@ -1302,8 +1371,8 @@ function Get-DfLifecycleStatus {
             if (-not $transitionAllowed) {
                 $errors.Add('LIFECYCLE_TRANSITION_DENIED')
             }
-            if ($model.humanGates.Contains($targetNorm)) {
-                $requiredHumanGate = [string]$model.humanGates[$targetNorm]
+            if ($effectiveHumanGates.Contains($targetNorm)) {
+                $requiredHumanGate = [string]$effectiveHumanGates[$targetNorm]
             }
         }
     }
@@ -1350,7 +1419,9 @@ function Get-DfLifecycleStatus {
         authorized        = $authorized
         transitionAllowed  = $authorized
         requiredHumanGate  = $requiredHumanGate
-        humanGates         = $model.humanGates
+        humanGates         = $effectiveHumanGates
+        gateProfile        = $gateProfile
+        requiredGates      = @($requiredGates)
         humanOverridesCount = $overridesCount
         errors             = @($errors | Select-Object -Unique)
     }

@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadDesignCatalog } from './synthesizer.mjs';
+import { RUBRIC_AXES, computeIndependentRubric } from './rules-slop.mjs';
 import { lintSource } from './validate.mjs';
 
 function hexToHue(hex) {
@@ -71,8 +72,16 @@ function pickClosestArchetype(density, dominantHue, hasGlass) {
   return best;
 }
 
-export function studyDesignSnapshot({ source, fileName = 'snapshot.css', projectId = 'studied-product' } = {}) {
-  const text = String(source || '');
+function buildStudyReport({
+  text,
+  fileName,
+  projectId,
+  antiSlopAudit,
+  status,
+  filesAnalyzed,
+  perFile,
+  rubric,
+}) {
   const hexes = [...new Set((text.match(/#[0-9a-fA-F]{3,6}\b/g) || []).map((h) => h.toUpperCase()))];
   const hues = hexes.map(hexToHue).filter((h) => h !== null);
   const dominantHue = hues.length > 0 ? hues[0] : null;
@@ -100,7 +109,6 @@ export function studyDesignSnapshot({ source, fileName = 'snapshot.css', project
   const density = estimateDensity(spacings);
   const arch = pickClosestArchetype(density, dominantHue, hasGlass);
 
-  const lint = lintSource(text, fileName);
   const dna = {
     schema_id: 'design.dna.v1',
     project_id: projectId,
@@ -136,7 +144,7 @@ export function studyDesignSnapshot({ source, fileName = 'snapshot.css', project
     },
   };
 
-  return {
+  const report = {
     schema: 'df-design-os/study/v1.0',
     cleanRoom: true,
     sourceAnalyzed: path.basename(fileName),
@@ -155,14 +163,30 @@ export function studyDesignSnapshot({ source, fileName = 'snapshot.css', project
       id: arch.id,
       title: arch.title,
     },
+    antiSlopAudit,
+    dnaCandidate: dna,
+  };
+  if (status !== undefined) report.status = status;
+  if (filesAnalyzed !== undefined) report.filesAnalyzed = filesAnalyzed;
+  if (rubric !== undefined) report.rubric = rubric;
+  if (perFile !== undefined) report.perFile = perFile;
+  return report;
+}
+
+export function studyDesignSnapshot({ source, fileName = 'snapshot.css', projectId = 'studied-product' } = {}) {
+  const text = String(source || '');
+  const lint = lintSource(text, fileName);
+  return buildStudyReport({
+    text,
+    fileName,
+    projectId,
     antiSlopAudit: {
       score: lint.score,
       verdict: lint.verdict,
       blockerCount: lint.blockerCount,
       findingIds: lint.findings.map((f) => f.rule),
     },
-    dnaCandidate: dna,
-  };
+  });
 }
 
 function collectFiles(targetPath, out = []) {
@@ -184,9 +208,73 @@ function collectFiles(targetPath, out = []) {
 export function studyPath(targetPath, { projectId = 'studied-product' } = {}) {
   const abs = path.resolve(targetPath);
   const files = collectFiles(abs, []).slice(0, 40);
-  const combined = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n\n');
-  const name = files.length === 1 ? path.basename(files[0]) : `${path.basename(abs)} (${files.length} files)`;
-  return studyDesignSnapshot({ source: combined, fileName: name, projectId });
+  if (files.length === 0) {
+    return buildStudyReport({
+      text: '',
+      fileName: path.basename(abs),
+      projectId,
+      antiSlopAudit: {
+        score: null,
+        verdict: 'NOT_COVERED',
+        blockerCount: 0,
+        findingIds: [],
+      },
+      status: 'NOT_COVERED',
+      filesAnalyzed: 0,
+      perFile: [],
+    });
+  }
+
+  const contents = files.map((f) => fs.readFileSync(f, 'utf8'));
+  const combined = contents.join('\n\n');
+  const perFile = [];
+  const perFileRubrics = [];
+  const allFindings = [];
+
+  files.forEach((filePath, idx) => {
+    const lint = lintSource(contents[idx], filePath);
+    const findingIds = [...new Set(lint.findings.map((f) => f.rule))];
+    perFile.push({
+      file: filePath,
+      score: lint.score,
+      verdict: lint.verdict,
+      blockerCount: lint.blockerCount,
+      findingIds,
+    });
+    perFileRubrics.push(computeIndependentRubric(lint.findings, { contrastPass: true }));
+    allFindings.push(...lint.findings);
+  });
+
+  const scores = perFile.map((p) => p.score).filter((n) => Number.isFinite(n));
+  const score = scores.length > 0 ? Math.min(...scores) : 0;
+  const blockerCount = perFile.reduce((sum, p) => sum + p.blockerCount, 0);
+  const findingIds = [...new Set(allFindings.map((f) => f.rule))];
+  const verdict = blockerCount > 0 || score < 7 ? 'FAIL' : score >= 9 ? 'PREMIUM' : 'ACCEPTABLE';
+
+  const rubric = {};
+  for (const axis of RUBRIC_AXES) {
+    const values = perFileRubrics.map((r) => Number(r[axis])).filter((n) => Number.isFinite(n));
+    const worst = values.length > 0 ? Math.min(...values) : 4;
+    rubric[axis] = Math.max(0, Math.min(4, worst));
+  }
+
+  const name = files.length === 1 ? path.basename(files[0]) : path.basename(abs);
+  return buildStudyReport({
+    text: combined,
+    fileName: name,
+    projectId,
+    antiSlopAudit: {
+      score,
+      verdict,
+      blockerCount,
+      findingIds,
+      rubric,
+    },
+    status: verdict,
+    filesAnalyzed: files.length,
+    perFile,
+    rubric,
+  });
 }
 
 function parseFlag(args, flag) {
