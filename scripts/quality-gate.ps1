@@ -649,9 +649,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs --self-test failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --self-test
     if ($LASTEXITCODE -ne 0) { throw "verify-diff-checkwash.mjs --self-test failed with exit code $LASTEXITCODE" }
-    if ($BaseRef) {
-        & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --base $BaseRef --mode shadow
-    }
     $gateChecks.Add(@{ name = 'zero-escape-w4-m4-gates'; status = 'PASS'; required = $true })
     & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
@@ -939,6 +936,10 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
             throw "Base ref is unavailable or unrelated: $BaseRef"
         }
         Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check', "$BaseRef...HEAD") -Label 'git diff check'
+        Write-Output "QUALITY-GATE: running live diff-scoped Zero-Escape planners ($BaseRef...HEAD)"
+        & node (Join-Path $repoRoot 'scripts/plan.mjs') --base $BaseRef
+        & node (Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs') --base $BaseRef --mode shadow
+        & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --base $BaseRef --mode shadow
     }
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check') -Label 'unstaged diff check'
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--cached', '--check') -Label 'staged diff check'

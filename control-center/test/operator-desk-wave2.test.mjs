@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { buildProjectEvidenceReadModel } from '../src/core/evidence-read-model.mjs';
 import { OPERATOR_SCREENS, renderOperatorWorkbench } from '../src/ui/views/operator-desk-view.mjs';
+import { assertAriaValid, assertNoRawScriptOrHandler } from '../../scripts/lib/dom-contract.mjs';
 
 test('T-420 (P08): buildProjectEvidenceReadModel tracks defined/linked/pass, STALE_SHA, conflicts, and G9/G10 separation', async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ev-rm-'));
@@ -95,6 +96,8 @@ test('T-420 (P09 / A18): renderOperatorWorkbench exposes 6 accessible tabs, pres
       assert.ok(html.includes('G9 Выдача: Разрешена'));
       assert.ok(html.includes('G10 Заказчик: Ожидает приёмки'));
     }
+    assert.equal(assertNoRawScriptOrHandler(html).ok, true, `XSS/script violation on screen ${scr.id}`);
+    assert.equal(assertAriaValid(html).ok, true, `Dangling ARIA reference on screen ${scr.id}`);
   }
 });
 
