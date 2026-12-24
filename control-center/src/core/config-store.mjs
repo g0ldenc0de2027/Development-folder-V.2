@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeBackupSettings } from './backup-folder.mjs';
 import { normalizeStoredProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
 import { normalizeFleetAccountsList, normalizeProviderMetaMap } from './multi-account-telemetry.mjs';
@@ -255,6 +256,7 @@ export function createDefaultControlConfig() {
     recentWorkspaces: [],
     projectRepos: {},
     projectPlans: {},
+    backupSettings: normalizeBackupSettings({}),
     designSystem: {
       enabled: true,
       theme: 'auto',
@@ -447,6 +449,7 @@ export function normalizeControlConfig(raw) {
       }
       return out;
     })(),
+    backupSettings: normalizeBackupSettings(raw.backupSettings),
     designSystem: (() => {
       const ds = raw.designSystem && typeof raw.designSystem === 'object' ? raw.designSystem : {};
       const theme = ['auto', 'light', 'dark', 'high-contrast'].includes(ds.theme) ? ds.theme : 'auto';
@@ -636,6 +639,7 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
   let kbUnavailableReason = '';
   let kbVault = null;
   const devFolderRoot = process.env.DF_CONTROL_DEV_ROOT || fileRoots.devFolderRoot || '';
+  const rawBackupsDir = String(process.env.DF_BACKUPS_DIR || fileRoots.backupsDir || '').trim();
   const sharedKbAnchor = fileRoots.sharedKbAnchor && typeof fileRoots.sharedKbAnchor === 'object'
     ? fileRoots.sharedKbAnchor
     : null;
@@ -691,6 +695,7 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
     recentSharedKbs,
     kbCandidates,
     devFolderRoot: devFolderRoot ? path.resolve(devFolderRoot) : '',
+    backupsDir: rawBackupsDir ? path.resolve(rawBackupsDir) : '',
     configured: Boolean(hubRoot && v2Root),
   };
 }

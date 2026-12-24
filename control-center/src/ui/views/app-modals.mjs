@@ -1,5 +1,6 @@
 import { renderCommandPaletteModal } from '../command-palette.mjs';
 import { esc } from '../components.mjs';
+import { renderBackupFolderModal } from './backup-folder-modal.mjs';
 import { renderDesignStudioQuickModal } from './design-studio-quick-modal.mjs';
 import { renderQuotaActionModal } from './fleet-limit-alerts.mjs';
 import { renderSharedKbGateModal, shouldShowSharedKbGate } from './shared-kb-gate.mjs';
@@ -26,6 +27,9 @@ export function renderAppModals(state) {
   }
   if (state.workspaceModalOpen) {
     return renderWorkspacePickerModal(state.dashboard, state);
+  }
+  if (state.backupFolderModalOpen) {
+    return renderBackupFolderModal(state.dashboard, state);
   }
   if (state.quotaModalProviderId) {
     return renderQuotaActionModal(state.dashboard, state);

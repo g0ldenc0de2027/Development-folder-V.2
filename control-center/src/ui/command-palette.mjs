@@ -38,6 +38,7 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     { id: 'act:create-project', label: '+ Создать проект (папка, GitHub, стек, Design Studio)...', meta: 'Проект', kind: 'open-create-project' },
     { id: 'act:spec-studio', label: 'Spec Studio (ТЗ, 6 усилений, TAMAS, Baseline/CR)...', meta: 'ТЗ', kind: 'open-spec-studio' },
     { id: 'act:open-workspace', label: '📁 Выбрать или создать папку проекта...', meta: 'Проект', kind: 'open-workspace-modal' },
+    { id: 'act:open-backup-folder', label: 'Папка бэкапов (выбор, диск, подпапки проектов, автопилот)...', meta: 'Бэкапы', kind: 'open-backup-folder-modal' },
     { id: 'act:open-shared-kb', label: '📚 Подключить общую Базу Знаний...', meta: 'БЗ', kind: 'open-shared-kb' },
     { id: 'act:open-ds-quick', label: 'DF Design Studio — тема, плотность, акценты, RTL', meta: 'Studio', kind: 'open-ds-quick' },
     { id: 'act:ai-dialog', label: '💬 Открыть: Чат с ИИ (dialog.v1)', meta: 'Диалог', kind: 'switch-tab', tab: 'ai-dialog' },

@@ -402,9 +402,29 @@ if ($nodeCmd -and [IO.File]::Exists($orchCli)) {
     $pillars['arbiter'] = [ordered]@{ status = 'not_applicable'; state = 'cli_unavailable' }
 }
 
+$resolvedBackupsDir = $BackupsDir
+if ([string]::IsNullOrWhiteSpace($resolvedBackupsDir) -and -not [string]::IsNullOrWhiteSpace($env:DF_BACKUPS_DIR)) {
+    $resolvedBackupsDir = $env:DF_BACKUPS_DIR
+}
+if ([string]::IsNullOrWhiteSpace($resolvedBackupsDir)) {
+    $wsRootsPaths = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:DF_WORKSPACE_ROOTS_PATH)) { $wsRootsPaths += $env:DF_WORKSPACE_ROOTS_PATH }
+    if ($env:USERPROFILE) { $wsRootsPaths += (Join-Path $env:USERPROFILE '.gemini\antigravity\plugin_data\df-control-center\workspace-roots.json') }
+    foreach ($wsFile in $wsRootsPaths) {
+        if (-not [IO.File]::Exists($wsFile)) { continue }
+        try {
+            $wsJson = [IO.File]::ReadAllText($wsFile, $utf8) | ConvertFrom-Json -AsHashtable
+            if ($wsJson -and $wsJson.ContainsKey('backupsDir') -and -not [string]::IsNullOrWhiteSpace([string]$wsJson['backupsDir'])) {
+                $resolvedBackupsDir = ([string]$wsJson['backupsDir']).Trim()
+                break
+            }
+        } catch {}
+    }
+}
+
 $backupSummary = [ordered]@{ checked = $false; archiveCount = 0; latestArchive = $null; hasShaSidecar = $false }
-if (-not [string]::IsNullOrWhiteSpace($BackupsDir) -and [IO.Directory]::Exists($BackupsDir)) {
-    $zips = @(Get-ChildItem -LiteralPath $BackupsDir -Filter 'studio-backup-*.zip' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+if (-not [string]::IsNullOrWhiteSpace($resolvedBackupsDir) -and [IO.Directory]::Exists($resolvedBackupsDir)) {
+    $zips = @(Get-ChildItem -LiteralPath $resolvedBackupsDir -Filter 'studio-backup-*.zip' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
     $latest = if ($zips.Count -gt 0) { $zips[0] } else { $null }
     $backupSummary = [ordered]@{
         checked       = $true

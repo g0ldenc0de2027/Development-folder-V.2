@@ -3,6 +3,7 @@ import { handleAiDialogAction } from './ai-dialog-view.mjs';
 import { handleCreateProjectAction } from './create-project-view.mjs';
 import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
+import { handleBackupFolderAction } from './backup-folder-modal.mjs';
 import { handleCodeGraphAction } from './code-graph-panel.mjs';
 import { handleFleetLimitAlertsAction } from './fleet-limit-alerts.mjs';
 import { handleWorkspacePickerAction } from './workspace-picker-modal.mjs';
@@ -82,6 +83,17 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
     } else if (el.id === 'ss-source-kind') {
       state.specStudio = state.specStudio || {};
       state.specStudio.sourceKind = el.value;
+    } else if (el.id === 'bak-target-select') {
+      state.selectedEngTarget = el.value;
+      render?.();
+    } else if (el.id === 'bak-override-target') {
+      const ov = state.dashboard?.summaries?.['backup-handover']?.backupSettings?.projectOverrides || {};
+      state.bakOverrideTarget = el.value;
+      state.bakProjDraft = ov[String(el.value || '').toLowerCase()] || '';
+      state.bakProjInspectPreview = null;
+      render?.();
+    } else if (el.id === 'bak-use-subfolders') {
+      state.bakUseSubfolders = Boolean(el.checked);
     }
   });
 }
@@ -153,6 +165,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action === 'open-workspace-modal' || action.startsWith('ws-')) {
     return await handleWorkspacePickerAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action === 'open-backup-folder-modal' || action.startsWith('bak-')) {
+    return await handleBackupFolderAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('cp-')) {
     return await handleCreateProjectAction(action, btn, { state, transport, refreshDashboard, render, addToast });

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:ViewerStatusUtf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -116,6 +116,20 @@ function Get-StudioStatus {
     $backupCandidates = [Collections.Generic.List[string]]::new()
     $envBackupDir = [Environment]::GetEnvironmentVariable('DF_BACKUPS_DIR')
     if (-not [string]::IsNullOrWhiteSpace($envBackupDir)) { $backupCandidates.Add($envBackupDir) }
+    $wsRootsCandidates = [Collections.Generic.List[string]]::new()
+    $envWsRoots = [Environment]::GetEnvironmentVariable('DF_WORKSPACE_ROOTS_PATH')
+    if (-not [string]::IsNullOrWhiteSpace($envWsRoots)) { $wsRootsCandidates.Add($envWsRoots) }
+    if ($env:USERPROFILE) {
+        $wsRootsCandidates.Add((Join-Path $env:USERPROFILE '.gemini\antigravity\plugin_data\df-control-center\workspace-roots.json'))
+    }
+    foreach ($wsRootsFile in $wsRootsCandidates) {
+        if ([string]::IsNullOrWhiteSpace($wsRootsFile) -or -not (Test-Path -LiteralPath $wsRootsFile -PathType Leaf)) { continue }
+        try {
+            $wsObj = Get-Content -LiteralPath $wsRootsFile -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            $wsBak = if ($wsObj -and $wsObj.ContainsKey('backupsDir')) { [string]$wsObj['backupsDir'] } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($wsBak)) { $backupCandidates.Add($wsBak.Trim()) }
+        } catch {}
+    }
     $parent1 = Split-Path -Parent $root
     if ($parent1 -and (Split-Path -Leaf $parent1) -ieq '.worktrees') {
         $adminRoot = Split-Path -Parent $parent1

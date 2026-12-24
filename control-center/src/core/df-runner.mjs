@@ -16,13 +16,14 @@ export function stripAnsi(text) {
 /**
  * Safely executes scripts/df.ps1 with NO_COLOR=1, shell:false, ANSI stripping, and secret redaction.
  */
-export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, parseJson = true, requireJson = parseJson } = {}) {
+export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, parseJson = true, requireJson = parseJson, backupsDir = '' } = {}) {
   if (!roots?.v2Root) {
     throw new Error('V2_ROOT_NOT_CONFIGURED');
   }
   const dfScript = path.join(roots.v2Root, 'scripts', 'df.ps1');
   const pwsh = resolvePwshExecutable();
   const safeArgs = ['-NoLogo', '-NoProfile', '-File', dfScript, ...args.map((a) => String(a))];
+  const effectiveBackupsEnv = String(backupsDir || roots?.backupsDir || '').trim();
 
   let stdout = '';
   let stderr = '';
@@ -41,6 +42,7 @@ export async function runDfCli(roots, args = [], { cwd = '', timeoutMs = 20000, 
         TERM: 'dumb',
         PYTHONDONTWRITEBYTECODE: '1',
         ...(roots?.dataDir ? { DF_WORKSPACE_ROOTS_PATH: path.join(roots.dataDir, 'workspace-roots.json') } : {}),
+        ...(effectiveBackupsEnv ? { DF_BACKUPS_DIR: effectiveBackupsEnv } : {}),
       },
     });
     stdout = res.stdout || '';
@@ -181,9 +183,11 @@ export function resolveTargetPathById(targets, targetId, defaultPath = '') {
   return hit.path;
 }
 
-export async function inspectBackupsFolder(devFolderRoot) {
-  if (!devFolderRoot) return { backupsDir: '', archives: [], autopilotLastRun: null, hasSigningKeysDir: false };
-  const backupsDir = path.join(devFolderRoot, 'Backups');
+export async function inspectBackupsFolder(devFolderRoot, customBackupsDir = '') {
+  const backupsDir = customBackupsDir
+    ? path.resolve(customBackupsDir)
+    : (devFolderRoot ? path.join(devFolderRoot, 'Backups') : '');
+  if (!backupsDir) return { backupsDir: '', archives: [], autopilotLastRun: null, hasSigningKeysDir: false };
   if (!(await dirExists(backupsDir))) {
     return { backupsDir, archives: [], autopilotLastRun: null, hasSigningKeysDir: false };
   }
