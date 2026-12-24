@@ -613,6 +613,9 @@ try {
     & node (Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs') --repo-root $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-guard-reachability.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'guard-reachability'; status = 'PASS'; required = $true })
+    & node (Join-Path $repoRoot 'scripts/verify-no-shelfware.mjs') --repo-root $repoRoot --baseline (Join-Path $repoRoot 'config/shelfware-baseline.json') --mode block
+    if ($LASTEXITCODE -ne 0) { throw "verify-no-shelfware.mjs failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'no-shelfware'; status = 'PASS'; required = $true })
     & node (Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs')
     if ($LASTEXITCODE -ne 0) { throw "tests/gate-attacks/run-gate-attacks.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'gate-attack-corpus'; status = 'PASS'; required = $true })

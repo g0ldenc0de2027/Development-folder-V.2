@@ -15,6 +15,7 @@ import {
   runKbMemoryFilter,
 } from '../core/improvement-journal-logic.mjs';
 import { openImprovementJournalStore } from '../core/improvement-journal-store.mjs';
+import { runShelfwareAudit } from '../core/shelfware-audit-bridge.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 
 const SUPPORTED_ACTIONS = [
@@ -22,6 +23,7 @@ const SUPPORTED_ACTIONS = [
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
   'save_to_local_kb', 'promote_to_shared_kb', 'approve_l3_gate',
+  'audit_shelfware', 'seed_shelfware_findings',
 ];
 
 function recoverable(code, guidance, extra = {}) {
@@ -31,8 +33,11 @@ function recoverable(code, guidance, extra = {}) {
 function assertNoSymlink(targetPath) {
   let cur = path.resolve(targetPath);
   for (let i = 0; i < 64; i += 1) {
-    if (fsSync.existsSync(cur)) {
+    try {
       if (fsSync.lstatSync(cur).isSymbolicLink()) throw new Error('KB_PATH_SYMLINK_BLOCKED');
+    } catch (err) {
+      if (err?.message === 'KB_PATH_SYMLINK_BLOCKED') throw err;
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
     }
     const parent = path.dirname(cur);
     if (parent === cur) break;
@@ -169,6 +174,48 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
 
           if (action === 'stats') {
             return withStore(roots, (journal) => ({ ok: true, stats: journal.getStats(), roster: INSPECTOR_ROSTER }));
+          }
+          if (action === 'audit_shelfware') {
+            return await runShelfwareAudit(roots);
+          }
+          if (action === 'seed_shelfware_findings') {
+            const report = await runShelfwareAudit(roots);
+            if (!report.ok) return report;
+            const allCandidates = [
+              ...(Array.isArray(report.regressions) ? report.regressions : []).map((r) => ({ ...r, severity: 'P1', group: 'unwired' })),
+              ...(Array.isArray(report.sleeping) ? report.sleeping : []).map((s) => ({ ...s, severity: 'P2', group: 'sleeping' })),
+            ];
+            const candidates = allCandidates.slice(0, 50);
+            const totalCandidates = allCandidates.length;
+            const truncated = totalCandidates > candidates.length;
+            const corpus = await loadKbCorpusRecords(roots);
+            const seeded = withStore(roots, (journal) => {
+              let createdCount = 0;
+              let deduplicatedCount = 0;
+              for (const c of candidates) {
+                const res = journal.upsertFinding({
+                  projectId: 'v2:main',
+                  projectName: 'Development folder V.2',
+                  title: c.group === 'unwired'
+                    ? `Неподключённый элемент: ${c.id}`
+                    : `Спящий модуль (baseline): ${c.id}`,
+                  description: `Обнаружен сканером verify-no-shelfware.mjs (${c.subsystem}/${c.kind}, статус: ${c.group}). Требуется решение: подключить в живой рантайм, оставить в плане v2.0 или удалить.`,
+                  category: 'shelfware',
+                  severity: c.severity,
+                  filePaths: c.id.includes('/') ? [c.id] : [],
+                  sourceKind: 'shelfware_audit',
+                  finderVendor: 'unknown',
+                  finderModel: 'verify-no-shelfware',
+                });
+                if (res.created) createdCount += 1;
+                if (res.deduplicated) deduplicatedCount += 1;
+                const kbCheck = runKbMemoryFilter(res.item, corpus.records);
+                journal.saveKbCheck(res.item.id, kbCheck, 'kb-filter');
+              }
+              return { createdCount, deduplicatedCount, stats: journal.getStats() };
+            });
+            await cfgStore?.appendOperatorAudit?.('seed_shelfware_findings', 'verify-no-shelfware', `created=${seeded.createdCount} dedup=${seeded.deduplicatedCount}`);
+            return { ok: true, totals: report.totals, seededCount: candidates.length, totalCandidates, truncated, ...seeded };
           }
           if (action === 'list') {
             return withStore(roots, (journal) => {
@@ -348,11 +395,12 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             assertNoSymlink(inboxDir);
             const safeSlug = item.id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
             const outFile = path.join(inboxDir, `${safeSlug}.md`);
+            assertNoSymlink(outFile);
             const md = [
               `# ${redactSecrets(item.title)}`,
               '',
               `- ID: \`${item.id}\``,
-              `- Проект: \`${item.projectId}\``,
+              `- Проект: \`${redactSecrets(item.projectId)}\``,
               `- Категория: \`${item.category}\` | Приоритет: \`${item.severity}\` | Автономия: \`${item.autonomyLevel}\``,
               `- Статус: \`${item.status}\` | Повторы: \`×${item.repeatCount}\``,
               item.guardTest ? `- Защитный тест: \`${redactSecrets(item.guardTest)}\`` : '',
@@ -364,6 +412,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
               '',
             ].filter((l, i, arr) => !(l === '' && arr[i - 1] === '')).join('\n');
             const tmp = `${outFile}.${process.pid}.tmp`;
+            assertNoSymlink(tmp);
             await fs.writeFile(tmp, md, 'utf8');
             await renameWithRetry(tmp, outFile);
             const relRef = `knowledge/inbox/${safeSlug}.md`;
@@ -405,6 +454,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             const shortHash = crypto.createHash('sha256').update(item.fingerprint).digest('hex').slice(0, 8);
             const inboxId = `imp-${item.id.toLowerCase()}-${shortHash}`;
             const outFile = path.join(inboxDir, `${inboxId}.json`);
+            assertNoSymlink(outFile);
             const safeTitle = redactSecrets(normalizeTextField(item.title, 240));
             const safeSummary = redactSecrets(normalizeTextField(item.description, 1500));
             const quarantineDoc = {

@@ -11,6 +11,7 @@ import {
   writeBackupsDirToWorkspaceRoots,
 } from '../core/backup-folder.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import { createWorktreeSourceReader } from '../core/cross-ide-worktree-reader.mjs';
 import { discoverWorkspaceTargets, inspectBackupsFolder, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
 import { resolveScopedPath } from '../core/redaction.mjs';
 
@@ -48,6 +49,16 @@ function buildPerTargetDirs(roots, backupSettings, targets) {
     });
   }
   return map;
+}
+
+const WIN_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+
+function assertSafeArchiveName(rawName) {
+  const name = String(rawName || '').trim();
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('\0') || WIN_RESERVED_NAME_RE.test(name)) {
+    throw new Error('INVALID_ARCHIVE_NAME');
+  }
+  return name;
 }
 
 export function createBackupHandoverModule() {
@@ -242,8 +253,7 @@ export function createBackupHandoverModule() {
               v2Root: roots.v2Root,
             });
             if (!verifyCheck.ok) throw new Error(`INVALID_BACKUPS_DIR:${verifyCheck.errorCode}`);
-            const name = String(args?.archiveName || '').trim();
-            if (!name || name.includes('/') || name.includes('\\')) throw new Error('INVALID_ARCHIVE_NAME');
+            const name = assertSafeArchiveName(args?.archiveName);
             const fullZip = resolveScopedPath(effective.dir, name);
             const res = await runDfCli(roots, ['backup', 'verify', '-ArchivePath', fullZip, '-Json'], {
               timeoutMs: 25000,
@@ -278,12 +288,16 @@ export function createBackupHandoverModule() {
 
           if (action === 'handover_dryrun') {
             const targetPath = resolveTargetPathById(targets, args?.targetId, roots.v2Root);
-            const previewOut = path.join(os.tmpdir(), 'df-cc-handover-preview');
-            const cliArgs = ['handover', '-ProjectRoot', targetPath, '-OutDir', previewOut, '-DryRun', '-Json'];
-            const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000, backupsDir: effective.dir });
-            lastBackupResult = { action, timestampUtc: new Date().toISOString(), ...res };
-            await store.appendOperatorAudit('handover_dryrun', String(args?.targetId || 'v2:main'), `ok=${res.ok}`);
-            return lastBackupResult;
+            const previewOut = await fs.mkdtemp(path.join(os.tmpdir(), 'df-cc-handover-'));
+            try {
+              const cliArgs = ['handover', '-ProjectRoot', targetPath, '-OutDir', previewOut, '-DryRun', '-Json'];
+              const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000, backupsDir: effective.dir });
+              lastBackupResult = { action, timestampUtc: new Date().toISOString(), ...res };
+              await store.appendOperatorAudit('handover_dryrun', String(args?.targetId || 'v2:main'), `ok=${res.ok}`);
+              return lastBackupResult;
+            } finally {
+              await fs.rm(previewOut, { recursive: true, force: true }).catch(() => {});
+            }
           }
 
           if (action === 'backup_drill') {
@@ -298,14 +312,15 @@ export function createBackupHandoverModule() {
                 v2Root: roots.v2Root,
               });
               if (!drillCheck.ok) throw new Error(`INVALID_BACKUPS_DIR:${drillCheck.errorCode}`);
-              if (requestedArchive.includes('/') || requestedArchive.includes('\\')) throw new Error('INVALID_ARCHIVE_NAME');
-              drillCliArgs.push('-ArchivePath', resolveScopedPath(effective.dir, requestedArchive));
+              const safeReq = assertSafeArchiveName(requestedArchive);
+              drillCliArgs.push('-ArchivePath', resolveScopedPath(effective.dir, safeReq));
             }
             const res = await runDfCli(roots, drillCliArgs, { timeoutMs: 60000, backupsDir: effective.dir });
             const drillData = res.data || null;
+            const drillOk = Boolean(res.ok) && drillData?.snapshotMatch !== false && drillData?.rpoTargetOk !== false;
             const timestampUtc = new Date().toISOString();
             lastDrillResult = {
-              status: drillData?.integrity || (res.ok ? 'pass' : 'fail'),
+              status: drillData?.integrity || (drillOk ? 'pass' : 'fail'),
               snapshotMatch: typeof drillData?.snapshotMatch === 'boolean' ? drillData.snapshotMatch : null,
               archiveAgeSec: typeof drillData?.archiveAgeSec === 'number' ? drillData.archiveAgeSec : null,
               rpoMismatchCount: Array.isArray(drillData?.rpoMismatchPaths) ? drillData.rpoMismatchPaths.length : null,
@@ -314,7 +329,7 @@ export function createBackupHandoverModule() {
               restoredFileCount: typeof drillData?.restoredFileCount === 'number' ? drillData.restoredFileCount : null,
               backupsDir: effective.dir,
               timestampUtc,
-              ok: Boolean(res.ok),
+              ok: drillOk,
             };
             lastBackupResult = { action, backupsDir: effective.dir, timestampUtc, ...res };
             await store.appendOperatorAudit('backup_drill', String(args?.targetId || 'v2:main'), `ok=${res.ok} dir=${effective.dir}`);
@@ -384,6 +399,8 @@ export function createBackupHandoverModule() {
         });
       }
 
+      const wtMap = new Map(targets.filter((t) => t?.id && t?.path).map((t) => [t.id, t.path]));
+      const reader = createWorktreeSourceReader(wtMap);
       return {
         descriptor: {
           id: 'backup-handover',
@@ -414,6 +431,8 @@ export function createBackupHandoverModule() {
           lastDrillAtUtc: lastDrillResult?.timestampUtc ?? null,
           rpoTargetOk: lastDrillResult?.rpoTargetOk ?? null,
           lastDrillResult,
+          crossIdeReaderAvailable: typeof reader === 'function',
+          crossIdeWorktreeCount: wtMap.size,
         },
       };
     },

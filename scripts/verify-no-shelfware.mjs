@@ -1,0 +1,284 @@
+#!/usr/bin/env node
+/**
+ * Deterministic 5-Wire "No-Shelfware" Scanner & CI Ratchet Gate (T-537).
+ * Checks:
+ *  Wire 1: Static ES import/export reachability from live runtime entrypoints.
+ *  Wire 2: UI data-action="*" parity (no dead/unhandled click actions).
+ *  Wire 3: Control Center capabilities.json -> registered UI view parity.
+ *  Wire 4: scripts/install-control-center.ps1 ships control-center/src/.
+ *  Wire 5: Ratchet baseline (sleeping_draft allowed, regressions FAIL --mode block).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
+
+function parseArgs(argv) {
+  const opts = { repoRoot: DEFAULT_REPO_ROOT, baseline: '', mode: 'shadow', json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--repo-root') {
+      if (!argv[i + 1]) throw new Error('MISSING_VALUE:--repo-root');
+      opts.repoRoot = path.resolve(argv[i + 1]); i += 1;
+    } else if (a.startsWith('--repo-root=')) {
+      opts.repoRoot = path.resolve(a.slice('--repo-root='.length));
+    } else if (a === '--baseline') {
+      if (!argv[i + 1]) throw new Error('MISSING_VALUE:--baseline');
+      opts.baseline = path.resolve(argv[i + 1]); i += 1;
+    } else if (a.startsWith('--baseline=')) {
+      opts.baseline = path.resolve(a.slice('--baseline='.length));
+    } else if (a === '--mode') {
+      if (!argv[i + 1]) throw new Error('MISSING_VALUE:--mode');
+      opts.mode = String(argv[i + 1]).toLowerCase(); i += 1;
+    } else if (a.startsWith('--mode=')) {
+      opts.mode = a.slice('--mode='.length).toLowerCase();
+    } else if (a === '--json') {
+      opts.json = true;
+    } else {
+      throw new Error(`UNKNOWN_ARG:${a}`);
+    }
+  }
+  if (!['shadow', 'block'].includes(opts.mode)) {
+    throw new Error(`INVALID_MODE:${opts.mode}`);
+  }
+  return opts;
+}
+
+const relPosix = (root, p) => path.relative(root, p).replace(/\\/g, '/');
+
+function walkFiles(dir, exts) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (['node_modules', 'dist', '.git', '.worktrees'].includes(ent.name)) continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walkFiles(full, exts));
+    else if (ent.isFile() && exts.some((x) => ent.name.endsWith(x))) out.push(path.resolve(full));
+  }
+  return out;
+}
+
+function stripComments(src) {
+  return String(src || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+
+function resolveImportGraph(entryFiles) {
+  const visited = new Set();
+  const queue = entryFiles.map((f) => path.resolve(f)).filter((f) => fs.existsSync(f));
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const src = stripComments(fs.readFileSync(cur, 'utf8'));
+    const re = /(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)|import\s+['"]([^'"]+)['"]/g;
+    for (const m of src.matchAll(re)) {
+      const spec = m[1] || m[2] || m[3];
+      if (!spec || !spec.startsWith('.')) continue;
+      let target = path.resolve(path.dirname(cur), spec);
+      if (!fs.existsSync(target) && fs.existsSync(`${target}.mjs`)) target = `${target}.mjs`;
+      if (!fs.existsSync(target) && fs.existsSync(`${target}.js`)) target = `${target}.js`;
+      if (!fs.existsSync(target) && fs.existsSync(path.join(target, 'index.mjs'))) target = path.join(target, 'index.mjs');
+      if (fs.existsSync(target) && fs.statSync(target).isFile()) queue.push(target);
+    }
+  }
+  return visited;
+}
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return fallback;
+  }
+}
+
+export function scanNoShelfware(repoRoot, baselinePath = '') {
+  const ccRoot = path.join(repoRoot, 'control-center');
+  const ccEntrypoints = [
+    'src/server/mcp-server.mjs',
+    'src/ui/app.mjs',
+    'scripts/build-ui.mjs',
+    'scripts/todo-cli.mjs',
+    'scripts/install-fleet-mcp.mjs',
+    'scripts/zcode-cli.mjs',
+    'design-system/generate.mjs',
+    'design-system/validate.mjs',
+  ].map((p) => path.join(ccRoot, p));
+
+  const ccReach = resolveImportGraph(ccEntrypoints);
+  const ccAll = walkFiles(path.join(ccRoot, 'src'), ['.mjs']);
+
+  const orchReach = resolveImportGraph([path.join(repoRoot, 'orchestrator', 'src', 'cli.mjs')]);
+  const orchAll = walkFiles(path.join(repoRoot, 'orchestrator', 'src'), ['.mjs']);
+
+  const deskReach = resolveImportGraph([path.join(repoRoot, 'desktop', 'src', 'main.mjs')]);
+  const deskAll = walkFiles(path.join(repoRoot, 'desktop', 'src'), ['.mjs']);
+
+  const scriptFiles = walkFiles(path.join(repoRoot, 'scripts'), ['.ps1', '.psm1', '.mjs'])
+    .filter((f) => !f.endsWith('.test.mjs'));
+  const scriptEntryText = [
+    ...walkFiles(path.join(repoRoot, 'scripts'), ['.ps1', '.psm1', '.mjs']),
+    ...walkFiles(path.join(repoRoot, '.githooks'), ['pre-commit', 'pre-push', 'commit-msg']),
+    ...walkFiles(path.join(repoRoot, '.github', 'workflows'), ['.yml', '.yaml']),
+    ...walkFiles(path.join(repoRoot, 'control-center', 'src'), ['.mjs']),
+  ].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+
+  const pkgScripts = [
+    path.join(repoRoot, 'package.json'),
+    path.join(repoRoot, 'control-center', 'package.json'),
+    path.join(repoRoot, 'orchestrator', 'package.json'),
+    path.join(repoRoot, 'desktop', 'package.json'),
+  ].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+
+  const refCorpus = `${scriptEntryText}\n${pkgScripts}`;
+  const rawScriptRoots = new Set(['df.ps1', 'kb.ps1', 'quality-gate.ps1', 'install-control-center.ps1', 'project-viewer.ps1', 'studio-readiness.ps1', 'df-mcp.ps1', 'verify-no-shelfware.mjs']);
+
+  const items = [];
+  const checkGroup = (files, reach, subsystem) => {
+    for (const f of files) {
+      const rp = relPosix(repoRoot, f);
+      const isLive = reach.has(f);
+      items.push({ id: rp, subsystem, kind: 'module', status: isLive ? 'live' : 'unwired' });
+    }
+  };
+  checkGroup(ccAll, ccReach, 'control-center');
+  checkGroup(orchAll, orchReach, 'orchestrator');
+  checkGroup(deskAll, deskReach, 'desktop');
+
+  for (const f of scriptFiles) {
+    const rp = relPosix(repoRoot, f);
+    const base = path.basename(f);
+    if (rawScriptRoots.has(base)) {
+      items.push({ id: rp, subsystem: 'scripts', kind: 'script', status: 'live' });
+      continue;
+    }
+    const selfText = fs.readFileSync(f, 'utf8');
+    const totalHits = refCorpus.split(base).length - 1;
+    const selfHits = selfText.split(base).length - 1;
+    const isLive = totalHits - selfHits > 0;
+    items.push({ id: rp, subsystem: 'scripts', kind: 'script', status: isLive ? 'live' : 'unwired' });
+  }
+
+  // Wire 2: UI data-action parity
+  const uiFiles = walkFiles(path.join(ccRoot, 'src', 'ui'), ['.mjs']);
+  const uiText = uiFiles.map((f) => stripComments(fs.readFileSync(f, 'utf8'))).join('\n');
+  const dataActions = new Set([...uiText.matchAll(/data-action=["']([^"']+)["']/g)].map((m) => m[1]));
+  const deadUiActions = [];
+  for (const act of [...dataActions].sort()) {
+    if (act.includes('${')) continue;
+    const stripped = uiText
+      .replaceAll(`data-action="${act}"`, '')
+      .replaceAll(`data-action='${act}'`, '');
+    if (!stripped.includes(`'${act}'`) && !stripped.includes(`"${act}"`)) {
+      deadUiActions.push(act);
+      items.push({ id: `ui-action:${act}`, subsystem: 'control-center-ui', kind: 'ui_action', status: 'unwired' });
+    }
+  }
+
+  // Wire 3: capabilities.json -> registered UI view parity
+  const capsPath = path.join(ccRoot, 'capabilities.json');
+  const caps = readJsonSafe(capsPath, null);
+  const viewIds = new Set([...uiText.matchAll(/registerView\(\s*\{\s*id\s*:\s*['"]([a-z0-9-]+)['"]/g)].map((m) => m[1]));
+  const missingViews = [];
+  if (!caps || !Array.isArray(caps.modules)) {
+    items.push({ id: 'capabilities:missing-or-invalid', subsystem: 'control-center-ui', kind: 'view_parity', status: 'unwired' });
+  } else {
+    for (const mod of caps.modules) {
+      if (mod?.id && !viewIds.has(mod.id)) {
+        missingViews.push(mod.id);
+        items.push({ id: `ui-view-missing:${mod.id}`, subsystem: 'control-center-ui', kind: 'view_parity', status: 'unwired' });
+      }
+    }
+  }
+
+  // Wire 4: installer ships control-center/src
+  const installerPath = path.join(repoRoot, 'scripts', 'install-control-center.ps1');
+  let installerShipsSrc = false;
+  if (fs.existsSync(installerPath)) {
+    const inst = fs.readFileSync(installerPath, 'utf8')
+      .split(/\r?\n/)
+      .filter((l) => !l.trim().startsWith('#'))
+      .join('\n');
+    installerShipsSrc = (
+      /^\s*['"]src['"]\s*,?\s*$/m.test(inst) && /\bCopy-Item\b/i.test(inst)
+    ) || /(?:Copy-Item|Join-Path)[^\r\n]*['"]src['"]/.test(inst) || inst.includes('control-center/src');
+  }
+  if (!installerShipsSrc) {
+    items.push({ id: 'installer:missing-cc-src', subsystem: 'installer', kind: 'installer', status: 'unwired' });
+  }
+
+  // Wire 5: Ratchet baseline (ZERO control-center/src entries allowed!)
+  const baseline = baselinePath ? readJsonSafe(baselinePath, { allowedUnwired: [] }) : { allowedUnwired: [] };
+  const allowedList = (Array.isArray(baseline?.allowedUnwired) ? baseline.allowedUnwired : [])
+    .map((x) => (typeof x === 'string' ? x : x?.id))
+    .filter(Boolean);
+  const forbiddenBaselineEntries = allowedList.filter((id) => id.startsWith('control-center/src/'));
+  const allowedSet = new Set(allowedList.filter((id) => !id.startsWith('control-center/src/')));
+
+  const unwiredAll = items.filter((it) => it.status === 'unwired');
+  const sleeping = [];
+  const regressions = [];
+  for (const id of forbiddenBaselineEntries) {
+    regressions.push({ id: `baseline-forbidden:${id}`, subsystem: 'control-center', kind: 'baseline_policy', status: 'unwired' });
+  }
+  for (const it of unwiredAll) {
+    if (allowedSet.has(it.id)) sleeping.push(it);
+    else regressions.push(it);
+  }
+  const liveIds = new Set(items.filter((it) => it.status === 'live').map((it) => it.id));
+  const ratchetSuggestions = [...allowedSet].filter((id) => liveIds.has(id) || !items.some((x) => x.id === id));
+
+  const bySubsystem = {};
+  for (const it of items) {
+    if (!bySubsystem[it.subsystem]) bySubsystem[it.subsystem] = { live: 0, sleeping: 0, unwired: 0 };
+    if (it.status === 'live') bySubsystem[it.subsystem].live += 1;
+    else if (allowedSet.has(it.id)) bySubsystem[it.subsystem].sleeping += 1;
+    else bySubsystem[it.subsystem].unwired += 1;
+  }
+
+  return {
+    schema: 'no-shelfware-audit/v1',
+    repoRoot,
+    status: regressions.length === 0 ? 'pass' : 'fail',
+    totals: {
+      scanned: items.length,
+      live: items.filter((x) => x.status === 'live').length,
+      sleeping: sleeping.length,
+      unwired: regressions.length,
+      deadUiActions: deadUiActions.length,
+      missingViews: missingViews.length,
+      installerShipsSrc,
+    },
+    bySubsystem,
+    regressions,
+    sleeping,
+    ratchetSuggestions,
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`NO-SHELFWARE=ERROR (${err?.message || err})`);
+    process.exit(2);
+  }
+  const report = scanNoShelfware(opts.repoRoot, opts.baseline);
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    const tag = report.status === 'pass' ? 'PASS' : 'FAIL';
+    console.log(`NO-SHELFWARE=${tag} (mode=${opts.mode}; scanned=${report.totals.scanned}; live=${report.totals.live}; sleeping=${report.totals.sleeping}; unwired=${report.totals.unwired}; deadUiActions=${report.totals.deadUiActions}; ratchetSuggestions=${report.ratchetSuggestions.length})`);
+    for (const r of report.regressions.slice(0, 20)) {
+      console.log(`  [${r.kind === 'ui_action' ? 'DEAD_UI_ACTION_DETECTED' : 'ORPHAN_MODULE_DETECTED'}] ${r.id}`);
+    }
+  }
+  if (opts.mode === 'block' && report.status !== 'pass') {
+    process.exit(1);
+  }
+}

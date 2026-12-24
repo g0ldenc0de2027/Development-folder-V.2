@@ -76,7 +76,8 @@ export function renderImprovementJournalView(dashboard = {}, state = {}) {
   const projects = Array.isArray(stats.projects) ? stats.projects : [];
   const kbCount = (stats.byKbTier?.local_kb || 0) + (stats.byKbTier?.shared_kb_quarantine || 0) + (stats.byKbTier?.shared_kb_promoted || 0);
 
-  return `<div class="df-min-page" data-improvement-journal="v1"><div class="df-min-head"><div><h2 class="df-h2 df-inline-ico">${dfIcon('sparkles')} Журнал улучшений</h2><div class="section-sub">Fast-Fix сразу на месте · серьёзное и аудиты → фильтр БЗ (0 ток.) → слепой трибунал ИИ → память KB2 / Общая БЗ.</div></div><div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm btn-primary" data-action="imp-toggle-add">${dfIcon('plus', { size: 12 })} Находка</button><button type="button" class="btn btn-sm" data-action="imp-toggle-import">${dfIcon('file-code', { size: 12 })} Импорт аудита ИИ</button></div></div>`
+  return `<div class="df-min-page" data-improvement-journal="v1"><div class="df-min-head"><div><h2 class="df-h2 df-inline-ico">${dfIcon('sparkles')} Журнал улучшений</h2><div class="section-sub">Fast-Fix сразу на месте · серьёзное и аудиты → фильтр БЗ (0 ток.) → слепой трибунал ИИ → память KB2 / Общая БЗ.</div></div><div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm" data-action="imp-run-shelfware">${dfIcon('search', { size: 12 })} Аудит модулей</button><button type="button" class="btn btn-sm" data-action="imp-seed-shelfware">${dfIcon('database', { size: 12 })} Внести в Журнал</button><button type="button" class="btn btn-sm btn-primary" data-action="imp-toggle-add">${dfIcon('plus', { size: 12 })} Находка</button><button type="button" class="btn btn-sm" data-action="imp-toggle-import">${dfIcon('file-code', { size: 12 })} Импорт аудита ИИ</button></div></div>`
+    + (ui.shelfwareSummary ? `<div class="sub-box df-between df-wrap"><div class="section-sub mono">No-Shelfware: живые <b>${esc(ui.shelfwareSummary.totals?.live ?? 0)}</b> · спящие <b>${esc(ui.shelfwareSummary.totals?.sleeping ?? 0)}</b> · регрессии <b>${esc(ui.shelfwareSummary.totals?.unwired ?? 0)}</b> · мёртвые UI-кнопки <b>${esc(ui.shelfwareSummary.totals?.deadUiActions ?? 0)}</b></div><span class="pill ${ui.shelfwareSummary.status === 'pass' ? 'pill-ok' : 'pill-warn'}">${ui.shelfwareSummary.status === 'pass' ? 'PASS' : 'CHECK'}</span></div>` : '')
     + `<div class="kpi-grid"><div class="kpi-card"><div class="kpi-label">Всего записей</div><div class="kpi-value mono">${esc(stats.total)}</div></div><div class="kpi-card"><div class="kpi-label">Fast-Fix (L1)</div><div class="kpi-value mono df-text-ok">${esc(stats.fastFixed)}</div></div><div class="kpi-card"><div class="kpi-label">Ждут решения</div><div class="kpi-value mono">${esc(stats.awaitingDecision)}</div></div><div class="kpi-card"><div class="kpi-label">Инспекции / В БЗ</div><div class="kpi-value mono">${esc(stats.inspectionsCount)} / ${esc(kbCount)}</div></div></div>`
     + renderFormPanel(ui)
     + `<div class="panel"><div class="panel-body df-row-gap df-wrap"><select class="select" id="imp-filter-project" aria-label="Проект"><option value="all">Все проекты</option>${projects.map((p) => `<option value="${esc(p.id)}" ${ui.filterProject === p.id ? 'selected' : ''}>${esc(p.name || p.id)}</option>`).join('')}</select><select class="select" id="imp-filter-status" aria-label="Статус"><option value="all">Все статусы</option>${Object.entries(ST_LBL).map(([k, v]) => `<option value="${k}" ${ui.filterStatus === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select><select class="select" id="imp-filter-track" aria-label="Трек"><option value="all">Оба трека</option><option value="journal" ${ui.filterTrack === 'journal' ? 'selected' : ''}>Журнал (L2/L3)</option><option value="fast_fix" ${ui.filterTrack === 'fast_fix' ? 'selected' : ''}>Fast-Fix (L1)</option></select><input class="input df-flex-input" id="imp-filter-search" aria-label="Поиск" placeholder="Поиск по ID, названию, файлу..." value="${esc(ui.search || '')}" /><button type="button" class="btn btn-sm" data-action="imp-apply-search">${dfIcon('search', { size: 12 })}</button></div></div>`
@@ -102,6 +103,23 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
   };
 
   if (action === 'imp-toggle-add') { ui.openForm = ui.openForm === 'add' ? '' : 'add'; render?.(); return true; }
+  if (action === 'imp-run-shelfware') {
+    const res = await transport.callTool('app_improvement_journal_action', { action: 'audit_shelfware' });
+    const sc = res?.structuredContent || res;
+    if (sc?.ok) {
+      ui.shelfwareSummary = sc;
+      const isBad = sc.status === 'fail' || (sc.totals?.unwired || 0) > 0;
+      addToast?.(`No-Shelfware: живые ${sc.totals?.live}, спящие ${sc.totals?.sleeping}, регрессии ${sc.totals?.unwired}`, isBad ? 'err' : 'ok');
+    } else addToast?.(sc?.guidance || 'Ошибка аудита модулей', 'err');
+    render?.(); return true;
+  }
+  if (action === 'imp-seed-shelfware') {
+    const res = await transport.callTool('app_improvement_journal_action', { action: 'seed_shelfware_findings' });
+    const sc = res?.structuredContent || res;
+    if (sc?.ok) { ui.shelfwareSummary = { status: (sc.totals?.unwired || 0) === 0 ? 'pass' : 'fail', totals: sc.totals }; await refreshDashboard?.(true); addToast?.(`Внесено: ${sc.createdCount} новых, ${sc.deduplicatedCount} повторов`); }
+    else addToast?.(sc?.guidance || 'Ошибка импорта находок модулей', 'err');
+    render?.(); return true;
+  }
   if (action === 'imp-toggle-import') { ui.openForm = ui.openForm === 'import' ? '' : 'import'; render?.(); return true; }
   if (action === 'imp-close-form') { ui.openForm = ''; render?.(); return true; }
   if (action === 'imp-apply-search') { ui.search = String(document.getElementById('imp-filter-search')?.value || ''); render?.(); return true; }
