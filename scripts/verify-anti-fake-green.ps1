@@ -21,6 +21,8 @@ $G05Rules = @(
     @{ Id = 'G05-OR-TRUE'; Pattern = '(?i)\|\|\s*(?:true|\$true|:)\b'; Message = 'Swallows command failure exit code' },
     @{ Id = 'G05-CONTINUE-ON-ERROR'; Pattern = '(?i)continue-on-error\s*:\s*(?:[''"]?true[''"]?|\$\{\{\s*true\s*\}\})'; Message = 'Silently ignores CI step failure' },
     @{ Id = 'G05-IF-FALSE'; Pattern = '(?im)^\s*if\s*:\s*(?:[''"]?false[''"]?|\$\{\{\s*false\s*\}\})\s*(?:#.*)?$'; Message = 'Disables CI job silently' },
+    @{ Id = 'G05-SILENTLY-CONTINUE'; Pattern = '(?i)\$ErrorActionPreference\s*=\s*[''"]SilentlyContinue[''"]'; Message = 'Globally silences PowerShell errors' },
+    @{ Id = 'G05-SET-PLUS-E'; Pattern = '(?m)^\s*set\s+\+e\b'; Message = 'Disables POSIX shell fail-fast mode' },
     @{ Id = 'G05-NO-VERIFY'; Pattern = '(?i)--no-verify\b'; Message = 'Bypasses git hooks' },
     @{ Id = 'G05-PR-TARGET'; Pattern = '\bpull_request_target\b'; Message = 'Dangerous privileged PR trigger' },
     @{ Id = 'G05-TLS-ENV-DISABLE'; Pattern = 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[''"]?0'; Message = 'Disables TLS verification globally' },
@@ -171,6 +173,18 @@ if ($SelfTest) {
     if ($jsHits.Count -lt 2) { throw "SELFTEST_FAIL: G-05 missed synthetic violations ($($jsHits.Count))" }
     $docHits = @(Invoke-G05ScanContent 'docs/guide.md' $badJs)
     if ($docHits.Count -ne 0) { throw 'SELFTEST_FAIL: G-05 self-blocked allowlisted docs/' }
+    $travHits = @(Invoke-G05ScanContent 'tests/../scripts/bad.ps1' '--no-verify')
+    if (@($travHits | Where-Object { $_.ruleId -eq 'G05-NO-VERIFY' }).Count -eq 0) {
+        throw 'SELFTEST_FAIL: G-05 allowlist traversal bypass tests/../scripts/bad.ps1'
+    }
+    $silentHits = @(Invoke-G05ScanContent 'scripts/silent.ps1' "`$ErrorActionPreference = 'SilentlyContinue'")
+    if (@($silentHits | Where-Object { $_.ruleId -eq 'G05-SILENTLY-CONTINUE' }).Count -eq 0) {
+        throw 'SELFTEST_FAIL: G-05 missed G05-SILENTLY-CONTINUE'
+    }
+    $setPlusEHits = @(Invoke-G05ScanContent 'scripts/weak.sh' "set +e`necho hi")
+    if (@($setPlusEHits | Where-Object { $_.ruleId -eq 'G05-SET-PLUS-E' }).Count -eq 0) {
+        throw 'SELFTEST_FAIL: G-05 missed G05-SET-PLUS-E'
+    }
     $badPs = "param([bool]`$DryRun)`nInvoke-Expression 'Write-Host hi'"
     $psHits = @(Invoke-G04PsAstScanContent 'scripts/bad.ps1' $badPs)
     $psIds = @($psHits | ForEach-Object { $_.ruleId })
@@ -275,6 +289,7 @@ $rulesEvaluated.Add('G04-NO-BOOL-PARAM')
 $skippedRules = @()
 
 $boolBaselineUsed = 0
+$excludedFilesCount = 0
 $scannedCount = 0
 foreach ($rel in $effectiveTargets) {
     $full = Join-Path $RepoRoot $rel
@@ -282,6 +297,7 @@ foreach ($rel in $effectiveTargets) {
         $allFindings.Add([pscustomobject]@{ ruleId = 'G05-MISSING-TARGET'; file = $rel; message = 'Requested target file does not exist (fail-closed)' })
         continue
     }
+    if (Test-AllowlistedPath $rel) { $excludedFilesCount++ }
     $scannedCount++
     $content = [IO.File]::ReadAllText($full, $utf8)
     foreach ($h in (Invoke-G05ScanContent $rel $content)) { $allFindings.Add($h) }
@@ -313,6 +329,7 @@ $out = [ordered]@{
     scannedFiles = $scannedCount
     rulesEvaluated = @($rulesEvaluated)
     skippedRules = @($skippedRules)
+    excludedFilesCount = $excludedFilesCount
     boolBaselineUsed = $boolBaselineUsed
     targets = @($effectiveTargets)
     findingCount = $allFindings.Count

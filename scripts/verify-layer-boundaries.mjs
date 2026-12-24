@@ -449,8 +449,12 @@ function runSelfTest() {
 
 function runPermissionCanary() {
   const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  const coreDir = path.resolve(selfDir, '..', 'control-center', 'src', 'core');
   const probeTarget = path.join(os.tmpdir(), `__df_perm_canary_never_exists_${process.pid}__`);
+  const allowReadArgs = [selfDir, coreDir].filter((d) => fs.existsSync(d)).map((d) => `--allow-fs-read=${d}`);
   const script = `
+    import { pathToFileURL } from 'node:url';
+    import path from 'node:path';
     const hasRead = process.permission.has('fs.read');
     const hasWrite = process.permission.has('fs.write');
     const hasChild = process.permission.has('child');
@@ -469,10 +473,17 @@ function runPermissionCanary() {
       console.error('CANARY_FAIL: writeFileSync was NOT blocked by --permission');
       process.exit(3);
     }
-    console.log(JSON.stringify({ ok: true, hasRead, hasWrite, hasChild, blockedGetBuiltinWrite: denied }));
+    const coreDir = ${JSON.stringify(coreDir)};
+    const loadedPure = [];
+    for (const modName of ['kernel-primitives.mjs', 'claim-grounding.mjs', 'kb-contradiction-guard.mjs']) {
+      const modUrl = pathToFileURL(path.join(coreDir, modName)).href;
+      const mod = await import(modUrl);
+      if (mod && Object.keys(mod).length > 0) loadedPure.push(modName);
+    }
+    console.log(JSON.stringify({ ok: true, hasRead, hasWrite, hasChild, blockedGetBuiltinWrite: denied, loadedPure }));
   `;
   try {
-    const proc = spawnSync(process.execPath, ['--permission', `--allow-fs-read=${selfDir}`, '-e', script], {
+    const proc = spawnSync(process.execPath, ['--permission', ...allowReadArgs, '--input-type=module', '-e', script], {
       encoding: 'utf8',
       timeout: 15_000,
     });
@@ -486,18 +497,20 @@ function runPermissionCanary() {
   }
 }
 
-export const PURE_L1A_TARGETS = Object.freeze([
-  'control-center/src/core/task-card-status.mjs',
-  'control-center/src/core/token-craft-change.mjs',
-  'control-center/src/core/tool-auth-policy.mjs',
-  'control-center/src/core/kernel-primitives.mjs',
-  'control-center/src/core/cross-ide-handoff.mjs',
-  'control-center/src/core/project-lifecycle.mjs',
-  'control-center/src/core/todo-exporters.mjs',
-  'control-center/src/core/todo-nlp.mjs',
-  'control-center/src/core/claim-grounding.mjs',
-  'control-center/src/core/kb-contradiction-guard.mjs',
-]);
+function loadPureL1aTargets(repoRoot) {
+  const manifestPath = path.join(repoRoot, 'config', 'pure-l1a-manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error('PURE_L1A_MANIFEST_MISSING: config/pure-l1a-manifest.json');
+  }
+  const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+  if (!parsed || !Array.isArray(parsed.targets) || parsed.targets.length === 0) {
+    throw new Error('PURE_L1A_MANIFEST_INVALID: targets must be a non-empty array');
+  }
+  return Object.freeze(parsed.targets.map((x) => String(x)));
+}
+
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const PURE_L1A_TARGETS = loadPureL1aTargets(DEFAULT_REPO_ROOT);
 
 function main() {
   const args = process.argv.slice(2);

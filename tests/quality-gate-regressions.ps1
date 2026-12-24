@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -522,8 +522,14 @@ if ($actionsPolicy.allowedActions -cne 'selected' -or
     throw 'Actions policy must enforce an enabled, explicit allowlist without broad category grants'
 }
 $prePush = Get-Content -LiteralPath (Join-Path $repoRoot '.githooks/pre-push') -Raw
-if ($prePush -notmatch '(?m)^#!/bin/sh' -or $prePush -notmatch 'exec pwsh .*scripts/quality-gate\.ps1') {
+if ($prePush -notmatch '(?m)^#!/bin/sh' -or $prePush -notmatch 'pwsh .*scripts/quality-gate\.ps1') {
     throw 'Pre-push hook must use a Git for Windows shell wrapper and invoke the full quality gate'
+}
+if ($prePush -match '(?m)^\s*exec\s+pwsh\b') {
+    throw 'T-526: pre-push must not use exec pwsh (bypasses trailing HEAD/hook verification)'
+}
+if ($prePush -notmatch 'HOOK-TRUST-ROOT-UNVERIFIED') {
+    throw 'T-526: pre-push must fail closed when canonical gate_root cannot be verified'
 }
 $gateRootCalls = @($prePush -split "`r?`n" | Where-Object { $_ -match '\$gate_root/scripts/quality-gate\.ps1' })
 if ($gateRootCalls.Count -lt 2) {
@@ -688,7 +694,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = 'A7771581525A1FEBD9E38C8235389537471320E37C3B47BD71FBEB802767B995'
+    $expectedGateScriptSha256 = 'D14BD0961B1735ECCA0980D70800A819985CB4946B6C9027274C1BF3622AC012'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

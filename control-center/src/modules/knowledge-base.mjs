@@ -527,6 +527,9 @@ export function createKnowledgeBaseModule() {
               id: args?.id,
               decision: args?.decision,
               reason: args?.reason || '',
+              callerToken: String(args?._appToken || ctx?.sessionToken || ''),
+              expectedToken: String(ctx?.sessionToken || ''),
+              requireAuth: Boolean(ctx?.sessionToken),
             });
             const remainingPage = await listSharedKbInboxPage(roots.kbRoot, { limit: 100 });
             if (roots.kbVault) {

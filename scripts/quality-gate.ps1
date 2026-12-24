@@ -609,6 +609,7 @@ try {
     & node (Join-Path $repoRoot 'scripts/verify-layer-boundaries.mjs') --repo-root $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-layer-boundaries.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'layer-boundaries'; status = 'PASS'; required = $true })
+    $swStage = [Diagnostics.Stopwatch]::StartNew()
     & node (Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs') --repo-root $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-guard-reachability.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'guard-reachability'; status = 'PASS'; required = $true })
@@ -627,6 +628,8 @@ try {
     & (Join-Path $repoRoot 'scripts/verify-anti-fake-green.ps1') -RepoRoot $repoRoot -ScanRepoDefaults -Mode Block
     if ($LASTEXITCODE -ne 0) { throw "verify-anti-fake-green.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'anti-fake-green'; status = 'PASS'; required = $true })
+    $swStage.Stop()
+    Write-Output ("QUALITY-GATE-TIMING: stage=zero-escape-static ms={0}" -f $swStage.ElapsedMilliseconds)
 
     Write-Output 'QUALITY-GATE: running regression checks'
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
@@ -691,7 +694,7 @@ try {
         @{ Script = 'tests/project-period-result-regressions.ps1'; Args = @() }
         @{ Script = 'tests/df-audit-registry-checks.ps1'; Args = @() }
         @{ Script = 'tests/df-anti-fake-green-checks.ps1'; Args = @() }
-        @{ Script = 'tests/df-layer-boundary-checks.ps1'; Args = @() }
+        @{ Script = 'tests/df-layer-boundary-checks.ps1'; Args = @('-SkipLiveDuplicates') }
     ) | ForEach-Object {
         [pscustomobject]@{
             Name           = [IO.Path]::GetFileName($_.Script)

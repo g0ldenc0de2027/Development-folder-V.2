@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "description": "CODEOWNERS-protected manifest of pure L1a modules verified by G-01 closed-world static boundary check and Node --permission canary.",
+  "targets": [
+    "control-center/src/core/task-card-status.mjs",
+    "control-center/src/core/token-craft-change.mjs",
+    "control-center/src/core/tool-auth-policy.mjs",
+    "control-center/src/core/kernel-primitives.mjs",
+    "control-center/src/core/cross-ide-handoff.mjs",
+    "control-center/src/core/project-lifecycle.mjs",
+    "control-center/src/core/todo-exporters.mjs",
+    "control-center/src/core/todo-nlp.mjs",
+    "control-center/src/core/claim-grounding.mjs",
+    "control-center/src/core/kb-contradiction-guard.mjs"
+  ]
+}

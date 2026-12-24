@@ -56,4 +56,13 @@ scripts/kb.ps1, руководство docs/local-knowledge.md. Retrieved record
 Текущий канон общих правил находится в отдельной общей БЗ; здесь закреплённая копия.
 Правьте канон и project snapshot одной задачей, проверяйте policy-lock.
 Автоматическое общение/dispatch роя не реализовано; используйте task workflow (`df task new|list|scope|audit|gc`).
+## Словарь памяти и БЗ (единый канон)
+| Термин | Что это | Где живёт | Доступ |
+|---|---|---|---|
+| **Auto-Calibrate (`ac.cmd`)** | Эпизодическая иммунная память ошибок (`memory.sqlite`, FTS5, `0 MCP tax`) | `%LOCALAPPDATA%\auto-calibrate\` | Хуки / `ac capture` / `ac lock` |
+| **Локальная БЗ** | Источник истины проекта (`knowledge/`, `rules/`) | `Development folder V.2/knowledge/` | `scripts/kb.ps1`, правки через PR |
+| **Общая БЗ (`0. OBSIDIAN`)** | Портфельный канон (`KB-Engine`, offline, `ReadOnly`) | `0. OBSIDIAN` | Только через `notes/40-proposals/` + approve |
+| **`memory-pack`** | Zero-MCP блок `<=300–450t` (`<=3` guards + `<=2` refs) | Шапка task-packet | Все CLI-агенты |
+| **Вторая память (архив)** | Устаревшая папка `3. ВТОРАЯ ПАМЯТЬ для AI` (`DEPRECATED`) | Вне репозитория | Не подключать и не индексировать |
+
 Срез T-004 допущен отдельно в spec/local-knowledge.md, остальной продукт остаётся DRAFT (при этом реализованные срезы Studio OS V3 имеют явный допуск `READY` в `spec/СОСТОЯНИЕ.md`: `df` CLI, Dual-KB 2.0 `df kb`, локальный Control Plane `df-mcp`, `df new`, `df handover`, `df backup`, `df deps`, `df profile` и `project-viewer`).

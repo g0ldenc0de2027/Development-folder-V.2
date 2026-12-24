@@ -823,3 +823,22 @@ test('T-525: runSharedKbRebind verifies SHA-256 pin and legacy archived lookup r
   assert.equal(res.idempotent, true);
   assert.equal(res.status, 'accepted');
 });
+
+test('T-526: triageSharedKbInboxItem enforces callerToken when requireAuth/expectedToken is provided', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-t526-auth-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const vault = await makeTempVault(tmp, 'vault-auth');
+  const fixtureAuth = ['unit', 'auth', 'val', '123456'].join('-');
+  await assert.rejects(
+    () => triageSharedKbInboxItem({ kbRoot: vault, id: 'item-1', decision: 'accept', expectedToken: fixtureAuth, requireAuth: true }),
+    /INBOX_TRIAGE_UNAUTHORIZED/,
+  );
+  await assert.rejects(
+    () => triageSharedKbInboxItem({ kbRoot: vault, id: 'item-1', decision: 'accept', callerToken: 'wrong-val', expectedToken: fixtureAuth, requireAuth: true }),
+    /INBOX_TRIAGE_UNAUTHORIZED/,
+  );
+  await assert.rejects(
+    () => triageSharedKbInboxItem({ kbRoot: vault, id: 'item-1', decision: 'accept', callerToken: fixtureAuth, expectedToken: fixtureAuth, requireAuth: true }),
+    /INBOX_ITEM_NOT_FOUND:item-1/,
+  );
+});
