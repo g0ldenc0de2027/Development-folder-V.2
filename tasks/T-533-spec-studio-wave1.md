@@ -12,6 +12,7 @@
 
 ## Зона файлов
 
+- `config/pure-l1a-manifest.json`
 - `tasks/INDEX.md`
 - `tasks/T-533-spec-studio-wave1.md`
 - `control-center/package.json`
