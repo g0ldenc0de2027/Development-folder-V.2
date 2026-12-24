@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -90,4 +91,17 @@ test('Guard 5: mcp-server.mjs keeps recoverable guidance free of isError: true',
   assert.match(src, /result\?\.recoverable\s*&&\s*result\?\.guidance/);
   const okReturnBlock = src.slice(src.indexOf('result?.recoverable'), src.indexOf('UNKNOWN_TOOL'));
   assert.equal(okReturnBlock.includes('isError: true'), false);
+});
+
+test('Guard 6: repository passes 5-wire No-Shelfware gate with zero unwired control-center modules', () => {
+  const repoRoot = process.env.DF_CONTROL_V2_ROOT ? path.resolve(process.env.DF_CONTROL_V2_ROOT) : path.resolve(CC_ROOT, '..');
+  const script = path.join(repoRoot, 'scripts', 'verify-no-shelfware.mjs');
+  const baseline = path.join(repoRoot, 'config', 'shelfware-baseline.json');
+  const raw = execFileSync(process.execPath, [script, '--repo-root', repoRoot, '--baseline', baseline, '--mode', 'block', '--json'], { encoding: 'utf8' });
+  const report = JSON.parse(raw);
+  assert.equal(report.status, 'pass');
+  assert.equal(report.totals.unwired, 0);
+  assert.equal(report.totals.deadUiActions, 0);
+  assert.equal(report.bySubsystem['control-center']?.unwired ?? 0, 0);
+  assert.equal(report.bySubsystem['control-center']?.sleeping ?? 0, 0);
 });

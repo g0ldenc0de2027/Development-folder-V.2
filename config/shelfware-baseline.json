@@ -1,0 +1,261 @@
+{
+  "schemaVersion": 1,
+  "description": "Ratchet baseline for legitimate v2.0 draft modules (orchestrator/src/*) and standalone ops scripts. ZERO control-center/src entries allowed.",
+  "allowedUnwired": [
+    {
+      "id": "orchestrator/src/adapters/a2a-client.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/adapters/acp-client.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/adapters/api-gateway.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/adapters/conformance-runner.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/adapters/credential-broker.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/adapters/mcp-hub.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/adapters/models-sync.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/bus/artifact-bus.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/context/context-compiler.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/context/context-providers.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/context/repo-map.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/eval/paired-context-eval.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/guards/quota-guard.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/guards/seamless-relay.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/guards/stop-rules.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/guards/waste-monitor.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/isolation/delegation-contract.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/isolation/worker-principal.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/merge-train/reactions.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/merge-train/refinery.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/review/cross-review-engine.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/review/targeted-return.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/router/six-step-router.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/runtime/job-object.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/runtime/mem-sentry.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/runtime/path-guard.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/runtime/process-runner.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/runtime/pull-git.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/runtime/stack-provisioner.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/scheduler/cr-engine.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/scheduler/dag-scheduler.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/scheduler/resource-governor.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/skills/skill-lifecycle.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/skills/skill-scanner.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/telemetry/audit-tail.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/telemetry/otel-exporter.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/verify/red-first-and-mutation.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/verify/sealed-vault.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "orchestrator/src/watchdog/supervisor-tiers.mjs",
+      "subsystem": "orchestrator",
+      "reason": "v2.0 draft module awaiting runtime integration"
+    },
+    {
+      "id": "scripts/build-desktop-installer.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/github/merge-reviewed-pr.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/invoke-git-maintenance.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/lib/dom-contract.mjs",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/lib/micro-pbt.mjs",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/m1-pilot-log.mjs",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/project-ci.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/record-adr01-eval.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/setup-worker-isolation.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/update-project-owner-decisions.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/verify-tracked-eol.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    },
+    {
+      "id": "scripts/ze-quick.ps1",
+      "subsystem": "scripts",
+      "reason": "standalone ops/bootstrap script"
+    }
+  ]
+}

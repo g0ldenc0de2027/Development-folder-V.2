@@ -1,5 +1,29 @@
+import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { discoverWorkspaceTargets, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
+import { buildProjectEvidenceReadModel } from '../core/evidence-read-model.mjs';
+
+const execFileAsync = promisify(execFile);
+
+async function readGitHeadSha(projectRoot) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (k.toUpperCase().startsWith('GIT_')) delete env[k];
+  }
+  env.GCM_INTERACTIVE = 'never';
+  try {
+    const { stdout } = await execFileAsync('git', ['-C', projectRoot, 'rev-parse', 'HEAD'], {
+      env,
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const sha = String(stdout || '').trim();
+    return /^[0-9a-f]{40}$/i.test(sha) ? sha : '';
+  } catch {
+    return '';
+  }
+}
 
 export function createSpecGateSecurityModule() {
   let lastCheck = null;
@@ -82,6 +106,41 @@ export function createSpecGateSecurityModule() {
       const targets = typeof ctx.getWorkspaceTargets === 'function'
         ? await ctx.getWorkspaceTargets()
         : await discoverWorkspaceTargets(ctx.roots);
+      let evidenceReadModel = null;
+      const alerts = [];
+      if (ctx.roots?.v2Root) {
+        try {
+          const currentHeadSha = await readGitHeadSha(ctx.roots.v2Root);
+          evidenceReadModel = buildProjectEvidenceReadModel({
+            projectRoot: ctx.roots.v2Root,
+            projectId: 'v2:main',
+            currentHeadSha: currentHeadSha || undefined,
+          });
+          if (evidenceReadModel?.counts?.staleCount > 0) {
+            alerts.push({
+              severity: 'warn',
+              code: 'EVIDENCE_STALE',
+              title: `Устаревшие доказательства ТЗ: ${evidenceReadModel.counts.staleCount}`,
+              message: 'HEAD SHA изменился с момента последнего прогона приёмки.',
+            });
+          }
+        } catch (err) {
+          alerts.push({
+            severity: 'warn',
+            code: 'EVIDENCE_READ_FAILED',
+            title: 'Не удалось прочитать модель доказательств ТЗ',
+            message: String(err?.message || 'Ошибка чтения spec/traceability'),
+          });
+        }
+      }
+      if (lastCheck && lastCheck.ok === false) {
+        alerts.push({
+          severity: 'warn',
+          code: 'SPEC_GATE_LAST_CHECK_FAIL',
+          title: `Последняя проверка ${lastCheck.check} завершилась с ошибкой`,
+          message: String(lastCheck.stderr || lastCheck.gateStatus || 'Проверьте вкладку ТЗ, Гейты и Deps.'),
+        });
+      }
       return {
         descriptor: {
           id: 'spec-gate-security',
@@ -93,10 +152,11 @@ export function createSpecGateSecurityModule() {
           status: 'active',
           badge: lastCheck ? (lastCheck.ok ? 'PASS' : 'WARN') : 'Ready',
         },
-        alerts: [],
+        alerts,
         data: {
           targets,
           lastCheck,
+          evidenceReadModel,
         },
       };
     },
