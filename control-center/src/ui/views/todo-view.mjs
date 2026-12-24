@@ -1,5 +1,6 @@
 import { parseTodoQuickInput } from '../../core/todo-nlp.mjs';
 import { esc } from '../components.mjs';
+import { renderCommercialIdeasPanel } from './commercial-ideas-panel.mjs';
 import { registerView } from './registry.mjs';
 
 const SAFE_HEX_RE = /^#[0-9a-fA-F]{6}$/;
@@ -7,6 +8,7 @@ const SAFE_HEX_RE = /^#[0-9a-fA-F]{6}$/;
 const SMART_LIST_META = [
   { id: 'my_day', title: 'Мой день', icon: '☀', accent: '#38bdf8', subtitle: 'Фокус на сегодня' },
   { id: 'inbox', title: 'Входящие / Идеи', icon: '📥', accent: '#a78bfa', subtitle: 'Быстрые мысли и входящие задачи' },
+  { id: 'commercial_ideas', title: 'Коммерческие идеи', icon: '◈', accent: '#10b981', subtitle: 'Воронка идей ↔ Radar Scout Pro (GO / WATCH / NO-GO)' },
   { id: 'important', title: 'Важно', icon: '★', accent: '#f59e0b', subtitle: 'Ключевые приоритеты' },
   { id: 'planned', title: 'Запланировано', icon: '📅', accent: '#10b981', subtitle: 'Сроки по датам и повторения' },
   { id: 'all', title: 'Все задачи', icon: '📋', accent: '#60a5fa', subtitle: 'Единый реестр всех списков' },
@@ -506,13 +508,15 @@ export function renderTodoViewHtml(state) {
       <aside class="todo-sidebar" aria-label="Списки задач">
         <div class="todo-sidebar-section">
           ${SMART_LIST_META.map((m) => {
-            const cnt = snap.counts?.[m.id] || 0;
+            const cnt = m.id === 'commercial_ideas'
+              ? (state.dashboard?.summaries?.['todo-planner']?.commercialIdeas?.stats?.total || 0)
+              : (snap.counts?.[m.id] || 0);
             const isAct = !todoUi.listId && activeSmartList === m.id;
             return `
               <button type="button"
                       class="todo-nav-item ${isAct ? 'active' : ''}"
                       aria-current="${isAct ? 'page' : 'false'}"
-                      ${m.id !== 'all' ? `data-drop-smart="${esc(m.id)}"` : ''}
+                      ${m.id !== 'all' && m.id !== 'commercial_ideas' ? `data-drop-smart="${esc(m.id)}"` : ''}
                       data-action="todo-switch-smart"
                       data-smart="${esc(m.id)}">
                 <span class="todo-nav-left"><span style="color:${esc(m.accent)}">${esc(m.icon)}</span><span>${esc(m.title)}</span></span>
@@ -628,6 +632,7 @@ export function renderTodoViewHtml(state) {
       </aside>
 
       <section class="todo-main">
+        ${activeSmartList === 'commercial_ideas' ? renderCommercialIdeasPanel(state.dashboard, state) : `
         <header class="todo-main-head" style="--todo-accent:${headerAccent}">
           <div>
             <h2 class="todo-main-title">${esc(headerTitle)}</h2>
@@ -716,9 +721,10 @@ export function renderTodoViewHtml(state) {
             ? renderKanbanView(snap.tasks || [], todoUi.selectedTaskId, listsById, bulkUi)
             : renderTaskGroups(snap.tasks || [], activeSmartList, todoUi.selectedTaskId, listsById, Boolean(todoUi.completedCollapsed), bulkUi)}
         </div>
+        `}
       </section>
 
-      ${renderDetailsDrawer(selectedTask, lists, todoUi)}
+      ${activeSmartList === 'commercial_ideas' ? '' : renderDetailsDrawer(selectedTask, lists, todoUi)}
     </div>
   `;
 }

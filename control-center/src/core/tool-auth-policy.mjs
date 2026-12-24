@@ -57,6 +57,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
   app_token_craft_guard_config: Object.freeze(['get']),
   app_fleet_accounts: Object.freeze(['list']),
   app_improvement_journal_action: Object.freeze(['list', 'get', 'stats', 'preview_kb_promotion']),
+  app_commercial_idea_action: Object.freeze(['list', 'get', 'stats', 'get_thresholds']),
 });
 
 const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
@@ -71,6 +72,7 @@ const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
   app_cache_engine_action: Object.freeze(['clear_local_cache']),
   app_todo_action: Object.freeze(['send_to_df_kb', 'hotkey_start', 'import_json']),
   app_improvement_journal_action: Object.freeze(['promote_to_shared_kb', 'approve_l3_gate']),
+  app_commercial_idea_action: Object.freeze(['launch_project_draft']),
 });
 
 export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
@@ -179,6 +181,12 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
   app_improvement_journal_action: (args) => {
     if (CONFIRMED_ACTIONS_BY_TOOL.app_improvement_journal_action.includes(args?.action)) return 'confirmed-write';
     if (READ_ACTIONS_BY_TOOL.app_improvement_journal_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_commercial_idea_action: (args) => {
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_commercial_idea_action.includes(args?.action)) return 'confirmed-write';
+    if (args?.action === 'save_thresholds' && typeof args?.radarScoutPath === 'string') return 'confirmed-write';
+    if (READ_ACTIONS_BY_TOOL.app_commercial_idea_action.includes(args?.action)) return 'public-read';
     return 'authenticated-write';
   },
   app_workspace_action: (args) => {

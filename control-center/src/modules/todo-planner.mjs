@@ -4,8 +4,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import {
+  buildProjectHandoffFromIdea,
+  IDEA_MARKETS,
+  IDEA_STAGES,
+  IDEA_VERDICTS,
+  normalizeRadarThresholds,
+  WTP_STAGES,
+} from '../core/commercial-ideas-logic.mjs';
+import { openCommercialIdeasStore } from '../core/commercial-ideas-store.mjs';
 import { runDfCli } from '../core/df-runner.mjs';
 import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
+import { addIdeaToRadarWatchlist, evaluateIdeaWithRadar, getRadarBridgeStatus } from '../core/radar-scout-bridge.mjs';
 import { TodoStore } from '../core/todo-store.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -165,7 +175,23 @@ async function getHotkeyStatus(ctx) {
   };
 }
 
-export function createTodoPlannerModule() {
+function withIdeasStore(roots, fn) {
+  const s = openCommercialIdeasStore(roots);
+  try {
+    return fn(s);
+  } finally {
+    s.close();
+  }
+}
+
+const COMMERCIAL_IDEA_ACTIONS = [
+  'list', 'get', 'stats', 'get_thresholds',
+  'create_idea', 'update_idea', 'delete_idea', 'save_thresholds',
+  'radar_status', 'evaluate_idea', 'send_to_watchlist', 'archive_idea',
+  'prepare_project_handoff', 'launch_project_draft',
+];
+
+export function createTodoPlannerModule({ radarHttpFetch = null, radarCliRunner = null } = {}) {
   return {
     id: 'todo-planner',
     tools: [
@@ -425,11 +451,196 @@ export function createTodoPlannerModule() {
           };
         },
       },
+      {
+        name: 'app_commercial_idea_action',
+        title: 'Commercial Ideas Funnel <-> Radar Scout Pro',
+        description: 'Manages commercial ideas funnel in To-Do, evaluates ideas via hybrid Radar Scout Pro (loopback 127.0.0.1:4799 + headless CLI fallback) into GO/WATCH/NO_GO, adds WATCH ideas to Radar watchlists, and prepares Create Project / Spec Studio handoffs.',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: COMMERCIAL_IDEA_ACTIONS },
+            id: { type: 'string', maxLength: 32 },
+            title: { type: 'string', maxLength: 200 },
+            hypothesis: { type: 'string', maxLength: 2000 },
+            targetAudience: { type: 'string', maxLength: 300 },
+            monetizationModel: { type: 'string', maxLength: 300 },
+            market: { type: 'string', enum: IDEA_MARKETS },
+            estimatedMvpWeeks: { type: 'integer', minimum: 1, maximum: 52 },
+            stage: { type: 'string', enum: IDEA_STAGES },
+            verdict: { type: 'string', enum: IDEA_VERDICTS },
+            refusalReason: { type: 'string', maxLength: 600 },
+            quick: { type: 'boolean' },
+            search: { type: 'string', maxLength: 160 },
+            limit: { type: 'integer', minimum: 1, maximum: 200 },
+            radarPort: { type: 'integer', minimum: 1024, maximum: 65535 },
+            radarScoutPath: { type: 'string', maxLength: 1024 },
+            goMinScore: { type: 'integer', minimum: 40, maximum: 95 },
+            watchMinScore: { type: 'integer', minimum: 20, maximum: 90 },
+            minWtpStage: { type: 'string', enum: WTP_STAGES },
+            maxRiskScore: { type: 'integer', minimum: 10, maximum: 100 },
+            maxMvpWeeks: { type: 'integer', minimum: 1, maximum: 52 },
+          },
+          required: ['action'],
+        },
+        visibility: ['model', 'app'],
+        async handler(args, ctx) {
+          const { roots, store: cfgStore } = ctx;
+          const action = String(args?.action || '');
+          const cfg = typeof cfgStore?.getControlConfig === 'function' ? await cfgStore.getControlConfig() : {};
+          const radarSettings = cfg?.radarIdeaSettings || { radarScoutPath: '', radarPort: 4799, thresholds: normalizeRadarThresholds({}) };
+
+          if (action === 'stats') {
+            return withIdeasStore(roots, (s) => ({ ok: true, stats: s.getStats(), thresholds: normalizeRadarThresholds(radarSettings.thresholds) }));
+          }
+          if (action === 'get_thresholds') {
+            return { ok: true, radarPort: radarSettings.radarPort || 4799, thresholds: normalizeRadarThresholds(radarSettings.thresholds) };
+          }
+          if (action === 'list') {
+            return withIdeasStore(roots, (s) => ({
+              ok: true,
+              items: s.query({ stage: args?.stage, verdict: args?.verdict, market: args?.market, search: args?.search, limit: args?.limit || 60 }),
+              stats: s.getStats(),
+              thresholds: normalizeRadarThresholds(radarSettings.thresholds),
+            }));
+          }
+          if (action === 'get') {
+            const item = withIdeasStore(roots, (s) => s.getById(args?.id || ''));
+            if (!item) return { ok: false, recoverable: true, code: 'IDEA_NOT_FOUND', guidance: 'Идея с таким ID не найдена.' };
+            return { ok: true, item, handoff: buildProjectHandoffFromIdea(item) };
+          }
+          if (action === 'radar_status') {
+            return await getRadarBridgeStatus({ radarSettings, roots, httpFetch: radarHttpFetch });
+          }
+          if (action === 'save_thresholds') {
+            if (typeof cfgStore?.mutateControlConfig !== 'function') {
+              return { ok: false, recoverable: true, code: 'CONFIG_STORE_UNAVAILABLE', guidance: 'Хранилище конфигурации недоступно для сохранения порогов.' };
+            }
+            const changingPath = typeof args?.radarScoutPath === 'string';
+            if (changingPath && args?.confirmAction !== true) {
+              return { ok: false, recoverable: true, code: 'RADAR_PATH_CONFIRM_REQUIRED', guidance: 'Изменение пути Radar Scout Pro требует явного подтверждения (confirmAction: true).' };
+            }
+            const nextThresholds = normalizeRadarThresholds({
+              ...radarSettings.thresholds,
+              market: args?.market ?? radarSettings.thresholds?.market,
+              goMinScore: args?.goMinScore ?? radarSettings.thresholds?.goMinScore,
+              watchMinScore: args?.watchMinScore ?? radarSettings.thresholds?.watchMinScore,
+              minWtpStage: args?.minWtpStage ?? radarSettings.thresholds?.minWtpStage,
+              maxRiskScore: args?.maxRiskScore ?? radarSettings.thresholds?.maxRiskScore,
+              maxMvpWeeks: args?.maxMvpWeeks ?? radarSettings.thresholds?.maxMvpWeeks,
+            });
+            const nextPort = Number.isInteger(args?.radarPort) ? args.radarPort : (radarSettings.radarPort || 4799);
+            const nextPath = changingPath ? args.radarScoutPath.trim() : (radarSettings.radarScoutPath || '');
+            await cfgStore.mutateControlConfig((c) => {
+              c.radarIdeaSettings = { radarScoutPath: nextPath, radarPort: nextPort, thresholds: nextThresholds };
+            });
+            await cfgStore?.appendOperatorAudit?.('ci_save_thresholds', 'radar', `go=${nextThresholds.goMinScore} watch=${nextThresholds.watchMinScore}`);
+            return { ok: true, radarPort: nextPort, thresholds: nextThresholds };
+          }
+          if (action === 'create_idea') {
+            const res = withIdeasStore(roots, (s) => {
+              const item = s.createIdea(args);
+              return { ok: true, item, stats: s.getStats() };
+            });
+            await cfgStore?.appendOperatorAudit?.('ci_create_idea', res.item.id, res.item.title);
+            return res;
+          }
+          if (action === 'update_idea') {
+            return withIdeasStore(roots, (s) => {
+              if (!s.getById(args?.id || '')) {
+                return { ok: false, recoverable: true, code: 'IDEA_NOT_FOUND', guidance: 'Идея не найдена.' };
+              }
+              return { ok: true, item: s.updateIdea(args.id, args), stats: s.getStats() };
+            });
+          }
+          if (action === 'delete_idea') {
+            return withIdeasStore(roots, (s) => {
+              const deleted = s.deleteIdea(args?.id || '');
+              return { ok: deleted, deleted, code: deleted ? undefined : 'IDEA_NOT_FOUND', stats: s.getStats() };
+            });
+          }
+          if (action === 'evaluate_idea') {
+            const idea = withIdeasStore(roots, (s) => s.getById(args?.id || ''));
+            if (!idea) return { ok: false, recoverable: true, code: 'IDEA_NOT_FOUND', guidance: 'Идея не найдена.' };
+            const ev = await evaluateIdeaWithRadar({
+              idea,
+              radarSettings,
+              roots,
+              quick: Boolean(args?.quick),
+              httpFetch: radarHttpFetch,
+              cliRunner: radarCliRunner,
+            });
+            if (!ev.ok) return ev;
+            const res = withIdeasStore(roots, (s) => ({
+              ok: true,
+              evaluation: ev,
+              item: s.recordRadarEvaluation(idea.id, ev),
+              stats: s.getStats(),
+            }));
+            await cfgStore?.appendOperatorAudit?.('ci_evaluate_idea', idea.id, `${ev.verdict}/${ev.score}/${ev.radarMode}`);
+            return res;
+          }
+          if (action === 'send_to_watchlist') {
+            const idea = withIdeasStore(roots, (s) => s.getById(args?.id || ''));
+            if (!idea) return { ok: false, recoverable: true, code: 'IDEA_NOT_FOUND', guidance: 'Идея не найдена.' };
+            const wl = await addIdeaToRadarWatchlist({ idea, radarSettings, roots, cliRunner: radarCliRunner });
+            if (!wl.ok) return wl;
+            const res = withIdeasStore(roots, (s) => ({
+              ok: true,
+              watchlistId: wl.watchlistId,
+              item: s.transitionStage(idea.id, { stage: 'watchlist', watchlistId: wl.watchlistId }),
+              stats: s.getStats(),
+            }));
+            await cfgStore?.appendOperatorAudit?.('ci_watchlist', idea.id, wl.watchlistId);
+            return res;
+          }
+          if (action === 'archive_idea') {
+            const res = withIdeasStore(roots, (s) => {
+              if (!s.getById(args?.id || '')) {
+                return { ok: false, recoverable: true, code: 'IDEA_NOT_FOUND', guidance: 'Идея не найдена.' };
+              }
+              const item = s.transitionStage(args.id, {
+                stage: 'archived',
+                refusalReason: args?.refusalReason || 'Отклонено владельцем',
+              });
+              return { ok: true, item, stats: s.getStats() };
+            });
+            if (res.ok) await cfgStore?.appendOperatorAudit?.('ci_archive', res.item.id, res.item.refusalReason);
+            return res;
+          }
+          if (action === 'prepare_project_handoff') {
+            const item = withIdeasStore(roots, (s) => s.getById(args?.id || ''));
+            if (!item) return { ok: false, recoverable: true, code: 'IDEA_NOT_FOUND', guidance: 'Идея не найдена.' };
+            return { ok: true, item, handoff: buildProjectHandoffFromIdea(item) };
+          }
+          if (action === 'launch_project_draft') {
+            const res = withIdeasStore(roots, (s) => {
+              if (!s.getById(args?.id || '')) {
+                return { ok: false, recoverable: true, code: 'IDEA_NOT_FOUND', guidance: 'Идея не найдена.' };
+              }
+              const item = s.transitionStage(args.id, { stage: 'in_development' });
+              return { ok: true, item, handoff: buildProjectHandoffFromIdea(item), stats: s.getStats() };
+            });
+            if (res.ok) await cfgStore?.appendOperatorAudit?.('ci_launch_project', res.item.id, 'in_development');
+            return res;
+          }
+
+          throw new Error(`UNSUPPORTED_COMMERCIAL_IDEA_ACTION:${action}`);
+        },
+      },
     ],
 
     async getSummary(ctx) {
       const snapshot = withStore(ctx, (s) => s.query({ smartList: 'my_day', includeCompleted: true }));
       const hotkeyStatus = await getHotkeyStatus(ctx);
+      const cfg = typeof ctx.store?.getControlConfig === 'function' ? await ctx.store.getControlConfig() : {};
+      const radarSettings = cfg?.radarIdeaSettings || { radarPort: 4799, thresholds: normalizeRadarThresholds({}) };
+      const commercialIdeas = withIdeasStore(ctx.roots, (s) => ({
+        stats: s.getStats(),
+        items: s.query({ limit: 60 }),
+        thresholds: normalizeRadarThresholds(radarSettings.thresholds),
+        radarPort: radarSettings.radarPort || 4799,
+      }));
       const overdue = snapshot.counts.overdue || 0;
       const myDay = snapshot.counts.my_day || 0;
       const badge = overdue > 0
@@ -452,7 +663,7 @@ export function createTodoPlannerModule() {
           badge,
         },
         alerts: [],
-        data: { ...snapshot, hotkeyStatus },
+        data: { ...snapshot, hotkeyStatus, commercialIdeas },
       };
     },
   };

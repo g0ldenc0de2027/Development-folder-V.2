@@ -4,6 +4,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeBackupSettings } from './backup-folder.mjs';
+import { normalizeRadarThresholds } from './commercial-ideas-logic.mjs';
 import { normalizeStoredProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
 import { normalizeFleetAccountsList, normalizeProviderMetaMap } from './multi-account-telemetry.mjs';
@@ -257,6 +258,7 @@ export function createDefaultControlConfig() {
     projectRepos: {},
     projectPlans: {},
     backupSettings: normalizeBackupSettings({}),
+    radarIdeaSettings: { radarScoutPath: '', radarPort: 4799, thresholds: normalizeRadarThresholds({}) },
     designSystem: {
       enabled: true,
       theme: 'auto',
@@ -450,6 +452,14 @@ export function normalizeControlConfig(raw) {
       return out;
     })(),
     backupSettings: normalizeBackupSettings(raw.backupSettings),
+    radarIdeaSettings: (() => {
+      const rs = raw.radarIdeaSettings && typeof raw.radarIdeaSettings === 'object' ? raw.radarIdeaSettings : {};
+      return {
+        radarScoutPath: typeof rs.radarScoutPath === 'string' ? rs.radarScoutPath.trim().slice(0, 1024) : '',
+        radarPort: clampInt(rs.radarPort, 1024, 65535, 4799),
+        thresholds: normalizeRadarThresholds(rs.thresholds),
+      };
+    })(),
     designSystem: (() => {
       const ds = raw.designSystem && typeof raw.designSystem === 'object' ? raw.designSystem : {};
       const theme = ['auto', 'light', 'dark', 'high-contrast'].includes(ds.theme) ? ds.theme : 'auto';
