@@ -14,6 +14,7 @@ import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { ModuleRegistry } from '../src/modules/registry.mjs';
 import { renderSharedKbGateModal, renderSharedKbInboxCard, renderSharedKbLocationCard, shouldShowSharedKbGate } from '../src/ui/views/shared-kb-gate.mjs';
 import { renderLocalKbSecondBrainPanel } from '../src/ui/views/local-kb-brain.mjs';
+import { assertAriaValid, assertHasControl, assertNoRawScriptOrHandler } from '../../scripts/lib/dom-contract.mjs';
 import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -841,4 +842,17 @@ test('T-526: triageSharedKbInboxItem enforces callerToken when requireAuth/expec
     () => triageSharedKbInboxItem({ kbRoot: vault, id: 'item-1', decision: 'accept', callerToken: fixtureAuth, expectedToken: fixtureAuth, requireAuth: true }),
     /INBOX_ITEM_NOT_FOUND:item-1/,
   );
+});
+
+test('T-527: dom-contract verifies real rendered UI HTML structure, ARIA refs, and zero inline handlers', () => {
+  const html = renderSharedKbInboxCard({
+    vaultStatus: 'connected',
+    inboxPendingCount: 2,
+    inboxTotalMatching: 2,
+    inboxItems: [{ id: 'a1', title: 'Item <script>alert(1)</script>', kind: 'draft', author: 'owner' }],
+  });
+  assert.equal(assertNoRawScriptOrHandler(html).ok, true);
+  assert.equal(assertAriaValid(html).ok, true);
+  assert.equal(assertHasControl(html, { tag: 'button', attrName: 'data-action' }).ok, true);
+  assert.equal(assertNoRawScriptOrHandler('<button onclick="evil()">x</button>').ok, false);
 });

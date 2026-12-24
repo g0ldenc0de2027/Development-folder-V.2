@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://development-folder.local/contracts/post-task.v1.schema.json",
+  "title": "Post-Task Worker Submission v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "task_id",
+    "worker_agent",
+    "status",
+    "changed_files",
+    "direct_kb_writes",
+    "checks_run",
+    "lessons_proposed"
+  ],
+  "properties": {
+    "schema_id": { "const": "post-task.v1" },
+    "task_id": { "type": "string", "pattern": "^T-[0-9]{3,}$" },
+    "worker_agent": { "type": "string", "minLength": 2, "maxLength": 64 },
+    "status": { "enum": ["done", "blocked", "failed"] },
+    "changed_files": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 260 }
+    },
+    "direct_kb_writes": { "type": "boolean", "const": false },
+    "checks_run": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "exit_code"],
+        "properties": {
+          "command": { "type": "string", "minLength": 1, "maxLength": 240 },
+          "exit_code": { "type": "integer", "minimum": 0, "maximum": 255 }
+        }
+      }
+    },
+    "lessons_proposed": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["trigger", "guard"],
+        "properties": {
+          "trigger": { "type": "string", "minLength": 3, "maxLength": 240 },
+          "guard": { "type": "string", "minLength": 3, "maxLength": 240 },
+          "repro_cmd": { "type": "string", "maxLength": 240 }
+        }
+      }
+    },
+    "summary": { "type": "string", "maxLength": 2000 }
+  }
+}

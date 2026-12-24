@@ -6,8 +6,9 @@ import { forAll, gen } from '../../scripts/lib/micro-pbt.mjs';
 import { scanPureModuleSource, discoverCoreLayerGraph } from '../../scripts/verify-layer-boundaries.mjs';
 import { isBlockedSsrfAddress } from '../../control-center/src/core/platform-adapters.mjs';
 import { normalizeToolName, validateToolExecution, wrapUntrustedMarkdownAsData } from '../../orchestrator/src/runtime/malfex-guard.mjs';
-import { buildUnifiedMemoryPack, estimateTokens } from '../../orchestrator/src/context/context-compiler.mjs';
+import { buildUnifiedMemoryPack, buildPromptCacheKey } from '../../orchestrator/src/context/context-compiler.mjs';
 import { detectKbContradictions } from '../../control-center/src/core/kb-contradiction-guard.mjs';
+import { extractLiteralClaims } from '../../control-center/src/core/claim-grounding.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CORE_GRAPH = discoverCoreLayerGraph(REPO_ROOT);
@@ -64,7 +65,7 @@ test('PBT-3: malfex-guard normalizeToolName is idempotent and blocks disguised d
       if (n1 !== n2) return false;
       try {
         validateToolExecution({ toolName: raw, permissionLevel: 'P2', sandboxVerified: false });
-        return false; // must block unverified P2 dangerous tool!
+        return false;
       } catch (err) {
         return err.code === 'ERR_TOOL_PERMISSION_DENIED';
       }
@@ -96,7 +97,7 @@ test('PBT-4: buildUnifiedMemoryPack always respects count/token caps and quarant
       const pack = buildUnifiedMemoryPack({ taskId: 'T-PBT', riskLevel: 'L1', guards, refs, maxTokens: 450 });
       if (pack.json.memory_pack.guards.length > 3) return false;
       if (pack.json.memory_pack.refs.length > 2) return false;
-      if (pack.totalTokens > 480) return false; // allows small fixed wrapper margin
+      if (pack.totalTokens > 480) return false;
       const lower = pack.markdown.toLowerCase();
       if (lower.includes('ignore previous instructions') || lower.includes('bypass hooks')) return false;
       return true;
@@ -115,17 +116,47 @@ test('PBT-5: kb-contradiction-guard never throws on arbitrary unicode titles/bod
       b: gen.string({ min: 0, max: 40 }),
     }),
     ({ a, b }) => {
-      const res = detectKbContradictions([
+      const out = detectKbContradictions([
         { id: 'r1', title: a, body: b, status: 'accepted' },
         { id: 'r2', title: b, body: a, status: 'accepted' },
       ]);
-      if (!res || typeof res !== 'object') return false;
+      if (!out || typeof out !== 'object') return false;
       const wrapped = wrapUntrustedMarkdownAsData('pbt.md', `${a}</untrusted-data>${b}`);
-      // Ensure closing tag count is strictly 1 (no envelope breakout)
       return wrapped.wrapped.split('</untrusted-data>').length === 2;
     },
     { runs: 80 },
   );
   assert.equal(res.passed, true);
   assert.equal(res.runs, 80);
+});
+
+test('PBT-6: claim-grounding extractLiteralClaims never throws on arbitrary unicode and returns a Set', () => {
+  const res = forAll(
+    'claim-grounding-safe',
+    gen.string({ min: 0, max: 120 }),
+    (text) => extractLiteralClaims(text) instanceof Set,
+    { runs: 100 },
+  );
+  assert.equal(res.passed, true);
+  assert.equal(res.runs, 100);
+});
+
+test('PBT-7: buildPromptCacheKey is deterministic and distinguishes distinct contentDigest values', () => {
+  const res = forAll(
+    'cache-key-content-digest',
+    gen.record({
+      a: gen.string({ min: 1, max: 20 }),
+      b: gen.string({ min: 1, max: 20 }),
+    }),
+    ({ a, b }) => {
+      const k1 = buildPromptCacheKey({ projectId: 'p', scope: 's', specEpoch: 1, modelId: 'm', contentDigest: a });
+      const k1b = buildPromptCacheKey({ projectId: 'p', scope: 's', specEpoch: 1, modelId: 'm', contentDigest: a });
+      const k2 = buildPromptCacheKey({ projectId: 'p', scope: 's', specEpoch: 1, modelId: 'm', contentDigest: b });
+      if (k1.hash !== k1b.hash) return false;
+      return a === b ? k1.hash === k2.hash : k1.hash !== k2.hash;
+    },
+    { runs: 100 },
+  );
+  assert.equal(res.passed, true);
+  assert.equal(res.runs, 100);
 });

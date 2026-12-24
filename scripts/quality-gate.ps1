@@ -622,6 +622,16 @@ try {
     & node (Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs') --hygiene --repo-root $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'memory-kb-hygiene'; status = 'PASS'; required = $true })
+    & node (Join-Path $repoRoot 'scripts/verify-test-oracles.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "verify-test-oracles.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/verify-test-oracles.mjs') --repo-root $repoRoot --mode block --baseline (Join-Path $repoRoot 'config/test-oracle-baseline.json')
+    if ($LASTEXITCODE -ne 0) { throw "verify-test-oracles.mjs block failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'test-oracles'; status = 'PASS'; required = $true })
+    & node (Join-Path $repoRoot 'scripts/ze-quick.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "ze-quick.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/validate-post-task.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "validate-post-task.mjs --self-test failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'ze-quick-post-task'; status = 'PASS'; required = $true })
     & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })
