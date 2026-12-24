@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   createClaimGuard,
@@ -29,7 +30,14 @@ import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { renderLocalKbSecondBrainPanel } from '../src/ui/views/local-kb-brain.mjs';
 import { renderFleetEconomicsPanel, renderFleetHeroCard } from '../src/ui/views/fleet-economics-panel.mjs';
 import { renderAutoCalibratePanel } from '../src/ui/views/operations-telemetry-panels.mjs';
-import { assertAriaValid, assertNoRawScriptOrHandler } from '../../scripts/lib/dom-contract.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(HERE, '../..');
+const { assertAriaValid, assertNoRawScriptOrHandler } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib', 'dom-contract.mjs')).href
+);
 
 const XSS = '<script>alert(1)</script>';
 const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');

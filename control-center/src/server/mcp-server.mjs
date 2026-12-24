@@ -31,11 +31,13 @@ import { createSpecGateSecurityModule } from '../modules/spec-gate-security.mjs'
 import { createTemplateEvolutionModule } from '../modules/template-evolution.mjs';
 import { createTodoPlannerModule } from '../modules/todo-planner.mjs';
 import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
+import { createWorkspacePickerModule } from '../modules/workspace-picker.mjs';
+import { createAiDialogModule } from '../modules/ai-dialog.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
 
 const INITIAL_TABS = [
-  'mission-control', 'todo-planner', 'project-progress', 'project-cost', 'project-velocity', 'fleet-models',
+  'ai-dialog', 'mission-control', 'todo-planner', 'project-progress', 'project-cost', 'project-velocity', 'fleet-models',
   'usage-economics', 'queue-workbenches', 'pr-release-gate', 'logs-scoreboard', 'projects-factory',
   'spec-gate-security', 'knowledge-base', 'backup-handover', 'template-evolution', 'design-system', 'extensions-system',
 ];
@@ -85,6 +87,8 @@ export function createControlCenterContext(roots) {
   const supervisor = new ProcessSupervisor();
   const projectViewer = new ProjectViewerBridge({ roots, supervisor });
   const registry = createModuleRegistry([
+    createWorkspacePickerModule(),
+    createAiDialogModule(),
     createMissionControlModule(),
     createTodoPlannerModule(),
     createProjectAnalyticsModule(),

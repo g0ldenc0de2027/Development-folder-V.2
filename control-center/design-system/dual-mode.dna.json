@@ -1,0 +1,58 @@
+{
+  "$schema": "../../contracts/design.dna.v1.schema.json",
+  "schema_id": "design.dna.v1",
+  "project_id": "df-control-center-dual-mode",
+  "archetype": "ai-agent-workbench",
+  "direction_lock": true,
+  "axes": {
+    "domain_mood": [
+      "transparent",
+      "auditable",
+      "responsive"
+    ],
+    "grid": {
+      "system": "stream-canvas-plus-trace-rail",
+      "columns_desktop": 12,
+      "max_nav_depth": 3
+    },
+    "density": "compact",
+    "typography": {
+      "display_family": "Geist Variable",
+      "ui_family": "IBM Plex Sans",
+      "mono_family": "JetBrains Mono",
+      "tabular_nums": true,
+      "scale_ratio": 1.15
+    },
+    "color": {
+      "space": "oklch",
+      "neutral_hue": 262,
+      "neutral_chroma": 0.007,
+      "accent_hue": 274,
+      "themes": [
+        "light",
+        "dark",
+        "high-contrast"
+      ]
+    },
+    "surfaces": {
+      "elevation_model": "tonal-plus-hairline",
+      "glass_chrome": "none",
+      "max_card_nesting_depth": 2
+    },
+    "iconography": {
+      "library": "df-stroke-24",
+      "stroke_width_px": 1.75,
+      "allow_emoji_in_ui": false
+    },
+    "motion": {
+      "view_transitions": true,
+      "starting_style": true,
+      "anchor_positioning": true,
+      "reduced_motion_fallback": true
+    }
+  },
+  "portfolio_fingerprint": {
+    "vector_hash": "9425ec016fa4365ae2e1e99e3b38c2f4622fa127b7fa9f4fa53b6ef79cf69d6e",
+    "max_similarity": 0
+  }
+}

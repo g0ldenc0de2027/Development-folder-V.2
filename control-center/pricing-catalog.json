@@ -93,6 +93,7 @@
     "muse-wonder:default": { "inputPer1M": 4.00, "cachedInputPer1M": 0.40, "outputPer1M": 20.00, "billingModeDefault": "api_payg" },
     "ergo:default": { "inputPer1M": 1.20, "cachedInputPer1M": 0.12, "outputPer1M": 6.00, "billingModeDefault": "api_payg" },
     "workbuddy-ai:default": { "inputPer1M": 0.50, "cachedInputPer1M": 0.05, "outputPer1M": 2.00, "billingModeDefault": "subscription_included" },
+    "workbuddy-ai:hy4.1-flash": { "inputPer1M": 0.00, "cachedInputPer1M": 0.00, "outputPer1M": 0.00, "billingModeDefault": "free_promo" },
     "workbuddy-ai:hy4flash-free": { "inputPer1M": 0.00, "cachedInputPer1M": 0.00, "outputPer1M": 0.00, "billingModeDefault": "free_promo" },
     "workbuddy-ai:deepseek-v4.1-flash": { "inputPer1M": 0.00, "cachedInputPer1M": 0.00, "outputPer1M": 0.00, "billingModeDefault": "free_promo" },
     "github-copilot:auto": { "inputPer1M": 0.00, "cachedInputPer1M": 0.00, "outputPer1M": 0.00, "billingModeDefault": "free_promo" },

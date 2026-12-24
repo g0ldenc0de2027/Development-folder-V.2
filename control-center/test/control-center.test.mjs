@@ -86,6 +86,7 @@ import '../src/ui/views/analytics-views.mjs';
 import '../src/ui/views/delivery-views.mjs';
 import '../src/ui/views/engineering-views.mjs';
 import '../src/ui/views/design-system-view.mjs';
+import '../src/ui/views/ai-dialog-view.mjs';
 import '../src/ui/views/todo-view.mjs';
 import { renderAutoCalibratePanel, renderFreeModelsRadarPanel, renderGlobalSignalRibbon, renderGlobalSignalsDrawer, renderTokenCraftSummaryPanel } from '../src/ui/views/operations-views.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, summarizeTokenCraftDb, writeTokenCraftGuardConfig } from '../src/core/token-craft-telemetry.mjs';
@@ -947,7 +948,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   const dash = dashRes.structuredContent;
   const sessionToken = dash.sessionToken;
   assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
-  assert.equal(dash.modules.length, 17);
+  assert.equal(dash.modules.length, 18);
   assert.equal(dash.groups.length, 5);
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
@@ -1371,7 +1372,7 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
     cap.groups.map((g) => g.id),
     ['projects', 'fleet', 'delivery', 'engineering', 'system'],
   );
-  assert.equal(cap.modules.length, 17);
+  assert.equal(cap.modules.length, 18);
   for (const mod of cap.modules) {
     assert.ok(getView(mod.id), `expected UI view registered for module ${mod.id}`);
   }

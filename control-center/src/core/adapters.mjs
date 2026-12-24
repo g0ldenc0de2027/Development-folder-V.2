@@ -5,6 +5,7 @@ import {
   probeCommandOnPath,
 } from './adapters/shared.mjs';
 import {
+  clearPrimaryAdapterCaches,
   discoverAntigravityCatalog,
   discoverClaudeCatalog,
   discoverCodexCatalog,
@@ -12,12 +13,18 @@ import {
   discoverXiaomiMimoCatalog,
 } from './adapters/primary-providers.mjs';
 import {
+  clearIdeAdapterCaches,
   discoverCursorCatalog,
   discoverGitHubCopilotCatalog,
   discoverKiroCatalog,
   discoverQoderCatalog,
   discoverZCodeCatalog,
 } from './adapters/ide-providers.mjs';
+
+export function clearAllAdapterCaches() {
+  clearPrimaryAdapterCaches();
+  clearIdeAdapterCaches();
+}
 import {
   discoverDeepSeekHarnessCatalog,
   discoverGrokBotCatalog,
@@ -288,6 +295,7 @@ export async function discoverExtendedAndCustomProviders({
  * Discovers live capabilities and available models across primary, extended, and custom AI/IDE providers.
  */
 export async function discoverAllAdapters(options = {}) {
+  if (options?.forceRefresh) clearAllAdapterCaches();
   const controlConfig = options.controlConfig || (options.store ? await options.store.readControlConfig() : null);
   const customModelsMap = controlConfig?.customModels || {};
 

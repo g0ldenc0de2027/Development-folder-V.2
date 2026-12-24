@@ -1,9 +1,34 @@
 import { renderCommandPaletteModal } from '../command-palette.mjs';
 import { esc } from '../components.mjs';
+import { renderDesignStudioQuickModal } from './design-studio-quick-modal.mjs';
+import { renderQuotaActionModal } from './fleet-limit-alerts.mjs';
 import { renderSharedKbGateModal, shouldShowSharedKbGate } from './shared-kb-gate.mjs';
+import { renderWorkspacePickerModal } from './workspace-picker-modal.mjs';
 export function renderAppModals(state) {
   if (state.cmdPaletteOpen) {
     return renderCommandPaletteModal(state);
+  }
+  if (state.confirmModal) {
+    return `
+      <div class="backdrop center" data-action="close-modal">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title-confirm" tabindex="-1">
+          <div class="modal-head"><strong id="modal-title-confirm">${esc(state.confirmModal.title)}</strong><button type="button" class="btn btn-sm" data-action="close-modal" aria-label="Закрыть">✕</button></div>
+          <div class="modal-body"><div>${esc(state.confirmModal.message)}</div></div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-sm" data-action="close-modal">Отмена</button>
+            <button type="button" class="btn btn-sm btn-danger" data-action="confirm-modal-ok">Подтвердить</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  if (state.dsQuickModalOpen) {
+    return renderDesignStudioQuickModal(state.dashboard, state);
+  }
+  if (state.workspaceModalOpen) {
+    return renderWorkspacePickerModal(state.dashboard, state);
+  }
+  if (state.quotaModalProviderId) {
+    return renderQuotaActionModal(state.dashboard, state);
   }
   if (shouldShowSharedKbGate(state)) {
     return renderSharedKbGateModal(state);
@@ -197,19 +222,6 @@ export function renderAppModals(state) {
         <div class="modal" style="width:min(840px,100%);" role="dialog" aria-modal="true" aria-labelledby="modal-title-artifact" tabindex="-1">
           <div class="modal-head"><strong id="modal-title-artifact">${esc(state.artifactModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
           <div class="modal-body"><div class="log-viewer">${esc(state.artifactModal.content)}</div></div>
-        </div>
-      </div>`;
-  }
-  if (state.confirmModal) {
-    return `
-      <div class="backdrop center" data-action="close-modal">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title-confirm" tabindex="-1">
-          <div class="modal-head"><strong id="modal-title-confirm">${esc(state.confirmModal.title)}</strong><button class="btn btn-sm" data-action="close-modal">✕</button></div>
-          <div class="modal-body"><div>${esc(state.confirmModal.message)}</div></div>
-          <div class="modal-foot">
-            <button class="btn btn-sm" data-action="close-modal">Отмена</button>
-            <button class="btn btn-sm btn-danger" data-action="confirm-modal-ok">Подтвердить</button>
-          </div>
         </div>
       </div>`;
   }

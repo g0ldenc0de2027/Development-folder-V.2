@@ -2,18 +2,20 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { validateUiSpec } from '../design-system/uispec-validator.mjs';
 import { buildDnaFromArchetype } from '../design-system/dna-compiler.mjs';
 import { studyDesignSnapshot } from '../design-system/study.mjs';
-import { validateSchemaLite } from '../../scripts/lib/json-schema-lite.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
   ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
   : path.resolve(HERE, '../..');
+const { validateSchemaLite } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib', 'json-schema-lite.mjs')).href
+);
 const CONTRACTS_DIR = path.join(REPO_ROOT, 'contracts');
 const ARCHETYPES = JSON.parse(fs.readFileSync(path.join(HERE, '../design-system/archetypes.json'), 'utf8')).archetypes;
 
@@ -111,6 +113,8 @@ test('T-522 KMI-005: validateUiSpec matches AJV design.uispec.v1 on clean spec a
 
 test('T-524 class guard: control-center tests resolving repo root must honor DF_CONTROL_V2_ROOT', () => {
   const repoRootPattern = /path\.resolve\([^)]*['"]\.\.\/\.\.['"]\)|new URL\(['"]\.\.\/\.\.\/['"]/;
+  const staticParentImport = /(?:^|\n)[ \t]*import\b[^;]*?\bfrom\s+['"]\.\.\/\.\.\//;
+  const bareDynamicParentImport = /\bimport\s*\(\s*['"]\.\.\/\.\.\//;
   const testFiles = fs.readdirSync(HERE).filter((f) => f.endsWith('.test.mjs')).sort();
   assert.ok(testFiles.length >= 10, `Expected >=10 test files in ${HERE}`);
   for (const file of testFiles) {
@@ -121,6 +125,16 @@ test('T-524 class guard: control-center tests resolving repo root must honor DF_
         `${file} resolves repo root via '../..' without honoring DF_CONTROL_V2_ROOT (breaks install-control-center.ps1 staging)`,
       );
     }
+    assert.equal(
+      staticParentImport.test(src),
+      false,
+      `${file} uses static ESM parent-repo import instead of DF_CONTROL_V2_ROOT-aware dynamic import (breaks install-control-center.ps1 staging)`,
+    );
+    assert.equal(
+      bareDynamicParentImport.test(src),
+      false,
+      `${file} uses bare dynamic parent-repo import() instead of DF_CONTROL_V2_ROOT-aware pathToFileURL import (breaks install-control-center.ps1 staging)`,
+    );
   }
 });
 

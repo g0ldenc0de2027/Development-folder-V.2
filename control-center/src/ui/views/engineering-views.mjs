@@ -32,23 +32,29 @@ registerView({
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">Мастер создания проекта (df new)</div>
-            <span class="pill pill-info">${profiles.length} стеков в каталоге</span>
+            <div class="inline-actions">
+              <button type="button" class="btn btn-sm btn-primary" data-action="open-create-project">+ Единый мастер (GitHub + Studio)</button>
+              <span class="pill pill-info">${profiles.length} стеков в каталоге</span>
+            </div>
           </div>
           <div class="panel-body">
             <div class="field-row">
               <div class="field"><label>Имя проекта (в Projects/)</label><input class="input" id="fac-name" value="${esc(state.factoryName || 'demo-app-v1')}" placeholder="my-service" /></div>
+              <div class="field"><label>GitHub-репозиторий (owner/repo или URL)</label><input class="input mono" id="fac-github-repo" value="${esc(state.factoryGithubRepo || '')}" placeholder="g0ldenc0de2027/my-service" /></div>
+            </div>
+            <div class="field-row">
               <div class="field">
                 <label>Tier надёжности</label>
                 <select class="select" id="fac-tier">
                   ${Object.entries(tiers).map(([tid, tObj]) => `<option value="${esc(tid)}" ${tid === curTier ? 'selected' : ''}>${esc(tid)} — ${esc(tObj.label)} (${tObj.minCoveragePct}%)</option>`).join('')}
                 </select>
               </div>
-            </div>
-            <div class="field-row">
               <div class="field">
                 <label>Risk Profile</label>
                 <select class="select" id="fac-risk"><option value="Lite" ${curRisk === 'Lite' ? 'selected' : ''}>Lite</option><option value="Full" ${curRisk === 'Full' ? 'selected' : ''}>Full (Spec + OpenAPI + ADR + Runbooks)</option></select>
               </div>
+            </div>
+            <div class="field-row">
               <div class="field">
                 <label>Уровень NDA</label>
                 <select class="select" id="fac-nda">
@@ -108,15 +114,16 @@ registerView({
 
             <div class="table-wrap">
               <table class="cc-table">
-                <thead><tr><th>Проект в Projects/</th><th>Tier / Risk</th><th>Стеки</th><th></th></tr></thead>
+                <thead><tr><th>Проект в Projects/</th><th>GitHub</th><th>Tier / Risk</th><th>Стеки</th><th></th></tr></thead>
                 <tbody>
                   ${projects.length > 0 ? projects.map((p) => `
                     <tr>
                       <td><strong>${esc(p.name)}</strong></td>
+                      <td class="mono section-sub">${p.githubRepo?.slug ? `<span class="pill pill-ok">${esc(p.githubRepo.slug)}</span>` : '—'}</td>
                       <td><span class="pill">${esc(p.tier || '—')}</span> <span class="pill">${esc(p.riskProfile || '—')}</span></td>
                       <td class="section-sub">${esc((p.profiles || []).join(', ') || '—')}</td>
                       <td><button class="btn btn-sm" data-action="open-project-analytics" data-project="${esc(p.name)}">📊 Сроки и Цена</button></td>
-                    </tr>`).join('') : '<tr><td colspan="4" class="section-sub">В папке Projects пока нет проектов</td></tr>'}
+                    </tr>`).join('') : '<tr><td colspan="5" class="section-sub">В папке Projects пока нет проектов</td></tr>'}
                 </tbody>
               </table>
             </div>

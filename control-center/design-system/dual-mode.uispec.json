@@ -1,0 +1,145 @@
+{
+  "$schema": "../../contracts/design.uispec.v1.schema.json",
+  "schema_id": "design.uispec.v1",
+  "project_id": "df-control-center-dual-mode",
+  "direction_lock_id": "ai-agent-workbench",
+  "archetype": "ai-agent-workbench",
+  "rights_status": "local-svg",
+  "locales": [
+    "ru",
+    "en",
+    "zh-Hans",
+    "hi",
+    "es",
+    "ar",
+    "fr",
+    "bn",
+    "pt-BR",
+    "de"
+  ],
+  "declared_states": [
+    "default",
+    "hover",
+    "active",
+    "focus-visible",
+    "disabled",
+    "loading",
+    "empty",
+    "error",
+    "success",
+    "offline",
+    "stale",
+    "rate-limited"
+  ],
+  "routes": [
+    {
+      "id": "minimal-fleet",
+      "path": "/minimal/fleet",
+      "nav_depth": 2,
+      "card_nesting_depth": 2,
+      "zones": [
+        {
+          "zone_id": "header-bar",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Выбрать проект",
+          "components": ["app-shell", "segmented-control", "primary-button", "command-palette"]
+        },
+        {
+          "zone_id": "limit-alert-ribbon",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Сменить аккаунт",
+          "components": ["human-gate-bar", "toast-queue"]
+        },
+        {
+          "zone_id": "fleet-canvas",
+          "primary_cta_count": 0,
+          "components": ["kpi-metric-strip", "segmented-control", "empty-state", "error-recovery-card", "bdi-isolate"]
+        }
+      ]
+    },
+    {
+      "id": "minimal-chat",
+      "path": "/minimal/chat",
+      "nav_depth": 2,
+      "card_nesting_depth": 2,
+      "zones": [
+        {
+          "zone_id": "dialog-shell",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Отправить",
+          "components": ["split-pane", "streaming-canvas", "suggestion-card", "human-gate-bar", "text-field", "empty-state"]
+        }
+      ]
+    },
+    {
+      "id": "workspace-picker-modal",
+      "path": "/modals/workspace-picker",
+      "nav_depth": 2,
+      "card_nesting_depth": 1,
+      "zones": [
+        {
+          "zone_id": "workspace-dialog",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Открыть проект",
+          "components": ["native-dialog", "focus-trap", "tabs", "text-field", "primary-button", "error-recovery-card"]
+        }
+      ]
+    },
+    {
+      "id": "quota-action-modal",
+      "path": "/modals/quota-limits",
+      "nav_depth": 2,
+      "card_nesting_depth": 1,
+      "zones": [
+        {
+          "zone_id": "quota-dialog",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Сохранить пороги",
+          "components": ["native-dialog", "focus-trap", "numeric-input", "primary-button", "human-gate-bar"]
+        }
+      ]
+    },
+    {
+      "id": "design-studio-quick-modal",
+      "path": "/modals/design-studio",
+      "nav_depth": 2,
+      "card_nesting_depth": 1,
+      "zones": [
+        {
+          "zone_id": "studio-quick-dialog",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Открыть студию",
+          "components": ["native-dialog", "focus-trap", "segmented-control", "settings-panel", "primary-button"]
+        }
+      ]
+    },
+    {
+      "id": "minimal-create-project",
+      "path": "/minimal/create-project",
+      "nav_depth": 2,
+      "card_nesting_depth": 2,
+      "zones": [
+        {
+          "zone_id": "create-project-form",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Создать и открыть",
+          "components": ["text-field", "segmented-control", "primary-button", "settings-panel", "empty-state"]
+        }
+      ]
+    },
+    {
+      "id": "minimal-review",
+      "path": "/minimal/review",
+      "nav_depth": 2,
+      "card_nesting_depth": 1,
+      "zones": [
+        {
+          "zone_id": "review-fold",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Утвердить PR",
+          "components": ["patch-review", "human-gate-bar", "empty-state", "drawer-sheet", "bdi-isolate"]
+        }
+      ]
+    }
+  ]
+}

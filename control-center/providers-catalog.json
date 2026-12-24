@@ -41,7 +41,21 @@
       "supportsEffort": true,
       "supportedEfforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
       "supportsProfile": true,
-      "models": []
+      "models": [
+        { "id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "gpt-6.2-astra", "label": "GPT-6.2-Astra", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "gpt-6-astra", "label": "GPT-6-Astra", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "gpt-6.2-sol", "label": "GPT-6.2-Sol", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "gpt-6-sol", "label": "GPT-6-Sol", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "gpt-6.1-terra", "label": "GPT-6.1-Terra", "supportedEfforts": ["low", "medium", "high", "xhigh"], "visible": true },
+        { "id": "gpt-6-luna", "label": "GPT-6-Luna", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "gpt-5.6-sol", "label": "GPT-5.6-Sol", "supportedEfforts": ["low", "medium", "high", "xhigh"], "visible": true },
+        { "id": "gpt-5.6-terra", "label": "GPT-5.6-Terra", "supportedEfforts": ["low", "medium", "high", "xhigh"], "visible": true },
+        { "id": "gpt-5.6-luna", "label": "GPT-5.6-Luna", "supportedEfforts": ["low", "medium", "high", "xhigh"], "visible": true },
+        { "id": "o3", "label": "o3", "supportedEfforts": ["low", "medium", "high"], "visible": true },
+        { "id": "o4-mini", "label": "o4-mini", "supportedEfforts": ["low", "medium", "high"], "visible": true }
+      ]
     },
     {
       "id": "claude",
@@ -153,6 +167,7 @@
       "models": [
         { "id": "kimi-code/kimi-for-coding", "label": "K2.8 Preview (1M ctx)", "isFree": false, "contextWindow": 1048576, "visible": true },
         { "id": "kimi-code/k3", "label": "Kimi K3 (1M ctx)", "isFree": false, "contextWindow": 1048576, "visible": true },
+        { "id": "kimi-code/k3.2-flash", "label": "K3.2 Flash (512K ctx)", "isFree": false, "contextWindow": 524288, "visible": true },
         { "id": "kimi-code/k3.1-pro", "label": "Kimi K3.1 Pro (1M ctx)", "isFree": false, "contextWindow": 1048576, "visible": true },
         { "id": "kimi-code/k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed 2x (1M ctx)", "isFree": false, "contextWindow": 1048576, "visible": true },
         { "id": "kimi-code/k3-256k", "label": "Kimi K3-256k (256K ctx)", "isFree": false, "contextWindow": 262144, "visible": true },
@@ -198,6 +213,11 @@
         { "id": "DeepSeek-Flash", "label": "DeepSeek-Flash", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
         { "id": "Kimi-K3.1-Pro", "label": "Kimi-K3.1-Pro", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
         { "id": "Kimi-K2.8-Preview", "label": "Kimi-K2.8-Preview", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "Kimi-K3.2-Flash", "label": "Kimi-K3.2-Flash", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "Ultimate", "label": "Ultimate", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "Fast", "label": "Fast", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "medium", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "Sonus", "label": "Sonus", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
+        { "id": "Cantus", "label": "Cantus", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
         { "id": "MiniMax-M3.1-Flash", "label": "MiniMax-M3.1-Flash", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
         { "id": "MiMo-V2.6-Pro", "label": "MiMo-V2.6-Pro", "isFree": false, "contextWindow": 1000000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true }
       ]
@@ -244,7 +264,7 @@
       "freeOffer": {
         "available": true,
         "tierLabel": "WorkBuddy Free promo (0.00x)",
-        "freeModelsHint": ["hy4flash-free", "deepseek-v4.1-flash"],
+        "freeModelsHint": ["hy4.1-flash", "hy4flash-free", "deepseek-v4.1-flash"],
         "connectHint": "codebuddy /login (endpoint=https://www.workbuddy.ai)"
       },
       "defaultCommand": "codebuddy",
@@ -259,6 +279,8 @@
         { "id": "hy4std", "label": "Hy4 (0.29x)", "contextWindow": 300000, "defaultReasoningLevel": "high", "supportedEfforts": ["high"], "visible": true },
         { "id": "hy4flash-free", "label": "Hy4 flash (Free now • 0.00x)", "contextWindow": 300000, "defaultReasoningLevel": "high", "supportedEfforts": ["high"], "visible": true },
         { "id": "hy4flash", "label": "Hy4 flash (0.03x)", "contextWindow": 300000, "defaultReasoningLevel": "high", "supportedEfforts": ["high"], "visible": true },
+        { "id": "hy4.1-flash", "label": "Hy4.1 flash (Free now • 0.00x)", "contextWindow": 300000, "defaultReasoningLevel": "high", "supportedEfforts": ["high"], "visible": true },
+        { "id": "hy4.1-flash-paid", "label": "Hy4.1 flash (0.03x)", "contextWindow": 300000, "defaultReasoningLevel": "high", "supportedEfforts": ["high"], "visible": true },
         { "id": "minimax-m4", "label": "MiniMax-M4 (0.35x)", "contextWindow": 300000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },
         { "id": "deepseek-v4.1-flash", "label": "Deepseek-V4.1-Flash (Free now • 0.00x)", "contextWindow": 300000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "high", "max"], "visible": true },
         { "id": "gpt-6.2-astra", "label": "GPT-6.2-Astra (Pro Only • 4.34x)", "contextWindow": 272000, "defaultReasoningLevel": "high", "supportedEfforts": ["low", "medium", "high", "xhigh", "max"], "visible": true },

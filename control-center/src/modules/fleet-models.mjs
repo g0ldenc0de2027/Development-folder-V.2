@@ -1,4 +1,5 @@
 import { computeProviderHealth, discoverAllAdapters } from '../core/adapters.mjs';
+import { clearTelemetryFileCache } from '../core/telemetry-collector.mjs';
 import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { buildFreeModelsSnapshot, readCachedFreeModelsRadar, scanAllFreeModels } from '../core/free-models-radar.mjs';
@@ -36,8 +37,9 @@ export function createFleetModelsModule() {
         },
         visibility: ['app'],
         async handler(_args, ctx) {
+          clearTelemetryFileCache();
           const controlConfig = await ctx.store.readControlConfig();
-          cachedAdapters = await discoverAllAdapters({ store: ctx.store, controlConfig });
+          cachedAdapters = await discoverAllAdapters({ store: ctx.store, controlConfig, forceRefresh: true });
           const [pricingCatalog, providersCatalog] = await Promise.all([
             ctx.store.readPricingCatalog(),
             ctx.store.readProvidersCatalog(),
@@ -50,11 +52,18 @@ export function createFleetModelsModule() {
             store: ctx.store,
             force: true,
           });
-          await ctx.store.appendOperatorAudit('probe_fleet', 'all_providers', `Refreshed live health, catalogs, and free models (${freeModelsRadar.freeCount})`);
+          const modelIds = new Set();
+          for (const adapter of Object.values(cachedAdapters.all || {})) {
+            for (const m of adapter?.models || []) {
+              if (m?.id) modelIds.add(`${adapter.providerId}::${m.id}`);
+            }
+          }
+          await ctx.store.appendOperatorAudit('probe_fleet', 'all_providers', `Refreshed live health, catalogs (${modelIds.size} models), and free models (${freeModelsRadar.freeCount})`);
           return {
             ok: true,
             probedAtUtc: new Date().toISOString(),
             providersCount: Object.keys(cachedAdapters.all).length,
+            modelsCount: modelIds.size,
             freeModelsRadar,
           };
         },

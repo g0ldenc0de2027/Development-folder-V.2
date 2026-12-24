@@ -46,6 +46,18 @@
   ],
   "modules": [
     {
+      "id": "ai-dialog",
+      "group": "projects",
+      "title": "Чат с ИИ (dialog.v1)",
+      "shortTitle": "Чат ИИ",
+      "icon": "💬",
+      "order": 9,
+      "status": "active",
+      "description": "Живой диалог с ИИ в контексте выбранной папки проекта и подключённой общей БЗ с тредами и карточками действий.",
+      "tools": ["app_ai_dialog_action"],
+      "ctrl03Safe": true
+    },
+    {
       "id": "mission-control",
       "group": "projects",
       "title": "Командный центр",

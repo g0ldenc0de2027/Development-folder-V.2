@@ -34,6 +34,12 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
   }
 
   items.push(
+    { id: 'act:toggle-view-mode', label: 'Переключить режим: Минимальный ⇄ Расширенный (Alt+M)', meta: 'Режим', kind: 'toggle-view-mode' },
+    { id: 'act:create-project', label: '+ Создать проект (папка, GitHub, стек, Design Studio)...', meta: 'Проект', kind: 'open-create-project' },
+    { id: 'act:open-workspace', label: '📁 Выбрать или создать папку проекта...', meta: 'Проект', kind: 'open-workspace-modal' },
+    { id: 'act:open-shared-kb', label: '📚 Подключить общую Базу Знаний...', meta: 'БЗ', kind: 'open-shared-kb' },
+    { id: 'act:open-ds-quick', label: 'DF Design Studio — тема, плотность, акценты, RTL', meta: 'Studio', kind: 'open-ds-quick' },
+    { id: 'act:ai-dialog', label: '💬 Открыть: Чат с ИИ (dialog.v1)', meta: 'Диалог', kind: 'switch-tab', tab: 'ai-dialog' },
     { id: 'act:analytics-sync', label: 'Проекты: Загрузить/обновить сроки, стоимость ₽/$ и Velocity', meta: 'Проекты', kind: 'quick-tool', tool: 'app_project_analytics_query', args: { action: 'sync', autoStart: true } },
     { id: 'act:probe', label: 'Команда: Опросить живые каталоги ИИ и квоты', meta: 'ИИ-Флот', kind: 'quick-tool', tool: 'app_probe_fleet' },
     { id: 'act:usage', label: 'Команда: Пересчитать токены и стоимость (Сегодня/7д/30д)', meta: 'ИИ-Флот', kind: 'quick-tool', tool: 'app_refresh_usage' },

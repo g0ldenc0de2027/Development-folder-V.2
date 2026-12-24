@@ -1,10 +1,11 @@
 import { handleTodoClickAction } from './app-todo-actions.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './analytics-views.mjs';
-import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../../modules/fleet-cockpit.mjs';
+import { deriveCockpitState } from '../../modules/fleet-cockpit.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './fleet-analytics.mjs';
 import { handleSkillsRules, prepareOperatorTicket } from './skills-rules.mjs';
 import { OPERATOR_SCREENS } from './operator-desk-view.mjs';
 import { handleFleetEconomicsAction } from './fleet-economics-panel.mjs';
+import { bindDualModeFormListeners, handleDualModeClickAction } from './dual-mode-click-actions.mjs';
 import { bindLocalKbBrainListeners, handleLocalKbBrainAction } from './local-kb-brain.mjs';
 
 // Extracted from app.mjs (Wave 12 / T-438): delegated click action handler.
@@ -32,6 +33,7 @@ export function registerAppClickHandler({
   closeCmdPalette,
 }) {
   bindLocalKbBrainListeners({ state, render });
+  bindDualModeFormListeners({ state, transport, refreshDashboard, render, addToast });
   document.addEventListener('click', async (ev) => {
     const btn = ev.target.closest('[data-action]');
     if (!btn) return;
@@ -48,6 +50,10 @@ export function registerAppClickHandler({
         if (handled) return;
       }
 
+      if (await handleDualModeClickAction(action, btn, { state, transport, refreshDashboard, render, addToast, setActiveTab })) {
+        return;
+      }
+
       if (action === 'jump-next-blocker') {
         const q = state.dashboard?.summaries?.['queue-workbenches'] || {};
         const cState = deriveCockpitState({
@@ -55,48 +61,12 @@ export function registerAppClickHandler({
           events: q.arbiterEvents || [],
           bugItems: q.bugItems || [],
         });
+        state.createProjectMode = false;
         setActiveTab('mission-control');
         render();
         const first = cState.blockers[0];
         addToast(first ? `Блокер: ${first.id || first.bugId} (${first.blockerPriority || first.priority || 'P1'})` : 'Активных блокеров не обнаружено');
         return;
-      }
-      if (action === 'refresh-pr-digest' || action === 'approve-pr-gated') {
-        const prId = String(btn.dataset.pr || '');
-        const prsSummary = state.dashboard?.summaries?.['pr-release-gate'] || {};
-        const queuePrs = state.dashboard?.summaries?.['queue-workbenches']?.pullRequests || [];
-        const allPrs = [...(prsSummary.pullRequests || []), ...(prsSummary.repos || []).flatMap((r) => r.prs || []), ...queuePrs];
-        const match = allPrs.find((p) => String(p.number || p.id || '') === prId);
-        if (!match) {
-          return addToast(`PR #${prId} не найден в актуальном снимке`, 'err');
-        }
-        if (action === 'refresh-pr-digest') {
-          const tuple = {
-            headSha: match.headSha || match.headRefOid || '',
-            baseSha: match.baseSha || match.baseRefOid || '',
-            mergeResultSha: match.mergeResultSha || '',
-            suiteRunId: match.suiteRunId || '',
-          };
-          state.prDigests[prId] = computeHbmsDigest(tuple);
-          state.prReviewedHeads[prId] = tuple.headSha;
-          addToast(`Дайджест H/B/M/S для PR #${prId} обновлён (${state.prDigests[prId].slice(0, 12)})`);
-          return render();
-        }
-        const gate = evaluatePrApproveGate(
-          {
-            headSha: match.headSha || match.headRefOid || '',
-            reviewedHeadSha: state.prReviewedHeads?.[prId] || match.reviewedHeadSha || '',
-            baseSha: match.baseSha || match.baseRefOid || '',
-            mergeResultSha: match.mergeResultSha || '',
-            suiteRunId: match.suiteRunId || '',
-          },
-          state.prDigests?.[prId] || match.visibleDigest || '',
-        );
-        if (!gate.allowed) {
-          return addToast(`Блокировка Approve для PR #${prId}: ${gate.reason}`, 'err');
-        }
-        addToast(`Approve PR #${prId} подтверждён (digest ${gate.expectedDigest.slice(0, 12)})`);
-        return render();
       }
       if (action === 'export-analytics-csv' || action === 'export-analytics-json') {
         const usage = state.dashboard?.summaries?.['usage-economics'] || {};
@@ -123,6 +93,7 @@ export function registerAppClickHandler({
           state.signalsDrawerOpen = false;
           state.selectedTicketId = null;
           state.operatorMode = false;
+          state.createProjectMode = false;
           setActiveTab(btn.dataset.tab);
           render();
           if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
@@ -130,11 +101,43 @@ export function registerAppClickHandler({
           }
           return;
         }
+        if (kind === 'open-create-project') {
+          state.signalsDrawerOpen = false;
+          state.selectedTicketId = null;
+          state.operatorMode = false;
+          if (state.viewMode === 'minimal') {
+            state.minimalTab = 'create-project';
+            state.createProjectMode = false;
+          } else {
+            state.createProjectMode = true;
+          }
+          return render();
+        }
         if (kind === 'open-skills-rules') {
           state.signalsDrawerOpen = false;
           state.selectedTicketId = null;
           state.operatorMode = true;
+          state.createProjectMode = false;
           state.operatorScreen = 'skills-rules';
+          return render();
+        }
+        if (kind === 'toggle-view-mode') {
+          state.viewMode = state.viewMode === 'minimal' ? 'advanced' : 'minimal';
+          state.operatorMode = false;
+          state.createProjectMode = false;
+          try { window.localStorage?.setItem('df-cc-view-mode', state.viewMode); } catch {}
+          return render();
+        }
+        if (kind === 'open-workspace-modal') {
+          state.workspaceModalOpen = true;
+          return render();
+        }
+        if (kind === 'open-shared-kb') {
+          state.sharedKbModalOpen = true;
+          return render();
+        }
+        if (kind === 'open-ds-quick') {
+          state.dsQuickModalOpen = true;
           return render();
         }
         if (kind === 'quick-tool') {
@@ -157,24 +160,28 @@ export function registerAppClickHandler({
         }
         if (kind === 'open-add-provider') {
           state.operatorMode = false;
+          state.createProjectMode = false;
           setActiveTab('fleet-models');
           state.addProviderModal = true;
           return render();
         }
         if (kind === 'open-add-extension') {
           state.operatorMode = false;
+          state.createProjectMode = false;
           setActiveTab('extensions-system');
           state.addExtensionModal = true;
           return render();
         }
         if (kind === 'open-ticket') {
           state.operatorMode = false;
+          state.createProjectMode = false;
           setActiveTab('queue-workbenches');
           state.selectedTicketId = btn.dataset.ticket;
           return render();
         }
         if (kind === 'jump-extension') {
           state.operatorMode = false;
+          state.createProjectMode = false;
           setActiveTab('extensions-system');
           return render();
         }
@@ -182,6 +189,7 @@ export function registerAppClickHandler({
           const rawInput = btn.dataset.rawInput || '';
           if (!rawInput) return render();
           state.operatorMode = false;
+          state.createProjectMode = false;
           state.todo.listId = null;
           state.todo.smartList = 'my_day';
           state.todo.search = '';
@@ -196,6 +204,7 @@ export function registerAppClickHandler({
         if (kind === 'todo-jump-task') {
           const targetId = btn.dataset.todoId || null;
           state.operatorMode = false;
+          state.createProjectMode = false;
           state.todo.selectedTaskId = targetId;
           setActiveTab('todo-planner');
           if (targetId && !(state.todo.data?.tasks || []).some((t) => t.id === targetId)) {
@@ -215,6 +224,7 @@ export function registerAppClickHandler({
         state.signalsDrawerOpen = false;
         state.selectedTicketId = null;
         state.operatorMode = false;
+        state.createProjectMode = false;
         setActiveGroup(btn.dataset.group);
         render();
         if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
@@ -231,6 +241,7 @@ export function registerAppClickHandler({
         state.signalsDrawerOpen = false;
         state.selectedTicketId = null;
         state.operatorMode = false;
+        state.createProjectMode = false;
         setActiveTab(btn.dataset.tab);
         render();
         if (['project-progress', 'project-cost', 'project-velocity'].includes(state.activeTab)) {
@@ -247,12 +258,14 @@ export function registerAppClickHandler({
         state.signalsDrawerOpen = false;
         state.selectedTicketId = null;
         state.operatorMode = true;
+        state.createProjectMode = false;
         state.operatorScreen = 'skills-rules';
         return render();
       }
 
       if (action === 'toggle-operator-mode') {
         state.operatorMode = !state.operatorMode;
+        state.createProjectMode = false;
         return render();
       }
       if (action.startsWith('sr-')) {
@@ -265,6 +278,7 @@ export function registerAppClickHandler({
         const nextScreen = btn.dataset.screen || 'today';
         if (OPERATOR_SCREENS.some((s) => s.id === nextScreen)) {
           state.operatorMode = true;
+          state.createProjectMode = false;
           state.operatorScreen = nextScreen;
         }
         return render();
@@ -272,12 +286,16 @@ export function registerAppClickHandler({
       if (action === 'cycle-theme') {
         const next = state.themeMode === 'auto' ? 'light' : (state.themeMode === 'light' ? 'dark' : 'auto');
         state.themeMode = next;
+        state.dsPreviewTheme = next;
         applyThemeMode(next);
         return render();
       }
       if (action === 'ds-set-theme') {
         const nextTheme = btn.dataset.theme || 'light';
         state.dsPreviewTheme = nextTheme;
+        if (nextTheme === 'auto' || nextTheme === 'light' || nextTheme === 'dark') state.themeMode = nextTheme;
+        else if (nextTheme === 'high-contrast') state.themeMode = 'light';
+        applyThemeMode(nextTheme);
         await transport.callTool('app_design_system_action', { action: 'set_preferences', theme: nextTheme });
         await refreshDashboard(true);
         return;
@@ -397,6 +415,7 @@ export function registerAppClickHandler({
 
       if (action === 'open-project-analytics') {
         state.selectedAnalyticsProjectId = btn.dataset.project || '';
+        state.createProjectMode = false;
         setActiveTab('project-progress');
         render();
         ensureAnalyticsHydrated();
@@ -508,11 +527,6 @@ export function registerAppClickHandler({
         state.loading = true;
         render();
         return await refreshDashboard(true);
-      }
-      if (action === 'probe-fleet') {
-        await transport.callTool('app_probe_fleet', {});
-        await refreshDashboard(true);
-        return addToast('Каталоги моделей и квоты обновлены');
       }
       if (action === 'check-cli-freshness') {
         const res = await transport.callTool('app_check_cli_freshness', { force: true });
@@ -828,10 +842,12 @@ export function registerAppClickHandler({
       if (action === 'inspect-ticket') { state.selectedTicketId = btn.dataset.ticket; return render(); }
       if (action === 'close-drawer' || action === 'close-drawer-backdrop') { state.selectedTicketId = null; return render(); }
       if (action === 'close-modal') {
+        if (state.confirmModal) { state.confirmModal = null; return render(); }
         closeCmdPalette({ restoreFocus: true });
         state.pricingModal = null; state.addProviderModal = false;
         state.createAiTicketModal = false; state.newV2TaskModal = false; state.projectPlanModal = null;
-        state.addExtensionModal = false; state.todoImportModal = false; state.artifactModal = null; state.confirmModal = null;
+        state.addExtensionModal = false; state.todoImportModal = false; state.artifactModal = null;
+        state.workspaceModalOpen = false; state.quotaModalProviderId = ''; state.dsQuickModalOpen = false;
         return render();
       }
       if (action === 'set-tasks-mode') {
@@ -944,6 +960,7 @@ export function registerAppClickHandler({
         state.selectedLogSource = `job:${btn.dataset.job}`;
         state.logTitle = res.title;
         state.logContent = res.content;
+        state.createProjectMode = false;
         setActiveTab('logs-scoreboard');
         return render();
       }
@@ -1012,10 +1029,12 @@ export function registerAppClickHandler({
       }
       if (action === 'factory-run') {
         state.factoryName = document.getElementById('fac-name')?.value?.trim() || 'demo-app';
+        state.factoryGithubRepo = document.getElementById('fac-github-repo')?.value?.trim() || '';
         const facMode = btn.dataset.mode;
         const facPayload = {
           action: facMode,
           name: state.factoryName,
+          githubRepo: state.factoryGithubRepo,
           profiles: state.factorySelectedProfiles,
           tier: document.getElementById('fac-tier')?.value || 'C2',
           riskProfile: document.getElementById('fac-risk')?.value || 'Lite',

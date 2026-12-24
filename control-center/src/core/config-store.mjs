@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeStoredProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
-import { normalizeFleetAccountsList } from './multi-account-telemetry.mjs';
+import { normalizeFleetAccountsList, normalizeProviderMetaMap } from './multi-account-telemetry.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(THIS_DIR, '..', '..');
@@ -249,6 +249,11 @@ export function createDefaultControlConfig() {
     customPricing: {},
     customExtensions: [],
     fleetAccounts: [],
+    providerMeta: {},
+    limitAlertThresholds: { warnPct: 20, critPct: 10, subWarnDays: 7, subCritDays: 3 },
+    activeWorkspacePath: '',
+    recentWorkspaces: [],
+    projectRepos: {},
     projectPlans: {},
     designSystem: {
       enabled: true,
@@ -367,6 +372,70 @@ export function normalizeControlConfig(raw) {
     customPricing,
     customExtensions,
     fleetAccounts: normalizeFleetAccountsList(raw.fleetAccounts),
+    providerMeta: normalizeProviderMetaMap(raw.providerMeta),
+    limitAlertThresholds: (() => {
+      const th = raw.limitAlertThresholds && typeof raw.limitAlertThresholds === 'object' ? raw.limitAlertThresholds : {};
+      const warnPct = clampInt(th.warnPct, 5, 80, 20);
+      const critPct = clampInt(th.critPct, 1, Math.min(50, warnPct - 1), Math.min(10, warnPct - 1));
+      const subWarnDays = clampInt(th.subWarnDays, 1, 60, 7);
+      const subCritDays = clampInt(th.subCritDays, 0, Math.min(30, subWarnDays - 1), Math.min(3, subWarnDays - 1));
+      return { warnPct, critPct, subWarnDays, subCritDays };
+    })(),
+    activeWorkspacePath: typeof raw.activeWorkspacePath === 'string' ? raw.activeWorkspacePath.trim().slice(0, 1024) : '',
+    recentWorkspaces: (() => {
+      if (!Array.isArray(raw.recentWorkspaces)) return [];
+      const seen = new Set();
+      const out = [];
+      for (const item of raw.recentWorkspaces) {
+        const wsPath = typeof item?.path === 'string' ? item.path.trim().slice(0, 1024) : '';
+        if (!wsPath) continue;
+        const key = wsPath.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const mk = item?.markers && typeof item.markers === 'object' ? item.markers : {};
+        out.push({
+          path: wsPath,
+          name: typeof item?.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 120) : path.basename(wsPath),
+          markers: {
+            hasGit: Boolean(mk.hasGit),
+            hasTz: Boolean(mk.hasTz),
+            hasDf: Boolean(mk.hasDf),
+            hasPackageJson: Boolean(mk.hasPackageJson),
+          },
+          warnings: Array.isArray(item?.warnings) ? item.warnings.filter((w) => typeof w === 'string').slice(0, 8) : [],
+          githubRepo: item?.githubRepo && typeof item.githubRepo === 'object' && typeof item.githubRepo.slug === 'string' && item.githubRepo.slug.trim()
+            ? {
+                slug: item.githubRepo.slug.trim().slice(0, 140),
+                url: typeof item.githubRepo.url === 'string' ? item.githubRepo.url.trim().slice(0, 200) : '',
+                webUrl: typeof item.githubRepo.webUrl === 'string' ? item.githubRepo.webUrl.trim().slice(0, 200) : '',
+              }
+            : null,
+          openedAtUtc: typeof item?.openedAtUtc === 'string' ? item.openedAtUtc : '',
+        });
+        if (out.length >= 12) break;
+      }
+      return out;
+    })(),
+    projectRepos: (() => {
+      const out = Object.create(null);
+      if (raw.projectRepos && typeof raw.projectRepos === 'object' && !Array.isArray(raw.projectRepos)) {
+        let count = 0;
+        for (const [k, v] of Object.entries(raw.projectRepos)) {
+          if (count >= 64) break;
+          const cleanKey = String(k || '').trim().toLowerCase().slice(0, 1024);
+          if (!cleanKey || ['__proto__', 'constructor', 'prototype'].includes(cleanKey)) continue;
+          if (!v || typeof v !== 'object' || typeof v.slug !== 'string' || !v.slug.trim()) continue;
+          out[cleanKey] = {
+            slug: v.slug.trim().slice(0, 140),
+            url: typeof v.url === 'string' ? v.url.trim().slice(0, 200) : '',
+            webUrl: typeof v.webUrl === 'string' ? v.webUrl.trim().slice(0, 200) : '',
+            updatedAtUtc: typeof v.updatedAtUtc === 'string' ? v.updatedAtUtc.slice(0, 40) : '',
+          };
+          count += 1;
+        }
+      }
+      return { ...out };
+    })(),
     projectPlans: (() => {
       const out = {};
       if (raw.projectPlans && typeof raw.projectPlans === 'object') {
@@ -727,6 +796,12 @@ export class ControlConfigStore {
 
   get antigravityModelsCachePath() {
     return path.join(this.roots.pluginRoot, 'runtime-antigravity-models.json');
+  }
+
+  get antigravityModelsDataCachePath() {
+    return this.roots.dataDir
+      ? path.join(this.roots.dataDir, 'runtime-antigravity-models.json')
+      : '';
   }
 
   get todoDbPath() {

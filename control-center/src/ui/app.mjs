@@ -1,6 +1,7 @@
 import { renderAppModals } from './views/app-modals.mjs';
 import { handleTodoClickAction } from './views/app-todo-actions.mjs';
 import { registerAppClickHandler } from './views/app-click-handler.mjs';
+import { dfIcon } from './df-icons.mjs';
 import { esc } from './components.mjs';
 import { createAntigravityTransport } from './transport.mjs';
 import { getProjectLifecycle, getSelectedAnalyticsProject } from './views/analytics-views.mjs';
@@ -13,6 +14,9 @@ import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/ope
 import { shouldShowSharedKbGate } from './views/shared-kb-gate.mjs';
 import { taskContext } from './views/skills-rules.mjs';
 import { OPERATOR_SCREENS, renderOperatorWorkbench } from './views/operator-desk-view.mjs';
+import { renderGlobalLimitAlertRibbon } from './views/fleet-limit-alerts.mjs';
+import { renderCreateProjectView, renderMinimalWorkspace, renderModeHeaderControls } from './views/minimal-mode-view.mjs';
+import './views/ai-dialog-view.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
 import { createCrossIdeHandoffSession } from '../core/cross-ide-handoff.mjs';
@@ -21,31 +25,18 @@ const crossIdeSession = createCrossIdeHandoffSession();
 
 const transport = createAntigravityTransport();
 
-function readSavedTheme() {
-  try {
-    const v = window.localStorage?.getItem('df-cc-theme');
-    return v === 'light' || v === 'dark' ? v : 'auto';
-  } catch {
-    return 'auto';
-  }
-}
-
-function readSavedOperatorDraft() {
-  try {
-    return window.localStorage?.getItem('df-cc-operator-draft') || '';
-  } catch {
-    return '';
-  }
-}
+function readSavedTheme() { try { const v = window.localStorage?.getItem('df-cc-theme'); return v === 'light' || v === 'dark' ? v : 'auto'; } catch { return 'auto'; } }
+function readSavedViewMode() { try { return window.localStorage?.getItem('df-cc-view-mode') === 'minimal' ? 'minimal' : 'advanced'; } catch { return 'advanced'; } }
+function readSavedOperatorDraft() { try { return window.localStorage?.getItem('df-cc-operator-draft') || ''; } catch { return ''; } }
 
 function applyThemeMode(mode) {
-  const clean = mode === 'light' || mode === 'dark' ? mode : 'auto';
+  const clean = mode === 'light' || mode === 'dark' || mode === 'high-contrast' ? mode : 'auto';
   if (typeof document !== 'undefined' && document.documentElement) {
     if (clean === 'auto') document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', clean);
+    else document.documentElement.setAttribute('data-theme', clean === 'high-contrast' ? 'light' : clean);
   }
   try {
-    window.localStorage?.setItem('df-cc-theme', clean);
+    window.localStorage?.setItem('df-cc-theme', clean === 'high-contrast' ? 'light' : clean);
   } catch {}
 }
 
@@ -61,8 +52,14 @@ function applyDesignSystemAttrs(dashboard) {
     return;
   }
   const theme = state.dsPreviewTheme || prefs.theme || state.themeMode || 'auto';
-  if (theme === 'auto') document.documentElement.removeAttribute('data-df-theme');
-  else document.documentElement.setAttribute('data-df-theme', theme);
+  if (theme === 'auto') {
+    document.documentElement.removeAttribute('data-df-theme');
+    if (state.themeMode === 'auto') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', state.themeMode);
+  } else {
+    document.documentElement.setAttribute('data-df-theme', theme);
+    document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+  }
   const density = state.dsPreviewDensity || prefs.density || 'comfortable';
   document.documentElement.setAttribute('data-df-density', density);
   const accentId = state.dsPreviewAccent || prefs.accentId || 'blue';
@@ -71,6 +68,12 @@ function applyDesignSystemAttrs(dashboard) {
 
 const state = {
   dashboard: null,
+  viewMode: readSavedViewMode(),
+  minimalTab: 'fleet', createProjectMode: false,
+  workspaceModalOpen: false,
+  quotaModalProviderId: '',
+  dsQuickModalOpen: false,
+  aiDialog: { activeThreadId: '', draft: '', dispatchMode: 'single', intent: 'task_dispatch', author: 'Antigravity · Lead' },
   operatorMode: false,
   operatorScreen: 'today',
   operatorDraft: readSavedOperatorDraft(),
@@ -242,7 +245,8 @@ function hasOpenFormModal() {
   return Boolean(
     state.pricingModal || state.addProviderModal || state.createAiTicketModal || state.newV2TaskModal
     || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
-    || state.dsAdvisorModalOpen || shouldShowSharedKbGate(state),
+    || state.dsAdvisorModalOpen || state.dsQuickModalOpen || state.workspaceModalOpen || state.quotaModalProviderId
+    || shouldShowSharedKbGate(state),
   );
 }
 
@@ -409,7 +413,7 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
 
 let activeAppModalId = '';
 let appModalReturnFocus = null;
-const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal', 'dsAdvisorModalOpen', 'sharedKbModalOpen'];
+const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal', 'dsAdvisorModalOpen', 'dsQuickModalOpen', 'sharedKbModalOpen', 'workspaceModalOpen', 'quotaModalProviderId'];
 
 function openAppModalKey(s) {
   return APP_MODAL_KEYS.find((k) => Boolean(s[k])) || (shouldShowSharedKbGate(s) ? 'sharedKbGate' : '');
@@ -488,6 +492,8 @@ function render() {
   const prevTodoScroll = prevTodoScrollEl ? prevTodoScrollEl.scrollTop : 0;
   const prevTodoDetailScrollEl = document.querySelector('.todo-detail-scroll');
   const prevTodoDetailScroll = prevTodoDetailScrollEl ? prevTodoDetailScrollEl.scrollTop : 0;
+  const prevDlgScrollEl = document.getElementById('aidlg-messages');
+  const prevDlgScroll = prevDlgScrollEl ? prevDlgScrollEl.scrollTop : 0;
   const winScrollY = window.scrollY;
 
   const d = state.dashboard;
@@ -510,13 +516,13 @@ function render() {
   const activeGroupObj = groups.find((g) => g.id === activeGroupId) || groups[0];
   const groupModules = modules.filter((m) => (m.group || 'projects') === activeGroupId);
   const viewPlugin = getView(activeMod?.id || 'mission-control');
-  const bodyHtml = state.operatorMode
-    ? renderOperatorWorkbench(d, state)
-    : (viewPlugin ? viewPlugin.render(state) : '<div class="section-sub">Раздел не зарегистрирован.</div>');
-
-  const analyticsProjects = Array.isArray(pa.projects) ? pa.projects : [];
+  const bodyHtml = state.operatorMode ? renderOperatorWorkbench(d, state) : (state.createProjectMode ? renderCreateProjectView(d, state) : (viewPlugin ? viewPlugin.render(state) : '<div class="section-sub">Раздел не зарегистрирован.</div>'));
+  const themeLabels = {
+    auto: `${dfIcon('contrast', { size: 13 })} Auto`,
+    light: `${dfIcon('sun', { size: 13 })} Светлая`,
+    dark: `${dfIcon('moon', { size: 13 })} Тёмная`,
+  };
   const activeAnalyticsProj = getSelectedAnalyticsProject(state);
-  const themeLabels = { auto: '🌓 Auto', light: '☀ Светлая', dark: '🌙 Тёмная' };
 
   const groupBadge = (gid) => {
     if (gid === 'projects') {
@@ -537,75 +543,48 @@ function render() {
     return '';
   };
 
+  const isCalmMin = state.viewMode === 'minimal' && !state.operatorMode;
   root.innerHTML = `
     <div class="cc-shell">
       <div class="cc-top-chrome">
-      <header class="cc-primary-header">
+      <header class="cc-primary-header${isCalmMin ? ' is-minimal' : ''}">
         <div class="cc-header-left">
           <div class="cc-brand">
             <div class="cc-logo">DF</div>
-            <div>
-              <div class="cc-brand-title">DF Control Center</div>
-              <div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.27')}</div>
-            </div>
+            <div><div class="cc-brand-title">DF Control Center</div><div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.27')}</div></div>
           </div>
-
-          <nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
-            ${groups.map((g) => {
-              const badge = groupBadge(g.id);
-              const isAct = g.id === activeGroupId && !state.operatorMode;
-              return `
-                <button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}">
-                  <span>${esc(g.icon || '•')}</span>
-                  <span>${esc(g.title)}</span>
-                  ${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}
-                </button>`;
-            }).join('')}
+          ${isCalmMin ? '' : `<nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
+            ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}"><span>${esc(g.icon || '•')}</span><span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}
             <button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF"><span>📜</span><span>SKILLS &amp; RULES</span></button>
-          </nav>
+          </nav>`}
         </div>
-
         <div class="cc-toolbar">
-          ${analyticsProjects.length > 0 ? `
-            <select class="select" style="width:auto;max-width:190px;padding:4px 8px;font-size:11.5px;" id="analytics-project-select" title="Активный проект">
-              ${analyticsProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === activeAnalyticsProj?.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
-            </select>` : ''}
-          <button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (6 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>
-          <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${esc(themeLabels[state.themeMode] || '🌓 Auto')}</button>
+          ${renderModeHeaderControls(d, state)}
+          ${isCalmMin ? '' : `<button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (6 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>`}
+          <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${themeLabels[state.themeMode] || themeLabels.auto}</button>
           <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
-          <label class="inline-actions section-sub" style="cursor:pointer;">
-            <input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} />
-            <span>Авто</span>
-          </label>
+          ${isCalmMin ? '' : `<label class="inline-actions section-sub" style="cursor:pointer;"><input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} /><span>Авто</span></label>`}
           <button class="btn btn-sm" data-action="refresh-now">↻ Обновить</button>
-          <button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">
-            ${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}
-          </button>
+          ${isCalmMin ? '' : `<button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}</button>`}
           <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
         </div>
       </header>
+      ${renderGlobalLimitAlertRibbon(d, state)}
       ${renderGlobalSignalRibbon(d, state)}
       </div>
 
-      <div class="cc-body-grid">
+      ${state.viewMode === 'minimal' && !state.operatorMode ? renderMinimalWorkspace(d, state) : `<div class="cc-body-grid">
         <aside class="cc-sidebar" role="navigation" aria-label="Левое меню подразделов">
           <div class="cc-sidebar-section-head">
             <div class="cc-sidebar-section-title">${esc(activeGroupObj?.icon || '•')} ${esc(activeGroupObj?.title || activeGroupId)}</div>
             ${activeGroupObj?.description ? `<div class="cc-sidebar-section-desc">${esc(activeGroupObj.description)}</div>` : ''}
           </div>
 
-          <button class="cmdk-trigger" data-action="open-cmdk">
-            <span>🔎 Поиск...</span>
-            <span class="kbd">Ctrl+K</span>
-          </button>
-
+          <button class="cmdk-trigger" data-action="open-cmdk"><span>🔎 Поиск...</span><span class="kbd">Ctrl+K</span></button>
           <div class="nav-group">
             <div class="nav-group-label">Подразделы (${groupModules.length})</div>
-            ${groupModules.map((m) => `
-              <button class="nav-item ${state.activeTab === m.id && !state.operatorMode ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
-                <span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>
-                ${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}
-              </button>`).join('')}
+            ${groupModules.map((m) => `<button class="nav-item ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}"><span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}</button>`).join('')}
+            <button type="button" class="nav-item ${state.createProjectMode && !state.operatorMode ? 'active' : ''}" data-action="open-create-project"><span class="nav-item-left"><span class="nav-icon">${dfIcon('plus')}</span><span>Создать проект</span></span></button>
             <button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">📜</span><span>SKILLS and RULES</span></span></button>
           </div>
 
@@ -620,23 +599,21 @@ function render() {
           <div class="cc-subbar">
             <div class="cc-view-heading">
               <div class="cc-view-title">
-                <span>${esc(activeMod?.icon || '•')} ${esc(activeMod?.title || d.product)}</span>
+                <span>${state.createProjectMode && !state.operatorMode ? `${dfIcon('plus')} Создать проект` : `${esc(activeMod?.icon || '•')} ${esc(activeMod?.title || d.product)}`}</span>
                 ${mc.queuePaused ? '<span class="pill pill-warn">ПАУЗА ОЧЕРЕДИ</span>' : '<span class="pill pill-ok">ОНЛАЙН</span>'}
               </div>
-              <div class="cc-view-desc">${esc(activeMod?.description || '')}</div>
+              <div class="cc-view-desc">${esc(state.createProjectMode && !state.operatorMode ? 'Новый проект, GitHub-репозиторий, стек, Design Studio и план/бюджет' : (activeMod?.description || ''))}</div>
             </div>
           </div>
 
           <nav class="cc-compact-nav" aria-label="Подразделы">
-            ${groupModules.map((m) => `
-              <button class="btn btn-sm ${state.activeTab === m.id && !state.operatorMode ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">
-                ${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}
-              </button>`).join('')}
+            ${groupModules.map((m) => `<button class="btn btn-sm ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}</button>`).join('')}
+            <button type="button" class="btn btn-sm ${state.createProjectMode && !state.operatorMode ? 'btn-primary' : ''}" data-action="open-create-project">+ Создать проект</button>
           </nav>
 
           <main class="cc-content" role="main">${bodyHtml}</main>
         </div>
-      </div>
+      </div>`}
     </div>
     ${renderTicketDrawer(state)}
     ${renderGlobalSignalsDrawer(d, state)}
@@ -660,6 +637,11 @@ function render() {
   if (nextTodoScrollEl && prevTodoScroll > 0) nextTodoScrollEl.scrollTop = prevTodoScroll;
   const nextTodoDetailScrollEl = document.querySelector('.todo-detail-scroll');
   if (nextTodoDetailScrollEl && prevTodoDetailScroll > 0) nextTodoDetailScrollEl.scrollTop = prevTodoDetailScroll;
+  const nextDlgEl = document.getElementById('aidlg-messages');
+  if (nextDlgEl) {
+    if (state.aiDialog?.scrollToBottom) { nextDlgEl.scrollTop = nextDlgEl.scrollHeight; state.aiDialog.scrollToBottom = false; }
+    else if (prevDlgScroll > 0) nextDlgEl.scrollTop = prevDlgScroll;
+  }
   if (winScrollY > 0) window.scrollTo(0, winScrollY);
   if (state.cmdPaletteOpen) {
     document.getElementById('cmdk-search-input')?.focus();
@@ -753,7 +735,8 @@ function hasOpenModal() {
   return Boolean(
     state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.createAiTicketModal
     || state.newV2TaskModal || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
-    || state.artifactModal || state.confirmModal || state.dsAdvisorModalOpen || shouldShowSharedKbGate(state),
+    || state.artifactModal || state.confirmModal || state.dsAdvisorModalOpen || state.dsQuickModalOpen || state.workspaceModalOpen
+    || state.quotaModalProviderId || shouldShowSharedKbGate(state),
   );
 }
 
@@ -896,20 +879,14 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
   }
-  if (state.cmdPaletteOpen && ev.key === 'Tab') {
-    const dialog = document.querySelector('.cmdk-box');
+  if (ev.key === 'Tab' && (state.cmdPaletteOpen || hasOpenModal())) {
+    const dialog = document.querySelector(state.cmdPaletteOpen ? '.cmdk-box' : '.modal[role="dialog"]');
     if (dialog) {
-      const focusables = [...dialog.querySelectorAll('input, button:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-      if (focusables.length > 0) {
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (ev.shiftKey && document.activeElement === first) {
-          ev.preventDefault();
-          last.focus();
-        } else if (!ev.shiftKey && document.activeElement === last) {
-          ev.preventDefault();
-          first.focus();
-        }
+      const f = [...dialog.querySelectorAll('input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')];
+      if (f.length > 0) {
+        const first = f[0], last = f[f.length - 1];
+        if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+        else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
       }
     }
   }
@@ -937,6 +914,15 @@ document.addEventListener('keydown', (ev) => {
     } else {
       openCmdPalette();
     }
+  } else if (ev.altKey && ev.key.toLowerCase() === 'm') {
+    ev.preventDefault();
+    state.viewMode = state.viewMode === 'minimal' ? 'advanced' : 'minimal';
+    state.operatorMode = false;
+    try { window.localStorage?.setItem('df-cc-view-mode', state.viewMode); } catch {}
+    render();
+  } else if (ev.key === 'Enter' && ev.target?.id === 'aidlg-input' && !ev.shiftKey) {
+    ev.preventDefault();
+    document.querySelector('[data-action="aidlg-send"]')?.click();
   } else if ((ev.ctrlKey || ev.metaKey) && isKeyJ) {
     ev.preventDefault();
     setActiveTab('mission-control');
@@ -944,10 +930,10 @@ document.addEventListener('keydown', (ev) => {
     const el = document.getElementById('t282-exception-cockpit');
     if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     addToast('Переход к ближайшему блокеру (Exception Queue)', 'ok');
-    } else if (!isUserEditingInput() && !hasOpenModal() && state.activeTab === 'todo-planner' && isKeyQ && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    } else if (!isUserEditingInput() && !hasOpenModal() && (state.activeTab === 'todo-planner' || (state.viewMode === 'minimal' && state.minimalTab === 'todo')) && isKeyQ && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       document.getElementById('todo-capture-input')?.focus();
-    } else if (!isUserEditingInput() && !hasOpenModal() && state.activeTab === 'todo-planner' && (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && isKeyZ) {
+    } else if (!isUserEditingInput() && !hasOpenModal() && (state.activeTab === 'todo-planner' || (state.viewMode === 'minimal' && state.minimalTab === 'todo')) && (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && isKeyZ) {
       ev.preventDefault();
       callTodo('undo').then((res) => {
         if (res?.result?.undone) addToast(`Отменено: ${res.result.label || 'действие'}`);
@@ -1037,6 +1023,9 @@ document.addEventListener('keydown', (ev) => {
       }
       if (state.confirmModal) { state.confirmModal = null; return render(); }
       if (state.artifactModal) { state.artifactModal = null; return render(); }
+      if (state.quotaModalProviderId) { state.quotaModalProviderId = ''; return render(); }
+      if (state.dsQuickModalOpen) { state.dsQuickModalOpen = false; return render(); }
+      if (state.workspaceModalOpen) { state.workspaceModalOpen = false; return render(); }
       if (state.todoImportModal) { state.todoImportModal = false; return render(); }
       if (state.projectPlanModal) { state.projectPlanModal = null; return render(); }
       if (state.addExtensionModal) { state.addExtensionModal = false; return render(); }
@@ -1314,6 +1303,10 @@ document.addEventListener('input', (ev) => {
   else if (id === 'kb-query-input') state.kbQuery = ev.target.value;
   else if (id === 'kb-promote-id') state.kbPromoteId = ev.target.value;
   else if (id === 'shared-kb-path-input') state.sharedKbPathDraft = ev.target.value;
+  else if (id === 'ws-folder-input') state.wsPathDraft = ev.target.value;
+  else if (id === 'ws-parent-input') state.wsParentDraft = ev.target.value;
+  else if (id === 'ws-new-name-input') state.wsNewNameDraft = ev.target.value;
+  else if (id === 'aidlg-input') state.aiDialog.draft = ev.target.value;
   else if (id === 'todo-search-input') {
     state.todo.search = ev.target.value;
     const mySeq = ++todoSearchSeq;
@@ -1465,11 +1458,12 @@ async function boot() {
 
   // Sync To-Do planner on window focus so tasks added via Windows global hotkey overlay appear immediately.
   const refreshTodoIfVisible = () => {
-    if (state.activeTab !== 'todo-planner' || isUserEditingInput() || hasOpenModal()) return;
+    const todoOpen = state.activeTab === 'todo-planner' || (state.viewMode === 'minimal' && state.minimalTab === 'todo');
+    if (!todoOpen || isUserEditingInput() || hasOpenModal()) return;
     if (todoFocusRefreshTimer) clearTimeout(todoFocusRefreshTimer);
     todoFocusRefreshTimer = setTimeout(() => {
       todoFocusRefreshTimer = null;
-      if (state.activeTab === 'todo-planner' && !isUserEditingInput() && !hasOpenModal()) {
+      if ((state.activeTab === 'todo-planner' || (state.viewMode === 'minimal' && state.minimalTab === 'todo')) && !isUserEditingInput() && !hasOpenModal()) {
         callTodo('query', {}, { renderAfter: true }).catch(() => {});
       }
     }, 350);

@@ -625,6 +625,7 @@ export async function discoverKimiCatalog(spec = {}, options = {}) {
   const fallbackModels = [
     { id: 'kimi-code/kimi-for-coding', label: 'K2.8 Preview (1M ctx)', isFree: false, contextWindow: 1048576, defaultReasoningLevel: '', supportedEfforts: [], visible: true },
     { id: 'kimi-code/k3', label: 'Kimi K3 (1M ctx)', isFree: false, contextWindow: 1048576, defaultReasoningLevel: '', supportedEfforts: [], visible: true },
+    { id: 'kimi-code/k3.2-flash', label: 'K3.2 Flash (512K ctx)', isFree: false, contextWindow: 524288, defaultReasoningLevel: 'low', supportedEfforts: ['low', 'high', 'max'], visible: true },
     { id: 'kimi-code/k3.1-pro', label: 'Kimi K3.1 Pro (1M ctx)', isFree: false, contextWindow: 1048576, defaultReasoningLevel: '', supportedEfforts: [], visible: true },
     { id: 'kimi-code/k3.1-pro-highspeed', label: 'Kimi K3.1 Pro Highspeed 2x (1M ctx)', isFree: false, contextWindow: 1048576, defaultReasoningLevel: '', supportedEfforts: [], visible: true },
     { id: 'kimi-code/k3-256k', label: 'Kimi K3-256k (256K ctx)', isFree: false, contextWindow: 262144, defaultReasoningLevel: '', supportedEfforts: [], visible: true },

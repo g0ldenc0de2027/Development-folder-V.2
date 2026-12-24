@@ -174,6 +174,17 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     if (READ_ACTIONS_BY_TOOL.app_fleet_accounts.includes(args?.action)) return 'public-read';
     return 'authenticated-write';
   },
+  app_workspace_action: (args) => {
+    if (args?.action === 'pick_folder' || args?.action === 'inspect_folder') return 'public-read';
+    if (args?.action === 'create_project' && args?.dryRun === true) return 'public-read';
+    if (args?.action === 'create_project') return 'confirmed-write';
+    return 'authenticated-write';
+  },
+  app_ai_dialog_action: (args) => {
+    if (args?.action === 'list_threads') return 'public-read';
+    if (args?.action === 'delete_thread') return 'confirmed-write';
+    return 'authenticated-write';
+  },
 });
 
 export function validateToolAuthPolicyDeclaration(toolName, authPolicy) {

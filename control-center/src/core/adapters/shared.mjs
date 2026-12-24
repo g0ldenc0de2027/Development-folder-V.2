@@ -9,22 +9,68 @@ export const execFileAsync = promisify(execFile);
 export const DEFAULT_CLAUDE_MODELS = [
   { id: '', label: 'Claude CLI Default (Account Setting)', tier: 'default', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'fable', label: 'fable (Alias — Latest Fable 5 • Flagship 1M)', tier: 'fable', contextWindow: 1000000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2 (1M Context)', tier: 'fable', contextWindow: 1000000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'claude-fable-5[1m]', label: 'Claude Fable 5 (1M Context)', tier: 'fable', contextWindow: 1000000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'opus', label: 'opus (Alias — Latest Opus)', tier: 'opus', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (1M Context)', tier: 'opus', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', tier: 'opus', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'claude-opus-4-7', label: 'Claude Opus 4.7', tier: 'opus', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'sonnet', label: 'sonnet (Alias — Latest Sonnet)', tier: 'sonnet', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (1M Context)', tier: 'sonnet', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'sonnet[1m]', label: 'Sonnet 1M (Extended Context)', tier: 'sonnet', contextWindow: 1000000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', tier: 'sonnet', contextWindow: 200000, maxContextWindow: 1000000, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
   { id: 'haiku', label: 'haiku (Alias — Fast Haiku)', tier: 'haiku', contextWindow: 200000, maxContextWindow: 200000, supportedEfforts: ['low', 'medium', 'high'], visible: true },
   { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', tier: 'haiku', contextWindow: 200000, maxContextWindow: 200000, supportedEfforts: ['low', 'medium', 'high'], visible: true },
 ];
 
-export const ANTIGRAVITY_FALLBACK_MODELS = [
-  { id: '', label: 'Active IDE Model (Inherit Session)', tier: 'inherit', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+export const CODEX_BASELINE_MODELS = [
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'gpt-6-astra', label: 'GPT-6-Astra', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'gpt-6-sol', label: 'GPT-6-Sol', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'gpt-6.1-terra', label: 'GPT-6.1-Terra', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'gpt-6-luna', label: 'GPT-6-Luna', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], visible: true },
+  { id: 'gpt-5.6-sol', label: 'GPT-5.6-Sol', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'gpt-5.6-terra', label: 'GPT-5.6-Terra', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'gpt-5.6-luna', label: 'GPT-5.6-Luna', visibility: 'list', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'o3', label: 'o3', visibility: 'list', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+  { id: 'o4-mini', label: 'o4-mini', visibility: 'list', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+];
+
+export const ANTIGRAVITY_SUBAGENT_TIER_MODELS = [
   { id: 'pro', label: 'pro (High-Capability Subagent Tier)', tier: 'pro', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
   { id: 'flash', label: 'flash (Balanced Fast Subagent Tier)', tier: 'flash', supportedEfforts: ['low', 'medium', 'high'], visible: true },
   { id: 'flash_lite', label: 'flash_lite (Lightweight Tier)', tier: 'flash_lite', supportedEfforts: ['low', 'medium'], visible: true },
+];
+
+export const ANTIGRAVITY_FALLBACK_MODELS = [
+  { id: '', label: 'Active IDE Model (Inherit Session)', tier: 'inherit', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Neon (High)', label: 'Gemini Neon (High)', tier: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Neon (XHigh)', label: 'Gemini Neon (XHigh)', tier: 'xhigh', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Neon (Medium)', label: 'Gemini Neon (Medium)', tier: 'medium', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Neon (Low)', label: 'Gemini Neon (Low)', tier: 'low', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Carbon (High)', label: 'Gemini Carbon (High)', tier: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Carbon (Medium)', label: 'Gemini Carbon (Medium)', tier: 'medium', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Carbon (Low)', label: 'Gemini Carbon (Low)', tier: 'low', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Helium (High)', label: 'Gemini Helium (High)', tier: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Helium (XHigh)', label: 'Gemini Helium (XHigh)', tier: 'xhigh', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Helium (Medium)', label: 'Gemini Helium (Medium)', tier: 'medium', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Helium (Low)', label: 'Gemini Helium (Low)', tier: 'low', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Hydrogen (High)', label: 'Gemini Hydrogen (High)', tier: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Hydrogen (XHigh)', label: 'Gemini Hydrogen (XHigh)', tier: 'xhigh', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Hydrogen (Medium)', label: 'Gemini Hydrogen (Medium)', tier: 'medium', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Gemini Hydrogen (Low)', label: 'Gemini Hydrogen (Low)', tier: 'low', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Orchestrator (Neon)', label: 'Orchestrator (Neon)', tier: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Orchestrator (Carbon)', label: 'Orchestrator (Carbon)', tier: 'high', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], visible: true },
+  { id: 'Claude Opus 5.5 (Low)', label: 'Claude Opus 5.5 (Low)', tier: 'low', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+  { id: 'Claude Opus 5.5 (Medium)', label: 'Claude Opus 5.5 (Medium)', tier: 'medium', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+  { id: 'Claude Opus 5.5 (High)', label: 'Claude Opus 5.5 (High)', tier: 'high', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+  { id: 'Claude Sonnet 5.5 (Low)', label: 'Claude Sonnet 5.5 (Low)', tier: 'low', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+  { id: 'Claude Sonnet 5.5 (Medium)', label: 'Claude Sonnet 5.5 (Medium)', tier: 'medium', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+  { id: 'Claude Sonnet 5.5 (High)', label: 'Claude Sonnet 5.5 (High)', tier: 'high', supportedEfforts: ['low', 'medium', 'high'], visible: true },
+  ...ANTIGRAVITY_SUBAGENT_TIER_MODELS,
 ];
 
 export async function fileExists(targetPath) {
