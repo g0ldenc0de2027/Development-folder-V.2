@@ -20,6 +20,7 @@ export const MINIMAL_TABS = Object.freeze([
   { id: 'projects', icon: 'bar-chart', label: 'Проекты и сроки' },
   { id: 'create-project', icon: 'plus', label: 'Создать проект' },
   { id: 'spec-studio', icon: 'file-code', label: 'Spec Studio (ТЗ)' },
+  { id: 'improvements', icon: 'sparkles', label: 'Журнал улучшений' },
   { id: 'review', icon: 'check-circle', label: 'Проверка и приёмка' },
 ]);
 const PI = [['lastHour', '1ч'], ['today', 'День'], ['week', '7д'], ['month', 'Мес'], ['allTime', 'Всё']];
@@ -139,11 +140,14 @@ export function renderMinimalWorkspace(d = {}, state = {}) {
     : tab === 'todo' ? (getView('todo-planner')?.render(state) || '<div class="section-sub">Планировщик не зарегистрирован.</div>')
     : tab === 'projects' ? renderMinimalProjectsTab(d)
     : tab === 'create-project' ? renderCreateProjectView(d, state)
-    : tab === 'spec-studio' ? renderSpecStudioView(d, state) : renderMinimalReviewTab(d);
+    : tab === 'spec-studio' ? renderSpecStudioView(d, state)
+    : tab === 'improvements' ? (getView('improvement-journal')?.render(state) || '<div class="section-sub">Журнал улучшений не зарегистрирован.</div>')
+    : renderMinimalReviewTab(d);
   const ac = computeLiveLimitAlerts(d, state).length + computeSubscriptionAlerts(d, state).length;
   const tc = (d?.summaries?.['ai-dialog']?.threads || []).length;
   const todoCnt = ((state.todo?.data?.tasks || d?.summaries?.['todo-planner']?.tasks || []).filter((t) => t.inMyDay && t.status !== 'done')).length;
   const pc = flattenAllPrs(d?.summaries?.['pr-release-gate'] || {}).length;
-  const badges = { fleet: ac > 0 ? `${ac}!` : '', chat: tc > 0 ? String(tc) : '', todo: todoCnt > 0 ? String(todoCnt) : '', review: pc > 0 ? String(pc) : '' };
+  const impCnt = Number(d?.summaries?.['improvement-journal']?.stats?.awaitingDecision || 0);
+  const badges = { fleet: ac > 0 ? `${ac}!` : '', chat: tc > 0 ? String(tc) : '', todo: todoCnt > 0 ? String(todoCnt) : '', improvements: impCnt > 0 ? String(impCnt) : '', review: pc > 0 ? String(pc) : '' };
   return `<div class="df-min-shell" data-view-mode="minimal"><nav class="df-min-sidebar" aria-label="Минимальная навигация"><div class="nav-group-label">Минимальный режим</div>${MINIMAL_TABS.map((t) => `<button type="button" class="nav-item ${t.id === tab ? 'active' : ''}" ${t.id === tab ? 'aria-current="page"' : ''} data-action="set-minimal-tab" data-tab="${esc(t.id)}"><span class="nav-item-left"><span class="nav-icon">${dfIcon(t.icon)}</span><span>${esc(t.label)}</span></span>${badges[t.id] ? `<span class="nav-badge">${esc(badges[t.id])}</span>` : ''}</button>`).join('')}<div class="df-spacer"></div><button type="button" class="nav-item" data-action="open-ds-quick"><span class="nav-item-left"><span class="nav-icon">${dfIcon('sliders')}</span><span>Design Studio</span></span></button><button type="button" class="nav-item" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code')}</span><span>SKILLS &amp; RULES</span></span></button><button type="button" class="btn btn-sm" data-action="set-view-mode" data-mode="advanced">${dfIcon('sparkles', { size: 12 })} В Расширенный (Alt+M)</button></nav><main class="cc-content" role="main">${body}</main></div>`;
 }

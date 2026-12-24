@@ -9,6 +9,7 @@ import { renderTicketDrawer } from './views/delivery-views.mjs';
 import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '../modules/fleet-cockpit.mjs';
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-analytics.mjs';
 import './views/engineering-views.mjs';
+import './views/improvement-journal-view.mjs';
 import './views/design-system-view.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { shouldShowSharedKbGate } from './views/shared-kb-gate.mjs';

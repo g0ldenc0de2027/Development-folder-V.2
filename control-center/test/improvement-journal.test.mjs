@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  buildBlindInspectionPrompt,
+  classifyFindingTriage,
+  computeFindingFingerprint,
+  computeTribunalVerdict,
+  evaluateSharedKbPromotionGates,
+  parseAuditFindingsPayload,
+  runKbMemoryFilter,
+  selectInspectorPanel,
+} from '../src/core/improvement-journal-logic.mjs';
+import { ImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
+import { extractInspectorVerdict, runBlindTribunal } from '../src/core/improvement-inspector-runner.mjs';
+import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
+import { createImprovementJournalModule } from '../src/modules/improvement-journal.mjs';
+import { renderImprovementJournalView } from '../src/ui/views/improvement-journal-view.mjs';
+import { MINIMAL_TABS, renderMinimalWorkspace } from '../src/ui/views/minimal-mode-view.mjs';
+
+async function withTempDir(fn) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t538-imp-'));
+  try {
+    return await fn(dir);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+test('pure L1a: triage, cross-vendor selection, blind prompt, fingerprint, and verdict quorum', () => {
+  const fpA = computeFindingFingerprint({ projectId: 'v2:main', category: 'bug', title: 'Fix null crash!', filePaths: ['b.mjs', 'a.mjs'] });
+  const fpB = computeFindingFingerprint({ projectId: 'v2:main', category: 'bug', title: 'fix null crash', filePaths: ['a.mjs', 'b.mjs'] });
+  assert.equal(fpA, fpB);
+
+  const l1 = classifyFindingTriage({ category: 'bug', severity: 'P3', title: 'Typo in tooltip', filePaths: ['a.mjs'], requestedTrack: 'fast_fix' });
+  assert.equal(l1.autonomyLevel, 'L1');
+  assert.equal(l1.track, 'fast_fix');
+
+  const l3 = classifyFindingTriage({ category: 'security', severity: 'P1', title: 'Auth token bypass', requestedTrack: 'fast_fix' });
+  assert.equal(l3.autonomyLevel, 'L3');
+  assert.equal(l3.track, 'journal');
+
+  const l2Audit = classifyFindingTriage({ category: 'shelfware', severity: 'P2', title: 'Unused module', sourceKind: 'ai_audit' });
+  assert.equal(l2Audit.autonomyLevel, 'L2');
+  assert.equal(l2Audit.track, 'journal');
+
+  const cheap = selectInspectorPanel({ finderVendor: 'openai', severity: 'P2', category: 'bug', tier: 'auto', maxInspectors: 2 });
+  assert.equal(cheap.effectiveTier, 'cheap');
+  assert.equal(cheap.inspectors.length, 2);
+  assert.ok(cheap.inspectors.every((i) => i.vendor !== 'openai'));
+  assert.equal(new Set(cheap.inspectors.map((i) => i.vendor)).size, 2);
+  assert.equal(cheap.inspectors[0].id, 'workbuddy');
+
+  const heavy = selectInspectorPanel({ finderVendor: 'google', severity: 'P0', category: 'security', tier: 'auto', maxInspectors: 2 });
+  assert.equal(heavy.effectiveTier, 'heavy');
+  assert.ok(heavy.inspectors.some((i) => i.tier === 'heavy'));
+  assert.ok(heavy.inspectors.every((i) => i.vendor !== 'google'));
+
+  const blindPrompt = buildBlindInspectionPrompt({
+    id: 'IMP-0001',
+    title: 'Memory leak in cache',
+    category: 'performance',
+    severity: 'P1',
+    finderVendor: 'openai',
+    finderModel: 'gpt-6.3-astra',
+    description: 'Listeners never removed',
+  });
+  assert.equal(blindPrompt.includes('openai'), false);
+  assert.equal(blindPrompt.includes('gpt-6.3-astra'), false);
+
+  const approved = computeTribunalVerdict([
+    { verdict: 'APPROVE', confidence: 0.9, inspectorVendor: 'tencent' },
+    { verdict: 'APPROVE', confidence: 0.8, inspectorVendor: 'xiaomi' },
+  ]);
+  assert.equal(approved.verdict, 'APPROVE');
+  assert.equal(approved.quorumReached, true);
+
+  const rejected = computeTribunalVerdict([
+    { verdict: 'APPROVE', confidence: 0.6, inspectorVendor: 'tencent' },
+    { verdict: 'REJECT', confidence: 0.9, inspectorVendor: 'deepseek' },
+  ]);
+  assert.equal(rejected.verdict, 'REJECT');
+
+  const noQuorumWithFail = computeTribunalVerdict([
+    { verdict: 'APPROVE', confidence: 0.9, inspectorVendor: 'tencent', unavailable: false },
+    { verdict: 'NEEDS_EVIDENCE', confidence: 0, inspectorVendor: 'xiaomi', unavailable: true },
+  ]);
+  assert.equal(noQuorumWithFail.quorumReached, false);
+  assert.equal(noQuorumWithFail.distinctVendors, 1);
+});
+
+test('pure L1a: KB memory filter, 3-gate Shared KB promotion, and audit payload parser', () => {
+  const kbRecords = [
+    { id: 'KB-1', scope: 'local_kb', title: 'Всегда использовать UTF-8 без BOM', summary: 'Политика кодирования файлов для всех скриптов и тестов', status: 'accepted', tags: ['utf8', 'bom'] },
+    { id: 'KB-2', scope: 'shared_kb', title: 'Запрещено использовать eval в браузерном коде', summary: 'Строгий CSP блокирует eval', status: 'accepted' },
+  ];
+  const filterRes = runKbMemoryFilter({ title: 'Скрипт использует UTF-8 без BOM в тестах', description: 'Кодирование файлов для скриптов и тестов' }, kbRecords);
+  assert.equal(filterRes.checkedRecords, 2);
+  assert.equal(filterRes.matches.length >= 1, true);
+
+  const conflictRes = runKbMemoryFilter({ title: 'Разрешено использовать eval в браузерном коде', description: 'Нужен eval для шаблонов' }, kbRecords);
+  assert.equal(conflictRes.hasConflict, true);
+  assert.equal(conflictRes.recommendation, 'CONFLICT_WITH_KB');
+
+  const blockedSecret = evaluateSharedKbPromotionGates({
+    title: 'Key leak in scripts/deploy.ps1',
+    description: 'Found C:\\Users\\chris\\secret token',
+    severity: 'P0',
+    status: 'fixed',
+    guardTest: 'test/sec.test.mjs',
+  });
+  assert.equal(blockedSecret.eligible, false);
+  assert.equal(blockedSecret.failedGates.includes('G1_CLEAN_PORTABLE'), true);
+
+  const blockedNoFix = evaluateSharedKbPromotionGates({
+    title: 'Repeated race condition in worker pool',
+    description: 'Occurs under parallel writes',
+    repeatCount: 3,
+    severity: 'P2',
+    status: 'approved',
+  });
+  assert.equal(blockedNoFix.eligible, false);
+  assert.equal(blockedNoFix.failedGates.includes('G3_VERIFIED_FIX'), true);
+
+  const blockedMetricPii = evaluateSharedKbPromotionGates({
+    title: 'Windows junction bypasses backup folder guard',
+    description: 'Validate lstat ancestry before writes',
+    repeatCount: 2,
+    severity: 'P1',
+    status: 'fixed',
+    guardTest: 'test/backup-folder-picker.test.mjs',
+    afterMetric: 'saved C:\\Users\\chris\\log.txt',
+  });
+  assert.equal(blockedMetricPii.eligible, false);
+  assert.equal(blockedMetricPii.failedGates.includes('G1_CLEAN_PORTABLE'), true);
+
+  const eligible = evaluateSharedKbPromotionGates({
+    title: 'Windows junction bypasses backup folder guard',
+    description: 'Validate lstat ancestry before writes',
+    repeatCount: 2,
+    severity: 'P1',
+    status: 'fixed',
+    guardTest: 'test/backup-folder-picker.test.mjs',
+  });
+  assert.equal(eligible.eligible, true);
+
+  const mdParsed = parseAuditFindingsPayload(`
+- P1: Unhandled timeout in \`control-center/src/core/foo.mjs:42\`
+- P2: Dead handler in \`control-center/src/ui/bar.mjs\`
+`, { finderVendor: 'openai' });
+  assert.equal(mdParsed.length, 2);
+  assert.equal(mdParsed[0].severity, 'P1');
+  assert.deepEqual(mdParsed[0].filePaths, ['control-center/src/core/foo.mjs']);
+});
+
+test('blind inspector runner parses JSON verdicts and fails honestly when CLI unavailable', async () => {
+  const parsed = extractInspectorVerdict('Some preamble\n```json\n{"verdict":"APPROVE","confidence":0.85,"rationale":"Реальный баг","risks":["низкий"]}\n```');
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.verdict, 'APPROVE');
+  assert.equal(parsed.confidence, 0.85);
+
+  const res = await runBlindTribunal({
+    item: { id: 'IMP-0001', title: 'Race condition', category: 'bug', severity: 'P2', finderVendor: 'google', description: 'desc' },
+    tier: 'auto',
+    maxInspectors: 2,
+    cliExecutor: async (_inv, meta) => {
+      if (meta.inspector.id === 'workbuddy') {
+        return { ok: true, stdout: '{"verdict":"APPROVE_LATER","confidence":0.75,"rationale":"Полезно после релиза","risks":[]}' };
+      }
+      return { ok: false, stderr: 'ENOENT' };
+    },
+  });
+  assert.equal(res.inspectors.length, 2);
+  assert.equal(res.inspectors[0].verdict, 'APPROVE_LATER');
+  assert.equal(res.inspectors[1].verdict, 'NEEDS_EVIDENCE');
+  assert.equal(res.inspectors[1].unavailable, true);
+});
+
+test('store deduplicates findings, tracks timeline, and module enforces auth + L3 gate + 3-tier KB', async () => {
+  assert.equal(resolveToolAuthClass('app_improvement_journal_action', { action: 'list' }).authClass, 'public-read');
+  assert.equal(resolveToolAuthClass('app_improvement_journal_action', { action: 'kb_check' }).authClass, 'authenticated-write');
+  assert.equal(resolveToolAuthClass('app_improvement_journal_action', { action: 'add_finding' }).authClass, 'authenticated-write');
+  assert.equal(resolveToolAuthClass('app_improvement_journal_action', { action: 'promote_to_shared_kb' }).authClass, 'confirmed-write');
+  assert.equal(resolveToolAuthClass('app_improvement_journal_action', { action: 'approve_l3_gate' }).authClass, 'confirmed-write');
+
+  await withTempDir(async (tmp) => {
+    const dataDir = path.join(tmp, 'data');
+    const v2Root = path.join(tmp, 'v2');
+    const kbRoot = path.join(tmp, 'shared-kb');
+    await fs.mkdir(path.join(v2Root, 'knowledge'), { recursive: true });
+    await fs.mkdir(path.join(kbRoot, 'knowledge'), { recursive: true });
+    await fs.writeFile(path.join(v2Root, 'knowledge', 'catalog.json'), JSON.stringify({
+      records: [{ id: 'ADR-1', title: 'Локальный SQLite WAL клапан', summary: 'Используем attachSqliteWalValve', status: 'accepted' }],
+    }));
+    await fs.writeFile(path.join(kbRoot, 'knowledge', 'catalog.json'), JSON.stringify({ records: [] }));
+
+    const directStore = new ImprovementJournalStore(path.join(tmp, 'direct.sqlite'));
+    const f1 = directStore.upsertFinding({ title: 'Duplicate bug test', category: 'bug', severity: 'P2', filePaths: ['x.mjs'] });
+    const f2 = directStore.upsertFinding({ title: 'duplicate bug test', category: 'bug', severity: 'P2', filePaths: ['x.mjs'] });
+    assert.equal(f1.created, true);
+    assert.equal(f2.deduplicated, true);
+    assert.equal(f2.item.repeatCount, 2);
+    directStore.close();
+
+    const mod = createImprovementJournalModule({
+      cliExecutor: async () => ({ ok: true, stdout: '{"verdict":"APPROVE","confidence":0.9,"rationale":"Подтверждено","risks":[]}' }),
+    });
+    const handler = mod.tools[0].handler;
+    const ctx = {
+      roots: { dataDir, v2Root, kbRoot, kbVaultStatus: 'connected' },
+      store: { async appendOperatorAudit() { return true; } },
+    };
+
+    const ff = await handler({ action: 'record_fast_fix', title: 'Minor tooltip spacing', category: 'ux', severity: 'P3', filePaths: ['a.mjs'] }, ctx);
+    assert.equal(ff.item.track, 'fast_fix');
+    assert.equal(ff.item.status, 'auto_fixed');
+
+    const sec = await handler({ action: 'add_finding', title: 'SSRF filter edge case', category: 'security', severity: 'P0', finderVendor: 'google', description: 'IPv4-mapped IPv6 check' }, ctx);
+    assert.equal(sec.item.autonomyLevel, 'L3');
+
+    const blockedL3 = await handler({ action: 'update_status', id: sec.item.id, status: 'in_progress' }, ctx);
+    assert.equal(blockedL3.recoverable, true);
+    assert.equal(blockedL3.code, 'L3_HUMAN_GATE_REQUIRED');
+
+    const insp = await handler({ action: 'run_ai_inspection', id: sec.item.id, tier: 'auto' }, ctx);
+    assert.equal(insp.item.verdict.verdict, 'APPROVE');
+    assert.equal(insp.item.verdict.quorumReached, true);
+
+    const blockedL3AfterInsp = await handler({ action: 'update_status', id: sec.item.id, status: 'in_progress' }, ctx);
+    assert.equal(blockedL3AfterInsp.recoverable, true);
+    assert.equal(blockedL3AfterInsp.code, 'L3_HUMAN_GATE_REQUIRED');
+
+    const localKb = await handler({ action: 'save_to_local_kb', id: sec.item.id }, ctx);
+    assert.equal(localKb.ok, true);
+    assert.equal(fsSync.existsSync(path.join(v2Root, localKb.ref)), true);
+
+    const failPromo = await handler({ action: 'promote_to_shared_kb', id: sec.item.id }, ctx);
+    assert.equal(failPromo.recoverable, true);
+    assert.equal(failPromo.code, 'SHARED_KB_GATE_NOT_MET');
+
+    await handler({ action: 'approve_l3_gate', id: sec.item.id, status: 'approved' }, ctx);
+    await handler({ action: 'record_fix_outcome', id: sec.item.id, status: 'fixed', guardTest: 'test/ssrf.test.mjs' }, ctx);
+
+    const promo = await handler({ action: 'promote_to_shared_kb', id: sec.item.id }, ctx);
+    assert.equal(promo.ok, true);
+    assert.equal(fsSync.existsSync(path.join(kbRoot, promo.ref)), true);
+    const qDoc = JSON.parse(await fs.readFile(path.join(kbRoot, promo.ref), 'utf8'));
+    assert.equal(qDoc.status, 'draft');
+    assert.equal(qDoc.scope, 'shared');
+    assert.ok(qDoc.projectId && qDoc.text && qDoc.author && qDoc.runtime && qDoc.createdAt);
+
+    const summary = await mod.getSummary(ctx);
+    assert.equal(summary.data.stats.total, 2);
+    assert.equal(summary.data.stats.fastFixed, 1);
+  });
+});
+
+test('ImprovementJournal UI escapes XSS, omits inline styles, and integrates with Minimal mode', () => {
+  const dash = {
+    summaries: {
+      'improvement-journal': {
+        stats: { total: 1, fastFixed: 0, awaitingDecision: 1, inspectionsCount: 1, totalRepeatsPrevented: 1, byKbTier: { local_kb: 1 }, projects: [{ id: 'v2:main', name: 'V2' }] },
+        items: [{
+          id: 'IMP-0001',
+          projectId: 'v2:main',
+          projectName: 'V2',
+          title: 'XSS <script>alert(1)</script>',
+          description: '<img src=x onerror=alert(1)>',
+          category: 'security',
+          severity: 'P0',
+          autonomyLevel: 'L3',
+          track: 'journal',
+          status: 'approved',
+          repeatCount: 2,
+          kbTier: 'local_kb',
+          filePaths: ['src/a.mjs'],
+          kbCheck: { checkedRecords: 5, matches: [], contradictions: [], recommendation: 'PROCEED_TO_INSPECTION' },
+          verdict: { verdict: 'APPROVE', quorumReached: true, summary: 'Кворум OK' },
+          inspections: [{ inspectorProvider: 'workbuddy', inspectorModel: 'hy4.1-flash', verdict: 'APPROVE', confidence: 0.9, rationale: 'OK' }],
+          timeline: [{ createdAtUtc: '2026-12-24T10:00:00Z', actor: 'owner', summary: 'Создано' }],
+        }],
+        selectedDefaultId: 'IMP-0001',
+      },
+    },
+  };
+  const html = renderImprovementJournalView(dash, { impJournal: { selectedId: 'IMP-0001' } });
+  assert.equal(html.includes('<script>alert(1)</script>'), false);
+  assert.equal(html.includes('<img src=x'), false);
+  assert.equal(html.includes('style='), false);
+  assert.equal(html.includes('data-improvement-journal="v1"'), true);
+
+  assert.ok(MINIMAL_TABS.some((t) => t.id === 'improvements'));
+  const minHtml = renderMinimalWorkspace(dash, { viewMode: 'minimal', minimalTab: 'improvements' });
+  assert.equal(minHtml.includes('data-improvement-journal="v1"'), true);
+});

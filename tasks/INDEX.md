@@ -451,3 +451,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-534 | done | T-534 — MCP Hygiene, Worktree Guard, Fleet MCP Auto-Installer & Architecture/KB Eval | [T-534-mcp-hygiene-worktree-installer.md](T-534-mcp-hygiene-worktree-installer.md) |
 | T-535 | done | T-535 — Local DF Code Graph (SQLite + WAL Valve + df_code_explore) | [T-535-local-code-graph-wal-valve.md](T-535-local-code-graph-wal-valve.md) |
 | T-536 | done | T-536 — Backup Folder Picker Window (Global + Per-Project Override + Autopilot & Drill Sync) | [T-536-backup-folder-picker.md](T-536-backup-folder-picker.md) |
+| T-538 | done | T-538 — Improvement Journal, Blind Cross-Vendor AI Tribunal & 3-Tier KB Accounting | [T-538-improvement-journal-tribunal.md](T-538-improvement-journal-tribunal.md) |

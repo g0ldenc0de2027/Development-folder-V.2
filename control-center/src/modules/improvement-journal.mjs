@@ -1,0 +1,484 @@
+import crypto from 'node:crypto';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import { runBlindTribunal } from '../core/improvement-inspector-runner.mjs';
+import {
+  evaluateSharedKbPromotionGates,
+  IMPROVEMENT_CATEGORIES,
+  IMPROVEMENT_SEVERITIES,
+  IMPROVEMENT_STATUSES,
+  INSPECTOR_ROSTER,
+  normalizeTextField,
+  parseAuditFindingsPayload,
+  runKbMemoryFilter,
+} from '../core/improvement-journal-logic.mjs';
+import { openImprovementJournalStore } from '../core/improvement-journal-store.mjs';
+import { redactSecrets } from '../core/redaction.mjs';
+
+const SUPPORTED_ACTIONS = [
+  'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
+  'add_finding', 'record_fast_fix', 'import_audit_findings',
+  'run_ai_inspection', 'update_status', 'record_fix_outcome',
+  'save_to_local_kb', 'promote_to_shared_kb', 'approve_l3_gate',
+];
+
+function recoverable(code, guidance, extra = {}) {
+  return { ok: false, recoverable: true, code, guidance, ...extra };
+}
+
+function assertNoSymlink(targetPath) {
+  let cur = path.resolve(targetPath);
+  for (let i = 0; i < 64; i += 1) {
+    if (fsSync.existsSync(cur)) {
+      if (fsSync.lstatSync(cur).isSymbolicLink()) throw new Error('KB_PATH_SYMLINK_BLOCKED');
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+}
+
+async function loadKbCorpusRecords(roots = {}) {
+  const out = [];
+  const sources = [
+    { scope: 'local_kb', file: roots?.v2Root ? path.join(roots.v2Root, 'knowledge', 'catalog.json') : '' },
+    { scope: 'shared_kb', file: roots?.kbRoot ? path.join(roots.kbRoot, 'knowledge', 'catalog.json') : '' },
+  ];
+  let sharedProjectId = 'shared-kb';
+  for (const src of sources) {
+    if (!src.file || !fsSync.existsSync(src.file)) continue;
+    const cat = await readJsonSafe(src.file, null);
+    if (src.scope === 'shared_kb' && typeof cat?.projectId === 'string' && cat.projectId.trim()) {
+      sharedProjectId = cat.projectId.trim();
+    }
+    const records = Array.isArray(cat?.records) ? cat.records : [];
+    for (const r of records) {
+      if (!r?.id) continue;
+      out.push({
+        id: String(r.id),
+        scope: src.scope,
+        title: String(r.title || r.id),
+        summary: String(r.summary || ''),
+        body: String(r.body || r.summary || ''),
+        tags: Array.isArray(r.tags) ? r.tags : [],
+        status: String(r.status || 'accepted'),
+      });
+    }
+  }
+  const localInbox = roots?.v2Root ? path.join(roots.v2Root, 'knowledge', 'inbox') : '';
+  if (localInbox && fsSync.existsSync(localInbox)) {
+    const entries = await fs.readdir(localInbox, { withFileTypes: true }).catch(() => []);
+    for (const e of entries.slice(0, 40)) {
+      if (!e.isFile() || !e.name.endsWith('.md')) continue;
+      const body = await fs.readFile(path.join(localInbox, e.name), 'utf8').catch(() => '');
+      const titleLine = body.split(/\r?\n/).find((l) => l.startsWith('# ')) || e.name;
+      out.push({
+        id: `local-inbox:${e.name.replace(/\.md$/i, '')}`,
+        scope: 'local_kb_inbox',
+        title: titleLine.replace(/^#\s*/, '').slice(0, 140),
+        body: body.slice(0, 1500),
+        status: 'accepted',
+      });
+    }
+  }
+  const sharedInbox = roots?.kbRoot ? path.join(roots.kbRoot, 'data', 'knowledge', 'inbox') : '';
+  if (sharedInbox && fsSync.existsSync(sharedInbox)) {
+    const entries = await fs.readdir(sharedInbox, { withFileTypes: true }).catch(() => []);
+    for (const e of entries.slice(0, 40)) {
+      if (!e.isFile() || !e.name.endsWith('.json')) continue;
+      const doc = await readJsonSafe(path.join(sharedInbox, e.name), null);
+      if (!doc?.id || !doc?.title) continue;
+      out.push({
+        id: String(doc.id),
+        scope: 'shared_kb_inbox',
+        title: String(doc.title).slice(0, 140),
+        body: String(doc.text || doc.summary || '').slice(0, 1500),
+        status: 'accepted',
+      });
+    }
+  }
+  return { records: out, sharedProjectId };
+}
+
+async function renameWithRetry(src, dst) {
+  for (let i = 0; i < 4; i += 1) {
+    try {
+      await fs.rename(src, dst);
+      return;
+    } catch (err) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code) || i === 3) throw err;
+      await new Promise((r) => setTimeout(r, 40 * (i + 1)));
+    }
+  }
+}
+
+export function createImprovementJournalModule({ cliExecutor = null } = {}) {
+  function withStore(roots, fn) {
+    const journal = openImprovementJournalStore(roots);
+    try {
+      return fn(journal);
+    } finally {
+      journal.close();
+    }
+  }
+
+  return {
+    id: 'improvement-journal',
+    tools: [
+      {
+        name: 'app_improvement_journal_action',
+        title: 'Improvement Journal, AI Inspector Tribunal & 3-Tier KB Accounting',
+        description: 'Records fast-fixes and serious/audit findings (IMP-NNNN) with fingerprint deduplication, runs 0-token Local/Shared KB filtering, executes blind cross-vendor AI inspection, enforces L3 human gates, saves project lessons to Local KB2 inbox, and promotes repeated/high-impact error classes to Shared KB quarantine.',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: SUPPORTED_ACTIONS },
+            id: { type: 'string', maxLength: 32 },
+            projectId: { type: 'string', maxLength: 120 },
+            projectName: { type: 'string', maxLength: 160 },
+            title: { type: 'string', maxLength: 240 },
+            description: { type: 'string', maxLength: 4000 },
+            category: { type: 'string', enum: IMPROVEMENT_CATEGORIES },
+            severity: { type: 'string', enum: IMPROVEMENT_SEVERITIES },
+            status: { type: 'string', enum: IMPROVEMENT_STATUSES },
+            track: { type: 'string', enum: ['fast_fix', 'journal'] },
+            kbTier: { type: 'string', maxLength: 40 },
+            sourceKind: { type: 'string', maxLength: 48 },
+            finderVendor: { type: 'string', maxLength: 64 },
+            finderModel: { type: 'string', maxLength: 120 },
+            filePaths: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 20 },
+            payload: { type: 'string', maxLength: 32000 },
+            tier: { type: 'string', enum: ['auto', 'cheap', 'heavy'] },
+            maxInspectors: { type: 'integer', minimum: 1, maximum: 4 },
+            note: { type: 'string', maxLength: 500 },
+            beforeMetric: { type: 'string', maxLength: 200 },
+            afterMetric: { type: 'string', maxLength: 200 },
+            guardTest: { type: 'string', maxLength: 300 },
+            search: { type: 'string', maxLength: 160 },
+            limit: { type: 'integer', minimum: 1, maximum: 200 },
+          },
+          required: ['action'],
+        },
+        visibility: ['model', 'app'],
+        async handler(args, ctx) {
+          const { roots, store: cfgStore } = ctx;
+          const action = String(args?.action || '');
+
+          if (action === 'stats') {
+            return withStore(roots, (journal) => ({ ok: true, stats: journal.getStats(), roster: INSPECTOR_ROSTER }));
+          }
+          if (action === 'list') {
+            return withStore(roots, (journal) => {
+              const items = journal.query({
+                projectId: args?.projectId || '',
+                status: args?.status || '',
+                severity: args?.severity || '',
+                category: args?.category || '',
+                track: args?.track || '',
+                kbTier: args?.kbTier || '',
+                search: args?.search || '',
+                limit: args?.limit || 60,
+              });
+              return { ok: true, items, stats: journal.getStats() };
+            });
+          }
+          if (action === 'get') {
+            return withStore(roots, (journal) => {
+              const item = journal.getById(args?.id || '');
+              if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись с таким ID не найдена в Журнале улучшений.');
+              return { ok: true, item, promotionGates: evaluateSharedKbPromotionGates(item) };
+            });
+          }
+          if (action === 'preview_kb_promotion') {
+            return withStore(roots, (journal) => {
+              const item = journal.getById(args?.id || '');
+              if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+              return { ok: true, id: item.id, ...evaluateSharedKbPromotionGates(item) };
+            });
+          }
+          if (action === 'kb_check') {
+            const item = withStore(roots, (j) => j.getById(args?.id || ''));
+            if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+            const corpus = await loadKbCorpusRecords(roots);
+            const kbCheck = runKbMemoryFilter(item, corpus.records);
+            const updated = withStore(roots, (j) => j.saveKbCheck(item.id, kbCheck));
+            return { ok: true, kbCheck, item: updated };
+          }
+
+          if (action === 'add_finding' || action === 'record_fast_fix') {
+            const res = withStore(roots, (j) => j.upsertFinding({
+              ...args,
+              title: redactSecrets(String(args?.title || '')),
+              description: redactSecrets(String(args?.description || args?.title || '')),
+              track: action === 'record_fast_fix' ? 'fast_fix' : (args?.track || 'journal'),
+              sourceKind: args?.sourceKind || (action === 'record_fast_fix' ? 'fast_fix' : 'manual'),
+            }));
+            const corpus = await loadKbCorpusRecords(roots);
+            const kbCheck = runKbMemoryFilter(res.item, corpus.records);
+            const saved = withStore(roots, (j) => ({
+              updated: j.saveKbCheck(res.item.id, kbCheck),
+              stats: j.getStats(),
+            }));
+            await cfgStore?.appendOperatorAudit?.(action, saved.updated.id, `${saved.updated.severity}/${saved.updated.track}/${saved.updated.status}`);
+            return { ok: true, created: res.created, deduplicated: res.deduplicated, kbCheck, item: saved.updated, stats: saved.stats };
+          }
+
+          if (action === 'import_audit_findings') {
+            const parsed = parseAuditFindingsPayload(args?.payload || '', {
+              projectId: args?.projectId || 'v2:main',
+              projectName: args?.projectName || 'Development folder V.2',
+              finderVendor: args?.finderVendor || 'unknown',
+              finderModel: args?.finderModel || '',
+              sourceKind: args?.sourceKind || 'ai_audit',
+            });
+            if (parsed.length === 0) {
+              return recoverable('AUDIT_PAYLOAD_EMPTY', 'Не удалось извлечь ни одной находки из JSON или Markdown-списка.');
+            }
+            const corpus = await loadKbCorpusRecords(roots);
+            const summary = withStore(roots, (journal) => {
+              let createdCount = 0;
+              let deduplicatedCount = 0;
+              const items = [];
+              for (const f of parsed) {
+                const res = journal.upsertFinding({
+                  ...f,
+                  title: redactSecrets(f.title),
+                  description: redactSecrets(f.description),
+                });
+                if (res.created) createdCount += 1;
+                if (res.deduplicated) deduplicatedCount += 1;
+                const kbCheck = runKbMemoryFilter(res.item, corpus.records);
+                items.push(journal.saveKbCheck(res.item.id, kbCheck, 'kb-filter'));
+              }
+              return { createdCount, deduplicatedCount, items, stats: journal.getStats() };
+            });
+            await cfgStore?.appendOperatorAudit?.('import_audit_findings', args?.finderModel || args?.finderVendor || 'audit', `created=${summary.createdCount} dedup=${summary.deduplicatedCount}`);
+            return { ok: true, importedCount: parsed.length, ...summary };
+          }
+
+          if (action === 'run_ai_inspection') {
+            const item = withStore(roots, (j) => j.getById(args?.id || ''));
+            if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+            const tribunal = await runBlindTribunal({
+              item,
+              kbCheck: item.kbCheck,
+              tier: args?.tier || 'auto',
+              maxInspectors: args?.maxInspectors || 2,
+              cwd: roots?.v2Root || process.cwd(),
+              pluginRoot: roots?.pluginRoot || roots?.v2Root || process.cwd(),
+              cliExecutor,
+            });
+            const saved = withStore(roots, (journal) => {
+              let updated = item;
+              for (const insp of tribunal.inspectors) {
+                updated = journal.recordInspection(item.id, insp);
+              }
+              return { updated, stats: journal.getStats() };
+            });
+            await cfgStore?.appendOperatorAudit?.('run_ai_inspection', item.id, `tier=${tribunal.effectiveTier} verdict=${saved.updated.verdict?.verdict || '—'}`);
+            return { ok: true, tribunal, item: saved.updated, stats: saved.stats };
+          }
+
+          if (action === 'approve_l3_gate') {
+            const saved = withStore(roots, (journal) => {
+              const item = journal.getById(args?.id || '');
+              if (!item) return null;
+              const nextStatus = args?.status || 'approved';
+              journal.transitionStatus(item.id, {
+                status: nextStatus,
+                actor: 'owner-l3-gate',
+                note: args?.note || 'Human Gate L3 подтверждён владельцем',
+                beforeMetric: args?.beforeMetric || '',
+                afterMetric: args?.afterMetric || '',
+                guardTest: args?.guardTest || '',
+              });
+              journal.appendTimeline(item.id, {
+                actor: 'owner-l3-gate',
+                action: 'l3_gate_approved',
+                summary: `Human Gate L3 подтверждён для перехода в ${nextStatus}.`,
+                meta: { status: nextStatus },
+              });
+              return { item: journal.getById(item.id), stats: journal.getStats(), nextStatus };
+            });
+            if (!saved) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+            await cfgStore?.appendOperatorAudit?.('approve_l3_gate', saved.item.id, `status=${saved.nextStatus}`);
+            return { ok: true, item: saved.item, stats: saved.stats };
+          }
+
+          if (action === 'update_status' || action === 'record_fix_outcome') {
+            const targetStatus = action === 'record_fix_outcome' ? (args?.status || 'fixed') : String(args?.status || '');
+            const saved = withStore(roots, (journal) => {
+              const item = journal.getById(args?.id || '');
+              if (!item) return { missing: true };
+              if (item.autonomyLevel === 'L3' && ['in_progress', 'fixed'].includes(targetStatus) && !journal.hasL3GateApproval(item.id)) {
+                return { blocked: true, item };
+              }
+              const updated = journal.transitionStatus(item.id, {
+                status: targetStatus,
+                actor: 'owner',
+                note: args?.note || '',
+                beforeMetric: args?.beforeMetric || '',
+                afterMetric: args?.afterMetric || '',
+                guardTest: args?.guardTest || '',
+              });
+              return { item: updated, stats: journal.getStats() };
+            });
+            if (saved.missing) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+            if (saved.blocked) {
+              return recoverable(
+                'L3_HUMAN_GATE_REQUIRED',
+                'Для L3 (безопасность / P0 / ломающий риск) сначала подтвердите Human Gate (approve_l3_gate).',
+                { item: saved.item },
+              );
+            }
+            await cfgStore?.appendOperatorAudit?.(action, saved.item.id, `status=${targetStatus}`);
+            return { ok: true, item: saved.item, promotionGates: evaluateSharedKbPromotionGates(saved.item), stats: saved.stats };
+          }
+
+          if (action === 'save_to_local_kb') {
+            const item = withStore(roots, (j) => j.getById(args?.id || ''));
+            if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+            if (!roots?.v2Root) return recoverable('V2_ROOT_NOT_CONFIGURED', 'Корень проекта (v2Root) не настроен.');
+            const inboxDir = path.join(roots.v2Root, 'knowledge', 'inbox');
+            assertNoSymlink(inboxDir);
+            await fs.mkdir(inboxDir, { recursive: true });
+            assertNoSymlink(inboxDir);
+            const safeSlug = item.id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+            const outFile = path.join(inboxDir, `${safeSlug}.md`);
+            const md = [
+              `# ${redactSecrets(item.title)}`,
+              '',
+              `- ID: \`${item.id}\``,
+              `- Проект: \`${item.projectId}\``,
+              `- Категория: \`${item.category}\` | Приоритет: \`${item.severity}\` | Автономия: \`${item.autonomyLevel}\``,
+              `- Статус: \`${item.status}\` | Повторы: \`×${item.repeatCount}\``,
+              item.guardTest ? `- Защитный тест: \`${redactSecrets(item.guardTest)}\`` : '',
+              item.afterMetric ? `- Метрика после: ${redactSecrets(item.afterMetric)}` : '',
+              '',
+              '## Описание',
+              redactSecrets(item.description),
+              item.verdict?.summary ? `\n## Вердикт ИИ-инспекторов\n${redactSecrets(item.verdict.summary)}` : '',
+              '',
+            ].filter((l, i, arr) => !(l === '' && arr[i - 1] === '')).join('\n');
+            const tmp = `${outFile}.${process.pid}.tmp`;
+            await fs.writeFile(tmp, md, 'utf8');
+            await renameWithRetry(tmp, outFile);
+            const relRef = `knowledge/inbox/${safeSlug}.md`;
+            const saved = withStore(roots, (j) => ({
+              item: j.updateKbTier(item.id, {
+                kbTier: 'local_kb',
+                kbRecordRef: relRef,
+                actor: 'owner',
+                summary: `Сохранено в локальный карантин KB2 (${relRef}).`,
+              }),
+              stats: j.getStats(),
+            }));
+            await cfgStore?.appendOperatorAudit?.('save_to_local_kb', item.id, relRef);
+            return { ok: true, ref: relRef, item: saved.item, stats: saved.stats };
+          }
+
+          if (action === 'promote_to_shared_kb') {
+            const item = withStore(roots, (j) => j.getById(args?.id || ''));
+            if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+            const check = evaluateSharedKbPromotionGates(item);
+            if (!check.eligible) {
+              return recoverable(
+                'SHARED_KB_GATE_NOT_MET',
+                'Запись не прошла 3 гейта для Общей БЗ (чистота/портативность, повтор >= 2 или P0/P1/security, подтверждённое исправление + тест/метрика).',
+                { gates: check.gates, failedGates: check.failedGates },
+              );
+            }
+            if (!roots?.kbRoot || roots.kbVaultStatus !== 'connected') {
+              return recoverable(
+                'SHARED_KB_DISCONNECTED',
+                'Общая БЗ не подключена — подключите хранилище в окне БЗ перед отправкой в карантин.',
+              );
+            }
+            const inboxDir = path.join(roots.kbRoot, 'data', 'knowledge', 'inbox');
+            assertNoSymlink(inboxDir);
+            await fs.mkdir(inboxDir, { recursive: true });
+            assertNoSymlink(inboxDir);
+            const corpus = await loadKbCorpusRecords(roots);
+            const shortHash = crypto.createHash('sha256').update(item.fingerprint).digest('hex').slice(0, 8);
+            const inboxId = `imp-${item.id.toLowerCase()}-${shortHash}`;
+            const outFile = path.join(inboxDir, `${inboxId}.json`);
+            const safeTitle = redactSecrets(normalizeTextField(item.title, 240));
+            const safeSummary = redactSecrets(normalizeTextField(item.description, 1500));
+            const quarantineDoc = {
+              schemaVersion: 2,
+              id: inboxId,
+              projectId: corpus.sharedProjectId || 'shared-kb',
+              createdAt: new Date().toISOString(),
+              status: 'draft',
+              title: safeTitle,
+              text: `${safeSummary}${item.guardTest ? `\nGuard: ${redactSecrets(item.guardTest)}` : ''}${item.afterMetric ? `\nMetric: ${redactSecrets(item.afterMetric)}` : ''}`,
+              source: 'df-improvement-journal',
+              scope: 'shared',
+              author: 'df-control-center',
+              runtime: 'node',
+              improvementId: item.id,
+              fingerprint: item.fingerprint,
+              category: item.category,
+              severity: item.severity,
+              repeatCount: item.repeatCount,
+            };
+            await writeJsonAtomic(outFile, quarantineDoc);
+            const relRef = `data/knowledge/inbox/${inboxId}.json`;
+            const saved = withStore(roots, (j) => ({
+              item: j.updateKbTier(item.id, {
+                kbTier: 'shared_kb_quarantine',
+                kbRecordRef: relRef,
+                actor: 'owner',
+                summary: `Отправлено в карантин Общей БЗ (${relRef}) после прохождения 3 гейтов.`,
+              }),
+              stats: j.getStats(),
+            }));
+            await cfgStore?.appendOperatorAudit?.('promote_to_shared_kb', item.id, relRef);
+            return { ok: true, ref: relRef, item: saved.item, gates: check.gates, stats: saved.stats };
+          }
+
+          throw new Error(`UNSUPPORTED_IMPROVEMENT_ACTION:${action}`);
+        },
+      },
+    ],
+
+    async getSummary(ctx) {
+      const { stats, items } = withStore(ctx.roots, (journal) => ({
+        stats: journal.getStats(),
+        items: journal.query({ limit: 120 }),
+      }));
+      const alerts = [];
+      const openP0 = items.filter((i) => i.severity === 'P0' && !['fixed', 'auto_fixed', 'rejected', 'deferred'].includes(i.status));
+      if (openP0.length > 0) {
+        alerts.push({
+          severity: 'warn',
+          code: 'IMP_OPEN_P0',
+          title: `Открыто P0 в Журнале улучшений: ${openP0.length}`,
+          message: openP0.slice(0, 3).map((x) => `${x.id}: ${x.title}`).join(' · '),
+        });
+      }
+      return {
+        descriptor: {
+          id: 'improvement-journal',
+          group: 'engineering',
+          title: 'Журнал улучшений',
+          shortTitle: 'Улучшения',
+          icon: '✦',
+          order: 75,
+          status: 'active',
+          badge: stats.awaitingDecision > 0 ? `${stats.awaitingDecision}` : `${stats.total}`,
+        },
+        alerts,
+        data: {
+          stats,
+          items,
+          selectedDefaultId: items[0]?.id || '',
+          roster: INSPECTOR_ROSTER,
+        },
+      };
+    },
+  };
+}

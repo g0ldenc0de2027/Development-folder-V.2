@@ -35,13 +35,14 @@ import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
 import { createWorkspacePickerModule } from '../modules/workspace-picker.mjs';
 import { createAiDialogModule } from '../modules/ai-dialog.mjs';
 import { createSpecStudioModule } from '../modules/spec-studio.mjs';
+import { createImprovementJournalModule } from '../modules/improvement-journal.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
 
 const INITIAL_TABS = [
   'ai-dialog', 'mission-control', 'todo-planner', 'project-progress', 'project-cost', 'project-velocity', 'fleet-models',
   'usage-economics', 'queue-workbenches', 'pr-release-gate', 'logs-scoreboard', 'projects-factory',
-  'spec-gate-security', 'knowledge-base', 'backup-handover', 'template-evolution', 'design-system', 'extensions-system',
+  'spec-gate-security', 'knowledge-base', 'improvement-journal', 'backup-handover', 'template-evolution', 'design-system', 'extensions-system',
 ];
 
 const OPEN_CONTROL_CENTER_INPUT = {
@@ -103,6 +104,7 @@ export function createControlCenterContext(roots) {
     createProjectsFactoryModule(),
     createSpecGateSecurityModule(),
     createKnowledgeBaseModule(),
+    createImprovementJournalModule(),
     createBackupHandoverModule(),
     createTemplateEvolutionModule(),
     createDesignSystemModule(),

@@ -1,0 +1,254 @@
+import crypto from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import {
+  buildBlindInspectionPrompt,
+  selectInspectorPanel,
+  TRIBUNAL_VERDICTS,
+} from './improvement-journal-logic.mjs';
+import { redactSecrets } from './redaction.mjs';
+
+const execFileAsync = promisify(execFile);
+
+function cleanChildEnv() {
+  const env = { ...process.env };
+  delete env.npm_config_python;
+  for (const k of Object.keys(env)) {
+    if (k.toUpperCase().startsWith('GIT_')) delete env[k];
+  }
+  env.NO_COLOR = '1';
+  env.GCM_INTERACTIVE = 'never';
+  return env;
+}
+
+function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRoot = '' } = {}) {
+  switch (inspector.id) {
+    case 'workbuddy':
+      return { cmd: 'codebuddy', args: ['-p', '--model', inspector.model, '--output-format', 'text', prompt], stdin: '' };
+    case 'mimo':
+      return { cmd: 'mimo', args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt], stdin: '', closeStdin: true };
+    case 'deepseek':
+      return { cmd: 'dsh', args: ['--profile', 'headless', '--permission-mode', 'read-only', '--approval-policy', 'never', '--json', prompt], stdin: '' };
+    case 'kimi':
+      return { cmd: 'kimi', args: ['-m', inspector.model, '-p', prompt, '--output-format', 'text'], stdin: '' };
+    case 'codex':
+      return {
+        cmd: 'codex',
+        args: [
+          'exec', '--skip-git-repo-check', '-s', 'read-only', '-m', inspector.model,
+          '-c', 'model_reasoning_effort="low"',
+          '-c', 'mcp_servers.node_repl.enabled=false',
+          '-c', 'mcp_servers.kb_obsidian.enabled=false',
+          '--ephemeral', '-',
+        ],
+        stdin: prompt,
+        closeStdin: true,
+      };
+    case 'zcode':
+      return {
+        cmd: process.execPath,
+        args: [path.join(pluginRoot || cwd || '.', 'scripts', 'zcode-cli.mjs'), '-p', prompt, '--mode', 'plan', '--cwd', cwd || process.cwd(), '--json'],
+        stdin: '',
+      };
+    case 'qoder':
+      return {
+        cmd: 'qodercli',
+        args: [
+          '-p', '--no-session-persistence', '-m', inspector.model,
+          '--reasoning-effort', 'max', '--permission-mode', 'dont_ask',
+          '--disallowed-tools', 'Edit,Write,Bash', '--tools', '',
+          '-o', 'json', prompt,
+        ],
+        stdin: '',
+      };
+    default:
+      return null;
+  }
+}
+
+export function extractInspectorVerdict(rawOutput) {
+  const text = redactSecrets(String(rawOutput ?? '')).trim();
+  if (!text) {
+    return { ok: false, verdict: 'NEEDS_EVIDENCE', confidence: 0, rationale: 'Пустой ответ инспектора.', risks: [] };
+  }
+
+  const candidates = [];
+  candidates.push(text);
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) candidates.push(text.slice(firstBrace, lastBrace + 1));
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      const inner = typeof parsed?.result === 'string'
+        ? (() => { try { return JSON.parse(parsed.result); } catch { return parsed; } })()
+        : (typeof parsed?.text === 'string'
+          ? (() => { try { return JSON.parse(parsed.text); } catch { return parsed; } })()
+          : parsed);
+      const v = String(inner?.verdict || '').trim().toUpperCase();
+      if (TRIBUNAL_VERDICTS.includes(v)) {
+        const conf = Number(inner?.confidence);
+        return {
+          ok: true,
+          verdict: v,
+          confidence: Number.isFinite(conf) ? Math.max(0, Math.min(1, conf)) : 0.6,
+          rationale: String(inner?.rationale || '').trim().slice(0, 1000) || 'Вердикт без комментария.',
+          risks: Array.isArray(inner?.risks) ? inner.risks.map((r) => String(r).slice(0, 200)).slice(0, 6) : [],
+        };
+      }
+    } catch {
+      // Try next JSON candidate snippet
+    }
+  }
+
+  return {
+    ok: false,
+    verdict: 'NEEDS_EVIDENCE',
+    confidence: 0,
+    rationale: `Не удалось разобрать JSON-вердикт: ${text.slice(0, 180)}`,
+    risks: [],
+  };
+}
+
+function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = 45000 } = {}) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+    const child = spawn(cmd, args, {
+      cwd: cwd || undefined,
+      env: cleanChildEnv(),
+      windowsHide: true,
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      if (process.platform === 'win32' && child.pid) {
+        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {});
+      } else {
+        try { child.kill('SIGTERM'); } catch { /* ignore kill error */ }
+      }
+      finish({ ok: false, stdout, stderr: 'TIMEOUT', exitCode: 124 });
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk) => { if (stdout.length < 262144) stdout += String(chunk); });
+    child.stderr?.on('data', (chunk) => { if (stderr.length < 65536) stderr += String(chunk); });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      finish({ ok: false, stdout, stderr: err?.message || 'SPAWN_ERROR', exitCode: 127 });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      finish({ ok: code === 0, stdout, stderr, exitCode: typeof code === 'number' ? code : 1 });
+    });
+    if (stdin) child.stdin?.write(stdin, 'utf8');
+    child.stdin?.end();
+  });
+}
+
+async function defaultCliExecutor(inv, { cwd = '', timeoutMs = 45000 } = {}) {
+  if (inv.closeStdin || inv.stdin) {
+    return runWithStdin(inv.cmd, inv.args, { stdin: inv.stdin || '', cwd, timeoutMs });
+  }
+  try {
+    const res = await execFileAsync(inv.cmd, inv.args, {
+      cwd: cwd || undefined,
+      env: cleanChildEnv(),
+      windowsHide: true,
+      shell: false,
+      timeout: timeoutMs,
+      maxBuffer: 1024 * 1024,
+    });
+    return { ok: true, stdout: res.stdout || '', stderr: res.stderr || '', exitCode: 0 };
+  } catch (err) {
+    return {
+      ok: false,
+      stdout: String(err?.stdout || ''),
+      stderr: String(err?.stderr || err?.message || 'CLI_ERROR'),
+      exitCode: typeof err?.code === 'number' ? err.code : 1,
+    };
+  }
+}
+
+export async function runBlindTribunal({
+  item,
+  kbCheck = null,
+  tier = 'auto',
+  maxInspectors = 2,
+  cwd = '',
+  pluginRoot = '',
+  timeoutMs = 45000,
+  cliExecutor = null,
+} = {}) {
+  const prompt = buildBlindInspectionPrompt(item, kbCheck);
+  const blindPromptHash = crypto.createHash('sha256').update(prompt, 'utf8').digest('hex');
+  const selection = selectInspectorPanel({
+    finderVendor: item?.finderVendor || 'unknown',
+    severity: item?.severity || 'P2',
+    category: item?.category || 'bug',
+    tier,
+    maxInspectors,
+  });
+
+  const execFn = typeof cliExecutor === 'function' ? cliExecutor : defaultCliExecutor;
+  const results = await Promise.all(selection.inspectors.map(async (inspector) => {
+    const inv = buildInspectorInvocation(inspector, prompt, { cwd, pluginRoot });
+    if (!inv) {
+      return {
+        ok: false,
+        unavailable: true,
+        inspectorProvider: inspector.id,
+        inspectorVendor: inspector.vendor,
+        inspectorModel: inspector.model,
+        tier: inspector.tier,
+        verdict: 'NEEDS_EVIDENCE',
+        confidence: 0,
+        rationale: `Инспектор ${inspector.id} не поддерживается.`,
+        risks: [],
+        blindPromptHash,
+      };
+    }
+    const raw = await execFn(inv, { cwd, timeoutMs, inspector, prompt });
+    if (!raw?.ok) {
+      const reason = redactSecrets(String(raw?.stderr || `exit=${raw?.exitCode}`)).slice(0, 180);
+      return {
+        ok: false,
+        unavailable: true,
+        inspectorProvider: inspector.id,
+        inspectorVendor: inspector.vendor,
+        inspectorModel: inspector.model,
+        tier: inspector.tier,
+        verdict: 'NEEDS_EVIDENCE',
+        confidence: 0,
+        rationale: `Инспектор недоступен (${reason})`,
+        risks: [],
+        blindPromptHash,
+      };
+    }
+    const parsed = extractInspectorVerdict(raw.stdout || '');
+    return {
+      ...parsed,
+      unavailable: false,
+      inspectorProvider: inspector.id,
+      inspectorVendor: inspector.vendor,
+      inspectorModel: inspector.model,
+      tier: inspector.tier,
+      blindPromptHash,
+    };
+  }));
+
+  return {
+    effectiveTier: selection.effectiveTier,
+    finderVendor: selection.finderVendor,
+    blindPromptHash,
+    inspectors: results,
+  };
+}
