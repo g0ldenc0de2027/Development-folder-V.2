@@ -18,6 +18,41 @@ import { validateSchemaLite } from './lib/json-schema-lite.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA_PATH = path.resolve(HERE, '../contracts/review-attestation.v1.schema.json');
 const MIN_TIER3_FINDINGS = 5;
+const DEFAULT_MAX_WAIVER_DAYS = 14;
+const LOCATION_CITATION_RE = /^[A-Za-z0-9._/@-]+:[0-9]+(?:-[0-9]+)?$/;
+
+function isValidStrictIsoUtc(ts) {
+  if (typeof ts !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(ts)) {
+    return false;
+  }
+  const ms = Date.parse(ts);
+  if (!Number.isFinite(ms)) return false;
+  return new Date(ms).toISOString().startsWith(ts.slice(0, 19));
+}
+
+function loadCodeownersHandles(repoRoot) {
+  const coPath = path.join(repoRoot, '.github', 'CODEOWNERS');
+  if (!fs.existsSync(coPath)) return [];
+  const handles = new Set();
+  try {
+    const raw = fs.readFileSync(coPath, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      for (const m of trimmed.matchAll(/@([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?)/g)) {
+        handles.add(`@${m[1]}`);
+        handles.add(m[1]);
+      }
+    }
+  } catch { /* ignore unreadable CODEOWNERS */ }
+  return [...handles];
+}
+
+function readLiveHeadSha(cwd = process.cwd()) {
+  const res = spawnSync('git', ['--no-pager', 'rev-parse', 'HEAD'], { cwd, encoding: 'utf8', timeout: 5000 });
+  if (res.status !== 0) throw new Error(`GIT_HEAD_FAILED:${res.status}`);
+  return res.stdout.trim();
+}
 
 function loadSchema() {
   return JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8'));
@@ -40,7 +75,13 @@ export function computeGitDiffSha256(baseSha, headSha, cwd = process.cwd()) {
   return crypto.createHash('sha256').update(res.stdout).digest('hex');
 }
 
-export function validateReviewAttestation(payload, { expectedDiffSha256 = null, nowMs = Date.now() } = {}) {
+export function validateReviewAttestation(payload, {
+  expectedDiffSha256 = null,
+  expectedHeadSha = null,
+  allowedApprovers = null,
+  maxWaiverDays = DEFAULT_MAX_WAIVER_DAYS,
+  nowMs = Date.now(),
+} = {}) {
   const schema = loadSchema();
   const base = validateSchemaLite(schema, payload);
   const errors = [...base.errors];
@@ -49,8 +90,19 @@ export function validateReviewAttestation(payload, { expectedDiffSha256 = null, 
     return { ok: false, errors };
   }
 
+  if (expectedHeadSha && payload.head_sha && payload.head_sha !== expectedHeadSha) {
+    errors.push({ path: '$.head_sha', code: 'HEAD_SHA_MISMATCH', expected: expectedHeadSha, got: payload.head_sha });
+  }
   if (expectedDiffSha256 && payload.diff_sha256 && payload.diff_sha256 !== expectedDiffSha256) {
     errors.push({ path: '$.diff_sha256', code: 'DIFF_SHA_MISMATCH', expected: expectedDiffSha256, got: payload.diff_sha256 });
+  }
+
+  if (payload.reviewed_at !== undefined) {
+    if (!isValidStrictIsoUtc(payload.reviewed_at)) {
+      errors.push({ path: '$.reviewed_at', code: 'INVALID_REVIEWED_AT', got: payload.reviewed_at });
+    } else if (Date.parse(payload.reviewed_at) > nowMs + 5 * 60 * 1000) {
+      errors.push({ path: '$.reviewed_at', code: 'FUTURE_REVIEWED_AT', got: payload.reviewed_at });
+    }
   }
 
   const authorFam = normalizeModelFamily(payload.author_model_family);
@@ -61,9 +113,22 @@ export function validateReviewAttestation(payload, { expectedDiffSha256 = null, 
     if (!payload.waiver || typeof payload.waiver !== 'object') {
       errors.push({ path: '$.waiver', code: 'WAIVER_REQUIRED' });
     } else {
-      const exp = Date.parse(payload.waiver.expires_at);
-      if (!Number.isFinite(exp) || exp <= nowMs) {
+      if (!isValidStrictIsoUtc(payload.waiver.expires_at)) {
         errors.push({ path: '$.waiver.expires_at', code: 'WAIVER_EXPIRED' });
+      } else {
+        const exp = Date.parse(payload.waiver.expires_at);
+        if (exp <= nowMs) {
+          errors.push({ path: '$.waiver.expires_at', code: 'WAIVER_EXPIRED' });
+        } else if (exp - nowMs > maxWaiverDays * 86400 * 1000) {
+          errors.push({ path: '$.waiver.expires_at', code: 'WAIVER_TTL_EXCEEDED', maxWaiverDays });
+        }
+      }
+      if (Array.isArray(allowedApprovers) && allowedApprovers.length > 0) {
+        const allowedSet = new Set(allowedApprovers.map((a) => String(a || '').trim().toLowerCase()).filter(Boolean));
+        const approverNorm = String(payload.waiver.approver || '').trim().toLowerCase();
+        if (!allowedSet.has(approverNorm)) {
+          errors.push({ path: '$.waiver.approver', code: 'WAIVER_APPROVER_UNAUTHORIZED', got: payload.waiver.approver });
+        }
       }
     }
   } else {
@@ -74,6 +139,21 @@ export function validateReviewAttestation(payload, { expectedDiffSha256 = null, 
       const findings = Array.isArray(payload.findings) ? payload.findings : [];
       if (findings.length < MIN_TIER3_FINDINGS) {
         errors.push({ path: '$.findings', code: 'MIN_TIER3_FINDINGS', expected: MIN_TIER3_FINDINGS, got: findings.length });
+      }
+      const seenEvidence = new Set();
+      let duplicateCount = 0;
+      for (let i = 0; i < findings.length; i++) {
+        const f = findings[i];
+        if (!f || typeof f !== 'object') continue;
+        if (!LOCATION_CITATION_RE.test(String(f.location || ''))) {
+          errors.push({ path: `$.findings[${i}].location`, code: 'INVALID_LOCATION_CITATION', got: f.location });
+        }
+        const key = `${String(f.location || '').trim()}|${String(f.probe || '').trim()}`;
+        if (seenEvidence.has(key)) duplicateCount += 1;
+        else seenEvidence.add(key);
+      }
+      if (duplicateCount > 0 && seenEvidence.size < MIN_TIER3_FINDINGS) {
+        errors.push({ path: '$.findings', code: 'DUPLICATE_FINDING_EVIDENCE', distinct: seenEvidence.size, required: MIN_TIER3_FINDINGS });
       }
       const blockers = findings.filter((f) => f && (f.severity === 'p0' || f.severity === 'p1'));
       if (blockers.length > 0) {
@@ -159,7 +239,47 @@ function runSelfTest() {
     throw new Error('SELFTEST_FAIL:blocker_approve_allowed');
   }
 
-  console.log('REVIEW-ATTESTATION-SELFTEST=PASS cases=7');
+  // F2: HEAD mismatch rejected
+  if (!validateReviewAttestation(valid, { expectedHeadSha: 'f'.repeat(40), nowMs: fixedNow }).errors.some((e) => e.code === 'HEAD_SHA_MISMATCH')) {
+    throw new Error('SELFTEST_FAIL:head_mismatch_allowed');
+  }
+
+  // F2: invalid calendar reviewed_at & future reviewed_at rejected
+  const badDate = structuredClone(valid);
+  badDate.reviewed_at = '2026-99-99T00:00:00Z';
+  if (!validateReviewAttestation(badDate, { nowMs: fixedNow }).errors.some((e) => e.code === 'INVALID_REVIEWED_AT')) {
+    throw new Error('SELFTEST_FAIL:bad_reviewed_at_allowed');
+  }
+
+  // F2: waiver TTL > 14 days & unauthorized approver rejected
+  const longWaiver = structuredClone(waiver);
+  longWaiver.waiver.expires_at = '2027-06-01T00:00:00Z';
+  if (!validateReviewAttestation(longWaiver, { nowMs: fixedNow }).errors.some((e) => e.code === 'WAIVER_TTL_EXCEEDED')) {
+    throw new Error('SELFTEST_FAIL:waiver_ttl_allowed');
+  }
+  if (!validateReviewAttestation(waiver, { allowedApprovers: ['@authorized-lead'], nowMs: fixedNow }).errors.some((e) => e.code === 'WAIVER_APPROVER_UNAUTHORIZED')) {
+    throw new Error('SELFTEST_FAIL:unauthorized_waiver_allowed');
+  }
+
+  // F3: invalid citation format & duplicate finding evidence rejected
+  const badCite = structuredClone(valid);
+  badCite.findings[0].location = 'looks good';
+  if (!validateReviewAttestation(badCite, { nowMs: fixedNow }).errors.some((e) => e.code === 'INVALID_LOCATION_CITATION')) {
+    throw new Error('SELFTEST_FAIL:bad_citation_allowed');
+  }
+  const dupEv = structuredClone(valid);
+  dupEv.findings = Array.from({ length: 5 }, (_, i) => ({
+    id: `F-${i + 1}`,
+    severity: 'pass',
+    location: 'scripts/a.mjs:10',
+    probe: 'node --test',
+    note: 'copy-pasted row',
+  }));
+  if (!validateReviewAttestation(dupEv, { nowMs: fixedNow }).errors.some((e) => e.code === 'DUPLICATE_FINDING_EVIDENCE')) {
+    throw new Error('SELFTEST_FAIL:duplicate_evidence_allowed');
+  }
+
+  console.log('REVIEW-ATTESTATION-SELFTEST=PASS cases=13');
 }
 
 function main() {
@@ -177,10 +297,18 @@ function main() {
   const modeIdx = args.indexOf('--mode');
   const mode = modeIdx >= 0 && args[modeIdx + 1] ? args[modeIdx + 1] : 'block';
   const payload = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8').replace(/^\uFEFF/, ''));
+  const hIdx = args.indexOf('--expected-head');
+  const expectedHeadSha = hIdx >= 0 && args[hIdx + 1]
+    ? args[hIdx + 1]
+    : (args.includes('--check-diff') ? readLiveHeadSha(process.cwd()) : null);
+  const aIdx = args.indexOf('--allowed-approvers');
+  const allowedApprovers = aIdx >= 0 && args[aIdx + 1]
+    ? args[aIdx + 1].split(',').map((s) => s.trim()).filter(Boolean)
+    : loadCodeownersHandles(process.cwd());
   const expectedDiffSha256 = args.includes('--check-diff')
     ? computeGitDiffSha256(payload.base_sha, payload.head_sha, process.cwd())
     : null;
-  const result = validateReviewAttestation(payload, { expectedDiffSha256 });
+  const result = validateReviewAttestation(payload, { expectedDiffSha256, expectedHeadSha, allowedApprovers });
   console.log(JSON.stringify({ schema: 'review-attestation-check/v1', mode, ...result }, null, 2));
   if (!result.ok && mode === 'block') process.exit(1);
 }

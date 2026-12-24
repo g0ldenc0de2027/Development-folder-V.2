@@ -22,6 +22,13 @@ function writeJsonLf(p, obj) {
   fs.writeFileSync(p, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
 }
 
+function isInsideRepo(repoRoot, relKey) {
+  const root = path.resolve(repoRoot);
+  const abs = path.resolve(root, String(relKey || ''));
+  const rel = path.relative(root, abs).replace(/\\/g, '/');
+  return Boolean(rel && rel !== '.' && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 function countLines(filePath) {
   const txt = fs.readFileSync(filePath, 'utf8');
   return txt.length === 0 ? 0 : txt.split(/\r?\n/).length;
@@ -42,9 +49,10 @@ export function computeRatchetReport(repoRoot) {
   const arch = fs.existsSync(archPath) ? readJson(archPath) : null;
   if (arch && arch.monolithRatchetMaxLines) {
     for (const [rel, cap] of Object.entries(arch.monolithRatchetMaxLines)) {
+      if (!isInsideRepo(root, rel)) continue;
       const abs = path.join(root, rel);
       if (!fs.existsSync(abs)) {
-        suggestions.push({ config: 'config/architecture-budget.json', section: 'monolithRatchetMaxLines', key: rel, current: cap, measured: 0, action: 'remove' });
+        suggestions.push({ config: 'config/architecture-budget.json', section: 'monolithRatchetMaxLines', key: rel, current: cap, measured: null, action: 'verify_missing' });
         continue;
       }
       const lines = countLines(abs);
@@ -59,9 +67,10 @@ export function computeRatchetReport(repoRoot) {
   const policy = fs.existsSync(policyPath) ? readJson(policyPath) : null;
   if (policy && policy.g04BoolParamBaseline) {
     for (const [rel, cap] of Object.entries(policy.g04BoolParamBaseline)) {
+      if (!isInsideRepo(root, rel)) continue;
       const abs = path.join(root, rel);
       if (!fs.existsSync(abs)) {
-        suggestions.push({ config: 'config/gate-policy.json', section: 'g04BoolParamBaseline', key: rel, current: cap, measured: 0, action: 'remove' });
+        suggestions.push({ config: 'config/gate-policy.json', section: 'g04BoolParamBaseline', key: rel, current: cap, measured: null, action: 'verify_missing' });
         continue;
       }
       const actual = countPsBoolParams(abs);
@@ -104,12 +113,16 @@ export function computeRatchetReport(repoRoot) {
 export function applyRatchetReport(report) {
   const byFile = new Map();
   for (const s of report.suggestions) {
-    if (s.measured >= s.current && s.action !== 'remove') continue; // strictly decrease-only
+    if (s.action === 'verify_missing') continue; // advisory only — never wipe baselines on missing/sparse files
+    if (!Number.isFinite(s.measured) || !Number.isFinite(s.current)) continue;
+    if (s.measured >= s.current) continue; // strict decrease-only invariant even for action === 'remove'
+    if (s.action === 'remove' && s.measured !== 0) continue;
     if (!byFile.has(s.config)) byFile.set(s.config, []);
     byFile.get(s.config).push(s);
   }
   const updatedFiles = [];
   for (const [relCfg, items] of byFile.entries()) {
+    if (!isInsideRepo(report.repoRoot, relCfg)) continue;
     const absCfg = path.join(report.repoRoot, relCfg);
     if (!fs.existsSync(absCfg)) continue;
     const data = readJson(absCfg);
@@ -117,7 +130,7 @@ export function applyRatchetReport(report) {
     for (const item of items) {
       const sec = data[item.section];
       if (!sec || !Object.hasOwn(sec, item.key)) continue;
-      if (item.action === 'remove' || item.measured <= 0) {
+      if (item.action === 'remove' && item.measured === 0) {
         delete sec[item.key];
         changed = true;
       } else if (item.measured < sec[item.key]) {
@@ -160,10 +173,32 @@ function runSelfTest() {
     const polAfter = readJson(path.join(tmp, 'config', 'gate-policy.json'));
     if (archAfter.monolithRatchetMaxLines['scripts/big.html'] !== 4) throw new Error(`SELFTEST_FAIL:arch_val=${archAfter.monolithRatchetMaxLines['scripts/big.html']}`);
     if (polAfter.g04BoolParamBaseline['scripts/fn.ps1'] !== 1) throw new Error(`SELFTEST_FAIL:pol_val=${polAfter.g04BoolParamBaseline['scripts/fn.ps1']}`);
-    // Verify decrease-only: raising fails silently / does nothing
+    // Verify decrease-only convergence
     const again = computeRatchetReport(tmp);
     if (again.suggestionCount !== 0) throw new Error(`SELFTEST_FAIL:not_converged=${again.suggestionCount}`);
-    console.log('ZE-RATCHET-SELFTEST=PASS cases=3');
+
+    // F5a: missing file emits verify_missing and MUST NOT be wiped by applyRatchetReport
+    writeJsonLf(path.join(tmp, 'config', 'gate-policy.json'), {
+      schemaVersion: 1,
+      g04BoolParamBaseline: { 'scripts/fn.ps1': 1, 'scripts/missing.ps1': 2, '../outside.ps1': 3 },
+    });
+    const missRep = computeRatchetReport(tmp);
+    const missItem = missRep.suggestions.find((s) => s.key === 'scripts/missing.ps1');
+    if (!missItem || missItem.action !== 'verify_missing') throw new Error('SELFTEST_FAIL:missing_not_advisory');
+    if (missRep.suggestions.some((s) => s.key === '../outside.ps1')) throw new Error('SELFTEST_FAIL:traversal_not_ignored');
+    applyRatchetReport(missRep);
+    const polMiss = readJson(path.join(tmp, 'config', 'gate-policy.json'));
+    if (polMiss.g04BoolParamBaseline['scripts/missing.ps1'] !== 2) throw new Error('SELFTEST_FAIL:missing_wiped');
+
+    // F5b: forged action='remove' with measured >= current MUST NOT delete key
+    applyRatchetReport({
+      repoRoot: tmp,
+      suggestions: [{ config: 'config/gate-policy.json', section: 'g04BoolParamBaseline', key: 'scripts/fn.ps1', current: 1, measured: 5, action: 'remove' }],
+    });
+    const polForged = readJson(path.join(tmp, 'config', 'gate-policy.json'));
+    if (polForged.g04BoolParamBaseline['scripts/fn.ps1'] !== 1) throw new Error('SELFTEST_FAIL:forged_remove_deleted');
+
+    console.log('ZE-RATCHET-SELFTEST=PASS cases=6');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
