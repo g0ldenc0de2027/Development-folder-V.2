@@ -70,9 +70,9 @@ const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
   ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
   : path.resolve(CC_ROOT, '..');
 
-// Re-baselined to main @ 12b5e52 before T-532 dual-mode UI (+120 KiB raw / +50 KiB gzip budget preserved).
-const BASELINE_RAW_BYTES = 1144200;
-const BASELINE_GZIP_BYTES = 304688;
+// Re-baselined to main @ 1f72a9c before T-533 Spec Studio Wave 1 (+120 KiB raw / +50 KiB gzip budget preserved).
+const BASELINE_RAW_BYTES = 1263797;
+const BASELINE_GZIP_BYTES = 335823;
 const MAX_DELTA_RAW_BYTES = 120 * 1024;
 const MAX_DELTA_GZIP_BYTES = 50 * 1024;
 

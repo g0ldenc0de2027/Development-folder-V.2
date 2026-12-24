@@ -153,7 +153,7 @@ export function renderCreateProjectView(dashboard = {}, state = {}) {
 
 ${dryHtml}
 
-<div class="panel"><div class="panel-body df-between df-wrap"><span class="section-sub">Создаст папку, <code>.df-design-dna.json</code>, <code>.df-project-meta.json</code>${ghParsed.slug ? ', привяжет GitHub <code>origin</code>' : ''}.</span><div class="df-row-gap"><button type="button" class="btn btn-sm" data-action="cp-submit" data-dry-run="1">Предпросмотр (Dry-Run)</button><button type="button" class="btn btn-sm btn-primary" data-action="cp-submit" data-dry-run="0">Создать и открыть проект</button></div></div></div>
+<div class="panel"><div class="panel-body df-between df-wrap"><span class="section-sub">Создаст папку, <code>.df-design-dna.json</code>, <code>.df-project-meta.json</code>${ghParsed.slug ? ', привяжет GitHub <code>origin</code>' : ''}.</span><div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm" data-action="open-spec-studio">${dfIcon('file-code', { size: 12 })} Собрать ТЗ в Spec Studio</button><button type="button" class="btn btn-sm" data-action="cp-submit" data-dry-run="1">Предпросмотр (Dry-Run)</button><button type="button" class="btn btn-sm btn-primary" data-action="cp-submit" data-dry-run="0">Создать и открыть проект</button></div></div></div>
 
 <div class="panel"><div class="panel-head"><div class="panel-title">Привязанные GitHub-репозитории проектов (${projects.length})</div></div><div class="panel-body">${repoRows}</div></div></div>`;
 }

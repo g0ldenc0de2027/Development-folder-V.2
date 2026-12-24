@@ -311,7 +311,7 @@ export async function handleFleetLimitAlertsAction(action, btn, deps = {}) {
   if (action === 'open-fleet-limits') {
     state.quotaModalProviderId = '';
     if (state.viewMode === 'minimal') state.minimalTab = 'fleet';
-    else { state.operatorMode = false; state.createProjectMode = false; setActiveTab?.('usage-economics'); }
+    else { state.operatorMode = false; state.createProjectMode = false; state.specStudioMode = false; setActiveTab?.('usage-economics'); }
     render?.(); return true;
   }
   if (action === 'apply-provider-model') {

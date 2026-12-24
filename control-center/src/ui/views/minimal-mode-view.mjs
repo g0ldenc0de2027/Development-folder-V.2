@@ -2,7 +2,8 @@ import { esc, fmtCompact } from '../components.mjs';
 import { dfIcon } from '../df-icons.mjs';
 import { renderAiDialogPanel } from './ai-dialog-view.mjs';
 import { renderCreateProjectView } from './create-project-view.mjs';
-export { renderCreateProjectView };
+import { renderSpecStudioView } from './spec-studio-view.mjs';
+export { renderCreateProjectView, renderSpecStudioView };
 import { renderHourlyChartSvg } from './fleet-economics-panel.mjs';
 import {
   computeLiveLimitAlerts, computeSubscriptionAlerts, findBestBackup, findFleetProviderEntry,
@@ -18,6 +19,7 @@ export const MINIMAL_TABS = Object.freeze([
   { id: 'todo', icon: 'clipboard-check', label: 'Планировщик' },
   { id: 'projects', icon: 'bar-chart', label: 'Проекты и сроки' },
   { id: 'create-project', icon: 'plus', label: 'Создать проект' },
+  { id: 'spec-studio', icon: 'file-code', label: 'Spec Studio (ТЗ)' },
   { id: 'review', icon: 'check-circle', label: 'Проверка и приёмка' },
 ]);
 const PI = [['lastHour', '1ч'], ['today', 'День'], ['week', '7д'], ['month', 'Мес'], ['allTime', 'Всё']];
@@ -44,7 +46,7 @@ export function renderModeHeaderControls(dashboard = {}, state = {}) {
   const hasCrit = qAlerts.some((a) => a.level === 'crit') || subAlerts.some((s) => s.level === 'crit');
   const isMin = state.viewMode === 'minimal', probing = Boolean(state?.probingFleet);
   const limLbl = totalAlerts ? (subAlerts.length ? `Лимиты / Подп.: ${totalAlerts}` : `Лимиты: ${totalAlerts}`) : 'Лимиты OK';
-  return `<button type="button" class="btn btn-sm" data-action="probe-fleet" ${probing ? 'disabled' : ''} title="Обновить модели, аккаунты и лимиты ИИ">${dfIcon('refresh', { size: 12, className: probing ? 'df-spin' : '' })} ${probing ? 'Обновляю…' : 'Обновить ИИ'}</button><button type="button" class="btn btn-sm" data-action="open-workspace-modal">${dfIcon('folder')} ${esc(proj)}</button><button type="button" class="btn btn-sm btn-primary" data-action="open-create-project" title="Создать новый проект, привязать GitHub-репозиторий и Design Studio">${dfIcon('plus')} Создать проект</button><button type="button" class="btn btn-sm ${kbOk ? 'btn-ok' : 'btn-warn'}" data-action="shared-kb-open-gate">${dfIcon('database')} ${kbOk ? 'БЗ: ON' : 'БЗ: OFF'}</button><button type="button" class="btn btn-sm ${totalAlerts ? (hasCrit ? 'btn-danger' : 'btn-warn') : 'btn-ok'}" data-action="open-fleet-limits">${dfIcon(totalAlerts ? 'alert-triangle' : 'check')} ${limLbl}</button><button type="button" class="btn btn-sm" data-action="open-ds-quick" title="DF Design Studio: тема, плотность, акценты, RTL">${dfIcon('sliders')} Студия</button><div class="df-mode-switch" role="group" aria-label="Режим интерфейса"><button type="button" class="df-mode-opt ${isMin ? 'is-active' : ''}" aria-pressed="${isMin}" data-action="set-view-mode" data-mode="minimal">Минимальный</button><button type="button" class="df-mode-opt ${!isMin ? 'is-active' : ''}" aria-pressed="${!isMin}" data-action="set-view-mode" data-mode="advanced">Расширенный</button></div>`;
+  return `<button type="button" class="btn btn-sm" data-action="probe-fleet" ${probing ? 'disabled' : ''} title="Обновить модели, аккаунты и лимиты ИИ">${dfIcon('refresh', { size: 12, className: probing ? 'df-spin' : '' })} ${probing ? 'Обновляю…' : 'Обновить ИИ'}</button><button type="button" class="btn btn-sm" data-action="open-workspace-modal">${dfIcon('folder')} ${esc(proj)}</button><button type="button" class="btn btn-sm btn-primary" data-action="open-create-project" title="Создать новый проект, привязать GitHub-репозиторий и Design Studio">${dfIcon('plus')} Создать проект</button><button type="button" class="btn btn-sm" data-action="open-spec-studio" title="Spec Studio: бриф, 6 усилений (ВКЛ/ВЫКЛ), SPEC.md, Baseline/CR">${dfIcon('file-code')} Spec Studio</button><button type="button" class="btn btn-sm ${kbOk ? 'btn-ok' : 'btn-warn'}" data-action="shared-kb-open-gate">${dfIcon('database')} ${kbOk ? 'БЗ: ON' : 'БЗ: OFF'}</button><button type="button" class="btn btn-sm ${totalAlerts ? (hasCrit ? 'btn-danger' : 'btn-warn') : 'btn-ok'}" data-action="open-fleet-limits">${dfIcon(totalAlerts ? 'alert-triangle' : 'check')} ${limLbl}</button><button type="button" class="btn btn-sm" data-action="open-ds-quick" title="DF Design Studio: тема, плотность, акценты, RTL">${dfIcon('sliders')} Студия</button><div class="df-mode-switch" role="group" aria-label="Режим интерфейса"><button type="button" class="df-mode-opt ${isMin ? 'is-active' : ''}" aria-pressed="${isMin}" data-action="set-view-mode" data-mode="minimal">Минимальный</button><button type="button" class="df-mode-opt ${!isMin ? 'is-active' : ''}" aria-pressed="${!isMin}" data-action="set-view-mode" data-mode="advanced">Расширенный</button></div>`;
 }
 
 function renderMinimalFleetTab(d, state) {
@@ -136,7 +138,8 @@ export function renderMinimalWorkspace(d = {}, state = {}) {
     : tab === 'today' ? renderMinimalTodayTab(d, state)
     : tab === 'todo' ? (getView('todo-planner')?.render(state) || '<div class="section-sub">Планировщик не зарегистрирован.</div>')
     : tab === 'projects' ? renderMinimalProjectsTab(d)
-    : tab === 'create-project' ? renderCreateProjectView(d, state) : renderMinimalReviewTab(d);
+    : tab === 'create-project' ? renderCreateProjectView(d, state)
+    : tab === 'spec-studio' ? renderSpecStudioView(d, state) : renderMinimalReviewTab(d);
   const ac = computeLiveLimitAlerts(d, state).length + computeSubscriptionAlerts(d, state).length;
   const tc = (d?.summaries?.['ai-dialog']?.threads || []).length;
   const todoCnt = ((state.todo?.data?.tasks || d?.summaries?.['todo-planner']?.tasks || []).filter((t) => t.inMyDay && t.status !== 'done')).length;

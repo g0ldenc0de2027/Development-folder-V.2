@@ -1,6 +1,7 @@
 import { computeHbmsDigest, evaluatePrApproveGate } from '../../modules/fleet-cockpit.mjs';
 import { handleAiDialogAction } from './ai-dialog-view.mjs';
 import { handleCreateProjectAction } from './create-project-view.mjs';
+import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleFleetLimitAlertsAction } from './fleet-limit-alerts.mjs';
 import { handleWorkspacePickerAction } from './workspace-picker-modal.mjs';
 
@@ -67,6 +68,18 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
     } else if (el.id === 'aidlg-intent') {
       state.aiDialog = state.aiDialog || {};
       state.aiDialog.intent = el.value;
+    } else if (el.id === 'ss-product-type') {
+      state.specStudio = state.specStudio || {};
+      state.specStudio.config = { ...(state.specStudio.config || {}), productType: el.value };
+      try {
+        const res = await transport.callTool('app_spec_studio_action', { action: 'save_config', productType: el.value });
+        const sc = res?.structuredContent || res;
+        if (sc?.snapshot) state.specStudio.snapshot = sc.snapshot;
+      } catch {}
+      render?.();
+    } else if (el.id === 'ss-source-kind') {
+      state.specStudio = state.specStudio || {};
+      state.specStudio.sourceKind = el.value;
     }
   });
 }
@@ -78,6 +91,7 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
     state.viewMode = nextMode;
     state.operatorMode = false;
     state.createProjectMode = false;
+    state.specStudioMode = false;
     try { window.localStorage?.setItem('df-cc-view-mode', nextMode); } catch {}
     if (nextMode === 'advanced' && btn.dataset.targetTab) setActiveTab(btn.dataset.targetTab);
     render();
@@ -87,6 +101,7 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
     state.minimalTab = btn.dataset.tab || 'fleet';
     state.operatorMode = false;
     state.createProjectMode = false;
+    state.specStudioMode = false;
     render();
     return true;
   }
@@ -94,11 +109,26 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
     state.signalsDrawerOpen = false;
     state.selectedTicketId = null;
     state.operatorMode = false;
+    state.specStudioMode = false;
     if (state.viewMode === 'minimal') {
       state.minimalTab = 'create-project';
       state.createProjectMode = false;
     } else {
       state.createProjectMode = true;
+    }
+    render();
+    return true;
+  }
+  if (action === 'open-spec-studio') {
+    state.signalsDrawerOpen = false;
+    state.selectedTicketId = null;
+    state.operatorMode = false;
+    state.createProjectMode = false;
+    if (state.viewMode === 'minimal') {
+      state.minimalTab = 'spec-studio';
+      state.specStudioMode = false;
+    } else {
+      state.specStudioMode = true;
     }
     render();
     return true;
@@ -113,6 +143,7 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
     state.viewMode = 'advanced';
     state.operatorMode = false;
     state.createProjectMode = false;
+    state.specStudioMode = false;
     try { window.localStorage?.setItem('df-cc-view-mode', 'advanced'); } catch {}
     setActiveTab('design-system');
     render();
@@ -123,6 +154,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action.startsWith('cp-')) {
     return await handleCreateProjectAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action.startsWith('ss-')) {
+    return await handleSpecStudioAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('aidlg-')) {
     return await handleAiDialogAction(action, btn, { state, transport, refreshDashboard, render, addToast });

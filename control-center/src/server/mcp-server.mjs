@@ -33,6 +33,7 @@ import { createTodoPlannerModule } from '../modules/todo-planner.mjs';
 import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
 import { createWorkspacePickerModule } from '../modules/workspace-picker.mjs';
 import { createAiDialogModule } from '../modules/ai-dialog.mjs';
+import { createSpecStudioModule } from '../modules/spec-studio.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
 
@@ -89,6 +90,7 @@ export function createControlCenterContext(roots) {
   const registry = createModuleRegistry([
     createWorkspacePickerModule(),
     createAiDialogModule(),
+    createSpecStudioModule(),
     createMissionControlModule(),
     createTodoPlannerModule(),
     createProjectAnalyticsModule(),
@@ -432,8 +434,11 @@ export function createControlCenterMcpServer(ctx) {
         if (!isReadOnly) {
           invalidateDashboardCache();
         }
+        const text = result?.recoverable && result?.guidance
+          ? `${name} [${result.code || 'GUIDANCE'}]: ${redactSecrets(result.guidance)}`
+          : `${name}: ok`;
         return {
-          content: [{ type: 'text', text: `${name}: ok` }],
+          content: [{ type: 'text', text }],
           structuredContent: result,
         };
       }
