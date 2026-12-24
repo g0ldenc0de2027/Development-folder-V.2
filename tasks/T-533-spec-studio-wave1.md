@@ -12,6 +12,7 @@
 
 ## Зона файлов
 
+- `tasks/INDEX.md`
 - `tasks/T-533-spec-studio-wave1.md`
 - `control-center/package.json`
 - `control-center/design-system/dual-mode.uispec.json`
