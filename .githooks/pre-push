@@ -242,6 +242,15 @@ if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/quality-gate.ps1" -Reposi
     record_ac_pending "QUALITY-GATE-FAILED:$task_id"
     exit 1
 fi
+if [ -f "$gate_root/scripts/plan.mjs" ] && [ -d "$repo_root/control-center/node_modules" ] && command -v node >/dev/null 2>&1; then
+    if node "$gate_root/scripts/plan.mjs" --base "$published_main" | grep -q '"control-center-ci"'; then
+        echo "pre-push: plan.mjs detected control-center/contracts diff; running control-center tests"
+        if ! (unset npm_config_python; npm --prefix "$repo_root/control-center" test); then
+            record_ac_pending "CC-TESTS-FAILED:$task_id"
+            exit 1
+        fi
+    fi
+fi
 
 if [ "$(git symbolic-ref --quiet HEAD)" != "$current_ref" ] || [ "$(git rev-parse --verify HEAD)" != "$outgoing_sha" ]; then
     echo "pre-push: the checked-out task revision changed during checks; retry after reviewing it" >&2
