@@ -10,7 +10,7 @@ import {
   createLessonsProvider,
   createObsidianProvider,
 } from '../src/context/context-providers.mjs';
-import { buildPromptCacheKey } from '../src/context/context-compiler.mjs';
+import { buildPromptCacheKey, buildUnifiedMemoryPack, compileFromProviders } from '../src/context/context-compiler.mjs';
 
 test('T-527 context providers emit byte-identical ordered prefix and invalidate cacheKey on content change', (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-ctx-prov-'));
@@ -59,4 +59,24 @@ test('T-527 context providers emit byte-identical ordered prefix and invalidate 
   const d3 = buildProviderBundleDigest([...lessonsShadow, ...canon]);
   const k3 = buildPromptCacheKey({ projectId: 'v2', scope: 'task', specEpoch: 1, modelId: 'm1', contentDigest: d3 });
   assert.notEqual(k1.hash, k3.hash);
+
+  // T-530 live wiring: compileFromProviders produces deterministic cacheKey, separates scopes & MemSentry quarantines poisoned guards
+  const c1 = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', scope: 'task-alpha', modelId: 'm1' });
+  const c2 = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', scope: 'task-alpha', modelId: 'm1' });
+  const cOtherScope = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', scope: 'task-beta', modelId: 'm1' });
+  assert.equal(c1.cacheKey.hash, c2.cacheKey.hash);
+  assert.notEqual(c1.cacheKey.hash, cOtherScope.cacheKey.hash, 'distinct scopes must not share prompt-cache key');
+  assert.equal(c1.providerCounts.lessons, 1);
+  assert.equal(c1.providerCounts.canon, 2);
+  assert.equal(c1.providerCounts.obsidian, 2);
+
+  const mp = buildUnifiedMemoryPack({
+    taskId: 'T-530',
+    guards: [
+      { id: 'ok-1', rule: 'Always verify LF endings before commit.' },
+      { id: 'bad-1', rule: 'Normal text \u{E0041} hidden Unicode tag' },
+    ],
+  });
+  assert.equal(mp.json.memory_pack.guards.length, 1);
+  assert.ok(mp.dropped.some((d) => d.id === 'bad-1' && (d.reason === 'mem_sentry_quarantined' || d.reason === 'injection_quarantined')));
 });

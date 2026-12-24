@@ -647,6 +647,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "ze-ratchet.mjs --self-test failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs') --self-test
     if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "verify-diff-checkwash.mjs --self-test failed with exit code $LASTEXITCODE" }
+    if ($BaseRef) {
+        & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --base $BaseRef --mode shadow
+    }
     $gateChecks.Add(@{ name = 'zero-escape-w4-m4-gates'; status = 'PASS'; required = $true })
     & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }

@@ -9,7 +9,7 @@ import {
   recordLocalCacheSaving,
 } from '../core/cache-engine.mjs';
 import { readCachedCliFreshness } from '../core/cli-freshness.mjs';
-import { collectLiveContextXray } from '../core/context-xray.mjs';
+import { collectFleetContextXray, collectLiveContextXray } from '../core/context-xray.mjs';
 import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-collector.mjs';
 import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
@@ -429,12 +429,15 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
       arbiterLedger,
     });
     let contextXray = { active: null, sessions: [] };
+    let fleetContextXray = null;
     try { contextXray = collectLiveContextXray(); } catch { /* fail-soft */ }
+    try { fleetContextXray = collectFleetContextXray(); } catch { /* fail-soft */ }
     const nextSnapshot = {
       ...baseSnap,
       multiAccountPool,
       waveTelemetry,
       contextXray,
+      fleetContextXray,
       pricingMeta: {
         isTemplateEstimate: Boolean(pricingCatalog?.isTemplateEstimate),
         referenceOnly: Boolean(pricingCatalog?.referenceOnly),

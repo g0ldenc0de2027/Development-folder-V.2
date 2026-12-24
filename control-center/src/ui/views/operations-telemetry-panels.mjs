@@ -233,6 +233,8 @@ export function renderAutoCalibratePanel(usage = {}) {
             <span class="pill ${stages.ACTIVE > 0 ? 'pill-ok' : ''}">ACTIVE: ${esc(stages.ACTIVE || 0)}</span>
             <span class="pill pill-info">CANDIDATE: ${esc(stages.CANDIDATE || 0)}</span>
             <span class="pill">QUARANTINE: ${esc(stages.QUARANTINE || 0)}</span>
+            <span class="pill">Эпизоды: ${esc(ac.episodesCount || 0)}</span>
+            ${(ac.pendingCount || 0) > 0 ? `<span class="pill pill-warn">Pending: ${esc(ac.pendingCount)}</span>` : ''}
             ${ac.blockedCount > 0 ? `<span class="pill pill-danger">BLOCKED: ${esc(ac.blockedCount)}</span>` : ''}
             ${ac.trippedBreakersCount > 0 ? `<span class="pill pill-warn">⚠ Breakers: ${esc(ac.trippedBreakersCount)}</span>` : ''}
           </div>
@@ -250,7 +252,7 @@ export function renderAutoCalibratePanel(usage = {}) {
             <div class="kpi-sub">ACTIVE ${esc(stages.ACTIVE || 0)} · DEPRECATED ${esc(stages.DEPRECATED || 0)}</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label"><span>Предотвращено повторов</span><span class="pill ${ac.preventionRatePct > 0 ? 'pill-ok' : ''}">${esc(ac.preventionRatePct || 0)}%</span></div>
+            <div class="kpi-label"><span>Предотвращено повторов</span><span class="pill ${ac.preventionRateDefined && ac.preventionRatePct > 0 ? 'pill-ok' : ''}">${ac.preventionRateDefined ? `${esc(ac.preventionRatePct || 0)}%` : 'н/д (Shadow)'}</span></div>
             <div class="kpi-value" style="color:var(--ok);">${fmtNum(ac.totalPrevented || 0)}</div>
             <div class="kpi-sub">Повторы (hits): ${fmtNum(ac.totalHits || 0)}</div>
           </div>

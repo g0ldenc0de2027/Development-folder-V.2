@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { detectKbContradictions } from '../control-center/src/core/kb-contradiction-guard.mjs';
 import { extractLiteralClaims } from '../control-center/src/core/claim-grounding.mjs';
 import { buildUnifiedMemoryPack, estimateTokens } from '../orchestrator/src/context/context-compiler.mjs';
+import { openKbLineage } from './lib/kb-lineage.mjs';
 
 const AUTHORITY_WEIGHTS = Object.freeze({
   policy_lock: 1.6,
@@ -60,16 +61,32 @@ function readJsonSafe(filePath) {
   }
 }
 
+const RU_EN_STOP = new Set(['для', 'при', 'или', 'что', 'это', 'как', 'так', 'без', 'под', 'над', 'еще', 'все', 'его', 'их', 'the', 'and', 'for', 'with', 'not', 'from']);
+
+function stemToken(word) {
+  let w = String(word || '').toLowerCase().replace(/ё/g, 'е');
+  if (w.length >= 6 && /^[а-я]+$/.test(w)) {
+    w = w.replace(/(?:ами|ями|ому|ему|ого|его|ыми|ими|ить|ать|ять|ться|ся|ия|ие|ию|ии|ой|ей|ых|их|ов|ев|ом|ем|ая|яя|ое|ее|ые|ут|ют|ат|ят|и|ы|а|я|у|ю|е|о)$/, '');
+    if (w.length < 4) w = String(word).toLowerCase().replace(/ё/g, 'е').slice(0, 4);
+  } else if (w.length >= 6 && /^[a-z]+$/.test(w)) {
+    w = w.replace(/(?:ing|tion|ment|ness|ed|es|s)$/, '');
+    if (w.length < 4) w = String(word).toLowerCase().slice(0, 4);
+  }
+  return w;
+}
+
 function tokenizeQuery(q) {
   return String(q || '')
     .toLowerCase()
-    .split(/[^a-zа-яё0-9_-]+/i)
-    .filter((t) => t.length >= 2);
+    .replace(/ё/g, 'е')
+    .split(/[^a-zа-я0-9_-]+/i)
+    .filter((t) => t.length >= 2 && !RU_EN_STOP.has(t))
+    .map(stemToken);
 }
 
 function lexicalScore(tokens, text) {
   if (tokens.length === 0) return 0;
-  const hay = String(text || '').toLowerCase();
+  const hay = String(text || '').toLowerCase().replace(/ё/g, 'е');
   let hits = 0;
   for (const t of tokens) {
     if (hay.includes(t)) hits += 1;
@@ -380,6 +397,58 @@ export function runFederatedSearch({
   };
 }
 
+const RECALL_EVAL_PAIRS = Object.freeze([
+  { id: 'rec-sqlite', title: 'Блокировки SQLite WAL', body: 'Используй immutable=1 fallback при чтении базы данных.', query: 'блокировка sqlite' },
+  { id: 'rec-bundle', title: 'Пересборка бандла интерфейса', body: 'После git rebase пересобирай control-center dist/app.html.', query: 'пересборки бандла rebase' },
+  { id: 'rec-worktree', title: 'Удаление пустых оболочек worktree', body: 'После worktree remove запускай git worktree prune.', query: 'оболочки worktree prune' },
+  { id: 'rec-gitleaks', title: 'Утечки секретов в тестах', body: 'Не пиши сырые токены в тестах — Gitleaks заблокирует loose blob.', query: 'утечка секретов gitleaks' },
+  { id: 'rec-powershell', title: 'Алиас ac в PowerShell', body: 'Всегда вызывай ac.cmd вместо голого ac (Add-Content).', query: 'алиас powershell ac.cmd' },
+  { id: 'rec-node-perm', title: 'Node 24 permission flags', body: 'Pass separate --allow-fs-read flags on Windows instead of comma-separated.', query: 'allow-fs-read permission windows' },
+  { id: 'rec-ssrf', title: 'SSRF protection in safeFetch', body: 'Block private loopback and link-local IP ranges fail-closed.', query: 'ssrf loopback safeFetch' },
+  { id: 'rec-malfex', title: 'Anti-MALFEX tool guard', body: 'Normalize tool names with NFKC and block BIDI homoglyphs.', query: 'malfex homoglyph nfkc' },
+  { id: 'rec-oracle', title: 'Test oracle ratchet baseline', body: 'Scan all 4 test roots for empty catch and fake PASS outputs.', query: 'oracle ratchet empty catch' },
+  { id: 'rec-obsidian', title: 'Obsidian ReadOnly canon policy', body: 'Never mutate knowledge/records directly; emit notes/40-proposals.', query: 'obsidian proposals readonly' },
+]);
+
+export function evalRecallPrecisionAt3() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-recall-eval-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'knowledge', 'records'), { recursive: true });
+    for (const p of RECALL_EVAL_PAIRS) {
+      fs.writeFileSync(path.join(tmp, 'knowledge', 'records', `${p.id}.md`), p.body, 'utf8');
+    }
+    fs.writeFileSync(path.join(tmp, 'knowledge', 'catalog.json'), JSON.stringify({
+      records: RECALL_EVAL_PAIRS.map((p) => ({
+        id: p.id,
+        status: 'accepted',
+        title: p.title,
+        path: `knowledge/records/${p.id}.md`,
+      })),
+    }), 'utf8');
+    let hits = 0;
+    const misses = [];
+    for (const p of RECALL_EVAL_PAIRS) {
+      const res = runFederatedSearch({
+        query: p.query,
+        repoRoot: tmp,
+        acDbPath: path.join(tmp, '__none__.sqlite'),
+        limit: 3,
+      });
+      if (res.results.some((r) => r.id === p.id)) hits += 1;
+      else misses.push({ expected: p.id, query: p.query, got: res.results.map((r) => r.id) });
+    }
+    return {
+      schema: 'kb-recall-eval/v1',
+      totalQueries: RECALL_EVAL_PAIRS.length,
+      hitsAt3: hits,
+      precisionAt3: Number((hits / RECALL_EVAL_PAIRS.length).toFixed(3)),
+      misses,
+    };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 export function buildScorecard({ repoRoot, sharedKbRoot = '', acDbPath = '' } = {}) {
   const reg = readJsonSafe(path.join(repoRoot, 'config', 'audit-registry.json')) || {};
   const defects = Array.isArray(reg.defects) ? reg.defects : [];
@@ -389,6 +458,8 @@ export function buildScorecard({ repoRoot, sharedKbRoot = '', acDbPath = '' } = 
   const withProof = defects.filter((d) => d.regressionProof && d.regressionProof !== 'none');
   const ac = loadAcInstincts(acDbPath, { includeQuarantine: true });
   const hygiene = runHygieneCheck({ repoRoot, sharedKbRoot });
+  let recallEval = null;
+  try { recallEval = evalRecallPrecisionAt3(); } catch { recallEval = null; }
 
   const prevDenom = ac.active > 0 ? (ac.hits + ac.prevented) : 0;
   return {
@@ -417,7 +488,20 @@ export function buildScorecard({ repoRoot, sharedKbRoot = '', acDbPath = '' } = 
         defined: ac.active > 0 && prevDenom > 0,
         activeLessons: ac.active,
       },
-      recallPrecisionAt3: { value: null, defined: false, reason: 'requires_labeled_eval_set' },
+      recallPrecisionAt3: {
+        value: null,
+        defined: false,
+        reason: 'requires_labeled_eval_set',
+      },
+      syntheticRecallAt3: recallEval
+        ? {
+            value: recallEval.precisionAt3,
+            defined: true,
+            mode: 'synthetic_bilingual_benchmark',
+            hitsAt3: recallEval.hitsAt3,
+            totalQueries: recallEval.totalQueries,
+          }
+        : { value: null, defined: false, reason: 'tmp_unavailable' },
       kbHygiene: hygiene,
     },
   };
@@ -479,6 +563,56 @@ function main() {
     return;
   }
 
+  if (flags['lineage-record']) {
+    const dbPath = path.resolve(String(flags['lineage-db'] || path.join(repoRoot, '.cache', 'kb-lineage.sqlite')));
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const lin = openKbLineage(dbPath);
+    try {
+      const res = lin.record({
+        recordId: String(flags['lineage-record']),
+        source: String(flags.source || 'local-kb'),
+        contentSha256: String(flags.sha256 || '0'.repeat(64)),
+        parentId: String(flags.parent || ''),
+        summary: String(flags.summary || ''),
+      });
+      console.log(JSON.stringify(res, null, 2));
+    } finally {
+      lin.close();
+    }
+    return;
+  }
+
+  if (flags.withdraw) {
+    const dbPath = path.resolve(String(flags['lineage-db'] || path.join(repoRoot, '.cache', 'kb-lineage.sqlite')));
+    const lin = openKbLineage(dbPath);
+    try {
+      console.log(JSON.stringify(lin.withdraw(String(flags.withdraw)), null, 2));
+    } finally {
+      lin.close();
+    }
+    return;
+  }
+
+  if (flags['verify-forget']) {
+    const dbPath = path.resolve(String(flags['lineage-db'] || path.join(repoRoot, '.cache', 'kb-lineage.sqlite')));
+    const lin = openKbLineage(dbPath);
+    try {
+      const res = lin.verifyForget(String(flags['verify-forget']));
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exit(1);
+    } finally {
+      lin.close();
+    }
+    return;
+  }
+
+  if (flags['eval-recall']) {
+    const ev = evalRecallPrecisionAt3();
+    console.log(JSON.stringify(ev, null, 2));
+    if (ev.precisionAt3 < 0.8) process.exit(1);
+    return;
+  }
+
   if (flags['self-test']) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-hygiene-test-'));
     try {
@@ -509,7 +643,22 @@ function main() {
           if (!validIds.has(l.targetId)) throw new Error(`SELFTEST_FAIL:hallucinated_id=${l.targetId}`);
         }
       }
-      console.log('KB-HYGIENE-M4-SELFTEST=PASS cases=3');
+      // kb-lineage round-trip: record -> withdraw -> verifyForget
+      const linDb = path.join(tmp, 'lineage.sqlite');
+      const lin = openKbLineage(linDb);
+      try {
+        lin.record({ recordId: 'lin-1', source: 'local-kb', contentSha256: 'a'.repeat(64), summary: 'temp fact' });
+        const wd = lin.withdraw('lin-1');
+        if (!wd.ok || !wd.secureDeleted || !wd.gitHistoryImmutableNotice) throw new Error('SELFTEST_FAIL:lineage_withdraw');
+        const vf = lin.verifyForget('lin-1');
+        if (!vf.ok) throw new Error('SELFTEST_FAIL:lineage_verify_forget');
+      } finally {
+        lin.close();
+      }
+      // Recall Precision@3 bilingual eval benchmark
+      const ev = evalRecallPrecisionAt3();
+      if (ev.precisionAt3 < 0.8) throw new Error(`SELFTEST_FAIL:recall_eval=${ev.precisionAt3}`);
+      console.log(`KB-HYGIENE-M4-SELFTEST=PASS cases=5 recallAt3=${ev.precisionAt3}`);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

@@ -173,6 +173,19 @@ function renderContextXrayBar(xr) {
   return `<div class="sub-box" data-context-xray="live"><div class="fc-tb"><strong>Context X-Ray (${esc(xr.source || 'live')})</strong><span class="pill ${pillCls} mono">${fill !== null ? `${esc(fill)}%` : esc(fmtCompact(xr.totalTokens))}${xr.contextLimit ? ` / ${esc(fmtCompact(xr.contextLimit))}` : ''}</span></div><div class="progress-track fc-bar-track" role="progressbar" aria-label="${esc(aria)}" aria-valuenow="${Math.round(fill ?? 0)}" aria-valuemin="0" aria-valuemax="100"><span class="fc-stack">${seg(cats.base, '#6366f1', 'Base')}${seg(cats.chat, '#2563eb', 'Chat')}${seg(cats.tools, '#10b981', 'Tools')}${seg(cats.media, '#f59e0b', 'Media')}</span></div><div class="fc-ticker"><span>Base: <b>${esc(fmtCompact(cats.base || 0))}</b></span><span>Chat: <b>${esc(fmtCompact(cats.chat || 0))}</b></span><span>Tools: <b>${esc(fmtCompact(cats.tools || 0))}</b> (${esc(xr.toolSteps || 0)} шагов)</span><span>Media: <b>${esc(fmtCompact(cats.media || 0))}</b></span></div></div>`;
 }
 
+function renderFleetContextXrayStrip(fleet) {
+  const list = Array.isArray(fleet?.adapters) ? fleet.adapters : [];
+  if (!list.length) return '';
+  const pills = list.map((a) => {
+    const avail = String(a?.availability || 'needs-export');
+    const cls = avail === 'ok' ? 'pill-ok' : (avail === 'api-only' ? 'pill-info' : '');
+    const metric = avail === 'ok' && isNum(a?.fillPercent) ? `${a.fillPercent}%` : avail;
+    return `<span class="pill ${cls} mono" title="${esc(a?.note || avail)}" data-xray-tool="${esc(a?.tool || '')}">${esc(a?.tool || '')}: ${esc(metric)}</span>`;
+  }).join(' ');
+  const sum = fleet?.summary || {};
+  return `<div class="sub-box" data-fleet-context-xray="v2" role="region" aria-label="Статус Context X-Ray по флоту"><div class="fc-tb"><strong>Fleet Context X-Ray v2 (${esc(sum.totalTools ?? list.length)} ИИ)</strong><span class="section-sub mono">live: ${esc(sum.liveOk ?? 0)} · needs-export: ${esc(sum.needsExport ?? 0)} · api-only: ${esc(sum.apiOnly ?? 0)}</span></div><div style="display:flex;flex-wrap:wrap;gap:6px">${pills}</div></div>`;
+}
+
 export function renderFleetHeroCard(usage = {}, state = {}) {
   const hostCaps = state.dashboard?.hostCapabilities;
   if (state.dashboard?.hostMode === 'desktop' && hostCaps && hostCaps.hasUsageEconomics === false) {
@@ -262,7 +275,7 @@ export function renderFleetEconomicsPanel(usage = {}, state = {}) {
     ['Аккаунты', `${poolSum.enabledAccounts ?? accounts.filter((a) => a.enabled).length}/${poolSum.totalAccounts ?? accounts.length}`, `ИИ: ${provRows.length}`],
   ].map(([l, v, s]) => `<div class="kpi-card"><div class="kpi-label">${esc(l)}</div><div class="kpi-value mono">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join('')}</div>`;
 
-  const xrayHtml = (showAll || curTab === 'tokens') ? renderContextXrayBar(usage?.contextXray?.active) : '';
+  const xrayHtml = (showAll || curTab === 'tokens') ? renderContextXrayBar(usage?.contextXray?.active) + renderFleetContextXrayStrip(usage?.fleetContextXray) : '';
   return `<div class="panel" id="fleet-economics-panel"><div class="panel-head"><div class="fc-hero" style="width:100%"><div class="fc-hero-l">${renderPoolDonutSvg(avgRem)}<div><div class="panel-title">⚡ Флот и токены</div><div class="fc-ticker"><span>(${esc(periodLabel)}): <b>${esc(fmtCompact(periodTotal))}</b></span><span>/зад: <b>${esc(fmtCompact(waveSum.avgPerTask || 0))}</b></span><span>Пул: <b>${isNum(avgRem) ? `${esc(avgRem)}%` : 'API'}</b></span><span>Кэш: <b>${esc(periodCacheHit)}%</b></span>${periodSaved > 0 ? `<span><b>${esc(fmtUsd(periodSaved))}</b></span>` : ''}</div></div></div>${renderSegBtns(FLEET_TABS, curTab, 'set-fleet-tab', 'tab', 'Разделы флота')}</div></div><div class="panel-body"><div class="fc-tb"><div class="inline-actions" style="flex-wrap:wrap;gap:6px">${renderSegBtns(PERIODS, curPeriod, 'set-usage-period', 'period', 'Период')}${renderSegBtns([{ key: 'linear', label: 'Лин.' }, { key: 'log', label: 'Лог' }], scaleMode, 'set-fleet-scale', 'scale', 'Шкала')}${renderSegBtns([{ key: 'provider', label: 'По ИИ' }, { key: 'composition', label: 'Кэш/Выход' }], barMode, 'set-fleet-bar-mode', 'mode', 'Режим шкалы')}</div><button type="button" class="btn btn-sm" data-action="export-fleet-pool-json">⬇ Пул JSON</button></div>${kpis}${xrayHtml}${tokensBlock}${midRow}${accBlock}</div></div>`;
 }
 
