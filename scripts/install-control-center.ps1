@@ -448,10 +448,10 @@ try {
         }
     }
     if (-not $wroteLiveAgSnap) {
-        $existingSnaps = @($persistentAgSnap, $prevPluginAgSnap) |
+        $existingSnaps = @(@($persistentAgSnap, $prevPluginAgSnap) |
             Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
             ForEach-Object { Get-Item -LiteralPath $_ } |
-            Sort-Object LastWriteTimeUtc -Descending
+            Sort-Object LastWriteTimeUtc -Descending)
         if ($existingSnaps.Count -gt 0) {
             Copy-Item -LiteralPath $existingSnaps[0].FullName -Destination $stagingAgSnap -Force
         }
