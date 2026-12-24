@@ -22,8 +22,11 @@ export function emptyAutoCalibrateSummary(sourceState = 'missing') {
     totalPrevented: 0,
     totalFalsePositives: 0,
     preventionRatePct: 0,
+    preventionRateDefined: false,
     falsePositiveRatePct: 0,
     trippedBreakersCount: 0,
+    episodesCount: 0,
+    pendingCount: 0,
     avgTokenCost: 0,
     topInstincts: [],
   };
@@ -198,11 +201,25 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
 
   const totalInstincts = rows.length;
   const denom = totalHits + totalPrevented;
+  const preventionRateDefined = stages.ACTIVE > 0 && denom > 0;
   const preventionRatePct = denom > 0 ? Number(((totalPrevented / denom) * 100).toFixed(1)) : 0;
   const fpDenom = totalPrevented + totalFalsePositives;
   const falsePositiveRatePct = fpDenom > 0 ? Number(((totalFalsePositives / fpDenom) * 100).toFixed(1)) : 0;
   const avgTokenCost = totalInstincts > 0 ? Number((tokenSum / totalInstincts).toFixed(1)) : 0;
   const trippedBreakersCount = [...breakersMap.values()].filter((b) => b.status === 'TRIPPED').length;
+  const acDir = path.dirname(targetPath);
+  const countJsonl = (file) => {
+    try {
+      const p = path.join(acDir, file);
+      if (!fs.existsSync(p)) return 0;
+      const raw = fs.readFileSync(p, 'utf8').trim();
+      return raw ? raw.split(/\r?\n/).filter((l) => l.trim()).length : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const episodesCount = countJsonl('episodes.jsonl');
+  const pendingCount = countJsonl('pending.jsonl');
 
   const parsedLimit = (topLimit === null || topLimit === undefined || topLimit === '') ? 6 : Number(topLimit);
   const limit = Number.isFinite(parsedLimit) ? Math.max(0, Math.min(20, Math.trunc(parsedLimit))) : 6;
@@ -237,8 +254,11 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
     totalPrevented,
     totalFalsePositives,
     preventionRatePct,
+    preventionRateDefined,
     falsePositiveRatePct,
     trippedBreakersCount,
+    episodesCount,
+    pendingCount,
     avgTokenCost,
     topInstincts,
   };

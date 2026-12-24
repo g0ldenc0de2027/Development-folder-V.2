@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import { ArbiterError } from '../ledger/db.mjs';
 import { wrapUntrustedMarkdownAsData } from '../runtime/malfex-guard.mjs';
+import { evaluateMemoryWrite } from '../runtime/mem-sentry.mjs';
+import {
+  buildProviderBundleDigest,
+  createCanonProvider,
+  createLessonsProvider,
+  createObsidianProvider,
+} from './context-providers.mjs';
 
 export function estimateTokens(text) {
   const s = String(text || '');
@@ -69,8 +76,13 @@ export function buildUnifiedMemoryPack({
     const rawRule = String(g?.rule ?? g?.guard ?? g ?? '').replace(/[\r\n<>`{}]/g, ' ').trim();
     if (!rawRule) continue;
     const scan = wrapUntrustedMarkdownAsData(g?.id || 'guard', rawRule);
-    if (scan.flagged) {
-      dropped.push({ category: 'guard', id: g?.id || g?.fp || 'guard', reason: 'injection_quarantined' });
+    const sentry = evaluateMemoryWrite({ writer: 'auto-calibrate:ac-cli', payload: rawRule, mode: 'enforce' });
+    if (scan.flagged || sentry.effectiveBlocked) {
+      dropped.push({
+        category: 'guard',
+        id: g?.id || g?.fp || 'guard',
+        reason: sentry.effectiveBlocked ? 'mem_sentry_quarantined' : 'injection_quarantined',
+      });
       continue;
     }
     const cost = estimateTokens(rawRule) + 8;
@@ -96,8 +108,13 @@ export function buildUnifiedMemoryPack({
     const note = String(r?.note ?? r?.title ?? '').replace(/[\r\n<>`{}]/g, ' ').trim().slice(0, 60);
     if (!refPath) continue;
     const scan = wrapUntrustedMarkdownAsData(refPath, `${refPath} ${note}`);
-    if (scan.flagged) {
-      dropped.push({ category: 'ref', id: r?.id || refPath, reason: 'injection_quarantined' });
+    const sentry = evaluateMemoryWrite({ writer: 'lead:post-task-intake', payload: `${refPath} ${note}`, mode: 'enforce' });
+    if (scan.flagged || sentry.effectiveBlocked) {
+      dropped.push({
+        category: 'ref',
+        id: r?.id || refPath,
+        reason: sentry.effectiveBlocked ? 'mem_sentry_quarantined' : 'injection_quarantined',
+      });
       continue;
     }
     const cost = estimateTokens(`${refPath} ${note}`) + 6;
@@ -261,5 +278,63 @@ export function compileContextPack({
     historyItems: keptHistory,
     retrievalItems: keptRetrieval,
     dropped
+  };
+}
+
+/**
+ * Compile a context pack directly from live read-only Unified Memory providers
+ * (Auto-Calibrate lessons + Local KB canon + Shared Obsidian KB), enforcing
+ * deterministic ordering and MemSentry-checked bundle digest invalidation.
+ */
+export function compileFromProviders({
+  repoRoot = '',
+  sharedKbRoot = '',
+  acDbPath = '',
+  scope = 'global',
+  includeShadow = false,
+  ...compileOpts
+} = {}) {
+  const lessons = createLessonsProvider({ acDbPath, scope, includeShadow }).load();
+  const canon = createCanonProvider({ repoRoot }).load();
+  const obsidian = createObsidianProvider({ sharedKbRoot }).load();
+  const providerItems = [...lessons, ...canon, ...obsidian]
+    .filter((it) => {
+      const sentry = evaluateMemoryWrite({
+        writer: it.source === 'auto-calibrate' ? 'auto-calibrate:ac-cli' : 'owner:obsidian-approve',
+        payload: String(it.content || ''),
+        mode: 'enforce',
+      });
+      return !sentry.effectiveBlocked && !it.flagged;
+    })
+    .map((it) => ({
+      id: `${it.source}:${it.id}`,
+      text: String(it.content || ''),
+      source: it.source,
+      contentSha256: it.contentSha256,
+      trust: 'untrusted',
+    }));
+
+  const bundleDigest = buildProviderBundleDigest(providerItems);
+  const existing = Array.isArray(compileOpts.retrievalItems) ? compileOpts.retrievalItems : [];
+  const packed = compileContextPack({
+    ...compileOpts,
+    retrievalItems: [...providerItems, ...existing],
+  });
+  return {
+    ...packed,
+    providerBundleDigest: bundleDigest,
+    cacheKey: buildPromptCacheKey({
+      projectId: compileOpts.projectId || 'default',
+      scope: compileOpts.scope || 'task',
+      specEpoch: compileOpts.specEpoch ?? 1,
+      modelId: compileOpts.modelId || 'default',
+      contentDigest: bundleDigest,
+    }),
+    providerCounts: {
+      lessons: lessons.length,
+      canon: canon.length,
+      obsidian: obsidian.length,
+      admitted: providerItems.length,
+    },
   };
 }

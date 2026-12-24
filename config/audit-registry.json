@@ -222,11 +222,11 @@
       "module": "scripts/backup",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-backup-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-BACKUP-PATH",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-PATH-TRAVERSAL",
-        "guardId": null,
+        "guardId": "G-BACKUP-PATH",
         "attackVectorId": null
       }
     },
@@ -243,11 +243,11 @@
       "module": "scripts/backup",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-backup-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-BACKUP-SHA",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-RECOVERY-BACKUP",
-        "guardId": null,
+        "guardId": "G-BACKUP-SHA",
         "attackVectorId": null
       }
     },
@@ -285,11 +285,11 @@
       "module": "scripts/template-feedback",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-template-feedback-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-ROLLBACK-JOURNAL",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-RECOVERY-BACKUP",
-        "guardId": null,
+        "guardId": "G-ROLLBACK-JOURNAL",
         "attackVectorId": null
       }
     },
@@ -326,11 +326,11 @@
       "module": "scripts/operator-desk",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-desk-checks.ps1",
-      "guardId": null,
+      "guardId": "G-DESK-PATH",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-PATH-TRAVERSAL",
-        "guardId": null,
+        "guardId": "G-DESK-PATH",
         "attackVectorId": null
       }
     },
@@ -347,11 +347,11 @@
       "module": "scripts/operator-desk",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-desk-checks.ps1",
-      "guardId": null,
+      "guardId": "G-01-AUTH",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-AUTH-FAILOPEN",
-        "guardId": null,
+        "guardId": "G-01-AUTH",
         "attackVectorId": null
       }
     },
@@ -409,11 +409,11 @@
       "module": "scripts/df-mcp",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-mcp-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-CI-PIN",
       "failureLayer": "orchestration",
       "chain": {
         "classId": "CLS-CI-SUPPLY-CHAIN",
-        "guardId": null,
+        "guardId": "G-CI-PIN",
         "attackVectorId": null
       }
     },
@@ -429,11 +429,11 @@
       "module": "scripts/df-mcp",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-mcp-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-MCP-PATH",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-PATH-TRAVERSAL",
-        "guardId": null,
+        "guardId": "G-MCP-PATH",
         "attackVectorId": null
       }
     },
@@ -699,11 +699,11 @@
       "module": "scripts/kb-inbox",
       "regressionProof": "fixture",
       "regressionTestId": "tests/kb-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-KB-INBOX-LOCK",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-STATE-RACE-LOCK",
-        "guardId": null,
+        "guardId": "G-KB-INBOX-LOCK",
         "attackVectorId": null
       }
     },
@@ -720,11 +720,11 @@
       "module": "github/rulesets",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null,
+      "guardId": "G-RULESET-SYNC",
       "failureLayer": "orchestration",
       "chain": {
         "classId": "CLS-CI-SUPPLY-CHAIN",
-        "guardId": null,
+        "guardId": "G-RULESET-SYNC",
         "attackVectorId": null
       }
     }

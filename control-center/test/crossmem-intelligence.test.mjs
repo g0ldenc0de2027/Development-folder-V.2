@@ -28,6 +28,8 @@ import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
 import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { renderLocalKbSecondBrainPanel } from '../src/ui/views/local-kb-brain.mjs';
 import { renderFleetEconomicsPanel, renderFleetHeroCard } from '../src/ui/views/fleet-economics-panel.mjs';
+import { renderAutoCalibratePanel } from '../src/ui/views/operations-telemetry-panels.mjs';
+import { assertAriaValid, assertNoRawScriptOrHandler } from '../../scripts/lib/dom-contract.mjs';
 
 const XSS = '<script>alert(1)</script>';
 const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
@@ -451,4 +453,39 @@ test('T-529 M4: collectFleetContextXray returns all 8 adapters with honest avail
       assert.equal(a.fillPercent, null, `${a.tool} must report null fillPercent when unavailable`);
     }
   }
+});
+
+test('T-530: Fleet Context X-Ray v2 strip and honest Auto-Calibrate panel pass dom-contract XSS & ARIA checks', () => {
+  const fleet = collectFleetContextXray({ homeDir: path.join(os.tmpdir(), '__missing__'), codexHome: path.join(os.tmpdir(), '__missing__') });
+  const usage = {
+    fleetContextXray: fleet,
+    multiAccountPool: { accounts: [], byProvider: {}, totals: { today: 0 }, poolSummary: {} },
+    totals: { today: { totalTokens: 0, cacheHitPercent: 0 } },
+    waveTelemetry: { waves: [], summary: {} },
+    autoCalibrate: {
+      available: true,
+      stages: { ACTIVE: 0, CANDIDATE: 9, QUARANTINE: 2, DEPRECATED: 0 },
+      totalInstincts: 11,
+      totalHits: 11,
+      totalPrevented: 0,
+      preventionRatePct: 0,
+      preventionRateDefined: false,
+      episodesCount: 3,
+      pendingCount: 1,
+      storageMode: 'primary:readonly',
+      topInstincts: [],
+    },
+  };
+  const fleetHtml = renderFleetEconomicsPanel(usage, { fleetTab: 'tokens' });
+  assert.ok(fleetHtml.includes('data-fleet-context-xray="v2"'));
+  assert.ok(fleetHtml.includes('needs-export') && fleetHtml.includes('api-only'));
+  assert.equal(assertNoRawScriptOrHandler(fleetHtml).ok, true);
+  assert.equal(assertAriaValid(fleetHtml).ok, true);
+
+  const acHtml = renderAutoCalibratePanel(usage);
+  assert.ok(acHtml.includes('н/д (Shadow)'));
+  assert.ok(acHtml.includes('Эпизоды: 3'));
+  assert.ok(acHtml.includes('Pending: 1'));
+  assert.equal(assertNoRawScriptOrHandler(acHtml).ok, true);
+  assert.equal(assertAriaValid(acHtml).ok, true);
 });
