@@ -128,6 +128,20 @@
       ]
     },
     {
+      "id": "minimal-spec-studio",
+      "path": "/minimal/spec-studio",
+      "nav_depth": 2,
+      "card_nesting_depth": 2,
+      "zones": [
+        {
+          "zone_id": "spec-studio-controls",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Запустить усиления",
+          "components": ["segmented-control", "primary-button", "settings-panel", "text-field", "tabs", "empty-state", "human-gate-bar"]
+        }
+      ]
+    },
+    {
       "id": "minimal-review",
       "path": "/minimal/review",
       "nav_depth": 2,

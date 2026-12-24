@@ -185,6 +185,13 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     if (args?.action === 'delete_thread') return 'confirmed-write';
     return 'authenticated-write';
   },
+  app_spec_studio_action: (args) => {
+    if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree'].includes(args?.action)) {
+      return 'public-read';
+    }
+    if (['approve_g4', 'apply_cr'].includes(args?.action)) return 'confirmed-write';
+    return 'authenticated-write';
+  },
 });
 
 export function validateToolAuthPolicyDeclaration(toolName, authPolicy) {

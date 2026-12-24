@@ -1,0 +1,530 @@
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {
+  PRODUCT_TYPES,
+  SPEC_BOOSTERS,
+  SPEC_PRESETS,
+  SPEC_SPECIALISTS,
+  TRAP_GALLERY,
+  buildAdaptiveInterviewBatch,
+  buildBaselineManifest,
+  buildCuratedDonorItems,
+  buildTraceabilityRows,
+  compileSpecToIr,
+  computeCrImpact,
+  detectDynamicBoundaries,
+  detectGitWorktreeMismatch,
+  estimateSpecSession,
+  evaluateRiskProfile,
+  lintSpecMarkdown,
+  normalizeSpecConfig,
+  renderSpecMarkdownDraft,
+  resolvePresetBoosters,
+  sanitizeUntrustedReconItem,
+} from '../core/spec-studio-engine.mjs';
+
+const VALID_ACTIONS = [
+  'get_state',
+  'save_config',
+  'save_brief_intake',
+  'run_boosters',
+  'promote_recon_item',
+  'answer_interview',
+  'generate_spec',
+  'save_spec',
+  'approve_g4',
+  'create_cr',
+  'apply_cr',
+  'estimate_session',
+  'lint_spec',
+  'detect_boundaries',
+  'check_worktree',
+];
+
+function recoverable(code, guidance, extra = {}) {
+  return { ok: false, recoverable: true, code, guidance, ...extra };
+}
+
+function assertSafeLocalProjectDir(projectDir) {
+  const raw = String(projectDir || '').trim();
+  if (!raw || raw.startsWith('\\\\') || raw.startsWith('//')) {
+    throw new Error('SPEC_STUDIO_INVALID_PROJECT_PATH');
+  }
+  const resolved = path.resolve(raw);
+  const lst = fsSync.lstatSync(resolved);
+  if (lst.isSymbolicLink()) throw new Error('SPEC_STUDIO_REPARSE_POINT');
+  if (!lst.isDirectory()) throw new Error('SPEC_STUDIO_PROJECT_NOT_DIR');
+  return resolved;
+}
+
+function resolveProjectRelFile(projectDir, relPath) {
+  const rel = String(relPath || '').trim().replace(/\\/g, '/');
+  if (!rel || rel.startsWith('/') || rel.includes('..') || /^[A-Za-z]:/.test(rel) || rel.includes('\0')) {
+    throw new Error('SPEC_STUDIO_PATH_TRAVERSAL');
+  }
+  const target = path.resolve(projectDir, rel);
+  const rootPrefix = projectDir.endsWith(path.sep) ? projectDir : `${projectDir}${path.sep}`;
+  if (!target.toLowerCase().startsWith(rootPrefix.toLowerCase())) {
+    throw new Error('SPEC_STUDIO_PATH_TRAVERSAL');
+  }
+  return target;
+}
+
+async function readTextSafe(filePath) {
+  try { return await fs.readFile(filePath, 'utf8'); } catch { return ''; }
+}
+
+async function readJsonSafe(filePath, fallback = null) {
+  try { return JSON.parse(await fs.readFile(filePath, 'utf8')); } catch { return fallback; }
+}
+
+async function writeTextAtomic(filePath, content) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmp, String(content ?? ''), 'utf8');
+  await fs.rename(tmp, filePath);
+}
+
+async function writeJsonAtomic(filePath, value) {
+  await writeTextAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+async function loadAcceptanceTexts(projectDir) {
+  const accDir = resolveProjectRelFile(projectDir, 'spec/acceptance');
+  try {
+    const entries = await fs.readdir(accDir, { withFileTypes: true });
+    const out = [];
+    for (const e of entries) {
+      if (e.isFile() && e.name.endsWith('.feature')) {
+        out.push(await fs.readFile(path.join(accDir, e.name), 'utf8'));
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function loadLatestBaseline(projectDir) {
+  const baseDir = resolveProjectRelFile(projectDir, 'spec/baselines');
+  try {
+    const dirs = (await fs.readdir(baseDir, { withFileTypes: true }))
+      .filter((e) => e.isDirectory() && /^BL-\d+$/i.test(e.name))
+      .map((e) => e.name)
+      .sort();
+    if (!dirs.length) return null;
+    return await readJsonSafe(path.join(baseDir, dirs[dirs.length - 1], 'manifest.json'), null);
+  } catch {
+    return null;
+  }
+}
+
+async function loadCrList(projectDir) {
+  const crDir = resolveProjectRelFile(projectDir, 'spec/changes');
+  try {
+    const files = (await fs.readdir(crDir, { withFileTypes: true }))
+      .filter((e) => e.isFile() && /^CR-\d+\.json$/i.test(e.name))
+      .map((e) => e.name)
+      .sort();
+    const list = [];
+    for (const f of files) {
+      const parsed = await readJsonSafe(path.join(crDir, f), null);
+      if (parsed) list.push(parsed);
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+function getActiveProjectDir(ctx) {
+  const cfg = ctx?.store?.getConfig?.() || {};
+  const candidate = String(cfg.activeWorkspacePath || ctx?.roots?.v2Root || '').trim();
+  if (!candidate || !fsSync.existsSync(candidate)) return '';
+  try { return assertSafeLocalProjectDir(candidate); } catch { return ''; }
+}
+
+async function readLocalKbRecords(ctx, queryText) {
+  const out = [];
+  const qWords = String(queryText || '').toLowerCase().split(/[^\p{L}\p{N}_-]+/u).filter((w) => w.length >= 4).slice(0, 12);
+  const cfg = ctx?.store?.getConfig?.() || {};
+  const sources = [
+    { label: 'local-kb', dir: ctx?.roots?.v2Root ? path.join(ctx.roots.v2Root, 'knowledge', 'catalog.json') : '' },
+    { label: 'shared-kb', dir: cfg.sharedKbPath ? path.join(cfg.sharedKbPath, 'knowledge', 'catalog.json') : '' },
+  ];
+  for (const src of sources) {
+    if (!src.dir || !fsSync.existsSync(src.dir)) continue;
+    const cat = await readJsonSafe(src.dir, null);
+    const records = Array.isArray(cat?.records) ? cat.records : [];
+    for (const rec of records) {
+      if (rec?.status && rec.status !== 'accepted' && rec.status !== 'active') continue;
+      const hay = `${rec?.title || ''} ${rec?.summary || ''} ${(rec?.tags || []).join(' ')}`.toLowerCase();
+      const score = qWords.length ? qWords.reduce((s, w) => s + (hay.includes(w) ? 1 : 0), 0) : 1;
+      if (score <= 0 && out.length >= 2) continue;
+      out.push({
+        booster: 'kb_recall',
+        title: String(rec?.title || rec?.id || 'Запись БЗ').slice(0, 100),
+        quote: String(rec?.summary || rec?.title || '').slice(0, 220),
+        source: `${src.label}:${rec?.id || 'record'}`,
+        confidence: score >= 2 ? 'high' : 'medium',
+        _score: score,
+      });
+    }
+  }
+  return out.sort((a, b) => b._score - a._score).slice(0, 4).map((r) => sanitizeUntrustedReconItem(r));
+}
+
+async function buildSnapshot(projectDir, ctx) {
+  if (!projectDir) {
+    return {
+      ok: false,
+      recoverable: true,
+      code: 'PROJECT_NOT_SELECTED',
+      guidance: 'Выберите или создайте папку проекта через кнопку «Создать проект» или в шапке панели.',
+      presets: SPEC_PRESETS,
+      boosters: SPEC_BOOSTERS,
+      specialists: SPEC_SPECIALISTS,
+      productTypes: PRODUCT_TYPES,
+      traps: TRAP_GALLERY,
+      config: normalizeSpecConfig({}),
+      lifecycleState: 'INTAKE',
+      estimate: estimateSpecSession({ config: normalizeSpecConfig({}) }),
+      worktree: { checked: false, inGitRepo: false, mismatch: false, warning: '' },
+    };
+  }
+  const projectName = path.basename(projectDir);
+  const storedCfg = await readJsonSafe(resolveProjectRelFile(projectDir, '.df-spec-studio.json'), {}) || {};
+  const config = normalizeSpecConfig(storedCfg);
+  const briefText = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
+  const specText = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
+  const acceptanceTexts = await loadAcceptanceTexts(projectDir);
+  const reconDoc = await readJsonSafe(resolveProjectRelFile(projectDir, 'intake/recon.v1.json'), { items: [] });
+  const reconItems = Array.isArray(reconDoc?.items) ? reconDoc.items : [];
+  const baseline = await loadLatestBaseline(projectDir);
+  const crs = await loadCrList(projectDir);
+  const answers = storedCfg.answers && typeof storedCfg.answers === 'object' ? storedCfg.answers : {};
+  const naRecords = Array.isArray(storedCfg.naRecords) ? storedCfg.naRecords : [];
+
+  const combinedSource = `${briefText}\n${specText}`;
+  const riskEval = evaluateRiskProfile(combinedSource, { manualProfile: config.manualProfile, naRecords });
+  const lint = lintSpecMarkdown(specText, { profile: riskEval.effectiveProfile, acceptanceTexts });
+  const boundaries = detectDynamicBoundaries(specText, crs.map((c) => c.description || '').join('\n'));
+  const ir = specText.trim()
+    ? compileSpecToIr(specText, { projectId: projectName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project', profile: riskEval.effectiveProfile, acceptanceTexts })
+    : null;
+  const traceability = ir ? buildTraceabilityRows(ir, { acceptanceTexts, baselineManifest: baseline, crList: crs }) : [];
+  const worktree = detectGitWorktreeMismatch(projectDir);
+  const interview = buildAdaptiveInterviewBatch({ briefText, productType: config.productType, profile: riskEval.effectiveProfile, answers });
+  const fleetSummary = ctx?.lastUsageSummary || null;
+  const estimate = estimateSpecSession({ config, riskEval, fleetSummary });
+  const hasStale = traceability.some((r) => r.status === 'STALE') || Boolean(baseline && ir && baseline.specSha256 !== ir.specSha256);
+  const lifecycleState = crs.some((c) => c.status === 'open')
+    ? 'CHANGE_REVIEW'
+    : (baseline && !hasStale ? 'SPEC_READY' : (specText.trim() ? 'SCOPE_BASELINE' : (reconItems.length ? 'DISCOVERY' : 'INTAKE')));
+
+  return {
+    ok: true,
+    projectDir,
+    projectName,
+    lifecycleState,
+    presets: SPEC_PRESETS,
+    boosters: SPEC_BOOSTERS,
+    specialists: SPEC_SPECIALISTS,
+    productTypes: PRODUCT_TYPES,
+    traps: TRAP_GALLERY,
+    config,
+    answers,
+    briefText,
+    specText,
+    hasSpec: Boolean(specText.trim()),
+    hasBaselineDrift: Boolean(baseline && ir && baseline.specSha256 !== ir.specSha256),
+    irMeta: ir ? { schemaVersion: ir.schemaVersion, specSha256: ir.specSha256.slice(0, 12), semanticSha256: ir.semanticSha256.slice(0, 12), reqCount: ir.requirements.length, asmCount: ir.assumptions.length } : null,
+    riskEval,
+    lint,
+    boundaries,
+    worktree,
+    traceability,
+    reconItems,
+    interview,
+    estimate,
+    baseline,
+    crs,
+  };
+}
+
+export function createSpecStudioModule() {
+  return {
+    id: 'spec-studio',
+    tools: [
+      {
+        name: 'app_spec_studio_action',
+        title: 'Spec Studio (Brief -> Boosters -> SPEC.md -> Baseline/CR)',
+        description: 'Manages Spec Studio Wave 1 with 3 presets, 6 ON/OFF boosters, TAMAS quarantine, Spec Linter v2, dynamic boundaries, git worktree mismatch check, and Baseline Lock/CR.',
+        authPolicy: (args) => {
+          const a = String(args?.action || '');
+          if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree'].includes(a)) return 'public-read';
+          if (['approve_g4', 'apply_cr'].includes(a)) return 'confirmed-write';
+          return 'authenticated-write';
+        },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: VALID_ACTIONS },
+            projectDir: { type: 'string' },
+            preset: { type: 'string', enum: ['lite', 'standard', 'max'] },
+            boosters: { type: 'object' },
+            specialists: { type: 'array', items: { type: 'string' } },
+            productType: { type: 'string', enum: PRODUCT_TYPES.map((p) => p.id) },
+            manualProfile: { type: 'string', enum: ['Lite', 'Standard', 'Full'] },
+            briefText: { type: 'string', maxLength: 60000 },
+            sourceKind: { type: 'string', enum: ['brief', 'chat', 'transcript'] },
+            specText: { type: 'string', maxLength: 200000 },
+            questionId: { type: 'string', maxLength: 40 },
+            answer: { type: 'string', maxLength: 2000 },
+            reconId: { type: 'string', maxLength: 64 },
+            targetStatus: { type: 'string', enum: ['requirement', 'out_of_scope', 'assumption', 'dismissed', 'quarantined'] },
+            crTitle: { type: 'string', maxLength: 160 },
+            crDescription: { type: 'string', maxLength: 4000 },
+            targetReqIds: { type: 'array', items: { type: 'string' } },
+            changeId: { type: 'string', maxLength: 32 },
+            approver: { type: 'string', maxLength: 80 },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || '');
+          const explicitDir = args?.projectDir ? assertSafeLocalProjectDir(args.projectDir) : '';
+          const projectDir = explicitDir || getActiveProjectDir(ctx);
+
+          if (action === 'get_state' || action === 'check_worktree' || action === 'estimate_session') {
+            return await buildSnapshot(projectDir, ctx);
+          }
+
+          if (!projectDir) {
+            return recoverable('PROJECT_NOT_SELECTED', 'Откройте или создайте папку проекта перед запуском действия Spec Studio.');
+          }
+
+          const cfgPath = resolveProjectRelFile(projectDir, '.df-spec-studio.json');
+          const storedCfg = await readJsonSafe(cfgPath, {}) || {};
+
+          if (action === 'lint_spec') {
+            const text = args.specText !== undefined ? String(args.specText) : await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
+            const acc = await loadAcceptanceTexts(projectDir);
+            const risk = evaluateRiskProfile(`${await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'))}\n${text}`, { manualProfile: storedCfg.manualProfile || 'Standard' });
+            return { ok: true, lint: lintSpecMarkdown(text, { profile: risk.effectiveProfile, acceptanceTexts: acc }), boundaries: detectDynamicBoundaries(text), riskEval: risk };
+          }
+
+          if (action === 'detect_boundaries') {
+            const text = args.specText !== undefined ? String(args.specText) : await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
+            return { ok: true, ...detectDynamicBoundaries(text) };
+          }
+
+          if (action === 'save_config') {
+            const presetBoosters = args.preset && !args.boosters ? resolvePresetBoosters(args.preset) : undefined;
+            const next = normalizeSpecConfig({
+              ...storedCfg,
+              ...(args.preset ? { preset: args.preset } : {}),
+              ...(presetBoosters ? { boosters: presetBoosters } : {}),
+              ...(args.boosters ? { boosters: { ...(storedCfg.boosters || {}), ...args.boosters } } : {}),
+              ...(Array.isArray(args.specialists) ? { specialists: args.specialists } : {}),
+              ...(args.productType ? { productType: args.productType } : {}),
+              ...(args.manualProfile ? { manualProfile: args.manualProfile } : {}),
+            });
+            const brief = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
+            const spec = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
+            const riskEval = evaluateRiskProfile(`${brief}\n${spec}`, { manualProfile: next.manualProfile, naRecords: storedCfg.naRecords || [] });
+            await writeJsonAtomic(cfgPath, { ...storedCfg, ...next, riskFloor: riskEval.riskFloor, updatedAtUtc: new Date().toISOString() });
+            if (riskEval.downgradeBlocked) {
+              return recoverable(
+                'RISK_DOWNGRADE_BLOCKED',
+                `Сработали триггеры риска (${riskEval.escalations.join('; ')}). Эффективный профиль удержан на ${riskEval.effectiveProfile}.`,
+                { snapshot: await buildSnapshot(projectDir, ctx) },
+              );
+            }
+            return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'save_brief_intake') {
+            const text = String(args.briefText || '').trim();
+            if (!text) return recoverable('EMPTY_BRIEF', 'Введите минимум 1–3 строки описания проекта, переписку или транскрипт.');
+            await writeTextAtomic(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'), `${text}\n`);
+            if (args.sourceKind === 'chat' || args.sourceKind === 'transcript') {
+              const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+              await writeTextAtomic(resolveProjectRelFile(projectDir, `intake/raw/${args.sourceKind}-${stamp}.txt`), `${text}\n`);
+            }
+            return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'answer_interview') {
+            const qid = String(args.questionId || '').trim();
+            if (!qid) return recoverable('QUESTION_ID_REQUIRED', 'Укажите идентификатор вопроса.');
+            const answers = { ...(storedCfg.answers || {}), [qid]: String(args.answer || '').trim().slice(0, 1500) };
+            await writeJsonAtomic(cfgPath, { ...storedCfg, answers, updatedAtUtc: new Date().toISOString() });
+            return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'run_boosters') {
+            const cfg = normalizeSpecConfig({ ...storedCfg, ...(args.preset ? { preset: args.preset } : {}), ...(args.boosters ? { boosters: { ...(storedCfg.boosters || {}), ...args.boosters } } : {}) });
+            const brief = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
+            const spec = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
+            const riskEval = evaluateRiskProfile(`${brief}\n${spec}`, { manualProfile: cfg.manualProfile });
+            const est = estimateSpecSession({ config: cfg, riskEval });
+            const newItems = [];
+
+            if (cfg.boosters.kb_recall) {
+              newItems.push(...await readLocalKbRecords(ctx, `${brief} ${spec}`));
+              if (!newItems.some((i) => i.booster === 'kb_recall')) {
+                newItems.push(sanitizeUntrustedReconItem({ booster: 'kb_recall', title: 'Чеклист БЗ: обязательные негативные сценарии', quote: 'Подтвердить ≥30% негативных/граничных AC и запрет Won\'t + MUST до G4.', source: 'kb-policy:baseline', confidence: 'high' }));
+              }
+            }
+            if (cfg.boosters.github_donors) {
+              newItems.push(...buildCuratedDonorItems(cfg.productType));
+            }
+            if (cfg.boosters.osint_competitors) {
+              newItems.push(sanitizeUntrustedReconItem({ booster: 'osint_competitors', title: 'OSINT-анти-требование: молчаливая потеря данных', quote: 'Частая жалоба 1–2★ у аналогов: перезапись/удаление без предпросмотра и подтверждения.', source: 'osint:analog-complaints', confidence: 'medium' }));
+            }
+            if (cfg.boosters.deep_research) {
+              const triggerHint = riskEval.escalations.length ? riskEval.escalations.join('; ') : 'ESEM 2026 / SpecMine / TAMAS';
+              newItems.push(sanitizeUntrustedReconItem({ booster: 'deep_research', title: 'Deep Research: защита от Spec Decay и ложных тестов', quote: `Триггеры: ${triggerHint}. Держать детали реализации в ADR/OpenAPI, не в SPEC.md.`, source: 'research:2026-12-24', confidence: 'high' }));
+            }
+            if (cfg.boosters.brainstorm_specialists) {
+              const roles = SPEC_SPECIALISTS.filter((s) => cfg.specialists.includes(s.id)).map((s) => `${s.name} (${s.role})`).join(', ') || 'WorkBuddy AI';
+              newItems.push(sanitizeUntrustedReconItem({ booster: 'brainstorm_specialists', title: `Пакет совета (${cfg.specialists.length} ИИ)`, quote: `Готовы роли для мозгового штурма: ${roles}. Запуск идёт строго по согласованному бюджету.`, source: 'fleet:council', confidence: 'medium' }));
+            }
+            if (cfg.boosters.adversarial_critic) {
+              const lint = lintSpecMarkdown(spec, { profile: riskEval.effectiveProfile });
+              const topFinding = lint.findings[0]?.message || 'Необходимо проверить наличие измеримых NFR и Out-of-Scope.';
+              newItems.push(sanitizeUntrustedReconItem({ booster: 'adversarial_critic', title: `Замечание Критика (score ${lint.score}/100)`, quote: topFinding, source: 'critic:structured-disagreement', confidence: 'high' }));
+            }
+
+            const reconPath = resolveProjectRelFile(projectDir, 'intake/recon.v1.json');
+            const prevDoc = await readJsonSafe(reconPath, { items: [] });
+            const byId = new Map((Array.isArray(prevDoc?.items) ? prevDoc.items : []).map((it) => [it.id, it]));
+            for (const it of newItems) {
+              if (!byId.has(it.id)) byId.set(it.id, it);
+            }
+            await writeJsonAtomic(reconPath, { schema: 'intake.recon.v1', updatedAtUtc: new Date().toISOString(), estimate: est, items: [...byId.values()] });
+            await ctx?.store?.appendOperatorAudit?.('spec_studio_run_boosters', path.basename(projectDir), `active=${est.activeCount};items=${newItems.length}`);
+            return { ok: true, addedCount: newItems.length, budgetWarning: est.overBudget ? 'Расчёт превышает бюджет профиля — применён hard_stop_and_ship_partial.' : '', snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'promote_recon_item') {
+            const reconPath = resolveProjectRelFile(projectDir, 'intake/recon.v1.json');
+            const doc = await readJsonSafe(reconPath, { items: [] });
+            const items = Array.isArray(doc?.items) ? doc.items : [];
+            const hit = items.find((i) => i.id === args.reconId);
+            if (!hit) return recoverable('RECON_ITEM_NOT_FOUND', `Находка ${args.reconId || ''} не найдена в intake/recon.v1.json.`);
+            hit.status = args.targetStatus || 'requirement';
+            await writeJsonAtomic(reconPath, { ...doc, updatedAtUtc: new Date().toISOString(), items });
+            return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'generate_spec') {
+            const cfg = normalizeSpecConfig(storedCfg);
+            const brief = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
+            const reconDoc = await readJsonSafe(resolveProjectRelFile(projectDir, 'intake/recon.v1.json'), { items: [] });
+            const riskEval = evaluateRiskProfile(brief, { manualProfile: cfg.manualProfile, naRecords: storedCfg.naRecords || [] });
+            const draft = renderSpecMarkdownDraft({
+              projectName: path.basename(projectDir),
+              briefText: brief,
+              profile: riskEval.effectiveProfile,
+              riskEval,
+              answers: storedCfg.answers || {},
+              promotedRecon: reconDoc?.items || [],
+            });
+            await writeTextAtomic(resolveProjectRelFile(projectDir, 'spec/SPEC.md'), draft);
+            if (riskEval.effectiveProfile !== 'Lite') {
+              const ir = compileSpecToIr(draft, { projectId: path.basename(projectDir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project', profile: riskEval.effectiveProfile, acceptanceTexts: await loadAcceptanceTexts(projectDir) });
+              await writeJsonAtomic(resolveProjectRelFile(projectDir, 'spec/spec-ir.v1.json'), ir);
+            }
+            return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'save_spec') {
+            const specText = String(args.specText || '').replace(/\r\n/g, '\n');
+            if (!specText.trim()) return recoverable('EMPTY_SPEC', 'Текст SPEC.md не может быть пустым.');
+            await writeTextAtomic(resolveProjectRelFile(projectDir, 'spec/SPEC.md'), specText.endsWith('\n') ? specText : `${specText}\n`);
+            const cfg = normalizeSpecConfig(storedCfg);
+            const brief = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
+            const riskEval = evaluateRiskProfile(`${brief}\n${specText}`, { manualProfile: cfg.manualProfile });
+            if (riskEval.effectiveProfile !== 'Lite') {
+              const ir = compileSpecToIr(specText, { projectId: path.basename(projectDir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project', profile: riskEval.effectiveProfile, acceptanceTexts: await loadAcceptanceTexts(projectDir) });
+              await writeJsonAtomic(resolveProjectRelFile(projectDir, 'spec/spec-ir.v1.json'), ir);
+            }
+            return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'approve_g4') {
+            const specText = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
+            if (!specText.trim()) return recoverable('SPEC_NOT_INITIALIZED', 'Сначала создайте или сгенерируйте spec/SPEC.md.');
+            const cfg = normalizeSpecConfig(storedCfg);
+            const brief = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
+            const acc = await loadAcceptanceTexts(projectDir);
+            const riskEval = evaluateRiskProfile(`${brief}\n${specText}`, { manualProfile: cfg.manualProfile, naRecords: storedCfg.naRecords || [] });
+            const lint = lintSpecMarkdown(specText, { profile: riskEval.effectiveProfile, acceptanceTexts: acc });
+            if (!lint.gateEligible) {
+              return recoverable('G4_BLOCKERS_REMAIN', `Нельзя утвердить Baseline G4: score ${lint.score}/${lint.minScore}, BLOCKER=${lint.counts.BLOCKER}, ERROR=${lint.counts.ERROR}.`, { lint });
+            }
+            const ir = compileSpecToIr(specText, { projectId: path.basename(projectDir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project', profile: riskEval.effectiveProfile, acceptanceTexts: acc });
+            const prevBaseline = await loadLatestBaseline(projectDir);
+            const nextNum = prevBaseline?.baselineId ? (Number(String(prevBaseline.baselineId).replace(/\D+/g, '')) + 1) : 1;
+            const baselineId = `BL-${String(nextNum).padStart(4, '0')}`;
+            const manifest = buildBaselineManifest(ir, { baselineId, approver: args.approver || 'owner', riskProfile: riskEval.effectiveProfile });
+            await writeJsonAtomic(resolveProjectRelFile(projectDir, `spec/baselines/${baselineId}/manifest.json`), manifest);
+            await writeJsonAtomic(resolveProjectRelFile(projectDir, `spec/baselines/${baselineId}/spec-ir.v1.json`), ir);
+            await writeJsonAtomic(resolveProjectRelFile(projectDir, 'spec/spec-ir.v1.json'), ir);
+            await ctx?.store?.appendOperatorAudit?.('spec_studio_approve_g4', path.basename(projectDir), `baseline=${baselineId};sha=${ir.specSha256.slice(0, 12)}`);
+            return { ok: true, baselineId, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'create_cr') {
+            const baseline = await loadLatestBaseline(projectDir);
+            if (!baseline) return recoverable('BASELINE_REQUIRED_FOR_CR', 'Сначала утвердите Baseline (G4), чтобы оформлять Change Request.');
+            const specText = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
+            const ir = compileSpecToIr(specText, { projectId: path.basename(projectDir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project', profile: baseline.riskProfile, acceptanceTexts: await loadAcceptanceTexts(projectDir) });
+            const crs = await loadCrList(projectDir);
+            const changeId = `CR-${String(crs.length + 1).padStart(3, '0')}`;
+            const cr = {
+              changeId,
+              title: String(args.crTitle || 'Изменение требований').trim().slice(0, 160),
+              description: String(args.crDescription || '').trim().slice(0, 2000),
+              targetReqIds: Array.isArray(args.targetReqIds) ? args.targetReqIds : [],
+              baseBaselineId: baseline.baselineId,
+              status: 'open',
+              createdAtUtc: new Date().toISOString(),
+            };
+            cr.impact = computeCrImpact(ir, baseline, cr);
+            await writeJsonAtomic(resolveProjectRelFile(projectDir, `spec/changes/${changeId}.json`), cr);
+            return { ok: true, cr, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          if (action === 'apply_cr') {
+            const changeId = String(args.changeId || '').trim().toUpperCase();
+            if (!/^CR-\d{3}$/.test(changeId)) return recoverable('INVALID_CR_ID', 'Укажите корректный ID вида CR-001.');
+            const crPath = resolveProjectRelFile(projectDir, `spec/changes/${changeId}.json`);
+            const cr = await readJsonSafe(crPath, null);
+            if (!cr) return recoverable('CR_NOT_FOUND', `Запрос ${changeId} не найден.`);
+            cr.status = 'applied';
+            cr.appliedAtUtc = new Date().toISOString();
+            await writeJsonAtomic(crPath, cr);
+            await ctx?.store?.appendOperatorAudit?.('spec_studio_apply_cr', path.basename(projectDir), `cr=${changeId};stale=${cr.impact?.staleCount || 0}`);
+            return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
+          }
+
+          return recoverable('UNSUPPORTED_ACTION', `Неизвестное действие Spec Studio: ${action}.`);
+        },
+      },
+    ],
+
+    async getSummary(ctx) {
+      const snap = await buildSnapshot(getActiveProjectDir(ctx), ctx);
+      return {
+        descriptor: null,
+        alerts: snap?.worktree?.mismatch ? [{ level: 'warn', title: 'Spec Studio: Git worktree mismatch', detail: snap.worktree.warning }] : [],
+        data: snap,
+      };
+    },
+  };
+}

@@ -11,6 +11,7 @@
     "control-center/src/core/todo-exporters.mjs",
     "control-center/src/core/todo-nlp.mjs",
     "control-center/src/core/claim-grounding.mjs",
-    "control-center/src/core/kb-contradiction-guard.mjs"
+    "control-center/src/core/kb-contradiction-guard.mjs",
+    "control-center/src/core/spec-studio-catalog.mjs"
   ]
 }

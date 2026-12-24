@@ -15,7 +15,7 @@ import { shouldShowSharedKbGate } from './views/shared-kb-gate.mjs';
 import { taskContext } from './views/skills-rules.mjs';
 import { OPERATOR_SCREENS, renderOperatorWorkbench } from './views/operator-desk-view.mjs';
 import { renderGlobalLimitAlertRibbon } from './views/fleet-limit-alerts.mjs';
-import { renderCreateProjectView, renderMinimalWorkspace, renderModeHeaderControls } from './views/minimal-mode-view.mjs';
+import { renderCreateProjectView, renderMinimalWorkspace, renderModeHeaderControls, renderSpecStudioView } from './views/minimal-mode-view.mjs';
 import './views/ai-dialog-view.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
@@ -69,7 +69,7 @@ function applyDesignSystemAttrs(dashboard) {
 const state = {
   dashboard: null,
   viewMode: readSavedViewMode(),
-  minimalTab: 'fleet', createProjectMode: false,
+  minimalTab: 'fleet', createProjectMode: false, specStudioMode: false,
   workspaceModalOpen: false,
   quotaModalProviderId: '',
   dsQuickModalOpen: false,
@@ -516,7 +516,7 @@ function render() {
   const activeGroupObj = groups.find((g) => g.id === activeGroupId) || groups[0];
   const groupModules = modules.filter((m) => (m.group || 'projects') === activeGroupId);
   const viewPlugin = getView(activeMod?.id || 'mission-control');
-  const bodyHtml = state.operatorMode ? renderOperatorWorkbench(d, state) : (state.createProjectMode ? renderCreateProjectView(d, state) : (viewPlugin ? viewPlugin.render(state) : '<div class="section-sub">Раздел не зарегистрирован.</div>'));
+  const bodyHtml = state.operatorMode ? renderOperatorWorkbench(d, state) : (state.specStudioMode ? renderSpecStudioView(d, state) : (state.createProjectMode ? renderCreateProjectView(d, state) : (viewPlugin ? viewPlugin.render(state) : '<div class="section-sub">Раздел не зарегистрирован.</div>')));
   const themeLabels = {
     auto: `${dfIcon('contrast', { size: 13 })} Auto`,
     light: `${dfIcon('sun', { size: 13 })} Светлая`,
@@ -554,7 +554,7 @@ function render() {
             <div><div class="cc-brand-title">DF Control Center</div><div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.27')}</div></div>
           </div>
           ${isCalmMin ? '' : `<nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
-            ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}"><span>${esc(g.icon || '•')}</span><span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}
+            ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}"><span>${esc(g.icon || '•')}</span><span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}
             <button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF"><span>📜</span><span>SKILLS &amp; RULES</span></button>
           </nav>`}
         </div>
@@ -583,8 +583,9 @@ function render() {
           <button class="cmdk-trigger" data-action="open-cmdk"><span>🔎 Поиск...</span><span class="kbd">Ctrl+K</span></button>
           <div class="nav-group">
             <div class="nav-group-label">Подразделы (${groupModules.length})</div>
-            ${groupModules.map((m) => `<button class="nav-item ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}"><span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}</button>`).join('')}
+            ${groupModules.map((m) => `<button class="nav-item ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode && !state.specStudioMode ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}"><span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}</button>`).join('')}
             <button type="button" class="nav-item ${state.createProjectMode && !state.operatorMode ? 'active' : ''}" data-action="open-create-project"><span class="nav-item-left"><span class="nav-icon">${dfIcon('plus')}</span><span>Создать проект</span></span></button>
+            <button type="button" class="nav-item ${state.specStudioMode && !state.operatorMode ? 'active' : ''}" data-action="open-spec-studio"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code')}</span><span>Spec Studio (ТЗ)</span></span></button>
             <button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">📜</span><span>SKILLS and RULES</span></span></button>
           </div>
 
@@ -599,16 +600,17 @@ function render() {
           <div class="cc-subbar">
             <div class="cc-view-heading">
               <div class="cc-view-title">
-                <span>${state.createProjectMode && !state.operatorMode ? `${dfIcon('plus')} Создать проект` : `${esc(activeMod?.icon || '•')} ${esc(activeMod?.title || d.product)}`}</span>
+                <span>${state.specStudioMode && !state.operatorMode ? `${dfIcon('file-code')} Spec Studio (ТЗ)` : (state.createProjectMode && !state.operatorMode ? `${dfIcon('plus')} Создать проект` : `${esc(activeMod?.icon || '•')} ${esc(activeMod?.title || d.product)}`)}</span>
                 ${mc.queuePaused ? '<span class="pill pill-warn">ПАУЗА ОЧЕРЕДИ</span>' : '<span class="pill pill-ok">ОНЛАЙН</span>'}
               </div>
-              <div class="cc-view-desc">${esc(state.createProjectMode && !state.operatorMode ? 'Новый проект, GitHub-репозиторий, стек, Design Studio и план/бюджет' : (activeMod?.description || ''))}</div>
+              <div class="cc-view-desc">${esc(state.specStudioMode && !state.operatorMode ? 'Бриф, 6 усилений (ВКЛ/ВЫКЛ), карантин TAMAS, Spec Linter v2, Baseline и CR' : (state.createProjectMode && !state.operatorMode ? 'Новый проект, GitHub-репозиторий, стек, Design Studio и план/бюджет' : (activeMod?.description || '')))}</div>
             </div>
           </div>
 
           <nav class="cc-compact-nav" aria-label="Подразделы">
-            ${groupModules.map((m) => `<button class="btn btn-sm ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}</button>`).join('')}
+            ${groupModules.map((m) => `<button class="btn btn-sm ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode && !state.specStudioMode ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}</button>`).join('')}
             <button type="button" class="btn btn-sm ${state.createProjectMode && !state.operatorMode ? 'btn-primary' : ''}" data-action="open-create-project">+ Создать проект</button>
+            <button type="button" class="btn btn-sm ${state.specStudioMode && !state.operatorMode ? 'btn-primary' : ''}" data-action="open-spec-studio">Spec Studio</button>
           </nav>
 
           <main class="cc-content" role="main">${bodyHtml}</main>
