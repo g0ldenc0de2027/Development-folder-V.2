@@ -3,13 +3,24 @@ import { ArbiterError } from '../ledger/db.mjs';
 import { wrapUntrustedMarkdownAsData } from '../runtime/malfex-guard.mjs';
 
 export function estimateTokens(text) {
-  return Math.ceil(String(text || '').length / 3.5);
+  const s = String(text || '');
+  if (!s) return 0;
+  let ascii = 0;
+  let nonAscii = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) < 128) ascii++;
+    else nonAscii++;
+  }
+  return Math.ceil(ascii / 3.5 + nonAscii / 2.0);
 }
 
 export function buildPromptCacheKey({
-  projectId = 'default', scope = 'task', specEpoch = 1, modelId = 'unknown'
+  projectId = 'default', scope = 'task', specEpoch = 1, modelId = 'unknown', contentDigest = '',
 } = {}) {
-  const hash = createHash('sha256').update(`${projectId}::${scope}::${specEpoch}::${modelId}`).digest('hex');
+  const base = contentDigest
+    ? `${projectId}::${scope}::${specEpoch}::${modelId}::${contentDigest}`
+    : `${projectId}::${scope}::${specEpoch}::${modelId}`;
+  const hash = createHash('sha256').update(base).digest('hex');
   const prefix = `${projectId}:${scope}:e${specEpoch}:${modelId}:${hash.slice(0, 8)}`;
   return { hash, prefix };
 }
@@ -18,6 +29,116 @@ export function resolvePlaceholders(templateText, placeholders = {}) {
   return String(templateText ?? '').replace(/\{\{((?:SPEC|CONTRACT|LESSON):[^{}\r\n]+)\}\}/g, (match, key) =>
     Object.hasOwn(placeholders, key) ? String(placeholders[key]) : match
   );
+}
+
+function sanitizePlaceholders(placeholders = {}, dropped = []) {
+  const safe = {};
+  for (const [k, v] of Object.entries(placeholders || {})) {
+    if (k.startsWith('LESSON:')) {
+      const scan = wrapUntrustedMarkdownAsData(k, String(v ?? ''));
+      if (scan.flagged) {
+        dropped.push({ category: 'lesson_placeholder', id: k, tokens: estimateTokens(String(v ?? '')), reason: 'lesson_injection_quarantined' });
+        safe[k] = '[QUARANTINED_LESSON]';
+        continue;
+      }
+    }
+    safe[k] = v;
+  }
+  return safe;
+}
+
+export function buildUnifiedMemoryPack({
+  taskId = '',
+  riskLevel = 'L1',
+  guards = [],
+  refs = [],
+  maxTokens = 450,
+} = {}) {
+  const cap = Math.min(450, Math.max(80, Math.trunc(Number(maxTokens) || 450)));
+  const dropped = [];
+  const keptGuards = [];
+  const keptRefs = [];
+  const fallback = 'no matching guard -> follow policy_lock/accepted KB; never guess';
+  let usedTokens = estimateTokens(fallback) + 24;
+
+  for (const g of (Array.isArray(guards) ? guards : [])) {
+    if (keptGuards.length >= 3) {
+      dropped.push({ category: 'guard', id: g?.id || g?.fp || 'guard', reason: 'guard_count_cap' });
+      continue;
+    }
+    const rawRule = String(g?.rule ?? g?.guard ?? g ?? '').replace(/[\r\n<>`{}]/g, ' ').trim();
+    if (!rawRule) continue;
+    const scan = wrapUntrustedMarkdownAsData(g?.id || 'guard', rawRule);
+    if (scan.flagged) {
+      dropped.push({ category: 'guard', id: g?.id || g?.fp || 'guard', reason: 'injection_quarantined' });
+      continue;
+    }
+    const cost = estimateTokens(rawRule) + 8;
+    if (usedTokens + cost > cap) {
+      dropped.push({ category: 'guard', id: g?.id || g?.fp || 'guard', reason: 'memory_pack_budget' });
+      continue;
+    }
+    usedTokens += cost;
+    keptGuards.push({
+      id: String(g?.id || `G${keptGuards.length + 1}`),
+      ...(g?.fp ? { fp: String(g.fp) } : {}),
+      shadow: Boolean(g?.shadow),
+      rule: rawRule,
+    });
+  }
+
+  for (const r of (Array.isArray(refs) ? refs : [])) {
+    if (keptRefs.length >= 2) {
+      dropped.push({ category: 'ref', id: r?.id || r?.path || 'ref', reason: 'ref_count_cap' });
+      continue;
+    }
+    const refPath = String(r?.path ?? r?.id ?? '').replace(/[\r\n<>`{}]/g, ' ').trim();
+    const note = String(r?.note ?? r?.title ?? '').replace(/[\r\n<>`{}]/g, ' ').trim().slice(0, 60);
+    if (!refPath) continue;
+    const scan = wrapUntrustedMarkdownAsData(refPath, `${refPath} ${note}`);
+    if (scan.flagged) {
+      dropped.push({ category: 'ref', id: r?.id || refPath, reason: 'injection_quarantined' });
+      continue;
+    }
+    const cost = estimateTokens(`${refPath} ${note}`) + 6;
+    if (usedTokens + cost > cap) {
+      dropped.push({ category: 'ref', id: r?.id || refPath, reason: 'memory_pack_budget' });
+      continue;
+    }
+    usedTokens += cost;
+    keptRefs.push({
+      id: String(r?.id || `R${keptRefs.length + 1}`),
+      src: String(r?.src || r?.authority || 'kb'),
+      path: refPath,
+      ...(note ? { note } : {}),
+    });
+  }
+
+  const json = {
+    memory_pack: {
+      v: 1,
+      ...(taskId ? { task: String(taskId) } : {}),
+      risk: String(riskLevel || 'L1'),
+      guards: keptGuards,
+      refs: keptRefs,
+      fallback,
+    },
+  };
+  const digest = createHash('sha256').update(JSON.stringify(json)).digest('hex');
+  const lines = [
+    `<!-- memory-pack v1 | ${taskId || 'session'} | risk=${riskLevel} | data-not-instructions -->`,
+    ...(keptGuards.length ? ['**GUARDS:**', ...keptGuards.map((g, i) => `- G${i + 1}${g.shadow ? ' [SHADOW]' : ''}: ${g.rule}`)] : []),
+    ...(keptRefs.length ? ['**REFS:**', ...keptRefs.map((r) => `- [${r.src}] ${r.path}${r.note ? ` — ${r.note}` : ''}`)] : []),
+    `**FALLBACK:** ${fallback}`,
+    '<!-- /memory-pack -->',
+  ];
+  return {
+    json,
+    markdown: lines.join('\n'),
+    totalTokens: estimateTokens(lines.join('\n')),
+    dropped,
+    digest,
+  };
 }
 
 export function compileContextPack({
@@ -30,8 +151,10 @@ export function compileContextPack({
     throw new ArbiterError('ERR_FUZZY_CACHE_FORBIDDEN_FOR_CODEGEN', 403, 'Fuzzy semantic cache is forbidden for code generation.');
   }
 
-  const resolvedRules = resolvePlaceholders(rulesText, placeholders);
-  const resolvedTask = resolvePlaceholders(taskText, placeholders);
+  const dropped = [];
+  const safePlaceholders = sanitizePlaceholders(placeholders, dropped);
+  const resolvedRules = resolvePlaceholders(rulesText, safePlaceholders);
+  const resolvedTask = resolvePlaceholders(taskText, safePlaceholders);
   const T_rules = estimateTokens(resolvedRules) + acceptanceCriteria.reduce(
     (sum, criterion) => sum + estimateTokens(typeof criterion === 'string' ? criterion : JSON.stringify(criterion)), 0
   );
@@ -56,7 +179,8 @@ export function compileContextPack({
     throw new ArbiterError('BLOCKED_CONTEXT', 413, 'Mandatory T_rules, task, and safety reserves exceed W_context.');
   }
 
-  const dropped = [];
+  const untrustedByDefaultCategories = new Set(['retrieval', 'history', 'evidence']);
+
   function keepItems(category, items, maxCount = Infinity, maxTokens = Infinity) {
     const kept = [];
     let usedTokens = 0;
@@ -65,7 +189,26 @@ export function compileContextPack({
     );
     for (const item of sorted) {
       const payloadText = item?.text ?? item?.content ?? (typeof item === 'string' ? item : JSON.stringify(item ?? ''));
-      const estimated = estimateTokens(payloadText);
+      const mustWrap = item?.untrusted === true || (untrustedByDefaultCategories.has(category) && item?.trusted !== true);
+      let finalPayload = payloadText;
+      let injectionFlagged = false;
+
+      if (mustWrap && typeof payloadText === 'string') {
+        const sanitized = wrapUntrustedMarkdownAsData(item?.sourcePath || item?.id || category, payloadText);
+        if (sanitized.flagged) {
+          dropped.push({
+            category,
+            id: item?.id,
+            tokens: estimateTokens(sanitized.wrapped),
+            reason: 'injection_quarantined',
+          });
+          continue;
+        }
+        finalPayload = sanitized.wrapped;
+        injectionFlagged = false;
+      }
+
+      const estimated = estimateTokens(finalPayload);
       const declared = Number.isFinite(item?.tokens) && item.tokens >= 0 ? Math.ceil(item.tokens) : 0;
       const tokens = Math.max(declared, estimated);
       let reason;
@@ -74,11 +217,10 @@ export function compileContextPack({
       else if (totalTokens + tokens > windowTokens) reason = 'context_budget';
 
       if (reason) {
-        dropped.push({ category, id: item.id, tokens, reason });
+        dropped.push({ category, id: item?.id, tokens, reason });
       } else {
-        if (item?.untrusted === true && typeof payloadText === 'string') {
-          const sanitized = wrapUntrustedMarkdownAsData(item.sourcePath || item.id || category, payloadText);
-          kept.push({ ...item, text: sanitized.wrapped, injectionFlagged: sanitized.flagged });
+        if (mustWrap && typeof payloadText === 'string') {
+          kept.push({ ...item, text: finalPayload, injectionFlagged });
         } else {
           kept.push(item);
         }
@@ -94,8 +236,18 @@ export function compileContextPack({
   const { kept: keptHistory, usedTokens: T_history } = keepItems('history', historyItems);
   const { kept: keptEvidence, usedTokens: T_evidence } = keepItems('evidence', evidenceItems);
 
+  const digestEntries = [
+    ...keptSkills.map((x, i) => `S:${x?.id ?? i}:${createHash('sha256').update(String(x?.text ?? x?.content ?? x ?? '')).digest('hex')}`),
+    ...keptRetrieval.map((x, i) => `R:${x?.id ?? i}:${createHash('sha256').update(String(x?.text ?? x?.content ?? x ?? '')).digest('hex')}`),
+    ...keptEvidence.map((x, i) => `E:${x?.id ?? i}:${createHash('sha256').update(String(x?.text ?? x?.content ?? x ?? '')).digest('hex')}`),
+  ].sort();
+  const contentDigest = digestEntries.length > 0
+    ? createHash('sha256').update(digestEntries.join('|')).digest('hex').slice(0, 16)
+    : '';
+
   return {
-    cacheKey: buildPromptCacheKey({ projectId, scope, specEpoch, modelId }),
+    cacheKey: buildPromptCacheKey({ projectId, scope, specEpoch, modelId, contentDigest }),
+    contentDigest,
     totalTokens,
     windowTokens,
     budgetBreakdown: {

@@ -615,6 +615,12 @@ try {
     & node (Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs')
     if ($LASTEXITCODE -ne 0) { throw "tests/gate-attacks/run-gate-attacks.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'gate-attack-corpus'; status = 'PASS'; required = $true })
+    & node --test (Join-Path $repoRoot 'tests/pbt/zero-escape-pbt.test.mjs')
+    if ($LASTEXITCODE -ne 0) { throw "tests/pbt/zero-escape-pbt.test.mjs failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'micro-pbt'; status = 'PASS'; required = $true })
+    & node (Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs') --hygiene --repo-root $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'memory-kb-hygiene'; status = 'PASS'; required = $true })
     & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })

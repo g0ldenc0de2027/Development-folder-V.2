@@ -1,7 +1,7 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { SHARED_VAULT_MANIFEST } from './shared-kb-vault.mjs';
@@ -174,12 +174,14 @@ async function findLegacyArchivedDecision(kbRoot, inboxDir, cleanId) {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const ent of entries) {
       if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.json')) continue;
+      const stem = ent.name.replace(/\.json$/i, '');
+      if (stem !== cleanId) continue;
       const full = path.join(dir, ent.name);
       try {
         const lst = await fs.lstat(full);
         if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_INBOX_FILE_BYTES) continue;
         const obj = JSON.parse((await fs.readFile(full, 'utf8')).replace(/^\uFEFF/, ''));
-        const objId = String(obj?.id || ent.name.replace(/\.json$/i, '')).trim();
+        const objId = String(obj?.id || stem).trim();
         if (objId === cleanId) {
           return {
             id: cleanId,
@@ -534,17 +536,35 @@ async function finishInboxClaim({ kbRoot, inboxDir, cleanId, cleanDecision, srcP
   };
 }
 
-export async function runSharedKbRebind(kbRoot) {
+export async function runSharedKbRebind(kbRoot, { expectedSha256 = '' } = {}) {
   if (!kbRoot) throw new Error('KB_SHARED_UNAVAILABLE');
   const full = path.resolve(kbRoot);
+  const manifestPath = path.join(full, SHARED_VAULT_MANIFEST);
   const rebindPs1 = path.join(full, 'scripts', 'rebind-vault.ps1');
-  if (!fsSync.existsSync(path.join(full, SHARED_VAULT_MANIFEST)) || !fsSync.existsSync(rebindPs1)) {
+  if (!fsSync.existsSync(manifestPath) || !fsSync.existsSync(rebindPs1)) {
     throw new Error('REBIND_SCRIPT_NOT_FOUND');
   }
   assertNoSymlinkChain(full, ['scripts', 'rebind-vault.ps1']);
   const lstat = fsSync.lstatSync(rebindPs1);
   if (!lstat.isFile() || lstat.isSymbolicLink()) {
     throw new Error('REBIND_SCRIPT_REPARSE_BLOCKED');
+  }
+  let manifestPin = '';
+  try {
+    const manifestObj = JSON.parse(fsSync.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+    if (typeof manifestObj?.rebindScriptSha256 === 'string') {
+      manifestPin = manifestObj.rebindScriptSha256.trim().toLowerCase();
+    }
+  } catch { /* manifest validation handled elsewhere */ }
+  const requiredSha = String(expectedSha256 || manifestPin || '').trim().toLowerCase();
+  if (requiredSha) {
+    if (!/^[0-9a-f]{64}$/.test(requiredSha)) {
+      throw new Error('REBIND_SCRIPT_INTEGRITY_FAILED');
+    }
+    const actualSha = createHash('sha256').update(fsSync.readFileSync(rebindPs1)).digest('hex');
+    if (actualSha !== requiredSha) {
+      throw new Error('REBIND_SCRIPT_INTEGRITY_FAILED');
+    }
   }
   const pwshBin = resolvePwshExecutable();
   const { stdout, stderr } = await execFileAsync(

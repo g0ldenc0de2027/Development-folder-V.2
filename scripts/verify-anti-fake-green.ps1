@@ -17,11 +17,11 @@ $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 # G-05 forbidden patterns (never self-block docs/fixtures via allowlist!)
 $G05Rules = @(
-    @{ Id = 'G05-PASS-WITH-NO-TESTS'; Pattern = '--passWithNoTests'; Message = 'Masks empty test suites' },
-    @{ Id = 'G05-OR-TRUE'; Pattern = '\|\|\s*true\b'; Message = 'Swallows command failure exit code' },
-    @{ Id = 'G05-CONTINUE-ON-ERROR'; Pattern = 'continue-on-error\s*:\s*true'; Message = 'Silently ignores CI step failure' },
-    @{ Id = 'G05-IF-FALSE'; Pattern = '(?m)^\s*if\s*:\s*false\s*$'; Message = 'Disables CI job silently' },
-    @{ Id = 'G05-NO-VERIFY'; Pattern = '--no-verify\b'; Message = 'Bypasses git hooks' },
+    @{ Id = 'G05-PASS-WITH-NO-TESTS'; Pattern = '(?i)--passWithNoTests'; Message = 'Masks empty test suites' },
+    @{ Id = 'G05-OR-TRUE'; Pattern = '(?i)\|\|\s*(?:true|\$true|:)\b'; Message = 'Swallows command failure exit code' },
+    @{ Id = 'G05-CONTINUE-ON-ERROR'; Pattern = '(?i)continue-on-error\s*:\s*(?:[''"]?true[''"]?|\$\{\{\s*true\s*\}\})'; Message = 'Silently ignores CI step failure' },
+    @{ Id = 'G05-IF-FALSE'; Pattern = '(?im)^\s*if\s*:\s*(?:[''"]?false[''"]?|\$\{\{\s*false\s*\}\})\s*(?:#.*)?$'; Message = 'Disables CI job silently' },
+    @{ Id = 'G05-NO-VERIFY'; Pattern = '(?i)--no-verify\b'; Message = 'Bypasses git hooks' },
     @{ Id = 'G05-PR-TARGET'; Pattern = '\bpull_request_target\b'; Message = 'Dangerous privileged PR trigger' },
     @{ Id = 'G05-TLS-ENV-DISABLE'; Pattern = 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[''"]?0'; Message = 'Disables TLS verification globally' },
     @{ Id = 'G05-TLS-REJECT-FALSE'; Pattern = 'rejectUnauthorized\s*:\s*false'; Message = 'Disables TLS certificate check' },
@@ -51,7 +51,17 @@ $ReviewedAddTypePaths = @(
 )
 
 function Test-AllowlistedPath([string]$RelPath) {
-    $norm = $RelPath.Replace('\','/').TrimStart('/')
+    $raw = $RelPath.Replace('\', '/')
+    $parts = [Collections.Generic.List[string]]::new()
+    foreach ($seg in ($raw -split '/')) {
+        if ([string]::IsNullOrEmpty($seg) -or $seg -ceq '.') { continue }
+        if ($seg -ceq '..') {
+            if ($parts.Count -gt 0) { $parts.RemoveAt($parts.Count - 1) }
+            continue
+        }
+        $parts.Add($seg)
+    }
+    $norm = ($parts -join '/')
     foreach ($exact in $AllowlistExactFiles) {
         if ($norm -ieq $exact) { return $true }
     }
@@ -89,8 +99,14 @@ function Invoke-G04PsAstScanContent([string]$RelPath, [string]$Content, [bool]$C
     $cmds = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
     foreach ($cmd in $cmds) {
         $name = $cmd.GetCommandName()
+        $cmdExtent = $cmd.Extent.Text
         if ($name -ieq 'Invoke-Expression' -or $name -ieq 'iex') {
             $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-IEX'; file = $RelPath; message = 'Invoke-Expression is forbidden' })
+        } elseif ($null -eq $name -and $cmd.InvocationOperator -in @([System.Management.Automation.Language.TokenKind]::Ampersand, [System.Management.Automation.Language.TokenKind]::Dot)) {
+            $collapsed = ($cmdExtent -replace '[''"`\+\s]+', '')
+            if ($collapsed -match '(?i)Invoke-?Expression|\[scriptblock\]::Create') {
+                $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-IEX'; file = $RelPath; message = 'Indirect Invoke-Expression / scriptblock::Create is forbidden' })
+            }
         }
         if ($name -ieq 'Add-Type' -and -not $isReviewedAddType) {
             # Safe form is strictly: Add-Type -AssemblyName <val> (no inline compilation, LiteralPath, positional, or splat).
@@ -109,11 +125,10 @@ function Invoke-G04PsAstScanContent([string]$RelPath, [string]$Content, [bool]$C
                 $hits.Add([pscustomobject]@{ ruleId = 'G04-NO-ADD-TYPE'; file = $RelPath; message = 'Inline Add-Type compilation requires explicit security review' })
             }
         }
-        # Catch -EncodedCommand on pwsh/powershell directly, via Start-Process, or via variable invocation (& $ps)
+        # Catch -EncodedCommand on pwsh/powershell directly, via Start-Process (incl. -FilePath $ps -ArgumentList '-enc'), or via variable invocation (& $ps)
         $isEncodedTarget = ($null -ne $name -and $name -match '(?i)(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$')
         if (-not $isEncodedTarget -and $name -ieq 'Start-Process') {
-            $cmdText = $cmd.Extent.Text
-            if ($cmdText -match '(?i)\b(?:pwsh|powershell)(?:\.exe)?\b') {
+            if ($cmdExtent -match '(?i)\b(?:pwsh|powershell)(?:\.exe)?\b' -or $cmdExtent -match '(?i)-ArgumentList\b.*-enc') {
                 $isEncodedTarget = $true
             }
         }

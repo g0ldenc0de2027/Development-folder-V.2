@@ -608,5 +608,51 @@
   "exceptionsRatchetCap": 0,
   "exceptionWarningDays": 7,
   "exceptions": [],
-  "escapedDefects": []
+  "escapedDefects": [
+    {
+      "defectId": "ESC-A3-G01-PROTO",
+      "primaryClassId": "CLS-ARCH-BUDGET",
+      "failureLayer": "orchestration",
+      "severity": "P0",
+      "foundIn": "A3-2026-12-23",
+      "closedBy": "T-521+T-525",
+      "regressionTestId": "tests/gate-attacks/run-gate-attacks.mjs"
+    },
+    {
+      "defectId": "ESC-A3-MALFEX-P2-REPLAY",
+      "primaryClassId": "CLS-AUTH-FAILOPEN",
+      "failureLayer": "generation",
+      "severity": "P1",
+      "foundIn": "A3-2026-12-23",
+      "closedBy": "T-521+T-525",
+      "regressionTestId": "tests/gate-attacks/run-gate-attacks.mjs"
+    },
+    {
+      "defectId": "ESC-A3-CTX-UNTRUSTED",
+      "primaryClassId": "CLS-EXEC-INJECTION",
+      "failureLayer": "context",
+      "severity": "P1",
+      "foundIn": "ZE4-2026-12-24",
+      "closedBy": "T-525",
+      "regressionTestId": "tests/gate-attacks/run-gate-attacks.mjs"
+    },
+    {
+      "defectId": "ESC-A3-AFG-TRAVERSAL",
+      "primaryClassId": "CLS-PATH-TRAVERSAL",
+      "failureLayer": "orchestration",
+      "severity": "P1",
+      "foundIn": "ZE4-2026-12-24",
+      "closedBy": "T-525",
+      "regressionTestId": "tests/gate-attacks/run-gate-attacks.mjs"
+    },
+    {
+      "defectId": "ESC-A3-GR-DEAD-IMPORT",
+      "primaryClassId": "CLS-FAKE-GREEN-ORACLE",
+      "failureLayer": "orchestration",
+      "severity": "P1",
+      "foundIn": "ZE4-2026-12-24",
+      "closedBy": "T-525",
+      "regressionTestId": "tests/gate-attacks/run-gate-attacks.mjs"
+    }
+  ]
 }

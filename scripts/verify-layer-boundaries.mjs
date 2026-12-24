@@ -52,6 +52,8 @@ const FORBIDDEN_PATTERNS = [
   { id: 'G01-MATH-RANDOM', re: /\bMath\s*(?:\.\s*random\s*\(|\[)/, msg: 'Direct Math.random() or computed Math access forbidden in pure module' },
   { id: 'G01-DYNAMIC-IMPORT', re: /\bimport\s*\(/, msg: 'Dynamic import() forbidden in pure module' },
   { id: 'G01-CONSTRUCTOR-ESCAPE', re: /\.\s*constructor\b|\[\s*['"`]constructor['"`]\s*\]|\[\s*['"`][^'"`]*['"`]\s*\+\s*['"`][^'"`]*['"`]\s*\]|\b(?:const|let|var)\s*\{[^}]*\b(?:constructor|__proto__|prototype)\b[^}]*\}\s*=|\]\s*\[\s*[A-Za-z_$][\w$]*\s*\]|\(\s*\{\s*\}\s*\)\s*\[\s*[A-Za-z_$][\w$]*\s*\]|\[\s*\]\s*\[\s*[A-Za-z_$][\w$]*\s*\]/, msg: 'Dynamic constructor/computed-key escape forbidden in pure L1a/L2 module (Function escape)' },
+  { id: 'G01-PROTO-ESCAPE', re: /\bObject\s*\.\s*(?:getPrototypeOf|getOwnPropertyDescriptor|getOwnPropertyDescriptors|setPrototypeOf)\b/, msg: 'Prototype/descriptor reflection forbidden in pure L1a/L2 module' },
+  { id: 'G01-CHARCODE-ESCAPE', re: /\bString\s*\.\s*fromCharCode\b|\bString\s*\.\s*fromCodePoint\b/, msg: 'Dynamic char-code string construction forbidden in pure L1a/L2 module' },
 ];
 
 const REGEX_PREV_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do']);
@@ -307,21 +309,26 @@ export function discoverCoreLayerGraph(repoRoot) {
     }
   }
 
-  const topFiles = fs.readdirSync(coreDir).filter((f) => f.endsWith('.mjs')).sort();
+  const coreFiles = allJsFiles
+    .map((abs) => path.relative(repoRoot, abs).replace(/\\/g, '/'))
+    .sort();
   const ioModules = new Set();
+  const ioRelModules = new Set();
   const pureModules = [];
   const clockHelpers = [];
-  for (const name of topFiles) {
-    const abs = path.join(coreDir, name);
+  for (const abs of allJsFiles.sort()) {
+    const rel = path.relative(repoRoot, abs).replace(/\\/g, '/');
+    const name = path.basename(abs);
     if (ioClosure.has(abs)) {
       ioModules.add(name);
+      ioRelModules.add(rel);
     } else if (NON_PURE_GLOBAL_CORE_ALLOWLIST.has(name)) {
-      clockHelpers.push(`control-center/src/core/${name}`);
+      clockHelpers.push(rel);
     } else {
-      pureModules.push(`control-center/src/core/${name}`);
+      pureModules.push(rel);
     }
   }
-  return { coreFiles: topFiles, ioModules, pureModules, clockHelpers };
+  return { coreFiles, ioModules, ioRelModules, pureModules, clockHelpers };
 }
 
 export function scanPureModuleSource(relPath, source, allowBuiltins = ALLOWED_PURE_NODE_BUILTINS, ioModuleBasenames = FALLBACK_L1B_BASENAMES) {
@@ -394,6 +401,9 @@ function runSelfTest() {
     ['ctor-destructure-ant2', `const { constructor: C } = {}; const f = C("return 1")();`, 'G01-CONSTRUCTOR-ESCAPE'],
     ['ctor-param-call-ant2', `function h(k){ return ({})[k]("return 1")(); } h("constructor");`, 'G01-CONSTRUCTOR-ESCAPE'],
     ['process-bracket-concat', `const fs = g.process['get' + 'BuiltinModule']('node:fs');`, 'G01-GLOBAL-PROCESS'],
+    ['proto-getPrototypeOf-ze4', `const F = Object.getPrototypeOf(() => {}); const x = F('return 1')();`, 'G01-PROTO-ESCAPE'],
+    ['proto-getOwnPropDesc-ze4', `const d = Object.getOwnPropertyDescriptor(Object.prototype, '__proto__');`, 'G01-PROTO-ESCAPE'],
+    ['charcode-ze4', `const c = String.fromCharCode(112, 114, 111, 99, 101, 115, 115);`, 'G01-CHARCODE-ESCAPE'],
   ];
 
   for (const [label, src, expectedRule] of badCases) {
@@ -510,13 +520,24 @@ function main() {
   const allFindings = [];
   let scanned = 0;
 
-  // Closed-world completeness check: every pure module in core/ must be declared in PURE_L1A_TARGETS
+  // Closed-world completeness check: every pure module in core/ (including subdirs) must be declared in PURE_L1A_TARGETS
   for (const rel of graph.pureModules) {
     if (!declaredSet.has(rel)) {
       allFindings.push({
         ruleId: 'G01-UNDECLARED-PURE',
         file: rel,
         message: 'Pure core module is not declared in PURE_L1A_TARGETS (closed-world completeness failure)',
+      });
+    }
+  }
+
+  // Zero-Escape v4.0: prevent silent escape from PURE_L1A_TARGETS via new IO import tainting ioClosure
+  for (const rel of PURE_L1A_TARGETS) {
+    if (graph.ioRelModules && graph.ioRelModules.has(rel)) {
+      allFindings.push({
+        ruleId: 'G01-PURE-TAINTED-BY-IO',
+        file: rel,
+        message: 'Declared pure L1a module was tainted by an IO import/dependency (cannot silently move to ioClosure)',
       });
     }
   }
