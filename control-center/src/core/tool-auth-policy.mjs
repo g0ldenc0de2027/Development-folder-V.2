@@ -192,6 +192,11 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     if (['approve_g4', 'apply_cr'].includes(args?.action)) return 'confirmed-write';
     return 'authenticated-write';
   },
+  app_fleet_mcp_installer: (args) => {
+    if (args?.action === 'inspect') return 'public-read';
+    if (args?.action === 'apply') return 'confirmed-write';
+    return 'authenticated-write';
+  },
 });
 
 export function validateToolAuthPolicyDeclaration(toolName, authPolicy) {

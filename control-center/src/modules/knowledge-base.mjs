@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readJsonSafe } from '../core/config-store.mjs';
 import { runDfCli } from '../core/df-runner.mjs';
+import { inspectGitWorktreeState } from '../core/worktree-guard.mjs';
 import { computeIdfBacklinks, detectKbContradictions, scanCatalogContradictions } from '../core/kb-contradiction-guard.mjs';
 import {
   clearSharedKbBinding,
@@ -569,7 +570,14 @@ export function createKnowledgeBaseModule() {
               cliArgs.push('-IncludeShared', '-SharedRoot', roots.kbRoot);
             }
             const res = await runDfCli(roots, cliArgs, { timeoutMs: 15000 });
-            lastKbResult = { action, query: q, timestampUtc: new Date().toISOString(), ...res };
+            const wt = roots.v2Root ? inspectGitWorktreeState(roots.v2Root, { checkRelPaths: ['knowledge/catalog.json', '.index/kb.sqlite'] }) : null;
+            lastKbResult = {
+              action,
+              query: q,
+              timestampUtc: new Date().toISOString(),
+              ...(wt?.isLinkedWorktree && wt.mismatch ? { worktree: wt } : {}),
+              ...res,
+            };
             await store.appendOperatorAudit('kb_recall', q.slice(0, 40), `ok=${res.ok}`);
             return lastKbResult;
           }
@@ -675,6 +683,10 @@ export function createKnowledgeBaseModule() {
         ? await readJsonSafe(path.join(roots.v2Root, 'knowledge', 'catalog.json'), null)
         : null;
       const localKbSummary = summarizeLocalKbCatalog(localCatalog);
+      const localWorktree = roots.v2Root
+        ? inspectGitWorktreeState(roots.v2Root, { checkRelPaths: ['knowledge/catalog.json', '.index/kb.sqlite'] })
+        : { checked: false, inGitRepo: false, isLinkedWorktree: false, mismatch: false, warning: '' };
+      localKbSummary.worktree = localWorktree;
       const acceptedCount = localKbSummary.acceptedCount;
 
       const vault = roots.kbVault || null;
@@ -700,14 +712,24 @@ export function createKnowledgeBaseModule() {
           status: 'active',
           badge: vaultStatus === 'connected' ? `${acceptedCount + sharedRecordsCount} зап.` : '⚠ БЗ',
         },
-        alerts: vaultStatus === 'connected'
-          ? []
-          : [{
-            severity: 'warn',
-            code: roots.kbUnavailableReason || 'SHARED_KB_DISCONNECTED',
-            title: 'Общая База знаний не подключена',
-            message: 'Укажите папку переносного vault (.kb-vault.json), чтобы включить федеративный поиск и inbox.',
-          }],
+        alerts: [
+          ...(vaultStatus === 'connected'
+            ? []
+            : [{
+              severity: 'warn',
+              code: roots.kbUnavailableReason || 'SHARED_KB_DISCONNECTED',
+              title: 'Общая База знаний не подключена',
+              message: 'Укажите папку переносного vault (.kb-vault.json), чтобы включить федеративный поиск и inbox.',
+            }]),
+          ...(localWorktree.mismatch
+            ? [{
+              severity: 'warn',
+              code: 'KB_WORKTREE_MISMATCH',
+              title: 'KB2: рассинхрон linked worktree',
+              message: localWorktree.warning,
+            }]
+            : []),
+        ],
         data: {
           localKb: localKbSummary,
           sharedKb: {

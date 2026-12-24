@@ -27,6 +27,7 @@ const IO_NODE_BUILTINS = new Set([
 ]);
 const NON_PURE_GLOBAL_CORE_ALLOWLIST = new Set([
   'multi-account-telemetry.mjs', // zero IO, uses Date.now() default parameter for bucket windowing
+  'mcp-hygiene.mjs', // runtime watchdog/teardown helper using process.ppid/kill/stdin and Date.now()
 ]);
 const FALLBACK_L1B_BASENAMES = new Set([
   'config-store.mjs', 'todo-store.mjs', 'telemetry-collector.mjs', 'process-supervisor.mjs',

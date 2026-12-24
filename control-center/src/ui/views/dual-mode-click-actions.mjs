@@ -2,6 +2,7 @@ import { computeHbmsDigest, evaluatePrApproveGate } from '../../modules/fleet-co
 import { handleAiDialogAction } from './ai-dialog-view.mjs';
 import { handleCreateProjectAction } from './create-project-view.mjs';
 import { handleSpecStudioAction } from './spec-studio-view.mjs';
+import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
 import { handleFleetLimitAlertsAction } from './fleet-limit-alerts.mjs';
 import { handleWorkspacePickerAction } from './workspace-picker-modal.mjs';
 
@@ -157,6 +158,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action.startsWith('ss-')) {
     return await handleSpecStudioAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action.startsWith('mcp-install-')) {
+    return await handleMcpInstallerAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('aidlg-')) {
     return await handleAiDialogAction(action, btn, { state, transport, refreshDashboard, render, addToast });

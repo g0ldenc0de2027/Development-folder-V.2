@@ -3,6 +3,7 @@ import { clearTelemetryFileCache } from '../core/telemetry-collector.mjs';
 import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { buildFreeModelsSnapshot, readCachedFreeModelsRadar, scanAllFreeModels } from '../core/free-models-radar.mjs';
+import { applyFleetMcpInstall, inspectFleetMcpClients } from '../core/mcp-client-installer.mjs';
 import { clampInt, normalizeCustomProvider, PRIMARY_PROVIDER_IDS } from '../core/config-store.mjs';
 import {
   getMimoDesktopSessionReply,
@@ -447,6 +448,45 @@ export function createFleetModelsModule() {
             `ok=${Boolean(result?.ok)}${result?.error ? ` err=${String(result.error).slice(0, 120)}` : ''}`,
           );
           return result;
+        },
+      },
+      {
+        name: 'app_fleet_mcp_installer',
+        title: 'Universal Fleet MCP Client Auto-Installer',
+        description: 'Inspects or idempotently registers df-control-center and df-studio MCP servers across installed AI IDE/CLI clients.',
+        authPolicy: (args) => {
+          const a = String(args?.action || '');
+          if (a === 'inspect') return 'public-read';
+          if (a === 'apply') return 'confirmed-write';
+          return 'authenticated-write';
+        },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['inspect', 'apply'] },
+            targetIds: { type: 'array', items: { type: 'string' }, maxItems: 16 },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || '');
+          const pluginRoot = ctx?.roots?.pluginRoot || '';
+          const v2Root = ctx?.roots?.v2Root || '';
+          const targetIds = Array.isArray(args?.targetIds) ? args.targetIds : [];
+          if (action === 'inspect') {
+            return await inspectFleetMcpClients({ pluginRoot, v2Root, targetIds });
+          }
+          if (action === 'apply') {
+            const report = await applyFleetMcpInstall({ pluginRoot, v2Root, targetIds });
+            await ctx?.store?.appendOperatorAudit?.(
+              'fleet_mcp_installer_apply',
+              'fleet_clients',
+              `installed=${report.summary.installed};updated=${report.summary.updated};failed=${report.summary.failed}`,
+            );
+            return report;
+          }
+          return { ok: false, recoverable: true, code: 'UNSUPPORTED_ACTION', guidance: 'Используйте action: "inspect" или "apply".' };
         },
       },
     ],
