@@ -14,11 +14,18 @@ import { createKnowledgeBaseModule } from '../src/modules/knowledge-base.mjs';
 import { ModuleRegistry } from '../src/modules/registry.mjs';
 import { renderSharedKbGateModal, renderSharedKbInboxCard, renderSharedKbLocationCard, shouldShowSharedKbGate } from '../src/ui/views/shared-kb-gate.mjs';
 import { renderLocalKbSecondBrainPanel } from '../src/ui/views/local-kb-brain.mjs';
-import { assertAriaValid, assertHasControl, assertNoRawScriptOrHandler } from '../../scripts/lib/dom-contract.mjs';
 import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
 import { spawn } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { listSharedKbInboxItems, listSharedKbInboxPage, recoverStaleInboxClaims, runSharedKbRebind, triageSharedKbInboxItem } from '../src/core/shared-kb-inbox.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(HERE, '../..');
+const { assertAriaValid, assertHasControl, assertNoRawScriptOrHandler } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib', 'dom-contract.mjs')).href
+);
 
 async function makeTempVault(rootDir, name, { projectId = '7c85d01f-3de1-4fe6-b090-960e41c20cf1', role = 'unified-kb-obsidian', withManifest = true, records = 3, withPolicyLock = true } = {}) {
   const dir = path.join(rootDir, name);

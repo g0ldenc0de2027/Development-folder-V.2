@@ -30,6 +30,12 @@ async function build() {
       {
         name: 'tree-shake-mcp-client',
         setup(b) {
+          b.onLoad({ filter: /[\\/]@modelcontextprotocol[\\/]client[\\/]dist[\\/]index\.mjs$/ }, async (args) => {
+            const raw = await fs.readFile(args.path, 'utf8');
+            const m = raw.match(/import\s*\{[^}]*\b([A-Za-z0-9_$]+)\s+as\s+Protocol\b[^}]*\}\s*from\s*["'](\.[^"']+)["']/);
+            if (!m) return null;
+            return { contents: `export { ${m[1]} as Protocol } from ${JSON.stringify(m[2])};\n`, loader: 'js' };
+          });
           b.onResolve({ filter: /.*/ }, async (args) => {
             if (args.pluginData?.mcpChecked) return null;
             const fromClient = args.path.includes('@modelcontextprotocol/client')

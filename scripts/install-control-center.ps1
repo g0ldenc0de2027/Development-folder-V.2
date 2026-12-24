@@ -365,7 +365,14 @@ try {
     } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText((Join-Path $stagingDir 'runtime-roots.json'), ($rootsPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
 
-    # Snapshot non-sensitive Antigravity LS model catalog & plan quota info if loopback LS env vars are active
+    # Snapshot non-sensitive Antigravity LS model catalog & plan quota info if loopback LS env vars are active,
+    # otherwise preserve the newest existing snapshot from plugin_data or the previous plugin install.
+    $persistentAgDataDir = Join-Path (Join-Path $HOME '.gemini\antigravity\plugin_data') 'df-control-center'
+    $persistentAgSnap = Join-Path $persistentAgDataDir 'runtime-antigravity-models.json'
+    $prevPluginAgSnap = Join-Path $pluginDirFull 'runtime-antigravity-models.json'
+    $stagingAgSnap = Join-Path $stagingDir 'runtime-antigravity-models.json'
+    $wroteLiveAgSnap = $false
+
     if (-not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_LS_ADDRESS) -and -not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_CSRF_TOKEN)) {
         if (-not (Test-LoopbackAddress -Address $env:ANTIGRAVITY_LS_ADDRESS)) {
             Write-Warning 'Antigravity LS catalog snapshot skipped: ANTIGRAVITY_LS_ADDRESS must target loopback'
@@ -386,10 +393,12 @@ try {
                     $aliasProp = if ($null -ne $moa) { $moa.PSObject.Properties['alias']?.Value } else { $null }
                     $modelProp = if ($null -ne $moa) { $moa.PSObject.Properties['model']?.Value } else { $null }
                     $lbl = [string]($m.PSObject.Properties['label']?.Value)
-                    $idVal = if (-not [string]::IsNullOrWhiteSpace([string]$aliasProp)) { [string]$aliasProp } elseif (-not [string]::IsNullOrWhiteSpace([string]$modelProp)) { [string]$modelProp } else { $lbl }
+                    $rawId = if (-not [string]::IsNullOrWhiteSpace([string]$aliasProp)) { [string]$aliasProp } elseif (-not [string]::IsNullOrWhiteSpace([string]$modelProp)) { [string]$modelProp } else { $lbl }
+                    $idVal = if ($rawId -like 'MODEL_PLACEHOLDER_*' -and -not [string]::IsNullOrWhiteSpace($lbl)) { $lbl } else { $rawId }
                     $qi = $m.PSObject.Properties['quotaInfo']?.Value
                     $models += [ordered]@{
                         id             = $idVal
+                        internalId     = if ($rawId -ne $idVal) { $rawId } else { $null }
                         label          = $lbl
                         supportsImages = [bool]($m.PSObject.Properties['supportsImages']?.Value)
                         quotaInfo      = if ($null -ne $qi) {
@@ -401,7 +410,14 @@ try {
                     }
                 }
 
-                $ps = $usResp.userStatus.PSObject.Properties['planStatus']?.Value
+                $usObj = $usResp.PSObject.Properties['userStatus']?.Value
+                $accountName = ''
+                if ($null -ne $usObj) {
+                    $accCand = [string]($usObj.PSObject.Properties['name']?.Value)
+                    if ([string]::IsNullOrWhiteSpace($accCand)) { $accCand = [string]($usObj.PSObject.Properties['email']?.Value) }
+                    $accountName = $accCand.Trim()
+                }
+                $ps = if ($null -ne $usObj) { $usObj.PSObject.Properties['planStatus']?.Value } else { $null }
                 $pi = if ($null -ne $ps) { $ps.PSObject.Properties['planInfo']?.Value } else { $null }
                 $planSummary = if ($null -ne $ps -and $null -ne $pi) {
                     [ordered]@{
@@ -415,20 +431,36 @@ try {
                     }
                 } else { $null }
 
-                $snapshotJson = [ordered]@{
+                $snapshotText = ([ordered]@{
                     capturedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+                    accountName   = $accountName
                     planStatus    = $planSummary
                     models        = $models
-                } | ConvertTo-Json -Depth 6
-                [IO.File]::WriteAllText((Join-Path $stagingDir 'runtime-antigravity-models.json'), ($snapshotJson.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
+                } | ConvertTo-Json -Depth 6).Replace("`r`n", "`n") + "`n"
+                [IO.File]::WriteAllText($stagingAgSnap, $snapshotText, $utf8NoBom)
+                if ([IO.Directory]::Exists($persistentAgDataDir)) {
+                    [IO.File]::WriteAllText($persistentAgSnap, $snapshotText, $utf8NoBom)
+                }
+                $wroteLiveAgSnap = $true
             } catch {
                 Write-Warning ("Antigravity LS catalog snapshot skipped: " + $_.Exception.Message)
             }
         }
     }
+    if (-not $wroteLiveAgSnap) {
+        $existingSnaps = @($persistentAgSnap, $prevPluginAgSnap) |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            ForEach-Object { Get-Item -LiteralPath $_ } |
+            Sort-Object LastWriteTimeUtc -Descending
+        if ($existingSnaps.Count -gt 0) {
+            Copy-Item -LiteralPath $existingSnaps[0].FullName -Destination $stagingAgSnap -Force
+        }
+    }
 
     $dependencyMode = 'skipped'
     $existingNodeModules = Join-Path $pluginDirFull 'node_modules'
+    $prevNpmConfigPython = $env:npm_config_python
+    Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
     Push-Location -LiteralPath $stagingDir
     try {
         if (-not $SkipNpmInstall) {
@@ -487,6 +519,11 @@ try {
         }
     } finally {
         Pop-Location
+        if ($null -eq $prevNpmConfigPython) {
+            Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+        } else {
+            $env:npm_config_python = $prevNpmConfigPython
+        }
     }
 
     $sourceAfter = Get-ControlCenterSourceRevision

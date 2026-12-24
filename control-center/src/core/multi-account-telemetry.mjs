@@ -36,6 +36,81 @@ function toSafeLimitPct(val) {
   return Math.round(clamped * 10) / 10;
 }
 
+export function toSafeDateIso(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const ts = Date.parse(`${trimmed}T23:59:59Z`);
+    return Number.isFinite(ts) ? trimmed : null;
+  }
+  const ts = Date.parse(trimmed);
+  if (!Number.isFinite(ts)) return null;
+  return trimmed.slice(0, 40);
+}
+
+export function computeSubscriptionExpiry(expiresAt, { warnDays = 7, critDays = 3, nowMs = Date.now() } = {}) {
+  const clean = toSafeDateIso(expiresAt);
+  if (!clean) {
+    return { subscriptionExpiresAt: null, daysUntilExpiry: null, subscriptionStatus: null };
+  }
+  const expMs = /^\d{4}-\d{2}-\d{2}$/.test(clean)
+    ? Date.parse(`${clean}T23:59:59Z`)
+    : Date.parse(clean);
+  if (!Number.isFinite(expMs)) {
+    return { subscriptionExpiresAt: null, daysUntilExpiry: null, subscriptionStatus: null };
+  }
+  const diffMs = expMs - (Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
+  const daysUntilExpiry = diffMs <= 0
+    ? Math.floor(diffMs / 86_400_000)
+    : Math.ceil(diffMs / 86_400_000);
+  const wDays = Number.isFinite(Number(warnDays)) ? Math.max(1, Number(warnDays)) : 7;
+  const cDays = Number.isFinite(Number(critDays)) ? Math.max(0, Math.min(wDays, Number(critDays))) : 3;
+  let subscriptionStatus = 'ok';
+  if (diffMs <= 0) subscriptionStatus = 'expired';
+  else if (daysUntilExpiry <= cDays) subscriptionStatus = 'crit';
+  else if (daysUntilExpiry <= wDays) subscriptionStatus = 'warn';
+  return { subscriptionExpiresAt: clean, daysUntilExpiry, subscriptionStatus };
+}
+
+function resolveBottleneck(hourlyLimitPct, weeklyLimitPct) {
+  const hasH = hourlyLimitPct !== null;
+  const hasW = weeklyLimitPct !== null;
+  if (hasH && hasW) return weeklyLimitPct < hourlyLimitPct ? 'weekly' : 'hourly';
+  if (hasW) return 'weekly';
+  if (hasH) return 'hourly';
+  return null;
+}
+
+function computeEffectiveLimit(hourlyLimitPct, weeklyLimitPct, fallbackLimitPct = null) {
+  const vals = [hourlyLimitPct, weeklyLimitPct].filter((v) => v !== null);
+  return vals.length > 0 ? Math.min(...vals) : fallbackLimitPct;
+}
+
+export function normalizeProviderMetaMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [rawPid, item] of Object.entries(raw)) {
+    if (count >= MAX_FLEET_ACCOUNTS) break;
+    const pid = String(rawPid || '').trim().toLowerCase();
+    if (!SAFE_ID_RE.test(pid) || RESERVED_KEYS.has(pid) || !item || typeof item !== 'object' || Array.isArray(item)) continue;
+    out[pid] = {
+      accountName: toSafeText(item.accountName, 100, ''),
+      plan: toSafeText(item.plan, 40, ''),
+      subscriptionExpiresAt: toSafeDateIso(item.subscriptionExpiresAt),
+      subscriptionAutoRenew: Boolean(item.subscriptionAutoRenew),
+      hourlyLimitPct: toSafeLimitPct(item.hourlyLimitPct),
+      weeklyLimitPct: toSafeLimitPct(item.weeklyLimitPct),
+      hourlyResetIso: typeof item.hourlyResetIso === 'string' && item.hourlyResetIso.trim() ? item.hourlyResetIso.trim().slice(0, 40) : null,
+      weeklyResetIso: typeof item.weeklyResetIso === 'string' && item.weeklyResetIso.trim() ? item.weeklyResetIso.trim().slice(0, 40) : null,
+      note: toSafeText(item.note, 140, ''),
+    };
+    count += 1;
+  }
+  return out;
+}
+
 export function normalizeFleetAccount(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rawId = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
@@ -45,6 +120,7 @@ export function normalizeFleetAccount(raw) {
   const providerId = SAFE_ID_RE.test(rawProvider) && !RESERVED_KEYS.has(rawProvider) ? rawProvider : 'custom';
   const providerName = toSafeText(raw.providerName, 80, providerId);
   const label = toSafeText(raw.label, 80, rawId);
+  const accountName = toSafeText(raw.accountName, 100, '');
   const plan = toSafeText(raw.plan, 40, 'Pro');
   const enabled = raw.enabled === undefined ? true : Boolean(raw.enabled);
   const rawTokens = raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {};
@@ -52,23 +128,42 @@ export function normalizeFleetAccount(raw) {
   for (const key of TOKEN_KEYS) {
     tokens[key] = toSafeInt(rawTokens[key]);
   }
-  const limitPct = toSafeLimitPct(raw.limitPct);
+  const hourlyLimitPct = toSafeLimitPct(raw.hourlyLimitPct);
+  const weeklyLimitPct = toSafeLimitPct(raw.weeklyLimitPct);
+  const hourlyResetIso = typeof raw.hourlyResetIso === 'string' && raw.hourlyResetIso.trim()
+    ? raw.hourlyResetIso.trim().slice(0, 40)
+    : null;
+  const weeklyResetIso = typeof raw.weeklyResetIso === 'string' && raw.weeklyResetIso.trim()
+    ? raw.weeklyResetIso.trim().slice(0, 40)
+    : null;
+  const limitPct = computeEffectiveLimit(hourlyLimitPct, weeklyLimitPct, toSafeLimitPct(raw.limitPct));
+  const bottleneckWindow = resolveBottleneck(hourlyLimitPct, weeklyLimitPct);
   const limitNote = toSafeText(raw.limitNote, 140, '');
   const resetIso = typeof raw.resetIso === 'string' && raw.resetIso.trim()
     ? raw.resetIso.trim().slice(0, 40)
-    : null;
+    : (bottleneckWindow === 'weekly' ? (weeklyResetIso || hourlyResetIso) : (hourlyResetIso || weeklyResetIso));
+  const subscriptionExpiresAt = toSafeDateIso(raw.subscriptionExpiresAt);
+  const subscriptionAutoRenew = Boolean(raw.subscriptionAutoRenew);
 
   return {
     id: rawId,
     providerId,
     providerName,
     label,
+    accountName,
     plan,
     enabled,
     tokens,
     limitPct,
+    hourlyLimitPct,
+    weeklyLimitPct,
+    bottleneckWindow,
     limitNote,
     resetIso,
+    hourlyResetIso,
+    weeklyResetIso,
+    subscriptionExpiresAt,
+    subscriptionAutoRenew,
   };
 }
 
@@ -265,9 +360,46 @@ export function buildWaveCostBreakdown({
   };
 }
 
-export function extractLiveProviderQuota(providerId, provObj = {}) {
+function inferWindowFromReset(limitPct, resetIso, nowMs = Date.now()) {
+  if (limitPct === null || !resetIso) return { hourlyLimitPct: null, weeklyLimitPct: null, hourlyResetIso: null, weeklyResetIso: null };
+  const ts = Date.parse(resetIso);
+  if (!Number.isFinite(ts)) return { hourlyLimitPct: null, weeklyLimitPct: null, hourlyResetIso: null, weeklyResetIso: null };
+  const diffHours = (ts - nowMs) / 3600_000;
+  if (diffHours >= 48) {
+    return { hourlyLimitPct: null, weeklyLimitPct: limitPct, hourlyResetIso: null, weeklyResetIso: resetIso };
+  }
+  return { hourlyLimitPct: limitPct, weeklyLimitPct: null, hourlyResetIso: resetIso, weeklyResetIso: null };
+}
+
+export function extractLiveProviderQuota(providerId, provObj = {}, nowMs = Date.now()) {
   const pid = String(providerId || '').toLowerCase();
   const q = provObj?.quota || null;
+  const subscriptionExpiresAt = toSafeDateIso(
+    q?.subscriptionExpiresAt || q?.planStatus?.expiresAt || provObj?.subscriptionExpiresAt,
+  );
+
+  if (q && (q.primary || q.secondary)) {
+    const hourlyLimitPct = q.primary ? toSafeLimitPct(q.primary.remainingPercent) : null;
+    const weeklyLimitPct = q.secondary ? toSafeLimitPct(q.secondary.remainingPercent) : null;
+    const hourlyResetIso = q.primary?.resetsAtIso || null;
+    const weeklyResetIso = q.secondary?.resetsAtIso || null;
+    const bottleneckWindow = resolveBottleneck(hourlyLimitPct, weeklyLimitPct);
+    const limitPct = computeEffectiveLimit(hourlyLimitPct, weeklyLimitPct, null);
+    const parts = [];
+    if (hourlyLimitPct !== null) parts.push(`5ч: ${hourlyLimitPct}%`);
+    if (weeklyLimitPct !== null) parts.push(`7д: ${weeklyLimitPct}%`);
+    return {
+      limitPct,
+      hourlyLimitPct,
+      weeklyLimitPct,
+      bottleneckWindow,
+      limitNote: parts.join(' · ') || `${pid || 'provider'} quota`,
+      resetIso: bottleneckWindow === 'weekly' ? (weeklyResetIso || hourlyResetIso) : (hourlyResetIso || weeklyResetIso),
+      hourlyResetIso,
+      weeklyResetIso,
+      subscriptionExpiresAt,
+    };
+  }
 
   if (pid === 'antigravity' && q) {
     const models = Array.isArray(q.modelsWithQuota) ? q.modelsWithQuota : [];
@@ -278,66 +410,106 @@ export function extractLiveProviderQuota(providerId, provObj = {}) {
     const gMin = geminiNums.length ? Math.min(...geminiNums) : null;
     const cMin = claudeNums.length ? Math.min(...claudeNums) : null;
     const low = toSafeLimitPct(q.lowestQuotaPercent ?? gMin ?? cMin);
+    const resetIso = gemini[0]?.resetTime || models[0]?.resetTime || null;
+    const inferred = inferWindowFromReset(low, resetIso, nowMs);
+    const hourlyLimitPct = toSafeLimitPct(q.hourlyRemainingPercent) ?? inferred.hourlyLimitPct;
+    const weeklyLimitPct = toSafeLimitPct(q.weeklyRemainingPercent) ?? inferred.weeklyLimitPct;
     const parts = [];
     if (gMin !== null) parts.push(`Gemini ${gMin}%`);
     if (cMin !== null) parts.push(`Claude ${cMin}%`);
     return {
       limitPct: low,
+      hourlyLimitPct,
+      weeklyLimitPct,
+      bottleneckWindow: resolveBottleneck(hourlyLimitPct, weeklyLimitPct),
       limitNote: parts.join(' · ') || 'antigravity live',
-      resetIso: gemini[0]?.resetTime || models[0]?.resetTime || null,
-    };
-  }
-
-  if (pid === 'codex' && q?.primary) {
-    const pRem = toSafeLimitPct(q.primary.remainingPercent);
-    const sRem = q.secondary ? toSafeLimitPct(q.secondary.remainingPercent) : null;
-    const parts = [];
-    if (pRem !== null) parts.push(`5ч: ${pRem}%`);
-    if (sRem !== null) parts.push(`7д: ${sRem}%`);
-    return {
-      limitPct: pRem,
-      limitNote: parts.join(' · ') || 'codex quota',
-      resetIso: q.secondary?.resetsAtIso || q.primary?.resetsAtIso || null,
+      resetIso,
+      hourlyResetIso: inferred.hourlyResetIso,
+      weeklyResetIso: inferred.weeklyResetIso,
+      subscriptionExpiresAt,
     };
   }
 
   if (pid === 'qoder') {
     const rem = q?.remainingPercent ?? q?.lowestQuotaPercent;
     if (rem !== undefined && rem !== null) {
+      const limitPct = toSafeLimitPct(rem);
+      const resetIso = typeof q.resetTime === 'string' ? q.resetTime : null;
+      const inferred = inferWindowFromReset(limitPct, resetIso, nowMs);
+      const hourlyLimitPct = toSafeLimitPct(q.hourlyRemainingPercent) ?? inferred.hourlyLimitPct;
+      const weeklyLimitPct = toSafeLimitPct(q.weeklyRemainingPercent) ?? inferred.weeklyLimitPct;
       return {
-        limitPct: toSafeLimitPct(rem),
+        limitPct,
+        hourlyLimitPct,
+        weeklyLimitPct,
+        bottleneckWindow: resolveBottleneck(hourlyLimitPct, weeklyLimitPct),
         limitNote: toSafeText(q.planTier || q.source || 'qoder live', 140, 'qoder live'),
-        resetIso: typeof q.resetTime === 'string' ? q.resetTime : null,
+        resetIso,
+        hourlyResetIso: inferred.hourlyResetIso,
+        weeklyResetIso: inferred.weeklyResetIso,
+        subscriptionExpiresAt,
       };
     }
   }
 
   if (q && q.lowestQuotaPercent !== undefined && q.lowestQuotaPercent !== null) {
+    const limitPct = toSafeLimitPct(q.lowestQuotaPercent);
+    const resetIso = typeof q.resetTime === 'string' ? q.resetTime : null;
+    const inferred = inferWindowFromReset(limitPct, resetIso, nowMs);
+    const hourlyLimitPct = toSafeLimitPct(q.hourlyRemainingPercent) ?? inferred.hourlyLimitPct;
+    const weeklyLimitPct = toSafeLimitPct(q.weeklyRemainingPercent) ?? inferred.weeklyLimitPct;
     return {
-      limitPct: toSafeLimitPct(q.lowestQuotaPercent),
+      limitPct,
+      hourlyLimitPct,
+      weeklyLimitPct,
+      bottleneckWindow: resolveBottleneck(hourlyLimitPct, weeklyLimitPct),
       limitNote: toSafeText(q.planTier || q.source || 'live quota', 140, 'live quota'),
-      resetIso: typeof q.resetTime === 'string' ? q.resetTime : null,
+      resetIso,
+      hourlyResetIso: inferred.hourlyResetIso,
+      weeklyResetIso: inferred.weeklyResetIso,
+      subscriptionExpiresAt,
     };
   }
 
   if (pid === 'workbuddy' || pid === 'workbuddy-ai') {
     return {
       limitPct: 100,
+      hourlyLimitPct: null,
+      weeklyLimitPct: null,
+      bottleneckWindow: null,
       limitNote: 'free 0.00x',
       resetIso: null,
+      hourlyResetIso: null,
+      weeklyResetIso: null,
+      subscriptionExpiresAt,
     };
   }
 
   return {
     limitPct: null,
+    hourlyLimitPct: null,
+    weeklyLimitPct: null,
+    bottleneckWindow: null,
     limitNote: 'API / нет локальной квоты',
     resetIso: null,
+    hourlyResetIso: null,
+    weeklyResetIso: null,
+    subscriptionExpiresAt,
   };
 }
 
-export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts = [] } = {}) {
+export function buildMultiAccountPoolSummary({
+  byProvider = {},
+  customAccounts = [],
+  providerMeta = {},
+  subWarnDays = 7,
+  subCritDays = 3,
+  nowMs = Date.now(),
+} = {}) {
   const accounts = [];
   const providerAgg = new Map();
+  const metaMap = normalizeProviderMetaMap(providerMeta);
+  const expOpts = { warnDays: subWarnDays, critDays: subCritDays, nowMs };
 
   function ensureProv(pid, displayName) {
     let entry = providerAgg.get(pid);
@@ -345,6 +517,7 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
       entry = {
         providerId: pid,
         displayName: displayName || pid,
+        accountName: '',
         tokens: { lastHour: 0, today: 0, week: 0, month: 0, allTime: 0 },
         breakdownByPeriod: Object.fromEntries(TOKEN_KEYS.map((k) => [k, { uncached: 0, cacheWrite: 0, cached: 0, output: 0, cacheHitPercent: 0 }])),
         uncached: 0,
@@ -357,12 +530,43 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
         _limitCount: 0,
         avgRemainingPercent: null,
         lowestRemainingPercent: null,
+        hourlyRemainingPercent: null,
+        weeklyRemainingPercent: null,
+        hourlyResetIso: null,
+        weeklyResetIso: null,
+        bottleneckWindow: null,
         resetIso: null,
         limitNote: '',
+        subscriptionExpiresAt: null,
+        daysUntilExpiry: null,
+        subscriptionStatus: null,
       };
       providerAgg.set(pid, entry);
     }
     return entry;
+  }
+
+  function applyDualWindowAndExpiry(agg, acc) {
+    if (acc.accountName && !agg.accountName) agg.accountName = acc.accountName;
+    if (acc.hourlyLimitPct !== null && acc.hourlyLimitPct !== undefined) {
+      agg.hourlyRemainingPercent = agg.hourlyRemainingPercent === null
+        ? acc.hourlyLimitPct
+        : Math.min(agg.hourlyRemainingPercent, acc.hourlyLimitPct);
+      if (!agg.hourlyResetIso && acc.hourlyResetIso) agg.hourlyResetIso = acc.hourlyResetIso;
+    }
+    if (acc.weeklyLimitPct !== null && acc.weeklyLimitPct !== undefined) {
+      agg.weeklyRemainingPercent = agg.weeklyRemainingPercent === null
+        ? acc.weeklyLimitPct
+        : Math.min(agg.weeklyRemainingPercent, acc.weeklyLimitPct);
+      if (!agg.weeklyResetIso && acc.weeklyResetIso) agg.weeklyResetIso = acc.weeklyResetIso;
+    }
+    if (acc.subscriptionExpiresAt) {
+      if (agg.daysUntilExpiry === null || (acc.daysUntilExpiry !== null && acc.daysUntilExpiry < agg.daysUntilExpiry)) {
+        agg.subscriptionExpiresAt = acc.subscriptionExpiresAt;
+        agg.daysUntilExpiry = acc.daysUntilExpiry;
+        agg.subscriptionStatus = acc.subscriptionStatus;
+      }
+    }
   }
 
   // Primary live accounts discovered by Control Center
@@ -370,8 +574,20 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
     const pid = String(rawPid || '').trim().toLowerCase();
     if (!pid || RESERVED_KEYS.has(pid) || !pObj || typeof pObj !== 'object') continue;
     const wins = pObj.windows || {};
-    const qInfo = extractLiveProviderQuota(pid, pObj);
+    const qInfo = extractLiveProviderQuota(pid, pObj, nowMs);
+    const meta = metaMap[pid] || null;
     const displayName = toSafeText(pObj.displayName, 80, pid);
+    const accountName = toSafeText(meta?.accountName || pObj?.accountName, 100, '');
+    const hourlyLimitPct = qInfo.hourlyLimitPct ?? meta?.hourlyLimitPct ?? null;
+    const weeklyLimitPct = qInfo.weeklyLimitPct ?? meta?.weeklyLimitPct ?? null;
+    const effLimitPct = computeEffectiveLimit(hourlyLimitPct, weeklyLimitPct, qInfo.limitPct);
+    const bottleneckWindow = resolveBottleneck(hourlyLimitPct, weeklyLimitPct) || qInfo.bottleneckWindow;
+    const hourlyResetIso = qInfo.hourlyResetIso || meta?.hourlyResetIso || null;
+    const weeklyResetIso = qInfo.weeklyResetIso || meta?.weeklyResetIso || null;
+    const resetIso = bottleneckWindow === 'weekly'
+      ? (weeklyResetIso || hourlyResetIso || qInfo.resetIso)
+      : (hourlyResetIso || weeklyResetIso || qInfo.resetIso);
+    const expiry = computeSubscriptionExpiry(meta?.subscriptionExpiresAt || qInfo.subscriptionExpiresAt, expOpts);
     const tokens = {
       lastHour: toSafeInt(wins.lastHour?.totalTokens),
       today: toSafeInt(wins.today?.totalTokens),
@@ -383,14 +599,24 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
       id: `${pid}-primary`,
       providerId: pid,
       providerName: displayName,
-      label: `${displayName} #1 (live)`,
-      plan: toSafeText(pObj?.quota?.planStatus?.planName || pObj?.quota?.planType || pObj?.quota?.planTier, 40, 'live'),
+      accountName,
+      label: accountName ? `${accountName} (live)` : `${displayName} #1 (live)`,
+      plan: toSafeText(meta?.plan || pObj?.quota?.planStatus?.planName || pObj?.quota?.planType || pObj?.quota?.planTier, 40, 'live'),
       enabled: true,
       primary: true,
       tokens,
-      limitPct: qInfo.limitPct,
-      limitNote: qInfo.limitNote,
-      resetIso: qInfo.resetIso,
+      limitPct: effLimitPct,
+      hourlyLimitPct,
+      weeklyLimitPct,
+      bottleneckWindow,
+      limitNote: meta?.note || qInfo.limitNote,
+      resetIso,
+      hourlyResetIso,
+      weeklyResetIso,
+      subscriptionExpiresAt: expiry.subscriptionExpiresAt,
+      daysUntilExpiry: expiry.daysUntilExpiry,
+      subscriptionStatus: expiry.subscriptionStatus,
+      subscriptionAutoRenew: Boolean(meta?.subscriptionAutoRenew),
     };
     accounts.push(primaryAcc);
 
@@ -409,21 +635,31 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
     agg.uncached += toSafeInt(wins.today?.uncachedInputTokens);
     agg.cached += toSafeInt(wins.today?.cachedInputTokens);
     agg.output += toSafeInt(wins.today?.outputTokens);
-    if (qInfo.limitPct !== null) {
-      agg._limitSum += qInfo.limitPct;
+    if (effLimitPct !== null) {
+      agg._limitSum += effLimitPct;
       agg._limitCount += 1;
       agg.lowestRemainingPercent = agg.lowestRemainingPercent === null
-        ? qInfo.limitPct
-        : Math.min(agg.lowestRemainingPercent, qInfo.limitPct);
+        ? effLimitPct
+        : Math.min(agg.lowestRemainingPercent, effLimitPct);
     }
-    if (!agg.resetIso && qInfo.resetIso) agg.resetIso = qInfo.resetIso;
-    if (!agg.limitNote && qInfo.limitNote) agg.limitNote = qInfo.limitNote;
+    if (!agg.resetIso && resetIso) agg.resetIso = resetIso;
+    if (!agg.limitNote && primaryAcc.limitNote) agg.limitNote = primaryAcc.limitNote;
+    applyDualWindowAndExpiry(agg, primaryAcc);
   }
 
   // User-managed additional accounts (Antigravity #2, Codex #2, custom AIs)
   const cleanCustom = normalizeFleetAccountsList(customAccounts);
   for (const acc of cleanCustom) {
-    accounts.push({ ...acc, primary: false });
+    const expiry = computeSubscriptionExpiry(acc.subscriptionExpiresAt, expOpts);
+    const enriched = {
+      ...acc,
+      accountName: acc.accountName || acc.label,
+      subscriptionExpiresAt: expiry.subscriptionExpiresAt,
+      daysUntilExpiry: expiry.daysUntilExpiry,
+      subscriptionStatus: expiry.subscriptionStatus,
+      primary: false,
+    };
+    accounts.push(enriched);
     const agg = ensureProv(acc.providerId, acc.providerName);
     agg.accountCount += 1;
     if (!acc.enabled) continue;
@@ -442,6 +678,7 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
     }
     if (!agg.resetIso && acc.resetIso) agg.resetIso = acc.resetIso;
     if (!agg.limitNote && acc.limitNote) agg.limitNote = acc.limitNote;
+    applyDualWindowAndExpiry(agg, enriched);
   }
 
   const totals = { lastHour: 0, today: 0, week: 0, month: 0, allTime: 0 };
@@ -449,6 +686,7 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
   let poolLimitSum = 0;
   let poolLimitCount = 0;
   let poolLowest = null;
+  let expiringSubscriptionsCount = 0;
 
   for (const [pid, agg] of providerAgg.entries()) {
     for (const k of TOKEN_KEYS) totals[k] += agg.tokens[k];
@@ -458,6 +696,15 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
       const bd = agg.breakdownByPeriod[k];
       const denom = bd.uncached + bd.cached;
       bd.cacheHitPercent = denom > 0 ? Math.round((bd.cached / denom) * 1000) / 10 : 0;
+    }
+    agg.bottleneckWindow = resolveBottleneck(agg.hourlyRemainingPercent, agg.weeklyRemainingPercent);
+    if (agg.bottleneckWindow === 'weekly' && agg.weeklyResetIso) {
+      agg.resetIso = agg.weeklyResetIso;
+    } else if (agg.bottleneckWindow === 'hourly' && agg.hourlyResetIso) {
+      agg.resetIso = agg.hourlyResetIso;
+    }
+    if (agg.subscriptionStatus === 'expired' || agg.subscriptionStatus === 'crit' || agg.subscriptionStatus === 'warn') {
+      expiringSubscriptionsCount += 1;
     }
     if (agg._limitCount > 0) {
       agg.avgRemainingPercent = Math.round((agg._limitSum / agg._limitCount) * 10) / 10;
@@ -479,6 +726,26 @@ export function buildMultiAccountPoolSummary({ byProvider = {}, customAccounts =
       providersWithQuota: poolLimitCount,
       avgRemainingPercent: poolLimitCount > 0 ? Math.round((poolLimitSum / poolLimitCount) * 10) / 10 : null,
       lowestRemainingPercent: poolLowest,
+      expiringSubscriptionsCount,
     },
   };
+}
+
+export function extractAdapterAccountName(adapter) {
+  const candidates = [
+    adapter?.accountName,
+    adapter?.claudeMeta?.displayName,
+    adapter?.desktopMeta?.displayName,
+    adapter?.copilotMeta?.login,
+    adapter?.email,
+    adapter?.grokMeta?.email,
+    adapter?.cursorMeta?.email,
+    adapter?.minimaxMeta?.userName,
+    adapter?.userName,
+    adapter?.dshMeta?.accountIssuer,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim().slice(0, 100);
+  }
+  return '';
 }

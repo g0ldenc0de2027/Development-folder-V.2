@@ -22,6 +22,7 @@ export async function discoverQoderCatalog(spec = {}, options = {}) {
     qoderBinOverride = '',
     qoderEnvOverride = null,
     qoderStatusOverride = null,
+    qoderModelsOverride = null,
     workbuddyHomeOverride = '',
     workbuddyProgramsOverride = '',
     mimoAppDataOverride = '',
@@ -179,7 +180,7 @@ export async function discoverQoderCatalog(spec = {}, options = {}) {
   const defaultEfforts = Array.isArray(spec.supportedEfforts) && spec.supportedEfforts.length > 0
     ? spec.supportedEfforts
     : ['low', 'medium', 'high', 'xhigh', 'max'];
-  const models = Array.isArray(spec.models) && spec.models.length > 0
+  const baseModels = Array.isArray(spec.models) && spec.models.length > 0
     ? spec.models
     : [
         { id: 'MiniMax-M4', label: 'MiniMax-M4 (Free • 0.0x)', isFree: true, contextWindow: 1000000, defaultReasoningLevel: 'xhigh', supportedEfforts: defaultEfforts, visible: true },
@@ -189,6 +190,56 @@ export async function discoverQoderCatalog(spec = {}, options = {}) {
         { id: 'Qwen3.8-Max', label: 'Qwen3.8-Max (0.5x • Off-peak)', isFree: false, contextWindow: 1000000, defaultReasoningLevel: 'high', supportedEfforts: defaultEfforts, visible: true },
         { id: 'Step-5', label: 'Step-5 (New • 0.18x)', isFree: false, contextWindow: 1000000, defaultReasoningLevel: 'high', supportedEfforts: defaultEfforts, visible: true },
       ];
+  let liveQoderNames = null;
+  if (Array.isArray(qoderModelsOverride)) {
+    liveQoderNames = qoderModelsOverride.map((x) => safeText(x)).filter(Boolean);
+  } else if (allowHostProbes && (npmEntryExists || detectedPath)) {
+    const cacheKey = npmEntryExists ? `npm:${npmCliEntry}` : `bin:${detectedPath}`;
+    const cached = !options?.forceRefresh ? QODER_CLI_MODELS_CACHE.get(cacheKey) : null;
+    if (cached && (Date.now() - cached.tsMs) < QODER_CLI_MODELS_CACHE_TTL_MS) {
+      liveQoderNames = cached.models;
+    } else {
+      try {
+        const cmd = npmEntryExists ? process.execPath : detectedPath;
+        const args = npmEntryExists ? [npmCliEntry, '--list-models'] : ['--list-models'];
+        const { stdout } = await execFileAsync(cmd, args, { timeout: 5000, windowsHide: true });
+        const parsed = String(stdout || '')
+          .split(/\r?\n/)
+          .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim())
+          .filter((l) => l && !/^MODEL$/i.test(l) && /^[A-Za-z0-9._:/-]+$/.test(l));
+        if (parsed.length > 0) {
+          liveQoderNames = parsed;
+          QODER_CLI_MODELS_CACHE.set(cacheKey, { tsMs: Date.now(), models: parsed });
+        }
+      } catch {}
+    }
+  }
+  const models = [];
+  const baseByLower = new Map(baseModels.map((m) => [String(m.id || '').toLowerCase(), m]));
+  const seenLower = new Set();
+  if (Array.isArray(liveQoderNames) && liveQoderNames.length > 0) {
+    for (const rawName of liveQoderNames) {
+      const key = rawName.toLowerCase();
+      if (seenLower.has(key)) continue;
+      seenLower.add(key);
+      const specHit = baseByLower.get(key);
+      models.push(specHit ? { ...specHit } : {
+        id: rawName,
+        label: `${rawName} (CLI Live)`,
+        isFree: false,
+        contextWindow: 1000000,
+        defaultReasoningLevel: 'high',
+        supportedEfforts: defaultEfforts,
+        visible: true,
+      });
+    }
+  }
+  for (const bm of baseModels) {
+    const key = String(bm.id || '').toLowerCase();
+    if (!key || seenLower.has(key)) continue;
+    seenLower.add(key);
+    models.push({ ...bm });
+  }
 
   return {
     providerId: spec.id || 'qoder',
@@ -232,6 +283,14 @@ export async function discoverQoderCatalog(spec = {}, options = {}) {
 
 const COPILOT_RPC_CACHE = new Map();
 const COPILOT_RPC_TTL_MS = 60 * 1000;
+const QODER_CLI_MODELS_CACHE = new Map();
+const QODER_CLI_MODELS_CACHE_TTL_MS = 60 * 1000;
+
+export function clearIdeAdapterCaches() {
+  COPILOT_RPC_CACHE.clear();
+  KIRO_CLI_CACHE.clear();
+  QODER_CLI_MODELS_CACHE.clear();
+}
 
 async function probeCopilotHeadlessRpc(launchCmd, launchArgsPrefix = [], timeoutMs = 5500) {
   if (!launchCmd) return { ok: false, reason: 'NO_BINARY' };
@@ -846,13 +905,16 @@ export async function discoverZCodeCatalog(spec = {}, options = {}) {
     if (vMatch) cliSemver = vMatch[0];
   }
 
-  const [desktopInstalled, wrapperExists, credsJson, settingJson, v2ConfigJson, builtinJson, sqliteState] = await Promise.all([
+  const [desktopInstalled, wrapperExists, credsJson, settingJson, v2ConfigJson, builtinJson, cliProvCfgJson, sqliteState] = await Promise.all([
     fileExists(desktopExe),
     fileExists(pluginWrapperJs),
     readJsonSafe(path.join(zcodeHome, 'v2', 'credentials.json'), null),
     readJsonSafe(path.join(zcodeHome, 'v2', 'setting.json'), null),
     readJsonSafe(path.join(zcodeHome, 'v2', 'config.json'), null),
     readJsonSafe(builtinConfigPath, null),
+    (allowHostProbes || options?.zcodeCliDataOverride)
+      ? readJsonSafe(path.join(options?.zcodeCliDataOverride || path.join(os.homedir(), '.zcode-cli-data'), '.zcode', 'v2', 'provider_config.json'), null)
+      : Promise.resolve(null),
     readZCodeSqliteQuotaState(zcodeHome, nowMs),
   ]);
 
@@ -971,21 +1033,27 @@ export async function discoverZCodeCatalog(spec = {}, options = {}) {
     'GLM-5.2': { label: 'GLM-5.2 (Start Plan)', isFree: true, ctx: 1000000, defaultEffort: '', efforts: [] },
     'GLM-5-Turbo': { label: 'GLM-5-Turbo (Fast • 200K)', isFree: false, ctx: 200000, defaultEffort: '', efforts: [] },
   };
-  const candidateIds = [...new Set([...builtinRuleIds, ...v2Models.keys(), 'GLM-5.3-Flash', 'GLM-5.3', 'GLM-5.4', 'GLM-5.2', 'GLM-5-Turbo'])];
+  const cliRuleIds = [];
+  const cliDefModel = safeText(cliProvCfgJson?.config?.defaultModelSelection?.modelId);
+  if (cliDefModel) cliRuleIds.push(cliDefModel);
+  for (const mr of Array.isArray(cliProvCfgJson?.config?.modelConfigRules?.providerModelRules) ? cliProvCfgJson.config.modelConfigRules.providerModelRules : []) {
+    const mid = safeText(mr?.modelId);
+    if (mid && !cliRuleIds.includes(mid)) cliRuleIds.push(mid);
+  }
+  const candidateIds = [...new Set([...builtinRuleIds, ...v2Models.keys(), ...cliRuleIds, 'GLM-5.3-Flash', 'GLM-5.3', 'GLM-5.4', 'GLM-5.2', 'GLM-5-Turbo'])];
   const models = [];
   for (const mid of candidateIds) {
     const meta = builtInSpecs[mid];
     const v2Entry = v2Models.get(mid)?.mSpec;
-    if (!meta && !v2Entry) continue;
     const ctx = Number(v2Entry?.limit?.context) || meta?.ctx || 1000000;
     const rawVariants = Array.isArray(v2Entry?.reasoning?.variants) ? v2Entry.reasoning.variants.map(safeText).filter(Boolean) : [];
     const efforts = meta ? meta.efforts : (rawVariants.includes('low') ? rawVariants : defaultEfforts);
     const modelObj = {
       id: mid,
-      label: meta?.label || `${safeText(v2Entry?.name) || mid} (${Math.round(ctx / 1000)}K)`,
+      label: meta?.label || (v2Entry ? `${safeText(v2Entry?.name) || mid} (${Math.round(ctx / 1000)}K)` : mid),
       isFree: Boolean(meta?.isFree),
       contextWindow: ctx,
-      defaultReasoningLevel: meta?.defaultEffort ?? safeText(v2Entry?.reasoning?.defaultVariant),
+      defaultReasoningLevel: meta?.defaultEffort ?? safeText(v2Entry?.reasoning?.defaultVariant) ?? (defaultEfforts[0] || ''),
       supportedEfforts: efforts,
       visible: true,
     };
@@ -1350,6 +1418,7 @@ export async function discoverKiroCatalog(spec = {}, options = {}) {
     authReady,
     authStatus,
     cliVersion,
+    accountName: safeText(cliWhoamiText).slice(0, 100),
     detectedBinary: detectedPath ? detectedBin : '',
     source: quota || rawLiveModels.length > 0 ? 'kiro_ide_and_cli' : 'providers_catalog',
     defaultCommand: detectedPath || spec.defaultCommand || 'kiro-cli',

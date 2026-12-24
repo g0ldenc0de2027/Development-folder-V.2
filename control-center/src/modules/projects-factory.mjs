@@ -3,6 +3,7 @@ import { readJsonSafe } from '../core/config-store.mjs';
 import { normalizeStoredProjectPlan } from '../core/project-lifecycle.mjs';
 import { discoverWorkspaceTargets, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
 import { resolveScopedPath } from '../core/redaction.mjs';
+import { applyGitOriginRemote, detectGitOriginRepo, normalizeGithubRepo } from './workspace-picker.mjs';
 
 export function createProjectsFactoryModule() {
   let lastResult = null;
@@ -32,6 +33,7 @@ export function createProjectsFactoryModule() {
             rateRub: { type: 'number', minimum: 0, maximum: 1000000 },
             plannedAiUsd: { type: 'number', minimum: 0, maximum: 1000000 },
             riskBufferPct: { type: 'number', minimum: 0, maximum: 100 },
+            githubRepo: { type: 'string', maxLength: 200 },
             targetId: { type: 'string' },
           },
           required: ['action'],
@@ -55,7 +57,10 @@ export function createProjectsFactoryModule() {
             if (!roots.devFolderRoot) throw new Error('DEV_FOLDER_ROOT_NOT_CONFIGURED');
 
             const projectsRoot = path.join(roots.devFolderRoot, 'Projects');
-            resolveScopedPath(projectsRoot, name);
+            const targetPath = resolveScopedPath(projectsRoot, name);
+            const normRepo = normalizeGithubRepo(args?.githubRepo || '');
+            if (!normRepo.ok) throw new Error('INVALID_GITHUB_REPO');
+            const repoEntry = normRepo.empty ? null : { slug: normRepo.slug, url: normRepo.url, webUrl: normRepo.webUrl };
             const cliArgs = [
               'new',
               '-Name', name,
@@ -78,15 +83,25 @@ export function createProjectsFactoryModule() {
             if (action === 'scaffold_preview') cliArgs.push('-DryRun');
 
             const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000 });
-            if (action === 'scaffold_create' && res.ok && res.data?.projectPlan) {
-              const normPlan = normalizeStoredProjectPlan(res.data.projectPlan);
-              if (normPlan) {
-                await store.mutateControlConfig((cfg) => {
-                  cfg.projectPlans = { ...(cfg.projectPlans || {}), [name]: normPlan };
-                });
+            let gitRemote = null;
+            if (action === 'scaffold_create' && res.ok) {
+              if (repoEntry) {
+                gitRemote = await applyGitOriginRemote(targetPath, repoEntry.url, { initGit: true });
               }
+              await store.mutateControlConfig((cfg) => {
+                if (res.data?.projectPlan) {
+                  const normPlan = normalizeStoredProjectPlan(res.data.projectPlan);
+                  if (normPlan) cfg.projectPlans = { ...(cfg.projectPlans || {}), [name]: normPlan };
+                }
+                if (repoEntry) {
+                  cfg.projectRepos = {
+                    ...(cfg.projectRepos || {}),
+                    [targetPath.toLowerCase()]: { ...repoEntry, updatedAtUtc: new Date().toISOString() },
+                  };
+                }
+              });
             }
-            lastResult = { action, timestampUtc: new Date().toISOString(), ...res };
+            lastResult = { action, timestampUtc: new Date().toISOString(), ...res, ...(repoEntry ? { githubRepo: repoEntry } : {}), ...(gitRemote ? { gitRemote } : {}) };
             await store.appendOperatorAudit(action, name, `profiles=${profiles.join(',')}, ok=${res.ok}`);
             return lastResult;
           }
@@ -117,7 +132,14 @@ export function createProjectsFactoryModule() {
       const targets = typeof ctx.getWorkspaceTargets === 'function'
         ? await ctx.getWorkspaceTargets()
         : await discoverWorkspaceTargets(roots);
-      const projects = targets.filter((t) => t.kind === 'project');
+      const savedRepos = ctx.controlConfig?.projectRepos && typeof ctx.controlConfig.projectRepos === 'object' ? ctx.controlConfig.projectRepos : {};
+      const projects = targets.filter((t) => t.kind === 'project').map((p) => {
+        const key = String(p.path || '').trim().toLowerCase();
+        const githubRepo = (key && savedRepos[key]?.slug)
+          ? { slug: savedRepos[key].slug, url: savedRepos[key].url || '', webUrl: savedRepos[key].webUrl || '' }
+          : (p.path ? detectGitOriginRepo(p.path) : null);
+        return { ...p, githubRepo };
+      });
       const worktrees = targets.filter((t) => t.kind === 'v2_worktree' || t.kind === 'v2_main');
 
       return {

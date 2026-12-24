@@ -1,0 +1,299 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { redactSecrets } from '../core/redaction.mjs';
+
+const DIALOG_FILE_NAME = '.df-ai-dialog.json';
+const MAX_THREADS = 50;
+const MAX_MESSAGES_PER_THREAD = 100;
+
+export const DIALOG_DISPATCH_MODES = Object.freeze([
+  'single',
+  'council_blind',
+  'council_debate',
+  'audit_duplicate',
+  'audit_sharded',
+  'code_tournament',
+  'lead_worker_wave',
+]);
+
+export const DIALOG_INTENTS = Object.freeze([
+  'question',
+  'spec_intake',
+  'task_dispatch',
+  'review',
+  'approval',
+  'research',
+  'audit',
+  'incident',
+]);
+
+function dialogStorePath(roots) {
+  const dir = roots?.dataDir || roots?.pluginRoot;
+  if (!dir) return '';
+  return path.join(dir, DIALOG_FILE_NAME);
+}
+
+async function readDialogStore(roots) {
+  const file = dialogStorePath(roots);
+  if (!file) return { schemaVersion: 1, threads: [] };
+  try {
+    const raw = await fs.readFile(file, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.threads)) return parsed;
+  } catch {}
+  return { schemaVersion: 1, threads: [] };
+}
+
+async function writeDialogStore(roots, data) {
+  const file = dialogStorePath(roots);
+  if (!file) return;
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  await fs.rename(tmp, file);
+}
+
+function sha256Hex(text) {
+  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+}
+
+function buildReplyCard({ thread, seq, text, intent, dispatchMode, author, providerId, modelId, projectPath, projectName, kbStatus, recalledRefs }) {
+  const cleanText = redactSecrets(String(text || '').trim());
+  const kbLine = kbStatus === 'AVAILABLE'
+    ? 'Общая БЗ подключена и учтена в контексте.'
+    : 'Общая БЗ не подключена (используется локальный контекст проекта).';
+  const modelLine = modelId ? `Модель: ${modelId}` : '';
+  const summary = [
+    `Запрос принят в режиме «${dispatchMode}» (интент: ${intent}) для проекта «${projectName || projectPath || 'default'}».`,
+    ...(modelLine ? [modelLine] : []),
+    kbLine,
+    '',
+    'Предлагаемый план:',
+    `1. Сверить контекст и ограничения в ${projectPath || 'активной папке проекта'}.`,
+    '2. Подготовить изолированный шаг реализации (WriteSet) и самопроверку.',
+    '3. Показать diff/результат на утверждение владельцу перед применением.',
+  ].join('\n');
+
+  const now = new Date().toISOString();
+  const msgId = `msg-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  return {
+    schema_id: 'dialog.v1',
+    thread_id: thread.thread_id,
+    msg_id: msgId,
+    seq_in_thread: seq,
+    role: 'ai',
+    intent,
+    dispatch_mode: dispatchMode,
+    project_id: projectName || 'default',
+    provider_id: providerId || '',
+    model_id: modelId || '',
+    author: author || 'Antigravity · Lead',
+    trust_level: 'verified_local',
+    summary_for_operator: summary,
+    source_prompt: cleanText.slice(0, 400),
+    kb_context: {
+      project_id: projectName || 'default',
+      local_collection_id: 'local-kb2',
+      shared_status: kbStatus,
+      recalled_refs: Array.isArray(recalledRefs) ? recalledRefs.slice(0, 8) : [],
+    },
+    checks: [],
+    evidence_refs: [],
+    proposed_actions: [
+      { id: 'approve', label: 'Утвердить' },
+      { id: 'create_ticket', label: 'Поставить в работу' },
+      { id: 'refine', label: 'Уточнить' },
+    ],
+    cost: {
+      estimatedUsd: 0,
+      tokensUsed: 0,
+      billingMode: 'local_draft_card',
+    },
+    verified_by_df: true,
+    body_sha256: sha256Hex(summary),
+    operator_decision: null,
+    created_at_utc: now,
+  };
+}
+
+export function createAiDialogModule() {
+  return {
+    id: 'ai-dialog',
+    tools: [
+      {
+        name: 'app_ai_dialog_action',
+        title: 'AI Dialog Workspace Actions (dialog.v1)',
+        description: 'Manages persistent user <-> AI chat threads bound to the active project folder and Shared KB.',
+        authPolicy: (args) => {
+          if (args?.action === 'list_threads') return 'public-read';
+          if (args?.action === 'delete_thread') return 'confirmed-write';
+          return 'authenticated-write';
+        },
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: ['list_threads', 'create_thread', 'send_message', 'apply_action', 'delete_thread'] },
+            threadId: { type: 'string', maxLength: 80 },
+            msgId: { type: 'string', maxLength: 80 },
+            title: { type: 'string', maxLength: 160 },
+            text: { type: 'string', maxLength: 16000 },
+            intent: { type: 'string', enum: [...DIALOG_INTENTS] },
+            dispatchMode: { type: 'string', enum: [...DIALOG_DISPATCH_MODES] },
+            author: { type: 'string', maxLength: 80 },
+            providerId: { type: 'string', maxLength: 64 },
+            modelId: { type: 'string', maxLength: 120 },
+            projectPath: { type: 'string', maxLength: 1024 },
+            projectName: { type: 'string', maxLength: 120 },
+            decision: { type: 'string', enum: ['approved', 'dispatched', 'refined'] },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const { roots, store } = ctx;
+          const action = String(args?.action || '');
+          const data = await readDialogStore(roots);
+
+          if (action === 'list_threads') {
+            const pFilter = String(args?.projectPath || '').trim().toLowerCase();
+            const threads = pFilter
+              ? data.threads.filter((t) => !t.projectPath || String(t.projectPath).toLowerCase() === pFilter)
+              : data.threads;
+            return { ok: true, threads };
+          }
+
+          if (action === 'create_thread') {
+            const now = new Date().toISOString();
+            const threadId = `thr-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+            const thread = {
+              thread_id: threadId,
+              title: redactSecrets(String(args?.title || 'Новый диалог').trim()).slice(0, 120) || 'Новый диалог',
+              projectPath: String(args?.projectPath || '').trim(),
+              projectName: String(args?.projectName || '').trim() || 'Активный проект',
+              createdAtUtc: now,
+              updatedAtUtc: now,
+              messages: [],
+            };
+            data.threads = [thread, ...data.threads].slice(0, MAX_THREADS);
+            await writeDialogStore(roots, data);
+            await store?.appendOperatorAudit?.('ai_dialog_create_thread', threadId, thread.projectName);
+            return { ok: true, thread, threads: data.threads };
+          }
+
+          if (action === 'send_message') {
+            const rawText = redactSecrets(String(args?.text || '').trim());
+            if (!rawText) throw new Error('EMPTY_DIALOG_MESSAGE');
+
+            let thread = data.threads.find((t) => t.thread_id === args?.threadId);
+            const now = new Date().toISOString();
+            if (!thread) {
+              const threadId = `thr-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+              thread = {
+                thread_id: threadId,
+                title: rawText.split(/\r?\n/)[0].slice(0, 64) || 'Новый диалог',
+                projectPath: String(args?.projectPath || '').trim(),
+                projectName: String(args?.projectName || '').trim() || 'Активный проект',
+                createdAtUtc: now,
+                updatedAtUtc: now,
+                messages: [],
+              };
+              data.threads.unshift(thread);
+              data.threads = data.threads.slice(0, MAX_THREADS);
+            }
+
+            const seqUser = thread.messages.length + 1;
+            const userMsg = {
+              schema_id: 'dialog.v1',
+              thread_id: thread.thread_id,
+              msg_id: `msg-${Date.now().toString(36)}-u`,
+              seq_in_thread: seqUser,
+              role: 'user',
+              author: 'Владелец',
+              summary_for_operator: rawText,
+              created_at_utc: now,
+            };
+            const kbStatus = roots?.kbRoot ? 'AVAILABLE' : 'KB_SHARED_UNAVAILABLE';
+            const reply = buildReplyCard({
+              thread,
+              seq: seqUser + 1,
+              text: rawText,
+              intent: DIALOG_INTENTS.includes(args?.intent) ? args.intent : 'task_dispatch',
+              dispatchMode: DIALOG_DISPATCH_MODES.includes(args?.dispatchMode) ? args.dispatchMode : 'single',
+              author: String(args?.author || 'Antigravity · Lead').trim().slice(0, 80),
+              providerId: String(args?.providerId || '').trim().slice(0, 64),
+              modelId: String(args?.modelId || '').trim().slice(0, 120),
+              projectPath: String(args?.projectPath || thread.projectPath || roots?.v2Root || ''),
+              projectName: String(args?.projectName || thread.projectName || 'Development folder V.2'),
+              kbStatus,
+              recalledRefs: [],
+            });
+            thread.messages.push(userMsg, reply);
+            if (thread.messages.length > MAX_MESSAGES_PER_THREAD) {
+              thread.messages = thread.messages.slice(-MAX_MESSAGES_PER_THREAD);
+            }
+            if (thread.title === 'Новый диалог') {
+              thread.title = rawText.split(/\r?\n/)[0].slice(0, 64) || thread.title;
+            }
+            thread.updatedAtUtc = now;
+            await writeDialogStore(roots, data);
+            await store?.appendOperatorAudit?.('ai_dialog_send', thread.thread_id, `intent=${reply.intent}, mode=${reply.dispatch_mode}`);
+            return { ok: true, thread, userMessage: userMsg, reply, threads: data.threads };
+          }
+
+          if (action === 'apply_action') {
+            const thread = data.threads.find((t) => t.thread_id === args?.threadId);
+            if (!thread) throw new Error('DIALOG_THREAD_NOT_FOUND');
+            const msg = thread.messages.find((m) => m.msg_id === args?.msgId);
+            if (!msg) throw new Error('DIALOG_MESSAGE_NOT_FOUND');
+            const decision = String(args?.decision || 'approved');
+            msg.operator_decision = {
+              decision,
+              decidedAtUtc: new Date().toISOString(),
+            };
+            thread.updatedAtUtc = msg.operator_decision.decidedAtUtc;
+            await writeDialogStore(roots, data);
+            await store?.appendOperatorAudit?.('ai_dialog_decision', msg.msg_id, decision);
+            return { ok: true, thread, message: msg };
+          }
+
+          if (action === 'delete_thread') {
+            const id = String(args?.threadId || '').trim();
+            const before = data.threads.length;
+            data.threads = data.threads.filter((t) => t.thread_id !== id);
+            if (data.threads.length === before) throw new Error('DIALOG_THREAD_NOT_FOUND');
+            await writeDialogStore(roots, data);
+            await store?.appendOperatorAudit?.('ai_dialog_delete_thread', id, 'deleted');
+            return { ok: true, threads: data.threads };
+          }
+
+          throw new Error(`UNSUPPORTED_AI_DIALOG_ACTION:${action}`);
+        },
+      },
+    ],
+
+    async getSummary(ctx) {
+      const data = await readDialogStore(ctx.roots);
+      return {
+        descriptor: {
+          id: 'ai-dialog',
+          group: 'projects',
+          title: 'Чат с ИИ (dialog.v1)',
+          shortTitle: 'Чат ИИ',
+          icon: '💬',
+          order: 9,
+          status: 'active',
+          badge: `${data.threads.length}`,
+        },
+        alerts: [],
+        data: {
+          threads: data.threads,
+          activeThreadId: data.threads[0]?.thread_id || '',
+          dispatchModes: [...DIALOG_DISPATCH_MODES],
+          intents: [...DIALOG_INTENTS],
+        },
+      };
+    },
+  };
+}

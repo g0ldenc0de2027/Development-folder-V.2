@@ -1,4 +1,13 @@
 import { esc, fmtCompact, fmtNum, fmtUsd } from '../components.mjs';
+import {
+  PROVIDER_COLORS,
+  getProviderColor,
+  getThresholds,
+  renderQuotaThresholdChartSvg,
+  renderTokenShareDonutSvg,
+} from './fleet-limit-alerts.mjs';
+
+export { PROVIDER_COLORS };
 
 const PERIODS = [
   { key: 'lastHour', label: '1ч' },
@@ -28,21 +37,7 @@ const PROVIDER_OPTIONS = [
   { id: 'custom', name: 'Другой ИИ...' },
 ];
 
-export const PROVIDER_COLORS = Object.freeze({
-  codex: '#2563eb',
-  zcode: '#d97706',
-  'deepseek-harness': '#10b981',
-  'xiaomi-mimo': '#8b5cf6',
-  workbuddy: '#e11d48',
-  kimi: '#0284c7',
-  antigravity: '#6366f1',
-  qoder: '#f97316',
-});
-
-const pColor = (pid) => {
-  const key = String(pid || '').toLowerCase();
-  return Object.hasOwn(PROVIDER_COLORS, key) ? PROVIDER_COLORS[key] : 'var(--accent)';
-};
+const pColor = getProviderColor;
 const barWidthPct = (v, m, scale) => {
   const n = Number(v || 0);
   const mx = Number(m || 0);
@@ -231,10 +226,18 @@ export function renderFleetEconomicsPanel(usage = {}, state = {}) {
   const outShare = periodTotal > 0 ? ((outputTotal / periodTotal) * 100).toFixed(1) : '0.0';
 
   const quotaRowsHtml = provRows.map((p) => {
-    const pct = p.avgRemainingPercent;
-    const hasQ = isNum(pct);
+    const h = isNum(p.hourlyRemainingPercent) ? Number(p.hourlyRemainingPercent) : null;
+    const w = isNum(p.weeklyRemainingPercent) ? Number(p.weeklyRemainingPercent) : null;
+    const vals = [h, w, isNum(p.avgRemainingPercent) ? Number(p.avgRemainingPercent) : null].filter((x) => x !== null);
+    const pct = vals.length ? Math.min(...vals) : null;
+    const hasQ = pct !== null;
     const rst = shortReset(p.resetIso);
-    return `<div class="fc-bar-row"><div class="fc-bar-name"><span class="fc-dot" style="background:${pColor(p.providerId)}"></span><strong>${esc(p.displayName || p.providerId)}</strong>${p.enabledAccountCount > 1 ? `<span class="pill mono">×${esc(p.enabledAccountCount)}</span>` : ''}</div><div class="progress-track fc-bar-track"><div class="progress-fill ${limitClass(pct)}" style="width:${hasQ ? Math.max(0, Math.min(100, Number(pct))).toFixed(1) : 0}%"></div></div><div class="fc-bar-val mono"><span class="pill ${limitPillClass(pct)}">${hasQ ? `${esc(pct)}%` : 'API'}</span>${rst ? ` <span class="section-sub">${esc(rst)}</span>` : ''}</div></div>`;
+    const accTxt = p.accountName ? ` <span class="section-sub">(${esc(p.accountName)})</span>` : '';
+    const subPill = p.subscriptionExpiresAt ? ` <span class="pill ${p.subscriptionStatus === 'expired' || p.subscriptionStatus === 'crit' ? 'pill-danger' : (p.subscriptionStatus === 'warn' ? 'pill-warn' : '')}">${p.subscriptionStatus === 'expired' ? `ист. ${esc(p.subscriptionExpiresAt)}` : `до ${esc(p.subscriptionExpiresAt)}`}</span>` : '';
+    const dualPills = (h !== null || w !== null)
+      ? `${h !== null ? `<span class="pill ${limitPillClass(h)}">5ч ${esc(h)}%</span> ` : ''}${w !== null ? `<span class="pill ${limitPillClass(w)}">7д ${esc(w)}%</span>` : ''}`
+      : `<span class="pill ${limitPillClass(pct)}">${hasQ ? `${esc(pct)}%` : 'API'}</span>`;
+    return `<div class="fc-bar-row"><div class="fc-bar-name"><span class="fc-dot" style="background:${pColor(p.providerId)}"></span><strong>${esc(p.displayName || p.providerId)}</strong>${accTxt}${p.enabledAccountCount > 1 ? `<span class="pill mono">×${esc(p.enabledAccountCount)}</span>` : ''}</div><div class="progress-track fc-bar-track"><div class="progress-fill ${limitClass(pct)}" style="width:${hasQ ? Math.max(0, Math.min(100, pct)).toFixed(1) : 0}%"></div></div><div class="fc-bar-val mono">${dualPills}${subPill}${rst ? ` <span class="section-sub">${esc(rst)}</span>` : ''}</div></div>`;
   }).join('');
 
   const maxWave = Math.max(1, ...waves.map((w) => Number(w.waveTokens || 0)));
@@ -255,18 +258,25 @@ export function renderFleetEconomicsPanel(usage = {}, state = {}) {
 
   const accountRowsHtml = accounts.map((a) => {
     const t = a.tokens || {};
-    const limText = isNum(a.limitPct) ? `${a.limitPct}%` : '—';
+    const limText = (isNum(a.hourlyLimitPct) || isNum(a.weeklyLimitPct))
+      ? `${isNum(a.hourlyLimitPct) ? `5ч:${a.hourlyLimitPct}%` : ''}${isNum(a.hourlyLimitPct) && isNum(a.weeklyLimitPct) ? ' · ' : ''}${isNum(a.weeklyLimitPct) ? `7д:${a.weeklyLimitPct}%` : ''}`
+      : (isNum(a.limitPct) ? `${a.limitPct}%` : '—');
+    const subTxt = a.subscriptionExpiresAt
+      ? `<span class="pill ${a.subscriptionStatus === 'expired' || a.subscriptionStatus === 'crit' ? 'pill-danger' : (a.subscriptionStatus === 'warn' ? 'pill-warn' : 'pill-ok')}">${a.subscriptionStatus === 'expired' ? `Ист. ${esc(a.subscriptionExpiresAt)}` : `${esc(a.subscriptionExpiresAt)}${a.daysUntilExpiry != null ? ` (${esc(a.daysUntilExpiry)}д)` : ''}`}</span>`
+      : '<span class="section-sub">—</span>';
     const live = Boolean(a.primary);
-    return `<tr><td class="fc-nw">${live ? '<span class="pill pill-info">live</span>' : `<button type="button" class="btn btn-sm ${a.enabled ? 'btn-primary' : ''}" aria-pressed="${a.enabled ? 'true' : 'false'}" aria-label="${esc(`${a.enabled ? 'Отключить' : 'Включить'} ${a.label || a.id}`)}" data-action="toggle-fleet-account" data-account-id="${esc(a.id)}" data-enabled="${a.enabled ? 'false' : 'true'}">${a.enabled ? 'Вкл' : 'Выкл'}</button>`}</td><td class="fc-nw"><span class="fc-dot" style="display:inline-block;vertical-align:middle;margin-inline-end:4px;background:${pColor(a.providerId)}"></span><b>${esc(a.providerName || a.providerId)}</b></td><td>${esc(a.label || a.id)}</td><td class="section-sub fc-nw">${esc(a.plan || 'Pro')}</td><td class="mono r">${esc(fmtCompact(t.lastHour || 0))}</td><td class="mono r">${esc(fmtCompact(t.today || 0))}</td><td class="mono r">${esc(fmtCompact(t.month || 0))}</td><td class="mono r"><span class="pill ${limitPillClass(a.limitPct)}">${esc(limText)}</span></td><td class="section-sub">${esc(a.limitNote || '—')}</td><td class="r">${live ? '<span class="section-sub">auto</span>' : `<button type="button" class="btn btn-sm" data-action="delete-fleet-account" data-account-id="${esc(a.id)}">Удалить</button>`}</td></tr>`;
+    return `<tr><td class="fc-nw">${live ? '<span class="pill pill-info">live</span>' : `<button type="button" class="btn btn-sm ${a.enabled ? 'btn-primary' : ''}" aria-pressed="${a.enabled ? 'true' : 'false'}" aria-label="${esc(`${a.enabled ? 'Отключить' : 'Включить'} ${a.label || a.id}`)}" data-action="toggle-fleet-account" data-account-id="${esc(a.id)}" data-enabled="${a.enabled ? 'false' : 'true'}">${a.enabled ? 'Вкл' : 'Выкл'}</button>`}</td><td class="fc-nw"><span class="fc-dot" style="display:inline-block;vertical-align:middle;margin-inline-end:4px;background:${pColor(a.providerId)}"></span><b>${esc(a.providerName || a.providerId)}</b></td><td>${esc(a.accountName || a.label || a.id)}</td><td class="section-sub fc-nw">${esc(a.plan || 'Pro')}</td><td class="mono r">${esc(fmtCompact(t.lastHour || 0))}</td><td class="mono r">${esc(fmtCompact(t.today || 0))}</td><td class="mono r">${esc(fmtCompact(t.month || 0))}</td><td class="mono r"><span class="pill ${limitPillClass(a.limitPct)}">${esc(limText)}</span></td><td class="mono fc-nw">${subTxt}</td><td class="section-sub">${esc(a.limitNote || '—')}</td><td class="r">${live ? '<span class="section-sub">auto</span>' : `<button type="button" class="btn btn-sm" data-action="delete-fleet-account" data-account-id="${esc(a.id)}">Удалить</button>`}</td></tr>`;
   }).join('');
 
-  const addFormHtml = state.fleetAddOpen ? `<div class="sub-box" id="fleet-add-account-form"><div class="section-sub"><b>Добавить аккаунт в общий пул</b></div><div class="field-row" style="gap:8px;flex-wrap:wrap;align-items:flex-end"><div class="field"><label for="fa-provider">Провайдер</label><select class="input" id="fa-provider">${PROVIDER_OPTIONS.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}</select></div><div class="field"><label for="fa-custom-name">Свой ИИ</label><input class="input" id="fa-custom-name" type="text" placeholder="OpenRouter"/></div><div class="field"><label for="fa-label">Метка</label><input class="input" id="fa-label" type="text" placeholder="Аккаунт #2"/></div><div class="field"><label for="fa-plan">План</label><input class="input" id="fa-plan" type="text" value="Pro" style="width:82px"/></div><div class="field"><label for="fa-limit">Лимит %</label><input class="input" id="fa-limit" type="number" min="0" max="100" step="0.1" value="100" style="width:82px"/></div><div class="field"><label for="fa-last-hour">1ч</label><input class="input" id="fa-last-hour" type="number" min="0" step="1000" value="0" style="width:94px"/></div><div class="field"><label for="fa-today">День</label><input class="input" id="fa-today" type="number" min="0" step="1000" value="0" style="width:100px"/></div><div class="field"><label for="fa-month">Мес</label><input class="input" id="fa-month" type="number" min="0" step="1000" value="0" style="width:106px"/></div><button type="button" class="btn btn-sm btn-primary" data-action="save-fleet-account">Сохранить</button><button type="button" class="btn btn-sm" data-action="toggle-fleet-add-account">Отмена</button></div></div>` : '';
+  const addFormHtml = state.fleetAddOpen ? `<div class="sub-box" id="fleet-add-account-form"><div class="section-sub"><b>Добавить аккаунт в общий пул</b></div><div class="field-row" style="gap:8px;flex-wrap:wrap;align-items:flex-end"><div class="field"><label for="fa-provider">Провайдер</label><select class="input" id="fa-provider">${PROVIDER_OPTIONS.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}</select></div><div class="field"><label for="fa-custom-name">Свой ИИ</label><input class="input" id="fa-custom-name" type="text" placeholder="OpenRouter"/></div><div class="field"><label for="fa-label">Имя аккаунта</label><input class="input" id="fa-label" type="text" placeholder="work@example.com"/></div><div class="field"><label for="fa-plan">План</label><input class="input" id="fa-plan" type="text" value="Pro" style="width:82px"/></div><div class="field"><label for="fa-hourly-limit">5ч %</label><input class="input" id="fa-hourly-limit" type="number" min="0" max="100" step="0.1" placeholder="100" style="width:76px"/></div><div class="field"><label for="fa-weekly-limit">7д %</label><input class="input" id="fa-weekly-limit" type="number" min="0" max="100" step="0.1" placeholder="100" style="width:76px"/></div><div class="field"><label for="fa-limit">Общий %</label><input class="input" id="fa-limit" type="number" min="0" max="100" step="0.1" value="100" style="width:80px"/></div><div class="field"><label for="fa-sub-expires">Подписка до</label><input class="input" id="fa-sub-expires" type="date"/></div><div class="field"><label for="fa-last-hour">1ч</label><input class="input" id="fa-last-hour" type="number" min="0" step="1000" value="0" style="width:88px"/></div><div class="field"><label for="fa-today">День</label><input class="input" id="fa-today" type="number" min="0" step="1000" value="0" style="width:94px"/></div><div class="field"><label for="fa-month">Мес</label><input class="input" id="fa-month" type="number" min="0" step="1000" value="0" style="width:100px"/></div><button type="button" class="btn btn-sm btn-primary" data-action="save-fleet-account">Сохранить</button><button type="button" class="btn btn-sm" data-action="toggle-fleet-add-account">Отмена</button></div></div>` : '';
 
   const tokensBlock = (showAll || curTab === 'tokens') ? `<div class="split-2"><div class="sub-box"><div class="fc-tb"><strong>Шкала токенов по ИИ (${scaleMode === 'log' ? 'лог' : 'лин.'})</strong><span class="section-sub">${barMode === 'composition' ? 'Uncached / Cached / Output' : 'По всем аккаунтам'}</span></div>${renderProviderBars(provRows, periodTotal, scaleMode, barMode)}</div><div class="sub-box"><div class="fc-tb"><strong>Динамика: ${chartMode === 'hourly' ? '24ч' : '14д'}</strong>${renderSegBtns([{ key: 'hourly', label: '24ч' }, { key: 'daily', label: '14д' }], chartMode, 'set-usage-chart-mode', 'mode', 'График динамики')}</div>${chartMode === 'hourly' ? renderHourlyChartSvg(usage?.hourlySeries || []) : renderMiniDailySvg(usage?.dailySeries || [])}</div></div>` : '';
-  const limitsBlock = (showAll || curTab === 'limits') ? `<div class="sub-box"><div class="fc-tb"><strong>Панель лимитов</strong><span class="section-sub">Мин: ${isNum(poolSum.lowestRemainingPercent) ? `${esc(poolSum.lowestRemainingPercent)}%` : '—'}</span></div>${quotaRowsHtml || '<div class="section-sub">Нет квот.</div>'}</div>` : '';
+  const thresholds = getThresholds(state.dashboard, state);
+  const limitsBlock = (showAll || curTab === 'limits') ? `<div class="sub-box"><div class="fc-tb"><strong>Панель лимитов (пороги: ${esc(thresholds.warnPct)}% / ${esc(thresholds.critPct)}%)</strong><span class="section-sub">Мин: ${isNum(poolSum.lowestRemainingPercent) ? `${esc(poolSum.lowestRemainingPercent)}%` : '—'}</span></div>${renderQuotaThresholdChartSvg(usage, thresholds)}${quotaRowsHtml || '<div class="section-sub">Нет квот.</div>'}</div>` : '';
+  const donutBlock = (showAll || curTab === 'tokens') ? `<div class="sub-box"><div class="fc-tb"><strong>Доли токенов по всем ИИ (${esc(periodLabel)})</strong><span class="mono section-sub">${esc(fmtCompact(periodTotal))}</span></div>${renderTokenShareDonutSvg(usage, curPeriod)}</div>` : '';
   const wavesBlock = (showAll || curTab === 'waves') ? `<div class="sub-box" style="overflow-x:auto" tabindex="0" role="region" aria-label="Таблица затрат по волнам"><div class="fc-tb"><strong>Волны и задачи</strong><span class="section-sub mono">${esc(fmtCompact(waveSum.totalTokens || 0))}</span></div>${waveBarsHtml}<table class="fc-tbl"><thead><tr><th scope="col">Волна</th><th scope="col">Контур</th><th scope="col" class="r">Зад.</th><th scope="col" class="r">Ток.</th><th scope="col" class="r">/зад.</th><th scope="col" class="r">Зап.</th><th scope="col">ИИ</th></tr></thead><tbody>${waveRowsHtml}</tbody></table>${bgNoteHtml}</div>` : '';
   const midRow = (limitsBlock && wavesBlock) ? `<div class="split-2">${limitsBlock}${wavesBlock}</div>` : (limitsBlock || wavesBlock);
-  const accBlock = (showAll || curTab === 'accounts') ? `<div class="sub-box" style="overflow-x:auto" tabindex="0" role="region" aria-label="Таблица мультиаккаунтного пула"><div class="fc-tb"><strong>Мультиаккаунтный пул (${esc(accounts.length)})</strong><button type="button" class="btn btn-sm btn-primary" data-action="toggle-fleet-add-account">+ Аккаунт</button></div>${addFormHtml}<table class="fc-tbl"><thead><tr><th scope="col">Статус</th><th scope="col">ИИ</th><th scope="col">Аккаунт</th><th scope="col">План</th><th scope="col" class="r">1ч</th><th scope="col" class="r">День</th><th scope="col" class="r">Мес</th><th scope="col" class="r">Лимит</th><th scope="col">Сброс</th><th scope="col" class="r">Действ.</th></tr></thead><tbody>${accountRowsHtml || '<tr><td colspan="10" class="section-sub">Нет аккаунтов.</td></tr>'}</tbody></table></div>` : '';
+  const accBlock = (showAll || curTab === 'accounts') ? `<div class="sub-box" style="overflow-x:auto" tabindex="0" role="region" aria-label="Таблица мультиаккаунтного пула"><div class="fc-tb"><strong>Мультиаккаунтный пул (${esc(accounts.length)})</strong><button type="button" class="btn btn-sm btn-primary" data-action="toggle-fleet-add-account">+ Аккаунт</button></div>${addFormHtml}<table class="fc-tbl"><thead><tr><th scope="col">Статус</th><th scope="col">ИИ</th><th scope="col">Аккаунт</th><th scope="col">План</th><th scope="col" class="r">1ч</th><th scope="col" class="r">День</th><th scope="col" class="r">Мес</th><th scope="col" class="r">Лимиты</th><th scope="col">Подписка</th><th scope="col">Сброс</th><th scope="col" class="r">Действ.</th></tr></thead><tbody>${accountRowsHtml || '<tr><td colspan="11" class="section-sub">Нет аккаунтов.</td></tr>'}</tbody></table></div>` : '';
   const kpis = `<div class="kpi-grid">${[
     ['Всего (пул)', fmtCompact(periodTotal), periodLabel],
     ['На задачу', fmtCompact(waveSum.avgPerTask || 0), `Волна: ${fmtCompact(waveSum.avgPerWave || 0)} (${waveSum.taskCount || 0})`],
@@ -276,7 +286,7 @@ export function renderFleetEconomicsPanel(usage = {}, state = {}) {
   ].map(([l, v, s]) => `<div class="kpi-card"><div class="kpi-label">${esc(l)}</div><div class="kpi-value mono">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join('')}</div>`;
 
   const xrayHtml = (showAll || curTab === 'tokens') ? renderContextXrayBar(usage?.contextXray?.active) + renderFleetContextXrayStrip(usage?.fleetContextXray) : '';
-  return `<div class="panel" id="fleet-economics-panel"><div class="panel-head"><div class="fc-hero" style="width:100%"><div class="fc-hero-l">${renderPoolDonutSvg(avgRem)}<div><div class="panel-title">⚡ Флот и токены</div><div class="fc-ticker"><span>(${esc(periodLabel)}): <b>${esc(fmtCompact(periodTotal))}</b></span><span>/зад: <b>${esc(fmtCompact(waveSum.avgPerTask || 0))}</b></span><span>Пул: <b>${isNum(avgRem) ? `${esc(avgRem)}%` : 'API'}</b></span><span>Кэш: <b>${esc(periodCacheHit)}%</b></span>${periodSaved > 0 ? `<span><b>${esc(fmtUsd(periodSaved))}</b></span>` : ''}</div></div></div>${renderSegBtns(FLEET_TABS, curTab, 'set-fleet-tab', 'tab', 'Разделы флота')}</div></div><div class="panel-body"><div class="fc-tb"><div class="inline-actions" style="flex-wrap:wrap;gap:6px">${renderSegBtns(PERIODS, curPeriod, 'set-usage-period', 'period', 'Период')}${renderSegBtns([{ key: 'linear', label: 'Лин.' }, { key: 'log', label: 'Лог' }], scaleMode, 'set-fleet-scale', 'scale', 'Шкала')}${renderSegBtns([{ key: 'provider', label: 'По ИИ' }, { key: 'composition', label: 'Кэш/Выход' }], barMode, 'set-fleet-bar-mode', 'mode', 'Режим шкалы')}</div><button type="button" class="btn btn-sm" data-action="export-fleet-pool-json">⬇ Пул JSON</button></div>${kpis}${xrayHtml}${tokensBlock}${midRow}${accBlock}</div></div>`;
+  return `<div class="panel" id="fleet-economics-panel"><div class="panel-head"><div class="fc-hero" style="width:100%"><div class="fc-hero-l">${renderPoolDonutSvg(avgRem)}<div><div class="panel-title">⚡ Флот и токены</div><div class="fc-ticker"><span>(${esc(periodLabel)}): <b>${esc(fmtCompact(periodTotal))}</b></span><span>/зад: <b>${esc(fmtCompact(waveSum.avgPerTask || 0))}</b></span><span>Пул: <b>${isNum(avgRem) ? `${esc(avgRem)}%` : 'API'}</b></span><span>Кэш: <b>${esc(periodCacheHit)}%</b></span>${periodSaved > 0 ? `<span><b>${esc(fmtUsd(periodSaved))}</b></span>` : ''}</div></div></div>${renderSegBtns(FLEET_TABS, curTab, 'set-fleet-tab', 'tab', 'Разделы флота')}</div></div><div class="panel-body"><div class="fc-tb"><div class="inline-actions" style="flex-wrap:wrap;gap:6px">${renderSegBtns(PERIODS, curPeriod, 'set-usage-period', 'period', 'Период')}${renderSegBtns([{ key: 'linear', label: 'Лин.' }, { key: 'log', label: 'Лог' }], scaleMode, 'set-fleet-scale', 'scale', 'Шкала')}${renderSegBtns([{ key: 'provider', label: 'По ИИ' }, { key: 'composition', label: 'Кэш/Выход' }], barMode, 'set-fleet-bar-mode', 'mode', 'Режим шкалы')}</div><div class="inline-actions" style="gap:6px"><button type="button" class="btn btn-sm btn-primary" data-action="probe-fleet" ${state?.probingFleet ? 'disabled' : ''}>${state?.probingFleet ? 'Обновляю…' : 'Обновить модели и ИИ'}</button><button type="button" class="btn btn-sm" data-action="export-fleet-pool-json">⬇ Пул JSON</button></div></div>${kpis}${xrayHtml}${donutBlock}${tokensBlock}${midRow}${accBlock}</div></div>`;
 }
 
 export async function handleFleetEconomicsAction(action, btn, deps = {}) {
@@ -309,12 +319,17 @@ export async function handleFleetEconomicsAction(action, btn, deps = {}) {
     const label = String(document.getElementById('fa-label')?.value || '').trim() || `${providerName} #2`;
     const plan = String(document.getElementById('fa-plan')?.value || 'Pro').trim() || 'Pro';
     const limitRaw = document.getElementById('fa-limit')?.value;
+    const hRaw = document.getElementById('fa-hourly-limit')?.value;
+    const wRaw = document.getElementById('fa-weekly-limit')?.value;
+    const subExpiresRaw = String(document.getElementById('fa-sub-expires')?.value || '').trim();
     const limitPct = limitRaw !== '' && limitRaw !== undefined && Number.isFinite(Number(limitRaw)) ? Math.max(0, Math.min(100, Number(limitRaw))) : undefined;
+    const hourlyLimitPct = hRaw !== '' && hRaw !== undefined && Number.isFinite(Number(hRaw)) ? Math.max(0, Math.min(100, Number(hRaw))) : null;
+    const weeklyLimitPct = wRaw !== '' && wRaw !== undefined && Number.isFinite(Number(wRaw)) ? Math.max(0, Math.min(100, Number(wRaw))) : null;
     const lastHour = Math.max(0, Math.round(Number(document.getElementById('fa-last-hour')?.value || 0)));
     const today = Math.max(lastHour, Math.round(Number(document.getElementById('fa-today')?.value || 0)));
     const month = Math.max(today, Math.round(Number(document.getElementById('fa-month')?.value || 0)));
     const id = `${providerId}-${Date.now().toString(36)}`.replace(/[^a-z0-9_-]/g, '').slice(0, 64);
-    await transport.callTool('app_fleet_accounts', { action: 'upsert', account: { id, providerId, providerName, label, plan, enabled: true, limitNote: 'добавлен вручную', tokens: { lastHour, today, week: today, month, allTime: month }, ...(limitPct !== undefined ? { limitPct } : {}) } });
+    await transport.callTool('app_fleet_accounts', { action: 'upsert', account: { id, providerId, providerName, label, accountName: label, plan, enabled: true, limitNote: 'добавлен вручную', tokens: { lastHour, today, week: today, month, allTime: month }, ...(limitPct !== undefined ? { limitPct } : {}), ...(hourlyLimitPct !== null ? { hourlyLimitPct } : {}), ...(weeklyLimitPct !== null ? { weeklyLimitPct } : {}), ...(subExpiresRaw ? { subscriptionExpiresAt: subExpiresRaw } : {}) } });
     state.fleetAddOpen = false;
     await refreshDashboard?.(true);
     addToast?.(`Аккаунт «${label}» добавлен в пул`);

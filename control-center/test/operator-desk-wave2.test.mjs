@@ -3,10 +3,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { buildProjectEvidenceReadModel } from '../src/core/evidence-read-model.mjs';
 import { OPERATOR_SCREENS, renderOperatorWorkbench } from '../src/ui/views/operator-desk-view.mjs';
-import { assertAriaValid, assertNoRawScriptOrHandler } from '../../scripts/lib/dom-contract.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(HERE, '../..');
+const { assertAriaValid, assertNoRawScriptOrHandler } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib', 'dom-contract.mjs')).href
+);
 
 test('T-420 (P08): buildProjectEvidenceReadModel tracks defined/linked/pass, STALE_SHA, conflicts, and G9/G10 separation', async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ev-rm-'));
@@ -103,9 +111,8 @@ test('T-420 (P09 / A18): renderOperatorWorkbench exposes 6 accessible tabs, pres
 
 import { buildSkillsRules, readCatalogFrom } from '../scripts/skills-rules.mjs';
 import { renderSkillsRules, handleSkillsRules, entries, taskContext, taskContextHtml } from '../src/ui/views/skills-rules.mjs';
-import { fileURLToPath } from 'node:url';
 
-const loadCatalogFile = readCatalogFrom(process.env.DF_CONTROL_V2_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
+const loadCatalogFile = readCatalogFrom(REPO_ROOT);
 const catalogStorage = () => {
   const data = new Map();
   return {

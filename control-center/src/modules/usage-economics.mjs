@@ -19,6 +19,7 @@ import {
   MAX_FLEET_ACCOUNTS,
   normalizeFleetAccount,
   normalizeFleetAccountsList,
+  normalizeProviderMetaMap,
 } from '../core/multi-account-telemetry.mjs';
 
 const STANDARD_DOMAINS = ['architecture', 'backend', 'ui', 'tests', 'security', 'review'];
@@ -420,9 +421,15 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
     });
     const tokenCraft = readTokenCraftSummary({ guardConfigPath: resolveGuardPath(ctx) });
     const autoCalibrate = readAutoCalibrateSummary();
+    const thRaw = controlConfig?.limitAlertThresholds || {};
+    const subWarnDays = Number.isFinite(Number(thRaw.subWarnDays)) ? Math.max(1, Math.min(60, Math.round(Number(thRaw.subWarnDays)))) : 7;
+    const subCritDays = Number.isFinite(Number(thRaw.subCritDays)) ? Math.max(0, Math.min(Math.min(30, subWarnDays - 1), Math.round(Number(thRaw.subCritDays)))) : Math.min(3, subWarnDays - 1);
     const multiAccountPool = buildMultiAccountPoolSummary({
       byProvider: baseSnap.byProvider || {},
       customAccounts: controlConfig?.fleetAccounts || [],
+      providerMeta: controlConfig?.providerMeta || {},
+      subWarnDays,
+      subCritDays,
     });
     const waveTelemetry = buildWaveCostBreakdown({
       records: baseSnap.recentSessionSamples || [],
@@ -690,15 +697,35 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
       {
         name: 'app_fleet_accounts',
         title: 'Manage Multi-Account AI Fleet Pool',
-        description: 'Lists, upserts, toggles, or removes additional AI accounts (e.g. Antigravity #2, Codex #2, custom providers) for combined token and quota tracking.',
+        description: 'Lists, upserts, toggles, removes additional AI accounts, sets provider account/subscription/dual-window metadata, or updates alert thresholds.',
         authPolicy: (args) => (args?.action === 'list' ? 'public-read' : 'authenticated-write'),
         inputSchema: {
           type: 'object',
           additionalProperties: false,
           properties: {
-            action: { type: 'string', enum: ['list', 'upsert', 'toggle', 'remove'] },
+            action: { type: 'string', enum: ['list', 'upsert', 'toggle', 'remove', 'set_thresholds', 'set_provider_meta'] },
             accountId: { type: 'string', maxLength: 64 },
+            providerId: { type: 'string', maxLength: 64 },
             enabled: { type: 'boolean' },
+            warnPct: { type: 'number', minimum: 5, maximum: 80 },
+            critPct: { type: 'number', minimum: 1, maximum: 50 },
+            subWarnDays: { type: 'number', minimum: 1, maximum: 60 },
+            subCritDays: { type: 'number', minimum: 0, maximum: 30 },
+            providerMeta: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                accountName: { type: 'string', maxLength: 100 },
+                plan: { type: 'string', maxLength: 40 },
+                subscriptionExpiresAt: { type: ['string', 'null'], maxLength: 40 },
+                subscriptionAutoRenew: { type: 'boolean' },
+                hourlyLimitPct: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+                weeklyLimitPct: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+                hourlyResetIso: { type: ['string', 'null'], maxLength: 40 },
+                weeklyResetIso: { type: ['string', 'null'], maxLength: 40 },
+                note: { type: 'string', maxLength: 140 },
+              },
+            },
             account: {
               type: 'object',
               additionalProperties: false,
@@ -707,9 +734,16 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
                 providerId: { type: 'string', minLength: 1, maxLength: 64 },
                 providerName: { type: 'string', maxLength: 80 },
                 label: { type: 'string', maxLength: 80 },
+                accountName: { type: 'string', maxLength: 100 },
                 plan: { type: 'string', maxLength: 40 },
                 enabled: { type: 'boolean' },
                 limitPct: { type: 'number', minimum: 0, maximum: 100 },
+                hourlyLimitPct: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+                weeklyLimitPct: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+                hourlyResetIso: { type: ['string', 'null'], maxLength: 40 },
+                weeklyResetIso: { type: ['string', 'null'], maxLength: 40 },
+                subscriptionExpiresAt: { type: ['string', 'null'], maxLength: 40 },
+                subscriptionAutoRenew: { type: 'boolean' },
                 limitNote: { type: 'string', maxLength: 140 },
                 resetIso: { type: 'string', maxLength: 40 },
                 tokens: {
@@ -767,6 +801,43 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             await ctx.store?.appendOperatorAudit?.('toggle_fleet_account', 'fleet_accounts', targetId);
             return { ok: true, accounts: normalizeFleetAccountsList(saved?.fleetAccounts || []) };
           }
+          if (action === 'set_thresholds') {
+            const warnRaw = Number(args?.warnPct);
+            const critRaw = Number(args?.critPct);
+            const subWarnRaw = Number(args?.subWarnDays);
+            const subCritRaw = Number(args?.subCritDays);
+            let savedTh = null;
+            await ctx.store.mutateControlConfig((cfg) => {
+              const prev = cfg.limitAlertThresholds || {};
+              const warnPct = Number.isFinite(warnRaw) ? Math.max(5, Math.min(80, Math.round(warnRaw))) : (Number(prev.warnPct) || 20);
+              const critPct = Number.isFinite(critRaw) ? Math.max(1, Math.min(Math.min(50, warnPct - 1), Math.round(critRaw))) : Math.min(Number(prev.critPct) || 10, warnPct - 1);
+              const subWarnDays = Number.isFinite(subWarnRaw) ? Math.max(1, Math.min(60, Math.round(subWarnRaw))) : (Number(prev.subWarnDays) || 7);
+              const subCritDays = Number.isFinite(subCritRaw) ? Math.max(0, Math.min(Math.min(30, subWarnDays - 1), Math.round(subCritRaw))) : Math.min(Number(prev.subCritDays ?? 3), subWarnDays - 1);
+              savedTh = { warnPct, critPct, subWarnDays, subCritDays };
+              cfg.limitAlertThresholds = savedTh;
+            });
+            invalidateSnapshot();
+            await ctx.store?.appendOperatorAudit?.('set_limit_thresholds', 'fleet_accounts', `warn=${savedTh.warnPct}, crit=${savedTh.critPct}, subWarn=${savedTh.subWarnDays}d, subCrit=${savedTh.subCritDays}d`);
+            return { ok: true, limitAlertThresholds: savedTh };
+          }
+          if (action === 'set_provider_meta') {
+            const pid = String(args?.providerId || '').trim().toLowerCase();
+            if (!/^[a-z0-9_-]{1,64}$/.test(pid) || ['__proto__', 'constructor', 'prototype'].includes(pid)) {
+              throw new Error('INVALID_PROVIDER_ID');
+            }
+            const patchObj = args?.providerMeta && typeof args.providerMeta === 'object' ? args.providerMeta : {};
+            const saved = await ctx.store.mutateControlConfig((cfg) => {
+              const curMap = normalizeProviderMetaMap(cfg.providerMeta || {});
+              const prev = curMap[pid] || {};
+              const mergedPatch = { ...prev, ...patchObj };
+              const norm = normalizeProviderMetaMap({ [pid]: mergedPatch })[pid];
+              curMap[pid] = norm;
+              cfg.providerMeta = curMap;
+            });
+            invalidateSnapshot();
+            await ctx.store?.appendOperatorAudit?.('set_provider_meta', 'fleet_accounts', `${pid}`);
+            return { ok: true, providerId: pid, providerMeta: saved?.providerMeta?.[pid] || null };
+          }
           if (action === 'remove') {
             const targetId = String(args?.accountId || '').trim().toLowerCase();
             if (!targetId) throw new Error('INVALID_FLEET_ACCOUNT_ID');
@@ -789,6 +860,99 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
       const snap = await buildSnapshot(ctx, ctx?.options?.forceRefresh !== false);
       const alerts = [];
 
+      const cfg = ctx?.controlConfig || (await ctx.store?.readControlConfig?.()) || {};
+      const savedTh = cfg?.limitAlertThresholds || {};
+      const warnPct = Number.isFinite(Number(savedTh.warnPct)) ? Math.max(5, Math.min(80, Math.round(Number(savedTh.warnPct)))) : 20;
+      const critPct = Number.isFinite(Number(savedTh.critPct)) ? Math.max(1, Math.min(Math.min(50, warnPct - 1), Math.round(Number(savedTh.critPct)))) : 10;
+      const subWarnDays = Number.isFinite(Number(savedTh.subWarnDays)) ? Math.max(1, Math.min(60, Math.round(Number(savedTh.subWarnDays)))) : 7;
+      const subCritDays = Number.isFinite(Number(savedTh.subCritDays)) ? Math.max(0, Math.min(Math.min(30, subWarnDays - 1), Math.round(Number(savedTh.subCritDays)))) : Math.min(3, subWarnDays - 1);
+      snap.limitAlertThresholds = { warnPct, critPct, subWarnDays, subCritDays };
+
+      const activeJobs = typeof ctx?.supervisor?.listJobs === 'function' ? ctx.supervisor.listJobs() : [];
+      snap.activeWorkerProviders = Array.isArray(activeJobs)
+        ? activeJobs.map((j) => ({ providerId: j?.providerId || j?.agent || '', task: j?.label || j?.id || '' })).filter((j) => j.providerId)
+        : [];
+
+      const poolByProv = Object.values(snap?.multiAccountPool?.byProvider || {});
+      const poolAccounts = Array.isArray(snap?.multiAccountPool?.accounts) ? snap.multiAccountPool.accounts : [];
+      snap.limitAlerts = poolByProv
+        .map((p) => {
+          const vals = [p?.hourlyRemainingPercent, p?.weeklyRemainingPercent, p?.avgRemainingPercent]
+            .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+            .map(Number);
+          if (!vals.length) return null;
+          const pct = Math.min(...vals);
+          if (!Number.isFinite(pct) || pct > warnPct) return null;
+          const provAccounts = poolAccounts.filter((a) => String(a?.providerId || '').toLowerCase() === String(p?.providerId || '').toLowerCase());
+          const hasBackupAccount = provAccounts.some((a) => !a.enabled && (a.limitPct === undefined || a.limitPct === null || Number(a.limitPct) > warnPct));
+          const hourly = p?.hourlyRemainingPercent != null && Number.isFinite(Number(p.hourlyRemainingPercent)) ? Number(p.hourlyRemainingPercent) : null;
+          const weekly = p?.weeklyRemainingPercent != null && Number.isFinite(Number(p.weeklyRemainingPercent)) ? Number(p.weeklyRemainingPercent) : null;
+          return {
+            providerId: p.providerId,
+            displayName: p.displayName || p.providerId,
+            accountName: p.accountName || '',
+            remainingPct: Math.round(pct * 10) / 10,
+            hourlyRemainingPercent: hourly,
+            weeklyRemainingPercent: weekly,
+            bottleneckWindow: (hourly !== null && weekly !== null) ? (weekly < hourly ? 'weekly' : 'hourly') : (weekly !== null ? 'weekly' : (hourly !== null ? 'hourly' : p.bottleneckWindow || null)),
+            weeklyBottleneck: hourly !== null && weekly !== null && hourly > warnPct && weekly <= warnPct,
+            hourlyResetIso: p.hourlyResetIso || '',
+            weeklyResetIso: p.weeklyResetIso || '',
+            resetIso: p.resetIso || '',
+            level: pct <= critPct ? 'crit' : 'warn',
+            hasBackupAccount,
+            accountCount: provAccounts.length,
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.remainingPct - b.remainingPct);
+
+      for (const la of snap.limitAlerts) {
+        const winTxt = la.bottleneckWindow === 'weekly'
+          ? `недельный ${la.remainingPct}%${la.hourlyRemainingPercent !== null ? ` (часовой ${la.hourlyRemainingPercent}%)` : ''}`
+          : (la.bottleneckWindow === 'hourly' ? `часовой ${la.remainingPct}%` : `${la.remainingPct}%`);
+        alerts.push({
+          severity: la.level === 'crit' ? 'danger' : 'warn',
+          code: la.level === 'crit' ? 'PROVIDER_CRITICAL_QUOTA' : 'PROVIDER_LOW_QUOTA',
+          title: `${la.level === 'crit' ? 'Критический' : 'Низкий'} лимит ${la.displayName}${la.accountName ? ` (${la.accountName})` : ''}: ${winTxt}`,
+          message: la.hasBackupAccount
+            ? 'Доступен резервный аккаунт — переключитесь или увеличьте лимит.'
+            : 'Пора увеличить лимит, доплатить или подключить резервный аккаунт.',
+        });
+      }
+
+      const subSeen = new Set();
+      snap.subscriptionAlerts = [];
+      for (const a of poolAccounts) {
+        if (!a?.enabled || !a.subscriptionExpiresAt) continue;
+        if (!['expired', 'crit', 'warn'].includes(a.subscriptionStatus)) continue;
+        const key = `${String(a.providerId || '').toLowerCase()}::${String(a.id || '')}`;
+        if (subSeen.has(key)) continue;
+        subSeen.add(key);
+        snap.subscriptionAlerts.push({
+          providerId: a.providerId,
+          accountId: a.id,
+          displayName: a.providerName || a.providerId,
+          accountName: a.accountName || a.label || '',
+          plan: a.plan || '',
+          subscriptionExpiresAt: a.subscriptionExpiresAt,
+          daysUntilExpiry: a.daysUntilExpiry,
+          level: a.subscriptionStatus === 'warn' ? 'warn' : 'crit',
+          expired: a.subscriptionStatus === 'expired',
+        });
+      }
+      snap.subscriptionAlerts.sort((x, y) => (Number(x.daysUntilExpiry ?? 999) - Number(y.daysUntilExpiry ?? 999)));
+
+      for (const sa of snap.subscriptionAlerts) {
+        const who = `${sa.displayName}${sa.accountName ? ` (${sa.accountName})` : ''}`;
+        alerts.push({
+          severity: sa.level === 'crit' ? 'danger' : 'warn',
+          code: sa.expired ? 'SUBSCRIPTION_EXPIRED' : 'SUBSCRIPTION_EXPIRING_SOON',
+          title: sa.expired ? `Подписка истекла: ${who}` : `Подписка истекает через ${sa.daysUntilExpiry}д: ${who}`,
+          message: `Дата окончания: ${sa.subscriptionExpiresAt}. Продлите тариф или переключитесь на резервный аккаунт.`,
+        });
+      }
+
       const agLowest = snap.byProvider?.antigravity?.quota?.lowestQuotaPercent;
       if (typeof agLowest === 'number' && agLowest < 20) {
         alerts.push({
@@ -804,8 +968,17 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
         alerts.push({
           severity: 'warn',
           code: 'CODEX_HIGH_USAGE',
-          title: `Codex rate-limit заполнен на ${codexUsed}%`,
+          title: `Codex 5ч rate-limit заполнен на ${codexUsed}%`,
           message: 'При приближении к 100% подготовьте резервного агента или подождите сброс окна.',
+        });
+      }
+      const codexWeeklyUsed = snap.byProvider?.codex?.quota?.secondary?.usedPercent;
+      if (typeof codexWeeklyUsed === 'number' && codexWeeklyUsed >= 85) {
+        alerts.push({
+          severity: codexWeeklyUsed >= 95 ? 'danger' : 'warn',
+          code: 'CODEX_HIGH_WEEKLY_USAGE',
+          title: `Codex недельный лимит заполнен на ${codexWeeklyUsed}%`,
+          message: 'Часовой лимит может быть свободным, но недельный почти исчерпан — подготовьте замену.',
         });
       }
 

@@ -307,3 +307,68 @@ test('T-513: executive cockpit per-period breakdown, low-quota danger class, tab
   assert.equal(st.fleetBarMode, 'composition');
   assert.equal(renders, 2);
 });
+
+test('T-532: dual-window hourly/weekly bottleneck, subscription expiry status, accountName, and set_provider_meta auth/schema', async () => {
+  const nowMs = Date.UTC(2026, 11, 24, 12, 0, 0);
+  const win = { lastHour: { totalTokens: 0 }, today: { totalTokens: 100 }, week: { totalTokens: 100 }, month: { totalTokens: 100 }, allTime: { totalTokens: 100 } };
+  const pool = buildMultiAccountPoolSummary({
+    byProvider: {
+      codex: {
+        displayName: 'Codex',
+        accountName: 'dev@openai.test',
+        windows: win,
+        quota: {
+          primary: { remainingPercent: 90, resetsAtIso: '2026-12-24T17:00:00Z' },
+          secondary: { remainingPercent: 7, resetsAtIso: '2026-12-28T00:00:00Z' },
+        },
+      },
+    },
+    providerMeta: {
+      codex: {
+        subscriptionExpiresAt: '2026-12-26',
+      },
+    },
+    subWarnDays: 7,
+    subCritDays: 3,
+    nowMs,
+  });
+
+  const cx = pool.byProvider.codex;
+  assert.equal(cx.accountName, 'dev@openai.test');
+  assert.equal(cx.hourlyRemainingPercent, 90);
+  assert.equal(cx.weeklyRemainingPercent, 7);
+  assert.equal(cx.avgRemainingPercent, 7);
+  assert.equal(cx.bottleneckWindow, 'weekly');
+  assert.equal(cx.subscriptionExpiresAt, '2026-12-26');
+  assert.equal(cx.subscriptionStatus, 'crit');
+  assert.equal(cx.daysUntilExpiry, 3);
+  assert.equal(pool.poolSummary.expiringSubscriptionsCount, 1);
+
+  let cfg = { fleetAccounts: [], providerMeta: {}, limitAlertThresholds: { warnPct: 20, critPct: 10, subWarnDays: 7, subCritDays: 3 } };
+  const store = {
+    readControlConfig: async () => structuredClone(cfg),
+    mutateControlConfig: async (fn) => { const next = structuredClone(cfg); fn(next); cfg = next; return structuredClone(cfg); },
+    appendOperatorAudit: async () => {},
+  };
+  const registry = new ModuleRegistry([createUsageEconomicsModule()]);
+  const ctx = { store, sessionToken: 'tok-meta' };
+
+  await assert.rejects(
+    () => registry.invokeTool('app_fleet_accounts', { action: 'set_provider_meta', providerId: 'codex', providerMeta: { accountName: 'a' } }, { store }),
+    /WRITE_ACTION_UNAUTHORIZED:app_fleet_accounts/,
+  );
+  await assert.rejects(
+    () => registry.invokeTool('app_fleet_accounts', { action: 'set_provider_meta', providerId: 'codex', providerMeta: { bogus: 1 }, _appToken: 'tok-meta' }, ctx),
+    /UNKNOWN_PROPERTY:providerMeta\.bogus/,
+  );
+  const res = await registry.invokeTool('app_fleet_accounts', {
+    action: 'set_provider_meta',
+    providerId: 'codex',
+    providerMeta: { accountName: 'owner@work.test', subscriptionExpiresAt: '2027-01-15', hourlyLimitPct: 80, weeklyLimitPct: 12 },
+    _appToken: 'tok-meta',
+  }, ctx);
+  assert.equal(res.ok, true);
+  assert.equal(cfg.providerMeta.codex.accountName, 'owner@work.test');
+  assert.equal(cfg.providerMeta.codex.subscriptionExpiresAt, '2027-01-15');
+  assert.equal(cfg.providerMeta.codex.weeklyLimitPct, 12);
+});

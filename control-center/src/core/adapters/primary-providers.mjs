@@ -1,9 +1,12 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { readJsonSafe } from '../config-store.mjs';
 import {
   ANTIGRAVITY_FALLBACK_MODELS,
+  ANTIGRAVITY_SUBAGENT_TIER_MODELS,
+  CODEX_BASELINE_MODELS,
   DEFAULT_CLAUDE_MODELS,
   compareSemverDesc,
   execFileAsync,
@@ -21,12 +24,81 @@ import {
 
 const CLAUDE_AUTH_CACHE = new Map();
 const CLAUDE_AUTH_CACHE_TTL_MS = 30_000;
+const MIMO_CLI_MODELS_CACHE = new Map();
+const MIMO_CLI_MODELS_CACHE_TTL_MS = 60_000;
+
+export function clearPrimaryAdapterCaches() {
+  CLAUDE_AUTH_CACHE.clear();
+  MIMO_CLI_MODELS_CACHE.clear();
+}
+
+function runCliNoStdin(cmd, args, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let settled = false;
+    const finish = (ok, out) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok, stdout: out });
+    };
+    let child;
+    try {
+      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch {
+      return finish(false, '');
+    }
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish(false, stdout);
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 65536) stdout += String(chunk);
+    });
+    child.on('error', () => { clearTimeout(timer); finish(false, ''); });
+    child.on('close', (code) => { clearTimeout(timer); finish(code === 0, stdout); });
+  });
+}
+
+function extractSafeJwtIdentity(jwt) {
+  if (typeof jwt !== 'string') return { email: '', name: '' };
+  const parts = jwt.split('.');
+  if (parts.length < 2 || !parts[1]) return { email: '', name: '' };
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (!payload || typeof payload !== 'object') return { email: '', name: '' };
+    return {
+      email: safeText(payload.email || payload['https://api.openai.com/profile']?.email).slice(0, 100),
+      name: safeText(payload.name || payload['https://api.openai.com/profile']?.name).slice(0, 100),
+    };
+  } catch {
+    return { email: '', name: '' };
+  }
+}
+
+function normalizeAntigravityModelId(rawId, label) {
+  const id = String(rawId || '').trim();
+  const lbl = String(label || '').trim();
+  if ((!id || id.startsWith('MODEL_PLACEHOLDER_')) && lbl) return lbl;
+  return id || lbl;
+}
+
+async function writeJsonAtomicFailSoft(filePath, payload) {
+  if (!filePath) return;
+  try {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    await fs.writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    await fs.rename(tmp, filePath);
+  } catch {
+    // Best-effort cache write; never break model discovery
+  }
+}
 
 export async function discoverAntigravityCatalog({ store, lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS, csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN } = {}) {
   const models = [];
   const seen = new Set();
   const pushModel = (item) => {
-    const key = `${item.id}::${item.label}`;
+    const key = String(item?.id ?? '');
     if (seen.has(key)) return;
     seen.add(key);
     models.push(item);
@@ -35,6 +107,7 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
   let source = 'fallback_aliases';
   let liveOnline = false;
   let planStatus = null;
+  let accountName = '';
 
   if (lsAddress && !isLoopbackAddress(lsAddress)) {
     source = 'fallback_aliases_unsafe_ls_address';
@@ -60,7 +133,11 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
 
       if (usRes?.ok) {
         const usData = await usRes.json().catch(() => null);
-        const ps = usData?.userStatus?.planStatus;
+        const us = usData?.userStatus;
+        if (us && typeof us === 'object') {
+          accountName = safeText(us.name || us.email || us.user?.email || us.user?.name).slice(0, 100);
+        }
+        const ps = us?.planStatus;
         if (ps && typeof ps === 'object') {
           planStatus = {
             planName: String(ps.planInfo?.planName || ''),
@@ -81,28 +158,48 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
           source = 'antigravity_ls_live';
           liveOnline = true;
           pushModel(ANTIGRAVITY_FALLBACK_MODELS[0]);
+          const snapshotModels = [];
           for (const cfg of configs) {
             const label = String(cfg?.label || '').trim();
-            const modelId = String(cfg?.modelOrAlias?.alias || cfg?.modelOrAlias?.model || label).trim();
+            const rawId = String(cfg?.modelOrAlias?.alias || cfg?.modelOrAlias?.model || label).trim();
+            const modelId = normalizeAntigravityModelId(rawId, label);
             if (!label && !modelId) continue;
             const remFrac = cfg?.quotaInfo?.remainingFraction;
             const remainingPercent = Number.isFinite(Number(remFrac))
               ? Math.round(Number(remFrac) * 1000) / 10
               : null;
-            pushModel({
+            const quotaInfo = remainingPercent !== null
+              ? {
+                  remainingFraction: Number(remFrac),
+                  remainingPercent,
+                  resetTime: String(cfg?.quotaInfo?.resetTime || ''),
+                }
+              : null;
+            const entry = {
               id: modelId,
               label: label || modelId,
               tier: parseEffortFromLabel(label),
               supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
               supportsImages: Boolean(cfg?.supportsImages),
-              quotaInfo: remainingPercent !== null
-                ? {
-                    remainingFraction: Number(remFrac),
-                    remainingPercent,
-                    resetTime: String(cfg?.quotaInfo?.resetTime || ''),
-                  }
-                : null,
+              quotaInfo,
               visible: true,
+            };
+            if (rawId && rawId !== modelId) entry.internalId = rawId;
+            pushModel(entry);
+            snapshotModels.push({
+              id: modelId,
+              ...(rawId && rawId !== modelId ? { internalId: rawId } : {}),
+              label: label || modelId,
+              supportsImages: Boolean(cfg?.supportsImages),
+              quotaInfo: quotaInfo ? { remainingFraction: quotaInfo.remainingFraction, resetTime: quotaInfo.resetTime } : null,
+            });
+          }
+          if (store?.antigravityModelsDataCachePath && snapshotModels.length > 0) {
+            await writeJsonAtomicFailSoft(store.antigravityModelsDataCachePath, {
+              capturedAtUtc: new Date().toISOString(),
+              accountName,
+              planStatus,
+              models: snapshotModels,
             });
           }
         }
@@ -112,26 +209,44 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
     }
   }
 
-  if (models.length === 0 && store?.antigravityModelsCachePath) {
-    const cached = await readJsonSafe(store.antigravityModelsCachePath, null);
-    if (!planStatus && cached?.planStatus && typeof cached.planStatus === 'object') {
-      planStatus = cached.planStatus;
+  if (models.length === 0 && source !== 'fallback_aliases_unsafe_ls_address') {
+    const cacheCandidates = [
+      store?.antigravityModelsDataCachePath,
+      store?.antigravityModelsCachePath,
+    ].filter(Boolean);
+    let newest = null;
+    let newestTs = -1;
+    for (const cPath of cacheCandidates) {
+      const candidate = await readJsonSafe(cPath, null);
+      if (!Array.isArray(candidate?.models) || candidate.models.length === 0) continue;
+      const ts = Date.parse(candidate.capturedAtUtc || '') || 0;
+      if (!newest || ts > newestTs) {
+        newest = candidate;
+        newestTs = ts;
+      }
     }
-    if (Array.isArray(cached?.models) && cached.models.length > 0) {
+    if (newest) {
+      if (!planStatus && newest.planStatus && typeof newest.planStatus === 'object') {
+        planStatus = newest.planStatus;
+      }
+      if (!accountName && (newest.accountName || newest.userEmail)) {
+        accountName = safeText(newest.accountName || newest.userEmail).slice(0, 100);
+      }
       source = 'antigravity_cached_catalog';
       pushModel(ANTIGRAVITY_FALLBACK_MODELS[0]);
-      for (const item of cached.models) {
+      for (const item of newest.models) {
         if (!item || typeof item !== 'object') continue;
-        const id = String(item.id || item.label || '').trim();
         const label = String(item.label || item.id || '').trim();
+        const rawId = String(item.internalId || item.id || label).trim();
+        const id = normalizeAntigravityModelId(item.id || rawId, label);
         if (!id && !label) continue;
         const remFrac = item?.quotaInfo?.remainingFraction;
         const remainingPercent = Number.isFinite(Number(remFrac))
           ? Math.round(Number(remFrac) * 1000) / 10
           : null;
-        pushModel({
+        const entry = {
           id,
-          label,
+          label: label || id,
           tier: parseEffortFromLabel(label),
           supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
           supportsImages: Boolean(item?.supportsImages),
@@ -143,13 +258,22 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
               }
             : null,
           visible: true,
-        });
+        };
+        if (rawId && rawId !== id) entry.internalId = rawId;
+        pushModel(entry);
       }
     }
   }
 
-  for (const fb of ANTIGRAVITY_FALLBACK_MODELS) {
-    pushModel(fb);
+  if (models.length > 0) {
+    pushModel(ANTIGRAVITY_FALLBACK_MODELS[0]);
+    for (const tier of ANTIGRAVITY_SUBAGENT_TIER_MODELS) {
+      pushModel(tier);
+    }
+  } else {
+    for (const fb of ANTIGRAVITY_FALLBACK_MODELS) {
+      pushModel(fb);
+    }
   }
 
   return {
@@ -172,6 +296,7 @@ export async function discoverAntigravityCatalog({ store, lsAddress = process.en
     authStatus: liveOnline ? 'READY_LIVE_LS' : 'READY_NATIVE',
     cliVersion: liveOnline ? 'LS Live' : 'native',
     source,
+    accountName,
     planStatus,
     supportsEffort: true,
     supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
@@ -189,6 +314,14 @@ export async function discoverCodexCatalog({ codexHomeOverride = '', codexJsOver
   const authExists = await fileExists(path.join(codexHome, 'auth.json'));
   const cachePath = path.join(codexHome, 'models_cache.json');
   const cache = await readJsonSafe(cachePath, null);
+  let accountName = '';
+  if (authExists) {
+    const authData = await readJsonSafe(path.join(codexHome, 'auth.json'), null);
+    if (authData && typeof authData === 'object') {
+      const idTok = extractSafeJwtIdentity(authData?.tokens?.id_token || authData?.id_token);
+      accountName = safeText(authData.email || authData.user?.email || authData.account_name || idTok.email || idTok.name).slice(0, 100);
+    }
+  }
 
   let versionText = 'not_found';
   if (hasJs) {
@@ -235,6 +368,33 @@ export async function discoverCodexCatalog({ codexHomeOverride = '', codexJsOver
     }
   }
 
+  try {
+    const toml = await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8');
+    const m = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(toml);
+    const cfgSlug = m ? m[1].trim() : '';
+    if (cfgSlug && !seen.has(cfgSlug)) {
+      seen.add(cfgSlug);
+      models.splice(1, 0, {
+        id: cfgSlug,
+        label: `${cfgSlug} (config.toml)`,
+        visibility: 'list',
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        visible: true,
+      });
+    }
+  } catch {}
+
+  const hasLiveCache = Array.isArray(cache?.models) && cache.models.length > 0;
+  for (const bm of CODEX_BASELINE_MODELS) {
+    if (!bm?.id || seen.has(bm.id)) continue;
+    seen.add(bm.id);
+    models.push({
+      ...bm,
+      label: hasLiveCache ? `${bm.label} (каталог / Pro-API)` : bm.label,
+      catalogFallback: true,
+    });
+  }
+
   return {
     providerId: 'codex',
     group: 'primary',
@@ -255,6 +415,7 @@ export async function discoverCodexCatalog({ codexHomeOverride = '', codexJsOver
     authStatus: !hasJs ? 'NOT_INSTALLED' : authExists ? 'READY' : 'AUTH_REQUIRED',
     cliVersion: versionText,
     source,
+    accountName,
     supportsEffort: true,
     supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     supportsFallbackModel: false,
@@ -877,7 +1038,52 @@ export async function discoverXiaomiMimoCatalog(spec = {}, options = {}) {
     for (const item of mapped) liveModels.push(item.model);
   }
 
-  const models = liveModels.length > 0 ? liveModels : (Array.isArray(spec.models) ? spec.models : []);
+  const models = liveModels.length > 0 ? [...liveModels] : (Array.isArray(spec.models) ? spec.models.map((m) => ({ ...m })) : []);
+  let cliModelsCount = 0;
+  if (allowHostProbes && detectedPath) {
+    const cacheKey = `mimo:${detectedPath}`;
+    let cliLines = null;
+    const cached = !options?.forceRefresh ? MIMO_CLI_MODELS_CACHE.get(cacheKey) : null;
+    if (cached && (Date.now() - cached.tsMs) < MIMO_CLI_MODELS_CACHE_TTL_MS) {
+      cliLines = cached.models;
+    } else {
+      const res = await runCliNoStdin(detectedPath, ['models'], 4500);
+      if (res.ok && res.stdout) {
+        const parsed = [];
+        for (const rawLine of res.stdout.split(/\r?\n/)) {
+          const clean = rawLine.replace(/\x1b\[[0-9;]*m/g, '').trim();
+          const m = /^([a-z0-9._-]+\/[a-z0-9._-]+)\b/i.exec(clean);
+          if (m) parsed.push({ id: m[1], desc: clean });
+        }
+        cliLines = parsed;
+        MIMO_CLI_MODELS_CACHE.set(cacheKey, { tsMs: Date.now(), models: parsed });
+      }
+    }
+    if (Array.isArray(cliLines) && cliLines.length > 0) {
+      const known = new Set();
+      for (const m of models) {
+        const k = String(m?.id || '').toLowerCase();
+        if (k) { known.add(k); known.add(k.includes('/') ? k.split('/').pop() : k); }
+      }
+      for (const entry of cliLines) {
+        const full = entry.id.toLowerCase();
+        const base = full.includes('/') ? full.split('/').pop() : full;
+        if (known.has(full) || known.has(base)) continue;
+        known.add(full);
+        known.add(base);
+        cliModelsCount += 1;
+        models.push({
+          id: entry.id,
+          label: entry.desc.length > 80 ? entry.id : entry.desc,
+          isFree: false,
+          contextWindow: 1048576,
+          defaultReasoningLevel: 'high',
+          supportedEfforts: ['low', 'medium', 'high'],
+          visible: true,
+        });
+      }
+    }
+  }
 
   // Honest CLI / API auth detection (never treats PATH binary alone as authReady)
   const apiEnvHints = Array.isArray(spec.apiEnvHints) && spec.apiEnvHints.length > 0
@@ -945,7 +1151,9 @@ export async function discoverXiaomiMimoCatalog(spec = {}, options = {}) {
     authStatus,
     cliVersion,
     detectedBinary: detectedPath ? detectedBin : '',
-    source: liveModels.length > 0 ? 'xiaomi_mimo_desktop_catalog' : 'providers_catalog',
+    source: liveModels.length > 0 && cliModelsCount > 0
+      ? 'xiaomi_mimo_desktop_and_cli'
+      : (liveModels.length > 0 ? 'xiaomi_mimo_desktop_catalog' : (cliModelsCount > 0 ? 'xiaomi_mimo_cli_live' : 'providers_catalog')),
     defaultCommand: vendorExeExists ? 'mimo' : (nativeExeExists ? nativeExe : (spec.defaultCommand || 'mimo')),
     defaultArgs: Array.isArray(spec.defaultArgs) && spec.defaultArgs.length > 0 ? spec.defaultArgs : ['run', '--format', 'json'],
     modelFlag: spec.modelFlag || '--model',

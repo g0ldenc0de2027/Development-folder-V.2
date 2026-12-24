@@ -6,7 +6,7 @@ import readline from 'node:readline';
 import zlib from 'node:zlib';
 import { createExtraTelemetryCollectors } from './telemetry-providers-extra.mjs';
 import { createIdeTelemetryCollectors } from './telemetry-providers-ide.mjs';
-import { buildHourlySeries24 } from './multi-account-telemetry.mjs';
+import { buildHourlySeries24, extractAdapterAccountName } from './multi-account-telemetry.mjs';
 
 let _sqliteDatabaseSyncPromise = null;
 async function getSqliteDatabaseSync() {
@@ -1155,6 +1155,7 @@ export async function collectAllTelemetry({
       vendor: adapter.vendor,
       group: adapter.group,
       authStatus: adapter.authStatus,
+      accountName: extractAdapterAccountName(adapter),
       source: pid === 'antigravity' ? adapter.source : 'no_local_telemetry',
       telemetryAvailable: pid === 'antigravity' ? Boolean(adapter.planStatus || (adapter.models || []).some((m) => m.quotaInfo)) : false,
       windows: createWindowedStats(),
