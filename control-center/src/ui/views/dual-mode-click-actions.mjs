@@ -5,6 +5,7 @@ import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
 import { handleBackupFolderAction } from './backup-folder-modal.mjs';
 import { handleCodeGraphAction } from './code-graph-panel.mjs';
+import { handleImprovementJournalAction } from './improvement-journal-view.mjs';
 import { handleFleetLimitAlertsAction } from './fleet-limit-alerts.mjs';
 import { handleWorkspacePickerAction } from './workspace-picker-modal.mjs';
 
@@ -94,6 +95,18 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
       render?.();
     } else if (el.id === 'bak-use-subfolders') {
       state.bakUseSubfolders = Boolean(el.checked);
+    } else if (el.id === 'imp-filter-project') {
+      state.impJournal = state.impJournal || {};
+      state.impJournal.filterProject = el.value;
+      render?.();
+    } else if (el.id === 'imp-filter-status') {
+      state.impJournal = state.impJournal || {};
+      state.impJournal.filterStatus = el.value;
+      render?.();
+    } else if (el.id === 'imp-filter-track') {
+      state.impJournal = state.impJournal || {};
+      state.impJournal.filterTrack = el.value;
+      render?.();
     }
   });
 }
@@ -180,6 +193,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action.startsWith('cg-')) {
     return await handleCodeGraphAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action.startsWith('imp-')) {
+    return await handleImprovementJournalAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('aidlg-')) {
     return await handleAiDialogAction(action, btn, { state, transport, refreshDashboard, render, addToast });

@@ -214,6 +214,18 @@
       "ctrl03Safe": true
     },
     {
+      "id": "improvement-journal",
+      "group": "engineering",
+      "title": "Журнал улучшений",
+      "shortTitle": "Улучшения",
+      "icon": "✦",
+      "order": 75,
+      "status": "active",
+      "description": "2-трековый учёт Fast-Fix и аудит-находок (IMP-NNNN), 0-токенный фильтр БЗ, слепой кросс-вендорный трибунал ИИ и 3-уровневая память (Журнал → KB2 → карантин Общей БЗ).",
+      "tools": ["app_improvement_journal_action"],
+      "ctrl03Safe": true
+    },
+    {
       "id": "backup-handover",
       "group": "engineering",
       "title": "Бэкапы и Handover",
