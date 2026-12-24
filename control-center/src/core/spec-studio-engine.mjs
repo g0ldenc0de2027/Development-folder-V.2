@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
-import fsSync from 'node:fs';
-import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { cleanGitEnv, inspectGitWorktreeState } from './worktree-guard.mjs';
+export { cleanGitEnv };
 export {
   PRODUCT_TYPES,
   SPEC_BOOSTERS,
@@ -60,16 +59,6 @@ const BIDI_ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 
 export function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
-}
-
-export function cleanGitEnv() {
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase().startsWith('GIT_')) delete env[key];
-  }
-  env.GCM_INTERACTIVE = 'never';
-  env.LC_ALL = 'C';
-  return env;
 }
 
 export function evaluateRiskProfile(sourceText = '', { manualProfile = 'Lite', triggerAnswers = {}, naRecords = [] } = {}) {
@@ -204,40 +193,18 @@ export function sanitizeUntrustedReconItem(raw = {}) {
 }
 
 export function detectGitWorktreeMismatch(projectPath) {
-  const base = { checked: false, inGitRepo: false, isLinkedWorktree: false, toplevel: '', commonDir: '', branch: '', headSha: '', mismatch: false, warning: '' };
-  if (!projectPath || !fsSync.existsSync(projectPath)) return base;
-  const runGit = (args) => execFileSync('git', ['-C', projectPath, ...args], {
-    env: cleanGitEnv(),
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    windowsHide: true,
-    timeout: 5000,
-  }).trim();
-  try {
-    const toplevel = runGit(['rev-parse', '--show-toplevel']);
-    const commonRaw = runGit(['rev-parse', '--git-common-dir']);
-    const commonDir = path.isAbsolute(commonRaw) ? path.resolve(commonRaw) : path.resolve(projectPath, commonRaw);
-    const branch = runGit(['symbolic-ref', '--quiet', '--short', 'HEAD']) || 'DETACHED';
-    const headSha = runGit(['rev-parse', '--short', 'HEAD']);
-    const norm = (p) => path.resolve(p).replace(/\\/g, '/').toLowerCase();
-    const expectedCommon = norm(path.join(toplevel, '.git'));
-    const isLinkedWorktree = norm(commonDir) !== expectedCommon;
-    let mismatch = false;
-    let warning = '';
-    if (isLinkedWorktree) {
-      const wtParent = path.dirname(toplevel);
-      const mainCandidate = path.join(wtParent, 'main');
-      const localSpec = fsSync.existsSync(path.join(toplevel, 'spec', 'SPEC.md'));
-      const mainSpec = fsSync.existsSync(path.join(mainCandidate, 'spec', 'SPEC.md'));
-      if (!localSpec && mainSpec) {
-        mismatch = true;
-        warning = `Linked worktree (${branch}): локального spec/SPEC.md нет, но он найден в main — индекс main НЕ подмешивается автоматически.`;
-      }
-    }
-    return { checked: true, inGitRepo: true, isLinkedWorktree, toplevel, commonDir, branch, headSha, mismatch, warning };
-  } catch {
-    return { ...base, checked: true };
-  }
+  const st = inspectGitWorktreeState(projectPath, { checkRelPaths: ['spec/SPEC.md'] });
+  return {
+    checked: st.checked,
+    inGitRepo: st.inGitRepo,
+    isLinkedWorktree: st.isLinkedWorktree,
+    toplevel: st.toplevel,
+    commonDir: st.commonDir,
+    branch: st.branch,
+    headSha: st.headSha,
+    mismatch: st.mismatch,
+    warning: st.warning,
+  };
 }
 
 export function compileSpecToIr(specText = '', { projectId = 'project', profile = 'Standard', acceptanceTexts = [] } = {}) {

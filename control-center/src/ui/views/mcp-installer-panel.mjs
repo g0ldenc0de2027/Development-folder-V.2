@@ -1,0 +1,110 @@
+import { esc } from '../components.mjs';
+import { dfIcon } from '../df-icons.mjs';
+import { FLEET_MCP_TARGETS } from '../../core/mcp-installer-plan.mjs';
+
+const STATUS_META = Object.freeze({
+  already_configured: { cls: 'pill-ok', label: 'Подключён' },
+  installed: { cls: 'pill-ok', label: 'Установлен' },
+  updated: { cls: 'pill-ok', label: 'Обновлён' },
+  would_install: { cls: 'pill-warn', label: 'К установке' },
+  would_update: { cls: 'pill-warn', label: 'К обновлению' },
+  skipped_not_installed: { cls: '', label: 'Не установлен' },
+  snippet_only: { cls: 'pill-info', label: 'Только сниппет' },
+  parse_error: { cls: 'pill-danger', label: 'Ошибка конфига' },
+  blocked: { cls: 'pill-danger', label: 'Заблокирован' },
+});
+
+export function renderMcpInstallerPanel(state = {}) {
+  const report = state?.mcpInstaller?.report || null;
+  const busy = Boolean(state?.mcpInstaller?.busy);
+  const clients = Array.isArray(report?.clients) && report.clients.length
+    ? report.clients
+    : FLEET_MCP_TARGETS.map((t) => ({
+      id: t.id,
+      label: t.label,
+      format: t.format,
+      configPath: `~/${t.relConfigPath}`,
+      supportsAutoWrite: t.supportsAutoWrite,
+      status: t.supportsAutoWrite ? '' : 'snippet_only',
+    }));
+  const sum = report?.summary || null;
+
+  const rowsHtml = clients.map((c) => {
+    const meta = STATUS_META[c.status] || { cls: '', label: 'Не проверен' };
+    const detail = c.error ? c.error : (Array.isArray(c.changedKeys) && c.changedKeys.length ? `изменятся: ${c.changedKeys.join(', ')}` : '');
+    return `<div class="df-repo-row"><div><strong>${esc(c.label || c.id)}</strong> <span class="section-sub mono">${esc(c.format || '')}</span><div class="section-sub mono">${esc(c.configPath || '')}</div>${detail ? `<div class="section-sub">${esc(detail)}</div>` : ''}</div><span class="pill ${meta.cls}">${esc(meta.label)}</span></div>`;
+  }).join('');
+
+  const summaryHtml = sum
+    ? `<span class="section-sub mono">ok:${esc(sum.alreadyConfigured ?? (sum.installed + sum.updated) ?? 0)} · plan:${esc(sum.needsAction ?? 0)} · err:${esc(sum.blockedOrError ?? sum.failed ?? 0)}</span>`
+    : '<span class="section-sub">Нажмите «Проверить клиенты», чтобы выполнить безопасный Dry-Run.</span>';
+
+  return `<div class="panel" data-mcp-installer="panel">
+    <div class="panel-head">
+      <div class="panel-title df-inline-ico">${dfIcon('terminal', { size: 14 })} Автоподключение DF MCP во все IDE и CLI</div>
+      <div class="df-row-gap df-wrap">
+        ${summaryHtml}
+        <button type="button" class="btn btn-sm" data-action="mcp-install-inspect" ${busy ? 'disabled' : ''}>${dfIcon('search', { size: 12 })} Проверить клиенты (Dry-Run)</button>
+        <button type="button" class="btn btn-sm btn-primary" data-action="mcp-install-apply" ${busy ? 'disabled' : ''}>${dfIcon('check-circle', { size: 12 })} Подключить DF MCP во все IDE/CLI</button>
+      </div>
+    </div>
+    <div class="panel-body df-stack-sm">
+      <div class="section-sub">Идемпотентно добавляет <code>df-control-center</code> и <code>df-studio</code> без дубликатов (с резервной копией <code>.df-bak</code>, сохранением чужих серверов и защитой от symlink/junction).</div>
+      <div>${rowsHtml}</div>
+    </div>
+  </div>`;
+}
+
+export async function handleMcpInstallerAction(action, _btn, deps = {}) {
+  const { state, transport, render, addToast } = deps;
+  state.mcpInstaller = state.mcpInstaller || {};
+
+  if (action === 'mcp-install-inspect') {
+    state.mcpInstaller.busy = true;
+    render?.();
+    try {
+      const res = await transport.callTool('app_fleet_mcp_installer', { action: 'inspect' });
+      const sc = res?.structuredContent || res;
+      state.mcpInstaller.report = sc;
+      const n = sc?.summary?.needsAction ?? 0;
+      addToast?.(`Проверка MCP клиентов завершена (нужно обновить: ${n})`);
+    } catch (err) {
+      addToast?.(`Ошибка проверки MCP клиентов: ${err?.message || err}`, 'err');
+    } finally {
+      state.mcpInstaller.busy = false;
+      render?.();
+    }
+    return true;
+  }
+
+  if (action === 'mcp-install-apply') {
+    state.confirmModal = {
+      title: 'Подключить DF MCP во все установленные IDE и CLI?',
+      message: 'Будут безопасно обновлены только установленные клиенты (с резервной копией .df-bak). Чужие MCP-серверы сохраняются.',
+      onConfirm: async () => {
+        state.mcpInstaller.busy = true;
+        render?.();
+        try {
+          const res = await transport.callTool('app_fleet_mcp_installer', { action: 'apply', confirmAction: true });
+          const sc = res?.structuredContent || res;
+          state.mcpInstaller.report = sc;
+          addToast?.(
+            sc?.ok
+              ? `DF MCP подключён (нов.: ${sc.summary?.installed || 0}, обн.: ${sc.summary?.updated || 0})`
+              : `Завершено с ошибками: ${sc?.summary?.failed || 0}`,
+            sc?.ok ? 'ok' : 'err',
+          );
+        } catch (err) {
+          addToast?.(`Ошибка автоподключения MCP: ${err?.message || err}`, 'err');
+        } finally {
+          state.mcpInstaller.busy = false;
+          render?.();
+        }
+      },
+    };
+    render?.();
+    return true;
+  }
+
+  return false;
+}

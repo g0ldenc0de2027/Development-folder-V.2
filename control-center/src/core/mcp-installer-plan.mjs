@@ -1,0 +1,216 @@
+/**
+ * Pure L1a planning helpers for universal Fleet MCP client auto-installer.
+ * Zero IO, zero globals, zero nondeterminism (verified by G-01 verify-layer-boundaries.mjs).
+ */
+
+export const FLEET_MCP_TARGETS = Object.freeze([
+  Object.freeze({ id: 'antigravity', label: 'Antigravity', format: 'json', rootKey: 'mcpServers', relConfigPath: '.gemini/antigravity/mcp_config.json', detectDir: '.gemini/antigravity', supportsAutoWrite: true }),
+  Object.freeze({ id: 'codex', label: 'Codex CLI', format: 'toml', rootKey: 'mcp_servers', relConfigPath: '.codex/config.toml', detectDir: '.codex', supportsAutoWrite: true }),
+  Object.freeze({ id: 'claude-code', label: 'Claude Code', format: 'json', rootKey: 'mcpServers', relConfigPath: '.claude.json', detectDir: '.claude', supportsAutoWrite: true }),
+  Object.freeze({ id: 'cursor', label: 'Cursor', format: 'json', rootKey: 'mcpServers', relConfigPath: '.cursor/mcp.json', detectDir: '.cursor', supportsAutoWrite: true }),
+  Object.freeze({ id: 'gemini-cli', label: 'Gemini CLI', format: 'json', rootKey: 'mcpServers', relConfigPath: '.gemini/settings.json', detectDir: '.gemini', supportsAutoWrite: true }),
+  Object.freeze({ id: 'kiro', label: 'Kiro IDE', format: 'json', rootKey: 'mcpServers', relConfigPath: '.kiro/settings/mcp.json', detectDir: '.kiro', supportsAutoWrite: true }),
+  Object.freeze({ id: 'xiaomi-mimo', label: 'Xiaomi MiMo', format: 'jsonc', rootKey: 'mcpServers', relConfigPath: '.config/mimocode/mimocode.jsonc', detectDir: '.config/mimocode', supportsAutoWrite: true }),
+  Object.freeze({ id: 'deepseek-harness', label: 'DeepSeek Harness', format: 'yaml-snippet', rootKey: 'mcp', relConfigPath: '.dsh/profiles/headless/cordis.patch.yml', detectDir: '.dsh', supportsAutoWrite: false }),
+]);
+
+export function jsonDeepEqual(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  const aIsArr = Array.isArray(a);
+  const bIsArr = Array.isArray(b);
+  if (aIsArr !== bIsArr) return false;
+  if (aIsArr) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!jsonDeepEqual(a.at(i), b.at(i))) return false;
+    }
+    return true;
+  }
+  const keysA = Object.keys(a).sort();
+  const keysB = Object.keys(b).sort();
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA.at(i);
+    if (k !== keysB.at(i)) return false;
+    if (!jsonDeepEqual(Object.entries(a).find((p) => p.at(0) === k)?.at(1), Object.entries(b).find((p) => p.at(0) === k)?.at(1))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function stripJsoncComments(rawText) {
+  const src = String(rawText || '');
+  let out = '';
+  let i = 0;
+  let inStr = false;
+  let escaped = false;
+  while (i < src.length) {
+    const ch = src.charAt(i);
+    const next = i + 1 < src.length ? src.charAt(i + 1) : '';
+    if (inStr) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src.charAt(i) !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < src.length && !(src.charAt(i) === '*' && src.charAt(i + 1) === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.replace(/,(\s*[}\]])/g, '$1');
+}
+
+function joinWinAware(base, seg) {
+  const b = String(base || '').replace(/[\\/]+$/, '');
+  if (!b) return seg;
+  const sep = b.includes('\\') || /^[A-Za-z]:/.test(b) ? '\\' : '/';
+  return `${b}${sep}${seg.replace(/\//g, sep)}`;
+}
+
+export function buildDesiredDfMcpEntries({ pluginRoot = '', v2Root = '' } = {}) {
+  const serverEntry = pluginRoot ? joinWinAware(pluginRoot, 'src/server/mcp-server.mjs') : 'src/server/mcp-server.mjs';
+  const dfMcpScript = v2Root ? joinWinAware(v2Root, 'scripts/df-mcp.ps1') : 'scripts/df-mcp.ps1';
+  const pairs = [
+    ['df-control-center', { command: 'node', args: [serverEntry] }],
+    ['df-studio', { command: 'pwsh', args: ['-NoProfile', '-File', dfMcpScript] }],
+  ];
+  return Object.fromEntries(pairs);
+}
+
+export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { format = 'json', rootKey = 'mcpServers' } = {}) {
+  const raw = String(existingText || '');
+  let parsed = {};
+  if (raw.trim().length > 0) {
+    try {
+      const normalized = format === 'jsonc' ? stripJsoncComments(raw) : raw;
+      const obj = JSON.parse(normalized);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        return { status: 'parse_error', changedKeys: [], nextContent: '', error: 'CONFIG_ROOT_NOT_OBJECT' };
+      }
+      parsed = obj;
+    } catch (err) {
+      return { status: 'parse_error', changedKeys: [], nextContent: '', error: err?.message || 'INVALID_JSON' };
+    }
+  }
+
+  const rootPair = Object.entries(parsed).find((p) => p.at(0) === rootKey);
+  const currentServers = rootPair && rootPair.at(1) && typeof rootPair.at(1) === 'object' && !Array.isArray(rootPair.at(1))
+    ? rootPair.at(1)
+    : {};
+  const nextServersMap = new Map(Object.entries(currentServers));
+  const changedKeys = [];
+  let hadExisting = false;
+
+  for (const [name, desiredVal] of Object.entries(desiredEntries || {})) {
+    if (nextServersMap.has(name)) {
+      if (jsonDeepEqual(nextServersMap.get(name), desiredVal)) continue;
+      hadExisting = true;
+    }
+    nextServersMap.set(name, desiredVal);
+    changedKeys.push(name);
+  }
+
+  if (changedKeys.length === 0) {
+    return { status: 'already_configured', changedKeys: [], nextContent: raw, error: '' };
+  }
+
+  const nextRootMap = new Map(Object.entries(parsed));
+  nextRootMap.set(rootKey, Object.fromEntries(nextServersMap));
+  const nextContent = `${JSON.stringify(Object.fromEntries(nextRootMap), null, 2)}\n`;
+  return {
+    status: hadExisting ? 'would_update' : 'would_install',
+    changedKeys,
+    nextContent,
+    error: '',
+  };
+}
+
+function escapeTomlString(value) {
+  return `"${String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function renderTomlMcpSection(name, entry) {
+  const argsList = Array.isArray(entry?.args) ? entry.args.map((a) => escapeTomlString(a)).join(', ') : '';
+  return `[mcp_servers.${name}]\ncommand = ${escapeTomlString(entry?.command || '')}\nargs = [${argsList}]\n`;
+}
+
+function extractTomlSection(text, sectionName) {
+  const header = `[mcp_servers.${sectionName}]`;
+  const lines = text.split('\n');
+  let start = -1;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i += 1) {
+    const tr = lines.at(i).trim();
+    if (start === -1) {
+      if (tr === header) start = i;
+    } else if (/^\[.+\]$/.test(tr)) {
+      end = i;
+      break;
+    }
+  }
+  return { start, end, lines };
+}
+
+export function planTomlMcpUpdate(existingText = '', desiredEntries = {}) {
+  let content = String(existingText || '').replace(/\r\n/g, '\n');
+  const changedKeys = [];
+  let hadExisting = false;
+
+  for (const [name, entry] of Object.entries(desiredEntries || {})) {
+    const expectedBlock = renderTomlMcpSection(name, entry).trimEnd();
+    const { start, end, lines } = extractTomlSection(content, name);
+    if (start >= 0) {
+      const currentBlock = lines.slice(start, end).join('\n').trimEnd();
+      if (currentBlock === expectedBlock) continue;
+      hadExisting = true;
+      const before = lines.slice(0, start);
+      const after = lines.slice(end);
+      content = [...before, expectedBlock, ...after].join('\n');
+      changedKeys.push(name);
+    } else {
+      const sep = content.trim().length > 0 ? (content.endsWith('\n\n') ? '' : (content.endsWith('\n') ? '\n' : '\n\n')) : '';
+      content = `${content}${sep}${expectedBlock}\n`;
+      changedKeys.push(name);
+    }
+  }
+
+  if (changedKeys.length === 0) {
+    return { status: 'already_configured', changedKeys: [], nextContent: existingText, error: '' };
+  }
+  const normalized = content.endsWith('\n') ? content : `${content}\n`;
+  return {
+    status: hadExisting ? 'would_update' : 'would_install',
+    changedKeys,
+    nextContent: normalized,
+    error: '',
+  };
+}
+
+export function buildDeepSeekHarnessSnippet(desiredEntries = {}) {
+  const lines = ['# Add to ~/.dsh/profiles/headless/cordis.patch.yml (manual review required):', 'mcp_servers:'];
+  for (const [name, entry] of Object.entries(desiredEntries || {})) {
+    const argsJson = JSON.stringify(entry?.args || []);
+    lines.push(`  ${name}:`, `    command: ${JSON.stringify(entry?.command || '')}`, `    args: ${argsJson}`);
+  }
+  return `${lines.join('\n')}\n`;
+}

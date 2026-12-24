@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -13,6 +13,52 @@ function ConvertTo-McpStrictBool {
         if ($Value -ieq 'false') { return $false }
     }
     throw ('MCP_INVALID_BOOL:' + $Name)
+}
+
+function Get-McpWorktreeStatus {
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+    $result = [ordered]@{
+        isLinkedWorktree = $false
+        isSubmodule      = $false
+        branch           = $null
+        mismatch         = $false
+        warning          = ''
+    }
+    try {
+        $topRes = Invoke-McpCleanGit -WorkingDirectory $ProjectRoot -Arguments @('rev-parse', '--show-toplevel')
+        $comRes = Invoke-McpCleanGit -WorkingDirectory $ProjectRoot -Arguments @('rev-parse', '--git-common-dir')
+        if ($topRes.ExitCode -ne 0 -or $comRes.ExitCode -ne 0) { return [pscustomobject]$result }
+        $top = [IO.Path]::GetFullPath($topRes.StdOut.Trim())
+        $comRaw = $comRes.StdOut.Trim()
+        $com = if ([IO.Path]::IsPathRooted($comRaw)) { [IO.Path]::GetFullPath($comRaw) } else { [IO.Path]::GetFullPath((Join-Path $ProjectRoot $comRaw)) }
+        $dotGit = Join-Path $top '.git'
+        if (Test-Path -LiteralPath $dotGit -PathType Leaf) {
+            $rawPtr = [IO.File]::ReadAllText($dotGit, $script:McpUtf8)
+            if ($rawPtr -match '(?im)^gitdir:\s*.*[\\/]modules[\\/]') {
+                $result.isSubmodule = $true
+                return [pscustomobject]$result
+            }
+        }
+        $expected = [IO.Path]::GetFullPath((Join-Path $top '.git'))
+        $isLinked = -not $com.Equals($expected, [StringComparison]::OrdinalIgnoreCase)
+        $result.isLinkedWorktree = $isLinked
+        $brRes = Invoke-McpCleanGit -WorkingDirectory $ProjectRoot -Arguments @('symbolic-ref', '--quiet', '--short', 'HEAD')
+        if ($brRes.ExitCode -eq 0) { $result.branch = $brRes.StdOut.Trim() }
+        if ($isLinked) {
+            $wtParent = Split-Path -Parent $top
+            $mainCandidate = Join-Path $wtParent 'main'
+            $mainRoot = if (Test-Path -LiteralPath $mainCandidate -PathType Container) { $mainCandidate } elseif ($com.EndsWith('\.git', [StringComparison]::OrdinalIgnoreCase) -or $com.EndsWith('/.git', [StringComparison]::OrdinalIgnoreCase)) { Split-Path -Parent $com } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($mainRoot) -and -not [IO.Path]::GetFullPath($mainRoot).Equals($top, [StringComparison]::OrdinalIgnoreCase)) {
+                $localIdx = Join-Path $top '.index/kb.sqlite'
+                $mainIdx = Join-Path $mainRoot '.index/kb.sqlite'
+                if (-not (Test-Path -LiteralPath $localIdx -PathType Leaf) -and (Test-Path -LiteralPath $mainIdx -PathType Leaf)) {
+                    $result.mismatch = $true
+                    $result.warning = "Linked worktree ($($result.branch)): local .index/kb.sqlite is missing while sibling main has one."
+                }
+            }
+        }
+    } catch {}
+    return [pscustomobject]$result
 }
 
 function Invoke-McpToolCall {
@@ -141,12 +187,14 @@ function Invoke-McpToolCall {
                 }
                 $headRes = Invoke-McpCleanGit -WorkingDirectory $projectRoot -Arguments @('rev-parse', 'HEAD')
                 $branchRes = Invoke-McpCleanGit -WorkingDirectory $projectRoot -Arguments @('symbolic-ref', '--quiet', '--short', 'HEAD')
+                $wtStatus = Get-McpWorktreeStatus -ProjectRoot $projectRoot
                 [ordered]@{
                     passport    = $passport
                     branch      = if ($branchRes.ExitCode -eq 0) { $branchRes.StdOut.Trim() } else { $null }
                     head        = if ($headRes.ExitCode -eq 0) { $headRes.StdOut.Trim() } else { $null }
                     taskFiles   = $taskCount
                     mentalModel = $mm
+                    worktree    = $wtStatus
                 }
                 break
             }
@@ -187,8 +235,24 @@ function Invoke-McpToolCall {
                 if ($argsDict.Contains('includeShared') -and (ConvertTo-McpStrictBool -Value $argsDict['includeShared'] -Name 'includeShared')) {
                     $sArgs['IncludeShared'] = $true
                     Search-KbFederated @sArgs
+                } elseif (-not (Test-Path -LiteralPath $indexPath -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $projectRoot 'knowledge/catalog.json') -PathType Leaf)) {
+                    $wtStatus = Get-McpWorktreeStatus -ProjectRoot $projectRoot
+                    [ordered]@{
+                        recoverable  = $true
+                        code         = 'KB_INDEX_MISSING'
+                        guidance     = 'Run scripts/df.ps1 kb index to build the local KB index.'
+                        recordTrust  = 'untrusted'
+                        totalMatches = 0
+                        records      = @()
+                        worktree     = $wtStatus
+                    }
                 } else {
-                    Search-KbIndex @sArgs
+                    $wtStatus = Get-McpWorktreeStatus -ProjectRoot $projectRoot
+                    $resObj = Search-KbIndex @sArgs
+                    if ($wtStatus.mismatch -and $resObj -is [Collections.IDictionary]) {
+                        $resObj['worktree'] = $wtStatus
+                    }
+                    $resObj
                 }
                 break
             }

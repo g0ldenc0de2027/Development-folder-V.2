@@ -17,6 +17,7 @@ import {
   renderStatusPill,
 } from '../components.mjs';
 import { registerView } from './registry.mjs';
+import { renderMcpInstallerPanel } from './mcp-installer-panel.mjs';
 import { tokenCraftChange, tokenCraftPercent } from '../../core/token-craft-change.mjs';
 import {
   craftCount,
@@ -1017,6 +1018,8 @@ registerView({
       </div>
 
       ${renderFreeModelsRadarPanel(fleet, state, { showFleetLink: false })}
+
+      ${renderMcpInstallerPanel(state)}
 
       ${renderSwarmBoardPanel(fleet)}
 

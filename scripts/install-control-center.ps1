@@ -9,7 +9,8 @@ param(
     [switch]$SkipNpmInstall,
     [switch]$SkipTests,
     [switch]$Force,
-    [switch]$StopRunningServer
+    [switch]$StopRunningServer,
+    [switch]$RegisterFleetClients
 )
 
 Set-StrictMode -Version Latest
@@ -621,3 +622,16 @@ try {
 }
 
 Write-Output ("DF_CONTROL_CENTER_DEPLOYED: {0}" -f $pluginDirFull)
+if ($RegisterFleetClients) {
+    $fleetScript = Join-Path $pluginDirFull 'scripts/install-fleet-mcp.mjs'
+    if (Test-Path -LiteralPath $fleetScript -PathType Leaf) {
+        $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $nodeCmd) {
+            $fleetOut = & $nodeCmd.Source $fleetScript --apply --plugin-root $pluginDirFull --v2-root $repoRoot
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("FLEET_MCP_INSTALL_PARTIAL: exit={0}" -f $LASTEXITCODE)
+            }
+            Write-Output ($fleetOut -join "`n")
+        }
+    }
+}

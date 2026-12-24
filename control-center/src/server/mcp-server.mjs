@@ -15,6 +15,7 @@ import { tokenCraftChange, tokenCraftPercent } from '../core/token-craft-change.
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
+import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
 import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
 import { createDesignSystemModule } from '../modules/design-system.mjs';
 import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
@@ -108,7 +109,8 @@ export function createControlCenterContext(roots) {
     createExtensionsSystemModule(),
   ]);
   const sessionToken = crypto.randomBytes(24).toString('hex');
-  return { roots, store, supervisor, projectViewer, registry, sessionToken };
+  const stats = { startedAtUtc: new Date().toISOString(), toolCalls: 0, lazyInit: true };
+  return { roots, store, supervisor, projectViewer, registry, sessionToken, stats };
 }
 
 function buildCompactStatusText(dashboard) {
@@ -234,7 +236,13 @@ export function createControlCenterMcpServer(ctx) {
     { capabilities: { tools: {}, resources: {} } },
   );
 
-  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+  const touchLiveness = () => {
+    try { ctx?.liveness?.touch?.(); } catch {}
+  };
+
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    touchLiveness();
+    return {
     resources: [
       {
         uri: UI_RESOURCE_URI,
@@ -248,9 +256,11 @@ export function createControlCenterMcpServer(ctx) {
         },
       },
     ],
-  }));
+    };
+  });
 
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    touchLiveness();
     const uri = request.params?.uri;
     if (uri !== UI_RESOURCE_URI) {
       throw new Error(`UNKNOWN_RESOURCE_URI:${uri}`);
@@ -279,6 +289,7 @@ export function createControlCenterMcpServer(ctx) {
   });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    touchLiveness();
     const modelTools = [
       {
         name: 'open_control_center',
@@ -350,6 +361,8 @@ export function createControlCenterMcpServer(ctx) {
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    touchLiveness();
+    if (ctx?.stats) ctx.stats.toolCalls += 1;
     const name = request.params?.name;
     const args = request.params?.arguments || {};
 
@@ -478,9 +491,16 @@ if (isEntrypoint) {
   const ctx = createControlCenterContext(roots);
   const server = createControlCenterMcpServer(ctx);
   let cleaningUp = false;
+  let ppidWatchdog = null;
+  let teardown = null;
+  const liveness = startLivenessWatchdog({ idleTimeoutMs: 0 });
+  ctx.liveness = liveness;
   const cleanupOnExit = async () => {
     if (cleaningUp) return;
     cleaningUp = true;
+    ppidWatchdog?.stop();
+    liveness.stop();
+    teardown?.detach();
     const hardExit = setTimeout(() => process.exit(0), 4000);
     hardExit.unref?.();
     await Promise.allSettled([
@@ -490,10 +510,12 @@ if (isEntrypoint) {
     ]);
     process.exit(0);
   };
-  process.on('SIGINT', () => { void cleanupOnExit(); });
-  process.on('SIGTERM', () => { void cleanupOnExit(); });
-  process.stdin.on('close', () => { void cleanupOnExit(); });
-  process.stdin.on('end', () => { void cleanupOnExit(); });
+  teardown = attachProcessTeardown({ onShutdown: () => void cleanupOnExit() });
+  ppidWatchdog = startPpidWatchdog({
+    parentPid: process.ppid,
+    intervalMs: 5000,
+    onParentDead: () => void cleanupOnExit(),
+  });
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
