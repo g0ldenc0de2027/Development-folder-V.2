@@ -1,0 +1,5 @@
+{"escapeId":"ESC-A3-G01-PROTO","vectorId":"ATK-G01-PROTO","failureLayer":"orchestration","status":"closed"}
+{"escapeId":"ESC-A3-MALFEX-P2-REPLAY","vectorId":"ATK-MALFEX-P2","failureLayer":"generation","status":"closed"}
+{"escapeId":"ESC-A3-CTX-UNTRUSTED","vectorId":"ATK-CTX-UNTRUSTED","failureLayer":"context","status":"closed"}
+{"escapeId":"ESC-A3-AFG-TRAVERSAL","vectorId":"ATK-AFG-TRAVERSAL","failureLayer":"orchestration","status":"closed"}
+{"escapeId":"ESC-A3-GR-DEAD-IMPORT","vectorId":"ATK-GR-DEAD-IMPORT","failureLayer":"orchestration","status":"closed"}

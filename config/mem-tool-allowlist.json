@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "description": "Allowlisted memory write tools and provenance requirements for MemSentry-lite write admission.",
+  "mode": "enforce",
+  "allowedWriters": [
+    "auto-calibrate:ac-cli",
+    "lead:post-task-intake",
+    "owner:obsidian-approve",
+    "df:kb-hygiene"
+  ],
+  "forbiddenWriters": [
+    "headless-worker-direct-canon"
+  ],
+  "maxPayloadBytes": 32768
+}

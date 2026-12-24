@@ -632,6 +632,13 @@ try {
     & node (Join-Path $repoRoot 'scripts/validate-post-task.mjs') --self-test
     if ($LASTEXITCODE -ne 0) { throw "validate-post-task.mjs --self-test failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'ze-quick-post-task'; status = 'PASS'; required = $true })
+    & node (Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "verify-diff-mutation.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/plan.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "plan.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/verify-escape-coverage.mjs') --repo-root $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-escape-coverage.mjs failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'zero-escape-w3-gates'; status = 'PASS'; required = $true })
     & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })
