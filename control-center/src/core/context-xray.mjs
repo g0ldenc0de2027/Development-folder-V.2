@@ -358,3 +358,91 @@ export function collectLiveContextXray({ codexHome = '', maxSessions = 3 } = {})
     return { active: null, sessions: [] };
   }
 }
+
+/**
+ * Multi-Fleet Context X-Ray v2 unified adapter contract.
+ * Reports honest availability (`ok` | `needs-export` | `api-only`) with `null`
+ * metrics when telemetry is unavailable — never fabricates `0`.
+ */
+export const FLEET_XRAY_ADAPTERS = Object.freeze([
+  { tool: 'codex', mode: 'local-jsonl', defaultSubdir: ['.codex', 'sessions'], note: 'Live rollout JSONL parsed incrementally' },
+  { tool: 'antigravity', mode: 'needs-export', defaultSubdir: ['.gemini', 'antigravity', 'brain'], note: 'Requires transcript export for exact token breakdown' },
+  { tool: 'kimi', mode: 'needs-export', defaultSubdir: ['.kimi-code'], note: 'Session logs lack uniform local token_count schema' },
+  { tool: 'deepseek', mode: 'needs-export', defaultSubdir: ['.dsh'], note: 'Use dsh --json output capture to populate metrics' },
+  { tool: 'qoder', mode: 'api-only', defaultSubdir: ['.qoder'], note: 'Credit/token usage returned only in CLI JSON response' },
+  { tool: 'mimo', mode: 'api-only', defaultSubdir: ['.config', 'mimocode'], note: 'Token/cache telemetry returned only in mimo run --format json' },
+  { tool: 'zcode', mode: 'api-only', defaultSubdir: ['.zcode-cli-data'], note: 'Token/cache telemetry returned only in zcode-cli JSON response' },
+  { tool: 'workbuddy', mode: 'api-only', defaultSubdir: [], note: 'Token usage returned only in codebuddy --output-format json' },
+]);
+
+function countDirEntriesSafe(absDir) {
+  try {
+    if (!absDir || !fs.existsSync(absDir)) return null;
+    const st = fs.statSync(absDir);
+    if (!st.isDirectory()) return null;
+    return fs.readdirSync(absDir).length;
+  } catch {
+    return null;
+  }
+}
+
+export function collectFleetContextXray({ homeDir = os.homedir(), codexHome = '', maxSessions = 3 } = {}) {
+  const codexLive = collectLiveContextXray({ codexHome, maxSessions });
+  const adapters = FLEET_XRAY_ADAPTERS.map((spec) => {
+    if (spec.tool === 'codex') {
+      const act = codexLive.active;
+      if (act) {
+        return {
+          tool: 'codex',
+          availability: 'ok',
+          source: act.source,
+          sessionCount: codexLive.sessions.length,
+          totalTokens: act.totalTokens,
+          contextLimit: act.contextLimit || null,
+          fillPercent: act.fillPercent,
+          updatedAtUtc: act.updatedAtUtc,
+          note: spec.note,
+        };
+      }
+      return {
+        tool: 'codex',
+        availability: 'needs-export',
+        source: 'codex_rollout',
+        sessionCount: 0,
+        totalTokens: null,
+        contextLimit: null,
+        fillPercent: null,
+        updatedAtUtc: null,
+        note: 'No non-empty Codex rollout JSONL sessions found',
+      };
+    }
+
+    const dirPath = spec.defaultSubdir.length > 0 ? path.join(homeDir, ...spec.defaultSubdir) : '';
+    const entryCount = dirPath ? countDirEntriesSafe(dirPath) : null;
+    return {
+      tool: spec.tool,
+      availability: spec.mode === 'api-only' ? 'api-only' : 'needs-export',
+      source: dirPath && entryCount !== null ? path.basename(dirPath) : 'unavailable',
+      sessionCount: null,
+      totalTokens: null,
+      contextLimit: null,
+      fillPercent: null,
+      updatedAtUtc: null,
+      note: spec.note,
+    };
+  });
+
+  const okCount = adapters.filter((a) => a.availability === 'ok').length;
+  return {
+    schema: 'fleet-context-xray/v2',
+    generatedAtUtc: new Date().toISOString(),
+    summary: {
+      totalTools: adapters.length,
+      liveOk: okCount,
+      needsExport: adapters.filter((a) => a.availability === 'needs-export').length,
+      apiOnly: adapters.filter((a) => a.availability === 'api-only').length,
+    },
+    adapters,
+    codexActive: codexLive.active,
+  };
+}

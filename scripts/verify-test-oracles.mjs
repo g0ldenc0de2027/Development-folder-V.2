@@ -37,7 +37,7 @@ export function scanOracleSource(relPath, raw) {
   return hits;
 }
 
-function collectTestFiles(repoRoot) {
+export function collectTestFiles(repoRoot) {
   const out = [];
   for (const relRoot of TEST_ROOTS) {
     const absRoot = path.join(repoRoot, relRoot);

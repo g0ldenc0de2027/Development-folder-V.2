@@ -639,6 +639,15 @@ try {
     & node (Join-Path $repoRoot 'scripts/verify-escape-coverage.mjs') --repo-root $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-escape-coverage.mjs failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'zero-escape-w3-gates'; status = 'PASS'; required = $true })
+    & node (Join-Path $repoRoot 'scripts/build-task-packet.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "build-task-packet.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/verify-review-attestation.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "verify-review-attestation.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/ze-ratchet.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "ze-ratchet.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs') --self-test
+    if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs --self-test failed with exit code $LASTEXITCODE" }
+    $gateChecks.Add(@{ name = 'zero-escape-w4-m4-gates'; status = 'PASS'; required = $true })
     & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
     if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })
