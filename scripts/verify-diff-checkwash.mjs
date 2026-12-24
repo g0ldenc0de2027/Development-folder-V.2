@@ -39,13 +39,15 @@ function parseUnifiedDiff(diffText) {
   const lines = String(diffText || '').split(/\r?\n/);
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
-      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      const m = line.match(/^diff --git a\/(.+) b\/(.+)$/);
       cur = { oldPath: m ? m[1] : '', newPath: m ? m[2] : '', hunks: [], isNewFile: false, isDeletedFile: false };
       curHunk = null;
       files.push(cur);
       continue;
     }
     if (!cur) continue;
+    if (line.startsWith('--- a/')) { cur.oldPath = line.slice(6); continue; }
+    if (line.startsWith('+++ b/')) { cur.newPath = line.slice(6); continue; }
     if (line.startsWith('new file mode ')) { cur.isNewFile = true; continue; }
     if (line.startsWith('deleted file mode ')) { cur.isDeletedFile = true; continue; }
     if (line.startsWith('@@ ')) {
@@ -72,6 +74,14 @@ export function scanDiffCheckwash(diffText) {
 
     if (TEST_PATH_RE.test(target)) {
       scannedTestFiles += 1;
+      if (f.isDeletedFile) {
+        findings.push({
+          ruleId: 'CHECKWASH-TEST-FILE-DELETED',
+          severity: 'ERROR',
+          file: target,
+          detail: 'Entire test file deleted in diff.',
+        });
+      }
       let totalAddedAsserts = 0;
       let totalRemovedAsserts = 0;
 
@@ -120,25 +130,26 @@ export function scanDiffCheckwash(diffText) {
       }
     } else if (RATCHET_CONFIG_RE.test(target)) {
       scannedConfigFiles += 1;
+      const remMap = new Map();
+      const addMap = new Map();
       for (const h of f.hunks) {
-        const remMap = new Map();
         for (const r of h.removed) {
           const m = r.match(JSON_KV_NUM_RE);
           if (m) remMap.set(m[1], Number(m[2]));
         }
         for (const a of h.added) {
           const m = a.match(JSON_KV_NUM_RE);
-          if (!m) continue;
-          const key = m[1];
-          const nextVal = Number(m[2]);
-          if (remMap.has(key) && Number.isFinite(nextVal) && nextVal > remMap.get(key)) {
-            findings.push({
-              ruleId: 'CHECKWASH-BASELINE-RAISE',
-              severity: 'ERROR',
-              file: target,
-              detail: `Ratchet cap raised for "${key}": ${remMap.get(key)} -> ${nextVal}`,
-            });
-          }
+          if (m) addMap.set(m[1], Number(m[2]));
+        }
+      }
+      for (const [key, nextVal] of addMap.entries()) {
+        if (remMap.has(key) && Number.isFinite(nextVal) && nextVal > remMap.get(key)) {
+          findings.push({
+            ruleId: 'CHECKWASH-BASELINE-RAISE',
+            severity: 'ERROR',
+            file: target,
+            detail: `Ratchet cap raised for "${key}": ${remMap.get(key)} -> ${nextVal}`,
+          });
         }
       }
     }
@@ -212,7 +223,30 @@ function runSelfTest() {
   const rClean = scanDiffCheckwash(cleanDiff);
   if (rClean.findingCount !== 0) throw new Error(`SELFTEST_FAIL:clean_refactor_flagged=${JSON.stringify(rClean.findings)}`);
 
-  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=5');
+  // 6. Deleted test file must be flagged as ERROR
+  const delDiff = [
+    'diff --git a/tests/old suite.test.mjs b/tests/old suite.test.mjs',
+    'deleted file mode 100644',
+    '--- a/tests/old suite.test.mjs',
+    '+++ /dev/null',
+    '@@ -1,1 +0,0 @@',
+    '-assert.strictEqual(1, 1);',
+  ].join('\n');
+  const rDel = scanDiffCheckwash(delDiff);
+  if (!rDel.findings.some((f) => f.ruleId === 'CHECKWASH-TEST-FILE-DELETED')) throw new Error('SELFTEST_FAIL:deleted_test_file');
+
+  // 7. Cross-hunk ratchet raise must be caught
+  const xHunkDiff = [
+    'diff --git a/config/architecture-budget.json b/config/architecture-budget.json',
+    '@@ -1,2 +1,1 @@',
+    '-    "scripts/project-viewer.html": 3030',
+    '@@ -10,1 +10,2 @@',
+    '+    "scripts/project-viewer.html": 3500',
+  ].join('\n');
+  const rXHunk = scanDiffCheckwash(xHunkDiff);
+  if (!rXHunk.findings.some((f) => f.ruleId === 'CHECKWASH-BASELINE-RAISE')) throw new Error('SELFTEST_FAIL:cross_hunk_raise');
+
+  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=7');
 }
 
 function main() {
@@ -232,7 +266,12 @@ function main() {
 
   let diffText = '';
   if (diffFile) {
-    diffText = fs.readFileSync(path.resolve(diffFile), 'utf8');
+    try {
+      diffText = fs.readFileSync(path.resolve(diffFile), 'utf8');
+    } catch (err) {
+      console.error(`DIFF-CHECKWASH=FAIL (diff-file unreadable: ${err?.message || err})`);
+      process.exit(1);
+    }
   } else {
     const res = spawnSync('git', ['--no-pager', 'diff', '-U3', `${baseRef}...HEAD`], {
       encoding: 'utf8',
@@ -240,6 +279,10 @@ function main() {
       timeout: 15000,
     });
     if (res.status !== 0) {
+      if (mode === 'block') {
+        console.error(`DIFF-CHECKWASH=FAIL (git diff failed for ${baseRef}: status=${res.status})`);
+        process.exit(1);
+      }
       console.error(`DIFF-CHECKWASH=SKIP (git diff failed for ${baseRef}: status=${res.status})`);
       process.exit(0);
     }

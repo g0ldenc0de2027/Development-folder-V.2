@@ -458,7 +458,8 @@ export function buildScorecard({ repoRoot, sharedKbRoot = '', acDbPath = '' } = 
   const withProof = defects.filter((d) => d.regressionProof && d.regressionProof !== 'none');
   const ac = loadAcInstincts(acDbPath, { includeQuarantine: true });
   const hygiene = runHygieneCheck({ repoRoot, sharedKbRoot });
-  const recallEval = evalRecallPrecisionAt3();
+  let recallEval = null;
+  try { recallEval = evalRecallPrecisionAt3(); } catch { recallEval = null; }
 
   const prevDenom = ac.active > 0 ? (ac.hits + ac.prevented) : 0;
   return {
@@ -488,12 +489,19 @@ export function buildScorecard({ repoRoot, sharedKbRoot = '', acDbPath = '' } = 
         activeLessons: ac.active,
       },
       recallPrecisionAt3: {
-        value: recallEval.precisionAt3,
-        defined: true,
-        mode: 'synthetic_bilingual_benchmark',
-        hitsAt3: recallEval.hitsAt3,
-        totalQueries: recallEval.totalQueries,
+        value: null,
+        defined: false,
+        reason: 'requires_labeled_eval_set',
       },
+      syntheticRecallAt3: recallEval
+        ? {
+            value: recallEval.precisionAt3,
+            defined: true,
+            mode: 'synthetic_bilingual_benchmark',
+            hitsAt3: recallEval.hitsAt3,
+            totalQueries: recallEval.totalQueries,
+          }
+        : { value: null, defined: false, reason: 'tmp_unavailable' },
       kbHygiene: hygiene,
     },
   };

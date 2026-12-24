@@ -60,10 +60,12 @@ test('T-527 context providers emit byte-identical ordered prefix and invalidate 
   const k3 = buildPromptCacheKey({ projectId: 'v2', scope: 'task', specEpoch: 1, modelId: 'm1', contentDigest: d3 });
   assert.notEqual(k1.hash, k3.hash);
 
-  // T-530 live wiring: compileFromProviders produces deterministic cacheKey & MemSentry quarantines poisoned guards
-  const c1 = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', modelId: 'm1' });
-  const c2 = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', modelId: 'm1' });
+  // T-530 live wiring: compileFromProviders produces deterministic cacheKey, separates scopes & MemSentry quarantines poisoned guards
+  const c1 = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', scope: 'task-alpha', modelId: 'm1' });
+  const c2 = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', scope: 'task-alpha', modelId: 'm1' });
+  const cOtherScope = compileFromProviders({ repoRoot: tmp, sharedKbRoot: tmp, acDbPath: dbPath, includeShadow: false, projectId: 'v2', scope: 'task-beta', modelId: 'm1' });
   assert.equal(c1.cacheKey.hash, c2.cacheKey.hash);
+  assert.notEqual(c1.cacheKey.hash, cOtherScope.cacheKey.hash, 'distinct scopes must not share prompt-cache key');
   assert.equal(c1.providerCounts.lessons, 1);
   assert.equal(c1.providerCounts.canon, 2);
   assert.equal(c1.providerCounts.obsidian, 2);

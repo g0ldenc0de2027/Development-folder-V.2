@@ -299,12 +299,17 @@ export function compileFromProviders({
   const obsidian = createObsidianProvider({ sharedKbRoot }).load();
   const providerItems = [...lessons, ...canon, ...obsidian]
     .filter((it) => {
+      const content = String(it.content || '');
+      const wrapScan = wrapUntrustedMarkdownAsData(`${it.source}:${it.id}`, content);
+      const writer = it.source === 'auto-calibrate'
+        ? 'auto-calibrate:ac-cli'
+        : (it.source === 'local-kb' ? 'lead:post-task-intake' : 'owner:obsidian-approve');
       const sentry = evaluateMemoryWrite({
-        writer: it.source === 'auto-calibrate' ? 'auto-calibrate:ac-cli' : 'owner:obsidian-approve',
-        payload: String(it.content || ''),
+        writer,
+        payload: content,
         mode: 'enforce',
       });
-      return !sentry.effectiveBlocked && !it.flagged;
+      return !sentry.effectiveBlocked && !it.flagged && !wrapScan.flagged;
     })
     .map((it) => ({
       id: `${it.source}:${it.id}`,
@@ -318,6 +323,7 @@ export function compileFromProviders({
   const existing = Array.isArray(compileOpts.retrievalItems) ? compileOpts.retrievalItems : [];
   const packed = compileContextPack({
     ...compileOpts,
+    scope,
     retrievalItems: [...providerItems, ...existing],
   });
   return {
@@ -325,7 +331,7 @@ export function compileFromProviders({
     providerBundleDigest: bundleDigest,
     cacheKey: buildPromptCacheKey({
       projectId: compileOpts.projectId || 'default',
-      scope: compileOpts.scope || 'task',
+      scope,
       specEpoch: compileOpts.specEpoch ?? 1,
       modelId: compileOpts.modelId || 'default',
       contentDigest: bundleDigest,
