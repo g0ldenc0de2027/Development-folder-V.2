@@ -626,7 +626,7 @@ switch ($sub) {
         break
     }
     'index' {
-        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Write', 'DryRun', 'Json') -ValueFlags @('ProjectRoot')
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Write', 'DryRun', 'Check', 'Json') -ValueFlags @('ProjectRoot')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         Assert-NotBareAdminRoot $ctx
@@ -676,7 +676,19 @@ switch ($sub) {
         $mdText = (($mdLines -join "`n") -replace "`r`n", "`n").TrimEnd() + "`n"
         $indexPath = Join-Path $tasksDir 'INDEX.md'
         $written = $false
-        if ($parsed.Switches['Write'] -and -not $parsed.Switches['DryRun']) {
+        if ($parsed.Switches['Check']) {
+            if (-not [IO.File]::Exists($indexPath)) { Fail 'DF_TASK_INDEX_MISSING' }
+            $onDisk = ([IO.File]::ReadAllText($indexPath, $utf8) -replace "`r`n", "`n").TrimEnd() + "`n"
+            if ($onDisk -cne $mdText) {
+                $driftRes = [pscustomobject][ordered]@{
+                    status     = 'drift'
+                    totalTasks = $rows.Count
+                    outPath    = $indexPath
+                }
+                Write-OutputResult -Data $driftRes -AsJson ([bool]$parsed.Switches['Json'])
+                Fail 'DF_TASK_INDEX_DRIFT'
+            }
+        } elseif ($parsed.Switches['Write'] -and -not $parsed.Switches['DryRun']) {
             $tmpIdx = "$indexPath.tmp.$([guid]::NewGuid().ToString('N'))"
             try {
                 [IO.File]::WriteAllBytes($tmpIdx, $utf8.GetBytes($mdText))

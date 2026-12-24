@@ -184,10 +184,13 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
           }
 
-          # Generate gitignored design-system/dist once so df-design-regressions.ps1 sees fresh tokens.
-          & node (Join-Path $env:GITHUB_WORKSPACE 'control-center/design-system/generate.mjs')
+          # Generate gitignored design-system/dist only if missing or drifted so df-design-regressions.ps1 sees fresh tokens.
+          & node (Join-Path $env:GITHUB_WORKSPACE 'control-center/design-system/generate.mjs') --check
           if ($LASTEXITCODE -ne 0) {
-            throw "design-system generate failed with exit code $LASTEXITCODE"
+            & node (Join-Path $env:GITHUB_WORKSPACE 'control-center/design-system/generate.mjs')
+            if ($LASTEXITCODE -ne 0) {
+              throw "design-system generate failed with exit code $LASTEXITCODE"
+            }
           }
 
           $firstGoArgs = @()

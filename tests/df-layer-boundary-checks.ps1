@@ -1,4 +1,7 @@
 #Requires -Version 7.6
+param(
+    [switch]$SkipLiveDuplicates
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -20,15 +23,19 @@ Assert-That ($LASTEXITCODE -eq 0 -and $selfOut.Contains('LAYER-BOUNDARY-SELFTEST
 $canaryOut = (& node $verifier --canary-permission 2>&1) -join "`n"
 Assert-That ($LASTEXITCODE -eq 0 -and $canaryOut.Contains('PERMISSION-CANARY=PASS')) "Node --permission canary passed: $canaryOut"
 
-# 3. Live pure modules in repo pass closed-world G-01 (derived IO modules + completeness)
-$liveOut = (& node $verifier --repo-root $repoRoot 2>&1) -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and $liveOut -match 'LAYER-BOUNDARY=PASS scanned=\d+ ioModules=\d+ findings=0') "Live pure modules pass closed-world G-01: $liveOut"
+if (-not $SkipLiveDuplicates) {
+    # 3. Live pure modules in repo pass closed-world G-01 (derived IO modules + completeness)
+    $liveOut = (& node $verifier --repo-root $repoRoot 2>&1) -join "`n"
+    Assert-That ($LASTEXITCODE -eq 0 -and $liveOut -match 'LAYER-BOUNDARY=PASS scanned=\d+ ioModules=\d+ findings=0') "Live pure modules pass closed-world G-01: $liveOut"
 
-# 3b. Production guard reachability & RED attack corpus
-$grOut = (& node (Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs') --repo-root $repoRoot 2>&1) -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and $grOut.Contains('GUARD-REACHABILITY=PASS')) "Production guard reachability passed: $grOut"
-$atkOut = (& node (Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs') 2>&1) -join "`n"
-Assert-That ($LASTEXITCODE -eq 0 -and $atkOut.Contains('GATE-ATTACK-CORPUS=PASS')) "Gate attack corpus passed: $atkOut"
+    # 3b. Production guard reachability & RED attack corpus
+    $grOut = (& node (Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs') --repo-root $repoRoot 2>&1) -join "`n"
+    Assert-That ($LASTEXITCODE -eq 0 -and $grOut.Contains('GUARD-REACHABILITY=PASS')) "Production guard reachability passed: $grOut"
+    $atkOut = (& node (Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs') 2>&1) -join "`n"
+    Assert-That ($LASTEXITCODE -eq 0 -and $atkOut.Contains('GATE-ATTACK-CORPUS=PASS')) "Gate attack corpus passed: $atkOut"
+} else {
+    Write-Host 'SKIP: live duplicate G-01/reachability/attack-corpus runs (already executed by quality-gate.ps1)'
+}
 
 # 4. quality-gate.yml has merge_group trigger, contents: read, and no pull_request_target
 $wf = [IO.File]::ReadAllText($wfPath, $utf8)

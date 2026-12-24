@@ -18,15 +18,50 @@ repo_root=$(cygpath -aw "$hook_pwd") || {
     echo "pre-push: worktree path could not be converted safely" >&2
     exit 1
 }
+unset NODE_OPTIONS GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT ARBITER_POLICY_SECRET PERL5OPT PYTHONINSPECT 2>/dev/null
+record_ac_pending() {
+    ac_reason=$1
+    if [ -n "${LOCALAPPDATA:-}" ]; then
+        if ac_dir=$(cygpath -au "$LOCALAPPDATA/auto-calibrate" 2>/dev/null) && [ -n "$ac_dir" ]; then
+            if mkdir -p "$ac_dir" 2>/dev/null; then
+                ac_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+                if [ -z "$ac_ts" ]; then ac_ts=unknown; fi
+                if printf '{"ts":"%s","source":"pre-push","reason":"%s"}\n' "$ac_ts" "$ac_reason" >> "$ac_dir/pending.jsonl" 2>/dev/null; then :; fi
+            fi
+        fi
+    fi
+}
 gate_root=$repo_root
 case "$0" in
+    */.githooks/pre-push)
+        hook_script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || hook_script_dir=
+        if [ -z "$hook_script_dir" ] || [ ! -f "$hook_script_dir/../scripts/verify-git-hook-context.ps1" ]; then
+            echo "pre-push: HOOK-TRUST-ROOT-UNVERIFIED (missing verify-git-hook-context.ps1 relative to $0)" >&2
+            record_ac_pending "HOOK-TRUST-ROOT-UNVERIFIED"
+            exit 1
+        fi
+        gate_root=$(cygpath -aw "$hook_script_dir/..") || {
+            echo "pre-push: canonical gate path could not be converted safely" >&2
+            record_ac_pending "GATE-PATH-CONVERT-FAILED"
+            exit 1
+        }
+        ;;
     */*)
         hook_script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || hook_script_dir=
         if [ -n "$hook_script_dir" ] && [ -f "$hook_script_dir/../scripts/verify-git-hook-context.ps1" ]; then
             gate_root=$(cygpath -aw "$hook_script_dir/..") || {
                 echo "pre-push: canonical gate path could not be converted safely" >&2
+                record_ac_pending "GATE-PATH-CONVERT-FAILED"
                 exit 1
             }
+        elif [ -f "$repo_root/scripts/verify-git-hook-context.ps1" ]; then
+            gate_root=$repo_root
+        elif [ -n "${REAL_PRE_PUSH_HOOK:-}" ]; then
+            :
+        else
+            echo "pre-push: HOOK-TRUST-ROOT-UNVERIFIED (cannot resolve trusted gate_root from $0)" >&2
+            record_ac_pending "HOOK-TRUST-ROOT-UNVERIFIED"
+            exit 1
         fi
         ;;
 esac
@@ -158,12 +193,14 @@ if [ "$bootstrap" = true ]; then
     # No published main exists yet. Verify the whole root history without exclusions.
     pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -CommitRange "$outgoing_sha"
     pwsh -NoLogo -NoProfile -File "$repo_root/scripts/quality-gate.ps1" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -PushRange "$outgoing_sha"
-    exec pwsh -NoLogo -NoProfile -File "$bootstrap_gate" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -CommitSha "$outgoing_sha"
+    pwsh -NoLogo -NoProfile -File "$bootstrap_gate" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -CommitSha "$outgoing_sha"
+    exit $?
 fi
 
 if [ -z "$outgoing_sha" ]; then
     pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -RemoteName "$remote_name" -RemoteUrl "$remote_url"
-    exec pwsh -NoLogo -NoProfile -File "$gate_root/scripts/quality-gate.ps1" -RepositoryRoot "$repo_root" -RemoteName "$remote_name" -RemoteUrl "$remote_url"
+    pwsh -NoLogo -NoProfile -File "$gate_root/scripts/quality-gate.ps1" -RepositoryRoot "$repo_root" -RemoteName "$remote_name" -RemoteUrl "$remote_url"
+    exit $?
 fi
 
 published_main=$(pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -RepositoryRoot "$repo_root" -HookContext -RemoteName "$remote_name" -RemoteUrl "$remote_url" -CommitRange "$push_range" -PassThruPublishedMainSha)
@@ -173,7 +210,13 @@ case "$published_main" in
 esac
 if [ "${#published_main}" -ne 40 ] && [ "${#published_main}" -ne 64 ]; then
     echo "pre-push: verified live main SHA is invalid" >&2
+    record_ac_pending "PUBLISHED-MAIN-SHA-INVALID"
     exit 1
+fi
+if local_origin_main=$(git rev-parse --verify --quiet refs/remotes/origin/main 2>/dev/null); then
+    if [ -n "$local_origin_main" ] && [ "$local_origin_main" != "$published_main" ]; then
+        echo "pre-push: published_main ($published_main) differs from local refs/remotes/origin/main ($local_origin_main); run git fetch origin" >&2
+    fi
 fi
 verify_published_hooks() {
     if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/github/install-portable-hooks.ps1" \
@@ -195,7 +238,10 @@ else
     echo "pre-push: required trusted verify-push-size.ps1 gate script is missing" >&2
     exit 1
 fi
-pwsh -NoLogo -NoProfile -File "$gate_root/scripts/quality-gate.ps1" -RepositoryRoot "$repo_root" -BaseRef "$published_main" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -PushRange "$push_range"
+if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/quality-gate.ps1" -RepositoryRoot "$repo_root" -BaseRef "$published_main" -RemoteName "$remote_name" -RemoteUrl "$remote_url" -PushRange "$push_range"; then
+    record_ac_pending "QUALITY-GATE-FAILED:$task_id"
+    exit 1
+fi
 
 if [ "$(git symbolic-ref --quiet HEAD)" != "$current_ref" ] || [ "$(git rev-parse --verify HEAD)" != "$outgoing_sha" ]; then
     echo "pre-push: the checked-out task revision changed during checks; retry after reviewing it" >&2

@@ -119,7 +119,13 @@
       "module": "orchestrator/ledger",
       "regressionProof": "fixture",
       "regressionTestId": "orchestrator/test/bug-outbox-publication.test.mjs",
-      "guardId": "G-04"
+      "guardId": "G-04",
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": "G-04",
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "O02",
@@ -134,7 +140,13 @@
       "module": "orchestrator/ledger",
       "regressionProof": "fixture",
       "regressionTestId": "orchestrator/test/arbiter-ledger.test.mjs",
-      "guardId": "G-04"
+      "guardId": "G-04",
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": "G-04",
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "O03",
@@ -149,7 +161,13 @@
       "module": "orchestrator/merge-train",
       "regressionProof": "fixture",
       "regressionTestId": "orchestrator/test/review-oracle-and-merge-train.test.mjs",
-      "guardId": "G-04"
+      "guardId": "G-04",
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": "G-04",
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "O05",
@@ -163,7 +181,13 @@
       "module": "orchestrator/ledger",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "O06",
@@ -177,7 +201,13 @@
       "module": "orchestrator/merge-train",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "R01",
@@ -192,7 +222,13 @@
       "module": "scripts/backup",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-backup-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-PATH-TRAVERSAL",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "R02",
@@ -207,7 +243,13 @@
       "module": "scripts/backup",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-backup-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-RECOVERY-BACKUP",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "R03",
@@ -222,7 +264,13 @@
       "module": "scripts/backup",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-backup-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-RECOVERY-BACKUP",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "R04",
@@ -237,7 +285,13 @@
       "module": "scripts/template-feedback",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-template-feedback-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-RECOVERY-BACKUP",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "R05",
@@ -251,7 +305,13 @@
       "module": "scripts/template-feedback",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-template-feedback-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-RECOVERY-BACKUP",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "DESK-01",
@@ -266,7 +326,13 @@
       "module": "scripts/operator-desk",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-desk-checks.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-PATH-TRAVERSAL",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "DESK-02",
@@ -281,7 +347,13 @@
       "module": "scripts/operator-desk",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-desk-checks.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-AUTH-FAILOPEN",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "WF-01",
@@ -296,7 +368,13 @@
       "module": "scripts/studio-workflow",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-workflow-checks.ps1",
-      "guardId": "G-05"
+      "guardId": "G-05",
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-FAKE-GREEN-ORACLE",
+        "guardId": "G-05",
+        "attackVectorId": "G05-FAKE-GREEN"
+      }
     },
     {
       "defectId": "WF-02",
@@ -310,7 +388,13 @@
       "module": "scripts/test-oracle",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-workflow-checks.ps1",
-      "guardId": "G-05"
+      "guardId": "G-05",
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-FAKE-GREEN-ORACLE",
+        "guardId": "G-05",
+        "attackVectorId": "G05-FAKE-GREEN"
+      }
     },
     {
       "defectId": "MCP-02",
@@ -325,7 +409,13 @@
       "module": "scripts/df-mcp",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-mcp-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-CI-SUPPLY-CHAIN",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "MCP-03",
@@ -339,7 +429,13 @@
       "module": "scripts/df-mcp",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-mcp-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-PATH-TRAVERSAL",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "E01",
@@ -354,7 +450,13 @@
       "module": "scripts/eval",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-readiness-checks.ps1",
-      "guardId": "G-05"
+      "guardId": "G-05",
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-FAKE-GREEN-ORACLE",
+        "guardId": "G-05",
+        "attackVectorId": "G05-FAKE-GREEN"
+      }
     },
     {
       "defectId": "E02",
@@ -369,7 +471,13 @@
       "module": "scripts/eval",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": "G-05"
+      "guardId": "G-05",
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-FAKE-GREEN-ORACLE",
+        "guardId": "G-05",
+        "attackVectorId": "G05-FAKE-GREEN"
+      }
     },
     {
       "defectId": "E03",
@@ -384,7 +492,13 @@
       "module": "scripts/eval",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-BOUNDARY-SCHEMA",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "E04",
@@ -399,7 +513,13 @@
       "module": "scripts/eval",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "CC-01",
@@ -414,7 +534,13 @@
       "module": "control-center/modules",
       "regressionProof": "fixture",
       "regressionTestId": "control-center/test/runtime-default-deny-auth.test.mjs",
-      "guardId": "G-01-AUTH"
+      "guardId": "G-01-AUTH",
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-AUTH-FAILOPEN",
+        "guardId": "G-01-AUTH",
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "P01",
@@ -428,7 +554,13 @@
       "module": "control-center/design-system",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-BOUNDARY-SCHEMA",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "P02",
@@ -443,7 +575,13 @@
       "module": "control-center/design-system",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "VIEW-01",
@@ -458,7 +596,13 @@
       "module": "scripts/project-viewer",
       "regressionProof": "fixture",
       "regressionTestId": "tests/project-viewer-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-UI-LIFECYCLE",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "DS-02",
@@ -472,7 +616,13 @@
       "module": "control-center/design-system",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-BOUNDARY-SCHEMA",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "DS-03",
@@ -487,7 +637,13 @@
       "module": "control-center/design-system",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-ARCH-BUDGET",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "DS-04",
@@ -501,7 +657,13 @@
       "module": "control-center/design-system",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": "G-05"
+      "guardId": "G-05",
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-FAKE-GREEN-ORACLE",
+        "guardId": "G-05",
+        "attackVectorId": "G05-FAKE-GREEN"
+      }
     },
     {
       "defectId": "DS-05",
@@ -516,7 +678,13 @@
       "module": "control-center/design-system",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-SSOT-DRIFT",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "K03",
@@ -531,7 +699,13 @@
       "module": "scripts/kb-inbox",
       "regressionProof": "fixture",
       "regressionTestId": "tests/kb-regressions.ps1",
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "generation",
+      "chain": {
+        "classId": "CLS-STATE-RACE-LOCK",
+        "guardId": null,
+        "attackVectorId": null
+      }
     },
     {
       "defectId": "G01",
@@ -546,7 +720,13 @@
       "module": "github/rulesets",
       "regressionProof": "none",
       "regressionTestId": null,
-      "guardId": null
+      "guardId": null,
+      "failureLayer": "orchestration",
+      "chain": {
+        "classId": "CLS-CI-SUPPLY-CHAIN",
+        "guardId": null,
+        "attackVectorId": null
+      }
     }
   ],
   "legacyKnownP0": [
@@ -592,7 +772,8 @@
       "control-center/src/core/kernel-primitives.mjs",
       "control-center/src/core/platform-adapters.mjs",
       "control-center/src/modules/registry.mjs",
-      "control-center/src/server/mcp-server.mjs"
+      "control-center/src/server/mcp-server.mjs",
+      "config/pure-l1a-manifest.json"
     ],
     "unclassifiedPolicy": "tier3"
   },

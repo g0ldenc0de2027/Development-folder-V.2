@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { SHARED_VAULT_MANIFEST } from './shared-kb-vault.mjs';
 import { resolvePwshExecutable } from './process-supervisor.mjs';
+import { timingSafeTokenMatch } from './tool-auth-policy.mjs';
 
 const execFileAsync = promisify(execFile);
 const INBOX_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
@@ -366,7 +367,15 @@ async function awaitWinnerDecision(kbRoot, inboxDir, cleanId, cleanDecision) {
   return null;
 }
 
-export async function triageSharedKbInboxItem({ kbRoot, id, decision, reason = '' } = {}) {
+export async function triageSharedKbInboxItem({ kbRoot, id, decision, reason = '', callerToken = '', expectedToken = '', requireAuth = false } = {}) {
+  if (requireAuth || expectedToken) {
+    if (!callerToken || !expectedToken || !timingSafeTokenMatch(callerToken, expectedToken)) {
+      const err = new Error('INBOX_TRIAGE_UNAUTHORIZED');
+      err.code = 'INBOX_TRIAGE_UNAUTHORIZED';
+      err.statusCode = 401;
+      throw err;
+    }
+  }
   const cleanId = String(id || '').trim();
   const cleanDecision = String(decision || '').trim().toLowerCase();
   if (!kbRoot || !fsSync.existsSync(path.join(kbRoot, SHARED_VAULT_MANIFEST))) {
