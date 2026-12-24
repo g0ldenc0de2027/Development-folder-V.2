@@ -197,6 +197,11 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     if (args?.action === 'apply') return 'confirmed-write';
     return 'authenticated-write';
   },
+  df_code_explore: (args) => {
+    const a = String(args?.action || 'explore');
+    if (a === 'explore' || a === 'stats') return 'public-read';
+    return 'authenticated-write';
+  },
 });
 
 export function validateToolAuthPolicyDeclaration(toolName, authPolicy) {
