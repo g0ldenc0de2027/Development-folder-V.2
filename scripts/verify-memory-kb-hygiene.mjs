@@ -77,7 +77,7 @@ function lexicalScore(tokens, text) {
   return hits / tokens.length;
 }
 
-function loadKbCorpus(kbRoot, sourceTag, { includeDraft = false } = {}) {
+function loadKbCorpus(kbRoot, sourceTag, { includeDraft = false, asOfMs = null } = {}) {
   if (!kbRoot || !fs.existsSync(kbRoot)) return [];
   const catPath = path.join(kbRoot, 'knowledge', 'catalog.json');
   const cat = readJsonSafe(catPath);
@@ -86,6 +86,17 @@ function loadKbCorpus(kbRoot, sourceTag, { includeDraft = false } = {}) {
     for (const r of cat.records) {
       const status = String(r.status || 'draft');
       if (!includeDraft && status !== 'accepted' && status !== 'reviewed') continue;
+      // Bitemporal asOf slicing: exclude records not yet valid/created at asOfMs
+      if (asOfMs !== null) {
+        const validFromRaw = r.validFrom || r.createdAt || r.updatedAt || null;
+        if (validFromRaw && Number.isFinite(Date.parse(validFromRaw)) && Date.parse(validFromRaw) > asOfMs) {
+          continue;
+        }
+        const supersededRaw = r.supersededAt || null;
+        if (supersededRaw && Number.isFinite(Date.parse(supersededRaw)) && Date.parse(supersededRaw) <= asOfMs) {
+          continue;
+        }
+      }
       let body = '';
       if (r.path) {
         const abs = path.join(kbRoot, r.path);
@@ -104,6 +115,7 @@ function loadKbCorpus(kbRoot, sourceTag, { includeDraft = false } = {}) {
         body,
         originProject: String(r.originProject || sourceTag),
         expiresAt: r.expiresAt || null,
+        validFrom: r.validFrom || r.createdAt || null,
         status,
       });
     }
@@ -191,13 +203,15 @@ function loadAcInstincts(acDbPath, { includeQuarantine = false } = {}) {
   }
 }
 
-export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now() } = {}) {
-  const localRecords = loadKbCorpus(repoRoot, 'local-kb', { includeDraft: false });
-  const sharedRecords = sharedKbRoot ? loadKbCorpus(sharedKbRoot, 'shared-obsidian', { includeDraft: false }) : [];
+export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now(), asOf = null } = {}) {
+  const asOfMs = asOf && Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : null;
+  const effectiveNow = asOfMs !== null ? asOfMs : nowMs;
+  const localRecords = loadKbCorpus(repoRoot, 'local-kb', { includeDraft: false, asOfMs });
+  const sharedRecords = sharedKbRoot ? loadKbCorpus(sharedKbRoot, 'shared-obsidian', { includeDraft: false, asOfMs }) : [];
   const all = [...localRecords, ...sharedRecords];
 
   const expired = all
-    .filter((r) => r.expiresAt && Number.isFinite(Date.parse(r.expiresAt)) && Date.parse(r.expiresAt) < nowMs)
+    .filter((r) => r.expiresAt && Number.isFinite(Date.parse(r.expiresAt)) && Date.parse(r.expiresAt) < effectiveNow)
     .map((r) => ({ id: r.id, source: r.source, expiresAt: r.expiresAt }));
 
   const guardRes = detectKbContradictions(all.map((r) => ({
@@ -228,7 +242,58 @@ export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now(
       total: rawContradictions.length,
       items: rawContradictions.slice(0, 20),
     },
+    ...(asOfMs !== null ? { asOf: new Date(asOfMs).toISOString() } : {}),
     gate: expired.length === 0 ? 'PASS' : 'WARN_EXPIRED',
+  };
+}
+
+/**
+ * Deterministic A-MEM candidate link suggester.
+ * Strictly emits links between EXISTING record IDs using lexical token Jaccard overlap —
+ * never hallucinates non-existent wikilinks.
+ */
+export function suggestDeterministicLinks({ repoRoot, sharedKbRoot = '', maxPerRecord = 3, minJaccard = 0.12, asOf = null } = {}) {
+  const asOfMs = asOf && Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : null;
+  const all = [
+    ...loadKbCorpus(repoRoot, 'local-kb', { includeDraft: false, asOfMs }),
+    ...(sharedKbRoot ? loadKbCorpus(sharedKbRoot, 'shared-obsidian', { includeDraft: false, asOfMs }) : []),
+  ];
+  const validIds = new Set(all.map((r) => r.id));
+  const tokenSets = all.map((r) => ({
+    record: r,
+    tokens: new Set(tokenizeQuery(`${r.title} ${r.path} ${r.body.slice(0, 1200)}`)),
+  }));
+  const suggestions = [];
+  for (let i = 0; i < tokenSets.length; i++) {
+    const a = tokenSets[i];
+    if (a.tokens.size === 0) continue;
+    const candidates = [];
+    for (let j = 0; j < tokenSets.length; j++) {
+      if (i === j) continue;
+      const b = tokenSets[j];
+      if (!validIds.has(b.record.id) || b.tokens.size === 0) continue;
+      let inter = 0;
+      for (const tok of a.tokens) {
+        if (b.tokens.has(tok)) inter += 1;
+      }
+      if (inter === 0) continue;
+      const union = a.tokens.size + b.tokens.size - inter;
+      const score = union > 0 ? inter / union : 0;
+      if (score >= minJaccard) {
+        candidates.push({ targetId: b.record.id, targetSource: b.record.source, score: Number(score.toFixed(4)) });
+      }
+    }
+    candidates.sort((x, y) => y.score - x.score || x.targetId.localeCompare(y.targetId));
+    const top = candidates.slice(0, Math.max(1, Math.min(5, Number(maxPerRecord) || 3)));
+    if (top.length > 0) {
+      suggestions.push({ sourceId: a.record.id, source: a.record.source, links: top });
+    }
+  }
+  return {
+    schema: 'kb-link-suggestions/v1',
+    recordCount: all.length,
+    existingIdCount: validIds.size,
+    suggestions,
   };
 }
 
@@ -414,12 +479,64 @@ function main() {
     return;
   }
 
+  if (flags['self-test']) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-hygiene-test-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'knowledge', 'records'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'knowledge', 'records', 'r1.md'), 'retry policy timeout backoff circuit breaker', 'utf8');
+      fs.writeFileSync(path.join(tmp, 'knowledge', 'records', 'r2.md'), 'retry policy timeout backoff exponential', 'utf8');
+      fs.writeFileSync(path.join(tmp, 'knowledge', 'records', 'r3.md'), 'future architecture memo', 'utf8');
+      fs.writeFileSync(path.join(tmp, 'knowledge', 'catalog.json'), JSON.stringify({
+        records: [
+          { id: 'rec-1', status: 'accepted', title: 'Retry Policy A', path: 'knowledge/records/r1.md', validFrom: '2026-01-01T00:00:00Z' },
+          { id: 'rec-2', status: 'accepted', title: 'Retry Policy B', path: 'knowledge/records/r2.md', validFrom: '2026-01-01T00:00:00Z', expiresAt: '2026-06-01T00:00:00Z' },
+          { id: 'rec-3', status: 'accepted', title: 'Future Record', path: 'knowledge/records/r3.md', validFrom: '2027-01-01T00:00:00Z' },
+        ],
+      }), 'utf8');
+      const hEarly = runHygieneCheck({ repoRoot: tmp, asOf: '2026-03-01T00:00:00Z' });
+      if (hEarly.corpora.localKb.records !== 2 || hEarly.expired.length !== 0) {
+        throw new Error(`SELFTEST_FAIL:asof_early records=${hEarly.corpora.localKb.records} expired=${hEarly.expired.length}`);
+      }
+      const hLate = runHygieneCheck({ repoRoot: tmp, asOf: '2026-12-01T00:00:00Z' });
+      if (hLate.corpora.localKb.records !== 2 || hLate.expired.length !== 1) {
+        throw new Error(`SELFTEST_FAIL:asof_late records=${hLate.corpora.localKb.records} expired=${hLate.expired.length}`);
+      }
+      const links = suggestDeterministicLinks({ repoRoot: tmp, asOf: '2026-12-01T00:00:00Z' });
+      if (links.suggestions.length < 2) throw new Error('SELFTEST_FAIL:links_missing');
+      const validIds = new Set(['rec-1', 'rec-2']);
+      for (const s of links.suggestions) {
+        for (const l of s.links) {
+          if (!validIds.has(l.targetId)) throw new Error(`SELFTEST_FAIL:hallucinated_id=${l.targetId}`);
+        }
+      }
+      console.log('KB-HYGIENE-M4-SELFTEST=PASS cases=3');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    return;
+  }
+
+  if (flags['suggest-links']) {
+    const res = suggestDeterministicLinks({
+      repoRoot,
+      sharedKbRoot,
+      asOf: typeof flags['as-of'] === 'string' ? flags['as-of'] : null,
+      maxPerRecord: Number(flags.limit || 3),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
   if (flags.scorecard) {
     console.log(JSON.stringify(buildScorecard({ repoRoot, sharedKbRoot, acDbPath }), null, 2));
     return;
   }
 
-  const report = runHygieneCheck({ repoRoot, sharedKbRoot });
+  const report = runHygieneCheck({
+    repoRoot,
+    sharedKbRoot,
+    asOf: typeof flags['as-of'] === 'string' ? flags['as-of'] : null,
+  });
   console.log(JSON.stringify(report, null, 2));
 }
 

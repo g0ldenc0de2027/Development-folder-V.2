@@ -17,7 +17,9 @@ import {
 } from '../src/core/kb-contradiction-guard.mjs';
 import {
   clearContextXrayCache,
+  collectFleetContextXray,
   collectLiveContextXray,
+  FLEET_XRAY_ADAPTERS,
   readCodexRolloutXray,
   reconcileContextBreakdown,
 } from '../src/core/context-xray.mjs';
@@ -426,4 +428,27 @@ test('T-522 CDX-012: claim-grounding scans past char 4096 via overlapping slidin
   assert.ok(claims.has('duration:day:14'), `Expected duration:day:14 past char 4096, got ${[...claims]}`);
   const rescued = rescueUncoveredProhibitions(longSource, 'Всё готово');
   assert.ok(rescued.some((r) => r.kind === 'prohibition' || r.text.includes('никогда не удалять')), 'Expected prohibition rescue past char 4096');
+});
+
+test('T-529 M4: collectFleetContextXray returns all 8 adapters with honest availability and null metrics', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-t529-fleet-xray-'));
+  t.after(() => {
+    clearContextXrayCache();
+    return fs.rm(tmp, { recursive: true, force: true });
+  });
+  const res = collectFleetContextXray({ homeDir: tmp, codexHome: path.join(tmp, 'missing-codex') });
+  assert.equal(res.schema, 'fleet-context-xray/v2');
+  assert.equal(res.summary.totalTools, 8);
+  assert.equal(res.adapters.length, FLEET_XRAY_ADAPTERS.length);
+  const tools = new Set(res.adapters.map((a) => a.tool));
+  for (const name of ['codex', 'antigravity', 'kimi', 'deepseek', 'qoder', 'mimo', 'zcode', 'workbuddy']) {
+    assert.ok(tools.has(name), `missing adapter for ${name}`);
+  }
+  for (const a of res.adapters) {
+    assert.ok(['ok', 'needs-export', 'api-only'].includes(a.availability));
+    if (a.availability !== 'ok') {
+      assert.equal(a.totalTokens, null, `${a.tool} must report null totalTokens when unavailable`);
+      assert.equal(a.fillPercent, null, `${a.tool} must report null fillPercent when unavailable`);
+    }
+  }
 });

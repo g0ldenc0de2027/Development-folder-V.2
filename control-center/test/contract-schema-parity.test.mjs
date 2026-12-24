@@ -157,3 +157,43 @@ test('T-528: json-schema-lite matches AJV on post-task.v1.schema.json positive a
     assert.equal(validateSchemaLite(schema, sample).ok, false, `json-schema-lite should reject: ${label}`);
   }
 });
+
+test('T-529: json-schema-lite matches AJV on review-attestation.v1.schema.json positive and invalid mutations', () => {
+  const ajv = createAjv();
+  const schema = JSON.parse(fs.readFileSync(path.join(CONTRACTS_DIR, 'review-attestation.v1.schema.json'), 'utf8'));
+  const ajvValidate = ajv.compile(schema);
+
+  const valid = {
+    schema_id: 'review-attestation.v1',
+    task_id: 'T-529',
+    risk_tier: 'tier3',
+    head_sha: 'a'.repeat(40),
+    base_sha: 'b'.repeat(40),
+    diff_sha256: 'c'.repeat(64),
+    author_model_family: 'gemini',
+    reviewer_model_family: 'deepseek',
+    reviewer_agent: 'dsh-deepseek-flash',
+    decision: 'approve',
+    findings: [
+      { id: 'F-1', severity: 'pass', location: 'scripts/a.mjs:1', probe: 'node --test', note: 'Verified ok' },
+    ],
+    reviewed_at: '2026-12-24T12:00:00Z',
+  };
+  assert.equal(ajvValidate(valid), true);
+  assert.equal(validateSchemaLite(schema, valid).ok, true);
+
+  const mutations = [
+    ['bad schema_id', (o) => { o.schema_id = 'wrong'; }],
+    ['short head_sha', (o) => { o.head_sha = 'abc'; }],
+    ['bad diff_sha256', (o) => { o.diff_sha256 = 'Z'.repeat(64); }],
+    ['unknown decision', (o) => { o.decision = 'maybe'; }],
+    ['unknown severity', (o) => { o.findings[0].severity = 'critical'; }],
+    ['extra root field', (o) => { o.extra = true; }],
+  ];
+  for (const [label, mut] of mutations) {
+    const sample = structuredClone(valid);
+    mut(sample);
+    assert.equal(ajvValidate(sample), false, `AJV should reject: ${label}`);
+    assert.equal(validateSchemaLite(schema, sample).ok, false, `json-schema-lite should reject: ${label}`);
+  }
+});
