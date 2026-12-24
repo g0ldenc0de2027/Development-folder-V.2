@@ -5,6 +5,7 @@ import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
 import { handleBackupFolderAction } from './backup-folder-modal.mjs';
 import { handleCodeGraphAction } from './code-graph-panel.mjs';
+import { handleCommercialIdeaAction } from './commercial-ideas-panel.mjs';
 import { handleImprovementJournalAction } from './improvement-journal-view.mjs';
 import { handleFleetLimitAlertsAction } from './fleet-limit-alerts.mjs';
 import { handleWorkspacePickerAction } from './workspace-picker-modal.mjs';
@@ -196,6 +197,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action.startsWith('imp-')) {
     return await handleImprovementJournalAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action.startsWith('ci-')) {
+    return await handleCommercialIdeaAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('aidlg-')) {
     return await handleAiDialogAction(action, btn, { state, transport, refreshDashboard, render, addToast });

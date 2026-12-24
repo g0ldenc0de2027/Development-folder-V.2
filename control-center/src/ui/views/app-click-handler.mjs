@@ -142,6 +142,14 @@ export function registerAppClickHandler({
           openBackupFolderModalState(state);
           return render();
         }
+        if (kind === 'open-commercial-ideas') {
+          state.todo = state.todo || {};
+          state.todo.smartList = 'commercial_ideas';
+          state.todo.listId = '';
+          if (state.viewMode === 'minimal') state.minimalTab = 'todo';
+          else setActiveTab('todo-planner');
+          return render();
+        }
         if (kind === 'open-shared-kb') {
           state.sharedKbModalOpen = true;
           return render();
