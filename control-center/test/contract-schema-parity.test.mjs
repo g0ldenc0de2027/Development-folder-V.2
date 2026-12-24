@@ -8,6 +8,7 @@ import addFormats from 'ajv-formats';
 import { validateUiSpec } from '../design-system/uispec-validator.mjs';
 import { buildDnaFromArchetype } from '../design-system/dna-compiler.mjs';
 import { studyDesignSnapshot } from '../design-system/study.mjs';
+import { validateSchemaLite } from '../../scripts/lib/json-schema-lite.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
@@ -120,5 +121,39 @@ test('T-524 class guard: control-center tests resolving repo root must honor DF_
         `${file} resolves repo root via '../..' without honoring DF_CONTROL_V2_ROOT (breaks install-control-center.ps1 staging)`,
       );
     }
+  }
+});
+
+test('T-528: json-schema-lite matches AJV on post-task.v1.schema.json positive and invalid mutations', () => {
+  const ajv = createAjv();
+  const schema = JSON.parse(fs.readFileSync(path.join(CONTRACTS_DIR, 'post-task.v1.schema.json'), 'utf8'));
+  const ajvValidate = ajv.compile(schema);
+
+  const valid = {
+    schema_id: 'post-task.v1',
+    task_id: 'T-528',
+    worker_agent: 'deepseek-flash',
+    status: 'done',
+    changed_files: ['scripts/plan.mjs'],
+    direct_kb_writes: false,
+    checks_run: [{ command: 'node scripts/plan.mjs --self-test', exit_code: 0 }],
+    lessons_proposed: [],
+  };
+  assert.equal(ajvValidate(valid), true);
+  assert.equal(validateSchemaLite(schema, valid).ok, true);
+
+  const mutations = [
+    ['direct_kb_writes true', (o) => { o.direct_kb_writes = true; }],
+    ['bad task_id', (o) => { o.task_id = 'BAD'; }],
+    ['unknown root field', (o) => { o.extra = 1; }],
+    ['bad status', (o) => { o.status = 'unknown'; }],
+    ['exit_code > 255', (o) => { o.checks_run[0].exit_code = 999; }],
+    ['lessons_proposed > 3', (o) => { o.lessons_proposed = Array.from({ length: 4 }, (_, i) => ({ trigger: `t-${i}`, guard: `g-${i}` })); }],
+  ];
+  for (const [label, mut] of mutations) {
+    const sample = structuredClone(valid);
+    mut(sample);
+    assert.equal(ajvValidate(sample), false, `AJV should reject: ${label}`);
+    assert.equal(validateSchemaLite(schema, sample).ok, false, `json-schema-lite should reject: ${label}`);
   }
 });
