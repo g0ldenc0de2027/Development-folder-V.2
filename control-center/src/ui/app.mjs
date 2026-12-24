@@ -413,7 +413,7 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
 
 let activeAppModalId = '';
 let appModalReturnFocus = null;
-const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal', 'dsAdvisorModalOpen', 'dsQuickModalOpen', 'sharedKbModalOpen', 'workspaceModalOpen', 'quotaModalProviderId'];
+const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal', 'dsAdvisorModalOpen', 'dsQuickModalOpen', 'sharedKbModalOpen', 'workspaceModalOpen', 'backupFolderModalOpen', 'quotaModalProviderId'];
 
 function openAppModalKey(s) {
   return APP_MODAL_KEYS.find((k) => Boolean(s[k])) || (shouldShowSharedKbGate(s) ? 'sharedKbGate' : '');
@@ -737,7 +737,7 @@ function hasOpenModal() {
   return Boolean(
     state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.createAiTicketModal
     || state.newV2TaskModal || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
-    || state.artifactModal || state.confirmModal || state.dsAdvisorModalOpen || state.dsQuickModalOpen || state.workspaceModalOpen
+    || state.artifactModal || state.confirmModal || state.dsAdvisorModalOpen || state.dsQuickModalOpen || state.workspaceModalOpen || state.backupFolderModalOpen
     || state.quotaModalProviderId || shouldShowSharedKbGate(state),
   );
 }
@@ -1028,6 +1028,7 @@ document.addEventListener('keydown', (ev) => {
       if (state.quotaModalProviderId) { state.quotaModalProviderId = ''; return render(); }
       if (state.dsQuickModalOpen) { state.dsQuickModalOpen = false; return render(); }
       if (state.workspaceModalOpen) { state.workspaceModalOpen = false; return render(); }
+      if (state.backupFolderModalOpen) { state.backupFolderModalOpen = false; return render(); }
       if (state.todoImportModal) { state.todoImportModal = false; return render(); }
       if (state.projectPlanModal) { state.projectPlanModal = null; return render(); }
       if (state.addExtensionModal) { state.addExtensionModal = false; return render(); }

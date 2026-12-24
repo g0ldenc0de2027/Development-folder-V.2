@@ -270,6 +270,16 @@ registerView({
     const archives = bh.archives || [];
     const targets = bh.targets || [];
     const auto = bh.autopilotLastRun;
+    const selectedTarget = state.selectedEngTarget || 'v2:main';
+    const effDest = bh.perTargetDirs?.[selectedTarget] || { dir: bh.backupsDir || '', source: 'default' };
+    const freeGb = bh.folderInspection?.freeGb;
+    const destLabels = {
+      project_override: 'Индивидуальная',
+      global_subfolder: 'Общая + подпапка',
+      default_subfolder: 'По умолчанию + подпапка',
+      global: 'Общая',
+      default: 'По умолчанию',
+    };
 
     return `
       ${auto ? `
@@ -284,9 +294,10 @@ registerView({
         <div class="panel-head">
           <div class="inline-actions">
             <div class="panel-title">Создание резервной копии и Clean-Room Handover</div>
-            ${renderTargetSelect(targets, state.selectedEngTarget || 'v2:main', 'bak-target-select')}
+            ${renderTargetSelect(targets, selectedTarget, 'bak-target-select')}
           </div>
           <div class="inline-actions">
+            <button class="btn btn-sm" data-action="open-backup-folder-modal">Папка бэкапов</button>
             <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_dryrun">🔍 Dry-Run Бэкапа</button>
             <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_drill">🧪 Учение DR</button>
             <button class="btn btn-sm btn-primary" data-action="backup-cmd" data-cmd="backup_run">💾 Создать ZIP-бэкап</button>
@@ -294,7 +305,14 @@ registerView({
           </div>
         </div>
         <div class="panel-body">
-          <div class="kpi-grid" style="margin-bottom:10px;">
+          <div class="sub-box df-between df-wrap">
+            <div class="section-sub mono">Назначение: <strong>${esc(effDest.dir || 'не настроено')}</strong></div>
+            <div class="inline-actions">
+              <span class="pill ${effDest.source === 'project_override' ? 'pill-info' : ''}">${esc(destLabels[effDest.source] || '—')}</span>
+              ${freeGb != null ? `<span class="pill ${freeGb < 10 ? 'pill-warn' : 'pill-ok'}">${esc(freeGb)} ГБ свободно</span>` : ''}
+            </div>
+          </div>
+          <div class="kpi-grid">
             <div class="kpi-card">
               <div class="kpi-label">Последнее учение DR</div>
               <div class="kpi-value">${esc(bh.lastDrillStatus || 'Не проводилось')}</div>
@@ -310,7 +328,7 @@ registerView({
           </div>
           <div class="table-wrap">
             <table class="cc-table">
-              <thead><tr><th>Архив в Backups/</th><th>Размер</th><th>Дата UTC</th><th>SHA-256 Sidecar</th><th>ECDSA Подпись</th><th></th></tr></thead>
+              <thead><tr><th>Архив в общей папке бэкапов</th><th>Размер</th><th>Дата UTC</th><th>SHA-256 Sidecar</th><th>ECDSA Подпись</th><th></th></tr></thead>
               <tbody>
                 ${archives.length > 0 ? archives.map((a) => `
                   <tr>
@@ -319,7 +337,7 @@ registerView({
                     <td class="mono section-sub">${esc(String(a.modifiedUtc || '').slice(0, 19).replace('T', ' '))}</td>
                     <td>${a.hasSha256Sidecar ? '<span class="pill pill-ok">.sha256.json</span>' : '<span class="pill pill-danger">нет</span>'}</td>
                     <td>${a.hasSignatureSidecar ? '<span class="pill pill-ok">.sig.json</span>' : '<span class="pill">не подписан</span>'}</td>
-                    <td><button class="btn btn-sm" data-action="verify-archive" data-archive="${esc(a.name)}">✓ Проверить целостность</button></td>
+                    <td><button class="btn btn-sm" data-action="verify-archive" data-archive="${esc(a.name)}" data-target-id="v2:main">✓ Проверить целостность</button></td>
                   </tr>`).join('') : '<tr><td colspan="6" class="section-sub">Архивы резервных копий не найдены</td></tr>'}
               </tbody>
             </table>

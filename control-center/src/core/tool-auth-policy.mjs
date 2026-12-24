@@ -31,7 +31,7 @@ export function timingSafeTokenMatch(expectedToken, providedToken) {
 }
 
 const READ_ACTIONS_BY_TOOL = Object.freeze({
-  app_backup_action: Object.freeze(['verify_archive', 'backup_dryrun', 'backup_drill', 'handover_dryrun']),
+  app_backup_action: Object.freeze(['verify_archive', 'backup_dryrun', 'backup_drill', 'handover_dryrun', 'get_backup_config']),
   app_design_system_action: Object.freeze([
     'get_catalog',
     'get_contrast_report',
@@ -59,7 +59,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
 });
 
 const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
-  app_backup_action: Object.freeze(['backup_run']),
+  app_backup_action: Object.freeze(['backup_run', 'sync_autopilot']),
   app_df_task_action: Object.freeze(['task_new_create']),
   app_factory_action: Object.freeze(['scaffold_create']),
   app_wave_action: Object.freeze(['run_wave', 'stop_process', 'emergency_stop_all']),

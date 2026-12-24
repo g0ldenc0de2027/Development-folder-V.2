@@ -7,6 +7,7 @@ import { OPERATOR_SCREENS } from './operator-desk-view.mjs';
 import { handleFleetEconomicsAction } from './fleet-economics-panel.mjs';
 import { bindDualModeFormListeners, handleDualModeClickAction } from './dual-mode-click-actions.mjs';
 import { bindLocalKbBrainListeners, handleLocalKbBrainAction } from './local-kb-brain.mjs';
+import { openBackupFolderModalState } from './backup-folder-modal.mjs';
 
 // Extracted from app.mjs (Wave 12 / T-438): delegated click action handler.
 export function registerAppClickHandler({
@@ -135,6 +136,10 @@ export function registerAppClickHandler({
         }
         if (kind === 'open-workspace-modal') {
           state.workspaceModalOpen = true;
+          return render();
+        }
+        if (kind === 'open-backup-folder-modal') {
+          openBackupFolderModalState(state);
           return render();
         }
         if (kind === 'open-shared-kb') {
@@ -1126,7 +1131,8 @@ export function registerAppClickHandler({
         return addToast(`БЗ: ${btn.dataset.cmd} выполнено`);
       }
       if (action === 'verify-archive') {
-        await transport.callTool('app_backup_action', { action: 'verify_archive', archiveName: btn.dataset.archive });
+        const archiveTargetId = btn.dataset.targetId || document.getElementById('bak-target-select')?.value || state.selectedEngTarget || 'v2:main';
+        await transport.callTool('app_backup_action', { action: 'verify_archive', archiveName: btn.dataset.archive, targetId: archiveTargetId });
         await refreshDashboard(true);
         return addToast(`Архив ${btn.dataset.archive} проверен`);
       }
