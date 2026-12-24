@@ -1,0 +1,102 @@
+import fsSync from 'node:fs';
+
+/**
+ * SQLite WAL Checkpoint Valve (adopted from MIT spannercg `src/db/wal-valve.ts`).
+ * Prevents random disk stalls from default wal_autocheckpoint during bulk indexing
+ * while bounding WAL growth via PASSIVE checkpoints at softCapBytes and TRUNCATE
+ * backpressure at hardCapBytes (default 2x softCap).
+ */
+export function createWalValve({
+  db,
+  dbPath,
+  softCapBytes = 16 * 1024 * 1024,
+  hardCapBytes = 32 * 1024 * 1024,
+  statSyncFn = fsSync.statSync,
+} = {}) {
+  const effectiveSoft = Math.max(1024, Number(softCapBytes) || 16 * 1024 * 1024);
+  const effectiveHard = Math.max(effectiveSoft, Number(hardCapBytes) || effectiveSoft * 2);
+  let sizeAtLastFullBackfill = 0;
+  let checkpoints = 0;
+  let passiveCheckpoints = 0;
+  let truncateCheckpoints = 0;
+  let backpressureEvents = 0;
+  let lastWalBytes = 0;
+  let lastCheckpointMode = 'NONE';
+
+  const inspectWalBytes = () => {
+    if (!dbPath) return 0;
+    try {
+      const st = statSyncFn(`${dbPath}-wal`);
+      const size = Number(st?.size);
+      return Number.isFinite(size) && size >= 0 ? size : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const init = () => {
+    if (db && typeof db.exec === 'function') {
+      try { db.exec('PRAGMA journal_mode = WAL;'); } catch {}
+      try { db.exec('PRAGMA wal_autocheckpoint = 0;'); } catch {}
+    }
+    const walBytes = inspectWalBytes();
+    sizeAtLastFullBackfill = walBytes;
+    lastWalBytes = walBytes;
+    return walBytes;
+  };
+
+  const getStats = () => ({
+    softCapBytes: effectiveSoft,
+    hardCapBytes: effectiveHard,
+    sizeAtLastFullBackfill,
+    lastWalBytes,
+    checkpoints,
+    passiveCheckpoints,
+    truncateCheckpoints,
+    backpressureEvents,
+    lastCheckpointMode,
+  });
+
+  const maybeCheckpoint = ({ force = false, afterBulkBackfill = false } = {}) => {
+    const walBytes = inspectWalBytes();
+    lastWalBytes = walBytes;
+    const deltaBytes = Math.max(0, walBytes - sizeAtLastFullBackfill);
+
+    if (walBytes >= effectiveHard) {
+      backpressureEvents += 1;
+      checkpoints += 1;
+      truncateCheckpoints += 1;
+      lastCheckpointMode = 'TRUNCATE';
+      try { db?.exec?.('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+      const afterBytes = inspectWalBytes();
+      sizeAtLastFullBackfill = afterBytes;
+      lastWalBytes = afterBytes;
+      return { walBytes: afterBytes, deltaBytes, mode: 'TRUNCATE', backpressure: true, stats: getStats() };
+    }
+
+    if (force || deltaBytes >= effectiveSoft) {
+      checkpoints += 1;
+      passiveCheckpoints += 1;
+      lastCheckpointMode = 'PASSIVE';
+      try { db?.exec?.('PRAGMA wal_checkpoint(PASSIVE);'); } catch {}
+      const afterBytes = inspectWalBytes();
+      if (afterBulkBackfill) sizeAtLastFullBackfill = afterBytes;
+      lastWalBytes = afterBytes;
+      return { walBytes: afterBytes, deltaBytes, mode: 'PASSIVE', backpressure: false, stats: getStats() };
+    }
+
+    if (afterBulkBackfill) {
+      sizeAtLastFullBackfill = walBytes;
+    }
+    lastCheckpointMode = 'NONE';
+    return { walBytes, deltaBytes, mode: 'NONE', backpressure: false, stats: getStats() };
+  };
+
+  init();
+  return { init, inspectWalBytes, maybeCheckpoint, getStats };
+}
+
+export function maybeCheckpointWal(db, dbPath, opts = {}) {
+  const valve = createWalValve({ db, dbPath, ...opts });
+  return valve.maybeCheckpoint(opts);
+}

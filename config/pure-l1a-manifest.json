@@ -13,6 +13,7 @@
     "control-center/src/core/claim-grounding.mjs",
     "control-center/src/core/kb-contradiction-guard.mjs",
     "control-center/src/core/spec-studio-catalog.mjs",
-    "control-center/src/core/mcp-installer-plan.mjs"
+    "control-center/src/core/mcp-installer-plan.mjs",
+    "control-center/src/core/code-graph-parser.mjs"
   ]
 }

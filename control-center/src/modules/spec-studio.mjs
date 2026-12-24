@@ -1,6 +1,7 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { openCodeGraphStore } from '../core/code-graph-store.mjs';
 import {
   PRODUCT_TYPES,
   SPEC_BOOSTERS,
@@ -514,6 +515,64 @@ export function createSpecStudioModule() {
           }
 
           return recoverable('UNSUPPORTED_ACTION', `Неизвестное действие Spec Studio: ${action}.`);
+        },
+      },
+      {
+        name: 'df_code_explore',
+        title: 'Local DF Code Graph Explore (Single Round-Trip)',
+        description: 'Indexes or explores the local SQLite code graph (symbols, callers, callees, BFS blast radius, dynamic boundaries, unresolved refs, WAL valve stats, numbered source).',
+        authPolicy: (args) => {
+          const a = String(args?.action || 'explore');
+          if (a === 'explore' || a === 'stats') return 'public-read';
+          return 'authenticated-write';
+        },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['explore', 'stats', 'index', 'checkpoint_wal'] },
+            projectDir: { type: 'string' },
+            query: { type: 'string', maxLength: 200 },
+            filePath: { type: 'string', maxLength: 300 },
+            symbolName: { type: 'string', maxLength: 160 },
+            maxDepth: { type: 'integer', minimum: 1, maximum: 4 },
+            maxResults: { type: 'integer', minimum: 1, maximum: 20 },
+            includeSource: { type: 'boolean' },
+          },
+        },
+        visibility: ['model', 'app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || 'explore');
+          const explicitDir = args?.projectDir ? assertSafeLocalProjectDir(args.projectDir) : '';
+          const projectDir = explicitDir || getActiveProjectDir(ctx);
+          if (!projectDir) {
+            return recoverable('PROJECT_NOT_SELECTED', 'Выберите или создайте папку проекта перед запуском df_code_explore.');
+          }
+          const store = openCodeGraphStore(projectDir);
+          try {
+            if (action === 'stats') return { ok: true, stats: store.getStats() };
+            if (action === 'index') {
+              const res = store.indexProject();
+              await ctx?.store?.appendOperatorAudit?.('code_graph_index', path.basename(projectDir), `indexed=${res.indexedFiles};reResolved=${res.reResolved}`);
+              return res;
+            }
+            if (action === 'checkpoint_wal') {
+              const wal = store.checkpointWal({ force: true });
+              return { ok: true, wal, stats: store.getStats() };
+            }
+            if (action === 'explore') {
+              return store.explore({
+                query: args?.query || '',
+                filePath: args?.filePath || '',
+                symbolName: args?.symbolName || '',
+                maxDepth: args?.maxDepth ?? 2,
+                maxResults: args?.maxResults ?? 8,
+                includeSource: args?.includeSource !== false,
+              });
+            }
+            return recoverable('UNSUPPORTED_ACTION', `Неизвестное действие df_code_explore: ${action}.`);
+          } finally {
+            store.close();
+          }
         },
       },
     ],

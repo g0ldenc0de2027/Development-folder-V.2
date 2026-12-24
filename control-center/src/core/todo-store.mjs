@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createWalValve } from './sqlite-wal-valve.mjs';
 import {
   addDaysToIsoDate,
   computeNextRecurrenceDate,
@@ -138,7 +139,7 @@ export class TodoStore {
       return;
     }
 
-    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.walValve = createWalValve({ db: this.db, dbPath: this.dbPath });
 
     this._withTx(() => {
       const uvLocked = Number(this.db.prepare('PRAGMA user_version').get()?.user_version || 0);
@@ -1490,8 +1491,6 @@ export class TodoStore {
   }
 
   close() {
-    try {
-      this.db.close();
-    } catch {}
+    try { this.walValve?.maybeCheckpoint(); this.db.close(); } catch {}
   }
 }

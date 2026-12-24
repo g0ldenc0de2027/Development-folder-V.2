@@ -1,5 +1,6 @@
 import { esc, fmtCompact } from '../components.mjs';
 import { dfIcon } from '../df-icons.mjs';
+import { renderCodeGraphPanel } from './code-graph-panel.mjs';
 import {
   PRODUCT_TYPES,
   SPEC_BOOSTERS,
@@ -208,6 +209,7 @@ export function renderSpecStudioView(dashboard = {}, state = {}) {
       ${SUB_TABS.map((t) => `<button type="button" role="tab" aria-selected="${subTab === t.id}" class="btn btn-sm ${subTab === t.id ? 'btn-primary' : ''}" data-action="ss-set-tab" data-ss-tab="${esc(t.id)}">${dfIcon(t.icon, { size: 12 })} ${esc(t.label)}</button>`).join('')}
     </div>
     ${tabBody}
+    ${renderCodeGraphPanel(state)}
   </div>`;
 }
 

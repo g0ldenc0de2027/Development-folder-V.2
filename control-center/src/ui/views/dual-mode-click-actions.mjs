@@ -3,6 +3,7 @@ import { handleAiDialogAction } from './ai-dialog-view.mjs';
 import { handleCreateProjectAction } from './create-project-view.mjs';
 import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
+import { handleCodeGraphAction } from './code-graph-panel.mjs';
 import { handleFleetLimitAlertsAction } from './fleet-limit-alerts.mjs';
 import { handleWorkspacePickerAction } from './workspace-picker-modal.mjs';
 
@@ -161,6 +162,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action.startsWith('mcp-install-')) {
     return await handleMcpInstallerAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action.startsWith('cg-')) {
+    return await handleCodeGraphAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('aidlg-')) {
     return await handleAiDialogAction(action, btn, { state, transport, refreshDashboard, render, addToast });
