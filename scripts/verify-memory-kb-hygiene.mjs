@@ -16,6 +16,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { detectKbContradictions } from '../control-center/src/core/kb-contradiction-guard.mjs';
+import { extractLiteralClaims } from '../control-center/src/core/claim-grounding.mjs';
 import { buildUnifiedMemoryPack, estimateTokens } from '../orchestrator/src/context/context-compiler.mjs';
 
 const AUTHORITY_WEIGHTS = Object.freeze({
@@ -208,6 +209,10 @@ export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now(
   const rawContradictions = Array.isArray(guardRes?.contradictions) ? guardRes.contradictions : [];
   const highSeverity = rawContradictions.filter((c) => c.severity === 'high' || c.severity === 'error');
   const noise = rawContradictions.filter((c) => c.severity !== 'high' && c.severity !== 'error');
+  let claimCount = 0;
+  for (const r of all) {
+    try { claimCount += extractLiteralClaims(`${r.title}\n${r.body}`).size; } catch { /* ignore */ }
+  }
 
   return {
     schema: 'kb-hygiene/v1',
@@ -216,6 +221,7 @@ export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now(
       sharedObsidian: { configured: Boolean(sharedKbRoot), records: sharedRecords.length },
     },
     expired,
+    claimsIndexed: claimCount,
     contradictions: {
       block: highSeverity.length,
       noise: noise.length,

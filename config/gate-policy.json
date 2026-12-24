@@ -75,6 +75,47 @@
       "entrypoints": [
         "control-center/src/server/mcp-server.mjs"
       ]
+    },
+    {
+      "module": "control-center/src/core/kb-contradiction-guard.mjs",
+      "exports": [
+        "detectKbContradictions",
+        "scanCatalogContradictions",
+        "computeIdfBacklinks"
+      ],
+      "entrypoints": [
+        "control-center/src/server/mcp-server.mjs"
+      ]
+    },
+    {
+      "module": "control-center/src/core/claim-grounding.mjs",
+      "exports": [
+        "createClaimGuard",
+        "rescueUncoveredProhibitions"
+      ],
+      "entrypoints": [
+        "control-center/src/ui/app.mjs"
+      ]
+    },
+    {
+      "module": "control-center/src/core/redaction.mjs",
+      "exports": [
+        "redactSecrets",
+        "resolveScopedPath"
+      ],
+      "entrypoints": [
+        "control-center/src/server/mcp-server.mjs"
+      ]
+    },
+    {
+      "module": "control-center/src/core/shared-kb-inbox.mjs",
+      "exports": [
+        "scanSharedKbInboxSync",
+        "listSharedKbInboxPage"
+      ],
+      "entrypoints": [
+        "control-center/src/server/mcp-server.mjs"
+      ]
     }
   ]
 }

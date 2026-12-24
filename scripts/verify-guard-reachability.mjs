@@ -33,6 +33,28 @@ function stripCommentsAndStrings(src, { keepStrings = true } = {}) {
       }
       continue;
     }
+    if (ch === '/' && next !== '/' && next !== '*') {
+      const prevNonWs = out.trimEnd().slice(-1);
+      if (!prevNonWs || '(=,:[!&|?{};~+-*%^<>'.includes(prevNonWs)) {
+        out += keepStrings ? '/' : ' ';
+        i++;
+        let inClass = false;
+        while (i < n && src[i] !== '\n') {
+          const c = src[i];
+          if (c === '\\' && i + 1 < n) {
+            out += keepStrings ? c + src[i + 1] : '  ';
+            i += 2;
+            continue;
+          }
+          if (c === '[') inClass = true;
+          else if (c === ']') inClass = false;
+          out += keepStrings ? c : ' ';
+          i++;
+          if (c === '/' && !inClass) break;
+        }
+        continue;
+      }
+    }
     if (ch === '\'' || ch === '"' || ch === '`') {
       const q = ch;
       out += keepStrings ? ch : ' ';
