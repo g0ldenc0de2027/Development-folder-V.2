@@ -199,7 +199,7 @@
       "order": 60,
       "status": "active",
       "description": "Интерактивный запуск Spec Lint, Spec Converge, Deps Audit, SBOM CycloneDX 1.5, Task Audit и полного Quality Gate.",
-      "tools": ["app_engineering_check", "app_spec_studio_action", "df_code_explore"],
+      "tools": ["app_engineering_check", "app_spec_studio_action", "app_df_studio_mcp_action", "df_code_explore"],
       "ctrl03Safe": true
     },
     {

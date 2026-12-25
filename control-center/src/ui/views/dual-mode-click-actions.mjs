@@ -4,6 +4,7 @@ import { handleCreateProjectAction } from './create-project-view.mjs';
 import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
 import { handleMimoGatewayAction } from './mimo-gateway-panel.mjs';
+import { handleDfStudioMcpAction } from './df-studio-mcp-panel.mjs';
 import { handleBackupFolderAction } from './backup-folder-modal.mjs';
 import { handleCodeGraphAction } from './code-graph-panel.mjs';
 import { handleCommercialIdeaAction } from './commercial-ideas-panel.mjs';
@@ -109,15 +110,33 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
       state.impJournal = state.impJournal || {};
       state.impJournal.filterTrack = el.value;
       render?.();
+    } else if (el.id === 'dfmcp-target') {
+      state.dfMcp = state.dfMcp || {};
+      state.dfMcp.targetId = el.value;
+      render?.();
+    } else if (el.id === 'dfmcp-search') {
+      state.dfMcp = state.dfMcp || {};
+      state.dfMcp.query = el.value;
+      render?.();
     }
   });
 }
 
 export async function handleDualModeCmdkAction(kind, _btn, deps = {}) {
   const { state, transport, refreshDashboard, render, addToast, setActiveTab } = deps;
-  const desktopBlocked = new Set(['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit', 'run-shelfware-audit']);
+  const desktopBlocked = new Set(['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit', 'run-shelfware-audit', 'open-df-studio-mcp']);
   if (state.dashboard?.hostMode === 'desktop' && desktopBlocked.has(kind)) {
     addToast?.('Действие недоступно в read-only Desktop режиме', 'warn');
+    return true;
+  }
+  if (kind === 'open-df-studio-mcp') {
+    state.operatorMode = false; state.createProjectMode = false; state.specStudioMode = false;
+    if (state.viewMode === 'minimal') {
+      state.viewMode = 'advanced';
+      try { window.localStorage?.setItem('df-cc-view-mode', 'advanced'); } catch {}
+    }
+    setActiveTab('spec-gate-security');
+    render?.();
     return true;
   }
   if (kind === 'open-code-graph') {
@@ -237,6 +256,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action.startsWith('mimo-gw-')) {
     return await handleMimoGatewayAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action.startsWith('dfmcp-')) {
+    return await handleDfStudioMcpAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('cg-')) {
     return await handleCodeGraphAction(action, btn, { state, transport, refreshDashboard, render, addToast });
