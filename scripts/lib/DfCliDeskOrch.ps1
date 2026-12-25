@@ -5,10 +5,34 @@ switch ($commandKey) {
     'orch' {
         if ($rest.Count -lt 1) { Fail 'DF_ORCH_SUBCOMMAND_REQUIRED' }
         $sub = $rest[0].ToLowerInvariant()
-        if ($sub -notin @('init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault')) {
+        if ($sub -notin @('init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'pilot-log', 'adr01-eval')) {
             Fail "DF_UNKNOWN_ORCH_SUBCOMMAND:$sub"
         }
         $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }
+        if ($sub -ceq 'pilot-log') {
+            $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Summary', 'Json') -ValueFlags @('ProjectRoot', 'LogPath')
+            if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+            $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+            $plArgs = @()
+            if ($parsed.Values.Contains('LogPath')) { $plArgs += @('--log-path', [string]$parsed.Values['LogPath']) }
+            $plRes = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsRoot 'm1-pilot-log.mjs') -ScriptArgs $plArgs -WorkingDirectory $ctx.ProjectRoot
+            if ($plRes.ExitCode -ne 0) { Fail "DF_ORCH_PILOT_LOG_FAILED:exit=$($plRes.ExitCode)" }
+            Write-OutputResult -Data ($plRes.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+            break
+        }
+        if ($sub -ceq 'adr01-eval') {
+            $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Action', 'BaselinePath')
+            if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+            $act = if ($parsed.Values.Contains('Action')) { ([string]$parsed.Values['Action']).Trim().ToLowerInvariant() } else { 'status' }
+            if ($act -notin @('status', 'record')) { Fail "DF_ADR01_INVALID_ACTION:$act" }
+            $adArgs = @{ Action = $act; Json = $true }
+            if ($parsed.Values.Contains('BaselinePath')) { $adArgs['BaselinePath'] = [string]$parsed.Values['BaselinePath'] }
+            $global:LASTEXITCODE = 0
+            $adOut = & (Join-Path $dfScriptsRoot 'record-adr01-eval.ps1') @adArgs
+            if ($LASTEXITCODE -ne 0) { Fail "DF_ORCH_ADR01_FAILED:exit=$LASTEXITCODE" }
+            Write-OutputResult -Data (($adOut -join "`n") | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+            break
+        }
         $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('OnlyGreen', 'Json') -ValueFlags @('ProjectRoot', 'DbPath', 'Limit', 'TaskId', 'Provider', 'Model', 'Channel', 'BootId', 'ImportScoreboard')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
 
@@ -481,6 +505,20 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('OwnerDecisionsPath')) { $stArgs['OwnerDecisionsPath'] = [string]$parsed.Values['OwnerDecisionsPath'] }
                 $res = Get-DfDeskStatus @stArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
+            'owner-decisions' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'JournalPath', 'ProjectId')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+                Assert-NotBareAdminRoot $ctx
+                foreach ($req in @('JournalPath', 'ProjectId')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_OWNER_DECISIONS_MISSING:$req" }
+                }
+                $global:LASTEXITCODE = 0
+                & (Join-Path $dfScriptsRoot 'update-project-owner-decisions.ps1') -JournalPath ([string]$parsed.Values['JournalPath']) -ProjectId ([string]$parsed.Values['ProjectId']) -Baselines @()
+                if ($LASTEXITCODE -ne 0) { Fail "DF_OWNER_DECISIONS_FAILED:exit=$LASTEXITCODE" }
+                Write-OutputResult -Data ([ordered]@{ status = 'ok'; projectId = [string]$parsed.Values['ProjectId'] }) -AsJson ([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_DESK_SUBCOMMAND:$sub" }

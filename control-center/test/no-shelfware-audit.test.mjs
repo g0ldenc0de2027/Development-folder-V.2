@@ -94,9 +94,11 @@ test('real repo passes No-Shelfware ratchet and wires evidence-read-model + cros
   assert.equal(report.bySubsystem['control-center']?.unwired ?? 0, 0);
   assert.equal(report.bySubsystem['control-center-tools']?.unwired ?? 0, 0);
 
-  // T-545 ratchet regression lock: baseline ceiling may only decrease from 31
+  // T-546 absolute zero shelfware ratchet lock: baseline ceiling is permanently 0
   const baselineJson = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'config', 'shelfware-baseline.json'), 'utf8'));
-  assert.ok(baselineJson.maxAllowedUnwired <= 31, `Expected maxAllowedUnwired <= 31, got ${baselineJson.maxAllowedUnwired}`);
+  assert.equal(baselineJson.maxAllowedUnwired, 0, `Expected maxAllowedUnwired === 0, got ${baselineJson.maxAllowedUnwired}`);
+  assert.equal(report.totals.sleeping, 0, `Expected 0 sleeping items, got ${report.totals.sleeping}`);
+  assert.equal(report.totals.live, report.totals.scanned);
 
   // T-545 arbiter-bridge guardsSummary degrades safely without orchestrator/
   const { readArbiterLedgerSnapshot } = await import('../src/core/arbiter-bridge.mjs');
@@ -130,12 +132,13 @@ test('Improvement Journal exposes audit_shelfware and seeds deduplicated shelfwa
 
     const firstSeed = await handler({ action: 'seed_shelfware_findings' }, ctx);
     assert.equal(firstSeed.ok, true);
-    assert.equal(firstSeed.createdCount > 0, true);
+    assert.equal(firstSeed.createdCount, 0);
+    assert.equal(firstSeed.seededCount, 0);
 
     const secondSeed = await handler({ action: 'seed_shelfware_findings' }, ctx);
     assert.equal(secondSeed.ok, true);
     assert.equal(secondSeed.createdCount, 0);
-    assert.equal(secondSeed.deduplicatedCount, firstSeed.seededCount);
+    assert.equal(secondSeed.deduplicatedCount, 0);
 
     const html = renderImprovementJournalView(
       { summaries: { 'improvement-journal': { stats: { total: 0, fastFixed: 0, awaitingDecision: 0, inspectionsCount: 0, byKbTier: {}, projects: [] }, items: [] } } },

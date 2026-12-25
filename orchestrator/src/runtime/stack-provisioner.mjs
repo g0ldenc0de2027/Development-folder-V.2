@@ -60,11 +60,22 @@ const stacks = {
   'db-stack': compose,
   'rust-tauri': rust,
 };
-const profiles = JSON.parse(readFileSync(new URL(
-  '../../../config/project-profiles.json', import.meta.url,
-), 'utf8'));
-const toolsByStack = new Map(profiles.profiles.map(({ id, miseTools }) => [id, miseTools]));
-toolsByStack.set('rust-tauri', toolsByStack.get('rust-service'));
+let cachedProfiles = null;
+let cachedToolsByStack = null;
+
+function loadProfilesData() {
+  if (cachedProfiles && cachedToolsByStack) {
+    return { profiles: cachedProfiles, toolsByStack: cachedToolsByStack };
+  }
+  const loaded = JSON.parse(readFileSync(new URL(
+    '../../../config/project-profiles.json', import.meta.url,
+  ), 'utf8'));
+  const map = new Map(loaded.profiles.map(({ id, miseTools }) => [id, miseTools]));
+  map.set('rust-tauri', map.get('rust-service'));
+  cachedProfiles = loaded;
+  cachedToolsByStack = map;
+  return { profiles: loaded, toolsByStack: map };
+}
 
 export const SUPPORTED_STACKS = new Set(Object.keys(stacks));
 
@@ -83,10 +94,11 @@ const windowsDaemonEnv = {
 function blocksIos(platform, target) {
   if (!/^(win32|windows)$/i.test(String(platform || ''))) return false;
   const text = String(target || '');
-  return /\b(ios|iphone|ipad|ipados|watchos|tvos|visionos|darwin)\b/i.test(text)
-    || (profiles.unsupportedTargets?.windows || []).some(
-      (entry) => entry?.target && new RegExp(`\\b${String(entry.target).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text),
-    );
+  if (/\b(ios|iphone|ipad|ipados|watchos|tvos|visionos|darwin)\b/i.test(text)) return true;
+  const { profiles } = loadProfilesData();
+  return (profiles.unsupportedTargets?.windows || []).some(
+    (entry) => entry?.target && new RegExp(`\\b${String(entry.target).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text),
+  );
 }
 
 function iosBlocked() {
@@ -169,7 +181,7 @@ export function buildWorktreeStackEnv({ stackId, casRootDir, worktreeDir, platfo
     targetDirs,
     env: { ...casDirs, ...targetDirs, ...stack.env, ...(windows ? windowsDaemonEnv : {}) },
     daemonKillArgs: windows ? [...(stack.daemonKillArgs ?? [])] : [],
-    miseTools: { ...toolsByStack.get(stackId) },
+    miseTools: { ...loadProfilesData().toolsByStack.get(stackId) },
   };
 }
 
@@ -204,7 +216,7 @@ export function validateStackCompatibility({
   }
 
   const toolsObj = miseTomlTools && typeof miseTomlTools === 'object' ? miseTomlTools : {};
-  const expectedMap = toolsByStack.get(detectedStack) || {};
+  const expectedMap = loadProfilesData().toolsByStack.get(detectedStack) || {};
   const verifiedTools = Object.keys(expectedMap);
   if (verifiedTools.some((tool) => !Object.hasOwn(toolsObj, tool)
     || !versionMatchesExpected(expectedMap[tool], toolsObj[tool]))) {

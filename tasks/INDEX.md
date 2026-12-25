@@ -460,3 +460,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-543 | done | T-543 — Nightly Audit UI Button, Schedule Badge & Fast Blind Tribunal (WorkBuddy + MiMo NDJSON) | [T-543-nightly-audit-ui-and-fast-tribunal.md](T-543-nightly-audit-ui-and-fast-tribunal.md) |
 | T-544 | done | T-544 — Zero-Shelfware Gate v2, Control Center UI/Desktop Parity & Audit Settlement (Wave 1) | [T-544-zero-shelfware-v2-ui-parity.md](T-544-zero-shelfware-v2-ui-parity.md) |
 | T-545 | done | T-545 — Wave 2 Burn-Down: Wire Orchestrator Guards/Isolation/Wave/Vault, Live Zero-Escape & Local-CI CLI | [T-545-wave2-orch-ze-localci-wiring.md](T-545-wave2-orch-ze-localci-wiring.md) |
+| T-546 | done | T-546 — Absolute Zero Shelfware (31 -> 0) | [T-546-zero-shelfware-absolute-zero.md](T-546-zero-shelfware-absolute-zero.md) |

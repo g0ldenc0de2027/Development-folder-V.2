@@ -739,6 +739,34 @@ switch ($sub) {
         break
     }
 
+    'maintenance' {
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Operation')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        if (-not $parsed.Values.Contains('Operation')) { Fail 'DF_MAINTENANCE_OPERATION_REQUIRED' }
+        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        Assert-NotBareAdminRoot $ctx
+        $global:LASTEXITCODE = 0
+        & (Join-Path $dfScriptsDir 'invoke-git-maintenance.ps1') -Operation ([string]$parsed.Values['Operation']) -RepositoryRoot $ctx.ProjectRoot
+        if ($LASTEXITCODE -ne 0) { Fail "DF_MAINTENANCE_FAILED:exit=$LASTEXITCODE" }
+        Write-OutputResult -Data ([ordered]@{ status = 'ok'; operation = [string]$parsed.Values['Operation'] }) -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'setup-isolation' {
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'Json') -ValueFlags @('Profile', 'Tier', 'Backend')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        $siArgs = @{ Json = $true }
+        if ($parsed.Values.Contains('Profile')) { $siArgs['Profile'] = [string]$parsed.Values['Profile'] }
+        if ($parsed.Values.Contains('Tier')) { $siArgs['Tier'] = [string]$parsed.Values['Tier'] }
+        if ($parsed.Values.Contains('Backend')) { $siArgs['Backend'] = [string]$parsed.Values['Backend'] }
+        if ($parsed.Switches['DryRun']) { $siArgs['DryRun'] = $true }
+        $global:LASTEXITCODE = 0
+        $siOut = & (Join-Path $dfScriptsDir 'setup-worker-isolation.ps1') @siArgs
+        if ($LASTEXITCODE -ne 0) { Fail "DF_SETUP_ISOLATION_FAILED:exit=$LASTEXITCODE" }
+        Write-OutputResult -Data (($siOut -join "`n") | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
     'verify-attestation' {
         $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('CheckDiff', 'Json') -ValueFlags @('ProjectRoot', 'Path', 'Mode')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
