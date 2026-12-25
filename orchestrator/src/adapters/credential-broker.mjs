@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { ArbiterError } from '../ledger/db.mjs';
 
@@ -299,15 +300,17 @@ export class CredentialBroker {
   /**
    * Optional localhost HTTP proxy wrapper for end-to-end tests returning HTTP 403 on blocked DLP/SSRF/ZDR.
    */
-  async startEgressProxy() {
+  async startEgressProxy({ forwardUpstream = false, upstreamFetch = null, timeoutMs = 15000 } = {}) {
     if (this.server) return this.listenPort;
+    const hopByHop = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'authorization']);
     this.server = http.createServer(async (req, res) => {
       const chunks = [];
       for await (const ch of req) chunks.push(ch);
       const rawBody = Buffer.concat(chunks).toString('utf8');
+      const targetUrl = String(req.headers['x-df-target-url'] || '');
       try {
         const prepared = await this.evaluateAndPrepareEgress({
-          targetUrl: String(req.headers['x-df-target-url'] || ''),
+          targetUrl,
           headers: req.headers,
           body: rawBody,
           leaseHeader: String(req.headers['x-df-lease'] || ''),
@@ -316,8 +319,84 @@ export class CredentialBroker {
           channel: String(req.headers['x-df-channel'] || 'API'),
           consumerOauthProxy: req.headers['x-df-oauth-proxy'] === '1',
         });
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, pinnedIps: prepared.pinnedIps }));
+        if (!forwardUpstream) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, pinnedIps: prepared.pinnedIps }));
+          return;
+        }
+        const outboundHeaders = {};
+        for (const [k, v] of Object.entries(req.headers || {})) {
+          const lk = k.toLowerCase();
+          if (hopByHop.has(lk) || lk.startsWith('x-df-') || v === undefined) continue;
+          outboundHeaders[lk] = Array.isArray(v) ? v.join(', ') : String(v);
+        }
+        if (prepared.injectedAuthHeader) {
+          outboundHeaders.authorization = prepared.injectedAuthHeader;
+        }
+        const method = String(req.method || 'POST').toUpperCase();
+        const pinnedIp = prepared.pinnedIps?.[0];
+        if (!pinnedIp) {
+          throw new ArbiterError('ERR_DNS_RESOLUTION_EMPTY', 403, 'Pinned IP required for upstream egress.');
+        }
+        try {
+          let upStatus = 0;
+          let upContentType = 'application/json';
+          let respText = '';
+          if (typeof upstreamFetch === 'function') {
+            const upRes = await upstreamFetch(targetUrl, {
+              method,
+              headers: outboundHeaders,
+              body: (method === 'GET' || method === 'HEAD') ? undefined : rawBody,
+              redirect: 'manual',
+              pinnedIps: prepared.pinnedIps,
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            upStatus = upRes.status;
+            upContentType = upRes.headers?.get?.('content-type') || 'application/json';
+            respText = await upRes.text();
+          } else {
+            const parsed = new URL(targetUrl);
+            const isHttps = parsed.protocol === 'https:';
+            const family = net.isIPv6(pinnedIp) ? 6 : 4;
+            const mod = isHttps ? https : http;
+            const pinnedResult = await new Promise((resolve, reject) => {
+              const upReq = mod.request({
+                protocol: parsed.protocol,
+                hostname: parsed.hostname,
+                port: parsed.port || (isHttps ? 443 : 80),
+                path: `${parsed.pathname}${parsed.search}`,
+                method,
+                headers: { ...outboundHeaders, host: parsed.host },
+                servername: isHttps ? parsed.hostname : undefined,
+                timeout: timeoutMs,
+                lookup: (_h, opts, cb) => {
+                  if (opts && opts.all) cb(null, [{ address: pinnedIp, family }]);
+                  else cb(null, pinnedIp, family);
+                },
+              }, (upRes) => {
+                const parts = [];
+                upRes.on('data', (c) => parts.push(c));
+                upRes.on('end', () => resolve({
+                  status: upRes.statusCode || 502,
+                  contentType: String(upRes.headers?.['content-type'] || 'application/json'),
+                  text: Buffer.concat(parts).toString('utf8'),
+                }));
+              });
+              upReq.on('timeout', () => upReq.destroy(new Error('UPSTREAM_TIMEOUT')));
+              upReq.on('error', reject);
+              if (method !== 'GET' && method !== 'HEAD' && rawBody) upReq.write(rawBody);
+              upReq.end();
+            });
+            upStatus = pinnedResult.status;
+            upContentType = pinnedResult.contentType;
+            respText = pinnedResult.text;
+          }
+          res.writeHead(upStatus, { 'content-type': upContentType });
+          res.end(this.redactSecrets(respText));
+        } catch (upErr) {
+          res.writeHead(502, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, code: 'ERR_UPSTREAM_EGRESS_FAILED', message: this.redactSecrets(upErr?.message || 'Upstream failed') }));
+        }
       } catch (err) {
         res.writeHead(err?.statusCode === 400 ? 400 : 403, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: false, code: err?.code || 'ERR_EGRESS_BLOCKED', message: this.redactSecrets(err?.message || 'Blocked') }));

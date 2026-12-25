@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 import { runCli } from '../src/cli.mjs';
+import {
+  SEVEN_CORRELATION_FIELDS,
+  buildSanitizedGenAiSpan,
+  exportOtelSpan,
+} from '../src/telemetry/otel-exporter.mjs';
 
 test('T-546: Wave 3 read-only CLI commands (adapters, context-map, merge-train, telemetry-audit) return ok', () => {
   const ad = runCli(['adapters', '--json']);
@@ -24,10 +30,57 @@ test('T-546: Wave 3 read-only CLI commands (adapters, context-map, merge-train, 
   assert.equal(mt.data.command, 'merge-train');
   assert.equal(mt.data.ok, true);
   assert.equal(mt.data.trailerRoundtripOk, true);
+  assert.equal(mt.data.defaultBatchRunnerReady, true);
 
   const ta = runCli(['telemetry-audit', '--json']);
   assert.equal(ta.exitCode, 0);
   assert.equal(ta.data.command, 'telemetry-audit');
   assert.equal(ta.data.ok, true);
   assert.equal(ta.data.correlationFieldsCount, 7);
+  assert.equal(ta.data.otelHttpExporterReady, true);
+});
+
+test('T-555: exportOtelSpan skips unconfigured, posts sanitized OTLP JSON to loopback HTTP server, and reports HTTP 500 honestly', async (t) => {
+  const fakeKey = ['sk', '1234567890abcdefghijklmnop'].join('-');
+  const correlation = Object.fromEntries(SEVEN_CORRELATION_FIELDS.map((k) => [k, 't555']));
+  const span = buildSanitizedGenAiSpan({
+    name: 'gen_ai.test',
+    correlation,
+    attributes: { 'gen_ai.system': fakeKey, 'gen_ai.request.model': 'm1' },
+  });
+
+  const skipped = await exportOtelSpan({ span, endpoint: '' });
+  assert.equal(skipped.ok, false);
+  assert.equal(skipped.skipped, true);
+
+  const badProto = await exportOtelSpan({ span, endpoint: 'ftp://example.com' });
+  assert.equal(badProto.ok, false);
+  assert.equal(badProto.reason, 'OTEL_INVALID_ENDPOINT');
+
+  let receivedPath = '';
+  let receivedBody = '';
+  let mode = 200;
+  const server = http.createServer(async (req, res) => {
+    receivedPath = req.url || '';
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    receivedBody = Buffer.concat(chunks).toString('utf8');
+    res.writeHead(mode, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  const ok = await exportOtelSpan({ span, endpoint: `http://127.0.0.1:${port}` });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.exported, true);
+  assert.equal(receivedPath, '/v1/traces');
+  assert.equal(receivedBody.includes(fakeKey), false);
+  assert.ok(JSON.parse(receivedBody).resourceSpans[0].scopeSpans[0].spans[0].name === 'gen_ai.test');
+
+  mode = 500;
+  const fail = await exportOtelSpan({ span, endpoint: `http://127.0.0.1:${port}` });
+  assert.equal(fail.ok, false);
+  assert.equal(fail.status, 500);
 });

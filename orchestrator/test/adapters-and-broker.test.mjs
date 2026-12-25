@@ -429,3 +429,64 @@ test('T-278 #5: Hardened adversarial regressions (IPv6 hex SSRF, lease expiry, D
   );
   assert.equal(routed.selected.providerId, 'local-safe');
 });
+
+test('T-555: CredentialBroker.startEgressProxy({ forwardUpstream: true }) injects Authorization, strips x-df-* headers, and redacts echoed secrets', async (t) => {
+  const broker = new CredentialBroker({
+    allowedDomains: ['api.openai.com'],
+    lookupFn: async () => [{ address: '104.18.12.34' }],
+  });
+  const canarySecret = ['sk', 'canary', 'forward', '1234567890abcdef'].join('-');
+  broker.registerSecret({
+    envName: 'OPENAI_API_KEY',
+    secretValue: canarySecret,
+    targetDomain: 'api.openai.com',
+    zdrCompliant: true,
+  });
+  const childEnv = broker.issueChildLeaseEnv({});
+  let captured = null;
+  const port = await broker.startEgressProxy({
+    forwardUpstream: true,
+    upstreamFetch: async (url, init) => {
+      captured = { url, headers: init.headers, body: init.body, pinnedIps: init.pinnedIps };
+      return {
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ echo: `oops ${canarySecret}` }),
+      };
+    },
+  });
+  t.after(() => broker.stopEgressProxy());
+
+  const okRes = await fetch(`http://127.0.0.1:${port}/`, {
+    method: 'POST',
+    headers: {
+      'x-df-target-url': 'https://api.openai.com/v1/responses',
+      'x-df-lease': childEnv.OPENAI_API_KEY,
+      'x-df-data-class': 'NDA',
+      'x-custom-trace': 'tr-1',
+    },
+    body: JSON.stringify({ input: 'hello' }),
+  });
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.text();
+  assert.equal(okBody.includes(canarySecret), false);
+  assert.ok(okBody.includes('<secret-hidden>'));
+  assert.equal(captured.url, 'https://api.openai.com/v1/responses');
+  assert.equal(captured.headers.authorization, `Bearer ${canarySecret}`);
+  assert.equal(captured.headers['x-custom-trace'], 'tr-1');
+  assert.deepEqual(captured.pinnedIps, ['104.18.12.34']);
+  assert.equal(Object.keys(captured.headers).some((k) => k.startsWith('x-df-')), false);
+
+  // Blocked DLP must never invoke upstreamFetch
+  captured = null;
+  const dlpRes = await fetch(`http://127.0.0.1:${port}/`, {
+    method: 'POST',
+    headers: {
+      'x-df-target-url': 'https://api.openai.com/v1/responses',
+      'x-df-lease': childEnv.OPENAI_API_KEY,
+    },
+    body: JSON.stringify({ input: canarySecret }),
+  });
+  assert.equal(dlpRes.status, 403);
+  assert.equal(captured, null);
+});
