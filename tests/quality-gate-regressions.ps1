@@ -4,6 +4,7 @@ param([string]$TempRoot = [IO.Path]::GetTempPath())
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$env:DF_SKIP_JOURNAL_HOOK = '1'
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $repoRoot 'tests/git-fixture-temp.ps1')

@@ -5,6 +5,7 @@ param([string]$TempRoot = [IO.Path]::GetTempPath())
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+$env:DF_SKIP_JOURNAL_HOOK = '1'
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $pwsh = (Get-Command pwsh -ErrorAction Stop).Source

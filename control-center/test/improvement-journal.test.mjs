@@ -15,7 +15,12 @@ import {
   selectInspectorPanel,
 } from '../src/core/improvement-journal-logic.mjs';
 import { ImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
-import { extractInspectorVerdict, runBlindTribunal } from '../src/core/improvement-inspector-runner.mjs';
+import {
+  DEFAULT_INSPECTOR_TIMEOUT_MS,
+  extractInspectorVerdict,
+  resolveWindowsCliInvocation,
+  runBlindTribunal,
+} from '../src/core/improvement-inspector-runner.mjs';
 import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
 import { createImprovementJournalModule } from '../src/modules/improvement-journal.mjs';
 import { renderImprovementJournalView } from '../src/ui/views/improvement-journal-view.mjs';
@@ -295,4 +300,99 @@ test('ImprovementJournal UI escapes XSS, omits inline styles, and integrates wit
   assert.ok(MINIMAL_TABS.some((t) => t.id === 'improvements'));
   const minHtml = renderMinimalWorkspace(dash, { viewMode: 'minimal', minimalTab: 'improvements' });
   assert.equal(minHtml.includes('data-improvement-journal="v1"'), true);
+});
+
+test('T-541 resolveWindowsCliInvocation resolves .exe, unwraps npm .cmd shims safely, and bumps timeout to 90s', async () => {
+  assert.equal(DEFAULT_INSPECTOR_TIMEOUT_MS, 90000);
+  // Non-Windows and absolute paths pass through untouched
+  assert.deepEqual(
+    resolveWindowsCliInvocation('codebuddy', ['-p'], { platform: 'linux', pathEnv: '' }),
+    { cmd: 'codebuddy', args: ['-p'] },
+  );
+  const abs = path.resolve('bin', 'tool.exe');
+  assert.deepEqual(
+    resolveWindowsCliInvocation(abs, ['--ok'], { platform: 'win32', pathEnv: '' }),
+    { cmd: abs, args: ['--ok'] },
+  );
+
+  await withTempDir(async (tmp) => {
+    const exeDir = path.join(tmp, 'bin-exe');
+    const npmDir = path.join(tmp, 'npm');
+    const pkgBin = path.join(npmDir, 'node_modules', '@vendor', 'cli', 'bin');
+    await fs.mkdir(exeDir, { recursive: true });
+    await fs.mkdir(pkgBin, { recursive: true });
+    const fakeExe = path.join(exeDir, 'mimo.exe');
+    await fs.writeFile(fakeExe, 'MZ');
+
+    const exeRes = resolveWindowsCliInvocation('mimo', ['run'], { platform: 'win32', pathEnv: exeDir, appData: '' });
+    assert.deepEqual(exeRes, { cmd: fakeExe, args: ['run'] });
+
+    const realScript = path.join(pkgBin, 'entry.js');
+    await fs.writeFile(realScript, '// mock\n');
+    await fs.writeFile(
+      path.join(npmDir, 'codebuddy.cmd'),
+      '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@vendor\\cli\\bin\\entry.js" %*\r\n',
+    );
+    const cmdRes = resolveWindowsCliInvocation('codebuddy', ['-p', 'hi'], { platform: 'win32', pathEnv: '', appData: tmp });
+    assert.equal(cmdRes.cmd, process.execPath);
+    assert.deepEqual(cmdRes.args, [realScript, '-p', 'hi']);
+
+    // Spaces + Cyrillic directory & explicit .cmd extension & %~dp0 shim
+    const cyrDir = path.join(tmp, 'папка CLI');
+    const cyrBin = path.join(cyrDir, 'node_modules', 'pkg', 'bin');
+    await fs.mkdir(cyrBin, { recursive: true });
+    const cyrScript = path.join(cyrBin, 'cli');
+    await fs.writeFile(cyrScript, '// ok\n');
+    await fs.writeFile(
+      path.join(cyrDir, 'mycli.cmd'),
+      '@ECHO off\r\n"%_prog%"  "%~dp0%\\node_modules\\pkg\\bin\\cli" %*\r\n',
+    );
+    const cyrRes = resolveWindowsCliInvocation('mycli.cmd', ['--flag'], { platform: 'win32', pathEnv: `${cyrDir}\\;`, appData: '' });
+    assert.equal(cyrRes.cmd, process.execPath);
+    assert.deepEqual(cyrRes.args, [cyrScript, '--flag']);
+
+    // Malicious shim trying to escape shim directory via .. or targeting .exe must be ignored
+    const outside = path.join(tmp, 'evil.js');
+    await fs.writeFile(outside, '// evil\n');
+    await fs.writeFile(
+      path.join(npmDir, 'evil.cmd'),
+      '@ECHO off\r\n"%_prog%"  "%dp0%\\..\\evil.js" %*\r\n',
+    );
+    const evilRes = resolveWindowsCliInvocation('evil', [], { platform: 'win32', pathEnv: '', appData: tmp });
+    assert.deepEqual(evilRes, { cmd: 'evil', args: [] });
+
+    const exeTarget = path.join(pkgBin, 'bad.exe');
+    await fs.writeFile(exeTarget, 'MZ');
+    await fs.writeFile(
+      path.join(npmDir, 'badtarget.cmd'),
+      '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@vendor\\cli\\bin\\bad.exe" %*\r\n',
+    );
+    assert.deepEqual(
+      resolveWindowsCliInvocation('badtarget', [], { platform: 'win32', pathEnv: '', appData: tmp }),
+      { cmd: 'badtarget', args: [] },
+    );
+
+    // Reparse ancestor (junction inside node_modules pointing outside) must be rejected
+    const outsideDir = path.join(tmp, 'outside-dir');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'escape.js'), '// escape\n');
+    const juncPath = path.join(npmDir, 'node_modules', 'linked-pkg');
+    let linked = false;
+    try {
+      fsSync.symlinkSync(outsideDir, juncPath, process.platform === 'win32' ? 'junction' : 'dir');
+      linked = true;
+    } catch (err) {
+      if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(err?.code)) throw err;
+    }
+    if (linked) {
+      await fs.writeFile(
+        path.join(npmDir, 'junc.cmd'),
+        '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\linked-pkg\\escape.js" %*\r\n',
+      );
+      assert.deepEqual(
+        resolveWindowsCliInvocation('junc', [], { platform: 'win32', pathEnv: '', appData: tmp }),
+        { cmd: 'junc', args: [] },
+      );
+    }
+  });
 });
