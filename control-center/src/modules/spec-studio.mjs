@@ -676,7 +676,12 @@ export function createSpecStudioModule() {
             const specText = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
             const ir = compileSpecToIr(specText, { projectId: path.basename(projectDir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project', profile: baseline.riskProfile, acceptanceTexts: await loadAcceptanceTexts(projectDir) });
             const crs = await loadCrList(projectDir);
-            const changeId = `CR-${String(crs.length + 1).padStart(3, '0')}`;
+            const maxCrNum = crs.reduce((max, c) => {
+              const m = /^CR-(\d+)$/i.exec(String(c?.changeId || ''));
+              const n = m ? Number(m[1]) : 0;
+              return Number.isSafeInteger(n) && n > max ? n : max;
+            }, 0);
+            const changeId = `CR-${String(maxCrNum + 1).padStart(3, '0')}`;
             const cr = {
               changeId,
               title: String(args.crTitle || 'Изменение требований').trim().slice(0, 160),
@@ -771,7 +776,7 @@ export function createSpecStudioModule() {
       const snap = await buildSnapshot(getActiveProjectDir(ctx), ctx);
       return {
         descriptor: null,
-        alerts: snap?.worktree?.mismatch ? [{ level: 'warn', title: 'Spec Studio: Git worktree mismatch', detail: snap.worktree.warning }] : [],
+        alerts: snap?.worktree?.mismatch ? [{ severity: 'warn', code: 'SPEC_STUDIO_WORKTREE_MISMATCH', title: 'Spec Studio: Git worktree mismatch', message: snap.worktree.warning }] : [],
         data: snap,
       };
     },

@@ -548,19 +548,47 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             ].filter((l, i, arr) => !(l === '' && arr[i - 1] === '')).join('\n');
             const tmp = `${outFile}.${process.pid}.tmp`;
             assertNoSymlink(tmp);
-            await fs.writeFile(tmp, md, 'utf8');
-            await renameWithRetry(tmp, outFile);
+            let prevMd = null;
+            try {
+              prevMd = await fs.readFile(outFile, 'utf8');
+            } catch (readErr) {
+              if (readErr?.code !== 'ENOENT') throw readErr;
+            }
             const relRef = `knowledge/inbox/${safeSlug}.md`;
-            const saved = withStore(roots, (j) => ({
-              item: j.updateKbTier(item.id, {
-                kbTier: 'local_kb',
-                kbRecordRef: relRef,
-                actor: 'owner',
-                summary: `Сохранено в локальный карантин KB2 (${relRef}).`,
-              }),
-              stats: j.getStats(),
-            }));
-            await cfgStore?.appendOperatorAudit?.('save_to_local_kb', item.id, relRef);
+            let saved;
+            try {
+              await fs.writeFile(tmp, md, 'utf8');
+              await renameWithRetry(tmp, outFile);
+              saved = withStore(roots, (j) => ({
+                item: j.updateKbTier(item.id, {
+                  kbTier: 'local_kb',
+                  kbRecordRef: relRef,
+                  actor: 'owner',
+                  summary: `Сохранено в локальный карантин KB2 (${relRef}).`,
+                }),
+                stats: j.getStats(),
+              }));
+            } catch (err) {
+              await fs.rm(tmp, { force: true }).catch(() => {});
+              try {
+                if (prevMd === null) {
+                  await fs.rm(outFile, { force: true });
+                } else {
+                  const rbTmp = `${outFile}.${process.pid}.rb.tmp`;
+                  assertNoSymlink(rbTmp);
+                  await fs.writeFile(rbTmp, prevMd, 'utf8');
+                  await renameWithRetry(rbTmp, outFile);
+                }
+              } catch (rbErr) {
+                console.error(`[improvement-journal] rollback failed for ${outFile}:`, rbErr?.message || rbErr);
+              }
+              throw err;
+            }
+            try {
+              await cfgStore?.appendOperatorAudit?.('save_to_local_kb', item.id, relRef);
+            } catch (auditErr) {
+              console.error(`[improvement-journal] audit failed for ${item.id}:`, auditErr?.message || auditErr);
+            }
             return { ok: true, ref: relRef, item: saved.item, stats: saved.stats };
           }
 

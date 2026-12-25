@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 
 import {
   extractFleetReplyText,
@@ -12,6 +14,13 @@ import {
   runFleetPrompt,
 } from '../src/core/fleet-prompt-runner.mjs';
 import { createAiDialogModule } from '../src/modules/ai-dialog.mjs';
+
+import { createPrReleaseGateModule } from '../src/modules/pr-release-gate.mjs';
+import { renderAiDialogPanel } from '../src/ui/views/ai-dialog-view.mjs';
+
+const ajv = new Ajv2020({ strict: true, strictRequired: false, allErrors: true });
+addFormats(ajv);
+const validateReply = ajv.compile(JSON.parse(await fs.readFile(new URL('../../contracts/dialog.v1.schema.json', import.meta.url), 'utf8')));
 import { createModuleRegistry } from '../src/modules/registry.mjs';
 import { createSpecStudioModule } from '../src/modules/spec-studio.mjs';
 
@@ -145,10 +154,15 @@ test('T-551: ai-dialog supports live single, live council_blind, honest error, a
     _appToken: singleCtx.sessionToken,
   }, singleCtx);
   assert.equal(single.ok, true);
-  assert.equal(single.reply.execution_mode, 'live_cli');
-  assert.equal(single.reply.draft_only, false);
-  assert.equal(single.reply.cost.tokensUsed, 120);
-  assert.ok(single.reply.kb_context.recalled_refs.includes('local-kb:KB-42'));
+  assert.equal(single.userMessage.schema_id, 'dialog.user.v1');
+  assert.match(single.userMessage.msg_id, /-[0-9a-f]{6}$/);
+  assert.equal(single.reply.cost.mode, 'verified');
+  assert.equal(single.reply.evidence_refs[0].ref, 'local-kb:KB-42');
+  assert.equal(validateReply(single.reply), true, JSON.stringify(validateReply.errors));
+  assert.equal(single.reply.role_details.developer.execution_mode, 'live_cli');
+  assert.equal(single.reply.role_details.developer.draft_only, false);
+  assert.equal(single.reply.role_details.developer.tokens_used, 120);
+  assert.ok(single.reply.kb_context.recalled_refs.some((r) => r.collection_id === 'local-kb' && r.record_id === 'KB-42'));
   assert.ok(single.reply.summary_for_operator.includes('Ответ от codebuddy'));
 
   // 2. Live council_blind (cross-vendor parallel)
@@ -168,7 +182,8 @@ test('T-551: ai-dialog supports live single, live council_blind, honest error, a
     _appToken: councilCtx.sessionToken,
   }, councilCtx);
   assert.equal(council.ok, true);
-  assert.equal(council.reply.execution_mode, 'live_cli');
+  assert.equal(validateReply(council.reply), true, JSON.stringify(validateReply.errors));
+  assert.equal(council.reply.role_details.developer.execution_mode, 'live_cli');
   assert.ok(seenCmds.includes('codebuddy') && seenCmds.includes('mimo'));
   assert.ok(council.reply.summary_for_operator.includes('### workbuddy'));
   assert.ok(council.reply.summary_for_operator.includes('### mimo'));
@@ -186,9 +201,11 @@ test('T-551: ai-dialog supports live single, live council_blind, honest error, a
   }, failCtx);
   assert.equal(failed.ok, false);
   assert.equal(failed.recoverable, true);
+  assert.equal(failed.reply.checks.status, 'FAIL');
   assert.equal(failed.code, 'AI_CLI_UNAVAILABLE');
-  assert.equal(failed.reply.execution_mode, 'live_error');
-  assert.equal(failed.reply.draft_only, true);
+  assert.equal(validateReply(failed.reply), true, JSON.stringify(validateReply.errors));
+  assert.equal(failed.reply.role_details.developer.execution_mode, 'live_error');
+  assert.equal(failed.reply.role_details.developer.draft_only, true);
 
   // 4. Host-only antigravity stays host_draft with real KB recall
   const hostRes = await registry.invokeTool('app_ai_dialog_action', {
@@ -198,9 +215,25 @@ test('T-551: ai-dialog supports live single, live council_blind, honest error, a
     _appToken: baseCtx.sessionToken,
   }, baseCtx);
   assert.equal(hostRes.ok, true);
-  assert.equal(hostRes.reply.execution_mode, 'host_draft');
-  assert.equal(hostRes.reply.draft_only, true);
-  assert.ok(hostRes.reply.kb_context.recalled_refs.includes('local-kb:KB-42'));
+  const thread = hostRes.thread;
+  thread.messages = Array.from({ length: 100 }, (_, i) => ({ ...hostRes.userMessage, seq_in_thread: i + 11, msg_id: 'old-' + i }));
+  await fs.writeFile(path.join(tmpDir, '.df-ai-dialog.json'), JSON.stringify({ threads: [thread] }));
+  const sent = await registry.invokeTool('app_ai_dialog_action', {
+    action: 'send_message', threadId: thread.thread_id, text: 'Next', live: false, _appToken: baseCtx.sessionToken,
+  }, baseCtx);
+  assert.equal(validateReply(sent.reply), true, JSON.stringify(validateReply.errors));
+  assert.equal(sent.thread.messages.length, 100);
+  assert.equal(sent.userMessage.seq_in_thread, 111);
+  assert.equal(sent.reply.seq_in_thread, 112);
+  const html = renderAiDialogPanel({ summaries: { 'ai-dialog': { threads: [sent.thread] } } });
+  assert.match(html, /Нет включённых провайдеров/);
+  assert.match(html, /data-action="aidlg-send" disabled/);
+  assert.match(html, /черновик/);
+  assert.doesNotMatch(html, /\[object Object\]/);
+  assert.equal(validateReply(hostRes.reply), true, JSON.stringify(validateReply.errors));
+  assert.equal(hostRes.reply.role_details.developer.execution_mode, 'host_draft');
+  assert.equal(hostRes.reply.role_details.developer.draft_only, true);
+  assert.ok(hostRes.reply.kb_context.recalled_refs.some((r) => r.collection_id === 'local-kb' && r.record_id === 'KB-42'));
 });
 
 test('T-551: spec-studio run_boosters live mode uses Radar, fleet CLI, TAMAS sanitization, and honest unavailable report', async (t) => {
@@ -287,4 +320,27 @@ test('T-551: spec-studio run_boosters live mode uses Radar, fleet CLI, TAMAS san
   assert.ok(deadRes.warning.includes('deep_research'));
   assert.equal(deadRes.boosterReport.find((b) => b.id === 'deep_research').mode, 'unavailable');
   assert.equal(deadRes.boosterReport.find((b) => b.id === 'github_donors').mode, 'curated_fallback');
+});
+
+test('PR summary preserves merge and completed run identity and reports partial failure', async () => {
+  const sha = 'a'.repeat(40);
+  const summary = await createPrReleaseGateModule().getSummary({
+    roots: { v2Root: 'fixture', kbRoot: 'offline' },
+    ghExecutor: async (args, cwd) => {
+      if (cwd === 'offline') throw new Error('offline');
+      assert.ok(args.at(-1).split(',').includes('mergeCommit'));
+      const check = { status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://example.org/actions/runs/123/job/456' };
+      return { stdout: JSON.stringify([
+        { number: 1, mergeCommit: { oid: sha }, statusCheckRollup: [check] },
+        { number: 2, statusCheckRollup: [{ ...check, status: 'IN_PROGRESS' }] },
+      ]) };
+    },
+  });
+  const [done, pending] = summary.data.repos[0].prs;
+  assert.equal(done.mergeResultSha, sha);
+  assert.equal(done.suiteRunId, '123');
+  assert.equal(pending.mergeResultSha, '');
+  assert.equal(pending.suiteRunId, '');
+  assert.equal(summary.alerts[0].code, 'PR_QUERY_FAILED');
+  assert.equal(summary.alerts[0].message, 'offline');
 });

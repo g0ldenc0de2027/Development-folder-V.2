@@ -177,6 +177,7 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
     const act = btn.dataset.track === 'fast_fix' ? 'record_fast_fix' : 'add_finding';
     const res = await transport.callTool('app_improvement_journal_action', { action: act, title, description, category, severity, filePaths });
     const sc = res?.structuredContent || res;
+    if (sc?.ok === false || res?.isError) { addToast?.(sc?.guidance || sc?.error || sc?.code || 'Err', 'err'); return true; }
     if (sc?.item) { ui.openForm = ''; ui.selectedId = sc.item.id; ui.selectedDetail = sc.item; }
     await refreshDashboard?.(true);
     addToast?.(sc?.deduplicated ? `Повтор зафиксирован: ${sc.item.id}` : `Добавлено: ${sc?.item?.id || ''}`);
@@ -210,6 +211,9 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
 
   if (action === 'imp-inspect') {
     const id = btn.dataset.id;
+    ui.busyIds = ui.busyIds instanceof Set ? ui.busyIds : new Set();
+    if (ui.busyIds.has(id)) return true;
+    ui.busyIds.add(id);
     const tier = btn.dataset.tier === 'heavy' ? 'heavy' : 'auto';
     if (ui.selectedDetail?.id === id) ui.selectedDetail._busy = true;
     render?.();
@@ -224,6 +228,7 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
         addToast?.(`Инспекция ${id}: ${sc?.item?.verdict?.verdict || 'готово'}`);
       }
     } finally {
+      ui.busyIds.delete(id);
       if (ui.selectedDetail?.id === id) ui.selectedDetail._busy = false;
       render?.();
     }

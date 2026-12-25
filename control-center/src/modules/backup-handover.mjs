@@ -89,7 +89,7 @@ export function createBackupHandoverModule() {
         async handler(args, ctx) {
           const { roots, store } = ctx;
           const action = String(args?.action || '');
-          const cfg = typeof store.getControlConfig === 'function' ? await store.getControlConfig() : {};
+          const cfg = typeof store?.readControlConfig === 'function' ? await store.readControlConfig() : {};
           const backupSettings = getBackupSettings(cfg);
           const targets = await discoverWorkspaceTargets(roots);
           const projectPaths = collectProjectPaths(targets);
@@ -342,7 +342,7 @@ export function createBackupHandoverModule() {
     ],
 
     async getSummary(ctx) {
-      const cfg = typeof ctx.store?.getControlConfig === 'function' ? await ctx.store.getControlConfig() : {};
+      const cfg = typeof ctx.store?.readControlConfig === 'function' ? await ctx.store.readControlConfig() : {};
       const backupSettings = getBackupSettings(cfg);
       const targets = typeof ctx.getWorkspaceTargets === 'function'
         ? await ctx.getWorkspaceTargets()

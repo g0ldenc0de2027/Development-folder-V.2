@@ -76,7 +76,6 @@ function buildReplyCard({
   projectPath,
   projectName,
   kbStatus,
-  recalledRefs,
   recalledItems,
   bodyText,
   executionMode = 'host_draft',
@@ -86,7 +85,7 @@ function buildReplyCard({
   errorCode = '',
 }) {
   const cleanText = redactSecrets(String(text || '').trim());
-  const refsList = Array.isArray(recalledRefs) ? recalledRefs.slice(0, 8) : [];
+  const refs = recalledItems.slice(0, 8);
   let summary = bodyText;
   if (!summary) {
     const kbLine = kbStatus === 'AVAILABLE'
@@ -111,47 +110,55 @@ function buildReplyCard({
 
   const now = new Date().toISOString();
   const msgId = `msg-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  summary = Array.from(summary).slice(0, 4096).join('');
   const isLiveOk = executionMode === 'live_cli';
   return {
     schema_id: 'dialog.v1',
     thread_id: thread.thread_id,
     msg_id: msgId,
     seq_in_thread: seq,
-    role: 'ai',
     intent,
     dispatch_mode: dispatchMode,
     project_id: projectName || 'default',
-    provider_id: providerId || '',
-    model_id: modelId || '',
-    author: author || 'Antigravity · Lead',
-    trust_level: isLiveOk ? 'live_cli_unverified' : 'verified_local',
-    execution_mode: executionMode,
-    ...(errorCode ? { error_code: errorCode } : {}),
-    ...(latencyMs > 0 ? { latency_ms: latencyMs } : {}),
+    author: {
+      kind: 'AI_AGENT', agent_id: author || providerId || 'antigravity',
+      provider_id: providerId || 'antigravity', model_id: modelId || 'default',
+      channel: executionMode === 'host_draft' ? 'UI' : 'CLI',
+    },
+    trust_level: 'untrusted_agent_output',
+    role_details: {
+      developer: {
+        role: 'ai', execution_mode: executionMode, draft_only: !isLiveOk,
+        tokens_used: tokensUsed, latency_ms: latencyMs, error_code: errorCode,
+        source_prompt: cleanText.slice(0, 400), operator_decision: null,
+      },
+    },
     summary_for_operator: summary,
-    source_prompt: cleanText.slice(0, 400),
     kb_context: {
       project_id: projectName || 'default',
       local_collection_id: 'local-kb2',
       shared_status: kbStatus,
-      recalled_refs: refsList,
+      recalled_refs: refs.map(({ source, id }) => ({
+        collection_id: source, record_id: id,
+        scope: source === 'shared-kb' ? 'shared' : 'local', status: 'accepted',
+      })),
     },
-    checks: [],
-    evidence_refs: isLiveOk ? refsList : [],
+    checks: { status: executionMode === 'live_error' ? 'FAIL' : 'NOT_RUN', items: [] },
+    evidence_refs: refs.map(({ source, id, title, summary }) => ({
+      kind: 'kb_entry', ref: source + ':' + id, sha256: sha256Hex(JSON.stringify({ title, summary })),
+    })),
     proposed_actions: [
-      { id: 'approve', label: 'Утвердить' },
-      { id: 'create_ticket', label: 'Поставить в работу' },
-      { id: 'refine', label: 'Уточнить' },
+      { action_id: 'approve', label: 'Утвердить', gate_type: 'auto' },
+      { action_id: 'create_ticket', label: 'Поставить в работу', gate_type: 'auto' },
+      { action_id: 'refine', label: 'Уточнить', gate_type: 'auto' },
     ],
     cost: {
-      estimatedUsd,
-      tokensUsed,
-      billingMode: isLiveOk ? 'live_cli' : (executionMode === 'live_error' ? 'live_error' : 'local_draft_card'),
+      mode: isLiveOk && tokensUsed > 0 ? 'verified' : 'unknown',
+      usd: isLiveOk ? estimatedUsd : null,
+      source: isLiveOk ? 'fleet-cli' : 'none',
     },
     verified_by_df: false,
-    draft_only: !isLiveOk,
     body_sha256: sha256Hex(summary),
-    operator_decision: null,
     created_at_utc: now,
   };
 }
@@ -265,11 +272,11 @@ export function createAiDialogModule() {
               data.threads = data.threads.slice(0, MAX_THREADS);
             }
 
-            const seqUser = thread.messages.length + 1;
+            const seqUser = thread.messages.reduce((max, m) => Number.isSafeInteger(m.seq_in_thread) ? Math.max(max, m.seq_in_thread) : max, 0) + 1;
             const userMsg = {
-              schema_id: 'dialog.v1',
+              schema_id: 'dialog.user.v1',
               thread_id: thread.thread_id,
-              msg_id: `msg-${Date.now().toString(36)}-u`,
+              msg_id: `msg-${Date.now().toString(36)}-u-${crypto.randomBytes(3).toString('hex')}`,
               seq_in_thread: seqUser,
               role: 'user',
               author: 'Владелец',
@@ -282,13 +289,12 @@ export function createAiDialogModule() {
             const projectName = String(args?.projectName || thread.projectName || 'Development folder V.2');
             const providerId = String(args?.providerId || '').trim().slice(0, 64);
             const modelId = String(args?.modelId || '').trim().slice(0, 120);
-            const author = String(args?.author || 'Antigravity · Lead').trim().slice(0, 80);
+            const author = String(args?.author || '').trim().slice(0, 80);
 
             const kbRecall = await recallKbContext({ roots, store, queryText: rawText, limit: 5 });
             const kbStatus = ((roots?.kbRoot && roots?.kbVaultStatus === 'connected') || kbRecall.sharedConnected)
               ? 'AVAILABLE'
               : 'KB_SHARED_UNAVAILABLE';
-            const recalledRefs = kbRecall.refs.map((r) => `${r.source}:${r.id}`);
             const runnerId = normalizeFleetProviderId(providerId);
             const priorMessages = thread.messages.slice(-4);
             let reply;
@@ -307,7 +313,6 @@ export function createAiDialogModule() {
                 projectPath,
                 projectName,
                 kbStatus,
-                recalledRefs,
                 recalledItems: kbRecall.refs,
                 executionMode: 'host_draft',
               });
@@ -352,7 +357,6 @@ export function createAiDialogModule() {
                   projectPath,
                   projectName,
                   kbStatus,
-                  recalledRefs,
                   recalledItems: kbRecall.refs,
                   bodyText: `${bodyText}${failedNotes}`,
                   executionMode: 'live_cli',
@@ -375,7 +379,6 @@ export function createAiDialogModule() {
                   projectPath,
                   projectName,
                   kbStatus,
-                  recalledRefs,
                   recalledItems: kbRecall.refs,
                   bodyText: `Не удалось получить живой ответ CLI.\n${errText}`,
                   executionMode: 'live_error',
@@ -394,7 +397,7 @@ export function createAiDialogModule() {
             }
             thread.updatedAtUtc = now;
             await writeDialogStore(roots, data);
-            await store?.appendOperatorAudit?.('ai_dialog_send', thread.thread_id, `intent=${reply.intent}, mode=${reply.dispatch_mode}, exec=${reply.execution_mode}`);
+            await store?.appendOperatorAudit?.('ai_dialog_send', thread.thread_id, `intent=${reply.intent}, mode=${reply.dispatch_mode}, exec=${reply.role_details.developer.execution_mode}`);
             if (liveFailure) {
               return {
                 ok: false,
@@ -416,14 +419,15 @@ export function createAiDialogModule() {
             const msg = thread.messages.find((m) => m.msg_id === args?.msgId);
             if (!msg) throw new Error('DIALOG_MESSAGE_NOT_FOUND');
             const decision = String(args?.decision || 'approved');
-            msg.operator_decision = {
+            const meta = msg.role_details?.developer || msg;
+            meta.operator_decision = {
               decision,
               decidedAtUtc: new Date().toISOString(),
             };
-            thread.updatedAtUtc = msg.operator_decision.decidedAtUtc;
+            thread.updatedAtUtc = meta.operator_decision.decidedAtUtc;
             await writeDialogStore(roots, data);
             await store?.appendOperatorAudit?.('ai_dialog_decision', msg.msg_id, decision);
-            return { ok: true, thread, message: msg };
+            return { ok: true, thread, message: { msg_id: msg.msg_id, operator_decision: meta.operator_decision }, reply: msg };
           }
 
           if (action === 'delete_thread') {

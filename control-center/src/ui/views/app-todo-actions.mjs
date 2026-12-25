@@ -11,6 +11,7 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
     lastNotesSave,
     transport,
   } = ctx;
+  const bad = (r) => { const s = r?.structuredContent ?? r; return s?.ok === false || r?.isError ? (addToast(String(s?.guidance || s?.error || s?.code || 'Err').slice(0, 120), 'err'), 1) : 0; };
 
   if (action === 'todo-switch-smart') {
     state.todo.listId = null;
@@ -47,6 +48,7 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
       icon: state.todo.newListIcon || '📋',
       color: state.todo.newListColor || '#38bdf8',
     });
+    if (bad(res)) return true;
     state.todo.newListOpen = false;
     state.todo.newListName = '';
     if (res?.result?.id) {
@@ -281,6 +283,7 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
     const ids = [...(state.todo.selectedIds || [])];
     if (!op || ids.length === 0) return;
     const res = await callTodo('bulk_action', { taskIds: ids, bulkOperation: op }, { renderAfter: false });
+    if (bad(res)) return true;
     state.todo.selectedIds = [];
     state.todo.bulkMode = false;
     render();
@@ -311,7 +314,8 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
   }
   if (action === 'todo-delete-task') {
     const tid = btn.dataset.taskId;
-    await callTodo('delete_task', { taskId: tid }, { renderAfter: false });
+    const res = await callTodo('delete_task', { taskId: tid }, { renderAfter: false });
+    if (bad(res)) return true;
     if (state.todo.selectedTaskId === tid) state.todo.selectedTaskId = null;
     state.todo.selectedIds = (state.todo.selectedIds || []).filter((id) => id !== tid);
     render();
@@ -326,7 +330,11 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
     const res = await transport.callTool('app_todo_action', {
       action: fmt === 'markdown' ? 'export_markdown' : 'export_json',
     });
-    const payload = fmt === 'markdown' ? (res?.markdown || '') : JSON.stringify(res?.exportData || {}, null, 2);
+    if (bad(res)) return true;
+    const payload = fmt === 'markdown'
+      ? (typeof res?.markdown === 'string' ? res.markdown : null)
+      : (res?.exportData ? JSON.stringify(res.exportData, null, 2) : null);
+    if (payload === null) return addToast('Err', 'err');
     const mime = fmt === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8';
     const ext = fmt === 'markdown' ? 'md' : 'json';
     const blob = new Blob([payload], { type: mime });
@@ -415,7 +423,8 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
     render(); return true;
   }
   if (action === 'todo-hotkey-stop') {
-    await callTodo('hotkey_stop', {});
+    const res = await callTodo('hotkey_stop', {});
+    if (bad(res)) return true;
     addToast('Системный хоткей вброса остановлен'); return true;
   }
   if (action === 'todo-hotkey-cmd') {

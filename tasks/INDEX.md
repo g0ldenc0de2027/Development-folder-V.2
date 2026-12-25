@@ -471,3 +471,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-554 | done | T-554 — Wave 5: Close P1/P2 Tails, Confirmed gh pr approve, Desktop Log Parity & MCP/Orchestrator Fixes | [T-554-p1-p2-polish-and-pr-approve.md](T-554-p1-p2-polish-and-pr-approve.md) |
 | T-555 | done | T-555 — Wave 6: ARBITER v2 Production Hardening (refinery SQLite permits, OTLP/HTTP exporter, broker forwarding) | [T-555-arbiter-v2-production-hardening.md](T-555-arbiter-v2-production-hardening.md) |
 | T-556 | done | T-556 — Wave 1: Harden Quality Gates, Sealed Vault Oracle Filter, CSS Token Gate & High-Contrast Fix | [T-556-harden-quality-gates-and-css-tokens.md](T-556-harden-quality-gates-and-css-tokens.md) |
+| T-557 | done | T-557 — Wave 2: Fix P0/P1 Contracts & Control Center Business Logic Wiring | [T-557-fix-contracts-and-module-wiring.md](T-557-fix-contracts-and-module-wiring.md) |

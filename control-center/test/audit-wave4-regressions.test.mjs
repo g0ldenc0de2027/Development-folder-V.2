@@ -272,7 +272,7 @@ test('T-550: honest UI/backend failures (doctor missing kbRoot/scripts, spec dow
     { roots: { v2Root: emptyV2, dataDir: emptyV2, kbRoot: 'C:\\invalid-kb', kbVaultStatus: 'disconnected' }, store },
   );
   assert.equal(aiRes.reply.verified_by_df, false);
-  assert.equal(aiRes.reply.draft_only, true);
+  assert.equal(aiRes.reply.role_details.developer.draft_only, true);
   assert.equal(aiRes.reply.kb_context.shared_status, 'KB_SHARED_UNAVAILABLE');
 
   const { createKnowledgeBaseModule } = await import('../src/modules/knowledge-base.mjs');

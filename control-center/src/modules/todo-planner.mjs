@@ -487,7 +487,7 @@ export function createTodoPlannerModule({ radarHttpFetch = null, radarCliRunner 
         async handler(args, ctx) {
           const { roots, store: cfgStore } = ctx;
           const action = String(args?.action || '');
-          const cfg = typeof cfgStore?.getControlConfig === 'function' ? await cfgStore.getControlConfig() : {};
+          const cfg = typeof cfgStore?.readControlConfig === 'function' ? await cfgStore.readControlConfig() : {};
           const radarSettings = cfg?.radarIdeaSettings || { radarScoutPath: '', radarPort: 4799, thresholds: normalizeRadarThresholds({}) };
 
           if (action === 'stats') {
@@ -517,23 +517,25 @@ export function createTodoPlannerModule({ radarHttpFetch = null, radarCliRunner 
               return { ok: false, recoverable: true, code: 'CONFIG_STORE_UNAVAILABLE', guidance: 'Хранилище конфигурации недоступно для сохранения порогов.' };
             }
             const changingPath = typeof args?.radarScoutPath === 'string';
-            if (changingPath && args?.confirmAction !== true) {
-              return { ok: false, recoverable: true, code: 'RADAR_PATH_CONFIRM_REQUIRED', guidance: 'Изменение пути Radar Scout Pro требует явного подтверждения (confirmAction: true).' };
-            }
-            const nextThresholds = normalizeRadarThresholds({
-              ...radarSettings.thresholds,
-              market: args?.market ?? radarSettings.thresholds?.market,
-              goMinScore: args?.goMinScore ?? radarSettings.thresholds?.goMinScore,
-              watchMinScore: args?.watchMinScore ?? radarSettings.thresholds?.watchMinScore,
-              minWtpStage: args?.minWtpStage ?? radarSettings.thresholds?.minWtpStage,
-              maxRiskScore: args?.maxRiskScore ?? radarSettings.thresholds?.maxRiskScore,
-              maxMvpWeeks: args?.maxMvpWeeks ?? radarSettings.thresholds?.maxMvpWeeks,
-            });
-            const nextPort = Number.isInteger(args?.radarPort) ? args.radarPort : (radarSettings.radarPort || 4799);
-            const nextPath = changingPath ? args.radarScoutPath.trim() : (radarSettings.radarScoutPath || '');
+            let nextThresholds, nextPort;
             await cfgStore.mutateControlConfig((c) => {
-              c.radarIdeaSettings = { radarScoutPath: nextPath, radarPort: nextPort, thresholds: nextThresholds };
+              const current = c.radarIdeaSettings || {};
+              nextThresholds = normalizeRadarThresholds({
+                ...current.thresholds,
+                market: args?.market ?? current.thresholds?.market,
+                goMinScore: args?.goMinScore ?? current.thresholds?.goMinScore,
+                watchMinScore: args?.watchMinScore ?? current.thresholds?.watchMinScore,
+                minWtpStage: args?.minWtpStage ?? current.thresholds?.minWtpStage,
+                maxRiskScore: args?.maxRiskScore ?? current.thresholds?.maxRiskScore,
+                maxMvpWeeks: args?.maxMvpWeeks ?? current.thresholds?.maxMvpWeeks,
+              });
+              nextPort = Number.isInteger(args?.radarPort) ? args.radarPort : (current.radarPort || 4799);
+              const nextPath = changingPath ? args.radarScoutPath.trim() : (current.radarScoutPath || '');
+              c.radarIdeaSettings = { ...current, radarScoutPath: nextPath, radarPort: nextPort, thresholds: nextThresholds };
             });
+            if (!nextThresholds) {
+              return { ok: false, recoverable: true, code: 'CONFIG_MUTATION_SKIPPED', guidance: 'Хранилище конфигурации не применило обновление порогов Radar.' };
+            }
             await cfgStore?.appendOperatorAudit?.('ci_save_thresholds', 'radar', `go=${nextThresholds.goMinScore} watch=${nextThresholds.watchMinScore}`);
             return { ok: true, radarPort: nextPort, thresholds: nextThresholds };
           }
@@ -633,7 +635,7 @@ export function createTodoPlannerModule({ radarHttpFetch = null, radarCliRunner 
     async getSummary(ctx) {
       const snapshot = withStore(ctx, (s) => s.query({ smartList: 'my_day', includeCompleted: true }));
       const hotkeyStatus = await getHotkeyStatus(ctx);
-      const cfg = typeof ctx.store?.getControlConfig === 'function' ? await ctx.store.getControlConfig() : {};
+      const cfg = typeof ctx.store?.readControlConfig === 'function' ? await ctx.store.readControlConfig() : {};
       const radarSettings = cfg?.radarIdeaSettings || { radarPort: 4799, thresholds: normalizeRadarThresholds({}) };
       const commercialIdeas = withIdeasStore(ctx.roots, (s) => ({
         stats: s.getStats(),

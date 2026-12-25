@@ -436,7 +436,7 @@ export function createWorkspacePickerModule() {
             if (repoEntry && initGitRemote) {
               gitRemote = await applyGitOriginRemote(targetPath, repoEntry.url, { initGit: true });
               if (gitRemote && gitRemote.ok === false) {
-                warnings.push(`GIT_REMOTE_FAILED:${gitRemote.error || 'unknown'}`);
+                warnings.push(`GIT_REMOTE_FAILED:${gitRemote.reason || gitRemote.error || 'unknown'}`);
               }
             }
 

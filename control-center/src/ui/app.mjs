@@ -227,7 +227,7 @@ function renderToasts() {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
   stack.innerHTML = state.toasts
-    .map((t) => `<div class="toast ${t.kind === 'err' ? 'toast-err' : 'toast-ok'}">${esc(t.message)}</div>`)
+    .map((t) => `<div class="toast ${t.kind === 'err' ? 'toast-err' : (t.kind === 'warn' ? 'toast-warn' : 'toast-ok')}">${esc(t.message)}</div>`)
     .join('');
 }
 

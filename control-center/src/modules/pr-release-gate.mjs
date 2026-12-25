@@ -20,13 +20,13 @@ function summarizeCheckRollup(rollup = []) {
   return 'PENDING';
 }
 
-async function queryRepoPrs(repoLabel, repoDir) {
+async function queryRepoPrs(repoLabel, repoDir, ghExecutor) {
   if (!repoDir) {
     return { repoLabel, configured: false, ok: false, error: 'Repository root not configured', prs: [] };
   }
   try {
-    const { stdout } = await execFileAsync(
-      'gh',
+    const runGh = ghExecutor || ((args, cwd) => execFileAsync('gh', args, { cwd, timeout: 10000, windowsHide: true }));
+    const { stdout } = await runGh(
       [
         'pr',
         'list',
@@ -35,13 +35,17 @@ async function queryRepoPrs(repoLabel, repoDir) {
         '--limit',
         '30',
         '--json',
-        'number,title,headRefName,headRefOid,baseRefOid,url,mergeStateStatus,statusCheckRollup,updatedAt,isDraft',
+        'number,title,headRefName,headRefOid,baseRefOid,mergeCommit,url,mergeStateStatus,statusCheckRollup,updatedAt,isDraft',
       ],
-      { cwd: repoDir, timeout: 10000, windowsHide: true },
+      repoDir,
     );
     const rawPrs = JSON.parse(String(stdout || '[]'));
     const prs = (Array.isArray(rawPrs) ? rawPrs : []).map((pr) => {
       const ciStatus = summarizeCheckRollup(pr.statusCheckRollup);
+      const checks = pr.statusCheckRollup || [];
+      const runs = checks.map((c) => c?.runId || (typeof c?.detailsUrl === 'string' ? c.detailsUrl.match(/\/actions\/runs\/(\d+)/)?.[1] : undefined));
+      const suiteRunId = checks.length && checks.every((c) => c?.status === 'COMPLETED') && runs.every(Boolean)
+        ? [...new Set(runs.map(String))].sort().join(',') : '';
       const mergeState = String(pr.mergeStateStatus || 'UNKNOWN').toUpperCase();
       return {
         repoLabel,
@@ -50,6 +54,9 @@ async function queryRepoPrs(repoLabel, repoDir) {
         headRefName: pr.headRefName,
         headRefOid: pr.headRefOid || '',
         baseRefOid: pr.baseRefOid || '',
+        mergeResultSha: pr.mergeCommit?.oid || '',
+        mergeResultSource: pr.mergeCommit?.oid ? 'mergeCommit' : 'unavailable',
+        suiteRunId,
         url: pr.url,
         isDraft: Boolean(pr.isDraft),
         mergeStateStatus: mergeState,
@@ -96,8 +103,8 @@ export function createPrReleaseGateModule() {
 
   async function refreshAll(ctx) {
     const [v2, kb] = await Promise.all([
-      queryRepoPrs('Development-folder-V.2', ctx.roots.v2Root),
-      queryRepoPrs('Knowledge_Base', ctx.roots.kbRoot),
+      queryRepoPrs('Development-folder-V.2', ctx.roots.v2Root, ctx.ghExecutor),
+      queryRepoPrs('Knowledge_Base', ctx.roots.kbRoot, ctx.ghExecutor),
     ]);
     const repos = [v2, kb];
     const totalOpen = repos.reduce((acc, r) => acc + r.prs.length, 0);
@@ -226,7 +233,9 @@ export function createPrReleaseGateModule() {
           status: 'active',
           badge: `${data.totalReady}/${data.totalOpen}`,
         },
-        alerts: [],
+        alerts: data.repos.filter((r) => r.ok === false).map((r) => ({
+          severity: 'danger', code: 'PR_QUERY_FAILED', title: 'Ошибка запроса PR · ' + r.repoLabel, message: r.error,
+        })),
         data,
       };
     },
