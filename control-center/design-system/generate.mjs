@@ -137,6 +137,21 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
+export function checkCssTokenReferences(cssText, definedTokensCss) {
+  const defined = new Set();
+  for (const source of [definedTokensCss, cssText]) {
+    for (const match of String(source || '').matchAll(/--df-[a-z0-9-]+\s*:/g)) {
+      defined.add(match[0].replace(/\s*:$/, ''));
+    }
+  }
+  const missing = new Set();
+  for (const match of String(cssText || '').matchAll(/var\(\s*(--df-[a-z0-9-]+)/g)) {
+    if (!defined.has(match[1])) missing.add(match[1]);
+  }
+  const missingTokens = [...missing].sort();
+  return { ok: missingTokens.length === 0, missingTokens };
+}
+
 export function buildTokensFromDoc(raw, { sourceLabel = 'tokens/df.tokens.json', rawBytes = null } = {}) {
   const bytesBuf = rawBytes || Buffer.from(JSON.stringify(raw, null, 2) + '\n', 'utf8');
   const ext = raw.$extensions?.['com.df.design'] || {};
@@ -516,6 +531,13 @@ function main() {
   }
 
   if (check) {
+    const stylesPath = path.join(HERE, '..', 'src', 'ui', 'styles.css');
+    const stylesCss = fs.existsSync(stylesPath) ? fs.readFileSync(stylesPath, 'utf8') : '';
+    const tokenCheck = checkCssTokenReferences(stylesCss, result.files['df-tokens.css']);
+    if (!tokenCheck.ok) {
+      for (const name of tokenCheck.missingTokens) console.error(`UNDEFINED_CSS_TOKEN: ${name}`);
+      process.exit(1);
+    }
     let drift = 0;
     for (const [name, content] of Object.entries(result.files)) {
       const p = path.join(DIST_DIR, name);

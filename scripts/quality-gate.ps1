@@ -943,10 +943,15 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
             throw "Base ref is unavailable or unrelated: $BaseRef"
         }
         Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check', "$BaseRef...HEAD") -Label 'git diff check'
-        Write-Output "QUALITY-GATE: running live diff-scoped Zero-Escape planners ($BaseRef...HEAD)"
-        & node (Join-Path $repoRoot 'scripts/plan.mjs') --base $BaseRef
-        & node (Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs') --base $BaseRef --mode shadow
-        & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --base $BaseRef --mode shadow
+        Write-Output "QUALITY-GATE: running diff-scoped Zero-Escape checks (plan + mutation classify-only + checkwash block) ($BaseRef...HEAD)"
+        $nodeGate = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $nodeGate) {
+            throw 'QUALITY-GATE: Node.js is required for diff-scoped Zero-Escape checks'
+        }
+        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/plan.mjs'), '--base', $BaseRef) -Label 'plan.mjs diff planner'
+        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs'), '--base', $BaseRef, '--mode', 'classify-only') -Label 'verify-diff-mutation.mjs classify-only'
+        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs'), '--base', $BaseRef, '--mode', 'block') -Label 'verify-diff-checkwash.mjs block'
+        $gateChecks.Add(@{ name = 'diff-zero-escape'; status = 'PASS'; required = $true })
     }
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check') -Label 'unstaged diff check'
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--cached', '--check') -Label 'staged diff check'

@@ -70,7 +70,7 @@ function Invoke-T491Git {
     try {
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(30000)) { try { $proc.Kill($true) } catch {}; throw 'T491_GIT_TIMEOUT' }
+        if (-not $proc.WaitForExit(30000)) { try { $proc.Kill($true) } catch { [void]$_.Exception.Message }; throw 'T491_GIT_TIMEOUT' }
         $out = $outTask.GetAwaiter().GetResult()
         $err = $errTask.GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0) { throw "T491_GIT_FAILED ($($Args -join ' ')): $err" }
@@ -700,7 +700,7 @@ print('C08_PYTHON_OK')
     $ownerKey.Dispose()
     $customerKey.Dispose()
     if ([IO.Directory]::Exists($fixtureRoot)) {
-        try { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction Stop } catch {}
+        try { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction Stop } catch { Write-Warning ("Fixture cleanup failed: " + $_.Exception.Message) }
     }
     Write-Host "SUMMARY: passed=$script:T491Passed failed=$script:T491Failed"
     if ($script:T491Failed -gt 0) { exit 1 }

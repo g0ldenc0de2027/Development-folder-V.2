@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { detectKbContradictions } from '../control-center/src/core/kb-contradiction-guard.mjs';
+import { scanCatalogContradictions } from '../control-center/src/core/kb-contradiction-guard.mjs';
 import { extractLiteralClaims } from '../control-center/src/core/claim-grounding.mjs';
 import { buildUnifiedMemoryPack, estimateTokens } from '../orchestrator/src/context/context-compiler.mjs';
 import { openKbLineage } from './lib/kb-lineage.mjs';
@@ -59,6 +59,12 @@ function readJsonSafe(filePath) {
   } catch {
     return null;
   }
+}
+
+function isCatalogValid(kbRoot) {
+  if (!kbRoot) return false;
+  const catalog = readJsonSafe(path.join(kbRoot, 'knowledge', 'catalog.json'));
+  return Boolean(catalog && typeof catalog === 'object' && Array.isArray(catalog.records));
 }
 
 const RU_EN_STOP = new Set(['для', 'при', 'или', 'что', 'это', 'как', 'так', 'без', 'под', 'над', 'еще', 'все', 'его', 'их', 'the', 'and', 'for', 'with', 'not', 'from']);
@@ -225,21 +231,21 @@ export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now(
   const effectiveNow = asOfMs !== null ? asOfMs : nowMs;
   const localRecords = loadKbCorpus(repoRoot, 'local-kb', { includeDraft: false, asOfMs });
   const sharedRecords = sharedKbRoot ? loadKbCorpus(sharedKbRoot, 'shared-obsidian', { includeDraft: false, asOfMs }) : [];
+  const localCatalogValid = Boolean(repoRoot) && isCatalogValid(repoRoot);
   const all = [...localRecords, ...sharedRecords];
 
   const expired = all
     .filter((r) => r.expiresAt && Number.isFinite(Date.parse(r.expiresAt)) && Date.parse(r.expiresAt) < effectiveNow)
     .map((r) => ({ id: r.id, source: r.source, expiresAt: r.expiresAt }));
 
-  const guardRes = detectKbContradictions(all.map((r) => ({
+  const guardRes = scanCatalogContradictions(all.map((r) => ({
     id: `${r.source}:${r.id}`,
     title: r.title,
     body: r.body,
     status: r.status,
   })));
-  const rawContradictions = Array.isArray(guardRes?.contradictions) ? guardRes.contradictions : [];
-  const highSeverity = rawContradictions.filter((c) => c.severity === 'high' || c.severity === 'error');
-  const noise = rawContradictions.filter((c) => c.severity !== 'high' && c.severity !== 'error');
+  const highSeverity = Array.isArray(guardRes?.pairs) ? guardRes.pairs : [];
+  const noise = [];
   let claimCount = 0;
   for (const r of all) {
     try { claimCount += extractLiteralClaims(`${r.title}\n${r.body}`).size; } catch { /* ignore */ }
@@ -248,7 +254,7 @@ export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now(
   return {
     schema: 'kb-hygiene/v1',
     corpora: {
-      localKb: { records: localRecords.length },
+      localKb: { records: localRecords.length, catalogValid: localCatalogValid },
       sharedObsidian: { configured: Boolean(sharedKbRoot), records: sharedRecords.length },
     },
     expired,
@@ -256,12 +262,21 @@ export function runHygieneCheck({ repoRoot, sharedKbRoot = '', nowMs = Date.now(
     contradictions: {
       block: highSeverity.length,
       noise: noise.length,
-      total: rawContradictions.length,
-      items: rawContradictions.slice(0, 20),
+      total: highSeverity.length + noise.length,
+      items: highSeverity.slice(0, 20),
     },
     ...(asOfMs !== null ? { asOf: new Date(asOfMs).toISOString() } : {}),
-    gate: expired.length === 0 ? 'PASS' : 'WARN_EXPIRED',
+    gate: highSeverity.length > 0 ? 'FAIL_CONTRADICTIONS' : (expired.length === 0 ? 'PASS' : 'WARN_EXPIRED'),
   };
+}
+
+export function isHygieneGatePass(report) {
+  if (!report || typeof report !== 'object') return false;
+  const gatePass = String(report.gate || '').startsWith('PASS');
+  const noBlockingContradictions = !((report.contradictions?.block || 0) > 0);
+  const hasLocalRecords = (report.corpora?.localKb?.records || 0) !== 0;
+  const localCatalogValid = Boolean(report.corpora?.localKb?.catalogValid);
+  return gatePass && noBlockingContradictions && hasLocalRecords && localCatalogValid;
 }
 
 /**
@@ -507,6 +522,12 @@ export function buildScorecard({ repoRoot, sharedKbRoot = '', acDbPath = '' } = 
   };
 }
 
+function emitHygieneReport({ repoRoot, sharedKbRoot, asOf }) {
+  const report = runHygieneCheck({ repoRoot, sharedKbRoot, asOf });
+  console.log(JSON.stringify(report, null, 2));
+  if (!isHygieneGatePass(report)) process.exit(1);
+}
+
 function main() {
   const { flags, rest } = parseArgs(process.argv.slice(2));
   const repoRoot = flags['repo-root']
@@ -635,6 +656,33 @@ function main() {
       if (hLate.corpora.localKb.records !== 2 || hLate.expired.length !== 1) {
         throw new Error(`SELFTEST_FAIL:asof_late records=${hLate.corpora.localKb.records} expired=${hLate.expired.length}`);
       }
+      // Hygiene CLI gate fail-closed cases: valid passes, expired/missing/corrupt/blocking contradiction fail.
+      if (!isHygieneGatePass(hEarly)) throw new Error('SELFTEST_FAIL:hygiene_gate_rejected_valid_corpus');
+      if (isHygieneGatePass(hLate)) throw new Error('SELFTEST_FAIL:hygiene_gate_accepted_expired_corpus');
+      const missingCatalogRoot = path.join(tmp, 'missing-catalog');
+      fs.mkdirSync(missingCatalogRoot, { recursive: true });
+      const hMissing = runHygieneCheck({ repoRoot: missingCatalogRoot });
+      if (isHygieneGatePass(hMissing)) throw new Error('SELFTEST_FAIL:hygiene_gate_accepted_missing_catalog');
+      const corruptCatalogRoot = path.join(tmp, 'corrupt-catalog');
+      fs.mkdirSync(path.join(corruptCatalogRoot, 'knowledge'), { recursive: true });
+      fs.writeFileSync(path.join(corruptCatalogRoot, 'knowledge', 'catalog.json'), '{ corrupt json', 'utf8');
+      const hCorrupt = runHygieneCheck({ repoRoot: corruptCatalogRoot });
+      if (isHygieneGatePass(hCorrupt)) throw new Error('SELFTEST_FAIL:hygiene_gate_accepted_corrupt_catalog');
+      // Real catalog contradiction must be detected end-to-end by runHygieneCheck (no fake mock field).
+      const conflictRoot = path.join(tmp, 'conflict-catalog');
+      fs.mkdirSync(path.join(conflictRoot, 'knowledge', 'records'), { recursive: true });
+      fs.writeFileSync(path.join(conflictRoot, 'knowledge', 'records', 'c1.md'), 'Always enable retry timeout backoff at 5000 ms for HTTP client.', 'utf8');
+      fs.writeFileSync(path.join(conflictRoot, 'knowledge', 'records', 'c2.md'), 'Never enable retry timeout backoff at 500 ms for HTTP client.', 'utf8');
+      fs.writeFileSync(path.join(conflictRoot, 'knowledge', 'catalog.json'), JSON.stringify({
+        records: [
+          { id: 'c-1', status: 'accepted', title: 'HTTP Retry Timeout Policy', path: 'knowledge/records/c1.md', validFrom: '2026-01-01T00:00:00Z' },
+          { id: 'c-2', status: 'accepted', title: 'HTTP Retry Timeout Policy', path: 'knowledge/records/c2.md', validFrom: '2026-01-01T00:00:00Z' },
+        ],
+      }), 'utf8');
+      const hConflict = runHygieneCheck({ repoRoot: conflictRoot, asOf: '2026-03-01T00:00:00Z' });
+      if ((hConflict.contradictions?.block || 0) < 1 || isHygieneGatePass(hConflict)) {
+        throw new Error(`SELFTEST_FAIL:hygiene_gate_accepted_blocking_contradiction:${JSON.stringify(hConflict.contradictions)}`);
+      }
       const links = suggestDeterministicLinks({ repoRoot: tmp, asOf: '2026-12-01T00:00:00Z' });
       if (links.suggestions.length < 2) throw new Error('SELFTEST_FAIL:links_missing');
       const validIds = new Set(['rec-1', 'rec-2']);
@@ -658,7 +706,7 @@ function main() {
       // Recall Precision@3 bilingual eval benchmark
       const ev = evalRecallPrecisionAt3();
       if (ev.precisionAt3 < 0.8) throw new Error(`SELFTEST_FAIL:recall_eval=${ev.precisionAt3}`);
-      console.log(`KB-HYGIENE-M4-SELFTEST=PASS cases=5 recallAt3=${ev.precisionAt3}`);
+      console.log(`KB-HYGIENE-M4-SELFTEST=PASS cases=6 recallAt3=${ev.precisionAt3}`);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -681,12 +729,20 @@ function main() {
     return;
   }
 
-  const report = runHygieneCheck({
+  if (flags.hygiene) {
+    emitHygieneReport({
+      repoRoot,
+      sharedKbRoot,
+      asOf: typeof flags['as-of'] === 'string' ? flags['as-of'] : null,
+    });
+    return;
+  }
+
+  emitHygieneReport({
     repoRoot,
     sharedKbRoot,
     asOf: typeof flags['as-of'] === 'string' ? flags['as-of'] : null,
   });
-  console.log(JSON.stringify(report, null, 2));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {

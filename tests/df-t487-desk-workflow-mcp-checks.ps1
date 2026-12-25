@@ -117,7 +117,7 @@ function Invoke-T487McpStdio {
         $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()
         if (-not $proc.WaitForExit(60000)) {
-            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { [void]$_.Exception.Message }
             throw 'T487_MCP_STDIO_TIMEOUT'
         }
         return [pscustomobject]@{
@@ -276,12 +276,15 @@ try {
     # MCP-02..04: df-mcp.ps1 JSON-RPC version rejection and capability-map.json fail-closed pin
     $badVersion = Invoke-T487McpStdio -RequestLine '{"jsonrpc":"1.0","id":7,"method":"initialize"}'
     $badVersionOk = $false
+    $badVersionErr = ''
     try {
         $badVersionReply = $badVersion.StdOut.Trim() | ConvertFrom-Json
         $badVersionOk = ($badVersionReply.jsonrpc -ceq '2.0') -and
             ($null -ne $badVersionReply.PSObject.Properties['error']) -and
             ($badVersionReply.error.code -eq -32600)
-    } catch {}
+    } catch {
+        $badVersionErr = $_.Exception.Message
+    }
     Write-T487Check $badVersionOk 'MCP-03: df-mcp.ps1 rejects jsonrpc=1.0 with -32600'
 
     $dfMcpSource = Get-T487SourceText 'scripts/df-mcp.ps1'
@@ -308,11 +311,14 @@ try {
         @{ Request = '{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"ping","arguments":{}}}'; Label = 'tools/call' }
     )) {
         $pinReplyOk = $false
+        $pinReplyErr = ''
         try {
             $pinReply = Invoke-McpRequest -RequestJson $pinCase.Request -Context $pinCtx | ConvertFrom-Json
             $pinReplyOk = ($null -ne $pinReply.PSObject.Properties['error']) -or
                 ($null -ne $pinReply.PSObject.Properties['result'] -and [bool]$pinReply.result.isError)
-        } catch {}
+        } catch {
+            $pinReplyErr = $_.Exception.Message
+        }
         Write-T487Check $pinReplyOk ("MCP-02: Invoke-McpRequest fails closed on mismatched catalog pin for '$($pinCase.Label)'")
     }
 

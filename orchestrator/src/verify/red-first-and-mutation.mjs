@@ -4,6 +4,53 @@ import { ArbiterError } from '../ledger/db.mjs';
 // Preserve an opaque string token for test descriptions and mask comment contents.
 const SOURCE_TOKEN = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|#[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`/g;
 
+// Strings and comments have already been masked by SOURCE_TOKEN.
+function closingIndex(code, start, close) {
+  let depth = 1;
+  for (let i = start + 1; i < code.length; i++) {
+    if (code[i] === code[start]) depth++;
+    if (code[i] === close && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function scanAssertions(body, findings, isTest) {
+  const assertion = /\b(?:assert(?:\s*\.\s*\w+)*|expect|throws|rejects|fail)\s*\(/;
+  if (!assertion.test(body)) {
+    if (isTest && body.trim()) {
+      findings.push({ rule: 'NO_ASSERTION_BODY', detail: 'Test body contains no assertion calls.' });
+    }
+    return;
+  }
+
+  let weak = /\bassert\s*\.\s*ok\s*\(\s*[a-zA-Z_$][\w$]*(?:\s*,\s*""\s*)?\)/.test(body);
+  if (/\b(?:assert\s*(?:\.\s*strict\s*)?\.\s*(?:equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|notDeepEqual|notDeepStrictEqual|match|doesNotMatch)|throws|rejects|fail)\s*\(/.test(body)) return;
+  for (const call of body.matchAll(/\bexpect\s*\(/g)) {
+    const end = closingIndex(body, call.index + call[0].length - 1, ')');
+    if (end < 0) continue;
+    const matcher = body.slice(end + 1).match(/^\s*\.\s*(?:(?:not|resolves|rejects)\s*\.\s*)*(to\w+)\s*\(/);
+    if (!matcher) continue;
+    if (matcher[1] !== 'toBeTruthy' && matcher[1] !== 'toBeDefined') return;
+    weak = true;
+  }
+  if (weak) findings.push({ rule: 'TRUTHY_ONLY', detail: 'Only truthiness or definedness is checked.' });
+}
+
+function scanTestBodies(code, findings) {
+  const header = /\b(?:test|it)\s*\(\s*""\s*,(?:\s*\{[^{}]*\}\s*,)?\s*(?:async\s+)?(?:function\s*\w*\s*\([^()]*\)|(?:\([^()]*\)|[\w$]+)\s*=>)\s*\{/g;
+  let outside = '';
+  let cursor = 0;
+  while (header.exec(code)) {
+    const start = header.lastIndex - 1;
+    const end = closingIndex(code, start, '}');
+    if (end < 0) break;
+    scanAssertions(code.slice(start + 1, end), findings, true);
+    outside += code.slice(cursor, start) + ' ';
+    cursor = header.lastIndex = end + 1;
+  }
+  scanAssertions(outside + code.slice(cursor), findings, false);
+}
+
 export function scanWeakTestsAst(sourceCode = '', { throwOnViolation = false } = {}) {
   const findings = [];
   const code = sourceCode.replace(SOURCE_TOKEN, (token) => {
@@ -34,6 +81,7 @@ export function scanWeakTestsAst(sourceCode = '', { throwOnViolation = false } =
     if (match) findings.push({ rule, detail: match[0] });
   }
 
+  scanTestBodies(code, findings);
   if (throwOnViolation && findings.length > 0) {
     throw new ArbiterError('ERR_WEAK_TEST_DETECTED', 422, 'Proposed test contains weak checks.', { findings });
   }

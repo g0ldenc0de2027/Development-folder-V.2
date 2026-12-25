@@ -8,7 +8,7 @@ import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../src/c
 import { redactSecrets } from '../src/core/redaction.mjs';
 import { createImprovementJournalModule } from '../src/modules/improvement-journal.mjs';
 
-const GATE_CMD_RE = /(?:quality-gate\.ps1|verify-no-shelfware|verify-layer-boundaries|verify-test-oracles|npm\s+(?:run\s+)?(?:test|build|ds:audit|ds:check)|node\s+--test)/i;
+const GATE_CMD_RE = /(?:quality-gate\.ps1|df(?:\.ps1)?\s+gate|verify-[\w.-]+|npm\s+(?:run\s+)?(?:test|build|ds:audit|ds:check|ds:generate)|node\s+--test)/i;
 const TRANSIENT_CANCEL_RE = /\b(?:context canceled|tool execution was canceled|command cancel(?:l)?ed|operation aborted|SIGTERM)\b/i;
 const HOOK_DEDUPE_WINDOW_SEC = 30;
 const MAX_STDIN_BYTES = 256 * 1024;

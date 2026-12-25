@@ -197,7 +197,21 @@ test('T-540 hook-post-tool obeys strict protojson contract, handles structured e
     assert.equal(structured.status, 0);
     assert.equal(structured.stdout.trim(), '{}');
 
-    // 8. T-548: transient canceled runs must be ignored cleanly
+    // 8. T-556: expanded GATE_CMD_RE captures df gate, verify-*, and ds:generate failures
+    for (const [command, error] of [
+      ['pwsh -NoProfile -File scripts/df.ps1 gate -Quick', 'DF_GATE=FAIL quality gate blocked'],
+      ['node scripts/verify-memory-kb-hygiene.mjs --hygiene', 'HYGIENE=FAIL catalog missing'],
+      ['npm run ds:generate', 'DS_GENERATE=FAIL token contrast drift'],
+    ]) {
+      const gateFailure = invokeHook(JSON.stringify({
+        toolCall: { name: 'run_command', args: { CommandLine: command } },
+        error,
+      }));
+      assert.equal(gateFailure.status, 0, command);
+      assert.equal(gateFailure.stdout.trim(), '{}', command);
+    }
+
+    // 9. T-548: transient canceled runs must be ignored cleanly
     for (const msg of ['context canceled', 'Tool execution was canceled']) {
       const canceled = invokeHook(JSON.stringify({
         toolCall: { name: 'run_command', args: { CommandLine: 'pwsh -File scripts/quality-gate.ps1' } },
@@ -208,7 +222,7 @@ test('T-540 hook-post-tool obeys strict protojson contract, handles structured e
     }
 
     const listRes = JSON.parse(runCli(['list', '--data-dir', tmp]).stdout.trim());
-    assert.equal(listRes.items.length, 2);
+    assert.equal(listRes.items.length, 5);
     assert.ok(listRes.items.every((i) => i.sourceKind === 'ci_gate'));
   });
 });
