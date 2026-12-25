@@ -94,7 +94,7 @@ test('Guard 5: mcp-server.mjs keeps recoverable guidance free of isError: true',
   assert.equal(okReturnBlock.includes('isError: true'), false);
 });
 
-test('Guard 6: repository passes 5-wire No-Shelfware gate with zero unwired control-center modules', () => {
+test('Guard 6: repository passes 7-wire No-Shelfware v2 gate with zero unwired control-center modules or tools', () => {
   const repoRoot = process.env.DF_CONTROL_V2_ROOT ? path.resolve(process.env.DF_CONTROL_V2_ROOT) : path.resolve(CC_ROOT, '..');
   const script = path.join(repoRoot, 'scripts', 'verify-no-shelfware.mjs');
   const baseline = path.join(repoRoot, 'config', 'shelfware-baseline.json');
@@ -103,6 +103,8 @@ test('Guard 6: repository passes 5-wire No-Shelfware gate with zero unwired cont
   assert.equal(report.status, 'pass');
   assert.equal(report.totals.unwired, 0);
   assert.equal(report.totals.deadUiActions, 0);
+  assert.equal(report.totals.unwiredTools, 0);
   assert.equal(report.bySubsystem['control-center']?.unwired ?? 0, 0);
   assert.equal(report.bySubsystem['control-center']?.sleeping ?? 0, 0);
+  assert.equal(report.bySubsystem['control-center-tools']?.unwired ?? 0, 0);
 });

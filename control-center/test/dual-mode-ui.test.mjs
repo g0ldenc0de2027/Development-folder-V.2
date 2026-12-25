@@ -834,3 +834,94 @@ test('T-532 Create Project is 1-click accessible in both Minimal and Advanced mo
   assert.ok(clickSrc.split(/\r?\n/).length <= 1500, `app-click-handler.mjs exceeds 1500 LOC: ${clickSrc.split(/\r?\n/).length}`);
   assert.ok(telSrc.split(/\r?\n/).length <= 1500, `telemetry-collector.mjs exceeds 1500 LOC: ${telSrc.split(/\r?\n/).length}`);
 });
+
+test('T-544: Ctrl+K shortcuts, MiMo Gateway panel, and Desktop host ↔ Minimal UI parity', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const { buildCommandPaletteItems } = await import('../src/ui/command-palette.mjs');
+  const { handleDualModeCmdkAction } = await import('../src/ui/views/dual-mode-click-actions.mjs');
+  const { renderMimoGatewayPanel, handleMimoGatewayAction } = await import('../src/ui/views/mimo-gateway-panel.mjs');
+
+  const dash = { groups: [], modules: [], summaries: {} };
+  const cmd = buildCommandPaletteItems(dash, '');
+  for (const kind of ['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit', 'run-shelfware-audit']) {
+    assert.ok(cmd.some((it) => it.kind === kind), `Missing Ctrl+K item for ${kind}`);
+  }
+
+  let activeTab = '';
+  const st = { viewMode: 'minimal', minimalTab: 'fleet' };
+  assert.equal(await handleDualModeCmdkAction('open-code-graph', {}, { state: st, render: () => {}, setActiveTab: (t) => { activeTab = t; } }), true);
+  assert.equal(st.minimalTab, 'spec-studio');
+  assert.equal(await handleDualModeCmdkAction('open-mcp-installer', {}, { state: st, render: () => {}, setActiveTab: (t) => { activeTab = t; } }), true);
+  assert.equal(activeTab, 'fleet-models');
+  assert.equal(st.viewMode, 'advanced');
+  assert.equal(await handleDualModeCmdkAction('open-improvement-journal', {}, { state: st, render: () => {}, setActiveTab: (t) => { activeTab = t; } }), true);
+  assert.equal(activeTab, 'improvement-journal');
+
+  // MiMo Desktop Gateway panel XSS safety, zero inline styles, and all 4 actions
+  const gwHtml = renderMimoGatewayPanel({
+    mimoGateway: {
+      contacts: [{ name: '<script>alert(1)</script>SessionA' }],
+      lastResult: { ok: true, requestId: 'req-7', reply: '<img src=x onerror=alert(2)>ok' },
+    },
+  });
+  assert.equal(gwHtml.includes('<script>'), false);
+  assert.equal(gwHtml.includes('<img src=x'), false);
+  assert.equal(gwHtml.includes('style='), false);
+  assert.equal(assertAriaValid(gwHtml).ok, true);
+
+  const gwCalls = [];
+  const gwState = { mimoGateway: { contact: 'SessionA', message: 'ping', requestId: 'req-7' } };
+  const gwDeps = {
+    state: gwState,
+    transport: {
+      async callTool(name, args) {
+        gwCalls.push({ name, action: args.action });
+        return { ok: true, contacts: [{ name: 'SessionA' }], requestId: 'req-8' };
+      },
+    },
+    render: () => {},
+    addToast: () => {},
+  };
+  await handleMimoGatewayAction('mimo-gw-contacts', {}, gwDeps);
+  await handleMimoGatewayAction('mimo-gw-talk', {}, gwDeps);
+  await handleMimoGatewayAction('mimo-gw-reply', {}, gwDeps);
+  await handleMimoGatewayAction('mimo-gw-report', {}, gwDeps);
+  assert.deepEqual(gwCalls.map((c) => c.action), ['contacts', 'talk', 'reply', 'report_event']);
+  assert.ok(gwCalls.every((c) => c.name === 'app_mimo_desktop_gateway'));
+
+  // Desktop host ↔ Minimal UI parity guard (uses DF_CONTROL_V2_ROOT per T-524)
+  const repoRoot = process.env.DF_CONTROL_V2_ROOT ? path.resolve(process.env.DF_CONTROL_V2_ROOT) : path.resolve(CC_ROOT, '..');
+  const { DESKTOP_ALLOWED_UI_TOOLS, DESKTOP_SUPPORTED_MINIMAL_TABS } = await import(pathToFileURL(path.join(repoRoot, 'desktop', 'src', 'main.mjs')).href);
+  const desktopDash = {
+    hostMode: 'desktop',
+    hostCapabilities: {
+      allowedTools: DESKTOP_ALLOWED_UI_TOOLS,
+      supportedMinimalTabs: DESKTOP_SUPPORTED_MINIMAL_TABS,
+    },
+    groups: [],
+    modules: [],
+    summaries: {
+      'knowledge-base': { sharedKb: { vaultStatus: 'connected' } },
+      'project-analytics': { projects: [{ id: 'p1', name: 'Demo', weightedProgress: { percent: 50 } }] },
+    },
+  };
+  const dHdr = renderModeHeaderControls(desktopDash, { viewMode: 'minimal' });
+  const dToday = renderMinimalWorkspace(desktopDash, { viewMode: 'minimal', minimalTab: 'fleet' });
+  const dProj = renderMinimalWorkspace(desktopDash, { viewMode: 'minimal', minimalTab: 'projects' });
+  const combined = `${dHdr}\n${dToday}\n${dProj}`;
+  for (const forbiddenAction of ['probe-fleet', 'open-create-project', 'open-spec-studio', 'open-workspace-modal', 'open-fleet-limits', 'open-ds-quick', 'run-doctor', 'open-project-plan']) {
+    assert.equal(combined.includes(`data-action="${forbiddenAction}"`), false, `Desktop UI leaked unsupported action: ${forbiddenAction}`);
+  }
+  assert.ok(dToday.includes('data-tab="today"'));
+  assert.ok(dToday.includes('data-tab="projects"'));
+  assert.equal(dToday.includes('data-tab="spec-studio"'), false);
+  assert.equal(dToday.includes('data-tab="fleet"'), false);
+
+  const dCmd = buildCommandPaletteItems(desktopDash, '');
+  for (const blockedKind of ['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit', 'run-shelfware-audit', 'open-create-project', 'open-spec-studio', 'open-workspace-modal', 'open-backup-folder-modal', 'open-commercial-ideas', 'open-ds-quick']) {
+    assert.equal(dCmd.some((it) => it.kind === blockedKind), false, `Desktop Ctrl+K leaked unsupported action: ${blockedKind}`);
+  }
+  const blockedToast = [];
+  assert.equal(await handleDualModeCmdkAction('run-nightly-audit', {}, { state: { dashboard: desktopDash }, addToast: (m) => blockedToast.push(m) }), true);
+  assert.equal(blockedToast.length, 1);
+});

@@ -426,4 +426,24 @@ test('CommercialIdeasPanel escapes XSS, handles error toasts & busy guard, and i
 
   const cmd = buildCommandPaletteItems({ groups: [], modules: [], summaries: {} }, '');
   assert.equal(cmd.some((it) => it.id === 'act:commercial-ideas' && it.kind === 'open-commercial-ideas'), true);
+
+  // T-544: edit form & delete confirm modal wiring
+  const editHtml = renderCommercialIdeasPanel(dash, { commIdeas: { selectedId: 'IDEA-0001', openForm: 'edit' } });
+  assert.equal(editHtml.includes('ci-submit-edit'), true);
+  assert.equal(editHtml.includes('ci-delete'), true);
+  assert.equal(editHtml.includes('style='), false);
+
+  const stDel = { commIdeas: { selectedId: 'IDEA-0001', openForm: 'edit' } };
+  let deletedPayload = null;
+  await handleCommercialIdeaAction('ci-delete', { dataset: { id: 'IDEA-0001' } }, {
+    state: stDel,
+    transport: { async callTool(_t, args) { deletedPayload = args; return { ok: true, deleted: true }; } },
+    refreshDashboard: async () => {},
+    render: () => {},
+    addToast: () => {},
+  });
+  assert.ok(stDel.confirmModal && typeof stDel.confirmModal.onConfirm === 'function');
+  await stDel.confirmModal.onConfirm();
+  assert.deepEqual(deletedPayload, { action: 'delete_idea', id: 'IDEA-0001' });
+  assert.equal(stDel.commIdeas.selectedId, '');
 });

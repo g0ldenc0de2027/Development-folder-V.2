@@ -18,6 +18,7 @@ import {
 } from '../components.mjs';
 import { registerView } from './registry.mjs';
 import { renderMcpInstallerPanel } from './mcp-installer-panel.mjs';
+import { renderMimoGatewayPanel } from './mimo-gateway-panel.mjs';
 import { tokenCraftChange, tokenCraftPercent } from '../../core/token-craft-change.mjs';
 import {
   craftCount,
@@ -1020,6 +1021,8 @@ registerView({
       ${renderFreeModelsRadarPanel(fleet, state, { showFleetLink: false })}
 
       ${renderMcpInstallerPanel(state)}
+
+      ${renderMimoGatewayPanel(state)}
 
       ${renderSwarmBoardPanel(fleet)}
 

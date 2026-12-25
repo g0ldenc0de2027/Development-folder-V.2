@@ -40,6 +40,11 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     { id: 'act:open-workspace', label: '📁 Выбрать или создать папку проекта...', meta: 'Проект', kind: 'open-workspace-modal' },
     { id: 'act:open-backup-folder', label: 'Папка бэкапов (выбор, диск, подпапки проектов, автопилот)...', meta: 'Бэкапы', kind: 'open-backup-folder-modal' },
     { id: 'act:commercial-ideas', label: 'Коммерческие идеи ↔ Radar Scout Pro (GO / WATCH / NO-GO)...', meta: 'Идеи', kind: 'open-commercial-ideas' },
+    { id: 'act:code-graph', label: 'Локальный граф кода (DF Code Graph · Blast Radius)', meta: 'Граф', kind: 'open-code-graph' },
+    { id: 'act:mcp-installer', label: 'Автоподключение DF MCP во все IDE и CLI', meta: 'ИИ-Флот', kind: 'open-mcp-installer' },
+    { id: 'act:improvement-journal', label: 'Журнал улучшений (IMP-NNNN, трибунал ИИ, БЗ)', meta: 'Качество', kind: 'open-improvement-journal' },
+    { id: 'act:nightly-audit', label: 'Запустить Ночной аудит (Free · WorkBuddy + MiMo)', meta: 'Аудит', kind: 'run-nightly-audit' },
+    { id: 'act:shelfware-audit', label: 'Проверить спящие модули (No-Shelfware Audit)', meta: 'Аудит', kind: 'run-shelfware-audit' },
     { id: 'act:open-shared-kb', label: '📚 Подключить общую Базу Знаний...', meta: 'БЗ', kind: 'open-shared-kb' },
     { id: 'act:open-ds-quick', label: 'DF Design Studio — тема, плотность, акценты, RTL', meta: 'Studio', kind: 'open-ds-quick' },
     { id: 'act:ai-dialog', label: '💬 Открыть: Чат с ИИ (dialog.v1)', meta: 'Диалог', kind: 'switch-tab', tab: 'ai-dialog' },
@@ -91,6 +96,19 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     });
   }
 
+  const isDesktop = dashboard?.hostMode === 'desktop';
+  const desktopAllowedKinds = new Set(['switch-tab', 'toggle-view-mode', 'open-ticket']);
+  const desktopAllowedTools = new Set(
+    Array.isArray(dashboard?.hostCapabilities?.allowedTools)
+      ? dashboard.hostCapabilities.allowedTools
+      : ['app_get_dashboard', 'app_project_analytics_query', 'app_kb_action', 'app_read_log'],
+  );
+  if (isDesktop) {
+    return items.filter((it) => (
+      desktopAllowedKinds.has(it.kind)
+      || (it.kind === 'quick-tool' && desktopAllowedTools.has(it.tool))
+    ));
+  }
   return items;
 }
 

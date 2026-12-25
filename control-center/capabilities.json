@@ -2,6 +2,7 @@
   "schemaVersion": 3,
   "product": "DF Control Center",
   "version": "1.0.0-v3.27",
+  "modelOnlyTools": [],
   "groups": [
     {
       "id": "projects",
@@ -66,7 +67,7 @@
       "order": 10,
       "status": "active",
       "description": "Живая сводка экосистемы, активные воркеры, алерты, запуск волн, пауза очереди, аварийный стоп и Doctor.",
-      "tools": ["app_wave_action", "app_run_doctor", "app_project_viewer_action"],
+      "tools": ["app_wave_action", "app_run_doctor", "app_project_viewer_action", "app_workspace_action"],
       "ctrl03Safe": true
     },
     {
@@ -78,7 +79,7 @@
       "order": 11,
       "status": "active",
       "description": "Локальный планировщик задач и идей в стиле Microsoft To Do: Мой день, NLP-ввод, подзадачи, SQLite FTS5, Pomodoro и перенос идей в DF.",
-      "tools": ["app_todo_action"],
+      "tools": ["app_todo_action", "app_commercial_idea_action"],
       "ctrl03Safe": true
     },
     {
@@ -90,7 +91,7 @@
       "order": 12,
       "status": "active",
       "description": "Готовность утверждённого объёма, прогноз завершения PERT, календарь этапов, динамика остатка, SDD и реестр задач.",
-      "tools": ["app_project_analytics_query"],
+      "tools": ["app_project_analytics_query", "app_save_project_plan"],
       "ctrl03Safe": true
     },
     {
@@ -126,7 +127,7 @@
       "order": 20,
       "status": "active",
       "description": "Живые каталоги моделей Antigravity, ChatGPT/Codex и Claude Code, 10+ подключаемых ИИ/IDE, выбор effort и замок CTRL-03.",
-      "tools": ["app_probe_fleet", "app_update_agent_config", "app_register_provider", "app_remove_provider", "app_update_policies"],
+      "tools": ["app_probe_fleet", "app_update_agent_config", "app_register_provider", "app_remove_provider", "app_update_policies", "app_check_cli_freshness", "app_fleet_accounts", "app_fleet_mcp_installer", "app_mimo_desktop_gateway", "app_scan_free_models"],
       "ctrl03Safe": true
     },
     {
@@ -138,7 +139,7 @@
       "order": 25,
       "status": "active",
       "description": "Расход за сегодня/7д/30д/всё время, 14-дневный график, экономия кэша, живые квоты и редактор тарифов моделей.",
-      "tools": ["app_refresh_usage", "app_update_model_pricing"],
+      "tools": ["app_refresh_usage", "app_update_model_pricing", "app_cache_engine_action", "app_token_craft_guard_config"],
       "ctrl03Safe": true
     },
     {
@@ -198,7 +199,7 @@
       "order": 60,
       "status": "active",
       "description": "Интерактивный запуск Spec Lint, Spec Converge, Deps Audit, SBOM CycloneDX 1.5, Task Audit и полного Quality Gate.",
-      "tools": ["app_engineering_check"],
+      "tools": ["app_engineering_check", "app_spec_studio_action", "df_code_explore"],
       "ctrl03Safe": true
     },
     {

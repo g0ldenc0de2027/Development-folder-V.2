@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 /**
- * Deterministic 5-Wire "No-Shelfware" Scanner & CI Ratchet Gate (T-537).
+ * Deterministic 7-Wire "No-Shelfware" Scanner & CI Ratchet Gate (T-537 / T-544 v2).
  * Checks:
  *  Wire 1: Static ES import/export reachability from live runtime entrypoints.
+ *  Wire 1b: Directed BFS reachability graph for scripts/ (no closed dead islands;
+ *           ignores --self-test / -SelfTest-only invocation lines).
  *  Wire 2: UI data-action="*" parity (no dead/unhandled click actions).
  *  Wire 3: Control Center capabilities.json -> registered UI view parity.
  *  Wire 4: scripts/install-control-center.ps1 ships control-center/src/.
- *  Wire 5: Ratchet baseline (sleeping_draft allowed, regressions FAIL --mode block).
+ *  Wire 5: Ratchet baseline (ZERO control-center/src or control-center-tools entries allowed).
+ *  Wire 6: MCP tool <-> capabilities.json & UI/CLI parity (explicit modelOnlyTools opt-out).
+ *  Wire 7: Strict non-growing ratchet ceiling (baseline.maxAllowedUnwired).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -96,6 +100,43 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
+function stripSelfTestOnlyLines(src) {
+  return String(src || '')
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) return false;
+      const hasSelfTest = /(?:--self-test|-SelfTest)\b/i.test(trimmed);
+      if (!hasSelfTest) return true;
+      // Ignore lines that purely invoke a script in self-test mode.
+      return false;
+    })
+    .join('\n');
+}
+
+function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function referencesScriptBase(corpus, base) {
+  if (!corpus || !base) return false;
+  const re = new RegExp(`(?<![A-Za-z0-9._-])${escapeRegex(base)}(?![A-Za-z0-9._-])`);
+  return re.test(corpus);
+}
+
+function extractRegisteredModuleTools(ccRoot) {
+  const modDir = path.join(ccRoot, 'src', 'modules');
+  const modFiles = walkFiles(modDir, ['.mjs']);
+  const toolSet = new Set();
+  for (const f of modFiles) {
+    const src = stripComments(fs.readFileSync(f, 'utf8'));
+    for (const m of src.matchAll(/\bname\s*:\s*['"]((?:app|df)_[a-z0-9_]+)['"]/g)) {
+      toolSet.add(m[1]);
+    }
+  }
+  return [...toolSet].sort();
+}
+
 export function scanNoShelfware(repoRoot, baselinePath = '') {
   const ccRoot = path.join(repoRoot, 'control-center');
   const ccEntrypoints = [
@@ -121,22 +162,32 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
 
   const scriptFiles = walkFiles(path.join(repoRoot, 'scripts'), ['.ps1', '.psm1', '.mjs'])
     .filter((f) => !f.endsWith('.test.mjs'));
-  const scriptEntryText = [
-    ...walkFiles(path.join(repoRoot, 'scripts'), ['.ps1', '.psm1', '.mjs']),
-    ...walkFiles(path.join(repoRoot, '.githooks'), ['pre-commit', 'pre-push', 'commit-msg']),
+
+  const seedCorpuses = [
+    ...walkFiles(path.join(repoRoot, '.githooks'), ['pre-commit', 'pre-push', 'commit-msg', 'pre-auto-gc']),
     ...walkFiles(path.join(repoRoot, '.github', 'workflows'), ['.yml', '.yaml']),
-    ...walkFiles(path.join(repoRoot, 'control-center', 'src'), ['.mjs']),
-  ].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    ...walkFiles(path.join(ccRoot, 'src'), ['.mjs']),
+    ...walkFiles(path.join(ccRoot, 'scripts'), ['.mjs']),
+  ].map((f) => stripSelfTestOnlyLines(f.endsWith('.mjs') ? stripComments(fs.readFileSync(f, 'utf8')) : fs.readFileSync(f, 'utf8')));
 
   const pkgScripts = [
     path.join(repoRoot, 'package.json'),
-    path.join(repoRoot, 'control-center', 'package.json'),
+    path.join(ccRoot, 'package.json'),
     path.join(repoRoot, 'orchestrator', 'package.json'),
     path.join(repoRoot, 'desktop', 'package.json'),
-  ].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  ].filter((f) => fs.existsSync(f)).map((f) => stripSelfTestOnlyLines(fs.readFileSync(f, 'utf8')));
 
-  const refCorpus = `${scriptEntryText}\n${pkgScripts}`;
-  const rawScriptRoots = new Set(['df.ps1', 'kb.ps1', 'quality-gate.ps1', 'install-control-center.ps1', 'project-viewer.ps1', 'studio-readiness.ps1', 'df-mcp.ps1', 'verify-no-shelfware.mjs']);
+  const seedCorpus = [...seedCorpuses, ...pkgScripts].join('\n');
+  const rawScriptRoots = new Set([
+    'df.ps1',
+    'kb.ps1',
+    'quality-gate.ps1',
+    'install-control-center.ps1',
+    'project-viewer.ps1',
+    'studio-readiness.ps1',
+    'df-mcp.ps1',
+    'verify-no-shelfware.mjs',
+  ]);
 
   const items = [];
   const checkGroup = (files, reach, subsystem) => {
@@ -150,18 +201,51 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
   checkGroup(orchAll, orchReach, 'orchestrator');
   checkGroup(deskAll, deskReach, 'desktop');
 
-  for (const f of scriptFiles) {
+  // Wire 1b: Directed BFS reachability graph for scripts/ (eliminates dead islands & self-test-only credit).
+  const scriptRecords = scriptFiles.map((f) => {
     const rp = relPosix(repoRoot, f);
     const base = path.basename(f);
-    if (rawScriptRoots.has(base)) {
-      items.push({ id: rp, subsystem: 'scripts', kind: 'script', status: 'live' });
-      continue;
+    const raw = fs.readFileSync(f, 'utf8');
+    const stripped = stripSelfTestOnlyLines(f.endsWith('.mjs') ? stripComments(raw) : raw);
+    return { f, rp, base, stripped };
+  });
+  const byBase = new Map();
+  for (const rec of scriptRecords) {
+    if (!byBase.has(rec.base)) byBase.set(rec.base, []);
+    byBase.get(rec.base).push(rec);
+  }
+  const reachableScripts = new Set();
+  const bfsQueue = [];
+  for (const rec of scriptRecords) {
+    if (rawScriptRoots.has(rec.base) || referencesScriptBase(seedCorpus, rec.base)) {
+      if (!reachableScripts.has(rec.rp)) {
+        reachableScripts.add(rec.rp);
+        bfsQueue.push(rec);
+      }
     }
-    const selfText = fs.readFileSync(f, 'utf8');
-    const totalHits = refCorpus.split(base).length - 1;
-    const selfHits = selfText.split(base).length - 1;
-    const isLive = totalHits - selfHits > 0;
-    items.push({ id: rp, subsystem: 'scripts', kind: 'script', status: isLive ? 'live' : 'unwired' });
+  }
+  while (bfsQueue.length > 0) {
+    const cur = bfsQueue.pop();
+    if (!cur.stripped) continue;
+    for (const [base, recs] of byBase) {
+      if (base === cur.base) continue;
+      if (referencesScriptBase(cur.stripped, base)) {
+        for (const target of recs) {
+          if (!reachableScripts.has(target.rp)) {
+            reachableScripts.add(target.rp);
+            bfsQueue.push(target);
+          }
+        }
+      }
+    }
+  }
+  for (const rec of scriptRecords) {
+    items.push({
+      id: rec.rp,
+      subsystem: 'scripts',
+      kind: 'script',
+      status: reachableScripts.has(rec.rp) ? 'live' : 'unwired',
+    });
   }
 
   // Wire 2: UI data-action parity
@@ -196,6 +280,33 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     }
   }
 
+  // Wire 6: MCP tool <-> capabilities.json & UI/CLI parity
+  const ccScriptsText = walkFiles(path.join(ccRoot, 'scripts'), ['.mjs'])
+    .map((f) => stripComments(fs.readFileSync(f, 'utf8'))).join('\n');
+  const registeredTools = extractRegisteredModuleTools(ccRoot);
+  const documentedTools = new Set([
+    ...((caps?.modules || []).flatMap((m) => (Array.isArray(m?.tools) ? m.tools : []))),
+    ...(Array.isArray(caps?.modelOnlyTools) ? caps.modelOnlyTools : []),
+  ]);
+  const modelOnlyTools = new Set(Array.isArray(caps?.modelOnlyTools) ? caps.modelOnlyTools : []);
+  const unwiredToolNames = new Set();
+  if (caps && Array.isArray(caps.modules)) {
+    for (const toolName of registeredTools) {
+      if (!documentedTools.has(toolName)) {
+        unwiredToolNames.add(toolName);
+        items.push({ id: `tool-undocumented:${toolName}`, subsystem: 'control-center-tools', kind: 'tool_parity', status: 'unwired' });
+      }
+      if (!modelOnlyTools.has(toolName)) {
+        const usedInUiOrCli = uiText.includes(toolName) || ccScriptsText.includes(toolName);
+        if (!usedInUiOrCli) {
+          unwiredToolNames.add(toolName);
+          items.push({ id: `tool-unwired:${toolName}`, subsystem: 'control-center-tools', kind: 'tool_parity', status: 'unwired' });
+        }
+      }
+    }
+  }
+  const unwiredTools = unwiredToolNames.size;
+
   // Wire 4: installer ships control-center/src
   const installerPath = path.join(repoRoot, 'scripts', 'install-control-center.ps1');
   let installerShipsSrc = false;
@@ -212,17 +323,33 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     items.push({ id: 'installer:missing-cc-src', subsystem: 'installer', kind: 'installer', status: 'unwired' });
   }
 
-  // Wire 5: Ratchet baseline (ZERO control-center/src entries allowed!)
-  const baseline = baselinePath ? readJsonSafe(baselinePath, { allowedUnwired: [] }) : { allowedUnwired: [] };
-  const allowedList = (Array.isArray(baseline?.allowedUnwired) ? baseline.allowedUnwired : [])
+  // Wire 5 & Wire 7: Ratchet baseline (ZERO control-center/src or control-center-tools allowed + strict maxAllowedUnwired ceiling!)
+  const baseline = baselinePath ? readJsonSafe(baselinePath, null) : { allowedUnwired: [], maxAllowedUnwired: 0 };
+  const allowedRaw = Array.isArray(baseline?.allowedUnwired) ? baseline.allowedUnwired : [];
+  const allowedList = allowedRaw
     .map((x) => (typeof x === 'string' ? x : x?.id))
     .filter(Boolean);
-  const forbiddenBaselineEntries = allowedList.filter((id) => id.startsWith('control-center/src/'));
-  const allowedSet = new Set(allowedList.filter((id) => !id.startsWith('control-center/src/')));
+  const isForbiddenBaselineId = (id) => (
+    id.startsWith('control-center/src/')
+    || id.startsWith('tool-unwired:')
+    || id.startsWith('tool-undocumented:')
+    || id.startsWith('ui-action:')
+    || id.startsWith('ui-view-missing:')
+  );
+  const forbiddenBaselineEntries = allowedList.filter(isForbiddenBaselineId);
+  const allowedSet = new Set(allowedList.filter((id) => !isForbiddenBaselineId(id)));
 
   const unwiredAll = items.filter((it) => it.status === 'unwired');
   const sleeping = [];
   const regressions = [];
+  if (baselinePath) {
+    const ceiling = baseline?.maxAllowedUnwired;
+    if (!Number.isInteger(ceiling) || ceiling < 0) {
+      regressions.push({ id: 'baseline-ceiling-missing', subsystem: 'baseline', kind: 'baseline_policy', status: 'unwired' });
+    } else if (allowedList.length > ceiling) {
+      regressions.push({ id: `baseline-ceiling-exceeded:${allowedList.length}>${ceiling}`, subsystem: 'baseline', kind: 'baseline_policy', status: 'unwired' });
+    }
+  }
   for (const id of forbiddenBaselineEntries) {
     regressions.push({ id: `baseline-forbidden:${id}`, subsystem: 'control-center', kind: 'baseline_policy', status: 'unwired' });
   }
@@ -252,6 +379,7 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
       unwired: regressions.length,
       deadUiActions: deadUiActions.length,
       missingViews: missingViews.length,
+      unwiredTools,
       installerShipsSrc,
     },
     bySubsystem,
@@ -274,9 +402,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     console.log(JSON.stringify(report, null, 2));
   } else {
     const tag = report.status === 'pass' ? 'PASS' : 'FAIL';
-    console.log(`NO-SHELFWARE=${tag} (mode=${opts.mode}; scanned=${report.totals.scanned}; live=${report.totals.live}; sleeping=${report.totals.sleeping}; unwired=${report.totals.unwired}; deadUiActions=${report.totals.deadUiActions}; ratchetSuggestions=${report.ratchetSuggestions.length})`);
+    console.log(`NO-SHELFWARE=${tag} (mode=${opts.mode}; scanned=${report.totals.scanned}; live=${report.totals.live}; sleeping=${report.totals.sleeping}; unwired=${report.totals.unwired}; deadUiActions=${report.totals.deadUiActions}; unwiredTools=${report.totals.unwiredTools}; ratchetSuggestions=${report.ratchetSuggestions.length})`);
     for (const r of report.regressions.slice(0, 20)) {
-      console.log(`  [${r.kind === 'ui_action' ? 'DEAD_UI_ACTION_DETECTED' : 'ORPHAN_MODULE_DETECTED'}] ${r.id}`);
+      const label = r.kind === 'ui_action'
+        ? 'DEAD_UI_ACTION_DETECTED'
+        : (r.kind === 'tool_parity' ? 'UNWIRED_TOOL_DETECTED' : 'ORPHAN_MODULE_DETECTED');
+      console.log(`  [${label}] ${r.id}`);
     }
   }
   if (opts.mode === 'block' && report.status !== 'pass') {

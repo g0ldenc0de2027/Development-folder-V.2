@@ -23,9 +23,11 @@ export function renderCommercialIdeasPanel(dashboard = {}, state = {}) {
 
   const formHtml = ui.openForm === 'add'
     ? `<div class="sub-box df-stack-sm"><div class="df-between"><strong>Новая коммерческая идея</strong><button type="button" class="btn btn-sm" data-action="ci-close-form">${dfIcon('close', { size: 12 })}</button></div><div class="field-row df-wrap"><div class="field"><label for="ci-title">Название</label><input class="input" id="ci-title" placeholder="SaaS для аудита контрактов" /></div><div class="field"><label for="ci-market">Рынок</label><select class="select" id="ci-market">${IDEA_MARKETS.map((m) => `<option value="${m}" ${m === th.market ? 'selected' : ''}>${esc(MKT_LBL[m])}</option>`).join('')}</select></div><div class="field"><label for="ci-mvp-weeks">MVP (нед.)</label><input class="input mono" id="ci-mvp-weeks" type="number" min="1" max="52" value="4" /></div></div><div class="field-row df-wrap"><div class="field"><label for="ci-audience">Целевая аудитория</label><input class="input" id="ci-audience" placeholder="Юристы SMB / фрилансеры" /></div><div class="field"><label for="ci-monetization">Монетизация</label><input class="input" id="ci-monetization" placeholder="Подписка 1990 ₽/мес" /></div></div><div class="field"><label for="ci-hypothesis">Гипотеза / боль</label><textarea class="input" rows="2" id="ci-hypothesis" placeholder="Какую боль решаем и почему готовы платить"></textarea></div><div><button type="button" class="btn btn-sm btn-primary" data-action="ci-submit-add">Добавить в воронку</button></div></div>`
-    : (ui.openForm === 'thresholds'
-      ? `<div class="sub-box df-stack-sm"><div class="df-between"><strong>Пороги вердикта GO / WATCH / NO-GO</strong><button type="button" class="btn btn-sm" data-action="ci-close-form">${dfIcon('close', { size: 12 })}</button></div><div class="field-row df-wrap"><div class="field"><label for="ci-th-market">Рынок</label><select class="select" id="ci-th-market">${IDEA_MARKETS.map((m) => `<option value="${m}" ${m === th.market ? 'selected' : ''}>${esc(MKT_LBL[m])}</option>`).join('')}</select></div><div class="field"><label for="ci-th-go">GO мин. балл</label><input class="input mono" id="ci-th-go" type="number" min="40" max="95" value="${esc(th.goMinScore)}" /></div><div class="field"><label for="ci-th-watch">WATCH мин. балл</label><input class="input mono" id="ci-th-watch" type="number" min="20" max="90" value="${esc(th.watchMinScore)}" /></div><div class="field"><label for="ci-th-wtp">Мин. WTP</label><select class="select" id="ci-th-wtp">${WTP_STAGES.map((w) => `<option value="${w}" ${w === th.minWtpStage ? 'selected' : ''}>${w}</option>`).join('')}</select></div><div class="field"><label for="ci-th-risk">Макс. риск</label><input class="input mono" id="ci-th-risk" type="number" min="10" max="100" value="${esc(th.maxRiskScore)}" /></div><div class="field"><label for="ci-th-weeks">Макс. MVP (нед.)</label><input class="input mono" id="ci-th-weeks" type="number" min="1" max="52" value="${esc(th.maxMvpWeeks)}" /></div></div><div><button type="button" class="btn btn-sm btn-primary" data-action="ci-save-thresholds">Сохранить пороги</button></div></div>`
-      : '');
+    : (ui.openForm === 'edit' && sel
+      ? `<div class="sub-box df-stack-sm"><div class="df-between"><strong class="mono">Редактирование ${esc(sel.id)}</strong><button type="button" class="btn btn-sm" data-action="ci-close-form">${dfIcon('close', { size: 12 })}</button></div><div class="field-row df-wrap"><div class="field"><label for="ci-edit-title">Название</label><input class="input" id="ci-edit-title" value="${esc(sel.title || '')}" /></div><div class="field"><label for="ci-edit-market">Рынок</label><select class="select" id="ci-edit-market">${IDEA_MARKETS.map((m) => `<option value="${m}" ${m === sel.market ? 'selected' : ''}>${esc(MKT_LBL[m])}</option>`).join('')}</select></div><div class="field"><label for="ci-edit-mvp-weeks">MVP (нед.)</label><input class="input mono" id="ci-edit-mvp-weeks" type="number" min="1" max="52" value="${esc(sel.estimatedMvpWeeks || 4)}" /></div></div><div class="field-row df-wrap"><div class="field"><label for="ci-edit-audience">Целевая аудитория</label><input class="input" id="ci-edit-audience" value="${esc(sel.targetAudience || '')}" /></div><div class="field"><label for="ci-edit-monetization">Монетизация</label><input class="input" id="ci-edit-monetization" value="${esc(sel.monetizationModel || '')}" /></div></div><div class="field"><label for="ci-edit-hypothesis">Гипотеза / боль</label><textarea class="input" rows="2" id="ci-edit-hypothesis">${esc(sel.hypothesis || '')}</textarea></div><div><button type="button" class="btn btn-sm btn-primary" data-action="ci-submit-edit" data-id="${esc(sel.id)}">Сохранить изменения</button></div></div>`
+      : (ui.openForm === 'thresholds'
+        ? `<div class="sub-box df-stack-sm"><div class="df-between"><strong>Пороги вердикта GO / WATCH / NO-GO</strong><button type="button" class="btn btn-sm" data-action="ci-close-form">${dfIcon('close', { size: 12 })}</button></div><div class="field-row df-wrap"><div class="field"><label for="ci-th-market">Рынок</label><select class="select" id="ci-th-market">${IDEA_MARKETS.map((m) => `<option value="${m}" ${m === th.market ? 'selected' : ''}>${esc(MKT_LBL[m])}</option>`).join('')}</select></div><div class="field"><label for="ci-th-go">GO мин. балл</label><input class="input mono" id="ci-th-go" type="number" min="40" max="95" value="${esc(th.goMinScore)}" /></div><div class="field"><label for="ci-th-watch">WATCH мин. балл</label><input class="input mono" id="ci-th-watch" type="number" min="20" max="90" value="${esc(th.watchMinScore)}" /></div><div class="field"><label for="ci-th-wtp">Мин. WTP</label><select class="select" id="ci-th-wtp">${WTP_STAGES.map((w) => `<option value="${w}" ${w === th.minWtpStage ? 'selected' : ''}>${w}</option>`).join('')}</select></div><div class="field"><label for="ci-th-risk">Макс. риск</label><input class="input mono" id="ci-th-risk" type="number" min="10" max="100" value="${esc(th.maxRiskScore)}" /></div><div class="field"><label for="ci-th-weeks">Макс. MVP (нед.)</label><input class="input mono" id="ci-th-weeks" type="number" min="1" max="52" value="${esc(th.maxMvpWeeks)}" /></div></div><div><button type="button" class="btn btn-sm btn-primary" data-action="ci-save-thresholds">Сохранить пороги</button></div></div>`
+        : ''));
 
   const detailHtml = sel
     ? `<div class="panel"><div class="panel-head"><div class="panel-title mono">${esc(sel.id)} · ${esc(sel.title)}</div><div class="df-row-gap"><span class="pill ${VD_CLS[sel.verdict] || ''}">${esc(sel.verdict)} · ${esc(sel.score)}/100</span><span class="pill">${esc(ST_LBL[sel.stage] || sel.stage)}</span></div></div><div class="panel-body df-stack-md">`
@@ -34,7 +36,7 @@ export function renderCommercialIdeasPanel(dashboard = {}, state = {}) {
       + (Array.isArray(sel.radarSummary?.reasons) && sel.radarSummary.reasons.length ? `<div class="sub-box df-stack-sm"><strong>Обоснование Radar Scout Pro</strong>${sel.radarSummary.reasons.map((r) => `<div class="section-sub">• ${esc(r)}</div>`).join('')}</div>` : '')
       + (sel.miniTzMarkdown ? `<div class="sub-box df-stack-sm"><strong>Черновик Mini-TZ</strong><div class="section-sub mono">${esc(sel.miniTzMarkdown.slice(0, 600))}</div></div>` : '')
       + `<div class="field"><label for="ci-refusal-input">Причина отказа (если в архив)</label><input class="input" id="ci-refusal-input" value="${esc(sel.refusalReason || '')}" placeholder="Слабый WTP / высокая конкуренция" /></div>`
-      + `<div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm btn-primary" data-action="ci-evaluate" data-id="${esc(sel.id)}" ${busy ? 'disabled' : ''}>${dfIcon('search', { size: 12 })} Оценить через Radar</button><button type="button" class="btn btn-sm btn-ok" data-action="ci-handoff-project" data-id="${esc(sel.id)}">${dfIcon('plus', { size: 12 })} В проект + Spec Studio</button><button type="button" class="btn btn-sm" data-action="ci-watchlist" data-id="${esc(sel.id)}">В Watchlist Radar</button><button type="button" class="btn btn-sm" data-action="ci-archive" data-id="${esc(sel.id)}">В архив</button></div>`
+      + `<div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm btn-primary" data-action="ci-evaluate" data-id="${esc(sel.id)}" ${busy ? 'disabled' : ''}>${dfIcon('search', { size: 12 })} Оценить через Radar</button><button type="button" class="btn btn-sm btn-ok" data-action="ci-handoff-project" data-id="${esc(sel.id)}">${dfIcon('plus', { size: 12 })} В проект + Spec Studio</button><button type="button" class="btn btn-sm" data-action="ci-watchlist" data-id="${esc(sel.id)}">В Watchlist Radar</button><button type="button" class="btn btn-sm" data-action="ci-toggle-edit" data-id="${esc(sel.id)}">${dfIcon('edit', { size: 12 })} Изменить</button><button type="button" class="btn btn-sm" data-action="ci-archive" data-id="${esc(sel.id)}">В архив</button><button type="button" class="btn btn-sm btn-danger" data-action="ci-delete" data-id="${esc(sel.id)}">${dfIcon('trash', { size: 12 })} Удалить</button></div>`
       + `</div></div>`
     : '<div class="sub-box df-empty-box"><div class="section-sub">Добавьте коммерческую идею, чтобы оценить её через Radar Scout Pro.</div></div>';
 
@@ -50,6 +52,11 @@ export async function handleCommercialIdeaAction(action, btn, deps = {}) {
   const ui = state.commIdeas;
 
   if (action === 'ci-toggle-add') { ui.openForm = ui.openForm === 'add' ? '' : 'add'; render?.(); return true; }
+  if (action === 'ci-toggle-edit') {
+    if (btn.dataset.id) ui.selectedId = btn.dataset.id;
+    ui.openForm = ui.openForm === 'edit' ? '' : 'edit';
+    render?.(); return true;
+  }
   if (action === 'ci-toggle-thresholds') { ui.openForm = ui.openForm === 'thresholds' ? '' : 'thresholds'; render?.(); return true; }
   if (action === 'ci-close-form') { ui.openForm = ''; render?.(); return true; }
   if (action === 'ci-select') { ui.selectedId = btn.dataset.id || ''; render?.(); return true; }
@@ -82,6 +89,55 @@ export async function handleCommercialIdeaAction(action, btn, deps = {}) {
     const sc = res?.structuredContent || res;
     if (sc?.ok && sc?.item) { ui.openForm = ''; ui.selectedId = sc.item.id; await refreshDashboard?.(true); addToast?.(`Идея ${sc.item.id} добавлена`); }
     else addToast?.(sc?.guidance || 'Не удалось добавить идею', 'err');
+    return true;
+  }
+  if (action === 'ci-submit-edit') {
+    const id = String(btn.dataset.id || ui.selectedId || '').trim();
+    const title = String(document.getElementById('ci-edit-title')?.value || '').trim();
+    if (!id || !title) { addToast?.('Введите название идеи', 'err'); return true; }
+    const estimatedMvpWeeks = parseStrictInt('ci-edit-mvp-weeks', 'MVP (нед.)');
+    if (estimatedMvpWeeks === null) return true;
+    try {
+      const res = await transport.callTool('app_commercial_idea_action', {
+        action: 'update_idea',
+        id,
+        title,
+        hypothesis: String(document.getElementById('ci-edit-hypothesis')?.value || '').trim(),
+        targetAudience: String(document.getElementById('ci-edit-audience')?.value || '').trim(),
+        monetizationModel: String(document.getElementById('ci-edit-monetization')?.value || '').trim(),
+        market: document.getElementById('ci-edit-market')?.value || 'ru_intl',
+        estimatedMvpWeeks,
+      });
+      const sc = res?.structuredContent || res;
+      if (sc?.ok && sc?.item) { ui.openForm = ''; ui.selectedId = sc.item.id; await refreshDashboard?.(true); addToast?.(`Идея ${sc.item.id} обновлена`); }
+      else addToast?.(sc?.guidance || 'Не удалось обновить идею', 'err');
+    } catch (err) {
+      addToast?.(`Ошибка обновления идеи: ${err?.message || err}`, 'err');
+    }
+    return true;
+  }
+  if (action === 'ci-delete') {
+    const id = String(btn.dataset.id || ui.selectedId || '').trim();
+    if (!id) return true;
+    state.confirmModal = {
+      title: `Удалить коммерческую идею ${id}?`,
+      message: 'Запись будет безвозвратно удалена из реестра коммерческих идей.',
+      onConfirm: async () => {
+        try {
+          const res = await transport.callTool('app_commercial_idea_action', { action: 'delete_idea', id });
+          const sc = res?.structuredContent || res;
+          if (sc?.ok) {
+            if (ui.selectedId === id) ui.selectedId = '';
+            if (ui.openForm === 'edit') ui.openForm = '';
+            await refreshDashboard?.(true);
+            addToast?.(`Идея ${id} удалена`);
+          } else addToast?.(sc?.guidance || 'Не удалось удалить идею', 'err');
+        } catch (err) {
+          addToast?.(`Ошибка удаления идеи: ${err?.message || err}`, 'err');
+        }
+      },
+    };
+    render?.();
     return true;
   }
   if (action === 'ci-save-thresholds') {
