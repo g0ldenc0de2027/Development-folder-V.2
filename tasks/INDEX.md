@@ -465,3 +465,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-548 | done | T-548 — Runtime Hardening, Honest Diagnostics, Auto-Reconcile & Hook Noise Guard | [T-548-runtime-hardening-and-auto-reconcile.md](T-548-runtime-hardening-and-auto-reconcile.md) |
 | T-549 | done | T-549 — 100% DF Design Studio 10/10 PREMIUM Coverage (15 Legacy UI Views) | [T-549-ds-audit-100pct-legacy-views.md](T-549-ds-audit-100pct-legacy-views.md) |
 | T-550 | done | T-550 — P0 Hotfix: MCP Fleet Installer (MiMo Schema + --data-dir), Honest UI Errors & Packaging | [T-550-p0-mcp-installer-and-honest-ui.md](T-550-p0-mcp-installer-and-honest-ui.md) |
+| T-551 | done | T-551 — Wave 2: Live ai-dialog (Fleet CLI + kb_recall) & Live spec-studio Boosters (Radar + CLI + Critic) | [T-551-live-ai-dialog-and-spec-boosters.md](T-551-live-ai-dialog-and-spec-boosters.md) |
