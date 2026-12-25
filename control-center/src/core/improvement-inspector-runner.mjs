@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -10,6 +11,108 @@ import {
 import { redactSecrets } from './redaction.mjs';
 
 const execFileAsync = promisify(execFile);
+export const DEFAULT_INSPECTOR_TIMEOUT_MS = 90000;
+const MAX_CMD_SHIM_BYTES = 8192;
+
+function ensureTrailingSep(dirPath) {
+  const s = path.resolve(dirPath);
+  return s.endsWith(path.sep) ? s : `${s}${path.sep}`;
+}
+
+function isRegularNoSymlinkChain(filePath, stopDir = '') {
+  const stop = stopDir ? path.resolve(stopDir).toLowerCase() : '';
+  try {
+    const leaf = fsSync.lstatSync(filePath);
+    if (!leaf.isFile() || leaf.isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  let cur = path.resolve(filePath);
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      if (fsSync.lstatSync(cur).isSymbolicLink()) return false;
+    } catch {
+      return false;
+    }
+    if (stop && cur.toLowerCase() === stop) break;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return true;
+}
+
+const DISALLOWED_NODE_TARGET_EXT_RE = /\.(?:exe|cmd|bat|ps1|vbs|com|msi|dll)$/i;
+
+/**
+ * Resolves Windows bare CLI names without invoking cmd.exe / shell:true.
+ * Follows PATH order per directory (.exe first, then safely unwrapped npm .cmd shims to [node, script, ...args]).
+ */
+export function resolveWindowsCliInvocation(
+  cmd,
+  args = [],
+  { platform = process.platform, pathEnv = process.env.PATH || '', appData = process.env.APPDATA || '' } = {},
+) {
+  const safeCmd = String(cmd || '').trim();
+  const safeArgs = Array.isArray(args) ? args : [];
+  if (platform !== 'win32' || !safeCmd || path.isAbsolute(safeCmd)) {
+    return { cmd: safeCmd, args: safeArgs };
+  }
+  const strippedCmd = safeCmd.replace(/\.(?:cmd|bat)$/i, '');
+  const hasOtherExt = /\.[a-z0-9]+$/i.test(strippedCmd);
+  const dirs = [];
+  const seen = new Set();
+  const pushDir = (raw) => {
+    const d = String(raw || '').trim().replace(/^"+|"+$/g, '');
+    if (!d) return;
+    const key = path.resolve(d).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push(d);
+  };
+  for (const part of String(pathEnv || '').split(';')) pushDir(part);
+  if (appData) pushDir(path.join(appData, 'npm'));
+
+  for (const dir of dirs) {
+    const baseResolved = path.resolve(dir);
+    // 1. Native .exe binary
+    const exeCand = path.join(baseResolved, hasOtherExt ? strippedCmd : `${strippedCmd}.exe`);
+    if (isRegularNoSymlinkChain(exeCand, baseResolved)) {
+      return { cmd: exeCand, args: safeArgs };
+    }
+
+    // 2. Standard npm/pnpm .cmd shim -> unwrap to [process.execPath, scriptPath, ...args]
+    if (!hasOtherExt) {
+      const cmdCand = path.join(baseResolved, `${strippedCmd}.cmd`);
+      if (!isRegularNoSymlinkChain(cmdCand, baseResolved)) continue;
+      let shimText = '';
+      try {
+        const st = fsSync.statSync(cmdCand);
+        if (st.size > MAX_CMD_SHIM_BYTES) continue;
+        shimText = fsSync.readFileSync(cmdCand, 'utf8');
+      } catch {
+        continue;
+      }
+      const m = shimText.match(/"%_prog%"\s+"%~?dp0%\\([^"]+)"/i);
+      if (!m?.[1]) continue;
+      const scriptPath = path.resolve(baseResolved, m[1]);
+      if (DISALLOWED_NODE_TARGET_EXT_RE.test(scriptPath)) continue;
+      const prefix = ensureTrailingSep(baseResolved).toLowerCase();
+      if (!scriptPath.toLowerCase().startsWith(prefix)) continue;
+      if (!isRegularNoSymlinkChain(scriptPath, baseResolved)) continue;
+      try {
+        const realBase = ensureTrailingSep(fsSync.realpathSync(baseResolved)).toLowerCase();
+        const realScript = fsSync.realpathSync(scriptPath);
+        if (!realScript.toLowerCase().startsWith(realBase)) continue;
+        return { cmd: process.execPath, args: [realScript, ...safeArgs] };
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  return { cmd: safeCmd, args: safeArgs };
+}
 
 function cleanChildEnv() {
   const env = { ...process.env };
@@ -25,7 +128,7 @@ function cleanChildEnv() {
 function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRoot = '' } = {}) {
   switch (inspector.id) {
     case 'workbuddy':
-      return { cmd: 'codebuddy', args: ['-p', '--model', inspector.model, '--output-format', 'text', prompt], stdin: '' };
+      return { cmd: 'codebuddy', args: ['-p', '--model', inspector.model, '--output-format', 'text', prompt], stdin: '', closeStdin: true };
     case 'mimo':
       return { cmd: 'mimo', args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt], stdin: '', closeStdin: true };
     case 'deepseek':
@@ -114,7 +217,7 @@ export function extractInspectorVerdict(rawOutput) {
   };
 }
 
-function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = 45000 } = {}) {
+function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -133,14 +236,19 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = 45000 } = {
     });
     const timer = setTimeout(() => {
       if (process.platform === 'win32' && child.pid) {
-        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {});
+        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {
+          finish({ ok: false, stdout, stderr: stderr ? `TIMEOUT: ${stderr.slice(0, 120)}` : 'TIMEOUT', exitCode: 124 });
+        });
       } else {
         try { child.kill('SIGTERM'); } catch { /* ignore kill error */ }
+        finish({ ok: false, stdout, stderr: stderr ? `TIMEOUT: ${stderr.slice(0, 120)}` : 'TIMEOUT', exitCode: 124 });
       }
-      finish({ ok: false, stdout, stderr: 'TIMEOUT', exitCode: 124 });
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => { if (stdout.length < 262144) stdout += String(chunk); });
     child.stderr?.on('data', (chunk) => { if (stderr.length < 65536) stderr += String(chunk); });
+    child.stdin?.on('error', (err) => {
+      if (err?.code !== 'EPIPE' && !stderr) stderr = err?.message || 'STDIN_ERROR';
+    });
     child.on('error', (err) => {
       clearTimeout(timer);
       finish({ ok: false, stdout, stderr: err?.message || 'SPAWN_ERROR', exitCode: 127 });
@@ -154,12 +262,13 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = 45000 } = {
   });
 }
 
-async function defaultCliExecutor(inv, { cwd = '', timeoutMs = 45000 } = {}) {
-  if (inv.closeStdin || inv.stdin) {
-    return runWithStdin(inv.cmd, inv.args, { stdin: inv.stdin || '', cwd, timeoutMs });
+async function defaultCliExecutor(inv, { cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS } = {}) {
+  const resolved = resolveWindowsCliInvocation(inv.cmd, inv.args);
+  if (inv.closeStdin || inv.stdin || process.platform === 'win32') {
+    return runWithStdin(resolved.cmd, resolved.args, { stdin: inv.stdin || '', cwd, timeoutMs });
   }
   try {
-    const res = await execFileAsync(inv.cmd, inv.args, {
+    const res = await execFileAsync(resolved.cmd, resolved.args, {
       cwd: cwd || undefined,
       env: cleanChildEnv(),
       windowsHide: true,
@@ -185,7 +294,7 @@ export async function runBlindTribunal({
   maxInspectors = 2,
   cwd = '',
   pluginRoot = '',
-  timeoutMs = 45000,
+  timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS,
   cliExecutor = null,
 } = {}) {
   const prompt = buildBlindInspectionPrompt(item, kbCheck);
