@@ -9,6 +9,20 @@ export const BRIDGE_CHANNELS = Object.freeze([
   'cockpit:status', 'arbiter:summary', 'telemetry:read', 'kb:search', 'control:ping',
 ]);
 
+export const DESKTOP_ALLOWED_UI_TOOLS = Object.freeze([
+  'app_get_dashboard',
+  'app_project_analytics_query',
+  'app_kb_action',
+  'app_read_log',
+  'app_check_cli_freshness',
+  'app_scan_free_models',
+]);
+
+export const DESKTOP_SUPPORTED_MINIMAL_TABS = Object.freeze([
+  'today',
+  'projects',
+]);
+
 export const LAN_FORBIDDEN_ROUTES = Object.freeze([
   '/api/shutdown', '/api/restart', '/api/lifecycle', '/api/lifecycle/stop',
   '/api/lifecycle/reload',
@@ -651,6 +665,8 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
     hostMode: 'desktop',
     hostCapabilities: {
       kbActions: ['vault_inspect', 'recall'],
+      allowedTools: DESKTOP_ALLOWED_UI_TOOLS,
+      supportedMinimalTabs: DESKTOP_SUPPORTED_MINIMAL_TABS,
       hasUsageEconomics: false,
       hasDesignSystem: false,
       hasLocalKb: false,

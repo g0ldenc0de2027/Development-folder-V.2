@@ -5,7 +5,7 @@ import { buildAnalyticsExportRows, formatAnalyticsCsv } from './fleet-analytics.
 import { handleSkillsRules, prepareOperatorTicket } from './skills-rules.mjs';
 import { OPERATOR_SCREENS } from './operator-desk-view.mjs';
 import { handleFleetEconomicsAction } from './fleet-economics-panel.mjs';
-import { bindDualModeFormListeners, handleDualModeClickAction } from './dual-mode-click-actions.mjs';
+import { bindDualModeFormListeners, handleDualModeClickAction, handleDualModeCmdkAction } from './dual-mode-click-actions.mjs';
 import { bindLocalKbBrainListeners, handleLocalKbBrainAction } from './local-kb-brain.mjs';
 import { openBackupFolderModalState } from './backup-folder-modal.mjs';
 
@@ -150,6 +150,7 @@ export function registerAppClickHandler({
           else setActiveTab('todo-planner');
           return render();
         }
+        if (await handleDualModeCmdkAction(kind, btn, { state, transport, refreshDashboard, render, addToast, setActiveTab })) return;
         if (kind === 'open-shared-kb') {
           state.sharedKbModalOpen = true;
           return render();

@@ -3,6 +3,7 @@ import { handleAiDialogAction } from './ai-dialog-view.mjs';
 import { handleCreateProjectAction } from './create-project-view.mjs';
 import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
+import { handleMimoGatewayAction } from './mimo-gateway-panel.mjs';
 import { handleBackupFolderAction } from './backup-folder-modal.mjs';
 import { handleCodeGraphAction } from './code-graph-panel.mjs';
 import { handleCommercialIdeaAction } from './commercial-ideas-panel.mjs';
@@ -112,6 +113,48 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
   });
 }
 
+export async function handleDualModeCmdkAction(kind, _btn, deps = {}) {
+  const { state, transport, refreshDashboard, render, addToast, setActiveTab } = deps;
+  const desktopBlocked = new Set(['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit', 'run-shelfware-audit']);
+  if (state.dashboard?.hostMode === 'desktop' && desktopBlocked.has(kind)) {
+    addToast?.('Действие недоступно в read-only Desktop режиме', 'warn');
+    return true;
+  }
+  if (kind === 'open-code-graph') {
+    state.operatorMode = false; state.createProjectMode = false;
+    if (state.viewMode === 'minimal') { state.minimalTab = 'spec-studio'; state.specStudioMode = false; }
+    else { state.specStudioMode = true; }
+    render?.();
+    return true;
+  }
+  if (kind === 'open-mcp-installer') {
+    state.operatorMode = false; state.createProjectMode = false; state.specStudioMode = false;
+    if (state.viewMode === 'minimal') {
+      state.viewMode = 'advanced';
+      try { window.localStorage?.setItem('df-cc-view-mode', 'advanced'); } catch {}
+    }
+    setActiveTab('fleet-models');
+    render?.();
+    return true;
+  }
+  if (kind === 'open-improvement-journal') {
+    state.operatorMode = false; state.createProjectMode = false; state.specStudioMode = false;
+    if (state.viewMode === 'minimal') state.minimalTab = 'improvements';
+    else setActiveTab('improvement-journal');
+    render?.();
+    return true;
+  }
+  if (kind === 'run-nightly-audit' || kind === 'run-shelfware-audit') {
+    state.operatorMode = false; state.createProjectMode = false; state.specStudioMode = false;
+    if (state.viewMode === 'minimal') state.minimalTab = 'improvements';
+    else setActiveTab('improvement-journal');
+    render?.();
+    const impAction = kind === 'run-nightly-audit' ? 'imp-run-nightly' : 'imp-run-shelfware';
+    return await handleImprovementJournalAction(impAction, { dataset: {} }, { state, transport, refreshDashboard, render, addToast });
+  }
+  return false;
+}
+
 export async function handleDualModeClickAction(action, btn, deps = {}) {
   const { state, transport, refreshDashboard, render, addToast, setActiveTab } = deps;
   if (action === 'set-view-mode') {
@@ -191,6 +234,9 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   }
   if (action.startsWith('mcp-install-')) {
     return await handleMcpInstallerAction(action, btn, { state, transport, refreshDashboard, render, addToast });
+  }
+  if (action.startsWith('mimo-gw-')) {
+    return await handleMimoGatewayAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('cg-')) {
     return await handleCodeGraphAction(action, btn, { state, transport, refreshDashboard, render, addToast });

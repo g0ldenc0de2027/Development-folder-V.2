@@ -271,6 +271,32 @@ test('T-533: Spec Studio UI renders cleanly in both modes, escapes XSS, passes A
   const minHtml = renderMinimalWorkspace(dash, { viewMode: 'minimal', minimalTab: 'spec-studio' });
   assert.ok(minHtml.includes('data-spec-studio="wave1"'));
 
+  // T-544: dry-run lint_spec & check_worktree buttons and handlers
+  const { handleSpecStudioAction } = await import('../src/ui/views/spec-studio-view.mjs');
+  const specHtml = renderSpecStudioView(dash, { specStudio: { subTab: 'spec' } });
+  assert.ok(specHtml.includes('data-action="ss-lint-spec"'));
+  assert.ok(specHtml.includes('data-action="ss-check-worktree"'));
+  const calledActions = [];
+  const ssState = { dashboard: dash, specStudio: { subTab: 'spec', specDraft: '# Draft' } };
+  const fakeDeps = {
+    state: ssState,
+    transport: {
+      async callTool(_name, payload) {
+        calledActions.push(payload.action);
+        if (payload.action === 'lint_spec') return { ok: true, lint: { score: 88, minScore: 90, counts: { BLOCKER: 0, ERROR: 1, WARN: 0 }, findings: [], gateEligible: false } };
+        if (payload.action === 'check_worktree') return { ok: true, worktree: { inGitRepo: true, branch: 'feat-test', mismatch: false } };
+        return { ok: true };
+      },
+    },
+    render: () => {},
+    addToast: () => {},
+  };
+  await handleSpecStudioAction('ss-lint-spec', { dataset: {} }, fakeDeps);
+  await handleSpecStudioAction('ss-check-worktree', { dataset: {} }, fakeDeps);
+  assert.deepEqual(calledActions, ['lint_spec', 'check_worktree']);
+  assert.equal(ssState.specStudio.snapshot.lint.score, 88);
+  assert.equal(ssState.specStudio.snapshot.worktree.branch, 'feat-test');
+
   for (const rel of ['src/ui/app.mjs', 'src/ui/views/app-click-handler.mjs', 'src/ui/views/spec-studio-view.mjs', 'src/core/spec-studio-engine.mjs', 'src/modules/spec-studio.mjs']) {
     const lines = (await fs.readFile(path.join(CC_ROOT, rel), 'utf8')).split('\n').length;
     assert.ok(lines <= 1500, `${rel} exceeded 1500 LOC (${lines})`);

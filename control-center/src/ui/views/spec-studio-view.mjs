@@ -109,7 +109,7 @@ function renderSpecTab(snap, ss) {
     <div class="panel"><div class="panel-head"><div class="panel-title">Редактор spec/SPEC.md</div><div class="df-row-gap df-wrap">${irMeta ? `<span class="pill mono" title="Однонаправленный слепок spec-ir.v1.json">IR ${esc(irMeta.specSha256)} · REQ:${esc(irMeta.reqCount)}</span>` : ''}<button type="button" class="btn btn-sm" data-action="ss-generate-spec">${dfIcon('wand', { size: 12 })} Сгенерировать черновик</button><button type="button" class="btn btn-sm" data-action="ss-save-spec">Сохранить и проверить</button><button type="button" class="btn btn-sm btn-ok" data-action="ss-approve-g4" ${!snap.hasSpec ? 'disabled' : ''}>${dfIcon('shield-check', { size: 12 })} Утвердить Baseline (G4)</button></div></div>
     <div class="panel-body df-stack-sm"><label class="sr-only" for="ss-spec-editor">Содержимое SPEC.md</label><textarea class="input mono df-ss-editor" id="ss-spec-editor" rows="12" placeholder="Нажмите «Сгенерировать черновик» или вставьте готовый SPEC.md...">${esc(specVal)}</textarea>${snap.hasBaselineDrift ? `<div class="df-ss-warning df-inline-ico">${dfIcon('alert-triangle', { size: 13 })} Обнаружено расхождение с последним Baseline (${esc(snap.baseline?.baselineId || '')}). Оформите CR-NNN во вкладке «Трассировка и CR».</div>` : ''}</div></div>
     <div class="split-2">
-      <div class="panel"><div class="panel-head"><div class="panel-title">Spec Linter v2</div><div class="df-row-gap"><span class="pill ${lint.gateEligible ? 'pill-ok' : 'pill-warn'}">${esc(lint.score)}/${esc(lint.minScore)}</span><span class="section-sub mono">B:${esc(lint.counts?.BLOCKER || 0)} · E:${esc(lint.counts?.ERROR || 0)} · W:${esc(lint.counts?.WARN || 0)}</span></div></div><div class="panel-body">${findingsHtml}</div></div>
+      <div class="panel"><div class="panel-head"><div class="panel-title">Spec Linter v2</div><div class="df-row-gap"><span class="pill ${lint.gateEligible ? 'pill-ok' : 'pill-warn'}">${esc(lint.score)}/${esc(lint.minScore)}</span><span class="section-sub mono">B:${esc(lint.counts?.BLOCKER || 0)} · E:${esc(lint.counts?.ERROR || 0)} · W:${esc(lint.counts?.WARN || 0)}</span><button type="button" class="btn btn-sm" data-action="ss-lint-spec">${dfIcon('shield-check', { size: 12 })} Проверить линтером</button></div></div><div class="panel-body">${findingsHtml}</div></div>
       <div class="panel"><div class="panel-head"><div class="panel-title">Динамические границы (${esc(boundaries.count || 0)})</div><button type="button" class="btn btn-sm" data-action="ss-detect-boundaries">${dfIcon('search', { size: 12 })} Сканировать</button></div><div class="panel-body">${boundHtml}</div></div>
     </div>
   </div>`;
@@ -167,6 +167,7 @@ export function renderSpecStudioView(dashboard = {}, state = {}) {
         <span class="pill pill-info">${esc(lcLabel)}</span>
         <span class="pill ${risk.effectiveProfile === 'Full' ? 'pill-danger' : (risk.effectiveProfile === 'Standard' ? 'pill-warn' : 'pill-ok')}">Профиль: ${esc(risk.effectiveProfile)}</span>
         ${wt.inGitRepo ? `<span class="pill mono">${esc(wt.branch || 'HEAD')}</span>` : ''}
+        <button type="button" class="btn btn-sm" data-action="ss-check-worktree" aria-label="Проверить состояние git worktree">${dfIcon('git-pull-request', { size: 12 })} Worktree</button>
         <button type="button" class="btn btn-sm" data-action="ss-refresh" aria-label="Обновить состояние Spec Studio">${dfIcon('refresh', { size: 12 })} Обновить</button>
       </div>
     </div>
@@ -344,6 +345,39 @@ export async function handleSpecStudioAction(action, btn, deps = {}) {
     applyResSnapshot(state, res);
     render?.();
     addToast?.(res?.ok ? 'SPEC.md сохранён и проверен' : (res?.guidance || 'Ошибка сохранения'), res?.ok ? 'ok' : 'err');
+    return true;
+  }
+
+  if (action === 'ss-lint-spec') {
+    try {
+      const res = await call({ action: 'lint_spec', specText: state.specStudio.specDraft ?? '' });
+      if (res?.ok && res?.lint) {
+        state.specStudio.snapshot = { ...(state.specStudio.snapshot || {}), lint: res.lint };
+        const errs = (res.lint.counts?.BLOCKER || 0) + (res.lint.counts?.ERROR || 0);
+        addToast?.(`Linter (dry-run): ${res.lint.score}/${res.lint.minScore} · ошибок: ${errs}`, res.lint.gateEligible ? 'ok' : 'warn');
+      } else {
+        addToast?.(res?.guidance || 'Не удалось проверить черновик SPEC.md', 'err');
+      }
+    } catch (err) {
+      addToast?.(`Ошибка линтера SPEC.md: ${err?.message || err}`, 'err');
+    }
+    render?.();
+    return true;
+  }
+
+  if (action === 'ss-check-worktree') {
+    try {
+      const res = await call({ action: 'check_worktree' });
+      if (res?.ok && res?.worktree) {
+        state.specStudio.snapshot = { ...(state.specStudio.snapshot || {}), worktree: res.worktree };
+        addToast?.(res.worktree.mismatch ? `Worktree mismatch: ${res.worktree.warning}` : `Worktree OK (${res.worktree.branch || 'no-git'})`, res.worktree.mismatch ? 'warn' : 'ok');
+      } else {
+        addToast?.(res?.guidance || 'Не удалось проверить worktree', 'err');
+      }
+    } catch (err) {
+      addToast?.(`Ошибка проверки worktree: ${err?.message || err}`, 'err');
+    }
+    render?.();
     return true;
   }
 

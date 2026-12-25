@@ -47,6 +47,41 @@ test('verify-no-shelfware detects injected orphan module and dead UI data-action
   });
 });
 
+test('verify-no-shelfware v2 catches dead script islands, self-test-only calls, unwired tools, and baseline ceiling growth', async () => {
+  const modUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts', 'verify-no-shelfware.mjs')).href;
+  const { scanNoShelfware } = await import(modUrl);
+
+  await withTempDir(async (tmp) => {
+    await fs.mkdir(path.join(tmp, 'control-center', 'src', 'server'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'control-center', 'src', 'modules'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'control-center', 'src', 'ui'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'scripts'), { recursive: true });
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'server', 'mcp-server.mjs'), "import '../modules/demo.mjs';\n");
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'modules', 'demo.mjs'), "export const t = { name: 'app_ghost_tool' };\n");
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'ui', 'app.mjs'), 'export const ok = true;\n');
+    await fs.writeFile(path.join(tmp, 'control-center', 'capabilities.json'), JSON.stringify({ modules: [], modelOnlyTools: [] }));
+    await fs.writeFile(path.join(tmp, 'scripts', 'install-control-center.ps1'), "Copy-Item 'src'\n");
+    await fs.writeFile(path.join(tmp, 'scripts', 'quality-gate.ps1'), "node scripts/only-selftest.mjs --self-test\n");
+    await fs.writeFile(path.join(tmp, 'scripts', 'only-selftest.mjs'), '// self-test only\n');
+    await fs.writeFile(path.join(tmp, 'scripts', 'island-a.mjs'), "import './island-b.mjs';\n");
+    await fs.writeFile(path.join(tmp, 'scripts', 'island-b.mjs'), "import './island-a.mjs';\n");
+    const baseFile = path.join(tmp, 'baseline.json');
+    await fs.writeFile(baseFile, JSON.stringify({ maxAllowedUnwired: 1, allowedUnwired: ['scripts/island-a.mjs', 'scripts/island-b.mjs'] }));
+
+    const report = scanNoShelfware(tmp, baseFile);
+    assert.equal(report.status, 'fail');
+    assert.ok(report.regressions.some((r) => r.id === 'scripts/only-selftest.mjs'));
+    assert.ok(report.regressions.some((r) => r.id === 'tool-undocumented:app_ghost_tool'));
+    assert.ok(report.regressions.some((r) => r.id === 'tool-unwired:app_ghost_tool'));
+    assert.ok(report.regressions.some((r) => r.id === 'baseline-ceiling-exceeded:2>1'));
+
+    // Without baseline, dead island scripts must both be flagged as unwired
+    const noBase = scanNoShelfware(tmp, '');
+    assert.ok(noBase.regressions.some((r) => r.id === 'scripts/island-a.mjs'));
+    assert.ok(noBase.regressions.some((r) => r.id === 'scripts/island-b.mjs'));
+  });
+});
+
 test('real repo passes No-Shelfware ratchet and wires evidence-read-model + cross-ide-worktree-reader', async () => {
   const modUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts', 'verify-no-shelfware.mjs')).href;
   const { scanNoShelfware } = await import(modUrl);
@@ -54,7 +89,9 @@ test('real repo passes No-Shelfware ratchet and wires evidence-read-model + cros
   assert.equal(report.status, 'pass');
   assert.equal(report.totals.unwired, 0);
   assert.equal(report.totals.deadUiActions, 0);
+  assert.equal(report.totals.unwiredTools, 0);
   assert.equal(report.bySubsystem['control-center']?.unwired ?? 0, 0);
+  assert.equal(report.bySubsystem['control-center-tools']?.unwired ?? 0, 0);
 
   const specMod = createSpecGateSecurityModule();
   const specSum = await specMod.getSummary({ roots: { v2Root: REPO_ROOT } });
