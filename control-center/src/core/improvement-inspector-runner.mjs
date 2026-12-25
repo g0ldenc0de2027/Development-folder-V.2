@@ -125,10 +125,15 @@ function cleanChildEnv() {
   return env;
 }
 
-function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRoot = '' } = {}) {
+export function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRoot = '' } = {}) {
   switch (inspector.id) {
     case 'workbuddy':
-      return { cmd: 'codebuddy', args: ['-p', '--model', inspector.model, '--output-format', 'text', prompt], stdin: '', closeStdin: true };
+      return {
+        cmd: 'codebuddy',
+        args: ['-p', '--model', inspector.model, '--tools', '', '--max-turns', '1', '--output-format', 'text', prompt],
+        stdin: '',
+        closeStdin: true,
+      };
     case 'mimo':
       return { cmd: 'mimo', args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt], stdin: '', closeStdin: true };
     case 'deepseek':
@@ -173,16 +178,46 @@ function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRoot = ''
 export function extractInspectorVerdict(rawOutput) {
   const text = redactSecrets(String(rawOutput ?? '')).trim();
   if (!text) {
-    return { ok: false, verdict: 'NEEDS_EVIDENCE', confidence: 0, rationale: 'Пустой ответ инспектора.', risks: [] };
+    return { ok: false, verdict: 'NEEDS_EVIDENCE', confidence: 0, rationale: 'Пустой ответ инспектора.', risks: [], tokensUsed: 0, costUsd: 0 };
   }
 
+  let tokensUsed = 0;
+  let costUsd = 0;
+  const ndjsonTextParts = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const evt = JSON.parse(trimmed);
+      if (evt?.type === 'text' && typeof evt?.part?.text === 'string') {
+        ndjsonTextParts.push(evt.part.text);
+      } else if (evt?.type === 'step_finish') {
+        const t = Number(evt?.part?.tokens?.total);
+        const c = Number(evt?.part?.cost);
+        if (Number.isFinite(t) && t > 0) tokensUsed = Math.min(1e8, tokensUsed + Math.min(1e7, Math.round(t)));
+        if (Number.isFinite(c) && c > 0) costUsd = Math.min(1e5, costUsd + Math.min(1e4, c));
+      }
+    } catch {
+      // Not a JSON event line — ignore cleanly
+    }
+  }
+
+  const pushSnippets = (arr, s) => {
+    const src = String(s || '').trim();
+    if (!src) return;
+    arr.push(src);
+    const fenced = src.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]) arr.push(fenced[1].trim());
+    const firstBrace = src.indexOf('{');
+    const lastBrace = src.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) arr.push(src.slice(firstBrace, lastBrace + 1));
+  };
+
   const candidates = [];
-  candidates.push(text);
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) candidates.push(fenced[1].trim());
-  const firstBrace = text.indexOf('{');
-  const lastBrace = text.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) candidates.push(text.slice(firstBrace, lastBrace + 1));
+  if (ndjsonTextParts.length > 0) {
+    pushSnippets(candidates, ndjsonTextParts.join(''));
+  }
+  pushSnippets(candidates, text);
 
   for (const cand of candidates) {
     try {
@@ -201,6 +236,8 @@ export function extractInspectorVerdict(rawOutput) {
           confidence: Number.isFinite(conf) ? Math.max(0, Math.min(1, conf)) : 0.6,
           rationale: String(inner?.rationale || '').trim().slice(0, 1000) || 'Вердикт без комментария.',
           risks: Array.isArray(inner?.risks) ? inner.risks.map((r) => String(r).slice(0, 200)).slice(0, 6) : [],
+          tokensUsed,
+          costUsd,
         };
       }
     } catch {
@@ -214,6 +251,8 @@ export function extractInspectorVerdict(rawOutput) {
     confidence: 0,
     rationale: `Не удалось разобрать JSON-вердикт: ${text.slice(0, 180)}`,
     risks: [],
+    tokensUsed,
+    costUsd,
   };
 }
 

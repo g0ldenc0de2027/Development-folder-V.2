@@ -16,14 +16,15 @@ import {
 } from '../src/core/improvement-journal-logic.mjs';
 import { ImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
 import {
+  buildInspectorInvocation,
   DEFAULT_INSPECTOR_TIMEOUT_MS,
   extractInspectorVerdict,
   resolveWindowsCliInvocation,
   runBlindTribunal,
 } from '../src/core/improvement-inspector-runner.mjs';
 import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
-import { createImprovementJournalModule } from '../src/modules/improvement-journal.mjs';
-import { renderImprovementJournalView } from '../src/ui/views/improvement-journal-view.mjs';
+import { createImprovementJournalModule, readNightlyScheduleStatus } from '../src/modules/improvement-journal.mjs';
+import { handleImprovementJournalAction, renderImprovementJournalView } from '../src/ui/views/improvement-journal-view.mjs';
 import { MINIMAL_TABS, renderMinimalWorkspace } from '../src/ui/views/minimal-mode-view.mjs';
 
 async function withTempDir(fn) {
@@ -395,4 +396,128 @@ test('T-541 resolveWindowsCliInvocation resolves .exe, unwraps npm .cmd shims sa
       );
     }
   });
+});
+
+test('T-543 fast blind tribunal parses MiMo NDJSON stream, uses WorkBuddy --tools "" --max-turns 1, runs run_nightly_audit & renders UI button', async () => {
+  // 1. WorkBuddy fast flags (no repo tool-scan)
+  const wbInv = buildInspectorInvocation({ id: 'workbuddy', model: 'hy4.1-flash' }, 'blind prompt');
+  assert.ok(wbInv.args.includes('--tools'));
+  assert.equal(wbInv.args[wbInv.args.indexOf('--tools') + 1], '');
+  assert.ok(wbInv.args.includes('--max-turns'));
+  assert.equal(wbInv.args[wbInv.args.indexOf('--max-turns') + 1], '1');
+  assert.equal(wbInv.closeStdin, true);
+
+  // 2. Real MiMo NDJSON stream parsing with tokens/cost extraction
+  const mimoStream = [
+    JSON.stringify({ type: 'step_start', part: { type: 'step-start' } }),
+    JSON.stringify({ type: 'text', part: { type: 'text', text: '{"verdict":"APPROVE","confidence":0.88,"rationale":"Настоящая гонка","risks":["низкий"]}' } }),
+    JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', reason: 'stop', tokens: { total: 1234 }, cost: 0.0025 } }),
+  ].join('\n');
+  const parsed = extractInspectorVerdict(mimoStream);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.verdict, 'APPROVE');
+  assert.equal(parsed.confidence, 0.88);
+  assert.equal(parsed.tokensUsed, 1234);
+  assert.equal(parsed.costUsd, 0.0025);
+
+  // 3. run_nightly_audit auth + execution
+  assert.equal(resolveToolAuthClass('app_improvement_journal_action', { action: 'run_nightly_audit' }).authClass, 'authenticated-write');
+  const repoRoot = process.env.DF_CONTROL_V2_ROOT ? path.resolve(process.env.DF_CONTROL_V2_ROOT) : path.resolve(import.meta.dirname, '..', '..');
+  await withTempDir(async (tmp) => {
+    const mod = createImprovementJournalModule({
+      cliExecutor: async () => ({ ok: true, stdout: mimoStream }),
+    });
+    const handler = mod.tools[0].handler;
+    const ctx = {
+      roots: { dataDir: tmp, v2Root: repoRoot, kbRoot: '', kbVaultStatus: 'disconnected' },
+      store: { async appendOperatorAudit() { return true; } },
+    };
+    const res = await handler({ action: 'run_nightly_audit', tier: 'cheap', maxItems: 1, maxInspectors: 2, seed: true }, ctx);
+    assert.equal(res.ok, true);
+    assert.equal(res.shelfware.ok, true);
+    assert.equal(res.inspection.inspectedCount, 1);
+    assert.equal(res.inspection.results[0].verdict, 'APPROVE');
+    assert.ok(res.stats.total >= 1);
+  });
+
+  // 4. UI renders schedule badge, Nightly Audit button, and summary banner without inline styles or XSS
+  const html = renderImprovementJournalView({
+    summaries: {
+      'improvement-journal': {
+        stats: { total: 1, fastFixed: 0, awaitingDecision: 1, inspectionsCount: 1, byKbTier: {}, projects: [] },
+        items: [],
+        nightlySchedule: { configured: true, sidecarId: 'df-nightly-improvement-audit', displayName: 'DF Nightly Improvement Audit', scheduleLabel: '03:00 MSK' },
+      },
+    },
+  }, {
+    impJournal: {
+      nightlySummary: { ok: true, ranAtUtc: '2026-12-25T08:00:00Z', shelfware: { totals: { live: 249, unwired: 0 } }, seeded: { createdCount: 2 }, inspection: { inspectedCount: 1, unavailableCount: 0 } },
+    },
+  });
+  assert.equal(html.includes('data-action="imp-run-nightly"'), true);
+  assert.equal(html.includes('03:00 MSK'), true);
+  assert.equal(html.includes('Ночной аудит (Free)'), true);
+  assert.equal(html.includes('style='), false);
+
+  // 5. NDJSON split chunks, malformed line, huge token/cost clamping, and unparseable fallback telemetry
+  const splitStream = [
+    '{broken-line',
+    JSON.stringify({ type: 'text', part: { type: 'text', text: '{"verdict":"REJECT","confi' } }),
+    JSON.stringify({ type: 'text', part: { type: 'text', text: 'dence":0.7,"rationale":"Дубль","risks":[]}' } }),
+    JSON.stringify({ type: 'step_finish', part: { tokens: { total: 1e308 }, cost: 1e308 } }),
+  ].join('\n');
+  const splitParsed = extractInspectorVerdict(splitStream);
+  assert.equal(splitParsed.ok, true);
+  assert.equal(splitParsed.verdict, 'REJECT');
+  assert.equal(Number.isFinite(splitParsed.tokensUsed) && splitParsed.tokensUsed <= 1e8, true);
+  assert.equal(Number.isFinite(splitParsed.costUsd) && splitParsed.costUsd <= 1e5, true);
+
+  const badVerdictStream = [
+    JSON.stringify({ type: 'text', part: { type: 'text', text: 'not valid json verdict' } }),
+    JSON.stringify({ type: 'step_finish', part: { tokens: { total: 42 }, cost: 0.001 } }),
+  ].join('\n');
+  const badParsed = extractInspectorVerdict(badVerdictStream);
+  assert.equal(badParsed.ok, false);
+  assert.equal(badParsed.tokensUsed, 42);
+  assert.equal(badParsed.costUsd, 0.001);
+
+  // 6. All-unavailable inspectors must produce honest ok:false, inspectedCount:0, unavailableCount:1
+  await withTempDir(async (tmp) => {
+    const mod = createImprovementJournalModule({
+      cliExecutor: async () => ({ ok: false, stderr: 'TIMEOUT' }),
+    });
+    const res = await mod.tools[0].handler({ action: 'run_nightly_audit', tier: 'cheap', maxItems: 1, maxInspectors: 2, seed: true }, {
+      roots: { dataDir: tmp, v2Root: repoRoot, kbRoot: '', kbVaultStatus: 'disconnected' },
+      store: { async appendOperatorAudit() { return true; } },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.inspection.inspectedCount, 0);
+    assert.equal(res.inspection.unavailableCount, 1);
+
+    // 7. readNightlyScheduleStatus rejects oversized file
+    const scDir = path.join(tmp, '.gemini', 'config', 'sidecars', 'df-nightly-improvement-audit');
+    await fs.mkdir(scDir, { recursive: true });
+    await fs.writeFile(path.join(scDir, 'sidecar.json'), 'x'.repeat(40000));
+    assert.equal(readNightlyScheduleStatus({ homeDir: tmp }).configured, false);
+  });
+
+  // 8. Double-click guard & XSS escaping on schedule badge
+  let calls = 0;
+  await handleImprovementJournalAction('imp-run-nightly', {}, {
+    state: { impJournal: { nightlyBusy: true } },
+    transport: { async callTool() { calls += 1; return { ok: true }; } },
+  });
+  assert.equal(calls, 0);
+
+  const xssHtml = renderImprovementJournalView({
+    summaries: {
+      'improvement-journal': {
+        stats: { total: 0, fastFixed: 0, awaitingDecision: 0, inspectionsCount: 0, byKbTier: {}, projects: [] },
+        items: [],
+        nightlySchedule: { configured: true, displayName: '<img src=x>', scheduleLabel: '<script>alert(1)</script>' },
+      },
+    },
+  }, {});
+  assert.equal(xssHtml.includes('<script>alert(1)</script>'), false);
+  assert.equal(xssHtml.includes('<img src=x>'), false);
 });

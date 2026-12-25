@@ -75,9 +75,19 @@ export function renderImprovementJournalView(dashboard = {}, state = {}) {
   const hydrated = ui.selectedDetail && ui.selectedDetail.id === selectedId ? ui.selectedDetail : items.find((x) => x.id === selectedId) || null;
   const projects = Array.isArray(stats.projects) ? stats.projects : [];
   const kbCount = (stats.byKbTier?.local_kb || 0) + (stats.byKbTier?.shared_kb_quarantine || 0) + (stats.byKbTier?.shared_kb_promoted || 0);
+  const sched = sum.nightlySchedule || {};
+  const ns = ui.nightlySummary || null;
+  const nsTime = ns?.ranAtUtc ? String(ns.ranAtUtc).slice(11, 16) : '';
+  const schedPill = sched.configured
+    ? `<span class="pill pill-info df-inline-ico" title="${esc(sched.displayName || 'Ночной аудит')}">${dfIcon('clock', { size: 12 })} ${esc(sched.scheduleLabel || '03:00 MSK')}</span>`
+    : '';
+  const nightlyBanner = ns
+    ? `<div class="sub-box df-between df-wrap"><div class="section-sub mono">Ночной аудит${nsTime ? ` (${esc(nsTime)} UTC)` : ''}: живые <b>${esc(ns.shelfware?.totals?.live ?? 0)}</b> · регрессии <b>${esc(ns.shelfware?.totals?.unwired ?? 0)}</b> · новых <b>${esc(ns.seeded?.createdCount ?? 0)}</b> · проверено ИИ <b>${esc(ns.inspection?.inspectedCount ?? 0)}</b>${(ns.inspection?.unavailableCount || 0) > 0 ? ` · недоступно <b>${esc(ns.inspection.unavailableCount)}</b>` : ''}</div><span class="pill ${ns.ok ? 'pill-ok' : 'pill-warn'}">${ns.ok ? 'OK' : 'CHECK'}</span></div>`
+    : '';
 
-  return `<div class="df-min-page" data-improvement-journal="v1"><div class="df-min-head"><div><h2 class="df-h2 df-inline-ico">${dfIcon('sparkles')} Журнал улучшений</h2><div class="section-sub">Fast-Fix сразу на месте · серьёзное и аудиты → фильтр БЗ (0 ток.) → слепой трибунал ИИ → память KB2 / Общая БЗ.</div></div><div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm" data-action="imp-run-shelfware">${dfIcon('search', { size: 12 })} Аудит модулей</button><button type="button" class="btn btn-sm" data-action="imp-seed-shelfware">${dfIcon('database', { size: 12 })} Внести в Журнал</button><button type="button" class="btn btn-sm btn-primary" data-action="imp-toggle-add">${dfIcon('plus', { size: 12 })} Находка</button><button type="button" class="btn btn-sm" data-action="imp-toggle-import">${dfIcon('file-code', { size: 12 })} Импорт аудита ИИ</button></div></div>`
-    + (ui.shelfwareSummary ? `<div class="sub-box df-between df-wrap"><div class="section-sub mono">No-Shelfware: живые <b>${esc(ui.shelfwareSummary.totals?.live ?? 0)}</b> · спящие <b>${esc(ui.shelfwareSummary.totals?.sleeping ?? 0)}</b> · регрессии <b>${esc(ui.shelfwareSummary.totals?.unwired ?? 0)}</b> · мёртвые UI-кнопки <b>${esc(ui.shelfwareSummary.totals?.deadUiActions ?? 0)}</b></div><span class="pill ${ui.shelfwareSummary.status === 'pass' ? 'pill-ok' : 'pill-warn'}">${ui.shelfwareSummary.status === 'pass' ? 'PASS' : 'CHECK'}</span></div>` : '')
+  return `<div class="df-min-page" data-improvement-journal="v1"><div class="df-min-head"><div><h2 class="df-h2 df-inline-ico">${dfIcon('sparkles')} Журнал улучшений</h2><div class="section-sub">Fast-Fix сразу на месте · серьёзное и аудиты → фильтр БЗ (0 ток.) → слепой трибунал ИИ → память KB2 / Общая БЗ.</div></div><div class="df-row-gap df-wrap">${schedPill}<button type="button" class="btn btn-sm btn-primary" data-action="imp-run-nightly" ${ui.nightlyBusy ? 'disabled' : ''}>${dfIcon('moon', { size: 12 })} ${ui.nightlyBusy ? 'Аудит...' : 'Ночной аудит (Free)'}</button><button type="button" class="btn btn-sm" data-action="imp-run-shelfware">${dfIcon('search', { size: 12 })} Аудит модулей</button><button type="button" class="btn btn-sm" data-action="imp-seed-shelfware">${dfIcon('database', { size: 12 })} Внести в Журнал</button><button type="button" class="btn btn-sm" data-action="imp-toggle-add">${dfIcon('plus', { size: 12 })} Находка</button><button type="button" class="btn btn-sm" data-action="imp-toggle-import">${dfIcon('file-code', { size: 12 })} Импорт аудита ИИ</button></div></div>`
+    + nightlyBanner
+    + (ui.shelfwareSummary && !nightlyBanner ? `<div class="sub-box df-between df-wrap"><div class="section-sub mono">No-Shelfware: живые <b>${esc(ui.shelfwareSummary.totals?.live ?? 0)}</b> · спящие <b>${esc(ui.shelfwareSummary.totals?.sleeping ?? 0)}</b> · регрессии <b>${esc(ui.shelfwareSummary.totals?.unwired ?? 0)}</b> · мёртвые UI-кнопки <b>${esc(ui.shelfwareSummary.totals?.deadUiActions ?? 0)}</b></div><span class="pill ${ui.shelfwareSummary.status === 'pass' ? 'pill-ok' : 'pill-warn'}">${ui.shelfwareSummary.status === 'pass' ? 'PASS' : 'CHECK'}</span></div>` : '')
     + `<div class="kpi-grid"><div class="kpi-card"><div class="kpi-label">Всего записей</div><div class="kpi-value mono">${esc(stats.total)}</div></div><div class="kpi-card"><div class="kpi-label">Fast-Fix (L1)</div><div class="kpi-value mono df-text-ok">${esc(stats.fastFixed)}</div></div><div class="kpi-card"><div class="kpi-label">Ждут решения</div><div class="kpi-value mono">${esc(stats.awaitingDecision)}</div></div><div class="kpi-card"><div class="kpi-label">Инспекции / В БЗ</div><div class="kpi-value mono">${esc(stats.inspectionsCount)} / ${esc(kbCount)}</div></div></div>`
     + renderFormPanel(ui)
     + `<div class="panel"><div class="panel-body df-row-gap df-wrap"><select class="select" id="imp-filter-project" aria-label="Проект"><option value="all">Все проекты</option>${projects.map((p) => `<option value="${esc(p.id)}" ${ui.filterProject === p.id ? 'selected' : ''}>${esc(p.name || p.id)}</option>`).join('')}</select><select class="select" id="imp-filter-status" aria-label="Статус"><option value="all">Все статусы</option>${Object.entries(ST_LBL).map(([k, v]) => `<option value="${k}" ${ui.filterStatus === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select><select class="select" id="imp-filter-track" aria-label="Трек"><option value="all">Оба трека</option><option value="journal" ${ui.filterTrack === 'journal' ? 'selected' : ''}>Журнал (L2/L3)</option><option value="fast_fix" ${ui.filterTrack === 'fast_fix' ? 'selected' : ''}>Fast-Fix (L1)</option></select><input class="input df-flex-input" id="imp-filter-search" aria-label="Поиск" placeholder="Поиск по ID, названию, файлу..." value="${esc(ui.search || '')}" /><button type="button" class="btn btn-sm" data-action="imp-apply-search">${dfIcon('search', { size: 12 })}</button></div></div>`
@@ -103,6 +113,38 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
   };
 
   if (action === 'imp-toggle-add') { ui.openForm = ui.openForm === 'add' ? '' : 'add'; render?.(); return true; }
+  if (action === 'imp-run-nightly') {
+    if (ui.nightlyBusy) return true;
+    ui.nightlyBusy = true;
+    render?.();
+    try {
+      const res = await transport.callTool('app_improvement_journal_action', {
+        action: 'run_nightly_audit',
+        tier: 'cheap',
+        maxItems: 3,
+        maxInspectors: 2,
+        seed: true,
+      });
+      const sc = res?.structuredContent || res;
+      if (sc?.shelfware) {
+        ui.nightlySummary = sc;
+        ui.shelfwareSummary = sc.shelfware;
+      }
+      const firstId = sc?.inspection?.results?.[0]?.id;
+      if (firstId) await loadDetail(firstId);
+      await refreshDashboard?.(true);
+      if (sc?.ok) {
+        addToast?.(`Ночной аудит: внесено ${sc.seeded?.createdCount ?? 0}, проверено ИИ ${sc.inspection?.inspectedCount ?? 0}`);
+      } else {
+        const unavail = sc?.inspection?.unavailableCount || 0;
+        addToast?.(sc?.guidance || (unavail > 0 ? `Ночной аудит завершён: недоступных проверок ИИ — ${unavail}` : 'Ошибка ночного аудита'), 'err');
+      }
+    } finally {
+      ui.nightlyBusy = false;
+      render?.();
+    }
+    return true;
+  }
   if (action === 'imp-run-shelfware') {
     const res = await transport.callTool('app_improvement_journal_action', { action: 'audit_shelfware' });
     const sc = res?.structuredContent || res;

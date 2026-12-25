@@ -457,3 +457,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-540 | done | T-540 — Automatic Improvement Journal Capture Hooks, Rules & Scheduled Nightly Audit | [T-540-auto-journal-hooks-schedule.md](T-540-auto-journal-hooks-schedule.md) |
 | T-541 | done | T-541 — Inspector Windows npm .cmd Shim Resolution, 90s Timeout & Regression Test Journal Isolation | [T-541-inspector-win-shim-and-test-isolation.md](T-541-inspector-win-shim-and-test-isolation.md) |
 | T-542 | done | T-542 — Fix DF_CONTROL_V2_ROOT in improvement-journal-automation.test.mjs & Strengthen T-524 Class Guard | [T-542-staging-v2-root-test-guard.md](T-542-staging-v2-root-test-guard.md) |
+| T-543 | done | T-543 — Nightly Audit UI Button, Schedule Badge & Fast Blind Tribunal (WorkBuddy + MiMo NDJSON) | [T-543-nightly-audit-ui-and-fast-tribunal.md](T-543-nightly-audit-ui-and-fast-tribunal.md) |
