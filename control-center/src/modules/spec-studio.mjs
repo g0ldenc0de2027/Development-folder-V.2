@@ -3,6 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { openCodeGraphStore } from '../core/code-graph-store.mjs';
 import {
+  normalizeFleetProviderId,
+  pickCrossVendorPartner,
+  recallKbContext,
+  runFleetPrompt,
+} from '../core/fleet-prompt-runner.mjs';
+import { evaluateIdeaWithRadar } from '../core/radar-scout-bridge.mjs';
+import {
   PRODUCT_TYPES,
   SPEC_BOOSTERS,
   SPEC_PRESETS,
@@ -147,33 +154,60 @@ function getActiveProjectDir(ctx) {
 }
 
 async function readLocalKbRecords(ctx, queryText) {
-  const out = [];
-  const qWords = String(queryText || '').toLowerCase().split(/[^\p{L}\p{N}_-]+/u).filter((w) => w.length >= 4).slice(0, 12);
-  const cfg = ctx?.store?.getConfig?.() || {};
-  const sources = [
-    { label: 'local-kb', dir: ctx?.roots?.v2Root ? path.join(ctx.roots.v2Root, 'knowledge', 'catalog.json') : '' },
-    { label: 'shared-kb', dir: cfg.sharedKbPath ? path.join(cfg.sharedKbPath, 'knowledge', 'catalog.json') : '' },
-  ];
-  for (const src of sources) {
-    if (!src.dir || !fsSync.existsSync(src.dir)) continue;
-    const cat = await readJsonSafe(src.dir, null);
-    const records = Array.isArray(cat?.records) ? cat.records : [];
-    for (const rec of records) {
-      if (rec?.status && rec.status !== 'accepted' && rec.status !== 'active') continue;
-      const hay = `${rec?.title || ''} ${rec?.summary || ''} ${(rec?.tags || []).join(' ')}`.toLowerCase();
-      const score = qWords.length ? qWords.reduce((s, w) => s + (hay.includes(w) ? 1 : 0), 0) : 1;
-      if (score <= 0 && out.length >= 2) continue;
-      out.push({
-        booster: 'kb_recall',
-        title: String(rec?.title || rec?.id || 'Запись БЗ').slice(0, 100),
-        quote: String(rec?.summary || rec?.title || '').slice(0, 220),
-        source: `${src.label}:${rec?.id || 'record'}`,
-        confidence: score >= 2 ? 'high' : 'medium',
-        _score: score,
-      });
+  const recalled = await recallKbContext({
+    roots: ctx?.roots || {},
+    store: ctx?.store || null,
+    queryText,
+    limit: 4,
+  });
+  return recalled.refs.map((rec) => sanitizeUntrustedReconItem({
+    booster: 'kb_recall',
+    title: rec.title,
+    quote: rec.summary,
+    source: `${rec.source}:${rec.id}`,
+    confidence: rec.score >= 2 ? 'high' : 'medium',
+  }));
+}
+
+function parseBoosterJsonItems(text, boosterId, fallbackSource) {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  const candidates = [];
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const firstArr = raw.indexOf('[');
+  const lastArr = raw.lastIndexOf(']');
+  if (firstArr >= 0 && lastArr > firstArr) candidates.push(raw.slice(firstArr, lastArr + 1));
+  candidates.push(raw);
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : null);
+      if (arr && arr.length > 0) {
+        return arr.slice(0, 4)
+          .filter((it) => it && typeof it === 'object' && (it.title || it.quote || it.summary))
+          .map((it) => sanitizeUntrustedReconItem({
+            booster: boosterId,
+            title: String(it.title || boosterId).slice(0, 120),
+            quote: String(it.quote || it.summary || it.title || '').slice(0, 240),
+            source: String(it.source || fallbackSource).slice(0, 120),
+            url: it.url || '',
+            license: it.license || '',
+            confidence: ['low', 'medium', 'high'].includes(it.confidence) ? it.confidence : 'medium',
+          }));
+      }
+    } catch {
+      // Try next JSON candidate
     }
   }
-  return out.sort((a, b) => b._score - a._score).slice(0, 4).map((r) => sanitizeUntrustedReconItem(r));
+  return [sanitizeUntrustedReconItem({
+    booster: boosterId,
+    title: `Вывод ${boosterId}`,
+    quote: raw.replace(/\s+/g, ' ').slice(0, 240),
+    source: fallbackSource,
+    confidence: 'medium',
+  })];
 }
 
 async function buildSnapshot(projectDir, ctx) {
@@ -290,6 +324,7 @@ export function createSpecStudioModule() {
             targetReqIds: { type: 'array', items: { type: 'string' } },
             changeId: { type: 'string', maxLength: 32 },
             approver: { type: 'string', maxLength: 80 },
+            live: { type: 'boolean' },
           },
           required: ['action'],
         },
@@ -372,33 +407,180 @@ export function createSpecStudioModule() {
             const spec = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
             const riskEval = evaluateRiskProfile(`${brief}\n${spec}`, { manualProfile: cfg.manualProfile });
             const est = estimateSpecSession({ config: cfg, riskEval });
+            const liveMode = args?.live === true;
             const newItems = [];
+            const boosterReport = [];
 
             if (cfg.boosters.kb_recall) {
-              newItems.push(...await readLocalKbRecords(ctx, `${brief} ${spec}`));
-              if (!newItems.some((i) => i.booster === 'kb_recall')) {
+              const kbItems = await readLocalKbRecords(ctx, `${brief} ${spec}`);
+              if (kbItems.length > 0) {
+                newItems.push(...kbItems);
+              } else {
                 newItems.push(sanitizeUntrustedReconItem({ booster: 'kb_recall', title: 'Чеклист БЗ: обязательные негативные сценарии', quote: 'Подтвердить ≥30% негативных/граничных AC и запрет Won\'t + MUST до G4.', source: 'kb-policy:baseline', confidence: 'high' }));
               }
+              boosterReport.push({ id: 'kb_recall', mode: kbItems.length > 0 ? 'local_kb' : 'policy_baseline', provider: 'kb', added: Math.max(1, kbItems.length), error: '' });
             }
-            if (cfg.boosters.github_donors) {
-              newItems.push(...buildCuratedDonorItems(cfg.productType));
+
+            if (!liveMode) {
+              if (cfg.boosters.github_donors) {
+                const donors = buildCuratedDonorItems(cfg.productType);
+                newItems.push(...donors);
+                boosterReport.push({ id: 'github_donors', mode: 'offline_draft', provider: 'curated', added: donors.length, error: '' });
+              }
+              if (cfg.boosters.osint_competitors) {
+                newItems.push(sanitizeUntrustedReconItem({ booster: 'osint_competitors', title: 'OSINT-анти-требование: молчаливая потеря данных', quote: 'Частая жалоба 1–2★ у аналогов: перезапись/удаление без предпросмотра и подтверждения.', source: 'osint:analog-complaints', confidence: 'medium' }));
+                boosterReport.push({ id: 'osint_competitors', mode: 'offline_draft', provider: 'offline', added: 1, error: '' });
+              }
+              if (cfg.boosters.deep_research) {
+                const triggerHint = riskEval.escalations.length ? riskEval.escalations.join('; ') : 'ESEM 2026 / SpecMine / TAMAS';
+                newItems.push(sanitizeUntrustedReconItem({ booster: 'deep_research', title: 'Deep Research: защита от Spec Decay и ложных тестов', quote: `Триггеры: ${triggerHint}. Держать детали реализации в ADR/OpenAPI, не в SPEC.md.`, source: 'research:2026-12-24', confidence: 'high' }));
+                boosterReport.push({ id: 'deep_research', mode: 'offline_draft', provider: 'offline', added: 1, error: '' });
+              }
+              if (cfg.boosters.brainstorm_specialists) {
+                const roles = SPEC_SPECIALISTS.filter((s) => cfg.specialists.includes(s.id)).map((s) => `${s.name} (${s.role})`).join(', ') || 'WorkBuddy AI';
+                newItems.push(sanitizeUntrustedReconItem({ booster: 'brainstorm_specialists', title: `Пакет совета (${cfg.specialists.length} ИИ)`, quote: `Готовы роли для мозгового штурма: ${roles}. Запуск идёт строго по согласованному бюджету.`, source: 'fleet:council', confidence: 'medium' }));
+                boosterReport.push({ id: 'brainstorm_specialists', mode: 'offline_draft', provider: 'offline', added: 1, error: '' });
+              }
+              if (cfg.boosters.adversarial_critic) {
+                const lint = lintSpecMarkdown(spec, { profile: riskEval.effectiveProfile });
+                const topFinding = lint.findings[0]?.message || 'Необходимо проверить наличие измеримых NFR и Out-of-Scope.';
+                newItems.push(sanitizeUntrustedReconItem({ booster: 'adversarial_critic', title: `Замечание Критика (score ${lint.score}/100)`, quote: topFinding, source: 'critic:structured-disagreement', confidence: 'high' }));
+                boosterReport.push({ id: 'adversarial_critic', mode: 'offline_draft', provider: 'linter', added: 1, error: '' });
+              }
+            } else {
+              const cliOpts = { cwd: projectDir, pluginRoot: ctx?.roots?.pluginRoot || '', timeoutMs: 45000, cliExecutor: ctx?.cliExecutor || null };
+              const briefSnippet = brief.replace(/\s+/g, ' ').trim().slice(0, 600);
+              const briefFirstLine = brief.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || path.basename(projectDir);
+              const specSnippet = spec.trim().slice(0, 1200);
+              const tasks = [];
+
+              if (cfg.boosters.osint_competitors) {
+                tasks.push((async () => {
+                  const radarRes = await evaluateIdeaWithRadar({
+                    idea: { title: briefFirstLine.slice(0, 140), targetAudience: cfg.productType },
+                    radarSettings: ctx?.store?.getConfig?.()?.radarSettings || {},
+                    roots: ctx?.roots || {},
+                    quick: true,
+                    httpFetch: ctx?.httpFetch || null,
+                    cliRunner: ctx?.radarCliRunner || null,
+                  });
+                  if (radarRes?.ok) {
+                    const reasons = Array.isArray(radarRes.radarSummary?.reasons) ? radarRes.radarSummary.reasons : [];
+                    const mapped = [
+                      sanitizeUntrustedReconItem({
+                        booster: 'osint_competitors',
+                        title: `Radar Scout Pro (${radarRes.verdict || 'reviewed'}, score ${radarRes.opportunityScore ?? radarRes.score ?? 0})`,
+                        quote: reasons.join('; ') || `Режим ${radarRes.radarMode}, карточек: ${radarRes.radarSummary?.cardCount || 0}.`,
+                        source: `radar:${radarRes.radarMode || 'live'}`,
+                        confidence: 'high',
+                      }),
+                    ];
+                    return { id: 'osint_competitors', mode: 'live_radar', provider: 'radar-scout-pro', items: mapped, error: '' };
+                  }
+                  const cliRes = await runFleetPrompt({
+                    providerId: 'kimi',
+                    prompt: `Ты OSINT-аналитик. По брифу "${briefSnippet || briefFirstLine}" верни JSON-массив из 2 анти-требований (частые жалобы 1-2★ у аналогов): [{"title":"","quote":"","source":"osint","confidence":"medium"}].`,
+                    ...cliOpts,
+                  });
+                  if (cliRes.ok) {
+                    const items = parseBoosterJsonItems(cliRes.text, 'osint_competitors', `cli:${cliRes.providerId}`);
+                    return { id: 'osint_competitors', mode: 'live_cli', provider: cliRes.providerId, items, error: '' };
+                  }
+                  return { id: 'osint_competitors', mode: 'unavailable', provider: 'radar+kimi', items: [], error: radarRes?.code || cliRes.errorCode || 'UNAVAILABLE' };
+                })());
+              }
+
+              if (cfg.boosters.github_donors) {
+                tasks.push((async () => {
+                  const curated = buildCuratedDonorItems(cfg.productType);
+                  const cliRes = await runFleetPrompt({
+                    providerId: 'workbuddy',
+                    prompt: `По продукту (${cfg.productType}) и брифу "${briefSnippet || briefFirstLine}" верни JSON-массив из 2 открытых GitHub-доноров (MIT/Apache-2.0): [{"title":"","quote":"","source":"github","license":"MIT","confidence":"medium"}].`,
+                    ...cliOpts,
+                  });
+                  if (cliRes.ok) {
+                    const items = [...curated, ...parseBoosterJsonItems(cliRes.text, 'github_donors', `cli:${cliRes.providerId}`)];
+                    return { id: 'github_donors', mode: 'live_cli', provider: cliRes.providerId, items, error: '' };
+                  }
+                  return { id: 'github_donors', mode: 'curated_fallback', provider: 'curated', items: curated, error: cliRes.errorCode || 'CLI_UNAVAILABLE' };
+                })());
+              }
+
+              if (cfg.boosters.deep_research) {
+                tasks.push((async () => {
+                  const triggerHint = riskEval.escalations.length ? riskEval.escalations.join('; ') : 'NFR/security/reliability';
+                  const cliRes = await runFleetPrompt({
+                    providerId: 'mimo',
+                    prompt: `Deep Research по брифу "${briefSnippet || briefFirstLine}" (риски: ${triggerHint}). Верни JSON-массив из 2 стандартов/ограничений/рисков: [{"title":"","quote":"","source":"deep-research","confidence":"high"}].`,
+                    ...cliOpts,
+                  });
+                  if (cliRes.ok) {
+                    const items = parseBoosterJsonItems(cliRes.text, 'deep_research', `cli:${cliRes.providerId}`);
+                    return { id: 'deep_research', mode: 'live_cli', provider: cliRes.providerId, items, error: '' };
+                  }
+                  return { id: 'deep_research', mode: 'unavailable', provider: 'mimo', items: [], error: cliRes.errorCode || 'UNAVAILABLE' };
+                })());
+              }
+
+              if (cfg.boosters.brainstorm_specialists) {
+                tasks.push((async () => {
+                  const chosen = SPEC_SPECIALISTS
+                    .filter((s) => cfg.specialists.includes(s.id) && normalizeFleetProviderId(s.id))
+                    .sort((a, b) => {
+                      const rank = { free: 0, low: 1, medium: 2, high: 3 };
+                      return (rank[a.costTier] ?? 9) - (rank[b.costTier] ?? 9);
+                    })
+                    .slice(0, 2);
+                  const targets = chosen.length ? chosen : [SPEC_SPECIALISTS[1]];
+                  const resList = await Promise.all(targets.map(async (sp) => ({
+                    sp,
+                    res: await runFleetPrompt({
+                      providerId: sp.id,
+                      prompt: `Роль: ${sp.role}. Бриф: "${briefSnippet || briefFirstLine}". Верни JSON-массив из 1-2 предложений для ТЗ/Out-of-Scope: [{"title":"","quote":"","source":"council:${sp.id}","confidence":"medium"}].`,
+                      ...cliOpts,
+                    }),
+                  })));
+                  const okList = resList.filter((x) => x.res.ok);
+                  if (okList.length > 0) {
+                    const items = okList.flatMap((x) => parseBoosterJsonItems(x.res.text, 'brainstorm_specialists', `council:${x.sp.id}`));
+                    return { id: 'brainstorm_specialists', mode: 'live_cli', provider: okList.map((x) => x.res.providerId).join('+'), items, error: '' };
+                  }
+                  return { id: 'brainstorm_specialists', mode: 'unavailable', provider: targets.map((t) => t.id).join('+'), items: [], error: resList[0]?.res?.errorCode || 'UNAVAILABLE' };
+                })());
+              }
+
+              if (cfg.boosters.adversarial_critic) {
+                tasks.push((async () => {
+                  const lint = lintSpecMarkdown(spec, { profile: riskEval.effectiveProfile });
+                  const lintItems = spec.trim()
+                    ? [sanitizeUntrustedReconItem({ booster: 'adversarial_critic', title: `Замечание Линтера (score ${lint.score}/100)`, quote: lint.findings[0]?.message || 'Проверить негативные AC и Out-of-Scope.', source: 'critic:linter', confidence: 'high' })]
+                    : [];
+                  const primaryRunner = normalizeFleetProviderId(cfg.specialists[0] || '') || 'workbuddy';
+                  const criticRunner = pickCrossVendorPartner(primaryRunner);
+                  const cliRes = await runFleetPrompt({
+                    providerId: criticRunner,
+                    prompt: `Независимый read-only критик ТЗ. Проверь ловушки B01–B12 и негативные AC. Бриф: "${briefSnippet}". SPEC: "${specSnippet}". Верни JSON-массив из 1-2 замечаний: [{"title":"","quote":"","source":"critic:${criticRunner}","confidence":"high"}].`,
+                    ...cliOpts,
+                  });
+                  if (cliRes.ok) {
+                    const items = [...lintItems, ...parseBoosterJsonItems(cliRes.text, 'adversarial_critic', `critic:${cliRes.providerId}`)];
+                    return { id: 'adversarial_critic', mode: 'live_cli', provider: cliRes.providerId, items, error: '' };
+                  }
+                  return { id: 'adversarial_critic', mode: lintItems.length ? 'linter_only' : 'unavailable', provider: criticRunner, items: lintItems, error: cliRes.errorCode || 'CLI_UNAVAILABLE' };
+                })());
+              }
+
+              const settled = await Promise.all(tasks);
+              for (const r of settled) {
+                newItems.push(...r.items);
+                boosterReport.push({ id: r.id, mode: r.mode, provider: r.provider, added: r.items.length, error: r.error });
+              }
             }
-            if (cfg.boosters.osint_competitors) {
-              newItems.push(sanitizeUntrustedReconItem({ booster: 'osint_competitors', title: 'OSINT-анти-требование: молчаливая потеря данных', quote: 'Частая жалоба 1–2★ у аналогов: перезапись/удаление без предпросмотра и подтверждения.', source: 'osint:analog-complaints', confidence: 'medium' }));
-            }
-            if (cfg.boosters.deep_research) {
-              const triggerHint = riskEval.escalations.length ? riskEval.escalations.join('; ') : 'ESEM 2026 / SpecMine / TAMAS';
-              newItems.push(sanitizeUntrustedReconItem({ booster: 'deep_research', title: 'Deep Research: защита от Spec Decay и ложных тестов', quote: `Триггеры: ${triggerHint}. Держать детали реализации в ADR/OpenAPI, не в SPEC.md.`, source: 'research:2026-12-24', confidence: 'high' }));
-            }
-            if (cfg.boosters.brainstorm_specialists) {
-              const roles = SPEC_SPECIALISTS.filter((s) => cfg.specialists.includes(s.id)).map((s) => `${s.name} (${s.role})`).join(', ') || 'WorkBuddy AI';
-              newItems.push(sanitizeUntrustedReconItem({ booster: 'brainstorm_specialists', title: `Пакет совета (${cfg.specialists.length} ИИ)`, quote: `Готовы роли для мозгового штурма: ${roles}. Запуск идёт строго по согласованному бюджету.`, source: 'fleet:council', confidence: 'medium' }));
-            }
-            if (cfg.boosters.adversarial_critic) {
-              const lint = lintSpecMarkdown(spec, { profile: riskEval.effectiveProfile });
-              const topFinding = lint.findings[0]?.message || 'Необходимо проверить наличие измеримых NFR и Out-of-Scope.';
-              newItems.push(sanitizeUntrustedReconItem({ booster: 'adversarial_critic', title: `Замечание Критика (score ${lint.score}/100)`, quote: topFinding, source: 'critic:structured-disagreement', confidence: 'high' }));
-            }
+
+            const degraded = boosterReport.filter((b) => ['unavailable', 'curated_fallback', 'linter_only'].includes(b.mode));
+            const warning = liveMode && degraded.length > 0
+              ? `Часть усилений недоступна: ${degraded.map((b) => `${b.id} (${b.mode})`).join(', ')}`
+              : '';
 
             const reconPath = resolveProjectRelFile(projectDir, 'intake/recon.v1.json');
             const prevDoc = await readJsonSafe(reconPath, { items: [] });
@@ -406,9 +588,17 @@ export function createSpecStudioModule() {
             for (const it of newItems) {
               if (!byId.has(it.id)) byId.set(it.id, it);
             }
-            await writeJsonAtomic(reconPath, { schema: 'intake.recon.v1', updatedAtUtc: new Date().toISOString(), estimate: est, items: [...byId.values()] });
-            await ctx?.store?.appendOperatorAudit?.('spec_studio_run_boosters', path.basename(projectDir), `active=${est.activeCount};items=${newItems.length}`);
-            return { ok: true, addedCount: newItems.length, budgetWarning: est.overBudget ? 'Расчёт превышает бюджет профиля — применён hard_stop_and_ship_partial.' : '', snapshot: await buildSnapshot(projectDir, ctx) };
+            await writeJsonAtomic(reconPath, { schema: 'intake.recon.v1', updatedAtUtc: new Date().toISOString(), liveMode, boosterReport, estimate: est, items: [...byId.values()] });
+            await ctx?.store?.appendOperatorAudit?.('spec_studio_run_boosters', path.basename(projectDir), `live=${liveMode};active=${est.activeCount};items=${newItems.length}`);
+            return {
+              ok: true,
+              liveMode,
+              addedCount: newItems.length,
+              boosterReport,
+              warning,
+              budgetWarning: est.overBudget ? 'Расчёт превышает бюджет профиля — применён hard_stop_and_ship_partial.' : '',
+              snapshot: await buildSnapshot(projectDir, ctx),
+            };
           }
 
           if (action === 'promote_recon_item') {

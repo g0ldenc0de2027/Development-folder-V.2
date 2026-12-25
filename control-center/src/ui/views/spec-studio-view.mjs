@@ -89,7 +89,7 @@ function renderBoostersTab(snap) {
     return `<article class="df-quarantine-card ${it.injectionSuspected ? 'is-flagged' : ''}"><div class="df-between df-wrap"><div class="df-row-gap df-wrap"><strong>${esc(it.title || 'Находка')}</strong><span class="section-sub mono">${esc(it.booster || 'recon')}${it.license ? ` · ${esc(it.license)}` : ''}</span><span class="pill ${pillCls}">${esc(statusMap[it.status] || it.status)}</span>${it.injectionSuspected ? `<span class="pill pill-danger df-inline-ico">${dfIcon('alert-triangle', { size: 12 })} injectionSuspected</span>` : ''}</div><span class="section-sub mono">${esc(it.source || '')}</span></div><div class="section-sub">${esc(it.quote || '')}</div>${safeUrl ? `<div class="section-sub mono">${esc(safeUrl)}</div>` : ''}<div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm ${it.status === 'requirement' ? 'btn-primary' : ''}" data-action="ss-promote-recon" data-recon-id="${esc(it.id)}" data-target-status="requirement">+ В требования</button><button type="button" class="btn btn-sm ${it.status === 'out_of_scope' ? 'btn-primary' : ''}" data-action="ss-promote-recon" data-recon-id="${esc(it.id)}" data-target-status="out_of_scope">+ В Out-of-Scope</button><button type="button" class="btn btn-sm ${it.status === 'assumption' ? 'btn-primary' : ''}" data-action="ss-promote-recon" data-recon-id="${esc(it.id)}" data-target-status="assumption">+ В ASM</button><button type="button" class="btn btn-sm" data-action="ss-promote-recon" data-recon-id="${esc(it.id)}" data-target-status="dismissed">Скрыть</button></div></article>`;
   }).join('')}</div>` : `<div class="sub-box df-empty-box"><div class="section-sub">Карантин пуст. Включите нужные усиления выше и нажмите «Запустить усиления».</div><button type="button" class="btn btn-sm btn-primary" data-action="ss-run-boosters">${dfIcon('play', { size: 12 })} Запустить усиления</button></div>`;
 
-  return `<div class="panel"><div class="panel-head"><div class="panel-title">Карантин находок (TAMAS)</div><div class="df-row-gap df-wrap"><span class="pill">Всего: ${esc(items.length)}</span><span class="pill pill-warn">Карантин: ${esc(quarantined)}</span><span class="pill pill-ok">Принято: ${esc(promoted)}</span></div></div><div class="panel-body df-stack-sm"><div class="section-sub">Любые внешние находки (БЗ, OSINT, Deep Research, GitHub, Совет ИИ) считаются недоверенными (untrusted), пока вы явно не перенесёте их в требования, Out-of-Scope или ASM.</div>${rows}</div></div>`;
+  return `<div class="panel"><div class="panel-head"><div class="panel-title">Карантин находок (TAMAS)</div><div class="df-row-gap df-wrap"><span class="pill">Всего: ${esc(items.length)}</span><span class="pill pill-warn">Карантин: ${esc(quarantined)}</span><span class="pill pill-ok">Принято: ${esc(promoted)}</span></div></div><div class="panel-body df-stack-sm"><div class="section-sub">Внешние находки в карантине, пока вы не перенесёте их в требования, OOS или ASM.</div>${rows}</div></div>`;
 }
 
 function renderSpecTab(snap, ss) {
@@ -314,11 +314,12 @@ export async function handleSpecStudioAction(action, btn, deps = {}) {
 
   if (action === 'ss-run-boosters') {
     const snap = getSnap(state.dashboard, state);
-    const res = await call({ action: 'run_boosters', preset: snap.config.preset, boosters: snap.config.boosters });
+    const res = await call({ action: 'run_boosters', preset: snap.config.preset, boosters: snap.config.boosters, live: true });
     applyResSnapshot(state, res);
     state.specStudio.subTab = 'boosters';
     render?.();
-    addToast?.(res?.ok ? `Добавлено находок в карантин: ${res.addedCount || 0}` : (res?.guidance || 'Не удалось запустить усиления'), res?.ok ? 'ok' : 'err');
+    if (res?.warning) addToast?.(res.warning, 'warn');
+    else addToast?.(res?.ok ? `Находок: ${res.addedCount || 0}` : (res?.guidance || 'Ошибка усилений'), res?.ok ? 'ok' : 'err');
     return true;
   }
 

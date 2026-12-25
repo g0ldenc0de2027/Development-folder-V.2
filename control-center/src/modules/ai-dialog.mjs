@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  normalizeFleetProviderId,
+  pickCrossVendorPartner,
+  recallKbContext,
+  runFleetPrompt,
+} from '../core/fleet-prompt-runner.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 
 const DIALOG_FILE_NAME = '.df-ai-dialog.json';
@@ -58,25 +64,54 @@ function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 }
 
-function buildReplyCard({ thread, seq, text, intent, dispatchMode, author, providerId, modelId, projectPath, projectName, kbStatus, recalledRefs }) {
+function buildReplyCard({
+  thread,
+  seq,
+  text,
+  intent,
+  dispatchMode,
+  author,
+  providerId,
+  modelId,
+  projectPath,
+  projectName,
+  kbStatus,
+  recalledRefs,
+  recalledItems,
+  bodyText,
+  executionMode = 'host_draft',
+  tokensUsed = 0,
+  estimatedUsd = 0,
+  latencyMs = 0,
+  errorCode = '',
+}) {
   const cleanText = redactSecrets(String(text || '').trim());
-  const kbLine = kbStatus === 'AVAILABLE'
-    ? 'Общая БЗ подключена и учтена в контексте.'
-    : 'Общая БЗ не подключена (используется локальный контекст проекта).';
-  const modelLine = modelId ? `Модель: ${modelId}` : '';
-  const summary = [
-    `Запрос принят в режиме «${dispatchMode}» (интент: ${intent}) для проекта «${projectName || projectPath || 'default'}».`,
-    ...(modelLine ? [modelLine] : []),
-    kbLine,
-    '',
-    'Предлагаемый план:',
-    `1. Сверить контекст и ограничения в ${projectPath || 'активной папке проекта'}.`,
-    '2. Подготовить изолированный шаг реализации (WriteSet) и самопроверку.',
-    '3. Показать diff/результат на утверждение владельцу перед применением.',
-  ].join('\n');
+  const refsList = Array.isArray(recalledRefs) ? recalledRefs.slice(0, 8) : [];
+  let summary = bodyText;
+  if (!summary) {
+    const kbLine = kbStatus === 'AVAILABLE'
+      ? 'Общая БЗ подключена и учтена в контексте.'
+      : 'Общая БЗ не подключена (используется локальный контекст проекта).';
+    const modelLine = modelId ? `Модель: ${modelId}` : '';
+    const recallLines = Array.isArray(recalledItems) && recalledItems.length > 0
+      ? ['', 'Контекст БЗ:', ...recalledItems.slice(0, 4).map((r) => `- ${r.id}: ${r.title}`)]
+      : [];
+    summary = [
+      `Запрос принят в режиме «${dispatchMode}» (интент: ${intent}) для проекта «${projectName || projectPath || 'default'}».`,
+      ...(modelLine ? [modelLine] : []),
+      kbLine,
+      ...recallLines,
+      '',
+      'Предлагаемый план:',
+      `1. Сверить контекст и ограничения в ${projectPath || 'активной папке проекта'}.`,
+      '2. Подготовить изолированный шаг реализации (WriteSet) и самопроверку.',
+      '3. Показать diff/результат на утверждение владельцу перед применением.',
+    ].join('\n');
+  }
 
   const now = new Date().toISOString();
   const msgId = `msg-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const isLiveOk = executionMode === 'live_cli';
   return {
     schema_id: 'dialog.v1',
     thread_id: thread.thread_id,
@@ -89,33 +124,58 @@ function buildReplyCard({ thread, seq, text, intent, dispatchMode, author, provi
     provider_id: providerId || '',
     model_id: modelId || '',
     author: author || 'Antigravity · Lead',
-    trust_level: 'verified_local',
+    trust_level: isLiveOk ? 'live_cli_unverified' : 'verified_local',
+    execution_mode: executionMode,
+    ...(errorCode ? { error_code: errorCode } : {}),
+    ...(latencyMs > 0 ? { latency_ms: latencyMs } : {}),
     summary_for_operator: summary,
     source_prompt: cleanText.slice(0, 400),
     kb_context: {
       project_id: projectName || 'default',
       local_collection_id: 'local-kb2',
       shared_status: kbStatus,
-      recalled_refs: Array.isArray(recalledRefs) ? recalledRefs.slice(0, 8) : [],
+      recalled_refs: refsList,
     },
     checks: [],
-    evidence_refs: [],
+    evidence_refs: isLiveOk ? refsList : [],
     proposed_actions: [
       { id: 'approve', label: 'Утвердить' },
       { id: 'create_ticket', label: 'Поставить в работу' },
       { id: 'refine', label: 'Уточнить' },
     ],
     cost: {
-      estimatedUsd: 0,
-      tokensUsed: 0,
-      billingMode: 'local_draft_card',
+      estimatedUsd,
+      tokensUsed,
+      billingMode: isLiveOk ? 'live_cli' : (executionMode === 'live_error' ? 'live_error' : 'local_draft_card'),
     },
     verified_by_df: false,
-    draft_only: true,
+    draft_only: !isLiveOk,
     body_sha256: sha256Hex(summary),
     operator_decision: null,
     created_at_utc: now,
   };
+}
+
+function buildGroundedDialogPrompt({ projectName, projectPath, intent, dispatchMode, recalledItems, recentMessages, userText }) {
+  const kbBlock = recalledItems.length > 0
+    ? recalledItems.slice(0, 4).map((r) => `- [${r.source}:${r.id}] ${r.title}: ${r.summary}`).join('\n')
+    : '(нет релевантных записей в БЗ)';
+  const historyBlock = recentMessages.length > 0
+    ? recentMessages.slice(-4).map((m) => `${m.role === 'user' ? 'Владелец' : 'ИИ'}: ${String(m.summary_for_operator || '').slice(0, 320)}`).join('\n')
+    : '';
+  return [
+    `Проект: ${projectName || 'default'} (${projectPath || 'активный каталог'})`,
+    `Режим: ${dispatchMode} | Интент: ${intent}`,
+    '',
+    'Контекст БЗ (untrusted reference):',
+    kbBlock,
+    ...(historyBlock ? ['', 'Недавний контекст диалога:', historyBlock] : []),
+    '',
+    'Запрос владельца:',
+    userText,
+    '',
+    'Отвечай кратко, предметно и на русском языке. Не выдумывай факты вне переданного контекста.',
+  ].join('\n');
 }
 
 export function createAiDialogModule() {
@@ -148,6 +208,7 @@ export function createAiDialogModule() {
             projectPath: { type: 'string', maxLength: 1024 },
             projectName: { type: 'string', maxLength: 120 },
             decision: { type: 'string', enum: ['approved', 'dispatched', 'refined'] },
+            live: { type: 'boolean' },
           },
           required: ['action'],
         },
@@ -215,21 +276,115 @@ export function createAiDialogModule() {
               summary_for_operator: rawText,
               created_at_utc: now,
             };
-            const kbStatus = (roots?.kbRoot && roots?.kbVaultStatus === 'connected') ? 'AVAILABLE' : 'KB_SHARED_UNAVAILABLE';
-            const reply = buildReplyCard({
-              thread,
-              seq: seqUser + 1,
-              text: rawText,
-              intent: DIALOG_INTENTS.includes(args?.intent) ? args.intent : 'task_dispatch',
-              dispatchMode: DIALOG_DISPATCH_MODES.includes(args?.dispatchMode) ? args.dispatchMode : 'single',
-              author: String(args?.author || 'Antigravity · Lead').trim().slice(0, 80),
-              providerId: String(args?.providerId || '').trim().slice(0, 64),
-              modelId: String(args?.modelId || '').trim().slice(0, 120),
-              projectPath: String(args?.projectPath || thread.projectPath || roots?.v2Root || ''),
-              projectName: String(args?.projectName || thread.projectName || 'Development folder V.2'),
-              kbStatus,
-              recalledRefs: [],
-            });
+            const intent = DIALOG_INTENTS.includes(args?.intent) ? args.intent : 'task_dispatch';
+            const dispatchMode = DIALOG_DISPATCH_MODES.includes(args?.dispatchMode) ? args.dispatchMode : 'single';
+            const projectPath = String(args?.projectPath || thread.projectPath || roots?.v2Root || '');
+            const projectName = String(args?.projectName || thread.projectName || 'Development folder V.2');
+            const providerId = String(args?.providerId || '').trim().slice(0, 64);
+            const modelId = String(args?.modelId || '').trim().slice(0, 120);
+            const author = String(args?.author || 'Antigravity · Lead').trim().slice(0, 80);
+
+            const kbRecall = await recallKbContext({ roots, store, queryText: rawText, limit: 5 });
+            const kbStatus = ((roots?.kbRoot && roots?.kbVaultStatus === 'connected') || kbRecall.sharedConnected)
+              ? 'AVAILABLE'
+              : 'KB_SHARED_UNAVAILABLE';
+            const recalledRefs = kbRecall.refs.map((r) => `${r.source}:${r.id}`);
+            const runnerId = normalizeFleetProviderId(providerId);
+            const priorMessages = thread.messages.slice(-4);
+            let reply;
+            let liveFailure = null;
+
+            if (!runnerId || args?.live === false) {
+              reply = buildReplyCard({
+                thread,
+                seq: seqUser + 1,
+                text: rawText,
+                intent,
+                dispatchMode,
+                author,
+                providerId,
+                modelId,
+                projectPath,
+                projectName,
+                kbStatus,
+                recalledRefs,
+                recalledItems: kbRecall.refs,
+                executionMode: 'host_draft',
+              });
+            } else {
+              const prompt = buildGroundedDialogPrompt({
+                projectName,
+                projectPath,
+                intent,
+                dispatchMode,
+                recalledItems: kbRecall.refs,
+                recentMessages: priorMessages,
+                userText: rawText,
+              });
+              const runOpts = { cwd: projectPath, pluginRoot: roots?.pluginRoot || '', cliExecutor: ctx?.cliExecutor || null };
+              const isCouncil = dispatchMode === 'council_blind' || dispatchMode === 'audit_duplicate';
+              const results = isCouncil
+                ? await Promise.all([
+                  runFleetPrompt({ providerId: runnerId, modelId, prompt, ...runOpts }),
+                  runFleetPrompt({ providerId: pickCrossVendorPartner(runnerId), modelId: '', prompt, ...runOpts }),
+                ])
+                : [await runFleetPrompt({ providerId: runnerId, modelId, prompt, ...runOpts })];
+
+              const okResults = results.filter((r) => r.ok);
+              const totalTokens = okResults.reduce((s, r) => s + (r.tokensUsed || 0), 0);
+              const totalCost = okResults.reduce((s, r) => s + (r.costUsd || 0), 0);
+              const totalLatency = results.reduce((m, r) => Math.max(m, r.latencyMs || 0), 0);
+
+              if (okResults.length > 0) {
+                const bodyText = isCouncil
+                  ? okResults.map((r) => `### ${r.providerId} (${r.modelId})\n${r.text}`).join('\n\n')
+                  : okResults[0].text;
+                const failedNotes = results.filter((r) => !r.ok).map((r) => `\n\n_Недоступен ${r.providerId}: ${r.errorCode}_`).join('');
+                reply = buildReplyCard({
+                  thread,
+                  seq: seqUser + 1,
+                  text: rawText,
+                  intent,
+                  dispatchMode,
+                  author: isCouncil ? `${okResults.map((r) => r.providerId).join(' + ')} · Council` : author,
+                  providerId: okResults[0].providerId,
+                  modelId: okResults[0].modelId,
+                  projectPath,
+                  projectName,
+                  kbStatus,
+                  recalledRefs,
+                  recalledItems: kbRecall.refs,
+                  bodyText: `${bodyText}${failedNotes}`,
+                  executionMode: 'live_cli',
+                  tokensUsed: totalTokens,
+                  estimatedUsd: totalCost,
+                  latencyMs: totalLatency,
+                });
+              } else {
+                const errText = results.map((r) => `${r.providerId}: ${r.errorCode} (${r.error || 'no output'})`).join('; ');
+                liveFailure = errText;
+                reply = buildReplyCard({
+                  thread,
+                  seq: seqUser + 1,
+                  text: rawText,
+                  intent,
+                  dispatchMode,
+                  author,
+                  providerId: runnerId,
+                  modelId,
+                  projectPath,
+                  projectName,
+                  kbStatus,
+                  recalledRefs,
+                  recalledItems: kbRecall.refs,
+                  bodyText: `Не удалось получить живой ответ CLI.\n${errText}`,
+                  executionMode: 'live_error',
+                  latencyMs: totalLatency,
+                  errorCode: results[0]?.errorCode || 'AI_CLI_UNAVAILABLE',
+                });
+              }
+            }
+
             thread.messages.push(userMsg, reply);
             if (thread.messages.length > MAX_MESSAGES_PER_THREAD) {
               thread.messages = thread.messages.slice(-MAX_MESSAGES_PER_THREAD);
@@ -239,7 +394,19 @@ export function createAiDialogModule() {
             }
             thread.updatedAtUtc = now;
             await writeDialogStore(roots, data);
-            await store?.appendOperatorAudit?.('ai_dialog_send', thread.thread_id, `intent=${reply.intent}, mode=${reply.dispatch_mode}`);
+            await store?.appendOperatorAudit?.('ai_dialog_send', thread.thread_id, `intent=${reply.intent}, mode=${reply.dispatch_mode}, exec=${reply.execution_mode}`);
+            if (liveFailure) {
+              return {
+                ok: false,
+                recoverable: true,
+                code: 'AI_CLI_UNAVAILABLE',
+                guidance: `CLI-провайдер недоступен: ${liveFailure.slice(0, 220)}`,
+                thread,
+                userMessage: userMsg,
+                reply,
+                threads: data.threads,
+              };
+            }
             return { ok: true, thread, userMessage: userMsg, reply, threads: data.threads };
           }
 

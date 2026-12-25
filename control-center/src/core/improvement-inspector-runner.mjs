@@ -301,7 +301,7 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
   });
 }
 
-async function defaultCliExecutor(inv, { cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS } = {}) {
+export async function defaultCliExecutor(inv, { cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS } = {}) {
   const resolved = resolveWindowsCliInvocation(inv.cmd, inv.args);
   if (inv.closeStdin || inv.stdin || process.platform === 'win32') {
     return runWithStdin(resolved.cmd, resolved.args, { stdin: inv.stdin || '', cwd, timeoutMs });

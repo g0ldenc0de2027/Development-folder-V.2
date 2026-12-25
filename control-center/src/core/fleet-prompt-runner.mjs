@@ -1,0 +1,308 @@
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {
+  buildInspectorInvocation,
+  defaultCliExecutor,
+} from './improvement-inspector-runner.mjs';
+import { redactSecrets } from './redaction.mjs';
+
+const MAX_REPLY_CHARS = 12000;
+const MAX_KB_CATALOG_BYTES = 25 * 1024 * 1024;
+const DEFAULT_PROMPT_TIMEOUT_MS = 60000;
+
+const RUNNER_DEFAULTS = Object.freeze({
+  workbuddy: 'hy4.1-flash',
+  mimo: 'xiaomi/mimo-v2.6-flash',
+  deepseek: 'deepseek-flash',
+  kimi: 'kimi-code/k3.2-flash',
+  zcode: 'GLM-5.3-Flash',
+  qoder: 'MiniMax-M4',
+  codex: 'gpt-6.3-astra',
+});
+
+const PROVIDER_ALIASES = Object.freeze({
+  workbuddy: 'workbuddy',
+  'workbuddy-ai': 'workbuddy',
+  mimo: 'mimo',
+  'xiaomi-mimo': 'mimo',
+  deepseek: 'deepseek',
+  'deepseek-harness': 'deepseek',
+  kimi: 'kimi',
+  'kimi-cli': 'kimi',
+  zcode: 'zcode',
+  glm: 'zcode',
+  qoder: 'qoder',
+  'qoder-ai': 'qoder',
+  codex: 'codex',
+  'openai-codex': 'codex',
+});
+
+export function normalizeFleetProviderId(rawId) {
+  const key = String(rawId || '').trim().toLowerCase();
+  if (!key || key === 'antigravity') return null;
+  return PROVIDER_ALIASES[key] || null;
+}
+
+export function getDefaultFleetModel(runnerId) {
+  const key = normalizeFleetProviderId(runnerId) || String(runnerId || '').trim().toLowerCase();
+  return RUNNER_DEFAULTS[key] || '';
+}
+
+export function pickCrossVendorPartner(runnerId) {
+  const key = normalizeFleetProviderId(runnerId) || String(runnerId || '').trim().toLowerCase();
+  return key === 'workbuddy' ? 'mimo' : 'workbuddy';
+}
+
+function clampTokens(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1e8, Math.round(n));
+}
+
+function clampCost(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1e5, n);
+}
+
+function pickJsonReplyText(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  for (const k of ['result', 'text', 'reply', 'content', 'output']) {
+    if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k];
+  }
+  if (typeof obj.message?.content === 'string' && obj.message.content.trim()) {
+    return obj.message.content;
+  }
+  return '';
+}
+
+function extractJsonMetrics(obj) {
+  if (!obj || typeof obj !== 'object') return { tokensUsed: 0, costUsd: 0 };
+  const rawTokens = obj.usage?.total_tokens
+    ?? obj.usage?.totalTokens
+    ?? obj.tokens?.total
+    ?? obj.part?.tokens?.total
+    ?? (typeof obj.tokens === 'number' ? obj.tokens : 0);
+  const rawCost = obj.total_cost_usd ?? obj.cost_usd ?? obj.cost ?? obj.part?.cost ?? 0;
+  return {
+    tokensUsed: clampTokens(rawTokens),
+    costUsd: clampCost(rawCost),
+  };
+}
+
+export function extractFleetReplyText(rawOutput) {
+  const raw = String(rawOutput ?? '').trim();
+  if (!raw) return { text: '', tokensUsed: 0, costUsd: 0 };
+
+  let tokensUsed = 0;
+  let costUsd = 0;
+  const ndjsonTextParts = [];
+  let sawNdjsonEvent = false;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const evt = JSON.parse(trimmed);
+      if (!evt || typeof evt !== 'object') continue;
+      if (evt.type === 'text' && typeof evt.part?.text === 'string') {
+        sawNdjsonEvent = true;
+        ndjsonTextParts.push(evt.part.text);
+      } else if (evt.type === 'step_finish') {
+        sawNdjsonEvent = true;
+        const m = extractJsonMetrics(evt);
+        tokensUsed = Math.min(1e8, tokensUsed + m.tokensUsed);
+        costUsd = Math.min(1e5, costUsd + m.costUsd);
+      } else if (evt.type === 'result' && typeof evt.result === 'string') {
+        sawNdjsonEvent = true;
+        ndjsonTextParts.push(evt.result);
+        const m = extractJsonMetrics(evt);
+        tokensUsed = Math.min(1e8, tokensUsed + m.tokensUsed);
+        costUsd = Math.min(1e5, costUsd + m.costUsd);
+      }
+    } catch {
+      // Ignore non-JSON lines in mixed CLI streams
+    }
+  }
+
+  let extracted = '';
+  if (sawNdjsonEvent && ndjsonTextParts.length > 0) {
+    extracted = ndjsonTextParts.join('');
+  } else {
+    try {
+      const parsed = JSON.parse(raw);
+      const fromJson = pickJsonReplyText(parsed);
+      const m = extractJsonMetrics(parsed);
+      if (m.tokensUsed > 0) tokensUsed = m.tokensUsed;
+      if (m.costUsd > 0) costUsd = m.costUsd;
+      extracted = fromJson || raw;
+    } catch {
+      extracted = raw;
+    }
+  }
+
+  const safeText = redactSecrets(String(extracted || '').trim()).slice(0, MAX_REPLY_CHARS);
+  return { text: safeText, tokensUsed, costUsd };
+}
+
+export async function runFleetPrompt({
+  providerId,
+  modelId = '',
+  prompt,
+  cwd = '',
+  pluginRoot = '',
+  timeoutMs = DEFAULT_PROMPT_TIMEOUT_MS,
+  cliExecutor = null,
+} = {}) {
+  const runnerId = normalizeFleetProviderId(providerId);
+  const requestedModel = String(modelId || '').trim();
+  if (!runnerId) {
+    return {
+      ok: false,
+      errorCode: 'HOST_ONLY_PROVIDER',
+      error: 'Провайдер работает в окне хоста и не имеет headless CLI.',
+      providerId: String(providerId || ''),
+      modelId: requestedModel,
+      latencyMs: 0,
+    };
+  }
+  const model = requestedModel || getDefaultFleetModel(runnerId);
+  const inv = buildInspectorInvocation({ id: runnerId, model }, String(prompt || ''), { cwd, pluginRoot });
+  if (!inv) {
+    return {
+      ok: false,
+      errorCode: 'HOST_ONLY_PROVIDER',
+      error: 'Провайдер работает в окне хоста и не имеет headless CLI.',
+      providerId: runnerId,
+      modelId: model,
+      latencyMs: 0,
+    };
+  }
+  const execFn = typeof cliExecutor === 'function' ? cliExecutor : defaultCliExecutor;
+  const started = Date.now();
+  let raw;
+  try {
+    raw = await execFn(inv, { cwd, timeoutMs });
+  } catch (err) {
+    raw = { ok: false, stdout: '', stderr: String(err?.message || 'CLI_EXEC_FAILED'), exitCode: 1 };
+  }
+  const latencyMs = Math.max(0, Date.now() - started);
+  const extracted = extractFleetReplyText(raw?.stdout || '');
+  if (!raw?.ok || !extracted.text) {
+    const errRaw = raw?.stderr || raw?.stdout || `exit=${raw?.exitCode ?? 1}`;
+    return {
+      ok: false,
+      errorCode: raw?.exitCode === 124 ? 'CLI_TIMEOUT' : 'CLI_EXEC_FAILED',
+      error: redactSecrets(String(errRaw)).slice(0, 240),
+      providerId: runnerId,
+      modelId: model,
+      latencyMs,
+    };
+  }
+  return {
+    ok: true,
+    providerId: runnerId,
+    modelId: model,
+    text: extracted.text,
+    tokensUsed: extracted.tokensUsed,
+    costUsd: extracted.costUsd,
+    latencyMs,
+  };
+}
+
+function foldRu(text) {
+  return String(text || '').toLowerCase().replace(/ё/g, 'е');
+}
+
+function tokenMatchesHay(hay, tok) {
+  if (hay.includes(tok)) return true;
+  if (tok.length >= 6 && hay.includes(tok.slice(0, tok.length - 2))) return true;
+  if (tok.length >= 5 && hay.includes(tok.slice(0, tok.length - 1))) return true;
+  return false;
+}
+
+function tokenizeQuery(queryText) {
+  const tokens = foldRu(queryText)
+    .split(/[^\p{L}\p{N}_-]+/u)
+    .filter((w) => w.length >= 3);
+  return [...new Set(tokens)].slice(0, 16);
+}
+
+async function readCatalogRecords(catalogPath) {
+  try {
+    const st = await fs.stat(catalogPath);
+    if (!st.isFile() || st.size > MAX_KB_CATALOG_BYTES) return [];
+    const raw = (await fs.readFile(catalogPath, 'utf8')).replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.records) ? parsed.records : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function recallKbContext({
+  roots = {},
+  store = null,
+  queryText = '',
+  limit = 5,
+} = {}) {
+  const maxItems = Math.max(1, Math.min(20, Math.round(Number(limit) || 5)));
+  const qTokens = tokenizeQuery(queryText);
+  const cfg = store?.getConfig?.() || {};
+
+  let sharedRoot = '';
+  if (roots?.kbRoot && roots?.kbVaultStatus === 'connected') {
+    sharedRoot = String(roots.kbRoot).trim();
+  } else if (cfg.sharedKbPath) {
+    const cand = String(cfg.sharedKbPath).trim();
+    if (cand && fsSync.existsSync(path.join(cand, '.kb-vault.json'))) {
+      sharedRoot = cand;
+    }
+  }
+  const sharedConnected = Boolean(sharedRoot);
+  const sources = [];
+  if (roots?.v2Root) sources.push({ source: 'local-kb', dir: path.join(String(roots.v2Root), 'knowledge', 'catalog.json') });
+  if (sharedConnected) sources.push({ source: 'shared-kb', dir: path.join(sharedRoot, 'knowledge', 'catalog.json') });
+
+  const hits = [];
+  const seen = new Set();
+  for (const src of sources) {
+    const records = await readCatalogRecords(src.dir);
+    for (const rec of records) {
+      if (!rec || typeof rec !== 'object') continue;
+      const status = String(rec.status || '').trim().toLowerCase();
+      if (status && status !== 'accepted' && status !== 'active') continue;
+      const sens = String(rec.sensitivity || '').trim().toLowerCase();
+      if (sens === 'confidential' || sens === 'restricted') continue;
+
+      const safeId = redactSecrets(String(rec.id || '').trim()).slice(0, 120);
+      const safeTitle = redactSecrets(String(rec.title || safeId || 'Запись БЗ').trim()).slice(0, 140);
+      const safeSummary = redactSecrets(String(rec.summary || rec.title || '').trim()).slice(0, 260);
+      const id = safeId || `${src.source}:${safeTitle.slice(0, 80)}`;
+      const tagsText = Array.isArray(rec.tags) ? rec.tags.join(' ') : '';
+      const hay = foldRu(`${rec.id || ''} ${rec.title || ''} ${rec.summary || ''} ${tagsText}`);
+      const score = qTokens.length
+        ? qTokens.reduce((acc, tok) => acc + (tokenMatchesHay(hay, tok) ? 1 : 0), 0)
+        : 1;
+      if (qTokens.length > 0 && score <= 0) continue;
+
+      const key = `${src.source}:${id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      hits.push({
+        id,
+        source: src.source,
+        title: safeTitle,
+        summary: safeSummary,
+        score,
+      });
+    }
+  }
+
+  hits.sort((a, b) => b.score - a.score || (a.source === 'shared-kb' ? -1 : 1));
+  return {
+    sharedConnected,
+    refs: hits.slice(0, maxItems),
+  };
+}
