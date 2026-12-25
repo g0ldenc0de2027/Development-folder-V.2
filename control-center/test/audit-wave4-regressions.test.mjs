@@ -233,3 +233,79 @@ test('Wave 5: app_run_doctor rejects corrupt KB JSON and parses structured regis
   assert.equal(rdyChk?.ok, true);
   assert.equal(badRes.allOk, false);
 });
+
+test('T-550: honest UI/backend failures (doctor missing kbRoot/scripts, spec downgrade guard, ai-dialog draft honesty, journal 0 inspectors, kb inbox disconnected, click handler tr)', async (t) => {
+  const emptyV2 = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t550-doc-'));
+  t.after(() => fs.rm(emptyV2, { recursive: true, force: true }));
+  const store = new ControlConfigStore({ roots: { dataDir: emptyV2, v2Root: emptyV2, kbRoot: '' } });
+  const supervisor = new ProcessSupervisor({ store });
+  const mcMod = createMissionControlModule();
+  const docTool = mcMod.tools.find((x) => x.name === 'app_run_doctor');
+  const docRes = await docTool.handler({}, { roots: { v2Root: emptyV2, kbRoot: '', hubRoot: '', dataDir: emptyV2 }, store, supervisor });
+  assert.equal(docRes.allOk, false);
+  assert.equal(docRes.checks.find((c) => c.id === 'kb_root')?.ok, false);
+  assert.equal(docRes.checks.find((c) => c.id === 'studio_registry')?.ok, false);
+  assert.equal(docRes.checks.find((c) => c.id === 'studio_readiness')?.ok, false);
+
+  const { createSpecStudioModule } = await import('../src/modules/spec-studio.mjs');
+  const specDir = path.join(emptyV2, 'spec');
+  await fs.mkdir(specDir, { recursive: true });
+  await fs.writeFile(path.join(specDir, 'BRIEF.md'), 'Онлайн-оплата картой и 152-ФЗ персональные данные.\n', 'utf8');
+  const cfgPath = path.join(emptyV2, '.df-spec-studio.json');
+  await fs.writeFile(cfgPath, JSON.stringify({ preset: 'standard', manualProfile: 'Full' }), 'utf8');
+  const ssMod = createSpecStudioModule();
+  const ssTool = ssMod.tools.find((x) => x.name === 'app_spec_studio_action');
+  const ssRes = await ssTool.handler(
+    { action: 'save_config', manualProfile: 'Lite', projectDir: emptyV2 },
+    { roots: { v2Root: emptyV2, dataDir: emptyV2 }, store },
+  );
+  assert.equal(ssRes.ok, false);
+  assert.equal(ssRes.code, 'RISK_DOWNGRADE_BLOCKED');
+  const persisted = JSON.parse(await fs.readFile(cfgPath, 'utf8'));
+  assert.equal(persisted.manualProfile, 'Full');
+
+  const { createAiDialogModule } = await import('../src/modules/ai-dialog.mjs');
+  const aiMod = createAiDialogModule();
+  const aiTool = aiMod.tools.find((x) => x.name === 'app_ai_dialog_action');
+  const aiRes = await aiTool.handler(
+    { action: 'send_message', text: 'Проверь контекст', projectPath: emptyV2, projectName: 'T550' },
+    { roots: { v2Root: emptyV2, dataDir: emptyV2, kbRoot: 'C:\\invalid-kb', kbVaultStatus: 'disconnected' }, store },
+  );
+  assert.equal(aiRes.reply.verified_by_df, false);
+  assert.equal(aiRes.reply.draft_only, true);
+  assert.equal(aiRes.reply.kb_context.shared_status, 'KB_SHARED_UNAVAILABLE');
+
+  const { createKnowledgeBaseModule } = await import('../src/modules/knowledge-base.mjs');
+  const kbMod = createKnowledgeBaseModule();
+  const kbTool = kbMod.tools.find((x) => x.name === 'app_kb_action');
+  const kbRes = await kbTool.handler(
+    { action: 'inbox_list' },
+    { roots: { v2Root: emptyV2, kbRoot: '', kbVaultStatus: 'disconnected' }, store },
+  );
+  assert.equal(kbRes.ok, false);
+  assert.equal(kbRes.connected, false);
+  assert.equal(kbRes.errorCode, 'SHARED_KB_DISCONNECTED');
+
+  const { createImprovementJournalModule } = await import('../src/modules/improvement-journal.mjs');
+  const ijMod = createImprovementJournalModule({
+    cliExecutor: async () => ({ ok: false, unavailable: true, error: 'CLI_NOT_FOUND' }),
+  });
+  const ijTool = ijMod.tools.find((x) => x.name === 'app_improvement_journal_action');
+  const added = await ijTool.handler(
+    { action: 'add_finding', title: 'Test unavailable tribunal', severity: 'P2' },
+    { roots: { v2Root: emptyV2, dataDir: emptyV2, kbRoot: '' }, store },
+  );
+  const insp = await ijTool.handler(
+    { action: 'run_ai_inspection', id: added.item.id, tier: 'auto' },
+    { roots: { v2Root: emptyV2, dataDir: emptyV2, kbRoot: '' }, store },
+  );
+  assert.equal(insp.ok, false);
+  assert.equal(insp.errorCode, 'NO_INSPECTORS_AVAILABLE');
+  assert.equal(insp.availableInspectorsCount, 0);
+
+  const handlerSrc = await fs.readFile(path.resolve('src/ui/views/app-click-handler.mjs'), 'utf8');
+  assert.ok(handlerSrc.includes("return tr(res, 'Остановлен',"));
+  assert.ok(handlerSrc.includes("tr(res, 'Все остановлены',"));
+  assert.ok(handlerSrc.includes("return tr(res, `Бэкап: ${btn.dataset.cmd}`,"));
+  assert.ok(handlerSrc.includes("return tr(res, `БЗ: ${btn.dataset.cmd}`,"));
+});

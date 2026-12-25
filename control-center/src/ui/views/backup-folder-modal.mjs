@@ -153,14 +153,14 @@ export async function handleBackupFolderAction(action, btn, deps = {}) {
     addToast?.('Общая папка бэкапов сохранена');
     return true;
   }
-  if (action === 'bak-reset-global') {
-    const res = await transport.callTool('app_backup_action', { action: 'reset_backup_folder', scope: 'global' });
-    if (res?.ok) {
-      state.bakGlobalDraft = res.defaultBackupsDir || '';
-      state.bakInspectPreview = null;
-      await refreshDashboard?.(true);
-      addToast?.('Папка бэкапов сброшена на значение по умолчанию');
-    }
+  if (action === 'bak-reset-global' || action === 'bak-reset-project') {
+    const isProj = action === 'bak-reset-project';
+    const targetId = isProj ? (document.getElementById('bak-override-target')?.value || state.bakOverrideTarget || 'v2:main') : '';
+    const res = await transport.callTool('app_backup_action', { action: 'reset_backup_folder', scope: isProj ? 'project' : 'global', ...(isProj ? { targetId } : {}) });
+    if (!res?.ok) { addToast?.(res?.errorCode || 'Ошибка сброса', 'err'); return true; }
+    if (isProj) { state.bakProjDraft = ''; state.bakProjInspectPreview = null; } else { state.bakGlobalDraft = res.defaultBackupsDir || ''; state.bakInspectPreview = null; }
+    await refreshDashboard?.(true);
+    addToast?.(isProj ? `${targetId}: общая папка` : 'Сброшено на дефолт');
     return true;
   }
   if (action === 'bak-save-project') {
@@ -168,12 +168,11 @@ export async function handleBackupFolderAction(action, btn, deps = {}) {
     const folderPath = String(document.getElementById('bak-proj-input')?.value ?? state.bakProjDraft ?? '').trim();
     if (!folderPath) {
       const resetRes = await transport.callTool('app_backup_action', { action: 'reset_backup_folder', scope: 'project', targetId });
-      if (resetRes?.ok) {
-        state.bakProjDraft = '';
-        state.bakProjInspectPreview = null;
-        await refreshDashboard?.(true);
-        addToast?.(`Проект ${targetId} снова использует общую папку бэкапов`);
-      }
+      if (!resetRes?.ok) { addToast?.(resetRes?.errorCode || 'Ошибка сброса', 'err'); return true; }
+      state.bakProjDraft = '';
+      state.bakProjInspectPreview = null;
+      await refreshDashboard?.(true);
+      addToast?.(`${targetId}: общая папка`);
       return true;
     }
     const res = await transport.callTool('app_backup_action', { action: 'set_backup_folder', scope: 'project', targetId, folderPath });
@@ -186,18 +185,7 @@ export async function handleBackupFolderAction(action, btn, deps = {}) {
     state.bakProjDraft = res.path || folderPath;
     state.bakProjInspectPreview = res.inspected || null;
     await refreshDashboard?.(true);
-    addToast?.(`Папка бэкапов для ${targetId} сохранена`);
-    return true;
-  }
-  if (action === 'bak-reset-project') {
-    const targetId = document.getElementById('bak-override-target')?.value || state.bakOverrideTarget || 'v2:main';
-    const res = await transport.callTool('app_backup_action', { action: 'reset_backup_folder', scope: 'project', targetId });
-    if (res?.ok) {
-      state.bakProjDraft = '';
-      state.bakProjInspectPreview = null;
-      await refreshDashboard?.(true);
-      addToast?.(`Проект ${targetId} снова использует общую папку бэкапов`);
-    }
+    addToast?.(`Папка ${targetId} сохранена`);
     return true;
   }
   if (action === 'bak-sync-autopilot') {

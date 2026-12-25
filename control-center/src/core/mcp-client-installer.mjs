@@ -50,19 +50,38 @@ async function writeFileAtomicWithBackup(filePath, content, existedBefore) {
 }
 
 function selectTargets(targetIds) {
-  if (!Array.isArray(targetIds) || targetIds.length === 0) return FLEET_MCP_TARGETS;
-  const want = new Set(targetIds.map((x) => String(x || '').trim().toLowerCase()));
-  return FLEET_MCP_TARGETS.filter((t) => want.has(t.id));
+  if (!Array.isArray(targetIds) || targetIds.length === 0) return { targets: FLEET_MCP_TARGETS, unknown: [] };
+  const known = new Set(FLEET_MCP_TARGETS.map((t) => t.id));
+  const want = new Set();
+  const unknown = [];
+  for (const raw of targetIds) {
+    const id = String(raw || '').trim().toLowerCase();
+    if (!id) continue;
+    if (!known.has(id)) unknown.push(id);
+    else want.add(id);
+  }
+  return { targets: FLEET_MCP_TARGETS.filter((t) => want.has(t.id)), unknown };
 }
 
 export async function inspectFleetMcpClients({
   homeDir = os.homedir(),
   pluginRoot = '',
   v2Root = '',
+  dataDir = '',
   targetIds = [],
 } = {}) {
-  const desiredEntries = buildDesiredDfMcpEntries({ pluginRoot, v2Root });
-  const targets = selectTargets(targetIds);
+  const desiredEntries = buildDesiredDfMcpEntries({ pluginRoot, v2Root, dataDir });
+  const { targets, unknown } = selectTargets(targetIds);
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      mode: 'dry-run',
+      error: `UNKNOWN_MCP_TARGET:${unknown.join(',')}`,
+      desiredServers: Object.keys(desiredEntries),
+      summary: { total: 0, installed: 0, alreadyConfigured: 0, needsAction: 0, blockedOrError: unknown.length },
+      clients: [],
+    };
+  }
   const clients = [];
 
   for (const target of targets) {
@@ -90,7 +109,7 @@ export async function inspectFleetMcpClients({
       }
       const plan = target.format === 'toml'
         ? planTomlMcpUpdate(text, desiredEntries)
-        : planJsonMcpUpdate(text, desiredEntries, { format: target.format, rootKey: target.rootKey });
+        : planJsonMcpUpdate(text, desiredEntries, { format: target.format, rootKey: target.rootKey, entryFormat: target.entryFormat });
       clients.push({
         id: target.id,
         label: target.label,
@@ -138,10 +157,21 @@ export async function applyFleetMcpInstall({
   homeDir = os.homedir(),
   pluginRoot = '',
   v2Root = '',
+  dataDir = '',
   targetIds = [],
+  allowCreateMissingDir = false,
 } = {}) {
-  const desiredEntries = buildDesiredDfMcpEntries({ pluginRoot, v2Root });
-  const targets = selectTargets(targetIds);
+  const desiredEntries = buildDesiredDfMcpEntries({ pluginRoot, v2Root, dataDir });
+  const { targets, unknown } = selectTargets(targetIds);
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      mode: 'apply',
+      error: `UNKNOWN_MCP_TARGET:${unknown.join(',')}`,
+      summary: { installed: 0, updated: 0, alreadyConfigured: 0, skipped: 0, failed: unknown.length },
+      clients: [],
+    };
+  }
   const results = [];
 
   for (const target of targets) {
@@ -160,7 +190,7 @@ export async function applyFleetMcpInstall({
       });
       continue;
     }
-    if (!installed && (!Array.isArray(targetIds) || targetIds.length === 0)) {
+    if (!installed && !allowCreateMissingDir) {
       results.push({
         id: target.id,
         label: target.label,
@@ -176,7 +206,7 @@ export async function applyFleetMcpInstall({
       const { exists, text } = await readTextIfExists(configPath);
       const plan = target.format === 'toml'
         ? planTomlMcpUpdate(text, desiredEntries)
-        : planJsonMcpUpdate(text, desiredEntries, { format: target.format, rootKey: target.rootKey });
+        : planJsonMcpUpdate(text, desiredEntries, { format: target.format, rootKey: target.rootKey, entryFormat: target.entryFormat });
       if (plan.status === 'parse_error') {
         results.push({ id: target.id, label: target.label, configPath, status: 'parse_error', changedKeys: [], backupPath: '', error: plan.error });
         continue;

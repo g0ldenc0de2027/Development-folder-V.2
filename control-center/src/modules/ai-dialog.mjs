@@ -110,7 +110,8 @@ function buildReplyCard({ thread, seq, text, intent, dispatchMode, author, provi
       tokensUsed: 0,
       billingMode: 'local_draft_card',
     },
-    verified_by_df: true,
+    verified_by_df: false,
+    draft_only: true,
     body_sha256: sha256Hex(summary),
     operator_decision: null,
     created_at_utc: now,
@@ -214,7 +215,7 @@ export function createAiDialogModule() {
               summary_for_operator: rawText,
               created_at_utc: now,
             };
-            const kbStatus = roots?.kbRoot ? 'AVAILABLE' : 'KB_SHARED_UNAVAILABLE';
+            const kbStatus = (roots?.kbRoot && roots?.kbVaultStatus === 'connected') ? 'AVAILABLE' : 'KB_SHARED_UNAVAILABLE';
             const reply = buildReplyCard({
               thread,
               seq: seqUser + 1,

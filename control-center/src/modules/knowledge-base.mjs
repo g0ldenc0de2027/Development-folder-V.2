@@ -507,7 +507,7 @@ export function createKnowledgeBaseModule() {
 
           if (action === 'inbox_list') {
             if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {
-              return { ok: true, items: [], totalMatching: 0, displayedCount: 0, nextCursor: null, completedSkippedCount: 0, invalidSkippedCount: 0 };
+              return { ok: false, connected: false, errorCode: 'SHARED_KB_DISCONNECTED', error: 'Общая БЗ не подключена', items: [], totalMatching: 0, displayedCount: 0, nextCursor: null, completedSkippedCount: 0, invalidSkippedCount: 0 };
             }
             const cursor = args?.cursor;
             if (cursor !== undefined && cursor !== '' && (typeof cursor !== 'string' || !/^\d{1,10}$/.test(cursor))) {

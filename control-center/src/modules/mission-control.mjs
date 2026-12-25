@@ -240,6 +240,8 @@ export function createMissionControlModule() {
             } catch {
               checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: false, detail: 'knowledge/catalog.json or rules/policy-lock.json missing or invalid JSON' });
             }
+          } else {
+            checks.push({ id: 'kb_root', label: 'Knowledge_Base Repository', ok: false, detail: 'Shared KB not configured' });
           }
 
           if (roots.v2Root) {
@@ -275,7 +277,9 @@ export function createMissionControlModule() {
                   detail: redactSecrets(err?.message || 'studio-registry check failed'),
                 });
               }
-            } catch {}
+            } catch {
+              checks.push({ id: 'studio_registry', label: 'Studio Capabilities Registry', ok: false, detail: 'scripts/verify-studio-registry.ps1 missing' });
+            }
 
             const readyScript = path.join(roots.v2Root, 'scripts', 'studio-readiness.ps1');
             try {
@@ -302,7 +306,9 @@ export function createMissionControlModule() {
                   detail: redactSecrets(err?.message || 'studio-readiness check failed'),
                 });
               }
-            } catch {}
+            } catch {
+              checks.push({ id: 'studio_readiness', label: 'Studio Readiness Scorecard', ok: false, detail: 'scripts/studio-readiness.ps1 missing' });
+            }
           }
 
           if (roots.hubRoot) {

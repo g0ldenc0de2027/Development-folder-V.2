@@ -113,7 +113,7 @@ test('T-532: ai-dialog persists dialog.v1 threads, computes body_sha256, records
   const mod = createAiDialogModule();
   const registry = createModuleRegistry([mod]);
   const store = createMockStore();
-  const ctx = { roots: { dataDir: tmpDir, pluginRoot: tmpDir, v2Root: tmpDir, kbRoot: tmpDir }, store, sessionToken: 'test-session-dlg' };
+  const ctx = { roots: { dataDir: tmpDir, pluginRoot: tmpDir, v2Root: tmpDir, kbRoot: tmpDir, kbVaultStatus: 'connected' }, store, sessionToken: 'test-session-dlg' };
 
   await assert.rejects(
     () => registry.invokeTool('app_ai_dialog_action', { action: 'send_message', text: 'Hi' }, ctx),

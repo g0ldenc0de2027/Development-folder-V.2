@@ -244,8 +244,8 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
     if (todoSubmitBusy.notes) return;
     todoSubmitBusy.notes = true;
     try {
-      lastNotesSave.taskId = tid; lastNotesSave.notes = notes; lastNotesSave.atMs = Date.now();
       await callTodo('update_task', { taskId: tid, notes });
+      lastNotesSave.taskId = tid; lastNotesSave.notes = notes; lastNotesSave.atMs = Date.now();
       addToast('Заметка сохранена'); return true;
     } finally {
       todoSubmitBusy.notes = false;
@@ -408,7 +408,8 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
       message: `Будет запущен фоновый процесс Windows-трея с глобальной клавишей ${hotkey}, который открывает всплывающее окно быстрого вброса поверх любых приложений.`,
       onConfirm: async () => {
         const res = await callTodo('hotkey_start', { hotkey, confirmAction: true });
-        addToast(res?.hotkeyStatus?.running ? `Глобальный хоткей ${hotkey} активен (PID ${res.hotkeyStatus.pid})` : `Запуск хоткея ${hotkey} выполнен`);
+        const ok = Boolean(res?.hotkeyStatus?.running);
+        addToast(ok ? `Хоткей ${hotkey} активен (PID ${res.hotkeyStatus.pid})` : `Хоткей ${hotkey} не запустился`, ok ? 'ok' : 'err');
       },
     };
     render(); return true;
@@ -433,5 +434,4 @@ export async function handleTodoClickAction(action, btn, ev, ctx) {
     render(); return true;
   }
   return true;
-  return false;
 }

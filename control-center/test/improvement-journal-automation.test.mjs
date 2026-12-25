@@ -224,7 +224,7 @@ test('T-540 packaging contract: hooks.json, rules/AGENTS.md, and installer $item
   const rules = await fs.readFile(path.join(CC_ROOT, 'rules', 'AGENTS.md'), 'utf8');
   assert.ok(rules.includes('record_fast_fix'));
   assert.ok(rules.includes('import_audit_findings'));
-  assert.ok(rules.includes('$PLUGIN_ROOT'));
+  assert.ok(rules.includes('$env:PLUGIN_ROOT'));
 
   const installer = await fs.readFile(path.join(REPO_ROOT, 'scripts', 'install-control-center.ps1'), 'utf8');
   const blockMatch = installer.match(/\$itemsToCopy\s*=\s*@\(([\s\S]*?)\)/);
