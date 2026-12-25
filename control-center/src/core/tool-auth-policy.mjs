@@ -102,6 +102,7 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
   app_check_cli_freshness: () => 'public-read',
   app_run_doctor: () => 'public-read',
   app_refresh_prs: () => 'public-read',
+  app_approve_pr: () => 'confirmed-write',
   app_refresh_usage: () => 'public-read',
 
   // Multi-action tools (Default-Deny for ANY unknown action!)

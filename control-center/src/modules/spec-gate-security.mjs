@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { discoverWorkspaceTargets, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
@@ -314,8 +315,12 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           const { roots, store } = ctx;
           const action = String(args?.action || '');
           if (action === 'list_catalog') {
+            const bridgePath = path.join(String(roots?.v2Root || ''), 'scripts', 'df-mcp.ps1');
+            const bridgeReady = Boolean(roots?.v2Root) && fsSync.existsSync(bridgePath);
             return {
               ok: true,
+              bridgeReady,
+              bridgeWarning: bridgeReady ? '' : 'DF_MCP_SCRIPT_NOT_FOUND',
               totalCount: DF_STUDIO_MCP_TOOLS.length,
               categories: DF_STUDIO_MCP_CATEGORIES,
               tools: DF_STUDIO_MCP_TOOLS,

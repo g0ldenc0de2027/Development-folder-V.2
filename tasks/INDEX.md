@@ -468,3 +468,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-551 | done | T-551 — Wave 2: Live ai-dialog (Fleet CLI + kb_recall) & Live spec-studio Boosters (Radar + CLI + Critic) | [T-551-live-ai-dialog-and-spec-boosters.md](T-551-live-ai-dialog-and-spec-boosters.md) |
 | T-552 | done | T-552 — Wave 3: Desktop Read-Only Parity (app_read_artifact, Improvement Journal & Commercial Ideas) | [T-552-desktop-readonly-parity.md](T-552-desktop-readonly-parity.md) |
 | T-553 | done | T-553 — Wave 4: Fix Parallel Git Index Stat-Cache Race in task-scope-regressions.ps1 (IMP-0062/0064) | [T-553-task-scope-index-race-fix.md](T-553-task-scope-index-race-fix.md) |
+| T-554 | done | T-554 — Wave 5: Close P1/P2 Tails, Confirmed gh pr approve, Desktop Log Parity & MCP/Orchestrator Fixes | [T-554-p1-p2-polish-and-pr-approve.md](T-554-p1-p2-polish-and-pr-approve.md) |

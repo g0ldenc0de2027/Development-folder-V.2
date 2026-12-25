@@ -10,6 +10,8 @@ test('T-546: Wave 3 read-only CLI commands (adapters, context-map, merge-train, 
   assert.equal(ad.data.channelsCount, 9);
   assert.equal(ad.data.ssrfBlocksMetadata, true);
   assert.equal(ad.data.a2aReady, true);
+  assert.equal(ad.data.confirmationPolicySample.decision, 'CONFIRM');
+  assert.equal(ad.data.confirmationPolicySample.reason, 'HIGH_RISK_ACTION');
 
   const cm = runCli(['context-map', '--json']);
   assert.equal(cm.exitCode, 0);

@@ -600,15 +600,38 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           }
           if (action === 'compress_output') {
             const compressed = compressToolOutput(args.rawText || '', { mode: args.mode || 'auto' });
-            const usdSaved = (compressed.tokensSaved * 2.0) / 1_000_000;
+            const providerId = String(args.providerId || 'global');
+            let inputPer1M = 2.0;
+            let rateSource = 'fallback_default';
+            try {
+              const [cfg, cat] = await Promise.all([
+                ctx.store.readControlConfig?.(),
+                ctx.store.readPricingCatalog?.(),
+              ]);
+              const activeModel = cfg?.agents?.[providerId]?.model || 'default';
+              const resolved = resolvePricingRate({
+                providerId,
+                modelId: activeModel,
+                pricingCatalog: cat || {},
+                customPricing: cfg?.customPricing || {},
+              });
+              const r = Number(resolved?.inputPer1M);
+              if (Number.isFinite(r) && r > 0) {
+                inputPer1M = r;
+                rateSource = resolved?.rateSource || 'reference_catalog';
+              }
+            } catch {
+              // Keep honest fallback_default marker
+            }
+            const usdSaved = (compressed.tokensSaved * inputPer1M) / 1_000_000;
             await recordLocalCacheSaving(ctx.store, {
-              providerId: args.providerId || 'global',
+              providerId,
               kind: 'compression',
               tokensSaved: compressed.tokensSaved,
               usdSaved,
             });
             invalidateSnapshot();
-            return { ok: true, compressed };
+            return { ok: true, compressed, rateSource, inputPer1M, usdSaved };
           }
           if (action === 'cas_put') {
             const res = await cas.put({

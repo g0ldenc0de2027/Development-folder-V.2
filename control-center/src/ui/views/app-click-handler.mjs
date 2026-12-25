@@ -575,7 +575,7 @@ export function registerAppClickHandler({
           transport.callTool('app_cache_engine_action', {
             action: 'lint_prefix',
             providerId: 'codex',
-            modelId: 'gpt-6.2-sol',
+            modelId: 'gpt-6.3-astra',
             systemPrompt: 'Static system rules block',
             tools: [{ name: 'b_tool' }, { name: 'a_tool' }],
             repoContext: 'Stable repo context',
@@ -588,9 +588,12 @@ export function registerAppClickHandler({
           }),
         ]);
         await refreshDashboard(true);
-        const score = lintRes?.compiled?.lint?.score ?? 100;
-        const pct = compRes?.compressed?.savingsPercent ?? 0;
-        return addToast(`4-Tier Cache Test: Prefix Score ${score}/100 · Сжатие тестов -${pct}%`);
+        const lSc = lintRes?.structuredContent || lintRes;
+        const cSc = compRes?.structuredContent || compRes;
+        if (lSc?.ok === false || lSc?.compiled?.lint?.score == null) {
+          return addToast(lSc?.guidance || 'Ошибка теста кэша', 'err');
+        }
+        return addToast(`Cache: ${lSc.compiled.lint.score}/100 · -${cSc?.compressed?.savingsPercent ?? 0}%`);
       }
       if (action === 'clear-local-cas') {
         state.confirmModal = {
