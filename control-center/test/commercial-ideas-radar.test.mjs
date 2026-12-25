@@ -169,7 +169,18 @@ test('hybrid Radar bridge enforces honest parsing, timeouts, token parity, UNC &
       httpFetch: async () => ({ ok: true, json: async () => ({ ok: true, version: '2.6.1' }) }),
     });
     assert.equal(noTokStatus.mode, 'headless_cli');
+    assert.equal(noTokStatus.ok, true);
+    assert.equal(noTokStatus.available, true);
     assert.equal(noTokStatus.liveApiNeedsToken, true);
+
+    const unavailStatus = await getRadarBridgeStatus({
+      radarSettings: { radarScoutPath: path.join(tmp, 'missing-radar'), radarPort: 4799 },
+      roots: { devFolderRoot: isolatedDev },
+      httpFetch: async () => { throw new Error('ECONNREFUSED'); },
+    });
+    assert.equal(unavailStatus.mode, 'unavailable');
+    assert.equal(unavailStatus.ok, false);
+    assert.equal(unavailStatus.available, false);
 
     // Live API happy path
     const live = await evaluateIdeaWithRadar({

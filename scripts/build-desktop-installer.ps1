@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$OutDir,
     [string]$Version = '1.0.0-v3.27',
     [string]$UiBundlePath = '',
+    [switch]$RebuildUi,
     [switch]$RequireUiBundle,
     [switch]$BuildExe,
     [switch]$Json
@@ -106,6 +107,27 @@ try {
         $UiBundlePath
     } else {
         $defaultUiBundle = Join-Path $repoRoot 'control-center/dist/app.html'
+        $ccRoot = Join-Path $repoRoot 'control-center'
+        $ccUiDir = Join-Path $ccRoot 'src/ui'
+        $ccNodeModules = Join-Path $ccRoot 'node_modules'
+        $needsUiBuild = $RebuildUi.IsPresent -or (-not (Test-Path -LiteralPath $defaultUiBundle -PathType Leaf))
+        if (-not $needsUiBuild -and (Test-Path -LiteralPath $ccUiDir -PathType Container)) {
+            $bundleMtime = (Get-Item -LiteralPath $defaultUiBundle).LastWriteTimeUtc
+            $newerUi = Get-ChildItem -LiteralPath $ccUiDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $bundleMtime } | Select-Object -First 1
+            if ($null -ne $newerUi) { $needsUiBuild = $true }
+        }
+        if ($needsUiBuild -and (Test-Path -LiteralPath $ccNodeModules -PathType Container) -and (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue)) {
+            $prevNpmPy = $env:npm_config_python
+            Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+            try {
+                & npm --prefix $ccRoot run ds:generate | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "INSTALLER_DS_GENERATE_FAILED:$LASTEXITCODE" }
+                & npm --prefix $ccRoot run build | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "INSTALLER_UI_BUILD_FAILED:$LASTEXITCODE" }
+            } finally {
+                if ($null -ne $prevNpmPy) { $env:npm_config_python = $prevNpmPy }
+            }
+        }
         if (Test-Path -LiteralPath $defaultUiBundle -PathType Leaf) { $defaultUiBundle } else { '' }
     }
     $uiBundled = -not [string]::IsNullOrWhiteSpace($resolvedUiBundle)

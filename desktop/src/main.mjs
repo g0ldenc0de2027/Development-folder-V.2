@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
@@ -611,6 +611,36 @@ function readDesktopConfigProjects(dataRoot, arbiterProjects) {
   return [];
 }
 
+function listSafeDesktopLogFiles(dataRoot, maxFiles = 50) {
+  if (!dataRoot) return [];
+  const logsDir = path.join(dataRoot, 'logs');
+  let safeLogsDir = '';
+  try {
+    if (!existsSync(logsDir)) return [];
+    safeLogsDir = validateSafeLocalDir(logsDir);
+  } catch {
+    return [];
+  }
+  if (!safeLogsDir) return [];
+  const out = [];
+  try {
+    for (const entry of readdirSync(safeLogsDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (!/^[A-Za-z0-9._-]{1,120}\.(log|jsonl|txt)$/i.test(entry.name)) continue;
+      try {
+        const safeFile = validateSafeLocalFile(path.join(safeLogsDir, entry.name));
+        if (!safeFile) continue;
+        const st = statSync(safeFile);
+        out.push({ name: entry.name, sizeBytes: st.size, mtimeMs: st.mtimeMs });
+      } catch {}
+    }
+  } catch {
+    return [];
+  }
+  out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return out.slice(0, maxFiles).map(({ name, sizeBytes }) => ({ name, sizeBytes }));
+}
+
 function readSafeDesktopLogFile(dataRoot, sourceName) {
   const clean = String(sourceName || '').trim();
   if (!dataRoot || !/^[A-Za-z0-9._-]{1,120}\.(log|jsonl|txt)$/i.test(clean)) return null;
@@ -860,8 +890,12 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
       },
       'queue-workbenches': { tickets, collisions: [], manifests: [], arbiterEvents: telemetry.events },
       'logs-scoreboard': {
+        jobs: arbiter.runRows.map((r) => ({ jobId: r.id, kind: 'arbiter-run', ticketId: r.taskId || r.id, status: r.state })),
+        logFiles: listSafeDesktopLogFiles(dataRoot),
         sources: telemetry.source !== 'none' ? [{ id: telemetry.source, name: telemetry.source, path: telemetry.source }] : [],
         recentEvents: telemetry.events,
+        operatorAudit: telemetry.events.slice(-25),
+        scoreboard: { agents: [] },
       },
       'knowledge-base': {
         localKb: { configured: false, schemaVersion: 1, totalRecords: 0, acceptedCount: 0, draftCount: 0 },
@@ -1155,7 +1189,7 @@ export function createDesktopServer({
             const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
             const projects = readDesktopConfigProjects(dataRoot, arbiter.projects);
             const project = projects.find((p) => p.id === desktopState.selectedProjectId) || projects[0] || null;
-            sendJson(response, 200, { ok: true, structuredContent: { ok: true, project, projects } });
+            sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, forecastsAvailable: false, action: String(args.action || 'summary'), project, projects } });
             return;
           }
           if (toolName === 'app_kb_action') {
@@ -1277,7 +1311,7 @@ export function createDesktopServer({
             return;
           }
           if (toolName === 'app_check_cli_freshness' || toolName === 'app_scan_free_models') {
-            sendJson(response, 200, { ok: true, structuredContent: { skipped: true, reason: 'DESKTOP_MODE_UNAVAILABLE' } });
+            sendJson(response, 200, { ok: false, structuredContent: { ok: false, skipped: true, reason: 'DESKTOP_MODE_UNAVAILABLE' } });
             return;
           }
           sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_TOOL_NOT_ALLOWED:${toolName}` });

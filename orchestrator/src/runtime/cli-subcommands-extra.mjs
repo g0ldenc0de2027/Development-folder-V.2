@@ -64,7 +64,7 @@ export function runAdaptersCommand() {
   };
   const sampleSigned = signAgentCard(sampleCard, 'df-read-only-probe-key');
   const cardOk = Boolean(verifyAgentCard(sampleSigned, 'df-read-only-probe-key'));
-  const policySample = evaluateConfirmationPolicy({ policy: 'ConfirmRisky', actionRisk: 'high' });
+  const policySample = evaluateConfirmationPolicy({ policy: 'ConfirmRisky', risk: 'high' });
   const instrSample = enforceInstructionByteLimit('ok', DEFAULT_INSTRUCTION_BYTE_LIMIT);
   const hashSample = computeMcpToolHash({ name: 'probe', description: 'read-only', inputSchema: {} });
 

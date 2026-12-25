@@ -371,69 +371,71 @@ function Invoke-McpToolCall {
                     }
                 }
 
-                # Zero-write KB & policy-lock verification
+                # Zero-write KB & policy-lock verification (quick mode only; fast mode checks PS+JSON syntax)
                 $kbPass = $true
-                $catPath = Join-Path $projectRoot 'knowledge/catalog.json'
-                if (Test-Path -LiteralPath $catPath -PathType Leaf) {
-                    try {
-                        $catObj = [IO.File]::ReadAllText($catPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -Depth 32
-                        if ($catObj -isnot [Collections.IDictionary] -or
-                            -not $catObj.Contains('schemaVersion') -or
-                            [string]::IsNullOrWhiteSpace([string]$catObj['projectId']) -or
-                            -not $catObj.Contains('records') -or
-                            $null -eq $catObj['records']) {
-                            $kbPass = $false
-                        } else {
-                            foreach ($rec in @($catObj['records'])) {
-                                if ($rec -isnot [Collections.IDictionary] -or [string]::IsNullOrWhiteSpace([string]$rec['id'])) {
-                                    $kbPass = $false
-                                    break
-                                }
-                                if ([string]$rec['status'] -ceq 'withdrawn') { continue }
-                                if ([string]::IsNullOrWhiteSpace([string]$rec['path'])) {
-                                    $kbPass = $false
-                                    break
-                                }
-                                $recFull = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -ProjectRoot $projectRoot -MustExist $true
-                                if (-not [string]::IsNullOrWhiteSpace([string]$rec['contentSha256'])) {
-                                    $recSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($recFull))).ToLowerInvariant()
-                                    if ($recSha -cne ([string]$rec['contentSha256']).ToLowerInvariant()) {
+                $policyLockValid = $true
+                if ($level -ceq 'quick') {
+                    $catPath = Join-Path $projectRoot 'knowledge/catalog.json'
+                    if (Test-Path -LiteralPath $catPath -PathType Leaf) {
+                        try {
+                            $catObj = [IO.File]::ReadAllText($catPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -Depth 32
+                            if ($catObj -isnot [Collections.IDictionary] -or
+                                -not $catObj.Contains('schemaVersion') -or
+                                [string]::IsNullOrWhiteSpace([string]$catObj['projectId']) -or
+                                -not $catObj.Contains('records') -or
+                                $null -eq $catObj['records']) {
+                                $kbPass = $false
+                            } else {
+                                foreach ($rec in @($catObj['records'])) {
+                                    if ($rec -isnot [Collections.IDictionary] -or [string]::IsNullOrWhiteSpace([string]$rec['id'])) {
                                         $kbPass = $false
                                         break
                                     }
-                                }
-                            }
-                        }
-                    } catch {
-                        $kbPass = $false
-                    }
-                }
-                $rulesDir = Join-Path $projectRoot 'rules'
-                $policyLockPath = Join-Path $rulesDir 'policy-lock.json'
-                $policyLockValid = $true
-                if (Test-Path -LiteralPath $rulesDir -PathType Container) {
-                    if (-not (Test-Path -LiteralPath $policyLockPath -PathType Leaf)) {
-                        $policyLockValid = $false
-                    } else {
-                        try {
-                            $lockObj = [IO.File]::ReadAllText($policyLockPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -Depth 12
-                            $entries = if ($lockObj.Contains('files') -and $null -ne $lockObj['files']) { @($lockObj['files']) } else { @() }
-                            if ($entries.Count -eq 0) {
-                                $policyLockValid = $false
-                            } else {
-                                foreach ($entry in $entries) {
-                                    if ($entry -isnot [Collections.IDictionary] -or -not $entry.Contains('path') -or -not $entry.Contains('sha256')) {
-                                        $policyLockValid = $false
+                                    if ([string]$rec['status'] -ceq 'withdrawn') { continue }
+                                    if ([string]::IsNullOrWhiteSpace([string]$rec['path'])) {
+                                        $kbPass = $false
                                         break
                                     }
-                                    $targetRule = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$entry['path'])) -ProjectRoot $projectRoot -MustExist $true
-                                    $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($targetRule))).ToLowerInvariant()
-                                    $expectedHash = ([string]$entry['sha256']).ToLowerInvariant()
-                                    if ($actualHash -cne $expectedHash) { $policyLockValid = $false }
+                                    $recFull = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -ProjectRoot $projectRoot -MustExist $true
+                                    if (-not [string]::IsNullOrWhiteSpace([string]$rec['contentSha256'])) {
+                                        $recSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($recFull))).ToLowerInvariant()
+                                        if ($recSha -cne ([string]$rec['contentSha256']).ToLowerInvariant()) {
+                                            $kbPass = $false
+                                            break
+                                        }
+                                    }
                                 }
                             }
                         } catch {
+                            $kbPass = $false
+                        }
+                    }
+                    $rulesDir = Join-Path $projectRoot 'rules'
+                    $policyLockPath = Join-Path $rulesDir 'policy-lock.json'
+                    if (Test-Path -LiteralPath $rulesDir -PathType Container) {
+                        if (-not (Test-Path -LiteralPath $policyLockPath -PathType Leaf)) {
                             $policyLockValid = $false
+                        } else {
+                            try {
+                                $lockObj = [IO.File]::ReadAllText($policyLockPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -Depth 12
+                                $entries = if ($lockObj.Contains('files') -and $null -ne $lockObj['files']) { @($lockObj['files']) } else { @() }
+                                if ($entries.Count -eq 0) {
+                                    $policyLockValid = $false
+                                } else {
+                                    foreach ($entry in $entries) {
+                                        if ($entry -isnot [Collections.IDictionary] -or -not $entry.Contains('path') -or -not $entry.Contains('sha256')) {
+                                            $policyLockValid = $false
+                                            break
+                                        }
+                                        $targetRule = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$entry['path'])) -ProjectRoot $projectRoot -MustExist $true
+                                        $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($targetRule))).ToLowerInvariant()
+                                        $expectedHash = ([string]$entry['sha256']).ToLowerInvariant()
+                                        if ($actualHash -cne $expectedHash) { $policyLockValid = $false }
+                                    }
+                                }
+                            } catch {
+                                $policyLockValid = $false
+                            }
                         }
                     }
                 }
@@ -445,6 +447,8 @@ function Invoke-McpToolCall {
 
                 [ordered]@{
                     level           = $level
+                    scope           = 'in_process_static'
+                    fullGateCommand = 'pwsh -NoProfile -File scripts/quality-gate.ps1'
                     status          = $gateStatus
                     parsedPs        = $psCount
                     syntaxErrors    = $syntaxErrArr
@@ -894,7 +898,14 @@ function Invoke-McpToolCall {
             }
 
             'orch_tasks' {
-                $lim = if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) { [int]$argsDict['limit'] } else { 25 }
+                $lim = 25
+                if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) {
+                    $parsedLim = 0
+                    if (-not [int]::TryParse([string]$argsDict['limit'], [ref]$parsedLim) -or $parsedLim -lt 1 -or $parsedLim -gt 500) {
+                        throw 'MCP_INVALID_LIMIT'
+                    }
+                    $lim = $parsedLim
+                }
                 Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'tasks' -Limit $lim
                 break
             }
@@ -905,7 +916,14 @@ function Invoke-McpToolCall {
             }
 
             'orch_telemetry' {
-                $lim = if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) { [int]$argsDict['limit'] } else { 25 }
+                $lim = 25
+                if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) {
+                    $parsedLim = 0
+                    if (-not [int]::TryParse([string]$argsDict['limit'], [ref]$parsedLim) -or $parsedLim -lt 1 -or $parsedLim -gt 500) {
+                        throw 'MCP_INVALID_LIMIT'
+                    }
+                    $lim = $parsedLim
+                }
                 Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'telemetry' -Limit $lim
                 break
             }

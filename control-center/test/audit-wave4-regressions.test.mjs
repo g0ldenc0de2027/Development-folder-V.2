@@ -309,3 +309,97 @@ test('T-550: honest UI/backend failures (doctor missing kbRoot/scripts, spec dow
   assert.ok(handlerSrc.includes("return tr(res, `Бэкап: ${btn.dataset.cmd}`,"));
   assert.ok(handlerSrc.includes("return tr(res, `БЗ: ${btn.dataset.cmd}`,"));
 });
+
+test('T-554: app_approve_pr confirmed-write, SHA mismatch, list_catalog bridgeReady, dynamic DS modal, cache-diag & rateSource', async (t) => {
+  const { createPrReleaseGateModule } = await import('../src/modules/pr-release-gate.mjs');
+  const { resolveToolAuthClass } = await import('../src/core/tool-auth-policy.mjs');
+  assert.equal(resolveToolAuthClass('app_approve_pr', {}).authClass, 'confirmed-write');
+
+  const prMod = createPrReleaseGateModule();
+  const approveTool = prMod.tools.find((x) => x.name === 'app_approve_pr');
+  assert.ok(approveTool);
+
+  const audits = [];
+  const store = {
+    appendOperatorAudit: async (a, target, detail) => { audits.push({ a, target, detail }); },
+  };
+  const mismatch = await approveTool.handler(
+    { number: 42, repoLabel: 'Development-folder-V.2', expectedHeadSha: 'abcdef1' },
+    {
+      roots: { v2Root: 'C:\\repo', kbRoot: '' },
+      store,
+      ghExecutor: async () => ({ stdout: JSON.stringify({ state: 'OPEN', isDraft: false, headRefOid: '9999999abcdef' }) }),
+    },
+  );
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.code, 'PR_HEAD_SHA_MISMATCH');
+
+  const calls = [];
+  const okRes = await approveTool.handler(
+    { number: 42, repoLabel: 'Development-folder-V.2', expectedHeadSha: 'abcdef1', note: 'LGTM' },
+    {
+      roots: { v2Root: 'C:\\repo', kbRoot: '' },
+      store,
+      ghExecutor: async (ghArgs) => {
+        calls.push(ghArgs);
+        if (ghArgs[1] === 'view') return { stdout: JSON.stringify({ state: 'OPEN', isDraft: false, headRefOid: 'abcdef123456', url: 'https://github.com/x/y/pull/42' }) };
+        return { stdout: '' };
+      },
+    },
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.reviewed, true);
+  assert.ok(calls.some((c) => c[0] === 'pr' && c[1] === 'review' && c.includes('--approve')));
+  assert.equal(audits.length, 1);
+
+  const ghFail = await approveTool.handler(
+    { number: 42, repoLabel: 'Development-folder-V.2', expectedHeadSha: 'abcdef1' },
+    {
+      roots: { v2Root: 'C:\\repo', kbRoot: '' },
+      store,
+      ghExecutor: async () => { throw new Error('auth failed'); },
+    },
+  );
+  assert.equal(ghFail.ok, false);
+  assert.equal(ghFail.code, 'GH_APPROVE_FAILED');
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t554-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const { createSpecGateSecurityModule } = await import('../src/modules/spec-gate-security.mjs');
+  const sgsMod = createSpecGateSecurityModule();
+  const catTool = sgsMod.tools.find((x) => x.name === 'app_df_studio_mcp_action');
+  const catNoBridge = await catTool.handler({ action: 'list_catalog' }, { roots: { v2Root: tmpDir }, store });
+  assert.equal(catNoBridge.bridgeReady, false);
+  assert.equal(catNoBridge.bridgeWarning, 'DF_MCP_SCRIPT_NOT_FOUND');
+
+  const { renderDesignStudioQuickModal } = await import('../src/ui/views/design-studio-quick-modal.mjs');
+  const emptyModal = renderDesignStudioQuickModal({ summaries: {} }, { dsQuickModalOpen: true });
+  assert.ok(emptyModal.includes('НЕТ ДАННЫХ'));
+  assert.ok(!emptyModal.includes('114'));
+  assert.ok(!emptyModal.includes('ai-agent-workbench'));
+
+  const handlerSrc = await fs.readFile(path.resolve('src/ui/views/app-click-handler.mjs'), 'utf8');
+  assert.ok(handlerSrc.includes("'gpt-6.3-astra'"));
+  assert.ok(!handlerSrc.includes('lintRes?.compiled?.lint?.score ?? 100'));
+
+  const { createUsageEconomicsModule } = await import('../src/modules/usage-economics.mjs');
+  const ueMod = createUsageEconomicsModule();
+  const cacheTool = ueMod.tools.find((x) => x.name === 'app_cache_engine_action');
+  const compRes = await cacheTool.handler(
+    { action: 'compress_output', providerId: 'codex', rawText: 'ok\n'.repeat(20) },
+    {
+      roots: { v2Root: tmpDir, dataDir: tmpDir },
+      store: {
+        roots: { v2Root: tmpDir, dataDir: tmpDir },
+        readControlConfig: async () => ({ agents: { codex: { model: 'gpt-6.3-astra' } }, customPricing: { 'codex:gpt-6.3-astra': { inputPer1M: 5.0 } } }),
+        readPricingCatalog: async () => ({ rates: {} }),
+        readScoreboard: async () => ({ agents: [] }),
+        mutateControlConfig: async (fn) => fn({}),
+        getConfig: () => ({}),
+      },
+    },
+  );
+  assert.equal(compRes.ok, true);
+  assert.equal(compRes.inputPer1M, 5.0);
+  assert.equal(compRes.rateSource, 'custom_override');
+});

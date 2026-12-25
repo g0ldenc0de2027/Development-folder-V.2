@@ -54,10 +54,11 @@ async function build() {
         b.onLoad({ filter: /[\\/]src[\\/]ui[\\/].*\.mjs$/ }, async (args) => {
           const raw = await fs.readFile(args.path, 'utf8');
           const contents = raw
-            .replace(/(?<!=)>\r?\n[ \t]+(?=<\/?[a-zA-Z]|\$\{)/g, '>')
-            .replace(/\}[ \t]*\r?\n[ \t]+(?=<\/?[a-zA-Z])/g, '}')
+            .replace(/(?<!=)>[ \t]*\r?\n[ \t]+(?=<\/?[a-zA-Z]|\$\{)/g, '>')
+            .replace(/\}[ \t]*\r?\n[ \t]+(?=<\/?[a-zA-Z]|\$\{)/g, '}')
             .replace(/`[ \t]*\r?\n[ \t]+(?=<\/?[a-zA-Z])/g, '`')
-            .replace(/(?<!=)>[ \t]*\r?\n[ \t]+(?=`)/g, '>');
+            .replace(/(?<!=)>[ \t]*\r?\n[ \t]+(?=`)/g, '>')
+            .replace(/(?<!=)>[ \t]{2,}(?=<\/?[a-zA-Z])/g, '>');
           return { contents, loader: 'js' };
         });
       },

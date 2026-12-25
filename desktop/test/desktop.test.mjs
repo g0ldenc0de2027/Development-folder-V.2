@@ -814,4 +814,26 @@ test('T-552: Desktop serves read-only improvement-journal and commercial-ideas, 
   assert.equal((await postTool('app_improvement_journal_action', { action: 'run_nightly_audit' })).status, 403);
   assert.equal((await postTool('app_commercial_idea_action', { action: 'create', title: 'X' })).status, 403);
   assert.equal((await postTool('app_commercial_idea_action', { action: 'evaluate_idea', id: 'IDEA-0001' })).status, 403);
+
+  // T-554: logs-scoreboard logFiles + honest ok:false on freshness/free models + analytics flags
+  await fs.mkdir(path.join(root, 'logs'), { recursive: true });
+  await fs.writeFile(path.join(root, 'logs', 'run-1.log'), 'OK\n', 'utf8');
+  const dashLogs = (await (await postTool('app_get_dashboard', {})).json()).structuredContent;
+  assert.ok(Array.isArray(dashLogs.summaries['logs-scoreboard'].logFiles));
+  assert.ok(dashLogs.summaries['logs-scoreboard'].logFiles.some((f) => f.name === 'run-1.log'));
+  assert.ok(Array.isArray(dashLogs.summaries['logs-scoreboard'].jobs));
+
+  const freshRes = await (await postTool('app_check_cli_freshness', {})).json();
+  assert.equal(freshRes.ok, false);
+  assert.equal(freshRes.structuredContent.ok, false);
+  assert.equal(freshRes.structuredContent.reason, 'DESKTOP_MODE_UNAVAILABLE');
+
+  const scanRes = await (await postTool('app_scan_free_models', {})).json();
+  assert.equal(scanRes.ok, false);
+  assert.equal(scanRes.structuredContent.ok, false);
+
+  const paRes = (await (await postTool('app_project_analytics_query', { action: 'sync' })).json()).structuredContent;
+  assert.equal(paRes.readOnly, true);
+  assert.equal(paRes.forecastsAvailable, false);
+  assert.equal(paRes.action, 'sync');
 });

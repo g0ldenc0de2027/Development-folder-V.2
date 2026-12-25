@@ -223,8 +223,10 @@ export async function getRadarBridgeStatus({ radarSettings = {}, roots = {}, htt
   });
   const liveReady = probe.running && Boolean(token);
   const mode = liveReady ? 'live_api' : (cli.ok ? 'headless_cli' : 'unavailable');
+  const available = mode !== 'unavailable';
   return {
-    ok: true,
+    ok: available,
+    available,
     mode,
     port,
     liveApiRunning: probe.running,

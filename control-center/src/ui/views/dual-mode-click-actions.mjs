@@ -338,7 +338,19 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
       addToast(`Блокировка Approve для PR #${prId}: ${gate.reason}`, 'err');
       return true;
     }
-    addToast(`Preflight #${prId} OK (${gate.expectedDigest.slice(0, 12)}) — выполните gh pr review --approve`);
+    const sha = match.headSha || match.headRefOid || '';
+    const repoLabel = match._repo || 'Development-folder-V.2';
+    state.confirmModal = {
+      title: `Approve PR #${match.number}?`,
+      message: `gh pr review --approve (${sha.slice(0, 12)})`,
+      onConfirm: async () => {
+        const res = await transport.callTool('app_approve_pr', { number: Number(match.number), repoLabel, expectedHeadSha: sha, confirmAction: true });
+        const sc = res?.structuredContent || res;
+        if (sc?.ok === false || res?.isError) return addToast(sc?.guidance || sc?.code || 'Ошибка approve', 'err');
+        await refreshDashboard?.(true);
+        addToast(`PR #${match.number} одобрен`);
+      },
+    };
     render();
     return true;
   }

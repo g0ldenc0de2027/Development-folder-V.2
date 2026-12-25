@@ -163,7 +163,7 @@
       "order": 40,
       "status": "active",
       "description": "Открытые PR и Hosted CI по Development folder V.2 и Knowledge_Base с генерацией сводки на squash-merge.",
-      "tools": ["app_refresh_prs"],
+      "tools": ["app_refresh_prs", "app_approve_pr"],
       "ctrl03Safe": true
     },
     {

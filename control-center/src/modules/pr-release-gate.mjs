@@ -142,6 +142,64 @@ export function createPrReleaseGateModule() {
           };
         },
       },
+      {
+        name: 'app_approve_pr',
+        title: 'Approve Open GitHub PR (Confirmed Gate)',
+        description: 'Verifies live PR headRefOid matches expectedHeadSha and submits gh pr review --approve with explicit confirmation.',
+        authPolicy: () => 'confirmed-write',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            number: { type: 'integer', minimum: 1 },
+            repoLabel: { type: 'string', maxLength: 80 },
+            expectedHeadSha: { type: 'string', minLength: 7, maxLength: 64 },
+            note: { type: 'string', maxLength: 500 },
+          },
+          required: ['number', 'expectedHeadSha'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const num = Number(args?.number);
+          const repoLabel = String(args?.repoLabel || 'Development-folder-V.2').trim();
+          const expectedSha = String(args?.expectedHeadSha || '').trim().toLowerCase();
+          if (!Number.isInteger(num) || num < 1 || !/^[0-9a-f]{7,64}$/.test(expectedSha)) {
+            return { ok: false, recoverable: true, code: 'INVALID_PR_APPROVE_ARGS', guidance: 'Укажите корректный номер PR и hex headSha (≥7 символов).' };
+          }
+          const repoDir = repoLabel === 'Knowledge_Base' ? ctx?.roots?.kbRoot : ctx?.roots?.v2Root;
+          if (!repoDir) {
+            return { ok: false, recoverable: true, code: 'REPO_NOT_CONFIGURED', guidance: `Корень репозитория ${repoLabel} не настроен.` };
+          }
+          const runGh = typeof ctx?.ghExecutor === 'function'
+            ? ctx.ghExecutor
+            : (ghArgs, cwd) => execFileAsync('gh', ghArgs, { cwd, timeout: 15000, windowsHide: true });
+          try {
+            const viewRes = await runGh(['pr', 'view', String(num), '--json', 'headRefOid,state,isDraft,url'], repoDir);
+            const pr = JSON.parse(String(viewRes?.stdout || '{}'));
+            const liveSha = String(pr?.headRefOid || '').trim().toLowerCase();
+            if (String(pr?.state || '').toUpperCase() !== 'OPEN' || pr?.isDraft) {
+              return { ok: false, recoverable: true, code: 'PR_NOT_APPROVABLE', guidance: `PR #${num} не открыт или является черновиком.` };
+            }
+            if (!liveSha || !liveSha.startsWith(expectedSha)) {
+              return { ok: false, recoverable: true, code: 'PR_HEAD_SHA_MISMATCH', guidance: `headSha изменился (${liveSha.slice(0, 12)} != ${expectedSha.slice(0, 12)}). Обновите дайджест.` };
+            }
+            const revArgs = ['pr', 'review', String(num), '--approve'];
+            const note = redactSecrets(String(args?.note || '').trim()).slice(0, 500);
+            if (note) revArgs.push('--body', note);
+            await runGh(revArgs, repoDir);
+            cachedPrs = null;
+            await ctx?.store?.appendOperatorAudit?.('approve_pr', `${repoLabel}#${num}`, `sha=${liveSha.slice(0, 12)}`);
+            return { ok: true, number: num, repoLabel, headRefOid: liveSha, url: String(pr?.url || ''), reviewed: true };
+          } catch (err) {
+            return {
+              ok: false,
+              recoverable: true,
+              code: 'GH_APPROVE_FAILED',
+              guidance: redactSecrets(String(err?.stderr || err?.message || 'gh pr review failed')).slice(0, 240),
+            };
+          }
+        },
+      },
     ],
 
     async getSummary(ctx) {
