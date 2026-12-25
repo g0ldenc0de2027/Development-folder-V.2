@@ -1,4 +1,5 @@
 import {
+  barSvg,
   esc,
   fmtCompact,
   fmtElapsed,
@@ -17,6 +18,7 @@ import {
   renderStatusPill,
 } from '../components.mjs';
 import { registerView } from './registry.mjs';
+import { dfIcon } from '../df-icons.mjs';
 import { renderMcpInstallerPanel } from './mcp-installer-panel.mjs';
 import { renderMimoGatewayPanel } from './mimo-gateway-panel.mjs';
 import { tokenCraftChange, tokenCraftPercent } from '../../core/token-craft-change.mjs';
@@ -176,7 +178,7 @@ function renderFreeProviderCard(ai, { connected }) {
   return `
     <div class="free-ai-card ${connected ? 'connected' : `disconnected ${ai.installed ? '' : 'not-installed'}`}">
       <div class="free-radar-provider">
-        <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;">
+        <span class="u-pill-free-label">
           <span class="status-lamp ${connected ? 'lamp-green' : 'lamp-red'}"></span>
           <span>${esc(ai.providerName)}</span>
         </span>
@@ -185,12 +187,12 @@ function renderFreeProviderCard(ai, { connected }) {
           <span class="pill">${esc(ai.activeChannel)}</span>
         </div>
       </div>
-      <div class="inline-actions" style="justify-content:space-between;">
+      <div class="inline-actions u-between">
         <span class="pill pill-free">${esc(ai.tierLabel || 'Free tier')}</span>
         ${connected
           ? (ai.selectedModel ? `<span class="mono section-sub">модель: ${esc(ai.selectedModel)}</span>` : '<span class="section-sub">IDE/CLI готов</span>')
           : (ai.installed && !ai.enabled
-            ? `<button type="button" class="btn btn-sm btn-ok" data-action="toggle-provider-enabled" data-provider="${esc(ai.providerId)}" data-next-enabled="true">🟢 Включить</button>`
+            ? `<button type="button" class="btn btn-sm btn-ok" data-action="toggle-provider-enabled" data-provider="${esc(ai.providerId)}" data-next-enabled="true">${dfIcon('play')} Включить</button>`
             : '<span class="section-sub">Не готов</span>')}
       </div>
       ${!connected && (ai.healthReason || ai.connectHint)
@@ -214,7 +216,7 @@ export function renderFreeModelsRadarPanel(fleet = {}, stateOrOpts = {}, maybeOp
   const addedCount = radar.diff?.added?.length || 0;
   const removedCount = radar.diff?.removed?.length || 0;
   const diffHtml = (addedCount > 0 || removedCount > 0)
-    ? `<div class="alert-item" style="margin-bottom:8px;border-color:var(--free-border);background:var(--free-bg);">
+    ? `<div class="alert-item u-mb-2 u-free-card">
         <div><strong>Изменение раздачи:</strong> ${addedCount > 0 ? `+${addedCount} новых free` : ''}${addedCount > 0 && removedCount > 0 ? ' · ' : ''}${removedCount > 0 ? `-${removedCount} сняты с free` : ''}</div>
         <span class="pill pill-free">ОБНОВЛЕНО</span>
       </div>`
@@ -227,7 +229,7 @@ export function renderFreeModelsRadarPanel(fleet = {}, stateOrOpts = {}, maybeOp
     <div class="panel free-radar-panel" id="free-models-radar-panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="panel-title u-row-wrap">
             <span>★ Бесплатные ИИ и модели сейчас (FREE Radar)</span>
             <span class="pill pill-ok">🟢 Работают: ${esc(connected.length)}</span>
             <span class="pill pill-danger">🔴 Не подкл.: ${esc(disconnected.length)}</span>
@@ -237,9 +239,9 @@ export function renderFreeModelsRadarPanel(fleet = {}, stateOrOpts = {}, maybeOp
         </div>
         <div class="inline-actions">
           <button type="button" class="btn btn-sm ${filter === 'all' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="all">Все (${esc(connected.length + disconnected.length)})</button>
-          <button type="button" class="btn btn-sm ${filter === 'connected' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="connected">🟢 Работают (${esc(connected.length)})</button>
-          <button type="button" class="btn btn-sm ${filter === 'disconnected' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="disconnected">🔴 Не подкл. (${esc(disconnected.length)})</button>
-          <button type="button" class="btn btn-sm" data-action="scan-free-models">🔄 Проверить сейчас</button>
+          <button type="button" class="btn btn-sm ${filter === 'connected' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="connected">${dfIcon('check-circle')} Работают (${esc(connected.length)})</button>
+          <button type="button" class="btn btn-sm ${filter === 'disconnected' ? 'btn-primary' : ''}" data-action="filter-free-radar" data-filter="disconnected">${dfIcon('alert-circle')} Не подкл. (${esc(disconnected.length)})</button>
+          <button type="button" class="btn btn-sm" data-action="scan-free-models">${dfIcon('refresh')} Проверить сейчас</button>
           ${showFleetLink ? '<button type="button" class="btn btn-sm" data-action="switch-tab" data-tab="fleet-models">→ Парк ИИ</button>' : ''}
         </div>
       </div>
@@ -256,7 +258,7 @@ export function renderFreeModelsRadarPanel(fleet = {}, stateOrOpts = {}, maybeOp
               : '<div class="section-sub">Ни один ИИ с бесплатным тарифом сейчас не активен в зелёном статусе.</div>'}
           </div>` : ''}
         ${showDisconnected ? `
-          <div class="free-status-section" style="margin-top:12px;">
+          <div class="free-status-section u-mt-3">
             <div class="free-status-head">
               <span>🔴 Не подключены / Не работают (${esc(disconnected.length)})</span>
               <span class="section-sub">Выключенные (уже на ПК) или требующие установки / входа / API-ключа</span>
@@ -307,7 +309,7 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
     return `
       <div class="cc-signal-ribbon" id="cc-global-signal-ribbon">
         <div class="signal-strip">
-          <button type="button" class="signal-pill signal-free" data-action="open-signals-drawer" data-tab="free">★ FREE ИИ: 🟢 ${esc(connectedCount)} / 🔴 ${esc(disconnectedCount)} · ★ ${esc(radar.freeCount)} мод.</button>
+          <button type="button" class="signal-pill signal-free" data-action="open-signals-drawer" data-tab="free">★ FREE ИИ: ${esc(connectedCount)} / ${esc(disconnectedCount)} · ★ ${esc(radar.freeCount)} мод.</button>
           <button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics">⚡ Кэш: ${esc(cacheHitPct)}% · ${esc(fmtCompact(totalCachedTok))} · ${esc(fmtUsd(totalCacheUsd))}</button>
           ${tcPillHtml}
           ${alertsCount > 0 ? `<button type="button" class="signal-pill ${hasDanger ? 'signal-danger' : 'signal-warn'}" data-action="open-signals-drawer" data-tab="alerts">⚠ Алерты: ${esc(alertsCount)}</button>` : ''}
@@ -331,7 +333,7 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
         ${liveItems.slice(0, 3).map((it) => `
           <button type="button" class="signal-pill signal-free" data-action="activate-free-model" data-provider="${esc(it.providerId)}" data-model="${esc(it.modelId)}" title="Бесплатно сейчас у ${esc(it.providerName)} (${esc(it.activeChannel)}) — нажать чтобы выбрать">
             <span>★ ${esc(formatFreeChipLabel({ id: it.modelId, label: it.modelLabel }))}</span>
-            <span style="opacity:0.85;">(${esc(it.providerName)})${it.selectedNow ? ' ✓' : ''}</span>
+            <span class="u-muted-85">(${esc(it.providerName)})${it.selectedNow ? ' ✓' : ''}</span>
           </button>`).join('')}
 
         <button type="button" class="signal-pill signal-ok" data-action="switch-tab" data-tab="usage-economics" title="Сводка по кэшированию токенов и экономии $ (перейти на вкладку Quotas & Cost)">
@@ -363,9 +365,9 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
           </button>` : ''}
       </div>
 
-      <div class="inline-actions" style="flex-shrink:0;">
-        <button type="button" class="btn btn-sm" data-action="scan-free-models" title="Обновить радар бесплатных моделей по всем ИИ/IDE">🔄</button>
-        <button type="button" class="btn btn-sm" data-action="toggle-signals-drawer" title="Открыть панель важных сигналов поверх любого меню">📋 Сигналы</button>
+      <div class="inline-actions u-shrink-0">
+        <button type="button" class="btn btn-sm" data-action="scan-free-models" title="Обновить радар бесплатных моделей по всем ИИ/IDE" aria-label="Обновить радар бесплатных моделей">${dfIcon('refresh')}</button>
+        <button type="button" class="btn btn-sm" data-action="toggle-signals-drawer" title="Открыть панель важных сигналов поверх любого меню">${dfIcon('clipboard-check')} Сигналы</button>
         <button type="button" class="btn btn-sm" data-action="toggle-signal-ribbon" title="Свернуть ленту">▲</button>
       </div>
     </div>`;
@@ -389,14 +391,14 @@ export function renderGlobalSignalsDrawer(d = {}, state = {}) {
 
   return `
     <div class="backdrop" id="global-signals-backdrop" data-action="close-signals-drawer">
-      <div class="drawer" style="width:min(760px, 100vw);">
+      <div class="drawer u-modal-760">
         <div class="drawer-head">
           <div>
             <div class="panel-title">📋 Важные сигналы и Бесплатные ИИ</div>
             <div class="section-sub">Доступно из любого раздела DF Control Center</div>
           </div>
           <div class="inline-actions">
-            <button type="button" class="btn btn-sm ${tab === 'free' ? 'btn-primary' : ''}" data-action="switch-signals-drawer-tab" data-tab="free">★ Бесплатные ИИ (🟢 ${esc(radar.connectedFreeAiCount)} / 🔴 ${esc(radar.disconnectedFreeAiCount)})</button>
+            <button type="button" class="btn btn-sm ${tab === 'free' ? 'btn-primary' : ''}" data-action="switch-signals-drawer-tab" data-tab="free">★ Бесплатные ИИ (${esc(radar.connectedFreeAiCount)} / ${esc(radar.disconnectedFreeAiCount)})</button>
             <button type="button" class="btn btn-sm ${tab === 'alerts' ? 'btn-primary' : ''}" data-action="switch-signals-drawer-tab" data-tab="alerts">⚠ Алерты (${esc(alerts.length)})</button>
             <button type="button" class="btn btn-sm" data-action="close-signals-drawer">✕ Закрыть</button>
           </div>
@@ -439,8 +441,8 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
   let telemetryStrip = '';
   const cacheW = usage.cacheAnalytics?.byAgent?.find((x) => x.providerId === p.providerId)?.windows?.allTime || provUsage?.windows?.allTime;
   const cacheStripHtml = cacheW && (cacheW.cachedInputTokens > 0 || cacheW.totalTokensSaved > 0)
-    ? `<div class="sub-box" style="border-color:rgba(16,185,129,0.35);">
-        <div class="section-sub">⚡ Кэш: <strong style="color:var(--ok);">${esc(cacheW.cacheHitPercent || 0)}%</strong> · закэш. <strong>${fmtCompact(cacheW.totalTokensSaved ?? cacheW.cachedInputTokens)}</strong> · экон. <strong style="color:var(--ok);">${fmtUsd(cacheW.totalSavingsUsd ?? cacheW.cacheSavingsUsd)}</strong></div>
+    ? `<div class="sub-box u-border-ok">
+        <div class="section-sub">⚡ Кэш: <strong class="u-ok">${esc(cacheW.cacheHitPercent || 0)}%</strong> · закэш. <strong>${fmtCompact(cacheW.totalTokensSaved ?? cacheW.cachedInputTokens)}</strong> · экон. <strong class="u-ok">${fmtUsd(cacheW.totalSavingsUsd ?? cacheW.cacheSavingsUsd)}</strong></div>
       </div>`
     : '';
   if (p.providerId === 'antigravity') {
@@ -448,9 +450,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
     const selQuota = selectedModelObj?.quotaInfo?.remainingPercent ?? q?.lowestQuotaPercent;
     const credits = q?.planStatus;
     telemetryStrip = `
-      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+      <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(selQuota, 42)}
-        <div style="flex:1;min-width:0;">
+        <div class="u-flex-1">
           <div><strong>Остаток квоты модели: ${selQuota !== null && selQuota !== undefined ? `${selQuota}%` : '—'}</strong></div>
           <div class="section-sub">${credits ? `План ${esc(credits.planName)} · Prompt ${fmtNum(credits.availablePromptCredits)} / Flow ${fmtNum(credits.availableFlowCredits)}` : esc(p.source)}</div>
           ${selectedModelObj?.quotaInfo?.resetTime ? `<div class="section-sub">Сброс: ${fmtResetCountdown(selectedModelObj.quotaInfo.resetTime)}</div>` : ''}
@@ -462,9 +464,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
     const wToday = provUsage?.windows?.today?.totalTokens || 0;
     const wMonth = provUsage?.windows?.month?.totalTokens || 0;
     telemetryStrip = `
-      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+      <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(rem, 42)}
-        <div style="flex:1;min-width:0;">
+        <div class="u-flex-1">
           <div><strong>Окно Codex: ${rl ? `${rem}% свободно (${rl.usedPercent}% исп.)` : 'нет данных'}</strong></div>
           <div class="section-sub">${rl?.resetsAtIso ? `Сброс ${fmtResetCountdown(rl.resetsAtIso)} · ` : ''}Контекст ${selectedModelObj?.contextWindow ? fmtCompact(selectedModelObj.contextWindow) : 'до 500K'}</div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong></div>
@@ -497,9 +499,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
     const complTxt = complQ?.hasQuota ? ` · Compl ${complQ.remainingPercentage}%` : '';
     const resetTxt = q?.resetTime ? ` · Сброс ${fmtResetCountdown(q.resetTime)}` : '';
     telemetryStrip = `
-      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+      <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(rem, 42)}
-        <div style="flex:1;min-width:0;">
+        <div class="u-flex-1">
           <div><strong>${esc(planTier)}: ${rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов'}</strong>${loginTxt}</div>
           <div class="section-sub">${[chatTxt + complTxt, resetTxt.replace(/^ · /, '')].filter(Boolean).join(' · ') || 'Токен-биллинг'}</div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong> · <code>--auto-tier</code> · <code>--fleet</code></div>
@@ -515,9 +517,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       ? `Лимит исчерпан · сброс ${q?.resetTime ? fmtResetCountdown(q.resetTime) : 'скоро'}`
       : (rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов');
     telemetryStrip = `
-      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+      <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(rem, 42)}
-        <div style="flex:1;min-width:0;">
+        <div class="u-flex-1">
           <div><strong>${esc(planTier)} · ${esc(statusTxt)}</strong></div>
           <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · <code>app-server</code> / <code>-p --json</code></div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong></div>
@@ -536,9 +538,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
     const recCr = provUsage?.totalCredits ?? 0;
     const recUsd = provUsage?.windows?.allTime?.recordedCostUsd || 0;
     telemetryStrip = `
-      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+      <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(rem, 42)}
-        <div style="flex:1;min-width:0;">
+        <div class="u-flex-1">
           <div><strong>${esc(planTier)}: ${rem !== null && rem !== undefined ? `${rem}% свободно` : 'готов'}</strong> · ${esc(usedCr)}/${esc(limCr)} cr (${esc(remCr)} ост.)</div>
           <div class="section-sub">${resetTxt}${esc(authProv)} · <code>--mode spec</code> · <code>acp</code> · Autopilot</div>
           <div class="section-sub">Сессий: <strong>${sessCount}</strong>${recCr > 0 ? ` · учт. ${esc(recCr)} cr (${fmtUsd(recUsd)})` : ''}</div>
@@ -554,9 +556,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
     const ptcTxt = p.minimaxMeta?.ptcEnabled !== false ? 'PTC' : 'Direct';
     const sessCount = provUsage?.scannedFiles || 0;
     telemetryStrip = `
-      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+      <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(rem, 42)}
-        <div style="flex:1;min-width:0;">
+        <div class="u-flex-1">
           <div><strong>${esc(planTier)}</strong> · Free M3.1-Flash &amp; M3</div>
           <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 512K–1M ctx · <code>${esc(ptcTxt)}</code> · <code>acp</code> · <code>exec review</code></div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${sessCount > 0 ? ` · Сессий: <strong>${sessCount}</strong>` : ''}${Number.isFinite(cacheHit) && cacheHit > 0 ? ` · KV Hit <strong>${cacheHit}%</strong>` : ''}</div>
@@ -574,9 +576,9 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
     const convs = provUsage?.desktopConversations || 0;
     const sess = provUsage?.cliSessions || 0;
     telemetryStrip = `
-      <div class="sub-box" style="flex-direction:row;align-items:center;gap:10px;">
+      <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(rem, 42)}
-        <div style="flex:1;min-width:0;">
+        <div class="u-flex-1">
           <div><strong>${esc(planTier)}</strong> · ${esc(statusTxt)}</div>
           <div class="section-sub">Multi-Slot <strong>${esc(cfg.maxConcurrent || 2)}x</strong> · 1M ctx · <code>--auto</code> · <code>acp</code> · <code>web / rc</code> · K3.1 Pro</div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · всего <strong>${fmtCompact(wAll)}</strong>${(convs + sess) > 0 ? ` · Сессий/диалогов: <strong>${sess}/${convs}</strong>` : ''}</div>
@@ -654,7 +656,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
         ${Object.entries(p.scoreboard.domains).map(([dom, val]) => `
           <div class="domain-row">
             <span>${esc(dom)}</span>
-            <div class="progress-track"><div class="progress-fill fill-ok" style="width:${Math.round(Number(val) * 100)}%"></div></div>
+            <div class="progress-track">${barSvg(Math.round(Number(val) * 100), 'progress-fill fill-ok')}</div>
             <span class="mono">${Math.round(Number(val) * 100)}%</span>
           </div>`).join('')}
       </div>`
@@ -663,8 +665,8 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
   return `
     <div class="provider-card ${cfg.enabled ? 'enabled' : ''} ${isGreen ? 'health-green' : 'health-red'}" data-provider-card="${esc(p.providerId)}">
       <div class="provider-top">
-        <div style="min-width:0;">
-          <div class="provider-name" style="display:flex;align-items:center;gap:7px;">
+        <div class="u-min-0">
+          <div class="provider-name u-row u-gap-2">
             <span class="status-lamp ${isGreen ? 'lamp-green' : 'lamp-red'}" title="${esc(health.reason)}"></span>
             <span>${esc(p.displayName)}</span>
           </div>
@@ -676,16 +678,16 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
             ${freeModels.length > 0 ? `<span class="pill pill-free" title="Бесплатные модели этого ИИ">★ ${freeModels.length} FREE</span>` : ''}
           </div>
         </div>
-        <div class="inline-actions" style="flex-shrink:0;">
+        <div class="inline-actions u-shrink-0">
           <button type="button"
             class="power-toggle ${cfg.enabled ? 'on' : 'off'}"
             data-action="toggle-provider-enabled"
             data-provider="${esc(p.providerId)}"
             data-next-enabled="${cfg.enabled ? 'false' : 'true'}"
             title="Мгновенное включение/выключение ИИ из параллельного запуска">
-            ${cfg.enabled ? '🟢 Вкл' : '🔴 Выкл'}
+            ${cfg.enabled ? `${dfIcon('check-circle')} Вкл` : `${dfIcon('stop')} Выкл`}
           </button>
-          <input type="checkbox" data-field="enabled" ${cfg.enabled ? 'checked' : ''} style="display:none;" />
+          <input type="checkbox" data-field="enabled" ${cfg.enabled ? 'checked' : ''} class="u-hidden" />
           ${p.group === 'custom' ? `<button class="btn btn-sm btn-danger" data-action="remove-provider" data-provider="${esc(p.providerId)}">✕</button>` : ''}
         </div>
       </div>
@@ -698,8 +700,8 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       ${telemetryStrip}
       ${cacheStripHtml}
 
-      <div class="inline-actions" style="justify-content:space-between;">
-        <span style="font-size:11px;font-weight:600;color:var(--fg-2);">Канал работы</span>
+      <div class="inline-actions u-between">
+        <span class="u-fs-xs u-semi u-fg-2">Канал работы</span>
         <div class="channel-seg">
           ${channels.map((ch) => `
             <button type="button"
@@ -714,7 +716,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
 
       ${activeChannel === 'API' ? `
         <div class="sub-box">
-          <label class="inline-actions" style="font-size:11.5px;cursor:pointer;">
+          <label class="inline-actions u-fs-sm u-pointer">
             <input type="checkbox" data-field="apiConfigured" ${cfg.apiConfigured || p.apiKeyDetected ? 'checked' : ''} />
             <span>API-ключ настроен (ZDR / Env Vault)</span>
           </label>
@@ -723,7 +725,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
 
       ${!isExtended ? `
         <div class="sub-box">
-          <label class="inline-actions" style="font-size:11.5px;cursor:pointer;">
+          <label class="inline-actions u-fs-sm u-pointer">
             <input type="checkbox" data-field="leadWriteCapable" ${cfg.leadWriteCapable !== false ? 'checked' : ''} />
             <span><strong>Lead может писать код (LEAD_HYBRID)</strong></span>
           </label>
@@ -731,12 +733,12 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
         </div>` : `<input type="hidden" data-field="leadWriteCapable" value="${cfg.leadWriteCapable ? '1' : ''}" />`}
 
       <div class="field">
-        <div class="inline-actions" style="justify-content:space-between;">
-          <label class="inline-actions" style="gap:6px;">
+        <div class="inline-actions u-between">
+          <label class="inline-actions u-gap-2">
             <span>Модель</span>
-            <span class="pill pill-free" data-free-selected-badge style="${selectedIsFree ? '' : 'display:none;'}">★ FREE</span>
+            <span class="pill pill-free" data-free-selected-badge${selectedIsFree ? '' : ' hidden'}>★ FREE</span>
           </label>
-          ${p.providerId === 'codex' ? `<label style="font-size:11px;display:flex;gap:4px;align-items:center;cursor:pointer;"><input type="checkbox" data-action="toggle-hidden-codex" ${state.showHiddenCodex ? 'checked' : ''} /> Скрытые</label>` : ''}
+          ${p.providerId === 'codex' ? `<label class="u-fs-xs u-row-1 u-pointer"><input type="checkbox" data-action="toggle-hidden-codex" ${state.showHiddenCodex ? 'checked' : ''} /> Скрытые</label>` : ''}
         </div>
         <select class="select ${selectedIsFree ? 'select-free' : ''}" data-field="model">
           ${models.map((m) => {
@@ -760,7 +762,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       </div>
 
       <div class="inline-actions">
-        <input class="input" style="flex:1;" placeholder="Новый slug модели..." data-field="newCustomModel" />
+        <input class="input u-flex-grow" placeholder="Новый slug модели..." data-field="newCustomModel" />
         <button class="btn btn-sm" data-action="add-custom-model" data-provider="${esc(p.providerId)}">+ Модель</button>
       </div>
 
@@ -814,7 +816,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
 
       ${domainsHtml}
 
-      <div class="inline-actions" style="justify-content:space-between;margin-top:auto;">
+      <div class="inline-actions u-between u-mt-auto">
         <div class="section-sub">
           ${p.scoreboard?.cooldownUntilUtc
             ? `Cooldown до ${esc(p.scoreboard.cooldownUntilUtc)}`
@@ -883,7 +885,7 @@ registerView({
 
     const doctor = mc.lastDoctor;
     const doctorHtml = doctor
-      ? `<div class="alert-list" style="margin-top:8px;">
+      ? `<div class="alert-list u-mt-2">
           ${(doctor.checks || []).map((c) => `
             <div class="alert-item">
               <div><strong>${esc(c.label)}</strong><div class="section-sub">${esc(c.detail)}</div></div>
@@ -913,7 +915,7 @@ registerView({
         </div>
         <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
           <div class="kpi-label"><span>Квоты (Antigravity / Codex)</span></div>
-          <div class="inline-actions" style="gap:12px;margin-top:2px;">
+          <div class="inline-actions u-gap-3 u-mt-1">
             ${renderRadialGaugeSvg(agQuota, 36)}
             ${renderRadialGaugeSvg(codexRem, 36)}
           </div>
@@ -950,8 +952,8 @@ registerView({
           <div class="panel-title">Оперативный пульт и системные оповещения</div>
           <div class="inline-actions">
             <button class="btn btn-primary btn-sm" data-action="run-wave" ${mc.queuePaused ? 'disabled' : ''}>▶ Запустить волну (${esc(state.selectedManifest || 'tickets-manifest.json')})</button>
-            <button class="btn btn-sm" data-action="run-doctor">🩺 Doctor</button>
-            <button class="btn btn-sm" data-action="probe-fleet">🔄 Опросить ИИ и квоты</button>
+            <button class="btn btn-sm" data-action="run-doctor">${dfIcon('shield-check')} Doctor</button>
+            <button class="btn btn-sm" data-action="probe-fleet">${dfIcon('refresh')} Опросить ИИ и квоты</button>
             <button class="btn btn-sm" data-action="open-cmdk">⌘K Быстрые команды</button>
           </div>
         </div>
@@ -1004,7 +1006,7 @@ registerView({
     return `
       <div class="swarm-banner">
         <div>
-          <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:8px;">
+          <div class="u-bold u-fs-md u-row">
             <span class="status-lamp ${(fs.greenReadyCount || 0) > 0 ? 'lamp-green' : 'lamp-red'}"></span>
             <span>Готовность роя ARBITER: 🟢 ${fs.greenReadyCount ?? 0} из ${fs.totalCount ?? (primary.length + extended.length)} ИИ готовы (${fs.parallelSlotsReady ?? 0} паралл. слотов)</span>
           </div>
@@ -1013,7 +1015,7 @@ registerView({
         <div class="inline-actions">
           <span class="pill ${arb.available ? 'pill-ok' : ''}">WAL Ledger: ${arb.available ? `${arb.tasksTotal || 0} задач · ${arb.activeRunsCount || 0} актив.` : 'Не инициализирован'}</span>
           <span class="pill ${((cliFresh.failedCount || 0) > 0 || (cliFresh.updateAvailableCount || 0) > 0) ? 'pill-warn' : 'pill-ok'}">CLI обн.: ${cliFresh.updateAvailableCount || 0}${cliFresh.failedCount ? ` · ош.: ${cliFresh.failedCount}` : ''}${cliFresh.checkedAtUtc ? ` · ${esc(formatCheckTimestamp(cliFresh.checkedAtUtc))}` : ''}</span>
-          <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
+          <button class="btn btn-sm" data-action="check-cli-freshness">${dfIcon('search')} Проверить свежесть CLI</button>
           <span class="pill pill-danger">🔴 Выкл / Проблема: ${fs.redCount ?? 0}</span>
         </div>
       </div>
@@ -1030,7 +1032,7 @@ registerView({
         <div class="panel-head">
           <div class="panel-title">Главные ИИ (Lead / Coordinator — могут сами писать код + Cross-Vendor Review)</div>
           <div class="inline-actions">
-            <button class="btn btn-sm" data-action="probe-fleet">🔄 Опросить живые каталоги</button>
+            <button class="btn btn-sm" data-action="probe-fleet">${dfIcon('refresh')} Опросить живые каталоги</button>
             <button class="btn btn-sm btn-primary" data-action="open-add-provider">+ Добавить ИИ / IDE</button>
           </div>
         </div>
@@ -1045,10 +1047,10 @@ registerView({
         <div class="panel-head">
           <div class="panel-title">Рабочий парк ИИ и IDE (${extended.length} провайдеров)</div>
           <div class="inline-actions">
-            <input class="input" style="width:170px;" id="fleet-search-input" placeholder="Фильтр по названию..." value="${esc(state.fleetSearch || '')}" />
+            <input class="input u-w-md" id="fleet-search-input" placeholder="Фильтр по названию..." value="${esc(state.fleetSearch || '')}" />
             <button class="btn btn-sm ${state.extendedFilter === 'all' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="all">Все (${extended.length})</button>
-            <button class="btn btn-sm ${state.extendedFilter === 'green' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="green">🟢 Готовы</button>
-            <button class="btn btn-sm ${state.extendedFilter === 'red' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="red">🔴 Проблема/Выкл</button>
+            <button class="btn btn-sm ${state.extendedFilter === 'green' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="green">${dfIcon('check-circle')} Готовы</button>
+            <button class="btn btn-sm ${state.extendedFilter === 'red' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="red">${dfIcon('alert-circle')} Проблема/Выкл</button>
             <button class="btn btn-sm ${state.extendedFilter === 'ide' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="ide">IDE</button>
             <button class="btn btn-sm ${state.extendedFilter === 'api' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="api">API</button>
             <button class="btn btn-sm ${state.extendedFilter === 'cli' ? 'btn-primary' : ''}" data-action="filter-extended" data-filter="cli">CLI</button>
@@ -1069,11 +1071,11 @@ registerView({
         </div>
         <div class="panel-body">
           <div class="field-row">
-            <label class="inline-actions" style="cursor:pointer;">
+            <label class="inline-actions u-pointer">
               <input type="checkbox" id="pol-cross-vendor" ${pol.crossVendorRequired ? 'checked' : ''} />
               <span>Строгий Cross-Vendor Review (вендор ревью ≠ вендор кода, в т.ч. для Lead)</span>
             </label>
-            <label class="inline-actions" style="cursor:pointer;">
+            <label class="inline-actions u-pointer">
               <input type="checkbox" id="pol-failover" ${pol.enableFailover ? 'checked' : ''} />
               <span>Авто-Failover на следующий 🟢 ИИ при падении / таймауте</span>
             </label>
@@ -1085,7 +1087,7 @@ registerView({
             <div class="field"><label>Порядок Failover</label><input class="input" id="pol-failover-order" value="${esc((pol.failoverOrder || []).join(', '))}" /></div>
           </div>
           <div>
-            <div class="section-sub" style="margin-bottom:6px;">Замок CTRL-03 (неизменяемая защита Control Plane — внешним воркбенчам запрещено):</div>
+            <div class="section-sub u-mb-2">Замок CTRL-03 (неизменяемая защита Control Plane — внешним воркбенчам запрещено):</div>
             <div class="chips-row">${(pol.ctrl03ProtectedPaths || []).map((cp) => `<span class="chip-path">🔒 ${esc(cp)}</span>`).join('')}</div>
           </div>
         </div>
@@ -1159,15 +1161,15 @@ registerView({
           <div class="panel-title">Сводка токенов, кэша и расчётной стоимости</div>
           <div class="inline-actions">
             ${periods.map((p) => `<button class="btn btn-sm ${curPeriod === p.key ? 'btn-primary' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">${esc(p.label)}</button>`).join('')}
-            <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
-            <button class="btn btn-sm" data-action="refresh-usage">🔄 Обновить метрики</button>
+            <button class="btn btn-sm" data-action="check-cli-freshness">${dfIcon('search')} Проверить свежесть CLI</button>
+            <button class="btn btn-sm" data-action="refresh-usage">${dfIcon('refresh')} Обновить метрики</button>
             <button class="btn btn-sm" data-action="export-analytics-csv">⬇ CSV</button>
             <button class="btn btn-sm" data-action="export-analytics-json">⬇ JSON</button>
           </div>
         </div>
         <div class="panel-body">
           ${usage.pricingMeta?.isTemplateEstimate || usage.pricingMeta?.referenceOnly
-            ? `<div class="sub-box" style="margin-bottom:10px;border-left:3px solid var(--warn,#f59e0b);">Расчётные справочные оценки стоимости API-эквивалента (не выставленные счета${usage.pricingMeta?.verifiedOn ? `, каталог от ${esc(usage.pricingMeta.verifiedOn)}` : ''}).</div>`
+            ? `<div class="sub-box u-mb-2 u-border-warn">Расчётные справочные оценки стоимости API-эквивалента (не выставленные счета${usage.pricingMeta?.verifiedOn ? `, каталог от ${esc(usage.pricingMeta.verifiedOn)}` : ''}).</div>`
             : ''}
           <div class="kpi-grid">
             ${periods.map((p) => {
@@ -1176,13 +1178,13 @@ registerView({
                 <div class="kpi-card interactive ${curPeriod === p.key ? 'selected' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">
                   <div class="kpi-label"><span>${esc(p.label)}</span><span>${b.sessions || 0} сесс.</span></div>
                   <div class="kpi-value">${fmtCompact(b.totalTokens)} <span class="section-sub">ток.</span></div>
-                  <div class="kpi-sub">API эквив.: <strong>${fmtUsd(b.estimatedApiCostUsd)}</strong> · Сберёг кэш (${b.cacheHitPercent || 0}%): <strong style="color:var(--ok);">${fmtUsd(b.cacheSavingsUsd)}</strong></div>
+                  <div class="kpi-sub">API эквив.: <strong>${fmtUsd(b.estimatedApiCostUsd)}</strong> · Сберёг кэш (${b.cacheHitPercent || 0}%): <strong class="u-ok">${fmtUsd(b.cacheSavingsUsd)}</strong></div>
                 </div>`;
             }).join('')}
           </div>
 
           <div class="sub-box">
-            <div class="inline-actions" style="justify-content:space-between;">
+            <div class="inline-actions u-between">
               <strong>Динамика расхода токенов за последние 14 дней</strong>
               <span class="section-sub">Наведите курсор на столбец для точной стоимости и экономии кэша</span>
             </div>
@@ -1253,16 +1255,16 @@ registerView({
                 <div class="kpi-card"><div class="kpi-label">Prompt Credits</div><div class="kpi-value">${fmtNum(ag.planStatus.availablePromptCredits)}</div><div class="kpi-sub">из ${fmtNum(ag.planStatus.monthlyPromptCredits)} / мес</div></div>
                 <div class="kpi-card"><div class="kpi-label">Flow Credits</div><div class="kpi-value">${fmtNum(ag.planStatus.availableFlowCredits)}</div><div class="kpi-sub">из ${fmtNum(ag.planStatus.monthlyFlowCredits)} / мес</div></div>
               </div>` : '<div class="section-sub">Снимок кредитов недоступен.</div>'}
-            <div class="table-wrap" style="max-height:270px;overflow-y:auto;">
+            <div class="table-wrap u-scroll-y-md">
               <table class="cc-table">
                 <thead><tr><th>Модель Antigravity</th><th>Остаток квоты</th><th>Сброс окна</th></tr></thead>
                 <tbody>
                   ${agModels.length > 0 ? agModels.map((m) => `
                     <tr>
                       <td>${esc(m.label)}</td>
-                      <td style="min-width:135px;">
-                        <div class="mono" style="font-size:11px;">${m.remainingPercent}%</div>
-                        <div class="progress-track"><div class="progress-fill ${quotaFillClass(m.remainingPercent)}" style="width:${Math.max(0, Math.min(100, m.remainingPercent))}%"></div></div>
+                      <td class="u-min-136">
+                        <div class="mono u-fs-xs">${m.remainingPercent}%</div>
+                        <div class="progress-track">${barSvg(m.remainingPercent, `progress-fill ${quotaFillClass(m.remainingPercent)}`)}</div>
                       </td>
                       <td class="section-sub">${fmtResetCountdown(m.resetTime)}</td>
                     </tr>`).join('') : '<tr><td colspan="3" class="section-sub">Нет данных по квотам моделей</td></tr>'}
@@ -1279,15 +1281,15 @@ registerView({
           </div>
           <div class="panel-body">
             ${codexQ?.primary ? `
-              <div class="sub-box" style="flex-direction:row;align-items:center;gap:12px;">
+              <div class="sub-box u-row-row-3">
                 ${renderRadialGaugeSvg(codexQ.primary.remainingPercent, 48)}
-                <div style="flex:1;">
+                <div class="u-flex-grow">
                   <div><strong>Codex Rate Limit (${esc(Math.round((codexQ.primary.windowMinutes || 0) / 60))}ч окно): ${codexQ.primary.remainingPercent}% свободно</strong></div>
                   <div class="section-sub">Использовано ${codexQ.primary.usedPercent}% · Сброс ${fmtResetCountdown(codexQ.primary.resetsAtIso)} · Кредиты: ${codexQ.credits?.unlimited ? 'безлимит' : esc(codexQ.credits?.balance ?? '0')}</div>
                 </div>
               </div>` : '<div class="section-sub">Codex rate-limit ещё не зафиксирован в локальных сессиях.</div>'}
 
-            <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+            <div class="table-wrap u-scroll-y-md">
               <table class="cc-table">
                 <thead><tr><th>Провайдер (${esc(periods.find((x) => x.key === curPeriod)?.label)})</th><th>In</th><th>Cached</th><th>Out</th><th>Total</th><th>API $</th></tr></thead>
                 <tbody>
@@ -1318,11 +1320,11 @@ registerView({
           <div class="panel-title">Рейтинг агентов и свежесть CLI (ИИ · Модель · Усилие · CLI · Проверка)</div>
           <div class="inline-actions">
             <span class="pill ${((cliFresh.failedCount || 0) > 0 || cliFresh.updateAvailableCount > 0) ? 'pill-warn' : 'pill-ok'}">CLI провер.: ${cliFresh.checkedAtUtc ? esc(formatCheckTimestamp(cliFresh.checkedAtUtc)) : 'ожидание автопроверки'}${cliFresh.failedCount ? ` · ош.: ${cliFresh.failedCount}` : ''}</span>
-            <button class="btn btn-sm" data-action="check-cli-freshness">🔍 Проверить свежесть CLI</button>
+            <button class="btn btn-sm" data-action="check-cli-freshness">${dfIcon('search')} Проверить свежесть CLI</button>
           </div>
         </div>
         <div class="panel-body">
-          <div class="table-wrap" style="max-height:290px;overflow-y:auto;">
+          <div class="table-wrap u-scroll-y-lg">
             <table class="cc-table">
               <thead>
                 <tr><th>ИИ</th><th>Модель</th><th>Усилие</th><th>Канал / Статус</th><th>Версия CLI / Свежесть</th><th>Последняя проверка</th><th>Запуски / Score</th></tr>
@@ -1350,7 +1352,7 @@ registerView({
         <div class="panel-head">
           <div class="panel-title">Полная таблица по каждой модели (${esc(periods.find((x) => x.key === curPeriod)?.label)})</div>
           <div class="inline-actions">
-            <input class="input" style="width:165px;" id="models-search-input" placeholder="Поиск модели..." value="${esc(state.modelsSearch || '')}" />
+            <input class="input u-w-md" id="models-search-input" placeholder="Поиск модели..." value="${esc(state.modelsSearch || '')}" />
             <button class="btn btn-sm ${sortKey === 'tokens' ? 'btn-primary' : ''}" data-action="set-models-sort" data-sort="tokens">Сорт: Токены</button>
             <button class="btn btn-sm ${sortKey === 'cost' ? 'btn-primary' : ''}" data-action="set-models-sort" data-sort="cost">Сорт: $</button>
             <button class="btn btn-sm ${sortKey === 'score' ? 'btn-primary' : ''}" data-action="set-models-sort" data-sort="score">Сорт: Score</button>
@@ -1399,7 +1401,7 @@ registerView({
                         ${m.rate.inputPer1M} / ${m.rate.cachedInputPer1M} / ${m.rate.outputPer1M}
                         <div><span class="pill">${m.rate.billingMode === 'api_payg' ? 'API' : 'Подписка'}</span></div>
                       </td>
-                      <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub" style="color:var(--ok);">(${fmtUsd(w.cacheSavingsUsd)})</span>${m.rate?.rateSource === 'unconfigured' ? '<div><span class="pill pill-warn">Тариф не задан</span></div>' : ''}</td>
+                      <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub u-ok">(${fmtUsd(w.cacheSavingsUsd)})</span>${m.rate?.rateSource === 'unconfigured' ? '<div><span class="pill pill-warn">Тариф не задан</span></div>' : ''}</td>
                       <td><button class="btn btn-sm" data-action="edit-price" data-ratekey="${esc(rateKey)}" data-in="${m.rate.inputPer1M}" data-cached="${m.rate.cachedInputPer1M}" data-out="${m.rate.outputPer1M}" data-mode="${esc(m.rate.billingMode)}">Тариф</button></td>
                     </tr>`;
                 }).join('')}

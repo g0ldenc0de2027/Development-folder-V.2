@@ -1,4 +1,5 @@
 import {
+  barSvg,
   esc,
   fmtCompact,
   fmtNum,
@@ -7,6 +8,7 @@ import {
   renderCacheSavingsTrendSvg,
   renderRadialGaugeSvg,
 } from '../components.mjs';
+import { dfIcon } from '../df-icons.mjs';
 import { tokenCraftChange, tokenCraftPercent } from '../../core/token-craft-change.mjs';
 
 export function formatCheckTimestamp(iso) {
@@ -75,27 +77,27 @@ function renderTokenCraftGuardSubpanel(guardConfig) {
     { id: 'auto_handoff', label: 'Ур. 3: Авто-переезд' },
   ];
   return `
-        <div class="sub-box" id="token-craft-guard-panel" style="margin-top:10px;">
-          <div class="inline-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <div class="sub-box u-mt-3" id="token-craft-guard-panel">
+          <div class="inline-actions u-between u-wrap u-gap-2 u-mb-2">
             <div>
               <strong>🛡 Авто-защита контекста и KV-кэша (Live Hooks)</strong>
               <span class="pill pill-info">${esc(activeMode)}</span>
             </div>
-            <div class="inline-actions" style="flex-wrap:wrap;gap:6px;">
+            <div class="inline-actions u-wrap u-gap-2">
               ${guardModes.map((m) => `<button type="button" class="btn btn-sm ${activeMode === m.id ? 'btn-primary' : ''}" data-action="set-tc-guard-mode" data-mode="${esc(m.id)}">${esc(m.label)}</button>`).join('')}
             </div>
           </div>
-          <div class="field-row" style="gap:12px;margin-bottom:8px;flex-wrap:wrap;">
-            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-block-waits" ${g.blockLongWaits !== false ? 'checked' : ''} /><span>Блок длинных ожиданий (&gt;3м при &gt;=150K)</span></label>
-            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-idle-ttl" ${g.warnIdleTtl !== false ? 'checked' : ''} /><span>Предупр. о паузах TTL (&gt;3м)</span></label>
-            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-model-switch" ${g.warnModelSwitch !== false ? 'checked' : ''} /><span>Предупр. о смене модели (&gt;=150K)</span></label>
-            <label class="inline-actions" style="cursor:pointer;"><input type="checkbox" id="tcg-auto-wrap" ${g.autoWrapNoisyCommands ? 'checked' : ''} /><span>Авто-сжатие шумных команд (tc run)</span></label>
+          <div class="field-row u-gap-3 u-mb-2 u-wrap">
+            <label class="inline-actions u-pointer"><input type="checkbox" id="tcg-block-waits" ${g.blockLongWaits !== false ? 'checked' : ''} /><span>Блок длинных ожиданий (&gt;3м при &gt;=150K)</span></label>
+            <label class="inline-actions u-pointer"><input type="checkbox" id="tcg-idle-ttl" ${g.warnIdleTtl !== false ? 'checked' : ''} /><span>Предупр. о паузах TTL (&gt;3м)</span></label>
+            <label class="inline-actions u-pointer"><input type="checkbox" id="tcg-model-switch" ${g.warnModelSwitch !== false ? 'checked' : ''} /><span>Предупр. о смене модели (&gt;=150K)</span></label>
+            <label class="inline-actions u-pointer"><input type="checkbox" id="tcg-auto-wrap" ${g.autoWrapNoisyCommands ? 'checked' : ''} /><span>Авто-сжатие шумных команд (tc run)</span></label>
           </div>
-          <div class="field-row" style="gap:8px;align-items:flex-end;flex-wrap:wrap;">
-            <div class="field"><label>Баннер 1 (K)</label><input class="input" type="number" id="tcg-warn1" min="50" max="900" value="${esc(warn1K)}" style="width:90px;" /></div>
-            <div class="field"><label>Баннер 2 (K)</label><input class="input" type="number" id="tcg-warn2" min="50" max="900" value="${esc(warn2K)}" style="width:90px;" /></div>
-            <div class="field"><label>Авто-стоп (K)</label><input class="input" type="number" id="tcg-stop" min="50" max="900" value="${esc(stopK)}" style="width:95px;" /></div>
-            <div class="field"><label>Авто-переезд (K)</label><input class="input" type="number" id="tcg-handoff" min="50" max="900" value="${esc(handoffK)}" style="width:105px;" /></div>
+          <div class="field-row u-row-end">
+            <div class="field"><label>Баннер 1 (K)</label><input class="input u-w-sm" type="number" id="tcg-warn1" min="50" max="900" value="${esc(warn1K)}" /></div>
+            <div class="field"><label>Баннер 2 (K)</label><input class="input u-w-sm" type="number" id="tcg-warn2" min="50" max="900" value="${esc(warn2K)}" /></div>
+            <div class="field"><label>Авто-стоп (K)</label><input class="input u-w-sm" type="number" id="tcg-stop" min="50" max="900" value="${esc(stopK)}" /></div>
+            <div class="field"><label>Авто-переезд (K)</label><input class="input u-w-sm" type="number" id="tcg-handoff" min="50" max="900" value="${esc(handoffK)}" /></div>
             <button type="button" class="btn btn-sm btn-primary" data-action="save-tc-guard">Сохранить настройки</button>
           </div>
         </div>`;
@@ -151,7 +153,7 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
     <div class="panel" id="token-craft-summary-panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="panel-title u-row-wrap">
             <span>✂ Token Craft · объём локального вывода</span>
             <span class="pill ${volume.reduction ? 'pill-ok' : ''}">${esc(volume.percent)}</span>
             <span class="pill pill-info">${esc(periodLabel)}</span>
@@ -166,7 +168,7 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
       </div>
       <div class="panel-body">
         ${Object.keys(tc.byKind || {}).length > 0 ? `
-          <div class="inline-actions" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+          <div class="inline-actions u-wrap u-gap-2 u-mb-2">
             ${Object.entries(tc.byKind).map(([kind, stats]) => `<span class="pill">${esc(kind)}: ${esc(stats.runs || 0)}</span>`).join('')}
           </div>` : ''}
         <div class="kpi-grid">
@@ -191,15 +193,15 @@ export function renderTokenCraftSummaryPanel(usage = {}, state = {}) {
             <div class="kpi-sub">${esc(volume.assumption)} · не списание</div>
           </div>
         </div>
-        <div class="sub-box" style="margin-top:8px;">
-          <div class="inline-actions" style="justify-content:space-between;margin-bottom:4px;">
+        <div class="sub-box u-mt-2">
+          <div class="inline-actions u-between u-mb-1">
             <span><strong>${esc(volume.kind)}</strong></span>
             <span class="mono">${craftCount(p.rawTokens, fmtCompact)} → ${craftCount(p.compactTokens, fmtCompact)} ток. (${esc(volume.percent)})</span>
           </div>
-          ${volume.reduction ? `<div class="progress-track"><div class="progress-fill fill-ok" style="width:${volume.reduction}%"></div></div>` : ''}
+          ${volume.reduction ? `<div class="progress-track">${barSvg(volume.reduction, 'progress-fill fill-ok')}</div>` : ''}
         </div>
         ${recent.length > 0 ? `
-          <div class="table-wrap" style="margin-top:8px;">
+          <div class="table-wrap u-mt-2">
             <table class="cc-table">
               <thead><tr><th>Команда (последние)</th><th>Тип</th><th>Было</th><th>Стало</th><th>Изменение</th></tr></thead>
               <tbody>
@@ -228,12 +230,12 @@ export function renderAutoCalibratePanel(usage = {}) {
     <div class="panel" id="auto-calibrate-panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="panel-title u-row-wrap">
             <span>🛡 Auto-Calibrate — Иммунитет и самосовершенствование</span>
             <span class="pill ${stages.ACTIVE > 0 ? 'pill-ok' : ''}">ACTIVE: ${esc(stages.ACTIVE || 0)}</span>
             <span class="pill pill-info">CANDIDATE: ${esc(stages.CANDIDATE || 0)}</span>
-            <span class="pill">QUARANTINE: ${esc(stages.QUARANTINE || 0)}</span>
-            <span class="pill">Эпизоды: ${esc(ac.episodesCount || 0)}</span>
+            <span class="meta-chip">QUARANTINE: ${esc(stages.QUARANTINE || 0)}</span>
+            <span class="meta-chip">Эпизоды: ${esc(ac.episodesCount || 0)}</span>
             ${(ac.pendingCount || 0) > 0 ? `<span class="pill pill-warn">Pending: ${esc(ac.pendingCount)}</span>` : ''}
             ${ac.blockedCount > 0 ? `<span class="pill pill-danger">BLOCKED: ${esc(ac.blockedCount)}</span>` : ''}
             ${ac.trippedBreakersCount > 0 ? `<span class="pill pill-warn">⚠ Breakers: ${esc(ac.trippedBreakersCount)}</span>` : ''}
@@ -253,7 +255,7 @@ export function renderAutoCalibratePanel(usage = {}) {
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>Предотвращено повторов</span><span class="pill ${ac.preventionRateDefined && ac.preventionRatePct > 0 ? 'pill-ok' : ''}">${ac.preventionRateDefined ? `${esc(ac.preventionRatePct || 0)}%` : 'н/д (Shadow)'}</span></div>
-            <div class="kpi-value" style="color:var(--ok);">${fmtNum(ac.totalPrevented || 0)}</div>
+            <div class="kpi-value u-ok">${fmtNum(ac.totalPrevented || 0)}</div>
             <div class="kpi-sub">Повторы (hits): ${fmtNum(ac.totalHits || 0)}</div>
           </div>
           <div class="kpi-card">
@@ -268,7 +270,7 @@ export function renderAutoCalibratePanel(usage = {}) {
           </div>
         </div>
         ${top.length > 0 ? `
-          <div class="table-wrap" style="margin-top:8px;">
+          <div class="table-wrap u-mt-2">
             <table class="cc-table">
               <thead><tr><th>ID / Fingerprint</th><th>Стадия</th><th>Conf</th><th>Prev / Hits</th><th>Защитный guard</th></tr></thead>
               <tbody>
@@ -319,7 +321,7 @@ export function renderCacheIntelligencePanel(usage = {}, state = {}) {
     <div class="panel cache-hero-panel" id="cache-intelligence-panel">
       <div class="panel-head">
         <div>
-          <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="panel-title u-row-wrap">
             <span>⚡ Интеллектуальное 4-уровневое кэширование и экономия токенов</span>
             <span class="pill pill-ok">Hit Rate: ${esc(totAll.cacheHitPercent || 0)}%</span>
             <span class="pill pill-ok">Сэкономлено: ${esc(fmtUsd(totAll.totalSavingsUsd || 0))}</span>
@@ -327,18 +329,18 @@ export function renderCacheIntelligencePanel(usage = {}, state = {}) {
           <div class="section-sub">Tier 1: Стабильный префикс & Lint · Tier 2: Провайдер-директивы (4-breakpoint / prompt_cache_key / Disk KV) · Tier 3: SHA-256 CAS · Tier 4: CLI-сжатие</div>
         </div>
         <div class="inline-actions">
-          <button type="button" class="btn btn-sm" data-action="run-cache-diagnostic">🧪 Тест префикса и сжатия</button>
-          <button type="button" class="btn btn-sm" data-action="clear-local-cas">🧹 Сброс локального CAS</button>
+          <button type="button" class="btn btn-sm" data-action="run-cache-diagnostic">${dfIcon('shield-check')} Тест префикса и сжатия</button>
+          <button type="button" class="btn btn-sm" data-action="clear-local-cas">${dfIcon('trash')} Сброс локального CAS</button>
         </div>
       </div>
       <div class="panel-body">
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-label"><span>Общий Cache Hit Rate</span><span class="pill">${esc(curPeriod)}</span></div>
-            <div class="inline-actions" style="gap:10px;margin-top:2px;">
+            <div class="inline-actions u-gap-2 u-mt-1">
               ${renderRadialGaugeSvg(totAll.cacheHitPercent || 0, 44)}
               <div>
-                <div class="kpi-value" style="font-size:18px;">${esc(totAll.cacheHitPercent || 0)}%</div>
+                <div class="kpi-value u-fs-kpi-lg">${esc(totAll.cacheHitPercent || 0)}%</div>
                 <div class="section-sub">Из ${fmtCompact(totAll.totalPromptTokens)} входных ток.</div>
               </div>
             </div>
@@ -350,7 +352,7 @@ export function renderCacheIntelligencePanel(usage = {}, state = {}) {
           </div>
           <div class="kpi-card">
             <div class="kpi-label"><span>Общая экономия ($)</span><span class="pill pill-ok">-${esc(totAll.costReductionPercent || 0)}%</span></div>
-            <div class="kpi-value" style="color:var(--ok);">${fmtUsd(totAll.totalSavingsUsd || 0)}</div>
+            <div class="kpi-value u-ok">${fmtUsd(totAll.totalSavingsUsd || 0)}</div>
             <div class="kpi-sub">KV провайдеров: <strong>${fmtUsd(totAll.providerCacheSavingsUsd)}</strong> · Лок. CAS/Сжатие: <strong>${fmtUsd(totAll.localSavingsUsd)}</strong></div>
           </div>
           <div class="kpi-card">
@@ -404,14 +406,14 @@ export function renderCacheIntelligencePanel(usage = {}, state = {}) {
                     </td>
                     <td><span class="pill">${esc(stratLabels[a.strategy] || a.strategy)}</span></td>
                     <td class="mono">${fmtCompact(w.totalPromptTokens)}</td>
-                    <td class="mono" style="color:var(--ok);font-weight:700;">${fmtCompact(w.cachedInputTokens)}</td>
+                    <td class="mono u-ok u-bold">${fmtCompact(w.cachedInputTokens)}</td>
                     <td class="mono">${fmtCompact(w.cacheWriteTokens)}</td>
                     <td class="mono"><strong>${esc(w.cacheHitPercent || 0)}%</strong></td>
                     <td class="mono">${fmtCompact(casComp)} <span class="section-sub">(${esc(a.localCasHits)}h)</span></td>
-                    <td class="mono" style="color:var(--ok);font-weight:700;">${fmtUsd(w.totalSavingsUsd)}</td>
+                    <td class="mono u-ok u-bold">${fmtUsd(w.totalSavingsUsd)}</td>
                     <td>
                       <span class="pill ${badgeCls}">${esc(a.healthBadge)}</span>
-                      <div class="section-sub" style="margin-top:2px;">${esc(a.recommendation)}</div>
+                      <div class="section-sub u-mt-1">${esc(a.recommendation)}</div>
                     </td>
                   </tr>`;
               }).join('') : '<tr><td colspan="9" class="section-sub">Запустите любой агент или диагностику кэша для сбора статистики по моделям.</td></tr>'}

@@ -5392,7 +5392,7 @@ test('R-028: the CCR estimate is based on counts rather than a stale percentage'
   const legacy = { available: true, runs: 1, rawTokens: 15000, compactTokens: 2000, savedPercent: 500 };
   const html = renderTokenCraftSummaryPanel({ tokenCraft: legacy });
   assert.match(html, /−86\.7%/);
-  assert.match(html, /width:86\.7%/);
+  assert.match(html, /width="86\.7"/);
   assert.doesNotMatch(html, /500%|\$2|передано ИИ/);
 });
 

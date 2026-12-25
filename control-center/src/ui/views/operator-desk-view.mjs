@@ -75,19 +75,19 @@ function renderTaskScreen(dashboard, state) {
   return `
     <div class="panel" data-operator-panel="task">
       <div class="panel-head"><div class="panel-title">Рабочий диалог и постановка</div></div>
-      <div class="panel-body" style="display:grid;grid-template-columns:1fr minmax(220px,300px);gap:12px;">
+      <div class="panel-body u-grid-desk">
         <div>
           <label class="section-sub" for="operator-task-draft">Черновик задачи (сохраняется при переключении вкладок и рестарте)</label>
-          <textarea id="operator-task-draft" class="input" rows="5" style="width:100%;margin-top:6px;" data-input-role="operator-draft" placeholder="Опишите ожидаемый результат своими словами...">${esc(draft)}</textarea>
+          <textarea id="operator-task-draft" class="input u-w-full u-mt-2" rows="5" data-input-role="operator-draft" placeholder="Опишите ожидаемый результат своими словами...">${esc(draft)}</textarea>
           ${taskContextHtml(state)}
           <button type="button" class="btn btn-primary" data-action="prepare-operator-ticket">Подготовить задание для ИИ</button>
-          <div class="inline-actions" style="margin-top:8px;">
+          <div class="inline-actions u-mt-2">
             <button type="button" class="btn btn-sm btn-primary" data-action="set-operator-screen" data-screen="decision">Перейти к выбору решения</button>
           </div>
         </div>
         <div class="sub-box">
           <div><strong>Контекст задачи</strong></div>
-          <div class="section-sub" style="margin-top:4px;">Активная задача: ${esc(selected ? `${selected.id}: ${selected.title}` : 'Не выбрана')}</div>
+          <div class="section-sub u-mt-1">Активная задача: ${esc(selected ? `${selected.id}: ${selected.title}` : 'Не выбрана')}</div>
           <div class="section-sub">Стоимость / длительность: ${esc(selected?.durationMinutes != null ? `${selected.durationMinutes} мин` : 'Не измерено')}</div>
           <div class="section-sub">Источник истины: ${esc(selected?.provenance || 'Unknown')}</div>
         </div>
@@ -108,7 +108,7 @@ function renderDecisionScreen(dashboard, state) {
           <div class="section-sub">Основание: ${esc(reqSummary)}</div>
           <div class="section-sub">Возврат: допустим откат через сохранённую копию до публикации пакета.</div>
         </div>
-        <div class="inline-actions" style="margin-top:10px;flex-wrap:wrap;gap:8px;">
+        <div class="inline-actions u-mt-3 u-wrap u-gap-2">
           <button type="button" class="btn btn-sm" data-action="set-operator-screen" data-screen="task">Уточнить постановку</button>
           <button type="button" class="btn btn-sm btn-info" data-action="set-operator-screen" data-screen="verify">Согласовать срез ТЗ (G4)</button>
           <button type="button" class="btn btn-sm btn-primary" data-action="set-operator-screen" data-screen="verify">Разрешить передачу пакета (G9)</button>
@@ -132,7 +132,7 @@ function renderVerifyScreen(dashboard, state) {
       </div>
       <div class="panel-body">
         ${ev ? `
-          <div class="section-sub" style="margin-bottom:8px;">Определено: ${esc(ev.counts.defined)} · Связано: ${esc(ev.counts.linked)} · Пройдено: ${esc(ev.counts.executedPass)} · Устарело SHA: ${esc(ev.counts.staleCount)} · Конфликты: ${esc(ev.counts.conflictCount)}</div>
+          <div class="section-sub u-mb-2">Определено: ${esc(ev.counts.defined)} · Связано: ${esc(ev.counts.linked)} · Пройдено: ${esc(ev.counts.executedPass)} · Устарело SHA: ${esc(ev.counts.staleCount)} · Конфликты: ${esc(ev.counts.conflictCount)}</div>
           <table class="cc-table">
             <thead><tr><th>Требование</th><th>Связь</th><th>Выполнение</th><th>Статус</th><th>Следующий шаг</th></tr></thead>
             <tbody>
@@ -173,13 +173,13 @@ export function renderOperatorWorkbench(dashboard = {}, state = {}) {
 
   return `
     <section id="operator-workbench" aria-label="Единое окно оператора DF">
-      <div class="panel" style="margin-bottom:10px;">
-        <div class="panel-head" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      <div class="panel u-mb-3">
+        <div class="panel-head u-between u-wrap u-gap-2">
           <div>
             <div class="panel-title">Режим оператора · ${esc(active.title)}</div>
             <div class="section-sub" id="operator-live-status" aria-live="polite">Активный экран: ${esc(active.label)}</div>
           </div>
-          <div role="tablist" aria-label="Экраны оператора" class="inline-actions" style="flex-wrap:wrap;gap:6px;">
+          <div role="tablist" aria-label="Экраны оператора" class="inline-actions u-wrap u-gap-2">
             ${OPERATOR_SCREENS.map((s) => `
               <button type="button" role="tab" id="op-tab-${esc(s.id)}" aria-selected="${s.id === active.id ? 'true' : 'false'}" class="btn btn-sm ${s.id === active.id ? 'btn-primary' : ''}" data-action="set-operator-screen" data-screen="${esc(s.id)}">${esc(s.label)}</button>`).join('')}
           </div>

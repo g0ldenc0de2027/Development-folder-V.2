@@ -679,7 +679,7 @@ function syncCardFreeModelHighlight(cardEl) {
   const isFree = opt?.dataset?.free === '1';
   sel.classList.toggle('select-free', isFree);
   const badge = cardEl.querySelector('[data-free-selected-badge]');
-  if (badge) badge.style.display = isFree ? '' : 'none';
+  if (badge) badge.hidden = !isFree;
   cardEl.querySelectorAll('[data-action="pick-free-model"]').forEach((chip) => {
     chip.classList.toggle('active', chip.dataset.model === sel.value);
   });

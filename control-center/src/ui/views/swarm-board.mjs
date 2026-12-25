@@ -49,17 +49,17 @@ export function renderSwarmBoardPanel(fleet = {}) {
         </div>
       </div>
       <div class="panel-body">
-        <div class="section-sub" style="margin-bottom:8px;">
+        <div class="section-sub u-mb-2">
           Готовые слоты строго соответствуют <code>maxConcurrent</code> включённых 🟢 провайдеров; резервные слоты остаются <code>IDLE</code>. Красные и выключенные ИИ не назначаются.
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px;">
+        <div class="u-grid-swarm">
           ${slots.map((s) => `
-            <div class="sub-box" style="padding:8px;${s.active ? '' : 'opacity:0.55;'}">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div class="sub-box u-p-2${s.active ? '' : ' u-dim'}">
+              <div class="u-row u-between">
                 <strong class="mono">#${s.slotIndex}</strong>
                 <span class="pill ${s.active ? 'pill-ok' : ''}">${s.active ? '🟢 READY' : 'IDLE'}</span>
               </div>
-              <div style="font-size:12px;margin-top:4px;"><strong>${esc(s.displayName)}</strong></div>
+              <div class="u-fs-sm u-mt-1"><strong>${esc(s.displayName)}</strong></div>
               <div class="section-sub mono">${esc(s.model)}${s.leadWriteCapable ? ' · LEAD' : ''}</div>
             </div>`).join('')}
         </div>

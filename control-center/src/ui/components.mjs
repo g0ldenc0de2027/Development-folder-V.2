@@ -546,3 +546,14 @@ export function renderCacheSavingsTrendSvg(dailySeries = []) {
     </div>
   `;
 }
+
+export function barSvg(pct, cls = 'progress-fill', fill = '') {
+  const w = Math.max(0, Math.min(100, Number(pct) || 0));
+  return `<svg class="df-bar-svg" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="${cls}" width="${w}" height="8" rx="4"${fill ? ` fill="${esc(fill)}"` : ''}/></svg>`;
+}
+
+export function dotSvg(color, cls = 'df-dot-svg') {
+  const s = cls.includes('todo-dot') ? 8 : 10;
+  const r = s / 2;
+  return `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" aria-hidden="true"><circle cx="${r}" cy="${r}" r="${r}" fill="${esc(color)}"/></svg>`;
+}

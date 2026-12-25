@@ -1,14 +1,15 @@
 import { esc, fmtBytes, fmtNum, renderStatusPill, renderStructuredResult } from '../components.mjs';
+import { dfIcon } from '../df-icons.mjs';
 import { renderDfStudioMcpPanel } from './df-studio-mcp-panel.mjs';
 import { registerView } from './registry.mjs';
 
 function renderTargetSelect(targets = [], selectedId = '', selectId = 'eng-target-select') {
   if (!Array.isArray(targets) || targets.length === 0) {
-    return `<select class="select" style="width:auto;min-width:250px;" id="${esc(selectId)}" disabled><option value="">Цели не найдены</option></select>`;
+    return `<select class="select u-min-248" id="${esc(selectId)}" disabled><option value="">Цели не найдены</option></select>`;
   }
   const activeId = targets.some((t) => t.id === selectedId) ? selectedId : targets[0].id;
   return `
-    <select class="select" style="width:auto;min-width:250px;" id="${esc(selectId)}">
+    <select class="select u-min-248" id="${esc(selectId)}">
       ${targets.map((t) => `<option value="${esc(t.id)}" ${t.id === activeId ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
     </select>
   `;
@@ -74,7 +75,7 @@ registerView({
               </div>
             </div>
             <div class="sub-box">
-              <div style="font-weight:600;margin-bottom:6px;">Стартовый план сроков и цены (авто по Tier, если пусто)</div>
+              <div class="u-semi u-mb-2">Стартовый план сроков и цены (авто по Tier, если пусто)</div>
               <div class="field-row">
                 <div class="field"><label>Старт разработки</label><input class="input" type="date" id="fac-start" value="${esc(state.factoryStart || '')}" /></div>
                 <div class="field"><label>Задач (план)</label><input class="input" type="number" min="1" id="fac-tasks" placeholder="авто" value="${esc(state.factoryTasks || '')}" /></div>
@@ -86,13 +87,13 @@ registerView({
                 <div class="field"><label>Резерв риска (%)</label><input class="input" type="number" min="0" max="100" id="fac-risk-buf" placeholder="авто" value="${esc(state.factoryRiskBuf || '')}" /></div>
               </div>
             </div>
-            <label class="inline-actions" style="cursor:pointer;">
+            <label class="inline-actions u-pointer">
               <input type="checkbox" id="fac-client-contour" ${state.factoryClientContour ? 'checked' : ''} />
               <span>Включить клиентский контур (SOW, оферта, акт приёмки, Change Order)</span>
             </label>
             <div class="inline-actions">
-              <button class="btn btn-sm" data-action="factory-run" data-mode="scaffold_preview">🔍 Предпросмотр (Dry-Run)</button>
-              <button class="btn btn-sm btn-primary" data-action="factory-run" data-mode="scaffold_create">🚀 Создать проект в Projects/</button>
+              <button class="btn btn-sm" data-action="factory-run" data-mode="scaffold_preview">${dfIcon('search')} Предпросмотр (Dry-Run)</button>
+              <button class="btn btn-sm btn-primary" data-action="factory-run" data-mode="scaffold_create">${dfIcon('sparkles')} Создать проект в Projects/</button>
             </div>
           </div>
         </div>
@@ -103,7 +104,7 @@ registerView({
           </div>
           <div class="panel-body">
             <div class="sub-box">
-              <div class="inline-actions" style="justify-content:space-between;">
+              <div class="inline-actions u-between">
                 <span class="section-sub">Синхронизация инструкций ИИ (df agents sync):</span>
                 ${renderTargetSelect(targets, state.selectedEngTarget || 'v2:main', 'fac-sync-target')}
               </div>
@@ -123,7 +124,7 @@ registerView({
                       <td class="mono section-sub">${p.githubRepo?.slug ? `<span class="pill pill-ok">${esc(p.githubRepo.slug)}</span>` : '—'}</td>
                       <td><span class="pill">${esc(p.tier || '—')}</span> <span class="pill">${esc(p.riskProfile || '—')}</span></td>
                       <td class="section-sub">${esc((p.profiles || []).join(', ') || '—')}</td>
-                      <td><button class="btn btn-sm" data-action="open-project-analytics" data-project="${esc(p.name)}">📊 Сроки и Цена</button></td>
+                      <td><button class="btn btn-sm" data-action="open-project-analytics" data-project="${esc(p.name)}">${dfIcon('bar-chart')} Сроки и Цена</button></td>
                     </tr>`).join('') : '<tr><td colspan="5" class="section-sub">В папке Projects пока нет проектов</td></tr>'}
                 </tbody>
               </table>
@@ -153,7 +154,7 @@ registerView({
           </div>
           <div class="inline-actions">
             <label class="inline-actions section-sub"><input type="checkbox" id="spec-strict-chk" ${state.specStrict !== false ? 'checked' : ''} /> Strict</label>
-            <select class="select" style="width:auto;" id="spec-tier-select">
+            <select class="select u-w-auto" id="spec-tier-select">
               ${['C1', 'C2', 'C3'].map((t) => `<option value="${t}" ${(state.specTier || 'C2') === t ? 'selected' : ''}>Tier ${t}</option>`).join('')}
             </select>
           </div>
@@ -163,7 +164,7 @@ registerView({
             <div class="sub-box">
               <strong>Spec Lint & Converge</strong>
               <div class="section-sub">Проверка полноты требований, критериев приёмки и трассируемости тестов.</div>
-              <div class="inline-actions" style="margin-top:auto;">
+              <div class="inline-actions u-mt-auto">
                 <button class="btn btn-sm btn-primary" data-action="eng-check" data-check="spec_lint">▶ Spec Lint</button>
                 <button class="btn btn-sm" data-action="eng-check" data-check="spec_converge">▶ Spec Converge</button>
               </div>
@@ -172,18 +173,18 @@ registerView({
             <div class="sub-box">
               <strong>Deps Audit & SBOM (CycloneDX 1.5)</strong>
               <div class="section-sub">Проверка пиннинга версий, lock-файлов, карантина пакетов и генерация PURL SBOM.</div>
-              <label class="inline-actions section-sub" style="margin-top:6px;"><input type="checkbox" id="spec-trivy-chk" ${state.specScanVulns ? 'checked' : ''} /> CVE (Trivy offline)</label>
-              <div class="inline-actions" style="margin-top:auto;">
+              <label class="inline-actions section-sub u-mt-2"><input type="checkbox" id="spec-trivy-chk" ${state.specScanVulns ? 'checked' : ''} /> CVE (Trivy offline)</label>
+              <div class="inline-actions u-mt-auto">
                 <button class="btn btn-sm btn-primary" data-action="eng-check" data-check="deps_audit">▶ Deps Audit</button>
-                <button class="btn btn-sm" data-action="eng-check" data-check="deps_sbom">📦 Собрать SBOM</button>
+                <button class="btn btn-sm" data-action="eng-check" data-check="deps_sbom">${dfIcon('file-code')} Собрать SBOM</button>
               </div>
             </div>
 
             <div class="sub-box">
               <strong>Worktree Audit & Full Quality Gate</strong>
               <div class="section-sub">Проверка чистоты ворктри V2 или запуск всех 31 регрессионных наборов в фоне.</div>
-              <div class="inline-actions" style="margin-top:auto;">
-                <button class="btn btn-sm" data-action="eng-check" data-check="task_audit">🔍 Task Audit</button>
+              <div class="inline-actions u-mt-auto">
+                <button class="btn btn-sm" data-action="eng-check" data-check="task_audit">${dfIcon('search')} Task Audit</button>
                 <button class="btn btn-sm btn-ok" data-action="eng-check" data-check="run_quality_gate">⚡ Full Quality Gate (Фон)</button>
               </div>
             </div>
@@ -230,10 +231,10 @@ registerView({
             const kbCaps = Array.isArray(state.dashboard?.hostCapabilities?.kbActions) ? new Set(state.dashboard.hostCapabilities.kbActions) : null;
             const dis = (cmd) => (kbCaps && !kbCaps.has(cmd) ? ' disabled title="Недоступно в режиме Desktop"' : '');
             return `<div class="inline-actions">
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="radar"${dis('radar')}>📡 Радар свежести</button>
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="brief"${dis('brief')}>🎯 Контекстный бриф</button>
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="reflect"${dis('reflect')}>🧠 Срез Reflect</button>
-            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="rebuild_index"${dis('rebuild_index')}>🔄 Пересобрать индекс KB2</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="radar"${dis('radar')}>${dfIcon('clock')} Радар свежести</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="brief"${dis('brief')}>${dfIcon('clipboard-check')} Контекстный бриф</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="reflect"${dis('reflect')}>${dfIcon('sparkles')} Срез Reflect</button>
+            <button class="btn btn-sm" data-action="kb-cmd" data-cmd="rebuild_index"${dis('rebuild_index')}>${dfIcon('refresh')} Пересобрать индекс KB2</button>
           </div>`;
           })()}
         </div>
@@ -245,13 +246,13 @@ registerView({
             const canRecall = !kbCaps || kbCaps.has('recall');
             const recallTitle = canRecall ? '' : ' title="Недоступно в режиме Desktop"';
             return `<div class="inline-actions">
-            <input class="input" style="flex:1;min-width:220px;" id="kb-query-input" placeholder="Поисковый запрос по правилам, архитектуре, опыту..." value="${esc(state.kbQuery || '')}" />
+            <input class="input u-flex-240" id="kb-query-input" placeholder="Поисковый запрос по правилам, архитектуре, опыту..." value="${esc(state.kbQuery || '')}" />
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${sharedConnected && (state.kbIncShared ?? true) ? 'checked' : ''} ${sharedConnected ? '' : 'disabled'} /> + Общая БЗ</label>
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-drafts" ${state.kbIncDrafts ? 'checked' : ''} /> + Черновики</label>
-            <button class="btn btn-sm btn-primary" data-action="kb-cmd" data-cmd="recall"${canRecall ? '' : ' disabled'}${recallTitle}>🔎 Найти</button>
+            <button class="btn btn-sm btn-primary" data-action="kb-cmd" data-cmd="recall"${canRecall ? '' : ' disabled'}${recallTitle}>${dfIcon('search')} Найти</button>
           </div>
-          <div class="inline-actions" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
-            <input class="input mono" style="flex:1;min-width:200px;" id="kb-promote-id" placeholder="ID принятой записи KB2 для promote..." value="${esc(state.kbPromoteId || '')}" />
+          <div class="inline-actions u-mt-2 u-wrap u-gap-2">
+            <input class="input mono u-flex-200" id="kb-promote-id" placeholder="ID принятой записи KB2 для promote..." value="${esc(state.kbPromoteId || '')}" />
             <button class="btn btn-sm" data-action="kb-promote" data-dryrun="1"${canPromote ? '' : ' disabled'}${promoteTitle}>Предпросмотр Promote</button>
             <button class="btn btn-sm btn-ok" data-action="kb-promote" data-dryrun="0"${canPromote ? '' : ' disabled'}${promoteTitle}>↗ Отправить в inbox</button>
           </div>`;
@@ -300,10 +301,10 @@ registerView({
           </div>
           <div class="inline-actions">
             <button class="btn btn-sm" data-action="open-backup-folder-modal">Папка бэкапов</button>
-            <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_dryrun">🔍 Dry-Run Бэкапа</button>
-            <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_drill">🧪 Учение DR</button>
-            <button class="btn btn-sm btn-primary" data-action="backup-cmd" data-cmd="backup_run">💾 Создать ZIP-бэкап</button>
-            <button class="btn btn-sm" data-action="backup-cmd" data-cmd="handover_dryrun">📦 Предпросмотр Handover</button>
+            <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_dryrun">${dfIcon('search')} Dry-Run Бэкапа</button>
+            <button class="btn btn-sm" data-action="backup-cmd" data-cmd="backup_drill">${dfIcon('shield-check')} Учение DR</button>
+            <button class="btn btn-sm btn-primary" data-action="backup-cmd" data-cmd="backup_run">${dfIcon('database')} Создать ZIP-бэкап</button>
+            <button class="btn btn-sm" data-action="backup-cmd" data-cmd="handover_dryrun">${dfIcon('folder')} Предпросмотр Handover</button>
           </div>
         </div>
         <div class="panel-body">
@@ -388,12 +389,12 @@ function renderCrossIdeM1Panel(cem) {
             <div class="field"><label>Режим получателя</label><select class="select" id="cem-provider-mode"><option value="local" ${cem.targetProviderMode === 'local' ? 'selected' : ''}>local</option><option value="external" ${cem.targetProviderMode === 'external' ? 'selected' : ''}>external</option><option value="unknown" ${!cem.targetProviderMode || cem.targetProviderMode === 'unknown' ? 'selected' : ''}>unknown (блокируется)</option></select></div>
             <div class="field"><label>Язык брифа</label><select class="select" id="cem-lang"><option value="ru" ${cem.lang !== 'en' ? 'selected' : ''}>RU</option><option value="en" ${cem.lang === 'en' ? 'selected' : ''}>EN</option></select></div>
           </div>
-          <div class="inline-actions" style="margin-top:8px;">
+          <div class="inline-actions u-mt-2">
             <label><input type="checkbox" id="cem-strict-local" ${cem.strictLocalOnly ? 'checked' : ''} /> strict-local-only</label>
             <label><input type="checkbox" id="cem-ext-budget" ${cem.allowExtendedBudget ? 'checked' : ''} /> Расширенный лимит 16 КиБ (по умолчанию 8 КиБ)</label>
             <button class="btn btn-sm" data-action="cem-register-binding">Зафиксировать привязку (RAM)</button>
           </div>
-          <div class="split-2" style="margin-top:12px;">
+          <div class="split-2 u-mt-3">
             <div class="field"><label>Секция</label><select class="select" id="cem-item-kind"><option value="goal_constraint">goal_constraint</option><option value="owner_decision">owner_decision</option><option value="observed_fact">observed_fact</option><option value="verification">verification</option><option value="hypothesis">hypothesis</option><option value="open_question_next_step">open_question_next_step</option></select></div>
             <div class="field"><label>Действие</label><select class="select" id="cem-item-action"><option value="keep">keep</option><option value="summarize">summarize</option><option value="exclude">exclude</option></select></div>
             <div class="field"><label>Источник (fragment:id@rev или file:rel#L1-L5)</label><input class="input mono" id="cem-item-source" placeholder="fragment:note-1@r1" /></div>
@@ -401,32 +402,32 @@ function renderCrossIdeM1Panel(cem) {
           </div>
           <div class="field"><label>Содержимое фрагмента (только данные)</label><textarea class="input" id="cem-item-content" rows="2"></textarea></div>
           <div class="field"><label>Ручное изложение (для action=summarize)</label><input class="input" id="cem-item-summary" /></div>
-          <div class="inline-actions" style="margin-top:8px;">
+          <div class="inline-actions u-mt-2">
             <button class="btn btn-sm" data-action="cem-add-item">+ Добавить пункт (${items.length})</button>
             <button class="btn btn-sm btn-primary" data-action="cem-preview">Собрать предпросмотр (≤ ${maxBytes} Б)</button>
             <button class="btn btn-sm" data-action="cem-reset">Сбросить и очистить память</button>
           </div>
-          ${items.length > 0 ? `<div class="table-wrap" style="margin-top:8px;"><table class="cc-table"><thead><tr><th>ID</th><th>Секция</th><th>Действие</th><th>Источник</th><th></th></tr></thead><tbody>${items.map((it) => `<tr><td class="mono">${esc(it.id)}</td><td>${esc(it.kind)}</td><td>${esc(it.action)}</td><td class="mono">${esc(it.sourceLabel)}</td><td><button class="btn btn-sm btn-danger" data-action="cem-remove-item" data-cem-id="${esc(it.id)}">✕</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+          ${items.length > 0 ? `<div class="table-wrap u-mt-2"><table class="cc-table"><thead><tr><th>ID</th><th>Секция</th><th>Действие</th><th>Источник</th><th></th></tr></thead><tbody>${items.map((it) => `<tr><td class="mono">${esc(it.id)}</td><td>${esc(it.kind)}</td><td>${esc(it.action)}</td><td class="mono">${esc(it.sourceLabel)}</td><td><button class="btn btn-sm btn-danger" data-action="cem-remove-item" data-cem-id="${esc(it.id)}">✕</button></td></tr>`).join('')}</tbody></table></div>` : ''}
           ${preview ? `
-            <div style="margin-top:12px;">
+            <div class="u-mt-3">
               <div class="chips-row">
                 <span class="pill pill-info">Предпросмотр: ${esc(preview.byteLength)} / ${esc(preview.maxBytes)} байт UTF-8</span>
                 <span class="mono section-sub">SHA-256: ${esc(preview.briefSha256.slice(0, 16))}…</span>
               </div>
-              <pre class="code-block" style="margin-top:6px;white-space:pre-wrap;">${esc(preview.briefText)}</pre>
-              <div style="margin-top:8px;display:flex;flex-direction:column;gap:4px;">
+              <pre class="code-block u-mt-2 u-pre">${esc(preview.briefText)}</pre>
+              <div class="u-mt-2 u-col">
                 <label><input type="checkbox" id="cem-conf-wt" ${cem.confirmWt ? 'checked' : ''} /> Подтверждаю рабочее дерево <span class="mono">${esc(cem.worktreeId || '')}</span> в целевой IDE</label>
                 <label><input type="checkbox" id="cem-conf-mode" ${cem.confirmMode ? 'checked' : ''} /> Подтверждаю режим провайдера (<span class="mono">${esc(cem.targetProviderMode || 'unknown')}</span>) и целевую IDE (<span class="mono">${esc(cem.targetIde || 'antigravity')}</span>)</label>
                 <label><input type="checkbox" id="cem-conf-right" ${cem.confirmRight ? 'checked' : ''} /> Подтверждаю право передать выбранные данные вручную</label>
               </div>
-              <div class="inline-actions" style="margin-top:8px;">
+              <div class="inline-actions u-mt-2">
                 <button class="btn btn-sm btn-primary" data-action="cem-confirm">Показать бриф для ручного копирования</button>
               </div>
             </div>` : ''}
           ${revealed ? `
-            <div style="margin-top:12px;">
+            <div class="u-mt-3">
               <div class="pill pill-ok">Готово для ручного копирования человеком (${esc(revealed.byteLength)} байт UTF-8 · SHA-256 ${esc(revealed.briefSha256.slice(0, 16))}…)</div>
-              <textarea class="input mono" readonly rows="10" style="margin-top:6px;">${esc(revealed.briefText)}</textarea>
+              <textarea class="input mono u-mt-2" readonly rows="10">${esc(revealed.briefText)}</textarea>
             </div>` : ''}
         </div>` : ''}
     </div>
@@ -449,7 +450,7 @@ registerView({
             <div class="section-sub">Новые команды добавляются декларативно через <code>config/control-center/extensions.json</code> или кнопку справа — без правки кода UI.</div>
           </div>
           <div class="inline-actions">
-            <button class="btn btn-sm" data-action="rebuild-panel">🔄 Горячая пересборка UI</button>
+            <button class="btn btn-sm" data-action="rebuild-panel">${dfIcon('refresh')} Горячая пересборка UI</button>
             <button class="btn btn-sm btn-primary" data-action="open-add-extension">+ Добавить команду</button>
           </div>
         </div>
@@ -481,7 +482,7 @@ registerView({
                     <label>${esc(p.label)} (${esc(p.flag)})</label>
                     <input class="input" data-ext-param="${esc(p.name)}" type="${p.type === 'number' ? 'number' : 'text'}" value="${esc(p.default ?? '')}" />
                   </div>`).join('')}
-                <div class="inline-actions" style="margin-top:auto;justify-content:flex-end;">
+                <div class="inline-actions u-end-self">
                   <button class="btn btn-sm btn-primary" data-action="run-extension" data-ext="${esc(ext.id)}">▶ Выполнить</button>
                 </div>
               </div>`).join('')}
@@ -497,9 +498,9 @@ registerView({
           <div class="chips-row">
             <span class="pill pill-ok">Модулей в реестре: ${esc(arch.registeredModulesCount)}</span>
             <span class="pill pill-info">MCP Инструментов: ${esc(arch.registeredToolsCount)}</span>
-            <span class="pill ${arch.rootsStatus?.v2 ? 'pill-ok' : 'pill-danger'}">V2 Root: ${arch.rootsStatus?.v2 ? 'OK' : 'Missing'}</span>
-            <span class="pill ${arch.rootsStatus?.kb ? 'pill-ok' : 'pill-warn'}">Shared KB: ${arch.rootsStatus?.kb ? 'Connected' : 'Missing'}</span>
-            <span class="pill ${arch.rootsStatus?.hub ? 'pill-ok' : 'pill-warn'}">Orchestrator Hub: ${arch.rootsStatus?.hub ? 'Connected' : 'Missing'}</span>
+            <span class="meta-chip ${arch.rootsStatus?.v2 ? 'is-ok' : 'is-danger'}">V2 Root: ${arch.rootsStatus?.v2 ? 'OK' : 'Missing'}</span>
+            <span class="meta-chip ${arch.rootsStatus?.kb ? 'is-ok' : 'is-warn'}">Shared KB: ${arch.rootsStatus?.kb ? 'Connected' : 'Missing'}</span>
+            <span class="meta-chip ${arch.rootsStatus?.hub ? 'is-ok' : 'is-warn'}">Orchestrator Hub: ${arch.rootsStatus?.hub ? 'Connected' : 'Missing'}</span>
           </div>
         </div>
       </div>
@@ -541,10 +542,10 @@ registerView({
             <div class="section-sub">Сверка дрейфа, входящих предложений из рабочих копий и безопасный 3-way upgrade с откатом.</div>
           </div>
           <div class="inline-actions">
-            <button class="btn btn-sm" data-action="template-cmd" data-cmd="diff">🔍 Проверить дрейф (diff)</button>
-            <button class="btn btn-sm" data-action="template-cmd" data-cmd="check_updates">🔄 Проверить обновления</button>
-            <button class="btn btn-sm" data-action="template-cmd" data-cmd="inbox_list">📥 Список Inbox</button>
-            <button class="btn btn-sm" data-action="template-cmd" data-cmd="upgrade_dryrun">🧪 Upgrade Dry-Run</button>
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="diff">${dfIcon('search')} Проверить дрейф (diff)</button>
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="check_updates">${dfIcon('refresh')} Проверить обновления</button>
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="inbox_list">${dfIcon('folder')} Список Inbox</button>
+            <button class="btn btn-sm" data-action="template-cmd" data-cmd="upgrade_dryrun">${dfIcon('shield-check')} Upgrade Dry-Run</button>
             <button class="btn btn-sm btn-primary" data-action="template-cmd" data-cmd="upgrade_apply">⬆ Применить Upgrade</button>
           </div>
         </div>
@@ -568,7 +569,7 @@ registerView({
 
           ${acceptedItems.length > 0 ? `
             <div class="sub-box">
-              <div class="panel-title" style="font-size:12px;">Последние принятые наработки (${acceptedItems.length})</div>
+              <div class="panel-title u-fs-sm">Последние принятые наработки (${acceptedItems.length})</div>
               <div class="chips-row">
                 ${acceptedItems.map((it) => `<span class="pill pill-ok">${esc(it.id)}: ${esc(it.title)}</span>`).join('')}
               </div>

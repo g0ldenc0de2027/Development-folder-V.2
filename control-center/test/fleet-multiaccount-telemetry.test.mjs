@@ -160,8 +160,8 @@ test('T-496-5: fleet panel renders nowrap bars, log vs linear widths, escaped la
   const usage = usageFixture();
   const linear = renderFleetEconomicsPanel(usage, { fleetScale: 'linear' });
   const logs = renderFleetEconomicsPanel(usage, { fleetScale: 'log' });
-  assert.ok(linear.includes('id="fleet-economics-panel"') && linear.includes('white-space:nowrap'));
-  const widths = (html) => [...html.matchAll(/class="progress-fill[^"]*" style="width:([\d.]+)%/g)].slice(0, 2).map((m) => Number(m[1]));
+  assert.ok(linear.includes('id="fleet-economics-panel"') && linear.includes('fc-bar-val') && !linear.includes('style='));
+  const widths = (html) => [...html.matchAll(/class="progress-fill[^"]*"[^>]*width="([\d.]+)"/g)].slice(0, 2).map((m) => Number(m[1]));
   const [linBig, linSmall] = widths(linear);
   const [logBig, logSmall] = widths(logs);
   assert.ok(linBig > linSmall && logBig > logSmall && logSmall > linSmall, `lin=${linSmall} log=${logSmall}`);
