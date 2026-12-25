@@ -466,3 +466,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-549 | done | T-549 — 100% DF Design Studio 10/10 PREMIUM Coverage (15 Legacy UI Views) | [T-549-ds-audit-100pct-legacy-views.md](T-549-ds-audit-100pct-legacy-views.md) |
 | T-550 | done | T-550 — P0 Hotfix: MCP Fleet Installer (MiMo Schema + --data-dir), Honest UI Errors & Packaging | [T-550-p0-mcp-installer-and-honest-ui.md](T-550-p0-mcp-installer-and-honest-ui.md) |
 | T-551 | done | T-551 — Wave 2: Live ai-dialog (Fleet CLI + kb_recall) & Live spec-studio Boosters (Radar + CLI + Critic) | [T-551-live-ai-dialog-and-spec-boosters.md](T-551-live-ai-dialog-and-spec-boosters.md) |
+| T-552 | done | T-552 — Wave 3: Desktop Read-Only Parity (app_read_artifact, Improvement Journal & Commercial Ideas) | [T-552-desktop-readonly-parity.md](T-552-desktop-readonly-parity.md) |

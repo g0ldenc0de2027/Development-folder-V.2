@@ -721,3 +721,97 @@ test('K02: conflicting catalog IDs and corrupt workspace roots disable explicit 
     await check('invalid');
   }
 });
+
+test('T-552: app_read_artifact reads safe job-log and ticket-log, blocks traversal and disallowed kinds', async (t) => {
+  const root = await desktopFixture(t);
+  await fs.mkdir(path.join(root, 'logs'), { recursive: true });
+  await fs.writeFile(path.join(root, 'logs', 'job-42.log'), 'JOB_OK\n', 'utf8');
+  await fs.writeFile(path.join(root, 'logs', 'ticket-7.txt'), 'TICKET_OK\n', 'utf8');
+  const srv = createDesktopServer({ dataRoot: root });
+  t.after(() => srv.close());
+  await srv.listen();
+  const postTool = (name, args) => fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, arguments: args }),
+  });
+
+  const jobRes = await postTool('app_read_artifact', { kind: 'job-log', jobId: 'job-42' });
+  assert.equal(jobRes.status, 200);
+  const jobSc = (await jobRes.json()).structuredContent;
+  assert.ok(jobSc.title.includes('job-42'));
+  assert.ok(jobSc.content.includes('JOB_OK'));
+
+  const ticketRes = await postTool('app_read_artifact', { kind: 'ticket-log', logFile: 'ticket-7.txt' });
+  assert.equal(ticketRes.status, 200);
+  const ticketSc = (await ticketRes.json()).structuredContent;
+  assert.ok(ticketSc.title.includes('ticket-7.txt'));
+  assert.ok(ticketSc.content.includes('TICKET_OK'));
+
+  const travRes = await postTool('app_read_artifact', { kind: 'ticket-log', logFile: '../secret.txt' });
+  assert.equal(travRes.status, 404);
+
+  const badKind = await postTool('app_read_artifact', { kind: 'arbitrary-file', logFile: 'ticket-7.txt' });
+  assert.equal(badKind.status, 403);
+});
+
+test('T-552: Desktop serves read-only improvement-journal and commercial-ideas, diagnostics, and rejects mutations', async (t) => {
+  const root = await desktopFixture(t);
+  const jDb = new DatabaseSync(path.join(root, 'improvement-journal.sqlite'));
+  jDb.exec(`
+    CREATE TABLE improvements (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, project_id TEXT, project_name TEXT, title TEXT, description TEXT, category TEXT, severity TEXT, track TEXT, autonomy_level TEXT, status TEXT, file_paths_json TEXT, repeat_count INTEGER, kb_check_json TEXT, verdict_json TEXT, kb_tier TEXT, guard_test TEXT, after_metric TEXT, created_at_utc TEXT, updated_at_utc TEXT);
+    CREATE TABLE improvement_inspections (id INTEGER PRIMARY KEY AUTOINCREMENT, improvement_id TEXT, inspector_provider TEXT, inspector_vendor TEXT, inspector_model TEXT, tier TEXT, verdict TEXT, confidence REAL, rationale TEXT, risks_json TEXT, tokens_used INTEGER, cost_usd REAL, created_at_utc TEXT);
+    CREATE TABLE improvement_timeline (id INTEGER PRIMARY KEY AUTOINCREMENT, improvement_id TEXT, actor TEXT, action TEXT, summary TEXT, created_at_utc TEXT);
+    INSERT INTO improvements (id, project_id, project_name, title, description, category, severity, track, autonomy_level, status, file_paths_json, repeat_count, kb_check_json, verdict_json, kb_tier, guard_test, after_metric, created_at_utc, updated_at_utc)
+    VALUES ('IMP-0001', 'df-v2', 'DF V2', 'Fix race', 'desc', 'bug', 'P1', 'journal', 'L2', 'new', '["a.mjs"]', 2, '{}', '{}', 'journal', '', '', '2026-12-25T10:00:00Z', '2026-12-25T10:00:00Z'),
+           ('IMP-0002', 'df-v2', 'DF V2', 'Fast fix', 'desc2', 'ux', 'P3', 'fast_fix', 'L1', 'auto_fixed', '[]', 1, '{}', '{}', 'local_kb', 't.mjs', '', '2026-12-25T10:01:00Z', '2026-12-25T10:01:00Z');
+    INSERT INTO improvement_inspections (improvement_id, inspector_provider, inspector_vendor, inspector_model, tier, verdict, confidence, rationale, risks_json, tokens_used, cost_usd, created_at_utc)
+    VALUES ('IMP-0001', 'workbuddy', 'tencent', 'hy4.1-flash', 'cheap', 'APPROVE', 0.9, 'Looks solid', '[]', 100, 0, '2026-12-25T10:02:00Z');
+    INSERT INTO improvement_timeline (improvement_id, actor, action, summary, created_at_utc)
+    VALUES ('IMP-0001', 'system', 'created', 'Seeded', '2026-12-25T10:00:00Z');
+  `);
+  jDb.close();
+
+  const cDb = new DatabaseSync(path.join(root, 'commercial-ideas.sqlite'));
+  cDb.exec(`
+    CREATE TABLE commercial_ideas (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, title TEXT, hypothesis TEXT, target_audience TEXT, monetization_model TEXT, market TEXT, estimated_mvp_weeks INTEGER, stage TEXT, verdict TEXT, score INTEGER, wtp_stage TEXT, competitor_count INTEGER, risk_score INTEGER, radar_mode TEXT, radar_summary_json TEXT, mini_tz_markdown TEXT, refusal_reason TEXT, created_at_utc TEXT, updated_at_utc TEXT);
+    INSERT INTO commercial_ideas (id, title, hypothesis, target_audience, monetization_model, market, estimated_mvp_weeks, stage, verdict, score, wtp_stage, competitor_count, risk_score, radar_mode, radar_summary_json, mini_tz_markdown, refusal_reason, created_at_utc, updated_at_utc)
+    VALUES ('IDEA-0001', 'AI Audit SaaS', 'Fast audits', 'SMBs', 'Sub', 'ru_intl', 4, 'verdict_ready', 'GO', 84, 'W2', 3, 25, 'live_api', '{"reasons":["Strong WTP"]}', '# Mini-TZ', '', '2026-12-25T10:00:00Z', '2026-12-25T10:00:00Z');
+  `);
+  cDb.close();
+
+  const srv = createDesktopServer({ dataRoot: root });
+  t.after(() => srv.close());
+  await srv.listen();
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const postTool = (name, args) => fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name, arguments: args }),
+  });
+
+  const diag = await (await fetch(`http://${srv.host}:${srv.port}/api/diagnostics`, { headers })).json();
+  assert.deepEqual(diag.journal, { available: true, total: 2, awaitingDecision: 1 });
+  assert.deepEqual(diag.commercialIdeas, { available: true, total: 1, go: 1 });
+
+  const dash = (await (await postTool('app_get_dashboard', {})).json()).structuredContent;
+  assert.equal(dash.hostCapabilities.hasImprovementJournal, true);
+  assert.equal(dash.hostCapabilities.hasCommercialIdeas, true);
+  assert.equal(dash.summaries['improvement-journal'].stats.total, 2);
+  assert.equal(dash.summaries['todo-planner'].commercialIdeas.stats.go, 1);
+
+  const jGet = await postTool('app_improvement_journal_action', { action: 'get', id: 'IMP-0001' });
+  assert.equal(jGet.status, 200);
+  const jItem = (await jGet.json()).structuredContent.item;
+  assert.equal(jItem.inspections.length, 1);
+  assert.equal(jItem.timeline.length, 1);
+
+  const ciGet = await postTool('app_commercial_idea_action', { action: 'get', id: 'IDEA-0001' });
+  assert.equal(ciGet.status, 200);
+  const ciSc = (await ciGet.json()).structuredContent;
+  assert.equal(ciSc.item.verdict, 'GO');
+  assert.equal(ciSc.handoff, null);
+
+  assert.equal((await postTool('app_improvement_journal_action', { action: 'update_status', id: 'IMP-0001' })).status, 403);
+  assert.equal((await postTool('app_improvement_journal_action', { action: 'run_nightly_audit' })).status, 403);
+  assert.equal((await postTool('app_commercial_idea_action', { action: 'create', title: 'X' })).status, 403);
+  assert.equal((await postTool('app_commercial_idea_action', { action: 'evaluate_idea', id: 'IDEA-0001' })).status, 403);
+});
