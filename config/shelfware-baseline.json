@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "description": "Non-growing ratchet baseline (T-544 v2). ZERO control-center/src, control-center-tools, ui-action, or ui-view entries allowed. maxAllowedUnwired may only decrease.",
-  "maxAllowedUnwired": 78,
+  "description": "Non-growing ratchet baseline (T-545 Wave 2: 78 -> 31). ZERO control-center/src, control-center-tools, ui-action, or ui-view entries allowed. maxAllowedUnwired may only decrease.",
+  "maxAllowedUnwired": 31,
   "allowedUnwired": [
     {
       "id": "orchestrator/src/adapters/a2a-client.mjs",
@@ -34,62 +34,12 @@
       "reason": "v2.0 draft module awaiting runtime integration"
     },
     {
-      "id": "orchestrator/src/adapters/models-sync.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/bus/artifact-bus.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/context/context-compiler.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/context/context-providers.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
       "id": "orchestrator/src/context/repo-map.mjs",
       "subsystem": "orchestrator",
       "reason": "v2.0 draft module awaiting runtime integration"
     },
     {
       "id": "orchestrator/src/eval/paired-context-eval.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/guards/quota-guard.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/guards/seamless-relay.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/guards/stop-rules.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/guards/waste-monitor.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/isolation/delegation-contract.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/isolation/worker-principal.mjs",
       "subsystem": "orchestrator",
       "reason": "v2.0 draft module awaiting runtime integration"
     },
@@ -104,37 +54,7 @@
       "reason": "v2.0 draft module awaiting runtime integration"
     },
     {
-      "id": "orchestrator/src/review/cross-review-engine.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
       "id": "orchestrator/src/review/targeted-return.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/router/six-step-router.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/runtime/job-object.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/runtime/mem-sentry.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/runtime/path-guard.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/runtime/process-runner.mjs",
       "subsystem": "orchestrator",
       "reason": "v2.0 draft module awaiting runtime integration"
     },
@@ -150,16 +70,6 @@
     },
     {
       "id": "orchestrator/src/scheduler/cr-engine.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/scheduler/dag-scheduler.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/scheduler/resource-governor.mjs",
       "subsystem": "orchestrator",
       "reason": "v2.0 draft module awaiting runtime integration"
     },
@@ -184,16 +94,6 @@
       "reason": "v2.0 draft module awaiting runtime integration"
     },
     {
-      "id": "orchestrator/src/verify/red-first-and-mutation.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
-      "id": "orchestrator/src/verify/sealed-vault.mjs",
-      "subsystem": "orchestrator",
-      "reason": "v2.0 draft module awaiting runtime integration"
-    },
-    {
       "id": "orchestrator/src/watchdog/supervisor-tiers.mjs",
       "subsystem": "orchestrator",
       "reason": "v2.0 draft module awaiting runtime integration"
@@ -202,12 +102,6 @@
       "id": "scripts/build-desktop-installer.ps1",
       "subsystem": "scripts",
       "reason": "standalone ops/bootstrap script"
-    },
-    {
-      "id": "scripts/build-task-packet.mjs",
-      "subsystem": "scripts",
-      "reason": "self-test-only in quality-gate.ps1 (no live repo invocation yet)",
-      "owner": "wave2-burndown"
     },
     {
       "id": "scripts/github/merge-reviewed-pr.ps1",
@@ -225,141 +119,9 @@
       "reason": "standalone ops/bootstrap script"
     },
     {
-      "id": "scripts/lib/json-schema-lite.mjs",
-      "subsystem": "scripts",
-      "reason": "only imported by self-test-only verify-review-attestation.mjs and tests",
-      "owner": "wave2-burndown"
-    },
-    {
       "id": "scripts/lib/micro-pbt.mjs",
       "subsystem": "scripts",
       "reason": "standalone ops/bootstrap script"
-    },
-    {
-      "id": "scripts/local-ci/admission.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/build.ps1",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/center-runtime.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/center.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/control.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/dispatcher.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/evidence.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/guest.ps1",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/install.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/offline-guest.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/offline-lifecycle.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/offline-matrix.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/offline-tools.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/offline.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/operator-session.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/queue.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/sandbox.ps1",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/studio.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/ubuntu-inputs.mjs",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/ubuntu-run.ps1",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/local-ci/verify.ps1",
-      "subsystem": "scripts",
-      "reason": "closed local-ci island (unreachable from df.ps1/quality-gate/workflows)",
-      "owner": "wave2-burndown"
     },
     {
       "id": "scripts/m1-pilot-log.mjs",
@@ -387,38 +149,14 @@
       "reason": "standalone ops/bootstrap script"
     },
     {
-      "id": "scripts/validate-post-task.mjs",
-      "subsystem": "scripts",
-      "reason": "self-test-only in quality-gate.ps1 (no live repo invocation yet)",
-      "owner": "wave2-burndown"
-    },
-    {
-      "id": "scripts/verify-review-attestation.mjs",
-      "subsystem": "scripts",
-      "reason": "self-test-only in quality-gate.ps1 (no live repo invocation yet)",
-      "owner": "wave2-burndown"
-    },
-    {
       "id": "scripts/verify-tracked-eol.ps1",
       "subsystem": "scripts",
       "reason": "standalone ops/bootstrap script"
     },
     {
-      "id": "scripts/ze-quick.mjs",
-      "subsystem": "scripts",
-      "reason": "self-test-only in quality-gate.ps1; ze-quick.ps1 is already in baseline",
-      "owner": "wave2-burndown"
-    },
-    {
       "id": "scripts/ze-quick.ps1",
       "subsystem": "scripts",
       "reason": "standalone ops/bootstrap script"
-    },
-    {
-      "id": "scripts/ze-ratchet.mjs",
-      "subsystem": "scripts",
-      "reason": "self-test-only in quality-gate.ps1 (no live repo invocation yet)",
-      "owner": "wave2-burndown"
     }
   ]
 }

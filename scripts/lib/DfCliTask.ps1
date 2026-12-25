@@ -712,5 +712,51 @@ switch ($sub) {
         break
     }
 
+    'packet-ze' {
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'TaskId', 'Goal', 'Allowed')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        Assert-NotBareAdminRoot $ctx
+        $bpArgs = @('--repo-root', $ctx.ProjectRoot)
+        if ($parsed.Values.Contains('TaskId')) { $bpArgs += @('--task-id', [string]$parsed.Values['TaskId']) }
+        if ($parsed.Values.Contains('Goal')) { $bpArgs += @('--goal', [string]$parsed.Values['Goal']) }
+        if ($parsed.Values.Contains('Allowed')) { $bpArgs += @('--allowed', [string]$parsed.Values['Allowed']) }
+        $res = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsDir 'build-task-packet.mjs') -ScriptArgs $bpArgs -WorkingDirectory $ctx.ProjectRoot
+        if ($res.ExitCode -ne 0) { Fail ("DF_TASK_PACKET_ZE_FAILED:" + $res.StdErr.Trim()) }
+        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'validate-post-task' {
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot', 'Path')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        if (-not $parsed.Values.Contains('Path')) { Fail 'DF_POST_TASK_PATH_REQUIRED' }
+        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        Assert-NotBareAdminRoot $ctx
+        $res = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsDir 'validate-post-task.mjs') -ScriptArgs @('--validate', [string]$parsed.Values['Path']) -WorkingDirectory $ctx.ProjectRoot
+        if ($res.ExitCode -ne 0) { Fail "DF_POST_TASK_INVALID:exit=$($res.ExitCode)" }
+        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
+    'verify-attestation' {
+        $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('CheckDiff', 'Json') -ValueFlags @('ProjectRoot', 'Path', 'Mode')
+        if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+        if (-not $parsed.Values.Contains('Path')) { Fail 'DF_ATTESTATION_PATH_REQUIRED' }
+        $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
+        Assert-NotBareAdminRoot $ctx
+        $vaArgs = @('--validate', [string]$parsed.Values['Path'])
+        if ($parsed.Values.Contains('Mode')) {
+            $vaMode = ([string]$parsed.Values['Mode']).Trim().ToLowerInvariant()
+            if ($vaMode -notin @('warn', 'block')) { Fail "DF_ATTESTATION_INVALID_MODE:$vaMode" }
+            $vaArgs += @('--mode', $vaMode)
+        }
+        if ($parsed.Switches['CheckDiff']) { $vaArgs += '--check-diff' }
+        $res = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsDir 'verify-review-attestation.mjs') -ScriptArgs $vaArgs -WorkingDirectory $ctx.ProjectRoot
+        if ($res.ExitCode -ne 0) { Fail "DF_ATTESTATION_INVALID:exit=$($res.ExitCode)" }
+        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        break
+    }
+
     default { Fail "DF_UNKNOWN_TASK_SUBCOMMAND:$sub" }
 }

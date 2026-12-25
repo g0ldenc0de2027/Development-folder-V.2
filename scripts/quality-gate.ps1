@@ -632,6 +632,8 @@ try {
     $gateChecks.Add(@{ name = 'test-oracles'; status = 'PASS'; required = $true })
     & node (Join-Path $repoRoot 'scripts/ze-quick.mjs') --self-test
     if ($LASTEXITCODE -ne 0) { throw "ze-quick.mjs --self-test failed with exit code $LASTEXITCODE" }
+    & node (Join-Path $repoRoot 'scripts/ze-quick.mjs') --repo-root $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "ze-quick.mjs live repo check failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/validate-post-task.mjs') --self-test
     if ($LASTEXITCODE -ne 0) { throw "validate-post-task.mjs --self-test failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'ze-quick-post-task'; status = 'PASS'; required = $true })
@@ -648,6 +650,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "verify-review-attestation.mjs --self-test failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/ze-ratchet.mjs') --self-test
     if ($LASTEXITCODE -ne 0) { throw "ze-ratchet.mjs --self-test failed with exit code $LASTEXITCODE" }
+    $null = & node (Join-Path $repoRoot 'scripts/ze-ratchet.mjs') --repo-root $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "ze-ratchet.mjs live check failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs') --self-test
     if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs --self-test failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --self-test
