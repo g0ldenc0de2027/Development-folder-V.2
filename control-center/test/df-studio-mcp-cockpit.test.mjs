@@ -110,6 +110,10 @@ test('T-547: live stdio JSON-RPC bridge runs profiles_catalog and kb_ingest_capa
     assert.equal(capRes.ok, true, `kb_ingest_capabilities failed: ${capRes.error || capRes.rawText}`);
     assert.ok(capRes.data, 'Expected JSON data from kb_ingest_capabilities');
 
+    const hoRes = await tool.handler({ action: 'invoke_tool', tool: 'handover_preview', targetId: 'v2:main', params: {} }, ctx);
+    assert.equal(hoRes.ok, true, `handover_preview failed: ${hoRes.error || hoRes.rawText}`);
+    assert.equal(hoRes.data?.status, 'dry_run');
+
     const badRes = await tool.handler({ action: 'invoke_tool', tool: 'no_such_tool', params: {} }, ctx);
     assert.equal(badRes.ok, false);
     assert.equal(badRes.recoverable, true);

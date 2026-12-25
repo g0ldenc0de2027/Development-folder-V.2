@@ -9,6 +9,7 @@ import { redactSecrets } from '../src/core/redaction.mjs';
 import { createImprovementJournalModule } from '../src/modules/improvement-journal.mjs';
 
 const GATE_CMD_RE = /(?:quality-gate\.ps1|verify-no-shelfware|verify-layer-boundaries|verify-test-oracles|npm\s+(?:run\s+)?(?:test|build|ds:audit|ds:check)|node\s+--test)/i;
+const TRANSIENT_CANCEL_RE = /\b(?:context canceled|tool execution was canceled|command cancel(?:l)?ed|operation aborted|SIGTERM)\b/i;
 const HOOK_DEDUPE_WINDOW_SEC = 30;
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_PAYLOAD_FILE_BYTES = 128 * 1024;
@@ -299,7 +300,7 @@ async function handleHookPostTool(explicitDataDir = '') {
     const rawCmd = payload?.toolCall?.args?.CommandLine ?? payload?.tool_input?.CommandLine ?? payload?.tool_input?.command ?? '';
     const commandLine = typeof rawCmd === 'string' ? rawCmd : '';
     const errText = extractErrorText(payload?.error ?? payload?.tool_response?.error);
-    if (toolName !== 'run_command' || !commandLine || !errText || !GATE_CMD_RE.test(commandLine)) {
+    if (toolName !== 'run_command' || !commandLine || !errText || !GATE_CMD_RE.test(commandLine) || TRANSIENT_CANCEL_RE.test(errText)) {
       console.log('{}');
       return;
     }

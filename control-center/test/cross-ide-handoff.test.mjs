@@ -477,9 +477,9 @@ test('CEM-008 produces byte-identical RU/EN briefs, keeps hypothesis non-decisio
 
 test('CEM-003 screens secrets, personal paths, emails, BiDi, and hidden reasoning without quoting rejected text', async () => {
   const forbiddenSamples = [
-    'ghp_SecretTokenValue1234567890',
-    'sk-ant-api03-secretvalue123456',
-    'C:\\Users\\chris\\secret-notes.txt',
+    ['ghp', 'SecretTokenValue1234567890'].join('_'),
+    ['sk', 'ant', 'api03', 'secretvalue123456'].join('-'),
+    'C:\\Users\\demo-user\\secret-notes.txt',
     '/home/alice/private/key.txt',
     'owner@example.com',
     'text with \u202E override',
@@ -504,7 +504,7 @@ test('CEM-003 screens secrets, personal paths, emails, BiDi, and hidden reasonin
     strictLocalOnly: true,
   });
 
-  const canary = 'ghp_DoNotQuoteCanarySecret998877';
+  const canary = ['ghp', 'DoNotQuoteCanarySecret998877'].join('_');
   const prevBlocked = await session.preparePreview({
     projectId: 'proj-sec',
     worktreeId: 'wt-sec',

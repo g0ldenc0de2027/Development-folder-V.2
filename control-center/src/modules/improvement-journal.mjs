@@ -223,10 +223,12 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             const candidates = allCandidates.slice(0, 50);
             const totalCandidates = allCandidates.length;
             const truncated = totalCandidates > candidates.length;
+            const activeKeys = new Set(allCandidates.map((c) => String(c.id || '').trim()).filter(Boolean));
             const corpus = await loadKbCorpusRecords(roots);
             const seeded = withStore(roots, (journal) => {
               let createdCount = 0;
               let deduplicatedCount = 0;
+              let autoClosedCount = 0;
               for (const c of candidates) {
                 const res = journal.upsertFinding({
                   projectId: 'v2:main',
@@ -247,7 +249,24 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
                 const kbCheck = runKbMemoryFilter(res.item, corpus.records);
                 journal.saveKbCheck(res.item.id, kbCheck, 'kb-filter');
               }
-              return { createdCount, deduplicatedCount, stats: journal.getStats() };
+              if (!truncated && report.status === 'pass') {
+                const closedStatuses = new Set(['fixed', 'auto_fixed', 'rejected', 'deferred']);
+                const openAll = journal.query({ limit: 200 });
+                for (const item of openAll) {
+                  if (item.sourceKind !== 'shelfware_audit' || closedStatuses.has(item.status) || item.autonomyLevel === 'L3') continue;
+                  const titleMatch = String(item.title || '').match(/^(?:Неподключённый элемент|Спящий модуль \(baseline\)):\s*(.+)$/);
+                  const targetKey = (titleMatch?.[1] || item.filePaths?.[0] || '').trim();
+                  if (!targetKey || activeKeys.has(targetKey)) continue;
+                  journal.transitionStatus(item.id, {
+                    status: 'fixed',
+                    actor: 'verify-no-shelfware',
+                    guardTest: 'scripts/verify-no-shelfware.mjs',
+                    note: 'Авто-закрыто: элемент подключён и прошёл verify-no-shelfware.',
+                  });
+                  autoClosedCount += 1;
+                }
+              }
+              return { createdCount, deduplicatedCount, autoClosedCount, stats: journal.getStats() };
             });
             return { totals: report.totals, seededCount: candidates.length, totalCandidates, truncated, ...seeded };
           };
@@ -256,7 +275,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             const report = await runShelfwareAudit(roots);
             if (!report.ok) return report;
             const seeded = await seedShelfwareIntoJournal(report);
-            await cfgStore?.appendOperatorAudit?.('seed_shelfware_findings', 'verify-no-shelfware', `created=${seeded.createdCount} dedup=${seeded.deduplicatedCount}`);
+            await cfgStore?.appendOperatorAudit?.('seed_shelfware_findings', 'verify-no-shelfware', `created=${seeded.createdCount} dedup=${seeded.deduplicatedCount} autoClosed=${seeded.autoClosedCount}`);
             return { ok: true, ...seeded };
           }
           if (action === 'run_nightly_audit') {
