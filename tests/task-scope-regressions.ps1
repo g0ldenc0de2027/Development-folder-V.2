@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -100,15 +100,26 @@ function Invoke-Git([string]$WorkingDirectory, [string[]]$Arguments) {
     return $output
 }
 
+function Get-CanonicalIndexSha256([string]$WorkingDirectory) {
+    $stageLines = @(Invoke-Git $WorkingDirectory @('--no-optional-locks', 'ls-files', '--stage'))
+    $payload = $utf8.GetBytes([string]::Join([string][char]10, [string[]]$stageLines))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash($payload))).Replace('-', '')
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Get-SourceGitState {
     $head = ((Invoke-Git $repoRoot @('rev-parse', 'HEAD') | Select-Object -First 1).Trim())
-    $statusLines = @(Invoke-Git $repoRoot @('status', '--porcelain=v1', '--untracked-files=all'))
+    $statusLines = @(Invoke-Git $repoRoot @('--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all'))
     $refsLines = @(Invoke-Git $repoRoot @('for-each-ref', '--format=%(refname) %(objectname)'))
     $indexPath = ((Invoke-Git $repoRoot @('rev-parse', '--path-format=absolute', '--git-path', 'index') | Select-Object -First 1).Trim())
     if (-not (Test-Path -LiteralPath $indexPath -PathType Leaf)) {
         throw 'Unable to locate the source repository index for fixture isolation checks.'
     }
-    $indexSha256 = (Get-FileHash -LiteralPath $indexPath -Algorithm SHA256).Hash
+    $indexSha256 = Get-CanonicalIndexSha256 $repoRoot
     $gitConfigFingerprints = @(
         foreach ($configName in @('config', 'config.worktree')) {
             $configPath = ((Invoke-Git $repoRoot @('rev-parse', '--path-format=absolute', '--git-path', $configName) | Select-Object -First 1).Trim())
@@ -644,7 +655,33 @@ try {
         Restore-GitHookEnvironment $savedDetachedEnv
     }
 
-    if ($passed -ne 19) { throw ('Expected 19 task-scope cases; found ' + $passed) }
+    # Case 20: canonical index hash ignores stat-cache refresh while still catching real staged mutations (IMP-0062/IMP-0064)
+    $canonBefore = Get-CanonicalIndexSha256 $fixtureRoot
+    $null = Invoke-Git $fixtureRoot @('update-index', '--really-refresh')
+    $canonAfterRefresh = Get-CanonicalIndexSha256 $fixtureRoot
+    if ($canonAfterRefresh -cne $canonBefore) {
+        throw 'Canonical index hash must ignore stat-cache refreshes.'
+    }
+    $probeFile = Join-Path $fixtureRoot 'canonical-index-probe.txt'
+    Write-Text $probeFile "probe`n"
+    try {
+        $null = Invoke-Git $fixtureRoot @('add', '--', 'canonical-index-probe.txt')
+        $canonAfterStage = Get-CanonicalIndexSha256 $fixtureRoot
+        if ($canonAfterStage -ceq $canonBefore) {
+            throw 'Canonical index hash must change when a file is staged.'
+        }
+    } finally {
+        $null = Invoke-Git $fixtureRoot @('reset', 'HEAD', '--', 'canonical-index-probe.txt')
+        if (Test-Path -LiteralPath $probeFile) { Remove-Item -LiteralPath $probeFile -Force }
+    }
+    $canonRestored = Get-CanonicalIndexSha256 $fixtureRoot
+    if ($canonRestored -cne $canonBefore) {
+        throw 'Canonical index hash must return to baseline after unstaging probe file.'
+    }
+    $passed++
+    Write-Output 'PASS: canonical index hash ignores stat-cache refresh and detects real staged changes'
+
+    if ($passed -ne 20) { throw ('Expected 20 task-scope cases; found ' + $passed) }
     Write-Output ("TASK-SCOPE-REGRESSIONS: {0} passed, 0 failed" -f $passed)
 } finally {
     try {

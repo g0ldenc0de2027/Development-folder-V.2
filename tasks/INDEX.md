@@ -467,3 +467,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-550 | done | T-550 — P0 Hotfix: MCP Fleet Installer (MiMo Schema + --data-dir), Honest UI Errors & Packaging | [T-550-p0-mcp-installer-and-honest-ui.md](T-550-p0-mcp-installer-and-honest-ui.md) |
 | T-551 | done | T-551 — Wave 2: Live ai-dialog (Fleet CLI + kb_recall) & Live spec-studio Boosters (Radar + CLI + Critic) | [T-551-live-ai-dialog-and-spec-boosters.md](T-551-live-ai-dialog-and-spec-boosters.md) |
 | T-552 | done | T-552 — Wave 3: Desktop Read-Only Parity (app_read_artifact, Improvement Journal & Commercial Ideas) | [T-552-desktop-readonly-parity.md](T-552-desktop-readonly-parity.md) |
+| T-553 | done | T-553 — Wave 4: Fix Parallel Git Index Stat-Cache Race in task-scope-regressions.ps1 (IMP-0062/0064) | [T-553-task-scope-index-race-fix.md](T-553-task-scope-index-race-fix.md) |
