@@ -14,6 +14,9 @@ export const DESKTOP_ALLOWED_UI_TOOLS = Object.freeze([
   'app_project_analytics_query',
   'app_kb_action',
   'app_read_log',
+  'app_read_artifact',
+  'app_improvement_journal_action',
+  'app_commercial_idea_action',
   'app_check_cli_freshness',
   'app_scan_free_models',
 ]);
@@ -628,10 +631,177 @@ function readSafeDesktopLogFile(dataRoot, sourceName) {
   }
 }
 
+function safeParseJson(raw, fallback) {
+  try {
+    const parsed = JSON.parse(String(raw ?? ''));
+    return parsed !== null && parsed !== undefined ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function readDesktopJournalFromDisk(dataRoot, { detailId = '' } = {}) {
+  const emptyStats = { total: 0, fastFixed: 0, awaitingDecision: 0, inspectionsCount: 0, totalRepeatsPrevented: 0, byKbTier: {}, projects: [] };
+  const empty = { available: false, stats: emptyStats, items: [], detail: null };
+  if (!dataRoot) return empty;
+  const dbFile = path.join(dataRoot, 'improvement-journal.sqlite');
+  let safeDb = '';
+  try {
+    if (!existsSync(dbFile)) return empty;
+    safeDb = validateSafeLocalFile(dbFile);
+  } catch {
+    return empty;
+  }
+  if (!safeDb) return empty;
+  let db = null;
+  try {
+    db = new DatabaseSync(safeDb, { readOnly: true });
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvements'").get()) return empty;
+    const rows = db.prepare('SELECT * FROM improvements ORDER BY seq DESC LIMIT 100').all();
+    const closed = new Set(['fixed', 'auto_fixed', 'rejected', 'deferred']);
+    const byKbTier = {};
+    const projMap = new Map();
+    let fastFixed = 0;
+    let awaitingDecision = 0;
+    let totalRepeatsPrevented = 0;
+    const mapRow = (r) => ({
+      id: String(r.id || ''),
+      projectId: String(r.project_id || 'default'),
+      projectName: String(r.project_name || r.project_id || 'default'),
+      title: String(r.title || ''),
+      description: String(r.description || ''),
+      category: String(r.category || 'bug'),
+      severity: String(r.severity || 'P2'),
+      track: String(r.track || 'journal'),
+      autonomyLevel: String(r.autonomy_level || 'L2'),
+      status: String(r.status || 'new'),
+      filePaths: safeParseJson(r.file_paths_json, []),
+      repeatCount: Number(r.repeat_count || 1),
+      kbCheck: safeParseJson(r.kb_check_json, {}),
+      verdict: safeParseJson(r.verdict_json, {}),
+      kbTier: String(r.kb_tier || 'journal'),
+      guardTest: String(r.guard_test || ''),
+      afterMetric: String(r.after_metric || ''),
+      createdAtUtc: String(r.created_at_utc || ''),
+      updatedAtUtc: String(r.updated_at_utc || ''),
+    });
+    const items = rows.map(mapRow);
+    for (const it of items) {
+      if (it.track === 'fast_fix') fastFixed += 1;
+      if (!closed.has(it.status)) awaitingDecision += 1;
+      if (it.repeatCount > 1) totalRepeatsPrevented += it.repeatCount - 1;
+      byKbTier[it.kbTier] = (byKbTier[it.kbTier] || 0) + 1;
+      if (!projMap.has(it.projectId)) projMap.set(it.projectId, { id: it.projectId, name: it.projectName });
+    }
+    const hasInsp = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvement_inspections'").get());
+    const hasTl = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvement_timeline'").get());
+    const inspectionsCount = hasInsp ? Number(db.prepare('SELECT COUNT(*) AS c FROM improvement_inspections').get()?.c || 0) : 0;
+    let detail = null;
+    if (detailId) {
+      const target = db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(detailId));
+      if (target) {
+        detail = mapRow(target);
+        detail.inspections = hasInsp
+          ? db.prepare('SELECT * FROM improvement_inspections WHERE improvement_id = ? ORDER BY id DESC LIMIT 50').all(detail.id).map((x) => ({
+            id: Number(x.id || 0),
+            inspectorProvider: String(x.inspector_provider || ''),
+            inspectorVendor: String(x.inspector_vendor || ''),
+            inspectorModel: String(x.inspector_model || ''),
+            tier: String(x.tier || ''),
+            verdict: String(x.verdict || ''),
+            confidence: Number(x.confidence || 0),
+            rationale: String(x.rationale || ''),
+            risks: safeParseJson(x.risks_json, []),
+            tokensUsed: Number(x.tokens_used || 0),
+            costUsd: Number(x.cost_usd || 0),
+            createdAtUtc: String(x.created_at_utc || ''),
+          }))
+          : [];
+        detail.timeline = hasTl
+          ? db.prepare('SELECT * FROM improvement_timeline WHERE improvement_id = ? ORDER BY id DESC LIMIT 50').all(detail.id).map((x) => ({
+            id: Number(x.id || 0),
+            actor: String(x.actor || ''),
+            action: String(x.action || ''),
+            summary: String(x.summary || ''),
+            createdAtUtc: String(x.created_at_utc || ''),
+          }))
+          : [];
+      }
+    }
+    return {
+      available: true,
+      stats: { total: items.length, fastFixed, awaitingDecision, inspectionsCount, totalRepeatsPrevented, byKbTier, projects: [...projMap.values()] },
+      items,
+      detail,
+    };
+  } catch {
+    return empty;
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
+function readDesktopCommercialIdeasFromDisk(dataRoot, { detailId = '' } = {}) {
+  const emptyStats = { total: 0, go: 0, watch: 0, inDevelopment: 0 };
+  const empty = { available: false, stats: emptyStats, items: [], detail: null };
+  if (!dataRoot) return empty;
+  const dbFile = path.join(dataRoot, 'commercial-ideas.sqlite');
+  let safeDb = '';
+  try {
+    if (!existsSync(dbFile)) return empty;
+    safeDb = validateSafeLocalFile(dbFile);
+  } catch {
+    return empty;
+  }
+  if (!safeDb) return empty;
+  let db = null;
+  try {
+    db = new DatabaseSync(safeDb, { readOnly: true });
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='commercial_ideas'").get()) return empty;
+    const rows = db.prepare('SELECT * FROM commercial_ideas ORDER BY seq DESC LIMIT 100').all();
+    const mapRow = (r) => ({
+      id: String(r.id || ''),
+      title: String(r.title || ''),
+      hypothesis: String(r.hypothesis || ''),
+      targetAudience: String(r.target_audience || ''),
+      monetizationModel: String(r.monetization_model || ''),
+      market: String(r.market || 'ru_intl'),
+      estimatedMvpWeeks: Number(r.estimated_mvp_weeks || 4),
+      stage: String(r.stage || 'draft'),
+      verdict: String(r.verdict || 'PENDING'),
+      score: Number(r.score || 0),
+      wtpStage: String(r.wtp_stage || 'W0'),
+      competitorCount: Number(r.competitor_count || 0),
+      riskScore: Number(r.risk_score || 0),
+      radarMode: String(r.radar_mode || ''),
+      radarSummary: safeParseJson(r.radar_summary_json, {}),
+      miniTzMarkdown: String(r.mini_tz_markdown || ''),
+      refusalReason: String(r.refusal_reason || ''),
+      createdAtUtc: String(r.created_at_utc || ''),
+      updatedAtUtc: String(r.updated_at_utc || ''),
+    });
+    const items = rows.map(mapRow);
+    const stats = {
+      total: items.length,
+      go: items.filter((x) => x.verdict === 'GO').length,
+      watch: items.filter((x) => x.verdict === 'WATCH').length,
+      inDevelopment: items.filter((x) => x.stage === 'in_development').length,
+    };
+    const detail = detailId ? (items.find((x) => x.id === String(detailId)) || null) : null;
+    return { available: true, stats, items, detail };
+  } catch {
+    return empty;
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
 function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopState }) {
   const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
   const telemetry = readBoundedTelemetryEvents(dataRoot);
   const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+  const journal = readDesktopJournalFromDisk(dataRoot);
+  const ideas = readDesktopCommercialIdeasFromDisk(dataRoot);
   const projects = readDesktopConfigProjects(dataRoot, arbiter.projects);
   if (!desktopState.selectedProjectId && projects.length > 0) {
     desktopState.selectedProjectId = projects[0].id;
@@ -652,6 +822,7 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
     { id: 'queue-workbenches', group: 'delivery', title: 'Очередь и задачи', shortTitle: 'Задачи', icon: '▤', order: 30, status: 'active', badge: tickets.length ? String(tickets.length) : '' },
     { id: 'logs-scoreboard', group: 'engineering', title: 'Логи и телеметрия', shortTitle: 'Логи', icon: '≡', order: 40, status: 'active' },
     { id: 'knowledge-base', group: 'engineering', title: 'База Знаний', shortTitle: 'БЗ', icon: '◈', order: 50, status: 'active', badge: sharedKb.status === 'connected' ? `${sharedKb.recordsCount} зап.` : '⚠' },
+    { id: 'improvement-journal', group: 'engineering', title: 'Журнал улучшений', shortTitle: 'Улучшения', icon: '✦', order: 55, status: 'active', badge: journal.stats.awaitingDecision ? String(journal.stats.awaitingDecision) : '' },
     { id: 'extensions-system', group: 'system', title: 'Состояние Desktop', shortTitle: 'Desktop', icon: '⚙', order: 60, status: 'active' },
   ];
   const groups = [
@@ -670,6 +841,8 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
       hasUsageEconomics: false,
       hasDesignSystem: false,
       hasLocalKb: false,
+      hasImprovementJournal: true,
+      hasCommercialIdeas: true,
     },
     groups,
     modules,
@@ -712,6 +885,23 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
         dataRootName: path.basename(dataRoot),
         bridgeChannels: BRIDGE_CHANNELS,
         unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
+      },
+      'improvement-journal': {
+        available: journal.available,
+        readOnly: true,
+        stats: journal.stats,
+        items: journal.items,
+        selectedDefaultId: journal.items[0]?.id || '',
+      },
+      'todo-planner': {
+        tasks: [],
+        commercialIdeas: {
+          available: ideas.available,
+          readOnly: true,
+          stats: ideas.stats,
+          items: ideas.items,
+          thresholds: {},
+        },
       },
     },
   };
@@ -914,6 +1104,8 @@ export function createDesktopServer({
         const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
         const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
         const telemetry = readBoundedTelemetryEvents(dataRoot);
+        const journal = readDesktopJournalFromDisk(dataRoot);
+        const ideas = readDesktopCommercialIdeasFromDisk(dataRoot);
         sendJson(response, 200, {
           ok: true,
           schemaVersion: 1,
@@ -934,6 +1126,8 @@ export function createDesktopServer({
             recordsCount: sharedKb.recordsCount,
           },
           telemetry: { source: telemetry.source, eventsCount: telemetry.events.length },
+          journal: { available: journal.available, total: journal.stats.total, awaitingDecision: journal.stats.awaitingDecision },
+          commercialIdeas: { available: ideas.available, total: ideas.stats.total, go: ideas.stats.go },
           bridgeChannels: BRIDGE_CHANNELS,
           unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
         });
@@ -1004,6 +1198,82 @@ export function createDesktopServer({
               return;
             }
             sendJson(response, 200, { ok: true, structuredContent: { ok: true, ...log } });
+            return;
+          }
+          if (toolName === 'app_read_artifact') {
+            const kind = String(args.kind || '').trim();
+            if (kind !== 'job-log' && kind !== 'ticket-log') {
+              sendJson(response, 403, { ok: false, isError: true, error: 'DESKTOP_ARTIFACT_KIND_NOT_ALLOWED' });
+              return;
+            }
+            const rawName = kind === 'ticket-log'
+              ? String(args.logFile || '').trim()
+              : (() => {
+                const jid = String(args.jobId || '').trim();
+                return jid ? (/\.(log|jsonl|txt)$/i.test(jid) ? jid : `${jid}.log`) : '';
+              })();
+            const log = rawName ? readSafeDesktopLogFile(dataRoot, rawName) : null;
+            if (!log) {
+              sendJson(response, 404, { ok: false, isError: true, error: 'ARTIFACT_NOT_FOUND' });
+              return;
+            }
+            sendJson(response, 200, {
+              ok: true,
+              structuredContent: {
+                ok: true,
+                kind,
+                title: kind === 'job-log' ? `Лог запуска: ${args.jobId || log.name}` : `Лог тикета: ${log.name}`,
+                ...log,
+              },
+            });
+            return;
+          }
+          if (toolName === 'app_improvement_journal_action') {
+            const action = String(args.action || '').trim();
+            if (action === 'list' || action === 'stats') {
+              const j = readDesktopJournalFromDisk(dataRoot);
+              sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, stats: j.stats, items: j.items } });
+              return;
+            }
+            if (action === 'get') {
+              const id = typeof args.id === 'string' ? args.id.trim() : '';
+              if (!id) {
+                sendJson(response, 400, { ok: false, isError: true, error: 'IMPROVEMENT_ID_REQUIRED' });
+                return;
+              }
+              const j = readDesktopJournalFromDisk(dataRoot, { detailId: id });
+              if (!j.detail) {
+                sendJson(response, 404, { ok: false, isError: true, error: 'IMPROVEMENT_NOT_FOUND' });
+                return;
+              }
+              sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, item: j.detail } });
+              return;
+            }
+            sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_JOURNAL_ACTION_NOT_ALLOWED:${action}` });
+            return;
+          }
+          if (toolName === 'app_commercial_idea_action') {
+            const action = String(args.action || '').trim();
+            if (action === 'list' || action === 'stats') {
+              const ci = readDesktopCommercialIdeasFromDisk(dataRoot);
+              sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, stats: ci.stats, items: ci.items } });
+              return;
+            }
+            if (action === 'get') {
+              const id = typeof args.id === 'string' ? args.id.trim() : '';
+              if (!id) {
+                sendJson(response, 400, { ok: false, isError: true, error: 'IDEA_ID_REQUIRED' });
+                return;
+              }
+              const ci = readDesktopCommercialIdeasFromDisk(dataRoot, { detailId: id });
+              if (!ci.detail) {
+                sendJson(response, 404, { ok: false, isError: true, error: 'IDEA_NOT_FOUND' });
+                return;
+              }
+              sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, item: ci.detail, handoff: null } });
+              return;
+            }
+            sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_IDEAS_ACTION_NOT_ALLOWED:${action}` });
             return;
           }
           if (toolName === 'app_check_cli_freshness' || toolName === 'app_scan_free_models') {
