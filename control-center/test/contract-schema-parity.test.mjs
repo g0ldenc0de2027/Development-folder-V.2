@@ -112,7 +112,7 @@ test('T-522 KMI-005: validateUiSpec matches AJV design.uispec.v1 on clean spec a
 });
 
 test('T-524 class guard: control-center tests resolving repo root must honor DF_CONTROL_V2_ROOT', () => {
-  const repoRootPattern = /path\.resolve\([^)]*['"]\.\.\/\.\.['"]\)|new URL\(['"]\.\.\/\.\.\/['"]/;
+  const repoRootPattern = /path\.resolve\([^)]*['"]\.\.\/\.\.['"]\)|path\.resolve\(\s*CC_ROOT\s*,\s*['"]\.\.['"]\s*\)|new URL\(['"]\.\.\/\.\.\/['"]/;
   const staticParentImport = /(?:^|\n)[ \t]*import\b[^;]*?\bfrom\s+['"]\.\.\/\.\.\//;
   const bareDynamicParentImport = /\bimport\s*\(\s*['"]\.\.\/\.\.\//;
   const testFiles = fs.readdirSync(HERE).filter((f) => f.endsWith('.test.mjs')).sort();
@@ -121,8 +121,8 @@ test('T-524 class guard: control-center tests resolving repo root must honor DF_
     const src = fs.readFileSync(path.join(HERE, file), 'utf8');
     if (repoRootPattern.test(src)) {
       assert.ok(
-        src.includes('DF_CONTROL_V2_ROOT'),
-        `${file} resolves repo root via '../..' without honoring DF_CONTROL_V2_ROOT (breaks install-control-center.ps1 staging)`,
+        src.includes('process.env.DF_CONTROL_V2_ROOT'),
+        `${file} resolves repo root via '../..' or CC_ROOT/.. without reading process.env.DF_CONTROL_V2_ROOT (breaks install-control-center.ps1 staging)`,
       );
     }
     assert.equal(

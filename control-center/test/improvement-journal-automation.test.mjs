@@ -7,7 +7,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 const CC_ROOT = path.resolve(import.meta.dirname, '..');
-const REPO_ROOT = path.resolve(CC_ROOT, '..');
+const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(CC_ROOT, '..');
 const CLI_PATH = path.join(CC_ROOT, 'scripts', 'improvement-journal-cli.mjs');
 
 async function withTempDir(fn) {
